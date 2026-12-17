@@ -43,3 +43,24 @@ that probe into a production runner by relaxing its DSN guard.
    credential and remove injected secret through approved operator paths,
    preserve durable status/claim rows so an uncertain send is not replayed,
    and restore database only if an actual DB incident warrants it.
+
+## Manual worker draft
+
+An unwired default-off `run_once` primitive now processes one expressly
+selected event and at most twenty outbound attempts. Candidate scans use the
+users primary key (restaurant-scoped sources additionally benefit from a
+reviewed `users(restaurant_key,user_id)` index) and session joins use
+`web_sessions(user_id,token)` and the existing device session-key index.
+Confirm indexes against the actual schema and verify EXPLAIN bounds before
+rollout; do not assume production query performance from a tiny fixture.
+A terminal pagination cursor means the account scan reached the end, not
+that due durable rows are empty. No service is scheduled.
+
+One account/event is the dedup boundary. This draft suppresses dispatch with
+zero or multiple active opted-in devices. Legacy rows expose session expiry,
+not trustworthy registration order. Do not invent dates: to support latest
+device selection, migrate an explicit server registration sequence/time and
+require fresh device enrollment/opt-in before using that order. No token or
+session value may be logged. For the first actual operator run, use one
+verified opted-in device and explicitly approve the target event, configuration
+and backup/restore separately. No operator can run this through a public route.

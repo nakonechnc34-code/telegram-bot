@@ -1,4 +1,3 @@
-from utils.schedule_directory_hours import resolve_hours
 """Transactional scheduling repository. Caller supplies an authenticated actor ID.
 
 The database rechecks actor and restaurant ownership on every operation.
@@ -10,6 +9,7 @@ from datetime import date, timedelta
 from psycopg2.extras import RealDictCursor, Json
 from db import get_conn
 from utils.schedule_calculations import minute
+from utils.schedule_directory_hours import resolve_hours
 from utils.schedule_access import schedule_allowed, schedule_network_scope
 
 

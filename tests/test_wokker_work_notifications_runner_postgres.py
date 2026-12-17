@@ -140,6 +140,21 @@ def test_synthetic_runner_atomic_stage_live_consent_and_no_lock_at_sink(monkeypa
         assert asyncio.run(run(enabled)).provider_outcomes==("accepted",)
         assert not asyncio.run(run(enabled)).authorized
         assert handoffs==["one"]
+
+        drift_event=publish(5)
+        real_acquire=durable.acquire
+        def drift(cur,*args,**kwargs):
+            result=real_acquire(cur,*args,**kwargs)
+            with connect() as db,db.cursor() as other:
+                other.execute("UPDATE users SET restaurant_key='other-point' WHERE user_id=21")
+            return result
+        with monkeypatch.context() as context:
+            context.setattr(durable,"acquire",drift)
+            drift_result=asyncio.run(manual.run_once(drift_event,connection=connect,prepared_sender=mock_sender,env=enabled))
+        assert not drift_result.authorized and handoffs==["one"]
+        with connect() as db,db.cursor() as c:
+            c.execute("SELECT state,attempts FROM wokker_notification_deliveries WHERE outbox_id=%s",(drift_event,))
+            assert c.fetchone()==("suppressed",0)
     finally:
         try:
             with control,control.cursor() as cur:

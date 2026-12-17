@@ -135,3 +135,59 @@ def test_pg_retry_budget_deadline_and_authorization_revocation(isolated_delivery
         assert delivery.finish(cur,unknown,ProviderOutcome.UNCERTAIN)=="uncertain"
         assert delivery.acquire(cur)==[]
         assert _state(cur,5)==("uncertain",1)
+
+
+def test_async_runtime_real_postgres_commit_rejection_and_unknown(isolated_delivery_db):
+    import asyncio
+    from types import SimpleNamespace
+    import asyncpg
+    from utils import wokker_notification_async_runtime as runtime
+
+    tx=isolated_delivery_db
+    with tx() as cur:
+        cur.execute("SHOW search_path")
+        ns=cur.fetchone()[0]
+        for number in (21,22,23):
+            _stage(cur,number,77)
+
+    async def run():
+        pool=await asyncpg.create_pool(os.environ["WOKKER_WORK_CI_DSN"],min_size=1,max_size=3,
+                                        server_settings={"search_path":ns})
+        calls=[]
+        scoped_event=21
+
+        async def authorize(conn,lease):
+            assert conn.is_in_transaction()
+            assert lease.outbox_id==scoped_event
+            return None if scoped_event==22 else "fake-opaque-token"
+
+        async def fake_provider(token):
+            if token!="fake-opaque-token":
+                pytest.fail("unexpected destination")
+            async with pool.acquire() as conn,conn.transaction():
+                row=await conn.fetchrow("SELECT state,attempts FROM wokker_notification_deliveries "
+                                        "WHERE outbox_id=$1 FOR UPDATE NOWAIT",scoped_event)
+                assert tuple(row)==("sending",1)
+            calls.append(scoped_event)
+            if scoped_event==23:
+                raise TimeoutError("synthetic ambiguous timeout")
+            return SimpleNamespace(outcome=ProviderOutcome.ACCEPTED,retry_after_seconds=None)
+
+        async def event(enabled=True):
+            return await runtime.run_async_leases(pool,scoped_event,authorize=authorize,sender=fake_provider,enabled=enabled)
+
+        try:
+            assert (await event(False)).outcomes==()
+            assert (await event()).outcomes==("accepted",)
+            assert (await event()).outcomes==()
+            scoped_event=22
+            assert (await event()).outcomes==()
+            async with pool.acquire() as conn:
+                assert await conn.fetchval("SELECT state FROM wokker_notification_deliveries WHERE outbox_id=22")=="suppressed"
+            scoped_event=23
+            assert (await event()).outcomes==("uncertain",)
+            assert (await event()).outcomes==()
+            assert calls==[21,23]
+        finally:
+            await pool.close()
+    asyncio.run(run())

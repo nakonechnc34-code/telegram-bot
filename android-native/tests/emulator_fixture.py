@@ -1718,11 +1718,21 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
 
         def med_open():
             assert not med_visible("ALPHAMED","BETAMED","Синтетический осмотр")
-            button=lookup("Медкнижки",scroll_login=True)
-            if tu_session:
+            # All roles now use the same floating dock. A visible UI node
+            # can still be covered; scroll and tap only from the safe area.
+            for _ in range(5):
+                button=lookup("Медкнижки",scroll_login=True)
                 dock=lookup("Главная")
-                assert bounds(button)[3]<bounds(dock)[1], "The floating navigation catches taps intended for Medbooks"
-            tap("Медкнижки",scroll_login=True)
+                a,b,c,d=bounds(button)
+                dock_top=bounds(dock)[1]-28
+                if (b+d)//2 < dock_top:
+                    shell('input','tap',str((a+c)//2),str((b+d)//2))
+                    break
+                x=str(viewport//2)
+                shell('input','swipe',x,str(dock_top-15),x,str(dock_top-180),'350')
+                time.sleep(.35)
+            else:
+                raise AssertionError("Medbooks remains covered by the floating navigation")
             lookup("Поиск сотрудника")
 
         def med_search(keyword):

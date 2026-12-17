@@ -5,7 +5,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 from psycopg2.extras import RealDictCursor
 from utils import schedule_repository as store
-from utils.schedule_directory_hours import resolve_hours
+from utils.schedule_directory_hours import reviewed_hours
 from utils.schedule_calculations import summarize_week, money
 
 
@@ -121,20 +121,23 @@ def week(actor_id, key, monday, *, today=None):
             if unavailable:
                 code = "transferred_schedule_data" if transfers_only else "unavailable_schedule_data"
                 warnings.append({"code":code,"date":day.isoformat()})
-            period, hours_source = resolve_hours(rest["directory_hours"], hours.get(day.weekday()),
-                                                   allow_directory=day >= today)
+            period, calculation_period, hours_source, hours_conflict = reviewed_hours(
+                rest["directory_hours"], hours.get(day.weekday()), raw, allow_directory=day >= today)
+            if hours_conflict:
+                warnings.append({"code":"directory_hours_conflict","date":day.isoformat()})
             if not period:
                 warnings.append({"code":"missing_working_hours","date":day.isoformat()})
             if not forecast[day]["complete"]:
                 warnings.append({"code":"incomplete_sales_history","date":day.isoformat()})
             output.append({"date":day,"revision":row["revision"] if row else 0,
-                           "shifts":visible,"can_edit":rest["active"] and (not unavailable or transfers_only),
+                           "shifts":visible,"can_edit":rest["active"] and not hours_conflict and (not unavailable or transfers_only),
+                           "hours_conflict":hours_conflict,
                            "has_transfers":transfers_only,
                            "open":period[0] if period else None,"close":period[1] if period else None,
                            "hours_source":hours_source,
                            "plan":plans.get(day),"forecast":forecast[day]})
-            if period and not unavailable:
-                calculation.append({"date":day,"open":period[0],"close":period[1],
+            if calculation_period and not unavailable:
+                calculation.append({"date":day,"open":calculation_period[0],"close":calculation_period[1],
                                     "plan":plans.get(day),"shifts":visible})
         rules = {r["id"]:{"min_shift_minutes":r["min_shift_minutes"],
                            "max_shift_minutes":r["max_shift_minutes"],
@@ -204,16 +207,18 @@ def overview(actor_id,monday, *, today=None):
                 row = stored.get((key,day))
                 if row:
                     saved_count += 1
-                period, _ = resolve_hours(rest["directory_hours"], hours.get((key,day.weekday())),
-                                          allow_directory=day >= today)
                 shifts = row["shifts"] if row else []
+                period, calculation_period, _, hours_conflict = reviewed_hours(
+                    rest["directory_hours"], hours.get((key,day.weekday())), shifts, allow_directory=day >= today)
+                if hours_conflict:
+                    warnings.append({"code":"directory_hours_conflict","date":day.isoformat()})
                 visible = all((key,s["employee_id"],s["role_id"]) in allowed for s in shifts)
                 if not period:
                     warnings.append({"code":"missing_working_hours","date":day.isoformat()})
                 if not visible:
                     warnings.append({"code":"unavailable_schedule_data","date":day.isoformat()})
-                if period and visible:
-                    days.append({"date":day,"open":period[0],"close":period[1],
+                if calculation_period and visible:
+                    days.append({"date":day,"open":calculation_period[0],"close":calculation_period[1],
                                  "plan":plans.get((key,day)),"shifts":shifts})
                 day_states.append({"date":day,"saved":bool(row)})
             summary = None

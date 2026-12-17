@@ -46,6 +46,7 @@ public final class PilotContractTest {
             check(e.getRequestMethod().equals("GET")&&input.isEmpty(),"workspace GET with no body");
             if(active.get()&&AUTH.equals(auth)){response(e,200,"{\"name\":\"Demo\",\"role\":\"hr\",\"modules\":"+(grant.get()?"[\"sales\"]":"[]")+"}");return;}
             response(e,401,"{}");return;
+        case "/personal-week/current":case "/personal-week/next":
         case "/home/news":case "/home/restaurants":
             check(e.getRequestMethod().equals("GET")&&input.isEmpty(),"home routes read without a request body");
             if(!active.get()||!AUTH.equals(auth)){response(e,401,"{}");return;}
@@ -90,7 +91,8 @@ public final class PilotContractTest {
             status(401,()->transport.request(login,null,"{\"login\":\"bad\",\"password\":\"test-only-credential\"}"));
             check(transport.request(login,null,"{\"login\":\"demo01\",\"password\":\"test-only-credential\"}").contains(TOKEN),"native login");
             check(transport.request(NativeHttp.Route.WORKSPACE,TOKEN,null).contains("\"modules\":[]"),"initial no grant");
-            for(NativeHttp.Route r:new NativeHttp.Route[]{NativeHttp.Route.HOME_NEWS,NativeHttp.Route.HOME_DIRECTORY}){
+            for(NativeHttp.Route r:new NativeHttp.Route[]{NativeHttp.Route.HOME_NEWS,NativeHttp.Route.HOME_DIRECTORY,
+                    NativeHttp.Route.WEEK_CURRENT,NativeHttp.Route.WEEK_NEXT}){
                 status(401,()->transport.request(r,null,null));
                 check(transport.request(r,TOKEN,null).contains("synthetic_home"),r.name());
             }

@@ -131,6 +131,7 @@ final class WokkerHome {
             case "sales": hint="Сводка · План · Рейтинг"; break;
             case "orders": hint=ownerOrders?"Сводка заказов":"Мои заказы и новая заявка"; break;
             case "control": hint=narrowPair?"Журнал смены":"Журнал смены · Итоги проверок"; break;
+            case "schedule": hint="Мои смены на неделю"; break;
             case "team": hint="Сотрудники и рестораны"; break;
             case "medbooks": hint="Сроки и статусы"; break;
             default: hint=null;
@@ -176,7 +177,7 @@ final class WokkerHome {
 
     void main(LinearLayout body,JSONObject permit,boolean sales,JSONObject news,JSONObject overview,
               boolean loading,boolean failed,boolean stale,Runnable openSales,Runnable openOrders,
-              Runnable openMedbooks,Runnable openTeam,Runnable openControl,boolean ownerOrders){
+              Runnable openMedbooks,Runnable openTeam,Runnable openControl,Runnable openWeek,boolean ownerOrders){
         header(body,true);
         add(body,heading("Разделы",14),14);
         if(permit==null)add(body,text("Сервер пока не передал полный список разделов.",13,MUTED,540),6);
@@ -187,7 +188,7 @@ final class WokkerHome {
             boolean granted="medbooks".equals(item.key)?openMedbooks!=null:"sales".equals(item.key)?sales:includes(permit,"tiles",item.key);
             if(!granted&&!includes(permit,"preview_tiles",item.key))continue;
             Runnable action=!granted?null:"sales".equals(item.key)?openSales:"orders".equals(item.key)?openOrders:"medbooks".equals(item.key)?openMedbooks:
-                "team".equals(item.key)?openTeam:"control".equals(item.key)?openControl:null;
+                "schedule".equals(item.key)?openWeek:"team".equals(item.key)?openTeam:"control".equals(item.key)?openControl:null;
             if(action==null){pending.add(item);continue;}
             View tile=active(item,action,ownerOrders,permit!=null,overview,loading,failed,stale);
             if("orders".equals(item.key)||"control".equals(item.key))paired.add(tile);

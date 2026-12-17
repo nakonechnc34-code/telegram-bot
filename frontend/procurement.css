@@ -727,3 +727,48 @@ dialog[data-ui=shift] .shift-picker-fields input,dialog[data-ui=shift] .shift-pi
   .desktop-orders-work :is(.tu-branch-site,.tu-branch-tabs button,.tu-actions button,.tu-product-link,.tu-branch-layout .tu-quantity input){transition:background-color .12s ease,border-color .12s ease,color .12s ease}
 }
 @keyframes tu-order-skeleton-in{from{opacity:0}to{opacity:1}}
+
+/* Full-screen Orders preview for shift managers only. */
+.mobile-shift-back{display:none}
+.mobile-shift-shell{--shift-red:#cf203e;--shift-ink:#191f28;background:#f4f6fa;color:var(--shift-ink)}
+.mobile-shift-shell .top{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;min-height:52px;padding:4px 0;gap:8px}
+.mobile-shift-shell .top .brand{grid-column:2;grid-row:1;justify-self:center;gap:0}
+.mobile-shift-shell .top .brand :is(.brand-word,.brand-initial,.orders-smile),
+.mobile-shift-shell .top #portal-home{display:none}
+.mobile-shift-shell .top .brand-module{font-size:.96rem;line-height:1.27;padding:0;border:0}
+.mobile-shift-shell .mobile-shift-back{display:grid;grid-column:1;grid-row:1;width:44px;height:44px;place-items:center;color:#ad1432;padding:0}
+.mobile-shift-shell .mobile-shift-back svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.mobile-shift-shell main{padding-block:.5rem 1rem}
+.mobile-shift-shell .shift-workspace .intro{margin-bottom:.8rem}
+.mobile-shift-shell .shift-workspace .intro .caps{display:block;color:#536074;font-size:.67rem;font-weight:720;letter-spacing:.085em}
+.mobile-shift-form .shift-workspace #heading-action{display:none}
+.mobile-shift-form .shift-workspace .intro h1{margin-top:0}
+.mobile-shift-form .shift-context button{border:1px solid #e0e5ef;border-radius:11px;background:#f4f6fa;color:#191f28;padding-inline:.5rem}
+.mobile-shift-form .shift-catalog .shift-catalog-head:not(:has(.state-chip)){position:static;width:auto;height:auto;clip-path:none;display:block;padding:.68rem}
+.mobile-shift-form .shift-catalog-head .shift-count-hint{margin:.25rem 0 .5rem;font-size:.73rem}
+.mobile-shift-form .shift-catalog-head .mobile-shift-search{width:100%;margin:0}
+.mobile-shift-form .shift-col-head{background:#f5f6f8}
+.mobile-shift-form .shift-quantity input.shift-filled{border-color:#e4a6b0;background:#fff8f9;color:#ad1432;font-weight:700}
+.mobile-shift-form .shift-order-actions{grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:6px 8px;padding-inline:16px;border-radius:0}
+.mobile-shift-form .shift-order-actions .shift-tally{grid-column:1/-1;justify-content:space-between;font-size:.81rem}
+.mobile-shift-form .shift-order-actions>button.primary{grid-column:2;grid-row:2}
+.mobile-shift-form .shift-order-actions>button:not(.primary){grid-column:1;grid-row:2;color:#191f28}
+.mobile-shift-form .shift-order-actions>button{padding-inline:.4rem;font-size:clamp(.72rem,3.55vw,.84rem);white-space:normal;min-height:48px}
+.mobile-shift-form .shift-order-actions>p{grid-column:1/-1}
+.mobile-shift-shell :is(.shift-create,.shift-order-actions .primary),dialog[data-ui=shift] .ops-dialog-footer .primary{background:#cf203e;border-color:#cf203e}
+dialog[data-ui=shift]{width:min(100%,36rem);margin:auto auto 0;border-radius:21px 21px 0 0;border-bottom:0}
+dialog[data-ui=shift] .ops-dialog-head{position:relative;padding-top:22px}
+dialog[data-ui=shift] .ops-dialog-head::before{content:"";position:absolute;top:7px;left:calc(50% - 17px);width:34px;height:4px;border-radius:4px;background:#d3d8e0}
+dialog[data-ui=shift] .ops-dialog-footer{padding-bottom:calc(10px + env(safe-area-inset-bottom,0px));gap:7px}
+dialog[data-ui=shift] .ops-dialog-footer button{font-size:clamp(.73rem,3.55vw,.86rem);min-height:46px;padding-inline:.6rem;white-space:normal}
+dialog[data-ui=shift] .ops-dialog-footer .primary{width:auto;flex:1}
+.shift-review-lines{padding:0;margin:.15rem 0 .75rem;list-style:none;border-top:1px solid #e9edf1}
+.shift-review-lines li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:.52rem 0;border-bottom:1px solid #e9edf1}
+.shift-review-lines strong{white-space:nowrap}
+.shift-review-note{font-size:.84rem;margin:.5rem 0}
+
+.mobile-shift-shell #notice:not(:empty){border-radius:11px;padding:.55rem .7rem;color:#08705b;background:#def6eb}
+.mobile-shift-form .shift-catalog-head .mobile-shift-search{display:block;position:static}
+html:has(meta[name="wokker-portal"][content="orders"]) .mobile-shift-shell .top .brand .brand-initial{display:none}
+.mobile-shift-shell>header{background:#f4f6fa;border-bottom:0}
+.mobile-shift-form .shift-quantity input:focus-visible{outline:2px solid #ad1432;outline-offset:1px}

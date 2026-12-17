@@ -1,4 +1,5 @@
 """Synthetic only: PostgreSQL row-lock privilege proof, not installable production DDL."""
+import asyncio
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -185,8 +186,27 @@ def test_restricted_lock_facade_fences_attempt_and_cannot_modify_personnel_or_se
             admit(c)
             assert token_for(c,generation=1) is None and token_for(c,uid=8) is None
             assert token_for(c,session="other") is None and token_for(c,ev=12) is None
-            if token_for(c)!=fixture_token:
+            released=token_for(c)
+            if released!=fixture_token:
                 pytest.fail("trusted admission did not return the one selected registration")
+        from utils.wokker_notification_private_pipe import Handoff,bind_private_pipe
+        with tx() as c:
+            # A separate DB connection verifies the network boundary committed
+            # and released admission locks before the child gets its one frame.
+            c.execute(sql.SQL("SELECT state FROM {}.wokker_notification_deliveries WHERE outbox_id=11 FOR UPDATE NOWAIT").format(schema))
+            assert c.fetchone()==("sending",)
+        child=Path(__file__).with_name("wokker_notification_fake_pipe_child.py").resolve()
+        pipe=bind_private_pipe(child)
+        result=asyncio.run(pipe(released))
+        del released
+        with tx() as c:
+            c.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(schema))
+            # Synthetic fixture only: child ACK stands in for a fake provider.
+            if result is not Handoff.CHILD_ACK:
+                assert durable.finish(c,lease,durable.ProviderOutcome.UNCERTAIN)=="uncertain"
+                pytest.fail("synthetic private pipe did not acknowledge")
+            assert durable.finish(c,lease,durable.ProviderOutcome.ACCEPTED)=="accepted"
+
         with tx() as c:
             c.execute(sql.SQL("UPDATE {}.devices SET consent=false WHERE session_key='synthetic'").format(schema))
         with tx() as c:

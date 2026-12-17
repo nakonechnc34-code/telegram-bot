@@ -10,6 +10,7 @@ on:
       - 'docs/sql/wokker-*push*.sql'
       - 'docs/sql/wokker-notification-outbox-draft.sql'
       - '.github/workflows/native-work-notifications-postgres.yml'
+      - 'scripts/rehearse_notification_migrations_ci.sh'
 permissions:
   contents: read
 jobs:
@@ -36,3 +37,8 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt pytest
       - run: python -m pytest tests/test_wokker_work_notifications*.py tests/test_wokker_notification_contract.py -q
+
+      - name: Rehearse notification migrations and restore
+        env:
+          POSTGRES_SERVICE_ID: ${{ job.services.postgres.id }}
+        run: bash scripts/rehearse_notification_migrations_ci.sh "$POSTGRES_SERVICE_ID"

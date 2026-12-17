@@ -83,6 +83,7 @@ public final class MainActivity extends Activity {
     private PortalDock homeDock;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final NativeHttp api=new NativeHttp();
+    private final HolidayVitrine vitrine=new HolidayVitrine(this,api);
     private final PilotFilters.Selection[] periods={new PilotFilters.Selection(),new PilotFilters.Selection(),new PilotFilters.Selection()};
     private final Set<String> selected=new LinkedHashSet<>();
     private final Map<String,String> restaurantNames=new LinkedHashMap<>();
@@ -190,6 +191,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onPause(){
         suspended=true;
+        vitrine.pause();
         dismissWorkspaceSheet();
         if(medbooks!=null)medbooks.suspend();
         if(teamScreen!=null)teamScreen.clear();
@@ -206,6 +208,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         boolean fromBackground=suspended;
         suspended=false;
+        vitrine.resume();
         Runnable pending=pendingReply;
         pendingReply=null;
         if(token!=null&&SystemClock.elapsedRealtime()>=expireAt)active();
@@ -219,6 +222,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy(){
         disposed=true;
+        vitrine.close();
         ++revision;
         pendingReply=null;
         token=null;unverifiedTicket=null;
@@ -819,6 +823,7 @@ public final class MainActivity extends Activity {
         getWindow().setSoftInputMode(entry?WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE:
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED);
         if(checking){
+            vitrine.bind(null,false);
             homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
             // Keep one view from credential submission through the workspace reply.
             if(verifyingEntry==null){
@@ -830,18 +835,20 @@ public final class MainActivity extends Activity {
         verifyingEntry=null;
         if(token==null){
             LoginScreen screen=new LoginScreen(this);
-            setContentView(restoreMode?screen.verification(false,status,this::restoreSession,this::logout):
-                screen.create(busy,status,this::signIn));
+            View loginView=restoreMode?screen.verification(false,status,this::restoreSession,this::logout):
+                screen.create(busy,status,this::signIn);
+            setContentView(loginView);vitrine.bind(restoreMode?null:loginView,true);
             return;
         }
         if((weekScreen!=null&&weekPermit)||(ordersScreen!=null&&ordersPermit)||(medbooks!=null&&medbooksPermit)
-                ||(teamScreen!=null&&teamPermit)||(controlScreen!=null&&controlPermit))return;
+                ||(teamScreen!=null&&teamPermit)||(controlScreen!=null&&controlPermit)){vitrine.bind(null,false);return;}
         if(!sales||!grant){
             salesFrame=null;salesDock=null;salesScrollView=null;
             salesTransitionPending=false;salesContentStarted=0;
             mixMotion.reset();planMotion.reset();ratingMotion.reset();
             renderPortal();return;
         }
+        vitrine.bind(null,false);
         homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
         // A short overview must keep its intrinsic height. A second, full-height
         // measure stretches the equal-height KPI children into the unused space.
@@ -897,7 +904,7 @@ public final class MainActivity extends Activity {
         body.setFocusableInTouchMode(true);body.requestFocus();
         if(busy){
             homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
-            design.locked(body);setContentView(scroll);return;
+            design.locked(body);setContentView(scroll);vitrine.bind(null,false);return;
         }
         boolean directory=WokkerHome.has(homePermit,"directory");
         if(!directory&&homeTab==1)homeTab=0;
@@ -978,6 +985,7 @@ public final class MainActivity extends Activity {
             homeFrame.removeViewAt(0);homeFrame.addView(scroll,0,new FrameLayout.LayoutParams(-1,-1));
             homeDock.setActive(index);padHome();
         }
+        vitrine.bind(homeTab==0?scroll:null,false);
         if(savedScroll>0)scroll.post(()->{if(homeContent==scroll)scroll.scrollTo(0,savedScroll);});
     }
     private void padHome(){

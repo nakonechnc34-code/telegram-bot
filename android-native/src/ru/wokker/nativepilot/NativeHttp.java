@@ -79,5 +79,21 @@ final class NativeHttp {
             }
         }finally{conn.disconnect();}
     }
+    String readVitrine() throws IOException {
+        HttpURLConnection conn=(HttpURLConnection)origin.resolve("/api/portal/mobile/vitrine").toURL().openConnection();
+        try {
+            conn.setInstanceFollowRedirects(false); conn.setUseCaches(false);
+            conn.setConnectTimeout(2200); conn.setReadTimeout(2200);
+            conn.setRequestProperty("Accept","application/json");conn.setRequestProperty("Cache-Control","no-store");
+            if(conn.getResponseCode()!=200 || conn.getContentType()==null ||
+                !conn.getContentType().split(";",2)[0].trim().equalsIgnoreCase("application/json"))
+                throw new IOException("Vitrine unavailable");
+            try(InputStream input=conn.getInputStream(); ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                byte[] chunk=new byte[512];
+                for(int n;(n=input.read(chunk))!=-1;){ if(out.size()+n>4096)throw new IOException("Vitrine response too large");out.write(chunk,0,n); }
+                return out.toString("UTF-8");
+            }
+        }finally{conn.disconnect();}
+    }
     static boolean validToken(String s){return s!=null && s.matches("wn1\\.[0-9]{10}\\.[A-Za-z0-9_-]{43}");}
 }

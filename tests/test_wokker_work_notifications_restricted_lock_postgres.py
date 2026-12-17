@@ -160,10 +160,9 @@ def test_restricted_lock_facade_fences_attempt_and_cannot_modify_personnel_or_se
             c.execute(sql.SQL("INSERT INTO {}.sessions VALUES ('second',7)").format(schema))
             c.execute(sql.SQL("INSERT INTO {}.devices VALUES ('second',true,now()+interval '1 hour',NULL)").format(schema))
         lease=durable.Lease(11,7,2)
-        with tx() as c:
-            assume(c,trusted)
+
+        def admit(c):
             c.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(schema))
-            assert token_for(c) is None  # No work-provider boundary yet.
             assert call(c)
             with c.connection.cursor(cursor_factory=RealDictCursor) as policy:
                 policy.execute("SELECT user_id,position,restaurant_key,is_super_admin FROM staff_projection WHERE user_id=7")
@@ -171,11 +170,19 @@ def test_restricted_lock_facade_fences_attempt_and_cannot_modify_personnel_or_se
                 access=canonical.load_scope(policy,event,policy.fetchone())
                 assert access and eligible(event,access)
             assert durable.authorize_send(c,lease,live_authorized=True)
+
+        with tx() as c:
+            assume(c,trusted)
+            assert token_for(c) is None  # No work-provider boundary yet.
+            c.execute("SAVEPOINT ambiguous")
+            admit(c)
             assert token_for(c) is None  # Two opted-in registrations are ambiguous.
+            c.execute("ROLLBACK TO SAVEPOINT ambiguous")
         with tx() as c:
             c.execute(sql.SQL("UPDATE {}.devices SET consent=false WHERE session_key='second'").format(schema))
         with tx() as c:
             assume(c,trusted)
+            admit(c)
             assert token_for(c,generation=1) is None and token_for(c,uid=8) is None
             assert token_for(c,session="other") is None and token_for(c,ev=12) is None
             if token_for(c)!=fixture_token:
@@ -185,6 +192,8 @@ def test_restricted_lock_facade_fences_attempt_and_cannot_modify_personnel_or_se
         with tx() as c:
             assume(c,actor)
             assert call(c) is False
+            assume(c,trusted)
+            assert token_for(c) is None
     finally:
         with tx() as c:
             c.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE; DROP ROLE IF EXISTS {}; DROP ROLE IF EXISTS {}; DROP ROLE IF EXISTS {}").format(

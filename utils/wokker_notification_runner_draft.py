@@ -25,7 +25,9 @@ def _fixture_connection(schema):
                 cur.execute("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname=%s)",(schema,))
                 if not cur.fetchone()[0]:
                     raise RuntimeError("dry_run_requires_disposable_schema")
-                cur.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(schema)))
+                # Some draft SQL fixtures explicitly COMMIT. Preserve the path
+                # across those transactions, and always close the connection.
+                cur.execute(sql.SQL("SET search_path TO {}, pg_catalog").format(sql.Identifier(schema)))
             yield db
     finally:
         db.close()

@@ -487,6 +487,30 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         shell('input','tap',str((a+c)//2),str((b+d)//2))
         time.sleep(.35)
 
+    def tap_sales_content(label):
+        # The Sales dock floats above the scroll view. UIAutomator still reports
+        # obscured nodes, so use a real gesture above the dock before tapping.
+        for _ in range(5):
+            visible = nodes()
+            dock_top = min(bounds(n)[1] for n in visible
+                           if n.get('text') in ('Сводка', 'Ещё')) - 28
+            scroll = next(n for n in visible if n.get('class') == 'android.widget.ScrollView')
+            left, top, right, bottom = bounds(scroll)
+            matching = next((n for n in visible if label in
+                             (n.get('text'), n.get('content-desc'))), None)
+            if matching is not None:
+                a, b, c, d = bounds(matching)
+                x, y = (a+c)//2, (b+d)//2
+                if top+5 <= y < min(dock_top, bottom):
+                    shell('input','tap',str(x),str(y))
+                    time.sleep(.35)
+                    return
+            x = str((left+right)//2)
+            safe = min(dock_top, bottom) - 16
+            assert safe > top + 60, (label, top, dock_top)
+            shell('input','swipe',x,str(safe),x,str(max(top+45,safe-140)),'350')
+        raise AssertionError(('Sales control never became tappable above the dock', label))
+
     shell('settings','put','system','screen_off_timeout','600000')
     real = os.getenv('NATIVE_CI_POSTGRES') == '1'
 
@@ -1462,16 +1486,16 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         snapshot('android-320-today-kpis')
         assert title.get('clickable') == 'false', title.attrib
         before_checks = check_reads()
-        snapshot('android-320-reference-channels'); tap('Показать чеки по каналам'); lookup('Касса'); lookup('20 шт.'); lookup('100%')
+        snapshot('android-320-reference-channels'); tap_sales_content('Показать чеки по каналам'); lookup('Касса'); lookup('20 шт.'); lookup('100%')
         assert check_reads() == before_checks, 'Switching to known counts caused a full report request'
-        tap('Касса'); lookup('Касса по ресторанам')
+        tap_sales_content('Касса'); lookup('Касса по ресторанам')
         tap('Сравнить товарооборот канала'); lookup('Касса по ресторанам')
         tap('Сравнить чеки канала'); lookup('Касса по ресторанам'); lookup('Ресторан'); snapshot('android-320-channel'); tap('Закрыть')
         tap('Ещё'); lookup('Аккаунт'); tap('Сводка'); tap('Вчера'); amount(62000)
         shell('input','swipe','150','560','150','250','350')
         before_checks = check_reads()
-        tap('Показать товарооборот по каналам')
-        tap('Показать чеки по каналам')
+        tap_sales_content('Показать товарооборот по каналам')
+        tap_sales_content('Показать чеки по каналам')
         lookup('Нет данных о числе чеков по каналам.', scroll_login=True)
         lookup('20 шт.', scroll_login=True)
         assert not any(n.get('text') == '0 шт.' for n in nodes()), 'Missing channel counts became zero'

@@ -8,7 +8,7 @@ It does not create accounts, extend native pilot access, admit secret guests or
 terminated users, or alter rights elsewhere. There is no wildcard allowlist.
 
 The native Android and update service switches, exact version/digest pin,
-private artifact, and two-concurrent-read, 2 MiB limits still apply. Under
+private artifact, and two-concurrent-read, 4 MiB limits apply. Under
 load, the two occupied slots cause an authenticated request to get 503; retry
 manually later. No automatic broad retries were added. The switch is reversible;
 remove it to return to the named update allowlist. Roll back the audience

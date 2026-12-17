@@ -50,7 +50,7 @@ INSERT INTO rehearsal_migrations VALUES (:'name',:'sum');
 \echo applied
 \endif
 SQL
-    } | sql "$db" -1 -q -v "name=$name" -v "sum=$sum"
+    } | sql "$db" -1 -f - -q -v "name=$name" -v "sum=$sum"
   done
 }
 apply "$source_db" > "$stage/first"

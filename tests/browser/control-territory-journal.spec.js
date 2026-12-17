@@ -13,6 +13,9 @@ for(const width of [390,320])test('Territorial manager sees the authorized Journ
  const active={...done,id:'18',title:'Проверка открытия',score:null,completed_at:null};
  await page.clock.setFixedTime(new Date('2026-12-14T09:00:00Z'));
  await page.setViewportSize({width,height:width===320?720:844});
+ if(width===320)await page.addInitScript(()=>document.addEventListener('DOMContentLoaded',()=>{
+   document.documentElement.style.fontSize='150%';
+ },{once:true}));
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','unrelated-legacy-fixture'));
  await page.route('http://control.test/**',async route=>{
    const request=route.request(),p=new URL(request.url()).pathname;
@@ -55,6 +58,10 @@ for(const width of [390,320])test('Territorial manager sees the authorized Journ
  await expect(page.locator('input[type=password]')).toHaveCount(0);
  await expect(page.locator('.overview-trend').getByText(/Другая территория/).first()).toBeVisible();
  await expect(page.getByRole('button',{name:'Начать проверку'})).toHaveCount(0);
+ await expect(page.getByRole('img',{name:/Средняя оценка: 92/})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Все аудиты',exact:true})).toBeVisible();
+ await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width);
+
  const folder=path.join(__dirname,'control-visual-review',info.project.name||'default');
  fs.mkdirSync(folder,{recursive:true});
  await page.screenshot({path:folder+'/control-tu-overview-'+width+'.png'});
@@ -63,11 +70,11 @@ for(const width of [390,320])test('Territorial manager sees the authorized Journ
  await page.getByRole('button',{name:/Проверка смены/}).click();
  await expect(page.locator('#view h1')).toHaveText('Итоговый отчёт');
  await expect(page.getByText('Готовность ресторана')).toBeVisible();
+ await expect(page.locator('.readonly-report-hero')).toHaveCSS('background-color','rgb(32, 37, 50)');
  await expect(page.getByText(/Автор|Доказательства/)).toHaveCount(0);
  await expect(page.getByRole('button',{name:/PDF/})).toHaveCount(0);
  await page.screenshot({path:folder+'/control-tu-report-'+width+'.png'});
- await page.getByRole('button',{name:'Задачи',exact:true}).click();
- await expect(page.getByText('В этом режиме доступны только проверки и итоги.')).toBeVisible();
+ await expect(page.getByRole('button',{name:'Задачи',exact:true})).toHaveCount(0);
  await page.getByRole('button',{name:'Профиль',exact:true}).click();
  await expect(page.locator('#view').getByRole('link',{name:'На портал'})).toBeVisible();
  await page.getByRole('link',{name:'На портал'}).click();

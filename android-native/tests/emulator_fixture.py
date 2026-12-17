@@ -50,6 +50,8 @@ class Fixture(BaseHTTPRequestHandler):
     layout_role = False
     layout_gate = Event()
     layout_reads = 0
+    layout_control_pages = False
+    layout_control_offsets = []
 
     def send(self, code, payload):
         data = json.dumps(payload, ensure_ascii=False).encode()
@@ -96,6 +98,26 @@ class Fixture(BaseHTTPRequestHandler):
                 'modules': ['sales','orders'] if server.orders_enabled else ['sales'], 'home': {
                 'tiles': ['orders','control','schedule','standards','team','admin'], 'preview_tiles':['time','academy'],
                 'directory': True, 'news': True, 'position': 'HR'}})
+        elif command in ('control/registry','control/report') and server.layout_role:
+            now=datetime.datetime.now(ZoneInfo('Europe/Moscow'))
+            checks=[{'id':str(i),'restaurant':'Точка '+site,'title':title,'score':score,
+                     'completed_at':(now-datetime.timedelta(days=ago)).isoformat()}
+                    for i,(site,title,score,ago) in enumerate((
+                        ('А','Контроль открытия',94,1),('Б','Соблюдение стандартов',88,2),
+                        ('В','Чистота и хранение',76,10),('Б','Без оценки',None,12)),1)]
+            if command=='control/registry':
+                offset=payload.get('offset')
+                assert payload=={'offset':offset} and offset in (0,50),payload
+                server.layout_control_offsets.append(offset)
+                if server.layout_control_pages:
+                    checks.extend(dict(checks[0],id=str(n),title=f'Архивная проверка {n}',
+                                       completed_at=(now-datetime.timedelta(days=40)).isoformat())
+                                  for n in range(5,52))
+                self.send(200,{'checks':checks[offset:offset+50],'more':len(checks)>offset+50})
+            else:
+                assert payload=={'id':'1'},payload
+                self.send(200,{'check':checks[0],'sections':[
+                    {'title':'Готовность ресторана','earned':47,'possible':50,'passed':9,'failed':1,'score':94}]})
         elif server.territorial_design and command == 'orders/owner_queue':
             assert payload == {'offset':0}, payload
             self.send(200, {'data':{'orders':[
@@ -343,17 +365,22 @@ class Fixture(BaseHTTPRequestHandler):
             type(self).many_restaurants = True
             self.send(200, {'ready': True})
             return
-        if path in ('/__fixture_layout_on','/__fixture_layout_off','/__fixture_layout_release','/__fixture_layout_state'):
+        if path in ('/__fixture_layout_on','/__fixture_layout_off','/__fixture_layout_release',
+                    '/__fixture_layout_state','/__fixture_layout_control_pages'):
             mode=path.removeprefix('/__fixture_layout_')
             if mode=='on':
                 type(self).layout_role=True
                 type(self).layout_reads=0
+                type(self).layout_control_pages=False
+                type(self).layout_control_offsets=[]
                 type(self).layout_gate.clear()
             elif mode=='off':
                 type(self).layout_role=False
                 type(self).layout_gate.set()
             elif mode=='release':type(self).layout_gate.set()
-            self.send(200,{'ready':True,'reads':type(self).layout_reads})
+            elif mode=='control_pages':type(self).layout_control_pages=True
+            self.send(200,{'ready':True,'reads':type(self).layout_reads,
+                           'control_offsets':type(self).layout_control_offsets})
             return
         if path == '/__fixture_orders':
             type(self).orders_enabled=True
@@ -490,6 +517,43 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             tap('Главная');lookup('Сегодня к 15:20 МСК')
             assert state('state')['reads']==after_workspace['reads'], state('state')
             print(f'PASS: Home overview {width}: cold tap joined one read; returning reverified grants; portal tabs reused it')
+            a,b,c,d=bounds(lookup('Wokker Control',scroll_login=True))
+            started=time.monotonic()
+            shell('input','tap',str((a+c)//2),str((b+d)//2))
+            lookup('Средняя оценка: 86,0%')
+            elapsed_ms=round((time.monotonic()-started)*1000)
+            lookup('Обзор')
+            assert state('state')['control_offsets']==[0], state('state')
+            print(f'PASS: Control {width}: tap to visible results {elapsed_ms} ms including ADB/UIAutomator; one loopback registry request')
+            assert not any(n.get('text') in ('На портал','Начать проверку','Скачать PDF','Задачи') for n in nodes())
+            snapshot(f'android-{width}-journal-overview')
+            tap('+  Фильтры');tap('7 дней');lookup('Средняя оценка: 91,0%')
+            tap('Аудиты');lookup('Контроль открытия')
+            snapshot(f'android-{width}-journal-audits')
+            tap('Контроль открытия');lookup('Итоговый отчёт');lookup('Баллы: 47 / 50')
+            snapshot(f'android-{width}-journal-report')
+            tap('К отчётам',scroll_login=True);lookup('Контроль открытия')
+            tap('Профиль');lookup('На портал')
+            snapshot(f'android-{width}-journal-profile')
+            tap('На портал');lookup('Разделы')
+            print(f'PASS: Control {width}: completed-only journal, unscored row, 30/7-day filters, audit, profile and portal')
+            if width==320:
+                state('control_pages')
+                tap('Wokker Control',scroll_login=True)
+                lookup('Обзор по последним 50 проверкам. Остальные в «Аудитах».')
+                lookup('Средняя оценка: 86,0%')
+                tap('Аудиты');lookup('Контроль открытия')
+                # A legitimate 50-row first page; fling within content, above the fixed dock.
+                scroller=next(n for n in nodes() if n.get('class')=='android.widget.ScrollView')
+                l,t,r,b=bounds(scroller);x=str((l+r)//2)
+                for _ in range(8):
+                    shell('input','swipe',x,str(b-30),x,str(t+30),'120')
+                    time.sleep(.28)
+                tap('Следующие',scroll_login=True);lookup('Архивная проверка 51')
+                tap('Предыдущие');lookup('Контроль открытия')
+                assert state('state')['control_offsets'][-4:]==[0,0,50,0],state('state')
+                tap('Профиль');tap('На портал');lookup('Разделы')
+                print('PASS: Control 320/150%: partial overview, 51 audits, next/previous and portal')
             sign_out()
         finally:state('off')
 
@@ -1483,14 +1547,14 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
                        for n in nodes() for key in ('text','content-desc'))
         tap('Главная'); home_visible()
         tap('Wokker Control',scroll_login=True); lookup('Профиль')
-        # Both supported clients: the compact layout opens the journal first,
-        # the tabbed layout opens Overview with the same list under Audits.
-        if any(n.get(key)=='Аудиты' for n in nodes() for key in ('text','content-desc')):
-            tap('Аудиты'); lookup('Тестовое качество',scroll_login=True)
-            tap('Профиль'); tap('На портал')
-        else:
-            lookup('Тестовое качество',scroll_login=True)
-            shell('input','keyevent','4')
+        lookup('Обзор'); lookup('Результаты')
+        tap('Аудиты'); lookup('Тестовое качество',scroll_login=True)
+        lookup('Проверка другой территории',scroll_login=True); tap('Проверка другой территории')
+        lookup('Итоговый отчёт'); lookup('Баллы: 0 / 0')
+        assert not any(n.get(key) in ('Скрытый гостевой аудит','Непубличный ответ','Скачать PDF','Начать проверку',
+                                    'Рабочий пароль','На портал','Задачи','Демо владелец','Проверяющий')
+                       for n in nodes() for key in ('text','content-desc'))
+        tap('Профиль'); lookup('Территориальный управляющий'); tap('На портал')
         home_visible(); sign_out()
         print('PASS: TU single session, assigned Orders + Team and Control')
         sign_in('dem02')
@@ -1514,13 +1578,16 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         assert not any(n.get(key) in ('Демо владелец','Админ-панель','Медкнижка')
                        for n in nodes() for key in ('text','content-desc'))
         tap('На главную'); lookup('Sales')
-        tap('Wokker Control',scroll_login=True); lookup('Журнал смены'); lookup('Проведённые проверки')
-        lookup('Тестовое качество'); lookup('80,0%'); lookup('15.12.2026'); tap('Открыть итог'); lookup('Итог проверки')
+        tap('Wokker Control',scroll_login=True); lookup('Обзор'); lookup('Результаты')
+        tap('Аудиты'); lookup('Тестовое качество'); lookup('80,0%'); lookup('15.12.2026')
+        tap('Тестовое качество'); lookup('Итоговый отчёт')
         lookup('Баллы: 0 / 0')
-        assert not any(n.get('text') in ('Скрытый гостевой аудит','Непубличный ответ','Скачать PDF')
-                       for n in nodes())
-        shell('input','keyevent','4'); lookup('Проведённые проверки')
-        tap('Профиль'); lookup('Выйти из Wokker'); tap('Главная'); home_visible(); sign_out()
+        assert not any(n.get(key) in ('Скрытый гостевой аудит','Непубличный ответ','Скачать PDF','Начать проверку',
+                                    'Рабочий пароль','На портал','Задачи')
+                       for n in nodes() for key in ('text','content-desc'))
+        shell('input','keyevent','4'); lookup('Тестовое качество')
+        tap('Профиль'); lookup('На портал'); tap('Профиль Wokker',scroll_login=True)
+        lookup('Выйти из Wokker'); tap('Главная'); lookup('Разделы'); sign_out()
         print('PASS: owner login with native Orders, Team and Control, plus scoped directory')
         print('PASS: native owner Control, redacted completed report from PostgreSQL, back and Profile')
         sign_in('dem04'); tap('Заказы'); lookup('Пока нет заказов'); tap('Создать заказ')

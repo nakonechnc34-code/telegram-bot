@@ -59,7 +59,7 @@ def add_months(dt, months):
     return dt.replace(year=y, month=m, day=day)
 
 
-def entry_status(date_str, validity_months):
+def entry_status(date_str, validity_months, *, as_of=None):
     if not date_str:
         return "missing"
     d = parse_date_ddmmYYYY(date_str)
@@ -71,7 +71,7 @@ def entry_status(date_str, validity_months):
         exp = add_months(d, validity_months)
     except (ValueError, OverflowError):
         return "invalid_date"
-    today = datetime.datetime.utcnow().date()
+    today = as_of if as_of is not None else datetime.datetime.now(datetime.timezone.utc).date()
     if exp < today:
         return "expired"
     if (exp - today).days <= 30:
@@ -111,9 +111,9 @@ def _mb_items(medbook, doctors, tests, vaccines, citizenship_id=None):
     return items
 
 
-def medbook_issue_reasons(medbook, doctors, tests, vaccines, citizenship_id=None):
+def medbook_issue_reasons(medbook, doctors, tests, vaccines, citizenship_id=None, *, as_of=None):
     """Independent reason flags; a record can have several problems."""
-    found = {entry_status(date_str, validity) for date_str, validity in _mb_items(medbook, doctors, tests, vaccines, citizenship_id)}
+    found = {entry_status(date_str, validity, as_of=as_of) for date_str, validity in _mb_items(medbook, doctors, tests, vaccines, citizenship_id)}
     return [reason for reason in ("missing", "expired", "invalid_date") if reason in found]
 
 
@@ -157,6 +157,7 @@ def stage_medbook_expiry_batch(after_user_id=0, limit=100):
     from routes.portal_access import role_for
     from utils.portal_policy import Role
     staged = 0
+    as_of = datetime.datetime.now(datetime.timezone.utc).date()
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         doctors, tests, vaccines = _read_medbook_refs(cur)
         cur.execute(
@@ -170,7 +171,7 @@ def stage_medbook_expiry_batch(after_user_id=0, limit=100):
             if role_for(row["position"]) == Role.GUEST:
                 continue
             expired = "expired" in medbook_issue_reasons(
-                row["medbook"] or {}, doctors, tests, vaccines, row["citizenship_id"])
+                row["medbook"] or {}, doctors, tests, vaccines, row["citizenship_id"], as_of=as_of)
             ref = hmac.new(bytes.fromhex(secret), f"medbook:{row['user_id']}".encode(),
                            hashlib.sha256).hexdigest()
             staged += observe_medbook_expiry(cur, ref, expired, row['user_id']) is not None

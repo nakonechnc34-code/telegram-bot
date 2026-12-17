@@ -24,6 +24,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -44,6 +45,9 @@ public final class MainActivity extends Activity {
         2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
     private final ThreadPoolExecutor homeReads=new ThreadPoolExecutor(
         2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
+    // A visible Sales screen can join this read. Optional news/directory reads must not evict it.
+    private final ThreadPoolExecutor homeOverviewReads=new ThreadPoolExecutor(
+        2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1));
     private static final long DIRECTORY_WARM_GAP_MS=30_000;
     // Only exact reports from the verified session can be shown, never another filter.
     private static final long REPORT_DISPLAY_MAX_AGE_MS=300_000;
@@ -232,7 +236,7 @@ public final class MainActivity extends Activity {
         resetReadScope();
         queue.shutdownNow();
         reportReads.shutdownNow();
-        directoryReads.shutdownNow();ratingWarmReads.shutdownNow();homeReads.shutdownNow();
+        directoryReads.shutdownNow();ratingWarmReads.shutdownNow();homeReads.shutdownNow();homeOverviewReads.shutdownNow();
         super.onDestroy();
     }
     private void dismissPopup(){
@@ -287,7 +291,7 @@ public final class MainActivity extends Activity {
         pendingReply=()->{if(alive()&&denied==revision)reportFailure(error);};
     }
     private void resetReadScope(){
-        ++readsScope;reports.clear();directories.clear();reportReads.getQueue().clear();directoryReads.getQueue().clear();ratingWarmReads.getQueue().clear();
+        ++readsScope;reports.clear();directories.clear();reportReads.getQueue().clear();directoryReads.getQueue().clear();ratingWarmReads.getQueue().clear();homeOverviewReads.getQueue().clear();
         currentReportKey=null;warmingRatingKey=null;ratingWaitRevision=-1;directoryLoading=false;directoryRequestedTab=-1;restaurantNames.clear();
         warmingHomeOverview=null;homeOverviewWait=-1;homeOverviewFailed=false;
     }
@@ -526,14 +530,19 @@ public final class MainActivity extends Activity {
         if(cached!=null&&now-cached.at<REFRESH_MAX_AGE_MS)return;
         String session=token;long scope=readsScope;
         warmingHomeOverview=signature;homeOverviewFailed=false;
-        homeReads.execute(()->{
-            if(disposed||scope!=readsScope)return;
-            try{
-                JSONObject result=read(NativeHttp.Route.OVERVIEW,session,request);
-                if(result.has("success")&&!result.optBoolean("success"))throw new IllegalStateException();
-                main.post(()->completeHomeOverview(scope,session,day,signature,result,null));
-            }catch(Exception error){main.post(()->completeHomeOverview(scope,session,day,signature,null,error));}
-        });
+        try{
+            homeOverviewReads.execute(()->{
+                if(disposed||scope!=readsScope)return;
+                try{
+                    JSONObject result=read(NativeHttp.Route.OVERVIEW,session,request);
+                    if(result.has("success")&&!result.optBoolean("success"))throw new IllegalStateException();
+                    main.post(()->completeHomeOverview(scope,session,day,signature,result,null));
+                }catch(Exception error){main.post(()->completeHomeOverview(scope,session,day,signature,null,error));}
+            });
+        }catch(RejectedExecutionException error){
+            // Do not leave a phantom in-flight request after a rejected enqueue.
+            completeHomeOverview(scope,session,day,signature,null,error);
+        }
     }
     private void completeHomeOverview(long scope,String session,LocalDate day,String signature,JSONObject result,Exception error){
         if(!alive()||scope!=readsScope||!grant||!Objects.equals(session,token)||!signature.equals(warmingHomeOverview))return;

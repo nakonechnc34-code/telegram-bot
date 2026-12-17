@@ -7,6 +7,7 @@ from pathlib import Path
 
 from aiohttp import web
 
+from routes import mobile_week
 from routes.mobile_medbooks import capability as medbooks_capability, register_pwa_medbooks
 
 from routes.portal_access import role_for
@@ -24,7 +25,7 @@ from routes.timesheet import portal_timesheet_allowed
 from routes.portal_staff import PREFIX as STAFF_PATH, register_staff
 from utils.auth_helpers import academy_allowed
 from routes.portal_session import (
-    _portal_secret, get_portal_session_user, is_portal_host, is_mobile_portal_session,
+    _portal_secret, _request_db_key, get_portal_session_user, is_portal_host, is_mobile_portal_session,
     register_portal_session_routes,
 )
 from utils.portal_policy import ENTRY_ACTION, Role, Scope, action_scope
@@ -203,6 +204,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
                 extras["control_mobile"] = CONTROL_MOBILE_PORTAL_PATH
         if mobile:
             connected.pop("admin", None)
+            if primary and "staff" in connected and mobile_week.candidate(user):
+                connected["personal_week"] = "/api/portal/mobile/personal-week"
             if primary and medbooks_capability(user):
                 connected["medbooks"] = "/mobile/medbooks"
         return {
@@ -225,6 +228,14 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
             return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
         primary = primary_enabled(request)
         return web.json_response(workspace_payload(user, primary=primary, mobile=mobile), headers=_HEADERS)
+
+    async def personal_week(request):
+        if not primary_enabled(request) or not is_mobile_portal_session(request):
+            return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
+        user = await get_portal_session_user(request)
+        if user and not module_allowed(user, "staff"):
+            return web.json_response({"error": "forbidden"}, status=403, headers=_HEADERS)
+        return await mobile_week.serve(request, user, _request_db_key(request))
 
     async def workdesk_events(request):
         from db import _run
@@ -249,6 +260,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         app.router.add_get(path, mobile_asset)
     app.router.add_get("/api/portal/workspace", workspace, allow_head=False)
     app.router.add_get("/api/portal/mobile/workspace", workspace, allow_head=False)
+    app.router.add_get("/api/portal/mobile/personal-week/{week:current|next}", personal_week, allow_head=False)
     app.router.add_get("/api/portal/workdesk/events", workdesk_events, allow_head=False)
     register_portal_session_routes(app)
     register_pwa_medbooks(app, directory, primary_enabled)

@@ -247,3 +247,28 @@ a.tile .sales-preview.pending{background:
 @media(max-width:600px){
   #workspace .home-grid>a.tile[data-module=medbooks]{grid-column:1/-1;min-height:74px;align-content:center;padding-block:12px}
 }
+
+#workspace .home-grid .week-open{grid-column:1/-1;text-align:left;border:0;background:#fff}
+.personal-week{width:min(100%,480px);max-width:100%;height:100dvh;max-height:100%;margin:auto;
+  padding:max(16px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom));
+  background:#f4f5f8;color:#171c26;border:none;overscroll-behavior:contain}
+.personal-week::backdrop{background:#2429344d}
+.personal-week header,.personal-week .selector,.personal-week li{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.personal-week header{gap:16px}
+.personal-week h2,.personal-week h3{margin:0;font-size:1.26rem;letter-spacing:-.03em}
+.personal-week h3{padding:22px 4px 0}
+.personal-week p{color:#626b7a;font-size:.94rem;margin:10px 4px}
+.personal-week button{border:0;background:#fff;padding:6px 12px;color:#b11d35;
+  min-height:46px;border-radius:14px;font-weight:650;transition:background .16s}
+.personal-week .selector{margin-top:16px;border-radius:16px;background:#e6e9ef;padding:4px;gap:4px}
+.personal-week .selector button{flex:1;background:none;color:#535d70;font-size:.94rem;padding-inline:5px}
+.personal-week .selector [aria-pressed=true]{color:#171c26;background:white;box-shadow:0 2px 6px #131a3012}
+.personal-week ol{padding:5px;margin:17px 0;list-style:none;background:#fff;border-radius:20px}
+.personal-week li{padding:15px 11px;min-height:62px;justify-content:space-between;font-size:.95rem;
+  font-variant-numeric:tabular-nums;line-height:1.4;border-radius:15px}
+.personal-week li strong{white-space:pre-line;font-size:1rem}
+.personal-week li small{color:#626b7a;font-size:.88rem}
+.personal-week li[aria-current]{background:#ffedf1}
+.personal-week li[aria-current] span{font-weight:680;color:#b11d35}
+.personal-week .blank{display:block;padding:28px 4px 0;font-size:1.13rem}
+@media(prefers-reduced-motion:reduce){.personal-week button{transition:none}}

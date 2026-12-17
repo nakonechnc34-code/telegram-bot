@@ -472,3 +472,129 @@ def test_publication_is_explicit_scoped_and_idempotent(database):
     assert store.publish_day(3, "a", day, 2) == {"revision": 2, "published": True}
     assert query(database, "SELECT revision,shifts->0->>'end' FROM schedule_day_publications ORDER BY revision") == [
         (1, "1320"), (2, "1380")]
+
+@pytest.mark.parametrize("title,allowed", [
+    ("Холодный цех", True), ("Горячий цех", True), ("Управляющий смены", True),
+    ("Повар холодного цеха", True), ("Повар горячего цеха", True), ("Управляющий сменой", True),
+    ("Жарщик", False), ("Управляющий смены стажёр", False), ("CAE", False), ("Сотрудник", False),
+    ("Тайный гость", False), ("Аудитор", False), ("Территориальный управляющий", False),
+    ("HR", False), ("Руководитель проекта", False), ("Суперадмин", False),
+])
+def test_mobile_week_is_exact_and_publication_gated(monkeypatch, title, allowed):
+    from routes.mobile_week import candidate
+    account = {"position": title, "restaurant_key": "a"}
+    monkeypatch.delenv("WOKKER_SCHEDULE_PUBLICATION_START", raising=False)
+    assert not candidate(account)
+    monkeypatch.setenv("WOKKER_SCHEDULE_PUBLICATION_START", "2026-12-01")
+    assert candidate(account) is allowed
+    for bit in ("is_super_admin", "is_fired", "office_employee"):
+        assert not candidate({**account, bit: True})
+
+
+@pytest.mark.parametrize("title", ["Холодный цех", "Горячий цех", "Управляющий смены"])
+def test_mobile_week_clients_use_same_published_snapshot(database, monkeypatch, title):
+    import asyncio
+    import time
+    from datetime import timedelta
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from routes import mobile_week, portal_pilot, portal_session, wokker_native as native
+    from routes.portal_original import retire_pilot_documents
+    from utils import auth_helpers
+    from utils.wokker_native_token import issue, session_key
+
+    monkeypatch.setattr(mobile_week, "get_conn", database)
+    monkeypatch.setattr(auth_helpers, "get_conn", database)
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+    monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET", "ab" * 32)
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ENABLED", "1")
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ALL_STAFF", "1")
+    monkeypatch.setenv("WOKKER_SCHEDULE_PUBLICATION_START", "2026-12-10")
+    sunday = date(2026, 12, 13)
+    monkeypatch.setattr(mobile_week, "_today", lambda: sunday)
+    cookie = "m." + "a" * 43
+    token = issue(int(time.time()))
+    bearer = {"Host": "wokkeruser.ru", "Authorization": "Bearer " + token}
+    browser = {"Host": "wokkeruser.ru", "Cookie": portal_session.PORTAL_COOKIE_NAME + "=" + cookie}
+    mobile_key = portal_session._session_db_key(cookie, portal_session._portal_secret())
+    native_key = session_key(token, bytes.fromhex("ab" * 32), int(time.time()))
+
+    def change(sql, params=()):
+        with database() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+
+    change("""ALTER TABLE users ADD COLUMN login text DEFAULT 'emp01',
+                ADD COLUMN office_employee boolean DEFAULT FALSE;
+              CREATE TABLE web_sessions(token text PRIMARY KEY, user_id bigint, last_used_at timestamptz);
+              INSERT INTO web_sessions VALUES (%s,10,now()),(%s,10,now());
+              UPDATE positions SET name=%s WHERE id=2;
+              UPDATE users SET position=%s WHERE user_id=10;
+              INSERT INTO schedule_days(restaurant_key,work_date,revision,shifts) VALUES
+                ('a','2026-12-13',4,'[{"employee_id":10,"role_id":2,"start":711,"end":843}]')""",
+           (mobile_key, native_key, title, title))
+
+    async def scenario():
+        app = web.Application(middlewares=[retire_pilot_documents])
+        portal_pilot.register_portal_pilot(app)
+        native.register_wokker_native(app)
+        async with TestClient(TestServer(app)) as client:
+            async def get(prefix, headers, suffix="current", status=200):
+                response = await client.get(prefix + "/personal-week/" + suffix, headers=headers)
+                assert response.status == status
+                assert response.headers["Cache-Control"] == "no-store"
+                return await response.json()
+
+            pwa = "/api/portal/mobile"
+            channels = [(pwa, browser), (native.PREFIX, bearer)]
+            for prefix, headers in channels:
+                home = await (await client.get(prefix + "/workspace", headers=headers)).json()
+                assert "personal_week" in home.get("connected_modules", home.get("modules"))
+                assert all(d["shifts"] is None for d in (await get(prefix, headers))["days"])
+                for key in ("user_id", "restaurant_key", "role_id", "date"):
+                    await get(prefix, headers, "current?" + key + "=5", 400)
+                await get(prefix, bearer if prefix == pwa else browser, status=401)
+            change("""INSERT INTO schedule_day_publications(restaurant_key,work_date,revision,shifts) VALUES
+                ('a','2026-12-09',1,'[{"employee_id":10,"role_id":2,"start":1,"end":555}]'),
+                ('a','2026-12-10',1,'[]'),
+                ('a','2026-12-11',1,'[{"employee_id":10,"role_id":2,"start":580,"end":980}]'),
+                ('a','2026-12-11',2,'[]'),
+                ('b','2026-12-12',1,'[{"employee_id":10,"role_id":2,"start":1,"end":555}]'),
+                ('a','2026-12-13',1,'[{"employee_id":10,"role_id":2,"start":1,"end":555}]'),
+                ('a','2026-12-13',2,'[{"employee_id":5,"role_id":2,"start":1,"end":555},
+                                    {"employee_id":10,"role_id":1,"start":1,"end":555},
+                                    {"employee_id":10,"role_id":2,"start":600,"end":780,"rate":555},
+                                    {"employee_id":10,"role_id":2,"start":900,"end":1440}]'),
+                ('a','2026-12-14',1,'[{"employee_id":10,"role_id":2,"start":600,"end":1200}]')""")
+            for prefix, headers in channels:
+                rows = [None, None, None, [], [], None, [[600,780],[900,1440]]]
+                assert await get(prefix, headers) == {
+                    "today": sunday.isoformat(), "restaurant": "A",
+                    "days": [{"date": (MONDAY + timedelta(days=i)).isoformat(), "shifts": item}
+                             for i, item in enumerate(rows)]}
+                assert (await get(prefix, headers, "next"))["days"][0]["shifts"] == [[600,1200]]
+            monkeypatch.setattr(mobile_week, "_today", lambda: sunday + timedelta(days=1))
+            assert (await get(pwa, browser))["days"][0]["date"] == "2026-12-14"
+            change("UPDATE users SET restaurant_key='b' WHERE user_id=10")
+            assert (await get(native.PREFIX, bearer))["restaurant"] == "B"
+            assert all(d["shifts"] is None for d in (await get(pwa, browser))["days"])
+            for edit, undo in (
+                ("UPDATE users SET position='Жарщик' WHERE user_id=10",
+                 "UPDATE users SET position=(SELECT name FROM positions WHERE id=2) WHERE user_id=10"),
+                ("UPDATE positions SET is_archived=true WHERE id=2", "UPDATE positions SET is_archived=false WHERE id=2"),
+                ("INSERT INTO positions SELECT 9,' '||name,false FROM positions WHERE id=2", "DELETE FROM positions WHERE id=9"),
+                ("UPDATE restaurants SET force_status='temporary_closed'", "UPDATE restaurants SET force_status='open'"),
+                ("INSERT INTO control_guest_identity_history VALUES (10,'Test','abc01')", "DELETE FROM control_guest_identity_history"),
+            ):
+                change(edit)
+                for prefix, headers in channels:
+                    await get(prefix, headers, status=403)
+                change(undo)
+            monkeypatch.delenv("WOKKER_SCHEDULE_PUBLICATION_START")
+            await get(pwa, browser, status=404)
+            monkeypatch.setenv("WOKKER_SCHEDULE_PUBLICATION_START", "2026-12-10")
+            change("DELETE FROM web_sessions")
+            for prefix, headers in channels:
+                await get(prefix, headers, status=401)
+    asyncio.run(scenario())

@@ -25,6 +25,7 @@ final class NativeHttp {
         ORDERS_OWNER_QUEUE("POST","/orders/owner_queue"),
         ORDERS_SUBMIT("POST","/orders/submit"),
         TEAM("GET","/team"),
+        WEEK_CURRENT("GET","/personal-week/current"), WEEK_NEXT("GET","/personal-week/next"),
         CONTROL_LIST("POST","/control/registry"), CONTROL_REPORT("POST","/control/report"),
         MEDBOOKS_LIST("POST","/medbooks/list"), MEDBOOKS_GET("POST","/medbooks/get"), MEDBOOKS_DATE("POST","/medbooks/date");
         final String method, path;

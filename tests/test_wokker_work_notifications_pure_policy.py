@@ -49,3 +49,11 @@ def test_extracted_role_aliases_and_staff_orders_parity():
                 assert access["news"]==access["directory"]==expected_native
                 expected_queue=role if not fired and role in (Role.TERRITORY,Role.OWNER) else None
                 assert pure.queue_reader(row)==wokker_native_orders.queue_reader(row)==expected_queue
+
+
+def test_lazy_security_package_exports_keep_existing_identity():
+    from utils import hash_password, sanitize_html, verify_password
+    from utils import security
+    assert (hash_password, sanitize_html, verify_password) == (
+        security.hash_password, security.sanitize_html, security.verify_password
+    )

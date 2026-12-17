@@ -9,6 +9,7 @@ import re
 import time
 
 from aiohttp import web
+from psycopg2 import Error as DatabaseError
 from psycopg2.extras import RealDictCursor
 
 from db import _run, get_conn
@@ -21,6 +22,9 @@ from routes.portal_session import _staff_account, is_portal_host
 from routes.wokker_native_control import control_access, serve_control
 from routes.wokker_native_home import home_access, read_directory, read_news
 from routes.wokker_native_team import team_allowed, read_team
+from routes import wokker_native_push as release_push
+from routes import wokker_native_manual_news_pilot as manual_news_pilot
+from routes import wokker_work_notifications as work_push
 from routes.wokker_native_update import UPDATE_SLOTS, serve_update
 from routes.wokker_native_orders import manager_position, queue_reader, serve_order
 from utils.auth_helpers import _sync_delete_session, _sync_get_session_user, _sync_get_user
@@ -275,8 +279,106 @@ async def _update(request):
     return await serve_update(request, _HEADERS)
 
 
+async def _update_push(request):
+    if not is_portal_host(request):
+        return _json({"error": "update_unavailable"}, 404)
+    secret = _secret(request)
+    if secret is None:
+        return _json({"error": "update_unavailable"}, 404)
+    key = _request_key(request, secret)
+    if request.method == "DELETE":
+        if key is None:
+            return _json({"error": "unauthorized"}, 401)
+        pilots = _pilots("WOKKER_NATIVE_ANDROID_UPDATE_PUSH_LOGINS")
+        if os.getenv("WOKKER_NATIVE_ANDROID_UPDATE_PUSH_ENABLED") != "1" or not pilots:
+            # When the feature is parked, do not require a migrated database.
+            return _json({"error": "update_unavailable"}, 404)
+        if await _native_user(request, secret) is None:
+            return _json({"error": "unauthorized"}, 401)
+        try:
+            await _run(release_push.revoke, key)
+        except DatabaseError:
+            return _json({"error": "push_unavailable"}, 503)
+        return _json({"ok": True})
+
+    pilots = _pilots("WOKKER_NATIVE_ANDROID_UPDATE_PUSH_LOGINS")
+    allowed = _pilots("WOKKER_NATIVE_ANDROID_UPDATE_LOGINS")
+    all_staff = os.getenv("WOKKER_NATIVE_ANDROID_UPDATE_ALL_STAFF") == "1"
+    if (os.getenv("WOKKER_NATIVE_ANDROID_UPDATE_PUSH_ENABLED") != "1" or not pilots
+            or os.getenv("WOKKER_NATIVE_ANDROID_UPDATE_ENABLED") != "1"
+            or not (allowed or all_staff)):
+        return _json({"error": "update_unavailable"}, 404)
+    account = await _native_user(request, secret)
+    if key is None or account is None:
+        return _json({"error": "unauthorized"}, 401)
+    if account.get("login") not in pilots or (not all_staff and account.get("login") not in allowed):
+        return _json({"error": "forbidden"}, 403)
+    if request.method == "GET":
+        try:
+            active = await _run(release_push.active_registration, key, account["user_id"])
+        except DatabaseError:
+            return _json({"error": "push_unavailable"}, 503)
+        return _json({"ok": True}) if active else _json({"error": "push_not_registered"}, 403)
+    if request.content_type != "application/json" or not 0 < (request.content_length or 0) <= 4608:
+        return _json({"error": "invalid_json"}, 400)
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeError, RecursionError):
+        return _json({"error": "invalid_json"}, 400)
+    payload = release_push.registration(body)
+    if payload is None:
+        return _json({"error": "invalid_registration"}, 400)
+    # _request_key above authenticates and validates the exact bearer structure.
+    issued = int(request.headers["Authorization"].split(".")[1])
+    try:
+        saved = await _run(release_push.register, key, account["user_id"], issued + TTL_SECONDS, *payload)
+    except DatabaseError:
+        # Fail closed (e.g. intentionally unapplied optional schema); don't echo tokens.
+        return _json({"error": "push_unavailable"}, 503)
+    return _json({"ok": True}) if saved else _json({"error": "registration_conflict"}, 409)
+
+
+async def _work_push_status(request):
+    secret = _secret(request)
+    manual_scope = manual_news_pilot.scope_from_env()
+    if secret is None or (not work_push.enabled() and manual_scope is None):
+        return _json({"error": "work_push_unavailable"}, 404)
+    key = _request_key(request, secret)
+    account = await _native_user(request, secret)
+    if key is None or account is None:
+        return _json({"error": "unauthorized"}, 401)
+    manual_access = manual_news_pilot.can_open(manual_scope, account)
+    if not manual_access and not (work_push.enabled() and work_push.can_subscribe(account)):
+        return _json({"error": "forbidden"}, 403)
+    notice_id = None
+    if request.method == "POST":
+        if request.content_type != "application/json" or not 0 < (request.content_length or 0) <= 100:
+            return _json({"error": "invalid_notice"}, 400)
+        try:
+            body = await request.json()
+            raw = body.get("notice") if isinstance(body, dict) and set(body) == {"notice"} else None
+            if not isinstance(raw,str) or not re.fullmatch(r"[1-9][0-9]{0,18}",raw) or int(raw) > 9223372036854775807:
+                return _json({"error": "invalid_notice"}, 400)
+            notice_id = int(raw)
+        except (ValueError, UnicodeError, RecursionError):
+            return _json({"error": "invalid_notice"}, 400)
+    try:
+        if manual_access:
+            notice = await _run(manual_news_pilot.read_notice, manual_scope, key, account["user_id"], notice_id)
+        else:
+            notice = await _run(work_push.read_current, key, account["user_id"], notice_id)
+    except DatabaseError:
+        return _json({"error": "work_push_unavailable"}, 503)
+    return _json({"notice": notice})
+
+
 def register_wokker_native(app):
     app[UPDATE_SLOTS] = asyncio.Semaphore(2)
+    app.router.add_get(PREFIX+"/updates/push", _update_push, allow_head=False)
+    app.router.add_get(PREFIX+"/updates/push/work", _work_push_status, allow_head=False)
+    app.router.add_post(PREFIX+"/updates/push/work/open", _work_push_status)
+    app.router.add_post(PREFIX+"/updates/push", _update_push)
+    app.router.add_delete(PREFIX+"/updates/push", _update_push)
     app.router.add_get(PREFIX+"/updates/latest", _update, allow_head=False)
     app.router.add_get(PREFIX+r"/updates/apk/{version:[1-9][0-9]{0,9}}", _update, allow_head=False)
     app.router.add_post(PREFIX+"/login", login)

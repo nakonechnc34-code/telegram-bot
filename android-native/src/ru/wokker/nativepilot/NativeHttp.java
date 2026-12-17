@@ -14,6 +14,8 @@ final class NativeHttp {
     private static final int MAX_BYTES = 8 * 1024 * 1024;
 
     enum Route {
+        WORK_NOTICE("GET","/updates/push/work"), WORK_NOTICE_OPEN("POST","/updates/push/work/open"), PUSH_STATUS("GET","/updates/push"),
+        PUSH_REGISTER("POST","/updates/push"), PUSH_REVOKE("DELETE","/updates/push"),
         LOGIN("POST","/login"), WORKSPACE("GET","/workspace"), LOGOUT("POST","/logout"),
         HOME_NEWS("GET","/home/news"), HOME_DIRECTORY("GET","/home/restaurants"),
         RESTAURANTS("GET","/sales/restaurants"), OVERVIEW("POST","/sales/overview"),

@@ -7,9 +7,11 @@ import datetime
 import calendar
 import json
 import hashlib
+import hmac
 import os
 import re
 from utils.common import safe_int
+from utils.wokker_notification_contract import Kind, event_enabled, observe_medbook_expiry
 
 routes = web.RouteTableDef()
 
@@ -141,6 +143,39 @@ def _read_medbook_refs(cur):
     cur.execute("SELECT * FROM medbook_vaccines ORDER BY sort, id")
     vaccines = [dict(r) for r in cur.fetchall()]
     return doctors, tests, vaccines
+
+
+def stage_medbook_expiry_batch(after_user_id=0, limit=100):
+    """Offline worker entry point only; not called by web views or a scheduler."""
+    if not event_enabled(Kind.MEDBOOK_EXPIRED):
+        return {"processed": 0, "last_user_id": after_user_id, "staged": 0}
+    if type(after_user_id) is not int or after_user_id < 0 or type(limit) is not int or not 1 <= limit <= 250:
+        raise ValueError("Invalid bounded scan")
+    secret = os.getenv("WOKKER_NOTIFICATION_MEDBOOK_EPISODE_SECRET", "")
+    if not re.fullmatch(r"[a-fA-F0-9]{64}", secret):
+        raise RuntimeError("Medbook notification episode key is not configured")
+    from routes.portal_access import role_for
+    from utils.portal_policy import Role
+    staged = 0
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        doctors, tests, vaccines = _read_medbook_refs(cur)
+        cur.execute(
+            """SELECT user_id, position, medbook, citizenship_id
+               FROM users WHERE user_id > %s AND login IS NOT NULL
+               AND COALESCE(is_fired,FALSE)=FALSE
+               AND COALESCE(is_admin,FALSE)=FALSE AND COALESCE(is_super_admin,FALSE)=FALSE
+               ORDER BY user_id LIMIT %s""", (after_user_id, limit))
+        rows = cur.fetchall()
+        for row in rows:
+            if role_for(row["position"]) == Role.GUEST:
+                continue
+            expired = "expired" in medbook_issue_reasons(
+                row["medbook"] or {}, doctors, tests, vaccines, row["citizenship_id"])
+            ref = hmac.new(bytes.fromhex(secret), f"medbook:{row['user_id']}".encode(),
+                           hashlib.sha256).hexdigest()
+            staged += observe_medbook_expiry(cur, ref, expired, row['user_id']) is not None
+    return {"processed": len(rows), "last_user_id": rows[-1]["user_id"] if rows else after_user_id,
+            "staged": staged}
 
 
 def _sync_get_medbook_refs():

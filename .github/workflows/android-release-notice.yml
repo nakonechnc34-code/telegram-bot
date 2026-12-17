@@ -1,0 +1,17 @@
+name: Android release notice policy
+on:
+  pull_request:
+    paths:
+      - 'android-native/**'
+      - '.github/workflows/android-release-notice.yml'
+permissions:
+  contents: read
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          classes="$(mktemp -d)"
+          javac -encoding UTF-8 -d "$classes" android-native/src/ru/wokker/nativepilot/ReleaseNotice.java android-native/tests/ReleaseNoticeTest.java
+          java -cp "$classes" ru.wokker.nativepilot.ReleaseNoticeTest

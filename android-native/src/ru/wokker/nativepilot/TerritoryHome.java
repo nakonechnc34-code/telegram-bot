@@ -13,13 +13,15 @@ final class TerritoryHome {
     TerritoryHome(Context host){this.host=host;style=new WorkspaceStyle(host);}
     void draw(LinearLayout body,JSONObject permit,JSONObject news,JSONObject overview,
               boolean loading,boolean failed,boolean stale,Runnable sales,Runnable orders,
-              Runnable medbooks,Runnable team,Runnable control){
+              Runnable medbooks,Runnable team,Runnable control,Runnable update){
         LinearLayout brand=style.row();
         brand.addView(style.mark(R.drawable.wokker_login_mark,0),new LinearLayout.LayoutParams(style.dp(38),style.dp(38)));
         LinearLayout lockup=style.group();lockup.setPadding(style.dp(8),0,0,0);
         style.add(lockup,style.heading("Wokker",26),0);
         style.add(lockup,style.text("Корпоративная система сети ресторанов",12,SUB,520),3);
         style.weighted(brand,lockup);brand.setMinimumHeight(style.dp(46));style.add(body,brand,1);
+        if(update!=null)style.add(body,line(R.drawable.ws_download,"Доступно обновление Wokker",
+            "Проверить и скачать",RED,PINK,update),10);
         if(permit==null)style.add(body,style.text("Сервер пока не передал полный список разделов.",13,SUB,540),8);
         if(sales!=null){
             LinearLayout card=style.card(15);LinearLayout header=style.row();

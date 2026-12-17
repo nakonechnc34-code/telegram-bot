@@ -1,0 +1,50 @@
+plugins { id 'com.android.application' version '8.7.3' }
+def cfg = providers.gradleProperty('wokkerFirebasePublicConfig').orNull
+def code = providers.gradleProperty('wokkerAndroidVersionCode').orElse('1').get()
+def releaseName = providers.gradleProperty('wokkerAndroidVersionName').orElse('0.0.0-fcm-ci').get()
+if (!(code ==~ /[1-9][0-9]{0,9}/) || code.toLong() > 2100000000L ||
+    !(releaseName ==~ /[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.-]+)?/)) {
+    throw new GradleException('Both Wokker release version properties must be valid.')
+}
+android {
+    namespace 'ru.wokker.nativepilot'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'ru.wokker.nativepilot'
+        minSdk 26
+        targetSdk 34
+        versionCode code.toInteger()
+        versionName releaseName
+    }
+    sourceSets {
+        main {
+            java.srcDirs += '../src'
+            res.srcDirs += '../res'
+            assets.srcDir layout.buildDirectory.dir('wokker-public-fcm').get().asFile
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+}
+def configDir = layout.buildDirectory.dir('wokker-public-fcm')
+tasks.register('prepareWokkerFirebasePublicConfig') {
+    outputs.dir(configDir)
+    if (cfg != null) inputs.file(file(cfg))
+    doLast {
+        def dest = configDir.get().asFile
+        dest.mkdirs()
+        def out = new File(dest,'wokker-firebase.json')
+        if (cfg == null) { java.nio.file.Files.deleteIfExists(out.toPath()); return }
+        def data = new groovy.json.JsonSlurper().parse(file(cfg))
+        if (!(data instanceof Map) || data.keySet() != (['appId','projectId','senderId','publicApiKey'] as Set) ||
+            !data.values().every { it instanceof String && it ==~ /[A-Za-z0-9:_-]{2,160}/ }) {
+            throw new GradleException('Only the four public Android Firebase fields are accepted.')
+        }
+        out.text = groovy.json.JsonOutput.toJson(data)
+    }
+}
+tasks.named('preBuild').configure { dependsOn('prepareWokkerFirebasePublicConfig') }
+dependencies {
+    implementation 'com.google.firebase:firebase-messaging:24.1.0'
+    implementation 'com.google.android.gms:play-services-base:18.5.0'
+    implementation 'androidx.work:work-runtime:2.9.1'
+}

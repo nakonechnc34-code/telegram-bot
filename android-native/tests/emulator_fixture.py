@@ -24,6 +24,8 @@ class Fixture(BaseHTTPRequestHandler):
     token = None
     session_ttl = 43200
     workspace_mode = 200
+    work_notice_allowed = True
+    work_notice_calls = 0
     daily_case = 'normal'
     workspace_calls = 0
     login_calls = 0
@@ -61,6 +63,11 @@ class Fixture(BaseHTTPRequestHandler):
         server = type(self)
         if not server.enabled or not server.token or self.headers.get('Authorization') != 'Bearer ' + server.token:
             self.send(401, {'error': 'unauthorized'})
+            return
+        if command == 'updates/push/work/open':
+            server.work_notice_calls += 1
+            self.send(200, {'notice': {'target':'personal_schedule','notice':'5','day':'2026-12-20',
+                'shifts':[[540,1020]]} if server.work_notice_allowed and payload == {'notice':'5'} else None})
             return
         if command == 'workspace':
             server.workspace_calls += 1
@@ -296,6 +303,13 @@ class Fixture(BaseHTTPRequestHandler):
             else:
                 raise AssertionError(command)
             self.send(200, {'ok': True})
+            return
+        if path == '/__fixture_work_notice_revoke':
+            type(self).work_notice_allowed = False
+            self.send(200, {'calls': type(self).work_notice_calls})
+            return
+        if path == '/__fixture_work_notice_state':
+            self.send(200, {'calls': type(self).work_notice_calls})
             return
         if path == '/__fixture_session_state':
             self.send(200, {'workspace_calls': type(self).workspace_calls, 'login_calls': type(self).login_calls,
@@ -551,9 +565,45 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             shell('input','tap',str((l+r)//2),str((t+b)//2))
         def check():
             tap('Проверить обновления', scroll_login=True)
+        mode('valid')
         sign_in('fixture12')
         assert app_version() == b'1'
         before = login_calls()
+        lookup('Доступно обновление Wokker',wait_seconds=15)
+        tap('Доступно обновление Wokker')
+        lookup('Доступно обновление',wait_seconds=15)
+        tap('Не сейчас')
+        assert app_version() == b'1'
+        shell('am','broadcast','-n','ru.wokker.nativepilot/.SyntheticPush',
+              '-a','ru.wokker.nativepilot.CI_RELEASE')
+        shell('cmd','statusbar','expand-notifications')
+        tap('Доступна новая версия')
+        lookup('Доступно обновление',wait_seconds=20)
+        tap('Не сейчас')
+        assert app_version() == b'1' and login_calls() == before
+        def work_event():
+            shell('am','broadcast','-n','ru.wokker.nativepilot/.SyntheticPush',
+                  '-a','ru.wokker.nativepilot.CI_WORK')
+            shell('cmd','statusbar','expand-notifications')
+            tap('Есть рабочее уведомление')
+        work_event()
+        lookup('Моё расписание',wait_seconds=20)
+        lookup('2026-12-20\n09:00 — 17:00')
+        tap('Закрыть')
+        with urlopen(f'http://127.0.0.1:{PORT}/__fixture_work_notice_revoke', timeout=5) as reply:
+            attempted = json.load(reply)['calls']
+        work_event()
+        lookup('Разделы',wait_seconds=20)
+        deadline=time.monotonic()+15
+        while time.monotonic()<deadline:
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_work_notice_state', timeout=5) as reply:
+                if json.load(reply)['calls']>attempted: break
+            time.sleep(.3)
+        else:
+            raise AssertionError('Tap did not recheck the newly revoked work notice')
+        assert not any(n.get('text')=='Моё расписание' for n in nodes())
+        assert login_calls() == before
+        mode('stale')
         tap('Профиль')
         check()
         lookup('Установлена актуальная версия.',wait_seconds=15)
@@ -826,7 +876,9 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
     def assert_today_snapshot():
         # A slow synthetic run can see either the initial payload or its live refresh.
         observed=set()
-        for _ in range(5):
+        deadline=time.monotonic()+25
+        copy=set()
+        while not copy or time.monotonic()<deadline:
             copy={n.get('text','') for n in nodes()}
             values={re.sub(r'\s+', '', item) for item in copy}
             for minute, value in ((20,'63000₽'),(21,'65000₽')):
@@ -834,7 +886,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
                     return
             observed.update(item for item in copy if 'МСК' in item or '₽' in item)
             time.sleep(.5)
-        raise AssertionError(('Missing consistent live Today snapshot', sorted(observed)))
+        raise AssertionError(('Missing consistent live Today snapshot', sorted(observed), sorted(copy)))
 
     def motion_fixture():
         shell('settings','put','global','animator_duration_scale','1')
@@ -1382,7 +1434,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
     shell('input','keyevent','4'); home_visible()
     tap('Sales'); lookup('W | Sales')
     if not real:
-        tap('Сегодня'); lookup('Последнее обновление: 15:20 МСК')
+        tap('Сегодня'); lookup('Последнее обновление: 15:20 МСК', wait_seconds=25)
         tap('Свои даты'); lookup('Предыдущий месяц')
         def count_refresh():
             with urlopen(f'http://127.0.0.1:{PORT}/__fixture_counter', timeout=3) as response:

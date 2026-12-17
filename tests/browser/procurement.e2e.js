@@ -179,12 +179,12 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await second.fill('7');
   const save=page.getByRole('button',{name:'Проверить правки',exact:true});
   await save.click();
-  const review=page.getByRole('dialog',{name:'Проверить правки'});
-  await expect(review.getByRole('row').filter({hasText:'Тест Арбат'})).toContainText('4');
-  await expect(review.getByRole('row').filter({hasText:'Тест Сокол'})).toContainText('7');
-  await review.getByRole('button',{name:'Отменить правку: Тест Сокол — Рис жасмин',exact:true}).click();
-  await expect(review.getByRole('row').filter({hasText:'Тест Сокол'})).toHaveCount(0);
-  await expect(review.getByRole('row').filter({hasText:'Тест Арбат'})).toContainText('4');
+  const desktopReview=page.getByRole('dialog',{name:'Проверить правки'});
+  await expect(desktopReview.getByRole('row').filter({hasText:'Тест Арбат'})).toContainText('4');
+  await expect(desktopReview.getByRole('row').filter({hasText:'Тест Сокол'})).toContainText('7');
+  await desktopReview.getByRole('button',{name:'Отменить правку: Тест Сокол — Рис жасмин',exact:true}).click();
+  await expect(desktopReview.getByRole('row').filter({hasText:'Тест Сокол'})).toHaveCount(0);
+  await expect(desktopReview.getByRole('row').filter({hasText:'Тест Арбат'})).toContainText('4');
   await page.keyboard.press('Escape');
   await expect(second).toHaveValue('2.5');
   await arbat.click();
@@ -192,12 +192,12 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await page.route('**/api/portal/orders/matrix_save',route=>route.fulfill({status:503,json:{error:'Временно не удалось сохранить.'}}),{times:1});
   const beforeSave=await amount.boundingBox();
   await save.click();
-  await review.getByRole('button',{name:'Сохранить правки',exact:true}).click();
+  await desktopReview.getByRole('button',{name:'Сохранить правки',exact:true}).click();
   await expect(page.getByRole('alert')).toHaveText('Временно не удалось сохранить.');
   await expect(amount).toHaveValue('4');
   expect(await amount.boundingBox()).toEqual(beforeSave);
   await save.click();
-  await review.getByRole('button',{name:'Сохранить правки',exact:true}).click();
+  await desktopReview.getByRole('button',{name:'Сохранить правки',exact:true}).click();
   // Черновик уже показывает новую сумму. Дожидаемся ответа, прежде чем открывать детализацию.
   await expect(page.locator('#notice')).toHaveText('Правки сохранены.');
   await expect(page.locator('.tu-qty-total').last()).toHaveText('6,5');

@@ -4,7 +4,7 @@ import json
 import db
 from aiohttp import web
 from routes import procurement
-from routes.portal_access import role_for
+from utils.portal_staff_orders_policy import queue_reader
 from utils.portal_policy import Role
 
 ACTION_FIELDS = {
@@ -22,13 +22,6 @@ NO_CACHE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 def manager_position(position):
     return " ".join((position or "").casefold().split()) == "управляющий сменой"
-
-
-def queue_reader(account):
-    if not account or account.get("is_fired"):
-        return None
-    role = role_for(account.get("position"), account.get("is_super_admin") is True)
-    return role if role in (Role.OWNER, Role.TERRITORY) else None
 
 
 async def dispatch_order(conn, account, action, body):

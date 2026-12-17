@@ -123,6 +123,10 @@ def week(actor_id, key, monday, *, today=None):
                 warnings.append({"code":code,"date":day.isoformat()})
             period, calculation_period, hours_source, hours_conflict = reviewed_hours(
                 rest["directory_hours"], hours.get(day.weekday()), raw, allow_directory=day >= today)
+            if unavailable:
+                # Hidden shifts may block the day but must not set the visible timeline bounds.
+                period, _, hours_source, _ = reviewed_hours(
+                    rest["directory_hours"], hours.get(day.weekday()), visible, allow_directory=day >= today)
             if hours_conflict:
                 warnings.append({"code":"directory_hours_conflict","date":day.isoformat()})
             if not period:

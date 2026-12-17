@@ -9,6 +9,7 @@ from routes.portal_access import role_for
 from routes.portal_pilot import connected_for
 from utils.auth_helpers import _is_tu, operations_admin
 from utils.portal_policy import Role
+from utils.portal_staff_orders_policy import native_staff_access
 
 _HOME_ORDER = ("orders", "control", "schedule", "standards", "team")
 _RESTAURANT_ACTIVE = """lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
@@ -23,7 +24,7 @@ def home_access(account):
         return {"tiles": [], "directory": False, "news": False}
     _, connected = connected_for(account, primary=True)
     enabled = set(connected)
-    staff = "staff" in enabled
+    staff = native_staff_access(account)
     if staff:
         enabled.add("standards")
         position = (account.get("position") or "").lower()

@@ -4,6 +4,7 @@ import logging
 import os
 from html import escape
 from pathlib import Path
+from routes.portal_holiday import mobile_vitrine_policy
 
 from aiohttp import web
 
@@ -34,6 +35,10 @@ _MOBILE_ASSETS = {
     "/mobile": ("portal-mobile.html", "text/html"),
     "/portal-mobile.css": ("portal-mobile.css", "text/css"),
     "/portal-mobile.js": ("portal-mobile.js", "application/javascript"),
+    "/portal-vitrine-v1.js": ("portal-vitrine-v1.js", "application/javascript"),
+    "/portal-vitrine-v1.css": ("portal-vitrine-v1.css", "text/css"),
+    **{f"/portal-vitrine-v1/{name}.png": (f"{name}.png", "image/png")
+       for name in ("login-fir", "home-fir", "login-gifts", "home-gifts")},
 }
 _ASSETS = {
     "/portal-pilot": ("portal-pilot.html", "text/html"),
@@ -249,6 +254,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         app.router.add_get(path, mobile_asset)
     app.router.add_get("/api/portal/workspace", workspace, allow_head=False)
     app.router.add_get("/api/portal/mobile/workspace", workspace, allow_head=False)
+    app.router.add_get("/api/portal/mobile/vitrine", mobile_vitrine_policy, allow_head=False)
     app.router.add_get("/api/portal/workdesk/events", workdesk_events, allow_head=False)
     register_portal_session_routes(app)
     register_pwa_medbooks(app, directory, primary_enabled)

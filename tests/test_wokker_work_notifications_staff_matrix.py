@@ -59,6 +59,13 @@ def test_consent_exact_device_and_four_current_sources(monkeypatch):
             assert check(order,4) and not check(order,5) and not check(order,1)
             assert check(news,1) and not check(news,3) and not check(news,2)
             assert check(med,6) and not check(med,7) and not check(med,4)
+            c.execute("UPDATE users SET medbook=%s::jsonb WHERE user_id=1",('{"issues":[]}',))
+            assert not check(med,6)  # Renewal prevents an old expired event being sent.
+            c.execute("UPDATE users SET medbook=%s::jsonb WHERE user_id=1",('{"issues":["expired"]}',))
+            c.execute("UPDATE wokker_native_push_devices SET work_consent=false WHERE session_key='s6'")
+            assert not check(med,6)
+            c.execute("UPDATE wokker_native_push_devices SET work_consent=true WHERE session_key='s6'")
+            assert check(med,6)
             assert not check(news,1,"s2")
             c.execute("UPDATE wokker_native_push_devices SET work_consent=false WHERE session_key='s1'")
             assert not check(news,1)

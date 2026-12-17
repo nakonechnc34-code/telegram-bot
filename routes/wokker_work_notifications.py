@@ -14,6 +14,7 @@ from routes.portal_session import _staff_account
 from routes.wokker_native_home import _RESTAURANT_ACTIVE, home_access
 from routes.wokker_native_orders import queue_reader
 from utils.portal_policy import Role
+from utils import wokker_notification_authorization as work_acl
 from utils.schedule_access import publication_start
 from utils.wokker_notification_contract import (
     DESTINATION, Event, Kind, LiveAccess, claim_recipient, eligible, event_enabled, restaurant_ref,
@@ -52,56 +53,9 @@ def _load_scope(cur, event, account, *, audience_check=can_subscribe):
     role = role_for(position, account.get("is_super_admin") is True)
     who, primary, point = account["user_id"], account.get("restaurant_key"), event.restaurant_key
     state = LiveAccess(active_staff=True, role=role.value, primary_restaurant=primary)
-    if event.kind == Kind.SCHEDULE_PUBLISHED:
-        ident, start = _SCHEDULE.fullmatch(event.occurrence), publication_start()
-        if not ident or not start or primary != point or ident[1] != restaurant_ref(point):
-            return None
-        try:
-            day = date.fromisoformat(ident[2])
-        except ValueError:
-            return None
-        if day < start or int(ident[3]) >= 2**31:
-            return None
-        cur.execute(f"""SELECT (SELECT max(p.revision) FROM schedule_day_publications p
-                                WHERE p.restaurant_key=r.key AND p.work_date=%s) AS revision
-                         FROM restaurants r WHERE r.key=%s AND {_RESTAURANT_ACTIVE}
-                         AND %s >= (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Moscow')::date""",
-                    (day, point, day))
-        published = cur.fetchone()
-        if not published or published["revision"] != int(ident[3]) or not home_access(account).get("directory"):
-            return None
-        if role is Role.MANAGER:
-            cur.execute("""SELECT user_id, position, is_super_admin FROM users
-                            WHERE restaurant_key=%s AND login IS NOT NULL AND COALESCE(is_fired,FALSE)=FALSE""", (point,))
-            assigned = [row["user_id"] for row in cur.fetchall()
-                        if role_for(row["position"], row["is_super_admin"] is True) is Role.MANAGER]
-            # An ambiguous shift-manager mapping is not permission to broadcast.
-            return LiveAccess(active_staff=True, role=role.value, primary_restaurant=primary,
-                              assigned_shift_manager=assigned == [who])
-        return LiveAccess(active_staff=True, role=role.value, primary_restaurant=primary,
-                          can_read_personal_schedule=True)
-    if event.kind == Kind.ORDER_SUBMITTED:
-        ident = _ORDER.fullmatch(event.occurrence)
-        if not ident or int(ident[1]) > _MAX_BIGINT or ident[2] != restaurant_ref(point) or queue_reader(account) is not Role.TERRITORY:
-            return None
-        cur.execute(f"""SELECT 1 FROM procurement_orders o JOIN restaurants r ON r.key=o.restaurant_key
-                       WHERE o.batch_id=%s AND o.restaurant_key=%s AND o.cancelled_at IS NULL
-                         AND COALESCE(o.created_by_territory,FALSE)=FALSE AND r.territory_manager_id=%s
-                         AND {_RESTAURANT_ACTIVE}""", (int(ident[1]), point, who))
-        return LiveAccess(active_staff=True, role=role.value, primary_restaurant=primary,
-                          manages_source_order_restaurant=cur.fetchone() is not None)
-    if event.kind == Kind.NEWS_PUBLISHED:
-        ident = _NEWS.fullmatch(event.occurrence)
-        if not ident or int(ident[1]) > _MAX_BIGINT or not home_access(account).get("news"):
-            return None
-        cur.execute(f"""SELECT 1 FROM news n LEFT JOIN restaurants r ON r.key=n.restaurant_key
-                        WHERE n.id=%s AND n.status='published'
-                          AND NULLIF(n.restaurant_key,'') IS NOT DISTINCT FROM %s
-                          AND (NULLIF(n.restaurant_key,'') IS NULL OR
-                              (n.restaurant_key=%s AND r.key IS NOT NULL AND {_RESTAURANT_ACTIVE}))""",
-                    (int(ident[1]),point,primary))
-        return LiveAccess(active_staff=True,role=role.value,primary_restaurant=primary,
-                          can_read_current_news=cur.fetchone() is not None)
+    if event.kind in work_acl.KINDS:
+        home_key = "news" if event.kind == Kind.NEWS_PUBLISHED else "directory"
+        return work_acl.load_scope(cur,event,account,staff_access=lambda row: home_access(row).get(home_key))
     if event.kind == Kind.MEDBOOK_EXPIRED:
         ident = _MEDBOOK.fullmatch(event.occurrence)
         if (not ident or int(ident[2]) >= 2**31 or role is not Role.HR or

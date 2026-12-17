@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from psycopg2.extras import RealDictCursor, Json
 from db import get_conn
 from utils.schedule_calculations import minute
-from utils.schedule_directory_hours import resolve_hours
+from utils.schedule_directory_hours import reviewed_hours
 from utils.schedule_access import schedule_allowed, schedule_network_scope
 
 
@@ -195,7 +195,10 @@ def save_day(actor_id, key, day, expected_revision, shifts, visible_before=None)
                        WHERE restaurant_key=%s AND weekday=%s FOR SHARE""", (key,day.weekday()))
         hours = cur.fetchone()
         legacy = (hours["open_minute"], hours["close_minute"]) if hours else None
-        period, _ = resolve_hours(rest["directory_hours"], legacy, allow_directory=day >= rest["local_today"])
+        period, _, _, conflict = reviewed_hours(rest["directory_hours"], legacy, old["shifts"] if old else [],
+                                                allow_directory=day >= rest["local_today"])
+        if conflict:
+            raise ScheduleConflict("Часы в справочнике не покрывают сохранённые смены. Проверьте часы ресторана.")
         if not period:
             raise ScheduleInvalid("Сначала настройте режим работы ресторана")
         normalized = _validate_shifts(shifts, *period)

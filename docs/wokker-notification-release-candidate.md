@@ -64,3 +64,15 @@ require fresh device enrollment/opt-in before using that order. No token or
 session value may be logged. For the first actual operator run, use one
 verified opted-in device and explicitly approve the target event, configuration
 and backup/restore separately. No operator can run this through a public route.
+
+## Supervisor draft (not started)
+
+A default-off worker cycle now selects one eligible event without a hand-entered
+ID, advances an event cursor and stores per-event account paging state, and
+attempts at most two deliveries. A separately committed generation lease allows
+one active runner and rejects stale sends; no lock survives into provider I/O.
+Only Schedule, Orders, and News can enter this selector, even if an operator
+misconfigures the Medbooks source flag. The Medbooks deadline, timezone,
+silent-baseline and scanner review remains a separate release blocker.
+A cycle is not a running schedule; deployment wiring still requires separate
+approval and first-device verification, and has not been installed.

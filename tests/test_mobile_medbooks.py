@@ -61,6 +61,7 @@ def test_service_writes_only_one_key_and_logs_metadata(workspace_db,monkeypatch)
         sql = (Path(__file__).parents[1] / "database/063_mobile_medbooks_audit.sql").read_text()
         cur.execute(sql)
         cur.execute(sql)   # controlled replay
+        cur.execute((Path(__file__).parents[1] / "database/065_mobile_medbook_locale.sql").read_text())
         cur.execute("CREATE TABLE medbook_doctors (id integer PRIMARY KEY); INSERT INTO medbook_doctors VALUES (10)")
         cur.execute("""ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS force_status text;
             INSERT INTO restaurants(key,name,territory_manager_id,force_status) VALUES('closed','Demo C',42,'closed');
@@ -108,6 +109,19 @@ def test_service_writes_only_one_key_and_logs_metadata(workspace_db,monkeypatch)
     assert mod.execute(43,"date",change)[0]==403
     assert mod.execute(44,"list",{})[0]==403
     assert mod.execute(46,"get",{"id":5})[0]==403
+
+
+@pytest.mark.parametrize("role,expected",[
+    ("Территориальный управляющий","territory_read"),
+    ("HR","network_read"),
+    ("Сотрудник",None), ("Администратор",None), ("Тайный гость",None), ("Аудитор",None),
+])
+def test_legacy_grant_cannot_override_role_or_closed_gate(monkeypatch,role,expected):
+    actor = user(role)
+    monkeypatch.setenv("WOKKER_MOBILE_MEDBOOKS_ENABLED","0")
+    assert mod.capability(actor) is None
+    monkeypatch.setenv("WOKKER_MOBILE_MEDBOOKS_ENABLED","1")
+    assert mod.capability(actor) == expected
 
 
 def test_http_entry_points_reject_wrong_credentials_origin_and_host(monkeypatch):
@@ -182,6 +196,7 @@ def test_admin_and_mobile_reject_each_others_stale_dates(workspace_db, monkeypat
     monkeypatch.setattr(mod,"_read_medbook_refs",lambda cur: fixture)
     monkeypatch.setattr(admin,"_sync_get_medbook_refs",lambda: fixture)
     with workspace_db() as db,db.cursor() as cur:
+        cur.execute((Path(__file__).parents[1] / "database/065_mobile_medbook_locale.sql").read_text())
         cur.execute((Path(__file__).parents[1]/"database/063_mobile_medbooks_audit.sql").read_text())
         cur.execute("""ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS force_status text;
             CREATE TABLE medbook_doctors (id integer PRIMARY KEY);
@@ -234,6 +249,7 @@ def test_search_precedes_pagination_and_filter_obeys_scope(workspace_db, monkeyp
     monkeypatch.setattr(mod,"get_conn",workspace_db)
     monkeypatch.setattr(mod,"_read_medbook_refs",lambda cur: ([],[],[]))
     with workspace_db() as db,db.cursor() as cur:
+        cur.execute((Path(__file__).parents[1] / "database/065_mobile_medbook_locale.sql").read_text())
         cur.execute("""ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS force_status text;
             INSERT INTO restaurants(key,name,territory_manager_id,force_status) VALUES('closed','Do not reveal',42,'closed');
             INSERT INTO users(user_id,full_name,position,restaurant_key,login,is_admin,is_super_admin,
@@ -264,3 +280,23 @@ def test_search_precedes_pagination_and_filter_obeys_scope(workspace_db, monkeyp
     assert mod.execute(43,"list",{"query":"%"})[1]["items"]==[]  # literal substring, not wildcard
     for patch in ({"query":[]},{"query":"x"*81},{"restaurant":23},{"query":"A\nB"}):
         assert mod.execute(43,"list",patch)[0]==400
+
+
+def test_mixed_case_and_unicode_spaces_never_expose_guest_or_office(workspace_db,monkeypatch):
+    monkeypatch.setenv("WOKKER_MOBILE_MEDBOOKS_ENABLED","1")
+    monkeypatch.setattr(mod,"get_conn",workspace_db)
+    monkeypatch.setattr(mod,"_read_medbook_refs",lambda cur: ([],[],[]))
+    with workspace_db() as db, db.cursor() as cur:
+        cur.execute((Path(__file__).parents[1] / "database/065_mobile_medbook_locale.sql").read_text())
+        cur.execute("ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS force_status text")
+        cur.execute("UPDATE users SET position=%s WHERE user_id=6", ("\tТАЙНЫЙ\u00a0ГоСТЬ\n",))
+        cur.execute("UPDATE restaurants SET name=%s WHERE key='b'", ("\u202fОФИС\t",))
+    listing=mod.execute(1,"list",{})[1]
+    assert [row["id"] for row in listing["items"]] == [4]
+    assert [row["key"] for row in listing["restaurants"]] == ["a"]
+    assert mod.execute(1,"list",{"query":"Guest"})[1]["items"] == []
+    for uid in (5,6):
+        assert mod.execute(1,"get",{"id":uid})[0] == 404
+    with workspace_db() as db, db.cursor() as cur:
+        cur.execute("UPDATE restaurants SET name='B',force_status=%s WHERE key='b'", (" TEMPORARILY_CLOSED\t",))
+    assert mod.execute(1,"get",{"id":5})[0] == 404

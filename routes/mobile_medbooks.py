@@ -24,9 +24,10 @@ _REFERENCE = {section: "medbook_" + section for section in _SECTIONS}
 _PAGE = 30
 _SCOPE = """u.login IS NOT NULL AND NOT coalesce(u.is_fired,false)
     AND NOT coalesce(u.is_admin,false) AND NOT coalesce(u.is_super_admin,false)
-    AND lower(regexp_replace(btrim(coalesce(u.position,'')), '\\s+', ' ', 'g')) <> 'тайный гость'
-    AND lower(btrim(r.key)) NOT IN ('office','офис') AND lower(btrim(r.name)) <> 'офис'
-    AND lower(coalesce(r.force_status,'open')) NOT IN ('closed','temporary_closed','temporarily_closed')"""
+    AND wokker_medbook_label(u.position) COLLATE "C" <> 'тайный гость'
+    AND wokker_medbook_label(r.key) COLLATE "C" NOT IN ('office','офис')
+    AND wokker_medbook_label(r.name) COLLATE "C" NOT IN ('office','офис')
+    AND wokker_medbook_label(r.force_status) COLLATE "C" NOT IN ('closed','temporary_closed','temporarily_closed')"""
 
 
 def feature_on():

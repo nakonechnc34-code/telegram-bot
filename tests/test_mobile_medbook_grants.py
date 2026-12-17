@@ -80,9 +80,10 @@ def grant_db(workspace_db,monkeypatch):
                            permissions='{"control_access":true,"other":{"keep":"value"}}' WHERE user_id=4;
                        UPDATE users SET position='Специалист по стандартам',permissions='{"do_not_touch":true}'
                            WHERE user_id=7;""")
-        migration = (Path(__file__).parents[1]/"database/064_mobile_medbook_grants.sql").read_text()
-        cur.execute(migration)
-        cur.execute(migration)
+        migrations = Path(__file__).parents[1] / "database"
+        for _ in range(2):
+            cur.execute((migrations / "064_mobile_medbook_grants.sql").read_text())
+            cur.execute((migrations / "065_mobile_medbook_locale.sql").read_text())
     monkeypatch.setattr(grants,"get_conn",workspace_db)
     monkeypatch.setattr(mobile_medbooks,"get_conn",workspace_db)
     monkeypatch.setenv("WOKKER_MOBILE_MEDBOOKS_ENABLED","1")
@@ -188,3 +189,15 @@ def test_diagnostics_counts_strict_legacy_values_and_does_not_mutate(grant_db):
     with grant_db() as db, db.cursor() as cur:
         cur.execute("SELECT count(*) FROM mobile_medbook_grant_audit")
         assert cur.fetchone()[0] == 0
+
+
+def test_locale_independent_role_and_revocation(grant_db):
+    with grant_db() as db, db.cursor() as cur:
+        cur.execute("UPDATE positions SET name=%s", ("\tСПЕЦИАЛИСТ\u00a0ПО\u2009СТАНДАРТАМ\n",))
+    assert grants._apply(1,4,True,True,0)[0] == 200
+    with grant_db() as db, db.cursor() as cur:
+        cur.execute("UPDATE positions SET is_archived=true")
+        cur.execute("SELECT permissions ? 'mobile_medbooks_network' FROM users WHERE user_id=4")
+        assert cur.fetchone() == (False,)
+        cur.execute("UPDATE users SET position=%s WHERE user_id=1", ("\tТАЙНЫЙ\u00a0ГОСТЬ\n",))
+    assert grants._aggregate(1)[0] == 403

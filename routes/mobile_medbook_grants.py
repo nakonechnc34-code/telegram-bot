@@ -86,7 +86,7 @@ def _aggregate(actor):
                        ) counts
                        WHERE actor.user_id=%s AND actor.is_super_admin IS TRUE
                          AND NOT coalesce(actor.is_fired,false) AND length(actor.login)>0
-                         AND lower(btrim(regexp_replace(coalesce(actor.position,''), '\\s+', ' ', 'g'))) <> 'тайный гость'""",
+                         AND wokker_medbook_label(actor.position) COLLATE "C" <> 'тайный гость' """,
                     (_PERMISSION,_PERMISSION,actor))
         row=cur.fetchone()
     return (200,dict(row)) if row is not None else (403,{"error":"forbidden"})

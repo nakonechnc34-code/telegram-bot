@@ -1186,7 +1186,8 @@ public final class MainActivity extends Activity {
     void salesMixChanged(boolean checks){mixChecks=checks;}
     private void openControl(){
         if(!controlPermit||!active()||busy||sales||controlScreen!=null||ordersScreen!=null||medbooks!=null)return;
-        controlScreen=new ControlScreen(this,this::callControl,tab->{homeTab=tab;workspace();});
+        controlScreen=new ControlScreen(this,this::callControl,tab->{homeTab=tab;workspace();},
+            name,homePermit==null?"":homePermit.optString("position",""));
         controlScreen.start();
     }
     private void callControl(NativeHttp.Route route,JSONObject args,ControlScreen.Result ok,

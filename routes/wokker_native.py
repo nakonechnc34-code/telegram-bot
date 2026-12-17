@@ -14,6 +14,7 @@ from psycopg2.extras import RealDictCursor
 
 from db import _run, get_conn
 from middleware.rate_limit import get_client_ip
+from routes import mobile_week
 from routes.mobile_medbooks import capability as medbooks_capability, serve as serve_medbooks
 from routes.auth import _sync_get_user_by_login
 from routes.portal_access import role_for
@@ -167,6 +168,10 @@ async def workspace(request):
         modules.append("orders_owner_read")
     elif _can_order(account, home):
         modules.append("orders")
+    if mobile_week.candidate(account) and home.get("directory"):
+        modules.append("personal_week")
+        home["tiles"].append("schedule")
+        home["preview_tiles"] = [t for t in home["preview_tiles"] if t != "schedule"]
     if team_allowed(account, home):
         modules.append("team")
     if medbooks_capability(account):
@@ -249,6 +254,16 @@ def _sales(reader):
         response.headers.update(_HEADERS)
         return response
     return endpoint
+
+
+async def personal_week(request):
+    secret = _secret(request)
+    if secret is None:
+        return _json({"error": "native_unavailable"}, 404)
+    account = await _native_user(request, secret)
+    if account and not home_access(account).get("directory"):
+        return _json({"error": "forbidden"}, 403)
+    return await mobile_week.serve(request, account, _request_key(request, secret))
 
 
 async def team(request):
@@ -385,6 +400,7 @@ def register_wokker_native(app):
     app.router.add_post(PREFIX+"/logout", logout)
     app.router.add_get(PREFIX+"/workspace", workspace, allow_head=False)
     app.router.add_get(PREFIX+"/team", team, allow_head=False)
+    app.router.add_get(PREFIX+"/personal-week/{week:current|next}", personal_week, allow_head=False)
     app.router.add_get(PREFIX+"/home/restaurants", _home_read("directory", read_directory), allow_head=False)
     app.router.add_get(PREFIX+"/home/news", _home_read("news", read_news), allow_head=False)
     app.router.add_get(PREFIX+"/sales/restaurants", _sales(_mobile_restaurants), allow_head=False)

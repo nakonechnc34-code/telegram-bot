@@ -264,7 +264,101 @@ function liveCards(current,user){
     }
   }
 }
+// Employee schedule stays in the mobile shell. No route to the planning editor.
+const weekApi = "/api/portal/mobile/personal-week";
+let weekDialog;
+function weekNode(kind, text, cls) {
+  const item = document.createElement(kind);
+  item.textContent = text;
+  if (cls) item.className = cls;
+  return item;
+}
+function weekButton(text, action) {
+  const button = weekNode("button", text);
+  button.type = "button";
+  button.addEventListener("click", action);
+  return button;
+}
+function clearWeek() {
+  if (!weekDialog) return;
+  weekDialog.close();
+  weekDialog.replaceChildren();
+  weekDialog.remove();
+  weekDialog = null;
+}
+function weekContent(data, area) {
+  const dates = data.days;
+  if (!Array.isArray(dates) || dates.length !== 7) throw new Error();
+  const format = iso => shortDate.format(new Date(iso+"T12:00:00Z"));
+  const time = minutes => String(Math.floor(minutes / 60)).padStart(2,"0") +
+                          ":" + String(minutes % 60).padStart(2,"0");
+  const content = document.createDocumentFragment();
+  content.append(weekNode("h3", format(dates[0].date) + " – " + format(dates[6].date)),
+                 weekNode("p", data.restaurant + " · Время московское", "location"));
+  if (dates.every(day => day.shifts === null)) {
+    content.append(weekNode("strong", "Расписание ещё не опубликовано", "blank"),
+                   weekNode("p", "Здесь появятся твои смены на выбранную неделю."));
+  } else {
+    const list = weekNode("ol", "");
+    for (const [i, day] of dates.entries()) {
+      const row = weekNode("li", "");
+      const today = data.today === day.date;
+      if (today) row.setAttribute("aria-current","date");
+      const title = weekNode("span", (today ? "Сегодня" : ["Пн","Вт","Ср","Чт","Пт","Сб","Вс"][i])
+                                   + ", " + format(day.date));
+      const shifts = day.shifts;
+      const label = shifts === null ? "Не опубликовано" : shifts.length ?
+          shifts.map(([a,b]) => time(a)+"–"+time(b)).join("\n") : "Нет смены";
+      row.append(title, weekNode(shifts?.length ? "strong" : "small", label));
+      list.append(row);
+    }
+    content.append(list);
+  }
+  area.replaceChildren(content);
+}
+function showWeek() {
+  clearWeek();
+  const dialog = weekDialog = document.createElement("dialog");
+  dialog.className = "personal-week";
+  dialog.setAttribute("aria-label", "Моё расписание");
+  dialog.addEventListener("cancel", e => { e.preventDefault(); clearWeek(); });
+  const switcher = weekNode("div", "", "selector");
+  const area = weekNode("section", "");
+  area.setAttribute("aria-live","polite");
+  let generation = 0;
+  async function display(which) {
+    const id = ++generation;
+    for (const [i, button] of Array.from(switcher.children).entries())
+      button.setAttribute("aria-pressed", String(i === which));
+    area.replaceChildren(weekNode("p", "Загружаем смены…"));
+    const live = () => dialog === weekDialog && id === generation && !document.hidden;
+    try {
+      const response = await request(weekApi + (which ? "/next" : "/current"));
+      if (!live()) return;
+      if (response.status === 401) { ++revision; return showLogin("Войди снова."); }
+      if ([403,404].includes(response.status)) {
+        clearWeek();
+        return void load();
+      }
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (live()) weekContent(data, area);
+    } catch {
+      if (live()) area.replaceChildren(weekNode("p", "Не удалось загрузить расписание."),
+                                     weekButton("Повторить", () => display(which)));
+    }
+  }
+  switcher.append(weekButton("Эта неделя", () => display(0)), weekButton("Следующая", () => display(1)));
+  const top = weekNode("header","");
+  top.append(weekButton("‹ Назад", clearWeek), weekNode("h2", "Моё расписание"));
+  dialog.append(top, switcher, area);
+  document.body.append(dialog);
+  dialog.showModal();
+  void display(0);
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) clearWeek(); });
 function clearWorkspace() {
+  clearWeek();
   clearTimeout(rollover);
   waiting.length=0;
   for(const abort of previewReads)abort.abort();
@@ -346,7 +440,15 @@ function draw(user, current) {
   }
   for (const key of displayOrder) {
     const target = targetFor(key, user, grants);
-    if (closed.has(key)) node("sections").append(preview(key));
+    if (key === "schedule" && staff && grants.personal_week === weekApi) {
+      const button = weekButton("", showWeek);
+      button.className = "tile week-open";
+      button.dataset.module = "schedule";
+      const glyph = weekNode("span", "", "glyph");
+      glyph.append(icon("schedule"));
+      button.append(glyph, weekNode("b", "Моё расписание"));
+      node("sections").append(button);
+    } else if (closed.has(key)) node("sections").append(preview(key));
     else if (target) node("sections").append(link(key, target, "tile"));
   }
   const firstPreview = node("sections").querySelector("button.unavailable");

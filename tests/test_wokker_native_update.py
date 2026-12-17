@@ -32,7 +32,7 @@ def test_update_feed_reauthorizes_each_read_and_fails_closed(monkeypatch, tmp_pa
     host = {"Host": "wokkeruser.ru"}
     auth = {**host, "Authorization": "Bearer " + leader}
     employee_auth = {**host, "Authorization": "Bearer " + employee}
-    apk_bytes = b"synthetic release bytes, no user data"
+    apk_bytes = b"z" * 3_375_088  # Synthetic bytes, size of the Firebase release candidate.
     manifest = {"packageName": "ru.wokker.nativepilot", "versionCode": 12,
                 "size": len(apk_bytes), "sha256": hashlib.sha256(apk_bytes).hexdigest()}
     manifest_path = tmp_path / "latest.json"
@@ -139,8 +139,20 @@ def test_update_feed_reauthorizes_each_read_and_fails_closed(monkeypatch, tmp_pa
                 response = await c.get(path + "/apk/12", headers=auth)
                 assert response.status == 200 and await response.read() == apk_bytes
             assert (await c.get(path + "/apk/12", headers=auth)).status == 404
-            apk_path.write_bytes(b"x" * (updater._MAX_APK + 1))
+            # A matching pin must still not allow an APK larger than 4 MiB.
+            exact_limit = b"y" * (4 * 1024 * 1024)
+            apk_path.write_bytes(exact_limit)
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_PIN",
+                               "12:" + hashlib.sha256(exact_limit).hexdigest())
+            response = await c.get(path + "/apk/12", headers=auth)
+            assert response.status == 200 and await response.read() == exact_limit
+            oversized = exact_limit + b"x"
+            apk_path.write_bytes(oversized)
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_PIN",
+                               "12:" + hashlib.sha256(oversized).hexdigest())
+            assert (await c.get(path + "/latest", headers=auth)).status == 404
             assert (await c.get(path + "/apk/12", headers=auth)).status == 404
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_PIN", "12:" + manifest["sha256"])
             apk_path.write_bytes(b"wrong size")
             assert (await c.get(path + "/latest", headers=auth)).status == 404
             assert (await c.get(path + "/apk/12", headers=auth)).status == 404

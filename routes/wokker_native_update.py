@@ -10,7 +10,7 @@ import stat
 from aiohttp import web
 
 _PACKAGE = "ru.wokker.nativepilot"
-_MAX_APK = 2 * 1024 * 1024
+_MAX_APK = 4 * 1024 * 1024
 _PIN = re.compile(r"([1-9][0-9]{0,9}):([a-f0-9]{64})")
 UPDATE_SLOTS = web.AppKey("native_android_update_slots", asyncio.Semaphore)
 

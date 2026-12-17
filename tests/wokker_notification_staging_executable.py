@@ -13,7 +13,7 @@ class NoWebImports:
 
 
 def main():
-    allowed={"WOKKER_WORK_CI_DSN","WOKKER_FIXTURE_SCHEMA","WOKKER_FIXTURE_ROLE","WOKKER_NOTIFICATION_OUTBOX_NEWS"}
+    allowed={"WOKKER_WORK_CI_DSN","WOKKER_FIXTURE_SCHEMA","WOKKER_FIXTURE_ROLE","WOKKER_NOTIFICATION_OUTBOX_NEWS","LC_ALL"}
     if (len(sys.argv)!=1 or set(os.environ)-allowed or
             os.environ.get("WOKKER_WORK_CI_DSN")!="postgresql://ci:ci@127.0.0.1:5432/wokker_work_ci"):
         return 2

@@ -1,4 +1,5 @@
 """Manually invoked notification batch; not imported by the application."""
+import asyncio
 from dataclasses import dataclass
 import os
 
@@ -101,7 +102,7 @@ async def run_once(event_id,*,connection,prepared_sender,after=0,limit=10,env=No
             continue
         authorized+=1
         try:
-            result=await prepared_sender(device["provider_token"])
+            result=await asyncio.wait_for(prepared_sender(device["provider_token"]),timeout=8)
             outcome=result.outcome
             delay=result.retry_after_seconds
             if (not isinstance(outcome,durable.ProviderOutcome) or

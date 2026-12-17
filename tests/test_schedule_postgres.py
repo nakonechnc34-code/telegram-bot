@@ -599,3 +599,27 @@ def test_mobile_week_clients_use_same_published_snapshot(database, monkeypatch, 
             for prefix, headers in channels:
                 await get(prefix, headers, status=401)
     asyncio.run(scenario())
+
+
+def test_directory_hours_align_workspace_and_save_without_rewriting_history(database):
+    today = query(database, "SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Moscow')::date")[0][0]
+    monday = today - timedelta(days=today.weekday())
+    day = today
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE restaurants SET hours=%s WHERE key IN ('a','b')", ("Ежедневно: 11:00–21:00",))
+    shown = workspace.week(1, "a", monday, today=today)["days"][day.weekday()]
+    assert (shown["open"], shown["close"], shown["hours_source"], shown["shifts"]) == (660, 1260, "directory", [])
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(1, "a", day, 0, [shift(start=600, end=1200)])
+    assert store.save_day(1, "a", day, 0, [shift(start=660, end=1200)])["revision"] == 1
+    with pytest.raises(store.ScheduleForbidden):
+        workspace.week(1, "b", monday, today=today)
+    historical_monday = monday - timedelta(days=7)
+    past = workspace.week(1, "a", historical_monday, today=today)["days"][0]
+    assert (past["open"], past["close"], past["hours_source"]) == (600, 1380, "schedule")
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE restaurants SET hours=%s WHERE key='a'", ("10:00–02:00",))
+    fallback = workspace.week(1, "a", monday, today=today)["days"][day.weekday()]
+    assert (fallback["open"], fallback["close"], fallback["hours_source"]) == (600, 1380, "schedule")
+    assert fallback["revision"] == 1
+    assert fallback["shifts"] == [shift(start=660, end=1200)]

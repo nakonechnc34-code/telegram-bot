@@ -1,4 +1,5 @@
 """Protected worker-side work notification policy. No scheduled consumer."""
+from dataclasses import dataclass, field
 from datetime import date
 import os
 import re
@@ -135,15 +136,16 @@ def _event(row):
         return None
 
 
-def read_latest(session_key, uid, event_id=None, *, details=False):
+def read_latest(session_key, uid, event_id=None, *, details=False, expected_token=None):
     """Only a currently eligible, claimed work event for this registered session."""
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("""SELECT u.* FROM wokker_native_push_devices d
                        JOIN web_sessions s ON s.token=d.session_key
                        JOIN users u ON u.user_id=s.user_id
                        WHERE d.session_key=%s AND u.user_id=%s AND d.work_consent AND d.expires_at>now()
+                         AND (%s::text IS NULL OR d.provider_token=%s)
                        FOR SHARE OF d,s,u""",
-                    (session_key, uid))
+                    (session_key, uid, expected_token, expected_token))
         account = cur.fetchone()
         if not enabled() or not can_subscribe(account):
             return None
@@ -195,44 +197,82 @@ def _projection(cur, event, uid, handle):
     return result
 
 
-def extract_fixture_batch(limit=10):
-    """Claim a bounded test batch after live checks. No provider call in this transaction."""
-    if not enabled():
-        return []
-    if type(limit) is not int or not 1 <= limit <= 20:
-        raise ValueError("Invalid batch size")
+@dataclass(frozen=True)
+class DeliveryCursor:
+    """Private, in-memory sweep cursor. Never log or expose it."""
+    outbox_id: int
+    token_digest: str = field(repr=False)
+
+    def __post_init__(self):
+        if (type(self.outbox_id) is not int or not 1 <= self.outbox_id <= _MAX_BIGINT
+                or not isinstance(self.token_digest, str) or not re.fullmatch(r"[a-f0-9]{64}", self.token_digest)):
+            raise ValueError("Invalid delivery cursor")
+
+
+def claim_delivery_page(after=None, *, limit=10, scan_limit=80):
+    """Bound and advance candidate reads even when a page has zero authorized recipients.
+
+    Existing explicit pilot opt-in only. Do not schedule until a durable send/retry
+    lifecycle exists; this still reserves only one claim per event/account.
+    """
+    if (after is not None and not isinstance(after, DeliveryCursor)) or (
+        type(limit) is not int or type(scan_limit) is not int or not 1 <= limit <= 20 or not limit <= scan_limit <= 100
+    ):
+        raise ValueError("Invalid delivery page")
+    kinds = sorted(kind.value for kind in _ACTIONABLE if event_enabled(kind))
+    if not enabled() or not kinds:
+        return [], None
     claims = []
+    position = after
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("""SELECT o.id,o.kind,o.occurrence,o.restaurant_key,d.session_key,u.user_id
+        cur.execute("""SELECT o.id,o.kind,o.occurrence,o.restaurant_key,d.session_key,u.user_id,d.token_digest
                          FROM wokker_notification_outbox o CROSS JOIN wokker_native_push_devices d
                          JOIN web_sessions s ON s.token=d.session_key
                          JOIN users u ON u.user_id=s.user_id
                          WHERE o.created_at>now()-interval '2 days' AND d.work_consent AND d.expires_at>now()
-                           AND u.login=ANY(%s) AND COALESCE(u.is_fired,FALSE)=FALSE
+                           AND o.kind=ANY(%s) AND u.login=ANY(%s) AND COALESCE(u.is_fired,FALSE)=FALSE
+                           AND (o.id,d.token_digest) > (%s::bigint,%s::char(64))
                            AND NOT EXISTS (SELECT 1 FROM wokker_notification_recipient_claims c
                                             WHERE c.outbox_id=o.id AND c.user_id=u.user_id)
-                         ORDER BY o.id,d.session_key LIMIT %s""", (sorted(pilots()), limit))
-        for row in cur.fetchall():
+                         ORDER BY o.id,d.token_digest LIMIT %s""",
+                    (kinds, sorted(pilots()), after.outbox_id if after else 0,
+                     after.token_digest if after else "", scan_limit + 1))
+        rows = cur.fetchall()
+        scanned = 0
+        for row in rows[:scan_limit]:
+            scanned += 1
+            position = DeliveryCursor(row["id"], row["token_digest"].strip())
             event = _event(row)
             if not event:
                 continue
             cur.execute("""SELECT u.*,d.provider_token FROM users u JOIN web_sessions s ON s.user_id=u.user_id
                             JOIN wokker_native_push_devices d ON d.session_key=s.token
                             WHERE d.session_key=%s AND u.user_id=%s AND d.work_consent AND d.expires_at>now()
-                            FOR SHARE OF d,s,u""", (row["session_key"], row["user_id"]))
+                              AND d.token_digest=%s
+                            FOR SHARE OF d,s,u""", (row["session_key"], row["user_id"], row["token_digest"]))
             account = cur.fetchone()
             if account and authorize(cur,event,account) and claim_recipient(cur,row["id"],row["user_id"]):
                 claims.append((row["session_key"],row["user_id"],row["id"],account["provider_token"]))
+                if len(claims) == limit:
+                    break
+    return claims, position if scanned < len(rows) else None
+
+
+def extract_fixture_batch(limit=10):
+    """Temporary wrapper for explicit test callers; never a production worker."""
+    claims, _ = claim_delivery_page(limit=limit)
     return claims
 
 
-def dispatch_fixture(send, *, batch=extract_fixture_batch, lookup=read_latest):
+def dispatch_fixture(send, *, batch=extract_fixture_batch, lookup=None):
     """Only called by an explicit fixture; no scheduled sender."""
     if not enabled():
         return 0
     count = 0
     for session_key, uid, event_id, token in batch():
-        if lookup(session_key, uid, event_id) is not None:
+        target = (read_latest(session_key, uid, event_id, expected_token=token) if lookup is None
+                  else lookup(session_key, uid, event_id))
+        if target is not None:
             send(token, {"kind": WORK_HINT})
             count += 1
     return count

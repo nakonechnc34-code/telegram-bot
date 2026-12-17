@@ -31,12 +31,12 @@ def test_consent_exact_device_and_four_current_sources(monkeypatch):
                     is_admin bool DEFAULT false,medical_grant bool DEFAULT false,medbook jsonb,citizenship_id bigint);
                 CREATE TEMP TABLE web_sessions(token text PRIMARY KEY,user_id bigint);
                 CREATE TEMP TABLE wokker_native_push_devices(session_key text,work_consent bool,expires_at timestamptz);
-                CREATE TEMP TABLE restaurants(key text PRIMARY KEY,force_status text,territory_manager_id bigint);
+                CREATE TEMP TABLE restaurants(key text PRIMARY KEY,name text,force_status text,territory_manager_id bigint);
                 CREATE TEMP TABLE schedule_day_publications(restaurant_key text,work_date date,revision integer,shifts jsonb);
                 CREATE TEMP TABLE procurement_orders(batch_id bigint,restaurant_key text,cancelled_at timestamptz,created_by_territory bool);
                 CREATE TEMP TABLE news(id bigint,status text,restaurant_key text);
                 CREATE TEMP TABLE wokker_notification_medbook_state(opaque_ref text,generation int,expired bool,subject_user_id bigint);
-                INSERT INTO restaurants VALUES ('a','open',4),('b','open',5);
+                INSERT INTO restaurants VALUES ('a','Fixture A','open',4),('b','Fixture B','open',5);
                 INSERT INTO users(user_id,login,position,restaurant_key)
                 VALUES (1,'cook','Повар','a'),(2,'guest','Тайный гость','a'),
                     (3,'other','Повар','b'),(4,'tu1','Территориальный управляющий','a'),
@@ -66,9 +66,11 @@ def test_consent_exact_device_and_four_current_sources(monkeypatch):
             assert not check(order,4)
             c.execute("UPDATE users SET is_fired=true WHERE user_id=6")
             assert not check(med,6)
+            c.execute("UPDATE wokker_native_push_devices SET work_consent=true WHERE session_key='s1'")
+            assert check(news,1)
             c.execute("UPDATE news SET status='draft'")
-            assert not check(news,4,"s1")
+            assert not check(news,1)
             monkeypatch.setenv("WOKKER_NOTIFICATION_OUTBOX_SCHEDULE","0")
-            assert not check(schedule,3)
+            assert not check(schedule,1)
     finally:
         db.close()

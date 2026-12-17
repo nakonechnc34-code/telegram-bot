@@ -33,30 +33,31 @@ def stage(cur, outbox_id, user_id):
     return cur.fetchone() is not None
 
 
-def acquire(cur, limit=10):
+def acquire(cur, limit=10, *, event_id=None):
     """Acquire only ready work. Commit and release the cursor before caller work."""
     _limit(limit)
     cur.execute("""WITH candidates AS (
                        SELECT outbox_id,user_id FROM wokker_notification_deliveries
                        WHERE state='ready' AND eligible_at<=now() AND expires_at>now()+interval '12 seconds'
-                         AND attempts<3
+                         AND attempts<3 AND (%s::bigint IS NULL OR outbox_id=%s)
                        ORDER BY eligible_at,outbox_id,user_id LIMIT %s FOR UPDATE SKIP LOCKED
                    )
                    UPDATE wokker_notification_deliveries d
                    SET state='leased',generation=d.generation+1,
                        lease_until=least(now()+interval '30 seconds',d.expires_at)
                    FROM candidates c WHERE (d.outbox_id,d.user_id)=(c.outbox_id,c.user_id)
-                   RETURNING d.outbox_id,d.user_id,d.generation""", (limit,))
+                   RETURNING d.outbox_id,d.user_id,d.generation""", (event_id,event_id,limit,))
     return [Lease(*row) for row in cur.fetchall()]
 
 
-def recover_expired(cur, limit=10):
+def recover_expired(cur, limit=10, *, event_id=None):
     """Reclaim only before network boundary; expired sending remains terminal uncertain."""
     _limit(limit)
     cur.execute("""WITH candidates AS (
                        SELECT outbox_id,user_id FROM wokker_notification_deliveries
-                       WHERE (state='ready' AND expires_at<=now())
-                          OR (state IN ('leased','sending') AND lease_until<=now())
+                       WHERE ((state='ready' AND expires_at<=now())
+                          OR (state IN ('leased','sending') AND lease_until<=now()))
+                         AND (%s::bigint IS NULL OR outbox_id=%s)
                        ORDER BY coalesce(lease_until,expires_at),outbox_id,user_id
                        LIMIT %s FOR UPDATE SKIP LOCKED
                    )
@@ -64,7 +65,7 @@ def recover_expired(cur, limit=10):
                    SET state=CASE WHEN d.state='sending' THEN 'uncertain'
                                   WHEN d.expires_at<=now() THEN 'suppressed'
                                   ELSE 'ready' END, lease_until=NULL
-                   FROM candidates c WHERE (d.outbox_id,d.user_id)=(c.outbox_id,c.user_id)""", (limit,))
+                   FROM candidates c WHERE (d.outbox_id,d.user_id)=(c.outbox_id,c.user_id)""", (event_id,event_id,limit,))
     return cur.rowcount
 
 

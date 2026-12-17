@@ -680,9 +680,28 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         assert app_version()==b'2'
         # Relaunch from launcher entry without a second sign-in.
         shell('am','force-stop','ru.wokker.nativepilot')
-        shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
-        lookup('Разделы',wait_seconds=25)
-        assert login_calls()==before
+        launch=['am','start','-W','-n','ru.wokker.nativepilot/.MainActivity']
+        def launch_diagnostic(*args, limit=12000):
+            try:
+                result=sp.run([adb,'shell',*args],capture_output=True,timeout=10)
+                value=(result.stdout+result.stderr).decode('utf-8','replace')
+                print(f'Post-update {args[0]} rc={result.returncode}: {value[-limit:]}',flush=True)
+            except (OSError,sp.TimeoutExpired) as exc:
+                print(f'Post-update diagnostics unavailable: {type(exc).__name__}',flush=True)
+        try:
+            print(shell(*launch).decode('utf-8','replace'),flush=True)
+            launch_diagnostic('pidof','ru.wokker.nativepilot')
+            launch_diagnostic('dumpsys','activity','top',limit=4500)
+            lookup('Разделы',wait_seconds=25)
+            assert login_calls()==before
+        except (AssertionError,sp.SubprocessError) as exc:
+            if isinstance(exc, sp.CalledProcessError) and exc.output:
+                print(exc.output.decode('utf-8','replace')[-4500:],flush=True)
+            launch_diagnostic('pidof','ru.wokker.nativepilot')
+            launch_diagnostic('logcat','-b','crash','-d','-t','80')
+            launch_diagnostic('logcat','-b','system','-d','-t','100','ActivityTaskManager:I','AndroidRuntime:E','*:S')
+            launch_diagnostic('dumpsys','activity','activities')
+            raise
         print('PASS: stale and bad digest rejected; actual Android installer cancel/retry and update; existing login restored')
         return
     if entry_only:

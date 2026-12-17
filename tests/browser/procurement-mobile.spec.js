@@ -8,7 +8,7 @@ const vendors=[{id:1,name:'Лима'},{id:2,name:'Лидер'},{id:3,name:'Тр�
 const mockHistory={date:today,supplier:1,supplier_name:'Лима',restaurant:'tsdm',restaurant_name:'ЦДМ',status:'sent',positions:1,batch:'active'};
 const catalog=[{sku:'A-104',name:'Томаты',unit:'кг'},{sku:'A-203',name:'Салат айсберг',unit:'шт.'}];
 
-async function app(page, {restaurants=points.slice(0,1),territory=[],holdChoices,history=[mockHistory]}={}){
+async function app(page, {restaurants=points.slice(0,1),territory=[],holdChoices,holdSubmit,history=[mockHistory]}={}){
  const html=fs.readFileSync(path.join(frontend,'procurement.html'),'utf8').replace('<head>','<head><meta name="wokker-portal" content="orders">')
    .replace('<section id="login" class="card entry">','<section id="login" class="card entry" hidden>');
  await page.route(url=>url.pathname==='/orders',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}));
@@ -36,10 +36,11 @@ async function app(page, {restaurants=points.slice(0,1),territory=[],holdChoices
    }
    if(action==='submit'){
      submitted.push(body);
+     if(holdSubmit&&await holdSubmit(r,body))return;
      const p=points.find(p=>p.key===body.restaurant),vendor=vendors.find(v=>v.id===body.supplier);
      history=[{date:body.date,supplier:vendor.id,supplier_name:vendor.name,restaurant:p.key,restaurant_name:p.name,
        status:'submitted',positions:Object.keys(body.quantities).length,batch:'saved'},...history];
-     data={ok:true};
+     data={submitted:true};
    }
    if(data===undefined)return r.fulfill({status:404,json:{error:'Unexpected action'}});
    return r.fulfill({json:{data}});
@@ -63,14 +64,14 @@ test.describe('iPhone portal Orders',()=>{
    await expect(page.getByLabel('Томаты, кг')).toHaveValue('7');
    await expect(page.getByLabel('Томаты, кг')).toHaveAttribute('readonly','');
    await expect(page.getByRole('button',{name:'Передать заказ',exact:true})).toHaveCount(0);
-   await page.getByRole('button',{name:'← Мои заказы',exact:true}).click();
+   await page.getByRole('button',{name:'Назад',exact:true}).click();
    await page.getByRole('button',{name:'Создать заказ',exact:true}).click();
    const modal=page.getByRole('dialog',{name:'Новый заказ'});
    await expect(modal.getByText('ЦДМ',{exact:true})).toBeVisible();
    await expect(modal.getByRole('button',{name:'Изменить',exact:true})).toHaveCount(0);
    await expect(modal.getByRole('combobox',{name:'Поставщик'}).locator('option')).toHaveText(['Выбрать поставщика','Лима']);
    await modal.getByRole('combobox',{name:'Поставщик'}).selectOption('1');
-   await modal.getByRole('button',{name:'Создать',exact:true}).click();
+   await modal.getByRole('button',{name:'Открыть бланк',exact:true}).click();
    await expect(page.getByRole('heading',{name:'Новый заказ',exact:true})).toBeVisible();
    await expect(page.getByLabel('Томаты, кг')).toHaveValue('');
    expect(calls.filter(x=>x.action==='form').at(-1).body).toEqual({restaurant:'tsdm',date:today,supplier:1});
@@ -102,14 +103,14 @@ test.describe('iPhone portal Orders',()=>{
    resolveOld();
    await expect(supplier.locator('option')).toHaveText(['Выбрать поставщика','Лидер']);
    await supplier.selectOption('2');
-   await expect(form.getByRole('button',{name:'Создать',exact:true})).toBeEnabled();
+   await expect(form.getByRole('button',{name:'Открыть бланк',exact:true})).toBeEnabled();
    await form.getByLabel('Дата поставки').fill(tomorrow);
    await expect(form.locator('.mobile-shift-date-face')).toHaveText('16 декабря');
    await expect(supplier.locator('option')).toHaveText(['Выбрать поставщика','Трисфуд']);
    await expect(supplier).toHaveValue('');
-   await expect(form.getByRole('button',{name:'Создать',exact:true})).toBeDisabled();
+   await expect(form.getByRole('button',{name:'Открыть бланк',exact:true})).toBeDisabled();
    await supplier.selectOption('3');
-   await form.getByRole('button',{name:'Создать',exact:true}).click();
+   await form.getByRole('button',{name:'Открыть бланк',exact:true}).click();
    await expect(page.locator('.shift-context')).toContainText('Океания · поставка 16 декабря');
    const search=page.getByRole('searchbox',{name:'Поиск по названию или коду'});
    await search.fill('A-104');
@@ -127,23 +128,81 @@ test.describe('iPhone portal Orders',()=>{
      expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
      expect((await page.getByRole('button',{name:'Передать заказ'}).boundingBox()).height).toBeGreaterThanOrEqual(44);
    }
-   await page.getByRole('button',{name:'Изменить',exact:true}).click();
+   await page.getByRole('button',{name:'Изменить выбор',exact:true}).click();
    await form.getByRole('button',{name:'Изменить',exact:true}).click();
    await pick.getByRole('button',{name:'Кузьминки',exact:true}).click();
    await expect(supplier).toHaveValue('');
    await expect(supplier.locator('option')).toHaveText(['Выбрать поставщика','Трисфуд']);
    await supplier.selectOption('3');
    page.once('dialog',async d=>{expect(d.message()).toContain('не сохранены');await d.accept();});
-   await form.getByRole('button',{name:'Создать',exact:true}).click();
+   await form.getByRole('button',{name:'Открыть бланк',exact:true}).click();
    await expect(page.getByLabel('Томаты, кг')).toHaveValue('');
    expect(submitted).toEqual([]);
    await page.getByLabel('Томаты, кг').fill('1');
-   page.once('dialog',async d=>{expect(d.message()).toContain('территориальному управляющему');await d.accept();});
    await page.getByRole('button',{name:'Передать заказ',exact:true}).click();
+   const review=page.getByRole('dialog',{name:'Передать заказ ТУ?'});
+   await expect(review).toContainText('Поставщику он напрямую не отправляется.');
+   await review.getByRole('button',{name:'Передать заказ',exact:true}).click();
    await expect(page.getByRole('heading',{name:'Мои заказы'})).toBeVisible();
    expect(submitted).toHaveLength(1);
    expect(submitted[0]).toMatchObject({restaurant:'kuzi',date:tomorrow,supplier:3,quantities:{'A-104':'1'}});
    await expect(page.getByRole('listitem').filter({hasText:'Кузьминки'})).toContainText('На согласовании');
+ });
+
+ test('review prevents duplicate sends, preserves the draft after rejecting a value, and sends no order via the existing action',async ({page})=>{
+   let release;
+   const hold=new Promise(r=>{release=r});
+   let attempts=0;
+   const {submitted}=await app(page,{holdSubmit:async r=>{
+     attempts++;
+     if(attempts===1){await r.fulfill({status:400,json:{error:'Проверь количество'}});return true;}
+     if(attempts===2)await hold;
+     return false;
+   }});
+   await page.getByRole('button',{name:'Создать заказ',exact:true}).click();
+   const picker=page.getByRole('dialog',{name:'Новый заказ'});
+   await picker.getByRole('combobox',{name:'Поставщик'}).selectOption('1');
+   await picker.getByRole('button',{name:'Открыть бланк'}).click();
+   const amount=page.getByLabel('Томаты, кг');
+   await amount.fill('3');
+   await page.getByRole('button',{name:'Передать заказ',exact:true}).click();
+   const review=page.getByRole('dialog',{name:'Передать заказ ТУ?'});
+   await expect(review).toContainText('Томаты');await expect(review).toContainText('3 кг');
+   await review.getByRole('button',{name:'Передать заказ',exact:true}).click();
+   await expect(review.getByRole('alert')).toHaveText('Проверь количество');
+   await review.getByRole('button',{name:'Вернуться к бланку'}).click();
+   await expect(amount).toHaveValue('3');
+   await page.getByRole('button',{name:'Заказ не нужен',exact:true}).click();
+   const none=page.getByRole('dialog',{name:'Заказ не нужен?'});
+   try{
+     const primary=none.getByRole('button',{name:'Передать отметку',exact:true});
+     await primary.evaluate(b=>{b.click();b.click()});
+     await expect.poll(()=>attempts).toBe(2);
+     await expect(primary).toBeDisabled();
+     expect(submitted[1].quantities).toEqual({});
+     await page.keyboard.press('Escape');
+     await expect(none).toBeVisible();
+   }finally{release();}
+   await expect(page.locator('#notice')).toHaveText('Отметка передана.');
+   expect(attempts).toBe(2);
+ });
+
+ test('lost connection after pressing confirm requires a history check instead of resending',async ({page})=>{
+   const {submitted}=await app(page,{holdSubmit:async r=>{await r.abort('failed');return true;}});
+   await page.getByRole('button',{name:'Создать заказ',exact:true}).click();
+   const picker=page.getByRole('dialog',{name:'Новый заказ'});
+   await picker.getByRole('combobox',{name:'Поставщик'}).selectOption('1');
+   await picker.getByRole('button',{name:'Открыть бланк'}).click();
+   await page.getByLabel('Томаты, кг').fill('4');
+   await page.getByRole('button',{name:'Передать заказ',exact:true}).click();
+   const review=page.getByRole('dialog',{name:'Передать заказ ТУ?'});
+   await review.getByRole('button',{name:'Передать заказ',exact:true}).click();
+   await expect(review.getByRole('alert')).toContainText('Не удалось подтвердить передачу');
+   const history=review.getByRole('button',{name:'Проверить «Мои заказы»'});
+   await expect(history).toBeVisible();
+   await history.click();
+   await expect(page.getByRole('heading',{name:'Мои заказы'})).toBeVisible();
+   expect(submitted).toHaveLength(1);
  });
 
  test('territory-only setup receives the unchanged operations view',async ({page})=>{

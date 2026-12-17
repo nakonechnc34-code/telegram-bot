@@ -202,6 +202,7 @@ async def handle_bootstrap(request, *, portal_user=None, workdesk=False, mobile_
     restaurant_name = ""
     restaurant_key = u.get("restaurant_key") or ""
     if workdesk:
+        from routes.portal_session import is_mobile_portal_session
         if (portal_user is None or u.get("is_fired")
                 or (u.get("position") or "").strip().casefold() == "тайный гость"
                 or u.get("restaurant_key") != portal_user.get("restaurant_key")):
@@ -210,7 +211,8 @@ async def handle_bootstrap(request, *, portal_user=None, workdesk=False, mobile_
         return web.json_response({
             "profile": True,
             "can_see_team": can_see_team,
-            "personal": await _run(_workdesk_personal_context, u["user_id"]),
+            # Mobile clients use the publication-only reader, not the legacy draft preview.
+            "personal": None if is_mobile_portal_session(request) else await _run(_workdesk_personal_context, u["user_id"]),
             "news": [{"title": item["title"], "status": "published"} for item in news_rows
                      if not item.get("restaurant_key") or
                      (active_rest and item["restaurant_key"] == restaurant_key)][:3],

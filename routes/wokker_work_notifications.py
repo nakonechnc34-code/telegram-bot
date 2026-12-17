@@ -42,9 +42,9 @@ def can_subscribe(account):
     return bool(_staff_account(account) and account.get("login") in pilots())
 
 
-def _load_scope(cur, event, account):
+def _load_scope(cur, event, account, *, audience_check=can_subscribe):
     """Re-read only information necessary for authorization of this exact source."""
-    if not event_enabled(event.kind) or event.kind not in _ACTIONABLE or not can_subscribe(account):
+    if not event_enabled(event.kind) or event.kind not in _ACTIONABLE or not audience_check(account):
         return None
     position = " ".join((account.get("position") or "").casefold().split())
     if position == "аудитор":
@@ -127,6 +127,29 @@ def _load_scope(cur, event, account):
 def authorize(cur, event, account):
     scope = _load_scope(cur, event, account)
     return scope is not None and eligible(event, scope)
+
+
+def authorized_staff_device_draft(cur, event, user_id, session_key):
+    """Unwired production-format candidate; exact session, existing domain ACLs.
+    
+    No recipient enumeration, mutation, credential selection or live flag changes.
+    Caller may use this in a short authorization transaction only after review.
+    """
+    cur.execute("""SELECT u.* FROM users u
+                   JOIN web_sessions s ON s.user_id=u.user_id
+                   JOIN wokker_native_push_devices d ON d.session_key=s.token
+                   WHERE u.user_id=%s AND d.session_key=%s
+                     AND d.work_consent AND d.expires_at>now()
+                   FOR SHARE OF d,s,u""", (user_id, session_key))
+    account=cur.fetchone()
+    if not _staff_account(account):
+        return False
+
+    def company_staff(row):
+        return bool(_staff_account(row) and isinstance(row.get("login"),str) and row["login"].strip())
+
+    scope=_load_scope(cur,event,account,audience_check=company_staff)
+    return scope is not None and eligible(event,scope)
 
 
 def _event(row):

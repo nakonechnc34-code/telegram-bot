@@ -284,6 +284,61 @@ def test_synthetic_runner_atomic_stage_live_consent_and_no_lock_at_sink(monkeypa
                     await conn.execute("UPDATE wokker_notification_supervisor SET after_event=$1",revoked_news)
                 assert await async_supervisor.run_cycle(pool,sender=accept,enabled=True)=="processed"
                 assert calls==[async_schedule,async_order,async_news,supervisor_news]
+
+                from aiohttp import web
+                from utils.wokker_notification_aiohttp import register_notification_lifecycle
+
+                scheduled=publish(9)
+                with connect() as db,db.cursor() as c:
+                    c.execute("INSERT INTO procurement_orders VALUES (34,'fixture-point',NULL,false)")
+                    c.execute("INSERT INTO news VALUES (35,'published','fixture-point')")
+                    ordered=enqueue(c,Event(Kind.ORDER_SUBMITTED,
+                                    f"order:34:{restaurant_ref('fixture-point')}","fixture-point"))
+                    published=enqueue(c,Event(Kind.NEWS_PUBLISHED,"news:35","fixture-point"))
+                    c.execute("UPDATE wokker_native_push_devices SET work_consent=true WHERE session_key='fixture-tu'")
+                    c.execute("UPDATE wokker_notification_supervisor SET after_event=%s", (supervisor_news,))
+
+                targets=[]
+                async def fake_provider(token):
+                    targets.append(token)
+                    return SimpleNamespace(outcome=durable.ProviderOutcome.ACCEPTED,retry_after_seconds=None)
+
+                events=[scheduled,ordered,published]
+                async def delivery_counts():
+                    async with pool.acquire() as conn:
+                        rows=await conn.fetch("""SELECT outbox_id,count(*) AS accepted
+                            FROM wokker_notification_deliveries
+                            WHERE outbox_id=ANY($1::bigint[]) AND state='accepted'
+                            GROUP BY outbox_id ORDER BY outbox_id""",events)
+                    return [(row["outbox_id"],row["accepted"]) for row in rows]
+
+                default_app=web.Application()
+                register_notification_lifecycle(default_app,pool=pool,sender=fake_provider)
+                assert not default_app.cleanup_ctx
+                disabled=web.AppRunner(default_app)
+                await disabled.setup()
+                await disabled.cleanup()
+                assert await delivery_counts()==[] and not targets
+
+                async def boot():
+                    app=web.Application()
+                    register_notification_lifecycle(app,enabled=True,pool=pool,sender=fake_provider,interval=0.02)
+                    active=web.AppRunner(app)
+                    await active.setup()
+                    return active
+
+                active=await boot()
+                try:
+                    async def wait_for_all():
+                        while await delivery_counts()!=[(scheduled,1),(ordered,1),(published,2)]:
+                            await asyncio.sleep(0.02)
+                    await asyncio.wait_for(wait_for_all(),timeout=10)
+                finally:
+                    await active.cleanup()
+                assert targets.count("fixture_tu_token_abcdefghijklmnopqrstuvwxyz")==2
+                assert targets.count("fixture_token_abcdefghijklmnopqrstuvwxyz")==2
+                assert len(targets)==4
+                assert not any(task.get_name()=="work-notification-supervisor" for task in asyncio.all_tasks())
             finally:
                 await pool.close()
         asyncio.run(try_async_sources())

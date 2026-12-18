@@ -6,6 +6,8 @@ on:
       - 'routes/wokker_native_push.py'
       - 'routes/wokker_native.py'
       - 'utils/wokker_notification_contract.py'
+      - 'utils/wokker_notification_startup.py'
+      - 'app.py'
       - 'tests/test_wokker_work_notifications*.py'
       - 'docs/sql/wokker-*push*.sql'
       - 'docs/sql/wokker-notification-outbox-draft.sql'

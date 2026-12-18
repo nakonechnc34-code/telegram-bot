@@ -9,6 +9,8 @@ python-docx>=1.1.0
 tinycss2>=1.2.1  # required by bleach.css_sanitizer for safe pasted formatting
 openpyxl>=3.1.2
 python-dotenv>=1.0.0
+# Production Firebase sender (also pinned by the release pilot).
+google-auth[requests]==2.48.0
 
 # Development (опционально)
 sentry-sdk>=2.0.0

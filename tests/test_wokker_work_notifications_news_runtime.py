@@ -217,6 +217,43 @@ def test_postgres_news_runtime_role_not_table_access():
             assert await db.fetchval("""SELECT state FROM wokker_notification_deliveries
                                         WHERE outbox_id=$1 AND user_id=21""",attempt["outbox_id"])=="uncertain"
 
+            # Both explicit kitchen titles and the canonical HR alias receive only
+            # new global news; arbitrary titles, auditors and opt-outs still do not.
+            await db.execute("""
+                UPDATE news SET status='draft' WHERE id IN (4,5,6);
+                INSERT INTO news VALUES (7,'published',NULL);
+                INSERT INTO wokker_notification_outbox(kind,occurrence)
+                    VALUES ('news.published','news:7');
+                INSERT INTO users VALUES
+                    (25,'hr_alias','HR специалист',false),
+                    (26,'cold','Повар холодного цеха',false),
+                    (27,'hot','Повар горячего цеха',false),
+                    (28,'auditor','Аудитор',false),
+                    (29,'unknown','Неизвестная должность',false),
+                    (30,'fired','Повар горячего цеха',true),
+                    (31,'no_consent','HR специалист',false);
+            """)
+            for uid in range(25,32):
+                await db.execute("INSERT INTO web_sessions VALUES ($1,$2,now())", f"alias_{uid}",uid)
+                await db.execute("""INSERT INTO wokker_native_push_devices
+                    VALUES($1,$2,$3,12,$4,now()+interval '1 hour')""",
+                    f"alias_{uid}",f"{uid:064x}",f"{token_value}{uid}",uid!=31)
+            received_tokens = []
+
+            async def accepted(token):
+                received_tokens.append(token)
+                return SimpleNamespace(outcome=ProviderOutcome.ACCEPTED)
+
+            for _ in range(4):
+                assert await run_news_cycle(pool,sender=accepted,enabled=True) == "accepted"
+            assert await run_news_cycle(pool,sender=accepted,enabled=True) is None
+            assert received_tokens == [token_value]+[f"{token_value}{uid}" for uid in (25,26,27)]
+            assert [tuple(row) for row in await db.fetch("""
+                SELECT d.user_id,d.state FROM wokker_notification_deliveries d
+                JOIN wokker_notification_outbox o ON o.id=d.outbox_id
+                WHERE o.occurrence='news:7' ORDER BY d.user_id
+            """)] == [(uid,"accepted") for uid in (21,25,26,27)]
+
         finally:
             if pool:
                 await pool.close()

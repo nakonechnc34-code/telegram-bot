@@ -5,13 +5,14 @@ from dataclasses import dataclass
 from utils import wokker_notification_delivery as durable
 from utils.wokker_notification_contract import Event,Kind,claim_recipient,event_enabled
 
-_ALLOWED={durable.acquire,durable.authorize_send,durable.finish,durable.stage,claim_recipient}
+_ALLOWED={durable.acquire,durable.authorize_send,durable.finish,durable.stage,durable.recover_expired,claim_recipient}
 
 
 class _SingleStatement:
     """Adapt only a fixed SQL-producing transition, never external input SQL."""
     def __init__(self,rows=()):
         self.statement=None
+        self.rowcount=0  # Recovery count is not consumed by the async supervisor.
         self.rows=tuple(rows)
 
     def execute(self,query,args):

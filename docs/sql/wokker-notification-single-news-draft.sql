@@ -73,7 +73,8 @@ BEGIN
     ) AS d;
     tick := clock_timestamp();
     IF device_count<>1 OR selected IS NULL OR auth_valid_until<=tick+interval '10 seconds'
-       OR selected COLLATE "C" !~ '^[A-Za-z0-9_:.-]{20,4096}$'
+       OR length(selected) NOT BETWEEN 20 AND 4096
+       OR selected COLLATE "C" !~ '^[A-Za-z0-9_:.-]+$'
        OR permit.expires_at<=tick+interval '10 seconds'
        OR delivery.expires_at<=tick+interval '10 seconds'
        OR delivery.eligible_at>tick OR delivery.generation>=9223372036854775807

@@ -1,10 +1,10 @@
-# Direct Firebase credential stage (not wired into Wokker)
+# Direct Firebase credentials (default-off)
 
 No deployment, key provisioning, migration, production credentials, device
 registration, external send or notification flags are required to test this
 module. The existing workload-identity helper and manual test remain
-unchanged. This provider is not called by either application startup or the
-manual test, and it is not an alternative to production readiness review.
+unchanged. The worker calls this provider only after the startup gates and database
+checks; this configuration is not an alternative to production readiness review.
 
 ## Conditions for a later explicit rollout
 
@@ -13,11 +13,17 @@ manual test, and it is not an alternative to production readiness review.
   application APK asset, GitHub secret, key on a shared disk or uploaded file
   in this chat. The explicit local opt-in is the config flag
   `WOKKER_FCM_DIRECT_KEY_ENABLED=1`; the project secret must be injected by the
-  operator as `WOKKER_FCM_DIRECT_SERVICE_ACCOUNT_JSON`. Neither is currently used
-  by the running service. Do not copy secret values into shell history or logs.
+  operator as `WOKKER_FCM_DIRECT_SERVICE_ACCOUNT_JSON` (raw JSON) or
+  `WOKKER_FCM_DIRECT_SERVICE_ACCOUNT_JSON_B64` (strict single-line standard
+  Base64 of the original UTF-8 bytes, for Amvera forms that reject quotes).
+  Set exactly one: the loader refuses both, even if a configured value is
+  empty. Base64 is not encryption and must stay in the secrets vault. Do
+  not copy secret values into shell history, screenshots, chat or logs.
 - The caller supplies the approved project and exact dedicated
   `wokker-push-<suffix>` sender account; the account and project must match the
-  JSON. For Wokker the expected project identifier is `wokker-62b62`.
+  JSON. The existing `wokker-pilot-push` account is also accepted, only for
+  project `wokker-62b62` and only when its full email matches the configured
+  sender.
   Grant only `cloudmessaging.messages.create` through a project-level custom
   role where supported. No owner/editor/service-account admin rights for the
   sender. Confirm that key creation is allowed; do not lower Google org-policy

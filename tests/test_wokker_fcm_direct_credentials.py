@@ -1,3 +1,5 @@
+import asyncio
+import base64
 from contextlib import contextmanager
 import json
 from types import SimpleNamespace
@@ -6,6 +8,7 @@ from unittest.mock import patch
 
 from utils.wokker_fcm_direct_credentials import DirectCredentialUnavailable, _refresh_google, fresh_direct_fcm_token
 from utils.wokker_fcm_transport import build_manual_work_pilot_sender
+from utils.wokker_fcm_work_sender import prepare_work_sender
 
 
 PROJECT = "wokker-62b62"
@@ -36,6 +39,56 @@ class DirectFcmCredentialsTest(unittest.TestCase):
         with self.assertRaisesRegex(DirectCredentialUnavailable, "direct_fcm_credential_disabled"):
             fresh_direct_fcm_token(PROJECT, EMAIL, env=disabled)
         self.assertEqual(disabled.seen, ["WOKKER_FCM_DIRECT_KEY_ENABLED"])
+
+    def test_amvera_base64_preserves_google_json_through_real_sdk(self):
+        from datetime import datetime, timedelta, timezone
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from google.oauth2.service_account import Credentials
+        from requests import Session
+
+        email = f"wokker-pilot-push@{PROJECT}.iam.gserviceaccount.com"
+        # This freshly generated local test key is never transmitted or persisted.
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                serialization.NoEncryption()).decode("ascii")
+        raw = json.dumps({**KEY_JSON, "client_email": email, "private_key": pem}, indent=2)
+        settings = {"WOKKER_FCM_DIRECT_KEY_ENABLED": "1", "WOKKER_FCM_WORK_SENDER_ENABLED": "1",
+                    "WOKKER_FCM_DIRECT_SERVICE_ACCOUNT_JSON_B64": base64.b64encode(raw.encode()).decode()}
+
+        def refresh(credential, _transport):
+            self.assertEqual(credential.service_account_email, email)
+            self.assertEqual(credential.scopes, ["https://www.googleapis.com/auth/firebase.messaging"])
+            self.assertTrue(credential.sign_bytes(b"synthetic-check"))
+            credential.token = TOKEN
+            credential.expiry = (datetime.now(timezone.utc) + timedelta(hours=1)).replace(tzinfo=None)
+
+        with patch.object(Credentials, "refresh", autospec=True, side_effect=refresh) as mocked:
+            with patch.object(Session, "request", side_effect=AssertionError("unexpected network")) as network:
+                self.assertTrue(callable(asyncio.run(prepare_work_sender(PROJECT, email, env=settings))))
+                mocked.assert_called_once()
+                network.assert_not_called()
+
+    def test_bad_encoded_and_conflicting_secrets_fail_closed_before_refresh(self):
+        key = "WOKKER_FCM_DIRECT_SERVICE_ACCOUNT_JSON_B64"
+        raw = json.dumps(KEY_JSON)
+        good = base64.b64encode(raw.encode()).decode("ascii")
+        for extra in ({key: good, "WOKKER_FCM_DIRECT_SERVICE_ACCOUNT_JSON": raw},
+                      {key: good + "!secret"}, {key: good + "\n"}, {key: ""},
+                      {key: base64.b64encode(b"\xff").decode()}, {key: "x" * 21849},
+                      {key: base64.b64encode(b" " * 16385).decode()}):
+            with self.assertRaisesRegex(DirectCredentialUnavailable, "^direct_fcm_credential_unavailable$"):
+                fresh_direct_fcm_token(PROJECT, EMAIL,
+                                       env={"WOKKER_FCM_DIRECT_KEY_ENABLED": "1", **extra},
+                                       refresh=lambda _: self.fail("attempted refresh"))
+
+    def test_pilot_name_exception_does_not_apply_to_other_projects(self):
+        other = "other-project"
+        email = f"wokker-pilot-push@{other}.iam.gserviceaccount.com"
+        with self.assertRaisesRegex(DirectCredentialUnavailable, "^direct_fcm_credential_unavailable$"):
+            fresh_direct_fcm_token(other, email,
+                                   env=env({**KEY_JSON, "project_id": other, "client_email": email}),
+                                   refresh=lambda _: self.fail("attempted refresh"))
 
     def test_wrong_project_account_key_type_uri_domain_and_key_are_blocked(self):
         for field, value in [("project_id", "other-cloud"), ("client_email", "owner@example.com"),

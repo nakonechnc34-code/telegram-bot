@@ -1,0 +1,38 @@
+name: Wokker news push installation rehearsal
+on:
+  pull_request:
+    paths:
+      - 'docs/sql/wokker-install-news-push-off.sql'
+      - 'tests/sql/wokker-news-install-fixture.sql'
+      - '.github/workflows/wokker-news-install.yml'
+permissions:
+  contents: read
+jobs:
+  install-off:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: local-fixture-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s
+          --health-timeout 2s --health-retries 15
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPASSWORD: local-fixture-only
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply exact SQL locally as non-superuser
+        run: psql -X -v ON_ERROR_STOP=1 -f tests/sql/wokker-news-install-fixture.sql
+      - name: Refuse second installation without changes
+        run: |
+          set -eu
+          if psql -X -d wokker_install -v ON_ERROR_STOP=1 -f docs/sql/wokker-install-news-push-off.sql > "$RUNNER_TEMP/rerun.log" 2>&1; then
+            exit 1
+          fi
+          grep -q 'Push objects already exist' "$RUNNER_TEMP/rerun.log"
+          test "$(psql -XAt -d wokker_install -c 'SELECT count(*) FROM wokker_push_runtime.news_settings')" = 0

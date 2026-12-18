@@ -59,13 +59,17 @@ def test_preflight_validates_once_and_logs_no_secret(status, text, caplog):
     assert "WOKKER_FCM_DIRECT_KEY_ENABLED" not in env
 
 
-def test_preflight_invalid_key_exception_never_leaves_process(caplog):
+def test_preflight_invalid_key_exception_never_leaves_process(monkeypatch):
+    # The full suite can change root logging filters. Assert the exact call,
+    # including no exception argument or provider details, at the logger boundary.
+    logger = Mock()
+    monkeypatch.setattr("utils.wokker_fcm_preflight._LOG", logger)
     key = Mock(side_effect=RuntimeError("synthetic-secret-provider-detail"))
     verify = AsyncMock()
     asyncio.run(run_context({_FLAG: "1", "WOKKER_FCM_DIRECT_SERVICE_ACCOUNT_JSON_B64": "dummy"}, key, verify))
     verify.assert_not_awaited()
-    assert "OAuth failed" in caplog.text
-    assert "synthetic-secret-provider-detail" not in caplog.text
+    logger.warning.assert_called_once_with("WOKKER Firebase preflight: OAuth failed")
+    logger.info.assert_not_called()
 
 
 def test_http_request_cannot_send_or_contain_real_recipient(monkeypatch):

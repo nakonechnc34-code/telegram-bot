@@ -122,6 +122,7 @@ def test_postgres_news_runtime_role_not_table_access():
         pytest.skip("requires dedicated disposable PostgreSQL")
     database = "wk_news_" + uuid4().hex
     roles = ("wokker_push_news_sender","wokker_push_news_definer")
+    installer = "wk_install_" + uuid4().hex
     password = "synthetic-only-not-production"
     token_value = "synthetic_fixture_token_abcdefghijklmn"
 
@@ -139,9 +140,17 @@ def test_postgres_news_runtime_role_not_table_access():
                 await admin.execute(f"CREATE ROLE {role} " +
                                     (f"LOGIN PASSWORD '{password}'" if role==roles[0] else "NOLOGIN"))
                 created.append(role)
+            await admin.execute(f"CREATE ROLE {installer} NOLOGIN NOSUPERUSER")
+            created.append(installer)
+            await admin.execute(f"GRANT {roles[1]} TO {installer}")
+            await admin.execute(f"ALTER DATABASE {database} OWNER TO {installer}")
             db = await asyncpg.connect(dsn.rsplit("/",1)[0]+"/"+database)
             await db.execute("""
                 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+            """)
+            await db.execute(f"GRANT USAGE, CREATE ON SCHEMA public TO {installer}")
+            await db.execute(f"SET ROLE {installer}")
+            await db.execute("""
                 CREATE TABLE users(user_id bigint PRIMARY KEY, login text, position text,is_fired bool);
                 CREATE TABLE web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
                 CREATE TABLE wokker_native_push_devices(session_key text,token_digest text,
@@ -151,6 +160,11 @@ def test_postgres_news_runtime_role_not_table_access():
             for name in ("outbox-draft","delivery-draft","supervisor-draft"):
                 await db.execute(Path(f"docs/sql/wokker-notification-{name}.sql").read_text())
             await db.execute(Path("docs/sql/wokker-push-news-runtime.sql").read_text())
+            assert await db.fetchval(
+                "SELECT NOT has_schema_privilege($1, 'wokker_push_runtime', 'CREATE')",
+                roles[1],
+            )
+            await db.execute("RESET ROLE")
             pool = await asyncpg.create_pool(host="127.0.0.1",port=5432,database=database,
                                              user=roles[0],password=password,min_size=1,max_size=2)
             assert await admit_news_runtime(pool,("news",),database)

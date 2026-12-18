@@ -761,7 +761,7 @@ function territoryMatrix(s,pick,args){
   totalSummary.append(el("span","Сумма заказа"),grandInline);
   const amountExists=()=>[...memory.values()].some(m=>[...m.values()].some(x=>tuParse(x.input.value)[0]>0));
   const save=button("Сохранить правки",()=>saveChanges(),"primary"); save.hidden=true;
-  const saveTop=button("Сохранить правки",()=>save.click(),"primary tu-branch-desktop-only");saveTop.hidden=true;
+  const saveTop=button("Проверить правки",()=>reviewChanges(),"primary tu-branch-desktop-only");saveTop.hidden=true;
   const statusText=el("div",undefined,"tu-branch-hint");
   statusText.append(el("span",catalog.length+" позиций"),el("span","Нажми на товар, чтобы увидеть количество по всем ресторанам."));
   saveBar.append(summaryText,totalSummary,save);
@@ -983,6 +983,50 @@ function territoryMatrix(s,pick,args){
       }
     }
     return true;
+  }
+  function reviewChanges(){
+    if(pending||!matrixDirty||!orderDesktop.matches)return;
+    const {dialog,body,footer}=dialogOpen("Проверить правки","Изменения по ресторанам. До сохранения можно отменить отдельную правку.");
+    const table=el("table"), head=el("thead"), headings=el("tr"), rows=el("tbody");
+    for(const label of ["Ресторан и товар","Было","Стало","Действие"])headings.append(header(label,""));
+    head.append(headings);table.append(head,rows);body.append(table);
+    const commit=button("Сохранить правки",()=>{dialog.close();saveChanges();},"primary");
+    footer.append(commit);
+    function amountText(quantity,suffix,item){
+      return (quantity||"0")+(suffix||item.unit?" "+(suffix||item.unit):"");
+    }
+    function draw(focusIndex){
+      rows.replaceChildren();
+      const revertButtons=[];
+      for(const r of restaurants){
+        if(!dirty.has(r.key))continue;
+        for(const [sku,rec] of memory.get(r.key)){
+          if(rec.input.readOnly)continue;
+          const before=original.get(r.key)?.quantities?.[sku]||"";
+          const after=read(rec), a=tuParse(after), b=tuParse(before);
+          const invalid=!rec.input.validity.valid;
+          if(!invalid&&a[0]===b[0]&&a[1]===b[1])continue;
+          const [oldQty,oldSuffix]=String(before).split(" ");
+          const row=el("tr"),action=el("td");
+          const revert=button("Отменить",()=>{
+            const index=revertButtons.indexOf(revert);
+            rec.input.value=oldQty;
+            rec.input.setCustomValidity("");
+            if(rec.select)rec.select.value=oldSuffix||"";
+            updateDirty(r.key);updateTotals();
+            if(matrixDirty)draw(index);else dialog.close();
+          });
+          revert.setAttribute("aria-label","Отменить правку: "+r.name+" — "+rec.item.name);
+          revertButtons.push(revert);action.append(revert);
+          row.append(el("td",r.name+" — "+rec.item.name),el("td",amountText(oldQty,oldSuffix,rec.item)),
+            el("td",invalid?"Некорректное количество":amountText(rec.input.value,rec.select?.value,rec.item)),action);
+          rows.append(row);
+        }
+      }
+      commit.disabled=!revertButtons.length;
+      if(focusIndex!==undefined)(revertButtons[Math.min(focusIndex,revertButtons.length-1)]||commit).focus();
+    }
+    draw();
   }
   async function saveChanges(){
     if(!matrixDirty||!valid())return;

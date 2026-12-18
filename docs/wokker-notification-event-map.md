@@ -29,3 +29,42 @@ Before enabling Schedule/Orders/News/Medbooks, prove each repository trigger,
 disabled modules' behavior, dedup/rollback with real PostgreSQL, exact audience
 including lost access, and local navigation to a currently authorized section.
 Local selector fixtures are not a production audience lookup.
+
+## Сотрудники вне пилота
+`WOKKER_WORK_PUSH_STAFF_DELIVERY=1` переключает только чтение в Android
+на штатную очередь. По умолчанию выключено. Настройка не включает отправщик,
+не заменяет доступ к приложению и не расширяет права на исходные разделы.
+Маршрут принимает только события расписания, заказов и новостей со статусом
+`sending` и действующим сроком обработки либо `accepted`. Нужны действующий
+вход, зарегистрированный Android версии 12+ и согласие на рабочие уведомления.
+При включении нет перехода на пилот в случае отказа. Медкнижки не включены.
+
+### Штатный отправщик общесетевых новостей (подготовка к выпуску)
+Этот режим не посылает расписание, заказы, локальные новости, медкнижки и OTA.
+Получатели: активные сотрудники с точной должностью из перечня SQL, действующим
+входом и одним зарегистрированным Android с согласием. Варианты должностей
+вне списка пока не получают пуши. При нескольких устройствах получатель
+пропускается. Ранее опубликованные новости не попадают в отправку.
+
+1. На восстановленной копии проверьте наличие таблиц outbox, claim, delivery и
+   supervisor из черновых миграций, затем `docs/sql/wokker-push-news-runtime.sql`.
+   Перед установкой нужны две отдельные роли: `wokker_push_news_definer` (NOLOGIN)
+   и `wokker_push_news_sender` (LOGIN, без членства в роли владельца или иных
+   широких ролях). Обычного доступа отправщика к таблицам быть не должно.
+2. По отдельному подтверждению выпуска сохраните выделенный DSN и секрет Firebase
+   только в защищённых настройках сервера. Не используйте основной DSN, не
+   передавайте секреты в чат. Пулы и отправка по умолчанию выключены.
+3. Только для запуска новостей устанавливаются
+   `WOKKER_WORK_NOTIFICATION_RUNTIME_NEWS=1`, `WOKKER_WORK_PUSH_STAFF_DELIVERY=1`,
+   `WOKKER_NOTIFICATION_OUTBOX_NEWS=1` и существующие стартовые предохранители
+   (`WOKKER_WORK_NOTIFICATION_STARTUP`, `WOKKER_WORK_NOTIFICATION_SUPERVISOR`,
+   `WOKKER_WORK_NOTIFICATION_MANUAL_BATCH`, `WOKKER_FCM_WORK_SENDER_ENABLED`,
+   `WOKKER_FCM_DIRECT_KEY_ENABLED`). Укажите отдельное имя базы в
+   `WOKKER_WORK_NOTIFICATION_DATABASE_NAME`. Другие источники остаются выключены.
+   Оператор отдельно задаёт дату начала в `wokker_push_runtime.news_settings`;
+   пустая таблица означает OFF. Для остановки отключите флаг запуска и удалите
+   запись запуска; уже переданное Firebase сообщение не отзывается.
+4. После подтверждённого COMMIT обращение к Firebase может произойти один раз.
+   Неопределённый ответ или истёкшая попытка не повторяются, в том числе после
+   рестарта. Состояние accepted означает только ответ Firebase, не получение
+   на телефоне.

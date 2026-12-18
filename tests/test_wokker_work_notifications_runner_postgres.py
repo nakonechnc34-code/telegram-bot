@@ -258,6 +258,32 @@ def test_synthetic_runner_atomic_stage_live_consent_and_no_lock_at_sink(monkeypa
                 assert result.authorized==0 and calls==[async_schedule,async_order,async_news]
                 async with pool.acquire() as conn:
                     assert await conn.fetchval("SELECT state FROM wokker_notification_deliveries WHERE outbox_id=$1",event_id)=="suppressed"
+                from utils import wokker_notification_async_supervisor as async_supervisor
+                with connect() as db,db.cursor() as c:
+                    c.execute("INSERT INTO news VALUES (33,'published','fixture-point')")
+                    supervisor_news=enqueue(c,Event(Kind.NEWS_PUBLISHED,"news:33","fixture-point"))
+                    c.execute("UPDATE wokker_native_push_devices SET work_consent=false WHERE session_key='fixture-tu'")
+                    c.execute("UPDATE wokker_notification_supervisor SET after_event=%s", (revoked_news,))
+                entered, release = asyncio.Event(), asyncio.Event()
+                async def concurrent_sender(token):
+                    entered.set()
+                    await release.wait()
+                    return await accept(token)
+                event_id=supervisor_news
+                assert await async_supervisor.run_cycle(pool,sender=concurrent_sender)=="disabled"
+                task=asyncio.create_task(async_supervisor.run_cycle(pool,sender=concurrent_sender,enabled=True))
+                try:
+                    await asyncio.wait_for(entered.wait(),timeout=5)
+                    assert await async_supervisor.run_cycle(pool,sender=accept,enabled=True)=="busy"
+                finally:
+                    release.set()
+                    assert await task=="processed"
+                # A fresh invocation resumes durable state. Reset the scan to inspect replay.
+                assert await async_supervisor.run_cycle(pool,sender=accept,enabled=True)=="sweep_complete"
+                async with pool.acquire() as conn:
+                    await conn.execute("UPDATE wokker_notification_supervisor SET after_event=$1",revoked_news)
+                assert await async_supervisor.run_cycle(pool,sender=accept,enabled=True)=="processed"
+                assert calls==[async_schedule,async_order,async_news,supervisor_news]
             finally:
                 await pool.close()
         asyncio.run(try_async_sources())

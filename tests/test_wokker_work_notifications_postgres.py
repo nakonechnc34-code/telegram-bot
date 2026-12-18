@@ -35,12 +35,12 @@ def test_real_postgresql_claim_dedupe_and_revoked_recipient(monkeypatch):
         cur.execute("""
             CREATE TABLE users (user_id bigint PRIMARY KEY, login text, position text, restaurant_key text,
                 is_fired bool DEFAULT false, is_super_admin bool DEFAULT false);
-            CREATE TABLE web_sessions (token text PRIMARY KEY, user_id bigint NOT NULL);
+            CREATE TABLE web_sessions (token text PRIMARY KEY, user_id bigint NOT NULL,last_used_at timestamptz NOT NULL DEFAULT now());
             CREATE TABLE restaurants (key text PRIMARY KEY, name text, force_status text);
             CREATE TABLE schedule_day_publications (restaurant_key text,work_date date,revision integer,shifts jsonb);
             INSERT INTO users (user_id,login,position,restaurant_key) VALUES
                 (21,'fixture01','Повар','point-a'), (22,'fixture02','Повар','point-b');
-            INSERT INTO web_sessions VALUES ('session-a',21),('session-b',22);
+            INSERT INTO web_sessions(token,user_id) VALUES ('session-a',21),('session-b',22);
             INSERT INTO restaurants VALUES ('point-a','Fixture A','open'),('point-b','Fixture B','open');
         """)
         cur.execute(Path("docs/sql/wokker-native-push-pilot.sql").read_text())

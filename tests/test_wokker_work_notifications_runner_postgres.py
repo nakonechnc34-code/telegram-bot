@@ -45,11 +45,11 @@ def test_synthetic_runner_atomic_stage_live_consent_and_no_lock_at_sink(monkeypa
             cur.execute("""
                 CREATE TABLE users(user_id bigint PRIMARY KEY, login text, position text,
                   restaurant_key text,is_fired bool DEFAULT false,is_super_admin bool DEFAULT false);
-                CREATE TABLE web_sessions(token text PRIMARY KEY,user_id bigint NOT NULL);
+                CREATE TABLE web_sessions(token text PRIMARY KEY,user_id bigint NOT NULL,last_used_at timestamptz NOT NULL DEFAULT now());
                 CREATE TABLE restaurants(key text PRIMARY KEY,name text,force_status text);
                 CREATE TABLE schedule_day_publications(restaurant_key text,work_date date,revision integer,shifts jsonb);
                 INSERT INTO users(user_id,login,position,restaurant_key) VALUES (21,'fixture01','Повар','fixture-point');
-                INSERT INTO web_sessions VALUES ('fixture-session',21);
+                INSERT INTO web_sessions(token,user_id) VALUES ('fixture-session',21);
                 INSERT INTO restaurants VALUES ('fixture-point','Fixture','open');
             """)
             for filename in ("wokker-native-push-pilot.sql","wokker-notification-outbox-draft.sql",
@@ -131,7 +131,7 @@ def test_synthetic_runner_atomic_stage_live_consent_and_no_lock_at_sink(monkeypa
             return await manual.run_once(manual_event,connection=connect,prepared_sender=mock_sender,env=env)
         assert not asyncio.run(run({})).authorized
         with connect() as db,db.cursor() as c:
-            c.execute("INSERT INTO web_sessions VALUES ('fixture-other-session',21)")
+            c.execute("INSERT INTO web_sessions(token,user_id) VALUES ('fixture-other-session',21)")
         assert tokens.register("fixture-other-session",21,4102444800,"fixture_other_token_abcdefghijklmnopqrstuvwxyz",12,True)
         enabled={"WOKKER_WORK_NOTIFICATION_MANUAL_BATCH":"1"}
         assert not asyncio.run(run(enabled)).authorized
@@ -201,7 +201,7 @@ def test_synthetic_runner_atomic_stage_live_consent_and_no_lock_at_sink(monkeypa
                 UPDATE restaurants SET territory_manager_id=22 WHERE key='fixture-point';
                 INSERT INTO users(user_id,login,position,restaurant_key)
                     VALUES (22,'fixture02','Территориальный управляющий','fixture-point');
-                INSERT INTO web_sessions VALUES ('fixture-tu',22);
+                INSERT INTO web_sessions(token,user_id) VALUES ('fixture-tu',22);
                 CREATE TABLE procurement_orders(batch_id bigint,restaurant_key text,cancelled_at timestamptz,created_by_territory bool);
                 CREATE TABLE news(id bigint,status text,restaurant_key text);
                 INSERT INTO procurement_orders VALUES (30,'fixture-point',NULL,false);
@@ -230,6 +230,15 @@ def test_synthetic_runner_atomic_stage_live_consent_and_no_lock_at_sink(monkeypa
                 return SimpleNamespace(outcome=durable.ProviderOutcome.ACCEPTED,retry_after_seconds=None)
             try:
                 assert not (await async_runtime.stage_async_page(pool)).staged
+                from config import SESSION_TTL_DAYS
+                async with pool.acquire() as conn:
+                    async with conn.transaction():
+                        await conn.execute("UPDATE web_sessions SET last_used_at=now()-$1::int*interval '1 day' "
+                                           "WHERE token='fixture-session'", SESSION_TTL_DAYS)
+                        assert await async_policy.approved_registration(
+                            conn, Event(Kind.NEWS_PUBLISHED, "news:31", "fixture-point"), 21,
+                        ) is None
+                        await conn.execute("UPDATE web_sessions SET last_used_at=now() WHERE token='fixture-session'")
                 first=await async_runtime.stage_async_page(pool,after_event=async_schedule-1,limit=1,enabled=True)
                 assert (first.event_id,first.next_account,first.staged)==(async_schedule,21,1)
                 resumed=await async_runtime.stage_async_page(pool,resume_event=async_schedule,after_account=21,

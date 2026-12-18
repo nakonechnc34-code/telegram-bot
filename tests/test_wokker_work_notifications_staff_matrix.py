@@ -29,7 +29,7 @@ def test_consent_exact_device_and_four_current_sources(monkeypatch):
                 CREATE TEMP TABLE users(user_id bigint PRIMARY KEY, login text, position text,
                     restaurant_key text,is_fired bool DEFAULT false,is_super_admin bool DEFAULT false,
                     is_admin bool DEFAULT false,medical_grant bool DEFAULT false,medbook jsonb,citizenship_id bigint);
-                CREATE TEMP TABLE web_sessions(token text PRIMARY KEY,user_id bigint);
+                CREATE TEMP TABLE web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz NOT NULL DEFAULT now());
                 CREATE TEMP TABLE wokker_native_push_devices(session_key text,work_consent bool,expires_at timestamptz);
                 CREATE TEMP TABLE restaurants(key text PRIMARY KEY,name text,force_status text,territory_manager_id bigint);
                 CREATE TEMP TABLE schedule_day_publications(restaurant_key text,work_date date,revision integer,shifts jsonb);
@@ -43,7 +43,7 @@ def test_consent_exact_device_and_four_current_sources(monkeypatch):
                     (5,'tu2','Территориальный управляющий','b'),(6,'hr','HR','a'),(7,'nongrant','HR','a');
                 UPDATE users SET medical_grant=true WHERE user_id=6;
                 UPDATE users SET medbook='{"issues":["expired"]}' WHERE user_id=1;
-                INSERT INTO web_sessions SELECT 's'||user_id,user_id FROM users;
+                INSERT INTO web_sessions(token,user_id) SELECT 's'||user_id,user_id FROM users;
                 INSERT INTO wokker_native_push_devices SELECT token,true,now()+interval '1 hour' FROM web_sessions;
                 INSERT INTO procurement_orders VALUES (9,'a',NULL,false);
                 INSERT INTO news VALUES (10,'published','a');
@@ -92,6 +92,12 @@ def test_consent_exact_device_and_four_current_sources(monkeypatch):
             for event,uid in ((schedule,1),(schedule,3),(order,4),(order,5),(news,1),(news,2),(news,3)):
                 assert independent.admit(c,event,uid,f"s{uid}")==check(event,uid)
             assert not independent.admit(c,med,6,"s6")
+            from config import SESSION_TTL_DAYS
+            c.execute("UPDATE web_sessions SET last_used_at=now()-%s*interval '1 day' WHERE token='s1'",
+                      (SESSION_TTL_DAYS,))
+            assert not independent.admit(c,news,1,"s1")
+            c.execute("UPDATE web_sessions SET last_used_at=now() WHERE token='s1'")
+            assert independent.admit(c,news,1,"s1")
             c.execute("UPDATE wokker_native_push_devices SET work_consent=false WHERE session_key='s1'")
             assert not independent.admit(c,news,1,"s1")
 
@@ -105,7 +111,7 @@ def test_consent_exact_device_and_four_current_sources(monkeypatch):
             c.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(role))
             c.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(sql.Identifier(namespace),role))
             for table,cols in (("users","user_id,login,position,restaurant_key,is_fired,is_super_admin"),
-                               ("web_sessions","token,user_id"),
+                               ("web_sessions","token,user_id,last_used_at"),
                                ("wokker_native_push_devices","session_key,work_consent,expires_at")):
                 c.execute(sql.SQL("GRANT SELECT ({}) ON {}.{} TO {}").format(
                     sql.SQL(cols),sql.Identifier(namespace),sql.Identifier(table),role))

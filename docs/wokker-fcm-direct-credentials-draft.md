@@ -57,3 +57,17 @@ Neither Android OTA nor the APK-signing key is involved.
 - [Amvera Secrets](https://docs.amvera.ru/applications/configuration/variables.html)
 - [FCM HTTP v1](https://firebase.google.com/docs/cloud-messaging/send/v1-api)
 - [Google guidance for managing service keys](https://docs.cloud.google.com/iam/docs/best-practices-for-managing-service-account-keys)
+
+## Диагностика подключения без отправки
+
+После отдельного согласования оператор может поставить переменную этапа
+«Запуск» `WOKKER_FCM_VALIDATE_ONLY_ON_STARTUP=1` и применить штатный запуск,
+не включая рабочий отправщик. Из проекта используется только ранее сохранённый
+секрет в Base64, не обычная переменная. При старте процесса проверка
+однократно получает короткоживущий OAuth-токен Google и отправляет неизменяемый
+запрос FCM с `validate_only: true` и технической темой. Код не обращается
+к рабочей базе и устройствам. Если рабочий отправщик включён, проверка не
+стартует. В журнале только фиксированный итог `WOKKER Firebase preflight:`;
+ни ключ, ни токен, ни ответ провайдера не выводятся. После проверки снимите
+флаг; иначе она повторится при следующем запуске. Успех подтверждает доступ
+к FCM HTTP v1 из контейнера, а не доставку на телефон.

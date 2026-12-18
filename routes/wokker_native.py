@@ -356,14 +356,20 @@ async def _update_push(request):
 async def _work_push_status(request):
     secret = _secret(request)
     manual_scope = manual_news_pilot.scope_from_env()
-    if secret is None or (not work_push.enabled() and manual_scope is None):
+    staff_delivery = work_push.staff_delivery_enabled()
+    if secret is None or (not staff_delivery and not work_push.enabled() and manual_scope is None):
         return _json({"error": "work_push_unavailable"}, 404)
     key = _request_key(request, secret)
     account = await _native_user(request, secret)
     if key is None or account is None:
         return _json({"error": "unauthorized"}, 401)
-    manual_access = manual_news_pilot.can_open(manual_scope, account)
-    if not manual_access and not (work_push.enabled() and work_push.can_subscribe(account)):
+    if staff_delivery:
+        allowed = work_push.staff_delivery_access(account)
+        manual_access = False
+    else:
+        manual_access = manual_news_pilot.can_open(manual_scope, account)
+        allowed = manual_access or (work_push.enabled() and work_push.can_subscribe(account))
+    if not allowed:
         return _json({"error": "forbidden"}, 403)
     notice_id = None
     if request.method == "POST":
@@ -378,7 +384,9 @@ async def _work_push_status(request):
         except (ValueError, UnicodeError, RecursionError):
             return _json({"error": "invalid_notice"}, 400)
     try:
-        if manual_access:
+        if staff_delivery:
+            notice = await _run(work_push.read_staff_delivery, key, account["user_id"], notice_id)
+        elif manual_access:
             notice = await _run(manual_news_pilot.read_notice, manual_scope, key, account["user_id"], notice_id)
         else:
             notice = await _run(work_push.read_current, key, account["user_id"], notice_id)

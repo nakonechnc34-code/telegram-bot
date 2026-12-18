@@ -43,6 +43,15 @@ def can_subscribe(account):
     return bool(_staff_account(account) and account.get("login") in pilots())
 
 
+def staff_delivery_enabled():
+    return os.getenv("WOKKER_WORK_PUSH_STAFF_DELIVERY") == "1"
+
+
+def staff_delivery_access(account):
+    return bool(_staff_account(account) and (account.get("login") or "").strip()
+                and work_acl.native_staff_access(account))
+
+
 def _load_scope(cur, event, account, *, audience_check=can_subscribe):
     """Re-read only information necessary for authorization of this exact source."""
     if not event_enabled(event.kind) or event.kind not in _ACTIONABLE or not audience_check(account):
@@ -145,6 +154,46 @@ def read_latest(session_key, uid, event_id=None, *, details=False, expected_toke
 
 def read_current(session_key, uid, notice_id=None):
     return read_latest(session_key, uid, notice_id, details=True if notice_id is not None else "identity")
+
+
+def read_staff_delivery(session_key, uid, notice_id=None):
+    """Read an actual in-flight/accepted delivery, with no pilot fallback."""
+    if not staff_delivery_enabled():
+        return None
+    from config import SESSION_TTL_DAYS
+
+    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT u.* FROM web_sessions s
+                       JOIN users u ON u.user_id=s.user_id
+                       JOIN wokker_native_push_devices d ON d.session_key=s.token
+                       WHERE s.token=%s AND u.user_id=%s AND d.work_consent
+                         AND d.installed>=12 AND d.expires_at>clock_timestamp()
+                         AND s.last_used_at>clock_timestamp()-%s::integer*interval '1 day'
+                       FOR SHARE OF d,s,u""", (session_key,uid,SESSION_TTL_DAYS))
+        account = cur.fetchone()
+        if not staff_delivery_enabled() or not staff_delivery_access(account):
+            return None
+        cur.execute("""SELECT o.id,o.kind,o.occurrence,o.restaurant_key
+                       FROM wokker_notification_deliveries d
+                       JOIN wokker_notification_outbox o ON o.id=d.outbox_id
+                       WHERE d.user_id=%s AND d.expires_at>clock_timestamp()
+                         AND (d.state='accepted' OR
+                              (d.state='sending' AND d.lease_until>clock_timestamp()))
+                         AND o.kind IN ('news.published','order.submitted','schedule.published')
+                         AND (%s::bigint IS NULL OR o.id=%s::bigint)
+                       ORDER BY o.id DESC LIMIT 20""", (uid,notice_id,notice_id))
+        for row in cur.fetchall():
+            event = _event(row)
+            if not event or event.kind not in work_acl.KINDS:
+                continue
+            scope = _load_scope(cur, event, account, audience_check=staff_delivery_access)
+            if not staff_delivery_enabled():
+                return None
+            if scope is not None and eligible(event,scope):
+                if notice_id is None:
+                    return {"notice": str(row["id"])}
+                return _projection(cur,event,uid,str(row["id"]))
+    return None
 
 
 def _projection(cur, event, uid, handle):

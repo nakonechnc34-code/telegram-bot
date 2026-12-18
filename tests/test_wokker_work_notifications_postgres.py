@@ -89,9 +89,38 @@ def test_real_postgresql_claim_dedupe_and_revoked_recipient(monkeypatch):
     assert work.read_latest("session-a", 21, later_notice) == "personal_schedule"
     assert work.dispatch_fixture(send, batch=lambda: claims) == 0
     assert len(sent) == 1
+
+    # Regular Android delivery does not require the pilot list; only a
+    # currently authorized, consented account can open its real delivery.
+    assert work.read_staff_delivery("session-a",21,later_notice) is None
+    monkeypatch.setenv("WOKKER_WORK_PUSH_STAFF_DELIVERY","1")
+    monkeypatch.delenv("WOKKER_WORK_PUSH_LOGINS")
+    assert release.register("session-a",21,future,"fixture_device_token:replacement21",12,True)
+    with conn() as db,db.cursor() as cur:
+        cur.execute(Path("docs/sql/wokker-notification-delivery-draft.sql").read_text())
+        cur.execute("""INSERT INTO wokker_notification_deliveries(outbox_id,user_id,expires_at)
+                       VALUES (%s,21,now()+interval '1 hour')""", (later_notice,))
+    assert work.read_staff_delivery("session-a",21,later_notice) is None
+    with conn() as db,db.cursor() as cur:
+        cur.execute("""UPDATE wokker_notification_deliveries SET state='sending', attempts=1,
+                       generation=1,lease_until=now()+interval '30 seconds'""")
+    assert work.read_staff_delivery("session-a",21)=={"notice":str(later_notice)}
+    assert work.read_staff_delivery("session-a",21,later_notice)["shifts"]==[[540,1020]]
+    assert work.read_staff_delivery("session-b",22,later_notice) is None
+    assert release.register("session-a",21,future,"fixture_device_token:replacement21",12,False)
+    assert work.read_staff_delivery("session-a",21,later_notice) is None
+    assert release.register("session-a",21,future,"fixture_device_token:replacement21",12,True)
+    with conn() as db,db.cursor() as cur:
+        cur.execute("UPDATE wokker_notification_deliveries SET state='accepted',lease_until=NULL")
+        cur.execute("UPDATE web_sessions SET last_used_at=now()-interval '31 days' WHERE token='session-a'")
+    assert work.read_staff_delivery("session-a",21,later_notice) is None
+    with conn() as db,db.cursor() as cur:
+        cur.execute("UPDATE web_sessions SET last_used_at=now() WHERE token='session-a'")
+    assert work.read_staff_delivery("session-a",21,later_notice)["shifts"]==[[540,1020]]
     with conn() as db,db.cursor() as cur:
         cur.execute("UPDATE users SET restaurant_key='point-b' WHERE user_id=21")
     assert work.read_current("session-a",21,notice) is None
+    assert work.read_staff_delivery("session-a",21,later_notice) is None
     with conn() as db,db.cursor() as cur:
         cur.execute("DELETE FROM web_sessions WHERE token='session-a'")
     assert work.read_current("session-a",21,notice) is None

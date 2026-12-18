@@ -29,3 +29,12 @@ Before enabling Schedule/Orders/News/Medbooks, prove each repository trigger,
 disabled modules' behavior, dedup/rollback with real PostgreSQL, exact audience
 including lost access, and local navigation to a currently authorized section.
 Local selector fixtures are not a production audience lookup.
+
+## Сотрудники вне пилота
+`WOKKER_WORK_PUSH_STAFF_DELIVERY=1` переключает только чтение в Android
+на штатную очередь. По умолчанию выключено. Настройка не включает отправщик,
+не заменяет доступ к приложению и не расширяет права на исходные разделы.
+Маршрут принимает только события расписания, заказов и новостей со статусом
+`sending` и действующим сроком обработки либо `accepted`. Нужны действующий
+вход, зарегистрированный Android версии 12+ и согласие на рабочие уведомления.
+При включении нет перехода на пилот в случае отказа. Медкнижки не включены.

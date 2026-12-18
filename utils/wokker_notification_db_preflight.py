@@ -1,0 +1,104 @@
+"""One-shot Amvera → Supabase news-role audit, default off and never dispatches."""
+import asyncio
+import logging
+import os
+import re
+import ssl
+from urllib.parse import unquote, urlsplit
+
+from utils.wokker_notification_aiohttp_lifecycle_draft import _GATES, _SOURCES
+from utils.wokker_notification_db_audit import audit_notification_role
+from utils.wokker_notification_news_runtime import _CONTRACT, _OWNER, _ROLE
+
+_FLAG = "WOKKER_WORK_NOTIFICATION_DB_VALIDATE_ONLY_ON_STARTUP"
+_DSN = "WOKKER_WORK_NOTIFICATION_DATABASE_URL"
+_DATABASE = "WOKKER_WORK_NOTIFICATION_DATABASE_NAME"
+_CA = "WOKKER_WORK_NOTIFICATION_DB_CA_PEM"
+_LOG = logging.getLogger(__name__)
+
+
+def _target(dsn, database):
+    if (not dsn or len(dsn) > 2048 or any(ord(c) < 33 or ord(c) == 127 for c in dsn)
+            or not database or not re.fullmatch(r"[a-zA-Z0-9_]{1,63}", database)):
+        raise ValueError("Invalid notification database configuration")
+    p = urlsplit(dsn)
+    role = unquote(p.username or "")
+    password = unquote(p.password or "")
+    host = p.hostname or ""
+    if (p.scheme not in ("postgresql", "postgres") or p.port != 5432
+            or not re.fullmatch(r"aws-[0-9]+-[a-z0-9-]+\.pooler\.supabase\.com", host)
+            or not re.fullmatch(re.escape(_ROLE) + r"\.[a-z0-9]{20}", role)
+            or not password or "\x00" in password or p.path != "/" + database
+            or p.query not in ("", "sslmode=verify-full") or p.fragment):
+        raise ValueError("Invalid notification database configuration")
+    return dict(host=host, port=5432, user=role, password=password, database=database)
+
+
+async def _connect(**params):
+    import asyncpg
+
+    return await asyncpg.connect(**params, timeout=4, command_timeout=3,
+                                 statement_cache_size=0)
+
+
+def news_db_preflight_context(*, env=None, connect=_connect):
+    env = os.environ if env is None else env
+
+    def enabled():
+        inactive = (*_GATES, *_SOURCES.values(), "WOKKER_WORK_NOTIFICATION_RUNTIME_NEWS",
+                    "WOKKER_WORK_PUSH_STAFF_DELIVERY")
+        return env.get(_FLAG) == "1" and not any(env.get(k) == "1" for k in inactive)
+
+    async def check():
+        if not enabled():
+            return
+        try:
+            database = env.get(_DATABASE)
+            params = _target(env.get(_DSN), database)
+            ca = env.get(_CA)
+            if ca and len(ca) > 32768:
+                raise ValueError("Invalid CA configuration")
+            tls = ssl.create_default_context(cadata=ca or None)
+        except Exception:
+            _LOG.warning("WOKKER news DB preflight: invalid configuration")
+            return
+        connection = None
+        try:
+            connection = await asyncio.wait_for(connect(**params, ssl=tls), timeout=5)
+            if not enabled():
+                return
+            async def audit():
+                async with connection.transaction(readonly=True, isolation="read_committed"):
+                    grants = await audit_notification_role(
+                        connection, expected_role=_ROLE, expected_database=database)
+                    return all(grants.values()) and (
+                        await connection.fetchval(_CONTRACT, _OWNER, timeout=3) is True)
+            accepted = await asyncio.wait_for(audit(), timeout=7)
+            if accepted:
+                _LOG.info("WOKKER news DB preflight: role verified; nothing sent")
+            else:
+                _LOG.warning("WOKKER news DB preflight: role or schema rejected")
+        except Exception:
+            _LOG.warning("WOKKER news DB preflight: connection or audit failed")
+        finally:
+            if connection is not None:
+                try:
+                    await connection.close(timeout=2)
+                except asyncio.CancelledError:
+                    connection.terminate()
+                    raise
+                except Exception:
+                    connection.terminate()
+
+    async def context(_app):
+        if not enabled():
+            yield
+            return
+        task = asyncio.create_task(check(), name="wokker-news-db-validate-only")
+        try:
+            yield
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    return context

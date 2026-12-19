@@ -1,7 +1,7 @@
 """Disposable PostgreSQL integration tests for WOKKER scheduling."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
-from datetime import date
+from datetime import date, timedelta
 import os
 from pathlib import Path
 from threading import Barrier
@@ -11,7 +11,7 @@ import psycopg2
 from psycopg2 import sql
 import pytest
 
-from utils import schedule_repository as store
+from utils import schedule_repository as store, schedule_workspace as workspace
 
 
 MONDAY = date(2026, 12, 7)
@@ -65,6 +65,7 @@ def database(monkeypatch):
             cur.execute("""
                 ALTER TABLE users ADD COLUMN full_name text NOT NULL DEFAULT 'Synthetic';
                 ALTER TABLE restaurants ADD COLUMN sort integer NOT NULL DEFAULT 0;
+                ALTER TABLE restaurants ADD COLUMN hours text;
                 ALTER TABLE positions ADD COLUMN sort integer NOT NULL DEFAULT 0;
                 CREATE TABLE sales_daily_plans(restaurant_key text,plan_date date,amount numeric);
                 CREATE TABLE sales_records(restaurant_key text,sale_date date,total_amount numeric,extra_data jsonb);
@@ -598,3 +599,50 @@ def test_mobile_week_clients_use_same_published_snapshot(database, monkeypatch, 
             for prefix, headers in channels:
                 await get(prefix, headers, status=401)
     asyncio.run(scenario())
+
+
+def test_directory_hours_align_workspace_and_save_without_rewriting_history(database):
+    today = query(database, "SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Moscow')::date")[0][0]
+    monday = today - timedelta(days=today.weekday())
+    day = today
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE restaurants SET hours=%s WHERE key IN ('a','b')", ("Ежедневно: 11:00–21:00",))
+    shown = workspace.week(1, "a", monday, today=today)["days"][day.weekday()]
+    assert (shown["open"], shown["close"], shown["hours_source"], shown["shifts"]) == (660, 1260, "directory", [])
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(1, "a", day, 0, [shift(start=600, end=1200)])
+    assert store.save_day(1, "a", day, 0, [shift(start=660, end=1200)])["revision"] == 1
+    with pytest.raises(store.ScheduleForbidden):
+        workspace.week(1, "b", monday, today=today)
+    historical_monday = monday - timedelta(days=7)
+    past = workspace.week(1, "a", historical_monday, today=today)["days"][0]
+    assert (past["open"], past["close"], past["hours_source"]) == (600, 1380, "schedule")
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE restaurants SET hours=%s WHERE key='a'", ("10:00–02:00",))
+    fallback = workspace.week(1, "a", monday, today=today)["days"][day.weekday()]
+    assert (fallback["open"], fallback["close"], fallback["hours_source"]) == (600, 1380, "schedule")
+    assert fallback["revision"] == 1
+    assert fallback["shifts"] == [shift(start=660, end=1200)]
+
+
+def test_changed_admin_hours_preserve_saved_shift_and_report_conflict(database):
+    today = query(database, "SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Moscow')::date")[0][0]
+    day = today + timedelta(days=7)
+    monday = day - timedelta(days=day.weekday())
+    original = shift(start=600, end=1320)
+    assert store.save_day(1, "a", day, 0, [original])["revision"] == 1
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE restaurants SET hours=%s WHERE key='a'", ("Ежедневно 11:00–21:00",))
+    week_data = workspace.week(1, "a", monday, today=today)
+    shown = week_data["days"][day.weekday()]
+    assert (shown["open"], shown["close"], shown["revision"], shown["shifts"]) == (600, 1380, 1, [original])
+    assert shown["hours_conflict"] and not shown["can_edit"]
+    assert week_data["summary"] is not None
+    status = next(r for r in workspace.overview(1, monday, today=today)["restaurants"] if r["key"] == "a")
+    assert status["days"][day.weekday()]["has_warnings"]
+    with pytest.raises(store.ScheduleConflict):
+        store.save_day(1, "a", day, 1, [original, shift(start=1260, end=1320)])
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(1, "a", day + timedelta(days=1), 0, [original])
+    persisted = store.read_week(1, "a", monday)[day.weekday()]
+    assert (persisted["revision"], persisted["shifts"]) == (1, [original])

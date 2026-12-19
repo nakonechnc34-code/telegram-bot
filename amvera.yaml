@@ -1,19 +1,14 @@
+---
 meta:
-  environment: python
+  environment: docker
   toolchain:
-    name: pip
-    version: '3.11'
-
+    name: docker
+    version: latest
 build:
-  # Правильное название параметра — requirementsPath
-  requirementsPath: requirements.txt
-
+  dockerfile: Dockerfile
+  skip: false
 run:
-  # Подключаем постоянное хранилище (диск) для файлов
   persistenceMount: /data
-  
-  # Порт, на котором работает aiohttp (в вашем app.py установлен 8080)
   containerPort: 8080
-  
-  # Команда запуска
-  command: python app.py
+  singleton: true
+  zeroDowntime: false

@@ -120,3 +120,51 @@ for(const actor of clients) test('Мобильные медкнижки: ' + act
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(actor.width);
   } finally {await ctx.close();}
 });
+
+test('ПК: «Медкнижки» открываются с портала ТУ без админки', async ({page}) => {
+  const calls = [];
+  let enabled = false;
+  await page.route('**/*', async r => {
+    const url = new URL(r.request().url()), pathname = url.pathname;
+    if (url.origin !== origin) return r.abort();
+    const json = body => r.fulfill({json:body});
+    if (pathname === '/api/portal/workspace')
+      return json({workdesk_role:'territory_manager', connected_modules:enabled?{medbooks:'/medbooks'}:{}});
+    if (pathname === '/api/portal/employee/medbooks/list') {
+      calls.push(pathname);
+      return json({items:[{id:1,name:'Сотрудник 01',restaurant:'Демо А',status:'ok'}],next_offset:null});
+    }
+    if (pathname === '/api/portal/employee/medbooks/get') {
+      calls.push(pathname);
+      return json({name:'Сотрудник 01',restaurant:'Демо А',editable:false,entries:[]});
+    }
+    if (pathname.startsWith('/api/')) return r.fulfill({status:404,json:{error:'not_found'}});
+    const names = {'/':'portal-pilot.html','/medbooks':'portal-medbooks.html',
+      '/portal-pilot/portal-pilot.js':'portal-pilot.js','/portal-pilot/portal-pilot.css':'portal-pilot.css',
+      '/portal-pilot.js':'portal-pilot.js','/portal-pilot.css':'portal-pilot.css',
+      '/portal-mobile.css':'portal-mobile.css','/portal-staff-mobile.css':'portal-staff-mobile.css',
+      '/portal-medbooks.css':'portal-medbooks.css','/portal-medbooks.js':'portal-medbooks.js'};
+    const file = names[pathname];
+    if (!file) return r.fulfill({status:404,body:''});
+    const ext = path.extname(file), contentType = {'.html':'text/html','.js':'application/javascript','.css':'text/css'}[ext];
+    let body = await fs.readFile(path.join(frontend, file), 'utf8');
+    if (pathname === '/medbooks') body = body.replace('href="/mobile"', 'href="/"');
+    return r.fulfill({contentType, body});
+  });
+  await page.goto(origin+'/');
+  await expect(page.getByText('Рабочий стол',{exact:true})).toBeVisible();
+  const tile = page.getByRole('link',{name:'Медкнижки',exact:true});
+  await expect(tile).toHaveCount(0);
+  enabled = true;
+  await page.reload();
+  await expect(tile).toHaveAttribute('href','/medbooks');
+  await expect(page.getByRole('link',{name:'Админ-панель'})).toHaveCount(0);
+  expect(calls).toEqual([]);
+  await tile.click();
+  await page.getByRole('button',{name:/Сотрудник 01/}).click();
+  await expect(page.getByText('Здесь только даты. Сканы не загружаются и не открываются.')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Сохранить дату'})).toHaveCount(0);
+  expect(calls).toEqual(['/api/portal/employee/medbooks/list','/api/portal/employee/medbooks/get']);
+  await page.getByRole('link',{name:/На главную/}).click();
+  await expect(tile).toBeVisible();
+});

@@ -214,8 +214,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
             connected.pop("admin", None)
             if primary and "staff" in connected and mobile_week.candidate(user):
                 connected["personal_week"] = "/api/portal/mobile/personal-week"
-            if primary and medbooks_capability(user):
-                connected["medbooks"] = "/mobile/medbooks"
+        if primary and medbooks_capability(user):
+            connected["medbooks"] = "/mobile/medbooks" if mobile else "/medbooks"
         return {
             "name": user.get("full_name") or "",
             "position": user.get("position") or "",

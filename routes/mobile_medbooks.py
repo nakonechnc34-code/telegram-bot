@@ -186,7 +186,7 @@ def response(data, status=200):
     return web.json_response(data, status=status, headers=_HEADERS)
 
 
-async def serve(request, actor):
+async def serve(request, actor, *, read_only=False):
     if not feature_on():
         return response({"error": "unavailable"}, 404)
     if not capability(actor):
@@ -199,23 +199,31 @@ async def serve(request, actor):
         return response({"error": "invalid_request"}, 400)
     if not isinstance(body, dict):
         return response({"error": "invalid_request"}, 400)
-    status, payload = await _run(execute, actor["user_id"], request.match_info["operation"], body)
+    operation = request.match_info["operation"]
+    if read_only and operation not in {"list", "get"}:
+        return response({"error": "forbidden"}, 403)
+    status, payload = await _run(execute, actor["user_id"], operation, body)
+    if read_only and status == 200 and operation == "get":
+        payload = {**payload, "editable": False}
     return response(payload, status)
 
 
 def register_pwa_medbooks(app, frontend, primary_enabled):
     from routes.portal_session import get_portal_session_user, is_mobile_portal_session
 
-    async def user(request):
-        if primary_enabled(request) and is_mobile_portal_session(request):
+    async def user(request, *, mobile):
+        if primary_enabled(request) and is_mobile_portal_session(request) == mobile:
             return await get_portal_session_user(request)
         return None
 
     async def document(request):
-        if not capability(await user(request)):
+        mobile = request.path == "/mobile/medbooks"
+        if not feature_on() or not capability(await user(request, mobile=mobile)):
             return response({"error": "unavailable"}, 404)
-        return web.Response(body=(frontend / "portal-medbooks.html").read_bytes(),
-                            content_type="text/html", charset="utf-8", headers=_HEADERS)
+        body = (frontend / "portal-medbooks.html").read_bytes()
+        if not mobile:
+            body = body.replace(b'href="/mobile"', b'href="/"', 1)
+        return web.Response(body=body, content_type="text/html", charset="utf-8", headers=_HEADERS)
 
     async def asset(request):
         if not primary_enabled(request) or not feature_on():
@@ -228,11 +236,14 @@ def register_pwa_medbooks(app, frontend, primary_enabled):
     async def data(request):
         if not feature_on():
             return response({"error": "unavailable"}, 404)
-        actor = await user(request)
+        mobile = request.path.startswith("/api/portal/employee/mobile/medbooks/")
+        actor = await user(request, mobile=mobile)
         if not actor:
             return response({"error": "unauthorized"}, 401)
-        return await serve(request, actor)
+        return await serve(request, actor, read_only=not mobile)
 
     app.router.add_get("/mobile/medbooks", document, allow_head=False)
+    app.router.add_get("/medbooks", document, allow_head=False)
     app.router.add_get("/portal-medbooks.{ext:css|js}", asset, allow_head=False)
     app.router.add_post("/api/portal/employee/mobile/medbooks/{operation:list|get|date}", data)
+    app.router.add_post("/api/portal/employee/medbooks/{operation:list|get}", data)

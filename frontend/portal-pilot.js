@@ -8,6 +8,7 @@ const sections = [
   ["time", "Табель", "/timesheet", "/portal-pilot/timesheet"],
   ["schedule", "Расписание", "/schedule", "/portal-pilot/schedule"],
   ["control", "Control", "/control", "/portal-pilot/control"],
+  ["medbooks", "Медкнижки", "/medbooks", null],
   ["admin", "Админ-панель", "/admin", null],
 ];
 const atHome = location.pathname === "/";
@@ -43,6 +44,7 @@ const plainBrand = document.querySelector(".bar .brand")?.cloneNode(true);
 const icons = Object.fromEntries([...document.querySelectorAll(".entry-catalog li")]
   .map(el => [el.textContent.trim(), el.querySelector("svg")]));
 const resourceIconPaths = {
+  "Медкнижки": "M6 3h12v18H6zM9 10h6m-3-3v6",
   "Моя команда": "M16 20v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm13 9v-1a4 4 0 0 0-3-4m-2-12a4 4 0 0 1 0 8",
   "Библиотека стандартов": "M12 5c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-3-1-6-1-9 1v15",
   "Рестораны": "M20 10c0 5-8 11-8 11s-8-6-8-11a8 8 0 1 1 16 0Zm-5 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z",
@@ -262,11 +264,11 @@ async function loadWorkspace() {
   if (redesigned) {
     const maybe = user.connected_modules || {};
     const roleModules = full ? sections.filter(([key]) => !["staff", "admin"].includes(key)).map(([key]) => key)
-      : stagedModules[role] || stagedModules.other;
+      : [...(stagedModules[role] || stagedModules.other), "medbooks"];
     for (const key of roleModules) {
       const [, name, target] = sections.find(item => item[0] === key);
       const hasAccess = maybe[key] === target;
-      const ready = full || key === "schedule" || liveForRole[role]?.has(key);
+      const ready = full || key === "schedule" || key === "medbooks" || liveForRole[role]?.has(key);
       if (key === "control" && touchControl.matches) {
         if (ready && user.control_mobile === "/control/mobile") appendTile(node("sections"), name, "/control/mobile");
         continue;

@@ -332,10 +332,12 @@ async def security_headers_middleware(request, handler):
         csp = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; "
                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self';")
         response.headers["Referrer-Policy"] = "no-referrer"
-    if request.path == "/mobile/medbooks":
+    if request.path in {"/mobile/medbooks", "/medbooks"}:
         csp = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
                "frame-ancestors 'none'; base-uri 'none'; form-action 'none';")
-    if request.path == "/mobile/medbooks" or "/mobile/medbooks/" in request.path or "/native/v1/medbooks/" in request.path:
+    if (request.path in {"/mobile/medbooks", "/medbooks"}
+            or request.path.startswith(("/api/portal/employee/medbooks/", "/api/portal/employee/mobile/medbooks/",
+                                        "/api/wokker/native/v1/medbooks/"))):
         response.headers["Referrer-Policy"] = "no-referrer"
     if request.path == "/telegram/reminders":
         # Telegram Web may embed the Mini App. Only this public shell allows those origins.

@@ -185,9 +185,11 @@ test('ТУ видит зелёный ресторан только после с
  for(const day of data.days.slice(0,6)){
   expect((await rpc(page,'day/save',{restaurant_key,date:day.date,revision:0,shifts:[shift]})).status).toBe(200);
  }
- await page.goto(BASE+'/schedule');
+ await page.locator('#previous').click();
+ await expect(page.locator('#period')).not.toHaveValue(monday);
  await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
- await page.locator('#period').fill(monday);
+ await page.locator('#next').click();
+ await expect(page.locator('#period')).toHaveValue(monday);
  await expect(page.locator('.restaurant-progress')).toHaveText('6/7');
  await expect(page.locator('.restaurant.week-saved')).toHaveCount(0);
  await page.locator('.day').last().click();

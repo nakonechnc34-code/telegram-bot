@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 const weekdays=["Пн","Вт","Ср","Чт","Пт","Сб","Вс"];
 const statusLabels={ready:"Расписание готово",in_progress:"В работе",needs_attention:"Требует внимания",not_created:"Не создано"};
-const money=v=>v==null?"":new Intl.NumberFormat("ru-RU",{maximumFractionDigits:2}).format(v)+" ₽";
+const money=v=>v==null?"—":new Intl.NumberFormat("ru-RU",{maximumFractionDigits:2}).format(v)+" ₽";
 const dateFmt=(v,options={day:"numeric",month:"short"})=>new Intl.DateTimeFormat("ru-RU",{...options,timeZone:"UTC"}).format(new Date(v+"T00:00:00Z"));
 const addDays=(v,n)=>{const d=new Date(v+"T00:00:00Z");d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10)};
 const monday=v=>addDays(v,-((new Date(v+"T00:00:00Z").getUTCDay()+6)%7));

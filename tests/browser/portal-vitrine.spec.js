@@ -3,12 +3,12 @@ const path=require('node:path');
 const frontend=path.resolve(__dirname,'../../frontend');
 const {defaultBrowserType, ...phone}=devices['iPhone 13'];
 test.use({...phone,timezoneId:'America/New_York',reducedMotion:'reduce'});
-const start=Date.UTC(2026,11,19,21);
+const start=Date.UTC(2026,11,19,18,55);
 const tag=(page)=>page.locator('html');
 async function wire(page,{broken=false}={}){
   await page.route('**/mobile',r=>r.fulfill({path:path.join(frontend,'portal-mobile.html')}));
   await page.route('**/api/portal/mobile/workspace',r=>r.fulfill({status:401,json:{}}));
-  await page.route('**/api/portal/mobile/vitrine',r=>r.fulfill({json:{
+  await page.route('**/api/portal/mobile/iphone-vitrine',r=>r.fulfill({json:{
     enabled:true,version:1,theme:'wokker-winter-2026-vitrine-v1',startsAtMs:start,
     endsAtMs:null,serverNowMs:start-1000,validUntilMs:start+59000
   }}));

@@ -1,7 +1,7 @@
 (function () {
  "use strict";
 const THEME = 'wokker-winter-2026-vitrine-v1';
-const START = Date.UTC(2026, 11, 19, 21);
+const START = Date.UTC(2026, 11, 19, 18, 55);
 const MAX_LEASE_MS = 60_000;
 const MAX_REQUEST_MS = 5_000;
 
@@ -84,7 +84,7 @@ async function refresh(){
   const epoch=generation, requested=performance.now(), controller=new AbortController();abort=controller;
   const limit=setTimeout(()=>controller.abort(),4900);
   try{
-    const response=await fetch("/api/portal/mobile/vitrine",{credentials:"omit",cache:"no-store",redirect:"error",signal:controller.signal});
+    const response=await fetch("/api/portal/mobile/iphone-vitrine",{credentials:"omit",cache:"no-store",redirect:"error",signal:controller.signal});
     if(!response.ok)throw Error();
     const data=await response.json();
     if(epoch!==generation)return;

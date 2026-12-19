@@ -6,7 +6,7 @@ import time
 from html import escape
 from pathlib import Path
 from routes.portal_desktop_holiday import desktop_holiday_window, with_desktop_holiday
-from routes.portal_holiday import mobile_vitrine_policy
+from routes.portal_holiday import iphone_vitrine_policy, mobile_vitrine_policy
 
 from aiohttp import web
 
@@ -297,6 +297,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
     app.router.add_get("/api/portal/mobile/workspace", workspace, allow_head=False)
     app.router.add_get("/api/portal/mobile/personal-week/{week:current|next}", personal_week, allow_head=False)
     app.router.add_get("/api/portal/mobile/vitrine", mobile_vitrine_policy, allow_head=False)
+    app.router.add_get("/api/portal/mobile/iphone-vitrine", iphone_vitrine_policy, allow_head=False)
     app.router.add_get("/api/portal/workdesk/events", workdesk_events, allow_head=False)
     register_portal_session_routes(app)
     register_pwa_medbooks(app, directory, primary_enabled)

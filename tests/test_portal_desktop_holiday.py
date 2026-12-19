@@ -10,18 +10,18 @@ from routes import portal_desktop_holiday as desktop, portal_pilot as portal
 def test_desktop_window_validates_exact_window_and_reversible_rollout(monkeypatch):
     enable = "WOKKER_DESKTOP_VITRINE_ENABLED"
     end = "WOKKER_DESKTOP_VITRINE_END_UTC"
-    start = desktop.START
+    start = desktop.WEB_START
     monkeypatch.delenv(enable, raising=False)
     monkeypatch.delenv(end, raising=False)
     monkeypatch.setenv("WOKKER_MOBILE_VITRINE_ENABLED", "1")
     assert desktop.desktop_holiday_window(start) is None
     monkeypatch.setenv(enable, "1")
     assert desktop.desktop_holiday_window(start - 1) == (start, None)
-    for invalid in ("2026-12-19T21:00:00Z", "2027-02-31T21:00:00Z", "2027-01-15T21:00:00+00:00"):
+    for invalid in ("2026-12-19T18:55:00Z", "2027-02-31T21:00:00Z", "2027-01-15T21:00:00+00:00"):
         monkeypatch.setenv(end, invalid)
         assert desktop.desktop_holiday_window(start) is None
     cutoff = start + 60_000
-    monkeypatch.setenv(end, "2026-12-19T21:01:00Z")
+    monkeypatch.setenv(end, "2026-12-19T18:56:00Z")
     assert desktop.desktop_holiday_window(cutoff - 1) == (start, cutoff)
     assert desktop.desktop_holiday_window(cutoff) is None
     monkeypatch.setenv(enable, "0")
@@ -30,7 +30,7 @@ def test_desktop_window_validates_exact_window_and_reversible_rollout(monkeypatc
 
 def test_primary_markup_csp_and_separate_mobile_flag(monkeypatch):
     monkeypatch.setattr(portal, "primary_enabled", lambda req: req.host == "wokkeruser.ru")
-    monkeypatch.setattr(desktop.time, "time_ns", lambda: desktop.START * 1_000_000)
+    monkeypatch.setattr(desktop.time, "time_ns", lambda: desktop.WEB_START * 1_000_000)
     monkeypatch.delenv("WOKKER_DESKTOP_VITRINE_ENABLED", raising=False)
     monkeypatch.delenv("WOKKER_DESKTOP_VITRINE_END_UTC", raising=False)
     monkeypatch.delenv("WOKKER_MOBILE_VITRINE_ENABLED", raising=False)

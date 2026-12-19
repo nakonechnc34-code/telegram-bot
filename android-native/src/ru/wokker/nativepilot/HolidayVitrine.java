@@ -36,6 +36,7 @@ final class HolidayVitrine {
     private Drawable normal;
     private FrameLayout loginFrame, giftFrame, snowFrame;
     private HolidaySnow snow;
+    private Drawable snowBackdrop;
     private View normalSeal, homeHeader;
     private TextView loginHeading, homeGreeting;
     private CharSequence normalLoginHeading;
@@ -166,6 +167,12 @@ final class HolidayVitrine {
                 snowFrame=(FrameLayout)anchor.getParent();
                 snow=new HolidaySnow(host);
                 int afterScroll=snowFrame.indexOfChild(anchor)+1;
+                // Keep the scroll view at its existing child index for tab replacement.
+                // Move its paper backdrop behind the snow; the UI and dock paint above it.
+                snowBackdrop=anchor.getBackground();
+                anchor.setBackground(null);
+                snow.setBackground(snowBackdrop);
+                snow.setTranslationZ(-1f);
                 snowFrame.addView(snow, afterScroll, new FrameLayout.LayoutParams(-1,-1));
                 snow.refresh();
             }
@@ -208,8 +215,13 @@ final class HolidayVitrine {
     private void removeGifts(){if(boxes!=null&&giftFrame!=null)giftFrame.removeView(boxes);boxes=null;giftFrame=null;}
     private void clearArt(){
         applied=false;removeGifts();
-        if(snow!=null){snow.stop();if(snowFrame!=null)snowFrame.removeView(snow);}
-        snow=null;snowFrame=null;
+        if(snow!=null){
+            snow.stop();
+            if(snowFrame!=null)snowFrame.removeView(snow);
+            snow.setBackground(null);
+            if(anchor!=null)anchor.setBackground(snowBackdrop);
+        }
+        snow=null;snowFrame=null;snowBackdrop=null;
         if(fir!=null&&loginFrame!=null)loginFrame.removeView(fir);
         if(normalSeal!=null)normalSeal.setVisibility(View.VISIBLE);
         if(loginHeading!=null)loginHeading.setText(normalLoginHeading);

@@ -77,6 +77,7 @@ final class HolidaySnow extends View {
             float y = phase * fall;
             float x = getWidth() * (.03f + ((i * 371) % 997) / 1061f)
                 + density * 6f * (float)Math.sin(secs * .48f + i);
+            if (x > getWidth() * .15f && x < getWidth() * .85f) opacity *= .44f;
             float radius = (i % 4 == 0 ? 5.7f : 2.2f + .46f * (i % 5)) * density;
             ink.setAlpha(Math.round(222 * opacity));
             ice.setAlpha(Math.round(221 * opacity));

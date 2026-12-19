@@ -30,6 +30,7 @@ test('opened login crosses UTC boundary and loses decoration offline',async({pag
   await page.emulateMedia({reducedMotion:'no-preference'});
   await expect(snow).toBeVisible();
   await expect(snow).toHaveCSS('pointer-events','none');
+  await expect(snow).toHaveCSS('z-index','-1');
   await expect(snow.locator('i').first()).toHaveCSS('animation-name','wokkerSnow');
   await page.getByRole('button',{name:'Войти'}).click({trial:true});
   await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
@@ -64,6 +65,7 @@ test('iPhone home shows the dedicated decoration, staff subpages do not',async({
   await page.emulateMedia({reducedMotion:'no-preference'});
   await expect(page.locator('#workspace > .holiday-snow')).toBeVisible();
   await expect(page.locator('#workspace > .holiday-snow')).toHaveCSS('pointer-events','none');
+  await expect(page.locator('#workspace > .holiday-snow')).toHaveCSS('z-index','-1');
   await page.emulateMedia({reducedMotion:'reduce'});
   await expect(page.locator('#workspace > .holiday-snow')).toBeHidden();
   await page.route('**/mobile/profile', r=>r.fulfill({path:path.join(frontend,'portal-staff-mobile.html')}));

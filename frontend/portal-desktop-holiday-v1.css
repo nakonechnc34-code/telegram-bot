@@ -289,10 +289,10 @@ html.desktop-holiday:has(#entry:not([hidden])){background-repeat:no-repeat;min-h
 @media(min-width:850px) and (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
  html.desktop-holiday.desktop-holiday-foreground:has(#entry:not([hidden])) .desk-snow-entry,
  html.desktop-holiday.desktop-holiday-foreground.workdesk .desk-snow-home{
-   display:block;position:fixed;inset:0;z-index:1;overflow:hidden;pointer-events:none;
+   display:block;position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;
+   mask-image:linear-gradient(90deg,#000 6%,#0007 24%,#0007 76%,#000 94%);
  }
- html.desktop-holiday.desktop-holiday-foreground main,
- html.desktop-holiday.desktop-holiday-foreground.workdesk header{position:relative;z-index:2}
+ html.desktop-holiday.desktop-holiday-foreground body{isolation:isolate}
  .desk-flake{position:absolute;display:block;left:var(--sx);top:-15px;width:var(--size);height:var(--size);
   animation:deskGentleSnow var(--duration) linear var(--delay) infinite;pointer-events:none}
  .desk-flake.desk-dot{border-radius:50%;background:#eef7ff;box-shadow:0 0 0 .85px #6685a5,0 1px 3px #56758e88}

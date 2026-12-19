@@ -64,9 +64,18 @@ html[data-vitrine="login"][data-vitrine-gifts] .holiday-mobile-entry-gift{margin
 .holiday-mobile-scene .scene-tree{height:98%;right:1%}
 .holiday-mobile-scene .scene-boxes{width:45%;left:12%;bottom:11px}
 .holiday-snow{display:none;pointer-events:none}
-html[data-vitrine="login"] #entry .holiday-snow{display:block;position:absolute;inset:0 0 auto;height:100svh;z-index:0;overflow:hidden}
-html[data-vitrine="login"] #entry :is(.brand,#login,.holiday-mobile-entry-gift){z-index:1}
-html[data-vitrine="home"] #workspace > .holiday-snow{display:block;position:fixed;inset:0;z-index:1;overflow:hidden}
+html[data-vitrine="login"] #entry,html[data-vitrine="home"] #workspace{isolation:isolate}
+html[data-vitrine="login"] #entry .holiday-snow,html[data-vitrine="home"] #workspace > .holiday-snow{
+ display:block;position:fixed;inset:0;z-index:-1;overflow:hidden
+}
+html[data-vitrine="login"] #entry .holiday-snow{
+ -webkit-mask-image:radial-gradient(ellipse 42% 26% at 50% 35%,transparent 52%,#000 100%);
+ mask-image:radial-gradient(ellipse 42% 26% at 50% 35%,transparent 52%,#000 100%);
+}
+html[data-vitrine="home"] #workspace > .holiday-snow{
+ -webkit-mask-image:linear-gradient(90deg,#000 2%,#0006 16%,#0006 84%,#000 98%);
+ mask-image:linear-gradient(90deg,#000 2%,#0006 16%,#0006 84%,#000 98%);
+}
 .holiday-snow>i{position:absolute;top:-12px;left:var(--x);width:var(--size);height:var(--size);
  border-radius:50%;background:#eef7ff;box-shadow:0 0 0 .78px #6586a6,0 1px 3px #587c9b88;opacity:0;
  animation:wokkerSnow var(--time) linear var(--delay) infinite}

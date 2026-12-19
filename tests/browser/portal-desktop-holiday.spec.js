@@ -69,6 +69,7 @@ test('approved decoration stays separate from login, news and actions under stri
   await page.emulateMedia({reducedMotion:'no-preference'});
   await expect(page.locator('.desk-snow-entry')).toBeVisible();
   await expect(page.locator('.desk-snow-entry')).toHaveCSS('pointer-events','none');
+  await expect(page.locator('.desk-snow-entry')).toHaveCSS('z-index','-1');
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.getByLabel('Логин').fill('demo');
   await page.getByLabel('Пароль', {exact:true}).fill('fixture-password');

@@ -16,6 +16,7 @@ from db import init_pool, close_pool, get_conn, get_pool, init_async_pool, close
 from middleware.cache import clear_cache
 from utils.auth_helpers import _sync_get_session_user, _sync_get_user
 from utils.security import hash_password
+from utils.wokker_favicon import with_favicon_source
 from utils.wokker_fcm_preflight import firebase_preflight_context
 from utils.wokker_notification_db_preflight import news_db_preflight_context
 from utils.wokker_notification_startup import notification_startup
@@ -348,6 +349,7 @@ async def security_headers_middleware(request, handler):
     if request.path not in {"/", "/mobile", "/mobile/team", "/mobile/news", "/mobile/standards", "/mobile/directory", "/mobile/profile", "/portal-pilot", "/portal-pilot/sales", "/portal-pilot/control", "/sales/mobile"} or "Content-Security-Policy" not in response.headers:
         response.headers["Content-Security-Policy"] = csp
     if response.content_type == "text/html":
+        response.headers["Content-Security-Policy"] = with_favicon_source(response.headers["Content-Security-Policy"])
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
         response.headers["Pragma"] = "no-cache"
     return response
@@ -581,7 +583,7 @@ async def handle_assetlinks(request):
 
 
 async def handle_favicon(request):
-    return web.Response(status=204)
+    return await _send_static_file("wokker-winter-favicon.ico", "image/x-icon")
 
 
 # ============= HEALTH CHECK =============

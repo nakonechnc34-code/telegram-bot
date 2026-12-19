@@ -17,6 +17,7 @@ async function wire(page,{broken=false}={}){
     r.fulfill({path:path.join(frontend,new URL(r.request().url()).pathname.split('/').pop())}));
 }
 test('opened login crosses UTC boundary and loses decoration offline',async({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'});
   await page.clock.install({time:new Date(start-2000)});
   await wire(page);
   await page.goto('/mobile');
@@ -32,7 +33,14 @@ test('opened login crosses UTC boundary and loses decoration offline',async({pag
   await expect(snow).toHaveCSS('pointer-events','none');
   await expect(snow).toHaveCSS('z-index','-1');
   await expect(snow.locator('i').first()).toHaveCSS('animation-name','wokkerSnow');
-  await page.getByRole('button',{name:'Войти'}).click({trial:true});
+  const submit=page.getByRole('button',{name:'Войти'});
+  await expect(submit).toBeEnabled();
+  expect(await submit.evaluate(button=>{
+    const rect=button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
+  })).toBe(true);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await expect(snow).toBeHidden();
   await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
   await expect(tag(page)).not.toHaveAttribute('data-vitrine','login');
   await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));

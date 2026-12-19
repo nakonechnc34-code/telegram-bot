@@ -44,9 +44,8 @@ function make(tag, className, parent, text) {
 }
 const message="С наступающим Новым годом!";
 make("span","holiday-mobile-corners",entry).setAttribute("aria-hidden","true");
-make("small","vitrine-greeting",entry.querySelector(".brand > div"),message);
+const greeting=make("small","vitrine-greeting",entry.querySelector(".brand > div"),message);
 make("span","holiday-mobile-entry-gift",entry).setAttribute("aria-hidden","true");
-make("p","holiday-mobile-home-copy",home.querySelector(".top"),message);
 let homeScene;
 function buildHomeScene() {
   if(homeScene)return;
@@ -121,6 +120,11 @@ function paint(){
   if(state==="ordinary"){delete root.dataset.vitrine;delete root.dataset.vitrineGifts;}
   else {
     root.dataset.vitrine=scene;
+    const target=scene==="login"?entry.querySelector(".brand > div"):home.querySelector(".top");
+    if(greeting.parentNode!==target){
+      greeting.className=scene==="login"?"vitrine-greeting":"holiday-mobile-home-copy";
+      target.append(greeting);
+    }
     if(scene==="home"&&art.tree.ready)buildHomeScene();
     const content=entry.querySelector("form");
     const enoughSpace=content.getBoundingClientRect().bottom+22+Math.min(innerWidth*.51,208)*204/488<=vh-18;

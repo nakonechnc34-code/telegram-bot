@@ -85,6 +85,8 @@ with get_conn() as conn, conn.cursor() as cur:
                    SELECT 'schedule-ci-a',i,600,1380 FROM generate_series(0,6) i""")
     cur.execute("""INSERT INTO sales_daily_plans(restaurant_key,plan_date,amount,updated_by)
                    SELECT 'schedule-ci-a',%s::date+i,100000,%s FROM generate_series(0,6) i""",(monday,tu))
+    cur.execute("""INSERT INTO sales_daily_plans(restaurant_key,plan_date,amount,updated_by)
+                   SELECT 'schedule-ci-a',%s::date+21+i,10000000,%s FROM generate_series(0,6) i""",(monday,tu))
     cur.execute("""INSERT INTO sales_imports(restaurant_key,filename,file_path,status)
                    VALUES ('schedule-ci-a','synthetic.xlsx','/tmp/synthetic.xlsx','completed') RETURNING id""")
     import_id=cur.fetchone()[0]

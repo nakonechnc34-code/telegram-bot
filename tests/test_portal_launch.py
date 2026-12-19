@@ -152,7 +152,7 @@ def test_portal_document_launch_lifecycle(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_legacy_control_mobile_requires_a_mobile_portal_launch(monkeypatch):
+def test_legacy_control_mobile_requires_an_authorized_portal_launch(monkeypatch):
     from routes import portal_pilot
 
     monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
@@ -165,7 +165,8 @@ def test_legacy_control_mobile_requires_a_mobile_portal_launch(monkeypatch):
                  "permissions": {"control_access": True}}
     worker = {"user_id": 44, "position": "Сотрудник"}
     sessions = {"m." + "a" * 43: hr, "m." + "b" * 43: owner, "m." + "c" * 43: territory,
-                "m." + "d" * 43: worker, "e" * 43: hr, "m." + "f" * 43: hr}
+                "m." + "d" * 43: worker, "e" * 43: hr, "m." + "f" * 43: hr,
+                "g" * 43: owner, "h" * 43: territory, "i" * 43: worker}
 
     async def current(request):
         return sessions.get(request.cookies.get(session.PORTAL_COOKIE_NAME))
@@ -226,9 +227,23 @@ def test_legacy_control_mobile_requires_a_mobile_portal_launch(monkeypatch):
                     assert launch._COOKIE not in (await post(path, "m." + ch * 43)).cookies
                 refused = await get(path, "m." + ch * 43, ticket)
                 assert refused.status == 303 and refused.headers["Location"] == "/mobile"
-            assert launch._COOKIE not in (await post(path, "e" * 43)).cookies
+            for ch in ("e", "g", "h"):
+                desk_cookie = ch * 43
+                desk_workspace = await get("/api/portal/workspace", desk_cookie)
+                assert (await desk_workspace.json())["control_mobile"] == path
+                opened_desk = await post(path, desk_cookie)
+                assert opened_desk.headers["Location"] == path
+                proof = opened_desk.cookies[launch._COOKIE].value
+                desk_doc = await get(path, desk_cookie, proof)
+                assert desk_doc.status == 200 and await desk_doc.text() == "fixture launched"
+                assert (await get(path, desk_cookie)).headers["Location"] == "/mobile"
+            assert launch._COOKIE not in (await post(path, "i" * 43)).cookies
             for ch in ("b", "c"):
-                assert (await post("/mobile/control", "m." + ch * 43)).headers["Location"] == "/mobile/control"
+                mobile_cookie = "m." + ch * 43
+                mobile_workspace = await get("/api/portal/mobile/workspace", mobile_cookie)
+                assert (await mobile_workspace.json())["control_mobile"] == "/mobile/control"
+                assert (await post("/mobile/control", mobile_cookie)).headers["Location"] == "/mobile/control"
+                assert launch._COOKIE not in (await post(path, mobile_cookie)).cookies
             assert (await get(path + "/", primary, ticket)).headers["Location"] == "/mobile"
             assert (await get(path + "?next=1", primary, ticket)).headers["Location"] == "/mobile"
             sessions[primary] = {**hr, "permissions": {}}

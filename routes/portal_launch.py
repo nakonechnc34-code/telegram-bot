@@ -109,10 +109,12 @@ async def _module_allowed(request, destination):
         from routes.portal_control import territory_mobile_reports_allowed
         from routes.portal_control_mobile import allowed
         from routes.portal_pilot import connected_for
-        # Preserve only the fallback that the primary mobile workspace already offers.
-        # The owner and territorial read-only paths still use the separate bridge.
-        if (not is_mobile_portal_session(request) or not control_allowed(user)
-                or is_mystery_guest(user) or allowed(user) or territory_mobile_reports_allowed(user)):
+        # Mirror workspace_payload in portal_pilot. Its desktop-cookie payload can
+        # expose this fallback to the coarse-pointer view of the primary home.
+        # The owner and territorial read-only bridge replaces it for mobile cookies.
+        if not control_allowed(user) or is_mystery_guest(user):
+            return False
+        if is_mobile_portal_session(request) and (allowed(user) or territory_mobile_reports_allowed(user)):
             return False
         modules, _ = connected_for(user, primary=True)
         return "control" in modules

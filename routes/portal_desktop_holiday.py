@@ -4,7 +4,7 @@ import os
 import re
 import time
 
-from routes.portal_holiday import START
+from routes.portal_holiday import WEB_START
 
 MARKER = b"<!-- wokker-desktop-holiday -->"
 
@@ -14,7 +14,7 @@ def desktop_holiday_window(now_ms):
         return None
     configured = os.getenv("WOKKER_DESKTOP_VITRINE_END_UTC", "")
     if not configured:
-        return START, None
+        return WEB_START, None
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", configured):
         return None
     try:
@@ -22,9 +22,9 @@ def desktop_holiday_window(now_ms):
         stop_ms = int(until.timestamp()) * 1000
     except (ValueError, OverflowError):
         return None
-    if stop_ms <= START or now_ms >= stop_ms:
+    if stop_ms <= WEB_START or now_ms >= stop_ms:
         return None
-    return START, stop_ms
+    return WEB_START, stop_ms
 
 
 def with_desktop_holiday(document):

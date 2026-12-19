@@ -4,7 +4,7 @@ const fs = require('node:fs');
 test.use({ serviceWorkers: 'block' });
 
 const frontend = path.resolve(__dirname, '../../frontend');
-const start = Date.parse('2026-12-19T21:00:00Z');
+const start = Date.parse('2026-12-19T18:55:00Z');
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
 const gift = '.desk-season-gifts';
 const headline = '.wokker-winter-greeting';

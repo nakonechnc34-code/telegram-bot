@@ -169,3 +169,42 @@ test('явная публикация сохранённого дня, отме�
  await publish.click();
  await expect(page.locator('#message')).toContainText('Расписание изменилось');
 });
+
+test('ТУ видит зелёный ресторан только после сохранения всех семи дней',async({page})=>{
+ await login(page,'sch01');
+ for(let i=0;i<3;i++){
+  const before=await page.locator('#period').inputValue();
+  await page.locator('#next').click();
+  await expect(page.locator('#period')).not.toHaveValue(before);
+  await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
+ }
+ const monday=await page.locator('#period').inputValue(), restaurant_key='schedule-ci-a';
+ const data=(await rpc(page,'week',{monday,restaurant_key})).data.data;
+ const person=data.employees.find(e=>e.role_id===data.roles.find(r=>r.minimum_present===1).id);
+ const shift={employee_id:person.user_id,role_id:person.role_id,start:600,end:1380,breaks:[]};
+ for(const day of data.days.slice(0,6)){
+  expect((await rpc(page,'day/save',{restaurant_key,date:day.date,revision:0,shifts:[shift]})).status).toBe(200);
+ }
+ await page.goto(BASE+'/schedule');
+ await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
+ await page.locator('#period').fill(monday);
+ await expect(page.locator('.restaurant-progress')).toHaveText('6/7');
+ await expect(page.locator('.restaurant.week-saved')).toHaveCount(0);
+ await page.locator('.day').last().click();
+ await page.locator('.gap-bar').click();
+ await page.locator('#employee').selectOption(person.user_id+':'+person.role_id);
+ await page.locator('#shift-form button[type=submit]').click();
+ await page.locator('#save').click();
+ await expect(page.locator('.restaurant.week-saved.selected')).toContainText('Неделя сохранена');
+ await page.locator('[data-close=report-dialog]').click();
+ await page.locator('.shift-bar').click();
+ await page.locator('#shift-form button[type=submit]').click();
+ await expect(page.locator('.restaurant.week-saved')).toHaveCount(0);
+ page.once('dialog', d=>d.accept());
+ await page.locator('#next').click();
+ await expect(page.locator('.restaurant-progress')).toHaveText('0/7');
+ await expect(page.locator('.restaurant.week-saved')).toHaveCount(0);
+ await page.locator('#previous').click();
+ await expect(page.locator('.restaurant.week-saved.selected')).toContainText('Неделя сохранена');
+ await page.screenshot({path:test.info().outputPath('schedule-week-saved.png'),fullPage:true});
+});

@@ -13,7 +13,7 @@ final class TerritoryHome {
     TerritoryHome(Context host){this.host=host;style=new WorkspaceStyle(host);}
     void draw(LinearLayout body,JSONObject permit,JSONObject news,JSONObject overview,
               boolean loading,boolean failed,boolean stale,Runnable sales,Runnable orders,
-              Runnable medbooks,Runnable team,Runnable control,Runnable update){
+              Runnable medbooks,Runnable team,Runnable control,Runnable week,boolean ownerOrders,Runnable update){
         LinearLayout brand=style.row();
         brand.addView(style.mark(R.drawable.wokker_login_mark,0),new LinearLayout.LayoutParams(style.dp(38),style.dp(38)));
         LinearLayout lockup=style.group();lockup.setPadding(style.dp(8),0,0,0);
@@ -31,14 +31,25 @@ final class TerritoryHome {
             new HomeSales(host,style).draw(card,header,overview,loading,failed,stale);
             style.bind(card,"Sales",sales);style.add(body,card,17);
         }
-        pair(body,orders==null?null:tile(R.drawable.home_orders,"Заказы","Сводка заказов",BLUE,SKY,orders),
+        pair(body,orders==null?null:tile(R.drawable.home_orders,"Заказы",ownerOrders?"Сводка заказов":"Мои заказы и новая заявка",BLUE,SKY,orders),
             control==null?null:tile(R.drawable.home_control,"Control","Итоги проверок",GREEN,MINT,control));
         if(team!=null)style.add(body,line(R.drawable.home_team,"Моя команда","Сотрудники и рестораны",PURPLE,LAV,team),10);
         if(medbooks!=null)style.add(body,line(R.drawable.home_medbooks,"Медкнижки","Сроки и статусы",RED,PINK,medbooks),10);
-        boolean schedule=present(permit,"schedule"),time=present(permit,"time"),academy=present(permit,"academy"),
-            standards=present(permit,"standards");
-        if(schedule||time||academy||standards){
+        if(week!=null)style.add(body,line(R.drawable.sales_dock_plans,"Расписание","Мои смены на неделю",BLUE,SKY,week),10);
+        boolean schedule=week==null&&present(permit,"schedule"),time=present(permit,"time"),academy=present(permit,"academy"),
+            standards=present(permit,"standards"),salesPreview=sales==null&&present(permit,"sales"),
+            orderPreview=orders==null&&present(permit,"orders"),controlPreview=control==null&&present(permit,"control"),
+            teamPreview=team==null&&present(permit,"team");
+        boolean pending=schedule||time||academy||standards||salesPreview||orderPreview||controlPreview||teamPreview;
+        if(!pending&&sales==null&&orders==null&&control==null&&team==null&&medbooks==null&&week==null&&permit!=null){
+            style.add(body,style.text("Для этой учётной записи нет подключённых разделов.",13,SUB,530),14);
+        }
+        if(pending){
             style.add(body,style.heading("Скоро",15),18);
+            if(salesPreview)style.add(body,placeholder("Sales",R.drawable.sales_dock_overview),8);
+            pair(body,orderPreview?placeholder("Заказы",R.drawable.home_orders):null,
+                controlPreview?placeholder("Wokker Control",R.drawable.home_control):null);
+            if(teamPreview)style.add(body,placeholder("Моя команда",R.drawable.home_team),8);
             pair(body,schedule?placeholder("Расписание",R.drawable.sales_dock_plans):null,
                 time?placeholder("Табель",R.drawable.ws_clock):null);
             if(academy)style.add(body,placeholder("Академия",R.drawable.home_standards),8);

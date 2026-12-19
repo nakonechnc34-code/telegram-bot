@@ -46,6 +46,9 @@ final class ControlScreen {
     private final IntConsumer exit;
     private final String name, position;
     private final SalesControls controls;
+    private final ClassicControlScreen classic;
+    private boolean modern;
+    private int requestRevision;
     private int tab, offset, days=30;
     private boolean filters, chooseRestaurant, loading, more;
     private String selectedId, error, restaurant="";
@@ -58,8 +61,13 @@ final class ControlScreen {
     ControlScreen(Activity host,Request request,IntConsumer exit,String name,String position){
         this.host=host;this.request=request;this.exit=exit;
         this.name=name;this.position=position;controls=new SalesControls(host);
+        classic=new ClassicControlScreen(host,request,exit,this::startOverview);
     }
     void start(){
+        modern=false;classic.start();
+    }
+    private void startOverview(){
+        modern=true;tab=OVERVIEW;
         LinearLayout root=column();root.setBackgroundColor(PAPER);
         LinearLayout header=row();header.setBackgroundColor(WHITE);
         header.setPadding(dp(16),dp(10),dp(16),dp(10));
@@ -79,15 +87,16 @@ final class ControlScreen {
         host.setContentView(root);list(0);
     }
     void back(){
+        if(!modern){classic.back();return;}
         if(selectedId!=null)list(offset);
         else if(tab!=OVERVIEW)select(OVERVIEW);
-        else exit.accept(0);
+        else start();
     }
     private void select(int next){
         if(next==tab&&selectedId==null)return;
         tab=next;dock.setActive(tab);
         if(next==PROFILE){
-            selectedId=null;report=null;checks.clear();error=null;render();
+            requestRevision++;selectedId=null;report=null;checks.clear();error=null;render();
         }else list(next==OVERVIEW?0:offset);
     }
     private void list(int next){
@@ -108,14 +117,15 @@ final class ControlScreen {
         });
     }
     private void fetch(NativeHttp.Route route,String key,Object value,Result result){
+        final int revision=++requestRevision;
         loading=true;error=null;render();
         JSONObject args=new JSONObject();
         try{args.put(key,value);}catch(org.json.JSONException impossible){throw new IllegalStateException(impossible);}
         request.fetch(route,args,data->{
-            if(tab==PROFILE)return;
+            if(revision!=requestRevision||tab==PROFILE)return;
             result.accept(data);loading=false;render();
         },status->{
-            if(tab==PROFILE)return;
+            if(revision!=requestRevision||tab==PROFILE)return;
             loading=false;error=status==404?"Отчёт не найден.":"Не удалось загрузить данные.";render();
         });
     }
@@ -152,7 +162,7 @@ final class ControlScreen {
         scroll.removeAllViews();
         body=column();body.setPadding(dp(16),dp(16),dp(16),dp(16));
         scroll.addView(body);scroll.scrollTo(0,0);
-        String title=tab==PROFILE?"Профиль":tab==OVERVIEW?"Обзор":selectedId==null?"Аудиты":"Итоговый отчёт";
+        String title=tab==PROFILE?"Профиль":tab==OVERVIEW?"Обзор":selectedId!=null?"Итоговый отчёт":"Аудиты";
         add(body,text(title,26,INK,800),0);
         if(tab==PROFILE)renderProfile();
         else if(loading){

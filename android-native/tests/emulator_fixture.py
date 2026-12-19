@@ -49,6 +49,7 @@ class Fixture(BaseHTTPRequestHandler):
     orders_submitted = False
     reject_first_order = True
     layout_role = False
+    owner_design = False
     layout_gate = Event()
     layout_reads = 0
     layout_control_pages = False
@@ -84,14 +85,14 @@ class Fixture(BaseHTTPRequestHandler):
                 self.send(200, {'name': 'Демо', 'role': 'owner', 'modules': ['sales']})
                 return
             if server.territorial_design:
-                self.send(200, {'name':'Алексей К.', 'role':'territory_manager',
+                self.send(200, {'name':'Алексей К.', 'role':'owner' if server.owner_design else 'territory_manager',
                     'modules':['sales','orders_owner_read','control','team'],
                     'home':{'tiles':['orders','control','team','schedule','standards'],
                             'preview_tiles':['time','academy'], 'directory':True,'news':True,
-                            'position':'Территориальный управляющий'}})
+                            'position':'Администратор' if server.owner_design else 'Территориальный управляющий'}})
                 return
             if server.layout_role:
-                self.send(200, {'name':'Демо', 'role':'owner', 'modules':['sales','orders_owner_read','control','team'],
+                self.send(200, {'name':'Демо', 'role':'project_manager', 'modules':['sales','orders_owner_read','control','team'],
                     'home':{'tiles':['orders','control','team','schedule','time','academy','standards'],
                             'preview_tiles':[], 'directory':True,'news':True,'position':'Руководитель проекта'}})
                 return
@@ -425,9 +426,10 @@ class Fixture(BaseHTTPRequestHandler):
             self.report(path, payload)
         elif path != 'login':
             self.report(path, payload)
-        elif payload.get('login') in ('fixture12','fixture13') and payload.get('password')=='testOnly42' and set(payload)=={'login','password'}:
+        elif payload.get('login') in ('fixture12','fixture13','fixture14') and payload.get('password')=='testOnly42' and set(payload)=={'login','password'}:
             server = type(self)
-            server.territorial_design = payload['login']=='fixture13'
+            server.territorial_design = payload['login'] in ('fixture13','fixture14')
+            server.owner_design = payload['login']=='fixture14'
             server.login_calls += 1
             if server.entry_hold and not server.entry_login_gate.wait(15):
                 self.send(503, {'error': 'fixture_gate_timed_out'})
@@ -487,6 +489,30 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         shell('input','tap',str((a+c)//2),str((b+d)//2))
         time.sleep(.35)
 
+    def tap_sales_content(label):
+        # The Sales dock floats above the scroll view. UIAutomator still reports
+        # obscured nodes, so use a real gesture above the dock before tapping.
+        for _ in range(5):
+            visible = nodes()
+            dock_top = min(bounds(n)[1] for n in visible
+                           if n.get('text') in ('Сводка', 'Ещё')) - 28
+            scroll = next(n for n in visible if n.get('class') == 'android.widget.ScrollView')
+            left, top, right, bottom = bounds(scroll)
+            matching = next((n for n in visible if label in
+                             (n.get('text'), n.get('content-desc'))), None)
+            if matching is not None:
+                a, b, c, d = bounds(matching)
+                x, y = (a+c)//2, (b+d)//2
+                if top+5 <= y < min(dock_top, bottom):
+                    shell('input','tap',str(x),str(y))
+                    time.sleep(.35)
+                    return
+            x = str((left+right)//2)
+            safe = min(dock_top, bottom) - 16
+            assert safe > top + 60, (label, top, dock_top)
+            shell('input','swipe',x,str(safe),x,str(max(top+45,safe-140)),'350')
+        raise AssertionError(('Sales control never became tappable above the dock', label))
+
     shell('settings','put','system','screen_off_timeout','600000')
     real = os.getenv('NATIVE_CI_POSTGRES') == '1'
 
@@ -511,20 +537,17 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             switch('off')
         return
 
-    tu_session = False
-
     def home_visible():
-        lookup('Wokker' if tu_session else 'Разделы')
+        lookup('Главная')
+        lookup('Wokker')
 
-    def sign_in(login, expected='Разделы'):
-        nonlocal tu_session
-        tu_session = login in ('dem01','fixture13')
+    def sign_in(login, expected='Главная'):
         lookup('Вход для сотрудников')
         tap('Рабочий логин'); shell('input','text',login)
         tap('Рабочий пароль'); shell('input','text','testOnly42')
         shell('input','keyevent','4')
         tap('Войти', scroll_login=True)
-        if expected=='Разделы': home_visible()
+        if expected=='Главная': home_visible()
         else: lookup(expected)
 
     def sign_out():
@@ -556,11 +579,13 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             a,b,c,d=bounds(lookup('Wokker Control',scroll_login=True))
             started=time.monotonic()
             shell('input','tap',str((a+c)//2),str((b+d)//2))
+            lookup('Проведённые проверки')
+            tap('Обзор',scroll_login=True)
             lookup('Средняя оценка: 86,0%')
             elapsed_ms=round((time.monotonic()-started)*1000)
             lookup('Обзор')
-            assert state('state')['control_offsets']==[0], state('state')
-            print(f'PASS: Control {width}: tap to visible results {elapsed_ms} ms including ADB/UIAutomator; one loopback registry request')
+            assert state('state')['control_offsets']==[0,0], state('state')
+            print(f'PASS: Control {width}: tap to visible results {elapsed_ms} ms including ADB/UIAutomator and the explicit Overview action')
             assert not any(n.get('text') in ('На портал','Начать проверку','Скачать PDF','Задачи') for n in nodes())
             snapshot(f'android-{width}-journal-overview')
             tap('+  Фильтры');tap('7 дней');lookup('Средняя оценка: 91,0%')
@@ -571,11 +596,12 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             tap('К отчётам',scroll_login=True);lookup('Контроль открытия')
             tap('Профиль');lookup('На портал')
             snapshot(f'android-{width}-journal-profile')
-            tap('На портал');lookup('Разделы')
+            tap('На портал');lookup('Главная')
             print(f'PASS: Control {width}: completed-only journal, unscored row, 30/7-day filters, audit, profile and portal')
             if width==320:
                 state('control_pages')
                 tap('Wokker Control',scroll_login=True)
+                tap('Обзор',scroll_login=True)
                 lookup('Обзор по последним 50 проверкам. Остальные в «Аудитах».')
                 lookup('Средняя оценка: 86,0%')
                 tap('Аудиты');lookup('Контроль открытия')
@@ -588,7 +614,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
                 tap('Следующие',scroll_login=True);lookup('Архивная проверка 51')
                 tap('Предыдущие');lookup('Контроль открытия')
                 assert state('state')['control_offsets'][-4:]==[0,0,50,0],state('state')
-                tap('Профиль');tap('На портал');lookup('Разделы')
+                tap('Профиль');tap('На портал');lookup('Главная')
                 print('PASS: Control 320/150%: partial overview, 51 audits, next/previous and portal')
             sign_out()
         finally:state('off')
@@ -675,6 +701,24 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             with open(os.environ['WOKKER_TEST_UPDATE_MODE'], 'w', encoding='ascii') as marker:
                 marker.write('stale')
         print('PASS: native territorial design from staff sign-in; cards, filters and Back; directory/map and dial affordances; team and updater')
+        tap('Главная');home_visible();sign_out()
+        sign_in('fixture14');lookup('Сегодня к 15:20 МСК')
+        snapshot('android-360-admin-01-home')
+        tap('Рестораны');lookup('Доступные рестораны · 5 ресторанов');snapshot('android-360-admin-02-restaurants')
+        tap('Профиль');lookup('Администратор');lookup('Рабочие разделы')
+        lookup('Проверить обновления');snapshot('android-360-admin-03-profile')
+        tap('Главная');tap('Заказы');lookup('Доступные рестораны')
+        snapshot('android-360-admin-04-orders')
+        tap('На портал');tap('Моя команда');lookup('Анна Л.')
+        snapshot('android-360-admin-05-team')
+        tap('Главная');home_visible();sign_out()
+        print('PASS: administrator receives the same v9 design components; access and restaurant labels remain distinct')
+        sign_in('fixture12');home_visible()
+        tap('Профиль');lookup('HR');lookup('Приложение',scroll_login=True)
+        assert not any(n.get('text') in ('Админ-панель','Администрирование') for n in nodes())
+        snapshot('android-360-staff-06-profile')
+        tap('Главная');home_visible();sign_out()
+        print('PASS: the common v9 profile applies to non-administrative users without new privileges')
         return
     if direct_update:
         assert not real
@@ -691,6 +735,10 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             shell('input','tap',str((l+r)//2),str((t+b)//2))
         def check():
             tap('Проверить обновления', scroll_login=True)
+        def download():
+            # The compact v9 profile presents the approved candidate in its card.
+            lookup('Доступно обновление',wait_seconds=15)
+            tap('Обновить',scroll_login=True)
         mode('valid')
         sign_in('fixture12')
         assert app_version() == b'1'
@@ -719,7 +767,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         with urlopen(f'http://127.0.0.1:{PORT}/__fixture_work_notice_revoke', timeout=5) as reply:
             attempted = json.load(reply)['calls']
         work_event()
-        lookup('Разделы',wait_seconds=20)
+        lookup('Главная',wait_seconds=20)
         deadline=time.monotonic()+15
         while time.monotonic()<deadline:
             with urlopen(f'http://127.0.0.1:{PORT}/__fixture_work_notice_state', timeout=5) as reply:
@@ -736,11 +784,10 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         tap('Закрыть')
         mode('bad-digest')
         check()
-        tap('Скачать')
+        download()
         lookup('Разрешение Android')
         tap('Отмена')
-        check()
-        tap('Скачать')
+        download()
         tap('Настройки')
         deadline=time.monotonic()+15
         while time.monotonic()<deadline:
@@ -753,14 +800,17 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             raise AssertionError('Android source permission switch not shown')
         shell('input','keyevent','4')
         check()
-        tap('Скачать')
+        download()
         lookup('Не удалось проверить или скачать обновление.',wait_seconds=20)
         tap('Закрыть')
         assert app_version() == b'1'
         mode('valid')
+        # After an invalid candidate, navigate away and back to force
+        # a new metadata check instead of reusing the declined offer.
+        tap('Главная'); tap('Профиль')
         for action in ('Cancel','Update'):
             check()
-            tap('Скачать')
+            download()
             lookup('Обновление скачано',wait_seconds=20)
             tap('Установить')
             control=lookup(action,wait_seconds=20)
@@ -769,6 +819,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             if action=='Cancel':
                 lookup('Профиль',wait_seconds=20)
                 assert app_version() == b'1'
+                tap('Главная');tap('Профиль')
         deadline=time.monotonic()+30
         while time.monotonic()<deadline and app_version()!=b'2':
             time.sleep(.5)
@@ -776,7 +827,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         # Relaunch from launcher entry without a second sign-in.
         shell('am','force-stop','ru.wokker.nativepilot')
         shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
-        lookup('Разделы',wait_seconds=25)
+        lookup('Главная',wait_seconds=25)
         assert login_calls()==before
         print('PASS: stale and bad digest rejected; actual Android installer cancel/retry and update; existing login restored')
         return
@@ -798,7 +849,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             visible = nodes()
             assert not any(n.get('class') == 'android.widget.EditText' for n in visible)
             assert all(n.get('text') not in ('Входим…','Проверяем сохранённый вход…','Проверяем доступ…',
-                                           'Разделы','Рестораны','Профиль','Демо') for n in visible)
+                                           'Главная','Рестораны','Профиль','Демо') for n in visible)
             return bounds(waiting)
 
         lookup('Вход для сотрудников')
@@ -1462,16 +1513,16 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         snapshot('android-320-today-kpis')
         assert title.get('clickable') == 'false', title.attrib
         before_checks = check_reads()
-        snapshot('android-320-reference-channels'); tap('Показать чеки по каналам'); lookup('Касса'); lookup('20 шт.'); lookup('100%')
+        snapshot('android-320-reference-channels'); tap_sales_content('Показать чеки по каналам'); lookup('Касса'); lookup('20 шт.'); lookup('100%')
         assert check_reads() == before_checks, 'Switching to known counts caused a full report request'
-        tap('Касса'); lookup('Касса по ресторанам')
+        tap_sales_content('Касса'); lookup('Касса по ресторанам')
         tap('Сравнить товарооборот канала'); lookup('Касса по ресторанам')
         tap('Сравнить чеки канала'); lookup('Касса по ресторанам'); lookup('Ресторан'); snapshot('android-320-channel'); tap('Закрыть')
         tap('Ещё'); lookup('Аккаунт'); tap('Сводка'); tap('Вчера'); amount(62000)
         shell('input','swipe','150','560','150','250','350')
         before_checks = check_reads()
-        tap('Показать товарооборот по каналам')
-        tap('Показать чеки по каналам')
+        tap_sales_content('Показать товарооборот по каналам')
+        tap_sales_content('Показать чеки по каналам')
         lookup('Нет данных о числе чеков по каналам.', scroll_login=True)
         lookup('20 шт.', scroll_login=True)
         assert not any(n.get('text') == '0 шт.' for n in nodes()), 'Missing channel counts became zero'
@@ -1596,17 +1647,20 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         assert not any(n.get(key) in ('BETAMED','Админ-панель')
                        for n in nodes() for key in ('text','content-desc'))
         tap('Главная'); home_visible()
-        tap('Wokker Control',scroll_login=True); lookup('Профиль')
-        lookup('Обзор'); lookup('Результаты')
-        tap('Аудиты'); lookup('Тестовое качество',scroll_login=True)
-        lookup('Проверка другой территории',scroll_login=True); tap('Проверка другой территории')
-        lookup('Итоговый отчёт'); lookup('Баллы: 0 / 0')
+        tap('Wokker Control',scroll_login=True); lookup('Журнал смены')
+        lookup('Проведённые проверки'); lookup('Тестовое качество',scroll_login=True)
+        tap('Назад'); home_visible()
+        tap('Wokker Control',scroll_login=True); lookup('Проведённые проверки')
+        lookup('Проверка другой территории',scroll_login=True)
+        tap('Открыть итог: Проверка другой территории',scroll_login=True)
+        lookup('Итог проверки'); lookup('Баллы: 0 / 0')
         assert not any(n.get(key) in ('Скрытый гостевой аудит','Непубличный ответ','Скачать PDF','Начать проверку',
-                                    'Рабочий пароль','На портал','Задачи','Демо владелец','Проверяющий')
+                                    'Рабочий пароль','Админ-панель','Задачи','Демо владелец','Проверяющий')
                        for n in nodes() for key in ('text','content-desc'))
-        tap('Профиль'); lookup('Территориальный управляющий'); tap('На портал')
-        home_visible(); sign_out()
-        print('PASS: TU single session, assigned Orders + Team and Control')
+        tap('Профиль'); lookup('Территориальный управляющий')
+        lookup('Приложение',scroll_login=True)
+        tap('Главная'); home_visible(); sign_out()
+        print('PASS: TU single session and restored v9 classic journal with exact read-only access')
         sign_in('dem02')
         lookup('Библиотека стандартов')
         assert all(n.get('text') not in ('Sales','Админ-панель','Моя команда','Заказы','Только для точки А') for n in nodes())
@@ -1615,30 +1669,29 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         sign_in('dem03'); lookup('Sales'); lookup('Рестораны')
         assert not any(n.get(key) in ('Админ-панель','Администрирование') for n in nodes()
                        for key in ('text','content-desc'))
-        tap('Заказы'); lookup('Сводка заказов'); lookup('Только просмотр · закреплённые рестораны')
-        lookup('Заказов пока нет')
+        tap('Заказы'); lookup('Доступные рестораны'); lookup('Заказов пока нет')
         assert not any(n.get(key) in ('Создать заказ','Передать заказ','Согласовать','Удалить заказ')
                        for n in nodes() for key in ('text','content-desc'))
         tap('На портал'); home_visible()
         tap('Рестораны'); lookup('Точка А'); lookup('Точка Б')
         assert not any(n.get('text') in ('Офис','Точка закрыта') for n in nodes())
         tap('Главная'); lookup('Sales')
-        lookup('Моя команда',scroll_login=True); tap('Моя команда')
-        lookup('ALPHAMED',scroll_login=True)
+        tap('Моя команда',scroll_login=True); lookup('ALPHAMED',scroll_login=True)
         assert not any(n.get(key) in ('Демо владелец','Админ-панель','Медкнижка')
                        for n in nodes() for key in ('text','content-desc'))
-        tap('На главную'); lookup('Sales')
-        tap('Wokker Control',scroll_login=True); lookup('Обзор'); lookup('Результаты')
-        tap('Аудиты'); lookup('Тестовое качество'); lookup('80,0%'); lookup('15.12.2026')
-        tap('Тестовое качество'); lookup('Итоговый отчёт')
-        lookup('Баллы: 0 / 0')
+        tap('Главная'); home_visible()
+        tap('Wokker Control',scroll_login=True); lookup('Журнал смены')
+        lookup('Проведённые проверки'); lookup('Тестовое качество',scroll_login=True)
+        lookup('80,0%',scroll_login=True); lookup('15.12.2026',scroll_login=True)
+        tap('Открыть итог: Тестовое качество',scroll_login=True)
+        lookup('Итог проверки'); lookup('Баллы: 0 / 0')
         assert not any(n.get(key) in ('Скрытый гостевой аудит','Непубличный ответ','Скачать PDF','Начать проверку',
                                     'Рабочий пароль','На портал','Задачи')
                        for n in nodes() for key in ('text','content-desc'))
-        shell('input','keyevent','4'); lookup('Тестовое качество')
-        tap('Профиль'); lookup('На портал'); tap('Профиль Wokker',scroll_login=True)
-        lookup('Выйти из Wokker'); tap('Главная'); lookup('Разделы'); sign_out()
-        print('PASS: owner login with native Orders, Team and Control, plus scoped directory')
+        shell('input','keyevent','4'); lookup('Тестовое качество',scroll_login=True)
+        tap('Профиль'); lookup('Администратор'); lookup('Приложение',scroll_login=True)
+        lookup('Выйти из Wokker',scroll_login=True); tap('Главная'); home_visible(); sign_out()
+        print('PASS: administrator sees the v9-style home, native Orders, Team and scoped directory')
         print('PASS: native owner Control, redacted completed report from PostgreSQL, back and Profile')
         sign_in('dem04'); tap('Заказы'); lookup('Пока нет заказов'); tap('Создать заказ')
         lookup('Выбрать ресторан'); lookup('Ресторан Икс'); lookup('Ресторан Игрек')
@@ -1665,11 +1718,21 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
 
         def med_open():
             assert not med_visible("ALPHAMED","BETAMED","Синтетический осмотр")
-            button=lookup("Медкнижки",scroll_login=True)
-            if tu_session:
+            # All roles now use the same floating dock. A visible UI node
+            # can still be covered; scroll and tap only from the safe area.
+            for _ in range(5):
+                button=lookup("Медкнижки",scroll_login=True)
                 dock=lookup("Главная")
-                assert bounds(button)[3]<bounds(dock)[1], "The floating navigation catches taps intended for Medbooks"
-            tap("Медкнижки",scroll_login=True)
+                a,b,c,d=bounds(button)
+                dock_top=bounds(dock)[1]-28
+                if (b+d)//2 < dock_top:
+                    shell('input','tap',str((a+c)//2),str((b+d)//2))
+                    break
+                x=str(viewport//2)
+                shell('input','swipe',x,str(dock_top-15),x,str(dock_top-180),'350')
+                time.sleep(.35)
+            else:
+                raise AssertionError("Medbooks remains covered by the floating navigation")
             lookup("Поиск сотрудника")
 
         def med_search(keyword):

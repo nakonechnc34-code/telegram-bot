@@ -51,7 +51,7 @@ final class OrdersScreen {
 
     OrdersScreen(MainActivity ui,Connector server,Runnable leave,boolean ownerView,boolean territoryPresentation) {
         this.ui=ui;this.server=server;this.leave=leave;this.ownerView=ownerView;style=new WorkspaceStyle(ui);
-        territorial=ownerView&&territoryPresentation?new TerritorialOrders(ui,this::back,()->loadOwnerQueue(0)):null;
+        territorial=ownerView?new TerritorialOrders(ui,this::back,()->loadOwnerQueue(0),territoryPresentation):null;
     }
     void start(){
         display();

@@ -21,6 +21,7 @@ final class TerritorialOrders {
     private final Activity host;
     private final WorkspaceStyle style;
     private final Runnable back, refresh;
+    private final boolean territory;
     private final FrameLayout root;
     private final LinearLayout list, content, segment, caption;
     private final FrameLayout tabs;
@@ -37,7 +38,8 @@ final class TerritorialOrders {
     private String error;
     private Runnable more;
 
-    TerritorialOrders(Activity host,Runnable back,Runnable refresh){
+    TerritorialOrders(Activity host,Runnable back,Runnable refresh,boolean territory){
+        this.territory=territory;
         this.host=host;this.back=back;this.refresh=refresh;style=new WorkspaceStyle(host);
         root=new FrameLayout(host);root.setBackgroundColor(PAPER);
         list=style.group();style.pad(list,15,12);root.addView(list,new FrameLayout.LayoutParams(-1,-1));
@@ -98,7 +100,7 @@ final class TerritorialOrders {
         paintTabs(animate);
         caption.removeAllViews();
         caption.addView(style.mark(R.drawable.ws_store,SUB),new LinearLayout.LayoutParams(style.dp(16),style.dp(16)));
-        TextView where=style.text("Мои рестораны",13,SUB,700);where.setPadding(style.dp(6),0,0,0);style.weighted(caption,where);
+        TextView where=style.text(territory?"Мои рестораны":"Доступные рестораны",13,SUB,700);where.setPadding(style.dp(6),0,0,0);style.weighted(caption,where);
         caption.addView(style.text(filter==2?"Согласован или передан":FILTERS[filter],12,SUB,500));
         content.removeAllViews();
         if(!error.isEmpty())style.add(content,style.text(error,14,RED,620),9);
@@ -232,7 +234,7 @@ final class TerritorialOrders {
             style.weighted(cells,metric("Ожидается",count(item,"missing_count")));
         }
         style.add(stat,cells,0);style.add(body,stat,14);
-        TextView note=style.text("Моя территория · Только просмотр",12,SUB,520);note.setGravity(Gravity.CENTER);style.add(body,note,15);
+        TextView note=style.text(territory?"Моя территория · Только просмотр":"Только просмотр",12,SUB,520);note.setGravity(Gravity.CENTER);style.add(body,note,15);
         root.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
         if(SalesControls.motionEnabled()){
             scroll.setTranslationX(style.dp(58));scroll.setAlpha(.35f);

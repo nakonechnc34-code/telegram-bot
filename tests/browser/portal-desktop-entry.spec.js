@@ -1,5 +1,8 @@
 const { test, expect } = require('@playwright/test');
 const path = require('node:path');
+const http = require('node:http');
+const fs = require('node:fs/promises');
+const { once } = require('node:events');
 test.use({ serviceWorkers: 'block' });
 const frontend = path.resolve(__dirname, '../../frontend');
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; worker-src 'self'";
@@ -109,6 +112,61 @@ test('phone entry uses the approved identity, legacy pilot remains unchanged', a
   await expect(page.locator('.entry-catalog')).not.toBeVisible();
 });
 
+// The browser uses a real POST/303/cookie round trip. Server role/cookie policy
+// itself is covered through aiohttp in test_portal_launch.py.
+async function controlNavigationFixture({touch, role, mobileGrant}) {
+  const starts = [];
+  let liveTicket = false;
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://fixture');
+    const redirect = (dest, cookie) => {
+      res.writeHead(303, { Location: dest, 'Cache-Control': 'no-store', ...(cookie ? {'Set-Cookie':cookie} : {}) });
+      res.end();
+    };
+    if (url.pathname === '/api/portal/launch' && req.method === 'POST') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const fields = [...new URLSearchParams(body)];
+      starts.push(fields);
+      if (touch && mobileGrant && ['owner','territory_manager'].includes(role)
+          && req.headers.origin === 'http://127.0.0.1:' + server.address().port
+          && fields.length === 1 && fields[0][0] === 'destination' && fields[0][1] === '/control/mobile') {
+        liveTicket = true;
+        return redirect('/control/mobile', 'fixture-control-entry=ok; Path=/; HttpOnly; SameSite=Strict');
+      }
+      return redirect('/mobile');
+    }
+    if (url.pathname === '/control/mobile' || url.pathname === '/control/mobile/') {
+      if (!liveTicket || url.pathname !== '/control/mobile' || url.search
+          || !(req.headers.cookie || '').split(/;\s*/).includes('fixture-control-entry=ok')) return redirect('/mobile');
+      liveTicket = false;
+      res.setHeader('Set-Cookie', 'fixture-control-entry=; Path=/; Max-Age=0; HttpOnly');
+      res.setHeader('Content-Type','text/html; charset=utf-8');
+      return res.end(await fs.readFile(path.join(frontend,'control-mobile-v3.html')));
+    }
+    if (url.pathname === '/mobile') {
+      res.setHeader('Content-Type','text/html; charset=utf-8');
+      return res.end('<title>Мобильный портал</title>');
+    }
+    if (/^\/[a-z\d][a-z\d-]*\.(js|css)$/.test(url.pathname)) {
+      try {
+        const content = await fs.readFile(path.join(frontend,url.pathname.slice(1)));
+        res.setHeader('Content-Type',url.pathname.endsWith('.js')?'application/javascript':'text/css');
+        return res.end(content);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  const ready = once(server, 'listening');
+  server.listen(0, '127.0.0.1');
+  await ready;
+  return { origin:'http://127.0.0.1:' + server.address().port, starts,
+    close:() => new Promise(resolve=>server.close(resolve)) };
+}
+
 for (const [label, touch, role, desktopGrant, mobileGrant, expected] of [
   ['phone uses the existing mobile page',true,'territory_manager',false,true,'/control/mobile'],
   ['phone chooses mobile even for a desktop eligible account',true,'owner',true,true,'/control/mobile'],
@@ -121,6 +179,13 @@ for (const [label, touch, role, desktopGrant, mobileGrant, expected] of [
     const context = await browser.newContext({hasTouch:touch,isMobile:touch,serviceWorkers:'block',
       viewport:touch?{width:390,height:844}:{width:1280,height:800}});
     const page = await context.newPage();
+    const fixture = expected === '/control/mobile' ? await controlNavigationFixture({touch, role, mobileGrant}) : null;
+    try {
+    if (fixture) {
+      await page.goto(fixture.origin + '/control/mobile');
+      await expect(page).toHaveURL(/\/mobile$/);
+      await expect(page).toHaveTitle('Мобильный портал');
+    }
     await page.route(url => url.pathname==='/', route => route.fulfill({
       path:path.join(frontend,'portal-pilot.html'), contentType:'text/html; charset=utf-8',
       headers:{'Content-Security-Policy':csp},
@@ -130,13 +195,13 @@ for (const [label, touch, role, desktopGrant, mobileGrant, expected] of [
         connected_modules:{staff:'/employer',...(desktopGrant?{control:'/control'}:{})},
         ...(mobileGrant?{control_mobile:'/control/mobile'}:{})},
     }));
-    for (const [url, file] of [['/control','control.html'],['/control/mobile','control-mobile-v3.html']]) {
+    for (const [url, file] of [['/control','control.html']]) {
       await page.route(req => req.pathname===url, route => route.fulfill({
         path:path.join(frontend,file),contentType:'text/html; charset=utf-8',
       }));
     }
     await page.route('**/api/control/session/resume', route => route.fulfill({status:401,json:{error:'Сессия отсутствует'}}));
-    await page.goto('http://127.0.0.1:8765/');
+    await page.goto((fixture?.origin || 'http://127.0.0.1:8765') + '/');
     await expect(page.getByRole('heading',{name:'Рабочий стол'})).toBeVisible();
     const tile = page.getByRole('link',{name:'Control',exact:true});
     if(expected){
@@ -144,8 +209,16 @@ for (const [label, touch, role, desktopGrant, mobileGrant, expected] of [
       await tile.click();
       await expect(page).toHaveURL(new RegExp(expected+'$'));
       await expect(page).toHaveTitle(expected==='/control/mobile'?'WOKKER CONTROL — мобильное рабочее место':'WOKKER CONTROL');
+      if (fixture) {
+        expect(fixture.starts).toEqual([[['destination','/control/mobile']]]);
+        await page.goto(fixture.origin + '/control/mobile');
+        await expect(page).toHaveURL(/\/mobile$/);
+      }
     }else await expect(tile).toHaveCount(0);
-    await context.close();
+    } finally {
+      await context.close();
+      if (fixture) await fixture.close();
+    }
   });
 }
 

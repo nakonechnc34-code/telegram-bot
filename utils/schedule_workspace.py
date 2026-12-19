@@ -49,19 +49,25 @@ def _forecast(cur, key, days, today):
     dates = sorted({d for history in expected.values() for d in history})
     cur.execute("""SELECT sale_date,hour,SUM(total_amount) AS sales FROM (
                        SELECT sale_date,total_amount,
+                         (COALESCE(extra_data::jsonb->>'check_count', '') ~ '^[1-9][0-9]*$'
+                          OR COALESCE(extra_data::jsonb->>'iiko_hour_checks_contribution', '') ~ '^[1-9][0-9]*$')
+                         AS has_checks,
                          CASE WHEN (extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
                          THEN (extra_data::jsonb->>'opening_hour')::int END AS hour
                        FROM sales_records WHERE restaurant_key=%s AND sale_date=ANY(%s::date[])
-                   ) records WHERE hour IS NOT NULL GROUP BY 1,2""",(key,dates))
+                   ) records WHERE hour IS NOT NULL AND total_amount IS NOT NULL GROUP BY 1,2
+                   HAVING BOOL_OR(total_amount <> 0 OR has_checks)""",(key,dates))
     values = {(r["sale_date"],r["hour"]): r["sales"] for r in cur.fetchall()}
     covered = {d for d,h in values}
     result = {}
     for day, expected_dates in expected.items():
         available = [d for d in expected_dates if d in covered]
-        # SALES counts an absent hour as zero only on a date with hourly records.
-        # Net sales may be negative after refunds; retain that value.
-        hours = [money(sum((values.get((d,h),Decimal(0)) for d in available),Decimal(0))/len(available))
-                 if available else None for h in range(24)]
+        # An absent hour is not evidence of zero turnover. A recorded zero is
+        # usable only with checks or nonzero components that netted to zero.
+        hours = []
+        for hour in range(24):
+            samples = [values[d, hour] for d in available if (d, hour) in values]
+            hours.append(money(sum(samples, Decimal(0)) / len(samples)) if samples else None)
         result[day] = {"dates":expected_dates,"available":available,"hours":hours,
                        "complete":len(available)==3}
     return result

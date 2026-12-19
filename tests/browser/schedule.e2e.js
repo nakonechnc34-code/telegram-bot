@@ -171,6 +171,9 @@ test('явная публикация сохранённого дня, отме�
 });
 
 test('ТУ видит зелёный ресторан только после сохранения всех семи дней',async({page})=>{
+ // All portal tests share the same loopback IP and its server rate-limit window.
+ test.setTimeout(115000);
+ await new Promise(resolve=>setTimeout(resolve,61000));
  await login(page,'sch01');
  for(let i=0;i<3;i++){
   const before=await page.locator('#period').inputValue();

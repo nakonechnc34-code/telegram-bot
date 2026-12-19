@@ -1243,8 +1243,9 @@ async def operation(conn, actor, action, body, *, from_portal=False):
             routing={r["key"]:{f:r[f] or "" for f in ("name","address","legal","phone","window")} for r in rows}
         snap = {"catalog":catalog,"orders":external(active_orders),"totals":totals(active_orders),
                 "layout":layout,"order_day":today().isoformat(),"routing":routing,"header_contacts":True}
-        await conn.execute("""UPDATE procurement_batches SET revision=revision+1,
-                     final_snapshot=$2::jsonb,finalized_at=now() WHERE id=$1""", record["id"], json.dumps(snap))
+        new_revision = await conn.fetchval("""UPDATE procurement_batches SET revision=revision+1,
+                     final_snapshot=$2::jsonb,finalized_at=now() WHERE id=$1 RETURNING revision""", record["id"], json.dumps(snap))
+        return {"ok":True, "revision":new_revision}
     else:
         raise ValueError()
     return {"ok":True}

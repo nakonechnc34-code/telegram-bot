@@ -8,7 +8,7 @@ const vendors=[{id:1,name:'Лима'},{id:2,name:'Лидер'},{id:3,name:'Тр�
 const mockHistory={date:today,supplier:1,supplier_name:'Лима',restaurant:'tsdm',restaurant_name:'ЦДМ',status:'sent',positions:1,batch:'active'};
 const catalog=[{sku:'A-104',name:'Томаты',unit:'кг'},{sku:'A-203',name:'Салат айсберг',unit:'шт.'}];
 
-async function app(page, {restaurants=points.slice(0,1),territory=[],holdChoices,holdSubmit,history=[mockHistory]}={}){
+async function app(page, {restaurants=points.slice(0,1),territory=[],holdChoices,holdSubmit,history=[mockHistory],matrix=null}={}){
  const html=fs.readFileSync(path.join(frontend,'procurement.html'),'utf8').replace('<head>','<head><meta name="wokker-portal" content="orders">')
    .replace('<section id="login" class="card entry">','<section id="login" class="card entry" hidden>');
  await page.route(url=>url.pathname==='/orders',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}));
@@ -23,7 +23,12 @@ async function app(page, {restaurants=points.slice(0,1),territory=[],holdChoices
    let data;
    if(action==='setup')data={restaurants,territory,suppliers:vendors,supplier_access:[],configure:false,today};
    if(action==='history')data={orders:history,next_offset:null};
-   if(action==='territory_queue')data={orders:[],next_offset:null,metrics:{}};
+   if(action==='territory_queue')data={orders:matrix?[{...mockHistory,name:'Лима',expected_count:1,received:1,missing_count:0,review_ready:true}]:[],next_offset:null,metrics:{}};
+   if(matrix&&action==='summary')data=matrix;
+   if(matrix&&action==='finalize'){
+     expect(body.revision).toBe(matrix.revision);
+     data={ok:true,revision:matrix.revision+1};
+   }
    if(action==='supplier_choices'){
      expect(restaurants.some(r=>r.key===body.restaurant)).toBe(true);
      if(holdChoices)await holdChoices(body);
@@ -164,6 +169,18 @@ test.describe('iPhone portal Orders',()=>{
    await picker.getByRole('combobox',{name:'Поставщик'}).selectOption('1');
    await picker.getByRole('button',{name:'Открыть бланк'}).click();
    const amount=page.getByLabel('Томаты, кг');
+   await amount.fill('10');
+   const originalInput=await amount.elementHandle();
+   const box=await amount.boundingBox();
+   let navigations=0;
+   page.on('framenavigated',frame=>{if(frame===page.mainFrame())navigations++;});
+   await amount.press('ControlOrMeta+a');
+   await amount.press('5');
+   await expect(amount).toHaveValue('5');
+   await expect(amount).toBeFocused();
+   expect(await originalInput.evaluate(el=>el.isConnected)).toBe(true);
+   expect(await amount.boundingBox()).toEqual(box);
+   expect(navigations).toBe(0);
    await amount.fill('3');
    await page.getByRole('button',{name:'Передать заказ',exact:true}).click();
    const review=page.getByRole('dialog',{name:'Передать заказ ТУ?'});
@@ -223,4 +240,41 @@ test('narrow desktop keeps the original one-step restaurant select and history c
  await expect(form.getByRole('combobox',{name:'Ресторан',exact:true})).toBeVisible();
  await expect(form.getByRole('combobox',{name:'Поставщик'}).locator('option')).toHaveText(['Выбрать поставщика','Лима']);
  await expect(page.getByRole('dialog',{name:'Выбрать ресторан'})).toHaveCount(0);
+});
+
+
+test('desktop Orders keep the original form and input while typing and after approval',async({page})=>{
+ await page.setViewportSize({width:1440,height:900});
+ const [restaurant]=points;
+ const {calls}=await app(page,{restaurants:[],territory:[restaurant],matrix:{
+   catalog,orders:[{...restaurant,quantities:{'A-104':'10'}}],missing:[],unmapped:[],
+   editable:true,has_batch:true,revision:3,finalized:false,shared:false,sent:false
+ }});
+ await page.getByRole('button',{name:'Заказы',exact:true}).click();
+ await page.getByRole('button',{name:/Открыть бланк: Лима/}).dblclick();
+ const amount=page.getByLabel('Томаты — ЦДМ',{exact:true});
+ await expect(amount).toHaveValue('10');
+ const node=await amount.elementHandle();
+ await amount.focus();
+ const box=await amount.boundingBox();
+ const callCount=calls.length;
+ let navigations=0;
+ page.on('framenavigated',frame=>{if(frame===page.mainFrame())navigations++;});
+ await amount.press('ControlOrMeta+a');
+ await amount.press('5');
+ await expect(amount).toHaveValue('5');
+ await expect(amount).toBeFocused();
+ expect(await amount.boundingBox()).toEqual(box);
+ expect(await node.evaluate(el=>el.isConnected)).toBe(true);
+ expect(calls).toHaveLength(callCount);
+ await amount.press('ControlOrMeta+a');
+ await amount.press('1');
+ await amount.press('0');
+ await page.getByRole('button',{name:'Согласовать',exact:true}).click();
+ await page.getByRole('dialog',{name:'Согласовать бланк?'}).getByRole('button',{name:'Согласовать',exact:true}).click();
+ await expect(page.locator('.tu-context .state-chip')).toHaveText('К отправке');
+ await expect(page.getByRole('button',{name:'Скачать Excel'})).toBeFocused();
+ expect(await node.evaluate(el=>el.isConnected)).toBe(true);
+ expect(calls.slice(callCount).map(call=>call.action)).toEqual(['finalize']);
+ expect(navigations).toBe(0);
 });

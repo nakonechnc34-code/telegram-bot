@@ -41,6 +41,7 @@ _MOBILE_ASSETS = {
     "/portal-mobile.js": ("portal-mobile.js", "application/javascript"),
     "/portal-vitrine-v1.js": ("portal-vitrine-v1.js", "application/javascript"),
     "/portal-vitrine-v1.css": ("portal-vitrine-v1.css", "text/css"),
+    "/portal-vitrine-v1/tree.webp": ("workdesk-fir-cutout.webp", "image/webp"),
     **{f"/portal-vitrine-v1/{name}.png": (f"{name}.png", "image/png")
        for name in ("login-fir", "home-fir", "login-gifts", "home-gifts")},
 }

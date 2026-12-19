@@ -175,12 +175,27 @@ def test_workspace_sales_forecast_and_weekly_fot(database):
                        ('a','2026-11-16',6000,'{"opening_hour":10}'),
                        ('a','2026-11-23',9000,'{"opening_hour":10}'),
                        ('a','2026-11-30',12000,'{"opening_hour":10}'),
+                       ('a','2026-11-16',600,'{"opening_hour":11}'),
+                       ('a','2026-11-30',1200,'{"opening_hour":11}'),
+                       ('a','2026-11-16',0,'{"opening_hour":12}'),
+                       ('a','2026-11-30',1800,'{"opening_hour":12}'),
+                       ('a','2026-11-16',0,'{"opening_hour":13,"iiko_hour_checks_contribution":1}'),
+                       ('a','2026-11-30',1400,'{"opening_hour":13}'),
+                       ('a','2026-11-30',0,'{"opening_hour":14}'),
+                       ('a','2026-11-16',200,'{"opening_hour":15}'),
+                       ('a','2026-11-16',-200,'{"opening_hour":15}'),
+                       ('a','2026-11-30',-400,'{"opening_hour":16}'),
+                       ('a','2026-11-09',99900,'{"opening_hour":14}'),
                        ('b','2026-11-30',99000,'{"opening_hour":10}'),
                        ('a','2026-12-07',99000,'{"opening_hour":10}');""")
     store.save_day(1,"a",MONDAY,0,[shift()])
     result = workspace.week(1,"a",MONDAY,today=date(2026,12,8))
     assert result["days"][0]["forecast"]["hours"][10] == Decimal("9000")
-    assert result["days"][0]["forecast"]["hours"][11] == 0
+    assert result["days"][0]["plan"] == Decimal("100000")
+    assert result["days"][0]["forecast"]["hours"][11:18] == [
+        Decimal("900"), Decimal("1800"), Decimal("700"), None,
+        Decimal("0"), Decimal("-400"), None,
+    ]
     assert result["days"][0]["forecast"]["complete"] is True
     assert result["days"][1]["forecast"]["hours"][10] is None
     assert result["summary"]["budget"] == Decimal("126000")

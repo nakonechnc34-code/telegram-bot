@@ -52,7 +52,7 @@ function renderGrid(){syncPublish();const root=$("grid"),d=current();root.replac
  if(!workspace.shift_manager_view){
  const prediction=el("div","schedule-grid");prediction.style.setProperty("--hours",hours);$("forecast").append(prediction);
  const forecast=el("div","cell forecast-label","Прогноз товарооборота (в час)");prediction.append(forecast);forecast.title="Средний фактический товарооборот за этот час в тот же день недели.";
- for(let h=first;h<last;h+=60){const c=el("div","cell hour-value");const v=d.forecast.hours[h/60];c.append(el("span","forecast-hour",time(h)),el("span","forecast-sum",v==null?"—":new Intl.NumberFormat("ru-RU",{maximumFractionDigits:0}).format(v)+" ₽"));if(v!=null)c.title=time(h)+" — "+money(v);prediction.append(c)}prediction.append(el("div","cell forecast-tail"));$("forecast-scroll").hidden=false;$("forecast-scroll").scrollLeft=$("grid-scroll").scrollLeft;
+ for(let h=first;h<last;h+=60){const c=el("div","cell hour-value");const v=d.forecast.hours[h/60];c.append(el("span","forecast-hour",time(h)),el("span","forecast-sum",v==null?"":new Intl.NumberFormat("ru-RU",{maximumFractionDigits:0}).format(v)+" ₽"));if(v!=null)c.title=time(h)+" — "+money(v);prediction.append(c)}prediction.append(el("div","cell forecast-tail"));$("forecast-scroll").hidden=false;$("forecast-scroll").scrollLeft=$("grid-scroll").scrollLeft;
  }
  cell("header-label","Сотрудник");cell("header-label","Должность");for(let h=first;h<last;h+=60)cell("hour-label",time(h));cell("","");
  const scale=(node,start,end)=>{node.style.left=((Math.max(first,start)-first)/(last-first)*100)+"%";node.style.width=((Math.min(last,end)-Math.max(first,start))/(last-first)*100)+"%"};

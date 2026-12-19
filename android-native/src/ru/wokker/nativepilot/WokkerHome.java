@@ -82,6 +82,7 @@ final class WokkerHome {
     }
     private void header(LinearLayout host,boolean corporateCaption){
         LinearLayout top=row();
+        if(corporateCaption)top.setId(R.id.vitrine_home_brand);
         top.addView(mark(R.drawable.wokker_login_mark,0),new LinearLayout.LayoutParams(dp(37),dp(37)));
         LinearLayout name=group();name.setPadding(dp(9),0,0,0);
         add(name,text("Wokker",26,INK,810),0);

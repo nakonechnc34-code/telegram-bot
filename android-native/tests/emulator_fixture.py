@@ -1671,6 +1671,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
                 assert bounds(button)[3]<bounds(dock)[1], "The floating navigation catches taps intended for Medbooks"
             tap("Медкнижки",scroll_login=True)
             lookup("Поиск сотрудника")
+            lookup("Сотрудники и сроки медкнижек")
 
         def med_search(keyword):
             tap("Поиск сотрудника")
@@ -1679,11 +1680,11 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             tap("Найти")
 
         def med_no_files():
-            lookup("Здесь только даты. Сканы не загружаются и не открываются.",scroll_login=True)
+            lookup("Здесь показываются даты, без сканов",scroll_login=True)
             assert not med_visible("Выбрать файл","Загрузить скан","Скачать скан","Открыть файл")
 
         sign_in('dem01'); med_open()
-        tap("Ресторан: Все доступные рестораны")
+        tap("Ресторан: Все доступные  ⌄")
         lookup("Точка А")
         assert not med_visible("Точка Б","Точка закрыта","Офис")
         shell('input','keyevent','4')
@@ -1694,6 +1695,11 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         alpha="ALPHAMED, Точка А, Нужно обновить"
         assert lookup(alpha,scroll_login=True).get('clickable')=='true'
         tap(alpha,scroll_login=True)
+        lookup("• Нужно обновить медкнижку")
+        lookup("Даты прохождения",scroll_login=True)
+        lookup("Синтетический осмотр",scroll_login=True)
+        lookup("Дата не внесена",scroll_login=True)
+        lookup("Только просмотр",scroll_login=True)
         med_no_files()
         assert not med_visible("Внести дату")
         shell('input','keyevent','4'); lookup("Поиск сотрудника")
@@ -1701,7 +1707,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         print("PASS: real native medbooks territory search cannot find staff or filter restaurant outside territory; read-only card and no files")
 
         sign_in('dem05'); med_open()
-        tap("Ресторан: Все доступные рестораны")
+        tap("Ресторан: Все доступные  ⌄")
         lookup("Точка А"); lookup("Точка Б")
         assert not med_visible("Точка закрыта","Офис")
         tap("Точка А")
@@ -1727,7 +1733,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         cancel=next(n for n in calendar if n.get('resource-id')=='android:id/button2')
         l,t,r,b=bounds(cancel)
         shell('input','tap',str((l+r)//2),str((t+b)//2))
-        lookup("‹ К списку"); tap("‹ К списку"); lookup("Поиск сотрудника")
+        lookup("←  К списку"); tap("←  К списку"); lookup("Поиск сотрудника")
         shell('input','keyevent','4'); home_visible(); sign_out()
         print("PASS: real native specialist sees network, combines filters and search, reaches date editing, no file affordances")
 

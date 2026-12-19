@@ -65,6 +65,11 @@ test('approved decoration stays separate from login, news and actions under stri
   await expect(page.locator(headline)).toBeVisible();
   await expect(page.locator('.entry-desktop-title')).toHaveCSS('opacity','0');
   await expect(page.locator('.entry-catalog li')).toHaveCount(6);
+  await expect(page.locator('.desk-snow-entry')).toBeHidden();
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await expect(page.locator('.desk-snow-entry')).toBeVisible();
+  await expect(page.locator('.desk-snow-entry')).toHaveCSS('pointer-events','none');
+  await page.emulateMedia({reducedMotion:'reduce'});
   await page.getByLabel('Логин').fill('demo');
   await page.getByLabel('Пароль', {exact:true}).fill('fixture-password');
   await page.getByRole('button',{name:'Показать пароль'}).click();
@@ -81,6 +86,9 @@ test('approved decoration stays separate from login, news and actions under stri
   await expect(page.locator('.scene-lantern').first()).toHaveCSS('--x','24%');
   await page.emulateMedia({reducedMotion:'no-preference'});
   await expect(page.locator('.scene-light').first()).toHaveCSS('animation-name','deskWarmLight');
+  await expect(page.locator('.desk-snow-home')).toBeVisible();
+  await expect(page.locator('.desk-snow-home .desk-flake').first()).toHaveCSS('animation-name','deskGentleSnow');
+  await expect(page.locator('.desk-snow-entry')).toBeHidden();
   await page.getByRole('button',{name:'Выйти'}).click();
   await expect(page.locator(headline)).toBeVisible();
   await expect(page.locator(gift)).toBeHidden();

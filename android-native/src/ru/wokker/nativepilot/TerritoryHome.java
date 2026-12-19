@@ -15,6 +15,7 @@ final class TerritoryHome {
               boolean loading,boolean failed,boolean stale,Runnable sales,Runnable orders,
               Runnable medbooks,Runnable team,Runnable control,Runnable update){
         LinearLayout brand=style.row();
+        brand.setId(R.id.vitrine_home_brand);
         brand.addView(style.mark(R.drawable.wokker_login_mark,0),new LinearLayout.LayoutParams(style.dp(38),style.dp(38)));
         LinearLayout lockup=style.group();lockup.setPadding(style.dp(8),0,0,0);
         style.add(lockup,style.heading("Wokker",26),0);

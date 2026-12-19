@@ -109,6 +109,18 @@ function bootArt(){
     item.loaded.src=item.url;
   }
 }
+function addHolidaySnow(parent, count) {
+  if(!parent || parent.querySelector(".holiday-snow"))return;
+  const layer=make("span","holiday-snow",parent);
+  layer.setAttribute("aria-hidden","true");
+  for(let i=0;i<count;i++){
+    const mote=make("i",i%7===0?"holiday-crystal":"",layer,i%7===0?"❄":null);
+    const vars={x:(3+i*37.7%93)+"%",size:(i%7===0?12+i%4:3.6+i*7%6/1.6)+"px",
+      time:(9+i*3%12)+"s",delay:-(1+i*7.37%23)+"s",drift:(i%2?1:-1)*(5+i*11%9)+"px"};
+    for(const [k,v] of Object.entries(vars))mote.style.setProperty("--"+k,v);
+  }
+  parent.prepend(layer);
+}
 function paint(){
   clearTimeout(timer);
   const scene=page(), now=performance.now(), foreground=!document.hidden, online=navigator.onLine!==false;
@@ -126,8 +138,9 @@ function paint(){
       target.append(greeting);
     }
     if(scene==="home"&&art.tree.ready)buildHomeScene();
+    addHolidaySnow(scene==="login"?entry:home,scene==="login"?34:36);
     const content=entry.querySelector("form");
-    const enoughSpace=content.getBoundingClientRect().bottom+22+Math.min(innerWidth*.51,208)*204/488<=vh-18;
+    const enoughSpace=content.getBoundingClientRect().bottom+30+Math.min(entry.clientWidth*.79,208)*204/488<=vh-18;
     root.toggleAttribute("data-vitrine-gifts",scene==="login"&&state==="vitrine-gifts"&&art["login-gifts"].ready&&enoughSpace);
   }
   const next=lease?[lease.activate,lease.expire,refreshAt].filter(t=>t>now):[refreshAt].filter(t=>t>now);

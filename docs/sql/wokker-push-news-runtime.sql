@@ -1,5 +1,6 @@
 -- Manual SQL; first prove on a restored copy. Requires the reviewed outbox and
--- delivery/supervisor schema and dedicated pre-provisioned roles. No activation.
+-- delivery/supervisor schema and dedicated pre-provisioned roles. The installer
+-- must be able to SET ROLE to wokker_push_news_definer. No activation.
 BEGIN;
 CREATE SCHEMA wokker_push_runtime;
 REVOKE ALL ON SCHEMA wokker_push_runtime FROM PUBLIC;
@@ -139,8 +140,12 @@ BEGIN
 END
 $fn$;
 
+-- PostgreSQL requires CREATE on the schema for the new owner. Allow it only
+-- inside this transaction; it is not a runtime privilege.
+GRANT CREATE ON SCHEMA wokker_push_runtime TO wokker_push_news_definer;
 ALTER FUNCTION wokker_push_runtime.take_news() OWNER TO wokker_push_news_definer;
 ALTER FUNCTION wokker_push_runtime.finish_news(bigint,bigint,bigint,text) OWNER TO wokker_push_news_definer;
+REVOKE CREATE ON SCHEMA wokker_push_runtime FROM wokker_push_news_definer;
 REVOKE ALL ON FUNCTION wokker_push_runtime.take_news(),wokker_push_runtime.finish_news(bigint,bigint,bigint,text) FROM PUBLIC;
 GRANT USAGE ON SCHEMA wokker_push_runtime TO wokker_push_news_sender;
 GRANT EXECUTE ON FUNCTION wokker_push_runtime.take_news(),wokker_push_runtime.finish_news(bigint,bigint,bigint,text)

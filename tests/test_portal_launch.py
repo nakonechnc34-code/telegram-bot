@@ -150,3 +150,96 @@ def test_portal_document_launch_lifecycle(monkeypatch):
             assert (await open_("/sales")).status == 404
 
     asyncio.run(scenario())
+
+
+def test_legacy_control_mobile_requires_a_mobile_portal_launch(monkeypatch):
+    from routes import portal_pilot
+
+    monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+    hr = {"user_id": 41, "position": "HR", "is_admin": True,
+          "permissions": {"control_access": True, "control_view_all": True}}
+    owner = {"user_id": 42, "position": "Администратор", "is_super_admin": True}
+    territory = {"user_id": 43, "position": "Территориальный управляющий",
+                 "permissions": {"control_access": True}}
+    worker = {"user_id": 44, "position": "Сотрудник"}
+    sessions = {"m." + "a" * 43: hr, "m." + "b" * 43: owner, "m." + "c" * 43: territory,
+                "m." + "d" * 43: worker, "e" * 43: hr, "m." + "f" * 43: hr}
+
+    async def current(request):
+        return sessions.get(request.cookies.get(session.PORTAL_COOKIE_NAME))
+
+    monkeypatch.setattr(launch, "get_portal_session_user", current)
+    monkeypatch.setattr(portal_pilot, "get_portal_session_user", current)
+    path = launch.LEGACY_CONTROL_MOBILE
+
+    def headers(cookie=None, ticket=None, *, host=session.PORTAL_HOST):
+        result = {"Host": host, "Origin": session.PORTAL_ORIGIN,
+                  "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate"}
+        values = []
+        if cookie:
+            values.append(f"{session.PORTAL_COOKIE_NAME}={cookie}")
+        if ticket:
+            values.append(f"{launch._COOKIE}={ticket}")
+        if values:
+            result["Cookie"] = "; ".join(values)
+        return result
+
+    async def scenario():
+        integration = web.Application(middlewares=[launch.browser_portal_gate])
+        assert portal_pilot.register_portal_pilot(integration)
+        integration.router.add_post("/api/portal/launch", launch.launch_module)
+
+        async def original(request):
+            return web.Response(text="fixture launched" if request.get("portal_module_launch") else "legacy")
+
+        integration.router.add_get(path, original)
+        integration.router.add_get(path + "/", original)
+        async with TestClient(TestServer(integration)) as client:
+            async def get(url, cookie=None, ticket=None, *, method="GET", host=session.PORTAL_HOST):
+                return await client.request(method, url, headers=headers(cookie, ticket, host=host),
+                                            allow_redirects=False)
+
+            async def post(destination, cookie):
+                return await client.post("/api/portal/launch", data={"destination": destination},
+                                         headers=headers(cookie), allow_redirects=False)
+
+            primary = "m." + "a" * 43
+            for suffix in ("", "/", "?next=https://outside.invalid", "/?next=1"):
+                for cookie in (None, *sessions):
+                    for method in ("GET", "HEAD"):
+                        direct = await get(path + suffix, cookie, method=method)
+                        assert direct.status == 303 and direct.headers["Location"] == "/mobile"
+                        assert direct.headers["Cache-Control"] == "no-store"
+                foreign = await get(path + suffix, primary, host="old-app.example")
+                assert foreign.headers["Location"] == session.PORTAL_ORIGIN + "/mobile"
+
+            workspace = await get("/api/portal/mobile/workspace", primary)
+            assert (await workspace.json())["control_mobile"] == path
+            opened = await post(path, primary)
+            assert opened.status == 303 and opened.headers["Location"] == path
+            ticket = opened.cookies[launch._COOKIE].value
+            assert launch._COOKIE not in (await post(path, None)).cookies
+            for ch in ("b", "c", "d", "f"):
+                if ch != "f":
+                    assert launch._COOKIE not in (await post(path, "m." + ch * 43)).cookies
+                refused = await get(path, "m." + ch * 43, ticket)
+                assert refused.status == 303 and refused.headers["Location"] == "/mobile"
+            assert launch._COOKIE not in (await post(path, "e" * 43)).cookies
+            for ch in ("b", "c"):
+                assert (await post("/mobile/control", "m." + ch * 43)).headers["Location"] == "/mobile/control"
+            assert (await get(path + "/", primary, ticket)).headers["Location"] == "/mobile"
+            assert (await get(path + "?next=1", primary, ticket)).headers["Location"] == "/mobile"
+            sessions[primary] = {**hr, "permissions": {}}
+            assert (await get(path, primary, ticket)).headers["Location"] == "/mobile"
+            sessions[primary] = hr
+            admitted = await get(path, primary, ticket)
+            assert admitted.status == 200 and await admitted.text() == "fixture launched"
+            assert admitted.cookies[launch._COOKIE]["max-age"] == "0"
+            assert (await get(path, primary)).headers["Location"] == "/mobile"
+            monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "0")
+            legacy = await get(path, primary)
+            assert legacy.status == 200 and await legacy.text() == "legacy"
+
+    asyncio.run(scenario())

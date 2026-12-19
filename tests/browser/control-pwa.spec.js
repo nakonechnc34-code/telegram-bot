@@ -21,14 +21,16 @@ test('CONTROL manifest has independent identity and PNG icons',()=>{
  for(const icon of m.icons){const b=fs.readFileSync(path.join(root,icon.src.slice(1)));const n=Number(icon.sizes.split('x')[0]);expect(b.subarray(0,8).toString('hex')).toBe('89504e470d0a1a0a');expect(b.readUInt32BE(16)).toBe(n);expect(b.readUInt32BE(20)).toBe(n)}
 });
 test('CONTROL worker isolates public shell from APIs and other products',async()=>{
- const handlers={},deleted=[],cached=[];const cache={addAll:async requests=>cached.push(...requests.map(x=>x.url)),match:async p=>p};
+ const handlers={},deleted=[],cached=[];let skippedWaiting=false;
+ const cache={addAll:async requests=>cached.push(...requests.map(x=>x.url)),match:async p=>p};
  class Req{constructor(url,opts){this.url=url;this.opts=opts}}
- vm.runInNewContext(fs.readFileSync(path.join(root,'control-mobile-sw.js'),'utf8'),{URL,Request:Req,self:{location:{origin:'https://example.test'},addEventListener:(name,fn)=>handlers[name]=fn,clients:{claim:async()=>{}}},caches:{open:async()=>cache,keys:async()=>['wokker-cache-v5','wokker-control-shell-old','other'],delete:async k=>deleted.push(k)},fetch:async()=>{throw Error('offline')}});
- let promise;handlers.install({waitUntil:p=>promise=p});await promise;expect(cached).toContain('/control/mobile');expect(cached.every(p=>!p.startsWith('/api/'))).toBe(true);
+ vm.runInNewContext(fs.readFileSync(path.join(root,'control-mobile-sw.js'),'utf8'),{URL,Request:Req,self:{location:{origin:'https://example.test'},addEventListener:(name,fn)=>handlers[name]=fn,clients:{claim:async()=>{}},skipWaiting:async()=>{skippedWaiting=true}},caches:{open:async()=>cache,keys:async()=>['wokker-cache-v5','wokker-control-shell-old','other'],delete:async k=>deleted.push(k)},fetch:async()=>{throw Error('offline')}});
+ let promise;handlers.install({waitUntil:p=>promise=p});await promise;expect(skippedWaiting).toBe(true);expect(cached).not.toContain('/control/mobile');expect(cached.every(p=>!p.startsWith('/api/'))).toBe(true);
  handlers.activate({waitUntil:p=>promise=p});await promise;expect(deleted).toEqual(['wokker-control-shell-old']);
  function request(p,method='GET',auth=false){let intercepted=false,response;handlers.fetch({request:{url:'https://example.test'+p,method,headers:{has:()=>auth}},respondWith:p=>{intercepted=true;response=p}});return{intercepted,response}}
  for(const p of ['/api/control/checks','/sales','/timesheet','/admin','/control/mobile?token=x','/uploads/photo.jpg'])expect(request(p).intercepted).toBe(false);
- expect(request('/control/mobile','POST').intercepted).toBe(false);expect(request('/control/mobile','GET',true).intercepted).toBe(false);expect(await request('/control/mobile/').response).toBe('/control/mobile');
+ expect(request('/control/mobile','POST').intercepted).toBe(false);expect(request('/control/mobile','GET',true).intercepted).toBe(false);expect(request('/control/mobile').intercepted).toBe(false);expect(request('/control/mobile/').intercepted).toBe(false);
+ expect(await request('/control-mobile-v3.css').response).toBe('/control-mobile-v3.css');
 });
 test('Root portal worker caches public assets only and retires old document caches',async()=>{
  const handlers={},deleted=[],assets=[];const origin='https://example.test';
@@ -303,4 +305,22 @@ test("mobile logout is on the real profile and ends the common session",async ({
  await expect(page).toHaveURL(/\/mobile$/);
  await expect(page.getByRole("heading",{name:"Вход для сотрудников"})).toBeVisible();
  expect(logout).toBe(true);
+});
+
+
+test("Authorized legacy Control tile submits the portal launch instead of following a direct URL", async ({page})=>{
+ const asset=fs.readFileSync(path.join(root,"portal-module-launch.js"),"utf8");
+ await page.route("**/portal-module-launch.js",r=>r.fulfill({contentType:"application/javascript",body:asset}));
+ await mockHome(page,{...ownerHome,workdesk_role:"hr",control_mobile:"/control/mobile"},{profile:true,can_see_team:false});
+ let posted;
+ await page.route("**/api/portal/launch",async r=>{
+   posted={method:r.request().method(),body:r.request().postData()};
+   await r.fulfill({contentType:"text/html",body:"Portal launch fixture"});
+ });
+ await page.goto("/mobile");
+ const tile=page.getByRole("link",{name:"Wokker Control",exact:true});
+ await expect(tile).toHaveAttribute("href","/control/mobile");
+ await tile.click();
+ await expect(page.getByText("Portal launch fixture")).toBeVisible();
+ expect(posted).toEqual({method:"POST",body:"destination=%2Fcontrol%2Fmobile"});
 });

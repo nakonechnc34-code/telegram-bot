@@ -16,6 +16,7 @@ from routes.portal_session import (
 
 DESTINATIONS = {"/sales": "sales", "/sales/mobile": "sales", "/admin": "admin",
                 "/schedule": "schedule", "/timesheet": "time", "/mobile/control": "control"}
+LEGACY_CONTROL_MOBILE = "/control/mobile"
 _ALIASES = frozenset({"/portal-pilot/sales", "/portal-pilot/schedule", "/portal-pilot/timesheet"})
 _COOKIE = "__Host-wokker_open"
 _TICKET_TTL = 20
@@ -103,6 +104,18 @@ async def _module_allowed(request, destination):
         from routes.portal_control import territory_mobile_reports_allowed
         from routes.portal_control_mobile import allowed
         return is_mobile_portal_session(request) and (allowed(user) or territory_mobile_reports_allowed(user))
+    if destination == LEGACY_CONTROL_MOBILE:
+        from routes.control import control_allowed, is_mystery_guest
+        from routes.portal_control import territory_mobile_reports_allowed
+        from routes.portal_control_mobile import allowed
+        from routes.portal_pilot import connected_for
+        # Preserve only the fallback that the primary mobile workspace already offers.
+        # The owner and territorial read-only paths still use the separate bridge.
+        if (not is_mobile_portal_session(request) or not control_allowed(user)
+                or is_mystery_guest(user) or allowed(user) or territory_mobile_reports_allowed(user)):
+            return False
+        modules, _ = connected_for(user, primary=True)
+        return "control" in modules
     from routes.portal_original import original_links
     from routes.portal_pilot import connected_for
     key = DESTINATIONS[destination]
@@ -120,7 +133,8 @@ async def launch_module(request):
         return _redirect()
     data = await request.post()
     destinations = data.getall("destination", [])
-    if set(data) != {"destination"} or len(destinations) != 1 or destinations[0] not in DESTINATIONS:
+    if (set(data) != {"destination"} or len(destinations) != 1
+            or (destinations[0] not in DESTINATIONS and destinations[0] != LEGACY_CONTROL_MOBILE)):
         return _redirect()
     destination = destinations[0]
     if not await _module_allowed(request, destination):
@@ -158,21 +172,23 @@ async def browser_portal_gate(request, handler):
         return _set_sales_lease(response, "", age=0)
     if not read or not _entry_active():
         return await handler(request)
-    if path not in DESTINATIONS and path not in _ALIASES:
+    legacy_mobile = path == LEGACY_CONTROL_MOBILE
+    if path not in DESTINATIONS and path not in _ALIASES and not legacy_mobile:
         return await handler(request)
+    home = "/mobile" if legacy_mobile else "/"
     if not is_portal_host(request):
-        return _redirect(PORTAL_ORIGIN + "/")
+        return _redirect(PORTAL_ORIGIN + home)
     if path == "/admin" and is_mobile_portal_session(request):
         return await handler(request)
-    if (request.method == "GET" and request.path in DESTINATIONS and not request.query_string
-            and _valid_ticket(request) and await _module_allowed(request, request.path)):
+    if (request.method == "GET" and (request.path in DESTINATIONS or request.path == LEGACY_CONTROL_MOBILE)
+            and not request.query_string and _valid_ticket(request) and await _module_allowed(request, request.path)):
         if request.path == "/sales":
             response = _issue_sales_lease(request, _redirect(SALES_WORKSPACE))
         else:
             request["portal_module_launch"] = True
             response = await handler(request)
     else:
-        response = _redirect()
+        response = _redirect(home)
     if request.cookies.get(_COOKIE):
         return _set_ticket(response, "", age=0)
     return response

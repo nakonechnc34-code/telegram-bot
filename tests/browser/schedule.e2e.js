@@ -30,7 +30,10 @@ test('real PostgreSQL: TU scope, HR and project lead can edit shifts but not set
  await expect(page.locator('.restaurant-select')).toHaveCount(1);
  await expect(page.locator('.restaurant-select')).toContainText('Тест А1');
  await page.locator('.day').first().click();
+ await expect(page.locator('.day').first()).toHaveClass(/selected/);
+ await expect(page.locator('.day').first().locator('small')).toHaveText(/^План: 100\s000 ₽$/);
  await expect(page.locator('.forecast-sum').first()).toHaveText(/9\s000 ₽/);
+ await expect(page.locator('.forecast-sum').nth(1)).toBeEmpty();
  const monday=await page.locator('#period').inputValue();
  const forbidden=await rpc(page,'week',{monday,restaurant_key:'schedule-ci-b'});
  expect(forbidden.status).toBe(403);

@@ -707,8 +707,9 @@ function territoryMatrix(s,pick,args){
   const responded=s.orders.filter(order=>!order.cancelled).length;
   const templateName=el("span",pick.template||pick.name);
   if(!pick.template||pick.template===pick.name)templateName.classList.add("tu-branch-mobile-only");
+  const stateChip=statusChip(state,s.sent||s.shared?"sent":s.missing.length?"waiting":s.finalized?"ready approved":"approved");
   info.append(templateName,date,
-    el("span","Ответили "+responded+" из "+restaurants.length,"tu-branch-mobile-only"),statusChip(state,s.sent||s.shared?"sent":s.missing.length?"waiting":s.finalized?"ready approved":"approved"));
+    el("span","Ответили "+responded+" из "+restaurants.length,"tu-branch-mobile-only"),stateChip);
   const label=el("div",undefined,"tu-matrix-label");label.append(title,info);
   top.append(back,label,actions);
   const card=el("section",undefined,"ops-card tu-matrix-card");
@@ -1066,34 +1067,48 @@ function territoryMatrix(s,pick,args){
     },"primary");footer.append(submit);input.focus();
   }
   const approve=button("Согласовать",()=>{
+    if(pending||matrixDirty||s.finalized)return;
     const {dialog,body,footer}=dialogOpen("Согласовать бланк?","Поставщик пока не получит этот заказ.");
     const warning=el("p",undefined,"error");warning.setAttribute("role","alert");
     if(s.missing.length)body.append(el("p","Не ответили: "+s.missing.map(r=>r.name).join(", ")+"."));
     if(s.unmapped?.length)body.append(el("p","Рестораны без настроенной колонки будут выгружены отдельно: "+s.unmapped.join(", ")+"."));
     body.append(warning);
     const commit=button("Согласовать",()=>dialogSave(commit,warning,dialog,
-      ()=>api("finalize",{...args,revision:s.revision,allow_incomplete:true,allow_unmapped:true,matrix:true}),"Бланк согласован."),"primary");
+      ()=>api("finalize",{...args,revision:s.revision,allow_incomplete:true,allow_unmapped:true,matrix:true}),"Бланк согласован.",false,result=>{
+        // Approval changes only the batch state; the server increments the revision
+        // exactly once (including when this client reaches an older server).
+        s.revision=result?.revision??s.revision+1;
+        s.finalized=true;
+        stateChip.textContent="К отправке";
+        stateChip.className="state-chip ops-chip "+(s.missing.length?"waiting":"ready approved");
+        renderApprovalState();
+        excel.focus({preventScroll:true});
+      }),"primary");
     footer.append(commit);
   },"primary");
   const send=button("Отправить поставщику",()=>mutate(send,()=>api("mark_sent",args),
     "Заказ отмечен как отправленный. WOKKER не отправляет письмо."));
-  if(s.finalized&&!s.sent&&!s.shared&&editable){
-    const sendHelp=el("small","Отправь Excel по почте вручную. Кнопка только отмечает отправку в WOKKER.","muted tu-send-help");
-    sendHelp.id="manual-dispatch-help";
-    send.setAttribute("aria-describedby",sendHelp.id);
-    top.append(sendHelp);
-  }
+  const sendHelp=el("small","Отправь Excel по почте вручную. Кнопка только отмечает отправку в WOKKER.","muted tu-send-help");
+  sendHelp.id="manual-dispatch-help";
+  top.append(sendHelp);
+  send.setAttribute("aria-describedby",sendHelp.id);
   const excel=button("Скачать Excel",()=>mutate(excel,()=>exportFile("export",args),"Excel скачан. Статус не изменился.",false));
   actions.append(saveTop,excel,send,approve);
   const originalSendText=send.textContent;
   const brandSend=el("span","Отметить отправку","tu-branch-desktop-only");
   send.replaceChildren(el("span",originalSendText,"tu-branch-mobile-only"),brandSend);
-  send.classList.toggle("tu-action-desktop-hidden",!s.finalized||s.sent||s.shared);
-  approve.classList.toggle("tu-action-desktop-hidden",s.finalized);
-  approve.disabled=!editable||s.finalized||!amountExists();send.disabled=!s.finalized||s.sent||s.shared||!editable;excel.disabled=!s.finalized;
-  summaryText.textContent=(s.sent||s.shared)&&s.orders.some(r=>r.cancelled)?
-    "Excel содержит исходный переданный бланк. Поставщик не получает отмену автоматически.":
-    s.finalized?"Excel по бланку поставщика, без сумм заказа.":onlyCancelled?"Отменённые заказы остались в истории.":"Excel станет доступен после согласования.";
+  function renderApprovalState(){
+    sendHelp.hidden=!s.finalized||s.sent||s.shared||!editable;
+    send.classList.toggle("tu-action-desktop-hidden",!s.finalized||s.sent||s.shared);
+    approve.classList.toggle("tu-action-desktop-hidden",s.finalized);
+    approve.disabled=!editable||s.finalized||matrixDirty||!amountExists();
+    send.disabled=!s.finalized||s.sent||s.shared||!editable||matrixDirty;
+    excel.disabled=!s.finalized||matrixDirty;
+    summaryText.textContent=matrixDirty?"Есть несохранённые правки.":(s.sent||s.shared)&&s.orders.some(r=>r.cancelled)?
+      "Excel содержит исходный переданный бланк. Поставщик не получает отмену автоматически.":
+      s.finalized?"Excel по бланку поставщика, без сумм заказа.":onlyCancelled?"Отменённые заказы остались в истории.":"Excel станет доступен после согласования.";
+  }
+  renderApprovalState();
   table.append(tb,foot);scroller.append(table);card.append(banner,scroller,statusText,saveBar);
   layout.append(side,card);panel.append(top,ledger,feedback,layout);
   refreshMatrixUnits=syncMatrixViewport;drawRestaurants();syncMatrixViewport();updateTotals();
@@ -1375,10 +1390,10 @@ function dialogOpen(title,description,kind=null){
   if(panel.querySelector(".tu-branch-layout"))orderMotion(dialog);
   return {dialog,body,footer,heading};
 }
-async function dialogSave(button,error,dialog,fn,notice,refresh=true){
+async function dialogSave(button,error,dialog,fn,notice,refresh=true,onSuccess=null){
   if(pending)return;
   pending=true;button.disabled=true;error.textContent="";
-  try{await fn();dialog.close();if(refresh)await load(false);msg(notice);}
+  try{const result=await fn();dialog.close();onSuccess?.(result);if(refresh)await load(false);msg(notice);}
   catch(e){error.textContent=e.message||String(e);}
   finally{pending=false;button.disabled=false;}
 }

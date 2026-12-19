@@ -1,0 +1,287 @@
+.top-holiday,.hall-gift,.wokker-winter-greeting{display:none}
+@media(min-width:850px) and (hover:hover) and (pointer:fine){
+html.desktop-holiday:has(#entry:not([hidden])){
+ background:radial-gradient(ellipse 42% 42% at 50% 0%,#ffe8cc 0,transparent 95%),
+ radial-gradient(ellipse 27% 45% at 4% 2%,#fff0df,transparent 100%),
+ radial-gradient(ellipse 31% 45% at 98% 2%,#fff0df,transparent 100%),
+ radial-gradient(ellipse 40% 24% at 50% 100%,#faece3,transparent 100%),#fffcfa;
+}
+html.desktop-holiday:has(#entry:not([hidden])) .top-holiday{
+ position:absolute;display:block;inset:0 0 auto;height:clamp(72px,21vh,200px);pointer-events:none;overflow:hidden;
+}
+.top-holiday .corner{
+ position:absolute;top:0;width:clamp(260px,34vw,550px);height:100%;
+ background-image:url(/portal-desktop-holiday-v1/login-fir.png);background-repeat:no-repeat;
+}
+.top-holiday .corner--left{
+ left:0;background-size:clamp(660px,80vw,1280px) auto;background-position:left top;
+ mask-image:radial-gradient(ellipse 97% 110% at 0% 0%,#000 29%,#000e 44%,transparent 94%);
+}
+.top-holiday .corner--right{
+ right:0;background-size:clamp(660px,84vw,1300px) auto;background-position:right top;
+ mask-image:radial-gradient(ellipse 100% 106% at 100% 0%,#000 26%,#000e 44%,transparent 94%);
+}
+.top-holiday .hanging{
+ position:absolute;left:50%;top:0;transform:translateX(-50%);height:100%;width:clamp(95px,17vh,164px);
+ background:url(/portal-desktop-holiday-v1/login-fir.png) center top / clamp(230px,47vh,445px) auto no-repeat;mix-blend-mode:multiply;
+ mask-image:linear-gradient(90deg,transparent,#000 22%,#000 78%,transparent), linear-gradient(180deg,#000 0%,#000 85%,transparent);mask-composite:intersect;
+}
+html.desktop-holiday #entry .entry-identity{
+ top:clamp(81px,15.2vh,149px);
+}
+html.desktop-holiday #entry .entry-dots{opacity:.30}
+html.desktop-holiday #login{position:relative}
+html.desktop-holiday #login .wokker-winter-greeting{
+ position:absolute;left:50%;top:-47px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;
+ margin:0;padding:0;white-space:nowrap;pointer-events:none;color:#9e2443;font-size:clamp(19px,2.1vw,30px);letter-spacing:-.03em;line-height:1.15;font-weight:780;
+}
+.wokker-winter-greeting svg{width:12px;height:12px;color:#a97744}
+html.desktop-holiday #entry .entry-catalog{position:relative}
+html.desktop-holiday #entry .hall-gift{display:block;position:absolute;top:calc(100% + 24px);left:50%;transform:translateX(-50%);width:clamp(148px,16vw,244px);text-align:center;pointer-events:none}
+.hall-gift-image{display:block;width:100%;mix-blend-mode:multiply;mask-image:radial-gradient(ellipse 68% 63% at 50% 50%,#000 53%,transparent 99%)}
+.hall-gift p{font-size:13px;margin:6px 0 0;color:#6b545c}
+}
+@media(min-width:850px) and (max-height:840px){
+html.desktop-holiday:has(#entry:not([hidden])) .top-holiday{height:clamp(65px,16vh,129px)}
+.top-holiday .hanging{width:clamp(73px,12vh,102px);background-size:clamp(160px,35vh,293px) auto}
+html.desktop-holiday #login .wokker-winter-greeting{top:-33px;font-size:clamp(17px,2vw,22px)}
+html.desktop-holiday #entry .entry-identity{top:clamp(49px,12vh,102px)}
+html.desktop-holiday #entry .hall-gift{top:calc(100% + 12px);width:145px}
+}
+@media(min-width:850px) and (max-height:650px){
+html.desktop-holiday:has(#entry:not([hidden])) .top-holiday{height:74px}
+.top-holiday .hanging{width:65px;background-size:164px auto}
+html.desktop-holiday #login .wokker-winter-greeting{top:-21px;font-size:15px;gap:6px}
+.wokker-winter-greeting svg{width:7px;height:7px}
+html.desktop-holiday #entry .entry-identity{top:45px}
+}
+@media(min-width:850px) and (hover:hover) and (pointer:fine){
+.top-holiday{--bauble-size:clamp(230px,47vh,445px)}
+.top-holiday .corner--left{
+ mask-image:radial-gradient(ellipse 97% 110% at 0% 0%,#000 29%,#000e 44%,transparent 94%),linear-gradient(180deg,#000 40%,transparent 100%);mask-composite:intersect;
+}
+.top-holiday .corner--right{
+ mask-image:radial-gradient(ellipse 100% 106% at 100% 0%,#000 26%,#000e 44%,transparent 94%),linear-gradient(180deg,#000 40%,transparent 100%);mask-composite:intersect;
+}
+.top-holiday .hanging{
+ top:calc(var(--bauble-size) * .142);height:calc(var(--bauble-size) * .27);width:calc(var(--bauble-size) * .31);
+ background-size:var(--bauble-size) auto;background-position:center calc(var(--bauble-size) * -.142);
+ mask-image:radial-gradient(ellipse 50% 57% at 50% 51%,#000 67%,#000a 82%,transparent 98%);
+}
+html.desktop-holiday:has(#entry:not([hidden])) .top-holiday::after{
+ content:"";position:absolute;left:50%;top:0;width:1px;height:calc(var(--bauble-size) * .156);background:linear-gradient(180deg,#b48049b0,#ac703b);
+}
+}
+@media(min-width:850px) and (max-height:840px){.top-holiday{--bauble-size:clamp(160px,35vh,293px)}}
+@media(min-width:850px) and (max-height:650px){.top-holiday{--bauble-size:164px}}
+@media(min-width:850px) and (hover:hover) and (pointer:fine){
+html.desktop-holiday #entry #login .entry-desktop-title{opacity:0}
+html.desktop-holiday #entry #login .wokker-winter-greeting{
+ top:0;min-height:33px;display:flex;align-items:center;font-size:clamp(20px,2.4vw,34px);line-height:1;
+}
+}
+@media(min-width:850px) and (max-height:650px){
+html.desktop-holiday #entry #login .wokker-winter-greeting{font-size:clamp(18px,2.2vw,24px)}
+}
+.desk-season{display:none}
+@media(min-width:850px) and (hover:hover) and (pointer:fine){
+html.desktop-holiday.workdesk{
+ background:radial-gradient(ellipse 52% 37% at 92% 9%,#fff0df 0,transparent 95%),
+ radial-gradient(ellipse 31% 29% at 0% 11%,#f9eee8 0,transparent 96%),#faf8f9;
+}
+html.desktop-holiday.workdesk main{position:relative}
+html.desktop-holiday.workdesk #workspace:not([hidden])::before,
+html.desktop-holiday.workdesk #workspace:not([hidden])::after{
+ content:"";position:absolute;top:0;pointer-events:none;height:120px;
+ background-image:url(/portal-desktop-holiday-v1/home-fir.png);background-repeat:no-repeat;
+}
+html.desktop-holiday.workdesk #workspace:not([hidden])::before{
+ right:calc((min(970px,100vw - 32px) - 100vw)/2);width:clamp(175px,35vw,550px);
+ background-size:clamp(440px,65vw,980px) auto;background-position:right top;
+ mask-image:radial-gradient(ellipse 100% 100% at 100% 0%,#000 29%,#000a 47%,transparent 99%),linear-gradient(180deg,#000 38%,transparent 100%);mask-composite:intersect;
+ opacity:.7;
+}
+html.desktop-holiday.workdesk #workspace:not([hidden])::after{
+ left:calc((min(970px,100vw - 32px) - 100vw)/2);width:clamp(110px,16vw,270px);
+ background-size:460px auto;background-position:left top;
+ mask-image:radial-gradient(ellipse 100% 100% at 0% 0%,#000 20%,#0008 40%,transparent 85%);opacity:.53;
+}
+html.desktop-holiday.workdesk #workspace:not([hidden]) .desk-season{
+ position:absolute;z-index:1;right:0;top:35px;display:flex;align-items:center;gap:12px;
+ pointer-events:none;white-space:nowrap;margin:0;
+}
+.desk-season img{width:clamp(67px,8vw,117px);height:auto;mix-blend-mode:multiply;
+ mask-image:radial-gradient(ellipse 68% 66% at 50% 49%,#000 56%,transparent 99%)}
+.desk-season strong{font-size:clamp(18px,1.86vw,27px);line-height:1.12;letter-spacing:-.04em;color:#9e2443;text-shadow:0 0 12px #fff3e5,0 1px 5px #fff9f3}
+.desk-season small{margin-top:5px;color:#70525c}
+}
+@media(min-width:850px) and (max-width:980px){
+html.desktop-holiday.workdesk #workspace:not([hidden]) .desk-season{gap:7px;top:39px}
+.desk-season small{display:none}
+}
+@media(min-width:850px) and (hover:hover) and (pointer:fine){
+html.desktop-holiday.workdesk{min-height:100vh;background-repeat:no-repeat}
+html.desktop-holiday.workdesk #workspace:not([hidden])::after{
+ mask-image:radial-gradient(ellipse 96% 87% at 0% 0%,#000 16%,#0009 38%,transparent 86%),linear-gradient(180deg,#000 22%,transparent 62%);mask-composite:intersect;
+}
+}
+.desk-season-gifts{display:none}
+@media(min-width:850px) and (hover:hover) and (pointer:fine){
+html.desktop-holiday.workdesk #workspace:not([hidden]) .desk-season{right:11px;top:37px}
+html.desktop-holiday.workdesk #workdesk-news:not([hidden]) .desk-season-gifts{
+ display:block;position:relative;isolation:isolate;width:min(81%,285px);
+ margin:29px -10px 0 auto;padding:14px 0 7px;pointer-events:none;
+}
+.desk-season-gifts::before{
+ content:"";position:absolute;z-index:-1;inset:-9% -8% -18%;
+ background:radial-gradient(ellipse 52% 43% at 51% 65%,#f8e6d6 0%,#fbefe5b8 51%,transparent 100%);
+}
+.desk-season-gifts .scene-boxes{
+ display:block;width:100%;height:auto;mix-blend-mode:multiply;
+ mask-image:radial-gradient(ellipse 68% 63% at 50% 50%,#000 55%,#000d 75%,transparent 99%);
+}
+.desk-season-gifts::after{
+ content:"";position:absolute;inset:8px 0 auto auto;width:72px;height:53px;opacity:.65;
+ background:radial-gradient(circle at 75% 16%,#c99764 1px,transparent 1.8px),
+ radial-gradient(circle at 22% 33%,#c99764 1.1px,transparent 1.8px),
+ radial-gradient(circle at 85% 58%,#ca9965 1px,transparent 1.8px);
+}
+}
+.desk-season-gifts .scene-tree{display:none}
+@media(min-width:850px) and (hover:hover) and (pointer:fine){
+html.desktop-holiday.workdesk #workdesk-news:not([hidden]) .desk-season-gifts{
+ width:min(100%,385px);height:clamp(195px,17vw,242px);margin:44px -10px 0 auto;padding:0;
+}
+.desk-season-gifts::before{
+ inset:24% -5% -5% -8%;
+ background:radial-gradient(ellipse 52% 43% at 57% 63%,#f8e6d6 0%,#fbefe5b8 52%,transparent 100%);
+}
+.desk-season-gifts .scene-boxes{
+ position:absolute;bottom:2px;left:0;width:79%;height:auto;mix-blend-mode:normal;
+}
+.desk-season-gifts .scene-tree{
+ position:absolute;display:block;bottom:13px;right:-5%;width:56%;height:100%;
+ background:url(/portal-desktop-holiday-v1/tree.webp) right bottom / contain no-repeat;
+}
+.desk-season-gifts::after{top:22%;right:38%;width:118px;height:78px;opacity:.49}
+}
+@media(min-width:850px) and (max-width:980px){
+html.desktop-holiday.workdesk #workdesk-news:not([hidden]) .desk-season-gifts{margin-right:0}
+}
+@media(min-width:850px) and (hover:hover) and (pointer:fine){
+.desk-season-gifts .scene-boxes{
+ clip-path:polygon(0 0,65% 0,65% 36%,69% 28%,79% 30%,79.6% 25%,82% 19%,86% 21%,88% 28%,90% 24%,93% 24%,94% 29%,91% 35%,95% 35%,95% 41%,90.5% 82%,94% 75%,98.5% 74%,100% 89%,100% 100%,0 100%);
+}
+}
+@media(min-width:850px) and (hover:hover) and (pointer:fine){
+html.desktop-holiday.workdesk #workdesk-news:not([hidden]) .desk-season-gifts{
+ height:clamp(245px,24vw,326px);margin-top:42px;width:min(100%,385px)
+}
+.desk-season-gifts .scene-tree{right:-9%;width:83%;height:100%;bottom:10px}
+.desk-season-gifts .scene-boxes{
+ width:74%;left:0;bottom:2px;
+ clip-path:polygon(0 90%,2% 76%,9% 73%,13% 79%,8% 39%,9% 35%,13% 31%,21% 30%,23% 22%,26% 20%,29% 27%,33% 31%,34% 36%,34% 20%,37% 13%,48% 13%,48% 10%,50% 5%,53% 6%,56% 13%,58% 11%,60% 6%,62% 6%,64% 12%,65% 18%,64% 41%,65% 36%,69% 28%,79% 30%,79.6% 25%,82% 19%,86% 21%,88% 28%,90% 24%,93% 24%,94% 29%,91% 35%,95% 35%,95% 41%,90.5% 82%,94% 75%,98.5% 74%,100% 89%,100% 100%,0 100%);
+}
+}
+@media(min-width:850px) and (max-width:980px){
+.desk-season-gifts .scene-tree{right:-4%}
+}
+@media(min-width:850px) and (hover:hover) and (pointer:fine){
+.desk-season-gifts .scene-tree{width:auto;aspect-ratio:458 / 550;background-size:100% 100%}
+.scene-light,.scene-ornament,.scene-star{position:absolute;left:var(--x);top:var(--y);transform:translate(-50%,-50%);pointer-events:none}
+.scene-star{
+ width:clamp(13px,1.3vw,20px);aspect-ratio:1;left:49.4%;top:2.4%;
+ background:linear-gradient(145deg,#fff3c9,#f2c169 55%,#bd7936);
+ clip-path:polygon(50% 0,61% 34%,98% 38%,71% 63%,80% 98%,50% 78%,20% 98%,29% 63%,2% 38%,39% 34%)
+}
+.scene-ornament{
+ width:clamp(5px,.78vw,11px);aspect-ratio:1;border-radius:50%;
+ background:radial-gradient(circle at 30% 25%,#ffb8a7 0%,#e15151 20%,#9f1936 65%,#610d26 100%);
+ box-shadow:1px 2px 3px #2412098c
+}
+.scene-ornament::before{content:"";position:absolute;top:-2px;left:40%;width:28%;height:2px;background:#d1a462;border-radius:1px}
+.scene-ornament.gold{background:radial-gradient(circle at 30% 26%,#fff3c2,#ecba65 39%,#8e561c 100%)}
+.scene-light{
+ width:clamp(1.7px,.31vw,4.2px);aspect-ratio:1;border-radius:50%;background:#fff8ce;
+ box-shadow:0 0 3px 1px #ffcf5e,0 0 7px 3px #ffb84c96,0 0 13px 5px #ff9a272e;
+ opacity:.7;animation:deskWarmLight var(--tempo,4.2s) ease-in-out var(--phase,0s) infinite
+}
+@keyframes deskWarmLight{0%,100%{opacity:.33;filter:saturate(.88)}50%{opacity:1;filter:saturate(1.18)}}
+}
+@media(prefers-reduced-motion:reduce){.scene-light{animation:none;opacity:.72}}
+@media(min-width:850px) and (hover:hover) and (pointer:fine){
+.scene-light{
+ width:clamp(1.7px,.25vw,3.8px);
+ box-shadow:0 0 2px 1px #ffcf5e,0 0 5px 2px #ffb84c7a,0 0 10px 4px #ff9a2725;
+}
+.scene-word-wire{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.scene-lantern,.scene-wokker-bauble{
+ position:absolute;display:grid;place-items:center;left:var(--x);top:var(--y);isolation:isolate;
+ transform:translate(-50%,-50%) rotate(var(--angle,0deg));pointer-events:none;
+}
+.scene-lantern{
+ width:clamp(13px,1.42vw,20px);aspect-ratio:1;border:1px solid #e8ba73;border-radius:4px;
+ background:linear-gradient(147deg,#ffd782 0%,#a94835 14%,#a71939 46%,#740e2d 92%);
+ color:#fff1b7;font:800 clamp(9px,.86vw,12px)/1 system-ui,sans-serif;
+ text-shadow:0 0 4px #ffd984,0 1px 3px #822b1c;
+ box-shadow:1px 2px 3px #31101881;
+}
+.scene-lantern::before,.scene-wokker-bauble::before{
+ content:"";position:absolute;left:50%;top:-4px;transform:translateX(-50%);height:4px;width:1px;background:#d7ad71;
+}
+.scene-lantern::after,.scene-wokker-bauble::after{
+ position:absolute;z-index:-1;content:"";inset:-42%;border-radius:50%;
+ background:radial-gradient(circle,#fff4a8 28%,#ffc47372 45%,#ffb45c38 59%,transparent 73%);
+ mix-blend-mode:screen;opacity:.65;animation:sceneEnamelGlow var(--tempo,4.2s) ease-in-out var(--phase,0s) infinite
+}
+.scene-wokker-bauble{
+ width:clamp(16px,1.9vw,28px);aspect-ratio:1;border-radius:50%;border:1px solid #c18a41;
+ background:radial-gradient(circle at 30% 25%,#fffdf2,#fff1ce 51%,#eac58c 90%);
+ box-shadow:0 1px 4px #49250d9c,inset 0 0 0 1px #fff3d4;color:#a82145;
+}
+.scene-wokker-bauble svg{display:block;width:75%;height:75%;fill:currentColor}
+.scene-wokker-bauble::before{width:26%;height:4px;border-radius:2px 2px 0 0;background:linear-gradient(90deg,#a3713a,#f3d9a1,#a3713a)}
+.scene-wokker-bauble::after{inset:-36%}
+@keyframes sceneEnamelGlow{0%,100%{opacity:.34;transform:scale(.94)}52%{opacity:.95;transform:scale(1.12)}}
+}
+@media(prefers-reduced-motion:reduce){.scene-wokker-bauble::after,.scene-lantern::after{animation:none;opacity:.62}}
+@media(min-width:850px) and (hover:hover) and (pointer:fine){
+.scene-lantern{
+ width:clamp(12px,1.28vw,18px);aspect-ratio:1;border-radius:49%;
+ border-color:#d6a461;
+ background:radial-gradient(circle at 30% 23%,#dc7982 0%,#b53b50 24%,#921d38 51%,#601226 86%);
+ color:#fff9db;font-size:clamp(8px,.78vw,11px);
+ text-shadow:0 0 3px #ffd68fab,0 1px 2px #4e0a1e;
+ box-shadow:inset 0 0 0 1px #ffcd8b55,1px 2px 3px #34101785;
+}
+.scene-lantern::after{
+ inset:-34%;background:radial-gradient(circle,#fff6bbcc 16%,#ffb96c57 37%,#ffb65e29 54%,transparent 73%);
+}
+.scene-wokker-bauble{
+ width:clamp(18px,2.0vw,29px);border-color:#b98232;
+ background:radial-gradient(ellipse at 29% 21%,#fffdf2 0%,#fff8df 24%,#f7dca3 61%,#c88a37 100%);
+ box-shadow:inset 0 0 0 1px #fff3d4,inset -2px -3px 4px #9e50184a,0 2px 3px #49250d8a;
+}
+.scene-wokker-bauble svg{width:71%;height:71%;filter:drop-shadow(0 1px 0 #fff8de90)}
+.scene-wokker-bauble::after{inset:-39%;background:radial-gradient(circle,#fff2b0d1 15%,#ffbb6e8e 33%,#ffc26b3a 49%,transparent 73%)}
+.scene-icicle{
+ position:absolute;left:var(--x);top:var(--y);height:clamp(8px,1.1vw,15px);width:clamp(4px,.45vw,7px);
+ border-radius:54% 46% 52% 48% / 78% 78% 22% 22%;transform:translate(-50%,-34%) rotate(var(--angle,4deg));
+ background:linear-gradient(90deg,#9d632ba8,#f4c783 25%,#fff1c1 45%,#daa35d 67%,#9f6b36);
+ box-shadow:1px 2px 2px #25171270;
+}
+.scene-icicle::before{content:"";position:absolute;left:47%;top:-4px;width:1px;height:4px;background:#d1a462}
+.scene-star{
+ width:clamp(13px,1.65vw,23px);
+ background:conic-gradient(from 25deg,#fbd46c,#ffe8a6,#c68a42,#fff1ad,#d1a052,#fbd46c)
+}
+}
+@media(min-width:850px) and (hover:hover) and (pointer:fine){
+html.desktop-holiday:has(#entry:not([hidden])){background-repeat:no-repeat;min-height:100vh}
+.hall-gift-image{
+ aspect-ratio:488 / 204;background:url(/portal-desktop-holiday-v1/login-gifts.png) center / contain no-repeat;
+}
+.desk-season-gifts .scene-boxes{
+ aspect-ratio:404 / 172;background:url(/portal-desktop-holiday-v1/home-gifts.png) center / contain no-repeat;
+}
+}

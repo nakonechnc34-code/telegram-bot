@@ -2,8 +2,10 @@
 import json
 import logging
 import os
+import time
 from html import escape
 from pathlib import Path
+from routes.portal_desktop_holiday import desktop_holiday_window, with_desktop_holiday
 from routes.portal_holiday import mobile_vitrine_policy
 
 from aiohttp import web
@@ -40,6 +42,13 @@ _MOBILE_ASSETS = {
     "/portal-vitrine-v1.js": ("portal-vitrine-v1.js", "application/javascript"),
     "/portal-vitrine-v1.css": ("portal-vitrine-v1.css", "text/css"),
     **{f"/portal-vitrine-v1/{name}.png": (f"{name}.png", "image/png")
+       for name in ("login-fir", "home-fir", "login-gifts", "home-gifts")},
+}
+_DESKTOP_HOLIDAY_ASSETS = {
+    "/portal-desktop-holiday-v1.css": ("portal-desktop-holiday-v1.css", "text/css"),
+    "/portal-desktop-holiday-v1.js": ("portal-desktop-holiday-v1.js", "application/javascript"),
+    "/portal-desktop-holiday-v1/tree.webp": ("workdesk-fir-cutout.webp", "image/webp"),
+    **{f"/portal-desktop-holiday-v1/{name}.png": (f"{name}.png", "image/png")
        for name in ("login-fir", "home-fir", "login-gifts", "home-gifts")},
 }
 _ASSETS = {
@@ -116,8 +125,10 @@ def primary_portal_page(request):
         })
     headers = {**_HEADERS, "Vary": "User-Agent, Sec-CH-UA-Mobile",
                "Content-Security-Policy": _HEADERS["Content-Security-Policy"] + "; worker-src 'self'; manifest-src 'self'"}
-    return web.Response(body=(_DIRECTORY / "portal-pilot.html").read_bytes(),
-                        content_type="text/html", charset="utf-8", headers=headers)
+    document, holiday = with_desktop_holiday((_DIRECTORY / "portal-pilot.html").read_bytes())
+    if holiday:
+        headers["Content-Security-Policy"] += "; img-src 'self'"
+    return web.Response(body=document, content_type="text/html", charset="utf-8", headers=headers)
 
 
 def connected_for(user, *, primary=False):
@@ -154,6 +165,19 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         name, mime = _ASSETS[request.path]
         return web.Response(body=(directory / name).read_bytes(), content_type=mime,
                             charset="utf-8", headers=_HEADERS)
+
+    async def desktop_holiday_asset(request):
+        if not primary_enabled(request):
+            return web.Response(status=404, headers=_HEADERS)
+        name, mime = _DESKTOP_HOLIDAY_ASSETS[request.path]
+        return web.Response(body=(directory / name).read_bytes(), content_type=mime, headers=_HEADERS)
+
+    async def desktop_holiday_status(request):
+        if not primary_enabled(request) or _phone_entry(request):
+            return web.Response(status=404, headers=_HEADERS)
+        now = time.time_ns() // 1_000_000
+        window = desktop_holiday_window(now)
+        return web.json_response({"serverNowMs": now, "window": window}, headers=_HEADERS)
 
     async def mobile_asset(request):
         if not primary_enabled(request):
@@ -264,6 +288,9 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
 
     for path in _ASSETS:
         app.router.add_get(path, asset)
+    app.router.add_get("/api/portal/desktop/vitrine", desktop_holiday_status, allow_head=False)
+    for path in _DESKTOP_HOLIDAY_ASSETS:
+        app.router.add_get(path, desktop_holiday_asset)
     for path in _MOBILE_ASSETS:
         app.router.add_get(path, mobile_asset)
     app.router.add_get("/api/portal/workspace", workspace, allow_head=False)

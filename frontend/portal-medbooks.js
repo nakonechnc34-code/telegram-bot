@@ -5,6 +5,9 @@ const statuses = {invalid:"Нужно обновить", expired:"Истекла
 const box = document.getElementById("contents"), notice = document.getElementById("status");
 const api = location.pathname === "/medbooks" ? "/api/portal/employee/medbooks/" :
   "/api/portal/employee/mobile/medbooks/";
+const mobile = location.pathname === "/mobile/medbooks";
+const shell = document.getElementById("medbooks");
+if (mobile) shell.classList.add("medbooks-mobile");
 let generation = 0, filters = {query:"", restaurant:""}, offsetCurrent = 0;
 const el = (tag, text, parent) => {
   const x = document.createElement(tag);
@@ -37,6 +40,7 @@ async function request(action, body, run) {
 }
 async function list(offset=0) {
   const run=++generation;
+  if (mobile) shell.classList.remove("medbooks-detail");
   offsetCurrent=offset;
   const chosen={...filters};
   box.replaceChildren(); notice.textContent = "Загружаем список…";
@@ -71,29 +75,62 @@ async function list(offset=0) {
   if(chosen.query || chosen.restaurant)button("Сбросить",()=>{
     filters={query:"",restaurant:""};void list();
   },box);
+  let people=box;
+  if (mobile && data.items.length) {
+    el("h2","Сотрудники",box).className="medbook-group-heading";
+    people=el("div",null,box);people.className="medbook-people";
+  }
   for(const row of data.items){
-    const item=button("",()=>void detail(row.id),box);
+    const item=button("",()=>void detail(row.id),people);
     item.className="medbook-person";
     el("strong",row.name,item);
     el("span",row.restaurant,item).className="medbook-place";
     const state=el("span",statuses[row.status]||"Неизвестно",item);
     state.className="medbook-state";
-    if(row.status==="ok"||row.status==="expiring")state.dataset.state=row.status;
+    if(mobile || row.status==="ok"||row.status==="expiring")state.dataset.state=row.status;
   }
   if (offset>0) button("Назад",()=>void list(Math.max(0,offset-30)),box);
   if (data.next_offset!==null) button("Дальше",()=>void list(data.next_offset),box);
   button("Обновить список",()=>void list(offset),box);
 }
+function detailStatus(entries) {
+  const values = entries.map(entry => entry.status);
+  return ["expired", "invalid_date", "missing", "expiring"].find(status => values.includes(status)) ||
+    (values.length && values.every(status => status === "ok") ? "ok" : null);
+}
 async function detail(id,saved=false) {
   const run=++generation;
-  box.replaceChildren(); button("‹ К списку",()=>void list(offsetCurrent),box);
+  if (mobile) shell.classList.add("medbooks-detail");
+  box.replaceChildren();
+  const back=button("‹ К списку",()=>void list(offsetCurrent),box);
   notice.textContent="Открываем карточку…";
   const data=await request("get",{id},run);
-  if (run!==generation || !data) return;
+  if (run!==generation) return;
+  if (!data) {
+    if (mobile && !back.isConnected) box.append(back);
+    return;
+  }
   notice.textContent=saved?"Дата сохранена.":"";
-  el("h2",data.name,box); el("p",data.restaurant,box);
+  el("h2",data.name,box).className="medbook-record-name";
+  el("p",data.restaurant,box).className="medbook-record-place";
+  const summary=mobile && !data.editable && detailStatus(data.entries);
+  if (summary) {
+    const overall=el("p",statuses[summary],box);
+    overall.className="medbook-state medbook-overall";
+    overall.dataset.state=summary;
+  }
+  if (mobile && data.entries.length) el("h3","Даты прохождения",box).className="medbook-group-heading";
   data.entries.forEach(i=>{
     const row=el("article",null,box);
+    if (mobile && !data.editable) {
+      row.className="medbook-entry";
+      el("p",sections[i.section]||"Запись",row).className="medbook-entry-category";
+      el("h3",i.label,row);
+      el("p",printDate(i.date),row).className="medbook-entry-date";
+      const state=el("span",statuses[i.status]||"Неизвестно",row);
+      state.className="medbook-state";state.dataset.state=i.status;
+      return;
+    }
     el("h3",(sections[i.section]||"Запись")+": "+i.label,row);
     el("p",statuses[i.status]||"Неизвестно",row);
     if(!data.editable) {el("p",printDate(i.date),row); return;}
@@ -109,7 +146,11 @@ async function detail(id,saved=false) {
       if(result?.ok) void detail(id, true);
     },row);
   });
-  el("p","Здесь только даты. Сканы не загружаются и не открываются.",box);
+  if (mobile && !data.editable) {
+    const privacy=el("aside",null,box);privacy.className="medbook-privacy";
+    el("strong","Только просмотр",privacy);
+    el("p","Здесь показываются даты, без сканов.",privacy);
+  } else el("p","Здесь только даты. Сканы не загружаются и не открываются.",box);
 }
 function clear(){
   generation++;filters={query:"",restaurant:""};offsetCurrent=0;

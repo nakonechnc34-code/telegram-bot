@@ -264,3 +264,81 @@ def test_search_precedes_pagination_and_filter_obeys_scope(workspace_db, monkeyp
     assert mod.execute(43,"list",{"query":"%"})[1]["items"]==[]  # literal substring, not wildcard
     for patch in ({"query":[]},{"query":"x"*81},{"restaurant":23},{"query":"A\nB"}):
         assert mod.execute(43,"list",patch)[0]==400
+
+
+def test_desktop_portal_button_read_only_and_no_admin_grant(monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from routes import portal_pilot, portal_session
+
+    monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "ab" * 32)
+    monkeypatch.setenv("WOKKER_MOBILE_MEDBOOKS_ENABLED", "1")
+    actor = user("Территориальный управляющий", is_admin=False, permissions={})
+    monkeypatch.setattr(portal_session, "_sync_get_session_user", lambda key: actor["user_id"] if key else None)
+    monkeypatch.setattr(portal_session, "_sync_get_user", lambda uid: actor)
+    seen = []
+
+    def execute(uid, op, body):
+        seen.append((uid, op, body))
+        return 200, {"editable": True} if op == "get" else {"items": []}
+
+    monkeypatch.setattr(mod, "execute", execute)
+    app = web.Application()
+    assert portal_pilot.register_portal_pilot(app)
+    site = {"Host": portal_session.PORTAL_HOST, "Origin": portal_session.PORTAL_ORIGIN}
+    desktop = dict(site, Cookie=portal_session.PORTAL_COOKIE_NAME + "=" + "a" * 43)
+    mobile = dict(site, Cookie=portal_session.PORTAL_COOKIE_NAME + "=m." + "a" * 43)
+    prefix = "/api/portal/employee/medbooks/"
+
+    async def visit():
+        async with TestClient(TestServer(app)) as client:
+            for role in ("Территориальный управляющий", "HR специалист", "Руководитель проекта"):
+                actor["position"] = role
+                async with client.get("/api/portal/workspace", headers=desktop) as r:
+                    modules = (await r.json())["connected_modules"]
+                    assert modules["medbooks"] == "/medbooks"
+                    assert "admin" not in modules
+                async with client.get("/medbooks", headers=desktop) as r:
+                    assert r.status == 200 and 'href="/"' in await r.text()
+                    assert "no-store" in r.headers["Cache-Control"]
+            actor["position"] = "Специалист по стандартам"
+            actor["permissions"] = {"mobile_medbooks_network": True}
+            async with client.post(prefix + "get", json={"id": 5}, headers=desktop) as r:
+                assert r.status == 200
+                assert (await r.json())["editable"] is False
+            for op in ("date", "upload", "download", "attachments"):
+                async with client.post(prefix + op, json={}, headers=desktop) as r:
+                    assert r.status == 404
+            for headers in (mobile, {**desktop, "Origin": "https://external.invalid"}, site):
+                async with client.post(prefix + "list", json={}, headers=headers) as r:
+                    assert r.status == 401
+            for headers in (site, mobile):
+                async with client.get("/medbooks", headers=headers) as r:
+                    assert r.status == 404
+            async with client.get("/mobile/medbooks", headers=desktop) as r:
+                assert r.status == 404
+            async with client.get("/mobile/medbooks", headers=mobile) as r:
+                assert r.status == 200 and 'href="/mobile"' in await r.text()
+            actor["position"] = "Тайный гость"
+            async with client.get("/medbooks", headers=desktop) as r:
+                assert r.status == 404
+            async with client.post(prefix + "list", json={}, headers=desktop) as r:
+                assert r.status == 401
+            actor["position"] = "Сотрудник"
+            async with client.get("/api/portal/workspace", headers=desktop) as r:
+                assert "medbooks" not in (await r.json())["connected_modules"]
+            async with client.post(prefix + "list", json={}, headers=desktop) as r:
+                assert r.status == 403
+            actor["position"] = "Территориальный управляющий"
+            monkeypatch.setenv("WOKKER_MOBILE_MEDBOOKS_ENABLED", "0")
+            async with client.get("/api/portal/workspace", headers=desktop) as r:
+                assert "medbooks" not in (await r.json())["connected_modules"]
+            async with client.get("/medbooks", headers=desktop) as r:
+                assert r.status == 404
+            async with client.post(prefix + "list", json={}, headers=desktop) as r:
+                assert r.status == 404
+
+    asyncio.run(visit())
+    assert seen == [(42, "get", {"id": 5})]

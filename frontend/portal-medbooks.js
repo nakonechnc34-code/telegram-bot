@@ -3,6 +3,8 @@ const sections = {doctors:"Врачебный осмотр", tests:"Анализ
 const printDate = value => value ? value.split("-").reverse().join(".") : "Дата не внесена";
 const statuses = {invalid:"Нужно обновить", expired:"Истекла", expiring:"Скоро истекает", missing:"Не заполнена", invalid_date:"Уточнить дату", ok:"Актуальна"};
 const box = document.getElementById("contents"), notice = document.getElementById("status");
+const api = location.pathname === "/medbooks" ? "/api/portal/employee/medbooks/" :
+  "/api/portal/employee/mobile/medbooks/";
 let generation = 0, filters = {query:"", restaurant:""}, offsetCurrent = 0;
 const el = (tag, text, parent) => {
   const x = document.createElement(tag);
@@ -18,7 +20,7 @@ function button(label, fn, parent) {
 }
 async function request(action, body, run) {
   try {
-    const reply = await fetch("/api/portal/employee/mobile/medbooks/" + action, {
+    const reply = await fetch(api + action, {
       method:"POST", credentials:"same-origin", cache:"no-store",
       headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)
     });

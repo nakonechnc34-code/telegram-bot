@@ -1,0 +1,16 @@
+.git/
+.github/
+.env
+.env.*
+!.env.example
+venv/
+.venv/
+env/
+node_modules/
+**/__pycache__/
+.pytest_cache/
+*.py[cod]
+*.log
+logs/
+data/
+uploads/

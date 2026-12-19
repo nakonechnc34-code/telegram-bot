@@ -34,11 +34,67 @@ const root=document.documentElement, entry=document.getElementById("entry"), hom
 if (!entry || !home) return;
 const art={}, images=["login-fir","home-fir","login-gifts","home-gifts"];
 for(const name of images) art[name]={url:"/portal-vitrine-v1/"+name+".png",ready:false};
-const greeting=document.createElement("small");
-greeting.className="vitrine-greeting";greeting.textContent="С наступающим Новым годом!";
-entry.querySelector(".brand > div").append(greeting);
-const gifts=document.createElement("img");gifts.alt="";gifts.className="vitrine-gifts";
-gifts.setAttribute("aria-hidden","true");document.body.append(gifts);
+art.tree={url:"/portal-vitrine-v1/tree.webp",ready:false};
+function make(tag, className, parent, text) {
+  const node=document.createElement(tag);
+  node.className=className;
+  if(text) node.textContent=text;
+  parent.append(node);
+  return node;
+}
+const message="С наступающим Новым годом!";
+make("span","holiday-mobile-corners",entry).setAttribute("aria-hidden","true");
+make("small","vitrine-greeting",entry.querySelector(".brand > div"),message);
+make("span","holiday-mobile-entry-gift",entry).setAttribute("aria-hidden","true");
+make("p","holiday-mobile-home-copy",home.querySelector(".top"),message);
+let homeScene;
+function buildHomeScene() {
+  if(homeScene)return;
+  homeScene=make("aside","holiday-mobile-scene",home);
+  homeScene.setAttribute("aria-label","Новогоднее оформление Wokker");
+  home.querySelector(".dock").before(homeScene);
+  make("p","",homeScene,"Спасибо за вашу работу!");
+  const tree=make("span","scene-tree",homeScene);
+  tree.setAttribute("aria-hidden","true");
+  make("i","scene-star",tree);
+  const position=(node,x,y)=>{
+    node.style.setProperty("--x",x+"%");
+    node.style.setProperty("--y",y+"%");
+  };
+  [[50,14],[42,23],[55,26],[61,28],[39,32],[48,34],[59,37],[34,39],[45,42],[54,45],[66,43],[30,46],[39,48],[66,62],[77,64],[24,68],[34,69],[48,70],[60,72],[69,74],[80,76],[22,80],[31,82],[43,81],[54,84],[66,84],[75,86],[49,89]].forEach(([x,y],i)=>{
+    const light=make("i","scene-light",tree);
+    position(light,x,y);
+    light.style.setProperty("--phase",(-i*.37)+"s");
+    light.style.setProperty("--tempo",(3.2+i%4*.34)+"s");
+  });
+  [[56,34],[62,44],[36,67],[53,76],[72,83]].forEach(([x,y])=>position(make("i","scene-icicle",tree),x,y));
+  const svgNS="http://www.w3.org/2000/svg";
+  const wire=document.createElementNS(svgNS,"svg");
+  wire.setAttribute("class","scene-word-wire");
+  wire.setAttribute("viewBox","0 0 100 100");
+  wire.setAttribute("preserveAspectRatio","none");
+  [["M22 48 Q50 62 79 48","#674624",".58"],["M22 47.8 Q50 61.8 79 47.8","#e4b976",".27"]].forEach(([d,stroke,width])=>{
+    const line=document.createElementNS(svgNS,"path");
+    for(const [key,val] of Object.entries({d,stroke,"stroke-width":width,fill:"none"}))line.setAttribute(key,val);
+    wire.append(line);
+  });
+  tree.append(wire);
+  [[24,52,-10],[34.5,55,-7],[45,57,-3],[55.5,57,3],[66,55,7],[76.5,52,10]].forEach(([x,y,angle],i)=>{
+    const lantern=make("b","scene-lantern",tree,"WOKKER"[i]);
+    position(lantern,x,y);
+    lantern.style.setProperty("--angle",angle+"deg");
+    lantern.style.setProperty("--phase",(-i*.53)+"s");
+  });
+  [[38,42],[51,25],[65,72]].forEach(([x,y],i)=>{
+    const ornament=make("i","scene-wokker-bauble",tree);
+    position(ornament,x,y);
+    ornament.style.setProperty("--phase",(-i*.92)+"s");
+    const logo=home.querySelector(".home-mark").cloneNode(true);
+    logo.removeAttribute("class");
+    ornament.append(logo);
+  });
+  make("span","scene-boxes",homeScene).setAttribute("aria-hidden","true");
+}
 let lease=null, timer=0, generation=0, abort=null, refreshAt=0;
 function page(){return !entry.hidden?"login":!home.hidden?"home":"";}
 function invalidate(){
@@ -46,7 +102,7 @@ function invalidate(){
   delete root.dataset.vitrine;delete root.dataset.vitrineGifts;
 }
 function bootArt(){
-  for(const name of images) {
+  for(const name of Object.keys(art)) {
     const item=art[name]; if(item.loaded)continue;
     item.loaded=new Image();
     item.loaded.onload=()=>{item.ready=item.loaded.naturalWidth>0;paint()};
@@ -65,15 +121,10 @@ function paint(){
   if(state==="ordinary"){delete root.dataset.vitrine;delete root.dataset.vitrineGifts;}
   else {
     root.dataset.vitrine=scene;
-    const support=art[scene+"-gifts"], content=scene==="login"?entry.querySelector("form"):home.querySelector(".news:not([hidden])")||home.querySelector(".home-grid");
-    const dock=home.querySelector(".dock"), boundary=scene==="home"&&dock?dock.getBoundingClientRect().top-12:vh-18;
-    const top=content?.getBoundingClientRect().bottom+12;
-    if(state==="vitrine-gifts"&&support.ready&&top+82<=boundary){
-      if(gifts.getAttribute("src")!==support.url)gifts.src=support.url;
-      gifts.style.height="78px";gifts.style.width="210px";
-      gifts.style.top=(top+(boundary-top-78)/2)+"px";gifts.style.zIndex="0";
-      root.dataset.vitrineGifts="";
-    }else delete root.dataset.vitrineGifts;
+    if(scene==="home"&&art.tree.ready)buildHomeScene();
+    const content=entry.querySelector("form");
+    const enoughSpace=content.getBoundingClientRect().bottom+22+Math.min(innerWidth*.51,208)*204/488<=vh-18;
+    root.toggleAttribute("data-vitrine-gifts",scene==="login"&&state==="vitrine-gifts"&&art["login-gifts"].ready&&enoughSpace);
   }
   const next=lease?[lease.activate,lease.expire,refreshAt].filter(t=>t>now):[refreshAt].filter(t=>t>now);
   if(!abort && now>=refreshAt) void refresh();

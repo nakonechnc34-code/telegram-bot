@@ -60,7 +60,8 @@ def test_rejects_bad_dsn_before_connecting(transform, monkeypatch):
 
 
 @pytest.mark.parametrize("grants_ok,contract_ok", [(True, True), (True, False), (False, True)])
-def test_audit_uses_only_readonly_catalog_queries(grants_ok, contract_ok, monkeypatch):
+@pytest.mark.parametrize("short_flag", [True, False])
+def test_audit_uses_only_readonly_catalog_queries(grants_ok, contract_ok, short_flag, monkeypatch):
     in_readonly = False
 
     @asynccontextmanager
@@ -85,7 +86,10 @@ def test_audit_uses_only_readonly_catalog_queries(grants_ok, contract_ok, monkey
     connect, logged, warning = AsyncMock(return_value=conn), Mock(), Mock()
     monkeypatch.setattr(p, "_LOG", SimpleNamespace(info=logged, warning=warning))
     monkeypatch.setattr(p, "audit_notification_role", check)
-    asyncio.run(_run(_env(), connect, logged, warning))
+    env = _env()
+    if short_flag:
+        env[p._FLAG_SHORT] = env.pop(p._FLAG)
+    asyncio.run(_run(env, connect, logged, warning))
     params = connect.await_args.kwargs
     assert params["password"] == "secret%" and params["ssl"].check_hostname
     assert conn.fetchval.await_count == int(grants_ok)

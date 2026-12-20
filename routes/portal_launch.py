@@ -229,8 +229,10 @@ async def browser_portal_gate(request, handler):
         else:
             request["portal_module_launch"] = True
             response = await handler(request)
-            if launch and request.path == "/schedule":
-                _issue_schedule_lease(request, response)
+            if request.path == "/schedule":
+                response.headers.update(_HEADERS)
+                if launch:
+                    _issue_schedule_lease(request, response)
     else:
         response = _redirect(home)
     if request.cookies.get(_COOKIE):

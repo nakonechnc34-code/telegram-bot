@@ -16,6 +16,7 @@ from routes.wokker_native_orders import queue_reader
 from utils.portal_policy import Role
 from utils import wokker_notification_authorization as work_acl
 from utils.schedule_access import publication_start
+from utils.wokker_notification_news_runtime import _POSITION_LOCK, position_policy_enabled
 from utils.wokker_notification_contract import (
     DESTINATION, Event, Kind, LiveAccess, claim_recipient, eligible, event_enabled, restaurant_ref,
 )
@@ -162,7 +163,11 @@ def read_staff_delivery(session_key, uid, notice_id=None):
         return None
     from config import SESSION_TTL_DAYS
 
+    scoped_news = position_policy_enabled()
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        if scoped_news:
+            # Separate statement takes policy lock before any account lock and snapshot of rights.
+            cur.execute("SELECT pg_catalog.pg_advisory_xact_lock_shared(%s,%s)", _POSITION_LOCK)
         cur.execute("""SELECT u.* FROM web_sessions s
                        JOIN users u ON u.user_id=s.user_id
                        JOIN wokker_native_push_devices d ON d.session_key=s.token
@@ -173,7 +178,7 @@ def read_staff_delivery(session_key, uid, notice_id=None):
         account = cur.fetchone()
         if not staff_delivery_enabled() or not staff_delivery_access(account):
             return None
-        cur.execute("""SELECT o.id,o.kind,o.occurrence,o.restaurant_key
+        cur.execute("""SELECT o.id,o.kind,o.occurrence,o.restaurant_key,o.created_at
                        FROM wokker_notification_deliveries d
                        JOIN wokker_notification_outbox o ON o.id=d.outbox_id
                        WHERE d.user_id=%s AND d.expires_at>clock_timestamp()
@@ -186,6 +191,12 @@ def read_staff_delivery(session_key, uid, notice_id=None):
             event = _event(row)
             if not event or event.kind not in work_acl.KINDS:
                 continue
+            if scoped_news and event.kind == Kind.NEWS_PUBLISHED:
+                cur.execute("SELECT wokker_push_policy.news_position_allowed(%s,%s) AS allowed",
+                            (account.get("position"),row["created_at"]))
+                policy = cur.fetchone()
+                if not policy or policy["allowed"] is not True:
+                    continue
             scope = _load_scope(cur, event, account, audience_check=staff_delivery_access)
             if not staff_delivery_enabled():
                 return None

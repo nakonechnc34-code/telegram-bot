@@ -357,7 +357,7 @@ async function checkAdminAndLoad() {
         if (PORTAL_ADMIN && ME.is_super_admin === true && adminsNav) {
             const session = getToken();
             api('/api/admin/notification-positions/read', {}).then(({data}) => {
-                if (data?.draft !== true || session !== getToken() || !adminsNav.isConnected || $('nav-notification-positions')) return;
+                if (typeof data?.draft !== 'boolean' || session !== getToken() || !adminsNav.isConnected || $('nav-notification-positions')) return;
                 const button = document.createElement('button');
                 button.id = 'nav-notification-positions';
                 button.type = 'button';
@@ -3294,12 +3294,14 @@ async function loadNotificationPositions() {
         const {data} = await api('/api/admin/notification-positions/read', {});
         if (!active()) return;
         function render(doc) {
-            if (doc.draft !== true) throw new Error('invalid_matrix');
+            if (typeof doc.draft !== 'boolean') throw new Error('invalid_matrix');
             const cell = (position, kind) => position + '|' + kind;
             const saved = new Set(doc.denied.map(d => cell(d.position, d.kind)));
             content.innerHTML = `<section class="card" aria-label="Получатели уведомлений">
               <h3>Получатели по должностям</h3>
-              <p><strong>Черновик правил.</strong> Сохранение не влияет на действующую рассылку. iPhone пока не подключён.</p>
+              <p>${doc.news_policy_active === true
+                  ? '<strong>Правила новостей действуют на Android.</strong> Остальные столбцы пока черновик. iPhone не подключён.'
+                  : '<strong>Черновик правил.</strong> Сохранение не влияет на действующую рассылку. iPhone пока не подключён.'}</p>
               <p>Отметка разрешает получать уведомления только в пределах обычных прав на раздел и ресторан и при согласии на устройстве. Сними отметку, чтобы запретить отправку должности.</p>
               <div class="table-wrap" tabindex="0" role="region" aria-label="Матрица должностей и уведомлений">
               <table class="t"><caption>Запреты на отправку по должностям</caption>
@@ -3311,7 +3313,7 @@ async function loadNotificationPositions() {
               <p>Тайные гости, аудиторы и неизвестные должности не получают доступ через эту матрицу.</p>
               <p id="notification-positions-status" role="status" aria-live="polite"></p>
               <button type="button" class="btn btn--ghost" id="notification-positions-reset">Отменить правки</button>
-              <button type="button" class="btn btn--primary" id="notification-positions-save">Сохранить черновик</button>
+              <button type="button" class="btn btn--primary" id="notification-positions-save">${doc.news_policy_active === true ? 'Сохранить правила' : 'Сохранить черновик'}</button>
             </section>`;
             const boxes = [...content.querySelectorAll('input[data-position][data-kind]')];
             const save = $('notification-positions-save'), reset = $('notification-positions-reset');
@@ -3338,7 +3340,9 @@ async function loadNotificationPositions() {
                     const {data: updated} = await api('/api/admin/notification-positions/save', {revision:doc.revision,denied});
                     if (!active()) return;
                     render(updated);
-                    $('notification-positions-status').textContent = 'Черновик сохранён. Рассылка не изменена.';
+                    $('notification-positions-status').textContent = updated.news_policy_active === true
+                        ? 'Сохранено. Правила общесетевых новостей действуют для новых отправок.'
+                        : 'Черновик сохранён. Рассылка не изменена.';
                 } catch (e) {
                     if (active()) status.textContent = e.message === 'matrix_conflict'
                         ? 'Другой администратор уже изменил черновик. Обнови раздел перед сохранением.'

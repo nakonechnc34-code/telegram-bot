@@ -60,10 +60,12 @@ def denial_payload(pairs):
     return [{"position": p, "kind": k} for p, k in pairs]
 
 
-def matrix_document(revision, denied):
+def matrix_document(revision, denied, *, news_policy_active=False):
     return {
-        "draft": True, "revision": revision, "denied": denial_payload(denied),
-        "kinds": [{"key": k, "label": title, "status": state} for k, title, state in KINDS],
+        "draft": not news_policy_active, "news_policy_active": news_policy_active,
+        "revision": revision, "denied": denial_payload(denied),
+        "kinds": [{"key":k, "label":title, "status":"Действует для Android" if k == NEWS and news_policy_active else state}
+                  for k, title, state in KINDS],
         "positions": [{"key": p, "label": title, "aliases": list(aliases), "kinds": list(kinds)}
                       for p, (title, aliases, kinds) in POSITIONS.items()],
     }

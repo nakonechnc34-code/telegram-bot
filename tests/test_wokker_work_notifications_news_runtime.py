@@ -110,7 +110,7 @@ def test_production_news_startup_keeps_scope_and_credential_boundary(monkeypatch
     asyncio.run(verify())
 
 
-def test_postgres_news_runtime_role_not_table_access():
+def test_postgres_news_runtime_role_not_table_access(monkeypatch):
     import os
     from pathlib import Path
     from uuid import uuid4
@@ -253,6 +253,84 @@ def test_postgres_news_runtime_role_not_table_access():
                 JOIN wokker_notification_outbox o ON o.id=d.outbox_id
                 WHERE o.occurrence='news:7' ORDER BY d.user_id
             """)] == [(uid,"accepted") for uid in (21,25,26,27)]
+
+            # Second, opt-in SQL entrypoint. Installing it alone never activates it.
+            assert not await admit_news_runtime(pool,("news",),database,position_policy=True)
+            await db.execute(Path("docs/sql/wokker-notification-position-policy-draft.sql").read_text())
+            await db.execute(Path("docs/sql/wokker-push-news-position-policy-stage.sql").read_text())
+            assert await admit_news_runtime(pool,("news",),database)
+            assert await admit_news_runtime(pool,("news",),database,position_policy=True)
+            assert await run_news_cycle(pool,sender=accepted,enabled=True,position_policy=True) is None
+            await db.execute("GRANT EXECUTE ON FUNCTION wokker_push_runtime.take_news_with_position_policy() TO PUBLIC")
+            assert not await admit_news_runtime(pool,("news",),database,position_policy=True)
+            assert await admit_news_runtime(pool,("news",),database)
+            await db.execute("REVOKE EXECUTE ON FUNCTION wokker_push_runtime.take_news_with_position_policy() FROM PUBLIC")
+            async with pool.acquire() as worker:
+                with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                    await worker.fetch("SELECT * FROM wokker_push_policy.position_denials")
+
+            # Old global item cannot enter staged rollout, and local News stays excluded.
+            await db.execute("""
+                UPDATE news SET status='draft' WHERE id=7;
+                UPDATE users SET is_fired=true WHERE user_id IN (21,25);
+                INSERT INTO news VALUES (8,'published',NULL),(9,'published',NULL),(10,'published','other');
+                INSERT INTO wokker_notification_outbox(kind,occurrence)
+                    VALUES ('news.published','news:8');
+                INSERT INTO wokker_push_policy.news_rollout VALUES (true,clock_timestamp());
+                INSERT INTO wokker_notification_outbox(kind,occurrence,restaurant_key,created_at)
+                    VALUES ('news.published','news:9',NULL,clock_timestamp()),('news.published','news:10','other',clock_timestamp());
+            """)
+            received_tokens.clear()
+            async with db.transaction():
+                await db.execute("SELECT pg_catalog.pg_advisory_xact_lock(681327401,74110392)")
+                await db.execute("INSERT INTO wokker_push_policy.position_denials VALUES ('cold_shop','news.published')")
+                assert await run_news_cycle(pool,sender=accepted,enabled=True,position_policy=True) is None
+                assert not received_tokens
+            assert await run_news_cycle(pool,sender=accepted,enabled=True,position_policy=True) == "accepted"
+            assert received_tokens == [f"{token_value}27"]
+            assert await run_news_cycle(pool,sender=accepted,enabled=True,position_policy=True) is None
+
+            # Uses the real admin editor for a removal, which records a new-events-only cutoff.
+            import psycopg2
+            from contextlib import contextmanager
+            from routes import notification_positions as editor
+            from routes import wokker_work_notifications as work
+            await db.execute("""
+                ALTER TABLE users ADD COLUMN is_super_admin bool DEFAULT false;
+                ALTER TABLE news ADD COLUMN title text;
+                CREATE TABLE restaurants(key text PRIMARY KEY,name text,force_status text);
+                CREATE TABLE admin_audit(admin_id bigint,action text,target_type text,target_id text,details text);
+                INSERT INTO users VALUES (41,'owner','Владелец',false,true);
+            """)
+
+            @contextmanager
+            def connect():
+                current = psycopg2.connect(dsn,dbname=database)
+                try:
+                    with current:
+                        yield current
+                finally:
+                    current.close()
+
+            monkeypatch.setattr(editor,"get_conn",connect)
+            monkeypatch.setattr(work,"get_conn",connect)
+            monkeypatch.setenv("WOKKER_WORK_NOTIFICATION_NEWS_POSITION_POLICY","1")
+            monkeypatch.setenv("WOKKER_WORK_PUSH_STAFF_DELIVERY","1")
+            monkeypatch.setenv("WOKKER_NOTIFICATION_OUTBOX_NEWS","1")
+
+            shown = await asyncio.to_thread(work.read_staff_delivery,"alias_27",27)
+            assert shown and shown["notice"]
+            blocked = await asyncio.to_thread(editor.edit_matrix,41,(("hot_shop","news.published"),),0)
+            assert blocked["news_policy_active"] is True
+            assert await asyncio.to_thread(work.read_staff_delivery,"alias_27",27) is None
+            assert await run_news_cycle(pool,sender=accepted,enabled=True,position_policy=True) is None
+            await db.execute("""
+                INSERT INTO news VALUES (11,'published',NULL,NULL);
+                INSERT INTO wokker_notification_outbox(kind,occurrence)
+                    VALUES ('news.published','news:11');
+            """)
+            assert await run_news_cycle(pool,sender=accepted,enabled=True,position_policy=True) == "accepted"
+            assert received_tokens == [f"{token_value}27",f"{token_value}26"]
 
         finally:
             if pool:

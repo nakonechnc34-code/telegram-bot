@@ -9,8 +9,10 @@ from db import _run, get_conn
 from routes.portal_session import is_mobile_portal_session
 from utils.auth_helpers import denied, get_admin_user, portal_admin_request
 from utils.wokker_notification_position_policy import (
-    denial_payload, matrix_document, validate_denials,
+    NEWS, denial_payload, matrix_document, validate_denials,
 )
+
+from utils.wokker_notification_news_runtime import _POSITION_LOCK, position_policy_enabled
 
 routes = web.RouteTableDef()
 FLAG = "WOKKER_NOTIFICATION_POSITION_MATRIX_ADMIN"
@@ -23,6 +25,9 @@ class Conflict(Exception):
 
 def edit_matrix(actor_id, proposed=None, revision=None):
     with get_conn() as db, db.cursor() as cur:
+        # Send and tap take shared; take this before the actor/account lock.
+        lock = "pg_advisory_xact_lock" if proposed is not None else "pg_advisory_xact_lock_shared"
+        cur.execute("SELECT pg_catalog." + lock + "(%s,%s)", _POSITION_LOCK)
         # Keep editor and role revocation ordered within one database transaction.
         cur.execute("""SELECT 1 FROM public.users WHERE user_id=%s AND is_super_admin IS TRUE
                        AND NOT COALESCE(is_fired,FALSE)
@@ -41,7 +46,19 @@ def edit_matrix(actor_id, proposed=None, revision=None):
         cur.execute("""SELECT position_key,kind FROM wokker_push_policy.position_denials
                        ORDER BY position_key,kind""")
         current = tuple(cur.fetchall())
+        news_active = False
+        if position_policy_enabled():
+            cur.execute("""SELECT EXISTS (SELECT FROM wokker_push_policy.news_rollout
+                          WHERE singleton AND activated_at<=clock_timestamp())""")
+            news_active = cur.fetchone()[0] is True
         if proposed is not None and proposed != current:
+            if news_active:
+                resumed = [(key,) for key, kind in sorted(set(current)-set(proposed)) if kind == NEWS]
+                if resumed:
+                    cur.executemany("""INSERT INTO wokker_push_policy.news_position_resume
+                         (position_key,allow_after) VALUES (%s,clock_timestamp())
+                         ON CONFLICT(position_key) DO UPDATE SET allow_after=greatest(
+                            wokker_push_policy.news_position_resume.allow_after,EXCLUDED.allow_after)""", resumed)
             if version == _MAX_REVISION:
                 raise Conflict()
             cur.execute("DELETE FROM wokker_push_policy.position_denials")
@@ -50,13 +67,13 @@ def edit_matrix(actor_id, proposed=None, revision=None):
             version += 1
             cur.execute("""UPDATE wokker_push_policy.position_matrix SET revision=%s
                            WHERE singleton IS TRUE""", (version,))
-            details = json.dumps({"draft": True, "revision": version, "before": denial_payload(current),
+            details = json.dumps({"draft": not news_active, "revision": version, "before": denial_payload(current),
                                   "after": denial_payload(proposed)}, ensure_ascii=False, separators=(",",":"))
             cur.execute("""INSERT INTO public.admin_audit(admin_id,action,target_type,target_id,details)
                            VALUES (%s,'notification_position_matrix','notification_policy','positions',%s)""",
                         (actor_id, details))
             current = proposed
-        return matrix_document(version, current)
+        return matrix_document(version, current, news_policy_active=news_active)
 
 
 def result(body, status=200):

@@ -7,7 +7,9 @@ import os
 from utils.wokker_notification_aiohttp_lifecycle_draft import _sources
 from utils.wokker_notification_firebase_assembly import build_firebase_cleanup_context
 from utils.wokker_notification_db_preflight import _target, _verified_tls
-from utils.wokker_notification_news_runtime import admit_news_runtime, run_news_cycle
+from utils.wokker_notification_news_runtime import (
+    admit_news_runtime, position_policy_enabled, run_news_cycle,
+)
 
 
 async def _open_pool(dsn, database, env):
@@ -37,12 +39,17 @@ def notification_startup(*, admission=None, env=None, open_pool=_open_pool,
                     if (env.get("WOKKER_WORK_NOTIFICATION_RUNTIME_NEWS") != "1"
                             or env.get("WOKKER_WORK_PUSH_STAFF_DELIVERY") != "1"):
                         return False
+                    if position_policy_enabled(env):
+                        return await admit_news_runtime(pool, enabled_sources, database, position_policy=True)
                     return await admit_news_runtime(pool, enabled_sources, database)
 
                 async def dispatch(pool, *, sender, enabled):
                     if (env.get("WOKKER_WORK_NOTIFICATION_RUNTIME_NEWS") == "1"
                             and env.get("WOKKER_WORK_PUSH_STAFF_DELIVERY") == "1"):
-                        await run_news_cycle(pool, sender=sender, enabled=enabled)
+                        if position_policy_enabled(env):
+                            await run_news_cycle(pool, sender=sender, enabled=enabled, position_policy=True)
+                        else:
+                            await run_news_cycle(pool, sender=sender, enabled=enabled)
 
                 options = {"dispatch": dispatch}
         if not (sources and callable(gate) and dsn and email):

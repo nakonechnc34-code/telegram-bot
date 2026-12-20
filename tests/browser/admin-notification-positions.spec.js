@@ -6,10 +6,10 @@ test.use({serviceWorkers:'block'});
 const shell = readFileSync(join(__dirname,'../../frontend/admin.html'),'utf8')
   .replace('<head>','<head><meta name="wokker-portal" content="admin">');
 
-async function launch(page, {owner=true, enabled=true}={}) {
+async function launch(page, {owner=true, enabled=true, policyActive=false}={}) {
   const calls = [], writes = [];
   let revision = 0, denied = [];
-  const doc = () => ({draft:true, revision, denied,
+  const doc = () => ({draft:!policyActive, news_policy_active:policyActive, revision, denied,
     positions:[
       {key:'cold_shop',label:'Холодный цех',aliases:['Повар холодного цеха'],kinds:['news.published','schedule.published']},
       {key:'territory_manager',label:'Территориальный управляющий',aliases:[],kinds:['news.published']},
@@ -71,4 +71,15 @@ test('feature unavailable hides the menu for the owner',async ({page})=>{
   const {calls}=await launch(page,{enabled:false});
   await expect.poll(()=>calls.includes('/api/admin/notification-positions/read')).toBe(true);
   await expect(page.locator('#nav-notification-positions')).toHaveCount(0);
+});
+
+test('staged rollout labels only News as active',async ({page})=>{
+  const {writes}=await launch(page,{policyActive:true});
+  await page.getByRole('button',{name:'Уведомления',exact:true}).click();
+  await expect(page.getByText('Правила новостей действуют на Android.',{exact:false})).toBeVisible();
+  await expect(page.getByText('Остальные столбцы пока черновик.',{exact:false})).toBeVisible();
+  await page.getByRole('checkbox',{name:'Получать: Холодный цех, Общесетевые новости'}).uncheck();
+  await page.getByRole('button',{name:'Сохранить правила'}).click();
+  await expect(page.locator('#notification-positions-status')).toContainText('Сохранено');
+  expect(writes).toEqual([{revision:0,denied:[{position:'cold_shop',kind:'news.published'}]}]);
 });

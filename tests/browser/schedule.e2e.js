@@ -223,3 +223,19 @@ test('ТУ видит зелёный ресторан только после с
  await expect(page.locator('.restaurant.week-saved.selected')).toContainText('Неделя сохранена');
  await page.screenshot({path:test.info().outputPath('schedule-week-saved.png'),fullPage:true});
 });
+
+test("ordinary desktop staff see only their own published week, not the planning editor",async({page})=>{
+ await portalLogin(page,"sch04");
+ await page.getByRole("button",{name:/^Расписание/}).click();
+ const schedule=page.getByRole("dialog",{name:"Моё расписание"});
+ await expect(schedule).toBeVisible();
+ await expect(schedule).toContainText("Тест А1");
+ await expect(schedule).toContainText("Не опубликовано");
+ await expect(schedule).not.toContainText(/ФОТ|Тестовый ТУ|Тест А2|Тестовый сотрудник/);
+ await schedule.getByRole("button",{name:"Следующая"}).click();
+ await expect(schedule.getByRole("button",{name:"Следующая"})).toHaveAttribute("aria-pressed","true");
+ await expect(schedule).toContainText("Не опубликовано");
+ expect((await rpc(page,"overview",{monday:"2026-12-14"})).status).toBe(403);
+ await schedule.getByRole("button",{name:"Закрыть"}).click();
+ await expect(schedule).toHaveCount(0);
+});

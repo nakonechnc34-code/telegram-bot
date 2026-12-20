@@ -1,5 +1,6 @@
 """Private weekly schedule for the two mobile clients, never the planning editor."""
 from datetime import datetime, timedelta
+import os
 from zoneinfo import ZoneInfo
 
 from aiohttp import web
@@ -8,7 +9,8 @@ from psycopg2.extras import RealDictCursor
 
 from config import SESSION_TTL_DAYS
 from db import _run, get_conn
-from utils.schedule_access import publication_start
+from utils.portal_policy import Role
+from utils.schedule_access import publication_start, schedule_role
 
 # Exact normalized titles, never fuzzy matches, user-supplied position IDs or grants.
 _TITLES = frozenset({
@@ -22,10 +24,77 @@ def _norm(name):
     return " ".join((name or "").casefold().split())
 
 
+def broader_enabled():
+    return os.getenv("WOKKER_SCHEDULE_PERSONAL_ALL_STAFF") == "1"
+
+
+def _eligible_assignment(account):
+    return bool(account and not account.get("is_fired") and not account.get("is_super_admin")
+                and not account.get("office_employee") and isinstance(account.get("restaurant_key"), str)
+                and _norm(account["restaurant_key"]) not in ("", "office", "офис"))
+
+
+def expanded_candidate(account):
+    if not broader_enabled() or not publication_start() or not _eligible_assignment(account):
+        return False
+    return (_norm(account.get("position")) not in ("", "тайный гость", "специалист по стандартам")
+            and schedule_role(account) not in {Role.TERRITORY, Role.HR, Role.PROJECT, Role.OWNER, Role.GUEST})
+
+
 def candidate(account):
     return bool(publication_start() and account and not account.get("is_fired")
                 and not account.get("is_super_admin") and not account.get("office_employee")
                 and account.get("restaurant_key") and _norm(account.get("position")) in _TITLES)
+
+
+def personal_candidate(account):
+    return candidate(account) or expanded_candidate(account)
+
+
+def _active_point(cur, account, session_key):
+    cur.execute("""SELECT u.position,r.name,r.force_status FROM users u
+                  JOIN restaurants r ON r.key=u.restaurant_key
+                  JOIN web_sessions w ON w.user_id=u.user_id
+                  WHERE u.user_id=%s AND w.token=%s
+                    AND w.last_used_at > NOW() - %s * INTERVAL '1 day'
+                    AND u.login=%s AND u.restaurant_key=%s
+                    AND NOT u.is_fired AND NOT u.is_super_admin AND NOT u.office_employee
+                    AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+                  FOR SHARE OF u, r, w""",
+                (account["user_id"], session_key, SESSION_TTL_DAYS, account.get("login"), account["restaurant_key"]))
+    current = cur.fetchone()
+    if (not current or _norm(current["position"]) != _norm(account["position"])
+            or _norm(current["force_status"]) not in ("", "open")
+            or {_norm(account["restaurant_key"]), _norm(current["name"])} & {"", "office", "офис"}):
+        return None
+    return current
+
+
+def _unique_role(cur, position):
+    # Python normalization also works on databases where lower() is ASCII-only.
+    cur.execute("SELECT id,name FROM positions WHERE NOT is_archived ORDER BY id FOR SHARE")
+    roles = [row["id"] for row in cur.fetchall() if _norm(row["name"]) == _norm(position)]
+    return roles[0] if len(roles) == 1 else None
+
+
+async def advertised(account, session_key, *, legacy_possible):
+    # Preserve the already deployed three-role capability as long as its
+    # established portal/native home gate remains present. Only expanded
+    # visibility incurs the extra assignment and position read.
+    if legacy_possible and candidate(account):
+        return True
+    if not expanded_candidate(account) or not session_key:
+        return False
+
+    def valid():
+        with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+            current = _active_point(cur, account, session_key)
+            return current is not None and _unique_role(cur, current["position"]) is not None
+
+    try:
+        return await _run(valid)
+    except DatabaseError:
+        return False
 
 
 def _today():
@@ -35,31 +104,17 @@ def _today():
 def read_week(account, session_key, week):
     """Lock the live identity, assignment and session. No client identity selectors."""
     start = publication_start()
-    if not start or not candidate(account) or not session_key or week not in ("current", "next"):
+    if not start or not personal_candidate(account) or not session_key or week not in ("current", "next"):
         return None
     today = _today()
     monday = today - timedelta(days=today.weekday()) + timedelta(weeks=int(week == "next"))
     uid, point = account["user_id"], account["restaurant_key"]
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("""SELECT u.position,r.name,r.force_status FROM users u
-                      JOIN restaurants r ON r.key=u.restaurant_key
-                      JOIN web_sessions w ON w.user_id=u.user_id
-                      WHERE u.user_id=%s AND w.token=%s
-                        AND w.last_used_at > NOW() - %s * INTERVAL '1 day'
-                        AND u.login=%s AND u.restaurant_key=%s
-                        AND NOT u.is_fired AND NOT u.is_super_admin AND NOT u.office_employee
-                        AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
-                      FOR SHARE OF u, r, w""",
-                    (uid, session_key, SESSION_TTL_DAYS, account.get("login"), point))
-        current = cur.fetchone()
-        if (not current or _norm(current["position"]) != _norm(account["position"])
-                or _norm(current["force_status"]) not in ("", "open")
-                or {_norm(point), _norm(current["name"])} & {"", "office", "офис"}):
+        current = _active_point(cur, account, session_key)
+        if current is None:
             return None
-        # Python normalization also works on databases where lower() is ASCII-only.
-        cur.execute("SELECT id,name FROM positions WHERE NOT is_archived ORDER BY id FOR SHARE")
-        roles = [row["id"] for row in cur.fetchall() if _norm(row["name"]) == _norm(current["position"])]
-        if len(roles) != 1:
+        role = _unique_role(cur, current["position"])
+        if role is None:
             return None
         # Pick the last publication BEFORE matching the employee, so an empty
         # revision cancels the previous shift. Only project the employee's times.
@@ -75,7 +130,7 @@ def read_week(account, session_key, week):
                          ON s.item->'employee_id'=to_jsonb(%s::bigint)
                          AND s.item->'role_id'=to_jsonb(%s::integer)
                        ORDER BY work_date,begin_at""",
-                    (point, max(monday, start), monday + timedelta(days=6), uid, roles[0]))
+                    (point, max(monday, start), monday + timedelta(days=6), uid, role))
         by_day = {}
         for row in cur.fetchall():
             shifts = by_day.setdefault(row["work_date"], [])
@@ -87,6 +142,46 @@ def read_week(account, session_key, week):
         days = [monday + timedelta(days=i) for i in range(7)]
         return {"restaurant": current["name"], "today": today.isoformat(),
                 "days": [{"date": d.isoformat(), "shifts": by_day.get(d)} for d in days]}
+
+
+def next_published_shift(cur, account, now):
+    """Desktop workdesk preview in the expanded mode; never fall back to drafts."""
+    start = publication_start()
+    if not start or not personal_candidate(account):
+        return None
+    role = _unique_role(cur, account["position"])
+    if role is None:
+        return None
+    today = now.date()
+    minute = now.hour * 60 + now.minute
+    cur.execute("""WITH latest AS (
+                      SELECT DISTINCT ON (p.work_date) p.work_date,p.shifts,r.name AS restaurant
+                      FROM schedule_day_publications p JOIN restaurants r ON r.key=p.restaurant_key
+                      WHERE p.restaurant_key=%s AND p.work_date BETWEEN %s AND %s
+                        AND lower(btrim(COALESCE(r.force_status,'open'))) IN ('','open')
+                        AND lower(btrim(r.key)) NOT IN ('','office','офис')
+                        AND lower(btrim(r.name)) NOT IN ('','office','офис')
+                        AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=%s)
+                      ORDER BY p.work_date,p.revision DESC
+                   ), mine AS (
+                      SELECT d.work_date,d.restaurant,
+                             CASE WHEN jsonb_typeof(s.item->'start')='number'
+                                       AND s.item->>'start' ~ '^[0-9]{1,4}$'
+                                  THEN (s.item->>'start')::int END AS start,
+                             CASE WHEN jsonb_typeof(s.item->'end')='number'
+                                       AND s.item->>'end' ~ '^[0-9]{1,4}$'
+                                  THEN (s.item->>'end')::int END AS stop
+                      FROM latest d CROSS JOIN LATERAL jsonb_array_elements(d.shifts) s(item)
+                      WHERE s.item->'employee_id'=to_jsonb(%s::bigint)
+                        AND s.item->'role_id'=to_jsonb(%s::integer)
+                   )
+                   SELECT work_date,restaurant,start,stop FROM mine
+                   WHERE start>=0 AND start<stop AND stop<=1440 AND (work_date>%s OR start>=%s)
+                   ORDER BY work_date,start LIMIT 1""",
+                (account["restaurant_key"], max(today, start), today+timedelta(days=31),
+                 account["user_id"], account["user_id"], role, today, minute))
+    result = cur.fetchone()
+    return result if result and _norm(result["restaurant"]) not in ("", "office", "офис") else None
 
 
 async def serve(request, account, session_key):

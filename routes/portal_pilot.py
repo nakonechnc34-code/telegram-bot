@@ -203,7 +203,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
                     return web.Response(body=document, content_type=mime, charset="utf-8",
                                         headers=headers)
                 if user is not None:
-                    workspace = workspace_payload(user, primary=True, mobile=True)
+                    workspace = await workspace_payload(user, primary=True, mobile=True,
+                                                        session_key=_request_db_key(request))
                     position = " ".join(workspace["position"].lower().split())
                     payload = {
                         "workdesk_role": workspace["workdesk_role"],
@@ -217,7 +218,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
                                         f'<meta name="wokker-mobile-boot" content="{encoded}">'.encode("ascii"), 1)
         return web.Response(body=document, content_type=mime, charset="utf-8", headers=headers)
 
-    def workspace_payload(user, *, primary, mobile):
+    async def workspace_payload(user, *, primary, mobile, session_key):
         modules, connected = connected_for(user, primary=primary)
         extras = {}
         if primary:
@@ -237,8 +238,10 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
                 extras["control_mobile"] = CONTROL_MOBILE_PORTAL_PATH
         if mobile:
             connected.pop("admin", None)
-            if primary and "staff" in connected and mobile_week.candidate(user):
-                connected["personal_week"] = "/api/portal/mobile/personal-week"
+        if primary and (mobile or "schedule" not in connected) and await mobile_week.advertised(
+                user, session_key, legacy_possible=mobile and "staff" in connected):
+            connected["personal_week"] = ("/api/portal/mobile/personal-week" if mobile
+                                          else "/api/portal/desktop/personal-week")
         if primary and medbooks_capability(user):
             connected["medbooks"] = "/mobile/medbooks" if mobile else "/medbooks"
         return {
@@ -260,13 +263,18 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         if user is None:
             return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
         primary = primary_enabled(request)
-        return web.json_response(workspace_payload(user, primary=primary, mobile=mobile), headers=_HEADERS)
+        return web.json_response(await workspace_payload(user, primary=primary, mobile=mobile,
+                                                         session_key=_request_db_key(request)), headers=_HEADERS)
 
     async def personal_week(request):
-        if not primary_enabled(request) or not is_mobile_portal_session(request):
+        desktop = request.path.startswith("/api/portal/desktop/")
+        mobile = is_mobile_portal_session(request)
+        if not primary_enabled(request) or desktop == mobile:
             return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
+        if desktop and not mobile_week.broader_enabled():
+            return web.json_response({"error": "unavailable"}, status=404, headers=_HEADERS)
         user = await get_portal_session_user(request)
-        if user and not module_allowed(user, "staff"):
+        if user and not desktop and not module_allowed(user, "staff") and not mobile_week.expanded_candidate(user):
             return web.json_response({"error": "forbidden"}, status=403, headers=_HEADERS)
         return await mobile_week.serve(request, user, _request_db_key(request))
 
@@ -297,6 +305,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
     app.router.add_get("/api/portal/workspace", workspace, allow_head=False)
     app.router.add_get("/api/portal/mobile/workspace", workspace, allow_head=False)
     app.router.add_get("/api/portal/mobile/personal-week/{week:current|next}", personal_week, allow_head=False)
+    app.router.add_get("/api/portal/desktop/personal-week/{week:current|next}", personal_week, allow_head=False)
     app.router.add_get("/api/portal/mobile/vitrine", mobile_vitrine_policy, allow_head=False)
     app.router.add_get("/api/portal/mobile/iphone-vitrine", iphone_vitrine_policy, allow_head=False)
     app.router.add_get("/api/portal/workdesk/events", workdesk_events, allow_head=False)

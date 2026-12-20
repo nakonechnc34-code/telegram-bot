@@ -456,7 +456,7 @@ function draw(user, current) {
   }
   for (const key of displayOrder) {
     const target = targetFor(key, user, grants);
-    if (key === "schedule" && staff && grants.personal_week === weekApi) {
+    if (key === "schedule" && grants.personal_week === weekApi) {
       const button = weekButton("", showWeek);
       button.className = "tile week-open";
       button.dataset.module = "schedule";

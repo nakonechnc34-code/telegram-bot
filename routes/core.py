@@ -131,10 +131,13 @@ def _workdesk_personal_context(user_id):
     from datetime import datetime
     from zoneinfo import ZoneInfo
     from utils.schedule_access import publication_start
+    from routes import mobile_week
     now = datetime.now(ZoneInfo("Europe/Moscow"))
+    expanded = mobile_week.broader_enabled()
+    columns = ", user_id, office_employee" if expanded else ""
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("""SELECT restaurant_key, position, is_fired, is_admin, is_super_admin
-                       FROM users WHERE user_id=%s FOR SHARE""", (user_id,))
+        cur.execute(f"""SELECT restaurant_key, position, is_fired, is_admin, is_super_admin{columns}
+                        FROM users WHERE user_id=%s FOR SHARE""", (user_id,))
         account = cur.fetchone()
         if not account or account["is_fired"] or account["is_admin"] or account["is_super_admin"]:
             return None
@@ -142,41 +145,44 @@ def _workdesk_personal_context(user_id):
         if position == "тайный гость" or any(word in position for word in
                 ("управляющ", "руководител", "hr", "администратор")):
             return None
-        rest = account["restaurant_key"]
-        current_minute = now.hour * 60 + now.minute
-        start = publication_start()
-        source = "schedule_days"
-        params = ()
-        if start is not None:
-            source = """(
-                SELECT restaurant_key,work_date,shifts FROM schedule_days WHERE work_date < %s
-                UNION ALL
-                SELECT restaurant_key,work_date,shifts FROM (
-                    SELECT DISTINCT ON (restaurant_key,work_date)
-                           restaurant_key,work_date,shifts
-                    FROM schedule_day_publications WHERE work_date >= %s AND restaurant_key = %s
-                    ORDER BY restaurant_key,work_date,revision DESC
-                ) published
-            )"""
-            params = (start,start,rest)
-        cur.execute(f"""SELECT d.work_date, s.shift->>'start' AS start, s.shift->>'end' AS stop,
-                              r.name AS restaurant
-                       FROM {source} d JOIN restaurants r ON r.key=d.restaurant_key
-                       CROSS JOIN LATERAL jsonb_array_elements(d.shifts) s(shift)
-                       WHERE d.restaurant_key=%s AND d.work_date BETWEEN %s AND %s + 31
-                         AND lower(btrim(COALESCE(r.force_status,'open'))) NOT IN ('closed','temporary_closed','temporarily_closed')
-                         AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
-                         AND s.shift->>'employee_id'=%s
-                         AND CASE WHEN s.shift->>'start' ~ '^[0-9]{{1,4}}$'
-                                       AND s.shift->>'end' ~ '^[0-9]{{1,4}}$'
-                                  THEN (s.shift->>'start')::int BETWEEN 0 AND 1439
-                                   AND (s.shift->>'end')::int BETWEEN 1 AND 1440
-                                   AND (s.shift->>'start')::int < (s.shift->>'end')::int
-                                   AND (d.work_date > %s OR (s.shift->>'start')::int >= %s)
-                                  ELSE FALSE END
-                       ORDER BY d.work_date,(s.shift->>'start')::int LIMIT 1""",
-                    (*params, rest, now.date(), now.date(), str(user_id), now.date(), current_minute))
-        shift = cur.fetchone()
+        if expanded:
+            shift = mobile_week.next_published_shift(cur, account, now)
+        else:
+            rest = account["restaurant_key"]
+            current_minute = now.hour * 60 + now.minute
+            start = publication_start()
+            source = "schedule_days"
+            params = ()
+            if start is not None:
+                source = """(
+                    SELECT restaurant_key,work_date,shifts FROM schedule_days WHERE work_date < %s
+                    UNION ALL
+                    SELECT restaurant_key,work_date,shifts FROM (
+                        SELECT DISTINCT ON (restaurant_key,work_date)
+                               restaurant_key,work_date,shifts
+                        FROM schedule_day_publications WHERE work_date >= %s AND restaurant_key = %s
+                        ORDER BY restaurant_key,work_date,revision DESC
+                    ) published
+                )"""
+                params = (start,start,rest)
+            cur.execute(f"""SELECT d.work_date, s.shift->>'start' AS start, s.shift->>'end' AS stop,
+                                  r.name AS restaurant
+                           FROM {source} d JOIN restaurants r ON r.key=d.restaurant_key
+                           CROSS JOIN LATERAL jsonb_array_elements(d.shifts) s(shift)
+                           WHERE d.restaurant_key=%s AND d.work_date BETWEEN %s AND %s + 31
+                             AND lower(btrim(COALESCE(r.force_status,'open'))) NOT IN ('closed','temporary_closed','temporarily_closed')
+                             AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
+                             AND s.shift->>'employee_id'=%s
+                             AND CASE WHEN s.shift->>'start' ~ '^[0-9]{{1,4}}$'
+                                           AND s.shift->>'end' ~ '^[0-9]{{1,4}}$'
+                                      THEN (s.shift->>'start')::int BETWEEN 0 AND 1439
+                                       AND (s.shift->>'end')::int BETWEEN 1 AND 1440
+                                       AND (s.shift->>'start')::int < (s.shift->>'end')::int
+                                       AND (d.work_date > %s OR (s.shift->>'start')::int >= %s)
+                                      ELSE FALSE END
+                           ORDER BY d.work_date,(s.shift->>'start')::int LIMIT 1""",
+                        (*params, rest, now.date(), now.date(), str(user_id), now.date(), current_minute))
+            shift = cur.fetchone()
         cur.execute("""SELECT SUM(s.worked_minutes) AS minutes
                        FROM timesheet_accrual_snapshots s
                        JOIN timesheet_approvals a ON a.restaurant_key=s.restaurant_key

@@ -198,3 +198,16 @@ html.workdesk{background:#fcfafb;color:#261f24;--line:#e8dfe4;--accent:#a22c51;-
   .workdesk #workdesk-profile small{font-size:.63rem;margin-top:2px}
   .workdesk #leave{padding:3px 4px;min-height:28px}
 }
+
+/* Personal schedule is a read-only dialog, not the planning workspace. */
+.desk-personal-week{width:min(34rem,calc(100% - 2rem));max-height:85vh;overflow:auto;border:0;border-radius:20px;padding:20px;background:#fff;color:#222;box-shadow:0 12px 45px #19171833}
+.desk-personal-week::backdrop{background:#1b172066}
+.desk-personal-week header,.desk-personal-week nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.desk-personal-week header{justify-content:space-between}
+.desk-personal-week h2{margin:0}
+.desk-personal-week nav{margin-block:14px}
+.desk-personal-week button{border:1px solid #e8e1e4;border-radius:10px;padding:8px 12px;background:#fff;color:#262126;cursor:pointer}
+.desk-personal-week button[aria-pressed="true"]{background:#fff0f3;border-color:#c92a46;color:#a21c36}
+.desk-personal-week ul{margin:0;padding:0;list-style:none}
+.desk-personal-week li{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid #eee}
+.desk-personal-week strong{text-align:right}

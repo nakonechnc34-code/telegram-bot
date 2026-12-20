@@ -39,6 +39,7 @@ today = datetime.now(ZoneInfo("Europe/Moscow")).date()
 monday = today - timedelta(days=today.weekday())
 publication_day = monday + timedelta(days=14)
 os.environ['WOKKER_SCHEDULE_PUBLICATION_START'] = publication_day.isoformat()
+os.environ['WOKKER_SCHEDULE_PERSONAL_ALL_STAFF'] = "1"
 password = hash_password("schedule-ci-only")
 
 with get_conn() as conn, conn.cursor() as cur:

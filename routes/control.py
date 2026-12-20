@@ -263,17 +263,13 @@ async def portal_guest_profile(request):
 
 @routes.get("/api/control/guest/data/directory", allow_head=False)
 async def portal_guest_directory(request):
-    guest = await portal_guest_user(request)
-    if not guest or not can_self_start(guest):
+    from utils.restaurant_directory import DIRECTORY_SQL, public_directory
+
+    if not await portal_guest_user(request):
         return web.json_response({"error": "unauthorized"}, status=401, headers=NO_STORE)
-    scope = await self_start_scope(guest)
     async with db.get_pool(request.app).acquire() as conn:
-        rows = await conn.fetch("""SELECT key,name,address,hours,phone,org FROM restaurants
-            WHERE COALESCE(force_status, 'open') <> 'closed'
-            AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'
-            AND ($1::text[] IS NULL OR key=ANY($1)) ORDER BY sort,name,key""", scope)
-    public = ("key", "name", "address", "hours", "phone", "org")
-    return web.json_response({"items": [{key: row[key] for key in public} for row in rows]}, headers=NO_STORE)
+        rows = await conn.fetch(DIRECTORY_SQL)
+    return web.json_response({"items": public_directory(rows)}, headers=NO_STORE)
 
 
 @routes.get("/api/control/guest/home", allow_head=False)

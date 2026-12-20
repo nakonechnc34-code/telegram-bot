@@ -471,6 +471,7 @@ function showToast(text, type) {
 async function api(path, body) {
   const mapped = {
     '/api/bootstrap': '/api/portal/employee/bootstrap',
+    '/api/restaurants/directory': '/api/portal/employee/directory',
     '/api/payments/employee': '/api/portal/employee/pay',
     '/api/auth/logout': '/api/portal/logout',
   };
@@ -587,8 +588,8 @@ $('login-login').addEventListener('keydown', e => { if (e.key === 'Enter') $('lo
 /* ================== BOOTSTRAP ================== */
 async function loadAndRender() {
   try {
-    const data = await api('/api/bootstrap', {});
-    BOOT = data;
+    const data = await api(DIRECTORY_VIEW ? '/api/restaurants/directory' : '/api/bootstrap', {});
+    BOOT = DIRECTORY_VIEW ? {profile:{restaurant_key:data.own_restaurant||''},restaurants:data.items||[]} : data;
     if (!BOOT.profile) { showToast('Профиль не найден', 'error'); showLogin(); return; }
     
     if (!PILOT) localStorage.setItem('wokker_staff_name', BOOT.profile.first_name || 'Сотрудник');
@@ -1188,10 +1189,13 @@ function showRestaurantDetail(key) {
   const r = (BOOT.restaurants || []).find(x => x.key === key);
   if (!r) return;
 
-  const routeUrl = r.org
-    ? 'https://yandex.ru/maps/org/' + encodeURI(r.org)
-    : 'https://yandex.ru/maps/?text=' + encodeURIComponent(r.address || '');
+  const org = String(r.org || '').trim().replace(/^\/+|\/+$/g,'');
+  const hasOrg = /^(?:[a-zA-Z0-9_-]{1,120}\/)?[0-9]{3,24}$/.test(org);
+  const address = String(r.address || '').trim();
+  const routeUrl = hasOrg ? 'https://yandex.ru/maps/org/' + org
+    : address ? 'https://yandex.ru/maps/?text=' + encodeURIComponent(address) : '';
   const phoneClean = (r.phone || '').replace(/[^\d+]/g, '');
+  const canCall = /^\+?\d{6,16}$/.test(phoneClean);
   const isOpen = r.force_status !== 'closed';
 
   box.innerHTML = `
@@ -1202,10 +1206,11 @@ function showRestaurantDetail(key) {
     </div>
     <div class="detail-card">
       <div class="row"><div class="lbl">Адрес</div>${esc(r.address || '—')}</div>
-      ${phoneClean ? `<div class="row"><div class="lbl">Телефон</div><a href="tel:${esc(phoneClean)}" style="color:var(--text-main);text-decoration:none;">${esc(r.phone)}</a></div>` : ''}
+      ${r.phone ? `<div class="row"><div class="lbl">Телефон</div>${canCall ? `<a href="tel:${esc(phoneClean)}" style="color:var(--text-main);text-decoration:none;">${esc(r.phone)}</a>` : esc(r.phone)}</div>` : ''}
       <div class="row"><div class="lbl">Часы работы</div>${esc((r.hours || '—').replace(/\n/g, ' · '))}</div>
     </div>
-    <a href="${esc(routeUrl)}" target="_blank" rel="noopener" class="btn-send" style="margin: 0 20px 30px; text-decoration:none;">Открыть в Яндекс Картах</a>
+    ${canCall ? `<a href="tel:${esc(phoneClean)}" class="btn-send" style="margin:0 20px 12px;text-decoration:none;">Позвонить</a>` : ''}
+    ${routeUrl ? `<a href="${esc(routeUrl)}" target="_blank" rel="noopener" class="btn-send" style="margin:0 20px 30px;text-decoration:none;">Открыть в Яндекс Картах</a>` : ''}
   `;
 
   document.querySelector('.tabs').style.display = 'none';

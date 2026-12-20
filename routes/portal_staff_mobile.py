@@ -2,6 +2,7 @@
 from aiohttp import web
 from psycopg2.extras import RealDictCursor
 from db import _run, get_conn
+from utils.restaurant_directory import read_public_directory
 from routes.core import _auto_publish_scheduled, _portal_team_members, handle_bootstrap
 from routes.medbooks import _entry_date, _medbook_dict, _read_medbook_refs, _test_required, compute_medbook_status, entry_status
 from routes.portal_session import get_portal_session_user, is_mobile_portal_session
@@ -182,6 +183,8 @@ def register_mobile_content(app, frontend, can_open):
         if view in {"directory", "profile"}:
             if body:
                 return _json({"error": "invalid_request"}, 400)
+            if view == "directory":
+                return _json({"items": await _run(read_public_directory)})
             response = await handle_bootstrap(request, portal_user=user, mobile_view=view)
             response.headers.update(_HEADERS)
             return response

@@ -673,7 +673,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         try:
             time.sleep(.8)
             tap('Рестораны');lookup('Северный');snapshot('android-360-tu-02-restaurants')
-            tap('Северный');lookup('Открыть на карте');lookup('Позвонить');snapshot('android-360-tu-03-restaurant')
+            tap('Северный');lookup('В Яндекс Картах');lookup('Позвонить');snapshot('android-360-tu-03-restaurant')
             tap('Закрыть');tap('Главная')
             tap('Заказы');lookup('Лидер');snapshot('android-360-tu-04-orders')
             tap('Сводные по датам');lookup('Лима')
@@ -1157,9 +1157,13 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         tap('Библиотека стандартов'); home_visible()
         snapshot('android-390-wokker-home')
         tap('Рестораны'); lookup('Демо, 1'); lookup('10:00–21:00'); snapshot('android-390-wokker-directory')
+        tap('Точка А')
+        assert lookup('В Яндекс Картах',scroll_login=True).get('enabled')=='true'
+        assert lookup('Позвонить',scroll_login=True).get('enabled')=='true'
+        tap('Закрыть')
         tap('Профиль'); lookup('Демо'); lookup('HR'); lookup('Выйти из Wokker')
         snapshot('android-390-wokker-profile'); tap('Главная'); home_visible()
-        print('PASS: native Home entitlement tiles, no name until Profile, scoped Restaurants, one News preview and exit in Profile')
+        print('PASS: native Home entitlement tiles, no name until Profile, business Restaurants, one News preview and exit in Profile')
         sign_out()
         daily('legacy'); sign_in('fixture12'); lookup('Sales')
         lookup('Сервер пока не передал полный список разделов.')
@@ -1448,8 +1452,8 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
     sign_in('dem01' if real else 'fixture12')
     assert all(n.get('text') not in ('Админ-панель','Личный кабинет','Выйти из Wokker') for n in nodes())
     if real:
-        tap('Рестораны'); lookup('Точка А')
-        assert all(n.get('text') not in ('Точка Б','Точка закрыта','Офис') for n in nodes())
+        tap('Рестораны'); lookup('Точка А'); lookup('Точка Б')
+        assert all(n.get('text') not in ('Точка закрыта', 'Офис') for n in nodes())
         tap('Главная'); lookup('Новости Wokker',scroll_login=True); lookup('Только для точки А',scroll_login=True)
         tap('Профиль'); tap('Главная')
     tap('Sales'); dock('Сводка'); sales_filters('Сегодня')
@@ -1609,9 +1613,9 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         shell('input','keyevent','4')
         assert lookup('Сводные по датам').get('selected')=='true'; lookup('Поставщик ТУ')
         tap('На портал'); home_visible()
-        tap('Рестораны');lookup('Точка А')
-        assert not any(n.get('text') in ('Точка Б','Точка закрыта','Офис') for n in nodes())
-        tap('Точка А');assert lookup('Открыть на карте',scroll_login=True).get('enabled')=='true'
+        tap('Рестораны');lookup('Точка А');lookup('Точка Б')
+        assert not any(n.get('text') in ('Точка закрыта','Офис') for n in nodes())
+        tap('Точка А');assert lookup('В Яндекс Картах',scroll_login=True).get('enabled')=='true'
         assert lookup('Позвонить',scroll_login=True).get('enabled')=='true'
         tap('Закрыть');tap('Главная')
         tap('Моя команда',scroll_login=True); lookup('ALPHAMED',scroll_login=True)

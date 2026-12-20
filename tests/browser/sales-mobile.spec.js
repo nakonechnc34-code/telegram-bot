@@ -651,6 +651,26 @@ test.describe('iPhone Sales',()=>{
     }
   });
 
+  test('active channels keep a confirmed zero separate from unknown checks',async ({page})=>{
+    await mockSales(page);
+    await page.route('**/api/portal/sales/overview',route=>route.fulfill({json:{
+      turnover:1000,has_data:true,restaurants:[],metrics:{checks:555},
+      channels:[
+        {key:'hall',turnover:700,checks:0},
+        {key:'delivery',turnover:300,checks:null},
+        {key:'kiosk',turnover:0,checks:0},
+      ],
+    }}));
+    await page.goto('/sales/mobile');
+    await page.getByRole('button',{name:'По чекам',exact:true}).click();
+    const mix=page.locator('.sales-mix');
+    await expect(mix.locator('.mix-total strong')).toHaveText('555 шт.');
+    await expect(mix.getByRole('button',{name:/Касса.*0 шт/})).toBeVisible();
+    await expect(mix.getByRole('button',{name:/Доставка.*—/})).toBeVisible();
+    await expect(mix.getByRole('button',{name:/Киоск/})).toHaveCount(0);
+    await expect(mix.locator('.channel-mix')).toHaveCount(0);
+  });
+
   test('approved summary: paired turnover chart and channel counts stay in the same scope',async ({page},testInfo)=>{
     await page.clock.install({time:new Date("2026-12-10T12:00:00Z")});
     await mockSales(page);

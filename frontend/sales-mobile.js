@@ -533,10 +533,13 @@ function showOverview(data) {
       key:item.type==="Зал"?"hall":Object.keys(channelNames).find(k=>channelNames[k]===item.type)||"other",
       amount:item.sales,
     })) : (data.channels||[]).filter(item=>!counts||item.turnover!=null||item.checks!=null)
-      .map(item=>({key:item.key,amount:counts?item.checks:item.turnover}));
+      .map(item=>({key:item.key,amount:counts?item.checks:item.turnover,
+        hadTurnover:finite(item.turnover)&&item.turnover!==0}));
     const total=counts?data.metrics?.checks:useLive?data.live_today.turnover:data.turnover, format=counts?checksText:money;
     const channelOrder=Object.keys(channelNames);
-    const visible=source.filter(item=>Object.hasOwn(channelNames,item.key)&&(finite(item.amount)&&item.amount!==0||counts&&item.amount==null))
+    const visible=source.filter(item=>Object.hasOwn(channelNames,item.key)&&(counts
+        ? (knownCheck(item.amount) ? item.amount!==0||item.hadTurnover : true)
+        : finite(item.amount)&&item.amount!==0))
       .sort((a,b)=>channelOrder.indexOf(a.key)-channelOrder.indexOf(b.key));
     amountRows.replaceChildren();
     const cut=counts&&data.cutoff_hour!=null?" · до "+String(data.cutoff_hour).padStart(2,"0")+":00 МСК":"";
@@ -553,7 +556,7 @@ function showOverview(data) {
       amountRows.append(el("p",counts?"Нет данных о чеках по каналам":"Нет продаж в каналах за период","muted"));
       return;
     }
-    const sum=visible.reduce((acc,item)=>acc+(item.amount??0),0);
+    const sum=visible.reduce((acc,item)=>acc+(finite(item.amount)?item.amount:0),0);
     const shares=totalKnown&&sum>0&&(counts?sum===total:matchKopecks(sum,total))&&
       visible.every(item=>counts?knownCheck(item.amount):finite(item.amount)&&item.amount>=0);
     if(shares){

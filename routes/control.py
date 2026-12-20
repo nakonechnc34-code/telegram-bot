@@ -248,6 +248,25 @@ async def portal_guest_document_allowed(request):
     return bool(row and is_mystery_guest(row) and control_allowed(dict(row)))
 
 
+@routes.get("/api/control/guest/home", allow_head=False)
+async def portal_guest_home(request):
+    if not await portal_guest_document_allowed(request):
+        return web.json_response({"error": "unauthorized"}, status=401, headers=NO_STORE)
+    return web.json_response({"workdesk_role": "secret_guest"}, headers=NO_STORE)
+
+
+@routes.post("/api/control/guest/logout")
+async def portal_guest_logout(request):
+    from routes.portal_session import is_portal_same_origin
+    if not is_portal_same_origin(request):
+        return web.json_response({"error": "forbidden"}, status=403, headers=NO_STORE)
+    if await portal_guest_document_allowed(request):
+        digest = hashlib.sha256(request.cookies[SESSION_COOKIE_NAMES["mobile"]].encode("ascii")).hexdigest()
+        async with db.get_pool(request.app).acquire() as conn:
+            await conn.execute("DELETE FROM control_sessions WHERE token_hash=$1", digest)
+    return clear_resume_cookie(web.json_response({"ok": True}, headers=NO_STORE), "mobile")
+
+
 @routes.post("/api/control/login")
 @routes.post("/api/control/mobile/login")
 async def login(request):

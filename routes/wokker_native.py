@@ -301,11 +301,14 @@ async def _update_push(request):
     if secret is None:
         return _json({"error": "update_unavailable"}, 404)
     key = _request_key(request, secret)
+    # This gate permits registration only. It never enables a sender or source.
+    enroll_staff = os.getenv("WOKKER_ANDROID_PUSH_ENROLL_ALL") == "1"
+    pilots = _pilots("WOKKER_NATIVE_ANDROID_UPDATE_PUSH_LOGINS")
+    pilot_enabled = os.getenv("WOKKER_NATIVE_ANDROID_UPDATE_PUSH_ENABLED") == "1" and bool(pilots)
     if request.method == "DELETE":
         if key is None:
             return _json({"error": "unauthorized"}, 401)
-        pilots = _pilots("WOKKER_NATIVE_ANDROID_UPDATE_PUSH_LOGINS")
-        if os.getenv("WOKKER_NATIVE_ANDROID_UPDATE_PUSH_ENABLED") != "1" or not pilots:
+        if not (enroll_staff or pilot_enabled):
             # When the feature is parked, do not require a migrated database.
             return _json({"error": "update_unavailable"}, 404)
         if await _native_user(request, secret) is None:
@@ -316,17 +319,18 @@ async def _update_push(request):
             return _json({"error": "push_unavailable"}, 503)
         return _json({"ok": True})
 
-    pilots = _pilots("WOKKER_NATIVE_ANDROID_UPDATE_PUSH_LOGINS")
     allowed = _pilots("WOKKER_NATIVE_ANDROID_UPDATE_LOGINS")
     all_staff = os.getenv("WOKKER_NATIVE_ANDROID_UPDATE_ALL_STAFF") == "1"
-    if (os.getenv("WOKKER_NATIVE_ANDROID_UPDATE_PUSH_ENABLED") != "1" or not pilots
+    if (not (enroll_staff or pilot_enabled)
             or os.getenv("WOKKER_NATIVE_ANDROID_UPDATE_ENABLED") != "1"
             or not (allowed or all_staff)):
         return _json({"error": "update_unavailable"}, 404)
     account = await _native_user(request, secret)
     if key is None or account is None:
         return _json({"error": "unauthorized"}, 401)
-    if account.get("login") not in pilots or (not all_staff and account.get("login") not in allowed):
+    login_name = account.get("login")
+    legacy_pilot = pilot_enabled and login_name in pilots
+    if not (enroll_staff or legacy_pilot) or (not all_staff and login_name not in allowed):
         return _json({"error": "forbidden"}, 403)
     if request.method == "GET":
         try:
@@ -341,7 +345,7 @@ async def _update_push(request):
     except (ValueError, UnicodeError, RecursionError):
         return _json({"error": "invalid_json"}, 400)
     payload = release_push.registration(body)
-    if payload is None:
+    if payload is None or (not legacy_pilot and (len(payload) != 3 or payload[2] is not True)):
         return _json({"error": "invalid_registration"}, 400)
     # _request_key above authenticates and validates the exact bearer structure.
     issued = int(request.headers["Authorization"].split(".")[1])

@@ -25,7 +25,7 @@ def test_portal_document_launch_lifecycle(monkeypatch):
     monkeypatch.setattr(launch, "get_portal_session_user", current_user)
     monkeypatch.setattr(originals, "get_portal_session_user", current_user)
 
-    def headers(cookie=None, ticket=None, *, lease=None, host=session.PORTAL_HOST, origin=session.PORTAL_ORIGIN, mode="navigate"):
+    def headers(cookie=None, ticket=None, *, lease=None, schedule_lease=None, host=session.PORTAL_HOST, origin=session.PORTAL_ORIGIN, mode="navigate"):
         out = {"Host": host, "Origin": origin, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": mode}
         pairs = []
         if cookie:
@@ -34,6 +34,8 @@ def test_portal_document_launch_lifecycle(monkeypatch):
             pairs.append(f"{launch._COOKIE}={ticket}")
         if lease:
             pairs.append(f"{launch._SALES_LEASE_COOKIE}={lease}")
+        if schedule_lease:
+            pairs.append(f"{launch._SCHEDULE_LEASE_COOKIE}={schedule_lease}")
         if pairs:
             out["Cookie"] = "; ".join(pairs)
         return out
@@ -87,6 +89,42 @@ def test_portal_document_launch_lifecycle(monkeypatch):
                 assert session.PORTAL_COOKIE_NAME not in result.cookies
                 assert (await get(path, desktop)).headers["Location"] == "/"
 
+            opened = await open_("/schedule")
+            ticket = opened.cookies[launch._COOKIE].value
+            first = await get("/schedule", desktop, ticket)
+            schedule_grant = first.cookies[launch._SCHEDULE_LEASE_COOKIE]
+            schedule_proof = schedule_grant.value
+            assert schedule_grant["secure"] and schedule_grant["httponly"] and schedule_grant["samesite"] == "Strict"
+            assert schedule_grant["path"] == "/" and int(schedule_grant["max-age"]) == session._COOKIE_MAX_AGE
+            issued = clock[0]
+            for minutes in (0, 31):
+                clock[0] = issued + minutes * 60
+                result = await get("/schedule", desktop, schedule_lease=schedule_proof)
+                assert result.status == 200 and result.headers["Cache-Control"] == "no-store"
+                assert await result.text() == "original launch"
+                assert launch._SCHEDULE_LEASE_COOKIE not in result.cookies
+            clock[0] = issued
+            for forbidden in ("/schedule/", "/schedule?state=unsafe", "/portal-pilot/schedule", "/admin",
+                              "/sales", originals.SALES_WORKSPACE, "/mobile/control"):
+                assert (await get(forbidden, desktop, schedule_lease=schedule_proof)).headers["Location"] == "/"
+            for cookie, proof in ((None, schedule_proof), (mobile, schedule_proof), (stranger, schedule_proof),
+                                  ("z"*43, schedule_proof), (desktop, schedule_proof[:-1]+("0" if schedule_proof[-1]!="0" else "1"))):
+                assert (await get("/schedule", cookie, schedule_lease=proof)).headers["Location"] == "/"
+            assert (await get("/schedule", desktop, schedule_proof)).headers["Location"] == "/"
+            assert (await get("/schedule", desktop, schedule_lease=schedule_proof, host="outside.example")).headers["Location"] == session.PORTAL_ORIGIN+"/"
+            assert (await client.head("/schedule", headers=headers(desktop,schedule_lease=schedule_proof),allow_redirects=False)).headers["Location"] == "/"
+            previous = user.copy()
+            user.clear()
+            assert (await get("/schedule",desktop,schedule_lease=schedule_proof)).headers["Location"] == "/"
+            user.update(no_sales)
+            assert (await get("/schedule",desktop,schedule_lease=schedule_proof)).headers["Location"] == "/"
+            user.clear(); user.update(previous)
+            logout_response = await client.post("/api/portal/logout",
+                headers=headers(desktop,schedule_lease=schedule_proof),allow_redirects=False)
+            assert logout_response.cookies[launch._SCHEDULE_LEASE_COOKIE]["max-age"] == "0"
+            clock[0] += session._COOKIE_MAX_AGE
+            assert (await get("/schedule",desktop,schedule_lease=schedule_proof)).headers["Location"] == "/"
+            clock[0] = issued
             opened = await open_("/sales")
             t = opened.cookies[launch._COOKIE].value
             grant = (await get("/sales", desktop, t)).cookies[launch._SALES_LEASE_COOKIE]

@@ -16,6 +16,28 @@ const portalHome=originalPortal?"/":"/portal-pilot";
 let token=portal?"":sessionStorage.getItem("wokker_schedule_session")||"", weekStart=monday(today), selectedDay=today;
 let key=null, overview=null, workspace=null, draft=[], dirty=false, busy=false, view="schedule", shiftIndex=-1;
 let settings=null, settingsDirty=false, staleSavedState=false;
+const keepLocation=originalPortal&&location.pathname==="/schedule";
+function dateValue(value){
+ if(typeof value!=="string"||!/^(?:20[0-9]{2}|2100)-[0-9]{2}-[0-9]{2}$/.test(value))return null;
+ const parsed=new Date(value+"T00:00:00Z");
+ return Number.isFinite(parsed.valueOf())&&parsed.toISOString().slice(0,10)===value?value:null;
+}
+function rememberView(){
+ if(!keepLocation||!overview)return;
+ try{history.replaceState({...history.state,wokkerSchedule:{key,weekStart,selectedDay,view}},"")}catch{}
+}
+function restoredView(){
+ const navigation=performance.getEntriesByType?.("navigation")?.[0];
+ const saved=keepLocation&&navigation?.type==="reload"?history.state?.wokkerSchedule:null;
+ if(!saved||typeof saved!=="object")return {};
+ const savedWeek=dateValue(saved.weekStart);
+ return {
+  key:typeof saved.key==="string"&&saved.key.length<=200?saved.key:null,
+  week:savedWeek&&monday(savedWeek)===savedWeek?savedWeek:undefined,
+  day:dateValue(saved.selectedDay)??undefined,
+  view:["schedule","staff","settings"].includes(saved.view)?saved.view:"schedule",
+ };
+}
 function el(tag,cls,value){const n=document.createElement(tag);if(cls)n.className=cls;if(value!=null)n.textContent=String(value);return n}
 function button(label,fn,cls=""){const n=el("button",cls,label);n.type="button";n.addEventListener("click",fn);return n}
 function message(value="",error=false){$("message").textContent=value;$("message").hidden=!value;$("message").className=error?"error":""}
@@ -54,12 +76,12 @@ async function loadWeek(nextKey=key,nextWeek=weekStart,nextDay=selectedDay){
  draft=copy(current()?.shifts||[]);dirty=false;settingsDirty=false;settings=null;
  $("login").hidden=true;$("workspace").hidden=false;$("nav-settings").hidden=!(o.can_configure??!o.can_edit);$("details").hidden=!!w?.shift_manager_view;
  $("period").value=weekStart;$("period-label").textContent=weekStart.slice(8,10)+"."+weekStart.slice(5,7)+" – "+addDays(weekStart,6).slice(8,10)+"."+addDays(weekStart,6).slice(5,7)+"."+addDays(weekStart,6).slice(2,4);$("period").title=dateFmt(weekStart)+" – "+dateFmt(addDays(weekStart,6),{day:"numeric",month:"long",year:"numeric"});
- renderAll();
+ renderAll();rememberView();
 }
 function navigateWeek(value){if(busy||!value||!allowed()){$("period").value=weekStart;return}const m=monday(value);run(async()=>{try{await loadWeek(key,m,m);await refreshView()}catch(e){$("period").value=weekStart;throw e}})}
 function savedDayReady(r,d){const state=r?.days.find(x=>x.date===d);return state?.saved===true&&state.has_warnings===false&&!(r.key===key&&(staleSavedState||(dirty&&d===selectedDay)))}
 function renderRestaurants(){const list=$("restaurants");list.replaceChildren();const q=$("search").value.trim().toLocaleLowerCase("ru");for(const r of overview?.restaurants||[]){if(!r.name.toLocaleLowerCase("ru").includes(q))continue;const weekSaved=Array.from({length:7},(_,i)=>addDays(weekStart,i)).every(d=>savedDayReady(r,d));const row=el("div","restaurant "+r.status+(weekSaved?" week-saved":"")+(r.key===key?" selected":""));const b=button("",()=>{if(busy||r.key===key||!allowed())return;run(async()=>{await loadWeek(r.key);await refreshView()})},"restaurant-select");const status=el("span","restaurant-status");status.append(el("span","",weekSaved?"Неделя сохранена":r.key===key&&staleSavedState?"Статус не обновлён":r.status==="ready"?"В работе":statusLabels[r.status]||"Не создано"),el("span","restaurant-progress",(r.saved_days||0)+"/7"));b.append(el("span","restaurant-name",r.name),status);b.setAttribute("aria-pressed",String(r.key===key));row.append(b);if(r.warning_count&&r.saved_days){const w=button(String(r.warning_count),()=>showReport(r),"warning-count");w.setAttribute("aria-label","Замечания: "+r.name);row.append(w)}list.append(row)}if(!list.childElementCount)list.append(el("p","empty","Нет ресторанов"))}
-function renderDays(){const root=$("days");root.replaceChildren();const rest=overview?.restaurants.find(r=>r.key===key);for(let i=0;i<7;i++){const d=addDays(weekStart,i),state=rest?.days.find(x=>x.date===d);const plan=workspace?.days.find(x=>x.date===d)?.plan;const b=button(dateFmt(d),()=>{if(busy||d===selectedDay||!allowed())return;selectedDay=d;draft=copy(current()?.shifts||[]);dirty=false;renderAll()},"day"+(savedDayReady(rest,d)?" ready":state?.saved&&state.has_warnings?" attention":"")+(d===selectedDay?" selected":""));if(plan!=null)b.append(el("small","","План: "+money(plan)));b.setAttribute("aria-pressed",String(d===selectedDay));root.append(b)}}
+function renderDays(){const root=$("days");root.replaceChildren();const rest=overview?.restaurants.find(r=>r.key===key);for(let i=0;i<7;i++){const d=addDays(weekStart,i),state=rest?.days.find(x=>x.date===d);const plan=workspace?.days.find(x=>x.date===d)?.plan;const b=button(dateFmt(d),()=>{if(busy||d===selectedDay||!allowed())return;selectedDay=d;draft=copy(current()?.shifts||[]);dirty=false;renderAll();rememberView()},"day"+(savedDayReady(rest,d)?" ready":state?.saved&&state.has_warnings?" attention":"")+(d===selectedDay?" selected":""));if(plan!=null)b.append(el("small","","План: "+money(plan)));b.setAttribute("aria-pressed",String(d===selectedDay));root.append(b)}}
 function gaps(role,d){const minimum=role.minimum_present||0;if(d.has_transfers||!minimum||d.open==null)return[];const intervals=[];for(const s of draft.filter(s=>s.role_id===role.id)){let a=s.start;for(const [x,y] of s.breaks||[]){if(a<x)intervals.push([a,x]);a=y}if(a<s.end)intervals.push([a,s.end])}const edges=[...new Set([d.open,d.close,...intervals.flat().filter(x=>x>d.open&&x<d.close)])].sort((a,b)=>a-b);const result=[];for(let i=0;i<edges.length-1;i++){const a=edges[i],b=edges[i+1],n=minimum-intervals.filter(([x,y])=>x<=a&&a<y).length;if(n>0){const prev=result.at(-1);if(prev&&prev.end===a&&prev.n===n)prev.end=b;else result.push({start:a,end:b,n})}}return result}
 function renderGrid(){syncPublish();const root=$("grid"),d=current();root.replaceChildren();$("forecast").replaceChildren();$("forecast-scroll").hidden=true;if(!d){root.append(el("div","empty","Выберите ресторан"));return}if(d.open==null||d.close==null){const notice=el("div","empty","Без часов работы на этот день нельзя добавить смену.");notice.append(el("p","","Проверьте часы в Админ-панели → Рестораны."));root.append(notice);return}if(d.hours_conflict)root.append(el("p","attention","Часы в справочнике не покрывают сохранённые смены. День доступен только для просмотра до исправления часов ресторана."));if(d.hours_source==="directory")root.append(el("p","quiet","Часы работы взяты из Админ-панели → Рестораны"));const first=Math.floor(d.open/60)*60,last=Math.ceil(d.close/60)*60,hours=(last-first)/60;const grid=el("div","schedule-grid");grid.style.setProperty("--hours",hours);root.append(grid);
  const cell=(cls,value)=>{const n=el("div","cell "+cls,value);grid.append(n);return n};
@@ -96,7 +118,7 @@ $("publish").onclick=()=>{syncPublish();if($("publish").disabled)return;const d=
 $("add").onclick=()=>openShift();$("save").onclick=()=>run(async()=>{if(!canEdit())return;const d=current();let result;try{result=await api("day/save",{restaurant_key:key,date:d.date,revision:d.revision,shifts:draft,visible_before:d.has_transfers?d.shifts.map(s=>s.employee_id):undefined})}catch(e){staleSavedState=true;renderAll();throw e}d.revision=result.revision;d.shifts=copy(result.shifts);draft=copy(result.shifts);dirty=false;try{await loadWeek();showReport(null,true)}catch(e){staleSavedState=true;renderAll();message("День сохранён. Не удалось обновить расчёт: "+e.message,true)}});
 $("details").onclick=()=>showReport();$("previous").onclick=()=>navigateWeek(addDays(weekStart,-7));$("next").onclick=()=>navigateWeek(addDays(weekStart,7));$("period").onchange=()=>navigateWeek($("period").value);$("search").oninput=renderRestaurants;$("period").addEventListener("click",()=>{try{$("period").showPicker?.()}catch{}});
 for(const b of document.querySelectorAll("[data-close]"))b.onclick=()=>$(b.dataset.close).close();
-function setView(name){view=name;for(const n of ["schedule","staff","settings"]){$(n+"-view").hidden=n!==name;$("nav-"+n).classList.toggle("active",n===name)}}
+function setView(name){view=name;for(const n of ["schedule","staff","settings"]){$(n+"-view").hidden=n!==name;$("nav-"+n).classList.toggle("active",n===name)}rememberView()}
 async function refreshView(){if(view==="settings"){if(!(overview.can_configure??!overview.can_edit)){setView("schedule");return}await loadSettings()}else if(view==="staff")renderStaff()}
 for(const n of ["schedule","staff","settings"]){$("nav-"+n).onclick=()=>{if(busy||(view===n&&(n!=="settings"||settings))||!allowed())return;dirty=false;settingsDirty=false;draft=copy(current()?.shifts||[]);setView(n);if(n==="settings")run(loadSettings);else renderAll()}}
 async function loadSettings(){const root=$("settings-content");settings=null;root.replaceChildren(el("p","quiet","Загружаем настройки…"));try{settings=await api("settings",key&&workspace?.can_edit?{restaurant_key:key}:{});renderSettings()}catch(error){root.replaceChildren(button("Повторить загрузку",()=>run(loadSettings),"quiet"));throw error}}
@@ -104,6 +126,11 @@ function renderSettings(){const root=$("settings-content");root.replaceChildren(
  if(!settings.restaurant)return;const restaurant=el("form","settings-card");restaurant.append(el("h2","",overview.restaurants.find(r=>r.key===key)?.name||"Ресторан"));const label=el("label","","Недельный норматив ФОТ, %"),percent=el("input");percent.type="number";percent.min=0;percent.max=100;percent.step=.01;percent.value=settings.restaurant.fot_percent??"";label.append(percent);restaurant.append(label);restaurant.append(el("p","quiet","Режим работы берётся из Админ-панели → Рестораны."));const b=el("button","primary","Сохранить ресторан");b.type="submit";restaurant.append(b);restaurant.oninput=()=>{settingsDirty=true;restaurant.dataset.dirty="true"};restaurant.onsubmit=e=>{e.preventDefault();if(company.dataset.dirty==="true"&&!window.confirm("Несохранённые общие нормативы будут потеряны. Продолжить?"))return;run(async()=>{await api("settings/restaurant/save",{restaurant_key:key,revision:settings.restaurant.revision,fot_percent:percent.value===""?null:percent.value});await loadWeek();await loadSettings();message("Настройки ресторана сохранены")})};root.append(restaurant)}
 $("login-form").onsubmit=async e=>{e.preventDefault();if(portal)return;const form=e.currentTarget,submit=form.querySelector("button");if(submit.disabled)return;submit.disabled=true;$("login-error").textContent="";try{const data=Object.fromEntries(new FormData(form));const result=await request("/api/auth/login",data,false);if(!result.token)throw Error("Ошибка авторизации");token=result.token;sessionStorage.setItem("wokker_schedule_session",token);form.reset();await loadWeek();setView("schedule")}catch(err){if(token){try{await request("/api/auth/logout",{})}catch{}resetSession()}$("login-error").textContent=err.message==="invalid_credentials"?"Неверный логин или пароль":err.message}finally{submit.disabled=false;setBusy(false)}};
 $("logout").onclick=()=>{if(!allowed()||busy)return;run(async()=>{await request(portal?"/api/portal/logout":"/api/auth/logout",{});if(portal)location.replace(portalHome);else resetSession()})};window.addEventListener("beforeunload",e=>{if(dirty||settingsDirty){e.preventDefault();e.returnValue=""}});
-if(portal){$("workspace").hidden=false;run(async()=>{await loadWeek();setView("schedule")})}
+if(portal){$("workspace").hidden=false;run(async()=>{
+ const saved=restoredView();
+ await loadWeek(saved.key,saved.week,saved.day);
+ const savedView=saved.view==="settings"&&!overview.can_configure?"schedule":saved.view;
+ setView(savedView??"schedule");await refreshView();
+})}
 else if(token){run(async()=>{try{await loadWeek();setView("schedule")}catch(e){resetSession();throw e}})}else $("login").hidden=false;
 if(portal)window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});

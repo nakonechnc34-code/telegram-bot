@@ -21,6 +21,7 @@ _ALIASES = frozenset({"/portal-pilot/sales", "/portal-pilot/schedule", "/portal-
 _COOKIE = "__Host-wokker_open"
 _TICKET_TTL = 20
 _SALES_LEASE_COOKIE = "__Host-wokker_sales_workspace"
+_SCHEDULE_LEASE_COOKIE = "__Host-wokker_schedule_workspace"
 # The continuation cannot authorize anything beyond the existing live portal session.
 # Its browser deadline must not expire earlier than that session just because Sales opened.
 _SALES_LEASE_TTL = _COOKIE_MAX_AGE
@@ -87,6 +88,37 @@ def _valid_sales_lease(request):
     deadline, _, digest = lease.split(".")
     return (0 < int(deadline) - int(time.time()) <= _SALES_LEASE_TTL and
             hmac.compare_digest(digest, _sales_lease_mac(secret, key, lease.rsplit(".", 1)[0])))
+
+
+def _set_schedule_lease(response, value, *, age):
+    response.set_cookie(_SCHEDULE_LEASE_COOKIE, value, max_age=age, httponly=True, secure=True,
+                        samesite="Strict", path="/")
+    response.headers.update(_HEADERS)
+    return response
+
+
+def _schedule_lease_mac(secret, session_key, signed):
+    # Separate signing purpose: a reload grant is never a module launch ticket.
+    return _mac(secret, session_key, "/schedule", "desktop-reload:" + signed)
+
+
+def _issue_schedule_lease(request, response):
+    secret, key = _portal_secret(), _request_db_key(request)
+    if response.status != 200 or not secret or not key or is_mobile_portal_session(request):
+        return response
+    signed = f"{int(time.time()) + _COOKIE_MAX_AGE}.{secrets.token_urlsafe(16)}"
+    lease = f"{signed}.{_schedule_lease_mac(secret, key, signed)}"
+    return _set_schedule_lease(response, lease, age=_COOKIE_MAX_AGE)
+
+
+def _valid_schedule_lease(request):
+    secret, key = _portal_secret(), _request_db_key(request)
+    lease = request.cookies.get(_SCHEDULE_LEASE_COOKIE, "")
+    if not (secret and key and not is_mobile_portal_session(request) and _TICKET.fullmatch(lease)):
+        return False
+    deadline, _, digest = lease.split(".")
+    return (0 < int(deadline) - int(time.time()) <= _COOKIE_MAX_AGE and
+            hmac.compare_digest(digest, _schedule_lease_mac(secret, key, lease.rsplit(".", 1)[0])))
 
 
 def _entry_active():
@@ -169,9 +201,14 @@ async def browser_portal_gate(request, handler):
             return await handler(request)
         return _redirect()
     if (request.method == "POST" and path == "/api/portal/logout"
-            and request.cookies.get(_SALES_LEASE_COOKIE) and is_portal_same_origin(request)):
+            and is_portal_same_origin(request)
+            and any(request.cookies.get(c) for c in (_SALES_LEASE_COOKIE, _SCHEDULE_LEASE_COOKIE))):
         response = await handler(request)
-        return _set_sales_lease(response, "", age=0)
+        if request.cookies.get(_SALES_LEASE_COOKIE):
+            _set_sales_lease(response, "", age=0)
+        if request.cookies.get(_SCHEDULE_LEASE_COOKIE):
+            _set_schedule_lease(response, "", age=0)
+        return response
     if not read or not _entry_active():
         return await handler(request)
     legacy_mobile = path == LEGACY_CONTROL_MOBILE
@@ -182,13 +219,18 @@ async def browser_portal_gate(request, handler):
         return _redirect(PORTAL_ORIGIN + home)
     if path == "/admin" and is_mobile_portal_session(request):
         return await handler(request)
+    launch = _valid_ticket(request) if request.method == "GET" else False
+    schedule_reload = (request.method == "GET" and request.path == "/schedule"
+                       and not request.query_string and not launch and _valid_schedule_lease(request))
     if (request.method == "GET" and (request.path in DESTINATIONS or request.path == LEGACY_CONTROL_MOBILE)
-            and not request.query_string and _valid_ticket(request) and await _module_allowed(request, request.path)):
+            and not request.query_string and (launch or schedule_reload) and await _module_allowed(request, request.path)):
         if request.path == "/sales":
             response = _issue_sales_lease(request, _redirect(SALES_WORKSPACE))
         else:
             request["portal_module_launch"] = True
             response = await handler(request)
+            if launch and request.path == "/schedule":
+                _issue_schedule_lease(request, response)
     else:
         response = _redirect(home)
     if request.cookies.get(_COOKIE):

@@ -23,6 +23,26 @@ PATH = "/api/portal/mobile/ios-news/subscription"
 _MAX_JSON = 4096
 _ROUTES = web.RouteTableDef()
 _ALPHABET = re.compile(r"[A-Za-z0-9_-]+")
+_PILOT_LOGIN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+
+
+class PilotDeviceAlreadyBound(Exception):
+    pass
+
+
+def _pilot_login():
+    value = os.getenv("WOKKER_IOS_NEWS_PILOT_LOGIN", "").strip().lower()
+    return value if _PILOT_LOGIN.fullmatch(value) else None
+
+
+def _matches_pilot(user):
+    allowed = _pilot_login()
+    actual = (user or {}).get("login")
+    return bool(allowed and isinstance(actual, str) and actual.lower() == allowed)
+
+
+def public_key_for(user):
+    return public_key() if _matches_pilot(user) else None
 
 
 def _key(value, size):
@@ -43,7 +63,7 @@ def _point(value):
 
 
 def public_key():
-    if os.getenv("WOKKER_IOS_NEWS_ENROLLMENT") != "1":
+    if os.getenv("WOKKER_IOS_NEWS_ENROLLMENT") != "1" or _pilot_login() is None:
         return None
     value = os.getenv("WOKKER_IOS_NEWS_PUBLIC_KEY", "")
     try:
@@ -96,7 +116,7 @@ def sync_save(session_key, endpoint=None, keys=None):
             return False
         uid = hit["user_id"]
         cur.execute(
-            "SELECT is_fired, position, is_super_admin FROM public.users WHERE user_id = %s FOR UPDATE",
+            "SELECT is_fired, position, is_super_admin, login FROM public.users WHERE user_id = %s FOR UPDATE",
             (uid,),
         )
         account = cur.fetchone()
@@ -104,7 +124,13 @@ def sync_save(session_key, endpoint=None, keys=None):
             return False
         if endpoint is not None:
             role = role_for(account.get("position"), account.get("is_super_admin") is True)
-            if not _staff_account(account) or action_scope(role, ENTRY_ACTION["staff"]) == Scope.NONE:
+            if (not _matches_pilot(account) or not _staff_account(account)
+                    or action_scope(role, ENTRY_ACTION["staff"]) == Scope.NONE):
+                return False
+            # users.login is case-sensitive UNIQUE; normal sign-in is not.
+            # Ambiguous historic twins must never share the pilot permission.
+            cur.execute("SELECT user_id FROM public.users WHERE lower(login) = %s LIMIT 2", (_pilot_login(),))
+            if [r["user_id"] for r in cur.fetchall()] != [uid]:
                 return False
         cur.execute(
             "SELECT 1 FROM public.web_sessions WHERE token = %s AND user_id = %s "
@@ -117,6 +143,16 @@ def sync_save(session_key, endpoint=None, keys=None):
             cur.execute("DELETE FROM wokker_ios_news.subscriptions WHERE session_key = %s",
                         (session_key,))
         else:
+            # Account lock serializes all enrollment attempts for the selected login.
+            # Do not silently move consent or replace a different registered device.
+            cur.execute(
+                "SELECT 1 FROM wokker_ios_news.subscriptions s "
+                "JOIN public.web_sessions w ON w.token=s.session_key "
+                "WHERE w.user_id=%s AND w.token<>%s LIMIT 1",
+                (uid, session_key),
+            )
+            if cur.fetchone():
+                raise PilotDeviceAlreadyBound()
             cur.execute(
                 "INSERT INTO wokker_ios_news.subscriptions(session_key, endpoint, p256dh, auth) "
                 "VALUES (%s, %s, %s, %s) ON CONFLICT(session_key) DO UPDATE SET "
@@ -155,7 +191,7 @@ async def subscription(request):
         return _json({"error": "unavailable"}, status=404)
     try:
         accepted = await _run(sync_save, session_key, endpoint, keys)
-    except errors.UniqueViolation:
+    except (errors.UniqueViolation, PilotDeviceAlreadyBound):
         return _json({"error": "subscription_conflict"}, status=409)
     except DatabaseError:
         return _json({"error": "unavailable"}, status=503)

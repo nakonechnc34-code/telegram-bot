@@ -41,7 +41,7 @@ def run(sql, args=None, *, literal_file=False, role=None):
 def schema():
     run("""
     CREATE TABLE public.users(user_id bigint PRIMARY KEY,position text,is_fired boolean DEFAULT false,
-      is_super_admin boolean DEFAULT false);
+      is_super_admin boolean DEFAULT false, login text UNIQUE);
     CREATE TABLE public.web_sessions(
         token TEXT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
         last_used_at timestamptz NOT NULL DEFAULT now());
@@ -322,7 +322,8 @@ def test_http_subscription_to_real_admin_publication_and_provider_stub(monkeypat
     run("""
     ALTER TABLE public.news ADD COLUMN IF NOT EXISTS author_id bigint,
       ADD COLUMN IF NOT EXISTS level text, ADD COLUMN IF NOT EXISTS publish_at timestamptz;
-    INSERT INTO public.users(user_id,position) VALUES (10,'Сотрудник'),(20,'Тайный гость'),(30,'Сотрудник');
+    INSERT INTO public.users(user_id,position,login) VALUES
+        (10,'Сотрудник','phone01'),(20,'Тайный гость','guest01'),(30,'Сотрудник','phone02');
     INSERT INTO public.web_sessions(token,user_id) VALUES (%s,10),(%s,20),(%s,30);
     """,tuple(keys))
 
@@ -363,8 +364,11 @@ def test_http_subscription_to_real_admin_publication_and_provider_stub(monkeypat
                          "Cookie":f"{portal.PORTAL_COOKIE_NAME}={cookie}"}
                 return (await client.post(enrollment.PATH,headers=headers,json=data)).status
 
+            monkeypatch.setenv("WOKKER_IOS_NEWS_PILOT_LOGIN", "phone01")
             assert await register(employee_cookie,"10") == 204
             assert await register(guest_cookie,"20") == 401
+            assert await register(disposable,"30") == 401
+            monkeypatch.setenv("WOKKER_IOS_NEWS_PILOT_LOGIN", "phone02")
             assert await register(disposable,"30") == 204
             monkeypatch.setenv("WOKKER_IOS_NEWS_ENROLLMENT", "0")
             assert await register(disposable,"30",action="unsubscribe") == 204

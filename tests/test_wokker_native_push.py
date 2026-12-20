@@ -104,10 +104,10 @@ def test_open_enrollment_requires_active_android_session_and_explicit_consent(mo
     now = int(time.time())
     secret = bytes.fromhex("bb" * 32)
     accounts = {
-        11: {"user_id": 11, "login": "test11", "position": "Повар", "is_fired": False},
-        12: {"user_id": 12, "login": "test12", "position": "Управляющий смены", "is_fired": False},
-        13: {"user_id": 13, "login": "test13", "position": "Повар", "is_fired": True},
-        14: {"user_id": 14, "login": "test14", "position": "Тайный гость", "is_fired": False},
+        11: {"user_id": 11, "login": "tst11", "position": "Повар", "is_fired": False},
+        12: {"user_id": 12, "login": "tst12", "position": "Управляющий смены", "is_fired": False},
+        13: {"user_id": 13, "login": "tst13", "position": "Повар", "is_fired": True},
+        14: {"user_id": 14, "login": "tst14", "position": "Тайный гость", "is_fired": False},
     }
     tokens = {uid: issue(now) for uid in accounts}
     keys = {uid: session_key(token, secret, now) for uid, token in tokens.items()}
@@ -163,6 +163,9 @@ def test_open_enrollment_requires_active_android_session_and_explicit_consent(mo
             assert (await client.delete(path, headers=headers(11))).status == 200
             assert (await client.get(path, headers=headers(11))).status == 403
             assert (await client.get(path, headers=headers(12))).status == 200
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_ALL_STAFF", "0")
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_LOGINS", "tst11")
+            assert (await client.get(path, headers=headers(12))).status == 403
             del sessions[keys[12]]
             assert (await client.get(path, headers=headers(12))).status == 401
             monkeypatch.setenv("WOKKER_ANDROID_PUSH_ENROLL_ALL", "0")

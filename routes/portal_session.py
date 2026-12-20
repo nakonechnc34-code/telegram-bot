@@ -19,6 +19,7 @@ from db import _run, get_conn
 from middleware.rate_limit import get_client_ip
 from routes.auth import _sync_get_user_by_login
 from utils import employee_first_login as first
+from utils.ios_news_pilot_origin import configured_host, same_origin
 from utils.auth_helpers import (
     _sync_delete_session,
     _sync_get_session_user,
@@ -32,8 +33,8 @@ from utils.security import (
 )
 
 
-PORTAL_HOST = "wokkeruser.ru"
-PORTAL_ORIGIN = f"https://{PORTAL_HOST}"
+PORTAL_HOST = configured_host(os.environ)
+PORTAL_ORIGIN = f"https://{PORTAL_HOST}" if PORTAL_HOST else ""
 PORTAL_COOKIE_NAME = "__Host-wokker_portal"
 _COOKIE_MAX_AGE = SESSION_TTL_DAYS * 86400
 _SECRET_RE = re.compile(r"[0-9a-fA-F]{64}")
@@ -51,16 +52,12 @@ def _staff_account(user):
 
 
 def is_portal_host(request):
-    return request.host.lower() == PORTAL_HOST
+    return bool(PORTAL_HOST and request.host.lower() == PORTAL_HOST)
 
 
 def is_portal_same_origin(request):
     """For browser mutations, never trust forwarded host or subdomain Origins."""
-    return (
-        is_portal_host(request)
-        and request.headers.getall("Origin", []) == [PORTAL_ORIGIN]
-        and request.headers.getall("Sec-Fetch-Site", []) in ([], ["same-origin"])
-    )
+    return same_origin(request, PORTAL_HOST)
 
 
 def _portal_secret():

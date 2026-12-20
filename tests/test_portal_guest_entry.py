@@ -78,7 +78,7 @@ def test_guest_from_main_login_can_only_use_own_control(entry, monkeypatch):
             assert response.status == 403 and not sessions
             guest["permissions"] = {"control_access": True}
             response = await client.post(entry, headers=headers, json=credentials)
-            assert response.status == 200 and await response.json() == {"ok": True, "control_guest": path}
+            assert response.status == 200 and await response.json() == {"ok": True, "control_guest": True}
             assert response.cookies[portal.PORTAL_COOKIE_NAME]["max-age"] == "0"
             cookie = response.cookies[control.SESSION_COOKIE_NAMES["mobile"]]
             assert cookie["secure"] and cookie["httponly"] and cookie["path"] == "/api/control"
@@ -86,6 +86,9 @@ def test_guest_from_main_login_can_only_use_own_control(entry, monkeypatch):
             assert hashlib.sha256(raw.encode()).hexdigest() in sessions and raw not in sessions
             with_cookie = dict(headers, Cookie=f"{control.SESSION_COOKIE_NAMES['mobile']}={raw}")
             assert (await client.get("/api/portal/session", headers=with_cookie)).status == 401
+            home = await client.get("/api/control/guest/home", headers=with_cookie)
+            assert home.status == 200 and await home.json() == {"workdesk_role": "secret_guest"}
+            assert (await client.get("/api/control/guest/home", headers=headers)).status == 401
             response = await client.get(path, headers=with_cookie)
             assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
             document = await response.text()
@@ -101,8 +104,9 @@ def test_guest_from_main_login_can_only_use_own_control(entry, monkeypatch):
             assert (await client.get(path, headers=with_cookie, allow_redirects=False)).status == 303
             assert (await client.post("/api/control/me", headers=bearer)).status == 403
             guest["is_fired"] = False
-            response = await client.post("/api/control/logout", headers=bearer)
+            response = await client.post("/api/control/guest/logout", headers=with_cookie)
             assert response.status == 200 and not sessions
+            assert (await client.get("/api/control/guest/home", headers=with_cookie)).status == 401
             assert (await client.get(path, headers=with_cookie, allow_redirects=False)).status == 303
 
     asyncio.run(scenario())

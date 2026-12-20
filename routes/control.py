@@ -21,6 +21,7 @@ from utils.auth_helpers import _is_tu, _sync_get_tu_rests, _is_hr_or_super, oper
 routes = web.RouteTableDef()
 NO_STORE = {"Cache-Control": "no-store"}
 SESSION_COOKIE_PATH = "/api/control"
+GUEST_WORKSPACE_PATH = "/api/control/guest/workspace"
 SESSION_COOKIE_NAMES = {"desktop": "wokker_control_resume_desktop", "mobile": "wokker_control_resume_mobile"}
 
 
@@ -212,6 +213,59 @@ async def control_user(request, *, session_digest=None):
     ):
         return None
     return user
+
+async def issue_portal_guest_session(request, user):
+    """Use only the existing mobile Control session, never a staff portal session."""
+    if not is_mystery_guest(user) or not control_allowed(user):
+        return None
+    token = secrets.token_urlsafe(48)
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction():
+            current = await conn.fetchrow("SELECT * FROM users WHERE user_id=$1 FOR UPDATE", user["user_id"])
+            if (not current or not is_mystery_guest(current) or not control_allowed(dict(current))
+                    or current["password_hash"] != user.get("password_hash")
+                    or current["login"] != user.get("login")):
+                return None
+            await conn.execute(
+                "INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'mobile')",
+                hashlib.sha256(token.encode()).hexdigest(), user["user_id"],
+            )
+    return token
+
+
+async def portal_guest_document_allowed(request):
+    from routes.portal_pilot import primary_enabled
+    if not primary_enabled(request) or request.query_string:
+        return False
+    token = request.cookies.get(SESSION_COOKIE_NAMES["mobile"], "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{64}", token):
+        return False
+    digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+    async with db.get_pool(request.app).acquire() as conn:
+        row = await conn.fetchrow("""SELECT u.* FROM control_sessions s
+            JOIN users u ON u.user_id=s.user_id WHERE s.token_hash=$1
+            AND s.client_kind='mobile' AND s.expires_at>NOW()""", digest)
+    return bool(row and is_mystery_guest(row) and control_allowed(dict(row)))
+
+
+@routes.get("/api/control/guest/home", allow_head=False)
+async def portal_guest_home(request):
+    if not await portal_guest_document_allowed(request):
+        return web.json_response({"error": "unauthorized"}, status=401, headers=NO_STORE)
+    return web.json_response({"workdesk_role": "secret_guest"}, headers=NO_STORE)
+
+
+@routes.post("/api/control/guest/logout")
+async def portal_guest_logout(request):
+    from routes.portal_session import is_portal_same_origin
+    if not is_portal_same_origin(request):
+        return web.json_response({"error": "forbidden"}, status=403, headers=NO_STORE)
+    if await portal_guest_document_allowed(request):
+        digest = hashlib.sha256(request.cookies[SESSION_COOKIE_NAMES["mobile"]].encode("ascii")).hexdigest()
+        async with db.get_pool(request.app).acquire() as conn:
+            await conn.execute("DELETE FROM control_sessions WHERE token_hash=$1", digest)
+    return clear_resume_cookie(web.json_response({"ok": True}, headers=NO_STORE), "mobile")
+
 
 @routes.post("/api/control/login")
 @routes.post("/api/control/mobile/login")

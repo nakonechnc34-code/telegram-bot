@@ -74,7 +74,9 @@ from routes.sales import routes as sales_routes, IIKO_CHECK_HISTORY, close_iiko_
 from routes.sales_rating_products import init_catalogue
 from utils import iiko_rating_worker, iiko_sales, iiko_sales_check_history, iiko_sales_worker, sales_telegram_schedule, telegram_group_reminders
 from routes import telegram_group_reminders as telegram_reminder_routes
-from routes.control import routes as control_routes, schedule_worker
+from routes.control import (
+    GUEST_WORKSPACE_PATH, portal_guest_document_allowed, routes as control_routes, schedule_worker,
+)
 from routes.control_email import routes as control_email_routes, email_worker
 from routes.schedule import routes as schedule_routes
 from routes.procurement import routes as procurement_routes
@@ -326,7 +328,7 @@ async def security_headers_middleware(request, handler):
         csp += " worker-src 'self';"
     if request.path == SALES_WORKSPACE and response.status == 200:
         response.headers["Referrer-Policy"] = "same-origin"
-    if request.path in ("/control/mobile", "/control/mobile/"):
+    if request.path in ("/control/mobile", "/control/mobile/", GUEST_WORKSPACE_PATH):
         # Authenticated evidence is rendered from same-document object URLs.
         csp = csp.replace("img-src 'self' data:", "img-src 'self' data: blob:")
     if request.path in ("/control/operational", "/orders", "/orders/", "/portal-pilot/orders"):
@@ -773,6 +775,19 @@ async def handle_control_mobile_page(request):
     response.headers["Cache-Control"] = "no-store"
     return response
 
+async def handle_control_guest_workspace(request):
+    if not await portal_guest_document_allowed(request):
+        return web.Response(status=303, headers={"Location": "/", "Cache-Control": "no-store"})
+    response = await handle_control_mobile_page(request)
+    if response.status != 200:
+        return response
+    response.body = response.body.replace(b"<body>", b"<body data-control-guest-entry>", 1).replace(
+        b"control-mobile-v3.js?v=wokker-control-journal-3",
+        b"control-mobile-v3.js?v=wokker-control-guest-entry-1", 1,
+    )
+    return response
+
+
 async def handle_control_mobile_v3_css(request):
     return await _send_static_file("control-mobile-v3.css", "text/css")
 
@@ -781,6 +796,7 @@ async def handle_control_mobile_v3_js(request):
     response.headers["Cache-Control"] = "no-store"
     return response
 
+app.router.add_get(GUEST_WORKSPACE_PATH, handle_control_guest_workspace, allow_head=False)
 app.router.add_get("/control/mobile", handle_control_mobile_page)
 app.router.add_get("/control/mobile/", handle_control_mobile_page)
 app.router.add_get("/control-mobile-v3.css", handle_control_mobile_v3_css)

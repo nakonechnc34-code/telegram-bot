@@ -424,6 +424,29 @@ async function loadStaffCards(current, showTeam) {
 function draw(user, current) {
   const grants = user.connected_modules || {}, staff = grants.staff === "/employer";
   clearWorkspace();
+  if (user.workdesk_role === "secret_guest") {
+    node("sections").append(link("control", "/api/control/guest/workspace", "tile"));
+    const exit = document.createElement("button");
+    exit.type = "button";
+    exit.className = "secondary";
+    exit.textContent = "Выйти";
+    exit.addEventListener("click", async () => {
+      exit.disabled = true;
+      try {
+        if (!(await request("/api/control/guest/logout", {})).ok) throw new Error();
+        showLogin();
+      } catch {
+        exit.disabled = false;
+        exit.textContent = "Не удалось выйти. Повторить";
+      }
+    });
+    node("dock").append(exit);
+    updateEmpty();
+    entry.hidden = true;
+    status.textContent = "";
+    workspace.hidden = false;
+    return;
+  }
   const closed = new Set();
   if (staff && user.workdesk_role !== "secret_guest") {
     closed.add("standards");
@@ -475,10 +498,13 @@ function draw(user, current) {
   workspace.hidden = false;
   liveCards(current,user);
 }
-async function load() {
+async function load(guestOnly = false) {
   const current = ++revision;
   try {
-    const response = await request("/api/portal/mobile/workspace");
+    let response = await request(guestOnly ? "/api/control/guest/home" : "/api/portal/mobile/workspace");
+    if (current !== revision) return;
+    if (!guestOnly && response.status === 401) response = await request("/api/control/guest/home");
+    if (guestOnly && !response.ok) return;
     if (current !== revision) return;
     if (response.status === 401) return showLogin();
     if (!response.ok) throw new Error();
@@ -522,7 +548,7 @@ function boot(){
   if (raw) {
     try {
       const current = JSON.parse(raw);
-      if (current === null) return showLogin();
+      if (current === null) { showLogin(); void load(true); return; }
       if (typeof current?.workdesk_role === "string" && current.connected_modules &&
           typeof current.connected_modules === "object" && !Array.isArray(current.connected_modules)) {
         return draw(current, ++revision);

@@ -1298,3 +1298,43 @@ test('Mobile CONTROL employee starts their own audit from the overview without a
  expect(requests.filter(k=>k==='checks/self-start')).toHaveLength(1);
  expect(requests).not.toContain('checks/assign');
 });
+
+for (const mobile of [false, true]) {
+  test(`guest sees only one Control tile on the ${mobile ? 'mobile' : 'desktop'} portal before opening checks`, async ({page}) => {
+    const fs = require('node:fs/promises');
+    const path = require('node:path');
+    const entry = mobile ? '/mobile' : '/';
+    const filename = mobile ? 'portal-mobile.html' : 'portal-pilot.html';
+    const doc = await fs.readFile(path.join(__dirname, '../../frontend', filename), 'utf8');
+    const guestHome = '/api/control/guest/home';
+    const checks = '/api/control/guest/workspace';
+    let signedIn = false;
+    await page.setViewportSize(mobile ? {width: 390, height: 844} : {width: 1440, height: 960});
+    await page.route(url => url.pathname === entry, route => route.fulfill({
+      contentType: 'text/html; charset=utf-8',
+      body: doc.replace('name="wokker-mobile-boot" content=""', 'name="wokker-mobile-boot" content="null"'),
+    }));
+    await page.route(url => /^\/api\/portal\/(mobile\/)?workspace$/.test(url.pathname),
+      route => route.fulfill({status: 401, json: {error: 'unauthorized'}}));
+    await page.route(url => /^\/api\/portal\/(mobile\/)?login$/.test(url.pathname), route => {
+      signedIn = true;
+      return route.fulfill({json: {ok: true, control_guest: true}});
+    });
+    await page.route(url => url.pathname === guestHome, route => signedIn
+      ? route.fulfill({json: {workdesk_role: 'secret_guest'}})
+      : route.fulfill({status: 401, json: {error: 'unauthorized'}}));
+    await page.route(url => url.pathname === checks, route => route.fulfill({body: 'CONTROL · Проверки'}));
+    await page.goto(entry);
+    await page.locator('#username').fill('gst01');
+    await page.locator('#password').fill('guest fixture test only');
+    await page.locator('#login button[type="submit"], #submit').first().click();
+    const tile = page.locator('#sections').getByRole('link', {name: 'Wokker Control', exact: true});
+    await expect(tile).toBeVisible();
+    await expect(page.locator('#sections').getByRole('link')).toHaveCount(1);
+    expect(new URL(page.url()).pathname).toBe(entry);
+    await page.reload();
+    await expect(tile).toBeVisible();
+    await tile.click();
+    await expect(page).toHaveURL(new RegExp(checks + '$'));
+  });
+}

@@ -167,7 +167,19 @@ async def handle_portal_login(request):
     if not user or not await _run(verify_password, data["password"], stored_hash):
         return _json({"error": "invalid_credentials"}, status=401)
     if not _staff_account(user):
-        return _json({"error": "forbidden"}, status=403)
+        from routes.control import issue_portal_guest_session, set_resume_cookie
+        from routes.portal_pilot import primary_enabled
+        if not primary_enabled(request):
+            return _json({"error": "forbidden"}, status=403)
+        token = await issue_portal_guest_session(request, user)
+        if not token:
+            return _json({"error": "forbidden"}, status=403)
+        previous_key = _request_db_key(request)
+        if previous_key:
+            await _run(_sync_delete_session, previous_key)
+        _reset_rate_limit(ip)
+        response = _set_cookie(_json({"ok": True, "control_guest": True}), "", 0)
+        return set_resume_cookie(response, "mobile", token)
     _reset_rate_limit(ip)
     previous_key = _request_db_key(request)
     if mobile or is_mobile_portal_session(request):

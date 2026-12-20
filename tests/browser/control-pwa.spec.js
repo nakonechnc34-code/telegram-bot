@@ -166,7 +166,7 @@ test.describe("Wokker iPhone role scoping and mobile-only titles",()=>{
    ["manager",{staff:"/employer",orders:"/orders",schedule:"/schedule",academy:"/academy"},false,["Sales","Заказы","Расписание","Библиотека стандартов","Моя команда","Табель","Академия"]],
    ["employee",{staff:"/employer"},false,["Библиотека стандартов"]],
    ["other",{},true,["Control"]],
-   ["secret_guest",{},false,[]],
+   ["secret_guest",{},false,["Wokker Control"]],
  ];
  for (const [role,grants,allowControl,tiles] of roleCases) {
    test("preserves authorized modules and portal destinations for "+role,async ({page})=>{
@@ -176,14 +176,18 @@ test.describe("Wokker iPhone role scoping and mobile-only titles",()=>{
      await expect(page.locator("#sections .tile")).toHaveCount(tiles.length);
      expect(await page.locator("#sections .tile").evaluateAll(cards=>cards.map(card=>card.querySelector('b').textContent))).toEqual(tiles);
      await expect(page.locator("a[href='/admin'],a[href='/employer']")).toHaveCount(0);
-     await expect(page.locator("#dock a")).toHaveCount(grants.staff?3:1);
+     await expect(page.locator("#dock a")).toHaveCount(role==="secret_guest"?0:grants.staff?3:1);
      await expect(page.locator("#workspace .top a")).toHaveCount(0);
      if (role==="manager"){
        await expect(page.getByRole("button",{name:/^Sales/})).toBeDisabled();
        await expect(page.getByRole("button",{name:/^Табель/})).toBeDisabled();
        await expect(page.getByRole("link",{name:"Заказы",exact:true})).toHaveAttribute("href","/orders");
      }
-     if (role==="secret_guest") await expect(page.locator("#empty")).toBeVisible();
+     if (role==="secret_guest") {
+       await expect(page.locator("#empty")).toBeHidden();
+       await expect(page.getByRole("link",{name:"Wokker Control",exact:true})).toHaveAttribute("href","/api/control/guest/workspace");
+       await expect(page.getByRole("button",{name:"Выйти",exact:true})).toBeVisible();
+     }
    });
  }
  for (const position of ["Повар холодного цеха","Повар горячего цеха"]){

@@ -222,7 +222,9 @@ test('no home request for disabled manager Sales or guest team and ordinary chec
   await page.unrouteAll({behavior:'wait'});
   const guest=await liveHome(page,'secret_guest');
   await page.goto('/mobile');
-  await expect(page.getByText('Проверка тайного гостя')).toBeVisible();
+  await expect(page.getByRole('link',{name:'Wokker Control',exact:true}))
+    .toHaveAttribute('href','/api/control/guest/workspace');
+  await expect(page.locator('#sections .tile')).toHaveCount(1);
   await expect(page.locator('a[data-module=team]')).toHaveCount(0);
   expect(guest.paths.some(p=>/sales|team|orders|registry/.test(p))).toBe(false);
 });

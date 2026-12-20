@@ -637,3 +637,64 @@ def test_reopened_restaurant_reads_admin_hours_without_legacy_hours(database):
     assert settings.read(4,"b")["restaurant"]["hours"] == []
     with pytest.raises(store.ScheduleForbidden):
         settings.save_restaurant(2,"b",1,"19.00")
+
+
+def test_staff_schedule_notice_rechecks_current_personal_publication(database, monkeypatch):
+    """Use the same isolated database and policy as the real mobile-week read."""
+    from psycopg2.extras import RealDictCursor
+    from routes import mobile_week, wokker_work_notifications as work
+    from utils.wokker_notification_contract import restaurant_ref
+
+    day = date(2026, 12, 20)
+    monkeypatch.setattr(mobile_week, "_today", lambda: day)
+    monkeypatch.setattr(work, "get_conn", database)
+    monkeypatch.setattr(work, "home_access", lambda _: {"directory": True})
+    monkeypatch.setenv("WOKKER_SCHEDULE_PUBLICATION_START", "2026-12-01")
+    monkeypatch.setenv("WOKKER_NOTIFICATION_OUTBOX_SCHEDULE", "1")
+    monkeypatch.setenv("WOKKER_WORK_PUSH_STAFF_DELIVERY", "1")
+
+    def change(statement, args=()):
+        with database() as conn, conn.cursor() as cur:
+            cur.execute(statement, args)
+
+    change("""ALTER TABLE users ADD COLUMN login text DEFAULT 'emp01',
+                   ADD COLUMN office_employee boolean DEFAULT FALSE;
+              CREATE TABLE web_sessions(token text PRIMARY KEY, user_id bigint, last_used_at timestamptz);
+              CREATE TABLE wokker_native_push_devices(session_key text,work_consent bool,
+                      expires_at timestamptz,installed integer);
+              CREATE TABLE wokker_notification_outbox(id bigint,kind text,occurrence text,
+                      restaurant_key text, created_at timestamptz NOT NULL DEFAULT now());
+              CREATE TABLE wokker_notification_deliveries(outbox_id bigint,user_id bigint,
+                      expires_at timestamptz,state text,lease_until timestamptz);
+              INSERT INTO web_sessions VALUES ('wk-fixture',10,now());
+              INSERT INTO wokker_native_push_devices VALUES ('wk-fixture',true,now()+interval '1 hour',14);
+              INSERT INTO wokker_notification_deliveries VALUES (19,10,now()+interval '1 hour','accepted',NULL);
+              INSERT INTO schedule_days(restaurant_key,work_date,revision,shifts) VALUES ('a',%s,3,'[]');
+              INSERT INTO wokker_notification_outbox (id,kind,occurrence,restaurant_key) VALUES (19,'schedule.published',%s,'a');
+              INSERT INTO schedule_day_publications(restaurant_key,work_date,revision,shifts) VALUES
+                 ('a',%s,1,'[{"employee_id":10,"role_id":2,"start":500,"end":600}]'),
+                 ('a',%s,2,'[{"employee_id":5,"role_id":2,"start":100,"end":200},
+                             {"employee_id":10,"role_id":1,"start":200,"end":300},
+                             {"employee_id":10,"role_id":2,"start":600,"end":780}]')""",
+           (day, f"pub:{restaurant_ref('a')}:{day}:2", day, day))
+
+    assert work.read_staff_delivery("wk-fixture", 10) == {"notice": "19"}
+    assert work.read_staff_delivery("wk-fixture", 10, 19) == {
+        "notice": "19", "target": "personal_schedule", "day": day.isoformat(), "shifts": [[600, 780]]}
+    for block, undo in (
+        ("UPDATE users SET restaurant_key='b' WHERE user_id=10", "UPDATE users SET restaurant_key='a' WHERE user_id=10"),
+        ("UPDATE users SET position='Бухгалтер' WHERE user_id=10", "UPDATE users SET position='Холодный цех' WHERE user_id=10"),
+        ("UPDATE users SET office_employee=true WHERE user_id=10", "UPDATE users SET office_employee=false WHERE user_id=10"),
+        ("INSERT INTO control_guest_identity_history VALUES (10,'Test','abc01')", "DELETE FROM control_guest_identity_history"),
+        ("UPDATE positions SET is_archived=true WHERE id=2", "UPDATE positions SET is_archived=false WHERE id=2"),
+        ("UPDATE wokker_native_push_devices SET work_consent=false", "UPDATE wokker_native_push_devices SET work_consent=true"),
+    ):
+        change(block)
+        assert work.read_staff_delivery("wk-fixture", 10, 19) is None
+        change(undo)
+    change("""INSERT INTO schedule_day_publications(restaurant_key,work_date,revision,shifts)
+              VALUES ('a',%s,3,'[{"employee_id":5,"role_id":2,"start":600,"end":780}]')""", (day,))
+    assert work.read_staff_delivery("wk-fixture", 10, 19) is None
+    with database() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM users WHERE user_id=10")
+        assert mobile_week.read_published_day_notice(cur, cur.fetchone(), "wk-fixture", day, 3) is None

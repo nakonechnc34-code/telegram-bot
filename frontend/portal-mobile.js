@@ -498,12 +498,13 @@ function draw(user, current) {
   workspace.hidden = false;
   liveCards(current,user);
 }
-async function load() {
+async function load(guestOnly = false) {
   const current = ++revision;
   try {
-    let response = await request("/api/portal/mobile/workspace");
+    let response = await request(guestOnly ? "/api/control/guest/home" : "/api/portal/mobile/workspace");
     if (current !== revision) return;
-    if (response.status === 401) response = await request("/api/control/guest/home");
+    if (!guestOnly && response.status === 401) response = await request("/api/control/guest/home");
+    if (guestOnly && !response.ok) return;
     if (current !== revision) return;
     if (response.status === 401) return showLogin();
     if (!response.ok) throw new Error();
@@ -547,7 +548,7 @@ function boot(){
   if (raw) {
     try {
       const current = JSON.parse(raw);
-      if (current === null) { void load(); return; }
+      if (current === null) { showLogin(); void load(true); return; }
       if (typeof current?.workdesk_role === "string" && current.connected_modules &&
           typeof current.connected_modules === "object" && !Array.isArray(current.connected_modules)) {
         return draw(current, ++revision);

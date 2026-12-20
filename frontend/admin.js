@@ -272,6 +272,8 @@ function dismissDesktopReview() {
 }
 
 function closeModal() {
+    const onboardingPassword=$('first-login-new-password');
+    if(onboardingPassword)onboardingPassword.textContent='';
     workspaceFormBaseline=null;
     workspaceFormRevision++;
     const overlayEl = $('modal-overlay'); if (overlayEl) overlayEl.classList.remove('show');
@@ -942,11 +944,13 @@ function employeeAssignmentError(error) {
 async function openAddUser() {
     if (!hasPerm('users_create')) return;
     const token=getToken(), revision=workspaceFormRevision;
-    let restaurants, positions, citizens;
+    let restaurants, positions, citizens, firstLoginEnabled=false;
     try {
-        const [r,p,c] = await Promise.all([
-            api('/api/admin/restaurants', {}), api('/api/admin/positions', {}), api('/api/admin/citizenships', {})
+        const [r,p,c,first] = await Promise.all([
+            api('/api/admin/restaurants', {}), api('/api/admin/positions', {}), api('/api/admin/citizenships', {}),
+            api('/api/admin/user/first-login-mode', {}).catch(()=>null)
         ]);
+        firstLoginEnabled=first?.enabled===true;
         restaurants=(r.restaurants||[]).filter(r=>r.force_status!=='closed'&&String(r.key||'').trim().toLowerCase()!=='office'&&String(r.name||'').trim().toLocaleLowerCase('ru')!=='офис');
         positions=(p.positions||[]).filter(x=>!x.is_archived);
         citizens=c.citizenships||[];
@@ -985,7 +989,8 @@ async function openAddUser() {
             <section class="user-create-section user-create-access" aria-labelledby="user-create-access">
                 <div><h4 id="user-create-access"><span aria-hidden="true">03</span> Вход в систему</h4>
                 <p class="form-hint">Права к платформам настраиваются отдельно.</p></div>
-                <div class="form-group"><label for="user-password">Пароль <span class="user-create-required" aria-hidden="true">*</span></label><input class="form-input" id="user-password" type="password" autocomplete="new-password" required aria-describedby="user-password-error"><small id="user-password-error" class="user-create-field-error" hidden>Задайте пароль сотрудника</small></div>
+                ${firstLoginEnabled ? '<label class="form-hint" id="user-first-login-row"><input id="user-first-login" type="checkbox" checked> Временный пароль и обязательная смена при первом входе</label>' : ''}
+                <div class="form-group" id="user-password-group"><label for="user-password">Пароль <span class="user-create-required" aria-hidden="true">*</span></label><input class="form-input" id="user-password" type="password" autocomplete="new-password" required aria-describedby="user-password-error"><small id="user-password-error" class="user-create-field-error" hidden>Задайте пароль сотрудника</small></div>
                 <p id="user-guest-info" class="user-create-notice" hidden>Тайный гость получит доступ только к WOKKER CONTROL. Административные права не выдаются.</p>
             </section>
             <p class="user-create-error" id="user-error" role="alert"></p>
@@ -994,8 +999,26 @@ async function openAddUser() {
     $('modal-box').classList.add('user-create-modal');
     const getMobile=bindMobileAssignment('user',restaurants);
     const form=$('user-create-form'), save=$('user-save'), errEl=$('user-error'), fullName=$('user-full-name'), password=$('user-password');
-    const guestInfo = () => { $('user-guest-info').hidden = $('user-position').value.trim().toLocaleLowerCase('ru') !== 'тайный гость'; };
-    $('user-position').addEventListener('change',guestInfo); guestInfo();
+    const firstLogin=$('user-first-login'), ready=$('user-create-ready');
+    const useTemporary=()=>Boolean(firstLogin&&!firstLogin.disabled&&firstLogin.checked);
+    const refreshReady=()=>{ready.hidden=!(fullName.value.trim()&&(useTemporary()||password.value));};
+    const guestInfo=()=>{
+        const guest=$('user-position').value.trim().toLocaleLowerCase('ru')==='тайный гость';
+        $('user-guest-info').hidden=!guest;
+        if(firstLogin){
+            firstLogin.disabled=guest;
+            $('user-first-login-row').hidden=guest;
+        }
+        const temporary=useTemporary();
+        $('user-password-group').hidden=temporary;
+        password.required=!temporary;
+        password.disabled=temporary;
+        if(temporary){password.value='';setFieldError(password,false);}
+        refreshReady();
+    };
+    $('user-position').addEventListener('change',guestInfo);
+    firstLogin?.addEventListener('change',guestInfo);
+    guestInfo();
     $('user-create-cancel').addEventListener('click',closeModal);
     function setFieldError(field, invalid){
         field.setAttribute('aria-invalid',String(invalid));
@@ -1004,23 +1027,22 @@ async function openAddUser() {
     for(const field of [fullName,password])field.addEventListener('input',()=>{
         if(field.value.trim()&&field.getAttribute('aria-invalid')==='true')setFieldError(field,false);
     });
-    const ready=$('user-create-ready');
-    form.addEventListener('input',()=>{ready.hidden=!(fullName.value.trim()&&password.value);});
+    form.addEventListener('input',refreshReady);
     const isCurrent=()=>form.isConnected&&$('modal-overlay').classList.contains('show')&&getToken()===token;
     fullName.focus();
     form.addEventListener('submit',async event=>{
         event.preventDefault();
         if(save.disabled||!isCurrent())return;
         errEl.textContent='';
-        const fn=fullName.value.trim(),pw=password.value;
-        setFieldError(fullName,!fn);setFieldError(password,!pw);
-        if(!fn||!pw){(!fn?fullName:password).focus();return;}
+        const fn=fullName.value.trim(),temporary=useTemporary(),pw=temporary?'':password.value;
+        setFieldError(fullName,!fn);setFieldError(password,!temporary&&!pw);
+        if(!fn||(!temporary&&!pw)){(!fn?fullName:password).focus();return;}
         const reset=beginAdminSave(save, 'Создаю…');
         if(!reset)return;
         form.setAttribute('aria-busy','true');
         try {
-            await api('/api/admin/user/create', {
-                full_name: fn, password: pw, phone: $('user-phone').value.trim(),
+            const result=await api('/api/admin/user/create', {
+                full_name: fn, ...(temporary ? {first_login:true} : {password:pw}), phone: $('user-phone').value.trim(),
                 birth_date: $('user-birth').value.trim(), position: $('user-position').value,
                 restaurant_key: $('user-restaurant').value === OFFICE_ASSIGNMENT ? '' : $('user-restaurant').value,
                 ...($('user-restaurant').value === OFFICE_ASSIGNMENT ? {office_employee: true} : {}),
@@ -1032,7 +1054,20 @@ async function openAddUser() {
             if(token!==getToken())return;
             clearCache();
             toast('Сотрудник создан', 'success');
-            if(isCurrent()) { password.value='';closeModal(); }
+            if(isCurrent()) {
+                password.value='';
+                if(temporary&&typeof result?.first_login?.temporary_password==='string'){
+                    openModal('Данные для первого входа', `
+                        <p>Передайте сотруднику лично. Пароль показан один раз и действует 72 часа.</p>
+                        <p>Логин: <strong id="first-login-new-user"></strong></p>
+                        <p>Временный пароль: <code id="first-login-new-password"></code></p>
+                        <p>Сотрудник создаст свой пароль на <a href="/first-login">странице первого входа</a>.</p>
+                    `, '<button class="btn btn--primary" type="button" id="first-login-done">Готово</button>');
+                    $('first-login-new-user').textContent=result.user?.login||'';
+                    $('first-login-new-password').textContent=result.first_login.temporary_password;
+                    $('first-login-done').addEventListener('click',closeModal);
+                } else closeModal();
+            }
             if($('page-content').dataset.page==='users')loadUsers();
         } catch (e) { if(isCurrent())errEl.textContent='Ошибка: '+employeeAssignmentError(e); }
         finally { form.removeAttribute('aria-busy');reset(); }

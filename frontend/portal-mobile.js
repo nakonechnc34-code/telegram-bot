@@ -520,6 +520,8 @@ node("login").addEventListener("submit", async event => {
     if (response.ok) {
       node("username").value = "";
       await load();
+    } else if (response.status === 409 && (await response.json()).error === "first_login_required") {
+      location.assign("/first-login?mobile=1");
     } else {
       status.textContent = ({400: "Проверьте логин и пароль.", 401: "Неверный логин или пароль.",
         403: "Этот вход доступен сотрудникам.", 429: "Слишком много попыток. Попробуйте позже."})[response.status]

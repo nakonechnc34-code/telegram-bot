@@ -4,6 +4,7 @@ from psycopg2 import sql
 from db import get_conn, _run
 from utils.auth_helpers import get_admin_user, denied, require_perm, _is_tu, _sync_get_tu_rests, _is_hr_or_super, is_operations_position, operations_admin
 from utils.security import hash_password
+from utils import employee_first_login as first
 from routes.medbooks import _can_read_medbooks, compute_medbook_status, _sync_get_medbook_refs
 from utils.common import safe_int, generate_login_for
 
@@ -43,7 +44,13 @@ def validate_user_create_data(body):
     password = body.get("password") or ""
     if not full_name or len(full_name) > 100:
         return None, "invalid_full_name"
-    if not password or len(password) < 6:
+    initial = body.get("first_login", False)
+    if type(initial) is not bool:
+        return None, "invalid_data"
+    if initial:
+        if password or _private_guest_position(body.get("position")):
+            return None, "invalid_first_login"
+    elif not isinstance(password, str) or len(password) < 6:
         return None, "invalid_password"
     office_employee = body.get("office_employee", False)
     if type(office_employee) is not bool:
@@ -71,6 +78,7 @@ def validate_user_create_data(body):
     return {
         "full_name": full_name,
         "password": password,
+        "first_login": initial,
         "personnel_number": (body.get("personnel_number") or "").strip()[:50],
         "phone": (body.get("phone") or "")[:50],
         "birth_date": (body.get("birth_date") or "")[:20],
@@ -196,7 +204,7 @@ async def handle_admin_users(request):
     return web.json_response({"users": users})
 
 
-def _sync_create_user(data, existing_logins, admin_id=None, actor=None):
+def _sync_create_user(data, existing_logins, admin_id=None, actor=None, temporary=None):
     full_name = data["full_name"]
     login = generate_login_for(full_name, existing_logins)
     restaurant_key = data.get("restaurant_key") or ""
@@ -206,7 +214,7 @@ def _sync_create_user(data, existing_logins, admin_id=None, actor=None):
                 cur.execute("SELECT key FROM restaurants WHERE key = %s AND COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'", (restaurant_key,))
                 if not cur.fetchone():
                     return None, "invalid_restaurant"
-    pw_hash = hash_password(data["password"])
+    pw_hash = first.PENDING_PASSWORD if temporary else hash_password(data["password"])
     with get_conn() as conn:
         extra = data.get("additional_restaurant_keys",[])
         # The shared workplace validator reads tuple rows. Keep its locks in the
@@ -232,6 +240,8 @@ def _sync_create_user(data, existing_logins, admin_id=None, actor=None):
                 conn.rollback()
                 return None, f"insert_failed:{str(e)[:100]}"
             new_user = dict(cur.fetchone())
+            if temporary:
+                first.install(cur, new_user["user_id"], login, temporary)
             cur.execute(
                 "INSERT INTO admin_audit (admin_id, action, target_type, target_id, details) VALUES (%s,%s,%s,%s,%s)",
                 (admin_id, "user_create", "user", str(new_user["user_id"]), f"login={login}")
@@ -244,6 +254,20 @@ def _sync_get_all_logins():
         with conn.cursor() as cur:
             cur.execute("SELECT LOWER(login) FROM users WHERE login IS NOT NULL")
             return set(r[0] for r in cur.fetchall())
+
+
+@routes.post('/api/admin/user/first-login-mode')
+async def handle_first_login_mode(request):
+    from routes.portal_session import is_portal_same_origin
+
+    actor, error = await get_admin_user(request)
+    if error:
+        return denied(error)
+    permission_error = require_perm(actor, "users_create")
+    if permission_error:
+        return permission_error
+    return web.json_response({"enabled": first.enabled() and is_portal_same_origin(request)},
+                             headers={"Cache-Control": "no-store"})
 
 
 @routes.post('/api/admin/user/create')
@@ -272,14 +296,28 @@ async def handle_admin_user_create(request):
         rest_key = data.get("restaurant_key") or ""
         if not rest_key or not allowed_rests or rest_key not in allowed_rests:
             return web.json_response({"error": "forbidden_restaurant"}, status=403)
+    temporary = None
+    if data.get("first_login"):
+        from routes.portal_session import is_portal_same_origin
+
+        if not first.enabled() or not is_portal_same_origin(request):
+            return web.json_response({"error": "first_login_unavailable"}, status=403)
+        temporary = first.issue()
     existing_logins = await _run(_sync_get_all_logins)
-    new_user, err_code = await _run(_sync_create_user, data, existing_logins, admin["user_id"],admin)
+    if temporary:
+        new_user, err_code = await _run(_sync_create_user, data, existing_logins,
+                                       admin["user_id"], admin, temporary)
+    else:
+        new_user, err_code = await _run(_sync_create_user, data, existing_logins, admin["user_id"], admin)
     if err_code == "forbidden":
         return denied(403)
     if err_code:
         return web.json_response({"error": err_code}, status=400)
     new_user.pop("password_hash", None)
-    return web.json_response({"ok": True, "user": new_user})
+    answer = {"ok": True, "user": new_user}
+    if temporary:
+        answer["first_login"] = {"temporary_password": temporary, "hours": 72}
+    return web.json_response(answer, headers={"Cache-Control": "no-store"})
 
 
 @routes.post('/api/admin/user/get')

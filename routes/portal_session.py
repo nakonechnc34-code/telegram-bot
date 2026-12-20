@@ -11,12 +11,14 @@ import re
 import secrets
 
 from aiohttp import web
+from psycopg2 import Error as DatabaseError
 from psycopg2.extras import RealDictCursor
 
 from config import SESSION_TTL_DAYS
 from db import _run, get_conn
 from middleware.rate_limit import get_client_ip
 from routes.auth import _sync_get_user_by_login
+from utils import employee_first_login as first
 from utils.auth_helpers import (
     _sync_delete_session,
     _sync_get_session_user,
@@ -164,6 +166,13 @@ async def handle_portal_login(request):
         return _json({"error": "too_many_attempts"}, status=429)
     user = await _run(_sync_get_user_by_login, data["login"])
     stored_hash = (user or {}).get("password_hash") or ""
+    if first.enabled() and stored_hash == first.PENDING_PASSWORD:
+        try:
+            if await _run(first.matches, user, data["password"]):
+                return _json({"error": "first_login_required"}, status=409)
+        except DatabaseError:
+            return _json({"error": "portal_unavailable"}, status=503)
+        return _json({"error": "invalid_credentials"}, status=401)
     if not user or not await _run(verify_password, data["password"], stored_hash):
         return _json({"error": "invalid_credentials"}, status=401)
     if not _staff_account(user):

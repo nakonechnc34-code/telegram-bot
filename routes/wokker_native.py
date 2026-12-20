@@ -172,7 +172,7 @@ async def workspace(request):
         modules.append("personal_week")
         if "schedule" not in home["tiles"]:
             home["tiles"].append("schedule")
-        home["preview_tiles"] = [t for t in home["preview_tiles"] if t != "schedule"]
+        home["preview_tiles"] = [t for t in home.get("preview_tiles", []) if t != "schedule"]
     if team_allowed(account, home):
         modules.append("team")
     if medbooks_capability(account):

@@ -252,7 +252,7 @@ async function loadWorkspace() {
   const user = await response.json();
   if (version !== workspaceVersion) return;
   const role = user.workdesk_role;
-  guestWorkspace = role === "secret_guest";
+  guestWorkspace = atHome && role === "secret_guest";
   const redesigned = atHome && typeof role === "string";
   clearWorkdesk();
   node("welcome").textContent = redesigned ? "Рабочий стол" : user.name ? "Здравствуйте, " + user.name : "Добро пожаловать";
@@ -267,6 +267,13 @@ async function loadWorkspace() {
   const full = ["owner", "hr"].includes(role);
   if (redesigned && guestWorkspace) {
     appendTile(node("sections"), "Wokker Control", "/api/control/guest/workspace");
+    appendTile(node("resources"), "Рестораны", "/api/control/guest/directory", "Адреса и телефоны");
+    node("workdesk-resources").hidden = false;
+    const profile = node("workdesk-profile");
+    node("workdesk-name").textContent = "Профиль";
+    profile.querySelector(".desk-icon").replaceChildren(...iconFor("Кабинет").childNodes);
+    profile.href = "/api/control/guest/profile";
+    profile.hidden = false;
   } else if (redesigned) {
     const maybe = user.connected_modules || {};
     const roleModules = full ? sections.filter(([key]) => !["staff", "admin"].includes(key)).map(([key]) => key)
@@ -331,7 +338,7 @@ async function loadWorkspace() {
   node("entry").hidden = true;
   node("workspace").hidden = false;
   node("workdesk-actions").hidden = false;
-  node("leave").hidden = false;
+  node("leave").hidden = guestWorkspace;
   node("status").textContent = "";
   if (redesigned && role === "manager" && user.connected_modules?.orders === "/orders") {
     node("order-shortcut").href = "/orders";

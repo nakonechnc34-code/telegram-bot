@@ -2,6 +2,7 @@
 if (/\bAndroid\b[^)]*;\s*wv\b/i.test(navigator.userAgent)) document.documentElement.dataset.portalNative = "";
 const $ = id => document.getElementById(id);
 const view = location.pathname.split("/").at(-1);
+const guestPortal = document.body.hasAttribute("data-portal-guest");
 const conf = {
   team: ["Моя команда","Имя или должность","Список сотрудников пока пуст."],
   news: ["Новости Wokker",null,"Опубликованных новостей пока нет."],
@@ -40,9 +41,11 @@ function operation(){
   return {signal:controller.signal,id:++epoch};
 }
 async function query(payload,signal){
-  const r=await fetch("/api/portal/employee/mobile/"+view,{method:"POST",credentials:"same-origin",cache:"no-store",
-    headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),signal});
-  if(r.status===401){location.replace("/mobile");return null;}
+  const r=guestPortal
+    ? await fetch("/api/control/guest/data/"+view,{credentials:"same-origin",cache:"no-store",signal})
+    : await fetch("/api/portal/employee/mobile/"+view,{method:"POST",credentials:"same-origin",cache:"no-store",
+      headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),signal});
+  if(r.status===401){location.replace(guestPortal ? "/" : "/mobile");return null;}
   if(!r.ok)throw Error(r.status===403?"У этой учётной записи нет доступа к разделу.":r.status===404?
     "Запись недоступна или больше не опубликована.":"Не удалось загрузить данные. Попробуйте ещё раз.");
   return r.json();
@@ -217,6 +220,20 @@ function openRestaurant(item){
   if(!dl.children.length&&!actions.children.length)dialogContent.append(el("p","Контактные данные пока не указаны.","notice"));
   if(!dialog.open)dialog.showModal();
 }
+function profileExit(){
+  const leave=el("button",guestPortal ? "Выйти" : "Выйти из Wokker","staff-action");
+  leave.type="button";
+  leave.addEventListener("click",async()=>{
+    leave.disabled=true;
+    try{
+      const r=await fetch(guestPortal ? "/api/control/guest/logout" : "/api/portal/logout",
+        {method:"POST",credentials:"same-origin",cache:"no-store"});
+      if(!r.ok)throw Error();
+      content.replaceChildren();location.replace(guestPortal ? "/" : "/mobile");
+    }catch{report("Не удалось выйти. Попробуйте ещё раз.");leave.disabled=false;}
+  });
+  return leave;
+}
 async function openProfile(){
   const op=operation();
   report("Загружаем…");
@@ -224,8 +241,13 @@ async function openProfile(){
     const data=await query({},op.signal);
     if(!data||op.id!==epoch)return;
     const p=data.profile, hero=el("section",null,"staff-reading staff-profile-hero"), who=el("div"), badge=el("span",initials(p.full_name),"staff-initials");
-    badge.setAttribute("aria-hidden","true");who.append(el("h2",p.full_name||"Сотрудник"),el("p",p.position,"notice"));
+    badge.setAttribute("aria-hidden","true");who.append(el("h2",p.full_name||(guestPortal?"Тайный гость":"Сотрудник")),el("p",p.position,"notice"));
     hero.append(badge,who);
+    if(guestPortal){
+      content.replaceChildren(hero,profileExit());
+      report("");
+      return;
+    }
     const card=el("section",null,"staff-reading"), dl=el("dl",null,"staff-fields");
     field(dl,"Телефон",phone(p.phone));field(dl,"Дата рождения",p.birth_date);
     field(dl,"Место работы",Array.isArray(p.work_restaurants)?p.work_restaurants.join(" · "):p.restaurant);
@@ -237,16 +259,7 @@ async function openProfile(){
       const med=medalInfo(mb.status,items,true);
       if(med){const box=el("section",null,"staff-reading");box.append(med);content.append(box);}
     }
-    const leave=el("button","Выйти из Wokker","staff-action");leave.type="button";
-    leave.addEventListener("click",async()=>{
-      leave.disabled=true;
-      try{
-        const r=await fetch("/api/portal/logout",{method:"POST",credentials:"same-origin",cache:"no-store"});
-        if(!r.ok)throw Error();
-        content.replaceChildren();location.replace("/mobile");
-      }catch{report("Не удалось выйти. Попробуйте ещё раз.");leave.disabled=false;}
-    });
-    content.append(leave);report("");
+    content.append(profileExit());report("");
     void fetch("/api/portal/employee/workdesk",{method:"POST",credentials:"same-origin",cache:"no-store",
       headers:{"Content-Type":"application/json"},body:"{}",signal:op.signal}).then(r=>r.ok?r.json():null).then(data=>{
       if(!data?.personal||op.id!==epoch)return;

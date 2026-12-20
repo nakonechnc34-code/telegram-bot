@@ -1452,8 +1452,8 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
     sign_in('dem01' if real else 'fixture12')
     assert all(n.get('text') not in ('Админ-панель','Личный кабинет','Выйти из Wokker') for n in nodes())
     if real:
-        tap('Рестораны'); lookup('Точка А')
-        assert all(n.get('text') not in ('Точка Б','Точка закрыта','Офис') for n in nodes())
+        tap('Рестораны'); lookup('Точка А'); lookup('Точка Б')
+        assert all(n.get('text') not in ('Точка закрыта', 'Офис') for n in nodes())
         tap('Главная'); lookup('Новости Wokker',scroll_login=True); lookup('Только для точки А',scroll_login=True)
         tap('Профиль'); tap('Главная')
     tap('Sales'); dock('Сводка'); sales_filters('Сегодня')

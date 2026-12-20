@@ -7,6 +7,8 @@ import re
 import ssl
 from urllib.parse import unquote, urlsplit
 
+from asyncpg import PostgresError
+
 from utils.wokker_notification_aiohttp_lifecycle_draft import _GATES, _SOURCES
 from utils.wokker_notification_db_audit import audit_notification_role
 from utils.wokker_notification_news_runtime import _CONTRACT, _OWNER, _ROLE
@@ -51,6 +53,29 @@ def _verified_tls(env):
     return ssl.create_default_context(cadata=ca or None)
 
 
+def _failure_category(error, *, connected):
+    """Fixed labels only: exception text may contain credentials or DB details."""
+    if isinstance(error, PostgresError):
+        state = error.sqlstate
+        if not connected and state in ("28000", "28P01"):
+            return "database login rejected"
+        if connected and state == "42501":
+            return "database audit permission denied"
+        if connected and state in ("42P01", "42703", "42883"):
+            return "database audit schema incompatible"
+        return "database audit query failed" if connected else "database rejected connection"
+    if isinstance(error, TimeoutError):
+        return "database audit timed out" if connected else "database connection timed out"
+    if not connected:
+        if isinstance(error, ssl.SSLCertVerificationError):
+            return "database TLS certificate verification failed"
+        if isinstance(error, ssl.SSLError):
+            return "database TLS handshake failed"
+        if isinstance(error, OSError):
+            return "database network connection failed"
+    return "database audit failed" if connected else "database connection failed"
+
+
 async def _connect(**params):
     import asyncpg
 
@@ -93,8 +118,9 @@ def news_db_preflight_context(*, env=None, connect=_connect):
                 _LOG.info("WOKKER news DB preflight: role verified; nothing sent")
             else:
                 _LOG.warning("WOKKER news DB preflight: role or schema rejected")
-        except Exception:
-            _LOG.warning("WOKKER news DB preflight: connection or audit failed")
+        except Exception as error:
+            _LOG.warning("WOKKER news DB preflight: %s",
+                         _failure_category(error, connected=connection is not None))
         finally:
             if connection is not None:
                 try:

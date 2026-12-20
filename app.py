@@ -18,6 +18,7 @@ from utils.auth_helpers import _sync_get_session_user, _sync_get_user
 from utils.security import hash_password
 from utils.wokker_favicon import with_favicon_source
 from utils.wokker_fcm_preflight import firebase_preflight_context
+from utils.wokker_owner_news_server_test import owner_news_test_context
 from utils.wokker_notification_db_preflight import news_db_preflight_context
 from utils.wokker_notification_startup import notification_startup
 
@@ -678,6 +679,7 @@ app.add_routes(academy_routes)
 init_catalogue(app)
 app[IIKO_CHECK_HISTORY] = iiko_sales_check_history.Job()
 app.cleanup_ctx.append(firebase_preflight_context())
+app.cleanup_ctx.append(owner_news_test_context())
 app.cleanup_ctx.append(news_db_preflight_context())
 app.cleanup_ctx.append(notification_startup())
 app.on_cleanup.append(close_iiko_check_history)

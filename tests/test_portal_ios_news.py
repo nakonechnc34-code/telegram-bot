@@ -73,18 +73,19 @@ def test_http_enrollment_with_postgres(monkeypatch):
     keys = [portal._session_db_key(cookie, secret) for cookie in cookies]
     with connect() as conn, conn.cursor() as c:
         c.execute("""
-            CREATE TABLE public.users (user_id bigint PRIMARY KEY, position text,
+            CREATE TABLE public.users (user_id bigint PRIMARY KEY, login text UNIQUE, position text,
               is_fired boolean DEFAULT false, is_super_admin boolean DEFAULT false);
             CREATE TABLE public.web_sessions (token text PRIMARY KEY, user_id bigint NOT NULL
               REFERENCES public.users(user_id) ON DELETE CASCADE,
               last_used_at timestamptz NOT NULL DEFAULT now());
-            INSERT INTO public.users (user_id, position, is_fired) VALUES
-              (1,'Сотрудник',false),(2,'Сотрудник',false),(3,'Тайный гость',false),
-              (4,'Сотрудник',true),(5,'Сотрудник',false);
+            INSERT INTO public.users (user_id, login, position, is_fired) VALUES
+              (1,'phone01','Сотрудник',false),(2,'phone02','Сотрудник',false),(3,'guest01','Тайный гость',false),
+              (4,'fired01','Сотрудник',true),(5,'expired01','Сотрудник',false);
         """)
         c.execute(sql.read_text())
         for uid, key in enumerate(keys[:5], start=1):
             c.execute("INSERT INTO public.web_sessions(token,user_id) VALUES (%s,%s)", (key, uid))
+        c.execute("INSERT INTO public.web_sessions(token,user_id) VALUES (%s,1)", (keys[5],))
         c.execute("UPDATE public.web_sessions SET last_used_at = now() - interval '1000 days' WHERE user_id=5")
 
     monkeypatch.setattr(news, "get_conn", connect)
@@ -110,15 +111,30 @@ def test_http_enrollment_with_postgres(monkeypatch):
             monkeypatch.delenv("WOKKER_IOS_NEWS_ENROLLMENT", raising=False)
             assert await post(cookies[0], payload) == 404
             monkeypatch.setenv("WOKKER_IOS_NEWS_ENROLLMENT", "1")
+            monkeypatch.delenv("WOKKER_IOS_NEWS_PILOT_LOGIN", raising=False)
+            assert await post(cookies[0], payload) == 404
+            monkeypatch.setenv("WOKKER_IOS_NEWS_PILOT_LOGIN", "Phone01")
             assert await post(cookies[0], payload, "https://elsewhere.test") == 403
             assert await post(None, payload) == 401
             assert await post(cookies[0][2:], payload) == 401
             assert await post(cookies[0], raw=b" " * 4097) == 413
             assert await post(cookies[0], dict(payload, consent=False)) == 400
-            for key in cookies[2:]:
-                assert await post(key, payload) == 401
+            for i, scoped in [(2,"guest01"),(3,"fired01"),(4,"expired01")]:
+                monkeypatch.setenv("WOKKER_IOS_NEWS_PILOT_LOGIN", scoped)
+                assert await post(cookies[i], payload) == 401
+            monkeypatch.setenv("WOKKER_IOS_NEWS_PILOT_LOGIN", "Phone01")
+            assert news.public_key_for({"login":"PHONE01"})
+            assert news.public_key_for({"login":"phone02"}) is None
+            with connect() as conn, conn.cursor() as c:
+                c.execute("INSERT INTO public.users(user_id,login,position) VALUES (9,'PHONE01','Сотрудник')")
+            assert await post(cookies[0], payload) == 401
+            with connect() as conn, conn.cursor() as c:
+                c.execute("DELETE FROM public.users WHERE user_id = 9")
             assert await post(cookies[0], payload) == 204
             assert await post(cookies[0], _body()) == 204
+            assert await post(cookies[5], _body("https://web.push.apple.com/other")) == 409
+            assert await post(cookies[1], payload) == 401
+            monkeypatch.setenv("WOKKER_IOS_NEWS_PILOT_LOGIN", "phone02")
             assert await post(cookies[1], payload) == 409
             assert await post(cookies[1], {"action": "unsubscribe"}) == 204
             with connect() as conn, conn.cursor() as c:

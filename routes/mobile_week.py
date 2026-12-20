@@ -32,6 +32,68 @@ def _today():
     return datetime.now(ZoneInfo("Europe/Moscow")).date()
 
 
+def _locked_week_role(cur, account, session_key):
+    uid, point = account["user_id"], account["restaurant_key"]
+    cur.execute("""SELECT u.position,r.name,r.force_status FROM users u
+                  JOIN restaurants r ON r.key=u.restaurant_key
+                  JOIN web_sessions w ON w.user_id=u.user_id
+                  WHERE u.user_id=%s AND w.token=%s
+                    AND w.last_used_at > NOW() - %s * INTERVAL '1 day'
+                    AND u.login=%s AND u.restaurant_key=%s
+                    AND NOT u.is_fired AND NOT u.is_super_admin AND NOT u.office_employee
+                    AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+                  FOR SHARE OF u, r, w""",
+                (uid, session_key, SESSION_TTL_DAYS, account.get("login"), point))
+    current = cur.fetchone()
+    if (not current or _norm(current["position"]) != _norm(account["position"])
+            or _norm(current["force_status"]) not in ("", "open")
+            or {_norm(point), _norm(current["name"])} & {"", "office", "офис"}):
+        return None
+    # Python normalization also works on databases where lower() is ASCII-only.
+    cur.execute("SELECT id,name FROM positions WHERE NOT is_archived ORDER BY id FOR SHARE")
+    roles = [row["id"] for row in cur.fetchall() if _norm(row["name"]) == _norm(current["position"])]
+    return (current, roles[0]) if len(roles) == 1 else None
+
+
+def read_published_day_notice(cur, account, session_key, day, revision):
+    """Return only the current personal assignment for a published day notice."""
+    start = publication_start()
+    if not start or not candidate(account) or not session_key:
+        return None
+    today = _today()
+    monday = today - timedelta(days=today.weekday())
+    if not max(start, today) <= day <= monday + timedelta(days=13):
+        return None
+    point, uid = account["restaurant_key"], account["user_id"]
+    context = _locked_week_role(cur, account, session_key)
+    if not context:
+        return None
+    _, role_id = context
+    # The publisher locks this row before it inserts a revision. Take our
+    # snapshot in a separate statement after obtaining the shared lock.
+    cur.execute("""SELECT 1 FROM schedule_days
+                   WHERE restaurant_key=%s AND work_date=%s FOR SHARE""", (point, day))
+    if not cur.fetchone():
+        return None
+    cur.execute("""WITH latest AS (
+                      SELECT revision, shifts FROM schedule_day_publications
+                      WHERE restaurant_key=%s AND work_date=%s
+                      ORDER BY revision DESC LIMIT 1
+                   )
+                   SELECT s.item->'start' AS begin_at, s.item->'end' AS end_at
+                   FROM latest CROSS JOIN LATERAL jsonb_array_elements(shifts) AS s(item)
+                   WHERE revision=%s AND s.item->'employee_id'=to_jsonb(%s::bigint)
+                     AND s.item->'role_id'=to_jsonb(%s::integer)""",
+                (point, day, revision, uid, role_id))
+    shifts = []
+    for row in cur.fetchall():
+        begin, end = row["begin_at"], row["end_at"]
+        if not (type(begin) is int and type(end) is int and 0 <= begin < end <= 1440):
+            return None
+        shifts.append([begin, end])
+    return sorted(shifts)[:16] or None
+
+
 def read_week(account, session_key, week):
     """Lock the live identity, assignment and session. No client identity selectors."""
     start = publication_start()
@@ -41,26 +103,10 @@ def read_week(account, session_key, week):
     monday = today - timedelta(days=today.weekday()) + timedelta(weeks=int(week == "next"))
     uid, point = account["user_id"], account["restaurant_key"]
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("""SELECT u.position,r.name,r.force_status FROM users u
-                      JOIN restaurants r ON r.key=u.restaurant_key
-                      JOIN web_sessions w ON w.user_id=u.user_id
-                      WHERE u.user_id=%s AND w.token=%s
-                        AND w.last_used_at > NOW() - %s * INTERVAL '1 day'
-                        AND u.login=%s AND u.restaurant_key=%s
-                        AND NOT u.is_fired AND NOT u.is_super_admin AND NOT u.office_employee
-                        AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
-                      FOR SHARE OF u, r, w""",
-                    (uid, session_key, SESSION_TTL_DAYS, account.get("login"), point))
-        current = cur.fetchone()
-        if (not current or _norm(current["position"]) != _norm(account["position"])
-                or _norm(current["force_status"]) not in ("", "open")
-                or {_norm(point), _norm(current["name"])} & {"", "office", "офис"}):
+        context = _locked_week_role(cur, account, session_key)
+        if not context:
             return None
-        # Python normalization also works on databases where lower() is ASCII-only.
-        cur.execute("SELECT id,name FROM positions WHERE NOT is_archived ORDER BY id FOR SHARE")
-        roles = [row["id"] for row in cur.fetchall() if _norm(row["name"]) == _norm(current["position"])]
-        if len(roles) != 1:
-            return None
+        current, role_id = context
         # Pick the last publication BEFORE matching the employee, so an empty
         # revision cancels the previous shift. Only project the employee's times.
         cur.execute("""WITH latest AS (
@@ -75,7 +121,7 @@ def read_week(account, session_key, week):
                          ON s.item->'employee_id'=to_jsonb(%s::bigint)
                          AND s.item->'role_id'=to_jsonb(%s::integer)
                        ORDER BY work_date,begin_at""",
-                    (point, max(monday, start), monday + timedelta(days=6), uid, roles[0]))
+                    (point, max(monday, start), monday + timedelta(days=6), uid, role_id))
         by_day = {}
         for row in cur.fetchall():
             shifts = by_day.setdefault(row["work_date"], [])

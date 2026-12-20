@@ -470,8 +470,79 @@ function showTeamSchedule() {
   void fillRestaurants();
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden) clearWeek(); });
+function mountIosNewsPush(grant, parent, live) {
+  if (!grant || !window.isSecureContext || !/\biPhone\b/i.test(navigator.userAgent) ||
+      !(navigator.standalone || matchMedia("(display-mode: standalone)").matches) ||
+      !("PushManager" in window) || !("Notification" in window) || !navigator.serviceWorker ||
+      !/^[A-Za-z0-9_-]{87}$/.test(grant.public_key || "")) return;
+  let key;
+  try {
+    key = Uint8Array.from(atob(grant.public_key.replace(/-/g,"+").replace(/_/g,"/") + "="), c => c.charCodeAt(0));
+    if (key.length !== 65 || key[0] !== 4) return;
+  } catch { return; }
+  const panel = weekNode("section", "", "ios-news-settings");
+  const notice = weekNode("p", "");
+  notice.setAttribute("role", "status");
+  const endpoint = "/api/portal/mobile/ios-news/subscription";
+  const active = () => live() && panel.isConnected;
+  let busy = false, registration;
+  function setBusy(value) {
+    busy = value;
+    enable.disabled = value || !registration;
+    disable.disabled = value;
+  }
+  async function save(body, success) {
+    try {
+      if (!active()) return;
+      const response = await request(endpoint, body);
+      if (active()) notice.textContent = response.status === 204 ? success :
+        (response.status === 401 ? "Войди снова, чтобы изменить уведомления." :
+          response.status === 409 ? "Не удалось подключить этот iPhone к аккаунту. Выйди из предыдущего аккаунта и повтори." :
+          "Не удалось сохранить настройку. Попробуй ещё раз.");
+    } catch { if (active()) notice.textContent = "Не удалось сохранить настройку. Проверь подключение."; }
+    finally { if (active()) setBusy(false); }
+  }
+  const enable = weekButton("Включить уведомления о новостях", () => {
+    if (!active() || busy || !registration) return;
+    if (Notification.permission === "denied") {
+      notice.textContent = "Уведомления запрещены. Разреши их в настройках iPhone.";
+      return;
+    }
+    setBusy(true);
+    let pending;
+    try {
+      pending = registration.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: key});
+    } catch (error) { pending = Promise.reject(error); }
+    void Promise.resolve(pending).then(subscription => {
+      if (!active()) return;
+      const {endpoint, keys} = subscription.toJSON();
+      return save({action: "subscribe", consent: true, subscription: {endpoint, keys}},
+        "Подписка на новости сохранена.");
+    }).catch(() => {
+      if (!active()) return;
+      notice.textContent = Notification.permission === "granted" ?
+        "Не удалось включить уведомления. Попробуй ещё раз." : "Без разрешения iPhone уведомления не включены.";
+      setBusy(false);
+    });
+  });
+  const disable = weekButton("Выключить уведомления о новостях", () => {
+    if (!active() || busy) return;
+    setBusy(true);
+    void save({action: "unsubscribe"}, "Подписка на новости удалена.");
+  });
+  panel.append(enable, disable, notice);
+  setBusy(false);
+  parent.append(panel);
+  void navigator.serviceWorker.ready.then(reg => {
+    if (!active() || new URL(reg.scope).href !== new URL("/", location.href).href || !reg.pushManager) return;
+    registration = reg;
+    if (!busy) setBusy(false);
+  }).catch(() => {});
+}
+
 function clearWorkspace() {
   clearWeek();
+  node("ios-news-push").replaceChildren();
   clearTimeout(rollover);
   waiting.length=0;
   for(const abort of previewReads)abort.abort();
@@ -612,6 +683,7 @@ function draw(user, current) {
   entry.hidden = true;
   status.textContent = "";
   workspace.hidden = false;
+  if (staff) mountIosNewsPush(grants.ios_news_push, node("ios-news-push"), () => current === revision);
   liveCards(current,user);
 }
 async function load() {

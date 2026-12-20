@@ -35,3 +35,27 @@ self.addEventListener('fetch', (event) => {
         (await cache.match(request)) || fetch(request)
     ));
 });
+
+// Служебный маркер только для подписок iPhone. Содержимое новости
+// загружается уже после открытия, с обычной проверкой доступа.
+const IOS_NEWS_PUSH_KIND = 'wokker.ios.news.v1';
+
+self.addEventListener('push', (event) => {
+    let payload;
+    try {
+        payload = event.data?.json();
+    } catch {
+        return;
+    }
+    if (payload?.kind !== IOS_NEWS_PUSH_KIND || Object.keys(payload).length !== 1) return;
+    event.waitUntil(self.registration.showNotification('Wokker', {
+        body: 'Новая новость в Wokker.',
+        data: {kind: IOS_NEWS_PUSH_KIND}
+    }));
+});
+
+self.addEventListener('notificationclick', (event) => {
+    if (event.notification.data?.kind !== IOS_NEWS_PUSH_KIND) return;
+    event.notification.close();
+    event.waitUntil(self.clients.openWindow(new URL('/mobile/news', self.location.origin).href));
+});

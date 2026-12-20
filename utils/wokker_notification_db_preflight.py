@@ -1,5 +1,6 @@
 """One-shot Amvera → Supabase news-role audit, default off and never dispatches."""
 import asyncio
+import base64
 import logging
 import os
 import re
@@ -14,6 +15,8 @@ _FLAG = "WOKKER_WORK_NOTIFICATION_DB_VALIDATE_ONLY_ON_STARTUP"
 _DSN = "WOKKER_WORK_NOTIFICATION_DATABASE_URL"
 _DATABASE = "WOKKER_WORK_NOTIFICATION_DATABASE_NAME"
 _CA = "WOKKER_WORK_NOTIFICATION_DB_CA_PEM"
+_CA_B64 = "WOKKER_PUSH_DB_CA_B64"
+_FLAG_SHORT = "WOKKER_PUSH_DB_CHECK"
 _LOG = logging.getLogger(__name__)
 
 
@@ -34,6 +37,20 @@ def _target(dsn, database):
     return dict(host=host, port=5432, user=role, password=password, database=database)
 
 
+def _verified_tls(env):
+    ca = env.get(_CA)
+    encoded = env.get(_CA_B64)
+    if ca and encoded:
+        raise ValueError("Specify only one notification CA source")
+    if encoded:
+        if len(encoded) > 43692:
+            raise ValueError("Invalid CA configuration")
+        ca = base64.b64decode(encoded, validate=True).decode("ascii")
+    if ca and len(ca) > 32768:
+        raise ValueError("Invalid CA configuration")
+    return ssl.create_default_context(cadata=ca or None)
+
+
 async def _connect(**params):
     import asyncpg
 
@@ -47,7 +64,8 @@ def news_db_preflight_context(*, env=None, connect=_connect):
     def enabled():
         inactive = (*_GATES, *_SOURCES.values(), "WOKKER_WORK_NOTIFICATION_RUNTIME_NEWS",
                     "WOKKER_WORK_PUSH_STAFF_DELIVERY")
-        return env.get(_FLAG) == "1" and not any(env.get(k) == "1" for k in inactive)
+        validate = env.get(_FLAG, env.get(_FLAG_SHORT)) == "1"
+        return validate and not any(env.get(k) == "1" for k in inactive)
 
     async def check():
         if not enabled():
@@ -55,10 +73,7 @@ def news_db_preflight_context(*, env=None, connect=_connect):
         try:
             database = env.get(_DATABASE)
             params = _target(env.get(_DSN), database)
-            ca = env.get(_CA)
-            if ca and len(ca) > 32768:
-                raise ValueError("Invalid CA configuration")
-            tls = ssl.create_default_context(cadata=ca or None)
+            tls = _verified_tls(env)
         except Exception:
             _LOG.warning("WOKKER news DB preflight: invalid configuration")
             return

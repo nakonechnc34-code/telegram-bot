@@ -283,3 +283,7 @@ a.tile .sales-preview.pending{background:
   overflow-wrap:anywhere;gap:6px}
 .team-roster-days ul li span{white-space:nowrap}
 .team-roster-days ul li small{display:block}
+
+#ios-news-push:empty, .ios-news-settings p:empty { display: none; }
+.ios-news-settings { display: grid; gap: 8px; margin: 12px 0; }
+.ios-news-settings button { min-height: 44px; }

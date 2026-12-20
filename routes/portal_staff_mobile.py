@@ -204,6 +204,48 @@ def register_mobile_content(app, frontend, can_open):
             status, payload = await _run(_read_content, user, view, ident, offset, preview)
         return _json(payload, status)
 
+    from routes import schedule_roster
+
+    async def team_schedule(request):
+        from routes.portal_pilot import primary_enabled
+        from routes.portal_session import _request_db_key, is_portal_same_origin
+
+        if not primary_enabled(request) or not schedule_roster.enabled():
+            return _json({"error": "not_found"}, 404)
+        if not is_portal_same_origin(request):
+            return _json({"error": "forbidden"}, 403)
+        if not is_mobile_portal_session(request) or not (key := _request_db_key(request)):
+            return _json({"error": "unauthorized"}, 401)
+        user = await allowed_user(request)
+        if user is None:
+            return _json({"error": "unauthorized"}, 401)
+        if not schedule_roster.candidate(user):
+            return _json({"error": "forbidden"}, 403)
+        if (request.content_type != "application/json"
+                or request.headers.getall("Content-Encoding", []) not in ([], ["identity"])
+                or not 0 < (request.content_length or 0) <= 1024):
+            return _json({"error": "invalid_request"}, 400)
+        try:
+            body = await request.json()
+        except (ValueError, RecursionError):
+            return _json({"error": "invalid_request"}, 400)
+        if type(body) is not dict:
+            return _json({"error": "invalid_request"}, 400)
+        if not body:
+            rows = await _run(schedule_roster.restaurants, user, key)
+            if rows is None:
+                return _json({"error": "forbidden"}, 403)
+            return _json({"restaurants": rows})
+        if (set(body) != {"restaurant", "week"} or type(body["restaurant"]) is not str
+                or not 1 <= len(body["restaurant"]) <= 200 or any(ord(char) < 32 or ord(char) == 127 for char in body["restaurant"])
+                or body["week"] not in ("current", "next")):
+            return _json({"error": "invalid_request"}, 400)
+        week = await _run(schedule_roster.week, user, key, body["restaurant"], body["week"])
+        if week is None:
+            return _json({"error": "forbidden"}, 403)
+        return _json(week)
+
+    app.router.add_post(schedule_roster.API_PATH, team_schedule)
     app.router.add_get("/api/control/guest/{guest_view:directory|profile}", guest_document, allow_head=False)
     app.router.add_get("/mobile/{view:team|news|standards|directory|profile}", document)
     app.router.add_get("/portal-staff-mobile.{ext:css|js}", asset)

@@ -75,9 +75,10 @@ form,#sections li{background:white;border:1px solid var(--line);border-radius:16
   .portal-primary main:has(#entry:not([hidden])){padding:80px 0 18px}
   .portal-primary #entry .entry-identity{top:19px}
   .portal-primary #entry{gap:10px}
-  .portal-primary #entry .entry-desktop-title{margin-bottom:13px}
-  .portal-primary #entry .entry-catalog{padding-top:12px}
-  .portal-primary #entry .entry-catalog h2{margin-bottom:10px}
+  .portal-primary #entry .entry-desktop-title{margin-bottom:9px}
+  .portal-primary #entry input{margin-bottom:4px}
+  .portal-primary #entry .entry-catalog{padding-top:8px}
+  .portal-primary #entry .entry-catalog h2{margin-bottom:6px}
   .portal-primary #entry .entry-catalog li span{width:32px;height:32px}
 }
 

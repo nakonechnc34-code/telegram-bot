@@ -81,3 +81,37 @@ def test_real_postgres_no_domain_write_and_fail_closed(monkeypatch):
     assert notice("test-owner",41,ident)
     push.revoke("test-owner")
     assert notice("test-owner",41,ident) is None
+
+
+    # Reuse the same isolated PostgreSQL with another user/news pair, now APK v14.
+    from utils import wokker_owner_news_server_test as server
+    from utils.wokker_fcm_direct_credentials import _SECRET_B64
+
+    new_title = "Published APK v14 server-test fixture"
+    with connection() as db,db.cursor() as cur:
+        cur.execute("INSERT INTO news VALUES(8,%s,'point-b','published')", (new_title,))
+    assert push.register("test-other",42,until,"fake-public-test-other-token",14,True)
+    scope_hash = hashlib.sha256(new_title.encode()).hexdigest()
+    expires = int(time.time())+600
+    flags = {"WOKKER_NATIVE_ANDROID_ENABLED":"1","WOKKER_NATIVE_ANDROID_UPDATE_ENABLED":"1",
+             "WOKKER_ANDROID_PUSH_ENROLL_ALL":"1","WOKKER_NATIVE_ANDROID_ALL_STAFF":"1",
+             "WOKKER_NATIVE_ANDROID_UPDATE_ALL_STAFF":"1",_SECRET_B64:"synthetic"}
+    calls = []
+
+    def make_sender(project, get_token):
+        assert project == "wokker-62b62" and get_token() == "synthetic-oauth"
+        return lambda token,data:calls.append((token, data))
+
+    deps = dict(lookup=lambda scope, **kw:pilot.lookup(scope, connection=connection, **kw),
+                read_notice=lambda *args:pilot.read_notice(*args, connection=connection),
+                make_sender=make_sender, get_token=lambda *_a, **_kw:"synthetic-oauth")
+    check = dict(flags, **{pilot._SERVER_TEST:f"check:dem02:8:{scope_hash}:{expires}"})
+    armed = dict(flags, **{pilot._SERVER_TEST:f"send:dem02:8:{scope_hash}:{expires}"})
+    assert server.run_owner_news_test(env=check, **deps) == "dry_run_ready"
+    assert calls == []
+    assert server.run_owner_news_test(env=armed, **deps) == "provider_accepted_not_delivery_proof"
+    assert server.run_owner_news_test(env=armed, **deps) == "already_claimed_or_quota"
+    assert calls == [("fake-public-test-other-token", {"kind":"work_event"})]
+    with connection() as db,db.cursor() as cur:
+        cur.execute("SELECT id,title,status FROM news WHERE id=8")
+        assert cur.fetchall() == [(8,new_title,"published")]

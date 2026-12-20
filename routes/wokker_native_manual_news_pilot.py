@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 import hashlib
 import os
 import re
+import time
 
 from psycopg2.extras import RealDictCursor
 from config import SESSION_TTL_DAYS
@@ -19,6 +20,11 @@ _REQUIRED = ("WOKKER_NATIVE_ANDROID_ENABLED", "WOKKER_NATIVE_ANDROID_UPDATE_ENAB
              "WOKKER_NATIVE_ANDROID_UPDATE_PUSH_ENABLED", "WOKKER_NATIVE_ANDROID_MANUAL_NEWS_PILOT_ENABLED")
 
 
+_SERVER_TEST = "WOKKER_NATIVE_ANDROID_OWNER_NEWS_TEST"
+_SERVER_PROJECT = "wokker-62b62"
+_SERVER_WINDOW = 900
+
+
 class PilotBlocked(RuntimeError):
     pass
 
@@ -29,6 +35,9 @@ class Scope:
     news_id: int = field(repr=False)
     title_sha256: str = field(repr=False)
     project: str = field(repr=False)
+    installed: int = 9
+    deadline: int = field(default=0, repr=False)
+    mode: str = "legacy"
 
 
 @dataclass(frozen=True)
@@ -44,8 +53,43 @@ def _member(login, raw):
     return len(entries) <= 25 and all(_LOGIN.fullmatch(value) for value in entries) and login in entries
 
 
+def server_test_scope(env=None):
+    """Fixed Android build, one admin, one reviewed news item and a short deadline."""
+    env = os.environ if env is None else env
+    arm = env.get(_SERVER_TEST, "")
+    if not isinstance(arm, str) or len(arm) > 120:
+        return None
+    match = re.fullmatch(r"(check|send):([a-z]{3}[0-9]{2}):([1-9][0-9]{0,18}):([a-f0-9]{64}):([1-9][0-9]{9})", arm)
+    if not match:
+        return None
+    mode, login, raw_id, digest, expires = match.groups()
+    deadline = int(expires)
+    if not 0 < deadline - time.time() <= _SERVER_WINDOW or int(raw_id) > MAX_I64:
+        return None
+    if any(env.get(k) != "1" for k in ("WOKKER_NATIVE_ANDROID_ENABLED",
+           "WOKKER_NATIVE_ANDROID_UPDATE_ENABLED", "WOKKER_ANDROID_PUSH_ENROLL_ALL")):
+        return None
+    if any(env.get(k) == "1" for k in ("WOKKER_NATIVE_ANDROID_UPDATE_PUSH_ENABLED",
+           "WOKKER_NATIVE_ANDROID_MANUAL_NEWS_PILOT_ENABLED", "WOKKER_WORK_PUSH_ENABLED",
+           "WOKKER_WORK_PUSH_STAFF_DELIVERY", "WOKKER_WORK_NOTIFICATION_RUNTIME_NEWS",
+           "WOKKER_NOTIFICATION_OUTBOX_RELEASE", "WOKKER_NOTIFICATION_OUTBOX_SCHEDULE",
+           "WOKKER_NOTIFICATION_OUTBOX_ORDERS", "WOKKER_NOTIFICATION_OUTBOX_NEWS",
+           "WOKKER_NOTIFICATION_OUTBOX_MEDBOOKS")):
+        return None
+    if env.get("WOKKER_NATIVE_ANDROID_ALL_STAFF") != "1" and not _member(
+            login, env.get("WOKKER_NATIVE_ANDROID_PILOT_LOGINS", "")):
+        return None
+    if env.get("WOKKER_NATIVE_ANDROID_UPDATE_ALL_STAFF") != "1" and not _member(
+            login, env.get("WOKKER_NATIVE_ANDROID_UPDATE_LOGINS", "")):
+        return None
+    return Scope(login, int(raw_id), digest, _SERVER_PROJECT, 14, deadline, mode)
+
+
 def scope_from_env(env=None):
     env = os.environ if env is None else env
+    if _SERVER_TEST in env:
+        scope = server_test_scope(env)
+        return scope if scope and scope.mode == "send" else None
     if any(env.get(flag) != "1" for flag in _REQUIRED):
         return None
     # Independent owner-only lane is never combined with normal work-event staging/delivery.
@@ -99,8 +143,8 @@ def _owner_device(cur, scope, *, reserve=False):
     if len(devices) != 1:
         raise PilotBlocked("device_missing_or_ambiguous")
     device = devices[0]
-    if device["work_consent"] is not True or device["installed"] != 9:
-        raise PilotBlocked("requires_explicit_v9_work_consent")
+    if device["work_consent"] is not True or device["installed"] != scope.installed:
+        raise PilotBlocked("requires_explicit_v9_work_consent" if scope.installed == 9 else "requires_explicit_v14_work_consent")
     return account, Device(account["user_id"], device["session_key"], device["token_digest"], device["provider_token"])
 
 

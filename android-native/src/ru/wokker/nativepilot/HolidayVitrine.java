@@ -49,7 +49,15 @@ final class HolidayVitrine {
             main.post(()->{if(v==anchor&&!v.isAttachedToWindow())bind(null,false);});
         }
     };
-    private final View.OnLayoutChangeListener layout=(v,l,t,r,b,ol,ot,or,ob)->placeGifts();
+    private final Runnable placeGiftsLater=this::placeGifts;
+    private final View.OnLayoutChangeListener layout=(v,l,t,r,b,ol,ot,or,ob)->queueGiftPlacement();
+
+    // A child's layout listener runs inside the parent's layout pass. Adding or removing
+    // sibling decorations there can invalidate the platform's child iteration.
+    private void queueGiftPlacement(){
+        main.removeCallbacks(placeGiftsLater);
+        if(applied)main.post(placeGiftsLater);
+    }
 
     HolidayVitrine(Activity host,NativeHttp api){this.host=host;this.api=api;}
     void bind(View view, boolean loginScene){
@@ -61,7 +69,7 @@ final class HolidayVitrine {
         if(anchor==null){invalidate();return;}
         anchor.addOnAttachStateChangeListener(attachListener);
         anchor.addOnLayoutChangeListener(layout);
-        anchor.setOnScrollChangeListener((v,x,y,oldX,oldY)->placeGifts());
+        anchor.setOnScrollChangeListener((v,x,y,oldX,oldY)->queueGiftPlacement());
         anchor.post(tick);
     }
     void pause(){foreground=false;invalidate();}
@@ -180,7 +188,10 @@ final class HolidayVitrine {
         }catch(RuntimeException invalidAsset){clearArt();}
     }
     private void placeGifts(){
-        if(!applied||anchor==null)return;
+        if(!applied||anchor==null||!anchor.isAttachedToWindow())return;
+        if(anchor.isInLayout()||(anchor.getParent() instanceof View&&((View)anchor.getParent()).isInLayout())){
+            queueGiftPlacement();return;
+        }
         if(snow!=null)snow.refresh();
         if(!login){if(homeTree!=null)homeTree.refreshVisibility();return;}
         if(anchor.getScrollY()!=0){removeGifts();return;}
@@ -214,6 +225,7 @@ final class HolidayVitrine {
     }
     private void removeGifts(){if(boxes!=null&&giftFrame!=null)giftFrame.removeView(boxes);boxes=null;giftFrame=null;}
     private void clearArt(){
+        main.removeCallbacks(placeGiftsLater);
         applied=false;removeGifts();
         if(snow!=null){
             snow.stop();

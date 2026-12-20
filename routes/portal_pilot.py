@@ -238,6 +238,11 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
                 extras["control_mobile"] = CONTROL_MOBILE_PORTAL_PATH
         if mobile:
             connected.pop("admin", None)
+            if primary and session_key and "staff" in connected:
+                from routes.portal_ios_news import public_key
+                key = public_key()
+                if key:
+                    connected["ios_news_push"] = {"public_key": key}
             if primary and session_key and "staff" in connected and schedule_roster.candidate(user):
                 connected["team_schedule"] = schedule_roster.API_PATH
         if primary and (mobile or "schedule" not in connected) and await mobile_week.advertised(
@@ -312,6 +317,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
     app.router.add_get("/api/portal/mobile/iphone-vitrine", iphone_vitrine_policy, allow_head=False)
     app.router.add_get("/api/portal/workdesk/events", workdesk_events, allow_head=False)
     register_portal_session_routes(app)
+    from routes.portal_ios_news import register as register_ios_news
+    register_ios_news(app)
     register_pwa_medbooks(app, directory, primary_enabled)
     register_academy(app, directory, module_allowed, upload_dir)
     register_orders(app, directory, orders_allowed)

@@ -353,6 +353,25 @@ async function checkAdminAndLoad() {
             roleEl.className = 'badge-role ' + (ME.is_super_admin ? 'super' : isHR() ? 'hr' : 'regular');
         }
         const adminsNav = $('nav-admins'); if (adminsNav) adminsNav.style.display = ME.is_super_admin ? 'flex' : 'none';
+        $('nav-notification-positions')?.remove();
+        if (PORTAL_ADMIN && ME.is_super_admin === true && adminsNav) {
+            const session = getToken();
+            api('/api/admin/notification-positions/read', {}).then(({data}) => {
+                if (typeof data?.draft !== 'boolean' || session !== getToken() || !adminsNav.isConnected || $('nav-notification-positions')) return;
+                const button = document.createElement('button');
+                button.id = 'nav-notification-positions';
+                button.type = 'button';
+                button.className = 'nav-item';
+                button.dataset.page = 'notificationPositions';
+                button.textContent = 'Уведомления';
+                if ($('page-content').dataset.page === 'notificationPositions') {
+                    button.classList.add('nav-item--active');
+                    button.setAttribute('aria-current','page');
+                }
+                button.addEventListener('click', () => { navigate('notificationPositions'); closeSidebar(); });
+                adminsNav.after(button);
+            }).catch(() => {});
+        }
         $('nav-medbook-grant-diagnostics')?.remove();
         if (PORTAL_ADMIN && ME.is_super_admin === true && adminsNav) {
             const button = document.createElement('button');
@@ -395,10 +414,10 @@ const PAGE_TITLES = {
     news: 'Новости', standards: 'Стандарты', certification: 'Сертификация', faq: 'FAQ',
     restaurants: 'Рестораны', positions: 'Должности', citizenships: 'Гражданства',
     questions: 'Вопросы',
-    admins: 'Администраторы', reports: 'Отчёты', audit: 'История'
+    admins: 'Администраторы', notificationPositions: 'Уведомления по должностям', reports: 'Отчёты', audit: 'История'
 };
 
-const DESKTOP_ADMIN_PAGES = ['users', 'medbooks', 'admins', 'restaurants', 'positions', 'citizenships', 'audit'];
+const DESKTOP_ADMIN_PAGES = ['users', 'medbooks', 'admins', 'notificationPositions', 'restaurants', 'positions', 'citizenships', 'audit'];
 function setupDesktopAdmin() {
     const nav = $('nav');
     const pages = Object.fromEntries([...nav.querySelectorAll('[data-page]')].map(button => [button.dataset.page,button]));
@@ -425,6 +444,7 @@ function setupDesktopAdmin() {
 
 function navigate(page, options) {
     if (!ME || !getToken() || (page === 'admins' && !isSuperAdmin()) || !Object.hasOwn(PAGE_LOADERS, page)) return;
+    if (page === 'notificationPositions' && (!PORTAL_ADMIN || !isSuperAdmin())) return;
     if (PORTAL_ADMIN) {
         if (!DESKTOP_ADMIN_PAGES.includes(page)) return;
         if (desktopPermissionDraft?.isSaving()) return;
@@ -3267,6 +3287,80 @@ async function loadAudit() {
 // ═══════════════════════════════════════════
 // PAGE LOADERS
 // ═══════════════════════════════════════════
+async function loadNotificationPositions() {
+    const content = $('page-content'), session = getToken();
+    const active = () => content.dataset.page === 'notificationPositions' && session === getToken();
+    try {
+        const {data} = await api('/api/admin/notification-positions/read', {});
+        if (!active()) return;
+        function render(doc) {
+            if (typeof doc.draft !== 'boolean') throw new Error('invalid_matrix');
+            const cell = (position, kind) => position + '|' + kind;
+            const saved = new Set(doc.denied.map(d => cell(d.position, d.kind)));
+            content.innerHTML = `<section class="card" aria-label="Получатели уведомлений">
+              <h3>Получатели по должностям</h3>
+              <p>${doc.news_policy_active === true
+                  ? '<strong>Правила новостей действуют на Android.</strong> Остальные столбцы пока черновик. iPhone не подключён.'
+                  : '<strong>Черновик правил.</strong> Сохранение не влияет на действующую рассылку. iPhone пока не подключён.'}</p>
+              <p>Отметка разрешает получать уведомления только в пределах обычных прав на раздел и ресторан и при согласии на устройстве. Сними отметку, чтобы запретить отправку должности.</p>
+              <div class="table-wrap" tabindex="0" role="region" aria-label="Матрица должностей и уведомлений">
+              <table class="t"><caption>Запреты на отправку по должностям</caption>
+              <thead><tr><th scope="col">Должность</th>${doc.kinds.map(k => `<th scope="col"><strong>${esc(k.label)}</strong><br><small>${esc(k.status)}</small></th>`).join('')}</tr></thead>
+              <tbody>${doc.positions.map(p => `<tr><th scope="row">${esc(p.label)}${p.aliases.length ? `<br><small>${esc(p.aliases.join(', '))}</small>` : ''}</th>
+                ${doc.kinds.map(k => p.kinds.includes(k.key)
+                    ? `<td><input type="checkbox" data-position="${esc(p.key)}" data-kind="${esc(k.key)}" aria-label="${esc('Получать: '+p.label+', '+k.label)}" ${!saved.has(cell(p.key,k.key)) ? 'checked' : ''}></td>`
+                    : '<td>Не предусмотрено</td>').join('')}</tr>`).join('')}</tbody></table></div>
+              <p>Тайные гости, аудиторы и неизвестные должности не получают доступ через эту матрицу.</p>
+              <p id="notification-positions-status" role="status" aria-live="polite"></p>
+              <button type="button" class="btn btn--ghost" id="notification-positions-reset">Отменить правки</button>
+              <button type="button" class="btn btn--primary" id="notification-positions-save">${doc.news_policy_active === true ? 'Сохранить правила' : 'Сохранить черновик'}</button>
+            </section>`;
+            const boxes = [...content.querySelectorAll('input[data-position][data-kind]')];
+            const save = $('notification-positions-save'), reset = $('notification-positions-reset');
+            const status = $('notification-positions-status');
+            let pending = false;
+            const dirty = () => boxes.some(b => b.checked === saved.has(cell(b.dataset.position,b.dataset.kind)));
+            const update = () => { save.disabled = pending || !dirty(); reset.disabled = pending || !dirty(); };
+            desktopPermissionDraft = { isSaving: () => pending, isDirty: dirty };
+            boxes.forEach(b => b.addEventListener('change', () => { status.textContent = ''; update(); }));
+            reset.onclick = () => {
+                boxes.forEach(b => { b.checked = !saved.has(cell(b.dataset.position,b.dataset.kind)); });
+                status.textContent = '';
+                update();
+            };
+            save.onclick = async () => {
+                if (pending || !dirty()) return;
+                const end = beginAdminSave(save, 'Сохраняю…');
+                if (!end) return;
+                pending = true;
+                boxes.forEach(b => { b.disabled = true; });
+                update();
+                const denied = boxes.filter(b => !b.checked).map(b => ({position:b.dataset.position,kind:b.dataset.kind}));
+                try {
+                    const {data: updated} = await api('/api/admin/notification-positions/save', {revision:doc.revision,denied});
+                    if (!active()) return;
+                    render(updated);
+                    $('notification-positions-status').textContent = updated.news_policy_active === true
+                        ? 'Сохранено. Правила общесетевых новостей действуют для новых отправок.'
+                        : 'Черновик сохранён. Рассылка не изменена.';
+                } catch (e) {
+                    if (active()) status.textContent = e.message === 'matrix_conflict'
+                        ? 'Другой администратор уже изменил черновик. Обнови раздел перед сохранением.'
+                        : 'Не удалось сохранить черновик. Правки на экране не потеряны.';
+                } finally {
+                    pending = false;
+                    end();
+                    if (save.isConnected) { boxes.forEach(b => { b.disabled = false; }); update(); }
+                }
+            };
+            update();
+        }
+        render(data);
+    } catch (e) {
+        if (active()) content.innerHTML = '<div class="empty">Настройка уведомлений пока недоступна.</div>';
+    }
+}
+
 const PAGE_LOADERS = {
     dashboard: loadDashboard,
     users: loadUsers,
@@ -3280,6 +3374,7 @@ const PAGE_LOADERS = {
     citizenships: loadCitizenships,
     questions: loadQuestions,
     admins: loadAdmins,
+    notificationPositions: loadNotificationPositions,
     reports: loadReports,
     audit: loadAudit,
 };

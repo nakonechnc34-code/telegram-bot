@@ -11,7 +11,9 @@ from asyncpg import PostgresError
 
 from utils.wokker_notification_aiohttp_lifecycle_draft import _GATES, _SOURCES
 from utils.wokker_notification_db_audit import audit_notification_role
-from utils.wokker_notification_news_runtime import _CONTRACT, _OWNER, _ROLE
+from utils.wokker_notification_news_runtime import (
+    _CONTRACT, _OWNER, _POSITION_CONTRACT, _ROLE, position_policy_enabled,
+)
 
 _FLAG = "WOKKER_WORK_NOTIFICATION_DB_VALIDATE_ONLY_ON_STARTUP"
 _DSN = "WOKKER_WORK_NOTIFICATION_DATABASE_URL"
@@ -111,11 +113,17 @@ def news_db_preflight_context(*, env=None, connect=_connect):
                 async with connection.transaction(readonly=True, isolation="read_committed"):
                     grants = await audit_notification_role(
                         connection, expected_role=_ROLE, expected_database=database)
-                    return all(grants.values()) and (
+                    base_ok = all(grants.values()) and (
                         await connection.fetchval(_CONTRACT, _OWNER, timeout=3) is True)
+                    if base_ok and position_policy_enabled(env):
+                        return await connection.fetchval(_POSITION_CONTRACT, _OWNER, timeout=3) is True
+                    return base_ok
             accepted = await asyncio.wait_for(audit(), timeout=7)
             if accepted:
-                _LOG.info("WOKKER news DB preflight: role verified; nothing sent")
+                if position_policy_enabled(env):
+                    _LOG.info("WOKKER news DB preflight: role and position policy verified; nothing sent")
+                else:
+                    _LOG.info("WOKKER news DB preflight: role verified; nothing sent")
             else:
                 _LOG.warning("WOKKER news DB preflight: role or schema rejected")
         except Exception as error:

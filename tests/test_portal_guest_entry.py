@@ -1,0 +1,108 @@
+"""One real portal login with scoped Control session and no staff session."""
+import asyncio
+import hashlib
+from contextlib import asynccontextmanager
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from app import handle_control_guest_workspace
+from routes import control, portal_session as portal
+from utils.security import hash_password
+
+
+@pytest.mark.parametrize("entry", ("/api/portal/login", "/api/portal/mobile/login"))
+def test_guest_from_main_login_can_only_use_own_control(entry, monkeypatch):
+    guest = {
+        "user_id": 41, "login": "gst01", "full_name": "Private Test Person",
+        "password_hash": hash_password("test password"), "position": "Тайный гость",
+        "is_fired": False, "permissions": {"control_access": True},
+    }
+    sessions = {}
+
+    class Connection:
+        def transaction(self):
+            return self.acquire()
+
+        @asynccontextmanager
+        async def acquire(self):
+            yield self
+
+        async def execute(self, query, *args):
+            if query.startswith("INSERT INTO control_sessions"):
+                assert args[1] == guest["user_id"] and "'mobile'" in query
+                sessions[args[0]] = "mobile"
+            elif query.startswith("DELETE FROM control_sessions"):
+                sessions.pop(args[0], None)
+            else:
+                raise AssertionError(query)
+
+        async def fetchrow(self, query, *args):
+            if query.startswith("SELECT * FROM users"):
+                assert args == (guest["user_id"],) and "FOR UPDATE" in query
+                return dict(guest)
+            assert "s.expires_at>NOW()" in query
+            kind = sessions.get(args[0])
+            if not kind or ("s.client_kind=" in query and kind != "mobile"):
+                return None
+            return dict(guest, control_client_kind=kind)
+
+    conn = Connection()
+    monkeypatch.setattr(control.db, "get_pool", lambda _app: conn)
+    monkeypatch.setattr(portal, "_check_rate_limit", lambda _ip: True)
+    monkeypatch.setattr(portal, "_reset_rate_limit", lambda _ip: None)
+    monkeypatch.setattr(portal, "_sync_get_user_by_login", lambda login: guest if login == "gst01" else None)
+    monkeypatch.setattr(portal, "_sync_rotate_portal_session", lambda *_a, **_kw: pytest.fail("guest must not mint staff session"))
+    for name in ("WOKKER_PORTAL_PRIMARY", "WOKKER_PORTAL_PILOT"):
+        monkeypatch.setenv(name, "1")
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+    headers = {"Host": portal.PORTAL_HOST, "Origin": portal.PORTAL_ORIGIN, "Sec-Fetch-Site": "same-origin"}
+    path = control.GUEST_WORKSPACE_PATH
+    credentials = {"login": "gst01", "password": "test password"}
+
+    async def scenario():
+        app = web.Application()
+        portal.register_portal_session_routes(app)
+        app.add_routes(control.routes)
+        app.router.add_get(path, handle_control_guest_workspace, allow_head=False)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(path, headers=headers, allow_redirects=False)
+            assert response.status == 303 and response.headers["Location"] == "/"
+            response = await client.post(entry, headers=dict(headers, Origin="https://other.invalid"), json=credentials)
+            assert response.status == 403 and not sessions
+            response = await client.post(entry, headers=headers, json=dict(credentials, password="wrong"))
+            assert response.status == 401 and not sessions
+            guest["permissions"] = {}
+            response = await client.post(entry, headers=headers, json=credentials)
+            assert response.status == 403 and not sessions
+            guest["permissions"] = {"control_access": True}
+            response = await client.post(entry, headers=headers, json=credentials)
+            assert response.status == 200 and await response.json() == {"ok": True, "control_guest": path}
+            assert response.cookies[portal.PORTAL_COOKIE_NAME]["max-age"] == "0"
+            cookie = response.cookies[control.SESSION_COOKIE_NAMES["mobile"]]
+            assert cookie["secure"] and cookie["httponly"] and cookie["path"] == "/api/control"
+            raw = cookie.value
+            assert hashlib.sha256(raw.encode()).hexdigest() in sessions and raw not in sessions
+            with_cookie = dict(headers, Cookie=f"{control.SESSION_COOKIE_NAMES['mobile']}={raw}")
+            assert (await client.get("/api/portal/session", headers=with_cookie)).status == 401
+            response = await client.get(path, headers=with_cookie)
+            assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+            document = await response.text()
+            assert "data-control-guest-entry" in document and raw not in document
+            assert (await client.get(path + "?next=/admin", headers=with_cookie, allow_redirects=False)).status == 303
+            bearer = dict(with_cookie, Authorization="Bearer " + raw, **{"X-Control-Session": "mobile"})
+            response = await client.post("/api/control/me", headers=bearer)
+            assert response.status == 200
+            profile = await response.json()
+            assert profile["mystery_guest"] and profile["full_name"] == "Тайный гость"
+            assert (await client.post("/api/control/settings", headers=bearer, json={})).status == 403
+            guest["is_fired"] = True
+            assert (await client.get(path, headers=with_cookie, allow_redirects=False)).status == 303
+            assert (await client.post("/api/control/me", headers=bearer)).status == 403
+            guest["is_fired"] = False
+            response = await client.post("/api/control/logout", headers=bearer)
+            assert response.status == 200 and not sessions
+            assert (await client.get(path, headers=with_cookie, allow_redirects=False)).status == 303
+
+    asyncio.run(scenario())

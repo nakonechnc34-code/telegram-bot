@@ -22,7 +22,7 @@ import org.json.JSONObject;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** A static decorative layer, tracked independently of the login/report queues. */
+/** Isolated holiday presentation; does not change authorisation or update policy. */
 final class HolidayVitrine {
     private static final String THEME="wokker-winter-2026-vitrine-v1";
     private final Activity host;
@@ -34,10 +34,14 @@ final class HolidayVitrine {
     private boolean login, foreground, pending, applied;
     private long epoch, activate, expire, refreshAt;
     private Drawable normal;
-    private FrameLayout loginFrame, giftFrame;
+    private FrameLayout loginFrame, giftFrame, snowFrame;
+    private HolidaySnow snow;
+    private Drawable snowBackdrop;
     private View normalSeal, homeHeader;
-    private TextView subtitle;
-    private CharSequence oldSubtitle;
+    private TextView loginHeading, homeGreeting;
+    private CharSequence normalLoginHeading;
+    private LinearLayout homeBody;
+    private HolidayTreeArt homeTree;
     private ImageView fir, boxes;
     private final View.OnAttachStateChangeListener attachListener=new View.OnAttachStateChangeListener(){
         public void onViewAttachedToWindow(View v){tick();}
@@ -126,27 +130,59 @@ final class HolidayVitrine {
             if(login&&content instanceof FrameLayout&&((FrameLayout)content).getChildAt(0) instanceof LinearLayout){
                 FrameLayout frame=(FrameLayout)content;
                 LinearLayout brand=(LinearLayout)frame.getChildAt(0);
-                if(brand.getChildCount()<3||!(brand.getChildAt(2) instanceof TextView))return;
+                View title=brand.findViewById(R.id.vitrine_login_heading);
+                if(brand.getChildCount()<3||!(title instanceof TextView))return;
                 ImageView art=decoration(R.drawable.vitrine_login_fir);
                 if(art==null)return;
+                art.setScaleType(ImageView.ScaleType.CENTER_CROP);
                 FrameLayout.LayoutParams placement=new FrameLayout.LayoutParams(-1,dp(160),Gravity.TOP);
                 frame.addView(art,0,placement);fir=art;loginFrame=frame;
                 normalSeal=brand.getChildAt(0);normalSeal.setVisibility(View.INVISIBLE);
-                subtitle=(TextView)brand.getChildAt(2);oldSubtitle=subtitle.getText();
-                subtitle.setText("С наступающим Новым годом!");
-            }else if(!login&&content instanceof LinearLayout&&((LinearLayout)content).getChildCount()>0){
-                View header=((LinearLayout)content).getChildAt(0);
+                loginHeading=(TextView)title;normalLoginHeading=loginHeading.getText();
+                loginHeading.setText("С наступающим Новым годом!");
+            }else if(!login&&content instanceof LinearLayout){
+                LinearLayout body=(LinearLayout)content;
+                View header=body.findViewById(R.id.vitrine_home_brand);
+                if(header==null||header.getParent()!=body)return;
                 Drawable asset=host.getDrawable(R.drawable.vitrine_home_fir);
                 if(asset==null)return;
-                normal=header.getBackground();homeHeader=header;
+                normal=header.getBackground();homeHeader=header;homeBody=body;
                 header.setBackground(new LayerDrawable(new Drawable[]{asset,new GradientDrawable(
                     GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0xc8ffffff,Color.WHITE})}));
+                homeGreeting=new TextView(host);
+                homeGreeting.setText("С наступающим Новым годом!");
+                homeGreeting.setTextColor(0xff9e2443);
+                homeGreeting.setTextSize(15);
+                homeGreeting.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);
+                LinearLayout.LayoutParams words=new LinearLayout.LayoutParams(-1,-2);
+                words.topMargin=dp(8);body.addView(homeGreeting,body.indexOfChild(header)+1,words);
+                homeTree=new HolidayTreeArt(host);
+                if(homeTree.hasArt()){
+                    LinearLayout.LayoutParams scene=new LinearLayout.LayoutParams(-1,-2);
+                    scene.topMargin=dp(16);body.addView(homeTree,scene);
+                    homeTree.refreshVisibility();
+                }
             }else return;
+            if (anchor.getParent() instanceof FrameLayout) {
+                snowFrame=(FrameLayout)anchor.getParent();
+                snow=new HolidaySnow(host);
+                int afterScroll=snowFrame.indexOfChild(anchor)+1;
+                // Keep the scroll view at its existing child index for tab replacement.
+                // Move its paper backdrop behind the snow; the UI and dock paint above it.
+                snowBackdrop=anchor.getBackground();
+                anchor.setBackground(null);
+                snow.setBackground(snowBackdrop);
+                snow.setTranslationZ(-1f);
+                snowFrame.addView(snow, afterScroll, new FrameLayout.LayoutParams(-1,-1));
+                snow.refresh();
+            }
             applied=true;
         }catch(RuntimeException invalidAsset){clearArt();}
     }
     private void placeGifts(){
         if(!applied||anchor==null)return;
+        if(snow!=null)snow.refresh();
+        if(!login){if(homeTree!=null)homeTree.refreshVisibility();return;}
         if(anchor.getScrollY()!=0){removeGifts();return;}
         boolean keyboard=anchor.getHeight()<anchor.getRootView().getHeight()-dp(155);
         if(!VitrineWindow.gifts(host.getResources().getConfiguration().screenWidthDp,
@@ -163,7 +199,7 @@ final class HolidayVitrine {
         int[] root=new int[2],edge=new int[2];parent.getLocationInWindow(root);last.getLocationInWindow(edge);
         int start=edge[1]-root[1]+last.getHeight()+dp(8),end=anchor.getBottom()-dp(login?16:82);
         if(end-start<dp(74)){removeGifts();return;}
-        int y=start+(end-start-dp(74))/2;
+        int y=Math.min(end-dp(74),start+(end-start-dp(74))/2+dp(8));
         if(boxes==null){
             try{boxes=decoration(login?R.drawable.vitrine_login_gifts:R.drawable.vitrine_home_gifts);}
             catch(RuntimeException fail){return;}
@@ -179,10 +215,20 @@ final class HolidayVitrine {
     private void removeGifts(){if(boxes!=null&&giftFrame!=null)giftFrame.removeView(boxes);boxes=null;giftFrame=null;}
     private void clearArt(){
         applied=false;removeGifts();
+        if(snow!=null){
+            snow.stop();
+            if(snowFrame!=null)snowFrame.removeView(snow);
+            snow.setBackground(null);
+            if(anchor!=null)anchor.setBackground(snowBackdrop);
+        }
+        snow=null;snowFrame=null;snowBackdrop=null;
         if(fir!=null&&loginFrame!=null)loginFrame.removeView(fir);
         if(normalSeal!=null)normalSeal.setVisibility(View.VISIBLE);
-        if(subtitle!=null)subtitle.setText(oldSubtitle);
+        if(loginHeading!=null)loginHeading.setText(normalLoginHeading);
+        if(homeTree!=null){homeTree.stop();if(homeBody!=null)homeBody.removeView(homeTree);}
+        if(homeBody!=null&&homeGreeting!=null)homeBody.removeView(homeGreeting);
         if(homeHeader!=null)homeHeader.setBackground(normal);
-        fir=null;loginFrame=null;normalSeal=null;subtitle=null;homeHeader=null;normal=null;
+        fir=null;loginFrame=null;normalSeal=null;loginHeading=null;normalLoginHeading=null;
+        homeHeader=null;normal=null;homeBody=null;homeGreeting=null;homeTree=null;
     }
 }

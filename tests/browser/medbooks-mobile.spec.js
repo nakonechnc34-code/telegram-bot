@@ -102,8 +102,17 @@ for(const actor of clients) test('Мобильные медкнижки: ' + act
     else await expect(page.getByText("По выбранным условиям ничего не найдено.")).toBeVisible();
     await page.getByRole("button",{name:"Сбросить",exact:true}).click();
     await page.getByRole('button',{name:'Сотрудник 01'}).click();
-    await expect(page.getByText('Врачебный осмотр: Синтетический осмотр')).toBeVisible();
-    await expect(page.getByText('Здесь только даты. Сканы не загружаются и не открываются.')).toBeVisible();
+    await expect(page.locator('#medbooks')).toHaveClass(/medbooks-detail/);
+    await expect(page.getByRole('heading',{name:'Даты прохождения',exact:true})).toBeVisible();
+    if(actor.editable){
+      await expect(page.getByText('Врачебный осмотр: Синтетический осмотр')).toBeVisible();
+      await expect(page.getByText('Здесь только даты. Сканы не загружаются и не открываются.')).toBeVisible();
+    }else{
+      await expect(page.getByRole('heading',{name:'Синтетический осмотр',exact:true})).toBeVisible();
+      await expect(page.locator('.medbook-overall')).toHaveText('Скоро истекает');
+      await expect(page.getByText('Только просмотр',{exact:true})).toBeVisible();
+      await expect(page.getByText('Здесь показываются даты, без сканов.')).toBeVisible();
+    }
     await expect(page.locator('input[type=file]')).toHaveCount(0);
     await expect(page.getByRole('button',{name:'Сохранить дату'})).toHaveCount(actor.editable?1:0);
     await shot('card');
@@ -117,6 +126,9 @@ for(const actor of clients) test('Мобильные медкнижки: ' + act
       expect(requests.at(-1)).toBe('get');
       expect(requests.includes('date')).toBe(false);
     }
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(actor.width);
+    await page.getByRole("button",{name:"К списку"}).click();
+    await expect(page.getByRole("heading",{name:"Сотрудники",exact:true})).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(actor.width);
   } finally {await ctx.close();}
 });
@@ -167,4 +179,27 @@ test('ПК: «Медкнижки» открываются с портала ТУ
   expect(calls).toEqual(['/api/portal/employee/medbooks/list','/api/portal/employee/medbooks/get']);
   await page.getByRole('link',{name:/На главную/}).click();
   await expect(tile).toBeVisible();
+});
+
+test('iPhone: отказ API не показывает чужие данные медкнижек', async ({browser})=>{
+  const ctx=await browser.newContext({viewport:{width:375,height:812},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+  const page=await ctx.newPage();
+  let denied=0;
+  try {
+    await page.route('**/*',async r=>{
+      const url=new URL(r.request().url()), pathname=url.pathname;
+      if(url.origin!==origin) return r.abort();
+      if(pathname===prefix+'list'){denied++;return r.fulfill({status:403,json:{error:'forbidden'}});}
+      const files={'/mobile/medbooks':'portal-medbooks.html','/portal-mobile.css':'portal-mobile.css',
+        '/portal-staff-mobile.css':'portal-staff-mobile.css','/portal-medbooks.css':'portal-medbooks.css',
+        '/portal-medbooks.js':'portal-medbooks.js'};
+      if(!files[pathname])return r.fulfill({status:404});
+      const ext=path.extname(files[pathname]), contentType={'.html':'text/html','.js':'application/javascript','.css':'text/css'}[ext];
+      return r.fulfill({contentType,body:await fs.readFile(path.join(frontend,files[pathname]),'utf8')});
+    });
+    await page.goto(origin+'/mobile/medbooks');
+    await expect(page.getByRole('status')).toHaveText('Нет доступа или запись больше недоступна.');
+    expect(denied).toBe(1);
+    await expect(page.locator('.medbook-person, .medbook-entry, input')).toHaveCount(0);
+  } finally {await ctx.close();}
 });

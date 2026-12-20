@@ -285,3 +285,24 @@ html.desktop-holiday:has(#entry:not([hidden])){background-repeat:no-repeat;min-h
  aspect-ratio:404 / 172;background:url(/portal-desktop-holiday-v1/home-gifts.png) center / contain no-repeat;
 }
 }
+.desk-snow{display:none;pointer-events:none}
+@media(min-width:850px) and (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
+ html.desktop-holiday.desktop-holiday-foreground:has(#entry:not([hidden])) .desk-snow-entry,
+ html.desktop-holiday.desktop-holiday-foreground.workdesk .desk-snow-home{
+   display:block;position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;
+   mask-image:linear-gradient(90deg,#000 6%,#0007 24%,#0007 76%,#000 94%);
+ }
+ html.desktop-holiday.desktop-holiday-foreground body{isolation:isolate}
+ .desk-flake{position:absolute;display:block;left:var(--sx);top:-15px;width:var(--size);height:var(--size);
+  animation:deskGentleSnow var(--duration) linear var(--delay) infinite;pointer-events:none}
+ .desk-flake.desk-dot{border-radius:50%;background:#eef7ff;box-shadow:0 0 0 .85px #6685a5,0 1px 3px #56758e88}
+ .desk-flake svg{width:100%;height:100%;fill:none;stroke:#6488aa;stroke-width:2;stroke-linecap:round;
+  filter:drop-shadow(0 0 .8px #fff)}
+ @keyframes deskGentleSnow{
+  0%{transform:translate(0,0) rotate(-8deg);opacity:0}
+  12%{opacity:.9}
+  52%{transform:translate(calc(var(--drift)*.45),52vh) rotate(0deg);opacity:.84}
+  86%{opacity:.77}
+  100%{transform:translate(var(--drift),calc(100vh + 30px)) rotate(12deg);opacity:0}
+ }
+}

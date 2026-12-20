@@ -12,10 +12,12 @@ async function wire(page,{broken=false}={}){
     enabled:true,version:1,theme:'wokker-winter-2026-vitrine-v1',startsAtMs:start,
     endsAtMs:null,serverNowMs:start-1000,validUntilMs:start+59000
   }}));
+  await page.route('**/portal-vitrine-v1/tree.webp',r=>r.fulfill({path:path.join(frontend,'workdesk-fir-cutout.webp')}));
   await page.route('**/portal-vitrine-v1/*.png',r=>broken?r.abort():
     r.fulfill({path:path.join(frontend,new URL(r.request().url()).pathname.split('/').pop())}));
 }
 test('opened login crosses UTC boundary and loses decoration offline',async({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'});
   await page.clock.install({time:new Date(start-2000)});
   await wire(page);
   await page.goto('/mobile');
@@ -24,6 +26,21 @@ test('opened login crosses UTC boundary and loses decoration offline',async({pag
   await page.clock.runFor(2500);
   await expect(tag(page)).toHaveAttribute('data-vitrine','login');
   await expect(page.getByText('С наступающим Новым годом!')).toBeVisible();
+  const snow=page.locator('#entry .holiday-snow');
+  await expect(snow).toBeHidden();
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await expect(snow).toBeVisible();
+  await expect(snow).toHaveCSS('pointer-events','none');
+  await expect(snow).toHaveCSS('z-index','-1');
+  await expect(snow.locator('i').first()).toHaveCSS('animation-name','wokkerSnow');
+  const submit=page.getByRole('button',{name:'Войти'});
+  await expect(submit).toBeEnabled();
+  expect(await submit.evaluate(button=>{
+    const rect=button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
+  })).toBe(true);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await expect(snow).toBeHidden();
   await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
   await expect(tag(page)).not.toHaveAttribute('data-vitrine','login');
   await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
@@ -52,6 +69,13 @@ test('iPhone home shows the dedicated decoration, staff subpages do not',async({
   await page.clock.runFor(2500);
   await expect(tag(page)).toHaveAttribute('data-vitrine','home');
   await expect(page.locator('#entry')).toBeHidden();
+  await expect(page.locator('.holiday-mobile-scene')).toBeVisible();
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await expect(page.locator('#workspace > .holiday-snow')).toBeVisible();
+  await expect(page.locator('#workspace > .holiday-snow')).toHaveCSS('pointer-events','none');
+  await expect(page.locator('#workspace > .holiday-snow')).toHaveCSS('z-index','-1');
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await expect(page.locator('#workspace > .holiday-snow')).toBeHidden();
   await page.route('**/mobile/profile', r=>r.fulfill({path:path.join(frontend,'portal-staff-mobile.html')}));
   await page.goto('/mobile/profile');
   await expect(tag(page)).not.toHaveAttribute('data-vitrine','home');

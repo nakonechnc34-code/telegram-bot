@@ -51,6 +51,7 @@ final class LoginScreen {
         boolean compact=surface.compact;
 
         TextView heading=label("Вход для сотрудников",15,INK,true);
+        heading.setId(R.id.vitrine_login_heading);
         if(Build.VERSION.SDK_INT>=28)heading.setAccessibilityHeading(true);
         add(form,heading,compact?13:30);
 

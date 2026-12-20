@@ -37,6 +37,29 @@
     if (tempo !== undefined) node.style.setProperty("--tempo", tempo + "s");
     return node;
   }
+  function snow(scene) {
+    const layer = element("span", "desk-snow desk-snow-" + scene);
+    layer.setAttribute("aria-hidden", "true");
+    for (let i=0; i<64; i++) {
+      const flake=element("i", "desk-flake " + (i%6===0 ? "desk-crystal" : "desk-dot"));
+      flake.style.setProperty("--sx", (2+i*41.7%96)+"%");
+      flake.style.setProperty("--size", (i%6===0 ? 12+i%5 : 4+i*7%6/1.6)+"px");
+      flake.style.setProperty("--duration", (9+i*3%13)+"s");
+      flake.style.setProperty("--delay", -(1+i*7.37%25)+"s");
+      flake.style.setProperty("--drift", (i%2?1:-1)*(8+i*11%21)+"px");
+      if (i%6===0) {
+        const node=document.createElementNS(svgNS,"svg");
+        node.setAttribute("viewBox","0 0 20 20");
+        const lines=document.createElementNS(svgNS,"path");
+        lines.setAttribute("d","M10 1v18 M2.2 5.5l15.6 9 M2.2 14.5l15.6-9 M7 3.8l3 2.2 3-2.2 M7 16.2l3-2.2 3 2.2 M3 9l2.5-1.6-.1-3 M17 11l-2.5 1.6.1 3 M3 11l2.5 1.6-.1 3 M17 9l-2.5-1.6-.1-3");
+        node.append(lines);
+        flake.append(node);
+      }
+      layer.append(flake);
+    }
+    document.body.prepend(layer);
+    return layer;
+  }
   function buildTree() {
     const scene = element("div", "desk-season-gifts");
     scene.setAttribute("aria-hidden", "true");
@@ -91,7 +114,7 @@
     document.getElementById("workspace")?.prepend(message);
     const tree = buildTree();
     document.getElementById("workdesk-news")?.append(tree);
-    return [top, heading, gift, message, tree];
+    return [top, heading, gift, message, tree, snow("entry"), snow("home")];
   }
 
   function apply(now, start, stop) {
@@ -110,6 +133,7 @@
     const active = desktop.matches && serverNow > 0 && elapsed < lease && now >= begins && (!ends || now < ends);
     if (active && !art) art = installArt();
     root.classList.toggle("desktop-holiday", active);
+    root.classList.toggle("desktop-holiday-foreground", active && !document.hidden);
     if (!active && art) {
       art.forEach(node => node.remove());
       art = null;

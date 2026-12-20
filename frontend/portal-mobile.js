@@ -491,13 +491,12 @@ function draw(user, current) {
   workspace.hidden = false;
   liveCards(current,user);
 }
-async function load(guestOnly = false) {
+async function load() {
   const current = ++revision;
   try {
-    let response = await request(guestOnly ? "/api/control/guest/home" : "/api/portal/mobile/workspace");
+    let response = await request("/api/portal/mobile/workspace");
     if (current !== revision) return;
-    if (!guestOnly && response.status === 401) response = await request("/api/control/guest/home");
-    if (guestOnly && !response.ok) return;
+    if (response.status === 401) response = await request("/api/control/guest/home");
     if (current !== revision) return;
     if (response.status === 401) return showLogin();
     if (!response.ok) throw new Error();
@@ -534,7 +533,46 @@ node("login").addEventListener("submit", async event => {
     button.disabled = false;
   }
 });
-window.addEventListener("pagehide", () => { ++revision; clearWorkspace(); });
+// A null mobile bootstrap rules out staff, not the path-scoped guest session.
+let guestRetry = null;
+async function restoreGuest() {
+  const current = ++revision;
+  guestRetry?.remove();
+  guestRetry = null;
+  entry.hidden = true;
+  status.textContent = "Проверяем вход…";
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 5000);
+  try {
+    const response = await fetch("/api/control/guest/home", {
+      credentials: "same-origin", cache: "no-store", signal: abort.signal,
+    });
+    if (current !== revision) return;
+    if (response.status === 401) return showLogin();
+    if (!response.ok) throw new Error();
+    const user = await response.json();
+    if (current !== revision) return;
+    if (user?.workdesk_role !== "secret_guest") throw new Error();
+    draw(user, current);
+  } catch {
+    if (current !== revision) return;
+    status.textContent = "Не удалось проверить вход. Проверьте подключение.";
+    guestRetry = document.createElement("button");
+    guestRetry.type = "button";
+    guestRetry.className = "secondary";
+    guestRetry.textContent = "Повторить";
+    status.after(guestRetry);
+    guestRetry.addEventListener("click", restoreGuest, {once:true});
+  } finally {
+    clearTimeout(timer);
+  }
+}
+window.addEventListener("pagehide", () => {
+  ++revision;
+  guestRetry?.remove();
+  guestRetry = null;
+  clearWorkspace();
+});
 window.addEventListener("pageshow", event => { if (event.persisted) void load(); });
 function boot(){
   const meta = document.querySelector('meta[name="wokker-mobile-boot"]');
@@ -543,7 +581,7 @@ function boot(){
   if (raw) {
     try {
       const current = JSON.parse(raw);
-      if (current === null) { showLogin(); void load(true); return; }
+      if (current === null) { void restoreGuest(); return; }
       if (typeof current?.workdesk_role === "string" && current.connected_modules &&
           typeof current.connected_modules === "object" && !Array.isArray(current.connected_modules)) {
         return draw(current, ++revision);

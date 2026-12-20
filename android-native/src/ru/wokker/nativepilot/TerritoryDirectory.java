@@ -29,7 +29,7 @@ final class TerritoryDirectory {
         if(restaurants!=null)for(int i=0;i<restaurants.length();i++){
             JSONObject row=restaurants.optJSONObject(i);if(!value(row,"name").isEmpty())valid.add(row);
         }
-        String caption=valid.size()<200?"Моя территория · "+valid.size()+" "+plural(valid.size()):"Моя территория · показано "+valid.size();
+        String caption="Все рестораны · "+valid.size()+" "+plural(valid.size());
         style.add(body,style.text(caption,13,SUB,520),7);
         if(valid.isEmpty()){style.add(body,style.text("Нет доступных ресторанов.",14,SUB,550),11);return;}
         LinearLayout items=style.card(0);style.pad(items,14,0);
@@ -69,6 +69,12 @@ final class TerritoryDirectory {
         for(String segment:org.split("/"))uri.appendPath(segment);
         return uri.build();
     }
+    static Uri addressMapUri(String address){
+        String query=address.trim();
+        if(query.isEmpty()||query.length()>300)return null;
+        return new Uri.Builder().scheme("https").authority("yandex.ru").appendPath("maps")
+            .appendQueryParameter("text",query).build();
+    }
     static Uri phoneUri(String raw){
         if(!raw.matches("\\+?[0-9().\\-\\s]+"))return null;
         String cleaned=raw.replaceAll("[^+0-9]","");
@@ -77,7 +83,8 @@ final class TerritoryDirectory {
     private void detail(JSONObject data){
         if(!host.directoryPresentationActive())return;
         String org=value(data,"map_org"),phone=value(data,"phone");
-        Uri map=mapUri(org),tel=phoneUri(phone);
+        Uri savedMap=mapUri(org),tel=phoneUri(phone);
+        Uri map=savedMap!=null?savedMap:addressMapUri(value(data,"address"));
         LinearLayout content=style.group();
         if(map!=null){
             FrameLayout panel=new FrameLayout(host);panel.setBackground(style.shape(PAPER,20));panel.setClipToOutline(true);
@@ -96,7 +103,7 @@ final class TerritoryDirectory {
         field(content,R.drawable.ws_call,"Телефон",phone,tel==null?null:()->launch(Intent.ACTION_DIAL,tel));
         LinearLayout actions=style.row();boolean stack=host.getResources().getConfiguration().fontScale>1.17f;
         if(stack)actions.setOrientation(LinearLayout.VERTICAL);
-        TextView open=style.action("Открыть на карте",map==null?SUB:WHITE,map==null?PAPER:RED,R.drawable.ws_map,map==null?null:()->launch(Intent.ACTION_VIEW,map));
+        TextView open=style.action("В Яндекс Картах",map==null?SUB:WHITE,map==null?PAPER:RED,R.drawable.ws_map,map==null?null:()->launch(Intent.ACTION_VIEW,map));
         TextView call=style.action("Позвонить",tel==null?SUB:RED,tel==null?PAPER:PINK,R.drawable.ws_call,tel==null?null:()->launch(Intent.ACTION_DIAL,tel));
         if(stack){style.add(actions,open,0);style.add(actions,call,8);}
         else{

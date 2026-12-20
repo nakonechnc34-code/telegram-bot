@@ -41,4 +41,5 @@
 .staff-good{color:#176341;font-weight:700}
 .staff-contacts{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}.staff-contacts a{flex:1}
 #staff-dialog[data-view="directory"]{inset:auto 0 0;margin:0 auto;width:min(460px,100%);max-width:100%;border-radius:22px 22px 0 0;padding-bottom:max(16px,var(--safe-bottom))}
+#staff-dialog[data-view="directory"] .staff-fields dd{white-space:pre-line}
 #staff-dialog[data-view="directory"]::before{content:"";display:block;width:45px;height:4px;background:var(--line);border-radius:3px;margin:0 auto 8px}

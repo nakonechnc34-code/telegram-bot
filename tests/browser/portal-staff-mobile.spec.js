@@ -312,6 +312,7 @@ for(const [width,height] of [[390,844],[320,720]])test('approved iPhone entry: a
   const shell=fs.readFileSync(path.join(frontend,'portal-mobile.html'),'utf8');
   await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({contentType:'text/html; charset=utf-8',
     body:shell.replace('name="wokker-mobile-boot" content=""','name="wokker-mobile-boot" content="null"')}));
+  await page.route('**/api/control/guest/home', r=>r.fulfill({status:401,json:{}}));
   await page.route('**/api/portal/mobile/login',r=>{
     const data=r.request().postDataJSON();attempts.push(data);
     expect(r.request().method()).toBe('POST');
@@ -388,6 +389,7 @@ for(const platform of ['android','desktop'])test('iPhone sign-in presentation do
     const shell=fs.readFileSync(path.join(frontend,'portal-mobile.html'),'utf8');
     await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({contentType:'text/html; charset=utf-8',
       body:shell.replace('name="wokker-mobile-boot" content=""','name="wokker-mobile-boot" content="null"')}));
+    await page.route('**/api/control/guest/home', r=>r.fulfill({status:401,json:{}}));
     await page.goto('/mobile');
     await expect(page.getByLabel('Рабочий логин',{exact:true})).toBeVisible();
     await expect(page.getByLabel('Рабочий пароль',{exact:true})).toBeVisible();
@@ -497,3 +499,76 @@ test('iPhone TU: assigned Orders, network Control and scoped Team from one sessi
   expect(fixture.paths).toContain('employee/mobile/team');
   expect(fixture.paths.some(p=>p.includes('login'))).toBe(false);
 });
+
+for (const state of ["guest", "signed-out", "unavailable"]) {
+  test("Guest mobile entry waits for the scoped session result: " + state, async ({page}) => {
+    await page.setViewportSize({width:390,height:844});
+    const shell = fs.readFileSync(path.join(frontend, "portal-mobile.html"), "utf8");
+    await page.route(url => url.pathname === "/mobile", r => r.fulfill({
+      contentType:"text/html; charset=utf-8",
+      body:shell.replace('name="wokker-mobile-boot" content=""','name="wokker-mobile-boot" content="null"'),
+    }));
+    let staffRequests = 0, guestRequests = 0, release, releaseRefresh;
+    const delayed = new Promise(resolve => { release = resolve; });
+    const refreshDelayed = new Promise(resolve => { releaseRefresh = resolve; });
+    await page.route("**/api/portal/mobile/workspace", r => {
+      staffRequests++;
+      return r.fulfill({status:401,json:{}});
+    });
+    await page.route("**/api/control/guest/home", async r => {
+      guestRequests++;
+      if (guestRequests === 1) {
+        await delayed;
+        if (state === "signed-out") return r.fulfill({status:401,json:{}});
+        if (state === "unavailable") return r.fulfill({status:503,json:{}});
+      }
+      if (state === "guest" && guestRequests === 2) await refreshDelayed;
+      return r.fulfill({json:{workdesk_role:"secret_guest"}});
+    });
+    await page.addInitScript(() => {
+      window.entryFlashed = false;
+      new MutationObserver(records => {
+        for (const record of records) {
+          if (record.target.id === "entry" && (!record.target.hidden || record.oldValue === null)) {
+            window.entryFlashed = true;
+          }
+        }
+      }).observe(document, {subtree:true,attributes:true,attributeFilter:["hidden"],attributeOldValue:true});
+    });
+    try {
+      await page.goto("/mobile");
+      await expect.poll(() => guestRequests).toBe(1);
+      await expect(page.locator("#entry")).toBeHidden();
+      await expect(page.locator("#workspace")).toBeHidden();
+      await expect(page.locator("#status")).toHaveText("Проверяем вход…");
+    } finally { release(); }
+    if (state === "signed-out") {
+      await expect(page.locator("#entry")).toBeVisible();
+      await expect(page.locator("#workspace")).toBeHidden();
+      await expect(page.locator("#status")).toHaveText("");
+    } else {
+      if (state === "unavailable") {
+        await expect(page.locator("#status")).toContainText("Не удалось проверить вход");
+        await expect(page.locator("#entry")).toBeHidden();
+        await page.getByRole("button",{name:"Повторить",exact:true}).click();
+        await expect.poll(() => guestRequests).toBe(2);
+      }
+      const tile = page.locator("#sections").getByRole("link",{name:"Wokker Control",exact:true});
+      await expect(tile).toBeVisible();
+      await expect(page.locator("#sections .tile")).toHaveCount(1);
+      await expect(page.locator("#dock").getByRole("link")).toHaveText(["Главная","Рестораны","Профиль"]);
+      await expect(page.locator("#entry")).toBeHidden();
+      if (state === "guest") {
+        try {
+          await page.reload();
+          await expect.poll(() => guestRequests).toBe(2);
+          await expect(page.locator("#entry")).toBeHidden();
+          await expect(page.locator("#workspace")).toBeHidden();
+        } finally { releaseRefresh(); }
+        await expect(tile).toBeVisible();
+      }
+      expect(await page.evaluate(() => window.entryFlashed)).toBe(false);
+    }
+    expect(staffRequests).toBe(0);
+  });
+}

@@ -10,6 +10,7 @@ from db import _run, get_conn
 from routes.core import handle_bootstrap
 from routes.portal_session import PORTAL_HOST, get_portal_session_user, is_portal_host
 from routes.timesheet import handle_employee_payment_summary
+from utils.restaurant_directory import read_public_directory
 
 PREFIX = "/portal-pilot/employee"
 API = "/api/portal/employee"
@@ -70,6 +71,19 @@ def register_staff(app, frontend, can_open, upload_dir=None):
         user = await user_for(request)
         if not user:
             return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
+        if request.match_info["action"] == "directory":
+            if request.content_type != "application/json" or not 0 < (request.content_length or 0) <= 128:
+                return web.json_response({"error": "invalid_request"}, status=400, headers=_HEADERS)
+            try:
+                payload = await request.json()
+            except (ValueError, UnicodeError, RecursionError):
+                return web.json_response({"error": "invalid_request"}, status=400, headers=_HEADERS)
+            if payload != {}:
+                return web.json_response({"error": "invalid_request"}, status=400, headers=_HEADERS)
+            items = await _run(read_public_directory)
+            own = user.get("restaurant_key") or ""
+            return web.json_response({"items": items, "own_restaurant": own if any(
+                item["key"] == own for item in items) else ""}, headers=_HEADERS)
         if request.match_info["action"] in {"bootstrap", "workdesk"}:
             response = await handle_bootstrap(request, portal_user=user,
                                               workdesk=request.match_info["action"] == "workdesk")
@@ -104,5 +118,5 @@ def register_staff(app, frontend, can_open, upload_dir=None):
     from routes.portal_staff_mobile import register_mobile_content
     register_mobile_content(app, frontend, can_open)
     app.router.add_get(PREFIX, page)
-    app.router.add_post(API + "/{action:bootstrap|pay|workdesk}", action)
+    app.router.add_post(API + "/{action:bootstrap|pay|workdesk|directory}", action)
     app.router.add_get(API + r"/media/{kind:news-image|standard-image|standard-file}/{id:[0-9]+}", media)

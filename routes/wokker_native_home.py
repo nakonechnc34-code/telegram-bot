@@ -1,13 +1,12 @@
 """Metadata and narrow read-only Android views; not module entry points or new grants."""
-import re
-
 from psycopg2.extras import RealDictCursor
 
 from db import get_conn
 from routes.control import is_auditor
 from routes.portal_access import role_for
 from routes.portal_pilot import connected_for
-from utils.auth_helpers import _is_tu, operations_admin
+from utils.auth_helpers import operations_admin
+from utils.restaurant_directory import read_public_directory
 from utils.portal_policy import Role
 from utils.portal_staff_orders_policy import native_staff_access
 
@@ -47,31 +46,8 @@ def home_access(account):
             "directory": staff, "news": staff, "position": account.get("position") or ""}
 
 
-_MAP_ORGANIZATION = re.compile(r"(?:[a-zA-Z0-9_-]{1,120}/)?[0-9]{3,24}")
-
-def _map_organization(value):
-    org = value.strip().strip("/") if isinstance(value, str) else ""
-    return org if _MAP_ORGANIZATION.fullmatch(org) else None
-
-
-def read_directory(account):
-    # Same territorial restriction as the mobile staff directory, returning a
-    # strictly smaller public restaurant projection (never staff or manager IDs).
-    territory = account["user_id"] if _is_tu(account) else None
-    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute(f"""SELECT r.key,r.name,r.address,r.hours,r.phone,r.org
-            FROM restaurants r WHERE {_RESTAURANT_ACTIVE}
-            AND (%s::bigint IS NULL OR r.territory_manager_id=%s)
-            ORDER BY r.sort,r.name,r.key LIMIT 200""", (territory, territory))
-        items = []
-        for record in cur.fetchall():
-            row = dict(record)
-            saved_org = row.pop("org", None)
-            org = _map_organization(saved_org) if territory is not None else None
-            if org is not None:
-                row["map_org"] = org
-            items.append(row)
-        return {"items": items}
+def read_directory(_account):
+    return {"items": read_public_directory(native=True)}
 
 
 def read_news(account):

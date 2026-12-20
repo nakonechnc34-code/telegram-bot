@@ -130,7 +130,7 @@ public final class MainActivity extends Activity {
             sheet.getWindow().getDecorView().setVisibility(View.INVISIBLE);}sheet.dismiss();}
     }
     boolean directoryPresentationActive(){
-        return homeTab==1&&!busy&&!suspended&&territoryPresentation()&&WokkerHome.has(homePermit,"directory")&&active();
+        return homeTab==1&&!busy&&!suspended&&WokkerHome.has(homePermit,"directory")&&active();
     }
     private Runnable pendingReply;
     private volatile boolean disposed;
@@ -919,10 +919,8 @@ public final class MainActivity extends Activity {
         if(!directory&&homeTab==1)homeTab=0;
         switch(homeTab){
             case 1:
-                if(territoryPresentation())new TerritoryDirectory(this).draw(body,homeRestaurants,
+                new TerritoryDirectory(this).draw(body,homeRestaurants,
                     homeDirectoryLoading||homeRestaurants==null&&!homeDirectoryFailed,homeDirectoryFailed,this::loadHomeDirectory);
-                else design.directory(body,homeRestaurants,homeDirectoryLoading||homeRestaurants==null&&!homeDirectoryFailed,
-                    homeDirectoryFailed,this::loadHomeDirectory);
                 break;
             case 2:
                 Runnable exit=()->showSalesDialog(new AlertDialog.Builder(this).setTitle("Выйти из Wokker?")

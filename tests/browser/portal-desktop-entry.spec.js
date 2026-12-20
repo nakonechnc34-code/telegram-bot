@@ -298,15 +298,23 @@ test('restaurant directory entry does not expose paused sections', async ({page}
   const html = readFileSync(path.join(frontend,'index.html'),'utf8').replace('<head>',
     '<head><meta name="wokker-portal" content="staff">');
   await page.route(url => url.pathname==='/employer', route => route.fulfill({body:html, contentType:'text/html; charset=utf-8'}));
-  await page.route('**/api/portal/employee/bootstrap', route => route.fulfill({
-    json: {profile:{user_id:1,full_name:'Тест УС',first_name:'Ирина',position:'Управляющий сменой'},
-      can_see_team:true,news:[],standards:[],team:[],
-      restaurants:[{key:'a',name:'Беляево',address:'Москва, пример',phone:'+7 (000) 000-00-00',hours:'10:00–22:00'}]},
+  let bootCalls=0;
+  await page.route('**/api/portal/employee/bootstrap', route => {
+    bootCalls++;
+    return route.fulfill({status:403,json:{}});
+  });
+  await page.route('**/api/portal/employee/directory', route => route.fulfill({
+    json: {own_restaurant:'a',items:[
+      {key:'a',name:'Беляево',address:'Москва, пример',phone:'+7 (000) 000-00-00',hours:'10:00–22:00'},
+      {key:'b',name:'Другая территория',address:'Москва, ещё адрес',phone:'+7 (000) 000-00-01'}]},
   }));
   await page.goto('/employer?view=directory');
   await expect(page.locator('#main-tabs')).toBeHidden();
   await expect(page.getByRole('link',{name:/На рабочий стол/})).toHaveAttribute('href','/');
+  await expect(page.getByText('Другая территория',{exact:true})).toBeVisible();
+  expect(bootCalls).toBe(0);
   await page.getByText('Беляево',{exact:true}).click();
+  await expect(page.getByRole('link',{name:'Позвонить',exact:true})).toHaveAttribute('href','tel:+70000000000');
   await expect(page.getByRole('link',{name:'+7 (000) 000-00-00'})).toHaveAttribute('href','tel:+70000000000');
   await expect(page.getByRole('link',{name:'Открыть в Яндекс Картах'})).toHaveAttribute('href', /https:\/\/yandex\.ru\/maps\//);
   await page.getByRole('button',{name:/Назад к списку/}).click();

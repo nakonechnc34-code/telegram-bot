@@ -42,12 +42,14 @@ def test_guest_from_main_login_can_only_use_own_control(entry, monkeypatch):
 
         async def fetch(self, query, *args):
             assert "SELECT key,name,address,hours,phone,org FROM restaurants" in query
-            assert "COALESCE(force_status, 'open') <> 'closed'" in query
-            assert "lower(btrim(key)) <> 'office'" in query and "name)) <> 'офис'" in query
-            assert "key=ANY($1)" in query and args == (None,)
+            from utils.restaurant_directory import DIRECTORY_SQL
+            assert query == DIRECTORY_SQL and not args
             return [{"key": "test", "name": "Тестовый ресторан", "address": "Москва, Тестовая 1",
                      "hours": "10:00–22:00", "phone": "+70000000000", "org": "123456",
-                     "territory_manager_id": 41}]
+                     "territory_manager_id": 41},
+                    {"key": "other", "name": "Точка другой территории", "address": "Москва, Тестовая 2",
+                     "hours": "11:00–22:00", "phone": None, "org": None,
+                     "territory_manager_id": 99}]
 
         async def fetchrow(self, query, *args):
             if query.startswith("SELECT * FROM users"):
@@ -118,7 +120,7 @@ def test_guest_from_main_login_can_only_use_own_control(entry, monkeypatch):
                 if view == "profile":
                     assert result == {"profile": {"full_name": guest["full_name"], "position": "Тайный гость"}}
                 else:
-                    assert len(result["items"]) == 1
+                    assert [row["key"] for row in result["items"]] == ["test","other"]
                     assert set(result["items"][0]) == {"key", "name", "address", "hours", "phone", "org"}
                 assert (await client.get(data_url + "?user_id=72", headers=with_cookie)).status == 401
             assert (await client.post("/api/portal/employee/mobile/profile", headers=with_cookie, json={})).status == 401

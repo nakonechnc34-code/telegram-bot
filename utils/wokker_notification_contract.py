@@ -86,7 +86,12 @@ _EVENT_FLAGS = {
 }
 
 
+SCHEDULE_ENQUEUE_FLAG = "WOKKER_NOTIFICATION_SCHEDULE_ENQUEUE"
+
+
 def event_enabled(kind):
+    if kind == Kind.SCHEDULE_PUBLISHED and os.getenv(SCHEDULE_ENQUEUE_FLAG) == "1":
+        return True
     return kind in _EVENT_FLAGS and os.getenv(_EVENT_FLAGS[kind]) == "1"
 
 

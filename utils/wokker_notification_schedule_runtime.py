@@ -1,0 +1,34 @@
+"""Unregistered, default-OFF transport adapter for the private schedule queue."""
+import asyncio
+import re
+
+from utils.wokker_notification_delivery import ProviderOutcome
+
+
+async def run_schedule_cycle(pool, *, sender, enabled=False):
+    """Claim only via the restricted SQL boundary, commit, then send once."""
+    if enabled is not True:
+        return None
+    async with pool.acquire(timeout=3) as conn, conn.transaction(isolation="read_committed"):
+        row = await conn.fetchrow("SELECT * FROM wokker_push_schedule.take_schedule()", timeout=3)
+    if row is None:
+        return None
+    fence = tuple(row[key] for key in ("outbox_id", "user_id", "generation"))
+    token = row["provider_token"]
+    del row
+    state = "uncertain"
+    try:
+        if isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_:.-]{20,4096}", token):
+            result = await asyncio.wait_for(sender(token), timeout=8)
+            if result.outcome is ProviderOutcome.ACCEPTED:
+                state = "accepted"
+            elif result.outcome in (ProviderOutcome.REJECTED, ProviderOutcome.EXPLICIT_RETRYABLE_REJECTION):
+                state = "rejected"
+    except Exception:
+        pass  # There is no retry after a transport ambiguity.
+    finally:
+        del token
+    async with pool.acquire(timeout=3) as conn:
+        return await conn.fetchval(
+            "SELECT wokker_push_schedule.finish_schedule($1,$2,$3,$4)", *fence, state, timeout=3,
+        )

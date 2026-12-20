@@ -1,9 +1,11 @@
 import asyncio
+import ssl
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from asyncpg.exceptions import InvalidPasswordError, InsufficientPrivilegeError, UndefinedTableError
 
 from utils import wokker_notification_db_preflight as p
 from utils.wokker_notification_aiohttp_lifecycle_draft import _GATES
@@ -100,10 +102,42 @@ def test_audit_uses_only_readonly_catalog_queries(grants_ok, contract_ok, short_
         warning.assert_called_once_with("WOKKER news DB preflight: role or schema rejected")
 
 
-def test_error_cannot_echo_connection_secret(monkeypatch):
-    connect = AsyncMock(side_effect=RuntimeError("postgresql://fixture-secret"))
+@pytest.mark.parametrize("error,reason", [
+    (RuntimeError, "database connection failed"),
+    (ssl.SSLCertVerificationError, "database TLS certificate verification failed"),
+    (ssl.SSLError, "database TLS handshake failed"),
+    (InvalidPasswordError, "database login rejected"),
+    (ConnectionRefusedError, "database network connection failed"),
+    (TimeoutError, "database connection timed out"),
+])
+def test_connect_error_uses_fixed_label_without_secret(error, reason, monkeypatch):
+    connect = AsyncMock(side_effect=error("postgresql://fixture-secret"))
     logged, warning = Mock(), Mock()
     monkeypatch.setattr(p, "_LOG", SimpleNamespace(info=logged, warning=warning))
     asyncio.run(_run(_env(), connect, logged, warning))
-    warning.assert_called_once_with("WOKKER news DB preflight: connection or audit failed")
+    warning.assert_called_once_with("WOKKER news DB preflight: %s", reason)
+    logged.assert_not_called()
+
+
+@pytest.mark.parametrize("error,reason", [
+    (InsufficientPrivilegeError, "database audit permission denied"),
+    (UndefinedTableError, "database audit schema incompatible"),
+    (TimeoutError, "database audit timed out"),
+    (RuntimeError, "database audit failed"),
+])
+def test_audit_error_uses_fixed_label_and_closes_connection(error, reason, monkeypatch):
+    @asynccontextmanager
+    async def txn(*, readonly, isolation):
+        assert readonly and isolation == "read_committed"
+        yield
+
+    conn = SimpleNamespace(transaction=txn, close=AsyncMock(), fetchval=AsyncMock())
+    connect, logged, warning = AsyncMock(return_value=conn), Mock(), Mock()
+    audit = AsyncMock(side_effect=error("postgresql://fixture-secret"))
+    monkeypatch.setattr(p, "_LOG", SimpleNamespace(info=logged, warning=warning))
+    monkeypatch.setattr(p, "audit_notification_role", audit)
+    asyncio.run(_run(_env(), connect, logged, warning))
+    warning.assert_called_once_with("WOKKER news DB preflight: %s", reason)
+    conn.fetchval.assert_not_awaited()
+    conn.close.assert_awaited_once_with(timeout=2)
     logged.assert_not_called()

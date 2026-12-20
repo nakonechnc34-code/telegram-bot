@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="/favicon.ico?v=wokker-winter-1">
+  <title>Первый вход · Wokker</title>
+  <style>
+    :root{font:16px/1.5 system-ui,sans-serif;color:#191715;background:#fcf8f6}
+    main{max-width:23rem;margin:10vh auto;padding:1.75rem;background:white;border-radius:20px;box-shadow:0 12px 30px #3314120d}
+    label{display:block;margin:1rem 0}input,button{box-sizing:border-box;width:100%;font:inherit;padding:.65rem .8rem;border-radius:.65rem}
+    input{border:1px solid #79726d;display:block;margin-top:.25rem}
+    button{border:0;background:#b82419;color:white;cursor:pointer}
+    :focus-visible{outline:2px solid #ad271c;outline-offset:3px}
+    a{color:#a7241c}h1{line-height:1.15}p{margin:.75rem 0}
+    @media(max-width:480px){main{margin:2rem .75rem;padding:1.25rem}}
+  </style>
+  <script src="/employee-first-login.js" defer></script>
+</head>
+<body>
+<main>
+  <p>Wokker · Корпоративная система</p>
+  <h1>Создайте свой пароль</h1>
+  <p>Введите логин и временный пароль, которые вам выдали. Логин не изменится.</p>
+  <form id="first-login" method="post" action="/api/portal/first-login">
+    <label>Логин<input id="login" required maxlength="5" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+    <label>Временный пароль<input id="temporary" required maxlength="24" type="password" autocomplete="off"></label>
+    <label>Новый пароль, от 12 символов<input id="permanent" required minlength="12" maxlength="128" type="password" autocomplete="new-password"></label>
+    <label>Повторите новый пароль<input id="confirm" required minlength="12" maxlength="128" type="password" autocomplete="new-password"></label>
+    <button id="submit" type="submit">Сохранить пароль</button>
+  </form>
+  <p id="status" role="status" aria-live="polite"></p>
+  <a id="open" href="/">Вернуться к входу</a>
+</main>
+</body>
+</html>

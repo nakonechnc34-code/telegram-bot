@@ -44,7 +44,9 @@ async def handle_auth_login_staff(request):
     if user.get("is_fired") or (user.get("position") or "").strip().casefold()=="тайный гость":
         return web.json_response({"error": "fired"}, status=403)
 
-    token = await _run(_sync_create_session, user["user_id"])
+    token = await _run(_sync_create_session, user["user_id"], user["password_hash"])
+    if token is None:
+        return web.json_response({"error": "invalid_credentials"}, status=401)
     return web.json_response({
         "ok": True,
         "token": token,
@@ -89,7 +91,9 @@ async def handle_auth_login_admin(request):
     if not admin_panel_allowed(user):
         return web.json_response({"error": "not_admin"}, status=403)
 
-    token = await _run(_sync_create_session, user["user_id"])
+    token = await _run(_sync_create_session, user["user_id"], user["password_hash"])
+    if token is None:
+        return web.json_response({"error": "invalid_credentials"}, status=401)
     return web.json_response({
         "ok": True,
         "token": token,

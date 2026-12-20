@@ -33,6 +33,9 @@ if config.SENTRY_DSN:
         traces_sample_rate=0.1,
         environment=config.APP_ENV,
         release="app@1.2.0",
+        send_default_pii=False,
+        max_request_body_size="never",
+        include_local_variables=False,
     )
     logging.info("📡 Sentry initialized")
 
@@ -63,6 +66,7 @@ web.json_response = _safe_json_response
 # ============= ИМПОРТ ВСЕХ РОУТОВ =============
 from routes.auth import routes as auth_routes
 from routes.users import routes as users_routes
+from routes.employee_first_login import routes as employee_first_login_routes
 from routes.medbooks import routes as medbooks_routes
 from routes.mobile_medbook_grants import routes as mobile_medbook_grant_routes
 from routes.timesheet import routes as timesheet_routes
@@ -336,6 +340,10 @@ async def security_headers_middleware(request, handler):
     if request.path in ("/control/operational", "/orders", "/orders/", "/portal-pilot/orders"):
         csp = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; "
                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self';")
+        response.headers["Referrer-Policy"] = "no-referrer"
+    if request.path == "/first-login":
+        csp = ("default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; "
+               "frame-ancestors 'none'; base-uri 'none'; form-action 'self';")
         response.headers["Referrer-Policy"] = "no-referrer"
     if request.path in {"/mobile/medbooks", "/medbooks"}:
         csp = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -670,6 +678,7 @@ app = web.Application(
 
 app.add_routes(auth_routes)
 app.add_routes(users_routes)
+app.add_routes(employee_first_login_routes)
 app.add_routes(medbooks_routes)
 app.add_routes(mobile_medbook_grant_routes)
 app.add_routes(timesheet_routes)

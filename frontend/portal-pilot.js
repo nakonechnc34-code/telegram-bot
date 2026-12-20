@@ -367,6 +367,8 @@ node("login").addEventListener("submit", async event => {
     if (response.ok) {
       node("username").value = "";
       await loadWorkspace();
+    } else if (response.status === 409 && (await response.json()).error === "first_login_required") {
+      location.assign("/first-login");
     } else {
       node("status").textContent = ({
         400: "Проверьте логин и пароль.", 401: "Неверный логин или пароль.",

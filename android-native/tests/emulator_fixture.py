@@ -495,6 +495,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         def switch(value):
             with urlopen(f'http://127.0.0.1:{PORT}/__fixture_vitrine_{value}',timeout=5) as response:
                 assert json.load(response)['ok']
+        sp.check_call([adb,'logcat','-b','crash','-c'], timeout=15)
         shell('am','force-stop','ru.wokker.nativepilot')
         switch('on')
         try:
@@ -506,9 +507,30 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
             lookup('Корпоративная система сети ресторанов')
             assert not any(n.get('text')=='С наступающим Новым годом!' for n in nodes())
-            print('PASS: native Vitrine on compact login, intact fields, removes decoration on resume with fresh denied lease')
+            # The compact 320-dp scenario never mounts the gifts. Exercise the
+            # wider seasonal login where resizing for IME can remove its sibling.
+            shell('am','force-stop','ru.wokker.nativepilot')
+            viewport = 390
+            shell('wm','size','390x844')
+            shell('settings','put','system','font_scale','1.0')
+            switch('on')
+            shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+            lookup('С наступающим Новым годом!')
+            for _ in range(2):
+                tap('Рабочий логин')
+                shell('input','keyevent','4')
+                lookup('С наступающим Новым годом!')
+            shell('input','keyevent','3')
+            switch('off')
+            shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+            lookup('Корпоративная система сети ресторанов')
+            crash=sp.check_output([adb,'logcat','-d','-b','crash'], timeout=20).decode(errors='replace')
+            assert 'Process: ru.wokker.nativepilot,' not in crash, crash
+            print('PASS: compact and wide native Vitrine, keyboard relayout and denied lease on resume')
         finally:
             switch('off')
+            shell('wm','size','320x720')
+            shell('settings','put','system','font_scale','1.5')
         return
 
     tu_session = False

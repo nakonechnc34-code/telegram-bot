@@ -31,7 +31,8 @@ async def mobile_vitrine_policy(request):
     if not is_portal_host(request):
         return web.json_response({"error": "unavailable"}, status=404, headers=HEADERS)
     return web.json_response(resolve(time.time_ns() // 1_000_000,
-        enabled=os.getenv("WOKKER_MOBILE_VITRINE_ENABLED") == "1"), headers=HEADERS)
+        enabled=(os.getenv("WOKKER_MOBILE_VITRINE_ENABLED") == "1"
+                 and os.getenv("WOKKER_ANDROID_VITRINE_PAUSED") != "1")), headers=HEADERS)
 
 async def iphone_vitrine_policy(request):
     """Separate browser contract so already-installed native APKs see the original start."""

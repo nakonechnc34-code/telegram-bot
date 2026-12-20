@@ -499,6 +499,11 @@ node("login").addEventListener("submit", async event => {
       login: node("username").value.trim(), password: node("password").value,
     });
     if (response.ok) {
+      const result = await response.json();
+      if (result.control_guest === "/api/control/guest/workspace") {
+        location.assign("/api/control/guest/workspace");
+        return;
+      }
       node("username").value = "";
       await load();
     } else {

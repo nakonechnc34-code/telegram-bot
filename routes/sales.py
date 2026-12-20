@@ -6,6 +6,7 @@ Routes для дашборда Товарооборот.
 import io
 import csv
 import json
+from utils.sales_check_values import ALL_CHECKS, PAYMENT_CHECKS
 import os
 import asyncio
 import uuid
@@ -2288,13 +2289,15 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
             overview["live_today"] = live_today
         # Hour-level iiko contributions belong to total sales only; never attribute
         # them to the payment row used to store them or a Hall/Delivery selection.
-        payment_checks = """CASE WHEN sr.extra_data::jsonb ? 'check_count'
+        payment_checks = PAYMENT_CHECKS if mobile_summary else """CASE WHEN sr.extra_data::jsonb ? 'check_count'
               THEN (sr.extra_data::jsonb->>'check_count')::numeric
               WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END"""
         payment_discounts = "(sr.extra_data::jsonb->>'reported_discount')::numeric"
         checks_value, discounts_value = payment_checks, payment_discounts
         if channel == "all":
-            checks_value = f"COALESCE({payment_checks}, (sr.extra_data::jsonb->>'iiko_hour_checks_contribution')::numeric)"
+            checks_value = ALL_CHECKS if mobile_summary else (
+                f"COALESCE({payment_checks}, (sr.extra_data::jsonb->>'iiko_hour_checks_contribution')::numeric)"
+            )
             discounts_value = f"COALESCE({payment_discounts}, (sr.extra_data::jsonb->>'iiko_hour_discount_contribution')::numeric)"
 
         daily_trend = await conn.fetch(

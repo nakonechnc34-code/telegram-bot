@@ -426,21 +426,14 @@ function draw(user, current) {
   clearWorkspace();
   if (user.workdesk_role === "secret_guest") {
     node("sections").append(link("control", "/api/control/guest/workspace", "tile"));
-    const exit = document.createElement("button");
-    exit.type = "button";
-    exit.className = "secondary";
-    exit.textContent = "Выйти";
-    exit.addEventListener("click", async () => {
-      exit.disabled = true;
-      try {
-        if (!(await request("/api/control/guest/logout", {})).ok) throw new Error();
-        showLogin();
-      } catch {
-        exit.disabled = false;
-        exit.textContent = "Не удалось выйти. Повторить";
-      }
-    });
-    node("dock").append(exit);
+    node("dock").append(
+      link("home", "/", "", "Главная"),
+      link("restaurants", "/api/control/guest/directory", "", "Рестораны"),
+      link("profile", "/api/control/guest/profile", "", "Профиль")
+    );
+    const home = node("dock").querySelector('[data-module="home"]');
+    home.classList.add("sel");
+    home.setAttribute("aria-current", "page");
     updateEmpty();
     entry.hidden = true;
     status.textContent = "";

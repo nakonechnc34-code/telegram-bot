@@ -783,7 +783,7 @@ async def handle_control_guest_workspace(request):
         return response
     response.body = response.body.replace(b"<body>", b"<body data-control-guest-entry>", 1).replace(
         b"control-mobile-v3.js?v=wokker-control-journal-3",
-        b"control-mobile-v3.js?v=wokker-control-guest-entry-1", 1,
+        b"control-mobile-v3.js?v=wokker-control-guest-entry-2", 1,
     )
     return response
 

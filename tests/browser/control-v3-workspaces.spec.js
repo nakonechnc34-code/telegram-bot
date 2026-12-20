@@ -1334,7 +1334,76 @@ for (const mobile of [false, true]) {
     expect(new URL(page.url()).pathname).toBe(entry);
     await page.reload();
     await expect(tile).toBeVisible();
+    const guestRoot='/api/control/guest/';
+    const guestDoc=(await fs.readFile(path.join(__dirname,'../../frontend','portal-staff-mobile.html'),'utf8'))
+      .replace('<body>','<body data-portal-guest>').replaceAll('href="/mobile"','href="'+entry+'"')
+      .replace('href="/mobile/directory"','href="'+guestRoot+'directory"')
+      .replace('href="/mobile/profile"','href="'+guestRoot+'profile"');
+    for(const view of ['directory','profile']){
+      await page.route(url=>url.pathname===guestRoot+view,r=>r.fulfill({contentType:'text/html; charset=utf-8',body:guestDoc}));
+    }
+    await page.route(url=>url.pathname===guestRoot+'data/directory',r=>r.fulfill({json:{items:[
+      {key:'test',name:'Тестовый ресторан',address:'Москва, Тестовая 1',phone:'+70000000000',hours:'10:00–22:00',org:'123456'}
+    ]}}));
+    await page.route(url=>url.pathname===guestRoot+'data/profile',r=>r.fulfill({json:{
+      profile:{full_name:'Тестов Иван Иванович',position:'Тайный гость'}
+    }}));
+    const directory=page.locator('a[href="'+guestRoot+'directory"]').filter({hasText:'Рестораны'});
+    await directory.click();
+    await expect(page.getByRole('heading',{name:'Рестораны',exact:true})).toBeVisible();
+    await page.getByRole('button',{name:/Тестовый ресторан/}).click();
+    await expect(page.getByRole('dialog')).toContainText('Москва, Тестовая 1');
+    await expect(page.getByRole('link',{name:'В Яндекс Картах'})).toHaveAttribute('href','https://yandex.ru/maps/org/123456');
+    await page.getByRole('button',{name:'Закрыть',exact:true}).click();
+    await page.getByRole('link',{name:'Профиль',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'Тестов Иван Иванович',exact:true})).toBeVisible();
+    await expect(page.getByText('Тайный гость',{exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Выйти',exact:true})).toBeVisible();
+    await expect(page.getByText('Мои данные',{exact:true})).toHaveCount(0);
+    await page.getByRole('link',{name:'Главная',exact:true}).click();
     await tile.click();
-    await expect(page).toHaveURL(new RegExp(checks + '$'));
+    await expect(page).toHaveURL(new RegExp(checks + '\u0024'));
   });
 }
+
+
+test('guest Control Profile returns to the portal without logging out and offers explicit exit', async ({page}) => {
+  const origin='http://control-v3.test', workspace='/api/control/guest/workspace';
+  let loggedIn=true, logoutCalls=0, resumes=0;
+  await mount(page,(key,request)=>{
+    if(key==='session/resume'){
+      resumes++;
+      return loggedIn ? {token:'guest-fixture-token',client_kind:'mobile'} :
+        {__response:{status:401,json:{error:'unauthorized'}}};
+    }
+    if(key==='me')return{full_name:'Тайный гость',position:'Тайный гость',mystery_guest:true,can_assign:false,client_kind:'mobile'};
+    if(key==='checks')return{checks:[]};
+    if(key==='logout'){expect(request.method()).toBe('POST');logoutCalls++;loggedIn=false;return{ok:true}}
+    return {};
+  });
+  const doc=fs.readFileSync(path.join(root,'control-mobile-v3.html'),'utf8').replace('<body>','<body data-control-guest-entry>');
+  await page.route(origin+workspace,r=>loggedIn ?
+    r.fulfill({contentType:'text/html; charset=utf-8',body:doc}) :
+    r.fulfill({status:303,headers:{Location:origin+'/'}}));
+  await page.route(origin+'/',r=>r.fulfill({contentType:'text/html; charset=utf-8',
+    body:loggedIn ? '<a href="'+workspace+'">Wokker Control</a>' : '<h1>Вход в Wokker</h1>'}));
+  const openProfile=()=>page.getByRole('button',{name:'Профиль',exact:true}).click();
+  await page.goto(origin+workspace);
+  await openProfile();
+  const view=page.locator('#view');
+  await expect(view.getByRole('button')).toHaveText(['Перейти на портал','Выйти']);
+  await expect(page.locator('#logout')).toBeHidden();
+  await view.getByRole('button',{name:'Перейти на портал',exact:true}).click();
+  await expect(page).toHaveURL(origin+'/');
+  await expect(page.getByRole('link',{name:'Wokker Control',exact:true})).toBeVisible();
+  expect(logoutCalls).toBe(0);
+  await page.getByRole('link',{name:'Wokker Control',exact:true}).click();
+  await openProfile();
+  expect(resumes).toBe(2);
+  await view.getByRole('button',{name:'Выйти',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Вход в Wokker',exact:true})).toBeVisible();
+  expect(logoutCalls).toBe(1);
+  await page.goto(origin+workspace);
+  await expect(page).toHaveURL(origin+'/');
+  await expect(page.getByRole('link',{name:'Wokker Control',exact:true})).toHaveCount(0);
+});

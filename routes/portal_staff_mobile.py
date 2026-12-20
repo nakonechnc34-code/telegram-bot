@@ -145,6 +145,18 @@ def register_mobile_content(app, frontend, can_open):
         return web.Response(body=(frontend / "portal-staff-mobile.html").read_bytes(),
                             content_type="text/html", charset="utf-8", headers=headers)
 
+    async def guest_document(request):
+        from routes.control import portal_guest_document_allowed
+        if not await portal_guest_document_allowed(request):
+            return web.Response(status=303, headers={**_HEADERS, "Location": "/"})
+        body = (frontend / "portal-staff-mobile.html").read_bytes()
+        body = (body.replace(b"<body>", b"<body data-portal-guest>")
+                .replace(b'href="/mobile"', b'href="/"')
+                .replace(b'href="/mobile/directory"', b'href="/api/control/guest/directory"')
+                .replace(b'href="/mobile/profile"', b'href="/api/control/guest/profile"'))
+        return web.Response(body=body, content_type="text/html", charset="utf-8",
+                            headers={**_HEADERS, "Content-Security-Policy": _CSP})
+
     async def asset(request):
         from routes.portal_pilot import primary_enabled
         if not primary_enabled(request):
@@ -189,6 +201,7 @@ def register_mobile_content(app, frontend, can_open):
             status, payload = await _run(_read_content, user, view, ident, offset, preview)
         return _json(payload, status)
 
+    app.router.add_get("/api/control/guest/{guest_view:directory|profile}", guest_document, allow_head=False)
     app.router.add_get("/mobile/{view:team|news|standards|directory|profile}", document)
     app.router.add_get("/portal-staff-mobile.{ext:css|js}", asset)
     app.router.add_post("/api/portal/employee/mobile/{view:team|news|standards|directory|profile}", data)

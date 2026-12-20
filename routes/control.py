@@ -233,7 +233,7 @@ async def issue_portal_guest_session(request, user):
     return token
 
 
-async def portal_guest_document_allowed(request):
+async def portal_guest_user(request):
     from routes.portal_pilot import primary_enabled
     if not primary_enabled(request) or request.query_string:
         return False
@@ -245,7 +245,35 @@ async def portal_guest_document_allowed(request):
         row = await conn.fetchrow("""SELECT u.* FROM control_sessions s
             JOIN users u ON u.user_id=s.user_id WHERE s.token_hash=$1
             AND s.client_kind='mobile' AND s.expires_at>NOW()""", digest)
-    return bool(row and is_mystery_guest(row) and control_allowed(dict(row)))
+    return dict(row, control_client_kind="mobile") if row and is_mystery_guest(row) and control_allowed(dict(row)) else None
+
+
+async def portal_guest_document_allowed(request):
+    return bool(await portal_guest_user(request))
+
+
+@routes.get("/api/control/guest/data/profile", allow_head=False)
+async def portal_guest_profile(request):
+    guest = await portal_guest_user(request)
+    if not guest:
+        return web.json_response({"error": "unauthorized"}, status=401, headers=NO_STORE)
+    return web.json_response({"profile": {"full_name": guest.get("full_name") or "",
+                                         "position": "Тайный гость"}}, headers=NO_STORE)
+
+
+@routes.get("/api/control/guest/data/directory", allow_head=False)
+async def portal_guest_directory(request):
+    guest = await portal_guest_user(request)
+    if not guest or not can_self_start(guest):
+        return web.json_response({"error": "unauthorized"}, status=401, headers=NO_STORE)
+    scope = await self_start_scope(guest)
+    async with db.get_pool(request.app).acquire() as conn:
+        rows = await conn.fetch("""SELECT key,name,address,hours,phone,org FROM restaurants
+            WHERE COALESCE(force_status, 'open') <> 'closed'
+            AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'
+            AND ($1::text[] IS NULL OR key=ANY($1)) ORDER BY sort,name,key""", scope)
+    public = ("key", "name", "address", "hours", "phone", "org")
+    return web.json_response({"items": [{key: row[key] for key in public} for row in rows]}, headers=NO_STORE)
 
 
 @routes.get("/api/control/guest/home", allow_head=False)

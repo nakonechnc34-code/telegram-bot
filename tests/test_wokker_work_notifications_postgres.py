@@ -34,19 +34,24 @@ def test_real_postgresql_claim_dedupe_and_revoked_recipient(monkeypatch):
     with conn() as db, db.cursor() as cur:
         cur.execute("""
             CREATE TABLE users (user_id bigint PRIMARY KEY, login text, position text, restaurant_key text,
-                is_fired bool DEFAULT false, is_super_admin bool DEFAULT false);
+                is_fired bool DEFAULT false, is_super_admin bool DEFAULT false, office_employee boolean DEFAULT false);
             CREATE TABLE web_sessions (token text PRIMARY KEY, user_id bigint NOT NULL,last_used_at timestamptz NOT NULL DEFAULT now());
             CREATE TABLE restaurants (key text PRIMARY KEY, name text, force_status text);
+            CREATE TABLE positions (id int PRIMARY KEY, name text, is_archived bool DEFAULT false);
+            CREATE TABLE control_guest_identity_history (user_id bigint NOT NULL);
+            CREATE TABLE schedule_days (restaurant_key text,work_date date);
             CREATE TABLE schedule_day_publications (restaurant_key text,work_date date,revision integer,shifts jsonb);
             INSERT INTO users (user_id,login,position,restaurant_key) VALUES
-                (21,'fixture01','Повар','point-a'), (22,'fixture02','Повар','point-b');
+                (21,'fixture01','Холодный цех','point-a'), (22,'fixture02','Горячий цех','point-b');
+            INSERT INTO positions (id,name) VALUES (31,'Холодный цех'),(32,'Горячий цех');
             INSERT INTO web_sessions(token,user_id) VALUES ('session-a',21),('session-b',22);
             INSERT INTO restaurants VALUES ('point-a','Fixture A','open'),('point-b','Fixture B','open');
         """)
         cur.execute(Path("docs/sql/wokker-native-push-pilot.sql").read_text())
         cur.execute(Path("docs/sql/wokker-notification-outbox-draft.sql").read_text())
+        cur.execute("INSERT INTO schedule_days VALUES ('point-a',%s)", (day,))
         cur.execute("INSERT INTO schedule_day_publications VALUES ('point-a',%s,2,%s::jsonb)",
-                    (day,'[{"employee_id":21,"start":540,"end":1020},{"employee_id":22,"start":600,"end":1080}]'))
+                    (day,'[{"employee_id":21,"role_id":31,"start":540,"end":1020},{"employee_id":22,"role_id":32,"start":600,"end":1080}]'))
         event=Event(Kind.SCHEDULE_PUBLISHED,f"pub:{restaurant_ref('point-a')}:{day.isoformat()}:2","point-a")
         notice=enqueue(cur,event)
         assert notice and enqueue(cur,event) is None
@@ -70,7 +75,7 @@ def test_real_postgresql_claim_dedupe_and_revoked_recipient(monkeypatch):
                           f"pub:{restaurant_ref('point-b')}:{day.isoformat()}:{revision}", "point-b")
             assert enqueue(cur, event)
         cur.execute("INSERT INTO schedule_day_publications VALUES ('point-a',%s,3,%s::jsonb)",
-                    (day, '[{"employee_id":21,"start":540,"end":1020}]'))
+                    (day, '[{"employee_id":21,"role_id":31,"start":540,"end":1020}]'))
         event = Event(Kind.SCHEDULE_PUBLISHED, f"pub:{restaurant_ref('point-a')}:{day.isoformat()}:3", "point-a")
         later_notice = enqueue(cur, event)
     cursor = None

@@ -21,6 +21,7 @@ from utils.wokker_fcm_preflight import firebase_preflight_context
 from utils.wokker_owner_news_server_test import owner_news_test_context
 from utils.wokker_notification_db_preflight import news_db_preflight_context
 from utils.wokker_notification_startup import notification_startup
+from utils.wokker_notification_schedule_startup import schedule_notification_startup
 
 # ============= START TIME =============
 START_TIME = time.time()
@@ -693,6 +694,7 @@ app.cleanup_ctx.append(firebase_preflight_context())
 app.cleanup_ctx.append(owner_news_test_context())
 app.cleanup_ctx.append(news_db_preflight_context())
 app.cleanup_ctx.append(notification_startup())
+app.cleanup_ctx.append(schedule_notification_startup())
 app.on_cleanup.append(close_iiko_check_history)
 app.add_routes(sales_routes)
 app.add_routes(telegram_reminder_routes.routes)

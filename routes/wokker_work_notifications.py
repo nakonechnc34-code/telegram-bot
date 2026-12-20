@@ -7,6 +7,7 @@ import re
 from psycopg2.extras import RealDictCursor
 
 from db import get_conn
+from routes.mobile_week import read_published_day_notice
 from routes.portal_access import role_for
 from routes.mobile_medbooks import capability as medbook_capability
 from utils.auth_helpers import _sync_user_has_perm
@@ -197,6 +198,28 @@ def read_staff_delivery(session_key, uid, notice_id=None):
                 policy = cur.fetchone()
                 if not policy or policy["allowed"] is not True:
                     continue
+            if event.kind == Kind.SCHEDULE_PUBLISHED:
+                # The generic draft ACL is intentionally not enough to read a
+                # staff notice: require the actual current personal assignment.
+                match = _SCHEDULE.fullmatch(event.occurrence)
+                point = account.get("restaurant_key")
+                if (not event_enabled(event.kind) or not match or point != event.restaurant_key
+                        or match[1] != restaurant_ref(point) or int(match[3]) >= 2**31
+                        or not home_access(account).get("directory")):
+                    continue
+                try:
+                    day = date.fromisoformat(match[2])
+                except ValueError:
+                    continue
+                shifts = read_published_day_notice(cur, account, session_key, day, int(match[3]))
+                if not staff_delivery_enabled():
+                    return None
+                if not shifts:
+                    continue
+                notice = {"notice": str(row["id"])}
+                if notice_id is not None:
+                    notice.update(target=DESTINATION[event.kind], day=day.isoformat(), shifts=shifts)
+                return notice
             scope = _load_scope(cur, event, account, audience_check=staff_delivery_access)
             if not staff_delivery_enabled():
                 return None

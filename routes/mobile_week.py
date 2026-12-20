@@ -101,6 +101,47 @@ def _today():
     return datetime.now(ZoneInfo("Europe/Moscow")).date()
 
 
+def read_published_day_notice(cur, account, session_key, day, revision):
+    """Return only the current personal assignment for a published day notice."""
+    start = publication_start()
+    if not start or not candidate(account) or not session_key:
+        return None
+    today = _today()
+    monday = today - timedelta(days=today.weekday())
+    if not max(start, today) <= day <= monday + timedelta(days=13):
+        return None
+    point, uid = account["restaurant_key"], account["user_id"]
+    current = _active_point(cur, account, session_key)
+    if current is None:
+        return None
+    role_id = _unique_role(cur, current["position"])
+    if role_id is None:
+        return None
+    # The publisher locks this row before it inserts a revision. Take our
+    # snapshot in a separate statement after obtaining the shared lock.
+    cur.execute("""SELECT 1 FROM schedule_days
+                   WHERE restaurant_key=%s AND work_date=%s FOR SHARE""", (point, day))
+    if not cur.fetchone():
+        return None
+    cur.execute("""WITH latest AS (
+                      SELECT revision, shifts FROM schedule_day_publications
+                      WHERE restaurant_key=%s AND work_date=%s
+                      ORDER BY revision DESC LIMIT 1
+                   )
+                   SELECT s.item->'start' AS begin_at, s.item->'end' AS end_at
+                   FROM latest CROSS JOIN LATERAL jsonb_array_elements(shifts) AS s(item)
+                   WHERE revision=%s AND s.item->'employee_id'=to_jsonb(%s::bigint)
+                     AND s.item->'role_id'=to_jsonb(%s::integer)""",
+                (point, day, revision, uid, role_id))
+    shifts = []
+    for row in cur.fetchall():
+        begin, end = row["begin_at"], row["end_at"]
+        if not (type(begin) is int and type(end) is int and 0 <= begin < end <= 1440):
+            return None
+        shifts.append([begin, end])
+    return sorted(shifts)[:16] or None
+
+
 def read_week(account, session_key, week):
     """Lock the live identity, assignment and session. No client identity selectors."""
     start = publication_start()

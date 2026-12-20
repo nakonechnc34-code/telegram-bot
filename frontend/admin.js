@@ -941,6 +941,18 @@ function employeeAssignmentError(error) {
     })[error.message] || error.message;
 }
 
+function showFirstLoginPassword(login, password) {
+    openModal('Данные для первого входа', `
+        <p>Передайте сотруднику лично. Пароль показан один раз и действует 72 часа.</p>
+        <p>Логин: <strong id="first-login-new-user"></strong></p>
+        <p>Временный пароль: <code id="first-login-new-password"></code></p>
+        <p>Сотрудник создаст свой пароль на <a href="/first-login">странице первого входа</a>.</p>
+    `, '<button class="btn btn--primary" type="button" id="first-login-done">Готово</button>');
+    $('first-login-new-user').textContent=login||'';
+    $('first-login-new-password').textContent=password;
+    $('first-login-done').addEventListener('click',closeModal);
+}
+
 async function openAddUser() {
     if (!hasPerm('users_create')) return;
     const token=getToken(), revision=workspaceFormRevision;
@@ -989,7 +1001,7 @@ async function openAddUser() {
             <section class="user-create-section user-create-access" aria-labelledby="user-create-access">
                 <div><h4 id="user-create-access"><span aria-hidden="true">03</span> Вход в систему</h4>
                 <p class="form-hint">Права к платформам настраиваются отдельно.</p></div>
-                ${firstLoginEnabled ? '<label class="form-hint" id="user-first-login-row"><input id="user-first-login" type="checkbox" checked> Временный пароль и обязательная смена при первом входе</label>' : ''}
+                ${firstLoginEnabled ? '<p class="form-hint">Wokker создаст индивидуальный временный пароль. Сотрудник сменит его при первом входе.</p>' : ''}
                 <div class="form-group" id="user-password-group"><label for="user-password">Пароль <span class="user-create-required" aria-hidden="true">*</span></label><input class="form-input" id="user-password" type="password" autocomplete="new-password" required aria-describedby="user-password-error"><small id="user-password-error" class="user-create-field-error" hidden>Задайте пароль сотрудника</small></div>
                 <p id="user-guest-info" class="user-create-notice" hidden>Тайный гость получит доступ только к WOKKER CONTROL. Административные права не выдаются.</p>
             </section>
@@ -999,16 +1011,12 @@ async function openAddUser() {
     $('modal-box').classList.add('user-create-modal');
     const getMobile=bindMobileAssignment('user',restaurants);
     const form=$('user-create-form'), save=$('user-save'), errEl=$('user-error'), fullName=$('user-full-name'), password=$('user-password');
-    const firstLogin=$('user-first-login'), ready=$('user-create-ready');
-    const useTemporary=()=>Boolean(firstLogin&&!firstLogin.disabled&&firstLogin.checked);
+    const ready=$('user-create-ready');
+    const useTemporary=()=>firstLoginEnabled;
     const refreshReady=()=>{ready.hidden=!(fullName.value.trim()&&(useTemporary()||password.value));};
     const guestInfo=()=>{
         const guest=$('user-position').value.trim().toLocaleLowerCase('ru')==='тайный гость';
         $('user-guest-info').hidden=!guest;
-        if(firstLogin){
-            firstLogin.disabled=guest;
-            $('user-first-login-row').hidden=guest;
-        }
         const temporary=useTemporary();
         $('user-password-group').hidden=temporary;
         password.required=!temporary;
@@ -1017,7 +1025,6 @@ async function openAddUser() {
         refreshReady();
     };
     $('user-position').addEventListener('change',guestInfo);
-    firstLogin?.addEventListener('change',guestInfo);
     guestInfo();
     $('user-create-cancel').addEventListener('click',closeModal);
     function setFieldError(field, invalid){
@@ -1057,15 +1064,7 @@ async function openAddUser() {
             if(isCurrent()) {
                 password.value='';
                 if(temporary&&typeof result?.first_login?.temporary_password==='string'){
-                    openModal('Данные для первого входа', `
-                        <p>Передайте сотруднику лично. Пароль показан один раз и действует 72 часа.</p>
-                        <p>Логин: <strong id="first-login-new-user"></strong></p>
-                        <p>Временный пароль: <code id="first-login-new-password"></code></p>
-                        <p>Сотрудник создаст свой пароль на <a href="/first-login">странице первого входа</a>.</p>
-                    `, '<button class="btn btn--primary" type="button" id="first-login-done">Готово</button>');
-                    $('first-login-new-user').textContent=result.user?.login||'';
-                    $('first-login-new-password').textContent=result.first_login.temporary_password;
-                    $('first-login-done').addEventListener('click',closeModal);
+                    showFirstLoginPassword(result.user?.login,result.first_login.temporary_password);
                 } else closeModal();
             }
             if($('page-content').dataset.page==='users')loadUsers();
@@ -1126,9 +1125,9 @@ function bindMobileMedbookGrant(uid, isCurrent) {
 }
 
 async function openEditUser(uid) {
-    let user, restaurants, positions, citizens;
+    let user, restaurants, positions, citizens, passwordReset=false;
     try {
-        const uData = await api('/api/admin/user/get', { user_id: uid }); user = uData.user;
+        const uData = await api('/api/admin/user/get', { user_id: uid }); user = uData.user; passwordReset = uData.password_reset_enabled === true;
         const r = await api('/api/admin/restaurants', {}); restaurants = (r.restaurants || []).filter(r => r.force_status !== 'closed' && String(r.key || '').trim().toLowerCase() !== 'office' && String(r.name || '').trim().toLocaleLowerCase('ru') !== 'офис');
         const p = await api('/api/admin/positions', {}); positions = p.positions || [];
         const c = await api('/api/admin/citizenships', {}); citizens = c.citizenships || [];
@@ -1137,7 +1136,7 @@ async function openEditUser(uid) {
     openModal('Редактировать: ' + (user.full_name||''), `
         <div class="form-group"><label>Логин</label><input class="form-input" value="${esc(user.login||'')}" readonly></div>
         <div class="form-group"><label>ФИО</label><input class="form-input" id="ed-full-name" value="${esc(user.full_name||'')}"></div>
-        <div class="form-group"><label>Новый пароль (оставьте пустым, если не нужно менять)</label><input class="form-input" id="ed-password" type="password"></div>
+        ${passwordReset ? '<div class="form-group"><label>Вход в Wokker</label><button class="btn btn--ghost" type="button" id="ed-password-reset">Сбросить пароль</button><small>Старый пароль и сеансы перестанут действовать.</small></div>' : '<div class="form-group"><label>Новый пароль (оставьте пустым, если не нужно менять)</label><input class="form-input" id="ed-password" type="password"></div>'}
         <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
             <div class="form-group"><label>Телефон</label><input class="form-input" id="ed-phone" value="${esc(user.phone||'')}"></div>
             <div class="form-group"><label>Дата рождения</label><input class="form-input" id="ed-birth" value="${esc(user.birth_date||'')}"></div>
@@ -1182,6 +1181,24 @@ async function openEditUser(uid) {
     const editSave=$('ed-save'), editToken=getToken(), editRevision=workspaceFormRevision;
     const editIsCurrent=()=>editSave.isConnected&&editToken===getToken()&&editRevision===workspaceFormRevision;
     bindMobileMedbookGrant(uid,editIsCurrent);
+    const resetPassword=$('ed-password-reset');
+    resetPassword?.addEventListener('click',async ()=>{
+        if(!editIsCurrent()||editSave.disabled||resetPassword.disabled)return;
+        if(!confirm('Сбросить пароль этого сотрудника? Его текущие сеансы завершатся.'))return;
+        resetPassword.disabled=true;
+        editSave.disabled=true;
+        try{
+            const r=await api('/api/admin/user/password-reset',{user_id:Number(uid)});
+            if(editIsCurrent()&&typeof r?.first_login?.temporary_password==='string'){
+                showFirstLoginPassword(r.login,r.first_login.temporary_password);
+            }
+        }catch(e){
+            if(editIsCurrent())$('ed-error').textContent='Не удалось сбросить пароль. '+employeeAssignmentError(e);
+        }finally{
+            resetPassword.disabled=false;
+            editSave.disabled=false;
+        }
+    });
     editSave.addEventListener('click', async () => {
         if(!editIsCurrent()||editSave.disabled)return;
         const errEl = $('ed-error'); errEl.textContent = '';
@@ -1205,7 +1222,7 @@ async function openEditUser(uid) {
         } else if (selectedRestaurant !== originalRestaurant && (selectedRestaurant || restaurants.some(r=>r.key===originalRestaurant))) {
             updates.restaurant_key = selectedRestaurant;
         }
-        const pw = $('ed-password').value; if (pw) updates.password = pw;
+        const pw = $('ed-password')?.value; if (pw) updates.password = pw;
         if (isSuperAdmin() && !user.is_super_admin && $('ed-isadmin').checked!==!!user.is_admin) updates.is_admin = $('ed-isadmin').checked;
         if (guestSelected() && $('ed-guest-control')) updates.guest_control_access = $('ed-guest-control').checked;
         const reset=beginAdminSave(editSave);

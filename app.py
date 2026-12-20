@@ -33,6 +33,9 @@ if config.SENTRY_DSN:
         traces_sample_rate=0.1,
         environment=config.APP_ENV,
         release="app@1.2.0",
+        send_default_pii=False,
+        max_request_body_size="never",
+        include_local_variables=False,
     )
     logging.info("📡 Sentry initialized")
 

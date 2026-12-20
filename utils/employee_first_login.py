@@ -13,15 +13,25 @@ def enabled():
     return os.getenv("WOKKER_EMPLOYEE_FIRST_LOGIN") == "1"
 
 
+def delegated_resets_enabled():
+    return os.getenv("WOKKER_EMPLOYEE_DELEGATED_RESETS") == "1"
+
+
 def issue():
     return secrets.token_urlsafe(18)
 
 
 def eligible(user):
     return bool(user and not user.get("is_fired") and not user.get("is_super_admin")
-                and not user.get("is_admin")
-                and (user.get("position") or "").strip().casefold() != "тайный гость"
                 and user.get("password_hash") == PENDING_PASSWORD)
+
+
+def revoke_password_sessions(cur, user_id):
+    # These are the four independent Wokker login systems sharing users.password_hash.
+    cur.execute("DELETE FROM web_sessions WHERE user_id=%s", (user_id,))
+    cur.execute("DELETE FROM sales_sessions WHERE user_id=%s", (user_id,))
+    cur.execute("DELETE FROM timesheet_sessions WHERE user_id=%s", (user_id,))
+    cur.execute("DELETE FROM control_sessions WHERE user_id=%s", (user_id,))
 
 
 def install(cur, user_id, login, temporary):
@@ -63,8 +73,7 @@ def activate(user, temporary, permanent):
         cur.execute(
             """UPDATE users SET password_hash=%s
                WHERE user_id=%s AND login=%s AND password_hash=%s
-                 AND NOT is_fired AND NOT is_admin AND NOT is_super_admin
-                 AND lower(btrim(COALESCE(position,''))) <> 'тайный гость'
+                 AND NOT is_fired AND NOT is_super_admin
                  AND EXISTS (
                    SELECT 1 FROM wokker_employee_first_login p WHERE p.user_id=users.user_id
                    AND p.login=users.login AND p.temporary_hash=%s AND p.expires_at>clock_timestamp()
@@ -74,5 +83,5 @@ def activate(user, temporary, permanent):
         if cur.fetchone() is None:
             return False
         cur.execute("DELETE FROM wokker_employee_first_login WHERE user_id=%s", (user["user_id"],))
-        cur.execute("DELETE FROM web_sessions WHERE user_id=%s", (user["user_id"],))
+        revoke_password_sessions(cur, user["user_id"])
     return True

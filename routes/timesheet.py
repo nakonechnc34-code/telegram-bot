@@ -112,10 +112,15 @@ async def _timesheet_user(request):
         return None, 403
     return user, None
 
-def _sync_timesheet_create(user_id, token):
+def _sync_timesheet_create(user_id, token, expected_password_hash):
     with get_conn() as conn:
         with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM users WHERE user_id=%s AND password_hash=%s AND NOT is_fired FOR UPDATE",
+                        (user_id, expected_password_hash))
+            if cur.fetchone() is None:
+                return False
             cur.execute("INSERT INTO timesheet_sessions(token_hash,user_id) VALUES(%s,%s)", (_session_hash(token),user_id))
+            return True
 
 def _sync_timesheet_delete(token):
     with get_conn() as conn:
@@ -141,7 +146,8 @@ async def timesheet_login(request):
         return web.json_response({"error":"Нет доступа к Табелю"}, status=403)
     _reset_rate_limit(ip)
     token = secrets.token_urlsafe(48)
-    await _run(_sync_timesheet_create,user["user_id"],token)
+    if not await _run(_sync_timesheet_create,user["user_id"],token,user["password_hash"]):
+        return web.json_response({"error":"Неверный логин или пароль"}, status=401)
     return web.json_response({"token":token},headers={"Cache-Control":"no-store"})
 
 @routes.post('/api/timesheet/logout')

@@ -1,6 +1,7 @@
 from aiohttp import web
 from psycopg2.extras import RealDictCursor, Json
-from psycopg2 import sql
+from psycopg2 import Error as DatabaseError, sql
+from config import LOGIN_RE, SESSION_TTL_DAYS
 from db import get_conn, _run
 from utils.auth_helpers import get_admin_user, denied, require_perm, _is_tu, _sync_get_tu_rests, _is_hr_or_super, is_operations_position, operations_admin
 from utils.security import hash_password
@@ -48,7 +49,7 @@ def validate_user_create_data(body):
     if type(initial) is not bool:
         return None, "invalid_data"
     if initial:
-        if password or _private_guest_position(body.get("position")):
+        if password:
             return None, "invalid_first_login"
     elif not isinstance(password, str) or len(password) < 6:
         return None, "invalid_password"
@@ -266,7 +267,10 @@ async def handle_first_login_mode(request):
     permission_error = require_perm(actor, "users_create")
     if permission_error:
         return permission_error
-    return web.json_response({"enabled": first.enabled() and is_portal_same_origin(request)},
+    from utils.auth_helpers import portal_admin_request
+
+    return web.json_response({"enabled": first.enabled() and portal_admin_request(request)
+                                           and is_portal_same_origin(request)},
                              headers={"Cache-Control": "no-store"})
 
 
@@ -297,10 +301,14 @@ async def handle_admin_user_create(request):
         if not rest_key or not allowed_rests or rest_key not in allowed_rests:
             return web.json_response({"error": "forbidden_restaurant"}, status=403)
     temporary = None
-    if data.get("first_login"):
-        from routes.portal_session import is_portal_same_origin
+    from routes.portal_session import is_portal_same_origin
+    from utils.auth_helpers import portal_admin_request
 
-        if not first.enabled() or not is_portal_same_origin(request):
+    enabled_here = first.enabled() and portal_admin_request(request) and is_portal_same_origin(request)
+    if enabled_here and not data.get("first_login"):
+        return web.json_response({"error": "temporary_password_required"}, status=400)
+    if data.get("first_login"):
+        if not enabled_here:
             return web.json_response({"error": "first_login_unavailable"}, status=403)
         temporary = first.issue()
     existing_logins = await _run(_sync_get_all_logins)
@@ -339,7 +347,98 @@ async def handle_admin_user_get(request):
     user = await _run(_sync_get_user_by_id, uid)
     if not user:
         return web.json_response({"error": "not_found"}, status=404)
-    return web.json_response({"user": user})
+    from routes.portal_session import is_portal_same_origin
+    from utils.auth_helpers import portal_admin_request
+
+    reset_enabled = (first.enabled() and portal_admin_request(request) and is_portal_same_origin(request)
+                     and require_perm(admin, "users_edit") is None
+                     and _can_reset_employee(admin, user))
+    return web.json_response({"user": user, "password_reset_enabled": reset_enabled},
+                             headers={"Cache-Control": "no-store"})
+
+
+def _can_reset_employee(actor, target):
+    if (not actor or not target or target.get("is_fired") or target.get("is_super_admin")
+            or actor["user_id"] == target["user_id"]
+            or not LOGIN_RE.fullmatch(target.get("login") or "")):
+        return False
+    if not actor.get("is_super_admin") and not first.delegated_resets_enabled():
+        return False
+    if (target.get("is_admin") or is_operations_position(target.get("position"))) and not actor.get("is_super_admin"):
+        return False
+    if _private_guest_position(target.get("position")) and not _is_hr_or_super(actor):
+        return False
+    return True
+
+
+def _sync_reset_employee_password(actor_id, target_id, session_key, temporary):
+    from utils.auth_helpers import portal_admin_allowed, _sync_user_has_perm
+
+    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        # Keep a consistent order when two authorized administrators reset accounts concurrently.
+        cur.execute("""SELECT user_id,login,restaurant_key,position,is_admin,is_super_admin,is_fired,permissions
+                      FROM users WHERE user_id=ANY(%s) ORDER BY user_id FOR UPDATE""", ([actor_id,target_id],))
+        rows = {r["user_id"]: r for r in cur.fetchall()}
+        actor, target = rows.get(actor_id), rows.get(target_id)
+        if not (portal_admin_allowed(actor) and _sync_user_has_perm(actor, "users_edit")
+                and _can_reset_employee(actor, target)):
+            return None
+        if _is_tu(actor):
+            cur.execute("SELECT key FROM restaurants WHERE key=%s AND territory_manager_id=%s FOR SHARE",
+                        (target["restaurant_key"], actor_id))
+            if cur.fetchone() is None:
+                return None
+        elif not operations_admin(actor):
+            return None
+        cur.execute("""SELECT user_id FROM web_sessions WHERE token=%s AND user_id=%s
+                        AND last_used_at>clock_timestamp()-%s::integer*interval '1 day' FOR SHARE""",
+                    (session_key, actor_id, SESSION_TTL_DAYS))
+        if cur.fetchone() is None:
+            return None
+        cur.execute("UPDATE users SET password_hash=%s WHERE user_id=%s", (first.PENDING_PASSWORD, target_id))
+        cur.execute("DELETE FROM wokker_employee_first_login WHERE user_id=%s", (target_id,))
+        first.install(cur, target_id, target["login"], temporary)
+        first.revoke_password_sessions(cur, target_id)
+        cur.execute("""INSERT INTO admin_audit(admin_id,action,target_type,target_id,details)
+                       VALUES (%s,'employee_password_reset','user',%s,'')""", (actor_id, str(target_id)))
+        return target["login"]
+
+
+@routes.post('/api/admin/user/password-reset')
+async def handle_admin_reset_employee_password(request):
+    from routes.portal_session import _request_db_key, is_portal_same_origin
+    from utils.auth_helpers import portal_admin_request
+
+    headers = {"Cache-Control": "no-store"}
+    if not first.enabled():
+        return web.json_response({"error":"first_login_unavailable"}, status=404,headers=headers)
+    if not portal_admin_request(request) or not is_portal_same_origin(request):
+        return denied(403)
+    admin, err = await get_admin_user(request)
+    if err:
+        return denied(err)
+    perm_err = require_perm(admin, "users_edit")
+    if perm_err:
+        return perm_err
+    session_key = _request_db_key(request)
+    if not session_key:
+        return denied(401)
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeError):
+        return web.json_response({"error":"invalid_json"}, status=400,headers=headers)
+    uid = body.get("user_id") if isinstance(body,dict) and set(body)=={"user_id"} else None
+    if type(uid) is not int or not 1<=uid<2**63:
+        return web.json_response({"error":"invalid_id"}, status=400,headers=headers)
+    temporary = first.issue()
+    try:
+        login = await _run(_sync_reset_employee_password, admin["user_id"], uid, session_key, temporary)
+    except DatabaseError:
+        return web.json_response({"error":"password_reset_unavailable"}, status=503,headers=headers)
+    if login is None:
+        return denied(403)
+    return web.json_response({"ok":True,"login":login,
+                              "first_login":{"temporary_password":temporary,"hours":72}},headers=headers)
 
 
 def _sync_update_user(uid, updates, actor=None):
@@ -489,6 +588,8 @@ async def handle_admin_user_update(request):
         return web.json_response({"error": "invalid_is_admin"}, status=400)
     if "is_admin" in updates and not admin["is_super_admin"]:
         return web.json_response({"error": "forbidden_is_admin"}, status=403)
+    if first.enabled() and "password" in updates and not target.get("is_super_admin"):
+        return web.json_response({"error":"use_employee_password_reset"}, status=400)
     if target.get("is_super_admin") and not admin["is_super_admin"]:
         return web.json_response({"error": "cannot_edit_super"}, status=403)
     if not admin.get("is_super_admin") and (

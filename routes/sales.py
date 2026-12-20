@@ -184,9 +184,14 @@ async def sales_login(request: web.Request) -> web.Response:
     token = secrets.token_urlsafe(48)
     pool = db.get_pool(request.app)
     async with pool.acquire() as conn:
-        await conn.execute(
-            "INSERT INTO sales_sessions(token_hash, user_id) VALUES($1,$2)",
-            hashlib.sha256(token.encode("utf-8")).hexdigest(), user["user_id"])
+        issued = await conn.fetchval(
+            """INSERT INTO sales_sessions(token_hash, user_id)
+               SELECT $1,u.user_id FROM users u
+               WHERE u.user_id=$2 AND u.password_hash=$3 AND NOT u.is_fired
+               FOR UPDATE OF u RETURNING user_id""",
+            hashlib.sha256(token.encode("utf-8")).hexdigest(), user["user_id"], user["password_hash"])
+    if issued is None:
+        return web.json_response({"error": "Неверный логин или пароль"}, status=401)
     return web.json_response({"success": True, "token": token, "full_name": user.get("full_name") or ""}, headers={"Cache-Control": "no-store"})
 
 

@@ -1075,7 +1075,7 @@ test('Create employee issues an individual starter password once when the mode i
   await expect(form.locator('#user-password')).toBeHidden();
   await form.getByLabel('ФИО').fill('Тестов Алексей Петрович');
   await form.getByLabel('Должность').selectOption({label:'Тайный гость'});
-  await expect(form.locator('#user-password')).toBeVisible();
+  await expect(form.locator('#user-password')).toBeHidden();
   await form.getByLabel('Должность').selectOption({label:'Повар'});
   await page.getByRole('button',{name:'Создать сотрудника'}).click();
   await expect(page.locator('#first-login-new-user')).toHaveText('emp01');
@@ -1106,4 +1106,33 @@ test('First login requires confirmation and clears all entered passwords after a
   for(const id of ['temporary','permanent','confirm']) await expect(page.locator('#'+id)).toHaveValue('');
   expect(sent).toHaveLength(1);
   expect(sent[0].login).toBe('emp01');
+});
+
+test('Employee card issues a replacement credential without posting an employee-form password', async ({page})=>{
+  await login(page);
+  const employee={user_id:11,full_name:'Тестовый повар',login:'emp11',position:'Повар',
+    restaurant_key:'demo',restaurant_name:'Беляево',office_employee:false};
+  const calls=[];
+  await page.route('**/api/admin/users',r=>r.fulfill({json:{users:[employee]}}));
+  await page.route('**/api/admin/user/get',r=>r.fulfill({json:{user:employee,password_reset_enabled:true}}));
+  await page.route('**/api/admin/restaurants',r=>r.fulfill({json:{restaurants:[{key:'demo',name:'Беляево'}]}}));
+  await page.route('**/api/admin/positions',r=>r.fulfill({json:{positions:[{name:'Повар'}]}}));
+  await page.route('**/api/admin/citizenships',r=>r.fulfill({json:{citizenships:[{id:7,name:'Россия'}]}}));
+  await page.route('**/api/admin/user/password-reset',r=>{
+    calls.push(r.request().postDataJSON());
+    return r.fulfill({json:{ok:true,login:employee.login,
+      first_login:{temporary_password:'synthetic-next-code-xxxx',hours:72}}});
+  });
+  await page.locator('.nav-item[data-page="users"]').click();
+  await page.getByRole('button',{name:'Изменить',exact:true}).click();
+  await expect(page.locator('#ed-password')).toHaveCount(0);
+  page.once('dialog',d=>d.dismiss());
+  await page.getByRole('button',{name:'Сбросить пароль'}).click();
+  expect(calls).toEqual([]);
+  page.once('dialog',d=>d.accept());
+  await page.getByRole('button',{name:'Сбросить пароль'}).click();
+  await expect(page.locator('#first-login-new-user')).toHaveText('emp11');
+  expect(calls).toEqual([{user_id:11}]);
+  await page.getByRole('button',{name:'Готово',exact:true}).click();
+  await expect(page.locator('#first-login-new-password')).toHaveText('');
 });

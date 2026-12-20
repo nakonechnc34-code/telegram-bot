@@ -29,10 +29,14 @@ def _sync_get_session_user(token):
             return row[0] if row else None
 
 
-def _sync_create_session(user_id):
+def _sync_create_session(user_id, expected_password_hash):
     token = secrets.token_urlsafe(32)
     with get_conn() as conn:
         with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM users WHERE user_id=%s AND password_hash=%s AND NOT is_fired FOR UPDATE",
+                        (user_id, expected_password_hash))
+            if cur.fetchone() is None:
+                return None
             cur.execute("INSERT INTO web_sessions (token, user_id, last_used_at) VALUES (%s,%s,NOW())", (token, user_id))
     return token
 

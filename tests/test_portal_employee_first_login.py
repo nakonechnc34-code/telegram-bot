@@ -12,7 +12,7 @@ import psycopg2
 from psycopg2 import sql
 import pytest
 
-from routes import employee_first_login as route, portal_session as portal
+from routes import employee_first_login as route, portal_session as portal, users
 from utils import employee_first_login as setup
 from utils.security import hash_password, verify_password
 
@@ -98,12 +98,18 @@ def test_ticket_is_consumed_atomically_and_expiry_and_admin_reset_are_respected(
             return dict(zip([x.name for x in cur.description], cur.fetchone()))
 
     monkeypatch.setattr(setup, "get_conn", connect)
+    monkeypatch.setattr(users, "get_conn", connect)
     with connect() as db, db.cursor() as cur:
         cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         cur.execute("""CREATE TABLE users(user_id bigint PRIMARY KEY, login text UNIQUE, password_hash text,
                    is_fired boolean DEFAULT false, is_admin boolean DEFAULT false,
-                   is_super_admin boolean DEFAULT false, position text DEFAULT 'Сотрудник');
-                   CREATE TABLE web_sessions(token text PRIMARY KEY, user_id bigint);""")
+                   is_super_admin boolean DEFAULT false, position text DEFAULT 'Сотрудник',
+                   permissions jsonb DEFAULT '{}', restaurant_key text);
+                   CREATE TABLE web_sessions(token text PRIMARY KEY, user_id bigint,last_used_at timestamptz DEFAULT now());
+                   CREATE TABLE sales_sessions(token_hash text PRIMARY KEY,user_id bigint);
+                   CREATE TABLE timesheet_sessions(token_hash text PRIMARY KEY,user_id bigint);
+                   CREATE TABLE control_sessions(token_hash text PRIMARY KEY,user_id bigint);
+                   CREATE TABLE admin_audit(admin_id bigint,action text,target_type text,target_id text,details text);""")
         cur.execute((Path(__file__).resolve().parents[1] / "database/065_employee_first_login.sql").read_text())
     try:
         temporary = [setup.issue() for _ in range(3)]
@@ -130,6 +136,28 @@ def test_ticket_is_consumed_atomically_and_expiry_and_admin_reset_are_respected(
             assert cur.fetchone()[0] == 0
         assert not setup.activate(stale, temporary[2], "reset should not be replaced")
         assert verify_password(_PERMANENT, read(3)["password_hash"])
+        with connect() as db, db.cursor() as cur:
+            cur.execute("INSERT INTO users(user_id,login,password_hash,is_super_admin) VALUES(10,'adm10','keeper',true)")
+            cur.execute("INSERT INTO web_sessions(token,user_id) VALUES('verified-operator',10)")
+            cur.execute("UPDATE users SET is_admin=true, position='HR' WHERE user_id=3")
+            for table, field in (("web_sessions","token"),("sales_sessions","token_hash"),
+                                 ("timesheet_sessions","token_hash"),("control_sessions","token_hash")):
+                cur.execute(sql.SQL("INSERT INTO {} ({},user_id) VALUES('old',3)").format(
+                    sql.Identifier(table),sql.Identifier(field)))
+        assert users._sync_reset_employee_password(10,10,"verified-operator",setup.issue()) is None
+        assert users._sync_reset_employee_password(10,3,"revoked-operator-session",setup.issue()) is None
+        replacement = setup.issue()
+        assert users._sync_reset_employee_password(10,3,"verified-operator",replacement) == "emp03"
+        assert not verify_password(_PERMANENT, read(3)["password_hash"])
+        assert not setup.activate(read(3), temporary[2], _PERMANENT)
+        with connect() as db, db.cursor() as cur:
+            for table in ("web_sessions","sales_sessions","timesheet_sessions","control_sessions"):
+                cur.execute(sql.SQL("SELECT count(*) FROM {} WHERE user_id=3").format(sql.Identifier(table)))
+                assert cur.fetchone()[0] == 0
+            cur.execute("SELECT action,details FROM admin_audit WHERE target_id='3'")
+            assert cur.fetchall() == [("employee_password_reset","")]
+        assert setup.activate(read(3), replacement, "HR sets a new password")
+        assert verify_password("HR sets a new password", read(3)["password_hash"])
     finally:
         with connect() as db, db.cursor() as cur:
             cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))

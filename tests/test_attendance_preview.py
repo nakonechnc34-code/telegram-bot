@@ -564,7 +564,8 @@ def test_timesheet_role_permissions_at_login_and_existing_session_http():
                         return user
                     calls.append(fn)
                     if fn is timesheet._sync_timesheet_create:
-                        return None
+                        assert args[0] == 42 and args[2] == "test"
+                        return True
                     if fn is timesheet._sync_timesheet_restaurants:
                         return []
                     if fn is timesheet._sync_workspace_settings:

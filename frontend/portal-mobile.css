@@ -272,3 +272,14 @@ a.tile .sales-preview.pending{background:
 .personal-week li[aria-current] span{font-weight:680;color:#b11d35}
 .personal-week .blank{display:block;padding:28px 4px 0;font-size:1.13rem}
 @media(prefers-reduced-motion:reduce){.personal-week button{transition:none}}
+
+.team-roster [hidden]{display:none}
+.team-roster-point{display:grid;gap:6px;margin:18px 0 0;font-weight:650}
+.team-roster-point select{width:100%;min-height:44px;background:#fff;color:#171c26;
+  border:1px solid #dfe3e9;border-radius:12px;padding:8px 10px;font:inherit}
+.team-roster-days>li{align-items:flex-start;flex-direction:column;justify-content:center}
+.team-roster-days ul{width:100%;padding:0;list-style:none}
+.team-roster-days ul li{background:#fff;margin-top:6px;min-height:0;padding:8px 10px;
+  overflow-wrap:anywhere;gap:6px}
+.team-roster-days ul li span{white-space:nowrap}
+.team-roster-days ul li small{display:block}

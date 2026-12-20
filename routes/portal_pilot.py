@@ -10,7 +10,7 @@ from routes.portal_holiday import iphone_vitrine_policy, mobile_vitrine_policy
 
 from aiohttp import web
 
-from routes import mobile_week
+from routes import mobile_week, schedule_roster
 from routes.mobile_medbooks import capability as medbooks_capability, register_pwa_medbooks
 
 from routes.portal_access import role_for
@@ -238,6 +238,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
                 extras["control_mobile"] = CONTROL_MOBILE_PORTAL_PATH
         if mobile:
             connected.pop("admin", None)
+            if primary and session_key and "staff" in connected and schedule_roster.candidate(user):
+                connected["team_schedule"] = schedule_roster.API_PATH
         if primary and (mobile or "schedule" not in connected) and await mobile_week.advertised(
                 user, session_key, legacy_possible=mobile and "staff" in connected):
             connected["personal_week"] = ("/api/portal/mobile/personal-week" if mobile

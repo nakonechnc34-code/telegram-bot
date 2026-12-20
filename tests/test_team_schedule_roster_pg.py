@@ -1,0 +1,121 @@
+"""Opt-in disposable local PostgreSQL test; never point this at a working database."""
+import asyncio
+from datetime import date
+import os
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+import psycopg2
+import pytest
+
+
+@pytest.mark.skipif(not os.getenv("WOKKER_TEAM_ROSTER_TEST_DSN"), reason="requires disposable PostgreSQL")
+def test_team_roster_role_scope_and_latest_publication(monkeypatch):
+    dsn = os.environ["WOKKER_TEAM_ROSTER_TEST_DSN"]
+    url = urlsplit(dsn)
+    assert url.scheme == "postgresql" and url.hostname == "127.0.0.1" and url.path == "/wokker_team_test"
+    monkeypatch.setenv("DATABASE_URL", dsn)
+    monkeypatch.setenv("ADMIN_PASSWORD", "synthetic-roster-runner-password")
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY_ENABLED", "1")
+    monkeypatch.setenv("WOKKER_SCHEDULE_SUPERVISOR_ROSTER", "1")
+    monkeypatch.setenv("WOKKER_SCHEDULE_PUBLICATION_START", "2026-12-20")
+    secret = bytes.fromhex("ab" * 32)
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", secret.hex())
+    import db
+    from routes import portal_pilot, portal_session, schedule_roster
+    from routes.portal_staff_mobile import register_mobile_content
+    from utils.portal_staff_orders_policy import staff_module_allowed
+
+    monkeypatch.setattr(db, "DB_URL", dsn)
+    monkeypatch.setattr(db, "_pool", None)
+    monkeypatch.setattr(schedule_roster, "_today", lambda: date(2026, 12, 21))
+    # These are API-only checks of the registrar. Production host and origin
+    # comparisons are real; Host header is set explicitly on loopback.
+    monkeypatch.setattr(portal_pilot, "primary_enabled", portal_session.is_portal_host)
+    cookies = {i: "m." + chr(96 + i) * 43 for i in range(1, 8)}
+    conn = psycopg2.connect(dsn)
+    try:
+        # Refuse to reuse a database containing any application objects.
+        with conn, conn.cursor() as cur:
+            cur.execute("SELECT relname FROM pg_class WHERE relnamespace='public'::regnamespace")
+            assert not cur.fetchall()
+            cur.execute("""
+                CREATE TABLE users(user_id bigint PRIMARY KEY, full_name text, position text,
+                     restaurant_key text, is_fired boolean DEFAULT false, office_employee boolean DEFAULT false,
+                     is_super_admin boolean DEFAULT false);
+                CREATE TABLE restaurants(key text PRIMARY KEY, name text, sort int,
+                     force_status text, territory_manager_id bigint);
+                CREATE TABLE positions(id integer PRIMARY KEY, name text, is_archived boolean DEFAULT false);
+                CREATE TABLE web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
+                CREATE TABLE control_guest_identity_history(user_id bigint PRIMARY KEY);
+                CREATE TABLE schedule_day_publications(restaurant_key text, work_date date, revision int, shifts jsonb,
+                     PRIMARY KEY(restaurant_key,work_date,revision));
+                INSERT INTO users(user_id,full_name,position,restaurant_key) VALUES
+                  (1,'ТУ 1','Территориальный управляющий',NULL),
+                  (2,'ТУ 2','Территориальный управляющий',NULL),
+                  (3,'HR','HR-специалист',NULL),(4,'РП','Руководитель проекта',NULL),
+                  (5,'Сотрудник','Сотрудник','alpha'),(6,'Стандарты','Специалист по стандартам','alpha'),
+                  (7,'Гость','Тайный гость','alpha'),(8,'Посетитель','Сотрудник','beta');
+                INSERT INTO restaurants VALUES ('alpha','Альфа',1,'open',1),('beta','Бета',2,'open',2),
+                  ('closed','Закрыт',3,'closed',1),('office','Офис',4,'open',1);
+                INSERT INTO positions (id,name) VALUES (42,'Сотрудник');
+                INSERT INTO schedule_day_publications VALUES
+                  ('alpha','2026-12-21',1,'[{"employee_id":5,"role_id":42,"start":500,"end":600}]'),
+                  ('alpha','2026-12-21',2,'[{"employee_id":5,"role_id":42,"start":600,"end":660,"salary":20}]'),
+                  ('alpha','2026-12-22',1,'[{"employee_id":5,"role_id":42,"start":500,"end":600}]'),
+                  ('alpha','2026-12-22',2,'[]'),
+                  ('alpha','2026-12-28',1,'[{"employee_id":5,"role_id":42,"start":900,"end":960}]'),
+                  ('beta','2026-12-21',1,'[{"employee_id":8,"role_id":42,"start":700,"end":800}]');
+                """)
+            for uid, cookie in cookies.items():
+                cur.execute("INSERT INTO web_sessions VALUES (%s,%s,NOW())",
+                            (portal_session._session_db_key(cookie, secret), uid))
+
+        async def run():
+            app = web.Application()
+            register_mobile_content(app, Path("frontend"), lambda user, module: staff_module_allowed(user))
+            async with TestClient(TestServer(app)) as client:
+                async def api(uid, data, expected, *, origin=portal_session.PORTAL_ORIGIN, raw_cookie=None):
+                    headers = {"Host": portal_session.PORTAL_HOST, "Origin": origin}
+                    if uid:
+                        headers["Cookie"] = f"{portal_session.PORTAL_COOKIE_NAME}={raw_cookie or cookies[uid]}"
+                    async with client.post(schedule_roster.API_PATH, json=data, headers=headers) as res:
+                        assert res.status == expected, await res.text()
+                        assert res.headers["Cache-Control"] == "no-store"
+                        return await res.json()
+
+                assert (await api(1, {}, 200))["restaurants"] == [{"key": "alpha", "name": "Альфа"}]
+                assert (await api(2, {}, 200))["restaurants"] == [{"key": "beta", "name": "Бета"}]
+                for uid in (3, 4):
+                    assert [row["key"] for row in (await api(uid, {}, 200))["restaurants"]] == ["alpha", "beta"]
+                    assert (await api(uid, {"restaurant": "beta", "week": "current"}, 200))["days"][0]["shifts"]
+                week = await api(1, {"restaurant": "alpha", "week": "current"}, 200)
+                assert [day["shifts"] for day in week["days"]] == [[{
+                    "employee": "Сотрудник", "position": "Сотрудник", "start": 600, "end": 660,
+                }], [], None, None, None, None, None]
+                assert (await api(1, {"restaurant": "alpha", "week": "next"}, 200))["days"][0]["shifts"][0]["start"] == 900
+                for foreign in ("beta", "closed", "office"):
+                    await api(1, {"restaurant": foreign, "week": "current"}, 403)
+                await api(5, {}, 403)
+                await api(6, {}, 403)
+                await api(7, {}, 401)
+                await api(None, {}, 401)
+                await api(1, {}, 401, raw_cookie=cookies[1][2:])
+                await api(1, {}, 403, origin="https://elsewhere.invalid")
+                await api(1, {"restaurant": "alpha", "week": "current", "user_id": 3}, 400)
+                with conn, conn.cursor() as cur:
+                    cur.execute("UPDATE restaurants SET territory_manager_id=2 WHERE key='alpha'")
+                await api(1, {"restaurant": "alpha", "week": "current"}, 403)
+                await api(2, {"restaurant": "alpha", "week": "current"}, 200)
+                with conn, conn.cursor() as cur:
+                    cur.execute("UPDATE users SET restaurant_key='beta' WHERE user_id=5")
+                assert not (await api(2, {"restaurant": "alpha", "week": "current"}, 200))["days"][0]["shifts"]
+                monkeypatch.setenv("WOKKER_SCHEDULE_SUPERVISOR_ROSTER", "0")
+                await api(1, {}, 404)
+
+        asyncio.run(run())
+    finally:
+        db.close_pool()
+        conn.close()

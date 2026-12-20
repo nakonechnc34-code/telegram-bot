@@ -240,16 +240,20 @@ async function loadWorkdeskStaff(version, role) {
     // Primary navigation remains available if this optional employee section fails to load.
   }
 }
+let guestWorkspace = false;
 async function loadWorkspace() {
   const version = ++workspaceVersion;
-  const response = await request("/api/portal/workspace");
+  let response = await request("/api/portal/workspace");
+  if (version !== workspaceVersion) return;
+  if (response.status === 401 && atHome) response = await request("/api/control/guest/home");
   if (version !== workspaceVersion) return;
   if (response.status === 401) return showLogin();
   if (!response.ok) throw new Error("workspace");
   const user = await response.json();
   if (version !== workspaceVersion) return;
   const role = user.workdesk_role;
-  const redesigned = atHome && typeof role === "string" && role !== "secret_guest";
+  guestWorkspace = role === "secret_guest";
+  const redesigned = atHome && typeof role === "string";
   clearWorkdesk();
   node("welcome").textContent = redesigned ? "Рабочий стол" : user.name ? "Здравствуйте, " + user.name : "Добро пожаловать";
   node("position").textContent = redesigned ? "" : user.position;
@@ -261,7 +265,9 @@ async function loadWorkspace() {
     node("workdesk-actions").hidden = false;
   }
   const full = ["owner", "hr"].includes(role);
-  if (redesigned) {
+  if (redesigned && guestWorkspace) {
+    appendTile(node("sections"), "Wokker Control", "/api/control/guest/workspace");
+  } else if (redesigned) {
     const maybe = user.connected_modules || {};
     const roleModules = full ? sections.filter(([key]) => !["staff", "admin"].includes(key)).map(([key]) => key)
       : [...(stagedModules[role] || stagedModules.other), "medbooks"];
@@ -352,11 +358,6 @@ node("login").addEventListener("submit", async event => {
       login: node("username").value.trim(), password: node("password").value,
     });
     if (response.ok) {
-      const result = await response.json();
-      if (result.control_guest === "/api/control/guest/workspace") {
-        location.assign("/api/control/guest/workspace");
-        return;
-      }
       node("username").value = "";
       await loadWorkspace();
     } else {
@@ -377,7 +378,7 @@ node("leave").addEventListener("click", async () => {
   const button = node("leave");
   button.disabled = true;
   try {
-    if (!(await request("/api/portal/logout", {})).ok) throw new Error("logout");
+    if (!(await request(guestWorkspace ? "/api/control/guest/logout" : "/api/portal/logout", {})).ok) throw new Error("logout");
     showLogin();
     node("username").focus();
   } catch {

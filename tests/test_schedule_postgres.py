@@ -65,6 +65,7 @@ def database(monkeypatch):
             cur.execute("""
                 ALTER TABLE users ADD COLUMN full_name text NOT NULL DEFAULT 'Synthetic';
                 ALTER TABLE restaurants ADD COLUMN sort integer NOT NULL DEFAULT 0;
+                ALTER TABLE restaurants ADD COLUMN hours text;
                 ALTER TABLE positions ADD COLUMN sort integer NOT NULL DEFAULT 0;
                 CREATE TABLE sales_daily_plans(restaurant_key text,plan_date date,amount numeric);
                 CREATE TABLE sales_records(restaurant_key text,sale_date date,total_amount numeric,extra_data jsonb);
@@ -613,3 +614,26 @@ def test_mobile_week_clients_use_same_published_snapshot(database, monkeypatch, 
             for prefix, headers in channels:
                 await get(prefix, headers, status=401)
     asyncio.run(scenario())
+
+def test_reopened_restaurant_reads_admin_hours_without_legacy_hours(database):
+    from datetime import timedelta
+    from utils import schedule_workspace as workspace, schedule_settings as settings
+    today = query(database, "SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Moscow')::date")[0][0]
+    monday = today - timedelta(days=today.weekday())
+    query(database, "UPDATE restaurants SET force_status='temporary_closed',hours='11:00–21:00' WHERE key='b' RETURNING key")
+    assert "b" not in {r["key"] for r in workspace.overview(2,monday)["restaurants"]}
+    with pytest.raises(store.ScheduleForbidden):
+        workspace.week(2,"b",monday,today=today)
+    query(database, "UPDATE restaurants SET force_status='open' WHERE key='b' RETURNING key")
+    assert "b" in {r["key"] for r in workspace.overview(2,monday)["restaurants"]}
+    shown=workspace.week(2,"b",monday,today=today)
+    d=shown["days"][today.weekday()]
+    assert (d["open"],d["close"],d["hours_source"],d["can_edit"]) == (660,1260,"directory",True)
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(2,"b",today,0,[shift(employee=6,start=600,end=1200)])
+    assert store.save_day(2,"b",today,0,[shift(employee=6,start=660,end=1200)])["revision"] == 1
+    assert settings.read(4,"b")["restaurant"]["hours"] == []
+    assert settings.save_restaurant(4,"b",0,"18.50")["revision"] == 1
+    assert settings.read(4,"b")["restaurant"]["hours"] == []
+    with pytest.raises(store.ScheduleForbidden):
+        settings.save_restaurant(2,"b",1,"19.00")

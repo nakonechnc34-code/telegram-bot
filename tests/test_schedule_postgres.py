@@ -507,8 +507,11 @@ def test_mobile_week_is_exact_and_publication_gated(monkeypatch, title, allowed)
         assert not candidate({**account, bit: True})
 
 
-@pytest.mark.parametrize("title", ["Холодный цех", "Горячий цех", "Управляющий смены"])
-def test_mobile_week_clients_use_same_published_snapshot(database, monkeypatch, title):
+@pytest.mark.parametrize("title,expanded", [
+    ("Холодный цех", False), ("Горячий цех", False), ("Управляющий смены", False),
+    ("Сотрудник", True), ("Аудитор", True),
+])
+def test_mobile_week_clients_use_same_published_snapshot(database, monkeypatch, title, expanded):
     import asyncio
     import time
     from datetime import timedelta
@@ -528,13 +531,17 @@ def test_mobile_week_clients_use_same_published_snapshot(database, monkeypatch, 
     monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ENABLED", "1")
     monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ALL_STAFF", "1")
     monkeypatch.setenv("WOKKER_SCHEDULE_PUBLICATION_START", "2026-12-10")
+    monkeypatch.setenv("WOKKER_SCHEDULE_PERSONAL_ALL_STAFF", "1" if expanded else "0")
     sunday = date(2026, 12, 13)
     monkeypatch.setattr(mobile_week, "_today", lambda: sunday)
     cookie = "m." + "a" * 43
+    desktop_cookie = "b" * 43
     token = issue(int(time.time()))
     bearer = {"Host": "wokkeruser.ru", "Authorization": "Bearer " + token}
     browser = {"Host": "wokkeruser.ru", "Cookie": portal_session.PORTAL_COOKIE_NAME + "=" + cookie}
     mobile_key = portal_session._session_db_key(cookie, portal_session._portal_secret())
+    desktop = {"Host": "wokkeruser.ru", "Cookie": portal_session.PORTAL_COOKIE_NAME + "=" + desktop_cookie}
+    desktop_key = portal_session._session_db_key(desktop_cookie, portal_session._portal_secret())
     native_key = session_key(token, bytes.fromhex("ab" * 32), int(time.time()))
 
     def change(sql, params=()):
@@ -544,12 +551,12 @@ def test_mobile_week_clients_use_same_published_snapshot(database, monkeypatch, 
     change("""ALTER TABLE users ADD COLUMN login text DEFAULT 'emp01',
                 ADD COLUMN office_employee boolean DEFAULT FALSE;
               CREATE TABLE web_sessions(token text PRIMARY KEY, user_id bigint, last_used_at timestamptz);
-              INSERT INTO web_sessions VALUES (%s,10,now()),(%s,10,now());
+              INSERT INTO web_sessions VALUES (%s,10,now()),(%s,10,now()),(%s,10,now());
               UPDATE positions SET name=%s WHERE id=2;
               UPDATE users SET position=%s WHERE user_id=10;
               INSERT INTO schedule_days(restaurant_key,work_date,revision,shifts) VALUES
                 ('a','2026-12-13',4,'[{"employee_id":10,"role_id":2,"start":711,"end":843}]')""",
-           (mobile_key, native_key, title, title))
+           (mobile_key, native_key, desktop_key, title, title))
 
     async def scenario():
         app = web.Application(middlewares=[retire_pilot_documents])
@@ -563,9 +570,15 @@ def test_mobile_week_clients_use_same_published_snapshot(database, monkeypatch, 
                 return await response.json()
 
             pwa = "/api/portal/mobile"
+            desktop_prefix = "/api/portal/desktop"
             channels = [(pwa, browser), (native.PREFIX, bearer)]
+            if expanded:
+                channels.append((desktop_prefix, desktop))
+            else:
+                await get(desktop_prefix, desktop, status=404)
             for prefix, headers in channels:
-                home = await (await client.get(prefix + "/workspace", headers=headers)).json()
+                workspace_path = "/api/portal/workspace" if prefix == desktop_prefix else prefix + "/workspace"
+                home = await (await client.get(workspace_path, headers=headers)).json()
                 assert "personal_week" in home.get("connected_modules", home.get("modules"))
                 assert all(d["shifts"] is None for d in (await get(prefix, headers))["days"])
                 for key in ("user_id", "restaurant_key", "role_id", "date"):
@@ -596,8 +609,10 @@ def test_mobile_week_clients_use_same_published_snapshot(database, monkeypatch, 
             assert (await get(native.PREFIX, bearer))["restaurant"] == "B"
             assert all(d["shifts"] is None for d in (await get(pwa, browser))["days"])
             for edit, undo in (
-                ("UPDATE users SET position='Жарщик' WHERE user_id=10",
+                ("UPDATE users SET position='Специалист по стандартам' WHERE user_id=10",
                  "UPDATE users SET position=(SELECT name FROM positions WHERE id=2) WHERE user_id=10"),
+                ("UPDATE users SET office_employee=true WHERE user_id=10",
+                 "UPDATE users SET office_employee=false WHERE user_id=10"),
                 ("UPDATE positions SET is_archived=true WHERE id=2", "UPDATE positions SET is_archived=false WHERE id=2"),
                 ("INSERT INTO positions SELECT 9,' '||name,false FROM positions WHERE id=2", "DELETE FROM positions WHERE id=9"),
                 ("UPDATE restaurants SET force_status='temporary_closed'", "UPDATE restaurants SET force_status='open'"),
@@ -607,8 +622,14 @@ def test_mobile_week_clients_use_same_published_snapshot(database, monkeypatch, 
                 for prefix, headers in channels:
                     await get(prefix, headers, status=403)
                 change(undo)
+            change("UPDATE users SET position='Тайный гость' WHERE user_id=10")
+            for prefix, headers in channels:
+                await get(prefix, headers, status=401)
+            change("UPDATE users SET position=(SELECT name FROM positions WHERE id=2) WHERE user_id=10")
             monkeypatch.delenv("WOKKER_SCHEDULE_PUBLICATION_START")
             await get(pwa, browser, status=404)
+            if expanded:
+                await get(desktop_prefix, desktop, status=404)
             monkeypatch.setenv("WOKKER_SCHEDULE_PUBLICATION_START", "2026-12-10")
             change("DELETE FROM web_sessions")
             for prefix, headers in channels:
@@ -637,3 +658,34 @@ def test_reopened_restaurant_reads_admin_hours_without_legacy_hours(database):
     assert settings.read(4,"b")["restaurant"]["hours"] == []
     with pytest.raises(store.ScheduleForbidden):
         settings.save_restaurant(2,"b",1,"19.00")
+
+
+def test_expanded_next_shift_uses_latest_publication_and_never_uses_draft(database, monkeypatch):
+    from datetime import datetime
+    from psycopg2.extras import RealDictCursor
+    from zoneinfo import ZoneInfo
+    from routes import mobile_week
+
+    monkeypatch.setenv("WOKKER_SCHEDULE_PERSONAL_ALL_STAFF", "1")
+    monkeypatch.setenv("WOKKER_SCHEDULE_PUBLICATION_START", "2026-12-10")
+    account = {"user_id": 5, "position": "Жарщик", "restaurant_key": "a"}
+    now = datetime(2026, 12, 9, 8, 0, tzinfo=ZoneInfo("Europe/Moscow"))
+    with database() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""INSERT INTO schedule_days(restaurant_key,work_date,revision,shifts) VALUES
+            ('a','2026-12-09',1,'[{"employee_id":5,"role_id":1,"start":510,"end":770}]'),
+            ('a','2026-12-10',1,'[{"employee_id":5,"role_id":1,"start":510,"end":770}]')""")
+        assert mobile_week.next_published_shift(cur, account, now) is None
+        cur.execute("""INSERT INTO schedule_day_publications(restaurant_key,work_date,revision,shifts) VALUES
+            ('a','2026-12-09',1,'[{"employee_id":5,"role_id":1,"start":510,"end":770}]'),
+            ('a','2026-12-10',1,'[{"employee_id":5,"role_id":1,"start":510,"end":770}]'),
+            ('a','2026-12-10',2,'[]'),
+            ('a','2026-12-11',1,'[{"employee_id":6,"role_id":1,"start":510,"end":770},
+                                    {"employee_id":5,"role_id":2,"start":510,"end":770},
+                                    {"employee_id":5,"role_id":1,"start":610,"end":880,"rate":555}]')""")
+        assert dict(mobile_week.next_published_shift(cur, account, now)) == {
+            "work_date": date(2026,12,11), "start":610, "stop":880, "restaurant":"A"}
+        assert mobile_week.next_published_shift(cur, {**account,"position":"Специалист по стандартам"}, now) is None
+        cur.execute("INSERT INTO control_guest_identity_history VALUES (5,'Synthetic','abc01')")
+        assert mobile_week.next_published_shift(cur, account, now) is None
+        monkeypatch.delenv("WOKKER_SCHEDULE_PUBLICATION_START")
+        assert mobile_week.next_published_shift(cur, account, now) is None

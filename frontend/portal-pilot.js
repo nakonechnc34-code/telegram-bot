@@ -105,15 +105,18 @@ function brandFor(working) {
   identity.append(title, subtitle);
   target.replaceChildren(smile, identity);
 }
-function appendTile(list, name, path, subtitle, iconName = name) {
+function appendTile(list, name, path, subtitle, iconName = name, action) {
   const tile = document.createElement("li"), link = document.createElement(path ? "a" : "button");
   if (path) link.href = path;
   else {
     link.type = "button";
-    link.classList.add("desk-soon");
-    link.addEventListener("click", () => {
-      node("workdesk-status").textContent = name + ": " + soon.toLocaleLowerCase("ru") + ".";
-    });
+    if (action) link.addEventListener("click", action);
+    else {
+      link.classList.add("desk-soon");
+      link.addEventListener("click", () => {
+        node("workdesk-status").textContent = name + ": " + soon.toLocaleLowerCase("ru") + ".";
+      });
+    }
   }
   if (name === "Библиотека стандартов") link.classList.add("standards-link");
   const text = document.createElement("span");
@@ -127,7 +130,71 @@ function appendTile(list, name, path, subtitle, iconName = name) {
   tile.append(link);
   list.append(tile);
 }
+const deskWeekApi = "/api/portal/desktop/personal-week";
+let deskWeek;
+function closeDeskWeek() {
+  if (!deskWeek) return;
+  const dialog = deskWeek;
+  deskWeek = null;
+  dialog.close();
+  dialog.remove();
+}
+function showDeskWeek() {
+  closeDeskWeek();
+  const part = (tag, text) => Object.assign(document.createElement(tag), {textContent:text});
+  const button = (text, action) => {
+    const n = part("button", text); n.type = "button";
+    n.addEventListener("click", action); return n;
+  };
+  const dialog = deskWeek = part("dialog", "");
+  dialog.className = "desk-personal-week";
+  dialog.setAttribute("aria-label", "Моё расписание");
+  dialog.addEventListener("cancel", e => {e.preventDefault(); closeDeskWeek();});
+  const head = part("header", "");
+  head.append(part("h2", "Моё расписание"), button("Закрыть", closeDeskWeek));
+  const controls = part("nav", ""), area = part("section", "");
+  area.setAttribute("aria-live", "polite");
+  const date = new Intl.DateTimeFormat("ru-RU", {weekday:"short",day:"numeric",month:"short",timeZone:"UTC"});
+  const time = n => String(Math.floor(n/60)).padStart(2,"0") + ":" + String(n%60).padStart(2,"0");
+  let generation = 0;
+  async function load(which) {
+    const id = ++generation, live = () => deskWeek === dialog && id === generation && !document.hidden;
+    for (const [i, control] of Array.from(controls.children).entries())
+      control.setAttribute("aria-pressed", String(i === which));
+    area.replaceChildren(part("p", "Загружаем смены…"));
+    try {
+      const response = await request(deskWeekApi + (which ? "/next" : "/current"));
+      if (!live()) return;
+      if (response.status === 401) return showLogin("Войди снова.");
+      if (response.status === 403 || response.status === 404) {
+        area.replaceChildren(part("p", "Расписание сейчас недоступно."));
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (!live()) return;
+      if (!Array.isArray(data.days) || data.days.length !== 7) throw new Error();
+      const list = part("ul", "");
+      for (const day of data.days) {
+        const row = part("li", "");
+        row.append(part("span", date.format(new Date(day.date + "T12:00:00Z"))),
+          part("strong", day.shifts === null ? "Не опубликовано" : day.shifts.length ?
+            day.shifts.map(([a,b]) => time(a) + "–" + time(b)).join(", ") : "Нет смены"));
+        list.append(row);
+      }
+      area.replaceChildren(part("p", data.restaurant + " · Время московское"), list);
+    } catch {
+      if (live()) area.replaceChildren(part("p", "Не удалось загрузить расписание."),
+                                      button("Повторить", () => load(which)));
+    }
+  }
+  controls.append(button("Эта неделя", () => load(0)), button("Следующая", () => load(1)));
+  dialog.append(head, controls, area); document.body.append(dialog); dialog.showModal();
+  void load(0);
+}
+document.addEventListener("visibilitychange", () => {if (document.hidden) closeDeskWeek();});
 function clearWorkdesk() {
+  closeDeskWeek();
   node("workdesk-actions").hidden = true;
   for (const id of ["workdesk-admin", "workdesk-profile", "workdesk-personal", "workdesk-resources", "workdesk-side", "workdesk-shift", "workdesk-tasks", "workdesk-events", "workdesk-news"]) {
     node(id).hidden = true;
@@ -289,6 +356,9 @@ async function loadWorkspace() {
       if (ready && hasAccess) appendTile(node("sections"), name,
         key === "sales" && touchControl.matches ? "/sales/mobile" : target);
       else if (["time", "academy"].includes(key)) appendTile(node("sections"), name, null, soon);
+    }
+    if (maybe.personal_week === deskWeekApi) {
+      appendTile(node("sections"), "Расписание", null, "Мои смены на неделю", "Расписание", showDeskWeek);
     }
     const profile = node("workdesk-profile");
     if (maybe.staff === "/employer") {

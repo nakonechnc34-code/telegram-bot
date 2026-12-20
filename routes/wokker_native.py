@@ -168,10 +168,11 @@ async def workspace(request):
         modules.append("orders_owner_read")
     elif _can_order(account, home):
         modules.append("orders")
-    if mobile_week.candidate(account) and home.get("directory"):
+    if await mobile_week.advertised(account, _request_key(request, secret), legacy_possible=bool(home.get("directory"))):
         modules.append("personal_week")
-        home["tiles"].append("schedule")
-        home["preview_tiles"] = [t for t in home["preview_tiles"] if t != "schedule"]
+        if "schedule" not in home["tiles"]:
+            home["tiles"].append("schedule")
+        home["preview_tiles"] = [t for t in home.get("preview_tiles", []) if t != "schedule"]
     if team_allowed(account, home):
         modules.append("team")
     if medbooks_capability(account):
@@ -261,7 +262,8 @@ async def personal_week(request):
     if secret is None:
         return _json({"error": "native_unavailable"}, 404)
     account = await _native_user(request, secret)
-    if account and not home_access(account).get("directory"):
+    if (account and not mobile_week.expanded_candidate(account)
+            and not home_access(account).get("directory")):
         return _json({"error": "forbidden"}, 403)
     return await mobile_week.serve(request, account, _request_key(request, secret))
 

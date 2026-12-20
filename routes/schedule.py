@@ -85,7 +85,7 @@ async def handle_schedule(request, action, user):
             else:
                 if key is None:
                     raise store.ScheduleInvalid("Выберите ресторан")
-                result = await _run(settings.save_restaurant,actor,key,body["revision"],body["fot_percent"],body["hours"])
+                result = await _run(settings.save_restaurant,actor,key,body["revision"],body["fot_percent"],body.get("hours"))
             return respond({"success":True,"data":result})
         field = "date" if action in {"save", "publish"} else "monday"
         raw = body[field]

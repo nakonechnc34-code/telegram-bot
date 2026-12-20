@@ -102,3 +102,50 @@ test('representative desktop matches the approved schedule structure',async({pag
  await expect(page.locator('#report-dialog')).toContainText(/5\s400 ₽/);
  await page.screenshot({path:test.info().outputPath('schedule-representative-warnings.png'),fullPage:true});
 });
+
+test('reopened restaurant recovers after a stuck read, and saves FOT with only directory hours',async({page})=>{
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_schedule_session','test-only-token'));
+ const restaurants=[{key:'a',name:'А1'},{key:'b',name:'Белая Дача тест'}].map(r=>({...r,status:'not_created',saved_days:0,warning_count:0,days:[]}));
+ let delayed=false,unblock,started,settingsBody;
+ const blocked=new Promise(resolve=>unblock=resolve);
+ const requestStarted=new Promise(resolve=>started=resolve);
+ await page.route('**/api/schedule/**',async route=>{
+  const body=route.request().postDataJSON(), path=new URL(route.request().url()).pathname;
+  let data;
+  if(path.endsWith('/overview'))data={can_edit:true,can_configure:true,restaurants};
+  else if(path.endsWith('/week')){
+   if(body.restaurant_key==='b'&&!delayed){delayed=true;started();await blocked;return route.abort().catch(()=>{});}
+   const days=Array.from({length:7},(_,i)=>{
+    const d=new Date(body.monday+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+i);
+    return {date:d.toISOString().slice(0,10),revision:0,shifts:[],can_edit:true,open:660,close:1260,hours_source:'directory',forecast:{available:[],hours:Array(24).fill(null)}};
+   });
+   data={can_edit:true,roles:[{id:1,name:'Управляющий смены',minimum_present:1}],employees:[{user_id:5,role_id:1,full_name:'Тестовый сотрудник'}],days,warnings:[]};
+  }
+  else if(path.endsWith('/settings'))data={company_revision:0,roles:[{position_id:1,name:'Управляющий смены',hourly_rate:'450.00',min_shift_minutes:360,max_shift_minutes:720,minimum_present:1}],restaurant:{revision:0,fot_percent:18,hours:[]}};
+  else if(path.endsWith('/settings/restaurant/save')){settingsBody=body;data={revision:1}}
+  else return route.fulfill({status:404,json:{error:'Unexpected API'}});
+  return route.fulfill({json:{success:true,data}});
+ });
+ try{
+  await page.goto('/schedule.html');
+  await expect(page.locator('#grid')).toContainText('Часы работы взяты');
+  await page.clock.install();
+  const restaurant=page.getByRole('button',{name:/Белая Дача тест/});
+  await restaurant.click();
+  await requestStarted;
+  await page.clock.fastForward(12001);
+  await expect(page.locator('#message')).toHaveText('Сервер не ответил вовремя. Повторите попытку.');
+  await expect(page.locator('#nav-staff')).toBeEnabled();
+  await expect(page.locator('.restaurant.selected')).toContainText('А1');
+  await restaurant.click();
+  await expect(page.locator('.restaurant.selected')).toContainText('Белая Дача тест');
+  await page.locator('#nav-staff').click();
+  await expect(page.locator('#staff-list')).toContainText('Тестовый сотрудник');
+  await page.locator('#nav-settings').click();
+  await expect(page.locator('#settings-content form').first().locator('input').first()).toHaveValue('450.00');
+  await expect(page.locator('#settings-content form').nth(1).locator('input')).toHaveCount(1);
+  await page.getByRole('button',{name:'Сохранить ресторан'}).click();
+  await expect(page.locator('#message')).toHaveText('Настройки ресторана сохранены');
+  expect(settingsBody).toEqual({restaurant_key:'b',revision:0,fot_percent:'18'});
+ }finally{unblock();}
+});

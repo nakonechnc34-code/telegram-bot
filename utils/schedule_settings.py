@@ -139,10 +139,11 @@ def save_company(actor_id,revision,items):
         return {"revision":revision}
 
 
-def save_restaurant(actor_id,key,revision,fot_percent,hours):
+def save_restaurant(actor_id,key,revision,fot_percent,hours=None):
     revision = _revision(revision)
     percent = _decimal(fot_percent,Decimal(100))
-    normalized = _hours(hours)
+    update_hours = hours is not None
+    normalized = _hours(hours) if update_hours else None
     with store.get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         _privileged(cur,actor_id)
         store._access(cur,actor_id,key)
@@ -150,6 +151,8 @@ def save_restaurant(actor_id,key,revision,fot_percent,hours):
         before = _restaurant(cur,key)
         if before["revision"] != revision:
             raise store.ScheduleConflict("Настройки изменились. Обновите страницу.")
+        if normalized is None:
+            normalized = before["hours"]
         after = {"revision":revision,"fot_percent":percent,"hours":normalized}
         if before == after:
             return {"revision":revision}
@@ -159,7 +162,7 @@ def save_restaurant(actor_id,key,revision,fot_percent,hours):
                        VALUES (%s,%s,%s) ON CONFLICT(restaurant_key) DO UPDATE SET
                          fot_percent=EXCLUDED.fot_percent,revision=EXCLUDED.revision,updated_at=NOW()""",
                     (key,percent,revision))
-        for row in normalized:
+        for row in normalized if update_hours else []:
             cur.execute("""INSERT INTO schedule_restaurant_hours
                            (restaurant_key,weekday,open_minute,close_minute) VALUES (%s,%s,%s,%s)
                            ON CONFLICT(restaurant_key,weekday) DO UPDATE SET

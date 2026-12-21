@@ -1,0 +1,100 @@
+const {test, expect}=require('@playwright/test');
+const fs=require('node:fs/promises');
+const path=require('node:path');
+test.use({serviceWorkers:'block'});
+const frontend=path.resolve(__dirname,'../../frontend');
+const uid=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
+
+async function boot(page,{role='hr',scope=200,scopeBody=null}={}){
+  const calls=[];
+  await page.setViewportSize({width:1360,height:900});
+  const html=(await fs.readFile(path.join(frontend,'admin.html'),'utf8'))
+    .replace('<head>','<head><meta name="wokker-portal" content="admin">');
+  await page.route(url=>url.pathname==='/admin',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}));
+  await page.route('**/api/admin/**',r=>{
+    const route=new URL(r.request().url()).pathname;
+    if(route==='/api/admin/me')return r.fulfill({json:{profile:{full_name:'Тестовый админ',login:'abc12',
+      is_super_admin:role==='owner',is_hr:role==='hr',is_admin:true,position:role==='hr'?'HR-специалист':'Тест',
+      workspace_permissions:{admin_access:'role'},permissions:{}}}});
+    if(route==='/api/admin/users')return r.fulfill({json:{users:[]}});
+    if(!route.includes('/iiko-identity-review/'))return r.fulfill({status:404,json:{}});
+    calls.push({route:route.split('/').pop(),payload:r.request().postDataJSON(),headers:r.request().headers()});
+    if(route.endsWith('/scope')){
+      return scope===200?r.fulfill({json:scopeBody??{restaurants:[{key:'alpha',name:'Альфа'},{key:'beta',name:'Бета'}]}})
+        :r.fulfill({status:scope,json:{error:'forbidden'}});
+    }
+    if(route.endsWith('/export'))return r.fulfill({json:{items:[
+      {wokker_user_id:'41',restaurant_key:'alpha',personnel_number:'007',not_for_export:'fixture only'}
+    ]}});
+    return r.fulfill({json:{counts:{matched_employees:1,duplicate_groups_excluded:1},onboarding_verified:false}});
+  });
+  await page.goto('/admin');
+  await expect(page.getByRole('heading',{name:'Сотрудники',exact:true}).first()).toBeVisible();
+  return calls;
+}
+
+const file=(name,body)=>({name,mimeType:'text/csv',buffer:Buffer.from(body,'utf8')});
+const maps='restaurant_key,organization_id,attendance_type_ids\r\nalpha,"'+uid(1)+'","'+uid(4)+'"\r\nbeta,'+uid(2)+','+uid(5)+'\r\n';
+const base='organization_id,iiko_employee_id,personnel_number,is_fired\r\n';
+const alpha=uid(1)+','+uid(11)+',"007",false\r\n';
+const beta=uid(2)+','+uid(12)+',"123",false\r\n';
+const inactive=uid(1)+','+uid(13)+',"098",true\r\n';
+
+test('desktop HR identity review reads CSV locally and sends only the selected organization',async({page})=>{
+  const requests=await boot(page);
+  await page.getByRole('button',{name:'Сверка с iiko',exact:true}).click();
+  await expect(page.getByText('Учётные записи не создаются',{exact:false})).toBeVisible();
+  const confirm=page.getByRole('button',{name:'Проверить',exact:true});
+  await expect(confirm).toBeDisabled();
+  await page.getByLabel('Ресторан',{exact:true}).selectOption('alpha');
+  await page.getByLabel('Карта ресторанов и типов явки (CSV)').setInputFiles(file('locations.csv','\uFEFF'+maps));
+  await page.getByLabel('Сотрудники iiko (CSV)').setInputFiles(file('employees.csv',base+alpha+beta+inactive));
+  expect(requests.map(call=>call.route)).toEqual(['scope']);
+  await expect(confirm).toBeEnabled();
+  await confirm.click();
+  await expect(page.getByRole('status')).toHaveText('Сверка готова. Данные не изменены.');
+  expect(requests[1].payload).toEqual({locations:[{restaurant_key:'alpha',organization_id:uid(1),attendance_type_ids:[uid(4)]}],
+    employees:[{organization_id:uid(1),iiko_employee_id:uid(11),personnel_number:'007',is_fired:false}]});
+  expect(requests[1].headers['x-wokker-portal']).toBe('admin');
+  await expect(page.getByText('Совпали по табельному номеру',{exact:true})).toBeVisible();
+  await expect(page.getByText('Дубли и неоднозначные соответствия',{exact:true})).toBeVisible();
+  await expect(page.getByText('007',{exact:true})).toHaveCount(0);
+
+  const downloaded=page.waitForEvent('download');
+  await page.getByRole('button',{name:'Скачать поля Wokker для сверки'}).click();
+  const download=await downloaded;
+  expect(download.suggestedFilename()).toBe('wokker-identity-review.private.json');
+  expect(JSON.parse(await fs.readFile(await download.path(),'utf8'))).toEqual({
+    items:[{wokker_user_id:'41',restaurant_key:'alpha',personnel_number:'007'}]
+  });
+  expect(requests[2].payload).toEqual({restaurants:['alpha']});
+  await page.getByRole('button',{name:'Сотрудники',exact:true}).first().click();
+  await page.getByRole('button',{name:'Сверка с iiko',exact:true}).click();
+  await expect(confirm).toBeDisabled();
+  await expect(page.getByLabel('Ресторан',{exact:true})).toHaveValue('');
+});
+
+test('desktop owner review declines empty selected rows and extra CSV columns without posting data',async({page})=>{
+  const requests=await boot(page,{role:'owner'});
+  await page.getByRole('button',{name:'Сверка с iiko',exact:true}).click();
+  await page.getByLabel('Ресторан',{exact:true}).selectOption('alpha');
+  await page.getByLabel('Карта ресторанов и типов явки (CSV)').setInputFiles(file('locations.csv',maps));
+  const employees=page.getByLabel('Сотрудники iiko (CSV)');
+  const confirm=page.getByRole('button',{name:'Проверить',exact:true});
+  await employees.setInputFiles(file('employees.csv',base+beta+inactive));
+  await confirm.click();
+  await expect(page.getByRole('status')).toContainText('Сверку не запускали.');
+  await employees.setInputFiles(file('bad.csv',base.replace('is_fired','is_fired,name')+alpha.trimEnd()+',Private Fixture'));
+  await confirm.click();
+  await expect(page.getByRole('status')).toContainText('Колонки CSV не совпадают');
+  expect(requests.map(call=>call.route)).toEqual(['scope']);
+});
+
+for(const entry of [{role:'hr',scope:403},{role:'owner',scope:404},{role:'other',scope:200},{role:'owner',scope:200,scopeBody:{users:[],restaurants:[]}}]){
+  test(`desktop identity review hidden without verified capability ${entry.role}/${entry.scope}`,async({page})=>{
+    const calls=await boot(page,entry);
+    if(entry.role!=='other')await expect.poll(()=>calls.length).toBe(1);
+    await expect(page.getByRole('button',{name:'Сверка с iiko',exact:true})).toHaveCount(0);
+    expect(calls.map(x=>x.route)).toEqual(entry.role==='other'?[]:['scope']);
+  });
+}

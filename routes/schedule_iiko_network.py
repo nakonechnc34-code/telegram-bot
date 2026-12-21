@@ -32,6 +32,7 @@ _DIAGNOSTIC_CODES = frozenset({
     "database_unavailable", "fact_unavailable", "fact_empty", "fact_ready",
 })
 _last_diagnostic = {}
+_last_coverage = {}
 _log = logging.getLogger(__name__)
 
 
@@ -45,6 +46,19 @@ def note_network_diagnostic(reason):
         return
     _last_diagnostic[reason] = tick
     _log.warning("iiko_roster_diagnostic reason=%s", reason)
+
+
+def _note_coverage(restaurant_key, configured, eligible, upstream, projected):
+    """Bounded internal counts; the restaurant key is used only for throttling."""
+    tick = time.monotonic()
+    for key in tuple(_last_coverage):
+        if tick >= _last_coverage[key]:
+            del _last_coverage[key]
+    if restaurant_key in _last_coverage or len(_last_coverage) >= _MAX_CACHE:
+        return
+    _last_coverage[restaurant_key] = tick + _POINT_SECONDS
+    _log.info("iiko_roster_coverage configured=%d eligible=%d upstream_distinct=%d projected=%d",
+              configured, eligible, upstream, projected)
 
 
 def _now():
@@ -99,6 +113,7 @@ async def annotate_network_week(account, session_key, restaurant_key, point):
         authorized = _active(before[1])
         if not authorized:
             note_network_diagnostic("no_eligible_mapped_worker")
+            _note_coverage(restaurant_key, len(requested), 0, -1, 0)
             return before[0]
         if point != load_network_point(restaurant_key, _now()):
             return before[0]
@@ -148,5 +163,8 @@ async def annotate_network_week(account, session_key, restaurant_key, point):
                             fact["outside"].append({"name":arrival.name,"position":arrival.position,
                                                     **event})
     day["attendance"] = fact
+    upstream = -1 if snap is None else len({row["employeeId"] for row in snap.rows})
+    projected = len(fact.get("planned", ())) + len(fact.get("outside", ()))
+    _note_coverage(restaurant_key, len(requested), len(authorized), upstream, projected)
     note_network_diagnostic({"unavailable":"fact_unavailable","empty":"fact_empty","ready":"fact_ready"}[fact["state"]])
     return payload

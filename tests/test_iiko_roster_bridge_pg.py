@@ -16,6 +16,7 @@ import pytest
 
 @pytest.mark.skipif(not os.getenv("WOKKER_IIKO_BRIDGE_TEST_DSN"), reason="requires disposable PostgreSQL")
 def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
+    caplog.set_level("INFO", "routes.schedule_iiko_network")
     dsn = os.environ["WOKKER_IIKO_BRIDGE_TEST_DSN"]
     url = urlsplit(dsn)
     assert url.scheme == "postgresql" and url.hostname == "127.0.0.1" and url.path == "/wokker_iiko_bridge_test"
@@ -57,6 +58,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
     monkeypatch.setattr(schedule_iiko_network, "_point_attempts", {})
     monkeypatch.setattr(schedule_iiko_network, "_last_app_attempt", None)
     monkeypatch.setattr(schedule_iiko_network, "_last_diagnostic", {})
+    monkeypatch.setattr(schedule_iiko_network, "_last_coverage", {})
     cookies = {i: "m." + chr(96 + i) * 43 for i in range(1, 10)}
     conn = psycopg2.connect(dsn)
     state, calls = {"mode":"positive"}, []
@@ -129,7 +131,8 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 assert "attendance" not in await api(1)
                 assert not calls
                 assert [r.getMessage() for r in caplog.records
-                        if r.name == "routes.schedule_iiko_network"] == [
+                        if r.name == "routes.schedule_iiko_network"
+                           and r.getMessage().startswith("iiko_roster_diagnostic ")] == [
                     "iiko_roster_diagnostic reason=network_disabled"]
                 monkeypatch.delenv(encoded_key)
                 monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED", "1")
@@ -212,13 +215,49 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     assert beta["state"] == "empty" and beta["mapped_only"] is True
                 assert net_calls == [("alpha", (5, 6)), ("beta", (8,))]
                 records = [r.getMessage() for r in caplog.records
-                           if r.name == "routes.schedule_iiko_network"]
+                           if r.name == "routes.schedule_iiko_network"
+                           and r.getMessage().startswith("iiko_roster_diagnostic ")]
                 assert records.count("iiko_roster_diagnostic reason=viewer_denied_before") == 1
                 assert records.count("iiko_roster_diagnostic reason=fact_empty") == 1
                 assert records.count("iiko_roster_diagnostic reason=map_blank_raw") == 1
                 assert records.count("iiko_roster_diagnostic reason=map_duplicate_identical") == 1
                 assert all(message in {"iiko_roster_diagnostic reason=" + code
                                        for code in schedule_iiko_network._DIAGNOSTIC_CODES} for message in records)
+
+
+                # Different role with the same verified home receives its own fact.
+                # A cross-home worker is shown only in the plan; duplicate plan rows
+                # for a mapped home employee are not requested or attached.
+                monkeypatch.setenv("WOKKER_SCHEDULE_CROSS_ASSIGNMENTS_ENABLED", "1")
+                with conn, conn.cursor() as cur:
+                    cur.execute("INSERT INTO positions (id,name) VALUES (43,'Сменная должность')")
+                    cur.execute("""INSERT INTO schedule_day_publications VALUES
+                        ('alpha','2026-12-21',3,'[
+                        {"employee_id":5,"role_id":43,"start":500,"end":600,"assignment_home":"alpha"},
+                        {"employee_id":8,"role_id":43,"start":505,"end":600,"assignment_home":"beta"},
+                        {"employee_id":6,"role_id":42,"start":510,"end":620},
+                        {"employee_id":6,"role_id":42,"start":630,"end":700}]')""")
+
+                async def positive_network(*, restaurant_key, authorized_user_ids, clock):
+                    net_calls.append((restaurant_key, authorized_user_ids))
+                    assert clock() == now
+                    return PilotSnapshot(day, restaurant_key, now, (
+                        {"id":uid(4),"employeeId":uid(2),"organizationId":uid(1),"attendanceTypeId":uid(3),
+                         "startAt":(now-timedelta(minutes=2)).isoformat(),"endAt":None,"isClosed":False},))
+
+                monkeypatch.setattr(schedule_iiko_network, "read_network_attendance", positive_network)
+                for cache in ("_cache", "_point_attempts", "_last_coverage"):
+                    monkeypatch.setattr(schedule_iiko_network, cache, {})
+                monkeypatch.setattr(schedule_iiko_network, "_last_app_attempt", None)
+                alpha = await api(9)
+                assert [row["position"] for row in alpha["shifts"]] == [
+                    "Сменная должность","Сменная должность","Сотрудник","Сотрудник"]
+                assert alpha["attendance"]["planned"] == [{"shift_index":0,"arrived_minute":688}]
+                assert alpha["attendance"]["outside"] == []
+                assert net_calls[-1] == ("alpha", (5,))
+                await api(9)
+                assert [r.getMessage() for r in caplog.records].count(
+                    "iiko_roster_coverage configured=3 eligible=1 upstream_distinct=1 projected=1") == 1
 
         asyncio.run(run())
     finally:

@@ -261,8 +261,13 @@ def register_mobile_content(app, frontend, can_open):
 
             week = await annotate_current_week(user, key, body["restaurant"], week,
                                                attendance_date=fact_date, which=body["week"])
-        if week is None or (previous and not await _run(schedule_roster.private_iiko_viewer, user, key)):
+        if week is None:
             return _json({"error": "forbidden"}, 403)
+        if previous:
+            if (os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") != "1"
+                    or not await _run(schedule_roster.private_iiko_viewer, user, key)):
+                return _json({"error":"forbidden"}, 403)
+            week["history_available"] = True
         return _json(week)
 
     app.router.add_post(schedule_roster.API_PATH, team_schedule)

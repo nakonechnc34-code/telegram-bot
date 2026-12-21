@@ -285,6 +285,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 monkeypatch.setattr(schedule_iiko_network, "read_network_attendance", historical_network)
                 previous = await api(9, week="previous", full=True)
                 assert previous["today"] == "2026-12-28"
+                assert previous["history_available"] is True
                 assert previous["days"][0]["date"] == "2026-12-21"
                 assert "attendance" not in previous["days"][0]
                 await api(9, 400, date_field="2026-12-21")

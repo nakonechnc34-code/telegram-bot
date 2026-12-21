@@ -111,7 +111,7 @@ async function teamRosterFixture(page, allowed = true, attendance = null, longRo
       if(day) day.attendance=await history(body);
     }
     return r.fulfill({json:{restaurant:body.restaurant==='alpha'?'Метрополис':'Город Лефортово',
-      today,days}});
+      today,days,...(history&&body.week==='current'&&!body.attendance_date?{history_available:true}:{})}});
   });
   return calls;
 }
@@ -180,7 +180,7 @@ for(const width of [320,390])test('team roster displays only the selected day at
   await expect(day.nth(4)).toHaveAttribute('aria-pressed','true');
   const next=dialog.getByRole('button',{name:'Следующая неделя'});
   const prev=dialog.getByRole('button',{name:'Предыдущая неделя'});
-  await expect(prev).toBeEnabled();
+  await expect(prev).toBeHidden();
   await next.click();
   await expect(next).toBeDisabled();
   await expect(day.first()).toHaveAttribute('aria-pressed','true');

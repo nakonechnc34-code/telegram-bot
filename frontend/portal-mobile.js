@@ -368,10 +368,10 @@ const rosterClock = new Intl.DateTimeFormat("sv-SE", {
   timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit",
   hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 });
-function rosterAttendance(data, day, restaurantKey, now) {
+function rosterAttendance(data, day, restaurantKey, now, historical = false) {
   const fact = day.attendance;
   // No compatible server projection means the existing plan-only behavior.
-  if (day.date !== data.today || fact?.version !== 1) return null;
+  if (fact?.version !== 1 || (historical ? day.date >= data.today : day.date !== data.today)) return null;
   const unavailable = {state: "unavailable"};
   if (!Array.isArray(day.shifts) || !["ready", "empty"].includes(fact.state) ||
       fact.date !== day.date || fact.restaurant_key !== restaurantKey ||
@@ -381,13 +381,14 @@ function rosterAttendance(data, day, restaurantKey, now) {
   if (!Number.isFinite(seenAt) || seenAt > now || expires <= now) return unavailable;
   const local = Object.fromEntries(rosterClock.formatToParts(seenAt)
     .filter(part => part.type !== "literal").map(part => [part.type, part.value]));
-  if ([local.year, local.month, local.day].join("-") !== day.date) return unavailable;
+  const readDate = [local.year, local.month, local.day].join("-");
+  if (readDate !== (historical ? data.today : day.date)) return unavailable;
   if (fact.state === "empty")
     return fact.pilot_only === true || fact.mapped_only === true
       ? {state:"empty", expires, pilotOnly:fact.pilot_only === true} : unavailable;
   if (!Array.isArray(fact.planned) || fact.planned.length > day.shifts.length ||
       !Array.isArray(fact.outside) || fact.outside.length > 200) return unavailable;
-  const latest = Number(local.hour) * 60 + Number(local.minute);
+  const latest = historical ? 1439 : Number(local.hour) * 60 + Number(local.minute);
   const isMinute = value => Number.isSafeInteger(value) && value >= 0 && value <= latest && value < 1440;
   const invalidClose = event => event.closed_minute !== undefined &&
     (!isMinute(event.closed_minute) || event.closed_minute < event.arrived_minute);
@@ -418,6 +419,8 @@ function teamScheduleDay(data, day, area, attendance) {
   const heading = weekNode("p", rosterDayDate.format(rosterDayFromIso(day.date)), "team-roster-date");
   const restaurant = weekNode("h3", data.restaurant);
   panel.append(heading, restaurant);
+  if (attendance?.state === "loading")
+    panel.append(weekNode("p", "Загружаем явки…", "team-roster-fact-note"));
   if (attendance?.state === "unavailable")
     panel.append(weekNode("p", "Данные о приходе пока недоступны.", "team-roster-fact-note"));
   if (attendance?.state === "empty") {
@@ -483,9 +486,10 @@ function showTeamSchedule() {
   const switcher = weekNode("div", "", "team-roster-week");
   const range = weekNode("p", "", "team-roster-range");
   range.setAttribute("aria-live", "polite");
-  const previous = weekButton("‹", () => { if (selectedWeek === "next") void display("current"); });
+  const previous = weekButton("‹", () => { if (selectedWeek !== "previous" && (selectedWeek === "next" || (historyRestaurant === selector.value && deniedPreviousRestaurant !== selector.value)))
+    void display(selectedWeek === "next" ? "current" : "previous"); });
   previous.setAttribute("aria-label", "Предыдущая неделя");
-  const next = weekButton("›", () => { if (selectedWeek === "current") void display("next"); });
+  const next = weekButton("›", () => { if (selectedWeek !== "next") void display(selectedWeek === "previous" ? "current" : "next"); });
   next.setAttribute("aria-label", "Следующая неделя");
   switcher.append(range, previous, next);
   switcher.hidden = true;
@@ -496,24 +500,57 @@ function showTeamSchedule() {
   const area = weekNode("section", "");
   area.setAttribute("aria-live", "polite");
   let generation = 0, selectedWeek = "current", selectedDay = null;
-  let roster = null, attendanceTimer = null;
+  let roster = null, attendanceTimer = null, deniedPreviousRestaurant = null, historyRestaurant = null;
   dialog.addEventListener("close", () => clearTimeout(attendanceTimer), {once:true});
-  function selectDay(index, focus = false) {
+  let attendanceSelection = 0;
+  function paintDay(currentRoster, day, attendance, now, live) {
+    clearTimeout(attendanceTimer);
+    teamScheduleDay(currentRoster, day, area, attendance);
+    if (attendance?.expires) {
+      attendanceTimer = setTimeout(() => {
+        if (live()) teamScheduleDay(currentRoster, day, area, {state: "unavailable"});
+      }, attendance.expires - now);
+    }
+  }
+  async function loadPast(selectedRoster, selected, index, key, week, live) {
+    try {
+      const response = await request(teamScheduleApi, {restaurant: key, week, attendance_date: selected.date});
+      if (!live()) return;
+      if (response.status === 401) { denied(401); return; }
+      if (!response.ok) throw new Error();
+      const result = await response.json();
+      if (!live()) return;
+      const day = result.days?.[index];
+      const now = Date.now();
+      if (result.today !== selectedRoster.today || result.restaurant !== selectedRoster.restaurant ||
+          day?.date !== selected.date || !Array.isArray(day?.shifts)) throw new Error();
+      const attendance = rosterAttendance(result, day, key, now, true);
+      if (!attendance) {
+        paintDay(selectedRoster, selected, null, now, live);
+        return;
+      }
+      if (attendance.state === "unavailable") throw new Error();
+      paintDay(selectedRoster, day, attendance, now, live);
+    } catch {
+      if (live()) paintDay(selectedRoster, selected, {state: "unavailable"}, Date.now(), live);
+    }
+  }
+  function selectDay(index, focus = false, explicit = false) {
     if (!roster || index < 0 || index >= roster.days.length) return;
     selectedDay = index;
     [...strip.children].forEach((button, i) => button.setAttribute("aria-pressed", String(i === index)));
     const day = roster.days[index], key = selector.value, now = Date.now();
-    const attendance = rosterAttendance(roster, day, key, now);
-    clearTimeout(attendanceTimer);
-    teamScheduleDay(roster, day, area, attendance);
-    if (attendance?.expires) {
-      const currentRoster = roster;
-      attendanceTimer = setTimeout(() => {
-        if (dialog === weekDialog && roster === currentRoster && selectedDay === index)
-          teamScheduleDay(currentRoster, day, area, {state: "unavailable"});
-      }, attendance.expires - now);
-    }
+    const selectedRoster = roster, week = selectedWeek, selection = ++attendanceSelection;
+    const live = () => dialog === weekDialog && !document.hidden && roster === selectedRoster &&
+      selectedWeek === week && selector.value === key && selectedDay === index && selection === attendanceSelection;
+    paintDay(selectedRoster, day, rosterAttendance(selectedRoster, day, key, now), now, live);
     if (focus) strip.children[index].focus();
+    if (explicit && historyRestaurant === key && week !== "next" && /^\d{4}-\d{2}-\d{2}$/.test(day.date) &&
+        /^\d{4}-\d{2}-\d{2}$/.test(roster.today) && day.date < roster.today && rosterDayFromIso(roster.today) - rosterDayFromIso(day.date) <= 7 * 86400000 &&
+        Array.isArray(day.shifts)) {
+      paintDay(selectedRoster, day, {state: "loading"}, now, live);
+      void loadPast(selectedRoster, day, index, key, week, live);
+    }
   }
   strip.addEventListener("keydown", event => {
     const index = [...strip.children].indexOf(event.target);
@@ -521,7 +558,7 @@ function showTeamSchedule() {
     const target = {ArrowLeft: Math.max(0, index - 1), ArrowRight: Math.min(6, index + 1), Home: 0, End: 6}[event.key];
     if (target === undefined) return;
     event.preventDefault();
-    selectDay(target, true);
+    selectDay(target, true, true);
   });
   function renderWeek(data) {
     if (!Array.isArray(data.days) || data.days.length !== 7) throw new Error();
@@ -531,13 +568,17 @@ function showTeamSchedule() {
       : shortDate.format(rosterDayFromIso(first)) + " – " + shortDate.format(rosterDayFromIso(last));
     const days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
     strip.replaceChildren(...data.days.map((day, index) => {
-      const button = weekButton("", () => selectDay(index));
+      const button = weekButton("", () => selectDay(index, false, true));
       button.setAttribute("aria-label", rosterDayDate.format(rosterDayFromIso(day.date)));
       if (day.date === data.today) button.setAttribute("aria-current", "date");
       button.append(weekNode("small", days[index]), weekNode("b", String(Number(day.date.slice(-2)))));
       return button;
     }));
     roster = data;
+    if (selectedWeek === "current") historyRestaurant = data.history_available === true ? selector.value : null;
+    previous.hidden = selectedWeek === "current" &&
+      (historyRestaurant !== selector.value || deniedPreviousRestaurant === selector.value);
+    previous.setAttribute("aria-disabled", String(selectedWeek === "previous" || previous.hidden));
     const today = selectedWeek === "current" ? data.days.findIndex(day => day.date === data.today) : -1;
     selectDay(selectedDay ?? Math.max(0, today));
     strip.hidden = false;
@@ -552,20 +593,34 @@ function showTeamSchedule() {
     return false;
   }
   async function display(which) {
+    const priorRoster = roster, priorWeek = selectedWeek, priorDay = selectedDay;
     if (selectedWeek !== which) selectedDay = null;
     selectedWeek = which;
     roster = null;
     clearTimeout(attendanceTimer);
     const id = ++generation;
     const live = () => dialog === weekDialog && id === generation && !document.hidden;
-    previous.setAttribute("aria-disabled", String(which === "current"));
+    previous.setAttribute("aria-disabled", String(which === "previous" ||
+      (which === "current" && deniedPreviousRestaurant === selector.value)));
     next.setAttribute("aria-disabled", String(which === "next"));
-    range.textContent = which === "current" ? "Эта неделя" : "Следующая неделя";
+    range.textContent = {previous:"Предыдущая неделя", current:"Эта неделя", next:"Следующая неделя"}[which];
     strip.hidden = true;
     area.replaceChildren(weekNode("p", "Загружаем смены…"));
     try {
       const response = await request(teamScheduleApi, {restaurant: selector.value, week: which});
-      if (!live() || denied(response.status)) return;
+      if (!live()) return;
+      if (which === "previous" && response.status === 403) {
+        deniedPreviousRestaurant = selector.value;
+        selectedWeek = "current";
+        previous.setAttribute("aria-disabled", "true");
+        next.setAttribute("aria-disabled", "false");
+        if (priorWeek === "current" && priorRoster) {
+          selectedDay = priorDay;
+          renderWeek(priorRoster);
+        } else void display("current");
+        return;
+      }
+      if (denied(response.status)) return;
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (live()) renderWeek(data);

@@ -57,6 +57,7 @@ with get_conn() as conn, conn.cursor() as cur:
         cur.execute("""INSERT INTO restaurants(key,name,force_status) VALUES (%s,%s,%s)
                        ON CONFLICT(key) DO UPDATE SET name=EXCLUDED.name,force_status=EXCLUDED.force_status""",
                     (key,name,status))
+    cur.execute("UPDATE restaurants SET hours=%s WHERE key='schedule-ci-b'", ("Пн–Вс: 10:00–22:00",))
     for login, name, position, restaurant, admin, super_admin in (
         ("sch01","Тестовый ТУ","Территориальный управляющий","schedule-ci-a",True,False),
         ("sch02","Другой ТУ","Территориальный управляющий","schedule-ci-b",True,False),

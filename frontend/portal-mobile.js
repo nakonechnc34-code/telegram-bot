@@ -575,7 +575,8 @@ function showTeamSchedule() {
       return button;
     }));
     roster = data;
-    if (selectedWeek === "current") historyRestaurant = data.history_available === true ? selector.value : null;
+    if (selectedWeek === "current" || selectedWeek === "previous")
+      historyRestaurant = data.history_available === true ? selector.value : null;
     previous.hidden = selectedWeek === "current" &&
       (historyRestaurant !== selector.value || deniedPreviousRestaurant === selector.value);
     previous.setAttribute("aria-disabled", String(selectedWeek === "previous" || previous.hidden));

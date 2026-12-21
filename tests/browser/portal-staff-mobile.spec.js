@@ -88,7 +88,7 @@ async function teamRosterFixture(page, allowed = true, attendance = null, longRo
     workdesk_role:allowed?'territory_manager':'employee', position:allowed?'Территориальный управляющий':'Повар',
     connected_modules:{staff:'/employer', ...(allowed?{team_schedule:api}:{})}
   }}));
-  await page.route('**'+api,r=>{
+  await page.route('**'+api,async r=>{
     const body=r.request().postDataJSON();calls.push(body);
     if(!body.restaurant) return r.fulfill({json:{restaurants:[
       {key:'alpha',name:'Метрополис'},{key:'beta',name:'Город Лефортово'}
@@ -112,7 +112,7 @@ async function teamRosterFixture(page, allowed = true, attendance = null, longRo
       if(day) day.attendance=await history(body);
     }
     return r.fulfill({json:{restaurant:body.restaurant==='alpha'?'Метрополис':'Город Лефортово',
-      today,days,...(history&&body.week==='current'&&!body.attendance_date?{history_available:true}:{})}});
+      today,days,...(history&&body.week!=='next'&&!body.attendance_date?{history_available:true}:{})}});
   });
   return calls;
 }
@@ -857,6 +857,15 @@ test('Monday yesterday is reached through previous week without prefetch',async(
   await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
   expect(calls.filter(x=>x.attendance_date)).toEqual([
     {restaurant:'alpha',week:'previous',attendance_date:'2026-12-20'},
+  ]);
+  await dialog.getByRole('combobox',{name:'Ресторан',exact:true}).selectOption('beta');
+  await expect(dialog.getByRole('heading',{name:'Город Лефортово',exact:true})).toBeVisible();
+  expect(calls.filter(x=>x.attendance_date)).toHaveLength(1);
+  await dates.last().click();
+  await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+  expect(calls.filter(x=>x.attendance_date)).toEqual([
+    {restaurant:'alpha',week:'previous',attendance_date:'2026-12-20'},
+    {restaurant:'beta',week:'previous',attendance_date:'2026-12-20'},
   ]);
 });
 

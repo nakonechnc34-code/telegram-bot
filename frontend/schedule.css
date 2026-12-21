@@ -132,3 +132,5 @@ label{display:flex;flex-direction:column;gap:4px;margin:9px 0;font-size:12px}
 .restaurant-progress{font-size:10px;font-weight:550;white-space:nowrap;color:#697383}
 
 #portal-home:not([hidden]){margin-inline-start:auto;margin-inline-end:8px;white-space:nowrap}
+
+.employee-search-status{margin:0 0 7px;color:var(--muted);font-size:12px}

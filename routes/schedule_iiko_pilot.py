@@ -59,24 +59,33 @@ async def _snapshot_for(uid, cfg, now):
 
 
 async def annotate_current_week(account, session_key, restaurant_key, week):
-    if not any(os.getenv(key) == "1" for key in (
-            "WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED", "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED")):
+    network = os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") == "1"
+    if not network and os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED") != "1":
         return week
+    from routes.schedule_iiko_network import note_network_diagnostic
+
     try:
         if not await _run(schedule_roster.private_iiko_viewer, account, session_key):
+            if network:
+                note_network_diagnostic("viewer_denied_before")
             return week
-        annotated = await _annotate_current_week(account, session_key, restaurant_key, week)
+        diag = note_network_diagnostic if network else None
+        annotated = await _annotate_current_week(account, session_key, restaurant_key, week, diagnostic=diag)
         if not await _run(schedule_roster.private_iiko_viewer, account, session_key):
+            if network:
+                note_network_diagnostic("viewer_denied_after")
             return await _run(schedule_roster.week, account, session_key, restaurant_key, "current")
         return annotated
     except DatabaseError:
+        if network:
+            note_network_diagnostic("database_unavailable")
         return None
 
 
-async def _annotate_current_week(account, session_key, restaurant_key, week):
+async def _annotate_current_week(account, session_key, restaurant_key, week, *, diagnostic=None):
     from routes.schedule_iiko_network import annotate_network_week, load_network_point
 
-    point = load_network_point(restaurant_key, _now())
+    point = load_network_point(restaurant_key, _now(), diagnostic=diagnostic)
     if point is not None:
         return await annotate_network_week(account, session_key, restaurant_key, point)
     target = _target(restaurant_key, _now())

@@ -13,7 +13,7 @@ import pytest
 
 
 @pytest.mark.skipif(not os.getenv("WOKKER_IIKO_BRIDGE_TEST_DSN"), reason="requires disposable PostgreSQL")
-def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch):
+def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
     dsn = os.environ["WOKKER_IIKO_BRIDGE_TEST_DSN"]
     url = urlsplit(dsn)
     assert url.scheme == "postgresql" and url.hostname == "127.0.0.1" and url.path == "/wokker_iiko_bridge_test"
@@ -54,6 +54,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch):
     monkeypatch.setattr(schedule_iiko_network, "_cache", {})
     monkeypatch.setattr(schedule_iiko_network, "_point_attempts", {})
     monkeypatch.setattr(schedule_iiko_network, "_last_app_attempt", None)
+    monkeypatch.setattr(schedule_iiko_network, "_last_diagnostic", {})
     cookies = {i: "m." + chr(96 + i) * 43 for i in range(1, 10)}
     conn = psycopg2.connect(dsn)
     state, calls = {"mode":"positive"}, []
@@ -194,6 +195,12 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch):
                     beta = (await api(role, restaurant="beta"))["attendance"]
                     assert beta["state"] == "empty" and beta["mapped_only"] is True
                 assert net_calls == [("alpha", (5, 6)), ("beta", (8,))]
+                records = [r.getMessage() for r in caplog.records
+                           if r.name == "routes.schedule_iiko_network"]
+                assert records.count("iiko_roster_diagnostic reason=viewer_denied_before") == 1
+                assert records.count("iiko_roster_diagnostic reason=fact_empty") == 1
+                assert all(message in {"iiko_roster_diagnostic reason=" + code
+                                       for code in schedule_iiko_network._DIAGNOSTIC_CODES} for message in records)
 
         asyncio.run(run())
     finally:

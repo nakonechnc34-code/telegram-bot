@@ -1,0 +1,117 @@
+"""Optional network-sized display overlay for an already protected mobile roster."""
+import asyncio
+from datetime import datetime, timezone
+import time
+
+from psycopg2 import Error as DatabaseError
+
+from db import _run
+from routes import schedule_roster
+from utils.iiko_roster_arrivals import ScopedEmployee, confirmed_arrivals
+from utils.iiko_roster_network import load_network_point, read_network_attendance
+
+_POINT_SECONDS = 300
+_APP_SECONDS = 30
+_MAX_CACHE = 50
+_cache = {}
+_point_attempts = {}
+_last_app_attempt = None
+_gate = asyncio.Lock()
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _active(people):
+    return tuple(sorted(uid for uid, (indexes, _) in people.items() if indexes is not None))
+
+
+async def _snapshot(point, authorized_ids, now):
+    global _last_app_attempt
+    ident = (point.restaurant_key, point.date, point.organization_id, point.attendance_types,
+             tuple(item for item in point.employees if item[0] in authorized_ids))
+    cached = _cache.get(ident)
+    tick = time.monotonic()
+    if cached is not None and tick < cached[0]:
+        snapshot = cached[1]
+        return snapshot if snapshot is not None and snapshot.state(now) != "unavailable" else None
+    if (_gate.locked() or tick < _point_attempts.get(point.restaurant_key, tick)
+            or _last_app_attempt is not None and tick < _last_app_attempt + _APP_SECONDS):
+        return None
+    async with _gate:
+        for key in tuple(_point_attempts):
+            if tick >= _point_attempts[key]:
+                del _point_attempts[key]
+        if len(_point_attempts) >= _MAX_CACHE:
+            return None
+        _point_attempts[point.restaurant_key] = tick + _POINT_SECONDS
+        for key in tuple(_cache):
+            if tick >= _cache[key][0]:
+                del _cache[key]
+        if len(_cache) >= _MAX_CACHE:
+            _cache.pop(next(iter(_cache)))
+        _last_app_attempt = tick
+        # Set the cooldown before I/O, including errors/cancellation.
+        _cache[ident] = (tick + _POINT_SECONDS, None)
+        snapshot = await read_network_attendance(restaurant_key=point.restaurant_key,
+                                                 authorized_user_ids=authorized_ids, clock=_now)
+        _cache[ident] = (tick + _POINT_SECONDS, snapshot)
+        return snapshot
+
+
+async def annotate_network_week(account, session_key, restaurant_key, point):
+    """Private server data remains private; only claims matching the latest plan leave."""
+    requested = tuple(uid for uid, _ in point.employees)
+    try:
+        before = await _run(schedule_roster.network_week, account, session_key, restaurant_key, requested)
+        if before is None:
+            return None
+        authorized = _active(before[1])
+        if not authorized:
+            return before[0]
+        if point != load_network_point(restaurant_key, _now()):
+            return before[0]
+        snap = await _snapshot(point, authorized, _now())
+        after = await _run(schedule_roster.network_week, account, session_key, restaurant_key, requested)
+        if after is None:
+            return None
+    except DatabaseError:
+        # Never pass back an old allowed list when authorization is uncertain.
+        return None
+    payload, people = after
+    if point != load_network_point(restaurant_key, _now()) or payload["today"] != point.date.isoformat():
+        return payload
+    day = next((day for day in payload["days"] if day["date"] == payload["today"]), None)
+    if day is None or day["shifts"] is None:
+        return payload
+    fact = {"version":1,"date":day["date"],"restaurant_key":restaurant_key,"state":"unavailable"}
+    if snap is not None and authorized == _active(people):
+        now = _now()
+        state = snap.state(now)
+        if state in ("empty", "ready"):
+            fact["as_of"] = snap.fetched_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            if state == "empty":
+                fact.update(state="empty", mapped_only=True)
+            else:
+                remote = dict(point.employees)
+                mapped = tuple(ScopedEmployee(uid, restaurant_key, remote[uid], people[uid][1]["full_name"],
+                                               people[uid][1]["position"]) for uid in authorized)
+                arrivals = confirmed_arrivals(
+                    now=now, roster_date=point.date, restaurant_key=restaurant_key,
+                    iiko_organization_id=point.organization_id, fetched_at=snap.fetched_at,
+                    complete=True, records=snap.rows, employees=mapped, work_type_ids=point.attendance_types,
+                    published_shift_user_ids=tuple(uid for uid in authorized if people[uid][0]),
+                )
+                if arrivals:
+                    fact.update(state="ready", planned=[], outside=[])
+                    for arrival in arrivals:
+                        indexes = people[arrival.user_id][0]
+                        minute = 60 * arrival.arrived_at.hour + arrival.arrived_at.minute
+                        if indexes:
+                            fact["planned"].append({"shift_index":indexes[0],"arrived_minute":minute})
+                        else:
+                            fact["outside"].append({"name":arrival.name,"position":arrival.position,
+                                                    "arrived_minute":minute})
+    day["attendance"] = fact
+    return payload

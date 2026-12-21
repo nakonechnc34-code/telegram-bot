@@ -59,6 +59,11 @@ async def _snapshot_for(uid, cfg, now):
 
 
 async def annotate_current_week(account, session_key, restaurant_key, week):
+    from routes.schedule_iiko_network import annotate_network_week, load_network_point
+
+    point = load_network_point(restaurant_key, _now())
+    if point is not None:
+        return await annotate_network_week(account, session_key, restaurant_key, point)
     target = _target(restaurant_key, _now())
     if not target:
         return week

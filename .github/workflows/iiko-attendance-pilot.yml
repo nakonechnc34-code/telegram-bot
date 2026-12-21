@@ -3,7 +3,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/iiko-attendance-pilot.yml'
-      - 'routes/schedule_iiko_pilot.py'
+      - 'routes/schedule_iiko_*.py'
       - 'routes/schedule_roster.py'
       - 'routes/portal_staff_mobile.py'
       - 'utils/iiko_roster_*.py'

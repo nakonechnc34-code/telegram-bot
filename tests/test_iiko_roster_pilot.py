@@ -165,3 +165,70 @@ def test_valid_pagination_carries_fixed_offset_and_full_rows_only():
     assert snapshot.state(NOW) == "ready"
     assert len(snapshot.rows) == 26
     assert [query[1]["json"]["offset"] for query in session.calls[1:]] == [0, 25]
+
+
+def _network_env(restaurants=None, **extra):
+    restaurants = restaurants if restaurants is not None else [
+        {"restaurant_key":"alpha","organization_id":uid(1),"attendance_type_ids":[uid(3)],
+         "employees":[{"wokker_user_id":41,"iiko_employee_id":uid(2)},
+                      {"wokker_user_id":42,"iiko_employee_id":uid(4)}]},
+        {"restaurant_key":"beta","organization_id":uid(5),"attendance_type_ids":[uid(6)],
+         "employees":[{"wokker_user_id":43,"iiko_employee_id":uid(7)}]},
+    ]
+    mapping = {"version":1,"source":"iiko_cloud_attendance","valid_from":"2026-12-20",
+               "valid_until":"2026-12-31","restaurants":restaurants,**extra}
+    return ENV | {"WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED":"1",
+                  "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP":json.dumps(mapping)}
+
+
+def test_network_queries_exactly_one_point_and_only_authorized_mapped_users():
+    from utils.iiko_roster_network import read_network_attendance
+
+    session = FakeSession(auth(), page([attendance()]))
+    snapshot = asyncio.run(read_network_attendance(
+        restaurant_key="alpha", authorized_user_ids=(41,), environ=_network_env(),
+        clock=lambda: NOW, _session_factory=session,
+    ))
+    assert snapshot.state(NOW) == "ready"
+    assert len(session.calls) == 2
+    body = session.calls[1][1]["json"]
+    assert body["organizationId"] == uid(1)
+    assert body["employeeIds"] == [uid(2)]
+    assert body["attendanceTypeIds"] == [uid(3)]
+
+
+def test_network_never_falls_back_to_other_points_or_unverified_mappings():
+    from utils.iiko_roster_network import load_network_point, read_network_attendance
+
+    for restaurant, users, environment in [
+        ("other",(41,),_network_env()), ("alpha",(43,),_network_env()),
+        ("alpha",(41,41),_network_env()), ("alpha",(41,),_network_env(valid_until="2026-12-20")),
+        ("alpha",(41,),_network_env(valid_until="2027-12-20")),
+        ("alpha",(41,),_network_env()|{"WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED":"0"}),
+    ]:
+        session = FakeSession()
+        result = asyncio.run(read_network_attendance(
+            restaurant_key=restaurant, authorized_user_ids=users, environ=environment,
+            clock=lambda: NOW, _session_factory=session,
+        ))
+        assert result is None and not session.calls and not session.config
+    payload=json.loads(_network_env()["WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP"])
+    payload["restaurants"][1]["organization_id"]=uid(1)
+    assert load_network_point("alpha", NOW, _network_env(payload["restaurants"])) is None
+    payload["restaurants"][1]["organization_id"]=uid(5)
+    payload["restaurants"][1]["employees"][0]["wokker_user_id"]=41
+    assert load_network_point("alpha", NOW, _network_env(payload["restaurants"])) is None
+
+
+def test_network_rejects_foreign_rows_and_accepts_fresh_valid_empty():
+    from utils.iiko_roster_network import read_network_attendance
+
+    def request(response):
+        session=FakeSession(auth(), response)
+        return asyncio.run(read_network_attendance(
+            restaurant_key="alpha", authorized_user_ids=(41,), environ=_network_env(),
+            clock=lambda: NOW, _session_factory=session,
+        ))
+    assert request(page([attendance(employeeId=uid(4))])) is None
+    assert request(page([attendance(organizationId=uid(5))])) is None
+    assert request(page()).state(NOW) == "empty"

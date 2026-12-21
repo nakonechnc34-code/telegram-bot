@@ -107,11 +107,13 @@ async def annotate_network_week(account, session_key, restaurant_key, point):
                     fact.update(state="ready", planned=[], outside=[])
                     for arrival in arrivals:
                         indexes = people[arrival.user_id][0]
-                        minute = 60 * arrival.arrived_at.hour + arrival.arrived_at.minute
+                        event = {"arrived_minute":60 * arrival.arrived_at.hour + arrival.arrived_at.minute}
+                        if arrival.closed_at is not None:
+                            event["closed_minute"] = 60 * arrival.closed_at.hour + arrival.closed_at.minute
                         if indexes:
-                            fact["planned"].append({"shift_index":indexes[0],"arrived_minute":minute})
+                            fact["planned"].append({"shift_index":indexes[0],**event})
                         else:
                             fact["outside"].append({"name":arrival.name,"position":arrival.position,
-                                                    "arrived_minute":minute})
+                                                    **event})
     day["attendance"] = fact
     return payload

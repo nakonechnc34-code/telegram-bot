@@ -32,6 +32,7 @@ class ConfirmedArrival:
     position: str
     arrived_at: datetime
     outside_schedule: bool
+    closed_at: datetime | None = None
 
 
 def _uuid(value):
@@ -64,7 +65,7 @@ def confirmed_arrivals(
     employees: Sequence[ScopedEmployee], work_type_ids: Sequence[str],
     published_shift_user_ids: Sequence[int] | None,
 ) -> tuple[ConfirmedArrival, ...]:
-    """Accept only confirmed positive evidence; never infer absence or departure.
+    """Accept only confirmed positive evidence; never infer absence or personal checkout.
 
     The caller must pass the latest published plan for this restaurant/day. An
     empty sequence is a known empty plan. None means unavailable/unpublished:
@@ -118,6 +119,7 @@ def confirmed_arrivals(
         seen[event] = shape
 
     first = {}
+    intervals = {}
     for employee, org, kind, start, end, end_is_null, closed, deleted in seen.values():
         if (employee not in scoped or employee in ambiguous or org != organization
                 or kind not in work_types or deleted or type(closed) is not bool
@@ -127,10 +129,20 @@ def confirmed_arrivals(
                 or not closed and not end_is_null):
             continue
         local = start.astimezone(_MOSCOW)
+        intervals.setdefault(employee, set()).add((start, end))
         if employee not in first or local < first[employee]:
             first[employee] = local
+    def single_same_day_close(key):
+        if len(intervals[key]) != 1:
+            return None
+        _, end = next(iter(intervals[key]))
+        if end is None:
+            return None
+        local_end = end.astimezone(_MOSCOW)
+        return local_end if local_end.date() == roster_date else None
+
     return tuple(
         ConfirmedArrival(scoped[key].user_id, scoped[key].name, scoped[key].position,
-                         arrived_at, scoped[key].user_id not in planned)
+                         arrived_at, scoped[key].user_id not in planned, single_same_day_close(key))
         for key, arrived_at in sorted(first.items(), key=lambda pair: (pair[1], scoped[pair[0]].user_id))
     )

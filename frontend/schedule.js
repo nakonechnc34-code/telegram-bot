@@ -110,6 +110,28 @@ function renderAll(){renderRestaurants();renderDays();renderGrid();renderWarning
 function showReport(rest=null,afterSave=false){const root=$("report-content");root.replaceChildren();$("report-title").textContent=afterSave?"Расписание сохранено · ФОТ за неделю":(rest?.name?rest.name+" · замечания за неделю":"Замечания за неделю");const summary=rest?.fot??(rest?null:workspace?.summary);if(summary){const card=el("div","report-money");for(const [name,value] of [["Плановый бюджет",money(summary.budget)],["ФОТ по расписанию",money(summary.scheduled_cost)],["Доля ФОТ",summary.scheduled_percent==null?"—":summary.scheduled_percent+"%"],["Отклонение",money(summary.difference)]]){const row=el("div");row.append(el("span","",name),el("strong","",value));card.append(row)}const complete=rest?summary.complete:workspace.days.every(d=>d.revision>0);if(!complete)card.append(el("p","","Неделя заполнена не полностью. Расчёт предварительный."));root.append(card)}else root.append(el("p","","ФОТ пока не рассчитан: проверьте настройки и данные."));
  const warnings=rest?.warnings??workspace?.warnings??[];for(const w of warnings){const row=el("div","report-line",warnText(w,workspace?.roles||[]));root.append(row)}if(!warnings.length)root.append(el("p","","Замечаний нет"));$("report-dialog").showModal()}
 function addBreak(a=720,b=750){const row=el("div","break-row");for(const [label,v] of [["С",a],["До",b]]){const l=el("label","",label),i=el("input");i.type="text";i.inputMode="numeric";i.pattern="(?:[01][0-9]|2[0-3]):[0-5][0-9]|24:00";i.placeholder="ЧЧ:ММ";i.required=true;i.value=time(v);l.append(i);row.append(l)}row.append(button("×",()=>row.remove()));$("breaks").append(row)}
+let shiftEmployeeOptions=[], shiftEmployeePicked="";
+const employeeSearchText=value=>value.normalize("NFC").toLocaleLowerCase("ru").replace(/ё/g,"е");
+function filterShiftEmployees(){
+ const search=$("employee-search"),person=$("employee"),status=$("employee-search-status");
+ const parts=employeeSearchText(search.value).trim().split(/\s+/).filter(Boolean);
+ const matches=shiftEmployeeOptions.filter(o=>parts.every(part=>o.search.includes(part)));
+ const keep=matches.some(o=>o.value===shiftEmployeePicked);
+ person.replaceChildren();
+ if(!keep){
+  const prompt=el("option","",matches.length?"Выберите сотрудника":"Никого не найдено");
+  prompt.value="";prompt.disabled=true;person.append(prompt);
+ }
+ for(const item of matches)person.append(item.node.cloneNode(true));
+ person.value=keep?shiftEmployeePicked:"";
+ status.hidden=!parts.length;
+ status.textContent=matches.length?"Найдено: "+matches.length:"Никого не найдено. Проверьте запрос.";
+}
+$("employee-search").addEventListener("input",filterShiftEmployees);
+$("employee-search").addEventListener("keydown",event=>{
+ if(event.key==="Enter"&&!event.isComposing){event.preventDefault();$("employee").focus()}
+});
+$("employee").addEventListener("change",()=>{shiftEmployeePicked=$("employee").value});
 function openShift(index=-1,roleId=null,gap=null){if(busy||!canEdit())return;shiftIndex=index;const d=current(),s=draft[index];$("shift-title").textContent=s?"Редактировать смену":"Добавить сотрудника";$("shift-error").textContent="";const person=$("employee"),position=$("shift-role"),staff=workspace.assignment_staff;person.replaceChildren();position.replaceChildren();$("shift-role-wrap").hidden=!staff;position.disabled=!staff;
   if(staff){
     for(const e of staff){const o=el("option","",e.full_name+" · "+e.home_name);o.value=String(e.user_id);person.append(o)}
@@ -120,7 +142,11 @@ function openShift(index=-1,roleId=null,gap=null){if(busy||!canEdit())return;shi
   }else{
     for(const e of workspace.employees.filter(e=>roleId==null||e.role_id===roleId)){const o=el("option","",e.full_name+" · "+(workspace.roles.find(r=>r.id===e.role_id)?.name||""));o.value=String(e.user_id)+":"+String(e.role_id);person.append(o)}
     if(s)person.value=s.employee_id+":"+s.role_id;
-  }const start=s?.start??gap?.start??d.shift_open??d.open,end=s?.end??gap?.end??d.shift_close??d.close;$("start").value=time(start);$("end").value=time(end===1440?0:end);$("midnight").checked=end===1440;$("end").disabled=end===1440;$("breaks").replaceChildren();for(const [a,b] of s?.breaks||[])addBreak(a,b);$("delete-shift").hidden=!s;$("shift-dialog").showModal()}
+  }
+  shiftEmployeeOptions=Array.from(person.options,node=>({node,value:node.value,search:employeeSearchText(node.textContent)}));
+  shiftEmployeePicked=person.value;
+  $("employee-search").value="";filterShiftEmployees();
+  const start=s?.start??gap?.start??d.shift_open??d.open,end=s?.end??gap?.end??d.shift_close??d.close;$("start").value=time(start);$("end").value=time(end===1440?0:end);$("midnight").checked=end===1440;$("end").disabled=end===1440;$("breaks").replaceChildren();for(const [a,b] of s?.breaks||[])addBreak(a,b);$("delete-shift").hidden=!s;$("shift-dialog").showModal()}
 $("shift-form").addEventListener("submit",e=>{e.preventDefault();try{if(!canEdit())throw Error("Редактирование недоступно");const staff=workspace.assignment_staff,[employee_id,role_id]=staff?[Number($("employee").value),Number($("shift-role").value)]:$("employee").value.split(":").map(Number),start=minutes($("start").value),end=$("midnight").checked?1440:minutes($("end").value);const d=current();if(!Number.isSafeInteger(employee_id)||!(staff?staff.some(x=>x.user_id===employee_id)&&workspace.assignment_role_ids.includes(role_id):workspace.employees.some(x=>x.user_id===employee_id&&x.role_id===role_id))||!Number.isInteger(start)||!Number.isInteger(end)||start>=end)throw Error("Проверьте сотрудника и время смены");const first=d.shift_open??d.open,last=d.shift_close??d.close;if(start<first||end>last)throw Error("Допустимое время смены: "+time(first)+"–"+time(last));const breaks=[...$("breaks").children].map(r=>[...r.querySelectorAll("input")].map(i=>minutes(i.value))).sort((a,b)=>a[0]-b[0]);let prev=start;for(const [a,b] of breaks){if(!Number.isInteger(a)||!Number.isInteger(b)||a<prev||a>=b||b>end)throw Error("Проверьте время перерывов");prev=b}if(draft.some((s,i)=>i!==shiftIndex&&s.employee_id===employee_id&&s.start<end&&start<s.end))throw Error("Смены сотрудника пересекаются");const s={employee_id,role_id,start,end,breaks};if(shiftIndex<0)draft.push(s);else draft[shiftIndex]=s;dirty=true;$("shift-dialog").close();renderAll()}catch(err){$("shift-error").textContent=err.message}});
 $("delete-shift").onclick=()=>{if(shiftIndex>=0&&canEdit()){draft.splice(shiftIndex,1);dirty=true;$("shift-dialog").close();renderAll()}};
 $("midnight").onchange=()=>{$("end").disabled=$("midnight").checked};$("add-break").onclick=()=>addBreak();

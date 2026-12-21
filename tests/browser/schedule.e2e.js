@@ -301,7 +301,18 @@ test('реальные API и PostgreSQL: сотрудник другой точ
  }
  await page.locator('.day').nth(1).click();
  await page.locator('#add').click();
+ const search=page.getByRole('searchbox',{name:'Поиск сотрудника'});
+ await search.fill('несуществующий человек');
+ await expect(page.locator('#employee-search-status')).toContainText('Никого не найдено');
+ await expect(page.locator('#employee')).toHaveValue('');
+ await search.press('Enter');
+ await expect(page.locator('#shift-dialog')).toBeVisible();
+ await expect(page.locator('.shift-bar')).toHaveCount(0);
+ await search.fill('СОТР тёстовый А1');
+ await expect(page.locator('#employee option:not([disabled])')).toHaveCount(1);
  await page.locator('#employee').selectOption({label:'Тестовый сотрудник · Тест А1'});
+ await search.fill('');
+ await expect(page.locator('#employee option:checked')).toHaveText('Тестовый сотрудник · Тест А1');
  await page.getByLabel('Должность на смене').selectOption({label:'Тестовый горячий цех'});
  await page.locator('#start').fill('09:30');
  await page.locator('#end').fill('22:30');
@@ -316,6 +327,7 @@ test('реальные API и PostgreSQL: сотрудник другой точ
  await expect(page.locator('.restaurant.selected')).toContainText('Тест А2');
  await page.locator('.day').nth(1).click();
  await page.locator('.shift-bar').click();
+ await expect(search).toHaveValue('');
  await expect(page.locator('#employee option:checked')).toHaveText('Тестовый сотрудник · Тест А1');
  await expect(page.locator('#shift-role option:checked')).toHaveText('Тестовый горячий цех');
  await expect(page.locator('#start')).toHaveValue('09:30');

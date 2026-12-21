@@ -91,7 +91,8 @@ def _projection(restaurant, monday, today, rows, *, private_ids=()):
         a,b = row["begin_at"],row["end_at"]
         if type(a) is int and type(b) is int and 0 <= a < b <= 1440:
             matched_uid = row.get("worker_id")
-            if day == today and matched_uid in indexes_by_user and not row.get("explicit_assignment"):
+            if (day == today and matched_uid in indexes_by_user
+                    and (not row.get("explicit_assignment") or row.get("assignment_same_home") is True)):
                 indexes_by_user[matched_uid].append(len(projected))
             projected.append({"employee":row["full_name"],"position":row["role_title"],"start":a,"end":b})
     result = {"restaurant":restaurant,"today":today.isoformat(),
@@ -173,11 +174,12 @@ def _read_week(account, session_key, key, which, *, private_ids=()):
                        SELECT l.work_date,s.item->'start' AS begin_at,s.item->'end' AS end_at,
                               worker.full_name,worker.position,worker.role_title,
                               s.item->'employee_id' AS planned_user_id, worker.user_id AS worker_id,
-                              worker.explicit_assignment
+                              worker.explicit_assignment,worker.assignment_same_home
                        FROM latest l LEFT JOIN LATERAL jsonb_array_elements(l.shifts) s(item) ON TRUE
                        LEFT JOIN LATERAL (
                          SELECT u.user_id,u.full_name,u.position,p.name AS role_title,
-                                s.item ? 'assignment_home' AS explicit_assignment
+                                s.item ? 'assignment_home' AS explicit_assignment,
+                                u.restaurant_key=%s AS assignment_same_home
                          FROM users u JOIN positions p ON s.item->'role_id'=to_jsonb(p.id)
                          JOIN restaurants home ON home.key=u.restaurant_key
                          WHERE s.item->'employee_id'=to_jsonb(u.user_id) AND (
@@ -194,7 +196,7 @@ def _read_week(account, session_key, key, which, *, private_ids=()):
                          FOR SHARE OF u,p,home
                        ) worker ON TRUE
                        ORDER BY l.work_date,begin_at,worker.full_name,worker.role_title""",
-                    (key,max(monday,start),monday+timedelta(days=6),key,cross_assignments_enabled()))
+                    (key,max(monday,start),monday+timedelta(days=6),key,key,cross_assignments_enabled()))
         result = _projection(restaurant["name"],monday,today,cur.fetchall(), private_ids=private_ids)
         if not private_ids:
             return result

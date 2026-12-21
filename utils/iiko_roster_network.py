@@ -1,5 +1,6 @@
 """Read one explicitly mapped restaurant through the optional iiko roster network reader."""
 import asyncio
+import base64
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta, timezone
@@ -15,6 +16,9 @@ from utils.iiko_roster_pilot import (
 )
 
 _MAP = "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP"
+_MAP_B64 = _MAP + "_B64"
+_MAX_MAP_BYTES = 512 * 1024
+_MAX_MAP_B64 = 4 * ((_MAX_MAP_BYTES + 2) // 3)
 _ENABLED = "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED"
 _PREFIX = "WOKKER_IIKO_ROSTER_ATTENDANCE_"
 _PAGE = 50
@@ -66,15 +70,33 @@ def _key(value):
     return value
 
 
+def _map_text(env):
+    # Reject ambiguous configuration even if one of the defined values is blank.
+    if _MAP in env and _MAP_B64 in env:
+        return None
+    if _MAP_B64 in env:
+        value = env[_MAP_B64]
+        if not isinstance(value, str) or not 1 <= len(value) <= _MAX_MAP_B64:
+            return None
+        decoded = base64.b64decode(value, validate=True)
+        if not 1 <= len(decoded) <= _MAX_MAP_BYTES or base64.b64encode(decoded).decode("ascii") != value:
+            return None
+        return decoded.decode("utf-8", errors="strict")
+    value = env.get(_MAP, "")
+    if not isinstance(value, str) or not 1 <= len(value) <= _MAX_MAP_BYTES:
+        return None
+    return value
+
+
 def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = None):
     """No connection, no name matching; one explicit point of an approved map."""
     env = os.environ if environ is None else environ
     if env.get(_ENABLED) != "1" or not _aware(now):
         return None
-    raw = env.get(_MAP, "")
-    if not isinstance(raw, str) or not 1 <= len(raw) <= 512 * 1024:
-        return None
     try:
+        raw = _map_text(env)
+        if raw is None:
+            return None
         selected = _key(restaurant_key)
         scope = json.loads(raw, object_pairs_hook=_unique_pairs)
         if (type(scope) is not dict or set(scope) != {"version", "source", "valid_from", "valid_until", "restaurants"}

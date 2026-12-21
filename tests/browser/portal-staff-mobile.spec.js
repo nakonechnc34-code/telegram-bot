@@ -128,6 +128,19 @@ for(const width of [320,390])test('team roster displays only the selected day at
   await expect(day.nth(4)).toHaveAttribute('aria-current','date');
   const card=dialog.locator('.team-roster-card');
   await expect(card.getByRole('heading',{name:'Метрополис'})).toBeVisible();
+  const restaurant=dialog.getByRole('combobox',{name:'Ресторан',exact:true});
+  await expect(restaurant).toBeVisible();
+  const [weekBox,dateBox,restaurantBox,cardBox]=await Promise.all([
+    dialog.locator('.team-roster-week').boundingBox(), dates.boundingBox(),
+    restaurant.boundingBox(), card.boundingBox(),
+  ]);
+  expect(weekBox.y+weekBox.height).toBeLessThan(dateBox.y);
+  expect(dateBox.y+dateBox.height).toBeLessThan(restaurantBox.y);
+  expect(restaurantBox.y+restaurantBox.height).toBeLessThan(cardBox.y);
+  expect(await restaurant.evaluate(el=>Boolean(
+    el.closest('dialog').querySelector('.team-roster-strip')
+      .compareDocumentPosition(el)&Node.DOCUMENT_POSITION_FOLLOWING
+  ))).toBe(true);
   await expect(card.locator('li')).toHaveCount(4);
   await expect(card.getByText('Повар горячего цеха',{exact:true})).toBeVisible();
   await expect(card.getByText('09:00–21:00',{exact:true})).toBeVisible();
@@ -149,7 +162,7 @@ for(const width of [320,390])test('team roster displays only the selected day at
   expect(calls).toEqual([{}, {restaurant:'alpha',week:'current'}]);
 
   await day.nth(4).click();
-  await dialog.getByLabel('Ресторан',{exact:true}).selectOption('beta');
+  await restaurant.selectOption('beta');
   await expect(card.getByRole('heading',{name:'Город Лефортово'})).toBeVisible();
   await expect(day.nth(4)).toHaveAttribute('aria-pressed','true');
   const next=dialog.getByRole('button',{name:'Следующая неделя'});

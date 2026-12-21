@@ -280,16 +280,16 @@ a.tile .sales-preview.pending{background:
 .team-roster>header button,.team-roster-week button{font-size:1.55rem;line-height:1;
   width:44px;min-height:44px;padding:0;background:transparent}
 .team-roster h2{font-size:1.12rem;overflow-wrap:anywhere}
-.team-roster-point{display:grid;gap:3px;margin:16px 0 8px;padding:8px 12px 4px;
+.team-roster-point{display:grid;gap:3px;margin:0 0 14px;padding:8px 12px 4px;
   background:#fff;border:1px solid #e7dfe3;border-radius:16px;color:#625b66;
   font-size:.76rem;font-weight:650}
 .team-roster-point select{width:100%;min-height:44px;background:transparent;color:#201d25;
   border:0;border-radius:8px;padding:0 6px 0 0;font:inherit;font-size:1rem;font-weight:720}
-.team-roster-week{display:grid;grid-template-columns:minmax(0,1fr) 44px 44px;gap:2px;align-items:center}
+.team-roster-week{display:grid;grid-template-columns:minmax(0,1fr) 44px 44px;gap:2px;align-items:center;margin-top:8px}
 .team-roster .team-roster-range{margin:0;color:#201d25;font-weight:740;overflow-wrap:anywhere}
 .team-roster-week button[aria-disabled=true]{color:#857e87}
 .team-roster-strip{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;
-  margin:2px 0 18px;font-variant-numeric:tabular-nums}
+  margin:2px 0 12px;font-variant-numeric:tabular-nums}
 .team-roster-strip button{display:grid;gap:3px;place-content:center;min-width:0;min-height:52px;padding:4px 1px;
   color:#201d25;background:#fff;border:1px solid #e7dfe3;border-radius:10px;font:inherit;line-height:1.1}
 .team-roster-strip small{font-size:.68rem;font-weight:680;color:#625b66}

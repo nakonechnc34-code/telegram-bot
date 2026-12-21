@@ -393,9 +393,12 @@ function showTeamSchedule() {
   const back = weekButton("‹", clearWeek);
   back.setAttribute("aria-label", "Назад");
   top.append(back, weekNode("h2", "Расписание команды"));
-  const field = weekNode("label", "Ресторан", "team-roster-point");
+  const field = weekNode("div", "", "team-roster-point");
+  const label = weekNode("label", "Ресторан");
   const selector = weekNode("select", "");
-  field.append(selector);
+  selector.id = "team-roster-restaurant";
+  label.htmlFor = selector.id;
+  field.append(label, selector);
   field.hidden = true;
   const switcher = weekNode("div", "", "team-roster-week");
   const range = weekNode("p", "", "team-roster-range");
@@ -508,7 +511,7 @@ function showTeamSchedule() {
     }
   }
   selector.addEventListener("change", () => display(selectedWeek));
-  dialog.append(top, field, switcher, strip, area);
+  dialog.append(top, switcher, strip, field, area);
   document.body.append(dialog);
   dialog.showModal();
   void fillRestaurants();

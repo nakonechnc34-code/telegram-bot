@@ -2304,6 +2304,18 @@
                     }
                     if(fields.receipt_import){
                         const r=value.receipt_import, t=r.days?.[value.day];
+                        const channelStatus=r.channel_checks_by_day?.[value.day];
+                        const channelMeaning=new Map([
+                            ['matched','суммы по оплатам и число чеков сошлись'],
+                            ['payment_turnover_mismatch','не совпали группы оплат или суммы выручки по ним'],
+                            ['hourly_check_mismatch','число чеков по оплатам не сошлось с общим числом чеков по часам'],
+                            ['no_verified_hourly_total','нет подтверждённого общего числа чеков по часам'],
+                            ['no_revenue','нет строк с продажами'],
+                            ['disabled','проверка разбивки отключена'],
+                            ['time_budget','не хватило времени на запрос разбивки'],
+                            ['provider_error','iiko не вернул отчёт по оплатам'],
+                            ['invalid_rows','iiko вернул некорректные строки отчёта по оплатам'],
+                        ]);
                         const meaning={matched:'Отчёты совпали',different:'Отчёты не сошлись по часам',
                             no_revenue:'Нет выручки',fields_missing:'Не найдены поля чеков или скидок',
                             time_budget:'Первый отчёт исчерпал время запроса',
@@ -2313,7 +2325,9 @@
                             (meaning[r.result]||'Результат не подтверждён')+'.'+
                             (t?' За сегодня: часов с выручкой '+t.revenue_hours+', часов в отчёте чеков '+t.metrics_hours+
                                 ', отсутствуют '+t.missing_hours+', лишних '+t.extra_hours+
-                                ', с разной выручкой '+t.different_turnover_hours+'.':'')+' Данные не записывались.';
+                                ', с разной выручкой '+t.different_turnover_hours+'.':'')+
+                            (channelMeaning.has(channelStatus)?' Разбивка за сегодня: '+channelMeaning.get(channelStatus)+'.':'')+
+                            ' Данные не записывались.';
                         return;
                     }
                     if(fields.receipt_metrics){

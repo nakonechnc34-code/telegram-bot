@@ -112,16 +112,19 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
             app = web.Application()
             register_mobile_content(app, Path("frontend"), lambda user, module: staff_module_allowed(user))
             async with TestClient(TestServer(app)) as client:
-                async def api(uid_, expected=200, *, restaurant="alpha", week="current"):
+                async def api(uid_, expected=200, *, restaurant="alpha", week="current", date_field=None, full=False):
                     headers = {"Host":portal_session.PORTAL_HOST,"Origin":portal_session.PORTAL_ORIGIN}
                     if uid_:
                         headers["Cookie"] = f"{portal_session.PORTAL_COOKIE_NAME}={cookies[uid_]}"
-                    async with client.post(schedule_roster.API_PATH, json={"restaurant":restaurant,"week":week},
+                    payload = {"restaurant":restaurant,"week":week}
+                    if date_field is not None:
+                        payload["attendance_date"] = date_field
+                    async with client.post(schedule_roster.API_PATH, json=payload,
                                            headers=headers) as res:
                         assert res.status == expected, await res.text()
                         assert res.headers["Cache-Control"] == "no-store"
                         data = await res.json()
-                        return data["days"][0] if expected == 200 else None
+                        return (data if full else data["days"][0]) if expected == 200 else None
 
                 assert "attendance" not in await api(1)
                 assert not any(r.name == "routes.schedule_iiko_network" for r in caplog.records)
@@ -258,6 +261,46 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 await api(9)
                 assert [r.getMessage() for r in caplog.records].count(
                     "iiko_roster_coverage configured=3 eligible=1 upstream_distinct=1 projected=1") == 1
+
+
+                # Monday rollover: previous-week plan is still read-only and
+                # does not load facts until an exact past date is requested.
+                next_monday = now + timedelta(days=7)
+                monkeypatch.setattr(schedule_roster, "_today", lambda: next_monday.date())
+                monkeypatch.setattr(schedule_iiko_pilot, "_now", lambda: next_monday)
+                monkeypatch.setattr(schedule_iiko_network, "_now", lambda: next_monday)
+                monkeypatch.setattr(schedule_iiko_network, "_last_app_attempt", None)
+                before_history = len(net_calls)
+
+                async def historical_network(*, restaurant_key, authorized_user_ids, clock, attendance_date):
+                    net_calls.append((restaurant_key, authorized_user_ids))
+                    assert clock() == next_monday and attendance_date == day
+                    return PilotSnapshot(day, restaurant_key, next_monday, (
+                        {"id":uid(4),"employeeId":uid(2),"organizationId":uid(1),"attendanceTypeId":uid(3),
+                         "startAt":(now-timedelta(minutes=2)).isoformat(),
+                         "endAt":(now-timedelta(minutes=1)).isoformat(),"isClosed":True},
+                    ), observation_date=next_monday.date())
+
+                monkeypatch.setattr(schedule_iiko_network, "read_network_attendance", historical_network)
+                previous = await api(9, week="previous", full=True)
+                assert previous["today"] == "2026-12-28"
+                assert previous["days"][0]["date"] == "2026-12-21"
+                assert "attendance" not in previous["days"][0]
+                await api(9, 400, date_field="2026-12-21")
+                await api(9, 400, date_field="2026-12-29")
+                await api(9, 400, week="previous", date_field="2026-12-20")
+                await api(9, 400, week="next", date_field="2027-01-04")
+                assert "attendance" not in await api(3, week="previous", date_field="2026-12-21")
+                await api(9, week="previous", date_field="2026-12-22")
+                assert len(net_calls) == before_history
+                # Same date already cached during the previous observation day
+                # may not prevent a new-day history read.
+                past = await api(9, week="previous", date_field="2026-12-21")
+                assert past["attendance"]["planned"] == [{"shift_index":0,"arrived_minute":688,"closed_minute":689}]
+                assert past["attendance"]["as_of"].startswith("2026-12-28")
+                assert len(net_calls) == before_history + 1
+                await api(9, week="previous", date_field="2026-12-21")
+                assert len(net_calls) == before_history + 1
 
         asyncio.run(run())
     finally:

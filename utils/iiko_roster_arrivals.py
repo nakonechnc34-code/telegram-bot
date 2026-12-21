@@ -63,7 +63,7 @@ def confirmed_arrivals(
     *, now: datetime, roster_date: date, restaurant_key: str, iiko_organization_id: str,
     fetched_at: datetime, complete: bool, records: Sequence[Mapping],
     employees: Sequence[ScopedEmployee], work_type_ids: Sequence[str],
-    published_shift_user_ids: Sequence[int] | None,
+    published_shift_user_ids: Sequence[int] | None, historical: bool = False,
 ) -> tuple[ConfirmedArrival, ...]:
     """Accept only confirmed positive evidence; never infer absence or personal checkout.
 
@@ -74,7 +74,9 @@ def confirmed_arrivals(
     """
     if (complete is not True or not _aware(now) or not _aware(fetched_at)
             or not timedelta(0) <= now - fetched_at <= _MAX_AGE
-            or roster_date != now.astimezone(_MOSCOW).date()
+            or type(roster_date) is not date
+            or not 0 <= (now.astimezone(_MOSCOW).date()-roster_date).days <= (7 if historical else 0)
+            or fetched_at.astimezone(_MOSCOW).date() != now.astimezone(_MOSCOW).date()
             or not restaurant_key or published_shift_user_ids is None
             or len(records) > _MAX_ROWS or len(employees) > _MAX_ROWS):
         return ()

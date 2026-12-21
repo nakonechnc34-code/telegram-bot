@@ -128,7 +128,7 @@ def _map_text(env, source):
     return decoded.decode("utf-8", errors="strict") if decoded else None
 
 
-def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = None, *, diagnostic=None):
+def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = None, *, diagnostic=None, attendance_date=None):
     """No connection, no name matching; one explicit point of an approved map."""
     def reject(code):
         if diagnostic is not None:
@@ -168,8 +168,10 @@ def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = 
                 or scope["source"] != "iiko_cloud_attendance"):
             return reject(reason)
         first, last = _local_date(scope["valid_from"]), _local_date(scope["valid_until"])
-        day = now.astimezone(_MOSCOW).date()
-        if not first <= day <= last or (last - first).days >= _MAX_WINDOW:
+        today = now.astimezone(_MOSCOW).date()
+        day = today if attendance_date is None else attendance_date
+        if (type(day) is not date or not 0 <= (today-day).days <= 7
+                or not first <= day <= today <= last or (last - first).days >= _MAX_WINDOW):
             return reject("map_window_invalid")
         restaurants = scope["restaurants"]
         if type(restaurants) is not list or not 1 <= len(restaurants) <= _MAX_RESTAURANTS:
@@ -217,7 +219,7 @@ def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = 
         return reject(reason)
 
 
-async def _read(session, point, clock):
+async def _read(session, point, clock, read_day):
     auth = await _json_post(session, _TOKEN_PATH, {"appId":point.app_id,
                             "clientSecret":point.client_secret,"apiKey":point.api_key})
     access = auth.get("token")
@@ -233,7 +235,7 @@ async def _read(session, point, clock):
                 "endAt":end.isoformat(),"offset":len(rows),"limit":_PAGE}
         reply = await _json_post(session, _ATTENDANCE_PATH, body, access)
         observed = clock()
-        if not _aware(observed) or observed.astimezone(_MOSCOW).date() != point.date:
+        if not _aware(observed) or observed.astimezone(_MOSCOW).date() != read_day:
             raise ValueError("Invalid observation day")
         count, offset, items = reply.get("totalCount"), reply.get("offset"), reply.get("items")
         if (type(count) is not int or not len(rows) <= count <= _PAGE * _MAX_PAGES
@@ -255,16 +257,17 @@ async def _read(session, point, clock):
             seen.add(row["id"])
             rows.append(row)
         if len(rows) == count:
-            return PilotSnapshot(point.date, point.restaurant_key, observed, tuple(rows))
+            return PilotSnapshot(point.date, point.restaurant_key, observed, tuple(rows), observation_date=read_day)
     raise ValueError("Incomplete iiko pagination")
 
 
 async def read_network_attendance(
-    *, restaurant_key, authorized_user_ids, environ=None,
+    *, restaurant_key, authorized_user_ids, environ=None, attendance_date=None,
     clock=lambda: datetime.now(timezone.utc), _session_factory=ClientSession,
 ):
     """Read only for the already authorized/active configured subset of this point."""
-    point = load_network_point(restaurant_key, clock(), environ)
+    started = clock()
+    point = load_network_point(restaurant_key, started, environ, attendance_date=attendance_date)
     if (point is None or not isinstance(authorized_user_ids, (list, tuple))
             or not 1 <= len(authorized_user_ids) <= _MAX_EMPLOYEES
             or any(type(uid) is not int for uid in authorized_user_ids)):
@@ -277,6 +280,6 @@ async def read_network_attendance(
     try:
         async with _session_factory(timeout=ClientTimeout(total=5, connect=3, sock_read=3),
                                     trust_env=False, auto_decompress=False) as session:
-            return await asyncio.wait_for(_read(session, bounded, clock), timeout=12)
+            return await asyncio.wait_for(_read(session, bounded, clock, started.astimezone(_MOSCOW).date()), timeout=12)
     except (ClientError, TimeoutError, ValueError, RecursionError):
         return None

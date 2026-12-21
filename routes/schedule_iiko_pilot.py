@@ -58,7 +58,7 @@ async def _snapshot_for(uid, cfg, now):
         return _snapshot
 
 
-async def annotate_current_week(account, session_key, restaurant_key, week):
+async def annotate_current_week(account, session_key, restaurant_key, week, *, attendance_date=None, which="current"):
     network = os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") == "1"
     if not network and os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED") != "1":
         if "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP_GZIP_B64" in os.environ:
@@ -73,11 +73,12 @@ async def annotate_current_week(account, session_key, restaurant_key, week):
                 note_network_diagnostic("viewer_denied_before")
             return week
         diag = note_network_diagnostic if network else None
-        annotated = await _annotate_current_week(account, session_key, restaurant_key, week, diagnostic=diag)
+        annotated = await _annotate_current_week(account, session_key, restaurant_key, week, diagnostic=diag,
+                                                 attendance_date=attendance_date, which=which)
         if not await _run(schedule_roster.private_iiko_viewer, account, session_key):
             if network:
                 note_network_diagnostic("viewer_denied_after")
-            return await _run(schedule_roster.week, account, session_key, restaurant_key, "current")
+            return await _run(schedule_roster.week, account, session_key, restaurant_key, which)
         return annotated
     except DatabaseError:
         if network:
@@ -85,12 +86,16 @@ async def annotate_current_week(account, session_key, restaurant_key, week):
         return None
 
 
-async def _annotate_current_week(account, session_key, restaurant_key, week, *, diagnostic=None):
+async def _annotate_current_week(account, session_key, restaurant_key, week, *, diagnostic=None,
+                                 attendance_date=None, which="current"):
     from routes.schedule_iiko_network import annotate_network_week, load_network_point
 
-    point = load_network_point(restaurant_key, _now(), diagnostic=diagnostic)
+    point = load_network_point(restaurant_key, _now(), diagnostic=diagnostic, attendance_date=attendance_date)
     if point is not None:
-        return await annotate_network_week(account, session_key, restaurant_key, point)
+        return await annotate_network_week(account, session_key, restaurant_key, point,
+                                           attendance_date=attendance_date, which=which)
+    if attendance_date is not None:
+        return week
     target = _target(restaurant_key, _now())
     if not target:
         return week

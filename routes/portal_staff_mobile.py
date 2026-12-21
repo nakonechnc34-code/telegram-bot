@@ -236,17 +236,25 @@ def register_mobile_content(app, frontend, can_open):
             if rows is None:
                 return _json({"error": "forbidden"}, 403)
             return _json({"restaurants": rows})
-        if (set(body) != {"restaurant", "week"} or type(body["restaurant"]) is not str
+        if (set(body) not in ({"restaurant", "week"}, {"restaurant", "week", "attendance_date"})
+                or type(body["restaurant"]) is not str
                 or not 1 <= len(body["restaurant"]) <= 200 or any(ord(char) < 32 or ord(char) == 127 for char in body["restaurant"])
-                or body["week"] not in ("current", "next")):
+                or body["week"] not in ("previous", "current", "next")):
             return _json({"error": "invalid_request"}, 400)
+        fact_date = None
+        if "attendance_date" in body:
+            try:
+                fact_date = schedule_roster.parse_attendance_date(body["attendance_date"], body["week"])
+            except ValueError:
+                return _json({"error":"invalid_request"}, 400)
         week = await _run(schedule_roster.week, user, key, body["restaurant"], body["week"])
         if week is None:
             return _json({"error": "forbidden"}, 403)
-        if body["week"] == "current":
+        if body["week"] == "current" or fact_date is not None:
             from routes.schedule_iiko_pilot import annotate_current_week
 
-            week = await annotate_current_week(user, key, body["restaurant"], week)
+            week = await annotate_current_week(user, key, body["restaurant"], week,
+                                               attendance_date=fact_date, which=body["week"])
         if week is None:
             return _json({"error": "forbidden"}, 403)
         return _json(week)

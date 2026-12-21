@@ -684,7 +684,15 @@ def test_weekday_admin_hours_drive_read_and_write(database):
         store.save_day(2,"b",working,0,[shift(employee=6,start=600,end=1200)])
     with pytest.raises(store.ScheduleInvalid):
         store.save_day(2,"b",closed,0,[shift(employee=6,start=660,end=1200)])
-    assert store.save_day(2,"b",working,0,[shift(employee=6,start=660,end=1200)])["revision"] == 1
+    # Preparation and closing work may fall outside public operating hours.
+    assert (days[working.weekday()]["shift_open"],days[working.weekday()]["shift_close"]) == (630,1290)
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(2,"b",working,0,[shift(employee=6,start=629,end=1290)])
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(2,"b",working,0,[shift(employee=6,start=630,end=1291)])
+    assert store.save_day(2,"b",working,0,[shift(employee=6,start=630,end=1290)])["revision"] == 1
+    refreshed = workspace.week(2,"b",monday,today=today)["days"][working.weekday()]
+    assert refreshed["can_edit"] and not refreshed["hours_conflict"]
 
 
 def test_expanded_next_shift_uses_latest_publication_and_never_uses_draft(database, monkeypatch):

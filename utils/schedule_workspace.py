@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 from psycopg2.extras import RealDictCursor
 from utils import schedule_repository as store
 from utils.schedule_access import schedule_allowed, schedule_network_scope
-from utils.schedule_directory_hours import reviewed_hours
+from utils.schedule_directory_hours import reviewed_hours, shift_bounds
 from utils.schedule_calculations import summarize_week, money
 
 
@@ -139,15 +139,18 @@ def week(actor_id, key, monday, *, today=None):
                 warnings.append({"code":"missing_working_hours","date":day.isoformat()})
             if not forecast[day]["complete"]:
                 warnings.append({"code":"incomplete_sales_history","date":day.isoformat()})
+            bounds = shift_bounds(period, hours_source)
             output.append({"date":day,"revision":row["revision"] if row else 0,
                            "shifts":visible,"can_edit":rest["active"] and hours_source != "directory_closed" and not hours_conflict and (not unavailable or transfers_only),
                            "hours_conflict":hours_conflict,
                            "has_transfers":transfers_only,
                            "open":period[0] if period else None,"close":period[1] if period else None,
                            "hours_source":hours_source,
+                           "shift_open":bounds[0] if bounds else None,"shift_close":bounds[1] if bounds else None,
                            "plan":plans.get(day),"forecast":forecast[day]})
             if calculation_period and not unavailable:
                 calculation.append({"date":day,"open":calculation_period[0],"close":calculation_period[1],
+                                    "shift_bounds":shift_bounds(calculation_period, hours_source),
                                     "plan":plans.get(day),"shifts":visible})
         rules = {r["id"]:{"min_shift_minutes":r["min_shift_minutes"],
                            "max_shift_minutes":r["max_shift_minutes"],
@@ -229,6 +232,7 @@ def overview(actor_id,monday, *, today=None):
                     warnings.append({"code":"unavailable_schedule_data","date":day.isoformat()})
                 if calculation_period and visible:
                     days.append({"date":day,"open":calculation_period[0],"close":calculation_period[1],
+                                 "shift_bounds":shift_bounds(calculation_period, hours_source),
                                  "plan":plans.get((key,day)),"shifts":shifts})
                 day_states.append({"date":day,"saved":bool(row)})
             summary = None

@@ -522,7 +522,8 @@ function showTeamSchedule() {
       if (result.today !== selectedRoster.today || result.restaurant !== selectedRoster.restaurant ||
           day?.date !== selected.date || !Array.isArray(day?.shifts)) throw new Error();
       const attendance = rosterAttendance(result, day, key, now, true);
-      if (!attendance || attendance.state === "unavailable") throw new Error();
+      if (!attendance) return;
+      if (attendance.state === "unavailable") throw new Error();
       paintDay(selectedRoster, day, attendance, now, live);
     } catch {
       if (live()) paintDay(selectedRoster, selected, {state: "unavailable"}, Date.now(), live);

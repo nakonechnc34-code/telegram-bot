@@ -486,7 +486,7 @@ function showTeamSchedule() {
   const switcher = weekNode("div", "", "team-roster-week");
   const range = weekNode("p", "", "team-roster-range");
   range.setAttribute("aria-live", "polite");
-  const previous = weekButton("‹", () => { if (selectedWeek !== "previous" && (selectedWeek === "next" || deniedPreviousRestaurant !== selector.value))
+  const previous = weekButton("‹", () => { if (selectedWeek !== "previous" && (selectedWeek === "next" || (historyRestaurant === selector.value && deniedPreviousRestaurant !== selector.value)))
     void display(selectedWeek === "next" ? "current" : "previous"); });
   previous.setAttribute("aria-label", "Предыдущая неделя");
   const next = weekButton("›", () => { if (selectedWeek !== "next") void display(selectedWeek === "previous" ? "current" : "next"); });
@@ -500,7 +500,7 @@ function showTeamSchedule() {
   const area = weekNode("section", "");
   area.setAttribute("aria-live", "polite");
   let generation = 0, selectedWeek = "current", selectedDay = null;
-  let roster = null, attendanceTimer = null, deniedPreviousRestaurant = null;
+  let roster = null, attendanceTimer = null, deniedPreviousRestaurant = null, historyRestaurant = null;
   dialog.addEventListener("close", () => clearTimeout(attendanceTimer), {once:true});
   let attendanceSelection = 0;
   function paintDay(currentRoster, day, attendance, now, live) {
@@ -545,7 +545,7 @@ function showTeamSchedule() {
       selectedWeek === week && selector.value === key && selectedDay === index && selection === attendanceSelection;
     paintDay(selectedRoster, day, rosterAttendance(selectedRoster, day, key, now), now, live);
     if (focus) strip.children[index].focus();
-    if (explicit && week !== "next" && /^\d{4}-\d{2}-\d{2}$/.test(day.date) &&
+    if (explicit && historyRestaurant === key && week !== "next" && /^\d{4}-\d{2}-\d{2}$/.test(day.date) &&
         /^\d{4}-\d{2}-\d{2}$/.test(roster.today) && day.date < roster.today && rosterDayFromIso(roster.today) - rosterDayFromIso(day.date) <= 7 * 86400000 &&
         Array.isArray(day.shifts)) {
       paintDay(selectedRoster, day, {state: "loading"}, now, live);
@@ -575,6 +575,10 @@ function showTeamSchedule() {
       return button;
     }));
     roster = data;
+    if (selectedWeek === "current") historyRestaurant = data.history_available === true ? selector.value : null;
+    previous.hidden = selectedWeek === "current" &&
+      (historyRestaurant !== selector.value || deniedPreviousRestaurant === selector.value);
+    previous.setAttribute("aria-disabled", String(selectedWeek === "previous" || previous.hidden));
     const today = selectedWeek === "current" ? data.days.findIndex(day => day.date === data.today) : -1;
     selectDay(selectedDay ?? Math.max(0, today));
     strip.hidden = false;

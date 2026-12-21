@@ -80,7 +80,7 @@ test('five workspaces use the mobile shell, not the legacy employee app',async (
 });
 
 
-async function teamRosterFixture(page, allowed = true) {
+async function teamRosterFixture(page, allowed = true, attendance = null) {
   const api='/api/portal/employee/mobile/team-schedule';
   const calls=[];
   await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.join(frontend,'portal-mobile.html')}));
@@ -104,7 +104,7 @@ async function teamRosterFixture(page, allowed = true) {
         {employee:'Лена Р.',position:'Повар холодного цеха',start:600,end:1200},
         {employee:'Максим С.',position:'Кассир',start:720,end:1320},
       ];
-      return {date,shifts};
+      return {date,shifts,...(attendance?{attendance}: {})};
     });
     return r.fulfill({json:{restaurant:body.restaurant==='alpha'?'Метрополис':'Город Лефортово',
       today:'2026-12-25',days}});
@@ -193,6 +193,50 @@ for(const width of [320,390])test('team roster displays only the selected day at
   await expect(dialog).toHaveCount(0);
   await expect(page).toHaveURL(/\/mobile$/);
   await expect(tile).toBeFocused();
+});
+
+
+const rosterFixtureNow=Date.parse("2026-12-25T09:01:00Z");
+const rosterFixtureFact={
+  version:1,state:'ready',restaurant_key:'alpha',date:'2026-12-25',as_of:'2026-12-25T09:00:00Z',
+  planned:[{shift_index:0,arrived_minute:542}],
+  outside:[{name:'Рита С.',position:'Кассир',arrived_minute:603}],
+};
+for(const width of [320,390])test('team roster displays positive iiko facts only for today at '+width,async({page})=>{
+  await page.setViewportSize({width,height:820});
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  await teamRosterFixture(page,true,rosterFixtureFact);
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  const card=dialog.locator('.team-roster-card');
+  await expect(card.getByText('План 09:00–21:00',{exact:true})).toBeVisible();
+  await expect(card.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+  await expect(card.getByRole('heading',{name:'Вне графика'})).toBeVisible();
+  await expect(card.getByText('Рита С.',{exact:true})).toBeVisible();
+  await expect(card.getByText('Пришёл в 10:03',{exact:true})).toBeVisible();
+  await expect(card.getByText(/не пришёл|ушёл|опоздал/i)).toHaveCount(0);
+  expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await dialog.getByRole('group',{name:'Дни недели'}).getByRole('button').first().click();
+  await expect(card.getByRole('heading',{name:'Вне графика'})).toHaveCount(0);
+  await expect(card.getByText(/Данные о приходе|Пришёл в/)).toHaveCount(0);
+  await expect(card.getByText('09:00–21:00',{exact:true})).toBeVisible();
+});
+
+for (const [label, change] of [
+  ['stale',{as_of:'2026-12-25T08:55:00Z'}],
+  ['wrong-restaurant',{restaurant_key:'beta'}],
+  ['partial',{state:'unavailable'}],
+  ['invalid-minutes',{planned:[{shift_index:0,arrived_minute:1450}]}],
+]) test('team roster keeps plan without inferred iiko facts when '+label,async({page})=>{
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  await teamRosterFixture(page,true,{...rosterFixtureFact,...change});
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const card=page.getByRole('dialog',{name:'Wokker Расписание',exact:true}).locator('.team-roster-card');
+  await expect(card.getByText('Данные о приходе пока недоступны.')).toBeVisible();
+  await expect(card.getByText('09:00–21:00',{exact:true})).toBeVisible();
+  await expect(card.getByText(/Вне графика|Рита С\.|Пришёл в|не пришёл|ушёл|опоздал/i)).toHaveCount(0);
 });
 
 test('team roster needs the existing server grant',async({page})=>{

@@ -841,7 +841,7 @@ test('historical roster facts follow an explicit past choice and ignore a late r
 test('Monday yesterday is reached through previous week without prefetch',async({page})=>{
   await page.addInitScript(now=>{Date.now=()=>now;},Date.parse('2026-12-21T09:01:00Z'));
   const calls=await teamRosterFixture(page,true,null,null,async body=>({
-    ...rosterFixtureFact,date:body.attendance_date,as_of:'2026-12-21T09:00:00Z',
+    ...rosterFixtureFact,date:body.attendance_date,restaurant_key:body.restaurant,as_of:'2026-12-21T09:00:00Z',
     planned:[{shift_index:0,arrived_minute:542}],outside:[],
   }),'2026-12-21');
   await page.goto('/mobile');

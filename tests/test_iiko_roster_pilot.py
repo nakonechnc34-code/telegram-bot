@@ -273,3 +273,58 @@ def test_network_protected_base64_env_matches_plain_and_rejects_bad_config():
     ))
     assert result.state(NOW) == "empty"
     assert session.calls[1][1]["json"]["employeeIds"] == [uid(2)]
+
+
+def test_network_protected_gzip_base64_reuses_scope_and_rejects_bad_streams():
+    import base64
+    import gzip
+
+    from utils.iiko_roster_network import load_network_point, read_network_attendance
+
+    plain_key = "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP"
+    safe_key = plain_key + "_B64"
+    gzip_key = plain_key + "_GZIP_B64"
+    plain = _network_env()
+    doc = json.loads(plain[plain_key])
+    doc["restaurants"][0]["restaurant_key"] = "альфа"
+    plain[plain_key] = json.dumps(doc, ensure_ascii=False)
+    compressed_env = plain.copy()
+    raw = compressed_env.pop(plain_key).encode("utf-8")
+    compressed = gzip.compress(raw, mtime=0)
+
+    def wire(value):
+        return base64.b64encode(value).decode("ascii")
+
+    compressed_env[gzip_key] = wire(compressed)
+    expected = load_network_point("альфа", NOW, plain)
+    assert expected is not None
+    assert load_network_point("альфа", NOW, compressed_env) == expected
+    assert load_network_point("other", NOW, compressed_env) is None
+    assert load_network_point("альфа", NOW, compressed_env | {
+        "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED":"0"}) is None
+
+    invalid_streams = (compressed[:-1], compressed + b"X", compressed + gzip.compress(b""),
+                       compressed[:-8] + bytes(8), gzip.compress(b"1"*(512*1024+1)),
+                       gzip.compress(bytes((255,))), gzip.compress(b'{"version":1,"version":1}'),
+                       b"not-gzip", raw, b"x"*(512*1024+1025))
+    for value in invalid_streams:
+        assert load_network_point("альфа", NOW, compressed_env | {gzip_key:wire(value)}) is None
+    for value in ("", "!!!!", wire(compressed) + chr(10)):
+        assert load_network_point("альфа", NOW, compressed_env | {gzip_key:value}) is None
+    ambiguous = (compressed_env | plain, compressed_env | {plain_key:""},
+                 compressed_env | {safe_key:wire(raw)}, compressed_env | {safe_key:""})
+    for env in ambiguous:
+        session = FakeSession()
+        result = asyncio.run(read_network_attendance(
+            restaurant_key="альфа", authorized_user_ids=(41,), environ=env, clock=lambda: NOW,
+            _session_factory=session,
+        ))
+        assert result is None and not session.calls and not session.config
+
+    session = FakeSession(auth(), page([]))
+    result = asyncio.run(read_network_attendance(
+        restaurant_key="альфа", authorized_user_ids=(41,), environ=compressed_env, clock=lambda: NOW,
+        _session_factory=session,
+    ))
+    assert result.state(NOW) == "empty"
+    assert session.calls[1][1]["json"]["employeeIds"] == [uid(2)]

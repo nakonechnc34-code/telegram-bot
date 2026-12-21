@@ -273,16 +273,50 @@ a.tile .sales-preview.pending{background:
 .personal-week .blank{display:block;padding:28px 4px 0;font-size:1.13rem}
 @media(prefers-reduced-motion:reduce){.personal-week button{transition:none}}
 
+.personal-week.team-roster{background:#f8f5f6;color:#201d25}
 .team-roster [hidden]{display:none}
-.team-roster-point{display:grid;gap:6px;margin:18px 0 0;font-weight:650}
-.team-roster-point select{width:100%;min-height:44px;background:#fff;color:#171c26;
-  border:1px solid #dfe3e9;border-radius:12px;padding:8px 10px;font:inherit}
-.team-roster-days>li{align-items:flex-start;flex-direction:column;justify-content:center}
-.team-roster-days ul{width:100%;padding:0;list-style:none}
-.team-roster-days ul li{background:#fff;margin-top:6px;min-height:0;padding:8px 10px;
-  overflow-wrap:anywhere;gap:6px}
-.team-roster-days ul li span{white-space:nowrap}
-.team-roster-days ul li small{display:block}
+.team-roster>header{display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:8px;
+  align-items:center;margin-inline:-16px;padding:0 16px 8px;
+  background:#fffafa;border-bottom:1px solid #e7dfe3}
+.team-roster>header button{min-height:44px;padding:0 4px;background:transparent;
+  font-size:.84rem;white-space:nowrap;color:#a41438}
+.team-roster-week button{font-size:1.55rem;line-height:1;
+  width:44px;min-height:44px;padding:0;background:transparent}
+.team-roster h2{font-size:1.12rem;overflow-wrap:anywhere}
+.team-roster-point{display:grid;gap:3px;margin:0 0 14px;padding:8px 12px 4px;
+  background:#fff;border:1px solid #e7dfe3;border-radius:16px;color:#625b66;
+  font-size:.76rem;font-weight:650}
+.team-roster-point select{width:100%;min-height:44px;background:transparent;color:#201d25;
+  border:0;border-radius:8px;padding:0 6px 0 0;font:inherit;font-size:1rem;font-weight:720}
+.team-roster-week{display:grid;grid-template-columns:minmax(0,1fr) 44px 44px;gap:2px;align-items:center;margin-top:8px}
+.team-roster .team-roster-range{margin:0;color:#201d25;font-weight:740;overflow-wrap:anywhere}
+.team-roster-week button[aria-disabled=true]{color:#857e87}
+.team-roster-strip{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;
+  margin:2px 0 12px;font-variant-numeric:tabular-nums}
+.team-roster-strip button{display:grid;gap:3px;place-content:center;min-width:0;min-height:52px;padding:4px 1px;
+  color:#201d25;background:#fff;border:1px solid #e7dfe3;border-radius:10px;font:inherit;line-height:1.1}
+.team-roster-strip small{font-size:.68rem;font-weight:680;color:#625b66}
+.team-roster-strip b{font-size:.92rem}
+.team-roster-strip button[aria-pressed=true]{color:#a41438;background:#fbe8ee;border-color:#dc94a8}
+.team-roster-strip button[aria-pressed=true] small{color:inherit}
+.team-roster :is(button,select):focus-visible{outline:2px solid #a41438;outline-offset:1px}
+.team-roster-card{padding:16px;background:#fff;border:1px solid #e7dfe3;border-radius:18px}
+.team-roster .team-roster-date{margin:0 0 7px;color:#a41438;font-size:.73rem;font-weight:760;text-transform:uppercase}
+.team-roster .team-roster-card h3{margin:0 0 12px;padding:0;font-size:1.25rem;overflow-wrap:anywhere}
+.team-roster .team-roster-empty{margin:0;color:#625b66}
+.team-roster-shifts{list-style:none;padding:0;margin:0}
+.team-roster-shifts li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;
+  min-height:0;padding:9px 0;gap:10px;border-top:1px solid #e7dfe3;border-radius:0;overflow-wrap:anywhere}
+.team-roster-shifts small{display:block;color:#625b66;font-size:.80rem}
+.team-roster-shifts span{white-space:nowrap;font-size:.86rem;font-weight:760}
+@media(max-width:350px){
+  .team-roster-card{padding:12px}
+  .team-roster-strip{gap:3px}
+  .team-roster-shifts li{gap:6px}
+}
+@media(max-width:300px){
+  .team-roster-shifts li{grid-template-columns:minmax(0,1fr)}
+}
 
 #ios-news-push:empty, .ios-news-settings p:empty { display: none; }
 .ios-news-settings { display: grid; gap: 8px; margin: 12px 0; }

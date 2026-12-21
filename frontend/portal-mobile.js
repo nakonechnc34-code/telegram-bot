@@ -357,74 +357,128 @@ function showWeek() {
   dialog.showModal();
   void display(0);
 }
-function teamScheduleContent(data, area) {
-  if (!Array.isArray(data.days) || data.days.length !== 7) throw new Error();
-  const format = iso => shortDate.format(new Date(iso + "T12:00:00Z"));
-  const time = minutes => String(Math.floor(minutes / 60)).padStart(2, "0") +
-                           ":" + String(minutes % 60).padStart(2, "0");
-  const list = weekNode("ol", "", "team-roster-days");
-  for (const day of data.days) {
-    const row = weekNode("li", "");
-    const today = data.today === day.date;
-    if (today) row.setAttribute("aria-current", "date");
-    row.append(weekNode("strong", (today ? "Сегодня, " : "") + format(day.date)));
-    if (day.shifts === null || !day.shifts.length) {
-      row.append(weekNode("small", day.shifts === null ? "Не опубликовано" : "Нет смен"));
-    } else {
-      const shifts = weekNode("ul", "", "team-roster-shifts");
-      for (const shift of day.shifts) {
-        const shiftRow = weekNode("li", "");
-        const info = weekNode("div", "");
-        info.append(weekNode("b", shift.employee), weekNode("small", shift.position));
-        shiftRow.append(info, weekNode("span", time(shift.start) + "–" + time(shift.end)));
-        shifts.append(shiftRow);
-      }
-      row.append(shifts);
+const rosterDayDate = new Intl.DateTimeFormat("ru", {
+  timeZone: "Europe/Moscow", weekday: "long", day: "numeric", month: "long",
+});
+const rosterDayFromIso = iso => new Date(iso + "T12:00:00Z");
+function teamScheduleDay(data, day, area) {
+  const panel = weekNode("div", "", "team-roster-card");
+  const heading = weekNode("p", rosterDayDate.format(rosterDayFromIso(day.date)), "team-roster-date");
+  const restaurant = weekNode("h3", data.restaurant);
+  panel.append(heading, restaurant);
+  if (!day.shifts?.length) {
+    panel.append(weekNode("p", day.shifts === null ? "Расписание на этот день пока недоступно." : "На этот день смен нет.", "team-roster-empty"));
+  } else {
+    const time = minutes => String(Math.floor(minutes / 60)).padStart(2, "0") +
+                             ":" + String(minutes % 60).padStart(2, "0");
+    const shifts = weekNode("ul", "", "team-roster-shifts");
+    for (const shift of day.shifts) {
+      const row = weekNode("li", "");
+      const info = weekNode("div", "");
+      info.append(weekNode("b", shift.employee), weekNode("small", shift.position));
+      row.append(info, weekNode("span", time(shift.start) + "–" + time(shift.end)));
+      shifts.append(row);
     }
-    list.append(row);
+    panel.append(shifts);
   }
-  area.replaceChildren(weekNode("h3", format(data.days[0].date) + " – " + format(data.days[6].date)),
-                       weekNode("p", data.restaurant + " · Время московское", "location"), list);
+  area.replaceChildren(panel);
 }
 function showTeamSchedule() {
   clearWeek();
   const dialog = weekDialog = document.createElement("dialog");
   dialog.className = "personal-week team-roster";
-  dialog.setAttribute("aria-label", "Расписание команды");
+  dialog.setAttribute("aria-labelledby", "team-roster-title");
   dialog.addEventListener("cancel", e => { e.preventDefault(); clearWeek(); });
   const top = weekNode("header", "");
-  top.append(weekButton("‹ Назад", clearWeek), weekNode("h2", "Расписание команды"));
-  const field = weekNode("label", "Ресторан", "team-roster-point");
+  const back = weekButton("На портал", clearWeek);
+  back.autofocus = true;
+  const title = weekNode("h2", "Wokker Расписание");
+  title.id = "team-roster-title";
+  top.append(title, back);
+  const field = weekNode("div", "", "team-roster-point");
+  const label = weekNode("label", "Ресторан");
   const selector = weekNode("select", "");
-  field.append(selector);
+  selector.id = "team-roster-restaurant";
+  label.htmlFor = selector.id;
+  field.append(label, selector);
   field.hidden = true;
-  const switcher = weekNode("div", "", "selector");
+  const switcher = weekNode("div", "", "team-roster-week");
+  const range = weekNode("p", "", "team-roster-range");
+  range.setAttribute("aria-live", "polite");
+  const previous = weekButton("‹", () => { if (selectedWeek === "next") void display("current"); });
+  previous.setAttribute("aria-label", "Предыдущая неделя");
+  const next = weekButton("›", () => { if (selectedWeek === "current") void display("next"); });
+  next.setAttribute("aria-label", "Следующая неделя");
+  switcher.append(range, previous, next);
   switcher.hidden = true;
+  const strip = weekNode("div", "", "team-roster-strip");
+  strip.setAttribute("role", "group");
+  strip.setAttribute("aria-label", "Дни недели");
+  strip.hidden = true;
   const area = weekNode("section", "");
   area.setAttribute("aria-live", "polite");
-  let generation = 0, selectedWeek = "current";
+  let generation = 0, selectedWeek = "current", selectedDay = null;
+  let roster = null;
+  function selectDay(index, focus = false) {
+    if (!roster || index < 0 || index >= roster.days.length) return;
+    selectedDay = index;
+    [...strip.children].forEach((button, i) => button.setAttribute("aria-pressed", String(i === index)));
+    teamScheduleDay(roster, roster.days[index], area);
+    if (focus) strip.children[index].focus();
+  }
+  strip.addEventListener("keydown", event => {
+    const index = [...strip.children].indexOf(event.target);
+    if (index < 0) return;
+    const target = {ArrowLeft: Math.max(0, index - 1), ArrowRight: Math.min(6, index + 1), Home: 0, End: 6}[event.key];
+    if (target === undefined) return;
+    event.preventDefault();
+    selectDay(target, true);
+  });
+  function renderWeek(data) {
+    if (!Array.isArray(data.days) || data.days.length !== 7) throw new Error();
+    const first = data.days[0].date, last = data.days[6].date;
+    range.textContent = first.slice(0, 7) === last.slice(0, 7)
+      ? Number(first.slice(-2)) + "–" + shortDate.format(rosterDayFromIso(last))
+      : shortDate.format(rosterDayFromIso(first)) + " – " + shortDate.format(rosterDayFromIso(last));
+    const days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+    strip.replaceChildren(...data.days.map((day, index) => {
+      const button = weekButton("", () => selectDay(index));
+      button.setAttribute("aria-label", rosterDayDate.format(rosterDayFromIso(day.date)));
+      if (day.date === data.today) button.setAttribute("aria-current", "date");
+      button.append(weekNode("small", days[index]), weekNode("b", String(Number(day.date.slice(-2)))));
+      return button;
+    }));
+    roster = data;
+    const today = selectedWeek === "current" ? data.days.findIndex(day => day.date === data.today) : -1;
+    selectDay(selectedDay ?? Math.max(0, today));
+    strip.hidden = false;
+  }
   function denied(statusCode) {
     if (statusCode === 401) { ++revision; showLogin("Войди снова."); return true; }
     if ([403, 404].includes(statusCode)) {
-      field.hidden = switcher.hidden = true;
+      field.hidden = switcher.hidden = strip.hidden = true;
       area.replaceChildren(weekNode("p", "Расписание команды недоступно."));
       return true;
     }
     return false;
   }
   async function display(which) {
+    if (selectedWeek !== which) selectedDay = null;
     selectedWeek = which;
+    roster = null;
     const id = ++generation;
     const live = () => dialog === weekDialog && id === generation && !document.hidden;
-    for (const button of switcher.children)
-      button.setAttribute("aria-pressed", String(button.dataset.week === which));
+    previous.setAttribute("aria-disabled", String(which === "current"));
+    next.setAttribute("aria-disabled", String(which === "next"));
+    range.textContent = which === "current" ? "Эта неделя" : "Следующая неделя";
+    strip.hidden = true;
     area.replaceChildren(weekNode("p", "Загружаем смены…"));
     try {
       const response = await request(teamScheduleApi, {restaurant: selector.value, week: which});
       if (!live() || denied(response.status)) return;
       if (!response.ok) throw new Error();
       const data = await response.json();
-      if (live()) teamScheduleContent(data, area);
+      if (live()) renderWeek(data);
     } catch {
       if (live()) area.replaceChildren(weekNode("p", "Не удалось загрузить смены."),
                                        weekButton("Повторить", () => display(which)));
@@ -459,12 +513,7 @@ function showTeamSchedule() {
     }
   }
   selector.addEventListener("change", () => display(selectedWeek));
-  for (const [label, key] of [["Эта неделя", "current"], ["Следующая", "next"]]) {
-    const button = weekButton(label, () => display(key));
-    button.dataset.week = key;
-    switcher.append(button);
-  }
-  dialog.append(top, field, switcher, area);
+  dialog.append(top, switcher, strip, field, area);
   document.body.append(dialog);
   dialog.showModal();
   void fillRestaurants();

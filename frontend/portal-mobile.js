@@ -389,23 +389,30 @@ function rosterAttendance(data, day, restaurantKey, now) {
       !Array.isArray(fact.outside) || fact.outside.length > 200) return unavailable;
   const latest = Number(local.hour) * 60 + Number(local.minute);
   const isMinute = value => Number.isSafeInteger(value) && value >= 0 && value <= latest && value < 1440;
+  const invalidClose = event => event.closed_minute !== undefined &&
+    (!isMinute(event.closed_minute) || event.closed_minute < event.arrived_minute);
   const planned = new Map(), outside = [];
   for (const event of fact.planned) {
     if (!Number.isSafeInteger(event?.shift_index) || event.shift_index < 0 ||
         event.shift_index >= day.shifts.length || planned.has(event.shift_index) ||
-        !isMinute(event.arrived_minute)) return unavailable;
-    planned.set(event.shift_index, event.arrived_minute);
+        (!isMinute(event.arrived_minute) || invalidClose(event))) return unavailable;
+    planned.set(event.shift_index, event);
   }
   for (const event of fact.outside) {
     if (typeof event?.name !== "string" || !event.name.trim() || event.name.length > 150 ||
         typeof event.position !== "string" || !event.position.trim() || event.position.length > 100 ||
-        !isMinute(event.arrived_minute)) return unavailable;
+        (!isMinute(event.arrived_minute) || invalidClose(event))) return unavailable;
     outside.push(event);
   }
   return {state: "ready", planned, outside, expires};
 }
 const rosterTime = minutes => String(Math.floor(minutes / 60)).padStart(2, "0") +
                               ":" + String(minutes % 60).padStart(2, "0");
+function appendRosterFact(times, event) {
+  times.append(weekNode("span", "Пришёл в " + rosterTime(event.arrived_minute), "team-roster-arrival"));
+  if (event.closed_minute !== undefined)
+    times.append(weekNode("small", "Явка закрыта в " + rosterTime(event.closed_minute) + " · способ не подтверждён"));
+}
 function teamScheduleDay(data, day, area, attendance) {
   const panel = weekNode("div", "", "team-roster-card");
   const heading = weekNode("p", rosterDayDate.format(rosterDayFromIso(day.date)), "team-roster-date");
@@ -429,8 +436,8 @@ function teamScheduleDay(data, day, area, attendance) {
       const range = rosterTime(shift.start) + "–" + rosterTime(shift.end);
       if (attendance?.planned?.has(index)) {
         const times = weekNode("div", "", "team-roster-fact-times");
-        times.append(weekNode("small", "План " + range),
-                     weekNode("span", "Пришёл в " + rosterTime(attendance.planned.get(index)), "team-roster-arrival"));
+        times.append(weekNode("small", "План " + range));
+        appendRosterFact(times, attendance.planned.get(index));
         row.append(info, times);
       } else {
         row.append(info, weekNode("span", range));
@@ -446,7 +453,9 @@ function teamScheduleDay(data, day, area, attendance) {
       const row = weekNode("li", "");
       const info = weekNode("div", "");
       info.append(weekNode("b", event.name), weekNode("small", event.position));
-      row.append(info, weekNode("span", "Пришёл в " + rosterTime(event.arrived_minute), "team-roster-arrival"));
+      const times = weekNode("div", "", "team-roster-fact-times");
+      appendRosterFact(times, event);
+      row.append(info, times);
       rows.append(row);
     }
     panel.append(title, rows);

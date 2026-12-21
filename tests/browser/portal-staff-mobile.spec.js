@@ -199,7 +199,7 @@ for(const width of [320,390])test('team roster displays only the selected day at
 const rosterFixtureNow=Date.parse("2026-12-25T09:01:00Z");
 const rosterFixtureFact={
   version:1,state:'ready',restaurant_key:'alpha',date:'2026-12-25',as_of:'2026-12-25T09:00:00Z',
-  planned:[{shift_index:0,arrived_minute:542}],
+  planned:[{shift_index:0,arrived_minute:542,closed_minute:600}],
   outside:[{name:'Рита С.',position:'Кассир',arrived_minute:603}],
 };
 for(const width of [320,390])test('team roster displays positive iiko facts only for today at '+width,async({page})=>{
@@ -212,6 +212,7 @@ for(const width of [320,390])test('team roster displays positive iiko facts only
   const card=dialog.locator('.team-roster-card');
   await expect(card.getByText('План 09:00–21:00',{exact:true})).toBeVisible();
   await expect(card.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+  await expect(card.getByText('Явка закрыта в 10:00 · способ не подтверждён',{exact:true})).toBeVisible();
   await expect(card.getByRole('heading',{name:'Вне графика'})).toBeVisible();
   await expect(card.getByText('Рита С.',{exact:true})).toBeVisible();
   await expect(card.getByText('Пришёл в 10:03',{exact:true})).toBeVisible();

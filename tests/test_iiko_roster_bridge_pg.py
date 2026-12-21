@@ -22,6 +22,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch):
     monkeypatch.setenv("WOKKER_PORTAL_PRIMARY_ENABLED", "1")
     monkeypatch.setenv("WOKKER_SCHEDULE_SUPERVISOR_ROSTER", "1")
     monkeypatch.setenv("WOKKER_SCHEDULE_PUBLICATION_START", "2026-12-20")
+    monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NAK85_USER_ID", "1")
     secret = bytes.fromhex("ab" * 32)
     monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", secret.hex())
     from routes import portal_pilot, portal_session, schedule_iiko_network, schedule_iiko_pilot, schedule_roster
@@ -63,7 +64,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch):
         if state["mode"] == "error":
             return None
         rows = ({"id":uid(4),"employeeId":uid(2),"organizationId":uid(1),"attendanceTypeId":uid(3),
-                 "startAt":(now-timedelta(minutes=2)).isoformat(),"endAt":None,"isClosed":False},)
+                 "startAt":(now-timedelta(minutes=2)).isoformat(),"endAt":(now-timedelta(minutes=1)).isoformat(),"isClosed":True},)
         return PilotSnapshot(day, "alpha", now, rows if state["mode"] == "positive" else ())
 
     monkeypatch.setattr(schedule_iiko_pilot, "read_pilot_attendance", transport)
@@ -74,7 +75,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch):
             cur.execute("""
                 CREATE TABLE users(user_id bigint PRIMARY KEY, full_name text, position text,
                      restaurant_key text, is_fired boolean DEFAULT false, office_employee boolean DEFAULT false,
-                     is_super_admin boolean DEFAULT false);
+                     is_super_admin boolean DEFAULT false, login text);
                 CREATE TABLE restaurants(key text PRIMARY KEY, name text, sort int,
                      force_status text, territory_manager_id bigint);
                 CREATE TABLE positions(id integer PRIMARY KEY, name text, is_archived boolean DEFAULT false);
@@ -90,6 +91,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch):
                   (7,'Гость','Тайный гость','alpha'),(8,'Сотрудник Б','Сотрудник','beta'),
                   (9,'Суперадмин','Сотрудник','beta');
                 UPDATE users SET is_super_admin=TRUE WHERE user_id=9;
+                UPDATE users SET login='NAK85' WHERE user_id=1;
                 INSERT INTO restaurants VALUES ('alpha','Альфа',1,'open',1),('beta','Бета',2,'open',2);
                 INSERT INTO positions (id,name) VALUES (42,'Сотрудник');
                 INSERT INTO schedule_day_publications VALUES
@@ -125,7 +127,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch):
                 assert "attendance" not in await api(1, week="next")
                 assert not calls
                 fact = (await api(1))["attendance"]
-                assert fact["state"] == "ready" and fact["planned"] == [{"shift_index":0,"arrived_minute":688}]
+                assert fact["state"] == "ready" and fact["planned"] == [{"shift_index":0,"arrived_minute":688,"closed_minute":689}]
                 assert fact["outside"] == []
                 assert calls == [("alpha", 5)]
                 with conn, conn.cursor() as cur:
@@ -133,7 +135,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch):
                     ('alpha','2026-12-21',2,'[{"employee_id":6,"role_id":42,"start":510,"end":620}]')""")
                 fact = (await api(1))["attendance"]
                 assert fact["planned"] == []
-                assert fact["outside"] == [{"name":"Свой человек","position":"Сотрудник","arrived_minute":688}]
+                assert fact["outside"] == [{"name":"Свой человек","position":"Сотрудник","arrived_minute":688,"closed_minute":689}]
                 assert calls == [("alpha", 5)]
                 for mode in ("empty", "error"):
                     state["mode"] = mode
@@ -178,13 +180,17 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch):
                 await api(7, 401)
                 await api(1, 403, restaurant="beta")
                 assert not net_calls
-                for role in (1, 3, 4, 9):
+                for denied in (3, 4):
+                    assert "attendance" not in await api(denied)
+                for role in (1, 9):
                     alpha = (await api(role))["attendance"]
                     assert alpha["state"] == "empty" and alpha["mapped_only"] is True
                     assert "pilot_only" not in alpha
                 assert net_calls == [("alpha", (5, 6))]
                 monkeypatch.setattr(schedule_iiko_network, "_last_app_attempt", None)
-                for role in (2, 3, 4, 9):
+                for denied in (2, 3, 4):
+                    assert "attendance" not in await api(denied, restaurant="beta")
+                for role in (9,):
                     beta = (await api(role, restaurant="beta"))["attendance"]
                     assert beta["state"] == "empty" and beta["mapped_only"] is True
                 assert net_calls == [("alpha", (5, 6)), ("beta", (8,))]

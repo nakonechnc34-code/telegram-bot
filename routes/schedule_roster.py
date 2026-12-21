@@ -37,6 +37,24 @@ def _actor(cur, uid, session_key):
     return cur.fetchone()
 
 
+def private_iiko_viewer(account, session_key):
+    """Reuse the active DB session and bind the pilot login to its verified ID."""
+    if not candidate(account) or not session_key:
+        return False
+    expected = os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NAK85_USER_ID", "")
+    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        actor = _actor(cur, account["user_id"], session_key)
+        if not candidate(actor) or actor["is_fired"]:
+            return False
+        if actor["is_super_admin"] is True:
+            return True
+        if expected != str(actor["user_id"]):
+            return False
+        cur.execute("""SELECT user_id FROM users WHERE lower(btrim(login))='nak85'
+                       ORDER BY user_id LIMIT 2 FOR SHARE""")
+        return [r["user_id"] for r in cur.fetchall()] == [actor["user_id"]]
+
+
 def restaurants(account, session_key):
     if not candidate(account) or not session_key:
         return None

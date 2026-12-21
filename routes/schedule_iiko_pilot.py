@@ -59,6 +59,21 @@ async def _snapshot_for(uid, cfg, now):
 
 
 async def annotate_current_week(account, session_key, restaurant_key, week):
+    if not any(os.getenv(key) == "1" for key in (
+            "WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED", "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED")):
+        return week
+    try:
+        if not await _run(schedule_roster.private_iiko_viewer, account, session_key):
+            return week
+        annotated = await _annotate_current_week(account, session_key, restaurant_key, week)
+        if not await _run(schedule_roster.private_iiko_viewer, account, session_key):
+            return await _run(schedule_roster.week, account, session_key, restaurant_key, "current")
+        return annotated
+    except DatabaseError:
+        return None
+
+
+async def _annotate_current_week(account, session_key, restaurant_key, week):
     from routes.schedule_iiko_network import annotate_network_week, load_network_point
 
     point = load_network_point(restaurant_key, _now())
@@ -109,10 +124,12 @@ async def annotate_current_week(account, session_key, restaurant_key, week):
                 if len(arrivals) == 1:
                     fact.update(state="ready", planned=[], outside=[])
                     arrival = arrivals[0]
-                    minute = 60 * arrival.arrived_at.hour + arrival.arrived_at.minute
+                    event = {"arrived_minute":60 * arrival.arrived_at.hour + arrival.arrived_at.minute}
+                    if arrival.closed_at is not None:
+                        event["closed_minute"] = 60 * arrival.closed_at.hour + arrival.closed_at.minute
                     if indexes:
-                        fact["planned"].append({"shift_index":indexes[0],"arrived_minute":minute})
+                        fact["planned"].append({"shift_index":indexes[0],**event})
                     else:
-                        fact["outside"].append({"name":arrival.name,"position":arrival.position,"arrived_minute":minute})
+                        fact["outside"].append({"name":arrival.name,"position":arrival.position,**event})
     day["attendance"] = fact
     return payload

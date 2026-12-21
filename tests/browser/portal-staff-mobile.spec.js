@@ -80,7 +80,7 @@ test('five workspaces use the mobile shell, not the legacy employee app',async (
 });
 
 
-async function teamRosterFixture(page, allowed = true, attendance = null, longRosterName = null) {
+async function teamRosterFixture(page, allowed = true, attendance = null, longRosterName = null, history = null, today = '2026-12-25', denyPrevious = false) {
   const api='/api/portal/employee/mobile/team-schedule';
   const calls=[];
   await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.join(frontend,'portal-mobile.html')}));
@@ -93,21 +93,26 @@ async function teamRosterFixture(page, allowed = true, attendance = null, longRo
     if(!body.restaurant) return r.fulfill({json:{restaurants:[
       {key:'alpha',name:'Метрополис'},{key:'beta',name:'Город Лефортово'}
     ]}});
-    const first=body.week==='next'?28:21;
+    if(denyPrevious && body.week==='previous') return r.fulfill({status:403,json:{error:'forbidden'}});
+    const first=body.week==='next'?28:body.week==='previous'?14:21;
     const days=Array.from({length:7},(_,i)=>{
       const date=new Date(Date.UTC(2026,11,first+i)).toISOString().slice(0,10);
       let shifts=null;
       if(i===2)shifts=[];
-      if(i===4||i===0)shifts=[
+      if(i===4||i===0||(history&&(i===3||i===6)))shifts=[
         {employee:longRosterName??'Анна К.',position:longRosterName?'Управляющий ресторанной сменой':'Управляющий смены',start:540,end:1260},
         {employee:'Никита М.',position:'Повар горячего цеха',start:540,end:1080},
         {employee:'Лена Р.',position:'Повар холодного цеха',start:600,end:1200},
         {employee:'Максим С.',position:'Кассир',start:720,end:1320},
       ];
-      return {date,shifts,...(attendance?{attendance}: {})};
+      return {date,shifts,...(attendance&&!body.attendance_date?{attendance}: {})};
     });
+    if(body.attendance_date && history){
+      const day=days.find(day=>day.date===body.attendance_date);
+      if(day) day.attendance=await history(body);
+    }
     return r.fulfill({json:{restaurant:body.restaurant==='alpha'?'Метрополис':'Город Лефортово',
-      today:'2026-12-25',days}});
+      today,days,...(history&&body.week==='current'&&!body.attendance_date?{history_available:true}:{})}});
   });
   return calls;
 }
@@ -168,7 +173,7 @@ for(const width of [320,390])test('team roster displays only the selected day at
   await page.keyboard.press('Home');
   await expect(day.first()).toBeFocused();
   await expect(card.locator('li')).toHaveCount(4);
-  expect(calls).toEqual([{}, {restaurant:'alpha',week:'current'}]);
+  expect(calls.filter(call=>!call.attendance_date)).toEqual([{}, {restaurant:'alpha',week:'current'}]);
 
   await day.nth(4).click();
   await restaurant.selectOption('beta');
@@ -176,7 +181,7 @@ for(const width of [320,390])test('team roster displays only the selected day at
   await expect(day.nth(4)).toHaveAttribute('aria-pressed','true');
   const next=dialog.getByRole('button',{name:'Следующая неделя'});
   const prev=dialog.getByRole('button',{name:'Предыдущая неделя'});
-  await expect(prev).toBeDisabled();
+  await expect(prev).toBeHidden();
   await next.click();
   await expect(next).toBeDisabled();
   await expect(day.first()).toHaveAttribute('aria-pressed','true');
@@ -184,7 +189,7 @@ for(const width of [320,390])test('team roster displays only the selected day at
   await expect(day.last()).toHaveAccessibleName(/3 января/);
   await prev.click();
   await expect(day.nth(4)).toHaveAttribute('aria-pressed','true');
-  expect(calls.slice(2)).toEqual([
+  expect(calls.filter(call=>!call.attendance_date).slice(2)).toEqual([
     {restaurant:'beta',week:'current'},
     {restaurant:'beta',week:'next'},
     {restaurant:'beta',week:'current'},
@@ -796,3 +801,78 @@ for (const state of ["guest", "signed-out", "unavailable"]) {
     expect(staffRequests).toBe(0);
   });
 }
+
+
+test('historical roster facts follow an explicit past choice and ignore a late response',async({page})=>{
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  let unblock, first=true;
+  const wait=new Promise(resolve=>{unblock=resolve;});
+  const calls=await teamRosterFixture(page,true,null,null,async body=>{
+    if(first){first=false;await wait;}
+    return {...rosterFixtureFact,date:body.attendance_date,
+      planned:[{shift_index:0,arrived_minute:542,closed_minute:1396}],outside:[]};
+  });
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  const days=dialog.getByRole('group',{name:'Дни недели'}).getByRole('button');
+  const closure=dialog.getByText('Явка закрыта в 23:16 · способ не подтверждён',{exact:true});
+  await expect(days.nth(4)).toHaveAttribute('aria-pressed','true');
+  expect(calls.filter(x=>x.attendance_date)).toEqual([]);
+  await days.nth(3).click();
+  await expect.poll(()=>calls.filter(x=>x.attendance_date)).toEqual([
+    {restaurant:'alpha',week:'current',attendance_date:'2026-12-24'},
+  ]);
+  await expect(dialog.getByText('09:00–21:00',{exact:true})).toBeVisible();
+  await days.nth(4).click();
+  const response=page.waitForResponse(r=>r.request().method()==='POST' &&
+    r.request().postDataJSON()?.attendance_date==='2026-12-24');
+  unblock();
+  await (await response).finished();
+  await expect(days.nth(4)).toHaveAttribute('aria-pressed','true');
+  await expect(closure).toHaveCount(0);
+  await days.nth(3).click();
+  await expect(closure).toBeVisible();
+  await days.nth(6).click();
+  await expect(closure).toHaveCount(0);
+  expect(calls.filter(x=>x.attendance_date).length).toBe(2);
+});
+
+test('Monday yesterday is reached through previous week without prefetch',async({page})=>{
+  await page.addInitScript(now=>{Date.now=()=>now;},Date.parse('2026-12-21T09:01:00Z'));
+  const calls=await teamRosterFixture(page,true,null,null,async body=>({
+    ...rosterFixtureFact,date:body.attendance_date,as_of:'2026-12-21T09:00:00Z',
+    planned:[{shift_index:0,arrived_minute:542}],outside:[],
+  }),'2026-12-21');
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  const dates=dialog.getByRole('group',{name:'Дни недели'}).getByRole('button');
+  await expect(dates.first()).toHaveAttribute('aria-current','date');
+  await dialog.getByRole('button',{name:'Предыдущая неделя'}).click();
+  await expect(dates.last()).toHaveAccessibleName(/20 декабря/);
+  await expect(dates.first()).toHaveAttribute('aria-pressed','true');
+  expect(calls.filter(x=>x.attendance_date)).toEqual([]);
+  await dates.last().click();
+  await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+  expect(calls.filter(x=>x.attendance_date)).toEqual([
+    {restaurant:'alpha',week:'previous',attendance_date:'2026-12-20'},
+  ]);
+});
+
+
+test('legacy history rejection preserves the authorized current roster',async({page})=>{
+  const calls=await teamRosterFixture(page,true,null,null,async()=>null,'2026-12-25',true);
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  const dates=dialog.getByRole('group',{name:'Дни недели'}).getByRole('button');
+  const previous=dialog.getByRole('button',{name:'Предыдущая неделя'});
+  await expect(dates.nth(4)).toHaveAttribute('aria-pressed','true');
+  await previous.click();
+  await expect(previous).toBeHidden();
+  await expect(dates.nth(4)).toHaveAttribute('aria-pressed','true');
+  await expect(dialog.getByRole('heading',{name:'Метрополис'})).toBeVisible();
+  expect(calls.at(-1)).toEqual({restaurant:'alpha',week:'previous'});
+  expect(calls.filter(x=>x.attendance_date)).toEqual([]);
+});

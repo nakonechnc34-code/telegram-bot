@@ -250,7 +250,7 @@ test('реальные API и PostgreSQL: смена с подготовкой �
  await page.locator('#next').click();
  await expect(page.locator('#period')).not.toHaveValue(oldMonday);
  await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
- await page.locator('.day').first().click();
+ await page.locator('.day').nth(1).click();
  await expect(page.locator('#grid')).toContainText('Часы работы взяты из Админ-панели');
  await page.locator('#add').click();
  await expect(page.locator('#shift-dialog')).toBeVisible();
@@ -280,7 +280,7 @@ test('реальные API и PostgreSQL: смена с подготовкой �
 
  await page.reload();
  await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
- await page.locator('.day').first().click();
+ await page.locator('.day').nth(1).click();
  await expect(page.locator('.shift-bar')).toHaveCount(1);
  await page.locator('.shift-bar').click();
  await expect(start).toHaveValue('09:30');

@@ -1,5 +1,7 @@
 """Optional CI-only PostgreSQL check of the actual protected PWA roster route."""
 import asyncio
+import base64
+import gzip
 from datetime import date, datetime, timedelta, timezone
 import json
 import os
@@ -177,7 +179,10 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     {"restaurant_key":"beta","organization_id":uid(15),"attendance_type_ids":[uid(16)],
                      "employees":[{"wokker_user_id":8,"iiko_employee_id":uid(17)}]},
                 ]}
-                monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP", json.dumps(mapping))
+                monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP", "")
+                monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP_B64", "  ")
+                encoded = base64.b64encode(gzip.compress(json.dumps(mapping).encode(), mtime=0)).decode()
+                monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP_GZIP_B64", encoded)
                 net_calls = []
 
                 async def network(*, restaurant_key, authorized_user_ids, clock):
@@ -209,6 +214,8 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                            if r.name == "routes.schedule_iiko_network"]
                 assert records.count("iiko_roster_diagnostic reason=viewer_denied_before") == 1
                 assert records.count("iiko_roster_diagnostic reason=fact_empty") == 1
+                assert records.count("iiko_roster_diagnostic reason=map_blank_raw") == 1
+                assert records.count("iiko_roster_diagnostic reason=map_blank_b64") == 1
                 assert all(message in {"iiko_roster_diagnostic reason=" + code
                                        for code in schedule_iiko_network._DIAGNOSTIC_CODES} for message in records)
 

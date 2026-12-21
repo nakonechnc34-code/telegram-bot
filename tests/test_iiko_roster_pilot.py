@@ -258,7 +258,7 @@ def test_network_protected_base64_env_matches_plain_and_rejects_bad_config():
                       base64.b64encode(b"1" * (512 * 1024 + 1)).decode("ascii"),
                       base64.b64encode(b'{"version":1,"version":1}').decode("ascii")):
         assert load_network_point("альфа", NOW, safe | {safe_key:bad_value}) is None
-    for ambiguous in (plain | safe, safe | {plain_key:""}, plain | {safe_key:""}):
+    for ambiguous in (plain | safe, safe | {plain_key:"malformed"}, plain | {safe_key:"!"}):
         session = FakeSession()
         result = asyncio.run(read_network_attendance(
             restaurant_key="альфа", authorized_user_ids=(41,), environ=ambiguous,
@@ -311,8 +311,8 @@ def test_network_protected_gzip_base64_reuses_scope_and_rejects_bad_streams():
         assert load_network_point("альфа", NOW, compressed_env | {gzip_key:wire(value)}) is None
     for value in ("", "!!!!", wire(compressed) + chr(10)):
         assert load_network_point("альфа", NOW, compressed_env | {gzip_key:value}) is None
-    ambiguous = (compressed_env | plain, compressed_env | {plain_key:""},
-                 compressed_env | {safe_key:wire(raw)}, compressed_env | {safe_key:""})
+    ambiguous = (compressed_env | plain, compressed_env | {plain_key:"malformed"},
+                 compressed_env | {safe_key:wire(raw)}, compressed_env | {safe_key:False})
     for env in ambiguous:
         session = FakeSession()
         result = asyncio.run(read_network_attendance(
@@ -341,7 +341,8 @@ def test_network_loader_reports_only_safe_configuration_reasons():
     cases = (
         ("alpha", missing | {enabled:"0"}, "network_disabled"),
         ("alpha", missing, "map_missing"),
-        ("alpha", _network_env() | {key + "_B64":""}, "map_ambiguous"),
+        ("alpha", _network_env() | {key + "_B64":"!"}, "map_conflict_raw_b64"),
+        ("alpha", missing | {key:False}, "map_value_type_invalid_raw"),
         ("alpha", missing | {key + "_GZIP_B64":"!"}, "map_encoding_invalid"),
         ("alpha", _network_env() | {key:"{"}, "map_schema_invalid"),
         ("alpha", _network_env(valid_until="2026-12-20"), "map_window_invalid"),
@@ -355,3 +356,39 @@ def test_network_loader_reports_only_safe_configuration_reasons():
     diagnostics.clear()
     assert load_network_point("alpha", NOW, _network_env(), diagnostic=diagnostics.append) is not None
     assert diagnostics == []
+
+
+def test_network_ignores_only_blank_map_shadows_and_identifies_formats():
+    import base64
+    import gzip
+
+    from utils.iiko_roster_network import load_network_point, read_network_attendance
+
+    raw_key = "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP"
+    b64_key = raw_key + "_B64"
+    gzip_key = raw_key + "_GZIP_B64"
+    plain = _network_env()
+    raw = plain[raw_key].encode()
+    encoded = base64.b64encode(gzip.compress(raw, mtime=0)).decode()
+    env = plain | {raw_key:chr(9), b64_key:"", gzip_key:encoded}
+    expected = load_network_point("alpha", NOW, plain)
+    codes = []
+    assert load_network_point("alpha", NOW, env, diagnostic=codes.append) == expected
+    assert codes == ["map_blank_raw", "map_blank_b64"]
+    for patch, reasons in (
+        ({raw_key:"{}", b64_key:"bad"}, ["map_conflict_raw_b64_gzip_b64"]),
+        ({raw_key:"{}", b64_key:""}, ["map_blank_b64", "map_conflict_raw_gzip_b64"]),
+        ({gzip_key:" "+encoded}, ["map_blank_raw", "map_blank_b64", "map_encoding_invalid"]),
+        ({gzip_key:""}, ["map_blank_raw", "map_blank_b64", "map_blank_gzip_b64", "map_missing"]),
+        ({gzip_key:None}, ["map_blank_raw", "map_blank_b64", "map_value_type_invalid_gzip_b64"]),
+    ):
+        rejected = env | patch
+        codes.clear()
+        assert load_network_point("alpha", NOW, rejected, diagnostic=codes.append) is None
+        assert codes == reasons
+        session = FakeSession()
+        result = asyncio.run(read_network_attendance(
+            restaurant_key="alpha", authorized_user_ids=(41,), environ=rejected, clock=lambda: NOW,
+            _session_factory=session,
+        ))
+        assert result is None and not session.calls and not session.config

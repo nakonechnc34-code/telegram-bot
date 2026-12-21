@@ -1007,6 +1007,9 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
       received=route.request().postDataJSON();
       if(received.receipt_channel_checks)return route.fulfill({json:{success:true,day:received.day,receipt_channel_checks:{
         channel_checks:'matched',verified_checks:93,verified_payment_rows:21}}});
+      if(received.receipt_attribution)return route.fulfill({json:{success:true,day:received.day,receipt_attribution:{
+        receipt_overlap:'identity_unavailable',order_source:'verified_coverage',
+        hourly_receipt_total:55,source_unknown_receipts:7}}});
       if(received.receipt_import)return route.fulfill({json:{success:true,day:received.day,receipt_import:{
         enabled:true,result:'matched',channel_checks:'matched',
         channel_checks_by_day:{'2026-12-03':'matched','2026-12-04':'hourly_check_mismatch'},
@@ -1050,6 +1053,11 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
   await form.getByRole('button',{name:'Проверить автоимпорт чеков за сегодня'}).click();
   await expect(form.locator('#sales-iiko-source-result')).toContainText('с разной выручкой 0. Разбивка за сегодня: число чеков по оплатам не сошлось с общим числом чеков по часам. Данные не записывались.');
   expect(received).toEqual({restaurant_key:'a',day:'2026-12-04',receipt_import:true});
+  await form.getByRole('button',{name:'Проверить источники и пересечения чеков за сегодня'}).click();
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('iiko не подтвердил доступность идентификатора именно чека');
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('из 55 чеков без однозначного источника 7');
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('Каналы WOKKER не назначались. Данные не записывались.');
+  expect(received).toEqual({restaurant_key:'a',day:'2026-12-04',receipt_attribution:true});
 });
 
 test('Sales diagnostic labels the detailed measurement separately from its normal connection', async ({page})=>{

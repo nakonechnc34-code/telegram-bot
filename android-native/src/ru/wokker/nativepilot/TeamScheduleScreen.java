@@ -134,8 +134,8 @@ final class TeamScheduleScreen {
                 if(!closed&&!keys.get(index).equals(key))setRestaurant(index);
             }).setNegativeButton("Отмена",null).create();
         picker.setOnDismissListener(dialog->picker=null);
-        picker.show();
         if(picker.getWindow()!=null)picker.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        picker.show();
     }
 
     private void setRestaurant(int index){
@@ -157,6 +157,8 @@ final class TeamScheduleScreen {
         if(heading.getChildCount()==1){
             heading.addView(style.action("‹",BRAND,WHITE,()->switchWeek("current")));
             heading.addView(style.action("›",BRAND,WHITE,()->switchWeek("next")));
+            heading.getChildAt(1).setMinimumWidth(style.dp(44));
+            heading.getChildAt(2).setMinimumWidth(style.dp(44));
             heading.getChildAt(1).setContentDescription("Эта неделя");
             heading.getChildAt(2).setContentDescription("Следующая неделя");
         }
@@ -241,7 +243,9 @@ final class TeamScheduleScreen {
             if(shifts.length()==0)style.add(card,style.text("Нет смен",14,SUB,500),11);
             for(int i=0;i<shifts.length();i++){
                 JSONObject shift=shifts.getJSONObject(i);
-                style.add(card,style.divider(),10);
+                View divider=style.divider();
+                ((LinearLayout.LayoutParams)divider.getLayoutParams()).topMargin=style.dp(10);
+                card.addView(divider);
                 LinearLayout line=style.row(),copy=style.group();
                 style.add(copy,style.text(text(shift,"employee",250),15,INK,700),0);
                 style.add(copy,style.text(text(shift,"position",250),13,SUB,500),4);

@@ -34,7 +34,9 @@ after the external read. No payroll, write, backfill, preload or network-wide sc
    the protected key. Base64 is transport encoding, not encryption. Generate the
    value privately from the verified JSON file; do not print it to the terminal
    or paste it into chat. Only use Amvera’s protected field. Empty or whitespace-only stubs are ignored for source selection only.
-   If more than one nonempty value is configured, the network mapping is rejected.
+   Multiple nonempty values are rejected, except a Base64 and gzip+Base64 pair
+   that both strictly decode to the same UTF-8 bytes with no nonempty raw value.
+   Prefer one configured value. This exception never selects a divergent map.
    A malformed nonempty value is not trimmed and never triggers a fallback. Then put
    the dedicated application values in `WOKKER_IIKO_ROSTER_ATTENDANCE_APP_ID`,
    `WOKKER_IIKO_ROSTER_ATTENDANCE_CLIENT_SECRET`, `WOKKER_IIKO_ROSTER_ATTENDANCE_API_KEY`

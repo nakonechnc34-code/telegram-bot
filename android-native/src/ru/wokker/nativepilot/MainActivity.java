@@ -77,6 +77,9 @@ public final class MainActivity extends Activity {
     private boolean medbooksPermit, teamPermit;
     private TeamScreen teamScreen;
     private PersonalWeek weekScreen;
+    private TeamScheduleScreen teamScheduleScreen;
+    private boolean teamSchedulePermit;
+    private boolean restoreTeamScheduleFocus;
     private boolean weekPermit;
     private JSONArray homeRestaurants;
     private String homeRole="";
@@ -200,6 +203,7 @@ public final class MainActivity extends Activity {
         if(medbooks!=null)medbooks.suspend();
         if(teamScreen!=null)teamScreen.clear();
         if(weekScreen!=null)weekScreen.clear();
+        if(teamScheduleScreen!=null)teamScheduleScreen.clear();
         main.removeCallbacks(refreshTick);
         super.onPause();
     }
@@ -218,7 +222,7 @@ public final class MainActivity extends Activity {
         if(token!=null&&SystemClock.elapsedRealtime()>=expireAt)active();
         // Orders may have been submitted, but a stale callback is not authorization.
         else if(ReleasePush.pendingTap()&&token!=null&&!busy)workspace();
-        else if(fromBackground&&(weekScreen!=null||ordersScreen!=null||medbooks!=null||teamScreen!=null||controlScreen!=null)&&token!=null)workspace();
+        else if(fromBackground&&(teamScheduleScreen!=null||weekScreen!=null||ordersScreen!=null||medbooks!=null||teamScreen!=null||controlScreen!=null)&&token!=null)workspace();
         else if(pending!=null)pending.run();
         else if(fromBackground&&token!=null&&!busy)workspace();
         main.removeCallbacks(refreshTick);
@@ -399,7 +403,7 @@ public final class MainActivity extends Activity {
         name=label.trim().isEmpty()?"Сотрудник":label;
         homePermit=response.optJSONObject("home");homeRole=response.optString("role","");
         if(homeTab==1&&!WokkerHome.has(homePermit,"directory"))homeTab=0;
-        weekPermit=false;
+        weekPermit=false;teamSchedulePermit=false;
         grant=false;ordersPermit=false;ownerOrders=false;medbooksPermit=false;teamPermit=false;controlPermit=false;
         for(int i=0;i<modules.length();i++){
             if("sales".equals(modules.optString(i)))grant=true;
@@ -409,6 +413,7 @@ public final class MainActivity extends Activity {
             if("medbooks".equals(modules.optString(i)))medbooksPermit=true;
             if("team".equals(modules.optString(i)))teamPermit=true;
             if("personal_week".equals(modules.optString(i)))weekPermit=true;
+            if("team_schedule".equals(modules.optString(i)))teamSchedulePermit=WokkerHome.includes(homePermit,"tiles","team_schedule");
         }
         openingSession=false;busy=false;status="";
         checkReleaseHint();
@@ -482,6 +487,8 @@ public final class MainActivity extends Activity {
     private void clearHomeData(){
         if(weekScreen!=null){weekScreen.clear();getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);}
         weekScreen=null;weekPermit=false;
+        if(teamScheduleScreen!=null){teamScheduleScreen.clear();getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);}
+        teamScheduleScreen=null;teamSchedulePermit=false;
         controlScreen=null;controlPermit=false;
         ordersScreen=null;ordersPermit=false;ownerOrders=false;
         if(medbooks!=null){medbooks.suspend();getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);}
@@ -494,7 +501,7 @@ public final class MainActivity extends Activity {
         notificationPermissionSession=null;
         if(releasePush!=null&&releasePush.subscribed())releasePush.optOut(token);
         if(sessionVault!=null)sessionVault.clear();
-        restoreMode=false;openingSession=false;unverifiedTicket=null;
+        restoreMode=false;openingSession=false;unverifiedTicket=null;restoreTeamScheduleFocus=false;
         clearHomeData();homeTab=0;name="";
         ++revision;pendingReply=null;resetReadScope();lastDirectoryWarmAt=-DIRECTORY_WARM_GAP_MS;lastRatingWarmAt=-60_000;dismissPopup();
         main.removeCallbacks(expire);token=null;expireAt=0;name="";grant=false;sales=false;busy=false;report=null;
@@ -849,7 +856,7 @@ public final class MainActivity extends Activity {
             setContentView(loginView);vitrine.bind(restoreMode?null:loginView,true);
             return;
         }
-        if((weekScreen!=null&&weekPermit)||(ordersScreen!=null&&ordersPermit)||(medbooks!=null&&medbooksPermit)
+        if((teamScheduleScreen!=null&&teamSchedulePermit)||(weekScreen!=null&&weekPermit)||(ordersScreen!=null&&ordersPermit)||(medbooks!=null&&medbooksPermit)
                 ||(teamScreen!=null&&teamPermit)||(controlScreen!=null&&controlPermit)){vitrine.bind(null,false);return;}
         if(!sales||!grant){
             salesFrame=null;salesDock=null;salesScrollView=null;
@@ -958,7 +965,8 @@ public final class MainActivity extends Activity {
                         preview==null&&signature.equals(warmingHomeOverview),homeOverviewFailed,
                         preview!=null&&now-preview.at>=REFRESH_MAX_AGE_MS,grant?openSales:null,
                         ordersPermit?this::openOrders:null,medbooksPermit?this::openMedbooks:null,
-                        teamPermit?this::openTeam:null,controlPermit?this::openControl:null,updateAction);
+                        teamPermit?this::openTeam:null,controlPermit?this::openControl:null,
+                        teamSchedulePermit?this::openTeamSchedule:null,updateAction);
                 }else{
                     if(updateAction!=null)add(body,btn("Доступно обновление Wokker",false,updateAction),8);
                     design.main(body,homePermit,grant,latestNews,preview==null?null:preview.value,
@@ -966,7 +974,7 @@ public final class MainActivity extends Activity {
                         preview!=null&&now-preview.at>=REFRESH_MAX_AGE_MS,openSales,
                         ordersPermit?this::openOrders:null,medbooksPermit?this::openMedbooks:null,
                         teamPermit?this::openTeam:null,controlPermit?this::openControl:null,
-                        weekPermit?()->openWeek(false):null,ownerOrders);
+                        weekPermit?()->openWeek(false):null,teamSchedulePermit?this::openTeamSchedule:null,ownerOrders);
                 }
         }
         if(!status.isEmpty()){
@@ -993,6 +1001,11 @@ public final class MainActivity extends Activity {
             homeDock.setActive(index);padHome();
         }
         vitrine.bind(homeTab==0?scroll:null,false);
+        if(restoreTeamScheduleFocus&&homeTab==0){
+            View tile=scroll.findViewWithTag("wokker_team_schedule_tile");
+            if(tile!=null){restoreTeamScheduleFocus=false;tile.post(tile::requestFocus);}
+            else if(!busy)restoreTeamScheduleFocus=false;
+        }
         if(savedScroll>0)scroll.post(()->{if(homeContent==scroll)scroll.scrollTo(0,savedScroll);});
     }
     private void padHome(){
@@ -1299,6 +1312,38 @@ public final class MainActivity extends Activity {
             current.failed();
         });
     }
+    private void leaveTeamSchedule(){
+        homeTab=0;restoreTeamScheduleFocus=true;workspace();
+    }
+    private void openTeamSchedule(){
+        if(!teamSchedulePermit||!active()||busy||sales||teamScheduleScreen!=null||weekScreen!=null
+                ||ordersScreen!=null||medbooks!=null||teamScreen!=null||controlScreen!=null)return;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        vitrine.bind(null,false);
+        // Force recreation of the home container on returning from this separate content view.
+        homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
+        teamScheduleScreen=new TeamScheduleScreen(this,this::leaveTeamSchedule,this::loadTeamSchedule);
+        teamScheduleScreen.open();
+    }
+    private void loadTeamSchedule(String restaurant,String week,int screenRevision){
+        TeamScheduleScreen screen=teamScheduleScreen;
+        String credential=token;
+        run(()->{
+            JSONObject body=new JSONObject();
+            if(restaurant!=null)body.put("restaurant",restaurant).put("week",week);
+            return read(NativeHttp.Route.TEAM_SCHEDULE,credential,body);
+        },data->{
+            if(teamScheduleScreen!=screen||!screen.accepts(screenRevision)||!Objects.equals(credential,token)
+                    ||!teamSchedulePermit||!active())return;
+            if(restaurant==null)screen.restaurants(data);else screen.week(data);
+        },error->{
+            if(teamScheduleScreen!=screen||!screen.accepts(screenRevision)||!Objects.equals(credential,token))return;
+            int http=code(error);
+            if(http==401){clear("Сессия истекла. Войдите снова.");return;}
+            if(http==403||http==404){leaveTeamSchedule();return;}
+            screen.failed();
+        });
+    }
     private void openTeam(){
         if(!teamPermit||!active()||busy||sales||ordersScreen!=null||medbooks!=null||teamScreen!=null)return;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -1321,6 +1366,7 @@ public final class MainActivity extends Activity {
         if(controlScreen!=null){controlScreen.back();return;}
         if(ordersScreen!=null){ordersScreen.back();return;}
         if(medbooks!=null){medbooks.back();return;}
+        if(teamScheduleScreen!=null){leaveTeamSchedule();return;}
         if(weekScreen!=null||teamScreen!=null){homeTab=0;workspace();return;}
         if(sales)home();else if(token!=null&&!busy&&homeTab!=0)selectHomeTab(0);else super.onBackPressed();
     }

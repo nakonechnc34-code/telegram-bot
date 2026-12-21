@@ -119,9 +119,17 @@ for(const width of [320,390])test('team roster displays only the selected day at
   const tile=page.getByRole('button',{name:'Расписание команды',exact:true});
   await expect(tile).toBeVisible();
   expect(calls).toEqual([]);
-  await tile.click();
+  await tile.focus();
+  await tile.press('Enter');
   const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
-  await expect(dialog.getByRole('heading',{name:'Wokker Расписание',exact:true})).toBeVisible();
+  const title=dialog.getByRole('heading',{name:'Wokker Расписание',exact:true});
+  const back=dialog.getByRole('button',{name:'На портал',exact:true});
+  await expect(title).toBeVisible();
+  await expect(back).toBeFocused();
+  await expect(dialog.getByText('Рабочий портал',{exact:true})).toHaveCount(0);
+  const [titleBox,backBox]=await Promise.all([title.boundingBox(),back.boundingBox()]);
+  expect(titleBox.x+titleBox.width).toBeLessThan(backBox.x);
+  expect(Math.abs(titleBox.y+titleBox.height/2-backBox.y-backBox.height/2)).toBeLessThan(2);
   const dates=dialog.getByRole('group',{name:'Дни недели'});
   const day=dates.getByRole('button');
   await expect(day).toHaveCount(7);
@@ -181,8 +189,10 @@ for(const width of [320,390])test('team roster displays only the selected day at
     {restaurant:'beta',week:'next'},
     {restaurant:'beta',week:'current'},
   ]);
-  await dialog.getByRole('button',{name:'Назад',exact:true}).click();
+  await back.click();
   await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveURL(/\/mobile$/);
+  await expect(tile).toBeFocused();
 });
 
 test('team roster needs the existing server grant',async({page})=>{

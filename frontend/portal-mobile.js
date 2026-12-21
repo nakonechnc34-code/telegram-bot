@@ -390,11 +390,11 @@ function showTeamSchedule() {
   dialog.setAttribute("aria-labelledby", "team-roster-title");
   dialog.addEventListener("cancel", e => { e.preventDefault(); clearWeek(); });
   const top = weekNode("header", "");
-  const back = weekButton("‹", clearWeek);
-  back.setAttribute("aria-label", "Назад");
+  const back = weekButton("На портал", clearWeek);
+  back.autofocus = true;
   const title = weekNode("h2", "Wokker Расписание");
   title.id = "team-roster-title";
-  top.append(back, title);
+  top.append(title, back);
   const field = weekNode("div", "", "team-roster-point");
   const label = weekNode("label", "Ресторан");
   const selector = weekNode("select", "");

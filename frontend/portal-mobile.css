@@ -275,9 +275,12 @@ a.tile .sales-preview.pending{background:
 
 .personal-week.team-roster{background:#f8f5f6;color:#201d25}
 .team-roster [hidden]{display:none}
-.team-roster>header{display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px;
-  padding-bottom:12px;border-bottom:1px solid #e7dfe3}
-.team-roster>header button,.team-roster-week button{font-size:1.55rem;line-height:1;
+.team-roster>header{display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:8px;
+  align-items:center;margin-inline:-16px;padding:0 16px 8px;
+  background:#fffafa;border-bottom:1px solid #e7dfe3}
+.team-roster>header button{min-height:44px;padding:0 4px;background:transparent;
+  font-size:.84rem;white-space:nowrap;color:#a41438}
+.team-roster-week button{font-size:1.55rem;line-height:1;
   width:44px;min-height:44px;padding:0;background:transparent}
 .team-roster h2{font-size:1.12rem;overflow-wrap:anywhere}
 .team-roster-point{display:grid;gap:3px;margin:0 0 14px;padding:8px 12px 4px;

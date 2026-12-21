@@ -1,6 +1,7 @@
 """Optional network-sized display overlay for an already protected mobile roster."""
 import asyncio
 from datetime import datetime, timezone
+import logging
 import time
 
 from psycopg2 import Error as DatabaseError
@@ -17,6 +18,29 @@ _cache = {}
 _point_attempts = {}
 _last_app_attempt = None
 _gate = asyncio.Lock()
+
+
+_DIAGNOSTIC_CODES = frozenset({
+    "network_disabled", "clock_invalid", "map_missing", "map_ambiguous",
+    "map_encoding_invalid", "map_schema_invalid", "map_window_invalid", "point_unmapped",
+    "credentials_invalid", "viewer_denied_before", "viewer_denied_after", "schedule_scope_changed",
+    "no_eligible_mapped_worker", "configuration_changed", "published_today_missing",
+    "database_unavailable", "fact_unavailable", "fact_empty", "fact_ready",
+})
+_last_diagnostic = {}
+_log = logging.getLogger(__name__)
+
+
+def note_network_diagnostic(reason):
+    # Fixed codes only, no request, account, restaurant, secrets, or exception data.
+    if reason not in _DIAGNOSTIC_CODES:
+        return
+    tick = time.monotonic()
+    prior = _last_diagnostic.get(reason)
+    if prior is not None and tick < prior + 300:
+        return
+    _last_diagnostic[reason] = tick
+    _log.warning("iiko_roster_diagnostic reason=%s", reason)
 
 
 def _now():
@@ -66,15 +90,18 @@ async def annotate_network_week(account, session_key, restaurant_key, point):
     try:
         before = await _run(schedule_roster.network_week, account, session_key, restaurant_key, requested)
         if before is None:
+            note_network_diagnostic("schedule_scope_changed")
             return None
         authorized = _active(before[1])
         if not authorized:
+            note_network_diagnostic("no_eligible_mapped_worker")
             return before[0]
         if point != load_network_point(restaurant_key, _now()):
             return before[0]
         snap = await _snapshot(point, authorized, _now())
         after = await _run(schedule_roster.network_week, account, session_key, restaurant_key, requested)
         if after is None:
+            note_network_diagnostic("schedule_scope_changed")
             return None
     except DatabaseError:
         # Never pass back an old allowed list when authorization is uncertain.
@@ -84,6 +111,7 @@ async def annotate_network_week(account, session_key, restaurant_key, point):
         return payload
     day = next((day for day in payload["days"] if day["date"] == payload["today"]), None)
     if day is None or day["shifts"] is None:
+        note_network_diagnostic("published_today_missing")
         return payload
     fact = {"version":1,"date":day["date"],"restaurant_key":restaurant_key,"state":"unavailable"}
     if snap is not None and authorized == _active(people):
@@ -116,4 +144,5 @@ async def annotate_network_week(account, session_key, restaurant_key, point):
                             fact["outside"].append({"name":arrival.name,"position":arrival.position,
                                                     **event})
     day["attendance"] = fact
+    note_network_diagnostic({"unavailable":"fact_unavailable","empty":"fact_empty","ready":"fact_ready"}[fact["state"]])
     return payload

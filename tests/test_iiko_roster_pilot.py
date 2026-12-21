@@ -328,3 +328,30 @@ def test_network_protected_gzip_base64_reuses_scope_and_rejects_bad_streams():
     ))
     assert result.state(NOW) == "empty"
     assert session.calls[1][1]["json"]["employeeIds"] == [uid(2)]
+
+def test_network_loader_reports_only_safe_configuration_reasons():
+    from utils.iiko_roster_network import load_network_point
+
+    key = "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP"
+    enabled = "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED"
+    secret = "WOKKER_IIKO_ROSTER_ATTENDANCE_CLIENT_SECRET"
+    diagnostics = []
+    missing = _network_env()
+    missing.pop(key)
+    cases = (
+        ("alpha", missing | {enabled:"0"}, "network_disabled"),
+        ("alpha", missing, "map_missing"),
+        ("alpha", _network_env() | {key + "_B64":""}, "map_ambiguous"),
+        ("alpha", missing | {key + "_GZIP_B64":"!"}, "map_encoding_invalid"),
+        ("alpha", _network_env() | {key:"{"}, "map_schema_invalid"),
+        ("alpha", _network_env(valid_until="2026-12-20"), "map_window_invalid"),
+        ("ALPHA", _network_env(), "point_unmapped"),
+        ("alpha", _network_env() | {secret:" value with whitespace"}, "credentials_invalid"),
+    )
+    for restaurant, env, reason in cases:
+        diagnostics.clear()
+        assert load_network_point(restaurant, NOW, env, diagnostic=diagnostics.append) is None
+        assert diagnostics == [reason]
+    diagnostics.clear()
+    assert load_network_point("alpha", NOW, _network_env(), diagnostic=diagnostics.append) is not None
+    assert diagnostics == []

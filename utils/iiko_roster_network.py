@@ -107,65 +107,79 @@ def _map_text(env):
     return decoded.decode("utf-8", errors="strict") if decoded else None
 
 
-def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = None):
+def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = None, *, diagnostic=None):
     """No connection, no name matching; one explicit point of an approved map."""
-    env = os.environ if environ is None else environ
-    if env.get(_ENABLED) != "1" or not _aware(now):
+    def reject(code):
+        if diagnostic is not None:
+            diagnostic(code)
         return None
+
+    env = os.environ if environ is None else environ
+    if env.get(_ENABLED) != "1":
+        return reject("network_disabled")
+    if not _aware(now):
+        return reject("clock_invalid")
+    sources = sum(key in env for key in (_MAP, _MAP_B64, _MAP_GZIP_B64))
+    if sources != 1:
+        return reject("map_missing" if sources == 0 else "map_ambiguous")
+    reason = "map_encoding_invalid"
     try:
         raw = _map_text(env)
         if raw is None:
-            return None
+            return reject(reason)
+        reason = "map_schema_invalid"
         selected = _key(restaurant_key)
         scope = json.loads(raw, object_pairs_hook=_unique_pairs)
         if (type(scope) is not dict or set(scope) != {"version", "source", "valid_from", "valid_until", "restaurants"}
                 or type(scope["version"]) is not int or scope["version"] != 1
                 or scope["source"] != "iiko_cloud_attendance"):
-            return None
+            return reject(reason)
         first, last = _local_date(scope["valid_from"]), _local_date(scope["valid_until"])
         day = now.astimezone(_MOSCOW).date()
         if not first <= day <= last or (last - first).days >= _MAX_WINDOW:
-            return None
+            return reject("map_window_invalid")
         restaurants = scope["restaurants"]
         if type(restaurants) is not list or not 1 <= len(restaurants) <= _MAX_RESTAURANTS:
-            return None
+            return reject(reason)
         sites, organizations, assigned, linked = set(), set(), set(), set()
         found = None
         for entry in restaurants:
             if type(entry) is not dict or set(entry) != {
                 "restaurant_key", "organization_id", "attendance_type_ids", "employees"
             }:
-                return None
+                return reject(reason)
             site, organization = _key(entry["restaurant_key"]), _identifier(entry["organization_id"])
             if site in sites or organization in organizations:
-                return None
+                return reject(reason)
             sites.add(site)
             organizations.add(organization)
             types, employees = entry["attendance_type_ids"], entry["employees"]
             if (type(types) is not list or not 1 <= len(types) <= _MAX_TYPES
                     or type(employees) is not list or not 1 <= len(employees) <= _MAX_EMPLOYEES):
-                return None
+                return reject(reason)
             work_types = tuple(_identifier(item) for item in types)
             if len(set(work_types)) != len(work_types):
-                return None
+                return reject(reason)
             local_employees = []
             for worker in employees:
                 if type(worker) is not dict or set(worker) != {"wokker_user_id", "iiko_employee_id"}:
-                    return None
+                    return reject(reason)
                 user_id, remote = worker["wokker_user_id"], _identifier(worker["iiko_employee_id"])
                 if type(user_id) is not int or user_id < 1 or user_id in assigned or remote in linked:
-                    return None
+                    return reject(reason)
                 assigned.add(user_id)
                 linked.add(remote)
                 local_employees.append((user_id, remote))
             if site == selected:
                 found = (site, organization, work_types, tuple(sorted(local_employees)), day)
         secrets = tuple(env.get(_PREFIX + field_name) for field_name in ("APP_ID", "CLIENT_SECRET", "API_KEY"))
-        if found is None or not all(isinstance(value, str) and _SECRET.fullmatch(value) for value in secrets):
-            return None
+        if found is None:
+            return reject("point_unmapped")
+        if not all(isinstance(value, str) and _SECRET.fullmatch(value) for value in secrets):
+            return reject("credentials_invalid")
         return NetworkPoint(*found, *secrets)
     except (TypeError, ValueError, RecursionError, OverflowError, zlib.error):
-        return None
+        return reject(reason)
 
 
 async def _read(session, point, clock):

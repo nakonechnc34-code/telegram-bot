@@ -313,7 +313,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     net_calls.append((restaurant_key, authorized_user_ids))
                     selected = attendance_date or next_monday.date()
                     assert restaurant_key == "alpha" and authorized_user_ids == (5, 6)
-                    started = next_monday.replace(day=selected.day) - timedelta(minutes=2)
+                    started = datetime.combine(selected, next_monday.timetz()) - timedelta(minutes=2)
                     return PilotSnapshot(selected, restaurant_key, next_monday, (
                         {"id":uid(4),"employeeId":uid(2),"organizationId":uid(1),"attendanceTypeId":uid(3),
                          "startAt":started.isoformat(),"endAt":None,"isClosed":False},),
@@ -326,10 +326,14 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 assert len(net_calls) == before_history + 1
                 for selected, which, index in (("2026-12-22", "previous", 1), (None, "current", 0)):
                     monkeypatch.setattr(schedule_iiko_network, "_last_app_attempt", None)
+                    monkeypatch.setattr(schedule_iiko_network, "_point_attempts", {})
+                    monkeypatch.setattr(schedule_iiko_network, "_cache", {})
+                    calls_before_selection = len(net_calls)
                     result = await api(9, week=which, date_field=selected, full=True)
+                    assert len(net_calls) == calls_before_selection + 1, (selected, result["days"][index])
                     entry = result["days"][index]
                     assert entry["shifts"] is None
-                    assert entry["attendance"]["state"] == "ready"
+                    assert entry["attendance"]["state"] == "ready", (selected, entry)
                     assert entry["attendance"]["actual_only"] == [
                         {"name":"Свой человек","position":"Сотрудник","arrived_minute":688}]
                     assert not {"planned", "outside"} & set(entry["attendance"])

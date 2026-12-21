@@ -106,7 +106,7 @@ async function teamRosterFixture(page, allowed = true, attendance = null, longRo
         {employee:'Максим С.',position:'Кассир',start:720,end:1320},
       ];
       if(noPlan.includes(date))shifts=null;
-      return {date,shifts,...(attendance&&!body.attendance_date?{attendance}: {})};
+      return {date,shifts,...(attendance&&!body.attendance_date&&!body.plan_only?{attendance}: {})};
     });
     if(body.attendance_date && history){
       const day=days.find(day=>day.date===body.attendance_date);
@@ -906,7 +906,7 @@ for(const [state,payload] of [
   await page.setViewportSize({width:320,height:820});
   await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
   const calls=await teamRosterFixture(page,true,payload,null,async body=>({
-    ...actualOnlyRosterFact,date:body.attendance_date,
+    ...actualOnlyRosterFact,date:body.attendance_date,restaurant_key:body.restaurant,
   }),'2026-12-25',false,['2026-12-24','2026-12-25']);
   await page.goto('/mobile');
   await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
@@ -928,6 +928,13 @@ for(const [state,payload] of [
     await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
     expect(calls.filter(x=>x.attendance_date)).toEqual([
       {restaurant:'alpha',week:'current',attendance_date:'2026-12-24'},
+    ]);
+    await dialog.getByRole('combobox',{name:'Ресторан',exact:true}).selectOption('beta');
+    await expect(dialog.getByRole('heading',{name:'Город Лефортово',exact:true})).toBeVisible();
+    await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+    expect(calls.slice(-2)).toEqual([
+      {restaurant:'beta',week:'current',plan_only:true},
+      {restaurant:'beta',week:'current',attendance_date:'2026-12-24'},
     ]);
     await expect(dialog.getByText('Вне графика',{exact:true})).toHaveCount(0);
   }

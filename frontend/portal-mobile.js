@@ -626,7 +626,11 @@ function showTeamSchedule() {
     strip.hidden = true;
     area.replaceChildren(weekNode("p", "Загружаем смены…"));
     try {
-      const response = await request(teamScheduleApi, {restaurant: selector.value, week: which});
+      const query = {restaurant: selector.value, week: which};
+      // An explicit historical date is about to be read for this restaurant.
+      // Avoid spending the shared provider window on an unrelated read of today.
+      if (which === "current" && carryDate !== null) query.plan_only = true;
+      const response = await request(teamScheduleApi, query);
       if (!live()) return;
       if (which === "previous" && response.status === 403) {
         deniedPreviousRestaurant = selector.value;

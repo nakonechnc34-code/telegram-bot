@@ -112,11 +112,13 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
             app = web.Application()
             register_mobile_content(app, Path("frontend"), lambda user, module: staff_module_allowed(user))
             async with TestClient(TestServer(app)) as client:
-                async def api(uid_, expected=200, *, restaurant="alpha", week="current", date_field=None, full=False):
+                async def api(uid_, expected=200, *, restaurant="alpha", week="current", date_field=None, full=False, plan_only=None):
                     headers = {"Host":portal_session.PORTAL_HOST,"Origin":portal_session.PORTAL_ORIGIN}
                     if uid_:
                         headers["Cookie"] = f"{portal_session.PORTAL_COOKIE_NAME}={cookies[uid_]}"
                     payload = {"restaurant":restaurant,"week":week}
+                    if plan_only is not None:
+                        payload["plan_only"] = plan_only
                     if date_field is not None:
                         payload["attendance_date"] = date_field
                     async with client.post(schedule_roster.API_PATH, json=payload,
@@ -337,6 +339,20 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     assert entry["attendance"]["actual_only"] == [
                         {"name":"Свой человек","position":"Сотрудник","arrived_minute":688}]
                     assert not {"planned", "outside"} & set(entry["attendance"])
+                assert len(net_calls) == before_history + 3
+                # A point switch carrying a historical date must skip today's read.
+                for transport_state in ("_cache", "_point_attempts"):
+                    monkeypatch.setattr(schedule_iiko_network, transport_state, {})
+                monkeypatch.setattr(schedule_iiko_network, "_last_app_attempt", None)
+                held = await api(9, plan_only=True, full=True)
+                assert held["history_available"] is True
+                assert all("attendance" not in entry for entry in held["days"])
+                ordinary_hold = await api(3, plan_only=True, full=True)
+                assert "history_available" not in ordinary_hold
+                await api(9, 400, plan_only=False)
+                await api(9, 400, week="previous", plan_only=True)
+                await api(9, 400, plan_only=True, date_field="2026-12-28")
+                assert schedule_iiko_network._last_app_attempt is None
                 assert len(net_calls) == before_history + 3
 
         asyncio.run(run())

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta, timezone
 import json
 import os
+import zlib
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
@@ -17,8 +18,9 @@ from utils.iiko_roster_pilot import (
 
 _MAP = "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP"
 _MAP_B64 = _MAP + "_B64"
+_MAP_GZIP_B64 = _MAP + "_GZIP_B64"
 _MAX_MAP_BYTES = 512 * 1024
-_MAX_MAP_B64 = 4 * ((_MAX_MAP_BYTES + 2) // 3)
+_MAX_MAP_GZIP_BYTES = _MAX_MAP_BYTES + 1024  # Headroom for gzip overhead on incompressible data.
 _ENABLED = "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED"
 _PREFIX = "WOKKER_IIKO_ROSTER_ATTENDANCE_"
 _PAGE = 50
@@ -70,22 +72,39 @@ def _key(value):
     return value
 
 
+def _decode_b64(value, max_bytes):
+    bound = 4 * ((max_bytes + 2) // 3)
+    if not isinstance(value, str) or not 1 <= len(value) <= bound:
+        return None
+    decoded = base64.b64decode(value, validate=True)
+    if not 1 <= len(decoded) <= max_bytes or base64.b64encode(decoded).decode("ascii") != value:
+        return None
+    return decoded
+
+
 def _map_text(env):
     # Reject ambiguous configuration even if one of the defined values is blank.
-    if _MAP in env and _MAP_B64 in env:
+    sources = [key for key in (_MAP, _MAP_B64, _MAP_GZIP_B64) if key in env]
+    if len(sources) != 1:
         return None
-    if _MAP_B64 in env:
-        value = env[_MAP_B64]
-        if not isinstance(value, str) or not 1 <= len(value) <= _MAX_MAP_B64:
+    source = sources[0]
+    value = env[source]
+    if source == _MAP:
+        if not isinstance(value, str) or not 1 <= len(value) <= _MAX_MAP_BYTES:
             return None
-        decoded = base64.b64decode(value, validate=True)
-        if not 1 <= len(decoded) <= _MAX_MAP_BYTES or base64.b64encode(decoded).decode("ascii") != value:
+        return value
+    if source == _MAP_B64:
+        decoded = _decode_b64(value, _MAX_MAP_BYTES)
+    else:
+        compressed = _decode_b64(value, _MAX_MAP_GZIP_BYTES)
+        if compressed is None:
             return None
-        return decoded.decode("utf-8", errors="strict")
-    value = env.get(_MAP, "")
-    if not isinstance(value, str) or not 1 <= len(value) <= _MAX_MAP_BYTES:
-        return None
-    return value
+        gzip_stream = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
+        decoded = gzip_stream.decompress(compressed, _MAX_MAP_BYTES + 1)
+        if (len(decoded) > _MAX_MAP_BYTES or not gzip_stream.eof
+                or gzip_stream.unused_data or gzip_stream.unconsumed_tail):
+            return None
+    return decoded.decode("utf-8", errors="strict") if decoded else None
 
 
 def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = None):
@@ -145,7 +164,7 @@ def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = 
         if found is None or not all(isinstance(value, str) and _SECRET.fullmatch(value) for value in secrets):
             return None
         return NetworkPoint(*found, *secrets)
-    except (TypeError, ValueError, RecursionError, OverflowError):
+    except (TypeError, ValueError, RecursionError, OverflowError, zlib.error):
         return None
 
 

@@ -79,6 +79,7 @@ test('Sales history check starts explicitly and supports stopping without starti
   await page.route('**/api/sales/**', async route=>{
     const url=new URL(route.request().url()), request=route.request();
     if(url.pathname==='/api/sales/me')return route.fulfill({json:{full_name:'Тест',can_check_iiko:superadmin}});
+    if(url.pathname==='/api/sales/iiko/configured-restaurants')return route.fulfill({json:{restaurants:[{key:'one',name:'Тестовая точка'}]}});
     if(url.pathname==='/api/sales/iiko/checks-history'){
       if(request.method()==='POST'){
         const data=request.postDataJSON();posts.push(data);
@@ -103,9 +104,14 @@ test('Sales history check starts explicitly and supports stopping without starti
   await expect(history.getByRole('status')).toContainText('Загрузка ещё не запускалась');
   expect(posts).toEqual([]);
   await history.getByRole('button',{name:'Дозагрузить чеки',exact:true}).click();
+  expect(posts).toEqual([]);
+  await history.getByLabel('Ресторан',{exact:true}).selectOption('one');
+  await history.getByLabel('С даты').fill('2026-12-20');
+  await history.getByLabel('По дату').fill('2026-12-20');
+  await history.getByRole('button',{name:'Дозагрузить чеки',exact:true}).click();
   await expect(history.getByRole('status')).toContainText('Сверка и дозагрузка идут');
   await expect(history.getByRole('status')).toContainText('Дозагружено: 2');
-  expect(posts).toEqual([{action:'start',start_day:'',end_day:''}]);
+  expect(posts).toEqual([{action:'start',start_day:'2026-12-20',end_day:'2026-12-20',restaurant_key:'one'}]);
   await history.getByRole('button',{name:'Остановить',exact:true}).click();
   await expect(history.getByRole('status')).toContainText('Загрузка остановлена');
   expect(posts[1]).toEqual({action:'stop'});

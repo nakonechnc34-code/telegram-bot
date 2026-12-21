@@ -1997,7 +1997,8 @@
                 <p class="section-note" id="sales-iiko-source-result" role="status"></p><div class="table-wrap" id="sales-iiko-source-breakdown" hidden></div></form></details>`;
             const iikoCheckHistory=`<details id="sales-iiko-check-history"><summary>Дозагрузить историю чеков по каналам</summary>
                 <form>
-                    <p class="section-note">Только закрытые дни с сохранённым снимком iiko. Без дат проверяется вся доступная история. Товарооборот, скидки и уже сохранённые итоги не меняются.</p>
+                    <p class="section-note">Только закрытые дни с сохранённым снимком iiko. Для одного ресторана укажи одну дату в обоих полях. Товарооборот, скидки и уже сохранённые итоги не меняются.</p>
+                    <label>Ресторан <select name="restaurant_key" required><option value="" selected disabled>Выбери ресторан</option><option value="__all__" data-all-restaurants>Все рестораны</option></select></label>
                     <label>С даты <input type="date" name="start_day"></label>
                     <label>По дату <input type="date" name="end_day"></label>
                     <button class="btn" type="submit">Дозагрузить чеки</button>
@@ -2147,19 +2148,43 @@
             if(checkHistory){
                 const form=checkHistory.querySelector('form'), status=checkHistory.querySelector('[role=status]');
                 const start=form.querySelector('button[type=submit]'), stop=form.querySelector('[data-history-stop]');
-                let pending=false, timer;
+                const scope=form.querySelector('[name=restaurant_key]');
+                let pending=false, timer, loadingScope=false;
+                const loadScope=async()=>{
+                    if(loadingScope)return;
+                    loadingScope=true;
+                    try{
+                        const response=await apiFetch('/api/sales/iiko/configured-restaurants',{method:'POST',body:'{}'});
+                        if(!scope.isConnected)return;
+                        const current=scope.value;
+                        for(const option of Array.from(scope.options).slice(2))option.remove();
+                        for(const {key,name} of (response.restaurants||[]))scope.add(new Option(name,key));
+                        if(current&&Array.from(scope.options).some(option=>option.value===current))scope.value=current;
+                    }catch(e){if(scope.isConnected)status.textContent='Не удалось загрузить рестораны.';}
+                    finally{loadingScope=false;}
+                };
                 const sync=async(action)=>{
                     if(pending)return;
                     pending=true;
                     start.disabled=true; stop.disabled=true;
                     clearTimeout(timer);
                     try {
-                        const options=action?{method:'POST',body:JSON.stringify(action==='start'?
-                            {action,...Object.fromEntries(new FormData(form))}:{action})}:{};
+                        let payload={action};
+                        if(action==='start'){
+                            const all=scope.selectedOptions[0]?.hasAttribute('data-all-restaurants');
+                            if(!scope.value&&!all){
+                                status.textContent='Выбери ресторан или явно укажи «Все рестораны».';
+                                stop.disabled=true; start.disabled=false; return;
+                            }
+                            payload={action,start_day:form.elements.start_day.value,end_day:form.elements.end_day.value};
+                            if(!all)payload.restaurant_key=scope.value;
+                        }
+                        const options=action?{method:'POST',body:JSON.stringify(payload)}:{};
                         const p=await apiFetch('/api/sales/iiko/checks-history',options);
                         const states={idle:'Загрузка ещё не запускалась',running:'Сверка и дозагрузка идут',
                             finished:'Проход завершён',stopped:'Загрузка остановлена',paused:'Пауза iiko',
                             provider_stopped:'iiko не подтвердила следующий запрос; загрузка остановлена',
+                            restaurant_unavailable:'Ресторан закрыт либо его настройки iiko не подтверждены однозначно',
                             failed:'Загрузка остановлена из-за ошибки'};
                         status.textContent=(states[p.state]||'Статус неизвестен')+'.'+(p.candidates==null?'':' Снимков в очереди: '+p.candidates+
                             '. Дозагружено: '+p.filled+'. Не подтвердилось: '+p.unconfirmed+
@@ -2172,7 +2197,7 @@
                     }catch(error){status.textContent=error.message;start.disabled=false;stop.disabled=false;}
                     finally{pending=false;}
                 };
-                checkHistory.addEventListener('toggle',()=>checkHistory.open?sync():clearTimeout(timer));
+                checkHistory.addEventListener('toggle',()=>{if(checkHistory.open){loadScope();sync();}else clearTimeout(timer);});
                 form.addEventListener('submit',event=>{event.preventDefault();void sync('start');});
                 stop.addEventListener('click',()=>sync('stop'));
                 form.querySelector('[data-history-refresh]').addEventListener('click',()=>sync());

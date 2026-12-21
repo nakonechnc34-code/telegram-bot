@@ -104,10 +104,10 @@ a,button{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 
 /* Mobile home: the whole white surface remains one real link, not a row of nested controls. */
 a.tile{align-content:start;min-height:90px;row-gap:8px}
-a.tile[data-module=orders],a.tile[data-module=control]{min-height:108px;align-content:space-between;padding-block:16px 21px}
+:is(a.tile[data-module=orders],a.tile[data-module=control],a.tile[data-module=medbooks],button.tile[data-module=team-schedule]){min-height:108px;align-content:space-between;padding-block:16px 21px}
 a.tile[data-module=team]{min-height:82px;row-gap:6px;padding-block:14px}
-a.tile .glyph{border-radius:11px}
-a.tile small{font-size:.92rem;line-height:1.28;overflow-wrap:anywhere;min-width:0;font-weight:560;color:var(--muted)}
+a.tile .glyph,button.tile[data-module=team-schedule] .glyph{border-radius:11px}
+a.tile small,button.tile[data-module=team-schedule] small{font-size:.92rem;line-height:1.28;overflow-wrap:anywhere;min-width:0;font-weight:560;color:var(--muted)}
 a.tile[data-module=orders] small{color:#1a52b8;font-weight:640}
 a.tile[data-module=sales],a.tile[data-module=team]{grid-template-columns:auto minmax(0,1fr) auto}
 a.tile[data-module=sales]{min-height:158px;grid-template-rows:auto 1fr;padding-block:15px 16px}
@@ -136,9 +136,8 @@ a.tile .sales-preview.pending{background:
 @media(max-width:350px){
   a.tile[data-module=sales],a.tile[data-module=team]{grid-template-columns:auto minmax(0,1fr)}
   a.tile[data-module=sales]{grid-template-rows:auto;min-height:0;padding-block:13px}
-  a.tile[data-module=orders],a.tile[data-module=control]{padding-block:14px}
+  :is(a.tile[data-module=orders],a.tile[data-module=control],a.tile[data-module=medbooks],button.tile[data-module=team-schedule]){min-height:90px;padding-block:14px}
   .initials{display:none}
-  a.tile[data-module=control],a.tile[data-module=orders]{min-height:90px}
   .stamp{grid-column:1/-1}
   .sales-preview .values{flex-basis:100%}
   .sales-preview svg{height:45px}
@@ -242,13 +241,13 @@ a.tile .sales-preview.pending{background:
   :root[data-portal-iphone-entry]:not([data-portal-native]) #entry .entry-emblem{inline-size:43px;block-size:43px}
 }
 
-/* A single title-only module takes the full row, like the approved compact team tile.
-   This styles an existing authorized link; it never creates or activates a module. */
-@media(max-width:600px){
-  #workspace .home-grid>a.tile[data-module=medbooks]{grid-column:1/-1;min-height:74px;align-content:center;padding-block:12px}
-}
-
-#workspace .home-grid .week-open{grid-column:1/-1;text-align:left;border:0;background:#fff}
+/* Let a single authorized module fill its row, without pairing it with personal schedule. */
+.home-grid:not(:has(>button[data-module=team-schedule]))>a.tile[data-module=medbooks],
+.home-grid:not(:has(>a[data-module=medbooks]))>button.tile[data-module=team-schedule],
+.home-grid>.week-open[data-module=schedule]{grid-column:1/-1}
+.home-grid>.week-open{text-align:left;border:0;background:#fff}
+.home-grid>a.tile[data-module=medbooks] .glyph{background:#e2f5f6;color:#105768}
+.home-grid>button.tile[data-module=team-schedule] .glyph{background:#fff0d6;color:#804b0d}
 .personal-week{width:min(100%,480px);max-width:100%;height:100dvh;max-height:100%;margin:auto;
   padding:max(16px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom));
   background:#f4f5f8;color:#171c26;border:none;overscroll-behavior:contain}

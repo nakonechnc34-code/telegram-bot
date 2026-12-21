@@ -486,7 +486,8 @@ function showTeamSchedule() {
   const switcher = weekNode("div", "", "team-roster-week");
   const range = weekNode("p", "", "team-roster-range");
   range.setAttribute("aria-live", "polite");
-  const previous = weekButton("‹", () => { if (selectedWeek !== "previous") void display(selectedWeek === "next" ? "current" : "previous"); });
+  const previous = weekButton("‹", () => { if (selectedWeek !== "previous" && (selectedWeek === "next" || deniedPreviousRestaurant !== selector.value))
+    void display(selectedWeek === "next" ? "current" : "previous"); });
   previous.setAttribute("aria-label", "Предыдущая неделя");
   const next = weekButton("›", () => { if (selectedWeek !== "next") void display(selectedWeek === "previous" ? "current" : "next"); });
   next.setAttribute("aria-label", "Следующая неделя");
@@ -499,7 +500,7 @@ function showTeamSchedule() {
   const area = weekNode("section", "");
   area.setAttribute("aria-live", "polite");
   let generation = 0, selectedWeek = "current", selectedDay = null;
-  let roster = null, attendanceTimer = null;
+  let roster = null, attendanceTimer = null, deniedPreviousRestaurant = null;
   dialog.addEventListener("close", () => clearTimeout(attendanceTimer), {once:true});
   let attendanceSelection = 0;
   function paintDay(currentRoster, day, attendance, now, live) {
@@ -588,20 +589,34 @@ function showTeamSchedule() {
     return false;
   }
   async function display(which) {
+    const priorRoster = roster, priorWeek = selectedWeek, priorDay = selectedDay;
     if (selectedWeek !== which) selectedDay = null;
     selectedWeek = which;
     roster = null;
     clearTimeout(attendanceTimer);
     const id = ++generation;
     const live = () => dialog === weekDialog && id === generation && !document.hidden;
-    previous.setAttribute("aria-disabled", String(which === "previous"));
+    previous.setAttribute("aria-disabled", String(which === "previous" ||
+      (which === "current" && deniedPreviousRestaurant === selector.value)));
     next.setAttribute("aria-disabled", String(which === "next"));
     range.textContent = {previous:"Предыдущая неделя", current:"Эта неделя", next:"Следующая неделя"}[which];
     strip.hidden = true;
     area.replaceChildren(weekNode("p", "Загружаем смены…"));
     try {
       const response = await request(teamScheduleApi, {restaurant: selector.value, week: which});
-      if (!live() || denied(response.status)) return;
+      if (!live()) return;
+      if (which === "previous" && response.status === 403) {
+        deniedPreviousRestaurant = selector.value;
+        selectedWeek = "current";
+        previous.setAttribute("aria-disabled", "true");
+        next.setAttribute("aria-disabled", "false");
+        if (priorWeek === "current" && priorRoster) {
+          selectedDay = priorDay;
+          renderWeek(priorRoster);
+        } else void display("current");
+        return;
+      }
+      if (denied(response.status)) return;
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (live()) renderWeek(data);

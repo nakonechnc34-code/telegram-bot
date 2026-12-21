@@ -809,7 +809,7 @@ test('historical roster facts follow an explicit past choice and ignore a late r
   const wait=new Promise(resolve=>{unblock=resolve;});
   const calls=await teamRosterFixture(page,true,null,null,async body=>{
     if(first){first=false;await wait;}
-    return {...rosterFixtureFact,date:body.attendance_date,
+    return {...rosterFixtureFact,date:body.attendance_date,restaurant_key:body.restaurant,
       planned:[{shift_index:0,arrived_minute:542,closed_minute:1396}],outside:[]};
   });
   await page.goto('/mobile');

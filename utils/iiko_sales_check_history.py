@@ -146,12 +146,12 @@ class Job:
         self.progress = {"state": "idle"}
         self.resume_at = None
 
-    def start(self, pool, first, last, actor):
+    def start(self, pool, first, last, actor, *, restaurant_key=None):
         if (self.task and not self.task.done()
                 or self.resume_at is not None and datetime.now(CLOCK) < self.resume_at):
             return False
         self.progress = dict(state="running", candidates=0, filled=0, already=0, changed=0, unconfirmed=0, no_hourly=0)
-        self.task = asyncio.create_task(self._run(pool, first, last, actor))
+        self.task = asyncio.create_task(self._run(pool, first, last, actor, restaurant_key=restaurant_key))
         return True
 
     async def stop(self):
@@ -163,7 +163,7 @@ class Job:
             self.resume_at = max(self.resume_at or datetime.now(CLOCK), datetime.now(CLOCK) + timedelta(seconds=60))
             self.progress["paused_until"] = self.resume_at.isoformat()
 
-    async def _run(self, pool, first, last, actor):
+    async def _run(self, pool, first, last, actor, *, restaurant_key=None):
         p = self.progress
         try:
             async with pool.acquire() as conn:
@@ -174,6 +174,12 @@ class Job:
                     if all(i):
                         identities[i].append(card)
                 cards = {items[0]["key"]: items[0] for items in identities.values() if len(items) == 1}
+                if restaurant_key is not None:
+                    # Reject a missing, closed or ambiguously mapped restaurant before contacting iiko.
+                    if restaurant_key not in cards:
+                        p["state"] = "restaurant_unavailable"
+                        return
+                    cards = {restaurant_key: cards[restaurant_key]}
                 rows = await conn.fetch(_CANDIDATES, list(cards), datetime.now(CLOCK).date(), first, last)
             p["no_hourly"] = sum(row["missing_checks"] and not row["has_hourly"] for row in rows)
             rows = [row for row in rows if row["missing_checks"] and row["has_hourly"]]

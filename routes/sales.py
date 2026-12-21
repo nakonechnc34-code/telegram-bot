@@ -527,12 +527,19 @@ async def sales_iiko_check_history(request: web.Request) -> web.Response:
             first, last = limit("start_day"), limit("end_day")
             if first and last and first > last:
                 raise ValueError
+            key = body.get("restaurant_key")
+            if "restaurant_key" in body and (
+                not isinstance(key, str) or not 1 <= len(key) <= 150
+                or key.strip() != key or not key.isprintable()
+                or first is None or first != last
+            ):
+                raise ValueError
         except (ValueError, KeyError, TypeError):
-            return web.json_response({"error": "Можно выбрать только закрытые даты в правильном порядке."},
+            return web.json_response({"error": "Укажи закрытые даты в правильном порядке. Для одного ресторана выбери один день."},
                                      status=400, headers=headers)
         if action == "stop":
             await job.stop()
-        elif not job.start(db.get_pool(request.app), first, last, user["user_id"]):
+        elif not job.start(db.get_pool(request.app), first, last, user["user_id"], restaurant_key=key):
             return web.json_response({"error": "Сейчас уже идёт загрузка или действует пауза iiko."},
                                      status=409, headers=headers)
     return web.json_response(job.progress.copy(), headers=headers)

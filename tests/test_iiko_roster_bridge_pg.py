@@ -215,7 +215,8 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     assert beta["state"] == "empty" and beta["mapped_only"] is True
                 assert net_calls == [("alpha", (5, 6)), ("beta", (8,))]
                 records = [r.getMessage() for r in caplog.records
-                           if r.name == "routes.schedule_iiko_network"]
+                           if r.name == "routes.schedule_iiko_network"
+                           and r.getMessage().startswith("iiko_roster_diagnostic ")]
                 assert records.count("iiko_roster_diagnostic reason=viewer_denied_before") == 1
                 assert records.count("iiko_roster_diagnostic reason=fact_empty") == 1
                 assert records.count("iiko_roster_diagnostic reason=map_blank_raw") == 1

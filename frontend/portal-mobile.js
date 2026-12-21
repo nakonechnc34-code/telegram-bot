@@ -539,7 +539,8 @@ function showTeamSchedule() {
     paintDay(selectedRoster, day, rosterAttendance(selectedRoster, day, key, now), now, live);
     if (focus) strip.children[index].focus();
     if (explicit && week !== "next" && /^\d{4}-\d{2}-\d{2}$/.test(day.date) &&
-        /^\d{4}-\d{2}-\d{2}$/.test(roster.today) && day.date < roster.today && Array.isArray(day.shifts)) {
+        /^\d{4}-\d{2}-\d{2}$/.test(roster.today) && day.date < roster.today && rosterDayFromIso(roster.today) - rosterDayFromIso(day.date) <= 7 * 86400000 &&
+        Array.isArray(day.shifts)) {
       void loadPast(selectedRoster, day, index, key, week, live);
     }
   }

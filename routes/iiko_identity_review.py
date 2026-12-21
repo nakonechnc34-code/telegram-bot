@@ -81,20 +81,35 @@ def _preview(body):
     return _keys([row[0] for row in loc_rows]), loc_rows, iiko_rows
 
 
+def _actor_status(cur, session_key):
+    # Restrict to a live desktop portal session, without a heartbeat write.
+    cur.execute("""SELECT u.user_id,u.position,u.is_admin,u.is_super_admin,u.is_fired,u.permissions
+                   FROM web_sessions s JOIN users u ON u.user_id=s.user_id
+                   WHERE s.token=%s AND s.last_used_at>NOW()-%s*INTERVAL '1 day'
+                     AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+                   FOR SHARE OF u,s""",(session_key,SESSION_TTL_DAYS))
+    actor = cur.fetchone()
+    if actor is None or actor.get("is_fired"):
+        return 401
+    return 200 if portal_admin_allowed(actor) else 403
+
+
+def _read_scope(session_key):
+    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        status = _actor_status(cur, session_key)
+        if status != 200:
+            return status, None
+        cur.execute(f"""SELECT r.key,r.name FROM restaurants r
+                         WHERE {_ACTIVE} ORDER BY r.sort,r.name,r.key LIMIT 201""")
+        rows = cur.fetchall()
+        return (409,None) if len(rows)>200 else (200,rows)
+
+
 def _export_rows(session_key, selected):
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
-        # Restrict to a live, ordinary portal session without updating its
-        # heartbeat. Hold the authorization rows through the narrow SELECT.
-        cur.execute("""SELECT u.user_id,u.position,u.is_admin,u.is_super_admin,u.is_fired,u.permissions
-                       FROM web_sessions s JOIN users u ON u.user_id=s.user_id
-                       WHERE s.token=%s AND s.last_used_at>NOW()-%s*INTERVAL '1 day'
-                         AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
-                       FOR SHARE OF u,s""",(session_key,SESSION_TTL_DAYS))
-        actor = cur.fetchone()
-        if actor is None or actor.get("is_fired"):
-            return 401, None
-        if not portal_admin_allowed(actor):
-            return 403, None
+        status = _actor_status(cur, session_key)
+        if status != 200:
+            return status, None
         cur.execute(f"""SELECT r.key FROM restaurants r
                          WHERE r.key=ANY(%s) AND {_ACTIVE} FOR SHARE OF r""", (selected,))
         if {row["key"] for row in cur.fetchall()} != set(selected):
@@ -114,7 +129,7 @@ def _export_rows(session_key, selected):
         return (409,None) if len(rows)>_LIMIT else (200,rows)
 
 
-async def _review(request, *, preview):
+async def _review(request, *, preview=False, scope=False):
     if os.getenv(_FLAGS) != "1" or not primary_enabled(request):
         return _response({"error":"not_found"}, 404)
     if not portal_admin_request(request) or not is_portal_same_origin(request) or is_mobile_portal_session(request):
@@ -128,7 +143,10 @@ async def _review(request, *, preview):
         return _response({"error":"invalid_request"},400)
     try:
         body = json.loads((await request.read()).decode("utf-8"), object_pairs_hook=_unique_pairs)
-        if preview:
+        if scope:
+            if type(body) is not dict or body:
+                raise ValueError("Unexpected scope shape")
+        elif preview:
             selected, locations, employees = _preview(body)
         else:
             if type(body) is not dict or set(body) != {"restaurants"}:
@@ -137,11 +155,13 @@ async def _review(request, *, preview):
     except (ValueError, RecursionError):
         return _response({"error":"invalid_request"},400)
     try:
-        status, rows = await _run(_export_rows, key, selected)
+        status, rows = await (_run(_read_scope, key) if scope else _run(_export_rows, key, selected))
     except DatabaseError:
         return _response({"error":"unavailable"},503)
     if status != 200:
         return _response({"error":{401:"unauthorized",403:"forbidden",409:"export_too_large"}[status]},status)
+    if scope:
+        return _response({"restaurants":rows})
     if not preview:
         return _response({"items":rows})
     today = datetime.now(_MOSCOW).date().isoformat()
@@ -154,6 +174,10 @@ async def _review(request, *, preview):
     return _response({"counts":dict(counts),"onboarding_verified":False})
 
 
+async def _scope(request):
+    return await _review(request, scope=True)
+
+
 async def _export(request):
     return await _review(request, preview=False)
 
@@ -163,5 +187,6 @@ async def _show_preview(request):
 
 
 def register_iiko_identity_review(app):
+    app.router.add_post(_PREFIX + "/scope", _scope)
     app.router.add_post(_PREFIX + "/export", _export)
     app.router.add_post(_PREFIX + "/preview", _show_preview)

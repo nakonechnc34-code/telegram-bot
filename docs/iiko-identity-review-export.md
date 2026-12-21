@@ -1,8 +1,8 @@
 # Identity reconciliation: narrow preparatory Admin reads
 
 The existing full list exposes names, login, phone and birth date. This is a
-separate **OFF** preparation API on the authorized same-origin **desktop Admin**,
-not a new admin UI and not a production action. `WOKKER_IIKO_IDENTITY_REVIEW_ENABLED`
+separate **OFF** preparation screen and API on the authorized same-origin **desktop Admin**,
+not a production action. `WOKKER_IIKO_IDENTITY_REVIEW_ENABLED`
 must remain unset or `0` until an explicit reviewed release. Then the existing
 portal grant only allows HR administrators and superadmins, not project, TU,
 ordinary, guest or mobile sessions. Session and restaurant scope are checked
@@ -27,6 +27,18 @@ Use a separately authorized local export for approved venues, retain only the
 four required fields, and don't paste credentials or raw payloads into chat.
 Use a previously reviewed organization/working-type mapping. Never use OLAP IDs
 or names as keys. Keep the matching data and map in a private local folder.
+
+## Desktop workflow (only after separate authorization and activation)
+
+Open Admin → **Сверка с iiko** and explicitly select one active restaurant.
+Use the same two minimal CSV files below: the verified restaurant/work-type map
+and the iiko employee export. The browser reads the contents locally and, on
+**Проверить**, sends just the selected restaurant's matching organization and
+confirmed active employees' code/IDs to this WOKKER instance; nothing is sent to
+iiko. The server returns aggregate counts, never account creation instructions.
+**Скачать поля Wokker для сверки** downloads the optional minimal three-column
+JSON for the selected restaurant using the current authorized session. The files
+aren't stored in the browser or retained on navigation. No flag changes here.
 
 ## Windows local preparation
 

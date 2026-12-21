@@ -40,10 +40,10 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
                 CREATE TABLE users(user_id bigint PRIMARY KEY, position text, is_admin boolean,
                      is_super_admin boolean, is_fired boolean DEFAULT false, office_employee boolean DEFAULT false,
                      permissions jsonb DEFAULT '{}', personnel_number text, restaurant_key text);
-                CREATE TABLE restaurants(key text PRIMARY KEY, name text, force_status text);
+                CREATE TABLE restaurants(key text PRIMARY KEY, name text, force_status text, sort int DEFAULT 0);
                 CREATE TABLE web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
                 CREATE TABLE control_guest_identity_history(user_id bigint PRIMARY KEY);
-                INSERT INTO restaurants VALUES ('alpha','Альфа','open'),('beta','Бета','open'),('closed','Закрыт','closed');
+                INSERT INTO restaurants(key,name,force_status) VALUES ('alpha','Альфа','open'),('beta','Бета','open'),('closed','Закрыт','closed');
                 INSERT INTO users(user_id,position,is_admin,is_super_admin,permissions,personnel_number,restaurant_key) VALUES
                   (1,'HR-специалист',true,false,'{}',NULL,NULL),
                   (2,'Сотрудник',true,true,'{}',NULL,NULL),
@@ -83,8 +83,15 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
 
                 selection={"restaurants":["alpha"]}
                 await post(1,"export",selection,404)
+                await post(1,"scope",{},404)
                 monkeypatch.setenv("WOKKER_IIKO_IDENTITY_REVIEW_ENABLED","1")
                 await post(None,"export",selection,401)
+                await post(None,"scope",{},401)
+                assert (await post(1,"scope",{},200))["restaurants"]==[
+                    {"key":"alpha","name":"Альфа"},{"key":"beta","name":"Бета"}
+                ]
+                await post(3,"scope",{},403)
+                await post(1,"scope",{"restaurants":["alpha"]},400)
                 await post(1,"export",selection,403,raw_cookie=mobile)
                 await post(1,"export",selection,403,headers={**h,"Origin":"https://other.invalid"})
                 for uid_ in (3,4,5,7,8):

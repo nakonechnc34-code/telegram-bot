@@ -243,6 +243,12 @@ def register_mobile_content(app, frontend, can_open):
         week = await _run(schedule_roster.week, user, key, body["restaurant"], body["week"])
         if week is None:
             return _json({"error": "forbidden"}, 403)
+        if body["week"] == "current":
+            from routes.schedule_iiko_pilot import annotate_current_week
+
+            week = await annotate_current_week(user, key, body["restaurant"], week)
+        if week is None:
+            return _json({"error": "forbidden"}, 403)
         return _json(week)
 
     app.router.add_post(schedule_roster.API_PATH, team_schedule)

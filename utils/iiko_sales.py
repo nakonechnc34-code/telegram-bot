@@ -712,6 +712,18 @@ def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receip
         if diagnostics is not None:
             diagnostics["result"] = state
             diagnostics["field_count"] = len(fields)
+        channel_days = None
+        if diagnostics is not None:
+            channel_days = {}
+            for day, rows in snapshots.items():
+                paid = [row for row in rows
+                        if row["total_amount"] or not _without_payment(row["payment_method"])]
+                channel_days[day.isoformat()] = (
+                    "disabled" if not with_channel_checks else "no_revenue" if not paid else
+                    "no_verified_hourly_total" if not all("iiko_hour_checks_contribution" in row for row in paid)
+                    else "time_budget"
+                )
+            diagnostics["channel_checks_by_day"] = channel_days
         if with_channel_checks and any(
                 paid and all("iiko_hour_checks_contribution" in row for row in paid)
                 for paid in ([row for row in rows
@@ -732,7 +744,7 @@ def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receip
                     try:
                         matched_days = _attach_channel_checks(
                             snapshots, channel_report, scope, checked_uid, use_rms_id or include_echoed_id,
-                            hour_field, payment_field, fields["checks"],
+                            hour_field, payment_field, fields["checks"], day_diagnostics=channel_days,
                         )
                     except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
                         channel_state = "invalid_rows"
@@ -742,6 +754,10 @@ def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receip
                             diagnostics["channel_checks_matched_days"] = matched_days
             if diagnostics is not None:
                 diagnostics["channel_checks"] = channel_state
+                if channel_state in {"provider_error", "invalid_rows"}:
+                    for date_key, status in channel_days.items():
+                        if status == "time_budget":
+                            channel_days[date_key] = channel_state
     return checked_uid, snapshots
 
 
@@ -808,7 +824,7 @@ def _attach_hour_metrics(snapshots, report, scope, department, check_department,
 
 
 def _attach_channel_checks(snapshots, report, scope, department, check_department,
-                           hour_field, payment_field, checks_field):
+                           hour_field, payment_field, checks_field, *, day_diagnostics=None):
     """Attach counts only when each payment bucket and each ungrouped hour reconcile."""
     data = report["data"]
     if not isinstance(data, list) or len(data) > 500 * len(snapshots):
@@ -840,6 +856,8 @@ def _attach_channel_checks(snapshots, report, scope, department, check_departmen
                     if key in expected or value != (0, 0) or not _without_payment(key[1])}
         if observed.keys() != expected.keys() or any(
                 observed[key][0] != row["total_amount"] for key, row in expected.items()):
+            if day_diagnostics is not None:
+                day_diagnostics[day.isoformat()] = "payment_turnover_mismatch"
             for row in expected.values():
                 row["iiko_payment_checks_rejected"] = True
             continue
@@ -849,11 +867,15 @@ def _attach_channel_checks(snapshots, report, scope, department, check_departmen
             hourly[key[0]] = (independently_verified + row["iiko_hour_checks_contribution"],
                               subdivided + observed[key][1])
         if any(total != per_payment for total, per_payment in hourly.values()):
+            if day_diagnostics is not None:
+                day_diagnostics[day.isoformat()] = "hourly_check_mismatch"
             for row in expected.values():
                 row["iiko_payment_checks_rejected"] = True
             continue
         for key, row in expected.items():
             row["iiko_verified_payment_checks"] = observed[key][1]
+        if day_diagnostics is not None:
+            day_diagnostics[day.isoformat()] = "matched"
         matched += 1
     return matched
 

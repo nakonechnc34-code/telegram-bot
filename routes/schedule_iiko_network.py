@@ -113,16 +113,18 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
     def config():
         return load_network_point(restaurant_key, _now(), attendance_date=attendance_date)
 
+    async def scoped_week():
+        return await _run(schedule_roster.network_week, account, session_key, restaurant_key,
+                          requested, which, attendance_date, True)
+
     day_label = point.date.isoformat()
     try:
-        before = await _run(schedule_roster.network_week, account, session_key, restaurant_key, requested,
-                            which, attendance_date)
+        before = await scoped_week()
         if before is None:
             note_network_diagnostic("schedule_scope_changed")
             return None
-        if attendance_date is not None and not any(day["date"] == day_label and day["shifts"] is not None
-                                                     for day in before[0]["days"]):
-            note_network_diagnostic("published_selected_day_missing")
+        original_day = next((day for day in before[0]["days"] if day["date"] == day_label), None)
+        if original_day is None:
             return before[0]
         authorized = _active(before[1])
         if not authorized:
@@ -132,8 +134,7 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
         if point != config():
             return before[0]
         snap = await _snapshot(point, authorized, _now(), attendance_date)
-        after = await _run(schedule_roster.network_week, account, session_key, restaurant_key, requested,
-                            which, attendance_date)
+        after = await scoped_week()
         if after is None:
             note_network_diagnostic("schedule_scope_changed")
             return None
@@ -144,10 +145,11 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
     if point != config() or (attendance_date is None and payload["today"] != day_label):
         return payload
     day = next((day for day in payload["days"] if day["date"] == day_label), None)
-    if day is None or day["shifts"] is None:
+    if day is None or (day["shifts"] is None) != (original_day["shifts"] is None):
         note_network_diagnostic("published_selected_day_missing" if attendance_date is not None
                                 else "published_today_missing")
         return payload
+    plan_unavailable = day["shifts"] is None
     fact = {"version":1,"date":day["date"],"restaurant_key":restaurant_key,"state":"unavailable"}
     if snap is not None and authorized == _active(people):
         now = _now()
@@ -168,20 +170,25 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
                     historical=point.date < now.astimezone(_MOSCOW).date(),
                 )
                 if arrivals:
-                    fact.update(state="ready", planned=[], outside=[])
+                    if plan_unavailable:
+                        fact.update(state="ready", mapped_only=True, actual_only=[])
+                    else:
+                        fact.update(state="ready", planned=[], outside=[])
                     for arrival in arrivals:
                         indexes = people[arrival.user_id][0]
                         event = {"arrived_minute":60 * arrival.arrived_at.hour + arrival.arrived_at.minute}
                         if arrival.closed_at is not None:
                             event["closed_minute"] = 60 * arrival.closed_at.hour + arrival.closed_at.minute
-                        if indexes:
+                        if plan_unavailable:
+                            fact["actual_only"].append({"name":arrival.name,"position":arrival.position,**event})
+                        elif indexes:
                             fact["planned"].append({"shift_index":indexes[0],**event})
                         else:
                             fact["outside"].append({"name":arrival.name,"position":arrival.position,
                                                     **event})
     day["attendance"] = fact
     upstream = -1 if snap is None else len({row["employeeId"] for row in snap.rows})
-    projected = len(fact.get("planned", ())) + len(fact.get("outside", ()))
+    projected = len(fact.get("planned", ())) + len(fact.get("outside", ())) + len(fact.get("actual_only", ()))
     _note_coverage(restaurant_key, len(requested), len(authorized), upstream, projected)
     note_network_diagnostic({"unavailable":"fact_unavailable","empty":"fact_empty","ready":"fact_ready"}[fact["state"]])
     return payload

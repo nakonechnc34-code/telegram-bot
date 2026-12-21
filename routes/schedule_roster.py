@@ -90,7 +90,7 @@ def parse_attendance_date(raw, which):
     return target
 
 
-def _projection(restaurant, monday, today, rows, *, private_ids=(), fact_date=None):
+def _projection(restaurant, monday, today, rows, *, private_ids=(), fact_date=None, allow_no_plan=False):
     fact_date = today if fact_date is None else fact_date
     days = {}
     raw_today_matches = dict.fromkeys(private_ids, 0)
@@ -120,10 +120,10 @@ def _projection(restaurant, monday, today, rows, *, private_ids=(), fact_date=No
                       for day in (monday+timedelta(days=i) for i in range(7))]}
     if not private_ids:
         return result
-    # A missing/draft plan or an ambiguous/stale planned row cannot justify
-    # the outside-plan label, even if an official attendance is available.
+    # Never associate an ambiguous or stale planned row with an actual event.
+    # The network caller may elect to show facts alone for an unpublished day.
     indexes = {
-        uid: user_indexes if fact_date in days and raw_today_matches[uid] == len(user_indexes) <= 1 else None
+        uid: user_indexes if (fact_date in days or allow_no_plan) and raw_today_matches[uid] == len(user_indexes) <= 1 else None
         for uid, user_indexes in indexes_by_user.items()
     }
     return result, indexes
@@ -145,16 +145,16 @@ def pilot_week(account, session_key, key, who):
     return data, indexes, employee
 
 
-def network_week(account, session_key, key, user_ids, which="current", fact_date=None):
+def network_week(account, session_key, key, user_ids, which="current", fact_date=None, allow_no_plan=False):
     """Internal, scope-checked projection with private IDs kept out of response."""
     if (type(user_ids) is not tuple or not 1 <= len(user_ids) <= 100
             or any(type(uid) is not int or uid < 1 for uid in user_ids)
             or len(set(user_ids)) != len(user_ids)):
         return None
-    return _read_week(account, session_key, key, which, private_ids=user_ids, fact_date=fact_date)
+    return _read_week(account, session_key, key, which, private_ids=user_ids, fact_date=fact_date, allow_no_plan=allow_no_plan)
 
 
-def _read_week(account, session_key, key, which, *, private_ids=(), fact_date=None):
+def _read_week(account, session_key, key, which, *, private_ids=(), fact_date=None, allow_no_plan=False):
     if (not candidate(account) or not session_key or which not in _WEEK_OFFSETS
             or not isinstance(key,str) or not 1<=len(key)<=200):
         return None
@@ -220,7 +220,7 @@ def _read_week(account, session_key, key, which, *, private_ids=(), fact_date=No
                        ) worker ON TRUE
                        ORDER BY l.work_date,begin_at,worker.full_name,worker.role_title""",
                     (key,max(monday,start),monday+timedelta(days=6),key,key,cross_assignments_enabled()))
-        result = _projection(restaurant["name"],monday,today,cur.fetchall(), private_ids=private_ids, fact_date=fact_date)
+        result = _projection(restaurant["name"],monday,today,cur.fetchall(), private_ids=private_ids, fact_date=fact_date, allow_no_plan=allow_no_plan)
         if not private_ids:
             return result
         payload, indexes = result

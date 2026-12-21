@@ -328,7 +328,6 @@ def test_network_protected_gzip_base64_reuses_scope_and_rejects_bad_streams():
     ))
     assert result.state(NOW) == "empty"
     assert session.calls[1][1]["json"]["employeeIds"] == [uid(2)]
-undefined
 
 def test_network_loader_reports_only_safe_configuration_reasons():
     from utils.iiko_roster_network import load_network_point

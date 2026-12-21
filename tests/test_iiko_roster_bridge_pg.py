@@ -120,6 +120,16 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                         return data["days"][0] if expected == 200 else None
 
                 assert "attendance" not in await api(1)
+                assert not any(r.name == "routes.schedule_iiko_network" for r in caplog.records)
+                encoded_key = "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP_GZIP_B64"
+                monkeypatch.setenv(encoded_key, "synthetic-only")
+                assert "attendance" not in await api(1)
+                assert "attendance" not in await api(1)
+                assert not calls
+                assert [r.getMessage() for r in caplog.records
+                        if r.name == "routes.schedule_iiko_network"] == [
+                    "iiko_roster_diagnostic reason=network_disabled"]
+                monkeypatch.delenv(encoded_key)
                 monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED", "1")
                 await api(None, 401)
                 await api(2, 403)

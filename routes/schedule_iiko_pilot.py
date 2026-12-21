@@ -61,6 +61,9 @@ async def _snapshot_for(uid, cfg, now):
 async def annotate_current_week(account, session_key, restaurant_key, week):
     network = os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") == "1"
     if not network and os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED") != "1":
+        if "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP_GZIP_B64" in os.environ:
+            from routes.schedule_iiko_network import note_network_diagnostic
+            note_network_diagnostic("network_disabled")
         return week
     from routes.schedule_iiko_network import note_network_diagnostic
 

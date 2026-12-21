@@ -82,12 +82,28 @@ def _decode_b64(value, max_bytes):
     return decoded
 
 
-def _map_text(env):
-    # Reject ambiguous configuration even if one of the defined values is blank.
-    sources = [key for key in (_MAP, _MAP_B64, _MAP_GZIP_B64) if key in env]
-    if len(sources) != 1:
-        return None
-    source = sources[0]
+def _map_source(env):
+    formats = ((_MAP, "raw"), (_MAP_B64, "b64"), (_MAP_GZIP_B64, "gzip_b64"))
+    configured, blanks = [], []
+    for key, label in formats:
+        if key not in env:
+            continue
+        value = env[key]
+        if isinstance(value, str) and not value.strip():
+            blanks.append("map_blank_" + label)
+        else:
+            configured.append((key, label))
+    if len(configured) > 1:
+        return None, blanks, "map_conflict_" + "_".join(label for _, label in configured)
+    if not configured:
+        return None, blanks, "map_missing"
+    source, label = configured[0]
+    if not isinstance(env[source], str):
+        return None, blanks, "map_value_type_invalid_" + label
+    return source, blanks, None
+
+
+def _map_text(env, source):
     value = env[source]
     if source == _MAP:
         if not isinstance(value, str) or not 1 <= len(value) <= _MAX_MAP_BYTES:
@@ -119,12 +135,15 @@ def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = 
         return reject("network_disabled")
     if not _aware(now):
         return reject("clock_invalid")
-    sources = sum(key in env for key in (_MAP, _MAP_B64, _MAP_GZIP_B64))
-    if sources != 1:
-        return reject("map_missing" if sources == 0 else "map_ambiguous")
+    source, shadows, error = _map_source(env)
+    if diagnostic is not None:
+        for reason in shadows:
+            diagnostic(reason)
+    if error is not None:
+        return reject(error)
     reason = "map_encoding_invalid"
     try:
-        raw = _map_text(env)
+        raw = _map_text(env, source)
         if raw is None:
             return reject(reason)
         reason = "map_schema_invalid"

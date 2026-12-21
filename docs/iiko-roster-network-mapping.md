@@ -33,8 +33,9 @@ after the external read. No payroll, write, backfill, preload or network-wide sc
    mark the Base64 value **Это секрет**, and remove any other map key before saving
    the protected key. Base64 is transport encoding, not encryption. Generate the
    value privately from the verified JSON file; do not print it to the terminal
-   or paste it into chat. Only use Amvera’s protected field. If more than one map key is
-   defined, even with an empty value, the network mapping is rejected. Then put
+   or paste it into chat. Only use Amvera’s protected field. Empty or whitespace-only stubs are ignored for source selection only.
+   If more than one nonempty value is configured, the network mapping is rejected.
+   A malformed nonempty value is not trimmed and never triggers a fallback. Then put
    the dedicated application values in `WOKKER_IIKO_ROSTER_ATTENDANCE_APP_ID`,
    `WOKKER_IIKO_ROSTER_ATTENDANCE_CLIENT_SECRET`, `WOKKER_IIKO_ROSTER_ATTENDANCE_API_KEY`
    in protected server configuration. Reuse an organization API key only when

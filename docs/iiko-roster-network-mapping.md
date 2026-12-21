@@ -1,0 +1,67 @@
+# WOKKER Schedule: network attendance mapping (off by default)
+
+This draft widens the one-person pilot mechanically; it does not activate or
+populate the network. A request can read only the **selected** active restaurant
+the current supervisor is authorized to see. TU is territory-scoped. HR/РП and
+WOKKER superadmin are network-scoped even if a workplace or ordinary job title
+is recorded. Guests, standards and ordinary employees cannot use this route.
+The server rechecks current grants, active employees and today's published plan
+after the external read. No payroll, write, backfill, preload or network-wide scan.
+
+## Verify the map privately, then configure it
+
+1. iiko administrator: compare each active WOKKER restaurant's stable key to the
+   authorized iikoCloud **organizationId** from developer-authorized organization
+   metadata and the location in iikoChain. An OLAP building/department ID or a
+   name match does not establish this pairing. Exclude closed and office rows.
+2. HR confirms the WOKKER employee's stable ID and current restaurant assignment
+   against iiko's employee UUID in that organization. An independently verified
+   unique personnel number can support reconciliation; names alone cannot.
+   This revision fails closed if a WOKKER or iiko employee is repeated across
+   entries, since WOKKER's active restaurant assignment is single-valued.
+3. For each organization confirm the stable IDs of attendance types that really
+   represent presence, excluding break/absence. Preserve only those types in the
+   map. Separately verify an actual current open record if possible before
+   relying on the display; an empty valid response alone does not prove that
+   this tenant synchronizes open iikoChain attendance.
+4. Save the private mapping in `WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP` and
+   the dedicated application values in `WOKKER_IIKO_ROSTER_ATTENDANCE_APP_ID`,
+   `WOKKER_IIKO_ROSTER_ATTENDANCE_CLIENT_SECRET`, `WOKKER_IIKO_ROSTER_ATTENDANCE_API_KEY`
+   in protected server configuration. Reuse an organization API key only when
+   iiko explicitly authorized that key for the dedicated app and these data.
+   No implicit fallback to any Sales settings. Do not send secrets or staff
+   IDs in chat and do not commit a real map. Keep
+   `WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED` unset or `0` until approval.
+5. The map has a maximum 90-day validity window. Track real mapping changes and
+   refresh before it expires. For enablement, inspect approved scope and current
+   org permissions separately; no flags are written by this PR.
+
+Synthetic schema (all fields strict; numeric WOKKER user ID, string UUIDs):
+
+```json
+{
+  "version": 1,
+  "source": "iiko_cloud_attendance",
+  "valid_from": "2026-12-20",
+  "valid_until": "2026-12-31",
+  "restaurants": [
+    {
+      "restaurant_key": "example",
+      "organization_id": "00000000-0000-4000-8000-000000000001",
+      "attendance_type_ids": ["00000000-0000-4000-8000-000000000002"],
+      "employees": [
+        {"wokker_user_id": 41, "iiko_employee_id": "00000000-0000-4000-8000-000000000003"}
+      ]
+    }
+  ]
+}
+```
+
+Bounds: 50 restaurants, 100 employees per restaurant, 8 work types per restaurant,
+400 response rows per call. One selected point per cache key per five minutes,
+one upstream attempt per application process per 30 seconds; no retry or scheduled
+refresh. These are **per-process**, not cross-replica rate limits: keep a reviewed
+single-process routing path or add shared sequencing before a distributed rollout.
+The server filters unlinked or ineligible employees *before* requesting iiko and
+again before showing results. An unavailable or stale response never indicates
+nonattendance. A validated empty result is explicitly limited to matched employees.

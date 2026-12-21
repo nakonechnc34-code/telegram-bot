@@ -235,6 +235,17 @@ test('team roster distinguishes a fresh explicitly empty attendance pilot',async
   await expect(card.getByText(/Вне графика|Рита С\.|Пришёл в|не пришёл/i)).toHaveCount(0);
 });
 
+
+test('team roster scopes a verified empty network response to mapped people',async({page})=>{
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  await teamRosterFixture(page,true,{...rosterFixtureFact,state:'empty',mapped_only:true});
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const card=page.getByRole('dialog',{name:'Wokker Расписание',exact:true}).locator('.team-roster-card');
+  await expect(card.getByText('Отметок пока нет · По сопоставленным сотрудникам.',{exact:true})).toBeVisible();
+  await expect(card.getByText(/не пришёл|Проверка одного сотрудника/i)).toHaveCount(0);
+});
+
 for (const [label, change] of [
   ['stale',{as_of:'2026-12-25T08:55:00Z'}],
   ['wrong-restaurant',{restaurant_key:'beta'}],

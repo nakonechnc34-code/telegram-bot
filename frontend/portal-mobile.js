@@ -380,7 +380,8 @@ function rosterAttendance(data, day, restaurantKey, now) {
     .filter(part => part.type !== "literal").map(part => [part.type, part.value]));
   if ([local.year, local.month, local.day].join("-") !== day.date) return unavailable;
   if (fact.state === "empty")
-    return fact.pilot_only === true ? {state:"empty", expires} : unavailable;
+    return fact.pilot_only === true || fact.mapped_only === true
+      ? {state:"empty", expires, pilotOnly:fact.pilot_only === true} : unavailable;
   if (!Array.isArray(fact.planned) || fact.planned.length > day.shifts.length ||
       !Array.isArray(fact.outside) || fact.outside.length > 200) return unavailable;
   const latest = Number(local.hour) * 60 + Number(local.minute);
@@ -411,7 +412,7 @@ function teamScheduleDay(data, day, area, attendance) {
     panel.append(weekNode("p", "Данные о приходе пока недоступны.", "team-roster-fact-note"));
   if (attendance?.state === "empty") {
     const note = weekNode("p", "Отметок пока нет", "team-roster-fact-note");
-    note.append(weekNode("span", " · Проверка одного сотрудника."));
+    note.append(weekNode("span", attendance.pilotOnly ? " · Проверка одного сотрудника." : " · По сопоставленным сотрудникам."));
     panel.append(note);
   }
   if (!day.shifts?.length) {

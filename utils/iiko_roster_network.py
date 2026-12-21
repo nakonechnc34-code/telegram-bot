@@ -1,0 +1,192 @@
+"""Read one explicitly mapped restaurant through the optional iiko roster network reader."""
+import asyncio
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, time, timedelta, timezone
+import json
+import os
+
+from aiohttp import ClientError, ClientSession, ClientTimeout
+
+from utils.iiko_roster_arrivals import _uuid
+from utils.iiko_roster_pilot import (
+    PilotSnapshot, _ATTENDANCE_PATH, _MOSCOW, _SECRET, _TOKEN, _TOKEN_PATH,
+    _attendance_row, _aware, _json_post, _unique_pairs,
+)
+
+_MAP = "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP"
+_ENABLED = "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED"
+_PREFIX = "WOKKER_IIKO_ROSTER_ATTENDANCE_"
+_PAGE = 50
+_MAX_PAGES = 8
+_MAX_EMPLOYEES = 100
+_MAX_RESTAURANTS = 50
+_MAX_TYPES = 8
+_MAX_WINDOW = 90
+
+
+@dataclass(frozen=True)
+class NetworkPoint:
+    restaurant_key: str
+    organization_id: str
+    attendance_types: tuple[str, ...]
+    employees: tuple[tuple[int, str], ...] = field(repr=False)
+    date: date
+    app_id: str = field(repr=False)
+    client_secret: str = field(repr=False)
+    api_key: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class _ExpectedRow:
+    organization_id: str
+    employee_id: str
+    attendance_type_id: str
+    date: date
+
+
+def _identifier(value):
+    parsed = _uuid(value)
+    if parsed is None:
+        raise ValueError("Invalid mapping UUID")
+    return str(parsed)
+
+
+def _local_date(raw):
+    value = date.fromisoformat(raw)
+    if value.isoformat() != raw:
+        raise ValueError("Invalid mapping date")
+    return value
+
+
+def _key(value):
+    if (not isinstance(value, str) or not 1 <= len(value) <= 200 or value != value.strip()
+            or any(ord(char) < 32 or ord(char) == 127 or 0xd800 <= ord(char) <= 0xdfff for char in value)):
+        raise ValueError("Invalid restaurant key")
+    return value
+
+
+def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = None):
+    """No connection, no name matching; one explicit point of an approved map."""
+    env = os.environ if environ is None else environ
+    if env.get(_ENABLED) != "1" or not _aware(now):
+        return None
+    raw = env.get(_MAP, "")
+    if not isinstance(raw, str) or not 1 <= len(raw) <= 512 * 1024:
+        return None
+    try:
+        selected = _key(restaurant_key)
+        scope = json.loads(raw, object_pairs_hook=_unique_pairs)
+        if (type(scope) is not dict or set(scope) != {"version", "source", "valid_from", "valid_until", "restaurants"}
+                or type(scope["version"]) is not int or scope["version"] != 1
+                or scope["source"] != "iiko_cloud_attendance"):
+            return None
+        first, last = _local_date(scope["valid_from"]), _local_date(scope["valid_until"])
+        day = now.astimezone(_MOSCOW).date()
+        if not first <= day <= last or (last - first).days >= _MAX_WINDOW:
+            return None
+        restaurants = scope["restaurants"]
+        if type(restaurants) is not list or not 1 <= len(restaurants) <= _MAX_RESTAURANTS:
+            return None
+        sites, organizations, assigned, linked = set(), set(), set(), set()
+        found = None
+        for entry in restaurants:
+            if type(entry) is not dict or set(entry) != {
+                "restaurant_key", "organization_id", "attendance_type_ids", "employees"
+            }:
+                return None
+            site, organization = _key(entry["restaurant_key"]), _identifier(entry["organization_id"])
+            if site in sites or organization in organizations:
+                return None
+            sites.add(site)
+            organizations.add(organization)
+            types, employees = entry["attendance_type_ids"], entry["employees"]
+            if (type(types) is not list or not 1 <= len(types) <= _MAX_TYPES
+                    or type(employees) is not list or not 1 <= len(employees) <= _MAX_EMPLOYEES):
+                return None
+            work_types = tuple(_identifier(item) for item in types)
+            if len(set(work_types)) != len(work_types):
+                return None
+            local_employees = []
+            for worker in employees:
+                if type(worker) is not dict or set(worker) != {"wokker_user_id", "iiko_employee_id"}:
+                    return None
+                user_id, remote = worker["wokker_user_id"], _identifier(worker["iiko_employee_id"])
+                if type(user_id) is not int or user_id < 1 or user_id in assigned or remote in linked:
+                    return None
+                assigned.add(user_id)
+                linked.add(remote)
+                local_employees.append((user_id, remote))
+            if site == selected:
+                found = (site, organization, work_types, tuple(sorted(local_employees)), day)
+        secrets = tuple(env.get(_PREFIX + field_name) for field_name in ("APP_ID", "CLIENT_SECRET", "API_KEY"))
+        if found is None or not all(isinstance(value, str) and _SECRET.fullmatch(value) for value in secrets):
+            return None
+        return NetworkPoint(*found, *secrets)
+    except (TypeError, ValueError, RecursionError, OverflowError):
+        return None
+
+
+async def _read(session, point, clock):
+    auth = await _json_post(session, _TOKEN_PATH, {"appId":point.app_id,
+                            "clientSecret":point.client_secret,"apiKey":point.api_key})
+    access = auth.get("token")
+    if not isinstance(access, str) or not _TOKEN.fullmatch(access):
+        raise ValueError("Invalid iiko token")
+    start = datetime.combine(point.date, time.min, tzinfo=_MOSCOW)
+    end = datetime.combine(point.date, time(23, 59, 59), tzinfo=_MOSCOW)
+    allow = {employee for _, employee in point.employees}
+    rows, seen, expected = [], set(), None
+    for _ in range(_MAX_PAGES):
+        body = {"organizationId":point.organization_id,"employeeIds":sorted(allow),
+                "attendanceTypeIds":list(point.attendance_types),"startAt":start.isoformat(),
+                "endAt":end.isoformat(),"offset":len(rows),"limit":_PAGE}
+        reply = await _json_post(session, _ATTENDANCE_PATH, body, access)
+        observed = clock()
+        if not _aware(observed) or observed.astimezone(_MOSCOW).date() != point.date:
+            raise ValueError("Invalid observation day")
+        count, offset, items = reply.get("totalCount"), reply.get("offset"), reply.get("items")
+        if (type(count) is not int or not len(rows) <= count <= _PAGE * _MAX_PAGES
+                or type(offset) is not int or offset != len(rows)
+                or expected is not None and count != expected
+                or type(items) is not list or len(items) > _PAGE
+                or len(rows) + len(items) > count or len(rows) < count and not items):
+            raise ValueError("Incomplete iiko pagination")
+        expected = count
+        for item in items:
+            if type(item) is not dict:
+                raise ValueError("Invalid iiko row")
+            worker, kind = _identifier(item.get("employeeId")), _identifier(item.get("attendanceTypeId"))
+            if worker not in allow or kind not in point.attendance_types:
+                raise ValueError("Row outside configured scope")
+            row = _attendance_row(item, _ExpectedRow(point.organization_id, worker, kind, point.date), observed)
+            if row["id"] in seen:
+                raise ValueError("Duplicate iiko row")
+            seen.add(row["id"])
+            rows.append(row)
+        if len(rows) == count:
+            return PilotSnapshot(point.date, point.restaurant_key, observed, tuple(rows))
+    raise ValueError("Incomplete iiko pagination")
+
+
+async def read_network_attendance(
+    *, restaurant_key, authorized_user_ids, environ=None,
+    clock=lambda: datetime.now(timezone.utc), _session_factory=ClientSession,
+):
+    """Read only for the already authorized/active configured subset of this point."""
+    point = load_network_point(restaurant_key, clock(), environ)
+    if (point is None or not isinstance(authorized_user_ids, (list, tuple))
+            or not 1 <= len(authorized_user_ids) <= _MAX_EMPLOYEES
+            or any(type(uid) is not int for uid in authorized_user_ids)):
+        return None
+    requested = set(authorized_user_ids)
+    subset = tuple(item for item in point.employees if item[0] in requested)
+    if len(subset) != len(requested) or len(requested) != len(authorized_user_ids):
+        return None
+    bounded = replace(point, employees=subset)
+    try:
+        async with _session_factory(timeout=ClientTimeout(total=5, connect=3, sock_read=3),
+                                    trust_env=False, auto_decompress=False) as session:
+            return await asyncio.wait_for(_read(session, bounded, clock), timeout=12)
+    except (ClientError, TimeoutError, ValueError, RecursionError):
+        return None

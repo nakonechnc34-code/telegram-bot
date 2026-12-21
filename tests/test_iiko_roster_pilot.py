@@ -232,3 +232,44 @@ def test_network_rejects_foreign_rows_and_accepts_fresh_valid_empty():
     assert request(page([attendance(employeeId=uid(4))])) is None
     assert request(page([attendance(organizationId=uid(5))])) is None
     assert request(page()).state(NOW) == "empty"
+
+
+def test_network_protected_base64_env_matches_plain_and_rejects_bad_config():
+    import base64
+
+    from utils.iiko_roster_network import load_network_point, read_network_attendance
+
+    plain_key = "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP"
+    safe_key = plain_key + "_B64"
+    plain = _network_env()
+    # UTF-8 round trip; ASCII JSON for this case would miss a decoding regression.
+    mapping = json.loads(plain[plain_key])
+    mapping["restaurants"][0]["restaurant_key"] = "альфа"
+    plain[plain_key] = json.dumps(mapping, ensure_ascii=False)
+    safe = plain.copy()
+    raw = safe.pop(plain_key).encode("utf-8")
+    safe[safe_key] = base64.b64encode(raw).decode("ascii")
+    assert load_network_point("альфа", NOW, safe) == load_network_point("альфа", NOW, plain)
+    assert load_network_point("альфа", NOW, safe) is not None
+    assert load_network_point("beta", NOW, safe) == load_network_point("beta", NOW, plain)
+    assert load_network_point("other", NOW, safe) is None
+    for bad_value in ("", "!!!!", "Zg", "Zh==", safe[safe_key]+chr(10),
+                      base64.b64encode(bytes((255,))).decode("ascii"),
+                      base64.b64encode(b"1" * (512 * 1024 + 1)).decode("ascii"),
+                      base64.b64encode(b'{"version":1,"version":1}').decode("ascii")):
+        assert load_network_point("альфа", NOW, safe | {safe_key:bad_value}) is None
+    for ambiguous in (plain | safe, safe | {plain_key:""}, plain | {safe_key:""}):
+        session = FakeSession()
+        result = asyncio.run(read_network_attendance(
+            restaurant_key="альфа", authorized_user_ids=(41,), environ=ambiguous,
+            clock=lambda: NOW, _session_factory=session,
+        ))
+        assert result is None and not session.calls and not session.config
+    assert load_network_point("альфа", NOW, safe | {"WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED":"0"}) is None
+    session = FakeSession(auth(), page([]))
+    result = asyncio.run(read_network_attendance(
+        restaurant_key="альфа", authorized_user_ids=(41,), environ=safe,
+        clock=lambda: NOW, _session_factory=session,
+    ))
+    assert result.state(NOW) == "empty"
+    assert session.calls[1][1]["json"]["employeeIds"] == [uid(2)]

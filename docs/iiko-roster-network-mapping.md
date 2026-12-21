@@ -24,7 +24,14 @@ after the external read. No payroll, write, backfill, preload or network-wide sc
    map. Separately verify an actual current open record if possible before
    relying on the display; an empty valid response alone does not prove that
    this tenant synchronizes open iikoChain attendance.
-4. Save the private mapping in `WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP` and
+4. Save the private mapping in exactly one of `WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP`
+   (legacy JSON) or `WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP_B64` (standard,
+   canonical Base64 of UTF-8 JSON, no line breaks). For Amvera use stage «Запуск»,
+   mark the Base64 value **Это секрет**, and remove the legacy key before saving
+   the protected key. Base64 is transport encoding, not encryption. Generate the
+   value privately from the verified JSON file; do not print it to the terminal
+   or paste it into chat. Only use Amvera’s protected field. If both keys are
+   defined, even with one empty value, the network mapping is rejected. Then put
    the dedicated application values in `WOKKER_IIKO_ROSTER_ATTENDANCE_APP_ID`,
    `WOKKER_IIKO_ROSTER_ATTENDANCE_CLIENT_SECRET`, `WOKKER_IIKO_ROSTER_ATTENDANCE_API_KEY`
    in protected server configuration. Reuse an organization API key only when

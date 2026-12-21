@@ -64,7 +64,6 @@ def database(monkeypatch):
             """)
             cur.execute("""
                 ALTER TABLE users ADD COLUMN full_name text NOT NULL DEFAULT 'Synthetic';
-                ALTER TABLE users ADD COLUMN office_employee boolean NOT NULL DEFAULT FALSE;
                 ALTER TABLE restaurants ADD COLUMN sort integer NOT NULL DEFAULT 0;
                 ALTER TABLE restaurants ADD COLUMN hours text;
                 ALTER TABLE positions ADD COLUMN sort integer NOT NULL DEFAULT 0;
@@ -794,6 +793,7 @@ def _run_cross_fixture(database, monkeypatch):
         cur.execute("""UPDATE restaurants SET territory_manager_id=1,
                        hours='Пн–Вс: 10:00–22:00' WHERE key='b';
                        ALTER TABLE users ADD COLUMN login text;
+                       ALTER TABLE users ADD COLUMN office_employee boolean NOT NULL DEFAULT FALSE;
                        UPDATE users SET login='synthetic-'||user_id;
                        CREATE TABLE web_sessions(user_id bigint,token text,last_used_at timestamptz);
                        INSERT INTO web_sessions VALUES (1,'tu-test',NOW()),(5,'worker-test',NOW());
@@ -858,3 +858,37 @@ def test_cross_assignment_serializes_two_restaurants_on_first_write(database,mon
         a,b = pool.submit(write,"a"),pool.submit(write,"b")
         assert sorted([a.result(timeout=25),b.result(timeout=25)]) == [1,409]
     assert query(database,"SELECT count(*) FROM schedule_days") == [(1,)]
+
+
+def test_outside_territory_assignment_stays_protected_for_destination_tu(database,monkeypatch):
+    from utils import schedule_workspace
+    today, day = _run_cross_fixture(database,monkeypatch)
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE restaurants SET territory_manager_id=2 WHERE key='b'")
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(2,"b",day,0,[shift(5,2,start=570,end=1350)])
+    revision = store.save_day(3,"b",day,0,[shift(5,2,start=570,end=1350)])["revision"]
+    editor = schedule_workspace.week(2,"b",day,today=today)
+    assert editor["days"][0]["shifts"] == [] and editor["days"][0]["has_transfers"]
+    assert {u["user_id"] for u in editor["assignment_staff"]} == {6,12}
+    with pytest.raises(store.ScheduleConflict):
+        store.save_day(2,"b",day,revision,[shift(6,start=570,end=1350)])
+    update = store.save_day(2,"b",day,revision,[shift(6,start=570,end=1350)],[])
+    assert update["shifts"] == [shift(6,start=570,end=1350)]
+    assert store.publish_day(2,"b",day,update["revision"])["published"]
+    row = query(database,"SELECT shifts FROM schedule_day_publications WHERE restaurant_key='b'")
+    assert row[0][0] == [
+        {**shift(5,2,start=570,end=1350),"assignment_home":"a"},
+        shift(6,start=570,end=1350),
+    ]
+
+
+def test_cross_assignment_cannot_overlap_a_still_published_shift(database,monkeypatch):
+    _, day = _run_cross_fixture(database,monkeypatch)
+    assert store.save_day(1,"a",day,0,[shift()])["revision"] == 1
+    assert store.publish_day(1,"a",day,1)["published"]
+    assert store.save_day(1,"a",day,1,[])["revision"] == 2
+    with pytest.raises(store.ScheduleConflict,match="пересекающаяся"):
+        store.save_day(1,"b",day,0,[shift()])
+    assert store.publish_day(1,"a",day,2)["published"]
+    assert store.save_day(1,"b",day,0,[shift()])["revision"] == 1

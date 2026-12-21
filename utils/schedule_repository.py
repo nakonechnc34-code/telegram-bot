@@ -152,12 +152,12 @@ def assignment_visible(shift, staff, role_ids):
             and shift.get("assignment_home") == employee["home_key"])
 
 
-def _authorize_assignments(cur, actor_id, key, shifts, *, existing=False):
+def _authorize_assignments(cur, actor_id, key, shifts, *, existing=False, publishing=False):
     if not shifts:
         return shifts
     cur.execute("SELECT user_id,position,is_admin,is_super_admin,is_fired FROM users WHERE user_id=%s", (actor_id,))
     network = schedule_network_scope(cur.fetchone())
-    staff = assignment_staff(cur, actor_id, network, employee_ids=sorted({s["employee_id"] for s in shifts}), lock=True)
+    staff = assignment_staff(cur, actor_id, network or publishing, employee_ids=sorted({s["employee_id"] for s in shifts}), lock=True)
     roles = assignment_roles(cur, {s["role_id"] for s in shifts}, lock=True)
     for s in shifts:
         employee = staff.get(s["employee_id"])
@@ -286,10 +286,22 @@ def save_day(actor_id, key, day, expected_revision, shifts, visible_before=None)
             if cur.fetchone():
                 raise ScheduleConflict("Изменение дня недоступно. Обратитесь к администратору.")
             moved = transferred_assignments(cur,key,old["shifts"])
+            explicit = [s for s in old["shifts"] if "assignment_home" in s] if cross else []
+            ids = sorted({s["employee_id"] for s in explicit})
+            if ids:
+                cur.execute("SELECT user_id,position,is_admin,is_super_admin,is_fired FROM users WHERE user_id=%s", (actor_id,))
+                network = schedule_network_scope(cur.fetchone())
+                current_scope = assignment_staff(cur,actor_id,network,employee_ids=ids,lock=True)
+                protected_staff = assignment_staff(cur,actor_id,True,employee_ids=ids,lock=True)
+                protected_roles = assignment_roles(cur,{s["role_id"] for s in explicit},lock=True)
             visible = []
             for shift in old["shifts"]:
-                target = preserved if "assignment_home" not in shift and (shift["employee_id"],shift["role_id"]) in moved else visible
-                target.append(shift)
+                if "assignment_home" in shift:
+                    keep = bool(ids and shift["employee_id"] not in current_scope
+                                and assignment_visible(shift,protected_staff,protected_roles))
+                else:
+                    keep = (shift["employee_id"],shift["role_id"]) in moved
+                (preserved if keep else visible).append(shift)
             # Transfers do not bump schedule revision. Reject stale or legacy partial drafts,
             # including the case where a previously hidden employee returned before save.
             if preserved or visible_before is not None:
@@ -359,7 +371,7 @@ def publish_day(actor_id, key, day, expected_revision):
         if not draft["current_day"]:
             raise ScheduleConflict("Нельзя публиковать прошедший день.")
         if cross_assignments_enabled():
-            _authorize_assignments(cur,actor_id,key,draft["shifts"],existing=True)
+            _authorize_assignments(cur,actor_id,key,draft["shifts"],existing=True,publishing=True)
             _check_other_points(cur,key,day,draft["shifts"])
         else:
             if any("assignment_home" in shift for shift in draft["shifts"]):

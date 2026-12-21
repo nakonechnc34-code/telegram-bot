@@ -1,0 +1,56 @@
+# Identity reconciliation: narrow preparatory Admin reads
+
+The existing full list exposes names, login, phone and birth date. This is a
+separate **OFF** preparation API on the authorized same-origin **desktop Admin**,
+not a new admin UI and not a production action. `WOKKER_IIKO_IDENTITY_REVIEW_ENABLED`
+must remain unset or `0` until an explicit reviewed release. Then the existing
+portal grant only allows HR administrators and superadmins, not project, TU,
+ordinary, guest or mobile sessions. Session and restaurant scope are checked
+on the narrow read; nothing updates the session, records or account state.
+
+- `POST /api/admin/iiko-identity-review/export`, header `X-Wokker-Portal: admin`,
+  same-origin desktop portal cookie and JSON `{"restaurants":["approved-key"]}`.
+  Up to 50 explicitly selected active restaurants and 5,000 employees.
+  The response is `{"items":[{"wokker_user_id":"41","restaurant_key":"example","personnel_number":"007"}]}`.
+  Office, closed, departed, standards and guest accounts are excluded.
+- `POST /api/admin/iiko-identity-review/preview`, same authorized session.
+  JSON `locations` contains `restaurant_key,organization_id,attendance_type_ids`;
+  JSON `employees` contains `organization_id,iiko_employee_id,personnel_number,is_fired`
+  (boolean or null when not confirmed). Returns counts only and
+  `onboarding_verified:false`. No row IDs, person details, global anchor lookup,
+  network calls to iiko, writes, invitations or account creation.
+  Client-controlled metadata is not authority to mark any account missing.
+
+The official [iiko employee list](https://api.iiko.help/docs/guides/employee-lifecycle/#шаг-4-найти-сотрудника)
+uses `id` (employee UUID), `mainOrganizationId`, `code` and `isFired`.
+Use a separately authorized local export for approved venues, retain only the
+four required fields, and don't paste credentials or raw payloads into chat.
+Use a previously reviewed organization/working-type mapping. Never use OLAP IDs
+or names as keys. Keep the matching data and map in a private local folder.
+
+## Windows local preparation
+
+Save the narrow WOKKER JSON and convert without opening it in Excel:
+
+```powershell
+$items = (Get-Content .\wokker-export.json -Raw -Encoding UTF8 | ConvertFrom-Json).items
+$items | Select-Object wokker_user_id,restaurant_key,personnel_number |
+  Export-Csv .\wokker-employees.csv -Encoding UTF8 -NoTypeInformation
+```
+
+Local iiko CSV columns: `organization_id,iiko_employee_id,personnel_number,is_fired`
+(lowercase true/false, or blank for unavailable). Local point CSV columns:
+`restaurant_key,organization_id,attendance_type_ids` (UUIDs separated by `;`).
+Store personnel numbers as text and never strip leading zeros.
+
+```powershell
+py -3 .\wokker_iiko_map.py --wokker .\wokker-employees.csv --iiko .\iiko-employees.csv --restaurants .\restaurants.csv --valid-from 2026-12-21 --valid-until 2027-01-19 --out .\attendance-map.private.json
+```
+
+Use the reviewed date window, not the sample dates. Output contains stable IDs
+but no personnel numbers or names; share only in protected configuration after
+review. Console output is counts. The optional offline `--anchors` CSV is
+`personnel_number,anchor_status`, prepared by a privileged owner after complete
+exact lookup including inactive and other-site users. Never mark absent just
+because the selected roster doesn't contain the number. That input changes
+review counts only; neither this tool nor web preview creates an account.

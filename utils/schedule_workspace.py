@@ -74,7 +74,7 @@ def _forecast(cur, key, days, today):
     return result
 
 
-def week(actor_id, key, monday, *, today=None):
+def week(actor_id, key, monday, include_assignment_options=True, *, today=None):
     _week_date(monday)
     today = today or datetime.now(ZoneInfo("Europe/Moscow")).date()
     dates = [monday+timedelta(days=i) for i in range(7)]
@@ -105,6 +105,13 @@ def week(actor_id, key, monday, *, today=None):
                        ORDER BY u.full_name,u.user_id,p.id""",(key,))
         employees = [dict(r) for r in cur.fetchall()]
         allowed = {(r["user_id"],r["role_id"]) for r in employees}
+        cross = store.cross_assignments_enabled()
+        staff = store.assignment_staff(cur,actor_id,privileged) if cross else {}
+        assignment_role_ids = {r["id"] for r in roles if store._title(r["name"]) not in store._EXCLUDED_SHIFT_TITLES}
+        def visible_shift(s):
+            if "assignment_home" in s:
+                return store.assignment_visible(s,staff,assignment_role_ids)
+            return (s["employee_id"],s["role_id"]) in allowed
         cur.execute("""SELECT work_date,revision,shifts FROM schedule_days
                        WHERE restaurant_key=%s AND work_date BETWEEN %s AND %s""",(key,dates[0],dates[-1]))
         stored = {r["work_date"]:r for r in cur.fetchall()}
@@ -113,19 +120,26 @@ def week(actor_id, key, monday, *, today=None):
         plans = {r["plan_date"]:r["amount"] for r in cur.fetchall()}
         forecast = _forecast(cur,key,dates,today)
         hidden = [s for row in stored.values() for s in row["shifts"]
-                  if (s["employee_id"],s["role_id"]) not in allowed]
+                  if not visible_shift(s) and "assignment_home" not in s]
         moved = store.transferred_assignments(cur,key,hidden)
+        protected = store.assignment_staff(cur,actor_id,True,employee_ids=sorted({
+            s["employee_id"] for row in stored.values() for s in row["shifts"]
+            if "assignment_home" in s and s["employee_id"] not in staff
+        })) if cross else {}
         output, calculation, warnings = [], [], []
         for day in dates:
             row = stored.get(day)
             raw = row["shifts"] if row else []
-            visible = [s for s in raw if (s["employee_id"],s["role_id"]) in allowed]
+            visible = [s for s in raw if visible_shift(s)]
             unavailable = len(visible)!=len(raw)
+            out_of_scope = any(store.assignment_visible(s,protected,assignment_role_ids) for s in raw
+                               if "assignment_home" in s)
             transfers_only = unavailable and all(
-                (s["employee_id"],s["role_id"]) in allowed or (s["employee_id"],s["role_id"]) in moved
+                visible_shift(s) or (store.assignment_visible(s,protected,assignment_role_ids) if "assignment_home" in s
+                                     else (s["employee_id"],s["role_id"]) in moved)
                 for s in raw)
             if unavailable:
-                code = "transferred_schedule_data" if transfers_only else "unavailable_schedule_data"
+                code = ("protected_schedule_data" if out_of_scope else "transferred_schedule_data") if transfers_only else "unavailable_schedule_data"
                 warnings.append({"code":code,"date":day.isoformat()})
             period, calculation_period, hours_source, hours_conflict = reviewed_hours(
                 rest["directory_hours"], hours.get(day.weekday()), raw, allow_directory=day >= today, weekday=day.weekday())
@@ -141,7 +155,7 @@ def week(actor_id, key, monday, *, today=None):
                 warnings.append({"code":"incomplete_sales_history","date":day.isoformat()})
             bounds = shift_bounds(period, hours_source)
             output.append({"date":day,"revision":row["revision"] if row else 0,
-                           "shifts":visible,"can_edit":rest["active"] and hours_source != "directory_closed" and not hours_conflict and (not unavailable or transfers_only),
+                           "shifts":[{k:v for k,v in s.items() if k != "assignment_home"} for s in visible],"can_edit":rest["active"] and hours_source != "directory_closed" and not hours_conflict and (not unavailable or transfers_only),
                            "hours_conflict":hours_conflict,
                            "has_transfers":transfers_only,
                            "open":period[0] if period else None,"close":period[1] if period else None,
@@ -169,7 +183,8 @@ def week(actor_id, key, monday, *, today=None):
         return {"restaurant":{"key":rest["key"],"name":rest["name"]},"monday":monday,
                 "can_edit":rest["active"],"employees":employees,"roles":roles,
                 "fot_percent":settings["fot_percent"] if settings else None,
-                "days":output,"summary":summary,"warnings":warnings}
+                "days":output,"summary":summary,"warnings":warnings,
+                **({"assignment_staff":list(staff.values()), "assignment_role_ids":sorted(assignment_role_ids)} if cross and rest["active"] and include_assignment_options else {})}
 
 
 def overview(actor_id,monday, *, today=None):
@@ -208,6 +223,13 @@ def overview(actor_id,monday, *, today=None):
                          AND NOT COALESCE(p.is_archived,FALSE) AND lower(btrim(p.name)) <> 'тайный гость'
                          AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)""",(keys,))
         allowed = {(r["restaurant_key"],r["user_id"],r["role_id"]) for r in cur.fetchall()}
+        cross = store.cross_assignments_enabled()
+        staff = store.assignment_staff(cur,actor_id,privileged) if cross else {}
+        assignment_role_ids = store.assignment_roles(cur,rates) if cross else set()
+        def visible_at(key, s):
+            if "assignment_home" in s:
+                return store.assignment_visible(s,staff,assignment_role_ids)
+            return (key,s["employee_id"],s["role_id"]) in allowed
         cur.execute("""SELECT restaurant_key,work_date,revision,shifts FROM schedule_days
                        WHERE restaurant_key=ANY(%s::text[]) AND work_date BETWEEN %s AND %s""",(keys,dates[0],dates[-1]))
         stored = {(r["restaurant_key"],r["work_date"]):r for r in cur.fetchall()}
@@ -225,7 +247,7 @@ def overview(actor_id,monday, *, today=None):
                     rest["directory_hours"], hours.get((key,day.weekday())), shifts, allow_directory=day >= today, weekday=day.weekday())
                 if hours_conflict:
                     warnings.append({"code":"directory_hours_conflict","date":day.isoformat()})
-                visible = all((key,s["employee_id"],s["role_id"]) in allowed for s in shifts)
+                visible = all(visible_at(key,s) for s in shifts)
                 if not period and hours_source != "directory_closed":
                     warnings.append({"code":"missing_working_hours","date":day.isoformat()})
                 if not visible:

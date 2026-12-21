@@ -6,6 +6,7 @@ No writes to attendance, employee records, or Sales.
 
 from utils.wokker_notification_contract import Event, Kind, event_enabled, enqueue_if_enabled, restaurant_ref
 from datetime import date, timedelta
+import os
 from psycopg2.extras import RealDictCursor, Json
 from db import get_conn
 from utils.schedule_calculations import minute
@@ -95,6 +96,117 @@ def _validate_shifts(shifts, opening, closing):
     return sorted(result, key=lambda x: (x["employee_id"], x["start"], x["end"], x["role_id"]))
 
 
+_EXCLUDED_SHIFT_TITLES = {"", "тайный гость", "специалист по стандартам"}
+
+
+def _title(value):
+    return " ".join((value or "").casefold().split())
+
+
+def cross_assignments_enabled():
+    return os.getenv("WOKKER_SCHEDULE_CROSS_ASSIGNMENTS_ENABLED") == "1"
+
+
+def assignment_staff(cur, actor_id, network, *, employee_ids=None, lock=False):
+    """Eligible active staff in the actor's current source scope, never returned to employees."""
+    if employee_ids == []:
+        return {}
+    suffix = " FOR SHARE OF u,r,p" if lock else ""
+    cur.execute(f"""SELECT u.user_id,u.full_name,u.restaurant_key AS home_key,r.name AS home_name,
+                           p.id AS role_id,p.name AS role_name
+                    FROM users u JOIN restaurants r ON r.key=u.restaurant_key
+                    JOIN positions p ON lower(btrim(p.name))=lower(btrim(u.position))
+                    WHERE {ACTIVE_RESTAURANT}
+                      AND (%s OR r.territory_manager_id=%s)
+                      AND (%s::bigint[] IS NULL OR u.user_id=ANY(%s::bigint[]))
+                      AND NOT COALESCE(u.is_fired,FALSE)
+                      AND NOT COALESCE(u.office_employee,FALSE)
+                      AND NOT COALESCE(u.is_super_admin,FALSE)
+                      AND NOT COALESCE(p.is_archived,FALSE)
+                      AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+                    ORDER BY u.user_id,p.id""" + suffix, (network,actor_id,employee_ids,employee_ids))
+    staff, duplicate = {}, set()
+    for row in cur.fetchall():
+        if _title(row["role_name"]) in _EXCLUDED_SHIFT_TITLES or not row["full_name"]:
+            continue
+        uid = row["user_id"]
+        if uid in staff:
+            duplicate.add(uid)
+        staff[uid] = dict(row)
+    for uid in duplicate:
+        staff.pop(uid,None)
+    return staff
+
+
+def assignment_roles(cur, role_ids, *, lock=False):
+    suffix = " FOR SHARE" if lock else ""
+    cur.execute("""SELECT id,name FROM positions
+                   WHERE id=ANY(%s::integer[]) AND NOT COALESCE(is_archived,FALSE)
+                   ORDER BY id""" + suffix, (sorted(role_ids),))
+    return {r["id"] for r in cur.fetchall() if _title(r["name"]) not in _EXCLUDED_SHIFT_TITLES}
+
+
+def assignment_visible(shift, staff, role_ids):
+    employee = staff.get(shift["employee_id"])
+    return (employee is not None and shift["role_id"] in role_ids
+            and shift.get("assignment_home") == employee["home_key"])
+
+
+def _authorize_assignments(cur, actor_id, key, shifts, *, existing=False, publishing=False):
+    if not shifts:
+        return shifts
+    cur.execute("SELECT user_id,position,is_admin,is_super_admin,is_fired FROM users WHERE user_id=%s", (actor_id,))
+    network = schedule_network_scope(cur.fetchone())
+    staff = assignment_staff(cur, actor_id, network or publishing, employee_ids=sorted({s["employee_id"] for s in shifts}), lock=True)
+    roles = assignment_roles(cur, {s["role_id"] for s in shifts}, lock=True)
+    for s in shifts:
+        employee = staff.get(s["employee_id"])
+        if not employee or s["role_id"] not in roles:
+            raise ScheduleInvalid("Сотрудник или должность недоступны для ресторана")
+        different = employee["home_key"] != key or employee["role_id"] != s["role_id"]
+        if existing:
+            if "assignment_home" in s:
+                if not assignment_visible(s,staff,roles):
+                    raise ScheduleInvalid("Изменилась основная карточка сотрудника")
+            elif different:
+                raise ScheduleInvalid("Сотрудник или должность недоступны для ресторана")
+        elif different:
+            # The editor never supplies trusted provenance. The server verifies
+            # both scopes and writes the employee's actual home from locked rows.
+            s["assignment_home"] = employee["home_key"]
+    return shifts
+
+
+def _check_other_points(cur, key, day, shifts):
+    ranges = {}
+    for shift in shifts:
+        ranges.setdefault(shift["employee_id"], []).append((shift["start"],shift["end"]))
+    if not ranges:
+        return
+    cur.execute("""SELECT shifts FROM schedule_days WHERE work_date=%s AND restaurant_key<>%s
+                   UNION ALL
+                   SELECT shifts FROM (
+                       SELECT DISTINCT ON (restaurant_key) shifts,restaurant_key
+                       FROM schedule_day_publications
+                       WHERE work_date=%s AND restaurant_key<>%s
+                       ORDER BY restaurant_key,revision DESC
+                   ) AS current_publications""", (day,key,day,key))
+    for row in cur.fetchall():
+        for other in row["shifts"]:
+            if any(start < other["end"] and other["start"] < end
+                   for start,end in ranges.get(other["employee_id"], ())):
+                # Do not reveal the other restaurant or shift to a manager
+                # outside its scope.
+                raise ScheduleConflict("У сотрудника уже есть пересекающаяся смена в другом ресторане.")
+
+
+def _lock_day(cur, key, day):
+    # Date-wide fence before any point/day-specific locks; covers first inserts
+    # at different restaurants and both draft and publication mutations.
+    cur.execute("SELECT pg_advisory_xact_lock(hashtext('wokker-schedule-network'), %s)", (day.toordinal(),))
+    cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s), %s)", ("wokker-schedule:"+key, day.toordinal()))
+
+
 def _validate_directory(cur, key, shifts):
     if not shifts:
         return
@@ -156,9 +268,8 @@ def save_day(actor_id, key, day, expected_revision, shifts, visible_before=None)
         raise ScheduleInvalid("Некорректная версия расписания")
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         rest = _access(cur, actor_id, key, write=True)
-        # Serialize first inserts as well as updates; no shared lock upgrade.
-        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s), %s)",
-                    ("wokker-schedule:"+key, day.toordinal()))
+        cross = cross_assignments_enabled()
+        _lock_day(cur, key, day)
         cur.execute("""SELECT revision,shifts FROM schedule_days
                        WHERE restaurant_key=%s AND work_date=%s FOR UPDATE""", (key,day))
         old = cur.fetchone()
@@ -175,10 +286,22 @@ def save_day(actor_id, key, day, expected_revision, shifts, visible_before=None)
             if cur.fetchone():
                 raise ScheduleConflict("Изменение дня недоступно. Обратитесь к администратору.")
             moved = transferred_assignments(cur,key,old["shifts"])
+            explicit = [s for s in old["shifts"] if "assignment_home" in s] if cross else []
+            ids = sorted({s["employee_id"] for s in explicit})
+            if ids:
+                cur.execute("SELECT user_id,position,is_admin,is_super_admin,is_fired FROM users WHERE user_id=%s", (actor_id,))
+                network = schedule_network_scope(cur.fetchone())
+                current_scope = assignment_staff(cur,actor_id,network,employee_ids=ids,lock=True)
+                protected_staff = assignment_staff(cur,actor_id,True,employee_ids=ids,lock=True)
+                protected_roles = assignment_roles(cur,{s["role_id"] for s in explicit},lock=True)
             visible = []
             for shift in old["shifts"]:
-                target = preserved if (shift["employee_id"],shift["role_id"]) in moved else visible
-                target.append(shift)
+                if "assignment_home" in shift:
+                    keep = bool(ids and shift["employee_id"] not in current_scope
+                                and assignment_visible(shift,protected_staff,protected_roles))
+                else:
+                    keep = (shift["employee_id"],shift["role_id"]) in moved
+                (preserved if keep else visible).append(shift)
             # Transfers do not bump schedule revision. Reject stale or legacy partial drafts,
             # including the case where a previously hidden employee returned before save.
             if preserved or visible_before is not None:
@@ -187,7 +310,10 @@ def save_day(actor_id, key, day, expected_revision, shifts, visible_before=None)
                         or visible_before != [s["employee_id"] for s in visible]):
                     raise ScheduleConflict("Состав команды изменился. Обновите день.")
             try:
-                _validate_directory(cur,key,visible)
+                if cross:
+                    _authorize_assignments(cur,actor_id,key,visible,existing=True)
+                else:
+                    _validate_directory(cur,key,visible)
             except ScheduleInvalid as exc:
                 raise ScheduleConflict("Изменение дня недоступно. Обратитесь к администратору.") from exc
 
@@ -202,12 +328,18 @@ def save_day(actor_id, key, day, expected_revision, shifts, visible_before=None)
         if not period:
             raise ScheduleInvalid("Сначала настройте режим работы ресторана")
         normalized = _validate_shifts(shifts, *shift_bounds(period, hours_source))
-        _validate_directory(cur,key,normalized)
+        if cross:
+            _authorize_assignments(cur,actor_id,key,normalized)
+            _check_other_points(cur,key,day,normalized)
+        else:
+            _validate_directory(cur,key,normalized)
         # Hidden rows never come from the client and never appear in the response.
         combined = sorted(normalized + preserved,
                           key=lambda s: (s["employee_id"],s["start"],s["end"],s["role_id"]))
         if len(combined)>250:
             raise ScheduleInvalid("Некорректный список смен")
+        if cross:
+            _validate_shifts(combined, 0, 1440)
         if old and old["shifts"] == combined:
             return {"revision": revision, "shifts": normalized}
         revision += 1
@@ -229,8 +361,7 @@ def publish_day(actor_id, key, day, expected_revision):
         raise ScheduleInvalid("Некорректная версия расписания")
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         _access(cur, actor_id, key, write=True)
-        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s), %s)",
-                    ("wokker-schedule:"+key, day.toordinal()))
+        _lock_day(cur, key, day)
         cur.execute("""SELECT revision,shifts,
                               work_date >= (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Moscow')::date AS current_day
                        FROM schedule_days WHERE restaurant_key=%s AND work_date=%s FOR UPDATE""", (key,day))
@@ -239,7 +370,13 @@ def publish_day(actor_id, key, day, expected_revision):
             raise ScheduleConflict("Расписание изменилось. Обновите день.")
         if not draft["current_day"]:
             raise ScheduleConflict("Нельзя публиковать прошедший день.")
-        _validate_directory(cur, key, draft["shifts"])
+        if cross_assignments_enabled():
+            _authorize_assignments(cur,actor_id,key,draft["shifts"],existing=True,publishing=True)
+            _check_other_points(cur,key,day,draft["shifts"])
+        else:
+            if any("assignment_home" in shift for shift in draft["shifts"]):
+                raise ScheduleConflict("Временные назначения выключены.")
+            _validate_directory(cur, key, draft["shifts"])
         cur.execute("""INSERT INTO schedule_day_publications
                           (restaurant_key,work_date,revision,shifts,published_by)
                        VALUES (%s,%s,%s,%s,%s)

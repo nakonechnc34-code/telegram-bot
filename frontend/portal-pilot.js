@@ -177,9 +177,12 @@ function showDeskWeek() {
       const list = part("ul", "");
       for (const day of data.days) {
         const row = part("li", "");
-        row.append(part("span", date.format(new Date(day.date + "T12:00:00Z"))),
-          part("strong", day.shifts === null ? "Не опубликовано" : day.shifts.length ?
-            day.shifts.map(([a,b]) => time(a) + "–" + time(b)).join(", ") : "Нет смены"));
+        const entries = (day.shifts||[]).map(([start,end]) => ({start,end})).concat(day.assignments||[]);
+        entries.sort((a,b) => a.start-b.start);
+        const label = entries.length ? entries.map(({start,end,restaurant,position}) =>
+            [time(start)+"–"+time(end),restaurant,position].filter(Boolean).join(" · ")).join(", ") :
+            day.shifts === null ? "Не опубликовано" : "Нет смены";
+        row.append(part("span", date.format(new Date(day.date + "T12:00:00Z"))), part("strong",label));
         list.append(row);
       }
       area.replaceChildren(part("p", data.restaurant + " · Время московское"), list);

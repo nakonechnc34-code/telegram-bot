@@ -239,3 +239,50 @@ test("ordinary desktop staff see only their own published week, not the planning
  await schedule.getByRole("button",{name:"Закрыть"}).click();
  await expect(schedule).toHaveCount(0);
 });
+
+
+test('реальные API и PostgreSQL: смена с подготовкой и закрытием по часам ресторана',async({page})=>{
+ await login(page,'sch02');
+ await expect(page.locator('.restaurant-select')).toHaveCount(1);
+ await expect(page.locator('.restaurant-select')).toContainText('Тест А2');
+ const oldMonday=await page.locator('#period').inputValue();
+ await page.locator('#next').click();
+ await expect(page.locator('#period')).not.toHaveValue(oldMonday);
+ await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
+ await page.locator('.day').first().click();
+ await expect(page.locator('#grid')).toContainText('Часы работы взяты из Админ-панели');
+ await page.locator('#add').click();
+ await expect(page.locator('#shift-dialog')).toBeVisible();
+ const start=page.locator('#start'), end=page.locator('#end');
+ const add=page.locator('#shift-form button[type=submit]');
+ await expect(start).toHaveValue('09:30');
+ await expect(end).toHaveValue('22:30');
+
+ await start.fill('09:29');
+ await add.click();
+ await expect(page.locator('#shift-error')).toHaveText('Допустимое время смены: 09:30–22:30');
+ await start.fill('09:30');
+ await end.fill('22:31');
+ await add.click();
+ await expect(page.locator('#shift-error')).toHaveText('Допустимое время смены: 09:30–22:30');
+ await end.fill('22:30');
+ await add.click();
+ await expect(page.locator('.shift-bar')).toHaveCount(1);
+ const saved=page.waitForResponse(r=>r.url().endsWith('/api/portal/schedule/day/save'));
+ await page.locator('#save').click();
+ const response=await saved;
+ expect(response.status()).toBe(200);
+ expect((await response.json()).data.shifts).toEqual([
+  expect.objectContaining({start:570,end:1350,breaks:[]}),
+ ]);
+ await expect(page.locator('#report-dialog')).toBeVisible();
+
+ await page.reload();
+ await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
+ await page.locator('.day').first().click();
+ await expect(page.locator('.shift-bar')).toHaveCount(1);
+ await page.locator('.shift-bar').click();
+ await expect(start).toHaveValue('09:30');
+ await expect(end).toHaveValue('22:30');
+ await page.screenshot({path:test.info().outputPath('schedule-shift-buffer.png'),fullPage:true});
+});

@@ -80,6 +80,13 @@ def resolve_hours(raw_hours, legacy, *, allow_directory, weekday=None):
     return legacy, "schedule" if legacy is not None else "unconfigured"
 
 
+def shift_bounds(period, source):
+    """Prep and closing minutes belong to the shift, not to trading hours."""
+    if period and source == "directory":
+        return max(0, period[0] - 30), min(1440, period[1] + 30)
+    return period
+
+
 def reviewed_hours(raw_hours, legacy, existing_shifts, *, allow_directory, weekday=None):
     """Return display bounds, calculation bounds, source and admin conflict."""
     period, source = resolve_hours(raw_hours, legacy, allow_directory=allow_directory, weekday=weekday)
@@ -91,7 +98,8 @@ def reviewed_hours(raw_hours, legacy, existing_shifts, *, allow_directory, weekd
         return period, period, source, False
     start = min(s["start"] for s in existing_shifts)
     end = max(s["end"] for s in existing_shifts)
-    if period[0] <= start and end <= period[1]:
+    earliest, latest = shift_bounds(period, source)
+    if earliest <= start and end <= latest:
         return period, period, source, False
     if legacy and legacy[0] <= start and end <= legacy[1]:
         return legacy, legacy, "schedule", True

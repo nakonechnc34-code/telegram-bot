@@ -247,7 +247,10 @@ for(const width of [320,390,430])test('team roster full closing fact leaves name
     return {info,plan,fact,wordLines:word.getClientRects().length,planNoWrap:getComputedStyle(el.children[1]).whiteSpace};
   });
   expect(boxes.fact.y).toBeGreaterThanOrEqual(Math.max(boxes.info.bottom,boxes.plan.bottom));
-  expect(boxes.fact.width).toBeGreaterThan(boxes.info.width);
+  if(width<=350){
+    expect(boxes.info.width).toBeCloseTo(boxes.fact.width,0);
+    expect(boxes.plan.y).toBeGreaterThanOrEqual(boxes.info.bottom);
+  }else expect(boxes.fact.width).toBeGreaterThan(boxes.info.width);
   expect(boxes.wordLines).toBe(1);
   expect(boxes.planNoWrap).toBe('nowrap');
   await expect(row.getByText('План 09:00–21:00',{exact:true})).toBeVisible();

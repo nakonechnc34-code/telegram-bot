@@ -67,6 +67,7 @@ web.json_response = _safe_json_response
 # ============= ИМПОРТ ВСЕХ РОУТОВ =============
 from routes.auth import routes as auth_routes
 from routes.users import routes as users_routes
+from routes.iiko_identity_review import register_iiko_identity_review
 from routes.employee_first_login import routes as employee_first_login_routes
 from routes.medbooks import routes as medbooks_routes
 from routes.mobile_medbook_grants import routes as mobile_medbook_grant_routes
@@ -679,6 +680,7 @@ app = web.Application(
 
 app.add_routes(auth_routes)
 app.add_routes(users_routes)
+register_iiko_identity_review(app)
 app.add_routes(employee_first_login_routes)
 app.add_routes(medbooks_routes)
 app.add_routes(mobile_medbook_grant_routes)

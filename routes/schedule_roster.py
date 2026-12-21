@@ -21,13 +21,17 @@ def enabled():
     return os.getenv("WOKKER_SCHEDULE_SUPERVISOR_ROSTER") == "1" and publication_start() is not None
 
 
-def candidate(account):
-    return bool(enabled() and account and _norm(account.get("position")) not in
+def native_enabled():
+    return os.getenv("WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED") == "1" and publication_start() is not None
+
+
+def candidate(account, *, native=False):
+    return bool((native_enabled() if native else enabled()) and account and _norm(account.get("position")) not in
                 {"тайный гость", "специалист по стандартам"} and schedule_role(account) in _ROLES)
 
 
 def _actor(cur, uid, session_key):
-    cur.execute("""SELECT u.user_id,u.position,u.is_fired,u.is_super_admin FROM users u
+    cur.execute("""SELECT u.user_id,u.position,u.is_fired,u.is_super_admin,u.login FROM users u
                    JOIN web_sessions s ON s.user_id=u.user_id
                    WHERE u.user_id=%s AND s.token=%s
                      AND s.last_used_at>NOW()-%s*INTERVAL '1 day'
@@ -36,12 +40,29 @@ def _actor(cur, uid, session_key):
     return cur.fetchone()
 
 
-def restaurants(account, session_key):
-    if not candidate(account) or not session_key:
+def native_session_account(session_key):
+    """Authenticated native key only; read without refreshing session activity."""
+    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT u.user_id,u.login,u.position,u.is_fired,u.is_super_admin
+                       FROM web_sessions s JOIN users u ON u.user_id=s.user_id
+                       WHERE s.token=%s AND s.last_used_at>NOW()-%s*INTERVAL '1 day'
+                         AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)""",
+                    (session_key, SESSION_TTL_DAYS))
+        return cur.fetchone()
+
+
+def _same_supplied_acl(actor, account, native):
+    # Native login allowlisting was checked on the supplied account. Bind it
+    # to the actual locked row, so a concurrent reassignment cannot reuse it.
+    return candidate(actor, native=native) and (not native or actor["login"] == account.get("login"))
+
+
+def restaurants(account, session_key, *, native=False):
+    if not candidate(account, native=native) or not session_key:
         return None
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
         actor = _actor(cur, account["user_id"], session_key)
-        if not candidate(actor):
+        if not _same_supplied_acl(actor, account, native):
             return None
         network = schedule_role(actor) != Role.TERRITORY
         cur.execute(f"""SELECT r.key,r.name FROM restaurants r
@@ -70,8 +91,8 @@ def _projection(restaurant, monday, today, rows):
                     for day in (monday+timedelta(days=i) for i in range(7))]}
 
 
-def week(account, session_key, key, which):
-    if (not candidate(account) or not session_key or which not in ("current","next")
+def week(account, session_key, key, which, *, native=False):
+    if (not candidate(account, native=native) or not session_key or which not in ("current","next")
             or not isinstance(key,str) or not 1<=len(key)<=200):
         return None
     today = _today()
@@ -81,7 +102,7 @@ def week(account, session_key, key, which):
         return None
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
         actor = _actor(cur, account["user_id"], session_key)
-        if not candidate(actor):
+        if not _same_supplied_acl(actor, account, native):
             return None
         network = schedule_role(actor) != Role.TERRITORY
         cur.execute(f"""SELECT r.key,r.name FROM restaurants r

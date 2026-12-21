@@ -85,8 +85,8 @@ class Fixture(BaseHTTPRequestHandler):
                 return
             if server.territorial_design:
                 self.send(200, {'name':'Алексей К.', 'role':'territory_manager',
-                    'modules':['sales','orders_owner_read','control','team'],
-                    'home':{'tiles':['orders','control','team','schedule','standards'],
+                    'modules':['sales','orders_owner_read','control','team','team_schedule'],
+                    'home':{'tiles':['orders','control','team','team_schedule','schedule','standards'],
                             'preview_tiles':['time','academy'], 'directory':True,'news':True,
                             'position':'Территориальный управляющий'}})
                 return
@@ -135,6 +135,18 @@ class Fixture(BaseHTTPRequestHandler):
                 {'key':'d','name':'Речной','address':'Речная наб., 21'},
                 {'key':'e','name':'Южный','address':'Южный проспект, 14'},
             ]})
+        elif server.territorial_design and command == 'team-schedule':
+            if payload == {}:
+                self.send(200, {'restaurants':[{'key':'a','name':'Северный'},{'key':'b','name':'Парк'}]})
+                return
+            point,week=payload.get('restaurant'),payload.get('week')
+            assert payload=={'restaurant':point,'week':week} and point in ('a','b') and week in ('current','next'), payload
+            today=datetime.date(2026,12,23)
+            first=datetime.date(2026,12,21 if week=='current' else 28)
+            rows=[{'date':(first+datetime.timedelta(days=i)).isoformat(),'shifts':None} for i in range(7)]
+            rows[2 if week=='current' else 0]['shifts']=[{'employee':'Алина В.' if point=='a' else 'Николай Г.',
+                'position':'Повар горячего цеха','start':540,'end':1260}]
+            self.send(200,{'restaurant':'Северный' if point=='a' else 'Парк','today':today.isoformat(),'days':rows})
         elif server.territorial_design and command == 'team':
             self.send(200, {'items':[
                 {'full_name':'Анна Л.','position':'Управляющий смены','restaurant_name':'Северный'},
@@ -682,6 +694,12 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             tap('Лидер');lookup('Ожидается');snapshot('android-360-tu-06-order')
             tap('Назад к заказам');assert lookup('Сводные по датам').get('selected')=='true'
             assert not any(n.get('text')=='Лима' for n in nodes())
+            tap('На портал');home_visible()
+            tap('Wokker Расписание');lookup('Алина В.')
+            lookup('09:00–21:00');lookup('Повар горячего цеха')
+            tap('Ресторан: Северный');tap('Парк');lookup('Николай Г.')
+            snapshot('android-360-tu-07-team-schedule')
+            tap('Следующая неделя');lookup('Николай Г.')
             tap('На портал');home_visible()
             tap('Моя команда');lookup('Анна Л.');snapshot('android-360-tu-07-team')
             tap('Профиль');lookup('Территориальный управляющий');snapshot('android-360-tu-08-profile')

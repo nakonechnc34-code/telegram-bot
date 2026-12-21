@@ -80,7 +80,7 @@ test('five workspaces use the mobile shell, not the legacy employee app',async (
 });
 
 
-async function teamRosterFixture(page, allowed = true, attendance = null, longRosterName = null, history = null, today = '2026-12-25') {
+async function teamRosterFixture(page, allowed = true, attendance = null, longRosterName = null, history = null, today = '2026-12-25', denyPrevious = false) {
   const api='/api/portal/employee/mobile/team-schedule';
   const calls=[];
   await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.join(frontend,'portal-mobile.html')}));
@@ -93,6 +93,7 @@ async function teamRosterFixture(page, allowed = true, attendance = null, longRo
     if(!body.restaurant) return r.fulfill({json:{restaurants:[
       {key:'alpha',name:'Метрополис'},{key:'beta',name:'Город Лефортово'}
     ]}});
+    if(denyPrevious && body.week==='previous') return r.fulfill({status:403,json:{error:'forbidden'}});
     const first=body.week==='next'?28:body.week==='previous'?14:21;
     const days=Array.from({length:7},(_,i)=>{
       const date=new Date(Date.UTC(2026,11,first+i)).toISOString().slice(0,10);
@@ -857,4 +858,21 @@ test('Monday yesterday is reached through previous week without prefetch',async(
   expect(calls.filter(x=>x.attendance_date)).toEqual([
     {restaurant:'alpha',week:'previous',attendance_date:'2026-12-20'},
   ]);
+});
+
+
+test('legacy history rejection preserves the authorized current roster',async({page})=>{
+  const calls=await teamRosterFixture(page,true,null,null,async()=>null,'2026-12-25',true);
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  const dates=dialog.getByRole('group',{name:'Дни недели'}).getByRole('button');
+  const previous=dialog.getByRole('button',{name:'Предыдущая неделя'});
+  await expect(dates.nth(4)).toHaveAttribute('aria-pressed','true');
+  await previous.click();
+  await expect(previous).toBeHidden();
+  await expect(dates.nth(4)).toHaveAttribute('aria-pressed','true');
+  await expect(dialog.getByRole('heading',{name:'Метрополис'})).toBeVisible();
+  expect(calls.at(-1)).toEqual({restaurant:'alpha',week:'previous'});
+  expect(calls.filter(x=>x.attendance_date)).toEqual([]);
 });

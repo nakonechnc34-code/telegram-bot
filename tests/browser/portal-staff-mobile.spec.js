@@ -80,7 +80,7 @@ test('five workspaces use the mobile shell, not the legacy employee app',async (
 });
 
 
-async function teamRosterFixture(page, allowed = true, attendance = null, longRosterName = null, history = null, today = '2026-12-25', denyPrevious = false) {
+async function teamRosterFixture(page, allowed = true, attendance = null, longRosterName = null, history = null, today = '2026-12-25', denyPrevious = false, noPlan = []) {
   const api='/api/portal/employee/mobile/team-schedule';
   const calls=[];
   await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.join(frontend,'portal-mobile.html')}));
@@ -105,6 +105,7 @@ async function teamRosterFixture(page, allowed = true, attendance = null, longRo
         {employee:'Лена Р.',position:'Повар холодного цеха',start:600,end:1200},
         {employee:'Максим С.',position:'Кассир',start:720,end:1320},
       ];
+      if(noPlan.includes(date))shifts=null;
       return {date,shifts,...(attendance&&!body.attendance_date?{attendance}: {})};
     });
     if(body.attendance_date && history){
@@ -890,4 +891,44 @@ test('legacy history rejection preserves the authorized current roster',async({p
   await expect(dialog.getByRole('heading',{name:'Метрополис'})).toBeVisible();
   expect(calls.at(-1)).toEqual({restaurant:'alpha',week:'previous'});
   expect(calls.filter(x=>x.attendance_date)).toEqual([]);
+});
+
+
+const actualOnlyRosterFact={
+  version:1,state:'ready',restaurant_key:'alpha',date:'2026-12-25',as_of:'2026-12-25T09:00:00Z',
+  mapped_only:true,actual_only:[{name:'Работник Тестовый',position:'Кассир',arrived_minute:542}],
+};
+for(const [state,payload] of [
+  ['ready',actualOnlyRosterFact],
+  ['empty',{...actualOnlyRosterFact,state:'empty',actual_only:undefined}],
+  ['unavailable',{...actualOnlyRosterFact,state:'unavailable',actual_only:undefined}],
+])test('no-plan roster separates confirmed actuals, verified empty and unavailable: '+state,async({page})=>{
+  await page.setViewportSize({width:320,height:820});
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  const calls=await teamRosterFixture(page,true,payload,null,async body=>({
+    ...actualOnlyRosterFact,date:body.attendance_date,
+  }),'2026-12-25',false,['2026-12-24','2026-12-25']);
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  await expect(dialog.getByText('Расписание на этот день пока недоступно.')).toBeVisible();
+  expect(calls.filter(x=>x.attendance_date)).toEqual([]);
+  await expect(dialog.getByText('Вне графика',{exact:true})).toHaveCount(0);
+  if(state==='unavailable'){
+    await expect(dialog.getByText('Данные о приходе пока недоступны.')).toBeVisible();
+    await expect(dialog.getByText('Фактические явки iiko',{exact:true})).toHaveCount(0);
+  }else{
+    await expect(dialog.getByRole('heading',{name:'Фактические явки iiko'})).toBeVisible();
+    if(state==='empty') await expect(dialog.getByText('Отметок пока нет · По сопоставленным сотрудникам.',{exact:true})).toBeVisible();
+    else await expect(dialog.getByText('Работник Тестовый',{exact:true})).toBeVisible();
+  }
+  if(state==='ready'){
+    await dialog.getByRole('group',{name:'Дни недели'}).getByRole('button').nth(3).click();
+    await expect(dialog.getByRole('heading',{name:'Фактические явки iiko'})).toBeVisible();
+    await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+    expect(calls.filter(x=>x.attendance_date)).toEqual([
+      {restaurant:'alpha',week:'current',attendance_date:'2026-12-24'},
+    ]);
+    await expect(dialog.getByText('Вне графика',{exact:true})).toHaveCount(0);
+  }
 });

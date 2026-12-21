@@ -484,9 +484,9 @@ function showTeamSchedule() {
   const switcher = weekNode("div", "", "team-roster-week");
   const range = weekNode("p", "", "team-roster-range");
   range.setAttribute("aria-live", "polite");
-  const previous = weekButton("‹", () => { if (selectedWeek === "next") void display("current"); });
+  const previous = weekButton("‹", () => { if (selectedWeek !== "previous") void display(selectedWeek === "next" ? "current" : "previous"); });
   previous.setAttribute("aria-label", "Предыдущая неделя");
-  const next = weekButton("›", () => { if (selectedWeek === "current") void display("next"); });
+  const next = weekButton("›", () => { if (selectedWeek !== "next") void display(selectedWeek === "previous" ? "current" : "next"); });
   next.setAttribute("aria-label", "Следующая неделя");
   switcher.append(range, previous, next);
   switcher.hidden = true;
@@ -538,7 +538,7 @@ function showTeamSchedule() {
       selectedWeek === week && selector.value === key && selectedDay === index && selection === attendanceSelection;
     paintDay(selectedRoster, day, rosterAttendance(selectedRoster, day, key, now), now, live);
     if (focus) strip.children[index].focus();
-    if (explicit && week === "current" && /^\d{4}-\d{2}-\d{2}$/.test(day.date) &&
+    if (explicit && week !== "next" && /^\d{4}-\d{2}-\d{2}$/.test(day.date) &&
         /^\d{4}-\d{2}-\d{2}$/.test(roster.today) && day.date < roster.today && Array.isArray(day.shifts)) {
       void loadPast(selectedRoster, day, index, key, week, live);
     }
@@ -586,9 +586,9 @@ function showTeamSchedule() {
     clearTimeout(attendanceTimer);
     const id = ++generation;
     const live = () => dialog === weekDialog && id === generation && !document.hidden;
-    previous.setAttribute("aria-disabled", String(which === "current"));
+    previous.setAttribute("aria-disabled", String(which === "previous"));
     next.setAttribute("aria-disabled", String(which === "next"));
-    range.textContent = which === "current" ? "Эта неделя" : "Следующая неделя";
+    range.textContent = {previous:"Предыдущая неделя", current:"Эта неделя", next:"Следующая неделя"}[which];
     strip.hidden = true;
     area.replaceChildren(weekNode("p", "Загружаем смены…"));
     try {

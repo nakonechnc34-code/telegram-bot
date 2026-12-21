@@ -104,7 +104,7 @@ async function teamRosterFixture(page, allowed = true, attendance = null, longRo
         {employee:'Лена Р.',position:'Повар холодного цеха',start:600,end:1200},
         {employee:'Максим С.',position:'Кассир',start:720,end:1320},
       ];
-      return {date,shifts,...(attendance?{attendance}: {})};
+      return {date,shifts,...(attendance&&!body.attendance_date?{attendance}: {})};
     });
     if(body.attendance_date && history){
       const day=days.find(day=>day.date===body.attendance_date);

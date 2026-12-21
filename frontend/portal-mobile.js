@@ -330,7 +330,7 @@ function showWeek() {
   const area = weekNode("section", "");
   area.setAttribute("aria-live","polite");
   let generation = 0;
-  async function display(which) {
+  async function display(which, carryDate = null) {
     const id = ++generation;
     for (const [i, button] of Array.from(switcher.children).entries())
       button.setAttribute("aria-pressed", String(i === which));
@@ -502,7 +502,7 @@ function showTeamSchedule() {
   let generation = 0, selectedWeek = "current", selectedDay = null;
   let roster = null, attendanceTimer = null, deniedPreviousRestaurant = null, historyRestaurant = null;
   dialog.addEventListener("close", () => clearTimeout(attendanceTimer), {once:true});
-  let attendanceSelection = 0;
+  let attendanceSelection = 0, explicitAttendanceDate = null;
   function paintDay(currentRoster, day, attendance, now, live) {
     clearTimeout(attendanceTimer);
     teamScheduleDay(currentRoster, day, area, attendance);
@@ -545,9 +545,11 @@ function showTeamSchedule() {
       selectedWeek === week && selector.value === key && selectedDay === index && selection === attendanceSelection;
     paintDay(selectedRoster, day, rosterAttendance(selectedRoster, day, key, now), now, live);
     if (focus) strip.children[index].focus();
+    if (explicit) explicitAttendanceDate = null;
     if (explicit && historyRestaurant === key && week !== "next" && /^\d{4}-\d{2}-\d{2}$/.test(day.date) &&
         /^\d{4}-\d{2}-\d{2}$/.test(roster.today) && day.date < roster.today && rosterDayFromIso(roster.today) - rosterDayFromIso(day.date) <= 7 * 86400000 &&
         Array.isArray(day.shifts)) {
+      explicitAttendanceDate = day.date;
       paintDay(selectedRoster, day, {state: "loading"}, now, live);
       void loadPast(selectedRoster, day, index, key, week, live);
     }
@@ -560,7 +562,7 @@ function showTeamSchedule() {
     event.preventDefault();
     selectDay(target, true, true);
   });
-  function renderWeek(data) {
+  function renderWeek(data, carryDate = null) {
     if (!Array.isArray(data.days) || data.days.length !== 7) throw new Error();
     const first = data.days[0].date, last = data.days[6].date;
     range.textContent = first.slice(0, 7) === last.slice(0, 7)
@@ -581,7 +583,8 @@ function showTeamSchedule() {
       (historyRestaurant !== selector.value || deniedPreviousRestaurant === selector.value);
     previous.setAttribute("aria-disabled", String(selectedWeek === "previous" || previous.hidden));
     const today = selectedWeek === "current" ? data.days.findIndex(day => day.date === data.today) : -1;
-    selectDay(selectedDay ?? Math.max(0, today));
+    const carry = carryDate === null ? -1 : data.days.findIndex(day => day.date === carryDate);
+    selectDay(carry >= 0 ? carry : selectedDay ?? Math.max(0, today), false, carry >= 0);
     strip.hidden = false;
   }
   function denied(statusCode) {
@@ -595,7 +598,11 @@ function showTeamSchedule() {
   }
   async function display(which) {
     const priorRoster = roster, priorWeek = selectedWeek, priorDay = selectedDay;
-    if (selectedWeek !== which) selectedDay = null;
+    if (selectedWeek !== which) {
+      selectedDay = null;
+      explicitAttendanceDate = null;
+      carryDate = null;
+    }
     selectedWeek = which;
     roster = null;
     clearTimeout(attendanceTimer);
@@ -624,7 +631,7 @@ function showTeamSchedule() {
       if (denied(response.status)) return;
       if (!response.ok) throw new Error();
       const data = await response.json();
-      if (live()) renderWeek(data);
+      if (live()) renderWeek(data, carryDate);
     } catch {
       if (live()) area.replaceChildren(weekNode("p", "Не удалось загрузить смены."),
                                        weekButton("Повторить", () => display(which)));
@@ -658,7 +665,7 @@ function showTeamSchedule() {
                                        weekButton("Повторить", fillRestaurants));
     }
   }
-  selector.addEventListener("change", () => display(selectedWeek));
+  selector.addEventListener("change", () => display(selectedWeek, explicitAttendanceDate));
   dialog.append(top, switcher, strip, field, area);
   document.body.append(dialog);
   dialog.showModal();

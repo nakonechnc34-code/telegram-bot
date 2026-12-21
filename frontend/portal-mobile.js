@@ -330,7 +330,7 @@ function showWeek() {
   const area = weekNode("section", "");
   area.setAttribute("aria-live","polite");
   let generation = 0;
-  async function display(which, carryDate = null) {
+  async function display(which) {
     const id = ++generation;
     for (const [i, button] of Array.from(switcher.children).entries())
       button.setAttribute("aria-pressed", String(i === which));
@@ -607,7 +607,7 @@ function showTeamSchedule() {
     }
     return false;
   }
-  async function display(which) {
+  async function display(which, carryDate = null) {
     const priorRoster = roster, priorWeek = selectedWeek, priorDay = selectedDay;
     if (selectedWeek !== which) {
       selectedDay = null;

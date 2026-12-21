@@ -201,3 +201,99 @@ def test_native_owner_orders_reuses_only_assigned_portal_queue(monkeypatch):
                 await adapter.dispatch_order(Conn(), tu, "owner_queue", {})
         assert queue.await_count == 1
     asyncio.run(verify())
+
+
+def test_native_team_roster_capability_and_request_contract(monkeypatch):
+    state = {"user_id": 41, "full_name": "Тестовый руководитель", "position": "Территориальный управляющий",
+             "is_super_admin": False, "is_fired": False, "login": "dem01"}
+    secret = bytes.fromhex("ba" * 32)
+    now = int(time.time())
+    token = issue(now)
+    key = session_key(token, secret, now)
+    calls = []
+
+    async def immediate(f, *args):
+        return f(*args)
+
+    async def no_personal(*args, **kwargs):
+        return False
+
+    def restaurants(account, session, *, native=False):
+        assert session == key and account is state and native
+        calls.append("list")
+        return [{"key": "alpha", "name": "Альфа"}]
+
+    def week(account, session, restaurant, which, *, native=False):
+        assert session == key and account is state and native
+        calls.append((restaurant, which))
+        return {"restaurant": "Альфа", "today": "2026-12-21", "days": []} if restaurant == "alpha" else None
+
+    monkeypatch.setattr(native, "_run", immediate)
+    monkeypatch.setattr(native, "_sync_get_session_user", lambda token: state["user_id"] if token == key else None)
+    monkeypatch.setattr(native, "_sync_get_user", lambda _: state)
+    monkeypatch.setattr(native.schedule_roster, "native_session_account", lambda token: state if token == key else None)
+    monkeypatch.setattr(native.schedule_roster, "restaurants", restaurants)
+    monkeypatch.setattr(native.schedule_roster, "week", week)
+    monkeypatch.setattr(native.mobile_week, "advertised", no_personal)
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ENABLED", "1")
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ALL_STAFF", "1")
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET", secret.hex())
+    monkeypatch.setenv("WOKKER_SCHEDULE_PUBLICATION_START", "2026-12-20")
+    monkeypatch.delenv("WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED", raising=False)
+    host = {"Host": "wokkeruser.ru"}
+    bearer = {**host, "Authorization": "Bearer " + token}
+
+    async def check():
+        app = web.Application()
+        native.register_wokker_native(app)
+        async with TestClient(TestServer(app)) as client:
+            path = native.PREFIX + "/team-schedule"
+            workspace_url = native.PREFIX + "/workspace"
+
+            async def workspace(allowed):
+                async with client.get(workspace_url, headers=bearer) as res:
+                    assert res.status == 200
+                    result = await res.json()
+                    assert ("team_schedule" in result["modules"]) is allowed
+                    assert ("team_schedule" in result["home"]["tiles"]) is allowed
+                    assert "personal_week" not in result["modules"]
+                    assert ("schedule" in result["home"]["tiles"]) == ("schedule" in native.home_access(state)["tiles"])
+
+            await workspace(False)
+            assert (await client.post(path, headers=bearer, json={})).status == 404
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED", "1")
+            await workspace(True)
+            assert (await client.get(path, headers=bearer)).status == 405
+            auth_error = await client.post(path, headers=host, json={})
+            assert auth_error.status == 401 and auth_error.headers["Cache-Control"] == "no-store"
+            for payload in [
+                [], {"restaurant": "alpha"}, {"restaurant": "", "week": "current"},
+                {"restaurant": "alpha", "week": "last"}, {"restaurant": "alpha", "week": []},
+                {"restaurant": "alpha", "week": "current", "user_id": 3},
+                {"restaurant": "abc\x00", "week": "current"},
+            ]:
+                assert (await client.post(path, headers=bearer, json=payload)).status == 400
+            for body in [
+                b'{"restaurant":"alpha","week":"current","week":"next"}',
+                br'{"restaurant":"\ud800","week":"current"}', b'{"restaurant":', b' ' * 1025,
+            ]:
+                headers = {**bearer, "Content-Type": "application/json"}
+                assert (await client.post(path, headers=headers, data=body)).status == 400
+            assert not calls
+            listing = await client.post(path, headers=bearer, json={})
+            assert listing.status == 200 and (await listing.json())["restaurants"] == [{"key": "alpha", "name": "Альфа"}]
+            assert (await client.post(path, headers=bearer, json={"restaurant": "alpha", "week": "next"})).status == 200
+            assert (await client.post(path, headers=bearer, json={"restaurant": "foreign", "week": "current"})).status == 403
+            assert calls == ["list", ("alpha", "next"), ("foreign", "current")]
+            state["position"] = "HR-специалист"
+            await workspace(True)
+            for position in ("Сотрудник", "Специалист по стандартам"):
+                state["position"] = position
+                await workspace(False)
+                assert (await client.post(path, headers=bearer, json={})).status == 403
+            state["position"] = "Территориальный управляющий"
+            monkeypatch.delenv("WOKKER_SCHEDULE_PUBLICATION_START")
+            await workspace(False)
+            assert (await client.post(path, headers=bearer, json={})).status == 404
+
+    asyncio.run(check())

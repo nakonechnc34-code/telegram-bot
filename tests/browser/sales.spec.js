@@ -105,7 +105,7 @@ test('Sales history check starts explicitly and supports stopping without starti
   expect(posts).toEqual([]);
   await history.getByRole('button',{name:'Дозагрузить чеки',exact:true}).click();
   expect(posts).toEqual([]);
-  await history.getByLabel('Ресторан',{exact:true}).selectOption('one');
+  await history.locator('#sales-check-history-restaurant').selectOption('one');
   await history.getByLabel('С даты').fill('2026-12-20');
   await history.getByLabel('По дату').fill('2026-12-20');
   await history.getByRole('button',{name:'Дозагрузить чеки',exact:true}).click();

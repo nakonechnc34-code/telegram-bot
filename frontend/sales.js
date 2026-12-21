@@ -1998,7 +1998,7 @@
             const iikoCheckHistory=`<details id="sales-iiko-check-history"><summary>Дозагрузить историю чеков по каналам</summary>
                 <form>
                     <p class="section-note">Только закрытые дни с сохранённым снимком iiko. Для одного ресторана укажи одну дату в обоих полях. Товарооборот, скидки и уже сохранённые итоги не меняются.</p>
-                    <label>Ресторан <select name="restaurant_key" required><option value="" selected disabled>Выбери ресторан</option><option value="__all__" data-all-restaurants>Все рестораны</option></select></label>
+                    <label for="sales-check-history-restaurant">Ресторан</label> <select id="sales-check-history-restaurant" name="restaurant_key" required><option value="" selected disabled>Выбери ресторан</option><option value="__all__" data-all-restaurants>Все рестораны</option></select>
                     <label>С даты <input type="date" name="start_day"></label>
                     <label>По дату <input type="date" name="end_day"></label>
                     <button class="btn" type="submit">Дозагрузить чеки</button>

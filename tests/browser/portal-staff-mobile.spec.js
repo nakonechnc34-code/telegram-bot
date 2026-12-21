@@ -809,7 +809,7 @@ test('historical roster facts follow an explicit past choice and ignore a late r
   const wait=new Promise(resolve=>{unblock=resolve;});
   const calls=await teamRosterFixture(page,true,null,null,async body=>{
     if(first){first=false;await wait;}
-    return {...rosterFixtureFact,date:body.attendance_date,
+    return {...rosterFixtureFact,date:body.attendance_date,restaurant_key:body.restaurant,
       planned:[{shift_index:0,arrived_minute:542,closed_minute:1396}],outside:[]};
   });
   await page.goto('/mobile');
@@ -833,9 +833,16 @@ test('historical roster facts follow an explicit past choice and ignore a late r
   await expect(closure).toHaveCount(0);
   await days.nth(3).click();
   await expect(closure).toBeVisible();
+  await dialog.getByRole('combobox',{name:'Ресторан',exact:true}).selectOption('beta');
+  await expect(dialog.getByRole('heading',{name:'Город Лефортово',exact:true})).toBeVisible();
+  await expect(days.nth(3)).toHaveAttribute('aria-pressed','true');
+  await expect(closure).toBeVisible();
+  expect(calls.filter(x=>x.attendance_date).at(-1)).toEqual({
+    restaurant:'beta',week:'current',attendance_date:'2026-12-24',
+  });
   await days.nth(6).click();
   await expect(closure).toHaveCount(0);
-  expect(calls.filter(x=>x.attendance_date).length).toBe(2);
+  expect(calls.filter(x=>x.attendance_date).length).toBe(3);
 });
 
 test('Monday yesterday is reached through previous week without prefetch',async({page})=>{
@@ -860,8 +867,7 @@ test('Monday yesterday is reached through previous week without prefetch',async(
   ]);
   await dialog.getByRole('combobox',{name:'Ресторан',exact:true}).selectOption('beta');
   await expect(dialog.getByRole('heading',{name:'Город Лефортово',exact:true})).toBeVisible();
-  expect(calls.filter(x=>x.attendance_date)).toHaveLength(1);
-  await dates.last().click();
+  await expect(dates.last()).toHaveAttribute('aria-pressed','true');
   await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
   expect(calls.filter(x=>x.attendance_date)).toEqual([
     {restaurant:'alpha',week:'previous',attendance_date:'2026-12-20'},

@@ -120,7 +120,8 @@ for(const width of [320,390])test('team roster displays only the selected day at
   await expect(tile).toBeVisible();
   expect(calls).toEqual([]);
   await tile.click();
-  const dialog=page.getByRole('dialog',{name:'Расписание команды'});
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  await expect(dialog.getByRole('heading',{name:'Wokker Расписание',exact:true})).toBeVisible();
   const dates=dialog.getByRole('group',{name:'Дни недели'});
   const day=dates.getByRole('button');
   await expect(day).toHaveCount(7);

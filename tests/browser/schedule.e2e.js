@@ -207,7 +207,8 @@ test('ТУ видит зелёный ресторан только после с
  await expect(page.locator('.restaurant.week-saved')).toHaveCount(0);
  await page.locator('.day').last().click();
  await page.locator('.gap-bar').click();
- await page.locator('#employee').selectOption(person.user_id+':'+person.role_id);
+ await page.locator('#employee').selectOption(String(person.user_id));
+ await page.locator('#shift-role').selectOption(String(person.role_id));
  await page.locator('#shift-form button[type=submit]').click();
  await page.locator('#save').click();
  await expect(page.locator('.restaurant.week-saved.selected')).toContainText('Неделя сохранена');
@@ -285,4 +286,39 @@ test('реальные API и PostgreSQL: смена с подготовкой �
  await expect(start).toHaveValue('09:30');
  await expect(end).toHaveValue('22:30');
  await page.screenshot({path:test.info().outputPath('schedule-shift-buffer.png'),fullPage:true});
+});
+
+
+test('реальные API и PostgreSQL: сотрудник другой точки и отдельная должность смены',async({page})=>{
+ await login(page,'sch06');
+ await page.locator('.restaurant-select').filter({hasText:'Тест А2'}).click();
+ await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
+ for(let i=0;i<2;i++){
+  const before=await page.locator('#period').inputValue();
+  await page.locator('#next').click();
+  await expect(page.locator('#period')).not.toHaveValue(before);
+  await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
+ }
+ await page.locator('.day').nth(1).click();
+ await page.locator('#add').click();
+ await page.locator('#employee').selectOption({label:'Тестовый сотрудник · Тест А1'});
+ await page.getByLabel('Должность на смене').selectOption({label:'Тестовый горячий цех'});
+ await page.locator('#start').fill('09:30');
+ await page.locator('#end').fill('22:30');
+ await page.locator('#shift-form button[type=submit]').click();
+ await expect(page.locator('.shift-bar')).toHaveCount(1);
+ const saved=page.waitForResponse(r=>r.url().endsWith('/api/portal/schedule/day/save'));
+ await page.locator('#save').click();
+ expect((await saved).status()).toBe(200);
+ await expect(page.locator('#report-dialog')).toBeVisible();
+ await page.reload();
+ await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
+ await expect(page.locator('.restaurant.selected')).toContainText('Тест А2');
+ await page.locator('.day').nth(1).click();
+ await page.locator('.shift-bar').click();
+ await expect(page.locator('#employee option:checked')).toHaveText('Тестовый сотрудник · Тест А1');
+ await expect(page.locator('#shift-role option:checked')).toHaveText('Тестовый горячий цех');
+ await expect(page.locator('#start')).toHaveValue('09:30');
+ await expect(page.locator('#end')).toHaveValue('22:30');
+ await page.screenshot({path:test.info().outputPath('schedule-cross-assignment.png'),fullPage:true});
 });

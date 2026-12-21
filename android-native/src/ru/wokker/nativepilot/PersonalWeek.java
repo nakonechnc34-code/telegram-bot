@@ -10,6 +10,8 @@ import org.json.JSONObject;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 import static ru.wokker.nativepilot.WorkspaceStyle.*;
 
@@ -76,17 +78,29 @@ final class PersonalWeek {
             String title = (current?"Сегодня":SHORT[i])+", "+DATE.format(date);
             String label = "Не опубликовано";
             boolean working = false;
-            if (!day.isNull("shifts")) {
-                published = true;
-                JSONArray shifts = day.getJSONArray("shifts");
-                working = shifts.length()>0;
-                StringBuilder ranges = new StringBuilder();
-                for(int j=0; j<shifts.length(); j++) {
+            JSONArray shifts = day.optJSONArray("shifts");
+            JSONArray assignments = day.optJSONArray("assignments");
+            Map<Integer,String> ranges = new TreeMap<>();
+            if (shifts != null) {
+                for (int j=0;j<shifts.length();j++) {
                     JSONArray pair = shifts.getJSONArray(j);
-                    if (j>0) ranges.append('\n');
-                    ranges.append(time(pair.getInt(0))).append('–').append(time(pair.getInt(1)));
+                    int start = pair.getInt(0), end = pair.getInt(1);
+                    ranges.put(start,time(start)+"–"+time(end));
                 }
-                label = working ? ranges.toString() : "Нет смены";
+            }
+            if (assignments != null) {
+                for (int j=0;j<assignments.length();j++) {
+                    JSONObject shift = assignments.getJSONObject(j);
+                    int start = shift.getInt("start"), end = shift.getInt("end");
+                    String text = time(start)+"–"+time(end)+" · "+
+                                  shift.getString("restaurant")+" · "+shift.getString("position");
+                    ranges.merge(start,text,(a,b)->a+"\n"+b);
+                }
+            }
+            if (shifts != null || !ranges.isEmpty()) {
+                published = true;
+                working = !ranges.isEmpty();
+                label = working ? android.text.TextUtils.join("\n",ranges.values()) : "Нет смены";
             }
             boolean stack = style.dp(360)>content.getResources().getDisplayMetrics().widthPixels
                 || content.getResources().getConfiguration().fontScale>1.12f;

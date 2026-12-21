@@ -296,7 +296,7 @@ function weekContent(data, area) {
   const content = document.createDocumentFragment();
   content.append(weekNode("h3", format(dates[0].date) + " – " + format(dates[6].date)),
                  weekNode("p", data.restaurant + " · Время московское", "location"));
-  if (dates.every(day => day.shifts === null)) {
+  if (dates.every(day => day.shifts === null && !day.assignments?.length)) {
     content.append(weekNode("strong", "Расписание ещё не опубликовано", "blank"),
                    weekNode("p", "Здесь появятся твои смены на выбранную неделю."));
   } else {
@@ -308,9 +308,12 @@ function weekContent(data, area) {
       const title = weekNode("span", (today ? "Сегодня" : ["Пн","Вт","Ср","Чт","Пт","Сб","Вс"][i])
                                    + ", " + format(day.date));
       const shifts = day.shifts;
-      const label = shifts === null ? "Не опубликовано" : shifts.length ?
-          shifts.map(([a,b]) => time(a)+"–"+time(b)).join("\n") : "Нет смены";
-      row.append(title, weekNode(shifts?.length ? "strong" : "small", label));
+      const entries = (shifts || []).map(([start,end]) => ({start,end})).concat(day.assignments||[]);
+      entries.sort((a,b) => a.start-b.start);
+      const label = entries.length ? entries.map(({start,end,restaurant,position}) =>
+          [time(start)+"–"+time(end),restaurant,position].filter(Boolean).join(" · ")).join("\n") :
+          shifts === null ? "Не опубликовано" : "Нет смены";
+      row.append(title, weekNode(entries.length ? "strong" : "small", label));
       list.append(row);
     }
     content.append(list);

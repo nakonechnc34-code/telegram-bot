@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wokker | Расписание</title>
 <link rel="stylesheet" href="/schedule.css">
-<script src="/schedule.js?v=shift-buffer-1" defer></script>
+<script src="/schedule.js?v=shift-assignment-1" defer></script>
 </head>
 <body>
 <section id="login" class="login" hidden>
@@ -69,6 +69,7 @@
   <form id="shift-form">
     <h2 id="shift-title">Добавить сотрудника</h2>
     <label>Сотрудник<select id="employee" required></select></label>
+    <div id="shift-role-wrap" hidden><label>Должность на смене<select id="shift-role" required disabled></select></label></div>
     <div class="fields">
       <label>Начало<input id="start" type="time" required></label>
       <label>Окончание<input id="end" type="time" required></label>

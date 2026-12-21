@@ -1,0 +1,41 @@
+"""Read-only receipt breakdown diagnostics: never use yesterday's match for today."""
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+from utils.iiko_sales import DAY_FIELD, NET_FIELD, _attach_channel_checks
+
+
+@pytest.mark.parametrize(
+    ("today_total", "today_checks", "reason"),
+    [
+        (100, 4, "matched"),
+        (101, 4, "payment_turnover_mismatch"),
+        (100, 5, "hourly_check_mismatch"),
+    ],
+)
+def test_channel_reconciliation_reports_each_day_separately(today_total, today_checks, reason):
+    yesterday, today = date(2026, 12, 20), date(2026, 12, 21)
+    snapshots = {
+        day: [{"opening_hour": 11, "payment_method": "Тестовая оплата",
+               "total_amount": Decimal(100), "iiko_hour_checks_contribution": 4}]
+        for day in (yesterday, today)
+    }
+    raw = {"data": [
+        {DAY_FIELD: day.isoformat(), NET_FIELD: turnover,
+         "hour": 11, "payment": "Тестовая оплата", "checks": count}
+        for day, turnover, count in [(yesterday, 100, 4), (today, today_total, today_checks)]
+    ]}
+    diagnostics = {}
+    matched_days = _attach_channel_checks(snapshots, raw, {}, None, False,
+                                          "hour", "payment", "checks", day_diagnostics=diagnostics)
+    assert diagnostics == {yesterday.isoformat(): "matched", today.isoformat(): reason}
+    assert snapshots[yesterday][0]["iiko_verified_payment_checks"] == 4
+    if reason == "matched":
+        assert matched_days == 2
+        assert snapshots[today][0]["iiko_verified_payment_checks"] == 4
+    else:
+        assert matched_days == 1
+        assert snapshots[today][0]["iiko_payment_checks_rejected"] is True
+        assert "iiko_verified_payment_checks" not in snapshots[today][0]

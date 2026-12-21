@@ -419,6 +419,8 @@ function teamScheduleDay(data, day, area, attendance) {
   const heading = weekNode("p", rosterDayDate.format(rosterDayFromIso(day.date)), "team-roster-date");
   const restaurant = weekNode("h3", data.restaurant);
   panel.append(heading, restaurant);
+  if (attendance?.state === "loading")
+    panel.append(weekNode("p", "Загружаем явки…", "team-roster-fact-note"));
   if (attendance?.state === "unavailable")
     panel.append(weekNode("p", "Данные о приходе пока недоступны.", "team-roster-fact-note"));
   if (attendance?.state === "empty") {
@@ -522,7 +524,10 @@ function showTeamSchedule() {
       if (result.today !== selectedRoster.today || result.restaurant !== selectedRoster.restaurant ||
           day?.date !== selected.date || !Array.isArray(day?.shifts)) throw new Error();
       const attendance = rosterAttendance(result, day, key, now, true);
-      if (!attendance) return;
+      if (!attendance) {
+        paintDay(selectedRoster, selected, null, now, live);
+        return;
+      }
       if (attendance.state === "unavailable") throw new Error();
       paintDay(selectedRoster, day, attendance, now, live);
     } catch {
@@ -542,6 +547,7 @@ function showTeamSchedule() {
     if (explicit && week !== "next" && /^\d{4}-\d{2}-\d{2}$/.test(day.date) &&
         /^\d{4}-\d{2}-\d{2}$/.test(roster.today) && day.date < roster.today && rosterDayFromIso(roster.today) - rosterDayFromIso(day.date) <= 7 * 86400000 &&
         Array.isArray(day.shifts)) {
+      paintDay(selectedRoster, day, {state: "loading"}, now, live);
       void loadPast(selectedRoster, day, index, key, week, live);
     }
   }

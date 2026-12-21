@@ -444,3 +444,33 @@ def test_network_accepts_only_byte_identical_valid_b64_gzip_pair():
     ))
     assert result.state(NOW) == "empty"
     assert session.calls[1][1]["json"]["employeeIds"] == [uid(2)]
+
+
+def test_network_history_uses_exact_selected_day_bounds_and_real_freshness():
+    from utils.iiko_roster_network import load_network_point, read_network_attendance
+
+    selected = NOW.date()
+    tomorrow = NOW + timedelta(days=1)
+    env = _network_env()
+    session = FakeSession(auth(), page([attendance()]))
+    snapshot = asyncio.run(read_network_attendance(
+        restaurant_key="alpha", authorized_user_ids=(41,), environ=env,
+        clock=lambda: tomorrow, _session_factory=session, attendance_date=selected,
+    ))
+    assert snapshot.date == selected and snapshot.fetched_at == tomorrow
+    assert snapshot.state(tomorrow) == "ready"
+    assert snapshot.state(tomorrow + timedelta(days=1)) == "unavailable"
+    body = session.calls[1][1]["json"]
+    assert body["startAt"] == "2026-12-21T00:00:00+03:00"
+    assert body["endAt"] == "2026-12-21T23:59:59+03:00"
+    assert "isClosed" not in body and body["employeeIds"] == [uid(2)]
+    assert load_network_point("alpha", tomorrow, env, attendance_date=tomorrow.date()+timedelta(days=1)) is None
+    assert load_network_point("alpha", NOW+timedelta(days=8), env, attendance_date=selected) is None
+    assert load_network_point("alpha", tomorrow, _network_env(valid_until="2026-12-21"),
+                              attendance_date=selected) is None
+    out_of_day = FakeSession(auth(), page([attendance(startAt="2026-12-22T11:28:00+03:00")]))
+    result = asyncio.run(read_network_attendance(
+        restaurant_key="alpha", authorized_user_ids=(41,), environ=env, clock=lambda: tomorrow,
+        _session_factory=out_of_day, attendance_date=selected,
+    ))
+    assert result is None

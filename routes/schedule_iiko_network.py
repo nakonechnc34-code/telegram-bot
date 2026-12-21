@@ -10,6 +10,7 @@ from db import _run
 from routes import schedule_roster
 from utils.iiko_roster_arrivals import ScopedEmployee, confirmed_arrivals
 from utils.iiko_roster_network import load_network_point, read_network_attendance
+from utils.iiko_roster_pilot import _MOSCOW
 
 _POINT_SECONDS = 300
 _APP_SECONDS = 30
@@ -28,7 +29,7 @@ _DIAGNOSTIC_CODES = frozenset({
     "map_value_type_invalid_raw", "map_value_type_invalid_b64", "map_value_type_invalid_gzip_b64",
     "map_encoding_invalid", "map_schema_invalid", "map_window_invalid", "point_unmapped",
     "credentials_invalid", "viewer_denied_before", "viewer_denied_after", "schedule_scope_changed",
-    "no_eligible_mapped_worker", "configuration_changed", "published_today_missing",
+    "no_eligible_mapped_worker", "configuration_changed", "published_today_missing", "published_selected_day_missing",
     "database_unavailable", "fact_unavailable", "fact_empty", "fact_ready",
 })
 _last_diagnostic = {}
@@ -69,16 +70,18 @@ def _active(people):
     return tuple(sorted(uid for uid, (indexes, _) in people.items() if indexes is not None))
 
 
-async def _snapshot(point, authorized_ids, now):
+async def _snapshot(point, authorized_ids, now, attendance_date=None):
     global _last_app_attempt
-    ident = (point.restaurant_key, point.date, point.organization_id, point.attendance_types,
+    observation_day = now.astimezone(_MOSCOW).date()
+    ident = (point.restaurant_key, point.date, observation_day, point.organization_id, point.attendance_types,
              tuple(item for item in point.employees if item[0] in authorized_ids))
+    attempt_key = (point.restaurant_key, point.date, observation_day)
     cached = _cache.get(ident)
     tick = time.monotonic()
     if cached is not None and tick < cached[0]:
         snapshot = cached[1]
         return snapshot if snapshot is not None and snapshot.state(now) != "unavailable" else None
-    if (_gate.locked() or tick < _point_attempts.get(point.restaurant_key, tick)
+    if (_gate.locked() or tick < _point_attempts.get(attempt_key, tick)
             or _last_app_attempt is not None and tick < _last_app_attempt + _APP_SECONDS):
         return None
     async with _gate:
@@ -87,7 +90,7 @@ async def _snapshot(point, authorized_ids, now):
                 del _point_attempts[key]
         if len(_point_attempts) >= _MAX_CACHE:
             return None
-        _point_attempts[point.restaurant_key] = tick + _POINT_SECONDS
+        _point_attempts[attempt_key] = tick + _POINT_SECONDS
         for key in tuple(_cache):
             if tick >= _cache[key][0]:
                 del _cache[key]
@@ -97,28 +100,40 @@ async def _snapshot(point, authorized_ids, now):
         # Set the cooldown before I/O, including errors/cancellation.
         _cache[ident] = (tick + _POINT_SECONDS, None)
         snapshot = await read_network_attendance(restaurant_key=point.restaurant_key,
-                                                 authorized_user_ids=authorized_ids, clock=_now)
+                                                 authorized_user_ids=authorized_ids, clock=_now,
+                                                 **({"attendance_date":attendance_date} if attendance_date is not None else {}))
         _cache[ident] = (tick + _POINT_SECONDS, snapshot)
         return snapshot
 
 
-async def annotate_network_week(account, session_key, restaurant_key, point):
+async def annotate_network_week(account, session_key, restaurant_key, point, *,
+                                attendance_date=None, which="current"):
     """Private server data remains private; only claims matching the latest plan leave."""
     requested = tuple(uid for uid, _ in point.employees)
+    def config():
+        return load_network_point(restaurant_key, _now(), attendance_date=attendance_date)
+
+    day_label = point.date.isoformat()
     try:
-        before = await _run(schedule_roster.network_week, account, session_key, restaurant_key, requested)
+        before = await _run(schedule_roster.network_week, account, session_key, restaurant_key, requested,
+                            which, attendance_date)
         if before is None:
             note_network_diagnostic("schedule_scope_changed")
             return None
+        if attendance_date is not None and not any(day["date"] == day_label and day["shifts"] is not None
+                                                     for day in before[0]["days"]):
+            note_network_diagnostic("published_selected_day_missing")
+            return before[0]
         authorized = _active(before[1])
         if not authorized:
             note_network_diagnostic("no_eligible_mapped_worker")
             _note_coverage(restaurant_key, len(requested), 0, -1, 0)
             return before[0]
-        if point != load_network_point(restaurant_key, _now()):
+        if point != config():
             return before[0]
-        snap = await _snapshot(point, authorized, _now())
-        after = await _run(schedule_roster.network_week, account, session_key, restaurant_key, requested)
+        snap = await _snapshot(point, authorized, _now(), attendance_date)
+        after = await _run(schedule_roster.network_week, account, session_key, restaurant_key, requested,
+                            which, attendance_date)
         if after is None:
             note_network_diagnostic("schedule_scope_changed")
             return None
@@ -126,11 +141,12 @@ async def annotate_network_week(account, session_key, restaurant_key, point):
         # Never pass back an old allowed list when authorization is uncertain.
         return None
     payload, people = after
-    if point != load_network_point(restaurant_key, _now()) or payload["today"] != point.date.isoformat():
+    if point != config() or (attendance_date is None and payload["today"] != day_label):
         return payload
-    day = next((day for day in payload["days"] if day["date"] == payload["today"]), None)
+    day = next((day for day in payload["days"] if day["date"] == day_label), None)
     if day is None or day["shifts"] is None:
-        note_network_diagnostic("published_today_missing")
+        note_network_diagnostic("published_selected_day_missing" if attendance_date is not None
+                                else "published_today_missing")
         return payload
     fact = {"version":1,"date":day["date"],"restaurant_key":restaurant_key,"state":"unavailable"}
     if snap is not None and authorized == _active(people):
@@ -149,6 +165,7 @@ async def annotate_network_week(account, session_key, restaurant_key, point):
                     iiko_organization_id=point.organization_id, fetched_at=snap.fetched_at,
                     complete=True, records=snap.rows, employees=mapped, work_type_ids=point.attendance_types,
                     published_shift_user_ids=tuple(uid for uid in authorized if people[uid][0]),
+                    historical=point.date < now.astimezone(_MOSCOW).date(),
                 )
                 if arrivals:
                     fact.update(state="ready", planned=[], outside=[])

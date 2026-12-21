@@ -44,6 +44,19 @@ class ConfirmedArrivalsTest(unittest.TestCase):
         self.assertEqual(facts[0].arrived_at.strftime("%H:%M"), "08:13")
         self.assertFalse(hasattr(facts[0], "departed_at"))
 
+    def test_explicit_historical_arrival_and_overnight_close_are_not_today(self):
+        later = datetime.fromisoformat("2026-12-22T11:40:00+03:00")
+        overnight = row(startAt="2026-12-21T22:00:00+03:00",
+                        endAt="2026-12-22T02:05:00+03:00", isClosed=True)
+        args = {"now":later,"fetched_at":later-timedelta(seconds=1)}
+        self.assertEqual(self.project(overnight, **args), ())
+        facts = self.project(overnight, **args, historical=True)
+        self.assertEqual([x.arrived_at.strftime("%H:%M") for x in facts], ["22:00"])
+        self.assertIsNone(facts[0].closed_at)
+        still_open = self.project(row(startAt="2026-12-21T21:59:00+03:00"), **args, historical=True)
+        self.assertEqual([x.arrived_at.strftime("%H:%M") for x in still_open], ["21:59"])
+        self.assertIsNone(still_open[0].closed_at)
+
     def test_unknown_scope_type_or_unmapped_never_leaks(self):
         self.assertEqual(self.project(
             row(OTHER), row(EXTRA, 102, employeeId=uid(999)), row(ALPHA, 103, organizationId=uid(70)),

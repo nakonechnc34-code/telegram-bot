@@ -49,10 +49,11 @@ class PilotSnapshot:
     restaurant_key: str
     fetched_at: datetime
     rows: tuple[dict, ...] = field(repr=False)
+    observation_date: date | None = None
 
     def state(self, now):
         """For the verified employee only; never use EMPTY for a missing snapshot."""
-        if (not _aware(now) or now.astimezone(_MOSCOW).date() != self.date
+        if (not _aware(now) or now.astimezone(_MOSCOW).date() != (self.observation_date or self.date)
                 or not timedelta(0) <= now - self.fetched_at < _MAX_AGE):
             return "unavailable"
         return "ready" if self.rows else "empty"

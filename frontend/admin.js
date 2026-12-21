@@ -2854,6 +2854,77 @@ async function openRestaurantIntegrations(restaurant) {
     activate(0);
 }
 
+const workWeekDays = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
+function workHoursInterval(value) {
+    const m = /^(?:(?:ежедневно|пн\s*[-–—]\s*вс)\s*[:：]?\s*)?([01]\d|2[0-3]):([0-5]\d)\s*[-–—]\s*([01]\d|2[0-4]):([0-5]\d)$/i.exec(value.trim());
+    if (!m) return undefined;
+    const a = Number(m[1])*60+Number(m[2]), b = Number(m[3])*60+Number(m[4]);
+    return a < b && b <= 1440 ? [m[1]+':'+m[2],m[3]+':'+m[4]] : undefined;
+}
+function decodeWorkHours(value) {
+    const daily = workHoursInterval(value);
+    if (daily) return workWeekDays.map(() => daily);
+    const parts = value.split(';'), week = new Map();
+    if (parts.length !== 7) return null;
+    for (const part of parts) {
+        const m = /^([А-Яа-я]{2})\s*:\s*(.+)$/.exec(part.trim());
+        if (!m) return null;
+        const day = workWeekDays.find(d => d.toLowerCase() === m[1].toLowerCase());
+        const period = m[2] === 'выходной' ? null : workHoursInterval(m[2]);
+        if (!day || week.has(day) || period === undefined) return null;
+        week.set(day, period);
+    }
+    return workWeekDays.map(day => week.get(day));
+}
+function workHoursFields(prefix, raw) {
+    const week = decodeWorkHours(raw);
+    const rows = workWeekDays.map((day,i) => {
+        const p = week?.[i], closed = week && p === null;
+        return '<div class="work-week-row"><strong>'+day+'</strong>'+
+            '<input aria-label="'+day+' открытие" data-work-open class="form-input" placeholder="10:00" maxlength="5" value="'+(p?.[0] || '')+'"'+(closed?' disabled':'')+'>'+
+            '<input aria-label="'+day+' закрытие" data-work-close class="form-input" placeholder="22:00" maxlength="5" value="'+(p?.[1] || '')+'"'+(closed?' disabled':'')+'>'+
+            '<label><input data-work-closed type="checkbox"'+(closed?' checked':'')+'> Выходной</label></div>';
+    }).join('');
+    return '<fieldset id="'+prefix+'-work-week" class="work-week"><legend>Часы работы по дням</legend>'+
+        (raw && !week ? '<p class="form-hint">Текущая запись: '+esc(raw)+'. Заполни дни, чтобы заменить её; иначе она сохранится.</p>' : '')+
+        '<div class="work-week-row work-week-head" aria-hidden="true"><span>День</span><span>Открытие</span><span>Закрытие</span><span></span></div>'+rows+
+        '<div class="work-week-copy"><label>Копировать из <select data-work-source aria-label="День для копирования">'+
+        workWeekDays.map((d,i)=>'<option value="'+i+'">'+d+'</option>').join('')+
+        '</select></label><button type="button" class="btn btn--outline" data-work-copy>На остальные дни</button></div></fieldset>';
+}
+function bindWorkHours(prefix) {
+    const root = $(prefix+'-work-week'), rows = Array.from(root.querySelectorAll('.work-week-row:not(.work-week-head)'));
+    let dirty = false;
+    const controls = row => [row.querySelector('[data-work-open]'),row.querySelector('[data-work-close]'),row.querySelector('[data-work-closed]')];
+    for (const row of rows) {
+        const [a,b,c] = controls(row);
+        for (const input of [a,b]) input.addEventListener('input',()=>{ dirty = true; });
+        c.addEventListener('change',()=>{ a.disabled = b.disabled = c.checked; dirty = true; });
+    }
+    const source = root.querySelector('[data-work-source]');
+    root.querySelector('[data-work-copy]').addEventListener('click',()=>{
+        const [a,b,c] = controls(rows[Number(source.value)]);
+        if (!c.checked && !workHoursInterval(a.value+'–'+b.value)) {
+            a.focus(); return;
+        }
+        for (const row of rows) {
+            const [ra,rb,rc] = controls(row);
+            ra.value=a.value; rb.value=b.value; rc.checked=c.checked; ra.disabled=rb.disabled=c.checked;
+        }
+        dirty = true;
+    });
+    return () => {
+        if (!dirty) return {};
+        return {work_hours_week:rows.map((row,i)=>{
+            const [a,b,c] = controls(row);
+            if (c.checked) return null;
+            const p = workHoursInterval(a.value.trim()+'–'+b.value.trim());
+            if (!p) throw Error(workWeekDays[i]+': укажи часы в формате ЧЧ:ММ (в пределах дня) или отметь выходной.');
+            return p;
+        })};
+    };
+}
+
 function openAddRestaurant() {
     openModal('Новый ресторан', `
         <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
@@ -2863,11 +2934,12 @@ function openAddRestaurant() {
         <div class="form-group"><label>Адрес</label><input class="form-input" id="rest-address"></div>
         <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
             <div class="form-group"><label>Телефон</label><input class="form-input" id="rest-phone"></div>
-            <div class="form-group"><label>Часы работы</label><input class="form-input" id="rest-hours"></div>
         </div>
+        ${workHoursFields("rest", "")}
         <div class="form-group"><label>Организация</label><input class="form-input" id="rest-org"></div>
         <div class="form-hint" id="rest-error"></div>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="rest-save">Создать</button>`);
+    const workHours = bindWorkHours('rest');
     $('rest-save').addEventListener('click', async () => {
         const errEl = $('rest-error'); errEl.textContent = '';
         try {
@@ -2876,7 +2948,7 @@ function openAddRestaurant() {
                 name: $('rest-name').value.trim(),
                 address: $('rest-address').value.trim(),
                 phone: $('rest-phone').value.trim(),
-                hours: $('rest-hours').value.trim(),
+                ...workHours(),
                 org: $('rest-org').value.trim(),
             });
             clearCache();
@@ -2895,8 +2967,8 @@ function openEditRestaurant(key) {
         <div class="form-group"><label>Адрес</label><input class="form-input" id="er-address" value="${esc(r.address || '')}"></div>
         <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
             <div class="form-group"><label>Телефон</label><input class="form-input" id="er-phone" value="${esc(r.phone || '')}"></div>
-            <div class="form-group"><label>Часы</label><input class="form-input" id="er-hours" value="${esc(r.hours || '')}"></div>
         </div>
+        ${workHoursFields("er", r.hours || "")}
         <div class="form-group"><label>Организация</label><input class="form-input" id="er-org" value="${esc(r.org || '')}"></div>
         ${canSetReceiving ? `<div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
           <div class="form-group"><label for="er-receiving-from">Приёмка с</label><input class="form-input" type="time" id="er-receiving-from" value="${esc(receivingFrom)}"></div>
@@ -2904,6 +2976,7 @@ function openEditRestaurant(key) {
         </div><p class="form-hint">Время приёмки попадёт в бланк поставщику. Часы работы не изменятся.</p>` : ''}
         <div class="form-hint" id="er-error"></div>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="er-save">Сохранить</button>`);
+    const workHours = bindWorkHours('er');
     $('er-save').addEventListener('click', async () => {
         const errEl = $('er-error'); errEl.textContent = '';
         try {
@@ -2919,7 +2992,7 @@ function openEditRestaurant(key) {
                     name: $('er-name').value.trim(),
                     address: $('er-address').value.trim(),
                     phone: $('er-phone').value.trim(),
-                    hours: $('er-hours').value.trim(),
+                    ...workHours(),
                     org: $('er-org').value.trim(),
                     ...(canSetReceiving ? {receiving_window: from ? from+'–'+to : ''} : {}),
                 }

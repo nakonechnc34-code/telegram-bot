@@ -128,19 +128,19 @@ def week(actor_id, key, monday, *, today=None):
                 code = "transferred_schedule_data" if transfers_only else "unavailable_schedule_data"
                 warnings.append({"code":code,"date":day.isoformat()})
             period, calculation_period, hours_source, hours_conflict = reviewed_hours(
-                rest["directory_hours"], hours.get(day.weekday()), raw, allow_directory=day >= today)
+                rest["directory_hours"], hours.get(day.weekday()), raw, allow_directory=day >= today, weekday=day.weekday())
             if unavailable:
                 # Hidden shifts may block the day but must not set the visible timeline bounds.
                 period, _, hours_source, _ = reviewed_hours(
-                    rest["directory_hours"], hours.get(day.weekday()), visible, allow_directory=day >= today)
+                    rest["directory_hours"], hours.get(day.weekday()), visible, allow_directory=day >= today, weekday=day.weekday())
             if hours_conflict:
                 warnings.append({"code":"directory_hours_conflict","date":day.isoformat()})
-            if not period:
+            if not period and hours_source != "directory_closed":
                 warnings.append({"code":"missing_working_hours","date":day.isoformat()})
             if not forecast[day]["complete"]:
                 warnings.append({"code":"incomplete_sales_history","date":day.isoformat()})
             output.append({"date":day,"revision":row["revision"] if row else 0,
-                           "shifts":visible,"can_edit":rest["active"] and not hours_conflict and (not unavailable or transfers_only),
+                           "shifts":visible,"can_edit":rest["active"] and hours_source != "directory_closed" and not hours_conflict and (not unavailable or transfers_only),
                            "hours_conflict":hours_conflict,
                            "has_transfers":transfers_only,
                            "open":period[0] if period else None,"close":period[1] if period else None,
@@ -218,12 +218,12 @@ def overview(actor_id,monday, *, today=None):
                 if row:
                     saved_count += 1
                 shifts = row["shifts"] if row else []
-                period, calculation_period, _, hours_conflict = reviewed_hours(
-                    rest["directory_hours"], hours.get((key,day.weekday())), shifts, allow_directory=day >= today)
+                period, calculation_period, hours_source, hours_conflict = reviewed_hours(
+                    rest["directory_hours"], hours.get((key,day.weekday())), shifts, allow_directory=day >= today, weekday=day.weekday())
                 if hours_conflict:
                     warnings.append({"code":"directory_hours_conflict","date":day.isoformat()})
                 visible = all((key,s["employee_id"],s["role_id"]) in allowed for s in shifts)
-                if not period:
+                if not period and hours_source != "directory_closed":
                     warnings.append({"code":"missing_working_hours","date":day.isoformat()})
                 if not visible:
                     warnings.append({"code":"unavailable_schedule_data","date":day.isoformat()})

@@ -32,3 +32,30 @@ def test_outside_admin_hours_keeps_legacy_for_saved_shifts():
     assert reviewed_hours("ежедневно 11:00–21:00", None, shifts, allow_directory=True) == (
         (600, 1320), None, "review", True
     )
+
+def test_admin_full_week_prefix_and_distinct_hours():
+    from utils.schedule_directory_hours import format_weekly_hours
+    assert resolve_hours("Пн–Вс: 10:00–22:00", None, allow_directory=True) == ((600, 1320), "directory")
+    week = [["10:00", "22:00"] for _ in range(7)]
+    week[4] = ["11:30", "24:00"]
+    week[6] = None
+    formatted = format_weekly_hours(week)
+    for i, expected in enumerate([(600, 1320)] * 4 + [(690, 1440), (600, 1320), None]):
+        assert resolve_hours(formatted, (540, 1020), allow_directory=True, weekday=i) == (
+            expected, "directory" if expected else "directory_closed"
+        )
+    assert resolve_hours(formatted, (540, 1020), allow_directory=False, weekday=6) == ((540,1020), "schedule")
+    assert reviewed_hours(formatted, None, [{"start":600,"end":900}], allow_directory=True, weekday=6) == (
+        (600,900),None,"directory_closed",True
+    )
+    assert format_weekly_hours([["10:00","22:00"]] * 7) == "10:00–22:00"
+
+
+@pytest.mark.parametrize("bad", [
+    [], [None] * 8, [["22:00","02:00"]] * 7, [["11:00","24:01"]] * 7,
+    [["11:00","11:00"]] * 7, [{"open": "10:00"}] * 7,
+])
+def test_bad_admin_week_rejected(bad):
+    from utils.schedule_directory_hours import format_weekly_hours
+    with pytest.raises(ValueError):
+        format_weekly_hours(bad)

@@ -196,7 +196,7 @@ def save_day(actor_id, key, day, expected_revision, shifts, visible_before=None)
         hours = cur.fetchone()
         legacy = (hours["open_minute"], hours["close_minute"]) if hours else None
         period, _, _, conflict = reviewed_hours(rest["directory_hours"], legacy, old["shifts"] if old else [],
-                                                allow_directory=day >= rest["local_today"])
+                                                allow_directory=day >= rest["local_today"], weekday=day.weekday())
         if conflict:
             raise ScheduleConflict("Часы в справочнике не покрывают сохранённые смены. Проверьте часы ресторана.")
         if not period:

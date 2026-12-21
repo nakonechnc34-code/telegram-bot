@@ -373,7 +373,8 @@ function rosterAttendance(data, day, restaurantKey, now, historical = false) {
   // No compatible server projection means the existing plan-only behavior.
   if (fact?.version !== 1 || (historical ? day.date >= data.today : day.date !== data.today)) return null;
   const unavailable = {state: "unavailable"};
-  if (!Array.isArray(day.shifts) || !["ready", "empty"].includes(fact.state) ||
+  const noPlan = day.shifts === null;
+  if ((!noPlan && !Array.isArray(day.shifts)) || !["ready", "empty"].includes(fact.state) ||
       fact.date !== day.date || fact.restaurant_key !== restaurantKey ||
       typeof fact.as_of !== "string" ||
       !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(fact.as_of)) return unavailable;
@@ -386,12 +387,21 @@ function rosterAttendance(data, day, restaurantKey, now, historical = false) {
   if (fact.state === "empty")
     return fact.pilot_only === true || fact.mapped_only === true
       ? {state:"empty", expires, pilotOnly:fact.pilot_only === true} : unavailable;
-  if (!Array.isArray(fact.planned) || fact.planned.length > day.shifts.length ||
-      !Array.isArray(fact.outside) || fact.outside.length > 200) return unavailable;
   const latest = historical ? 1439 : Number(local.hour) * 60 + Number(local.minute);
   const isMinute = value => Number.isSafeInteger(value) && value >= 0 && value <= latest && value < 1440;
   const invalidClose = event => event.closed_minute !== undefined &&
     (!isMinute(event.closed_minute) || event.closed_minute < event.arrived_minute);
+  const validActual = event => typeof event?.name === "string" && !!event.name.trim() &&
+    event.name.length <= 150 && typeof event.position === "string" && !!event.position.trim() &&
+    event.position.length <= 100 && isMinute(event.arrived_minute) && !invalidClose(event);
+  if (noPlan) {
+    if (fact.mapped_only !== true || "planned" in fact || "outside" in fact ||
+        !Array.isArray(fact.actual_only) || !fact.actual_only.length ||
+        fact.actual_only.length > 200 || !fact.actual_only.every(validActual)) return unavailable;
+    return {state: "ready", actual: fact.actual_only, expires};
+  }
+  if ("actual_only" in fact || !Array.isArray(fact.planned) || fact.planned.length > day.shifts.length ||
+      !Array.isArray(fact.outside) || fact.outside.length > 200) return unavailable;
   const planned = new Map(), outside = [];
   for (const event of fact.planned) {
     if (!Number.isSafeInteger(event?.shift_index) || event.shift_index < 0 ||
@@ -400,9 +410,7 @@ function rosterAttendance(data, day, restaurantKey, now, historical = false) {
     planned.set(event.shift_index, event);
   }
   for (const event of fact.outside) {
-    if (typeof event?.name !== "string" || !event.name.trim() || event.name.length > 150 ||
-        typeof event.position !== "string" || !event.position.trim() || event.position.length > 100 ||
-        (!isMinute(event.arrived_minute) || invalidClose(event))) return unavailable;
+    if (!validActual(event)) return unavailable;
     outside.push(event);
   }
   return {state: "ready", planned, outside, expires};
@@ -424,6 +432,7 @@ function teamScheduleDay(data, day, area, attendance) {
   if (attendance?.state === "unavailable")
     panel.append(weekNode("p", "Данные о приходе пока недоступны.", "team-roster-fact-note"));
   if (attendance?.state === "empty") {
+    if (day.shifts === null) panel.append(weekNode("h4", "Фактические явки iiko"));
     const note = weekNode("p", "Отметок пока нет", "team-roster-fact-note");
     note.append(weekNode("span", attendance.pilotOnly ? " · Проверка одного сотрудника." : " · По сопоставленным сотрудникам."));
     panel.append(note);
@@ -448,10 +457,11 @@ function teamScheduleDay(data, day, area, attendance) {
     }
     panel.append(shifts);
   }
-  if (attendance?.outside?.length) {
-    const title = weekNode("h4", "Вне графика");
+  const unpairedFacts = attendance?.actual ?? attendance?.outside;
+  if (unpairedFacts?.length) {
+    const title = weekNode("h4", attendance.actual ? "Фактические явки iiko" : "Вне графика");
     const rows = weekNode("ul", "", "team-roster-shifts");
-    for (const event of attendance.outside) {
+    for (const event of unpairedFacts) {
       const row = weekNode("li", "");
       const info = weekNode("div", "");
       info.append(weekNode("b", event.name), weekNode("small", event.position));
@@ -523,7 +533,8 @@ function showTeamSchedule() {
       const day = result.days?.[index];
       const now = Date.now();
       if (result.today !== selectedRoster.today || result.restaurant !== selectedRoster.restaurant ||
-          day?.date !== selected.date || !Array.isArray(day?.shifts)) throw new Error();
+          day?.date !== selected.date ||
+          (day.shifts !== null && !Array.isArray(day.shifts))) throw new Error();
       const attendance = rosterAttendance(result, day, key, now, true);
       if (!attendance) {
         paintDay(selectedRoster, selected, null, now, live);
@@ -548,7 +559,7 @@ function showTeamSchedule() {
     if (explicit) explicitAttendanceDate = null;
     if (explicit && historyRestaurant === key && week !== "next" && /^\d{4}-\d{2}-\d{2}$/.test(day.date) &&
         /^\d{4}-\d{2}-\d{2}$/.test(roster.today) && day.date < roster.today && rosterDayFromIso(roster.today) - rosterDayFromIso(day.date) <= 7 * 86400000 &&
-        Array.isArray(day.shifts)) {
+        (day.shifts === null || Array.isArray(day.shifts))) {
       explicitAttendanceDate = day.date;
       paintDay(selectedRoster, day, {state: "loading"}, now, live);
       void loadPast(selectedRoster, day, index, key, week, live);

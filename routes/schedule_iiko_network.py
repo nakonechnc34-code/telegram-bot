@@ -24,7 +24,7 @@ _DIAGNOSTIC_CODES = frozenset({
     "network_disabled", "clock_invalid", "map_missing",
     "map_blank_raw", "map_blank_b64", "map_blank_gzip_b64",
     "map_conflict_raw_b64", "map_conflict_raw_gzip_b64", "map_conflict_b64_gzip_b64",
-    "map_conflict_raw_b64_gzip_b64",
+    "map_conflict_raw_b64_gzip_b64", "map_duplicate_identical",
     "map_value_type_invalid_raw", "map_value_type_invalid_b64", "map_value_type_invalid_gzip_b64",
     "map_encoding_invalid", "map_schema_invalid", "map_window_invalid", "point_unmapped",
     "credentials_invalid", "viewer_denied_before", "viewer_denied_after", "schedule_scope_changed",

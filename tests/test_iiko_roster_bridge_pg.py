@@ -180,8 +180,9 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                      "employees":[{"wokker_user_id":8,"iiko_employee_id":uid(17)}]},
                 ]}
                 monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP", "")
-                monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP_B64", "  ")
-                encoded = base64.b64encode(gzip.compress(json.dumps(mapping).encode(), mtime=0)).decode()
+                raw = json.dumps(mapping).encode()
+                monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP_B64", base64.b64encode(raw).decode())
+                encoded = base64.b64encode(gzip.compress(raw, mtime=0)).decode()
                 monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP_GZIP_B64", encoded)
                 net_calls = []
 
@@ -215,7 +216,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 assert records.count("iiko_roster_diagnostic reason=viewer_denied_before") == 1
                 assert records.count("iiko_roster_diagnostic reason=fact_empty") == 1
                 assert records.count("iiko_roster_diagnostic reason=map_blank_raw") == 1
-                assert records.count("iiko_roster_diagnostic reason=map_blank_b64") == 1
+                assert records.count("iiko_roster_diagnostic reason=map_duplicate_identical") == 1
                 assert all(message in {"iiko_roster_diagnostic reason=" + code
                                        for code in schedule_iiko_network._DIAGNOSTIC_CODES} for message in records)
 

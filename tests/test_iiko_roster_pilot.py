@@ -312,7 +312,7 @@ def test_network_protected_gzip_base64_reuses_scope_and_rejects_bad_streams():
     for value in ("", "!!!!", wire(compressed) + chr(10)):
         assert load_network_point("альфа", NOW, compressed_env | {gzip_key:value}) is None
     ambiguous = (compressed_env | plain, compressed_env | {plain_key:"malformed"},
-                 compressed_env | {safe_key:wire(raw)}, compressed_env | {safe_key:False})
+                 compressed_env | {safe_key:wire(raw + b" ")}, compressed_env | {safe_key:False})
     for env in ambiguous:
         session = FakeSession()
         result = asyncio.run(read_network_attendance(
@@ -392,3 +392,55 @@ def test_network_ignores_only_blank_map_shadows_and_identifies_formats():
             _session_factory=session,
         ))
         assert result is None and not session.calls and not session.config
+
+
+def test_network_accepts_only_byte_identical_valid_b64_gzip_pair():
+    import base64
+    import gzip
+
+    from utils.iiko_roster_network import load_network_point, read_network_attendance
+
+    raw_key = "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP"
+    b64_key = raw_key + "_B64"
+    gzip_key = raw_key + "_GZIP_B64"
+    plain = _network_env()
+    raw = plain[raw_key].encode()
+    env = plain.copy()
+    env.pop(raw_key)
+
+    def wire(value):
+        return base64.b64encode(value).decode()
+
+    zipped = gzip.compress(raw, mtime=0)
+    pair = env | {b64_key:wire(raw), gzip_key:wire(zipped)}
+    notes = []
+    assert load_network_point("alpha", NOW, pair, diagnostic=notes.append) == load_network_point("alpha", NOW, plain)
+    assert notes == ["map_duplicate_identical"]
+    scenarios = (
+        ({b64_key:wire(raw + b" ")}, "map_conflict_b64_gzip_b64"),
+        ({b64_key:"!!!"}, "map_conflict_b64_gzip_b64"),
+        ({gzip_key:wire(zipped[:-1])}, "map_conflict_b64_gzip_b64"),
+        ({gzip_key:wire(zipped + gzip.compress(b""))}, "map_conflict_b64_gzip_b64"),
+        ({gzip_key:wire(gzip.compress(b"z" * (512 * 1024 + 1)))}, "map_conflict_b64_gzip_b64"),
+        ({b64_key:wire(bytes((255,))), gzip_key:wire(gzip.compress(bytes((255,))))}, "map_conflict_b64_gzip_b64"),
+        ({b64_key:wire(b"{}"), gzip_key:wire(gzip.compress(b"{}"))}, "map_schema_invalid"),
+        ({raw_key:plain[raw_key]}, "map_conflict_raw_b64_gzip_b64"),
+    )
+    for patch, reason in scenarios:
+        rejected = pair | patch
+        notes.clear()
+        assert load_network_point("alpha", NOW, rejected, diagnostic=notes.append) is None
+        assert notes == [reason]
+        session = FakeSession()
+        result = asyncio.run(read_network_attendance(
+            restaurant_key="alpha", authorized_user_ids=(41,), environ=rejected, clock=lambda: NOW,
+            _session_factory=session,
+        ))
+        assert result is None and not session.calls and not session.config
+    session = FakeSession(auth(), page([]))
+    result = asyncio.run(read_network_attendance(
+        restaurant_key="alpha", authorized_user_ids=(41,), environ=pair, clock=lambda: NOW,
+        _session_factory=session,
+    ))
+    assert result.state(NOW) == "empty"
+    assert session.calls[1][1]["json"]["employeeIds"] == [uid(2)]

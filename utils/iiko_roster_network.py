@@ -103,12 +103,7 @@ def _map_source(env):
     return source, blanks, None
 
 
-def _map_text(env, source):
-    value = env[source]
-    if source == _MAP:
-        if not isinstance(value, str) or not 1 <= len(value) <= _MAX_MAP_BYTES:
-            return None
-        return value
+def _encoded_map_bytes(value, source):
     if source == _MAP_B64:
         decoded = _decode_b64(value, _MAX_MAP_BYTES)
     else:
@@ -120,6 +115,16 @@ def _map_text(env, source):
         if (len(decoded) > _MAX_MAP_BYTES or not gzip_stream.eof
                 or gzip_stream.unused_data or gzip_stream.unconsumed_tail):
             return None
+    return decoded or None
+
+
+def _map_text(env, source):
+    value = env[source]
+    if source == _MAP:
+        if not isinstance(value, str) or not 1 <= len(value) <= _MAX_MAP_BYTES:
+            return None
+        return value
+    decoded = _encoded_map_bytes(value, source)
     return decoded.decode("utf-8", errors="strict") if decoded else None
 
 
@@ -139,13 +144,22 @@ def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = 
     if diagnostic is not None:
         for reason in shadows:
             diagnostic(reason)
-    if error is not None:
+    duplicate = error == "map_conflict_b64_gzip_b64"
+    if error is not None and not duplicate:
         return reject(error)
-    reason = "map_encoding_invalid"
+    reason = error if duplicate else "map_encoding_invalid"
     try:
-        raw = _map_text(env, source)
-        if raw is None:
-            return reject(reason)
+        if duplicate:
+            # Compression may differ, but the schema input must be the same bytes.
+            left = _encoded_map_bytes(env[_MAP_B64], _MAP_B64)
+            right = _encoded_map_bytes(env[_MAP_GZIP_B64], _MAP_GZIP_B64)
+            if left is None or left != right:
+                return reject(reason)
+            raw = left.decode("utf-8", errors="strict")
+        else:
+            raw = _map_text(env, source)
+            if raw is None:
+                return reject(reason)
         reason = "map_schema_invalid"
         selected = _key(restaurant_key)
         scope = json.loads(raw, object_pairs_hook=_unique_pairs)
@@ -196,6 +210,8 @@ def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = 
             return reject("point_unmapped")
         if not all(isinstance(value, str) and _SECRET.fullmatch(value) for value in secrets):
             return reject("credentials_invalid")
+        if duplicate and diagnostic is not None:
+            diagnostic("map_duplicate_identical")
         return NetworkPoint(*found, *secrets)
     except (TypeError, ValueError, RecursionError, OverflowError, zlib.error):
         return reject(reason)

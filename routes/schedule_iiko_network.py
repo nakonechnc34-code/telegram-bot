@@ -113,10 +113,13 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
     def config():
         return load_network_point(restaurant_key, _now(), attendance_date=attendance_date)
 
+    async def scoped_week():
+        return await _run(schedule_roster.network_week, account, session_key, restaurant_key,
+                          requested, which, attendance_date, True)
+
     day_label = point.date.isoformat()
     try:
-        before = await _run(schedule_roster.network_week, account, session_key, restaurant_key, requested,
-                            which, attendance_date, True)
+        before = await scoped_week()
         if before is None:
             note_network_diagnostic("schedule_scope_changed")
             return None
@@ -131,8 +134,7 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
         if point != config():
             return before[0]
         snap = await _snapshot(point, authorized, _now(), attendance_date)
-        after = await _run(schedule_roster.network_week, account, session_key, restaurant_key, requested,
-                            which, attendance_date)
+        after = await scoped_week()
         if after is None:
             note_network_diagnostic("schedule_scope_changed")
             return None

@@ -79,6 +79,8 @@ async def annotate_current_week(account, session_key, restaurant_key, week, *, a
             if network:
                 note_network_diagnostic("viewer_denied_after")
             return await _run(schedule_roster.week, account, session_key, restaurant_key, which)
+        if network and annotated is not None:
+            annotated["history_available"] = True
         return annotated
     except DatabaseError:
         if network:

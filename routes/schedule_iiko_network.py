@@ -165,7 +165,7 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
                     iiko_organization_id=point.organization_id, fetched_at=snap.fetched_at,
                     complete=True, records=snap.rows, employees=mapped, work_type_ids=point.attendance_types,
                     published_shift_user_ids=tuple(uid for uid in authorized if people[uid][0]),
-                    historical=attendance_date is not None,
+                    historical=point.date < now.astimezone(_MOSCOW).date(),
                 )
                 if arrivals:
                     fact.update(state="ready", planned=[], outside=[])

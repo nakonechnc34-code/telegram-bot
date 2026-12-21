@@ -210,6 +210,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     assert alpha["state"] == "empty" and alpha["mapped_only"] is True
                     assert "pilot_only" not in alpha
                 assert net_calls == [("alpha", (5, 6))]
+                assert (await api(9, full=True))["history_available"] is True
                 monkeypatch.setattr(schedule_iiko_network, "_last_app_attempt", None)
                 for denied in (2, 3, 4):
                     assert "attendance" not in await api(denied, restaurant="beta")
@@ -290,12 +291,16 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 await api(9, 400, date_field="2026-12-29")
                 await api(9, 400, week="previous", date_field="2026-12-20")
                 await api(9, 400, week="next", date_field="2027-01-04")
-                assert "attendance" not in await api(3, week="previous", date_field="2026-12-21")
+                await api(3, 403, week="previous", date_field="2026-12-21")
+                await api(3, 403, week="previous")
+                assert "history_available" not in await api(3, full=True)
                 await api(9, week="previous", date_field="2026-12-22")
                 assert len(net_calls) == before_history
                 # Same date already cached during the previous observation day
                 # may not prevent a new-day history read.
-                past = await api(9, week="previous", date_field="2026-12-21")
+                response = await api(9, week="previous", date_field="2026-12-21", full=True)
+                assert response["history_available"] is True
+                past = response["days"][0]
                 assert past["attendance"]["planned"] == [{"shift_index":0,"arrived_minute":688,"closed_minute":689}]
                 assert past["attendance"]["as_of"].startswith("2026-12-28")
                 assert len(net_calls) == before_history + 1

@@ -1,4 +1,6 @@
 """Mobile staff views reuse the established staff ACL and scoped media routes."""
+import os
+
 from aiohttp import web
 from psycopg2.extras import RealDictCursor
 from db import _run, get_conn
@@ -241,6 +243,10 @@ def register_mobile_content(app, frontend, can_open):
                 or not 1 <= len(body["restaurant"]) <= 200 or any(ord(char) < 32 or ord(char) == 127 for char in body["restaurant"])
                 or body["week"] not in ("previous", "current", "next")):
             return _json({"error": "invalid_request"}, 400)
+        previous = body["week"] == "previous"
+        if previous and (os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") != "1"
+                         or not await _run(schedule_roster.private_iiko_viewer, user, key)):
+            return _json({"error":"forbidden"}, 403)
         fact_date = None
         if "attendance_date" in body:
             try:
@@ -255,7 +261,7 @@ def register_mobile_content(app, frontend, can_open):
 
             week = await annotate_current_week(user, key, body["restaurant"], week,
                                                attendance_date=fact_date, which=body["week"])
-        if week is None:
+        if week is None or (previous and not await _run(schedule_roster.private_iiko_viewer, user, key)):
             return _json({"error": "forbidden"}, 403)
         return _json(week)
 

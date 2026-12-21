@@ -860,8 +860,7 @@ test('Monday yesterday is reached through previous week without prefetch',async(
   ]);
   await dialog.getByRole('combobox',{name:'Ресторан',exact:true}).selectOption('beta');
   await expect(dialog.getByRole('heading',{name:'Город Лефортово',exact:true})).toBeVisible();
-  expect(calls.filter(x=>x.attendance_date)).toHaveLength(1);
-  await dates.last().click();
+  await expect(dates.last()).toHaveAttribute('aria-pressed','true');
   await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
   expect(calls.filter(x=>x.attendance_date)).toEqual([
     {restaurant:'alpha',week:'previous',attendance_date:'2026-12-20'},

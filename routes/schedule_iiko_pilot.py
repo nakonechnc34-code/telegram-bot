@@ -1,0 +1,113 @@
+"""Optional mobile-web attendance overlay, scoped to one explicit matched pilot.
+
+No independent network route, background poller, authenticated handler for other
+employees, or database writes. One call (or failure) per process per five
+minutes, only while the existing mobile roster dialog requests the approved day.
+"""
+import asyncio
+from datetime import datetime, timezone
+import json
+import os
+import time
+
+from psycopg2 import Error as DatabaseError
+
+from db import _run
+from routes import schedule_roster
+from utils.iiko_roster_arrivals import ScopedEmployee, confirmed_arrivals
+from utils.iiko_roster_pilot import _pilot, _unique_pairs, read_pilot_attendance
+
+_INTERVAL = 5 * 60
+_lock = asyncio.Lock()
+_snapshot = None
+_snapshot_key = None
+_next_poll = 0
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _target(restaurant_key, now):
+    if os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED") != "1":
+        return None
+    raw = os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_PILOT", "")
+    if not 1 <= len(raw) <= 4096:
+        return None
+    try:
+        scope = json.loads(raw, object_pairs_hook=_unique_pairs)
+        uid = scope.get("wokker_user_id") if isinstance(scope, dict) else None
+    except (ValueError, RecursionError):
+        return None
+    cfg = _pilot(os.environ, restaurant_key, uid, now)
+    return (uid, cfg) if cfg is not None else None
+
+
+async def _snapshot_for(uid, cfg, now):
+    global _snapshot, _snapshot_key, _next_poll
+    identity = (uid, cfg.restaurant_key, cfg.organization_id, cfg.employee_id, cfg.attendance_type_id, cfg.date)
+    if _snapshot_key == identity and _snapshot is not None and _snapshot.state(now) != "unavailable":
+        return _snapshot
+    if _lock.locked() or time.monotonic() < _next_poll:
+        return None
+    async with _lock:
+        _snapshot = None
+        _snapshot_key = identity
+        _next_poll = time.monotonic() + _INTERVAL
+        _snapshot = await read_pilot_attendance(restaurant_key=cfg.restaurant_key, employee_user_id=uid, clock=_now)
+        return _snapshot
+
+
+async def annotate_current_week(account, session_key, restaurant_key, week):
+    target = _target(restaurant_key, _now())
+    if not target:
+        return week
+    uid, cfg = target
+    try:
+        before = await _run(schedule_roster.pilot_week, account, session_key, restaurant_key, uid)
+        if before is None:
+            return week
+        if before[1] is None:
+            return before[0]
+        snapshot = await _snapshot_for(uid, cfg, _now())
+        # Fresh scope, publications and identity after the external operation.
+        # The scoped SQL transaction is not held over the remote call.
+        after = await _run(schedule_roster.pilot_week, account, session_key, restaurant_key, uid)
+        if after is None:
+            return await _run(schedule_roster.week, account, session_key, restaurant_key, "current")
+    except DatabaseError:
+        # Do not reply with an older authorization decision on database error.
+        return None
+    payload, indexes, employee = after
+    if (indexes is None or payload["today"] != cfg.date.isoformat()
+            or _target(restaurant_key, _now()) != target):
+        return payload
+    day = next((day for day in payload["days"] if day["date"] == payload["today"]), None)
+    if day is None:
+        return payload
+    fact = {"version":1,"date":day["date"],"restaurant_key":restaurant_key,"state":"unavailable"}
+    if snapshot is not None:
+        now = _now()
+        state = snapshot.state(now)
+        if state in ("empty", "ready"):
+            fact["as_of"] = snapshot.fetched_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            if state == "empty":
+                fact.update(state="empty", pilot_only=True)
+            else:
+                mapped = ScopedEmployee(uid, restaurant_key, cfg.employee_id, employee["full_name"], employee["position"])
+                arrivals = confirmed_arrivals(
+                    now=now, roster_date=cfg.date, restaurant_key=restaurant_key,
+                    iiko_organization_id=cfg.organization_id, fetched_at=snapshot.fetched_at,
+                    complete=True, records=snapshot.rows, employees=(mapped,),
+                    work_type_ids=(cfg.attendance_type_id,), published_shift_user_ids=(uid,) if indexes else (),
+                )
+                if len(arrivals) == 1:
+                    fact.update(state="ready", planned=[], outside=[])
+                    arrival = arrivals[0]
+                    minute = 60 * arrival.arrived_at.hour + arrival.arrived_at.minute
+                    if indexes:
+                        fact["planned"].append({"shift_index":indexes[0],"arrived_minute":minute})
+                    else:
+                        fact["outside"].append({"name":arrival.name,"position":arrival.position,"arrived_minute":minute})
+    day["attendance"] = fact
+    return payload

@@ -1,0 +1,167 @@
+import asyncio
+from datetime import datetime, timedelta, timezone
+import json
+
+import pytest
+
+from utils.iiko_roster_pilot import read_pilot_attendance
+
+NOW = datetime(2026, 12, 21, 8, 30, tzinfo=timezone.utc)
+ROOT = "https://api-ru.iiko.services"
+
+
+def uid(n):
+    return f"00000000-0000-4000-8000-{n:012x}"
+
+
+CFG = {"source": "iiko_cloud_attendance", "restaurant_key": "alpha", "organization_id": uid(1),
+       "employee_id": uid(2), "attendance_type_id": uid(3), "wokker_user_id": 41, "date": "2026-12-21"}
+ENV = {"WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED": "1",
+       "WOKKER_IIKO_ROSTER_ATTENDANCE_PILOT": json.dumps(CFG),
+       "WOKKER_IIKO_ROSTER_ATTENDANCE_APP_ID": "test-app-id",
+       "WOKKER_IIKO_ROSTER_ATTENDANCE_CLIENT_SECRET": "test-client-secret",
+       "WOKKER_IIKO_ROSTER_ATTENDANCE_API_KEY": "test-organization-key"}
+
+
+class FakeResponse:
+    def __init__(self, value, status=200, encoding=None):
+        self.data = value if isinstance(value, bytes) else json.dumps(value).encode("utf-8")
+        self.status = status
+        self.content_type = "application/json"
+        self.headers = type("Headers", (), {"getall": lambda _s, _k, _d: [encoding] if encoding else []})()
+        self.content = self
+
+    async def iter_chunked(self, size):
+        for start in range(0, len(self.data), size):
+            yield self.data[start:start+size]
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_ex):
+        return False
+
+
+class FakeSession:
+    def __init__(self, *responses):
+        self.responses = iter(responses)
+        self.calls = []
+        self.config = {}
+
+    def __call__(self, **options):
+        self.config = options
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_ex):
+        return False
+
+    def post(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        return next(self.responses)
+
+
+def resolve(session, *, env=ENV, restaurant="alpha", employee=41, now=NOW):
+    return asyncio.run(read_pilot_attendance(
+        restaurant_key=restaurant, employee_user_id=employee, environ=env,
+        clock=lambda: now, _session_factory=session,
+    ))
+
+
+def auth():
+    return FakeResponse({"token": "synthetic.Iiko.Token"})
+
+
+def page(items=(), *, offset=0, total=None):
+    return FakeResponse({"totalCount": len(items) if total is None else total, "offset": offset, "items": list(items)})
+
+
+def attendance(n=10, **extra):
+    return {"id": uid(n), "organizationId": CFG["organization_id"], "employeeId": CFG["employee_id"],
+            "attendanceTypeId": CFG["attendance_type_id"], "startAt": "2026-12-21T11:25:00+03:00",
+            "endAt": None, "isClosed": False, "name": "ignore", "paymentDetails": {"ignore": True}, **extra}
+
+
+def test_valid_empty_and_its_freshness_have_distinct_state():
+    session = FakeSession(auth(), page())
+    snapshot = resolve(session)
+    assert snapshot is not None
+    assert snapshot.rows == ()
+    assert snapshot.state(NOW) == "empty"
+    assert snapshot.state(NOW + timedelta(minutes=5)) == "unavailable"
+    assert snapshot.state(NOW - timedelta(seconds=1)) == "unavailable"
+    assert snapshot.state(NOW + timedelta(days=1)) == "unavailable"
+    assert "test-client-secret" not in repr(snapshot)
+    assert session.config["trust_env"] is False
+    assert session.config["auto_decompress"] is False
+
+
+def test_only_literal_tls_operations_no_payment_no_mutation_and_bounded_body():
+    session = FakeSession(auth(), page([attendance()]))
+    snapshot = resolve(session)
+    assert snapshot.state(NOW) == "ready"
+    assert len(snapshot.rows) == 1
+    assert set(snapshot.rows[0]) == {
+        "id", "employeeId", "organizationId", "attendanceTypeId", "startAt", "endAt", "isClosed"
+    }
+    assert snapshot.rows[0]["endAt"] is None
+    token_call, query = session.calls
+    assert token_call[0] == ROOT + "/api/v2/access_token" and query[0] == ROOT + "/api/employees/v1/attendance/list"
+    assert all(call[1]["allow_redirects"] is False for call in session.calls)
+    assert "Authorization" not in token_call[1]["headers"]
+    assert query[1]["headers"]["Authorization"].startswith("Bearer ")
+    assert query[1]["json"] == {
+        "organizationId": uid(1), "employeeIds": [uid(2)], "attendanceTypeIds": [uid(3)],
+        "startAt": "2026-12-21T00:00:00+03:00", "endAt": "2026-12-21T23:59:59+03:00",
+        "offset": 0, "limit": 25,
+    }
+
+
+@pytest.mark.parametrize("env_patch,restaurant,employee,day_delta", [
+    ({"WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED": "0"}, "alpha", 41, 0),
+    ({}, "other", 41, 0), ({}, "alpha", 42, 0), ({}, "alpha", 41, 1),
+    ({"WOKKER_IIKO_ROSTER_ATTENDANCE_API_KEY": "", "IIKO_API_KEY": "never-fallback"}, "alpha", 41, 0),
+    ({"WOKKER_IIKO_ROSTER_ATTENDANCE_PILOT": json.dumps(CFG | {"source": "sales"})}, "alpha", 41, 0),
+    ({"WOKKER_IIKO_ROSTER_ATTENDANCE_PILOT": json.dumps(CFG | {"organization_id": "unmapped"})}, "alpha", 41, 0),
+])
+def test_bad_or_off_scope_never_opens_network(env_patch, restaurant, employee, day_delta):
+    session = FakeSession()
+    assert resolve(session, env=ENV | env_patch, restaurant=restaurant,
+                   employee=employee, now=NOW + timedelta(days=day_delta)) is None
+    assert session.config == {}
+    assert session.calls == []
+
+
+@pytest.mark.parametrize("response", [
+    FakeResponse({}, status=302), FakeResponse({}, status=429), FakeResponse({}, encoding="gzip"),
+    FakeResponse(b'{"token":"one","token":"two"}'), FakeResponse(b"x" * (193 * 1024)),
+])
+def test_failed_auth_does_not_retry_or_end_up_as_empty(response):
+    session = FakeSession(response)
+    assert resolve(session) is None
+    assert len(session.calls) == 1
+
+
+@pytest.mark.parametrize("responses", [
+    (page([], total=1),), (page([], offset=1),), (page([], total=101),),
+    (page([attendance(employeeId=uid(99))]),), (page([attendance(organizationId=uid(99))]),),
+    (page([attendance(attendanceTypeId=uid(99))]),), (page([attendance(isDeleted=True)]),),
+    (page([attendance(startAt="2026-12-21T11:35:00+03:00")]),),
+    (page([attendance(startAt="2026-12-21T11:00:00")]),),
+    (page([attendance(isClosed=True)]),),
+    (page([attendance()], total=2), page([attendance()], offset=1, total=2)),
+    (page([attendance()], total=2), page([attendance(11)], offset=1, total=3)),
+])
+def test_invalid_or_partial_page_never_emits_an_empty_or_partial_snapshot(responses):
+    assert resolve(FakeSession(auth(), *responses)) is None
+
+
+def test_valid_pagination_carries_fixed_offset_and_full_rows_only():
+    first = [attendance(n) for n in range(100, 125)]
+    session = FakeSession(auth(), page(first, total=26), page([attendance(125)], offset=25, total=26))
+    snapshot = resolve(session)
+    assert snapshot.state(NOW) == "ready"
+    assert len(snapshot.rows) == 26
+    assert [query[1]["json"]["offset"] for query in session.calls[1:]] == [0, 25]

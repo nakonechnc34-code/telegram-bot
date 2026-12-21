@@ -223,6 +223,18 @@ for(const width of [320,390])test('team roster displays positive iiko facts only
   await expect(card.getByText('09:00–21:00',{exact:true})).toBeVisible();
 });
 
+
+test('team roster distinguishes a fresh explicitly empty attendance pilot',async({page})=>{
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  await teamRosterFixture(page,true,{...rosterFixtureFact,state:'empty',pilot_only:true});
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const card=page.getByRole('dialog',{name:'Wokker Расписание',exact:true}).locator('.team-roster-card');
+  await expect(card.getByText('Отметок пока нет · Проверка одного сотрудника.',{exact:true})).toBeVisible();
+  await expect(card.getByText('09:00–21:00',{exact:true})).toBeVisible();
+  await expect(card.getByText(/Вне графика|Рита С\.|Пришёл в|не пришёл/i)).toHaveCount(0);
+});
+
 for (const [label, change] of [
   ['stale',{as_of:'2026-12-25T08:55:00Z'}],
   ['wrong-restaurant',{restaurant_key:'beta'}],

@@ -9,6 +9,7 @@ from db import get_conn
 from routes.mobile_week import _norm, _today
 from utils.portal_policy import Role
 from utils.schedule_access import publication_start, schedule_role
+from utils.schedule_repository import cross_assignments_enabled
 
 API_PATH = "/api/portal/employee/mobile/team-schedule"
 _ROLES = {Role.TERRITORY, Role.HR, Role.PROJECT, Role.OWNER}
@@ -64,13 +65,15 @@ def _projection(restaurant, monday, today, rows, *, private_ids=()):
             raw_today_matches[scheduled_uid] += 1
         # A previously valid assignment may no longer correspond to the same
         # active employee/position. Do not retain or infer an old identity.
-        if (not row["full_name"] or _norm(row["position"]) != _norm(row["role_title"])
-                or _norm(row["position"]) in ("", "тайный гость", "специалист по стандартам")):
+        if (not row["full_name"]
+                or (not row.get("explicit_assignment") and _norm(row["position"]) != _norm(row["role_title"]))
+                or _norm(row["position"]) in ("", "тайный гость", "специалист по стандартам")
+                or _norm(row["role_title"]) in ("", "тайный гость", "специалист по стандартам")):
             continue
         a,b = row["begin_at"],row["end_at"]
         if type(a) is int and type(b) is int and 0 <= a < b <= 1440:
             matched_uid = row.get("worker_id")
-            if day == today and matched_uid in indexes_by_user:
+            if day == today and matched_uid in indexes_by_user and not row.get("explicit_assignment"):
                 indexes_by_user[matched_uid].append(len(projected))
             projected.append({"employee":row["full_name"],"position":row["role_title"],"start":a,"end":b})
     result = {"restaurant":restaurant,"today":today.isoformat(),
@@ -151,19 +154,29 @@ def _read_week(account, session_key, key, which, *, private_ids=()):
                        )
                        SELECT l.work_date,s.item->'start' AS begin_at,s.item->'end' AS end_at,
                               worker.full_name,worker.position,worker.role_title,
-                              s.item->'employee_id' AS planned_user_id, worker.user_id AS worker_id
+                              s.item->'employee_id' AS planned_user_id, worker.user_id AS worker_id,
+                              worker.explicit_assignment
                        FROM latest l LEFT JOIN LATERAL jsonb_array_elements(l.shifts) s(item) ON TRUE
                        LEFT JOIN LATERAL (
-                         SELECT u.user_id,u.full_name,u.position,p.name AS role_title
+                         SELECT u.user_id,u.full_name,u.position,p.name AS role_title,
+                                s.item ? 'assignment_home' AS explicit_assignment
                          FROM users u JOIN positions p ON s.item->'role_id'=to_jsonb(p.id)
-                         WHERE s.item->'employee_id'=to_jsonb(u.user_id) AND u.restaurant_key=%s
+                         JOIN restaurants home ON home.key=u.restaurant_key
+                         WHERE s.item->'employee_id'=to_jsonb(u.user_id) AND (
+                             (NOT (s.item ? 'assignment_home') AND u.restaurant_key=%s)
+                             OR (%s AND s.item->>'assignment_home'=u.restaurant_key
+                                 AND lower(btrim(COALESCE(home.force_status,'open'))) IN ('','open')
+                                 AND lower(btrim(home.key)) NOT IN ('','office','офис')
+                                 AND lower(btrim(home.name)) NOT IN ('','office','офис')
+                                 AND NOT COALESCE(u.is_super_admin,FALSE))
+                         )
                            AND NOT COALESCE(u.is_fired,FALSE) AND NOT COALESCE(u.office_employee,FALSE)
                            AND NOT COALESCE(p.is_archived,FALSE)
                            AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
-                         FOR SHARE OF u,p
+                         FOR SHARE OF u,p,home
                        ) worker ON TRUE
                        ORDER BY l.work_date,begin_at,worker.full_name,worker.role_title""",
-                    (key,max(monday,start),monday+timedelta(days=6),key))
+                    (key,max(monday,start),monday+timedelta(days=6),key,cross_assignments_enabled()))
         result = _projection(restaurant["name"],monday,today,cur.fetchall(), private_ids=private_ids)
         if not private_ids:
             return result

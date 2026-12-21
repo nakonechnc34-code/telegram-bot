@@ -11,6 +11,7 @@ from config import SESSION_TTL_DAYS
 from db import _run, get_conn
 from utils.portal_policy import Role
 from utils.schedule_access import publication_start, schedule_role
+from utils.schedule_repository import cross_assignments_enabled
 
 # Exact normalized titles, never fuzzy matches, user-supplied position IDs or grants.
 _TITLES = frozenset({
@@ -170,6 +171,7 @@ def read_week(account, session_key, week):
                        FROM latest LEFT JOIN LATERAL jsonb_array_elements(shifts) AS s(item)
                          ON s.item->'employee_id'=to_jsonb(%s::bigint)
                          AND s.item->'role_id'=to_jsonb(%s::integer)
+                         AND NOT (s.item ? 'assignment_home')
                        ORDER BY work_date,begin_at""",
                     (point, max(monday, start), monday + timedelta(days=6), uid, role))
         by_day = {}
@@ -180,9 +182,40 @@ def read_week(account, session_key, week):
                 if not (type(begin) is int and type(end) is int and 0 <= begin < end <= 1440):
                     return None
                 shifts.append([begin, end])
+        assigned = {}
+        if cross_assignments_enabled():
+            cur.execute("""WITH latest AS (
+                              SELECT DISTINCT ON (p.restaurant_key,p.work_date)
+                                  p.work_date,p.shifts,r.name AS restaurant
+                              FROM schedule_day_publications p
+                              JOIN restaurants r ON r.key=p.restaurant_key
+                              WHERE p.work_date BETWEEN %s AND %s
+                                AND lower(btrim(COALESCE(r.force_status,'open'))) IN ('','open')
+                                AND lower(btrim(r.key)) NOT IN ('','office','офис')
+                                AND lower(btrim(r.name)) NOT IN ('','office','офис')
+                              ORDER BY p.restaurant_key,p.work_date,p.revision DESC
+                           )
+                           SELECT l.work_date,l.restaurant,p.name AS position,
+                                  s.item->'start' AS begin_at,s.item->'end' AS end_at
+                           FROM latest l CROSS JOIN LATERAL jsonb_array_elements(l.shifts) s(item)
+                           JOIN positions p ON s.item->'role_id'=to_jsonb(p.id)
+                           WHERE s.item->'employee_id'=to_jsonb(%s::bigint)
+                             AND s.item->>'assignment_home'=%s AND NOT p.is_archived
+                           ORDER BY l.work_date,begin_at,l.restaurant,p.name""",
+                        (max(monday,start),monday+timedelta(days=6),uid,point))
+            for row in cur.fetchall():
+                begin, end = row["begin_at"], row["end_at"]
+                if (_norm(row["position"]) in ("", "тайный гость", "специалист по стандартам")
+                        or not (type(begin) is int and type(end) is int and 0 <= begin < end <= 1440)):
+                    continue
+                assigned.setdefault(row["work_date"], []).append(
+                    {"restaurant":row["restaurant"],"position":row["position"],"start":begin,"end":end})
         days = [monday + timedelta(days=i) for i in range(7)]
         return {"restaurant": current["name"], "today": today.isoformat(),
-                "days": [{"date": d.isoformat(), "shifts": by_day.get(d)} for d in days]}
+                # Old binaries keep their legacy home-only view; they never
+                # label a shift at a new destination as a shift at home.
+                "days": [{"date": d.isoformat(), "shifts": by_day.get(d),
+                          **({"assignments":assigned[d]} if d in assigned else {})} for d in days]}
 
 
 def next_published_shift(cur, account, now):
@@ -196,14 +229,15 @@ def next_published_shift(cur, account, now):
     today = now.date()
     minute = now.hour * 60 + now.minute
     cur.execute("""WITH latest AS (
-                      SELECT DISTINCT ON (p.work_date) p.work_date,p.shifts,r.name AS restaurant
+                      SELECT DISTINCT ON (p.restaurant_key,p.work_date)
+                             p.restaurant_key,p.work_date,p.shifts,r.name AS restaurant
                       FROM schedule_day_publications p JOIN restaurants r ON r.key=p.restaurant_key
-                      WHERE p.restaurant_key=%s AND p.work_date BETWEEN %s AND %s
+                      WHERE (%s OR p.restaurant_key=%s) AND p.work_date BETWEEN %s AND %s
                         AND lower(btrim(COALESCE(r.force_status,'open'))) IN ('','open')
                         AND lower(btrim(r.key)) NOT IN ('','office','офис')
                         AND lower(btrim(r.name)) NOT IN ('','office','офис')
                         AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=%s)
-                      ORDER BY p.work_date,p.revision DESC
+                      ORDER BY p.restaurant_key,p.work_date,p.revision DESC
                    ), mine AS (
                       SELECT d.work_date,d.restaurant,
                              CASE WHEN jsonb_typeof(s.item->'start')='number'
@@ -213,14 +247,22 @@ def next_published_shift(cur, account, now):
                                        AND s.item->>'end' ~ '^[0-9]{1,4}$'
                                   THEN (s.item->>'end')::int END AS stop
                       FROM latest d CROSS JOIN LATERAL jsonb_array_elements(d.shifts) s(item)
-                      WHERE s.item->'employee_id'=to_jsonb(%s::bigint)
-                        AND s.item->'role_id'=to_jsonb(%s::integer)
+                      WHERE s.item->'employee_id'=to_jsonb(%s::bigint) AND (
+                          (NOT (s.item ? 'assignment_home') AND d.restaurant_key=%s
+                           AND s.item->'role_id'=to_jsonb(%s::integer)) OR
+                          (%s AND s.item->>'assignment_home'=%s AND EXISTS (
+                              SELECT 1 FROM positions p WHERE s.item->'role_id'=to_jsonb(p.id)
+                                  AND NOT p.is_archived
+                                  AND lower(btrim(p.name)) NOT IN ('','тайный гость','специалист по стандартам')
+                          ))
+                      )
                    )
                    SELECT work_date,restaurant,start,stop FROM mine
                    WHERE start>=0 AND start<stop AND stop<=1440 AND (work_date>%s OR start>=%s)
                    ORDER BY work_date,start LIMIT 1""",
-                (account["restaurant_key"], max(today, start), today+timedelta(days=31),
-                 account["user_id"], account["user_id"], role, today, minute))
+                (cross_assignments_enabled(),account["restaurant_key"],max(today,start),today+timedelta(days=31),
+                 account["user_id"],account["user_id"],account["restaurant_key"],role,
+                 cross_assignments_enabled(),account["restaurant_key"],today,minute))
     result = cur.fetchone()
     return result if result and _norm(result["restaurant"]) not in ("", "office", "офис") else None
 

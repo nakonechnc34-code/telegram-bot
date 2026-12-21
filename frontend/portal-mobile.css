@@ -319,9 +319,13 @@ a.tile .sales-preview.pending{background:
 }
 .team-roster .team-roster-fact-note{margin:0 0 10px;color:#625b66;font-size:.81rem}
 .team-roster-card h4{margin:14px 0 6px;font-size:.92rem;font-weight:750;color:#625b66}
-.team-roster-fact-times{text-align:right}
+.team-roster-fact-times{grid-column:1/-1;min-width:0;text-align:left;overflow-wrap:anywhere}
+.team-roster-shifts .team-roster-plan{white-space:nowrap;text-align:right;font-weight:650}
 .team-roster-shifts .team-roster-arrival{color:#176247}
-@media(max-width:300px){.team-roster-fact-times{text-align:left}}
+@media(max-width:350px){
+  .team-roster-shifts li:has(>.team-roster-plan){grid-template-columns:minmax(0,1fr)}
+  .team-roster-shifts .team-roster-plan{text-align:left}
+}
 
 #ios-news-push:empty, .ios-news-settings p:empty { display: none; }
 .ios-news-settings { display: grid; gap: 8px; margin: 12px 0; }

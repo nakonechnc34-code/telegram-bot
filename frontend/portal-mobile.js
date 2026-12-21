@@ -435,10 +435,9 @@ function teamScheduleDay(data, day, area, attendance) {
       info.append(weekNode("b", shift.employee), weekNode("small", shift.position));
       const range = rosterTime(shift.start) + "–" + rosterTime(shift.end);
       if (attendance?.planned?.has(index)) {
-        const times = weekNode("div", "", "team-roster-fact-times");
-        times.append(weekNode("small", "План " + range));
-        appendRosterFact(times, attendance.planned.get(index));
-        row.append(info, times);
+        const fact = weekNode("div", "", "team-roster-fact-times");
+        appendRosterFact(fact, attendance.planned.get(index));
+        row.append(info, weekNode("small", "План " + range, "team-roster-plan"), fact);
       } else {
         row.append(info, weekNode("span", range));
       }

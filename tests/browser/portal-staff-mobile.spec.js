@@ -80,7 +80,7 @@ test('five workspaces use the mobile shell, not the legacy employee app',async (
 });
 
 
-async function teamRosterFixture(page, allowed = true, attendance = null) {
+async function teamRosterFixture(page, allowed = true, attendance = null, longRosterName = null) {
   const api='/api/portal/employee/mobile/team-schedule';
   const calls=[];
   await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.join(frontend,'portal-mobile.html')}));
@@ -99,7 +99,7 @@ async function teamRosterFixture(page, allowed = true, attendance = null) {
       let shifts=null;
       if(i===2)shifts=[];
       if(i===4||i===0)shifts=[
-        {employee:'Анна К.',position:'Управляющий смены',start:540,end:1260},
+        {employee:longRosterName??'Анна К.',position:longRosterName?'Управляющий ресторанной сменой':'Управляющий смены',start:540,end:1260},
         {employee:'Никита М.',position:'Повар горячего цеха',start:540,end:1080},
         {employee:'Лена Р.',position:'Повар холодного цеха',start:600,end:1200},
         {employee:'Максим С.',position:'Кассир',start:720,end:1320},
@@ -224,6 +224,38 @@ for(const width of [320,390])test('team roster displays positive iiko facts only
   await expect(card.getByText('09:00–21:00',{exact:true})).toBeVisible();
 });
 
+for(const width of [320,390,430])test('team roster full closing fact leaves name and plan room at '+width,async({page})=>{
+  const employee='Константин Александрович Длиннофамилин';
+  const closure='Явка закрыта в 23:16 · способ не подтверждён';
+  const now=Date.parse('2026-12-25T20:20:00Z');
+  await page.setViewportSize({width,height:820});
+  await page.addInitScript(now=>{Date.now=()=>now;},now);
+  await teamRosterFixture(page,true,{...rosterFixtureFact,as_of:'2026-12-25T20:19:00Z',
+    planned:[{shift_index:0,arrived_minute:542,closed_minute:1396}]},employee);
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  const row=dialog.locator('.team-roster-card li').filter({hasText:employee});
+  await expect(row.getByText('Управляющий ресторанной сменой',{exact:true})).toBeVisible();
+  await expect(row.getByText(closure,{exact:true})).toBeVisible();
+  const boxes=await row.evaluate(el=>{
+    const [info,plan,fact]=Array.from(el.children,x=>x.getBoundingClientRect().toJSON());
+    const name=el.querySelector('b');
+    const text=name.firstChild;
+    const word=document.createRange();
+    word.setStart(text,text.length-'Длиннофамилин'.length);word.setEnd(text,text.length);
+    return {info,plan,fact,wordLines:word.getClientRects().length,planNoWrap:getComputedStyle(el.children[1]).whiteSpace};
+  });
+  expect(boxes.fact.y).toBeGreaterThanOrEqual(Math.max(boxes.info.bottom,boxes.plan.bottom));
+  if(width<=350){
+    expect(boxes.info.width).toBeCloseTo(boxes.fact.width,0);
+    expect(boxes.plan.y).toBeGreaterThanOrEqual(boxes.info.bottom);
+  }else expect(boxes.fact.width).toBeGreaterThan(boxes.info.width);
+  expect(boxes.wordLines).toBe(1);
+  expect(boxes.planNoWrap).toBe('nowrap');
+  await expect(row.getByText('План 09:00–21:00',{exact:true})).toBeVisible();
+  expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+});
 
 test('team roster distinguishes a fresh explicitly empty attendance pilot',async({page})=>{
   await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);

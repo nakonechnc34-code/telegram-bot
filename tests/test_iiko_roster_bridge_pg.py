@@ -319,6 +319,20 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                          "startAt":started.isoformat(),"endAt":None,"isClosed":False},),
                         observation_date=next_monday.date())
 
+                observations = []
+                real_state, real_active = PilotSnapshot.state, schedule_iiko_network._active
+                def observed_state(snapshot, observation):
+                    result = real_state(snapshot, observation)
+                    observations.append(("state", result, snapshot.observation_date, observation))
+                    return result
+
+                def observed_active(people):
+                    result = real_active(people)
+                    observations.append(("active", result))
+                    return result
+
+                monkeypatch.setattr(PilotSnapshot, "state", observed_state)
+                monkeypatch.setattr(schedule_iiko_network, "_active", observed_active)
                 monkeypatch.setattr(schedule_iiko_network, "read_network_attendance", no_plan_network)
                 await api(3, 403, week="previous", date_field="2026-12-22")
                 ordinary = await api(3, full=True)
@@ -333,7 +347,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     assert len(net_calls) == calls_before_selection + 1, (selected, result["days"][index])
                     entry = result["days"][index]
                     assert entry["shifts"] is None
-                    assert entry["attendance"]["state"] == "ready", (selected, entry)
+                    assert entry["attendance"]["state"] == "ready", (selected, entry, observations)
                     assert entry["attendance"]["actual_only"] == [
                         {"name":"Свой человек","position":"Сотрудник","arrived_minute":688}]
                     assert not {"planned", "outside"} & set(entry["attendance"])

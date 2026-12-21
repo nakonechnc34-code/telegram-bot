@@ -295,7 +295,6 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 await api(3, 403, week="previous", date_field="2026-12-21")
                 await api(3, 403, week="previous")
                 assert "history_available" not in await api(3, full=True)
-                await api(9, week="previous", date_field="2026-12-22")
                 assert len(net_calls) == before_history
                 # Same date already cached during the previous observation day
                 # may not prevent a new-day history read.
@@ -307,6 +306,34 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 assert len(net_calls) == before_history + 1
                 await api(9, week="previous", date_field="2026-12-21")
                 assert len(net_calls) == before_history + 1
+
+                # No published plan: one protected, exact-date read; mapped active
+                # employees only, positive facts separately, no outside claim.
+                async def no_plan_network(*, restaurant_key, authorized_user_ids, clock, attendance_date=None):
+                    net_calls.append((restaurant_key, authorized_user_ids))
+                    selected = attendance_date or next_monday.date()
+                    assert restaurant_key == "alpha" and authorized_user_ids == (5, 6)
+                    started = next_monday.replace(day=selected.day) - timedelta(minutes=2)
+                    return PilotSnapshot(selected, restaurant_key, next_monday, (
+                        {"id":uid(4),"employeeId":uid(2),"organizationId":uid(1),"attendanceTypeId":uid(3),
+                         "startAt":started.isoformat(),"endAt":None,"isClosed":False},),
+                        observation_date=next_monday.date())
+
+                monkeypatch.setattr(schedule_iiko_network, "read_network_attendance", no_plan_network)
+                await api(3, 403, week="previous", date_field="2026-12-22")
+                ordinary = await api(3, full=True)
+                assert ordinary["days"][0]["shifts"] is None and "attendance" not in ordinary["days"][0]
+                assert len(net_calls) == before_history + 1
+                for selected, which, index in (("2026-12-22", "previous", 1), (None, "current", 0)):
+                    monkeypatch.setattr(schedule_iiko_network, "_last_app_attempt", None)
+                    result = await api(9, week=which, date_field=selected, full=True)
+                    entry = result["days"][index]
+                    assert entry["shifts"] is None
+                    assert entry["attendance"]["state"] == "ready"
+                    assert entry["attendance"]["actual_only"] == [
+                        {"name":"Свой человек","position":"Сотрудник","arrived_minute":688}]
+                    assert not {"planned", "outside"} & set(entry["attendance"])
+                assert len(net_calls) == before_history + 3
 
         asyncio.run(run())
     finally:

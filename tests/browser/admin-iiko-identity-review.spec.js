@@ -5,7 +5,7 @@ test.use({serviceWorkers:'block'});
 const frontend=path.resolve(__dirname,'../../frontend');
 const uid=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 
-async function boot(page,{role='hr',scope=200}={}){
+async function boot(page,{role='hr',scope=200,scopeBody=null}={}){
   const calls=[];
   await page.setViewportSize({width:1360,height:900});
   const html=(await fs.readFile(path.join(frontend,'admin.html'),'utf8'))
@@ -20,7 +20,7 @@ async function boot(page,{role='hr',scope=200}={}){
     if(!route.includes('/iiko-identity-review/'))return r.fulfill({status:404,json:{}});
     calls.push({route:route.split('/').pop(),payload:r.request().postDataJSON(),headers:r.request().headers()});
     if(route.endsWith('/scope')){
-      return scope===200?r.fulfill({json:{restaurants:[{key:'alpha',name:'Альфа'},{key:'beta',name:'Бета'}]}})
+      return scope===200?r.fulfill({json:scopeBody??{restaurants:[{key:'alpha',name:'Альфа'},{key:'beta',name:'Бета'}]}})
         :r.fulfill({status:scope,json:{error:'forbidden'}});
     }
     if(route.endsWith('/export'))return r.fulfill({json:{items:[
@@ -90,7 +90,7 @@ test('desktop owner review declines empty selected rows and extra CSV columns wi
   expect(requests.map(call=>call.route)).toEqual(['scope']);
 });
 
-for(const entry of [{role:'hr',scope:403},{role:'owner',scope:404},{role:'other',scope:200}]){
+for(const entry of [{role:'hr',scope:403},{role:'owner',scope:404},{role:'other',scope:200},{role:'owner',scope:200,scopeBody:{users:[],restaurants:[]}}]){
   test(`desktop identity review hidden without verified capability ${entry.role}/${entry.scope}`,async({page})=>{
     const calls=await boot(page,entry);
     if(entry.role!=='other')await expect.poll(()=>calls.length).toBe(1);

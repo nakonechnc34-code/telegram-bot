@@ -122,7 +122,7 @@ const iikoIdentityUI = (() => {
         try {
             const result = await api(prefix + 'scope', {});
             if (getToken() !== session || !users.isConnected || $('nav-iiko-identity-review')) return;
-            if (!Array.isArray(result?.restaurants) || result.restaurants.length > 200 ||
+            if (!result || Object.keys(result).length !== 1 || !Array.isArray(result.restaurants) || result.restaurants.length > 200 ||
                 result.restaurants.some(row=>typeof row?.key !== 'string' || !row.key || row.key.length > 200 ||
                                              typeof row.name !== 'string' || !row.name || row.name.length > 200) ||
                 new Set(result.restaurants.map(row=>row.key)).size !== result.restaurants.length) return;

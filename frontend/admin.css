@@ -667,3 +667,11 @@ table.t tr:hover td { background: #f8fafc; }
 .iiko-identity-metric{border:1px solid #e8e4e6;border-radius:12px;padding:12px}
 .iiko-identity-metric dt{font-size:.83rem}
 .iiko-identity-metric dd{margin:4px 0 0;font-weight:750;font-size:1.45rem;font-variant-numeric:tabular-nums}
+
+.work-week { margin: 0 0 16px; padding: 10px 12px; min-inline-size: 0; border: 1px solid #dcdce2; border-radius: 12px; }
+.work-week legend { font-weight: 650; padding: 0 6px; }
+.work-week-row { display: grid; grid-template-columns: 2rem minmax(0,1fr) minmax(0,1fr) auto; gap: 8px; align-items: center; margin: 5px 0; }
+.work-week-head { font-size: .82rem; }
+.work-week-row .form-input { padding: 5px 7px; }
+.work-week-row label { white-space: nowrap; font-size: .86rem; }
+.work-week-copy { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:10px; }

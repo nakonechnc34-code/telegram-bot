@@ -85,9 +85,9 @@ def shift(employee=5, role=1, start=600, end=1320):
     return {"employee_id": employee, "role_id": role, "start": start, "end": end, "breaks": []}
 
 
-def query(database, statement):
+def query(database, statement, params=None):
     with database() as conn, conn.cursor() as cur:
-        cur.execute(statement)
+        cur.execute(statement, params)
         return cur.fetchall()
 
 
@@ -658,6 +658,33 @@ def test_reopened_restaurant_reads_admin_hours_without_legacy_hours(database):
     assert settings.read(4,"b")["restaurant"]["hours"] == []
     with pytest.raises(store.ScheduleForbidden):
         settings.save_restaurant(2,"b",1,"19.00")
+
+
+def test_weekday_admin_hours_drive_read_and_write(database):
+    from datetime import timedelta
+    from utils import schedule_workspace as workspace
+    from utils.schedule_directory_hours import format_weekly_hours
+    today = query(database, "SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Moscow')::date")[0][0]
+    monday = today - timedelta(days=today.weekday())
+    if today.weekday() == 6:
+        monday += timedelta(days=7)
+    working = max(today, monday)
+    closed = working + timedelta(days=1)
+    week = [["10:00", "22:00"] for _ in range(7)]
+    week[working.weekday()] = ["11:00", "21:00"]
+    week[closed.weekday()] = None
+    query(database, "UPDATE restaurants SET force_status='open',hours=%s WHERE key='b' RETURNING key",
+          (format_weekly_hours(week),))
+    days = workspace.week(2,"b",monday,today=today)["days"]
+    day = days[working.weekday()]
+    assert (day["open"],day["close"],day["can_edit"]) == (660,1260,True)
+    day = days[closed.weekday()]
+    assert (day["open"],day["close"],day["hours_source"],day["can_edit"]) == (None,None,"directory_closed",False)
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(2,"b",working,0,[shift(employee=6,start=600,end=1200)])
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(2,"b",closed,0,[shift(employee=6,start=660,end=1200)])
+    assert store.save_day(2,"b",working,0,[shift(employee=6,start=660,end=1200)])["revision"] == 1
 
 
 def test_expanded_next_shift_uses_latest_publication_and_never_uses_draft(database, monkeypatch):

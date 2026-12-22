@@ -102,3 +102,14 @@ def warm_keys(cur,group):
     cur.execute("SELECT point_key FROM wokker_iiko_point_gate WHERE budget_scope=%s ORDER BY point_key LIMIT 16",(str(group),))
     keys=tuple(row[0] for row in cur.fetchall())
     return keys if 1<=len(keys)<=15 else ()
+
+
+def point_count(cur, group):
+    """Count only pre-provisioned points of exactly one known operation group."""
+    if type(group) is not UUID:
+        return None
+    cur.execute("""SELECT (SELECT count(*) FROM wokker_iiko_point_gate p
+                            WHERE p.budget_scope=b.scope)
+                     FROM wokker_iiko_budget b WHERE b.scope=%s""", (str(group),))
+    row = cur.fetchone()
+    return row[0] if row and type(row[0]) is int and row[0] >= 0 else None

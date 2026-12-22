@@ -604,35 +604,62 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     sample=store.Fact(5,next_monday-timedelta(minutes=9))
                     cached=[store.Result("ready",next_monday,(sample,))]
                     def read_one(cur,scope,clock):
-                        assert scope.allowed_ids==(5,6)
+                        assert (scope.point_key,scope.allowed_ids) in (("alpha",(5,6)),("beta",(8,)))
                         cur.execute("SHOW transaction_isolation")
                         assert cur.fetchone()==("repeatable read",)
                         reads.append(scope)
-                        return cached[0]
+                        return cached[0] if scope.point_key=="alpha" else store.Result("empty",next_monday,())
                     m.setattr(store,"read",read_one)
                     async def no_external(*args,**kw):
                         raise AssertionError("cache-only path cannot claim or contact iiko")
                     m.setattr(schedule_iiko_network,"_snapshot",no_external)
                     m.setattr(schedule_iiko_network,"_optional",no_external)
+                    m.setattr(schedule_iiko_network,"core_counts",no_external)
+                    measured=[]
+                    def measure_only_on_click(settings):
+                        measured.append(1)
+                        return {"state":"unavailable"}
+                    m.setattr(coverage,"_measure",measure_only_on_click)
                     m.setattr(schedule_roster,"week",lambda *a,**kw: (_ for _ in ()).throw(AssertionError("full week")))
+                    before_calls=len(net_calls)
                     response=await api(9,snapshot_day_only=True,full=True)
                     assert "days" not in response and response["restaurant_key"]=="alpha"
                     assert response["day"]["attendance"]["state"]=="ready"
-                    assert len(transactions)==2 and len(reads)==2
+                    assert response["day"]["attendance_cache_coverage_allowed"] is True
+                    assert not {"attendance_coverage","attendance_core"} & set(response["day"])
+                    assert len(transactions)==2 and len(reads)==2 and not measured
                     transactions.clear(); reads.clear(); sql_calls.clear()
                     entry=await api(9,raw={"open_today":True},full=True)
                     assert entry["restaurants"]==[{"key":"alpha","name":"Альфа"},{"key":"beta","name":"Бета"}]
                     assert entry["restaurant_key"]=="alpha" and entry["day"]["attendance"]["state"]=="ready"
-                    assert "days" not in entry and len(transactions)==2 and len(reads)==2
+                    assert entry["day"]["attendance_cache_coverage_allowed"] is True
+                    assert not {"attendance_coverage","attendance_core"} & set(entry["day"])
+                    assert "days" not in entry and len(transactions)==2 and len(reads)==2 and not measured
                     # Exact SQL calls in both authorized passes; synthetic store.read
                     # executes SHOW rather than the single production generation SELECT.
                     assert len(sql_calls)==16 and sql_calls.count("SET")==6 and sql_calls.count("SHOW")==2
+                    transactions.clear(); reads.clear(); sql_calls.clear()
+                    switched=await api(9,restaurant="beta",snapshot_day_only=True,full=True)
+                    assert switched["restaurant_key"]=="beta" and switched["day"]["attendance"]["state"]=="empty"
+                    assert switched["day"]["attendance_cache_coverage_allowed"] is True
+                    assert not {"attendance_coverage","attendance_core"} & set(switched["day"])
+                    assert len(transactions)==2 and len(reads)==2 and not measured
+                    # The explicit click is the only measurement; no upstream transport.
+                    for who in (1,2,3,4):
+                        await check_button(who,403)
+                    assert not measured
+                    assert await check_button(9,200)=={"state":"unavailable"}
+                    assert measured==[1] and len(net_calls)==before_calls
                     transactions.clear(); reads.clear(); sql_calls.clear()
                     # A TU cannot widen their directory by supplying a different preferred key.
                     restricted=await api(2,raw={"open_today":True,"restaurant":"alpha"},full=True)
                     assert restricted["restaurants"]==[{"key":"beta","name":"Бета"}]
                     assert restricted["restaurant_key"]=="beta" and "attendance" not in restricted["day"]
+                    assert "attendance_cache_coverage_allowed" not in restricted["day"]
                     assert len(transactions)==1 and not reads
+                    for who in (1,3,4):
+                        assert "attendance_cache_coverage_allowed" not in (await api(who,snapshot_day_only=True,full=True))["day"]
+                        assert "attendance_cache_coverage_allowed" not in (await api(who,raw={"open_today":True},full=True))["day"]
                     await api(7,401,raw={"open_today":True})
                     await api(9,400,raw={"open_today":False})
                     await api(9,400,raw={"open_today":True,"week":"previous"})
@@ -649,6 +676,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     transactions.clear(); reads.clear()
                     response=await api(3,snapshot_day_only=True,full=True)
                     assert "attendance" not in response["day"] and "attendance_refresh_available" not in response
+                    assert "attendance_cache_coverage_allowed" not in response["day"]
                     assert len(transactions)==1 and not reads
                     # A superseding generation in the final pass replaces the
                     # first result (including a fresh verified-empty generation).
@@ -698,6 +726,24 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     finally:
                         with conn,conn.cursor() as cur:
                             cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=9")
+                    # The role may downgrade to HR while ordinary roster remains allowed.
+                    downgraded_calls=[]
+                    def downgraded(*args,read_snapshot,**kwargs):
+                        result=actual_view(*args,read_snapshot=read_snapshot,**kwargs)
+                        downgraded_calls.append(1)
+                        if len(downgraded_calls)==1:
+                            with conn,conn.cursor() as cur:
+                                cur.execute("UPDATE users SET is_super_admin=FALSE,position='HR-специалист' WHERE user_id=9")
+                        return result
+                    try:
+                        m.setattr(schedule_roster,"snapshot_day_view",downgraded)
+                        downgraded_result=await api(9,snapshot_day_only=True,full=True)
+                        assert "attendance_cache_coverage_allowed" not in downgraded_result["day"]
+                        assert "attendance" not in downgraded_result["day"]
+                        await check_button(9,403)
+                    finally:
+                        with conn,conn.cursor() as cur:
+                            cur.execute("UPDATE users SET is_super_admin=TRUE,position='Сотрудник' WHERE user_id=9")
                     m.setattr(schedule_roster,"snapshot_day_view",actual_view)
                     def failed(*args,**kwargs):
                         raise OperationalError("synthetic snapshot database failure")
@@ -1342,3 +1388,36 @@ def test_cache_coverage_two_days_and_exact_ticket(connections):
         assert t["upstream_rows"]==0 and y["upstream_rows"] is None
         assert t["projected"]==y["projected"]==0
         assert read(today-timedelta(days=2))["state"]=="no_snapshot"
+    seen=now-timedelta(minutes=6)
+    with a,a.cursor() as cur:
+        cur.execute("""UPDATE wokker_schedule_snapshot SET observed_at=%s,expires_at=%s
+                        WHERE scope_rev=%s""",(seen,now+timedelta(minutes=9),"a"*64))
+    def read_at(day):
+        with b,b.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SET TRANSACTION READ ONLY")
+            cur.execute(diag._BATCH,(json.dumps(wanted),day))
+            row,=cur.fetchall()
+            return diag._classify(row,now)
+    t,y=read_at(today),read_at(today-timedelta(days=1))
+    assert t["state"]==y["state"]=="stale_empty_unusable"
+    assert (t["upstream_rows"],t["upstream_distinct"],t["projected"])==(0,0,None)
+    assert y["upstream_rows"] is y["upstream_distinct"] is y["projected"] is None
+    with a,a.cursor() as cur:
+        cur.execute("""UPDATE wokker_schedule_snapshot SET verified_empty=FALSE,source_counts=ARRAY[3,2,1]
+                        WHERE work_date=%s AND scope_rev=%s""",(today-timedelta(days=1),"a"*64))
+        cur.execute("""INSERT INTO wokker_schedule_fact(point_key,work_date,scope_rev,user_id,started_at)
+                        VALUES('alpha',%s,%s,123,%s)""",(today-timedelta(days=1),"a"*64,now-timedelta(days=1)))
+    old=read_at(today-timedelta(days=1))
+    assert (old["state"],old["upstream_rows"],old["upstream_distinct"],old["projected"])==("stale_positive",2,1,1)
+    assert old["observed_at"]==seen.isoformat(timespec="seconds")
+    with a,a.cursor() as cur:
+        cur.execute("""UPDATE wokker_schedule_snapshot SET source_counts=ARRAY[1,2,1]
+                        WHERE work_date=%s AND scope_rev=%s""",(today-timedelta(days=1),"a"*64))
+    old=read_at(today-timedelta(days=1))
+    assert old["projected"]==1 and old["upstream_rows"] is old["upstream_distinct"] is None
+    with a,a.cursor() as cur:
+        cur.execute("""UPDATE wokker_schedule_snapshot SET expires_at=%s
+                        WHERE work_date=%s AND scope_rev=%s""",(now-timedelta(minutes=1),today-timedelta(days=1),"a"*64))
+    expired=read_at(today-timedelta(days=1))
+    assert expired["state"]=="expired"
+    assert expired["projected"] is expired["upstream_rows"] is expired["upstream_distinct"] is None

@@ -234,7 +234,7 @@ class CachedDayUnavailable(RuntimeError):
 
 
 async def cached_day_only(account,session_key,restaurant_key,*,entry=False):
-    """No provider/claim/diagnostics; current-day DTO with exact ACL + scope recheck."""
+    """No provider/claim/measurement; current-day DTO with exact ACL + scope recheck."""
     def settings():
         return (os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED")=="1",
                 os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED")=="1",_shared_on())
@@ -258,6 +258,7 @@ async def cached_day_only(account,session_key,restaurant_key,*,entry=False):
     async def read_pass(read_snapshot):
         return await _run(partial(schedule_roster.snapshot_day_view,account,session_key,
                                   restaurant_key,day,point,_now(),read_snapshot=read_snapshot,
+                                  coverage_hint=flags[0] and flags[2],
                                   **({"entry":flags[0] and flags[2]} if entry else {})))
     def hint(payload,viewer,scope=None):
         fact_state=(payload.get('day',{}).get('attendance') or {}).get('state')

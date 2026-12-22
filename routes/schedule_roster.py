@@ -292,7 +292,8 @@ def service_eligible_ids(point):
         return tuple(sorted(uid for uid in employees if indexes[uid] is not None))
 
 
-def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapshot, entry=None, private_only=False, final=None):
+def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapshot, entry=None, private_only=False,
+                      final=None, coverage_hint=False):
     """Bounded current-day private projection. IDs/Scope/Result stay internal."""
     from utils import iiko_roster_sync_store as store
     from utils.iiko_roster_network import NetworkPoint, load_network_point
@@ -364,6 +365,11 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
         if day!=_today() or not enabled():
             return None
         selected=next(item for item in week["days"] if item["date"]==day.isoformat())
+        # Pure capability from this same locked session/actor read. No counts,
+        # additional query or provider operation until the explicit report request.
+        if (coverage_hint is True and not private_only and viewer
+                and account.get("is_super_admin") is True and actor["is_super_admin"] is True):
+            selected["attendance_cache_coverage_allowed"]=True
         payload={"restaurant":restaurant["name"],"restaurant_key":key,"today":day.isoformat(),"day":selected}
         if final is not None:
             # Finalization is internal synchronous SQL only, while this exact authorized

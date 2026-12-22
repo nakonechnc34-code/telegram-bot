@@ -62,6 +62,14 @@ def _classify(row, now):
         output["state"] = "unmeasured"
         return output
     output["observed_at"] = seen.isoformat(timespec="seconds")
+    # A validated source sample belongs to this exact saved generation, even
+    # when retained. It is not a new provider read or current-day zero.
+    raw = row.get("source_counts")
+    if (type(raw) is list and len(raw)==3 and type(raw[0]) is int
+            and type(row["ticket"]) is int and raw[0]==row["ticket"]):
+        sample = _source_counts(tuple(raw[1:]), covered, n)
+        if sample is not None:
+            output["upstream_rows"], output["upstream_distinct"] = sample
     if age >= FRESH:
         # Store serves retained positives only, never a stale zero/absence.
         output["state"] = "stale_positive" if n else "stale_empty_unusable"
@@ -69,11 +77,6 @@ def _classify(row, now):
             output["projected"] = n
         return output
     output.update(state="fresh_empty" if n==0 else "fresh_positive", projected=n)
-    raw = row["source_counts"]
-    if type(raw) is list and len(raw)==3 and type(raw[0]) is int and raw[0]==row["ticket"]:
-        sample = _source_counts(tuple(raw[1:]), covered, n)
-        if sample is not None:
-            output["upstream_rows"], output["upstream_distinct"] = sample
     return output
 
 

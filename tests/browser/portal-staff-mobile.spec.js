@@ -1393,11 +1393,12 @@ for (const mode of ["fresh","no_plan","miss","denied","race","date_race"]) test(
   const pts=[{key:"a",name:"Точка А"},{key:"b",name:"Точка Б"}], calls=[];
   const gate={}; gate.wait=new Promise(resolve=>gate.release=resolve);
   function day(key,date,withFact=true) {
+    const arrived=mode==="date_race" && date!==today ? 607 : 542;
     const name=key==="a"?"Запись А":"Запись Б";
     const emptyPlan=mode==="no_plan" && date===today;
     return {date,shifts:emptyPlan?null:[{employee:name,position:"Повар",start:540,end:1080}],
       ...(withFact?{attendance:{version:1,date,restaurant_key:key,state:"ready",as_of:"2026-12-25T09:00:00Z",mapped_only:true,
-        ...(emptyPlan?{actual_only:[{name,position:"Повар",arrived_minute:542}]}:{planned:[{shift_index:0,arrived_minute:542}],outside:[]})}}:{})};
+        ...(emptyPlan?{actual_only:[{name,position:"Повар",arrived_minute:arrived}]}:{planned:[{shift_index:0,arrived_minute:arrived}],outside:[]})}}:{})};
   }
   await page.route(url=>url.pathname==="/mobile",r=>r.fulfill({path:path.join(frontend,"portal-mobile.html")}));
   await page.route("**/api/portal/mobile/workspace",r=>r.fulfill({json:{workdesk_role:"owner",position:"Руководитель проекта",
@@ -1414,7 +1415,7 @@ for (const mode of ["fresh","no_plan","miss","denied","race","date_race"]) test(
     if(q.refresh_snapshot) await gate.wait;
     // The full week and history are never prerequisites for opening today.
     return r.fulfill({json:{restaurant,today,history_available:true,attendance_available:true,days:Array.from({length:7},(_,i)=>
-      day(key,"2026-12-"+(21+i),q.refresh_snapshot&&i===4))}});
+      day(key,"2026-12-"+(21+i),(q.refresh_snapshot===true && i===4) || q.attendance_date==="2026-12-"+(21+i)))}});
   });
   const switchB={restaurant:"b",week:"current",snapshot_day_only:true};
   try {
@@ -1430,7 +1431,10 @@ for (const mode of ["fresh","no_plan","miss","denied","race","date_race"]) test(
         await expect.poll(()=>calls.length).toBe(4);
         expect(calls.slice(2)).toEqual([{restaurant:"a",week:"current",plan_only:true},
           {restaurant:"a",week:"current",attendance_date:"2026-12-24"}]);
-        gate.release();
+        await expect(ledgerFactTime(d,"Приход: 10:07")).toBeVisible();
+        const finished=page.waitForResponse(resp=>new URL(resp.url()).pathname===api && resp.request().postDataJSON()?.refresh_snapshot===true);
+        gate.release();await (await finished).finished();
+        await expect(ledgerFactTime(d,"Приход: 10:07")).toBeVisible();
         await expect(d.getByRole("group",{name:"Дни недели"}).getByRole("button").nth(3)).toHaveAttribute("aria-pressed","true");
         await expect(ledgerFactTime(d,"Приход: 09:02")).toHaveCount(0);
         return;

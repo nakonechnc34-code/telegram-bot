@@ -119,7 +119,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
             app = web.Application()
             register_mobile_content(app, Path("frontend"), lambda user, module: staff_module_allowed(user))
             async with TestClient(TestServer(app)) as client:
-                async def api(uid_, expected=200, *, restaurant="alpha", week="current", date_field=None, full=False, plan_only=None, snapshot_only=None, refresh_snapshot=None, snapshot_day_only=None):
+                async def api(uid_, expected=200, *, restaurant="alpha", week="current", date_field=None, full=False, plan_only=None, snapshot_only=None, refresh_snapshot=None, snapshot_day_only=None, raw=None):
                     headers = {"Host":portal_session.PORTAL_HOST,"Origin":portal_session.PORTAL_ORIGIN}
                     if uid_:
                         headers["Cookie"] = f"{portal_session.PORTAL_COOKIE_NAME}={cookies[uid_]}"
@@ -134,7 +134,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                         payload["snapshot_day_only"] = snapshot_day_only
                     if date_field is not None:
                         payload["attendance_date"] = date_field
-                    async with client.post(schedule_roster.API_PATH, json=payload,
+                    async with client.post(schedule_roster.API_PATH, json=(raw if raw is not None else payload),
                                            headers=headers) as res:
                         assert res.status == expected, await res.text()
                         assert res.headers["Cache-Control"] == "no-store"
@@ -548,12 +548,24 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     m.setenv("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED","1")
                     from psycopg2 import OperationalError
                     orig_get=schedule_roster.get_conn
-                    transactions,reads=[],[]
+                    transactions,reads,sql_calls=[],[],[]
+                    class Meter:
+                        def __init__(self,db): self.db=db
+                        @contextmanager
+                        def cursor(self,*args,**kwargs):
+                            with self.db.cursor(*args,**kwargs) as cur:
+                                class Tap:
+                                    def __getattr__(self,key):
+                                        return getattr(cur,key)
+                                    def execute(self,stmt,*args):
+                                        sql_calls.append(str(stmt).strip().split()[0].upper())
+                                        return cur.execute(stmt,*args)
+                                yield Tap()
                     @contextmanager
                     def counted():
                         transactions.append(1)
                         with orig_get() as c:
-                            yield c
+                            yield Meter(c)
                     m.setattr(schedule_roster,"get_conn",counted)
                     sample=store.Fact(5,next_monday-timedelta(minutes=9))
                     cached=[store.Result("ready",next_monday,(sample,))]
@@ -573,6 +585,24 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     assert "days" not in response and response["restaurant_key"]=="alpha"
                     assert response["day"]["attendance"]["state"]=="ready"
                     assert len(transactions)==2 and len(reads)==2
+                    transactions.clear(); reads.clear(); sql_calls.clear()
+                    entry=await api(9,raw={"open_today":True},full=True)
+                    assert entry["restaurants"]==[{"key":"alpha","name":"Альфа"},{"key":"beta","name":"Бета"}]
+                    assert entry["restaurant_key"]=="alpha" and entry["day"]["attendance"]["state"]=="ready"
+                    assert "days" not in entry and len(transactions)==2 and len(reads)==2
+                    # Exact SQL calls in both authorized passes; synthetic store.read
+                    # executes SHOW rather than the single production generation SELECT.
+                    assert len(sql_calls)==16 and sql_calls.count("SET")==6 and sql_calls.count("SHOW")==2
+                    transactions.clear(); reads.clear(); sql_calls.clear()
+                    # A TU cannot widen their directory by supplying a different preferred key.
+                    restricted=await api(2,raw={"open_today":True,"restaurant":"alpha"},full=True)
+                    assert restricted["restaurants"]==[{"key":"beta","name":"Бета"}]
+                    assert restricted["restaurant_key"]=="beta" and "attendance" not in restricted["day"]
+                    assert len(transactions)==1 and not reads
+                    await api(7,401,raw={"open_today":True})
+                    await api(9,400,raw={"open_today":False})
+                    await api(9,400,raw={"open_today":True,"week":"previous"})
+                    await api(9,400,raw={"open_today":True,"restaurant":None})
                     transactions.clear(); reads.clear()
                     cached[0]=store.Result("stale",next_monday-timedelta(minutes=6),(sample,))
                     assert (await api(9,snapshot_day_only=True,full=True))["day"]["attendance"]["state"]=="stale"
@@ -627,6 +657,10 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     try:
                         m.setattr(schedule_roster,"snapshot_day_view",revoked)
                         await api(9,403,snapshot_day_only=True)
+                        with conn,conn.cursor() as cur:
+                            cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=9")
+                        revoked_calls.clear()
+                        await api(9,403,raw={"open_today":True})
                     finally:
                         with conn,conn.cursor() as cur:
                             cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=9")

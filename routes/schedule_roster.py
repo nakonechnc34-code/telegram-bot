@@ -292,14 +292,14 @@ def service_eligible_ids(point):
         return tuple(sorted(uid for uid in employees if indexes[uid] is not None))
 
 
-def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapshot):
+def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapshot, entry=None):
     """Bounded current-day private projection. IDs/Scope/Result stay internal."""
     from utils import iiko_roster_sync_store as store
-    from utils.iiko_roster_network import NetworkPoint
+    from utils.iiko_roster_network import NetworkPoint, load_network_point
     from utils.iiko_roster_pilot import _MOSCOW
 
-    if (not candidate(account) or not session_key or not isinstance(key,str)
-            or not 1<=len(key)<=200 or type(day) is not date or day != _today()
+    if (not candidate(account) or not session_key or not ((entry is not None and key is None) or
+            (isinstance(key,str) and 1<=len(key)<=200)) or type(day) is not date or day != _today()
             or day != now.astimezone(_MOSCOW).date()):
         return None
     start=publication_start()
@@ -314,7 +314,27 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
         actor=_actor(cur,account["user_id"],session_key)
         if not candidate(actor) or actor["is_fired"]:
             return None
-        restaurant=_read_restaurant(cur,key,schedule_role(actor)!=Role.TERRITORY,actor["user_id"])
+        choices=None
+        if entry is not None:
+            # One current authorized directory, same transaction/locks as the day.
+            cur.execute(f"""SELECT r.key,r.name FROM restaurants r
+                            WHERE {_ACTIVE} AND (%s OR r.territory_manager_id=%s)
+                            ORDER BY r.sort,r.name,r.key LIMIT 101 FOR SHARE OF r""",
+                        (schedule_role(actor)!=Role.TERRITORY,actor["user_id"]))
+            raw=cur.fetchall()
+            if len(raw)>100:
+                # The original restaurant selector remains available for a larger deployment.
+                return ({"entry_fallback":True},False,None,{},None,None)
+            choices=[{"key":r["key"],"name":r["name"]} for r in raw
+                     if _norm(r["key"]) not in ("","office","офис") and
+                        _norm(r["name"]) not in ("","office","офис")]
+            if not choices:
+                return ({"restaurants":[]},False,None,{},None,None)
+            restaurant=next((r for r in choices if r["key"]==key),choices[0])
+            key=restaurant["key"]
+            point=load_network_point(key,now) if entry and actor["is_super_admin"] is True else None
+        else:
+            restaurant=_read_restaurant(cur,key,schedule_role(actor)!=Role.TERRITORY,actor["user_id"])
         if restaurant is None:
             return None
         viewer=_private_actor(cur,actor)
@@ -344,4 +364,7 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
             return None
         selected=next(item for item in week["days"] if item["date"]==day.isoformat())
         payload={"restaurant":restaurant["name"],"restaurant_key":key,"today":day.isoformat(),"day":selected}
+        if choices is not None:
+            payload["restaurants"]=choices
+            return payload,viewer,scope,people,hit,point,actor["is_super_admin"] is True and entry
         return payload,viewer,scope,people,hit

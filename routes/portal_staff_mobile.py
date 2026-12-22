@@ -233,6 +233,18 @@ def register_mobile_content(app, frontend, can_open):
             return _json({"error": "invalid_request"}, 400)
         if type(body) is not dict:
             return _json({"error": "invalid_request"}, 400)
+        if "open_today" in body:
+            preferred=body.get("restaurant")
+            if (set(body) not in ({"open_today"},{"open_today","restaurant"}) or body["open_today"] is not True
+                    or ("restaurant" in body and (type(preferred) is not str or not 1<=len(preferred)<=200
+                                                    or any(ord(char)<32 for char in preferred)))):
+                return _json({"error":"invalid_request"},400)
+            from routes.schedule_iiko_network import cached_day_only, CachedDayUnavailable
+            try:
+                entry=await cached_day_only(user,key,preferred,entry=True)
+            except CachedDayUnavailable:
+                return _json({"error":"temporarily_unavailable"},503)
+            return _json(entry) if entry is not None else _json({"error":"forbidden"},403)
         if not body:
             rows = await _run(schedule_roster.restaurants, user, key)
             if rows is None:

@@ -749,7 +749,14 @@ function showTeamSchedule(resume) {
       }
       showFact(selectedRoster, day, index, key, week, live, attendance, historical, retries);
     } catch {
-      if (live()) paintDay(selectedRoster, withoutRosterDiagnostic(selected), {state: "unavailable"}, Date.now(), live);
+      if (live()) {
+        // A technical failure is not an auth response. Retain only the plan
+        // authorized for this exact still-live view; discard all cached facts.
+        const {attendance, ...plan} = withoutRosterDiagnostic(selected);
+        selectedRoster.days[index] = plan;
+        if (!historical) completedCurrentFact.delete(selectedRoster);
+        paintDay(selectedRoster, plan, {state: "unavailable"}, Date.now(), live);
+      }
     }
   }
   function selectDay(index, focus = false, explicit = false) {

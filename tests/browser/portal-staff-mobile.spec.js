@@ -1319,7 +1319,7 @@ for (const deniedStatus of [403, 401]) test('Team roster: paint plan before iiko
 });
 
 
-for (const state of ['ready','stale','empty_stale','wrong_scope','new_plan']) test('Snapshot-only: '+state+' avoids upstream unless required',async({page})=>{
+for (const state of ['ready','stale','empty_stale','wrong_scope','new_plan','technical_unavailable']) test('Snapshot-only: '+state+' avoids upstream unless required',async({page})=>{
   await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
   const api='/api/portal/employee/mobile/team-schedule';
   const calls=[];
@@ -1337,10 +1337,11 @@ for (const state of ['ready','stale','empty_stale','wrong_scope','new_plan']) te
     const body=r.request().postDataJSON();calls.push(body);
     if(!body.restaurant) return r.fulfill({json:{restaurants:[{key:'alpha',name:'Метрополис'}]}});
     if(body.plan_only) return r.fulfill({json:base});
-    if(body.snapshot_day_only) {const p=['ready','wrong_scope','new_plan'].includes(state)?result(fresh):state==='stale'?result({...fresh,state:'stale',as_of:'2026-12-25T08:54:00Z'}):base;
+    if(body.snapshot_day_only) {const p=['ready','wrong_scope','new_plan'].includes(state)?result(fresh):['stale','technical_unavailable'].includes(state)?result({...fresh,state:'stale',as_of:'2026-12-25T08:54:00Z'}):base;
       if(state==='new_plan') {p.days[4].shifts.reverse();p.days[4].attendance.planned=[{shift_index:1,arrived_minute:542}];}
       return r.fulfill({json:{restaurant:p.restaurant,restaurant_key:state==='wrong_scope'?'beta':body.restaurant,today:p.today,day:p.days[4],attendance_refresh_available:true,history_available:true}});}
     await gate;
+    if(state==="technical_unavailable") return r.fulfill({status:503,json:{error:"temporarily_unavailable"}});
     return r.fulfill({json:result({...fresh,planned:[...fresh.planned,{shift_index:1,arrived_minute:551}]})});
   });
   try {
@@ -1360,7 +1361,7 @@ for (const state of ['ready','stale','empty_stale','wrong_scope','new_plan']) te
       return;
     }
     await expect.poll(()=>calls.filter(c=>c.refresh_snapshot)).toHaveLength(1);
-    if(state==='stale') {
+    if(state==='stale'||state==='technical_unavailable') {
       await expect(panel.getByText('Последние данные iiko · 11:54')).toBeVisible();
       await expect(panel.getByText('Обновляем явки. Пока показаны последние сохранённые отметки.')).toBeVisible();
       await expect(ledgerFactTime(panel,'Приход: 09:02')).toBeVisible();
@@ -1368,6 +1369,18 @@ for (const state of ['ready','stale','empty_stale','wrong_scope','new_plan']) te
     await expect(panel.getByText('Факт не подтверждён',{exact:true})).toHaveCount(0);
     await expect(panel.getByText(/подтверждено|Отметок пока нет/)).toHaveCount(0);
     releaseRefresh();
+    if(state==='technical_unavailable') {
+      await expect(panel.getByText('Данные о приходе пока недоступны.')).toBeVisible();
+      await expect(panel.getByText('Тестовый А')).toBeVisible();
+      await expect(ledgerFactTime(panel,'Приход: 09:02')).toHaveCount(0);
+      await expect(panel.getByText('Последние данные iiko · 11:54')).toHaveCount(0);
+      // Re-entering the same day asks the server again instead of replaying the old retained observation.
+      await panel.getByRole('group',{name:'Дни недели'}).getByRole('button').nth(4).click();
+      await expect.poll(()=>calls.filter(c=>c.snapshot_day_only)).toHaveLength(2);
+      await expect(panel.getByText('Данные о приходе пока недоступны.')).toBeVisible();
+      await expect(ledgerFactTime(panel,'Приход: 09:02')).toHaveCount(0);
+      return;
+    }
     await expect(ledgerFactTime(panel,'Приход: 09:11')).toBeVisible();
     await expect(panel.getByText('Последние данные iiko · 11:54')).toHaveCount(0);
     expect(calls.filter(c=>c.refresh_snapshot)).toHaveLength(1);

@@ -253,8 +253,11 @@ def register_mobile_content(app, frontend, can_open):
         if "snapshot_day_only" in body:
             if body["week"] != "current" or body["snapshot_day_only"] is not True:
                 return _json({"error":"invalid_request"},400)
-            from routes.schedule_iiko_network import cached_day_only
-            result = await cached_day_only(user,key,body["restaurant"])
+            from routes.schedule_iiko_network import cached_day_only, CachedDayUnavailable
+            try:
+                result = await cached_day_only(user,key,body["restaurant"])
+            except CachedDayUnavailable:
+                return _json({"error":"temporarily_unavailable"},503)
             return _json(result) if result is not None else _json({"error":"forbidden"},403)
         previous = body["week"] == "previous"
         if previous and (os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") != "1"

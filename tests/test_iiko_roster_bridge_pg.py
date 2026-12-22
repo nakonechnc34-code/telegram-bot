@@ -634,7 +634,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     def failed(*args,**kwargs):
                         raise OperationalError("synthetic snapshot database failure")
                     m.setattr(store,"read",failed)
-                    await api(9,403,snapshot_day_only=True)
+                    await api(9,503,snapshot_day_only=True)
                     await api(9,400,week="previous",snapshot_day_only=True)
                 point=schedule_iiko_network.load_network_point("alpha",next_monday)
                 first_scope=store.scope_from_point(point,(5,6))

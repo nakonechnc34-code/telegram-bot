@@ -226,6 +226,10 @@ def _cached_fact(day,restaurant_key,people,hit,*,retry_seconds=None):
     return fact
 
 
+class CachedDayUnavailable(RuntimeError):
+    """Technical unavailability, never a partial day or cached fact response."""
+
+
 async def cached_day_only(account,session_key,restaurant_key):
     """No provider/claim/diagnostics; current-day DTO with exact ACL + scope recheck."""
     def settings():
@@ -251,7 +255,9 @@ async def cached_day_only(account,session_key,restaurant_key):
         return payload
     try:
         initial=await read_pass(True)
-        if initial is None or not current():
+        if not current():
+            raise CachedDayUnavailable()
+        if initial is None:
             return None
         payload,viewer,scope,people,hit=initial
         # A miss contains only the freshly authorized day. No additional DB round
@@ -262,7 +268,9 @@ async def cached_day_only(account,session_key,restaurant_key):
         # Read the latest generation again inside the compact revalidation pass;
         # do not paint an older empty/positive generation if a writer superseded it.
         latest=await read_pass(True)
-        if latest is None or not current():
+        if not current():
+            raise CachedDayUnavailable()
+        if latest is None:
             return None
         next_payload,next_viewer,next_scope,next_people,hit=latest
         if (hit is None or hit.state not in ("ready","empty","stale") or
@@ -279,7 +287,7 @@ async def cached_day_only(account,session_key,restaurant_key):
         next_payload["day"]["attendance"]=_cached_fact(next_payload["day"],restaurant_key,next_people,hit)
         return hint(next_payload,next_viewer)
     except (DatabaseError,ValueError):
-        return None
+        raise CachedDayUnavailable() from None
 
 
 async def annotate_network_week(account, session_key, restaurant_key, point, *,

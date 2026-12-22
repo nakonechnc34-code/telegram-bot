@@ -255,14 +255,17 @@ def test_legacy_control_mobile_requires_an_authorized_portal_launch(monkeypatch)
                 assert foreign.headers["Location"] == session.PORTAL_ORIGIN + "/mobile"
 
             workspace = await get("/api/portal/mobile/workspace", primary)
-            assert (await workspace.json())["control_mobile"] == path
+            assert (await workspace.json())["control_mobile"] == "/mobile/control"
+            assert launch._COOKIE not in (await post(path, primary)).cookies
+            assert (await post("/mobile/control", primary)).headers["Location"] == "/mobile/control"
+            # Desktop coarse-pointer fallback retains the old launch guard.
+            primary = "e" * 43
             opened = await post(path, primary)
             assert opened.status == 303 and opened.headers["Location"] == path
             ticket = opened.cookies[launch._COOKIE].value
             assert launch._COOKIE not in (await post(path, None)).cookies
-            for ch in ("b", "c", "d", "f"):
-                if ch != "f":
-                    assert launch._COOKIE not in (await post(path, "m." + ch * 43)).cookies
+            for ch in ("a", "b", "c", "d", "f"):
+                assert launch._COOKIE not in (await post(path, "m." + ch * 43)).cookies
                 refused = await get(path, "m." + ch * 43, ticket)
                 assert refused.status == 303 and refused.headers["Location"] == "/mobile"
             for ch in ("e", "g", "h"):

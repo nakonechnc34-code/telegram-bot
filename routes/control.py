@@ -65,9 +65,16 @@ def is_auditor(user):
     return (user.get("position") or "").strip().casefold() == "аудитор"
 
 
+def portal_audit_only(user):
+    return bool(user and user.get("control_portal_bound") is True
+                and user.get("control_portal_audit_only") is True)
+
+
 def control_allowed(user):
     if not user or user.get("is_fired"):
         return False
+    if portal_audit_only(user):
+        return True  # authorized, purpose-bound session; never a legacy bearer grant
     if operations_admin(user):
         return True
     perms = user.get("permissions")
@@ -604,6 +611,8 @@ def control_template_edit(user):
     return bool(control_allowed(user) and not is_mystery_guest(user) and (user.get("is_super_admin") or (user.get("is_admin") and not control_is_us(user))))
 
 async def restaurant_scope(user):
+    if portal_audit_only(user):
+        return user["control_portal_execution_scope"]
     if not control_allowed(user) or is_mystery_guest(user):
         return []
     if control_network_view(user):
@@ -613,12 +622,16 @@ async def restaurant_scope(user):
 
 async def completed_report_scope(user):
     """HR may read completed reports network-wide without gaining management scope."""
+    if portal_audit_only(user):
+        return await restaurant_scope(user)
     if control_allowed(user) and not is_mystery_guest(user) and _is_hr_or_super(user):
         return None
     return await restaurant_scope(user)
 
 
 def completed_report_task_view(user):
+    if portal_audit_only(user):
+        return False
     return bool(control_allowed(user) and not is_mystery_guest(user) and
                 (_is_hr_or_super(user) or (task_manager(user) and not mobile_session(user))))
 
@@ -795,6 +808,7 @@ async def list_checks(request):
     if not user:
         return web.json_response({"error":"Доступ запрещён"},status=403,headers=NO_STORE)
     scope = await restaurant_scope(user)
+    guard, args = portal_audit_guard(user, 5, "list")
     async with db.get_pool(request.app).acquire() as conn:
         rows = await conn.fetch("""SELECT c.id,c.restaurant_key,c.due_at,c.completed_at,c.score,v.definition,
             r.name AS restaurant_name, (($2::bigint IS NOT NULL OR c.guest_id IS NULL) AND (c.self_started_by IS NULL OR c.self_started_by=$4)) AS can_complete,
@@ -802,7 +816,7 @@ async def list_checks(request):
               (SELECT h.reason FROM control_report_versions h WHERE h.check_id=c.id AND h.action='rework' ORDER BY h.revision DESC LIMIT 1) END AS rework_reason
             FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
             JOIN restaurants r ON r.key=c.restaurant_key AND COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
-            WHERE (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$4)) AND (c.completed_at IS NOT NULL OR c.self_started_by IS NULL OR c.self_started_by=$4) AND (CASE WHEN $2::bigint IS NOT NULL THEN c.guest_id=$2 AND v.definition->>'category'='mystery_guest' ELSE ($1::text[] IS NULL OR c.restaurant_key=ANY($1) OR ($3::boolean AND c.completed_at IS NOT NULL)) END) ORDER BY c.due_at DESC LIMIT 200""",scope,user['user_id'] if is_mystery_guest(user) else None,_is_hr_or_super(user) and not is_mystery_guest(user),user["user_id"])
+            WHERE (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$4)) AND (c.completed_at IS NOT NULL OR c.self_started_by IS NULL OR c.self_started_by=$4) AND (CASE WHEN $2::bigint IS NOT NULL THEN c.guest_id=$2 AND v.definition->>'category'='mystery_guest' ELSE ($1::text[] IS NULL OR c.restaurant_key=ANY($1) OR ($3::boolean AND c.completed_at IS NOT NULL)) END)""" + guard + " ORDER BY c.due_at DESC LIMIT 200",scope,user['user_id'] if is_mystery_guest(user) else None,_is_hr_or_super(user) and not is_mystery_guest(user) and not portal_audit_only(user),user["user_id"],*args)
     items=[]
     for row in rows:
         item=dict(row)
@@ -885,6 +899,7 @@ async def check_report(request):
         return web.json_response({"error": "invalid_id"}, status=400, headers=NO_STORE)
     scope = await completed_report_scope(user)
     guest_id = user["user_id"] if is_mystery_guest(user) else None
+    guard, args = portal_audit_guard(user, 4, "report")
     async with db.get_pool(request.app).acquire() as conn:
         row = await conn.fetchrow("""SELECT c.id,r.name AS restaurant_name,c.due_at,c.completed_at,c.score,c.answers,c.report_revision,
             v.definition,v.version, (c.guest_id IS NOT NULL OR COALESCE(v.definition->>'category'='mystery_guest',FALSE)) AS is_guest_audit,
@@ -892,7 +907,7 @@ async def check_report(request):
             JOIN restaurants r ON r.key=c.restaurant_key AND COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
             WHERE c.id=$1 AND c.report_state='active' AND c.completed_at IS NOT NULL AND
             (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
-             ELSE ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""", body["id"], scope, guest_id)
+             ELSE ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""" + guard, body["id"], scope, guest_id,*args)
         if not row:
             return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
         photo_rows = await conn.fetch("SELECT id,question_key FROM control_check_photos WHERE check_id=$1 ORDER BY gallery_slot,id", row["id"])
@@ -1009,6 +1024,7 @@ async def operational_report(request):
             return web.json_response({"error": "invalid_id"}, status=400, headers=NO_STORE)
     scope = await completed_report_scope(user)
     guest_id = user["user_id"] if is_mystery_guest(user) else None
+    guard, args = portal_audit_guard(user, 4, "report")
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction(isolation="repeatable_read", readonly=True):
             row = await conn.fetchrow("""SELECT c.id,c.restaurant_key,r.name AS restaurant_name,
@@ -1019,8 +1035,8 @@ async def operational_report(request):
                 JOIN restaurants r ON r.key=c.restaurant_key AND COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
                 WHERE c.id=$1 AND c.report_state='active' AND c.completed_at IS NOT NULL AND
                 (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
-                 ELSE ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""",
-                body["id"], scope, guest_id)
+                 ELSE ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""" + guard,
+                body["id"], scope, guest_id,*args)
             if not row:
                 return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
             definition = json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
@@ -1034,8 +1050,10 @@ async def operational_report(request):
                 WHERE c.report_state='active' AND c.restaurant_key=$1 AND c.version_id=$2 AND
                 (c.completed_at,c.id)<=($3,$4) AND c.completed_at IS NOT NULL
                 AND ($5::bigint IS NULL OR c.guest_id=$5)
+                """ + (" AND c.guest_id IS NULL AND (c.self_started_by=$6 OR c.completed_by=$6)" if portal_audit_only(user) else "") + """
                 ORDER BY c.completed_at DESC,c.id DESC LIMIT 5""",
-                row["restaurant_key"], row["version_id"], row["completed_at"],row["id"],guest_id)
+                row["restaurant_key"], row["version_id"], row["completed_at"],row["id"],guest_id,
+                *((user["user_id"],) if portal_audit_only(user) else ()))
             tasks = []
             if guest_id is None and not pdf:
                 tasks = await conn.fetch("""SELECT t.id,t.question_key,t.status,t.due_at,
@@ -1047,7 +1065,7 @@ async def operational_report(request):
             if pending:
                 tasks = [dict(t,after_photo_ids=[]) for t in tasks]
             network_rows = None
-            if guest_id is None and scope is None:
+            if guest_id is None and scope is None and not portal_audit_only(user):
                 # The cutoff is the audit time, not PDF download time. A later audit
                 # or a different template version must not change this comparison.
                 network_rows = await conn.fetch("""WITH latest AS (
@@ -1127,12 +1145,13 @@ async def report_photo(request):
         return web.Response(status=400, headers=NO_STORE)
     scope = await completed_report_scope(user)
     guest_id = user["user_id"] if is_mystery_guest(user) else None
+    guard, args = portal_audit_guard(user, 6, "report")
     async with db.get_pool(request.app).acquire() as conn:
         row = await conn.fetchrow("""SELECT p.content FROM control_check_photos p
             JOIN control_checks c ON c.id=p.check_id JOIN control_template_versions v ON v.id=c.version_id
             WHERE c.id=$1 AND p.id=$2 AND c.restaurant_key IN (SELECT key FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис') AND c.report_state='active' AND c.completed_at IS NOT NULL AND
             (CASE WHEN $4::bigint IS NOT NULL THEN c.guest_id=$4 AND v.definition->>'category'='mystery_guest'
-             ELSE ($3::text[] IS NULL OR c.restaurant_key=ANY($3)) END) AND ($5::boolean OR $4::bigint IS NOT NULL OR control_guest_evidence_public(c))""", cid, int(raw), scope, guest_id,_is_hr_or_super(user))
+             ELSE ($3::text[] IS NULL OR c.restaurant_key=ANY($3)) END) AND ($5::boolean OR $4::bigint IS NOT NULL OR control_guest_evidence_public(c))""" + guard, cid, int(raw), scope, guest_id,_is_hr_or_super(user),*args)
     if not row:
         return web.Response(status=404, headers=NO_STORE)
     return await safe_photo_response(row["content"])
@@ -1174,13 +1193,54 @@ def validate_check_draft(definition, draft):
     return draft
 
 
+def portal_audit_guard(user, index, mode="execute"):
+    """Own ordinary audits only for newly admitted portal executors."""
+    if not portal_audit_only(user):
+        return "", ()
+    from utils.sales_restaurant_status import active_sql
+    own = (f"(c.self_started_by=${index} OR c.completed_by=${index})" if mode == "report"
+           else f"(c.self_started_by=${index} OR (c.report_state='rework' AND c.rework_by=${index}))")
+    if mode == "list":
+        own = f"(c.self_started_by=${index} OR c.completed_by=${index} OR (c.report_state='rework' AND c.rework_by=${index}))"
+    return (f" AND c.guest_id IS NULL AND v.definition->>'category' IN ('audit','checklist') AND {own}"
+            f" AND EXISTS (SELECT 1 FROM restaurants ar WHERE ar.key=c.restaurant_key AND {active_sql('ar.force_status')})",
+            (user["user_id"],))
+
+
+async def refresh_portal_auditor(conn, user, cid=None):
+    if not portal_audit_only(user):
+        return user
+    from routes.portal_control_mobile import execution_account
+    row = await conn.fetchrow("SELECT * FROM users WHERE user_id=$1 FOR SHARE", user["user_id"])
+    current = await execution_account(conn, dict(row), lock_scope=True) if row else None
+    if not portal_audit_only(current) or current["control_portal_execution_kind"] != user["control_portal_execution_kind"]:
+        return None
+    if cid is not None:
+        # Keep the selected restaurant's current status/territory stable through the write.
+        from utils.sales_restaurant_status import active_sql
+        restaurant = await conn.fetchval(f"""SELECT r.key FROM restaurants r JOIN control_checks c ON c.restaurant_key=r.key
+            WHERE c.id=$1 AND {active_sql('r.force_status')}
+            AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
+            AND ($2::text[] IS NULL OR r.key=ANY($2)) FOR SHARE OF r""",
+            cid, current["control_portal_execution_scope"])
+        if restaurant is None:
+            return None
+    return current
+
+
 async def locked_check_draft(conn, cid, scope, user):
+    if portal_audit_only(user):
+        user = await refresh_portal_auditor(conn, user, cid)
+        if user is None:
+            return None
+        scope = await restaurant_scope(user)
+    guard, args = portal_audit_guard(user, 5)
     return await conn.fetchrow("""SELECT c.id,c.completed_at,c.draft_payload,c.draft_revision,c.report_state,v.definition
         FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
         WHERE c.id=$1 AND c.restaurant_key IN (SELECT key FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис') AND (c.self_started_by IS NULL OR c.self_started_by=$4) AND (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$4)) AND (CASE WHEN $3::bigint IS NOT NULL
             THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
             ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)
-        FOR UPDATE OF c""", cid, scope, user["user_id"] if is_mystery_guest(user) else None,user["user_id"])
+        """ + guard + " FOR UPDATE OF c", cid, scope, user["user_id"] if is_mystery_guest(user) else None,user["user_id"], *args)
 
 
 async def private_check_draft(conn, cid, uid):
@@ -1526,8 +1586,14 @@ async def complete_check(request):
         phase("pool_acquired")
         async with conn.transaction():
             phase("lock_check")
+            if portal_audit_only(user):
+                user = await refresh_portal_auditor(conn, user, body["id"])
+                if user is None:
+                    return report_error("not_found",404)
+                scope = await restaurant_scope(user)
+            guard, args = portal_audit_guard(user, 5)
             row=await conn.fetchrow("""SELECT c.*,v.definition FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
-                WHERE c.id=$1 AND c.restaurant_key IN (SELECT key FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис') AND (c.self_started_by IS NULL OR c.self_started_by=$4) AND (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$4)) AND (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest' ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END) FOR UPDATE OF c""",body["id"],scope,user['user_id'] if is_mystery_guest(user) else None,user["user_id"])
+                WHERE c.id=$1 AND c.restaurant_key IN (SELECT key FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис') AND (c.self_started_by IS NULL OR c.self_started_by=$4) AND (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$4)) AND (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest' ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""" + guard + " FOR UPDATE OF c",body["id"],scope,user['user_id'] if is_mystery_guest(user) else None,user["user_id"],*args)
             phase("check_locked")
             if not row:
                 return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
@@ -1688,6 +1754,8 @@ async def delete_receipt(request):
 
 
 def task_manager(user):
+    if portal_audit_only(user):
+        return False
     if not control_allowed(user) or is_mystery_guest(user):
         return False
     if operations_admin(user) or _is_tu(user):
@@ -2456,9 +2524,15 @@ async def upload_check_photo(request):
     scope=await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction():
+            if portal_audit_only(user):
+                user = await refresh_portal_auditor(conn, user, cid)
+                if user is None:
+                    return report_error("not_found",404)
+                scope = await restaurant_scope(user)
+            guard, args = portal_audit_guard(user, 5)
             row=await conn.fetchrow("""SELECT c.completed_at,c.draft_revision,v.definition FROM control_checks c
                 JOIN control_template_versions v ON v.id=c.version_id WHERE c.id=$1 AND c.restaurant_key IN (SELECT key FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис') AND (c.self_started_by IS NULL OR c.self_started_by=$4) AND (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$4))
-                AND (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest' ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END) FOR UPDATE OF c""",cid,scope,user['user_id'] if is_mystery_guest(user) else None,user["user_id"])
+                AND (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest' ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""" + guard + " FOR UPDATE OF c",cid,scope,user['user_id'] if is_mystery_guest(user) else None,user["user_id"],*args)
             if not row:
                 return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
             if row["completed_at"]:
@@ -3229,6 +3303,8 @@ def can_self_start(user):
 
 
 async def self_start_scope(user):
+    if portal_audit_only(user):
+        return await restaurant_scope(user)
     if is_mystery_guest(user):
         # Network-wide restaurant selection is limited to guest self-start.
         # All other guest routes retain their existing ownership checks.
@@ -3245,6 +3321,8 @@ async def self_start_scope(user):
 
 
 def self_template_allowed(user, definition):
+    if portal_audit_only(user) and definition.get("category") not in ("audit", "checklist"):
+        return False
     guest_template = definition.get("category") == "mystery_guest"
     return guest_template == is_mystery_guest(user) and executable_template(definition)
 
@@ -3256,8 +3334,10 @@ async def self_start_catalog(request):
         return report_error("forbidden",403)
     async with db.get_pool(request.app).acquire() as conn:
         scope=await self_start_scope(user)
-        restaurants=await conn.fetch("""SELECT key,name FROM restaurants
-            WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис' AND ($1::text[] IS NULL OR key=ANY($1)) ORDER BY name,key""",scope)
+        from utils.sales_restaurant_status import active_sql
+        active = active_sql() if portal_audit_only(user) else "COALESCE(force_status, 'open') <> 'closed'"
+        restaurants=await conn.fetch(f"""SELECT key,name FROM restaurants
+            WHERE {active} AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис' AND ($1::text[] IS NULL OR key=ANY($1)) ORDER BY name,key""",scope)
         rows=await conn.fetch("""SELECT t.id,t.title,v.version,v.definition
             FROM control_templates t JOIN LATERAL
             (SELECT version,definition FROM control_template_versions
@@ -3293,15 +3373,24 @@ async def self_start_check(request):
             actor=await conn.fetchrow("SELECT * FROM users WHERE user_id=$1 FOR UPDATE",user["user_id"])
             if not actor:
                 return report_error("forbidden",403)
-            if user.get("control_portal_bound") and actor["is_super_admin"] is not True:
-                return report_error("forbidden",403)
-            user=dict(actor,control_client_kind=user["control_client_kind"])
+            if portal_audit_only(user):
+                from routes.portal_control_mobile import execution_account
+                updated = await execution_account(conn, dict(actor), lock_scope=True)
+                if (not portal_audit_only(updated) or updated["control_portal_execution_kind"] != user["control_portal_execution_kind"]):
+                    return report_error("forbidden",403)
+                user = updated
+            else:
+                if user.get("control_portal_bound") and actor["is_super_admin"] is not True:
+                    return report_error("forbidden",403)
+                user=dict(actor,control_client_kind=user["control_client_kind"])
             if not can_self_start(user):
                 return report_error("forbidden",403)
             scope=await self_start_scope(user)
             if scope is not None and key not in scope:
                 return report_error("not_found",404)
-            restaurant=await conn.fetchrow("SELECT key,name FROM restaurants WHERE key=$1 AND COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'",key)
+            from utils.sales_restaurant_status import active_sql
+            active = active_sql() if portal_audit_only(user) else "COALESCE(force_status, 'open') <> 'closed'"
+            restaurant=await conn.fetchrow(f"SELECT key,name FROM restaurants WHERE key=$1 AND {active} AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'" + (" FOR SHARE" if portal_audit_only(user) else ""),key)
             if not restaurant:
                 return report_error("not_found",404)
             if not await conn.fetchval("SELECT id FROM control_templates WHERE id=$1 AND archived_at IS NULL FOR SHARE", tid):
@@ -3323,6 +3412,7 @@ async def self_start_check(request):
                 WHERE c.restaurant_key=$1 AND v.template_id=$2 AND c.completed_at IS NULL
                 AND (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$3))
                 AND (c.self_started_by=$3 OR c.rework_by=$3 OR ($4::bigint IS NOT NULL AND c.guest_id=$4))
+                """ + (" AND c.guest_id IS NULL AND v.definition->>'category' IN ('audit','checklist')" if portal_audit_only(user) else "") + """
                 ORDER BY (c.report_state='rework') DESC,c.due_at,c.id LIMIT 1 FOR UPDATE OF c""",
                 key,tid,user["user_id"],guest)
             if pending:

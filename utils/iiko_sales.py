@@ -587,7 +587,7 @@ def excel_receipt_reference(records) -> dict | None:
 
 def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receipt_metrics=False, with_metrics=False,
                    with_channel_checks=False, diagnostics=None, stop_on_throttle=False,
-                   receipt_attribution=False):
+                   receipt_attribution=False, evidence_mapping=None):
     started = time.monotonic()
     values = access.credentials(interactive=False)
     auth = access.iiko_request(opener, 0, values, timeout=_PREVIEW_AUTH_TIMEOUT)
@@ -763,7 +763,20 @@ def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receip
             diagnostics["attribution"] = _preview_attribution_report(
                 opener, token, snapshots[first_day], first_day, scope, checked_uid,
                 use_rms_id or include_echoed_id, groups, cols, fields, hour_field, payment_field, started,
+                evidence_mapping=evidence_mapping,
             )
+            if evidence_mapping is not None:
+                result = diagnostics["attribution"]
+                result.setdefault("receipt_evidence", {"state": "not_verified"})
+                # One extra bounded read on a closed day, only if the previous reads succeeded.
+                if (state == "matched" and not any(v == "provider_error" for v in result.values() if isinstance(v, str))
+                        and time.monotonic() - started < 44):
+                    result["web_filter_check"] = _compare_web_filters(
+                        opener, token, first_day, scope, checked_uid, use_rms_id or include_echoed_id,
+                        groups, cols, hour_field, payment_field, fields, snapshots[first_day],
+                    )
+                else:
+                    result["web_filter_check"] = {"state": "not_checked"}
     return checked_uid, snapshots
 
 
@@ -913,7 +926,8 @@ _ATTRIBUTION_ROW_LIMIT = 1200
 
 
 def _preview_attribution_report(opener, token, rows, day, scope, department,
-                                check_department, groups, columns, fields, hour, payment, started):
+                                check_department, groups, columns, fields, hour, payment, started, *,
+                                evidence_mapping=None):
     id_columns = [c for c in columns
                   if c.get("name") in _RECEIPT_ID_FIELDS and c.get("type") == "ID"]
     receipt = _group_by_labels(id_columns, _RECEIPT_ID_LABELS)
@@ -925,6 +939,17 @@ def _preview_attribution_report(opener, token, rows, day, scope, department,
         "receipt_overlap": "not_checked" if receipt else "identity_unavailable",
         "order_source": "not_checked" if source else "source_unavailable",
     }
+    if evidence_mapping is not None:
+        # Metadata only: identify why a receipt field was NOT admitted, without
+        # ever treating an order/payment ID or a new advertised name as a receipt.
+        candidates = [c for c in columns
+                      if isinstance(c.get("name"), str) and FIELD_NAME.fullmatch(c["name"]) and
+                      (c["name"] in _RECEIPT_ID_FIELDS or isinstance(c.get("displayName"), str) and
+                       c["displayName"].strip().casefold() in _RECEIPT_ID_LABELS)]
+        result["receipt_field"] = {"confirmed": bool(receipt), "candidate_count": len(candidates),
+                                   "unrecognized_names": sum(c["name"] not in _RECEIPT_ID_FIELDS for c in candidates),
+                                   "not_groupable": sum(c.get("canGroup") is not True for c in candidates),
+                                   "not_typed_id": sum(c.get("type") != "ID" for c in candidates)}
     if not receipt and not source:
         return result
 
@@ -948,7 +973,7 @@ def _preview_attribution_report(opener, token, rows, day, scope, department,
     try:
         summary = _summarize_attribution_rows(
             report, day, scope, department, check_department, expected, hour, payment,
-            fields["checks"], receipt, source,
+            fields["checks"], receipt, source, evidence_mapping=evidence_mapping,
         )
     except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
         return incomplete("invalid_rows")
@@ -959,7 +984,7 @@ def _preview_attribution_report(opener, token, rows, day, scope, department,
 
 
 def _summarize_attribution_rows(report, day, scope, department, check_department, expected,
-                                hour_field, payment_field, checks_field, receipt, source):
+                                hour_field, payment_field, checks_field, receipt, source, *, evidence_mapping=None):
     """Confirm exact hourly baseline and report only aggregate counts, never labels or identifiers."""
     data = report["data"]
     if not isinstance(data, list) or len(data) > _ATTRIBUTION_ROW_LIMIT:
@@ -1016,15 +1041,22 @@ def _summarize_attribution_rows(report, day, scope, department, check_department
                 unknown_source += count
         prior_amount, prior_count = totals.get(hour, (Decimal(0), 0))
         totals[hour] = (prior_amount + amount, prior_count + count)
+    evidence = {}
+    if evidence_mapping is not None and receipt:
+        evidence["receipt_evidence"] = _verified_receipt_hours(baseline, expected, buckets, identities, evidence_mapping)
     if receipt:
         if buckets != {key: row["total_amount"] for key, row in expected.items()}:
+            if evidence:
+                return dict(receipt_overlap="baseline_mismatch", order_source="baseline_mismatch" if source else "source_unavailable", **evidence)
             return None
         for hour, _, _ in identities.values():
             amount, count = totals[hour]
             totals[hour] = (amount, count + 1)
     if totals != baseline:
+        if evidence:
+            return dict(receipt_overlap="baseline_mismatch", order_source="baseline_mismatch" if source else "source_unavailable", **evidence)
         return None
-    summary = {"hourly_receipt_total": sum(count for _, count in totals.values())}
+    summary = {"hourly_receipt_total": sum(count for _, count in totals.values()), **evidence}
     if receipt:
         summary.update(receipt_overlap="verified",
                        overlapping_receipts=sum(len(methods) > 1 for _, methods, _ in identities.values()),
@@ -1036,14 +1068,100 @@ def _summarize_attribution_rows(report, day, scope, department, check_department
     return summary
 
 
-def preview_receipt_attribution(name: str, code: str, day: date, *, opener=None) -> dict:
+def _verified_receipt_hours(baseline, expected, buckets, identities, mapping):
+    """Read-only diagnostic: only reconcile whole hours, including every payment bucket."""
+    counts = {}
+    for hour, _, _ in identities.values():
+        counts[hour] = counts.get(hour, 0) + 1
+    hours = set(baseline) | {h for h, _ in buckets} | set(counts)
+    confirmed = set()
+    for hour in hours:
+        want = {method: row["total_amount"] for (h, method), row in expected.items() if h == hour}
+        got = {method: amount for (h, method), amount in buckets.items() if h == hour}
+        if (hour in baseline and want == got and sum(got.values(), Decimal(0)) == baseline[hour][0]
+                and counts.get(hour, 0) == baseline[hour][1]):
+            confirmed.add(hour)
+    channels = {key: 0 for key in ("Зал", "Доставка", "Приложение", "Киоск")}
+    unknown = {"missing_mapping": 0, "multiple_channels": 0}
+    overlaps = 0
+    for hour, methods, _ in identities.values():
+        if hour not in confirmed:
+            continue
+        overlaps += len(methods) > 1
+        names = {mapping.get(method) for method in methods}
+        if not names.issubset(channels):
+            unknown["missing_mapping"] += 1
+        elif len(names) != 1:
+            unknown["multiple_channels"] += 1
+        else:
+            channels[next(iter(names))] += 1
+    count = sum(counts.get(hour, 0) for hour in confirmed)
+    complete = bool(hours) and confirmed == hours
+    return {"state": "complete" if complete else "partial" if confirmed else "unverified",
+            "covered_hours": len(confirmed), "observed_hours": len(hours),
+            "day_unique_receipts": count if complete else None, "covered_receipts": count if confirmed else None,
+            "covered_turnover": str(sum((baseline[h][0] for h in confirmed), Decimal(0))) if confirmed else None,
+            "overlap_in_covered_hours": overlaps if confirmed else None,
+            "channels_in_covered_hours": channels if confirmed else None,
+            "unknown_in_covered_hours": unknown if confirmed else None}
+
+
+def _compare_web_filters(opener, token, day, scope, department, check_department, groups, columns,
+                         hour, payment, fields, rows):
+    """Compare the same baseline with iikoWeb's two standard non-deleted filters. No write."""
+    filters = ("DeletedWithWriteoff", "OrderDeleted")
+    if not all(sum(c.get("name") == key and c.get("canFilter") is True for c in columns) == 1 for key in filters):
+        return {"state": "fields_unavailable"}
+    if set(filters) & (set(groups) | set(fields.values()) | {NET_FIELD}):
+        return {"state": "fields_unavailable"}
+    query = _sales_query(day, day, scope, [g for g in groups if g != payment], [NET_FIELD, fields["checks"]])
+    query["filters"].extend({"name": f, "filterType": "IncludeValues", "values": ["NOT_DELETED"]} for f in filters)
+    try:
+        report = access.iiko_request(opener, 3, query, token, timeout=7)
+        data = report["data"]
+        if not isinstance(data, list) or len(data) > 24:
+            raise ValueError
+        compared = {}
+        for row in data:
+            if (row[DAY_FIELD] != day.isoformat() or
+                    any(row.get(k) != v for k, v in scope.items() if k != DEPARTMENT_ID) or
+                    check_department and _nonzero_uuid(row[DEPARTMENT_ID]) != department):
+                raise ValueError
+            h, checks = row[hour], row[fields["checks"]]
+            if isinstance(h, str) and re.fullmatch(r"[0-9]{1,2}", h):
+                h = int(h)
+            if (type(h) is not int or not 0 <= h < 24 or h in compared or type(checks) is not int
+                    or not 0 <= checks <= 2147483647):
+                raise ValueError
+            compared[h] = _amount(row[NET_FIELD]), checks
+        raw = {}
+        for row in rows:
+            if row["total_amount"] or not _without_payment(row["payment_method"]):
+                h = row["opening_hour"]
+                a, c = raw.get(h, (Decimal(0), 0))
+                raw[h] = a + row["total_amount"], c + row["iiko_hour_checks_contribution"]
+        if not raw:
+            return {"state": "no_baseline"}
+        # Missing rows are never silently counted as zero.
+        return {"state": "compared", "differing_hours": sum(raw.get(h) != compared.get(h) for h in raw.keys() | compared.keys()),
+                "wokker_receipts": sum(c for _, c in raw.values()),
+                "web_default_receipts": sum(c for _, c in compared.values()) if compared else None,
+                "wokker_turnover": str(sum((a for a, _ in raw.values()), Decimal(0))),
+                "web_default_turnover": str(sum((a for a, _ in compared.values()), Decimal(0))) if compared else None}
+    except (access.ProbeError, TimeoutError):
+        return {"state": "provider_error"}
+    except (AttributeError, ArithmeticError, KeyError, TypeError, ValueError):
+        return {"state": "invalid_rows"}
+
+
+def preview_receipt_attribution(name: str, code: str, day: date, *, opener=None, evidence_mapping=None) -> dict:
     """One-point, one-day read-only diagnostic; no iiko identifiers reach the caller."""
     if opener is None:
         with access.manual_session() as session:
-            return preview_receipt_attribution(name, code, day, opener=session)
+            return preview_receipt_attribution(name, code, day, opener=session, evidence_mapping=evidence_mapping)
     diagnostics = {}
     _fetch_revenue(opener, name, code, day, day, breakdown=True, with_metrics=True,
-                   diagnostics=diagnostics, receipt_attribution=True, stop_on_throttle=True)
+                   diagnostics=diagnostics, receipt_attribution=True, stop_on_throttle=True, evidence_mapping=evidence_mapping)
     return diagnostics["attribution"]
 
 

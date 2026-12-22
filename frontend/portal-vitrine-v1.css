@@ -5,7 +5,7 @@
 }
 html[data-vitrine="login"] #entry .holiday-mobile-corners{display:block;position:absolute;inset:0 0 auto;height:clamp(105px,19vh,166px);overflow:hidden;pointer-events:none}
 .holiday-mobile-corners::before,.holiday-mobile-corners::after{
- content:"";position:absolute;top:0;width:48%;height:100%;background-image:url("/portal-vitrine-v1/login-fir.png");background-repeat:no-repeat;background-size:clamp(405px,113vw,490px) auto;
+ content:"";position:absolute;top:0;width:48%;height:100%;background-image:url("/portal-vitrine-v1/login-fir.png?v=b7605008057be923");background-repeat:no-repeat;background-size:clamp(405px,113vw,490px) auto;
 }
 .holiday-mobile-corners::before{left:0;background-position:left top;-webkit-mask-image:radial-gradient(ellipse 97% 110% at 0% 0%,#000 29%,#000d 46%,transparent 95%);mask-image:radial-gradient(ellipse 97% 110% at 0% 0%,#000 29%,#000d 46%,transparent 95%)}
 .holiday-mobile-corners::after{right:0;background-position:right top;-webkit-mask-image:radial-gradient(ellipse 97% 110% at 100% 0%,#000 29%,#000d 46%,transparent 95%);mask-image:radial-gradient(ellipse 97% 110% at 100% 0%,#000 29%,#000d 46%,transparent 95%)}
@@ -23,7 +23,7 @@ html[data-vitrine="login"] #entry .entry-emblem-frame::after{content:"";position
 html[data-vitrine="login"] #entry #login h1{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 html[data-vitrine="login"][data-vitrine-gifts] .holiday-mobile-entry-gift{
  display:block;width:min(79%,208px);aspect-ratio:488/204;margin:22px auto 0;
- background:url("/portal-vitrine-v1/login-gifts.png") center / contain no-repeat;mix-blend-mode:multiply;
+ background:url("/portal-vitrine-v1/login-gifts.png?v=7a79c99a3cfcbade") center / contain no-repeat;mix-blend-mode:multiply;
  -webkit-mask-image:radial-gradient(ellipse 68% 66% at 50% 50%,#000 53%,transparent 99%);mask-image:radial-gradient(ellipse 68% 66% at 50% 50%,#000 53%,transparent 99%);
 }
 @media (max-height:590px){html[data-vitrine="login"] .holiday-mobile-entry-gift{display:none!important}}
@@ -31,7 +31,7 @@ html[data-vitrine="home"]{background:radial-gradient(ellipse 110% 26% at 100% 0,
 html[data-vitrine="home"] #workspace .top{display:grid;grid-template-columns:1fr;gap:9px;position:relative;isolation:isolate;margin-bottom:13px}
 html[data-vitrine="home"] #workspace .top::after{
  content:"";position:absolute;z-index:-1;right:calc(-1 * max(16px,var(--safe-right)));top:-12px;width:clamp(130px,50vw,208px);height:79px;pointer-events:none;
- background:url("/portal-vitrine-v1/home-fir.png") right top/480px auto no-repeat;opacity:.62;
+ background:url("/portal-vitrine-v1/home-fir.png?v=dc9765938eb84cd8") right top/480px auto no-repeat;opacity:.62;
  -webkit-mask-image:radial-gradient(ellipse 100% 103% at 100% 0%,#000 18%,#0009 42%,transparent 97%);mask-image:radial-gradient(ellipse 100% 103% at 100% 0%,#000 18%,#0009 42%,transparent 97%);
 }
 html[data-vitrine="home"] .holiday-mobile-home-copy{display:block;font-weight:780;font-size:clamp(17px,5.1vw,23px);line-height:1.22;letter-spacing:-.025em;color:#9e2443}
@@ -40,8 +40,8 @@ html[data-vitrine="home"] .holiday-mobile-scene{
  background:radial-gradient(ellipse 65% 64% at 72% 77%,#ffead7ad,transparent 95%),linear-gradient(130deg,#fffafa,#fff7ed);
 }
 .holiday-mobile-scene>p{position:absolute;left:15px;top:13px;font-weight:730;font-size:.81rem;color:#986146;max-width:45%;line-height:1.18}
-.holiday-mobile-scene .scene-tree{position:absolute;bottom:2px;right:2%;height:93%;aspect-ratio:458/550;background:url("/portal-vitrine-v1/tree.webp") center / 100% 100% no-repeat}
-.holiday-mobile-scene .scene-boxes{position:absolute;left:10%;bottom:11px;width:51%;aspect-ratio:404/172;background:url("/portal-vitrine-v1/home-gifts.png") center / contain no-repeat;mix-blend-mode:multiply;-webkit-mask-image:radial-gradient(ellipse 68% 67% at 50% 50%,#000 62%,transparent 99%);mask-image:radial-gradient(ellipse 68% 67% at 50% 50%,#000 62%,transparent 99%)}
+.holiday-mobile-scene .scene-tree{position:absolute;bottom:2px;right:2%;height:93%;aspect-ratio:458/550;background:url("/portal-vitrine-v1/tree.webp?v=6a7b52a35d922cd5") center / 100% 100% no-repeat}
+.holiday-mobile-scene .scene-boxes{position:absolute;left:10%;bottom:11px;width:51%;aspect-ratio:404/172;background:url("/portal-vitrine-v1/home-gifts.png?v=0817353d6989bd62") center / contain no-repeat;mix-blend-mode:multiply;-webkit-mask-image:radial-gradient(ellipse 68% 67% at 50% 50%,#000 62%,transparent 99%);mask-image:radial-gradient(ellipse 68% 67% at 50% 50%,#000 62%,transparent 99%)}
 .scene-light,.scene-ornament,.scene-star,.scene-lantern,.scene-wokker-bauble{position:absolute;left:var(--x);top:var(--y);transform:translate(-50%,-50%);pointer-events:none}
 .scene-star{width:15px;aspect-ratio:1;left:49.4%;top:2.4%;background:conic-gradient(from 25deg,#fbd46c,#ffe8a6,#c68a42,#fff1ad,#d1a052,#fbd46c);clip-path:polygon(50% 0,61% 34%,98% 38%,71% 63%,80% 98%,50% 78%,20% 98%,29% 63%,2% 38%,39% 34%)}
 .scene-light{width:2.6px;aspect-ratio:1;border-radius:50%;background:#fff8ce;box-shadow:0 0 3px 1px #ffcf5e,0 0 6px 2px #ffb84c85;opacity:.72;animation:sceneGlow var(--tempo,4.2s) ease-in-out var(--phase,0s) infinite}

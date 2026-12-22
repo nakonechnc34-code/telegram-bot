@@ -1386,3 +1386,73 @@ for (const state of ['ready','stale','empty_stale','wrong_scope','new_plan','tec
     expect(calls.filter(c=>c.refresh_snapshot)).toHaveLength(1);
   } finally {releaseRefresh();}
 });
+
+for (const mode of ["fresh","no_plan","miss","denied","race","date_race"]) test("One trip roster today: "+mode,async({page})=>{
+  const api="/api/portal/employee/mobile/team-schedule", today="2026-12-25";
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  const pts=[{key:"a",name:"Точка А"},{key:"b",name:"Точка Б"}], calls=[];
+  const gate={}; gate.wait=new Promise(resolve=>gate.release=resolve);
+  function day(key,date,withFact=true) {
+    const name=key==="a"?"Запись А":"Запись Б";
+    const emptyPlan=mode==="no_plan" && date===today;
+    return {date,shifts:emptyPlan?null:[{employee:name,position:"Повар",start:540,end:1080}],
+      ...(withFact?{attendance:{version:1,date,restaurant_key:key,state:"ready",as_of:"2026-12-25T09:00:00Z",mapped_only:true,
+        ...(emptyPlan?{actual_only:[{name,position:"Повар",arrived_minute:542}]}:{planned:[{shift_index:0,arrived_minute:542}],outside:[]})}}:{})};
+  }
+  await page.route(url=>url.pathname==="/mobile",r=>r.fulfill({path:path.join(frontend,"portal-mobile.html")}));
+  await page.route("**/api/portal/mobile/workspace",r=>r.fulfill({json:{workdesk_role:"owner",position:"Руководитель проекта",
+    connected_modules:{staff:"/employer",team_schedule:api,team_schedule_today:true}}}));
+  await page.route("**"+api,async r=>{
+    const q=r.request().postDataJSON();calls.push(q);
+    const key=q.restaurant||"a",restaurant=pts.find(p=>p.key===key).name;
+    if(q.open_today||q.snapshot_day_only) {
+      if(mode==="race" && key==="b") await gate.wait;
+      if(mode==="denied" && key==="b") return r.fulfill({status:403,json:{}});
+      return r.fulfill({json:{...(q.open_today?{restaurants:pts}:{}),restaurant,restaurant_key:key,today,
+        day:day(key,today,!["miss","date_race"].includes(mode)),attendance_refresh_available:true,history_available:true}});
+    }
+    if(q.refresh_snapshot) await gate.wait;
+    // The full week and history are never prerequisites for opening today.
+    return r.fulfill({json:{restaurant,today,history_available:true,attendance_available:true,days:Array.from({length:7},(_,i)=>
+      day(key,"2026-12-"+(21+i),q.refresh_snapshot&&i===4))}});
+  });
+  const switchB={restaurant:"b",week:"current",snapshot_day_only:true};
+  try {
+    await page.goto("/mobile");
+    await page.getByRole("button",{name:"Расписание команды",exact:true}).click();
+    const d=page.getByRole("dialog"),sel=d.locator("#team-roster-restaurant");
+    await expect(d.getByText("Запись А",{exact:true})).toBeVisible();
+    if(mode==="miss"||mode==="date_race"){
+      await expect.poll(()=>calls.length).toBe(2);
+      expect(calls).toEqual([{open_today:true},{restaurant:"a",week:"current",refresh_snapshot:true}]);
+      if(mode==="date_race"){
+        await d.getByRole("group",{name:"Дни недели"}).getByRole("button").nth(3).click();
+        await expect.poll(()=>calls.length).toBe(4);
+        expect(calls.slice(2)).toEqual([{restaurant:"a",week:"current",plan_only:true},
+          {restaurant:"a",week:"current",attendance_date:"2026-12-24"}]);
+        gate.release();
+        await expect(d.getByRole("group",{name:"Дни недели"}).getByRole("button").nth(3)).toHaveAttribute("aria-pressed","true");
+        await expect(ledgerFactTime(d,"Приход: 09:02")).toHaveCount(0);
+        return;
+      }
+      gate.release();await expect(ledgerFactTime(d,"Приход: 09:02")).toBeVisible();return;
+    }
+    await expect(ledgerFactTime(d,"Приход: 09:02")).toBeVisible();
+    expect(calls).toEqual([{open_today:true}]);
+    await sel.selectOption("b");
+    if(mode==="denied"){
+      await expect(d.getByText("Расписание команды недоступно.")).toBeVisible();
+      await expect(d.getByText("Запись А")).toHaveCount(0);
+    }else if(mode==="race"){
+      await expect.poll(()=>calls.length).toBe(2);
+      await sel.selectOption("a");gate.release();
+      await expect(d.getByText("Запись А",{exact:true})).toBeVisible();
+      await expect(d.getByText("Запись Б")).toHaveCount(0);
+      expect(calls).toEqual([{open_today:true},switchB,{...switchB,restaurant:"a"}]);return;
+    }else{
+      await expect(d.getByText("Запись Б",{exact:true})).toBeVisible();
+      await expect(ledgerFactTime(d,"Приход: 09:02")).toBeVisible();
+    }
+    expect(calls).toEqual([{open_today:true},switchB]);
+  } finally { gate.release(); }
+});

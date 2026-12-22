@@ -230,7 +230,7 @@ class CachedDayUnavailable(RuntimeError):
     """Technical unavailability, never a partial day or cached fact response."""
 
 
-async def cached_day_only(account,session_key,restaurant_key):
+async def cached_day_only(account,session_key,restaurant_key,*,entry=False):
     """No provider/claim/diagnostics; current-day DTO with exact ACL + scope recheck."""
     def settings():
         return (os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED")=="1",
@@ -240,13 +240,22 @@ async def cached_day_only(account,session_key,restaurant_key):
     day=now.astimezone(_MOSCOW).date()
     def configured(clock):
         return load_network_point(restaurant_key,clock) if flags[0] and flags[2] else None
-    point=configured(now)
-    def current():
+    point=None if entry else configured(now)
+    def current(read):
         clock=_now()
-        return (settings()==flags and clock.astimezone(_MOSCOW).date()==day and point==configured(clock))
+        if settings()!=flags or clock.astimezone(_MOSCOW).date()!=day:
+            return False
+        if entry:
+            if read is None or "restaurant_key" not in read[0] or not read[6]:
+                return True
+            key=read[0]["restaurant_key"]
+            actual=load_network_point(key,clock) if flags[0] and flags[2] else None
+            return read[5]==actual
+        return point==configured(clock)
     async def read_pass(read_snapshot):
         return await _run(partial(schedule_roster.snapshot_day_view,account,session_key,
-                                  restaurant_key,day,point,_now(),read_snapshot=read_snapshot))
+                                  restaurant_key,day,point,_now(),read_snapshot=read_snapshot,
+                                  **({"entry":flags[0] and flags[2]} if entry else {})))
     def hint(payload,viewer):
         if viewer and (flags[0] or flags[1]):
             payload["attendance_refresh_available"]=True
@@ -255,11 +264,11 @@ async def cached_day_only(account,session_key,restaurant_key):
         return payload
     try:
         initial=await read_pass(True)
-        if not current():
+        if not current(initial):
             raise CachedDayUnavailable()
         if initial is None:
             return None
-        payload,viewer,scope,people,hit=initial
+        payload,viewer,scope,people,hit=initial[:5]
         # A miss contains only the freshly authorized day. No additional DB round
         # trip is needed to tell the client to use its existing protected refresh.
         if (scope is None or hit is None or hit.state not in ("ready","empty","stale")
@@ -268,11 +277,11 @@ async def cached_day_only(account,session_key,restaurant_key):
         # Read the latest generation again inside the compact revalidation pass;
         # do not paint an older empty/positive generation if a writer superseded it.
         latest=await read_pass(True)
-        if not current():
+        if not current(latest):
             raise CachedDayUnavailable()
         if latest is None:
             return None
-        next_payload,next_viewer,next_scope,next_people,hit=latest
+        next_payload,next_viewer,next_scope,next_people,hit=latest[:5]
         if (hit is None or hit.state not in ("ready","empty","stale") or
                 (hit.state=="stale" and not hit.facts)):
             return hint(next_payload,next_viewer)
@@ -284,7 +293,7 @@ async def cached_day_only(account,session_key,restaurant_key):
                 or not min_age <= clock-hit.observed_at < max_age
                 or clock.astimezone(_MOSCOW).date()!=hit.observed_at.astimezone(_MOSCOW).date()):
             return hint(next_payload,next_viewer)
-        next_payload["day"]["attendance"]=_cached_fact(next_payload["day"],restaurant_key,next_people,hit)
+        next_payload["day"]["attendance"]=_cached_fact(next_payload["day"],next_payload["restaurant_key"],next_people,hit)
         return hint(next_payload,next_viewer)
     except (DatabaseError,ValueError):
         raise CachedDayUnavailable() from None

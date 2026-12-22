@@ -317,6 +317,27 @@ for (const source of ['upstream','local_cache','shared_cache','waiting',null]) t
   await expect(items.getByText('Фоновый прогрев: Выключен',{exact:true})).toBeVisible();
   await expect(items.getByText('Точек в разрешённой группе: 15',{exact:true})).toBeVisible();
   await expect(items.getByText('Точек со свежими данными по сети: Не измерено',{exact:true})).toBeVisible();
+  if (source==='upstream') {
+    let calls=0;
+    await page.route('**/api/portal/employee/mobile/team-schedule',async route=>{
+      if(route.request().postDataJSON().cache_coverage!==true)return route.fallback();
+      calls++;
+      const head={restaurant:'Тестовая точка',mapped:3,unmapped_active_cards:1,eligible:3};
+      return route.fulfill({json:{state:'measured',gate_points:1,days:[
+        {date:'2026-12-25',points:[{...head,state:'fresh_empty',upstream_rows:0,upstream_distinct:0,projected:0}]},
+        {date:'2026-12-24',points:[{...head,state:'no_snapshot',upstream_rows:null,upstream_distinct:null,projected:null}]}
+      ]}});
+    });
+    const check=items.getByRole('button',{name:'Проверить сохранённые явки'});
+    await expect(check).toBeVisible(); expect(calls).toBe(0);
+    await check.click();
+    await items.getByText('Тестовая точка: Свежий пустой снимок',{exact:true}).click();
+    await expect(items.getByText('Строк iiko: 0 · сотрудников iiko: 0 · в снимке: 0',{exact:true})).toBeVisible();
+    await items.getByText('Вчера · 2026-12-24',{exact:true}).click();
+    await items.getByText('Тестовая точка: Нет снимка для текущей карты',{exact:true}).click();
+    await expect(items.getByText('Строк iiko: — · сотрудников iiko: — · в снимке: —',{exact:true})).toBeVisible();
+    expect(calls).toBe(1);
+  }
   await expect(items.getByText('Записей в ответе iiko: '+(source==='waiting'?'Не измерено':'4'),{exact:true})).toBeVisible();
   await expect(items.getByText('Сотрудников в ответе iiko: '+(source==='waiting'?'Не измерено':'2'),{exact:true})).toBeVisible();
 });

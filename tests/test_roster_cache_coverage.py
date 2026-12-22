@@ -1,0 +1,78 @@
+"""Coverage statuses: synthetic only, never connect to iiko or production."""
+from datetime import datetime, timedelta, timezone
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import patch, AsyncMock
+from routes import roster_cache_coverage as coverage
+
+
+class HeaderTests(TestCase):
+    def setUp(self):
+        self.now=datetime(2026,12,22,10,tzinfo=timezone.utc)
+        self.head={"observed_at":self.now,"expires_at":self.now+timedelta(minutes=15),
+                   "covered_count":3,"allowed_count":3,"facts_valid":True,
+                   "verified_empty":False,"fact_count":2,"ticket":7,"source_counts":[7,4,3]}
+
+    def classify(self, minutes=0, **modify):
+        return coverage._classify(dict(self.head,**modify), self.now+timedelta(minutes=minutes))
+
+    def test_exact_metrics_not_estimated(self):
+        r=self.classify()
+        self.assertEqual((r["state"], r["upstream_rows"],r["upstream_distinct"],r["projected"]),
+                         ("fresh_positive",4,3,2))
+
+    def test_no_header_is_unknown(self):
+        r=self.classify(observed_at=None)
+        self.assertEqual(r["state"],"no_snapshot")
+        self.assertIsNone(r["upstream_rows"]);self.assertIsNone(r["projected"])
+
+    def test_unmeasured_distinct_from_confirmed_zero(self):
+        r=self.classify(fact_count=0,verified_empty=True,source_counts=[7,0,0])
+        self.assertEqual((r["state"],r["upstream_rows"],r["projected"]),("fresh_empty",0,0))
+        r=self.classify(fact_count=0,verified_empty=True,source_counts=[7,1,1])
+        self.assertEqual((r["upstream_distinct"],r["projected"]),(1,0))
+
+    def test_never_borrow_old_metrics_or_invalid_counts(self):
+        for raw in ([4,4,3],[7,2,1],[7,2,4],[True,1,1],None,[7,401,3]):
+            with self.subTest(raw=raw):
+                res=self.classify(source_counts=raw)
+                self.assertEqual(res["projected"],2)
+                self.assertIsNone(res["upstream_rows"])
+
+    def test_retention_positive_and_empty(self):
+        self.assertEqual(self.classify(4.99)["state"],"fresh_positive")
+        pos=self.classify(5)
+        self.assertEqual((pos["state"],pos["projected"]),("stale_positive",2))
+        self.assertIsNone(pos["upstream_rows"])
+        zero=self.classify(5,verified_empty=True,fact_count=0)
+        self.assertEqual(zero["state"],"stale_empty_unusable");self.assertIsNone(zero["projected"])
+        self.assertEqual(self.classify(15)["state"],"expired")
+        self.assertIsNone(self.classify(15)["projected"])
+
+    def test_changed_moscow_observation_day(self):
+        self.now=datetime(2026,12,22,20,59,tzinfo=timezone.utc)
+        r=self.classify(2,observed_at=self.now,expires_at=self.now+timedelta(minutes=15))
+        self.assertEqual(r["state"],"expired");self.assertIsNone(r["upstream_rows"])
+
+    def test_bad_rows_do_not_publish_counts(self):
+        for bad in ({"facts_valid":False},{"covered_count":1},{"verified_empty":True},{"fact_count":4}):
+            with self.subTest(bad=bad):
+                r=self.classify(**bad)
+                self.assertEqual(r["state"],"unmeasured");self.assertIsNone(r["projected"])
+
+
+class AuthorizationTests(IsolatedAsyncioTestCase):
+    async def test_unprivileged_never_measured(self):
+        with patch.object(coverage,"_run",AsyncMock(side_effect=AssertionError)):
+            self.assertIsNone(await coverage.report({"is_super_admin":False},"session"))
+
+    async def test_revocation_or_flags_do_not_leak(self):
+        permission=[True,False]
+        async def run(fn,*args):
+            if fn is coverage._measure:
+                return {"state":"measured"}
+            return permission.pop(0)
+        with patch.object(coverage,"_run",side_effect=run), patch.object(coverage,"_settings",return_value=()):
+            self.assertIsNone(await coverage.report({"is_super_admin":True},"session"))
+        permission=[True,True]
+        with patch.object(coverage,"_run",side_effect=run), patch.object(coverage,"_settings",side_effect=[(1,),(2,)]):
+            self.assertEqual(await coverage.report({"is_super_admin":True},"session"),{"state":"unavailable"})

@@ -233,6 +233,12 @@ def register_mobile_content(app, frontend, can_open):
             return _json({"error": "invalid_request"}, 400)
         if type(body) is not dict:
             return _json({"error": "invalid_request"}, 400)
+        if "cache_coverage" in body:
+            if set(body)!={"cache_coverage"} or body["cache_coverage"] is not True:
+                return _json({"error":"invalid_request"},400)
+            from routes.roster_cache_coverage import report
+            coverage=await report(user,key)
+            return _json(coverage) if coverage is not None else _json({"error":"forbidden"},403)
         if "refresh_today_only" in body:
             from datetime import date
             from routes.schedule_iiko_refresh_day import refresh_day, enabled as refresh_enabled

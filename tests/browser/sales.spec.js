@@ -1020,6 +1020,11 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
       received=route.request().postDataJSON();
       if(received.receipt_channel_checks)return route.fulfill({json:{success:true,day:received.day,receipt_channel_checks:{
         channel_checks:'matched',verified_checks:93,verified_payment_rows:21}}});
+      if(received.receipt_evidence)return route.fulfill({json:{success:true,restaurant_name:'Беляево',day:received.day,receipt_attribution:{
+        receipt_overlap:'baseline_mismatch',receipt_evidence:{state:'partial',covered_hours:1,observed_hours:2,
+          day_unique_receipts:null,covered_receipts:3,covered_turnover:'150.00',overlap_in_covered_hours:1,
+          channels_in_covered_hours:{'Зал':2,'Доставка':0,'Приложение':0,'Киоск':0},
+          unknown_in_covered_hours:{missing_mapping:1,multiple_channels:0}},web_filter_check:{state:'fields_unavailable'}}}});
       if(received.receipt_attribution)return route.fulfill({json:{success:true,day:received.day,receipt_attribution:{
         receipt_overlap:'identity_unavailable',order_source:'verified_coverage',
         hourly_receipt_total:55,source_unknown_receipts:7}}});
@@ -1071,6 +1076,13 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
   await expect(form.locator('#sales-iiko-source-result')).toContainText('из 55 чеков без однозначного источника 7');
   await expect(form.locator('#sales-iiko-source-result')).toContainText('Каналы WOKKER не назначались. Данные не записывались.');
   expect(received).toEqual({restaurant_key:'a',day:'2026-12-04',receipt_attribution:true});
+  await form.getByLabel('Закрытый день').fill('2026-12-02');
+  await form.getByRole('button',{name:'Сверить уникальные чеки за выбранный день'}).click();
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('Подтверждено часов: 1 из 2.');
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('Полный итог не подтверждён.');
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('Касса 2');
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('Без правила оплаты: 1');
+  expect(received).toEqual({restaurant_key:'a',day:'2026-12-02',receipt_evidence:true});
 });
 
 test('Sales diagnostic labels the detailed measurement separately from its normal connection', async ({page})=>{

@@ -3129,10 +3129,11 @@ async function openDesktopAdminPermissions(person, list, trigger) {
                     && !permissions.some(p => p.key === k))) {
             throw new Error('Включены отдельные настройки. Чтобы не перезаписать их, этот профиль нельзя изменить здесь.');
         }
+        const expectedPermissions = {...(raw || {})};
         const initial = new Set(permissions.filter(p=>workspaceAssignedPermission(person.permissions,p.key)).map(p=>p.key));
         const chosen = new Set(initial);
         const changed = () => permissions.filter(p=>initial.has(p.key)!==chosen.has(p.key));
-        let saving = false;
+        let saving = false, stale = false;
         desktopPermissionDraft = {isDirty:()=>changed().length>0, isSaving:()=>saving};
         const name = person.full_name || 'Администратор';
         const sources = {role:'По роли',direct:'Действует',none:'Не действует',unknown:'Не подтверждено'};
@@ -3148,8 +3149,8 @@ async function openDesktopAdminPermissions(person, list, trigger) {
         const review = $('desktop-rights-review'), reset = $('desktop-rights-reset');
         const update = () => {
             const n = changed().length;
-            content.querySelector('output').textContent = n ? 'Изменений: '+n : 'Изменений нет';
-            review.disabled = saving || n === 0;
+            content.querySelector('output').textContent = stale ? 'Права уже изменены. Откройте настройки заново.' : n ? 'Изменений: '+n : 'Изменений нет';
+            review.disabled = saving || stale || n === 0;
             reset.disabled = saving || n === 0;
         };
         content.querySelector('h3').focus();
@@ -3168,21 +3169,26 @@ async function openDesktopAdminPermissions(person, list, trigger) {
             $('modal-box').classList.add('desktop-review-dialog');
             back.onclick = dismissDesktopReview;
             apply.onclick = async () => {
-                if (!active() || saving || !apply.isConnected || !changed().length || $('modal-box').classList.contains('desktop-review-closing')) return;
+                if (!active() || saving || stale || !apply.isConnected || !changed().length || $('modal-box').classList.contains('desktop-review-closing')) return;
                 const error = $('desktop-rights-error');
                 saving = true; apply.disabled = true; back.disabled = true; update();
                 const template = Object.fromEntries([...chosen].map(k=>[k,true]));
                 try {
                     // Same route and authorization as before; no client-assigned roles/scope keys.
-                    await api('/api/admin/set-permissions',{user_id:person.user_id,permissions:template});
+                    await api('/api/admin/set-permissions',{user_id:person.user_id,permissions:template,expected_permissions:expectedPermissions});
                     if (!active()) return;
                     clearCache();desktopPermissionDraft = null;closeModal();toast('Права обновлены','success');
                     await loadDesktopAdminDirectory();
                 } catch (e) {
-                    if (active() && error?.isConnected) error.textContent = 'Не удалось сохранить: '+e.message;
+                    if (active() && error?.isConnected) {
+                        if (e.message === 'permissions_changed') {
+                            stale = true;
+                            error.textContent = 'Права уже изменили в другом окне. Вернитесь к списку администраторов и откройте права заново.';
+                        } else error.textContent = 'Не удалось сохранить: '+e.message;
+                    }
                 } finally {
                     saving = false;
-                    if (active() && apply.isConnected) {apply.disabled = false; back.disabled = false;}
+                    if (active() && apply.isConnected) {apply.disabled = stale; back.disabled = false;}
                     if (review.isConnected) update();
                 }
             };

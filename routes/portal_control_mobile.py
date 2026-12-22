@@ -74,10 +74,11 @@ async def bound_user(request, nonce):
     return {**user, "control_client_kind": "mobile", "control_portal_bound": True}
 
 
-def _render_shell(frontend, nonce=None):
+def _render_shell(frontend, nonce=None, *, completed_only=False):
     raw = (frontend / "control-mobile-v3.html").read_text(encoding="utf-8")
     raw = raw.replace("<body>", f'<body data-portal-control-context="{nonce or ""}"'
-                      + (' data-portal-control-readonly="">' if nonce is None else '>'), 1)
+                      + (' data-portal-control-readonly=""' if nonce is None else '')
+                      + (' data-portal-control-completed-only=""' if completed_only and nonce is None else '') + '>', 1)
     raw = raw.replace('</header>', '<a id="portalReturn" class="quiet" href="/mobile">На портал</a></header>', 1)
     # Exact source markers deliberately fail closed if the legacy shell is edited.
     start = raw.find('<section id="login">')
@@ -89,7 +90,7 @@ def _render_shell(frontend, nonce=None):
     raw = raw.replace('<link rel="manifest" href="/control-mobile.webmanifest">', '', 1)
     if nonce is None:
         raw = re.sub(r'<script defer src="/control-report-v3\.js[^"]*"></script>', '', raw, count=1)
-    raw = re.sub(r'src="/control-mobile-v3\.js(?:\?[^"]*)?"', 'src="/control-mobile-v3.js?v=journal-readonly-2"', raw, count=1)
+    raw = re.sub(r'src="/control-mobile-v3\.js(?:\?[^"]*)?"', 'src="/control-mobile-v3.js?v=journal-readonly-3"', raw, count=1)
     return web.Response(text=raw, content_type="text/html", headers=_HEADERS)
 
 
@@ -103,7 +104,9 @@ def register_portal_control_mobile(app, frontend):
         secret, key = _portal_secret(), _request_db_key(request)
         user = await get_portal_session_user(request)
         from routes.portal_control import standards_reports_allowed, territory_mobile_reports_allowed
-        if territory_mobile_reports_allowed(user) or standards_reports_allowed(user):
+        if standards_reports_allowed(user):
+            return _render_shell(frontend, completed_only=True)
+        if territory_mobile_reports_allowed(user):
             return _render_shell(frontend)
         if not secret or not key or not allowed(user):
             return web.Response(status=303, headers={**_HEADERS, "Location": "/mobile"})

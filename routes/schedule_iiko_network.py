@@ -123,6 +123,8 @@ async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=N
         return waiting
     if cached is not None and tick < cached[0]:
         snapshot = cached[1]
+        if receipt is not None and snapshot is not None:
+            receipt["source"] = "local_cache"
         return snapshot if snapshot is not None and snapshot.state(now) != "unavailable" else None
     if tick < _point_attempts.get(attempt_key, tick):
         return None
@@ -167,6 +169,8 @@ async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=N
                                                      **({"attendance_date":attendance_date} if attendance_date is not None else {}),
                                                      **({"expected_point":point} if scope is not None or op else {}),
                                                      **({"propagate_limits":True} if op else {}))
+            if receipt is not None and snapshot is not None:
+                receipt["source"] = "upstream"
             if op and snapshot is not None and not await _optional(opbudget.finish,op[0],False,0,op[1]):
                 return None
         except RosterLimited as exc:
@@ -193,9 +197,16 @@ def _place_fact(fact, indexes, name, position, event, no_plan):
 
 
 async def annotate_network_week(account, session_key, restaurant_key, point, *,
-                                attendance_date=None, which="current"):
+                                attendance_date=None, which="current", coverage=None, snapshot_only=False):
     """Private server data remains private; only claims matching the latest plan leave."""
     requested = tuple(uid for uid, _ in point.employees)
+    # Private out-parameter: never splice point/identities/rows into the public week.
+    def measure(source, eligible, upstream=None, projected=None):
+        if coverage is not None:
+            coverage["sample"] = (point, {"source":source, "configured":len(requested),
+                                          "eligible":eligible, "upstream_distinct":upstream,
+                                          "projected":projected})
+
     def config():
         return load_network_point(restaurant_key, _now(), attendance_date=attendance_date)
 
@@ -216,6 +227,7 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
         if not authorized:
             note_network_diagnostic("no_eligible_mapped_worker")
             _note_coverage(restaurant_key, len(requested), 0, -1, 0)
+            measure("not_requested", 0)
             return before[0]
         if point != config():
             return before[0]
@@ -237,10 +249,14 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
                     hit = candidate
         if hit is not None:
             snap = None
+        elif snapshot_only:
+            # Native explicit-day preview must not make an upstream call, claim a budget/lease,
+            # publish a snapshot, or infer empty from a cache miss.
+            return before[0]
         elif scope is not None:
             snap = await _snapshot(point, authorized, _now(), attendance_date, scope=scope, receipt=receipt)
         else:
-            snap = await _snapshot(point, authorized, _now(), attendance_date)
+            snap = await _snapshot(point, authorized, _now(), attendance_date, receipt=receipt)
         after = await scoped_week()
         if after is None:
             note_network_diagnostic("schedule_scope_changed")
@@ -283,9 +299,11 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
                     event["closed_minute"] = end.hour*60 + end.minute
                 _place_fact(fact, indexes, employee["full_name"], employee["position"], event, plan_unavailable)
         day["attendance"] = fact
+        measure("shared_cache", len(authorized), projected=len(hit.facts))
         _note_coverage(restaurant_key, len(requested), len(authorized), -1, len(hit.facts))
         note_network_diagnostic("fact_ready" if hit.state == "ready" else "fact_empty")
         return payload
+    valid_input = False
     if isinstance(snap, _Waiting):
         if authorized == _active(people):
             fact.update(state="waiting", retry_after_seconds=snap.retry_after_seconds)
@@ -294,6 +312,7 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
         now = _now()
         state = snap.state(now)
         if state in ("empty", "ready"):
+            valid_input = True
             fact["as_of"] = snap.fetched_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
             if state == "empty":
                 fact.update(state="empty", mapped_only=True)
@@ -338,10 +357,42 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
     day["attendance"] = fact
     upstream = -1 if snap is None else len({row["employeeId"] for row in snap.rows})
     projected = sum(len(fact.get(key, ())) for key in ("planned", "outside", "actual_only", "split_day"))
+    if authorized == _active(people):
+        source = receipt.get("source") if valid_input else None
+        if source in ("upstream", "local_cache"):
+            measure(source, len(authorized), upstream if source == "upstream" else None, projected)
+        else:
+            measure("waiting" if fact["state"] == "waiting" else "unavailable", len(authorized))
     _note_coverage(restaurant_key, len(requested), len(authorized), upstream, projected)
     note_network_diagnostic({"unavailable":"fact_unavailable","empty":"fact_empty",
                              "ready":"fact_ready","waiting":"fact_waiting"}[fact["state"]])
     return payload
+
+
+async def core_counts():
+    """Private, count-only; never start a refresh, claim a budget or load attendance rows."""
+    names = {"shared":"WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED",
+             "gate":"WOKKER_IIKO_ROSTER_OPERATION_GATE_ENABLED",
+             "hold":"WOKKER_IIKO_ACCOUNT_HOLD_ENABLED",
+             "warm":"WOKKER_IIKO_ROSTER_WARMUP_ENABLED"}
+    def current():
+        return {k:os.getenv(v) == "1" for k,v in names.items()}, os.getenv("WOKKER_IIKO_ROSTER_OPERATION_SCOPE", "")
+    flags, raw = current()
+    count = None
+    try:
+        group = UUID(raw)
+    except (ValueError,TypeError):
+        pass
+    else:
+        try:
+            count = await _run(_store_call, opbudget.point_count, group)
+        except DatabaseError:
+            pass
+    if (flags, raw) != current():
+        return None
+    # Snapshots are keyed by authorized per-date revisions, not by operation
+    # group. Counting arbitrary fresh point keys would falsely certify the network.
+    return {**flags, "allowed_points":count, "fresh_points":None}
 
 
 def _warm_enabled():

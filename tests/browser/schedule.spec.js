@@ -1,5 +1,5 @@
 const {test,expect}=require('@playwright/test');
-async function open(page,{editable=true}={}){
+async function open(page,{editable=true,beforeRespond=async()=>{}}={}){
  await page.addInitScript(()=>sessionStorage.setItem('wokker_schedule_session','test-only-token'));
  let saves=[];
  await page.route('**/api/schedule/**',async route=>{
@@ -14,6 +14,8 @@ async function open(page,{editable=true}={}){
   else if(path.endsWith('/week'))data={can_edit:editable,roles:[{id:1,name:'Холодный цех',minimum_present:1}],employees:[{user_id:5,role_id:1,full_name:'Тестовый сотрудник'}],days,warnings:[],summary:{budget:180000,scheduled_cost:5200,scheduled_percent:0.52,difference:-174800}};
   else if(path.endsWith('/day/save')){saves.push(body);data={revision:1,shifts:body.shifts}}
   else return route.fulfill({status:404,json:{error:'Unexpected API'}});
+  const override=await beforeRespond(path,body,data);
+  if(override)return route.fulfill(override);
   return route.fulfill({json:{success:true,data}});
  });
  await page.goto('/schedule.html');
@@ -148,4 +150,122 @@ test('reopened restaurant recovers after a stuck read, and saves FOT with only d
   await expect(page.locator('#message')).toHaveText('Настройки ресторана сохранены');
   expect(settingsBody).toEqual({restaurant_key:'b',revision:0,fot_percent:'18'});
  }finally{unblock();}
+});
+
+
+test('historical day retains saved shifts and distinguishes unknown hours from absence',async({page})=>{
+ await open(page,{beforeRespond:async(path,body,data)=>{
+  if(!path.endsWith('/week'))return;
+  const monday=data.days[0],tuesday=data.days[1];
+  Object.assign(monday,{revision:1,shifts:[{employee_id:5,role_id:1,start:570,end:1350,breaks:[]}],open:600,close:1320,shift_open:570,shift_close:1350,hours_source:'directory_history'});
+  Object.assign(tuesday,{revision:1,shifts:[{employee_id:5,role_id:1,start:570,end:1350,breaks:[]}],open:570,close:1350,shift_open:570,shift_close:1350,hours_source:'review',hours_conflict:true,can_edit:false});
+ }});
+ await page.locator('.day').first().click();
+ await expect(page.locator('#grid')).toContainText('Для прошедшего дня используется текущий режим работы');
+ await expect(page.locator('.shift-bar')).toHaveText(/09:30.*22:30/);
+ await expect(page.locator('#save')).toBeEnabled();
+ await page.locator('.day').nth(1).click();
+ await expect(page.locator('.shift-bar')).toHaveText(/09:30.*22:30/);
+ await expect(page.locator('#grid')).toContainText('День доступен для просмотра');
+ await expect(page.locator('#save')).toBeDisabled();
+ await expect(page.locator('.gap-bar')).toHaveCount(0);
+ await expect(page.locator('#forecast-scroll')).toBeHidden();
+});
+
+
+test('restaurant switches paint before full overview and ignore old session errors',async({page})=>{
+ let switching=false,summaries=0,releaseOld;
+ const oldGate=new Promise(r=>releaseOld=r);
+ await open(page,{beforeRespond:async(path,body,data)=>{
+  if(!switching)return;
+  if(path.endsWith('/week')&&body.navigation){
+   data.restaurant={key:body.restaurant_key};
+   data.navigation={can_configure:true,restaurants:[{key:'a',name:'Астана A1',saved_days:0},{key:'b',name:'Астана A2',saved_days:0}]};
+   data.roles[0].name='Результат '+body.restaurant_key;
+  }
+  if(path.endsWith('/overview')&&++summaries===1){await oldGate;return {status:401,json:{error:'Истёк старый ответ'}}}
+ }});
+ await page.locator('.day').nth(1).click();
+ const date=await page.locator('.day.selected').textContent();
+ switching=true;
+ try{
+  await page.locator('.restaurant-select').filter({hasText:'Астана A2'}).click();
+  await expect(page.locator('.restaurant.selected')).toContainText('Астана A2');
+  await expect(page.locator('#grid')).toContainText('Результат b');
+  await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
+  await expect(page.locator('.restaurant.selected')).toContainText('Сводка обновляется');
+  await expect(page.locator('.day.selected')).toHaveText(date);
+  await expect.poll(()=>summaries).toBe(1);
+  await page.locator('.restaurant-select').filter({hasText:'Астана A1'}).click();
+  await expect(page.locator('.restaurant.selected')).toContainText('Астана A1');
+  await expect(page.locator('#grid')).toContainText('Результат a');
+  await expect(page.locator('#grid')).not.toContainText('Результат b');
+  await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
+  expect(summaries).toBe(1);
+ }finally{releaseOld();}
+ await expect.poll(()=>summaries).toBe(2);
+ await expect(page.locator('.restaurant.selected')).toContainText('Астана A1');
+ await expect(page.locator('.restaurant.selected')).not.toContainText('Сводка обновляется');
+ await expect(page.locator('#grid')).toContainText('Результат a');
+ await expect(page.locator('#message')).toBeHidden();
+ await expect(page.locator('#login')).toBeHidden();
+});
+
+test('fresh summary revocation clears a previously opened restaurant safely',async({page})=>{
+ let switching=false,release,started=false;
+ const gate=new Promise(r=>release=r);
+ await open(page,{beforeRespond:async(path,body,data)=>{
+  if(!switching)return;
+  if(path.endsWith('/week')&&body.navigation){
+   data.restaurant={key:body.restaurant_key};
+   data.navigation={can_configure:true,restaurants:[{key:'a',name:'Астана A1',saved_days:0},{key:'b',name:'Астана A2',saved_days:0}]};
+   data.roles[0].name='Результат b';
+  }
+  if(path.endsWith('/overview')){started=true;await gate;data.restaurants=data.restaurants.filter(r=>r.key!=='b')}
+ }});
+ switching=true;
+ try{
+  await page.locator('.restaurant-select').filter({hasText:'Астана A2'}).click();
+  await expect(page.locator('#grid')).toContainText('Результат b');
+  await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
+  await expect.poll(()=>started).toBe(true);
+ }finally{release();}
+ await expect(page.locator('.restaurant.selected')).toHaveCount(0);
+ await expect(page.locator('#grid')).not.toContainText('Результат b');
+ await expect(page.locator('#add')).toBeDisabled();
+ await expect(page.locator('#save')).toBeDisabled();
+ await expect(page.getByRole('button',{name:'Обновить расписание'})).toBeVisible();
+ await expect(page.locator('#message')).toHaveText('Ресторан больше недоступен.');
+});
+
+for(const scenario of ['removed','week-error'])test('restaurant switch respects fresh access: '+scenario,async({page})=>{
+ let switching=false;const weekKeys=[];
+ await open(page,{beforeRespond:async(path,body,data)=>{
+  if(!switching)return;
+  if(path.endsWith('/overview')&&scenario==='removed')
+   data.restaurants=data.restaurants.filter(r=>r.key!=='b');
+  if(path.endsWith('/week')){
+   weekKeys.push(body.restaurant_key);
+   if(body.restaurant_key==='b'){
+    if(scenario==='week-error')return {status:403,json:{error:'Ресторан недоступен'}};
+    data.roles[0].name='Чужой результат B';
+   }
+  }
+ }});
+ switching=true;
+ await page.locator('.restaurant-select').filter({hasText:'Астана A2'}).click();
+ await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
+ await expect(page.locator('#grid')).not.toContainText('Чужой результат B');
+ if(scenario==='removed'){
+  await expect(page.locator('.restaurant.selected')).toContainText('Астана A1');
+  await expect(page.locator('.restaurant-select').filter({hasText:'Астана A2'})).toHaveCount(0);
+  await expect(page.locator('#message')).toBeHidden();
+  expect(weekKeys).toEqual(['b','a']);
+ }else{
+  await expect(page.locator('.restaurant.selected')).toHaveCount(0);
+  await expect(page.locator('#grid')).not.toContainText('Холодный цех');
+  await expect(page.getByRole('button',{name:'Обновить расписание'})).toBeVisible();
+  await expect(page.locator('#message')).toHaveText('Ресторан недоступен');
+  expect(weekKeys).toEqual(['b']);
+ }
 });

@@ -46,6 +46,7 @@ class Fixture(BaseHTTPRequestHandler):
     slow_directory = False
     orders_enabled = False
     territorial_design = False
+    native_facts_owner = False
     orders_submitted = False
     reject_first_order = True
     layout_role = False
@@ -82,6 +83,10 @@ class Fixture(BaseHTTPRequestHandler):
                 return
             if server.daily_case == 'legacy':
                 self.send(200, {'name': 'Демо', 'role': 'owner', 'modules': ['sales']})
+                return
+            if server.native_facts_owner:
+                self.send(200,{'name':'Demo owner','role':'owner','modules':['team_schedule'],
+                               'home':{'tiles':['team_schedule'],'preview_tiles':[],'position':'Суперадмин'}})
                 return
             if server.territorial_design:
                 self.send(200, {'name':'Алексей К.', 'role':'territory_manager',
@@ -135,9 +140,9 @@ class Fixture(BaseHTTPRequestHandler):
                 {'key':'d','name':'Речной','address':'Речная наб., 21'},
                 {'key':'e','name':'Южный','address':'Южный проспект, 14'},
             ]})
-        elif server.territorial_design and command == 'team-schedule':
+        elif (server.territorial_design or server.native_facts_owner) and command == 'team-schedule':
             if payload == {}:
-                self.send(200, {'restaurants':[{'key':'a','name':'Северный'},{'key':'b','name':'Парк'}]})
+                self.send(200, {'restaurants':[{'key':'a','name':'Северный'},{'key':'b','name':'Парк'}], **({'explicit_iiko_day':True} if server.native_facts_owner else {})})
                 return
             point,week=payload.get('restaurant'),payload.get('week')
             assert payload=={'restaurant':point,'week':week} and point in ('a','b') and week in ('current','next'), payload
@@ -147,6 +152,13 @@ class Fixture(BaseHTTPRequestHandler):
             rows[2 if week=='current' else 0]['shifts']=[{'employee':'Алина В.' if point=='a' else 'Николай Г.',
                 'position':'Повар горячего цеха','start':540,'end':1260}]
             self.send(200,{'restaurant':'Северный' if point=='a' else 'Парк','today':today.isoformat(),'days':rows})
+        elif server.native_facts_owner and command == 'team-attendance-day':
+            assert payload=={'restaurant':'a','week':'current','attendance_date':'2026-12-23'}
+            self.send(200,{'restaurant_key':'a','date':'2026-12-23',
+                'shifts':[{'employee':'Алина В.','position':'Повар','start':540,'end':750},
+                          {'employee':'Алина В.','position':'Повар','start':800,'end':1260}],
+                'attendance':{'state':'ready','mapped_only':True,'events':[{'kind':'split_day','shift_indexes':[0,1],
+                            'arrived_minute':555,'closed_minute':1260}]}})
         elif server.territorial_design and command == 'team':
             self.send(200, {'items':[
                 {'full_name':'Анна Л.','position':'Управляющий смены','restaurant_name':'Северный'},
@@ -437,9 +449,10 @@ class Fixture(BaseHTTPRequestHandler):
             self.report(path, payload)
         elif path != 'login':
             self.report(path, payload)
-        elif payload.get('login') in ('fixture12','fixture13') and payload.get('password')=='testOnly42' and set(payload)=={'login','password'}:
+        elif payload.get('login') in ('fixture12','fixture13','fixture14') and payload.get('password')=='testOnly42' and set(payload)=={'login','password'}:
             server = type(self)
             server.territorial_design = payload['login']=='fixture13'
+            server.native_facts_owner = payload['login']=='fixture14'
             server.login_calls += 1
             if server.entry_hold and not server.entry_login_gate.wait(15):
                 self.send(503, {'error': 'fixture_gate_timed_out'})
@@ -696,6 +709,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             assert not any(n.get('text')=='Лима' for n in nodes())
             tap('На портал');home_visible()
             tap('Wokker Расписание');lookup('Алина В.')
+            assert not any(n.get('text')=='Явки iiko · выбрать дату' for n in nodes())
             lookup('09:00–21:00');lookup('Повар горячего цеха')
             tap('Чт, 24 декабря');lookup('Расписание на этот день недоступно.')
             tap('Ср, 23 декабря');lookup('Алина В.')
@@ -716,6 +730,23 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             shell('rm','-f',remote)
             with open(os.environ['WOKKER_TEST_UPDATE_MODE'], 'w', encoding='ascii') as marker:
                 marker.write('stale')
+        shell('pm','clear','ru.wokker.nativepilot')
+        shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+        sign_in('fixture14');tap('Wokker Расписание');lookup('Алина В.')
+        tap('Явки iiko · выбрать дату')
+        deadline=time.monotonic()+10
+        while time.monotonic()<deadline:
+            positive=next((n for n in nodes() if n.get('resource-id')=='android:id/button1'),None)
+            if positive is not None:break
+            time.sleep(.15)
+        assert positive is not None, 'Date picker must be visible'
+        a,b,c,d=bounds(positive)
+        shell('input','tap',str((a+c)//2),str((b+d)//2))
+        lookup('Приход 09:15 · явка закрыта 21:00',scroll_login=True)
+        lookup('Алина В. · отметка за день, несколько смен',scroll_login=True)
+        snapshot('android-360-owner-explicit-split-day')
+        tap('Вернуться к плану',scroll_login=True);lookup('Алина В.')
+        print('PASS: explicit native superadmin selection + split-day mark; territorial plan stayed private')
         print('PASS: native territorial design from staff sign-in; cards, filters and Back; directory/map and dial affordances; team and updater')
         return
     if direct_update:

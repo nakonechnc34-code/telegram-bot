@@ -2,6 +2,7 @@ package ru.wokker.nativepilot;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DatePickerDialog;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
@@ -11,6 +12,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.time.LocalDate;
 import java.time.DayOfWeek;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -20,6 +22,13 @@ import static ru.wokker.nativepilot.WorkspaceStyle.*;
 /** Native, read-only view of the current/next published team week. No cached staff data. */
 final class TeamScheduleScreen {
     interface Load { void run(String restaurant, String week, int revision); }
+    interface FactLoad { void run(String restaurant, String week, String date, int requestId); }
+    private final FactLoad factLoad;
+    private LinearLayout factBox;
+    private TextView factButton;
+    private DatePickerDialog factPicker;
+    private int factRevision;
+    private boolean factAllowed;
     private static final Locale RU=Locale.forLanguageTag("ru");
     private static final DateTimeFormatter DATE=DateTimeFormatter.ofPattern("d MMMM",RU);
     private static final String[] SHORT={"Пн","Вт","Ср","Чт","Пт","Сб","Вс"};
@@ -39,8 +48,8 @@ final class TeamScheduleScreen {
     private int day=-1, revision;
     private boolean closed;
 
-    TeamScheduleScreen(Activity activity,Runnable back,Load load){
-        this.host=activity;this.style=new WorkspaceStyle(activity);this.load=load;
+    TeamScheduleScreen(Activity activity,Runnable back,Load load,FactLoad factLoad){
+        this.host=activity;this.style=new WorkspaceStyle(activity);this.load=load;this.factLoad=factLoad;
         ScrollView root=new ScrollView(activity);
         root.setBackgroundColor(CREAM_BG);
         root.setFillViewport(true);
@@ -71,8 +80,11 @@ final class TeamScheduleScreen {
         restaurantButton.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
         restaurantButton.setEnabled(false);
         style.add(body,restaurantButton,10);
+        factButton=style.action("Явки iiko · выбрать дату",BRAND,WHITE,this::chooseFactDate);
+        style.add(body,factButton,8);factButton.setVisibility(View.GONE);
         content=style.group();
         style.add(body,content,12);
+        factBox=style.group();style.add(body,factBox,8);factBox.setVisibility(View.GONE);
         updateDateControls();
         host.setContentView(root);
     }
@@ -80,7 +92,7 @@ final class TeamScheduleScreen {
     void open(){request();}
     boolean accepts(int id){return !closed&&id==revision;}
     void clear(){
-        closed=true; revision++; days=null;
+        closed=true; revision++; days=null;factAllowed=false;clearFact();
         keys.clear(); names.clear();
         if(picker!=null){picker.dismiss();picker=null;}
         content.removeAllViews();
@@ -99,6 +111,7 @@ final class TeamScheduleScreen {
     private void request(){
         if(closed)return;
         days=null;
+        clearFact();
         updateDateControls();
         state(key==null?"Загружаем рестораны…":"Загружаем смены…",false);
         load.run(key,week,++revision);
@@ -111,6 +124,7 @@ final class TeamScheduleScreen {
     }
 
     void restaurants(JSONObject value)throws Exception{
+        factAllowed=Boolean.TRUE.equals(value.opt("explicit_iiko_day"));
         JSONArray rows=value.getJSONArray("restaurants");
         if(rows.length()>LIMIT)throw new IllegalArgumentException("Invalid restaurants");
         ArrayList<String> newKeys=new ArrayList<>(),newNames=new ArrayList<>();
@@ -152,6 +166,7 @@ final class TeamScheduleScreen {
     }
 
     private void updateDateControls(){
+        factButton.setVisibility(!closed&&factAllowed&&days!=null&&key!=null?View.VISIBLE:View.GONE);
         heading.setVisibility(key==null?View.GONE:View.VISIBLE);
         calendar.setVisibility(key==null?View.GONE:View.VISIBLE);
         if(heading.getChildCount()==1){
@@ -180,7 +195,7 @@ final class TeamScheduleScreen {
 
     private void select(int index){
         if(closed||days==null||day==index)return;
-        day=index;updateDateControls();
+        clearFact();day=index;updateDateControls();
         try { renderDay(); } catch(Exception error){failed();}
     }
 
@@ -228,6 +243,102 @@ final class TeamScheduleScreen {
     }
     private static String clock(int minutes){
         return String.format(Locale.ROOT,"%02d:%02d",minutes/60,minutes%60);
+    }
+
+    boolean acceptsFact(int id){return !closed&&factAllowed&&factRevision==id;}
+    private void clearFact(){
+        ++factRevision;
+        if(factPicker!=null){factPicker.dismiss();factPicker=null;}
+        factBox.removeAllViews();factBox.setVisibility(View.GONE);content.setVisibility(View.VISIBLE);
+    }
+    private void chooseFactDate(){
+        if(closed||!factAllowed||today==null||days==null||key==null||factPicker!=null)return;
+        LocalDate min=today.minusDays(7);
+        LocalDate candidate=first.plusDays(day);
+        LocalDate initial=candidate.isBefore(min)||candidate.isAfter(today)?today:candidate;
+        factPicker=new DatePickerDialog(host,(picker,y,m,d)->{
+            LocalDate selected=LocalDate.of(y,m+1,d);
+            if(closed||!factAllowed||key==null||selected.isBefore(min)||selected.isAfter(today))return;
+            LocalDate monday=today.minusDays(today.getDayOfWeek().getValue()-1);
+            factBox.removeAllViews();factBox.setVisibility(View.VISIBLE);content.setVisibility(View.GONE);
+            style.add(factBox,style.text("Сверяем явки на "+DATE.format(selected)+"…",15,SUB,500),0);
+            factLoad.run(key,selected.isBefore(monday)?"previous":"current",selected.toString(),++factRevision);
+        },initial.getYear(),initial.getMonthValue()-1,initial.getDayOfMonth());
+        ZoneId zone=ZoneId.systemDefault();
+        factPicker.getDatePicker().setMinDate(min.atStartOfDay(zone).toInstant().toEpochMilli());
+        factPicker.getDatePicker().setMaxDate(today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()-1);
+        factPicker.setOnDismissListener(ignored->factPicker=null);
+        if(factPicker.getWindow()!=null)factPicker.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        factPicker.show();
+    }
+    void factFailed(int status){
+        clearFact();
+        if(status==403||status==404){factAllowed=false;updateDateControls();}
+        style.add(factBox,style.text(status==403||status==404?"Просмотр явок недоступен.":"Не удалось получить подтверждённые явки.",14,SUB,500),0);
+        factBox.setVisibility(View.VISIBLE);
+    }
+    void factResult(String restaurant,String day,JSONObject result){
+        if(!factAllowed||!restaurant.equals(key))return;
+        try{
+            if(!restaurant.equals(text(result,"restaurant_key",200))||!day.equals(text(result,"date",10)))throw new IllegalArgumentException();
+            LinearLayout card=style.card(13);
+            style.add(card,style.heading("План и явки · "+DATE.format(LocalDate.parse(day)),17),0);
+            JSONObject fact=result.getJSONObject("attendance");
+            String state=text(fact,"state",15);
+            JSONArray shifts=result.isNull("shifts")?null:result.getJSONArray("shifts");
+            if(shifts!=null&&shifts.length()>LIMIT)throw new IllegalArgumentException();
+            if(shifts==null)style.add(card,style.text("План не опубликован.",14,SUB,500),8);
+            else{
+                for(int i=0;i<shifts.length();i++){
+                    JSONObject shift=shifts.getJSONObject(i);
+                    int start=minutes(shift,"start"),end=minutes(shift,"end");
+                    if(start>=end)throw new IllegalArgumentException();
+                    style.add(card,style.text(text(shift,"employee",250)+" · "+text(shift,"position",250),15,INK,650),8);
+                    style.add(card,style.text("План "+clock(start)+"–"+clock(end),13,SUB,500),2);
+                }
+                if(shifts.length()==0)style.add(card,style.text("В плане нет смен.",14,SUB,500),8);
+            }
+            if("ready".equals(state)&&Boolean.TRUE.equals(fact.opt("mapped_only"))){
+                JSONArray rows=fact.getJSONArray("events");
+                if(rows.length()<1||rows.length()>100)throw new IllegalArgumentException();
+                style.add(card,style.heading("Подтверждённые отметки iiko",15),14);
+                for(int i=0;i<rows.length();i++){
+                    JSONObject event=rows.getJSONObject(i);
+                    String kind=text(event,"kind",16),name;
+                    if("planned".equals(kind)||"split_day".equals(kind)){
+                        JSONArray indexes=event.getJSONArray("shift_indexes");
+                        if(shifts==null||indexes.length()<("split_day".equals(kind)?2:1)||indexes.length()>shifts.length()
+                                ||("planned".equals(kind)&&indexes.length()!=1))throw new IllegalArgumentException();
+                        HashSet<Integer> seen=new HashSet<>();
+                        for(int j=0;j<indexes.length();j++){
+                            Object idx=indexes.get(j);
+                            if(!(idx instanceof Integer)||(Integer)idx<0||(Integer)idx>=shifts.length()||!seen.add((Integer)idx))throw new IllegalArgumentException();
+                        }
+                        name=text(shifts.getJSONObject(indexes.getInt(0)),"employee",250);
+                        if("split_day".equals(kind))name+=" · отметка за день, несколько смен";
+                    }else if("outside".equals(kind)||"actual_only".equals(kind)){
+                        name=text(event,"name",250)+" · "+text(event,"position",250);
+                        if("outside".equals(kind))name+=" · вне графика";
+                    }else throw new IllegalArgumentException();
+                    int start=minutes(event,"arrived_minute");
+                    if(start==1440)throw new IllegalArgumentException();
+                    String mark="Приход "+clock(start);
+                    if(event.has("closed_minute")){
+                        int end=minutes(event,"closed_minute");if(end<start||end>=1440)throw new IllegalArgumentException();
+                        mark+=" · явка закрыта "+clock(end);
+                    }
+                    style.add(card,style.text(name,14,INK,650),9);
+                    style.add(card,style.text(mark,14,BRAND,600),3);
+                }
+                style.add(card,style.text("Только подтверждённые совпадения. Отсутствие отметки не означает неявку.",12,SUB,500),12);
+            }else if("empty".equals(state)&&Boolean.TRUE.equals(fact.opt("mapped_only"))){
+                style.add(card,style.text("Подтверждённых отметок у сопоставленных сотрудников нет.",14,SUB,500),12);
+            }else{
+                style.add(card,style.text("waiting".equals(state)?"iiko обновляет данные. Попробуйте позже.":"Свежие явки за эту дату пока недоступны.",14,SUB,500),12);
+            }
+            style.add(card,style.action("Вернуться к плану",BRAND,WHITE,this::clearFact),12);
+            factBox.removeAllViews();style.add(factBox,card,0);factBox.setVisibility(View.VISIBLE);content.setVisibility(View.GONE);
+        }catch(Exception invalid){factFailed(503);}
     }
 
     private void renderDay()throws Exception{

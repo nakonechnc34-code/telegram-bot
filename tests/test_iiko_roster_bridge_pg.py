@@ -240,7 +240,10 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 for denied in (3, 4):
                     assert "attendance" not in await api(denied)
                 for role in (1, 9):
-                    alpha = (await api(role))["attendance"]
+                    selected = await api(role)
+                    if role == 1:  # NAK85 is a private pilot, not a superadmin.
+                        assert "attendance_coverage" not in selected and "attendance_core" not in selected
+                    alpha = selected["attendance"]
                     assert alpha["state"] == "empty" and alpha["mapped_only"] is True
                     assert "pilot_only" not in alpha
                 assert net_calls == [("alpha", (5, 6))]
@@ -300,7 +303,15 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 assert alpha["attendance"]["outside"] == []
                 assert alpha["attendance"]["split_day"] == [{"shift_indexes":[2,3],"arrived_minute":684}]
                 assert net_calls[-1] == ("alpha", (5, 6))
-                await api(9)
+                assert alpha["attendance_coverage"] == {
+                    "source":"upstream", "configured":3, "eligible":2, "upstream_distinct":2, "projected":2}
+                assert set(alpha["attendance_core"]) == {"shared","gate","hold","warm","allowed_points","fresh_points"}
+                assert alpha["attendance_core"]["fresh_points"] is None
+                before_diagnostics = len(net_calls)
+                cached_day = await api(9)
+                assert cached_day["attendance_coverage"] == {
+                    "source":"local_cache", "configured":3, "eligible":2, "upstream_distinct":None, "projected":2}
+                assert len(net_calls) == before_diagnostics
                 assert [r.getMessage() for r in caplog.records].count(
                     "iiko_roster_coverage configured=3 eligible=2 upstream_distinct=2 projected=2") == 1
                 # Shared-cache hits must produce the exact same day-wide fact, not
@@ -317,7 +328,10 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                         return cached
                     calls_before_cache = len(net_calls)
                     m.setattr(schedule_iiko_network, "_optional", read_split_cache)
-                    assert (await api(9))["attendance"] == alpha["attendance"]
+                    cached_day = await api(9)
+                    assert cached_day["attendance"] == alpha["attendance"]
+                    assert cached_day["attendance_coverage"] == {
+                        "source":"shared_cache", "configured":3, "eligible":2, "upstream_distinct":None, "projected":2}
                     assert touched == [store.read] and len(net_calls) == calls_before_cache
 
                 # Monday rollover: previous-week plan is still read-only and

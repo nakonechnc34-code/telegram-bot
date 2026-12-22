@@ -34,7 +34,10 @@ jobs:
           candidate=false
           if [[ "$PR_HEAD" == "feat/android-native-team-roster-integrated" && "$SAME_REPO" == "true" ]]; then
             args+=(-PwokkerAndroidVersionCode=15 -PwokkerAndroidVersionName=1.0.4)
-            candidate=true
+            code=15; ver=1.0.4; candidate=true
+          elif [[ "$PR_HEAD" == "feat/android-native-confirmed-attendance" && "$SAME_REPO" == "true" ]]; then
+            args+=(-PwokkerAndroidVersionCode=16 -PwokkerAndroidVersionName=1.0.5)
+            code=16; ver=1.0.5; candidate=true
           fi
           gradle --no-daemon -p android-native/fcm-production "${args[@]}" assembleRelease
           apk="$(find android-native/fcm-production/build/outputs/apk/release -name '*-unsigned.apk' -print -quit)"
@@ -52,7 +55,7 @@ jobs:
             echo "Production signing is not part of this job"; exit 1
           fi
           if [[ "$candidate" == true ]]; then
-            grep -Eq "^package: name='ru[.]wokker[.]nativepilot' versionCode='15' versionName='1[.]0[.]4'" badging.txt
-            echo "Wokker Android unsigned 1.0.4 (15), source $(git rev-parse HEAD)"
+            grep -Fq "package: name='ru.wokker.nativepilot' versionCode='$code' versionName='$ver'" badging.txt
+            echo "Wokker Android unsigned $ver ($code), source $(git rev-parse HEAD)"
             sha256sum "$apk"
           fi

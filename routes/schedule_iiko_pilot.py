@@ -6,6 +6,7 @@ minutes, only while the existing mobile roster dialog requests the approved day.
 """
 import asyncio
 from datetime import datetime, timezone
+from functools import partial
 import json
 import os
 import time
@@ -73,14 +74,45 @@ async def annotate_current_week(account, session_key, restaurant_key, week, *, a
                 note_network_diagnostic("viewer_denied_before")
             return week
         diag = note_network_diagnostic if network else None
+        coverage = {} if network and account.get("is_super_admin") is True else None
         annotated = await _annotate_current_week(account, session_key, restaurant_key, week, diagnostic=diag,
-                                                 attendance_date=attendance_date, which=which)
+                                                 attendance_date=attendance_date, which=which, coverage=coverage)
         if not await _run(schedule_roster.private_iiko_viewer, account, session_key):
             if network:
                 note_network_diagnostic("viewer_denied_after")
             return await _run(schedule_roster.week, account, session_key, restaurant_key, which)
         if network and annotated is not None:
             annotated["history_available"] = True
+            if coverage:
+                # A non-superadmin private pilot can see its ordinary roster, not
+                # coverage. Never let a diagnostic-only DB failure break that roster.
+                try:
+                    privileged = await _run(partial(schedule_roster.private_iiko_viewer, account, session_key,
+                                                    require_superadmin=True))
+                except DatabaseError:
+                    privileged = False
+                if privileged:
+                    from utils.iiko_roster_network import load_network_point
+                    from routes.schedule_iiko_network import core_counts
+                    point, counts = coverage["sample"]
+                    core = await core_counts()
+                    # Re-check the actual role after the optional count-only DB read.
+                    try:
+                        privileged = await _run(partial(schedule_roster.private_iiko_viewer, account, session_key,
+                                                        require_superadmin=True))
+                    except DatabaseError:
+                        privileged = False
+                    if not privileged:
+                        # Diagnostics add a new await after the original privacy gate.
+                        # If authority is no longer certain, return only a fresh plan.
+                        return await _run(schedule_roster.week, account, session_key, restaurant_key, which)
+                    if point == load_network_point(restaurant_key, _now(), attendance_date=attendance_date):
+                        for day in annotated["days"]:
+                            if day["date"] == point.date.isoformat():
+                                day["attendance_coverage"] = counts
+                                if core is not None:
+                                    day["attendance_core"] = core
+                                break
         return annotated
     except DatabaseError:
         if network:
@@ -89,13 +121,13 @@ async def annotate_current_week(account, session_key, restaurant_key, week, *, a
 
 
 async def _annotate_current_week(account, session_key, restaurant_key, week, *, diagnostic=None,
-                                 attendance_date=None, which="current"):
+                                 attendance_date=None, which="current", coverage=None):
     from routes.schedule_iiko_network import annotate_network_week, load_network_point
 
     point = load_network_point(restaurant_key, _now(), diagnostic=diagnostic, attendance_date=attendance_date)
     if point is not None:
         return await annotate_network_week(account, session_key, restaurant_key, point,
-                                           attendance_date=attendance_date, which=which)
+                                           attendance_date=attendance_date, which=which, coverage=coverage)
     if attendance_date is not None:
         return week
     target = _target(restaurant_key, _now())

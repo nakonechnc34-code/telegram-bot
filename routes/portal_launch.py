@@ -138,20 +138,20 @@ async def _module_allowed(request, destination):
             return destination == "/sales/mobile" and standards_sales_read_allowed(user)
     if destination == "/mobile/control":
         from routes.portal_control import standards_reports_allowed, territory_mobile_reports_allowed
-        from routes.portal_control_mobile import allowed
+        from routes.portal_control_mobile import allowed, executor_kind
         return is_mobile_portal_session(request) and (
-            allowed(user) or territory_mobile_reports_allowed(user) or standards_reports_allowed(user))
+            executor_kind(user) is not None)
     if destination == LEGACY_CONTROL_MOBILE:
         from routes.control import control_allowed, is_mystery_guest
         from routes.portal_control import territory_mobile_reports_allowed
-        from routes.portal_control_mobile import allowed
+        from routes.portal_control_mobile import allowed, executor_kind
         from routes.portal_pilot import connected_for
         # Mirror workspace_payload in portal_pilot. Its desktop-cookie payload can
         # expose this fallback to the coarse-pointer view of the primary home.
         # The owner and territorial read-only bridge replaces it for mobile cookies.
         if not control_allowed(user) or is_mystery_guest(user):
             return False
-        if is_mobile_portal_session(request) and (allowed(user) or territory_mobile_reports_allowed(user)):
+        if is_mobile_portal_session(request) and executor_kind(user) is not None:
             return False
         modules, _ = connected_for(user, primary=True)
         return "control" in modules

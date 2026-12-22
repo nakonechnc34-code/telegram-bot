@@ -406,10 +406,13 @@ function rosterAttendance(data, day, restaurantKey, now, historical = false) {
     .filter(part => part.type !== "literal").map(part => [part.type, part.value]));
   const readDate = [local.year, local.month, local.day].join("-");
   if (readDate !== (historical ? data.today : day.date)) return unavailable;
+  const observedMinute = Number(local.hour) * 60 + Number(local.minute);
+  const latest = historical ? 1439 : observedMinute;
+  const freshness = {expires, observedMinute, latest,
+    networkMapped:fact.mapped_only === true && fact.pilot_only !== true};
   if (fact.state === "empty")
     return fact.pilot_only === true || fact.mapped_only === true
-      ? {state:"empty", expires, pilotOnly:fact.pilot_only === true} : unavailable;
-  const latest = historical ? 1439 : Number(local.hour) * 60 + Number(local.minute);
+      ? {state:"empty", ...freshness, pilotOnly:fact.pilot_only === true} : unavailable;
   const isMinute = value => Number.isSafeInteger(value) && value >= 0 && value <= latest && value < 1440;
   const invalidClose = event => event.closed_minute !== undefined &&
     (!isMinute(event.closed_minute) || event.closed_minute < event.arrived_minute);
@@ -420,7 +423,7 @@ function rosterAttendance(data, day, restaurantKey, now, historical = false) {
     if (fact.mapped_only !== true || "planned" in fact || "outside" in fact ||
         !Array.isArray(fact.actual_only) || !fact.actual_only.length ||
         fact.actual_only.length > 200 || !fact.actual_only.every(validActual)) return unavailable;
-    return {state: "ready", actual: fact.actual_only, expires};
+    return {state: "ready", actual: fact.actual_only, ...freshness};
   }
   if ("actual_only" in fact || !Array.isArray(fact.planned) || fact.planned.length > day.shifts.length ||
       !Array.isArray(fact.outside) || fact.outside.length > 200) return unavailable;
@@ -435,67 +438,120 @@ function rosterAttendance(data, day, restaurantKey, now, historical = false) {
     if (!validActual(event)) return unavailable;
     outside.push(event);
   }
-  return {state: "ready", planned, outside, expires};
+  return {state: "ready", planned, outside, ...freshness};
 }
 const rosterTime = minutes => String(Math.floor(minutes / 60)).padStart(2, "0") +
                               ":" + String(minutes % 60).padStart(2, "0");
-function appendRosterFact(times, event) {
-  times.append(weekNode("span", "Пришёл в " + rosterTime(event.arrived_minute), "team-roster-arrival"));
-  if (event.closed_minute !== undefined)
-    times.append(weekNode("small", "Явка закрыта в " + rosterTime(event.closed_minute) + " · способ не подтверждён"));
+function rosterLedgerRow(shift, event, kind) {
+  const row = weekNode("li", "", "roster-ledger-row");
+  const missing = kind === "unconfirmed";
+  if (missing || kind === "outside") row.className += " roster-ledger-attention";
+  const who = weekNode("div", "", "roster-ledger-person");
+  who.append(weekNode("b", shift ? shift.employee : event.name),
+    weekNode("small", shift ? shift.position : event.position));
+  if (event) {
+    const tag = weekNode("small", event.closed_minute !== undefined ? "Явка закрыта" : "Приход отмечен", "roster-ledger-status");
+    who.append(tag);
+  }
+  if (missing) who.append(weekNode("small", "Факт не подтверждён", "roster-ledger-pending"));
+  function column(label, start, end) {
+    const col = weekNode("div", "", "roster-ledger-times");
+    col.setAttribute("role", "group");
+    col.setAttribute("aria-label", label);
+    for (const [prefix, minute] of [["Приход", start], ["Уход", end]]) {
+      const value = Number.isInteger(minute) ? rosterTime(minute) : "—";
+      const part = weekNode("span", value);
+      part.setAttribute("role", "img");
+      part.setAttribute("aria-label", prefix + ": " + (value === "—" ? "нет данных" : value));
+      col.append(part);
+    }
+    return col;
+  }
+  row.append(who, column("План", shift?.start, shift?.end),
+    column("Факт", event?.arrived_minute, event?.closed_minute));
+  if (missing || event?.closed_minute !== undefined || kind === "outside") {
+    const details = weekNode("details", "", "roster-ledger-detail");
+    const toggle = weekNode("summary", "Подробнее");
+    toggle.setAttribute("aria-label", "Подробнее о явке: " + (shift?.employee ?? event.name));
+    details.append(toggle);
+    if (missing) details.append(weekNode("small", "Нет подтверждённой явки для этой смены. Возможно, сотрудник ещё не сопоставлен с iiko."));
+    if (kind === "outside") details.append(weekNode("small", "Явка подтверждена без смены в опубликованном графике."));
+    if (event?.closed_minute !== undefined) details.append(weekNode("small", "Способ закрытия не подтверждён."));
+    who.append(details);
+  }
+  return row;
 }
 function teamScheduleDay(data, day, area, attendance) {
-  const panel = weekNode("div", "", "team-roster-card");
-  const heading = weekNode("p", rosterDayDate.format(rosterDayFromIso(day.date)), "team-roster-date");
-  const restaurant = weekNode("h3", data.restaurant);
-  panel.append(heading, restaurant);
-  if (attendance?.state === "loading")
-    panel.append(weekNode("p", "Загружаем явки…", "team-roster-fact-note"));
-  if (attendance?.state === "waiting")
-    panel.append(weekNode("p", "Ожидаем данные iiko…", "team-roster-fact-note"));
-  if (attendance?.state === "unavailable")
-    panel.append(weekNode("p", "Данные о приходе пока недоступны.", "team-roster-fact-note"));
+  const panel = weekNode("div", "", "team-roster-card roster-ledger");
+  panel.setAttribute("role", "region");
+  panel.setAttribute("aria-label", data.restaurant + ", " + rosterDayDate.format(rosterDayFromIso(day.date)));
+  const ready = attendance?.state === "ready";
+  const extras = ready ? (attendance.actual ?? attendance.outside ?? []) : [];
+  const withoutPlan = day.shifts === null;
+  const summary = weekNode("div", "", "roster-ledger-metrics");
+  if (Array.isArray(day.shifts)) summary.append(weekNode("span", "По плану: " + day.shifts.length));
+  if (ready) {
+    if (attendance.planned) summary.append(weekNode("span", "Подтверждено: " + attendance.planned.size));
+    if (attendance.outside) summary.append(weekNode("span", "Вне графика: " + attendance.outside.length));
+    if (attendance.actual) summary.append(weekNode("span", "Подтверждённые явки: " + attendance.actual.length));
+  }
+  if (attendance?.state === "empty" && attendance.networkMapped && !withoutPlan)
+    summary.append(weekNode("span", "Подтверждено: 0"));
+  if ((ready || attendance?.state === "empty") && Number.isInteger(attendance.observedMinute)) {
+    const stamp = weekNode("small", "iiko · " + rosterTime(attendance.observedMinute), "roster-ledger-asof");
+    stamp.title = "Время получения данных, Москва";
+    summary.append(stamp);
+  }
+  if (summary.childNodes.length) panel.append(summary);
+  const notices = {loading:"Загружаем явки…", waiting:"Ожидаем данные iiko…", unavailable:"Данные о приходе пока недоступны."};
+  if (attendance && Object.hasOwn(notices, attendance.state))
+    panel.append(weekNode("p", notices[attendance.state], "team-roster-fact-note"));
   if (attendance?.state === "empty") {
-    if (day.shifts === null) panel.append(weekNode("h4", "Фактические явки iiko"));
+    if (withoutPlan) panel.append(weekNode("h4", "Фактические явки iiko"));
     const note = weekNode("p", "Отметок пока нет", "team-roster-fact-note");
     note.append(weekNode("span", attendance.pilotOnly ? " · Проверка одного сотрудника." : " · По сопоставленным сотрудникам."));
     panel.append(note);
   }
-  if (!day.shifts?.length) {
-    panel.append(weekNode("p", day.shifts === null ? "Расписание на этот день пока недоступно." : "На этот день смен нет.", "team-roster-empty"));
-  } else {
-    const shifts = weekNode("ul", "", "team-roster-shifts");
-    for (const [index, shift] of day.shifts.entries()) {
-      const row = weekNode("li", "");
-      const info = weekNode("div", "");
-      info.append(weekNode("b", shift.employee), weekNode("small", shift.position));
-      const range = rosterTime(shift.start) + "–" + rosterTime(shift.end);
-      if (attendance?.planned?.has(index)) {
-        const fact = weekNode("div", "", "team-roster-fact-times");
-        appendRosterFact(fact, attendance.planned.get(index));
-        row.append(info, weekNode("small", "План " + range, "team-roster-plan"), fact);
-      } else {
-        row.append(info, weekNode("span", range));
-      }
-      shifts.append(row);
-    }
-    panel.append(shifts);
+  if (!day.shifts?.length)
+    panel.append(weekNode("p", withoutPlan ? "Расписание на этот день пока недоступно." : "На этот день смен нет.", "team-roster-empty"));
+  const hasOutside = !!attendance?.outside?.length && ready && !withoutPlan;
+  const planned = weekNode("ul", "", "team-roster-shifts");
+  const unconfirmed = new Set();
+  for (const [i, shift] of (day.shifts ?? []).entries()) {
+    // The global mapped network is not proof this individual was eligible.
+    const review = (ready || attendance?.state === "empty") && attendance.networkMapped &&
+      Number.isInteger(shift.start) && shift.start >= 0 && shift.start <= attendance.latest &&
+      !attendance.planned?.has(i);
+    if (review) unconfirmed.add(i);
+    planned.append(rosterLedgerRow(shift, ready ? attendance.planned?.get(i) : null,
+      review ? "unconfirmed" : "planned"));
   }
-  const unpairedFacts = attendance?.actual ?? attendance?.outside;
-  if (unpairedFacts?.length) {
-    const title = weekNode("h4", attendance.actual ? "Фактические явки iiko" : "Вне графика");
+  const attentionCount = unconfirmed.size + (hasOutside ? attendance.outside.length : 0);
+  if (attentionCount && day.shifts?.length) {
+    const filter = weekNode("div", "", "roster-ledger-filter");
+    filter.setAttribute("role", "group"); filter.setAttribute("aria-label", "Фильтр ведомости");
+    const set = attention => {
+      Array.from(planned.childNodes).forEach((row, i) => { row.hidden = attention && !unconfirmed.has(i); });
+      all.setAttribute("aria-pressed", String(!attention));
+      check.setAttribute("aria-pressed", String(attention));
+    };
+    const all = weekButton("Все", () => set(false));
+    const check = weekButton("Требуют внимания · " + attentionCount, () => set(true));
+    filter.append(all, check); set(false); panel.append(filter);
+  }
+  if (day.shifts?.length || extras.length) {
+    const header = weekNode("div", "", "roster-ledger-head");
+    for (const label of ["Сотрудник", "План", "Факт"]) header.append(weekNode("span", label));
+    panel.append(header);
+  }
+  if (planned.childNodes.length) panel.append(planned);
+  if (extras.length) {
     const rows = weekNode("ul", "", "team-roster-shifts");
-    for (const event of unpairedFacts) {
-      const row = weekNode("li", "");
-      const info = weekNode("div", "");
-      info.append(weekNode("b", event.name), weekNode("small", event.position));
-      const times = weekNode("div", "", "team-roster-fact-times");
-      appendRosterFact(times, event);
-      row.append(info, times);
-      rows.append(row);
-    }
-    panel.append(title, rows);
+    for (const event of extras) rows.append(rosterLedgerRow(null, event, hasOutside ? "outside" : "actual"));
+    panel.append(weekNode("h4", withoutPlan ? "Фактические явки iiko" : "Вне графика"), rows);
   }
+  if (day.shifts?.length || extras.length)
+    panel.append(weekNode("p", "Верхнее время — приход, нижнее — уход. Прочерк — нет данных.", "roster-ledger-key"));
   area.replaceChildren(panel);
 }
 function showTeamSchedule(resume) {

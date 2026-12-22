@@ -438,8 +438,9 @@ class Fixture(BaseHTTPRequestHandler):
         else:
             self.send(401, {'error': 'invalid_credentials'})
 
-def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_design=False, orders_only=False, vitrine_only=False):
-    viewport = 360 if tu_design else (390 if normal_dock else 320)
+def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_design=False, orders_only=False,
+           vitrine_only=False, roster_v16=False):
+    viewport = 360 if tu_design or roster_v16 else (390 if normal_dock else 320)
     def shell(*args):
         return sp.check_output([adb, 'shell', *args], timeout=30)
 
@@ -551,6 +552,43 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
 
     def sign_out():
         tap('Профиль'); tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
+
+    if roster_v16:
+        assert real
+        sign_in('dem01')
+        tap('Wokker Расписание', scroll_login=True)
+        lookup('Тестовый повар А')
+        assert not any(n.get('text') == 'Явки iiko · выбрать дату' for n in nodes())
+        tap('Ресторан: Точка А')
+        assert not any(n.get('text') == 'Точка Б' for n in nodes())
+        tap('Отмена')
+        tap('На портал')
+        sign_out()
+
+        sign_in('dem03')
+        tap('Wokker Расписание', scroll_login=True)
+        lookup('Тестовый повар А')
+        tap('Ресторан: Точка А')
+        tap('Точка Б')
+        lookup('Тестовый повар Б')
+        tap('Ресторан: Точка Б')
+        tap('Точка А')
+        lookup('Тестовый повар А')
+        assert not any(n.get('text') == 'Подтверждённые отметки iiko' for n in nodes())
+        tap('Явки iiko · выбрать дату')
+        for _ in range(5):
+            confirm = next((n for n in nodes() if n.get('resource-id') == 'android:id/button1'), None)
+            if confirm is not None:
+                break
+        assert confirm is not None, 'Не открылся выбор даты явок'
+        left, top, right, bottom = bounds(confirm)
+        shell('input', 'tap', str((left + right) // 2), str((top + bottom) // 2))
+        lookup('Тестовый повар А · отметка за день, несколько смен', scroll_login=True)
+        lookup('Приход 00:00', scroll_login=True)
+        tap('Вернуться к плану', scroll_login=True)
+        lookup('Тестовый повар А')
+        print('PASS: Android 1.0.5 (16), выбор ресторана и даты, матрица ТУ/суперадмин, явка PostgreSQL')
+        return
 
     def home_layout(width):
         def state(mode):
@@ -1776,4 +1814,5 @@ if __name__ == '__main__':
         mode=sys.argv[1]
         run_ui(sys.argv[2], normal_dock=mode in ('dock','entry390','direct-update','tu-design','orders-shift'),
                entry_only=mode in ('entry320','entry390'), direct_update=mode=='direct-update',
-               tu_design=mode=='tu-design', orders_only=mode=='orders-shift', vitrine_only=mode=='vitrine')
+               tu_design=mode=='tu-design', orders_only=mode=='orders-shift', vitrine_only=mode=='vitrine',
+               roster_v16=mode=='roster-v16')

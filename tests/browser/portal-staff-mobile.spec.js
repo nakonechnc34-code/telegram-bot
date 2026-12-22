@@ -80,7 +80,7 @@ test('five workspaces use the mobile shell, not the legacy employee app',async (
 });
 
 
-async function teamRosterFixture(page, allowed = true, attendance = null, longRosterName = null, history = null, today = '2026-12-25', denyPrevious = false, noPlan = [], splitDay = false) {
+async function teamRosterFixture(page, allowed = true, attendance = null, longRosterName = null, history = null, today = '2026-12-25', denyPrevious = false, noPlan = [], splitDay = false, diagnostic = null) {
   const api='/api/portal/employee/mobile/team-schedule';
   const calls=[];
   await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.join(frontend,'portal-mobile.html')}));
@@ -109,7 +109,8 @@ async function teamRosterFixture(page, allowed = true, attendance = null, longRo
       ];
       if(splitDay && shifts?.length) shifts.push({...shifts[1], start:1100, end:1200});
       if(noPlan.includes(date))shifts=null;
-      return {date,shifts,...(currentAttendance&&!body.attendance_date&&!body.plan_only?{attendance:currentAttendance}: {})};
+      return {date,shifts,...(currentAttendance&&!body.attendance_date&&!body.plan_only?{attendance:currentAttendance}: {}),
+        ...(diagnostic && date === today && !body.plan_only ? diagnostic : {})};
     });
     if(body.attendance_date && history){
       const day=days.find(day=>day.date===body.attendance_date);
@@ -288,6 +289,31 @@ test('two disjoint shifts show one confirmed daily attendance, not outside or un
   await expect(daily).toBeHidden();
   await card.getByRole('button',{name:'Все',exact:true}).click();
   await expect(title).toBeVisible();
+});
+
+for (const source of ['upstream','local_cache','shared_cache','waiting',null]) test('iiko details: '+source,async({page})=>{
+  const now=Date.parse('2026-12-25T08:01:00Z');
+  await page.addInitScript(ts=>{Date.now=()=>ts;},now);
+  const c={source,configured:3,eligible:3,upstream_distinct:source==='upstream'?2:null,
+    projected:source==='waiting'?null:2};
+  const f={shared:true,gate:true,hold:true,warm:false,allowed_points:15,fresh_points:null};
+  const fact=source==='waiting'?{...rosterFixtureFact,state:'waiting',retry_after_seconds:30}:
+    {...rosterFixtureFact,mapped_only:true,as_of:'2026-12-25T08:00:00Z'};
+  await teamRosterFixture(page,true,fact,null,null,'2026-12-25',false,[],false,
+    source?{attendance_coverage:c,attendance_core:f}:null);
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const summary=page.locator('summary').filter({hasText:'Диагностика iiko'});
+  if(!source){await expect(page.locator('.team-roster-card').getByText('iiko · 11:00',{exact:true})).toBeVisible();
+    await expect(summary).toHaveCount(0);return;}
+  await expect(summary).toBeVisible();
+  const items=summary.locator('..');
+  await expect(items.getByText('Фоновый прогрев: Выключен',{exact:true})).toBeHidden();
+  await summary.click();
+  await expect(items.getByText('Фоновый прогрев: Выключен',{exact:true})).toBeVisible();
+  await expect(items.getByText('Точек в разрешённой группе: 15',{exact:true})).toBeVisible();
+  await expect(items.getByText('Точек со свежими данными по сети: Не измерено',{exact:true})).toBeVisible();
+  await expect(items.getByText('Сотрудников в ответе iiko: '+(source==='upstream'?'2':'Не измерено'),{exact:true})).toBeVisible();
 });
 
 test('mapped attendance filters elapsed unmatched shifts, not future or confirmed shifts',async({page})=>{

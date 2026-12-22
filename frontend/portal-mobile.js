@@ -670,6 +670,7 @@ function showTeamSchedule(resume) {
   let roster = null, attendanceTimer = null, deniedPreviousRestaurant = null, historyRestaurant = null;
   dialog.addEventListener("close", () => clearTimeout(attendanceTimer), {once:true});
   let attendanceSelection = 0, explicitAttendanceDate = null;
+  const completedCurrentFact = new WeakSet();
   let resumeSelection = resume;
   describeWeek = () => resumeSelection || {kind:"team", restaurant:selector.value,
     week:selectedWeek, index:selectedDay, historical:explicitAttendanceDate};
@@ -697,7 +698,13 @@ function showTeamSchedule(resume) {
       if (historical) query.attendance_date = selected.date;
       const response = await request(teamScheduleApi, query);
       if (!live()) return;
-      if (response.status === 401) { denied(401); return; }
+      if ([401, 403, 404].includes(response.status)) {
+        roster = null;
+        ++attendanceSelection;
+        clearTimeout(attendanceTimer);
+        denied(response.status);
+        return;
+      }
       if (!response.ok) throw new Error();
       const result = await response.json();
       if (!live()) return;
@@ -706,12 +713,20 @@ function showTeamSchedule(resume) {
           day?.date !== selected.date ||
           (day.shifts !== null && !Array.isArray(day.shifts))) throw new Error();
       const attendance = rosterAttendance(result, day, key, Date.now(), historical);
+      if (!historical) {
+        completedCurrentFact.add(selectedRoster);
+        selectedRoster.days[index] = day;
+      }
       if (!attendance) {
+        if (!historical && result.history_available !== true) {
+          historyRestaurant = null;
+          previous.hidden = true;
+          previous.setAttribute("aria-disabled", "true");
+          selectedRoster.history_available = false;
+        }
         paintDay(selectedRoster, day, null, Date.now(), live);
         return;
       }
-      // Keep revisits to today in sync with the latest authorized response.
-      if (!historical) selectedRoster.days[index] = day;
       showFact(selectedRoster, day, index, key, week, live, attendance, historical, retries);
     } catch {
       if (live()) paintDay(selectedRoster, withoutRosterDiagnostic(selected), {state: "unavailable"}, Date.now(), live);
@@ -734,6 +749,10 @@ function showTeamSchedule(resume) {
       explicitAttendanceDate = day.date;
       paintDay(selectedRoster, day, {state: "loading"}, now, live);
       void loadFact(selectedRoster, day, index, key, week, live, true);
+    } else if (week === "current" && day.date === selectedRoster.today &&
+        selectedRoster.attendance_available === true && !day.attendance && !completedCurrentFact.has(selectedRoster)) {
+      paintDay(selectedRoster, day, {state: "loading"}, now, live);
+      void loadFact(selectedRoster, day, index, key, week, live, false);
     }
   }
   strip.addEventListener("keydown", event => {
@@ -800,9 +819,9 @@ function showTeamSchedule(resume) {
     area.replaceChildren(weekNode("p", "Загружаем смены…"));
     try {
       const query = {restaurant: selector.value, week: which};
-      // An explicit historical date is about to be read for this restaurant.
-      // Avoid spending the shared provider window on an unrelated read of today.
-      if (which === "current" && carryDate !== null) query.plan_only = true;
+      // Paint authorized published shifts before making any provider request.
+      // The selected day starts attendance separately, including carried history.
+      if (which === "current") query.plan_only = true;
       const response = await request(teamScheduleApi, query);
       if (!live()) return;
       if (which === "previous" && response.status === 403) {

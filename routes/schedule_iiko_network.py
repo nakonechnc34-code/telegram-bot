@@ -537,7 +537,8 @@ async def warm_point(key):
 async def _warm_tick(last):
     if not _warm_enabled():return last
     group=UUID(os.getenv('WOKKER_IIKO_ROSTER_OPERATION_SCOPE',''))
-    keys=await _optional(opbudget.warm_keys,group) or ()
+    account=UUID(os.getenv('WOKKER_IIKO_ACCOUNT_HOLD_SCOPE',''))
+    keys=await _optional(opbudget.warm_keys,group,account) or ()
     await _optional(store.prune,50)
     if not keys:return last
     key=next((k for k in keys if k>last),keys[0])

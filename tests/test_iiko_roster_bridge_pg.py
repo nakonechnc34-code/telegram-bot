@@ -1089,6 +1089,45 @@ def test_warm_stands_aside_for_foreground(connections):
         assert budget.finish(c,g,False,0,y)
 
 
+
+def test_warm_candidates_skip_cooldown_without_advancing_during_shared_pause(connections):
+    first, other = connections
+    group, account, owner = uuid4(), uuid4(), uuid4()
+    sites = ['point-%02d' % i for i in range(15)]
+    with first, first.cursor() as c:
+        c.execute('INSERT INTO wokker_iiko_budget(scope) VALUES(%s)',(str(group),))
+        c.executemany('INSERT INTO wokker_iiko_point_gate(budget_scope,point_key) VALUES(%s,%s)',[(str(group),k) for k in sites])
+        # Without the current account hold record there is no candidate.
+        assert budget.warm_keys(c,group,account) == ()
+        c.execute('INSERT INTO wokker_iiko_account_hold(scope) VALUES(%s)',(str(account),))
+        assert budget.warm_keys(c,group,account) == tuple(sites)
+        assert budget.claim_operation(c,group,sites[0],owner)
+        assert budget.warm_keys(c,group,account) == ()
+        c.execute("UPDATE wokker_iiko_budget SET not_before='-infinity'")
+        # A live lease blocks selection even when the global timer has elapsed.
+        assert budget.warm_keys(c,group,account) == ()
+        assert budget.finish(c,group,False,0,owner)
+        assert budget.warm_keys(c,group,account) == tuple(sites[1:])
+        assert budget.foreground_interest(c,group)
+        assert budget.warm_keys(c,group,account) == ()
+        c.execute("UPDATE wokker_iiko_budget SET foreground_until='-infinity'")
+        c.execute("UPDATE wokker_iiko_account_hold SET not_before='infinity'")
+        assert budget.warm_keys(c,group,account) == ()
+        c.execute("UPDATE wokker_iiko_account_hold SET not_before='-infinity'")
+        c.execute("INSERT INTO wokker_iiko_point_gate(budget_scope,point_key,not_before) VALUES(%s,'extra','infinity')",(str(group),))
+        # Two points are in cooldown, but 16 configured is out of approved bounds.
+        assert budget.warm_keys(c,group,account) == ()
+        c.execute("DELETE FROM wokker_iiko_point_gate WHERE point_key='extra'")
+        assert budget.warm_keys(c,group,account) == tuple(sites[1:])
+    # Selection is advisory, never a dispatch permit. A foreground after the
+    # independent SELECT must win the actual locked claim on another connection.
+    with other, other.cursor() as c:
+        assert budget.claim_operation(c,group,sites[1],owner)
+    with first, first.cursor() as c:
+        assert not budget.claim_warm(c,group,sites[1],uuid4())
+        assert budget.warm_keys(c,group,account) == ()
+
+
 def test_snapshot_source_counts_survive_exact_generation_and_old_schema(connections):
     a,b=connections
     t1,o1=issue(a)

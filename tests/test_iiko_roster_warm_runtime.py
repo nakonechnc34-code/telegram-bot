@@ -57,7 +57,27 @@ class WarmTests(unittest.IsolatedAsyncioTestCase):
         keys=('a','b','c');calls=[]
         async def db(fn,*args):return keys if fn is net.opbudget.warm_keys else 0
         async def once(key):calls.append(key)
-        with patch.dict(net.os.environ,{'WOKKER_IIKO_ROSTER_OPERATION_SCOPE':'00000000-0000-4000-8000-000000000001'}),patch.object(net,'_warm_enabled',return_value=True),patch.object(net,'_optional',side_effect=db),patch.object(net,'warm_point',side_effect=once):
+        with patch.dict(net.os.environ,{'WOKKER_IIKO_ROSTER_OPERATION_SCOPE':'00000000-0000-4000-8000-000000000001','WOKKER_IIKO_ACCOUNT_HOLD_SCOPE':'00000000-0000-4000-8000-000000000002'}),patch.object(net,'_warm_enabled',return_value=True),patch.object(net,'_optional',side_effect=db),patch.object(net,'warm_point',side_effect=once):
             last=''
             for _ in range(4):last=await net._warm_tick(last)
         self.assertEqual(calls,['a','b','c','a'])
+
+    async def test_blocked_tick_keeps_cursor_and_does_not_read_eligibility(self):
+        group = '00000000-0000-4000-8000-000000000001'
+        account = '00000000-0000-4000-8000-000000000002'
+        env = {'WOKKER_IIKO_ROSTER_OPERATION_SCOPE':group, 'WOKKER_IIKO_ACCOUNT_HOLD_SCOPE':account}
+        due_lists = iter([(), ('b', 'c'), (), ('a', 'c')])
+        async def db(fn, *args):
+            if fn is net.opbudget.warm_keys:
+                self.assertEqual(tuple(map(str,args)), (group,account))
+                return next(due_lists)
+            self.assertIs(fn,net.store.prune)
+        once = AsyncMock()
+        with patch.dict(net.os.environ,env,clear=True),patch.object(net,'_warm_enabled',return_value=True),patch.object(net,'_optional',side_effect=db),patch.object(net,'warm_point',once):
+            cursor = 'a'
+            result = []
+            for _ in range(4):
+                cursor = await net._warm_tick(cursor)
+                result.append(cursor)
+            self.assertEqual(result, ['a','b','b','c'])
+            self.assertEqual([x.args[0] for x in once.await_args_list], ['b','c'])

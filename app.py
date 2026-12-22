@@ -281,10 +281,13 @@ async def error_middleware(request, handler):
     except web.HTTPException:
         raise
     except Exception as e:
-        logging.error(
-            "Unhandled %s %s: %s\n%s",
-            request.method, request.path, type(e).__name__, traceback.format_exc()
-        )
+        if config.APP_ENV == "production":
+            log_production_failure(request, e)
+        else:
+            logging.error(
+                "Unhandled %s %s: %s\n%s",
+                request.method, request.path, type(e).__name__, traceback.format_exc()
+            )
         detail = str(e)[:200] if config.APP_ENV != "production" else "Internal Server Error"
         return web.json_response({"error": "internal", "detail": detail}, status=500)
 
@@ -314,7 +317,10 @@ async def gzip_middleware(request, handler):
                     del response.headers["Content-Length"]
                 response.headers["Vary"] = "Accept-Encoding"
         except Exception as e:
-            logging.warning(f"Gzip compression failed: {e}")
+            if config.APP_ENV == "production":
+                log_production_compression_failure(request, e)
+            else:
+                logging.warning(f"Gzip compression failed: {e}")
     return response
 
 
@@ -370,7 +376,9 @@ async def security_headers_middleware(request, handler):
     return response
 
 
-from middleware.logging_middleware import request_logging_middleware
+from middleware.logging_middleware import (
+    log_production_compression_failure, log_production_failure, request_logging_middleware,
+)
 from middleware.rate_limit import api_rate_middleware
 
 # ============= STATIC FILE SERVING =============

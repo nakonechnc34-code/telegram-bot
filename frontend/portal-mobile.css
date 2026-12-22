@@ -329,3 +329,40 @@ a.tile .sales-preview.pending{background:
 #ios-news-push:empty, .ios-news-settings p:empty { display: none; }
 .ios-news-settings { display: grid; gap: 8px; margin: 12px 0; }
 .ios-news-settings button { min-height: 44px; }
+
+/* Mobile Wokker schedule: the date strip always precedes the restaurant. */
+.personal-week.team-roster{background:#fff;color:#202924}
+.team-roster>header{background:#fff;border-color:#e4e9e4}
+.team-roster-strip button{border:0;background:#fff}
+.team-roster-strip button[aria-pressed=true]{color:#b31d3d;background:#fcebf0}
+.team-roster-point{display:flex;align-items:center;margin-bottom:12px;padding:2px 0;gap:8px;
+  border:0;border-block:1px solid #e1e6e2;border-radius:0}
+.team-roster-point select{flex:1;min-width:0;font-size:1.04rem}
+.team-roster .roster-ledger{padding:0;border:0;border-radius:0;font-variant-numeric:tabular-nums}
+.roster-ledger-metrics,.roster-ledger-filter{display:flex;flex-flow:row wrap;gap:5px 12px;align-items:center;
+  padding:6px 0 10px;color:#37463d;font-size:.81rem;font-weight:650}
+.roster-ledger-filter button{min-height:44px;background:#fff2dc;color:#744609;border-radius:12px}
+.roster-ledger-filter button[aria-pressed=true]{color:#fff;background:#2c3d33}
+.team-roster .roster-ledger-head,.team-roster .roster-ledger-row{display:grid;
+  grid-template-columns:minmax(0,1.9fr) minmax(0,.84fr) minmax(0,.84fr);gap:8px;align-items:start}
+.roster-ledger-head{padding:8px 0;color:#526357;font-size:.72rem}
+.team-roster .roster-ledger-row{padding:10px 0;border-top:1px solid #e4e9e4}
+.roster-ledger-person{min-width:0;overflow-wrap:anywhere;line-height:1.26}
+.roster-ledger-person b{font-size:.88rem}
+.team-roster .roster-ledger-person small{display:block;color:#546459;font-size:.71rem;margin-top:3px}
+.team-roster .roster-ledger-status::before{content:"";display:inline-block;width:6px;height:6px;
+  margin-right:5px;vertical-align:middle;border-radius:50%;background:#297554}
+.roster-ledger-times{display:grid;grid-template-rows:auto auto;gap:4px;line-height:1.25}
+.team-roster .roster-ledger-times span{white-space:nowrap;font-size:.86rem;font-weight:530}
+.team-roster .roster-ledger-times:last-child span{font-weight:725}
+.roster-ledger-detail{margin-top:4px;font-size:.71rem;color:#59685e}
+.roster-ledger-detail summary{cursor:pointer;min-height:24px;padding-top:3px}
+.roster-ledger-detail summary:focus-visible{outline:2px solid #b31d3d;outline-offset:1px}
+.team-roster .roster-ledger-key{margin:10px 0;color:#647368;font-size:.69rem}
+@media(max-width:350px){.team-roster .roster-ledger-head,.team-roster .roster-ledger-row{gap:4px}}
+
+.team-roster .roster-ledger-asof{color:#607166;font-size:.7rem;font-weight:500;white-space:nowrap;margin-inline-start:auto}
+.team-roster .roster-ledger-attention{background:#fff8e9}
+.team-roster .roster-ledger-pending{color:#85530c;font-weight:650}
+.team-roster .roster-ledger-pending::before{content:"";display:inline-block;width:6px;height:6px;
+  margin-right:5px;border-radius:50%;background:#a36109;vertical-align:middle}

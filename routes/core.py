@@ -835,7 +835,12 @@ async def handle_admin_set_permissions(request):
             with conn.cursor() as cur:
                 # The target predicate is part of the UPDATE, not a separate read.
                 cur.execute(
-                    "UPDATE users SET permissions = %s WHERE user_id = %s "
+                    "UPDATE users SET permissions = %s::jsonb "
+                    "|| (CASE WHEN permissions ? 'mobile_medbooks_network' "
+                    "THEN jsonb_build_object('mobile_medbooks_network',permissions->'mobile_medbooks_network') ELSE '{}'::jsonb END) "
+                    "|| (CASE WHEN permissions ? 'mobile_medbooks_network_flagged' "
+                    "THEN jsonb_build_object('mobile_medbooks_network_flagged',permissions->'mobile_medbooks_network_flagged') ELSE '{}'::jsonb END) "
+                    "WHERE user_id = %s "
                     "AND COALESCE(is_admin, FALSE) = TRUE "
                     "AND COALESCE(is_super_admin, FALSE) = FALSE "
                     "AND COALESCE(is_fired, FALSE) = FALSE "

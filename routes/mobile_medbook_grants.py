@@ -6,9 +6,9 @@ from aiohttp import web
 from psycopg2.extras import RealDictCursor
 
 from db import _run, get_conn
-from routes.mobile_medbooks import _PERMISSION
+from routes.mobile_medbooks import _FLAGGED_PERMISSION, _PERMISSION, flagged_policy_ready, flagged_specialist_enabled
 from routes.portal_session import is_mobile_portal_session, is_portal_same_origin
-from utils.auth_helpers import get_admin_user, portal_admin_request
+from utils.auth_helpers import admin_panel_allowed, get_admin_user, portal_admin_request
 
 routes = web.RouteTableDef()
 _MAX_SAFE_ID = (1 << 53) - 1
@@ -40,19 +40,24 @@ def _apply(actor, target, save=False, enabled=False, revision=None):
         if (not owner or not owner["login"] or owner["is_fired"] or owner["is_super_admin"] is not True
                 or " ".join((owner["position"] or "").casefold().split()) == "тайный гость"):
             return 403, {"error":"forbidden"}
-        cur.execute("""SELECT login,is_admin,is_super_admin,is_fired,wokker_specialist_position(position) AS exact_role,
-                       mobile_medbook_grant_revision AS revision, permissions->%s AS grant,
+        cur.execute("""SELECT login,position,permissions,is_admin,is_super_admin,is_fired,wokker_specialist_position(position) AS exact_role,
+                       mobile_medbook_grant_revision AS revision,
+                       permissions->(CASE WHEN is_admin IS TRUE THEN %s::text ELSE %s::text END) AS grant,
                        jsonb_typeof(coalesce(permissions,'{}'::jsonb)) AS permission_type
-                       FROM users WHERE user_id=%s FOR SHARE""", (_PERMISSION, target))
+                       FROM users WHERE user_id=%s FOR SHARE""", (_FLAGGED_PERMISSION, _PERMISSION, target))
         row = cur.fetchone()
         if not row:
             return 404, {"error":"unavailable"}
+        flagged = row["is_admin"] is True
+        if flagged and (not flagged_specialist_enabled() or admin_panel_allowed(row) or not flagged_policy_ready(cur)):
+            return 404, {"error":"unavailable"}
+        grant_key = _FLAGGED_PERMISSION if flagged else _PERMISSION
         if save and revision != row["revision"]:
             return 409, {"error":"medbook_grant_reload_required"}
         # Exactly one active canonical record; don't accept ambiguous aliases.
         cur.execute("""SELECT count(*) AS active FROM positions
                        WHERE NOT is_archived AND wokker_specialist_position(name)""")
-        if (not row["login"] or row["is_fired"] or row["is_admin"] or row["is_super_admin"]
+        if (not row["login"] or row["is_fired"] or row["is_super_admin"]
                 or row["permission_type"] != "object" or not row["exact_role"] or cur.fetchone()["active"] != 1):
             return 404, {"error":"unavailable"}
         if save and enabled != (row["grant"] is True):
@@ -60,16 +65,17 @@ def _apply(actor, target, save=False, enabled=False, revision=None):
                 cur.execute("""UPDATE users SET permissions=jsonb_set(
                               coalesce(permissions,'{}'::jsonb),ARRAY[%s]::text[],'true'::jsonb,true)
                               WHERE user_id=%s RETURNING mobile_medbook_grant_revision AS revision""",
-                            (_PERMISSION,target))
+                            (grant_key,target))
             else:
                 cur.execute("""UPDATE users SET permissions=permissions - %s
                                WHERE user_id=%s RETURNING mobile_medbook_grant_revision AS revision""",
-                            (_PERMISSION,target))
+                            (grant_key,target))
             row.update(cur.fetchone())
             row["grant"] = enabled
             cur.execute("""INSERT INTO mobile_medbook_grant_audit (actor_user_id,target_user_id,action)
                            VALUES (%s,%s,%s)""", (actor,target,"granted" if enabled else "revoked"))
-        return 200, {"enabled":row["grant"] is True, "revision":str(row["revision"])}
+        return 200, {"enabled":row["grant"] is True, "revision":str(row["revision"]),
+                     **({"admin_flagged": True} if flagged else {})}
 
 
 def _aggregate(actor):

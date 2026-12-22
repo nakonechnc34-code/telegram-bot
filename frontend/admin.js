@@ -1084,9 +1084,9 @@ function bindMobileMedbookGrant(uid, isCurrent) {
     if (!group || !button) return;
     const label=$('ed-medbook-grant-state'), note=$('ed-medbook-grant-note');
     const position=$('ed-position'), admin=$('ed-isadmin');
-    const eligibleInForm=()=>position.value.trim().replace(/\s+/g,' ').toLocaleLowerCase('ru')==='специалист по стандартам'
-        && !admin?.checked;
     let state=null, busy=false;
+    const eligibleInForm=()=>position.value.trim().replace(/\s+/g,' ').toLocaleLowerCase('ru')==='специалист по стандартам'
+        && Boolean(admin?.checked) === (state?.admin_flagged === true);
     const paint=()=>{
         if (!isCurrent() || !group.isConnected) return;
         group.hidden=!state || !eligibleInForm();
@@ -1161,7 +1161,7 @@ async function openEditUser(uid) {
         </div>
         ${isSuperAdmin() && !user.is_super_admin ? `<div class="form-group"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-isadmin" ${user.is_admin?'checked':''}> Права администратора</label><p class="form-hint">Для руководителя проекта и HR включает рабочие права по всей сети. Для остальных вход в платформы назначается отдельно в разделе «Администраторы».</p></div>` : ''}
         ${(isSuperAdmin() || isHR()) && !user.is_super_admin && !user.is_fired ? `<div class="form-group" id="ed-guest-control-group" hidden><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-guest-control" ${user.permissions?.control_access===true?'checked':''}> Доступ к WOKKER CONTROL</label><p class="form-hint">Разрешает вход тайному гостю и назначение проверок. Не выдаёт права администратора.</p></div>` : ''}
-        ${PORTAL_ADMIN && isSuperAdmin() && !user.is_admin && !user.is_super_admin && !user.is_fired
+        ${PORTAL_ADMIN && isSuperAdmin() && !user.is_super_admin && !user.is_fired
           && String(user.position||'').trim().replace(/\s+/g,' ').toLocaleLowerCase('ru')==='специалист по стандартам' ? `
         <section class="form-group" id="ed-mobile-medbook-grant" aria-labelledby="ed-medbook-grant-state" hidden>
             <p id="ed-medbook-grant-state"><strong>Мобильные «Медкнижки»</strong></p>
@@ -3125,7 +3125,8 @@ async function openDesktopAdminPermissions(person, list, trigger) {
         let raw = person.permissions;
         if (typeof raw === 'string') raw = raw.trim() ? JSON.parse(raw) : {};
         if ((raw != null && (typeof raw !== 'object' || Array.isArray(raw))) ||
-                Object.keys(raw || {}).some(k => !permissions.some(p => p.key === k))) {
+                Object.keys(raw || {}).some(k => !["mobile_medbooks_network","mobile_medbooks_network_flagged"].includes(k)
+                    && !permissions.some(p => p.key === k))) {
             throw new Error('Включены отдельные настройки. Чтобы не перезаписать их, этот профиль нельзя изменить здесь.');
         }
         const initial = new Set(permissions.filter(p=>workspaceAssignedPermission(person.permissions,p.key)).map(p=>p.key));
@@ -3140,6 +3141,7 @@ async function openDesktopAdminPermissions(person, list, trigger) {
             control_view_all:'Некоторые должности уже видят всю сеть по роли.',
             control_manage:'Действует в области, которую Control определяет для этой роли.',
             control_receipts_view:'Единое разрешение текущей системы. Раздельная настройка пока недоступна.',
+            medbook_edit:'Только для раздела внутри админ-панели. Для портала и приложения доступ специалисту по стандартам выдаётся отдельно в карточке сотрудника.',
         }[k] || '');
         content.innerHTML = '<button type="button" class="btn btn--ghost desktop-rights-back">← Администраторы</button><div class="desktop-admin-person desktop-rights-person"><span class="desktop-admin-initials" aria-hidden="true">'+esc(adminInitials(name))+'</span><div><h3 tabindex="-1">'+esc(name)+'</h3><small>'+esc(person.position || 'Администратор')+' · @'+esc(person.login || '—')+'</small></div></div><section class="desktop-rights" aria-label="Права администратора"><nav class="desktop-rights-nav" aria-label="Группы разрешений"><p>Права по разделам</p>'+data.map((g,i)=>'<button type="button" class="btn" aria-pressed="'+(i===0)+'" data-studio-tab="'+i+'">'+esc(g.title)+'</button>').join('')+'</nav><div class="desktop-rights-main">'+data.map((g,i)=>'<section data-studio-group="'+i+'" '+(i===0?'':'hidden')+'><h3>'+esc(g.title)+'</h3><div class="desktop-rights-row desktop-rights-captions"><span>Разрешение</span><span>Сводка сервера</span><span>Личное право</span></div>'+g.items.map(p=>'<label class="desktop-rights-row"><span><strong>'+esc(label(p))+'</strong>'+(legacyNote(p.key)?'<small>'+esc(legacyNote(p.key))+'</small>':'')+'</span><span class="desktop-admin-subtle">'+sources[workspacePermissionCell(person,p.key)]+'</span><span class="desktop-rights-switch"><input type="checkbox" aria-label="'+esc(label(p))+'" value="'+esc(p.key)+'" '+(chosen.has(p.key)?'checked':'')+'><i aria-hidden="true"></i></span></label>').join('')+'</section>').join('')+'<p class="desktop-rights-note">Отметка меняет личное разрешение. Ролевые правила и границы по ресторанам проверяет сервер каждого раздела. Раздельных прав на чтение и скачивание чеков, область управления и доступ к автору в этом редакторе пока нет.</p></div><div class="desktop-rights-footer"><output aria-live="polite"></output><button type="button" class="btn btn--ghost" id="desktop-rights-reset">Отменить изменения</button><button type="button" class="btn btn--primary" id="desktop-rights-review">Проверить изменения</button></div></section>';
         const boxes = [...content.querySelectorAll('.desktop-rights-switch input')];

@@ -17,9 +17,9 @@ def test_territorial_mobile_control_no_legacy_grant_and_no_author(monkeypatch):
         monkeypatch.setenv(key, value)
     from routes import portal_pilot
     roles = {"a": "Территориальный управляющий", "b": "Управляющий сменой",
-             "c": "Сотрудник", "d": "Тайный гость"}
+             "c": "Сотрудник", "d": "Тайный гость", "e": "Специалист по стандартам"}
     accounts = {letter: {"user_id": 41+i, "position": position, "permissions": {},
-                         "is_super_admin": False, "is_admin": False}
+                         "is_super_admin": False, "is_admin": False, "login": f"synthetic-{letter}"}
                 for i, (letter, position) in enumerate(roles.items())}
 
     async def current(request):
@@ -101,6 +101,26 @@ def test_territorial_mobile_control_no_legacy_grant_and_no_author(monkeypatch):
             attempt = {**headers(), "X-Wokker-Portal": "control-mobile", "X-Wokker-Control-Context": "1"*32}
             no_write = await client.post("/api/control/checks/self-start", headers=attempt, json={})
             assert no_write.status == 403
+            specialist = headers("e")
+            staff = await client.get("/api/portal/mobile/workspace", headers=specialist)
+            modules = (await staff.json())["connected_modules"]
+            assert modules["control"] == "/mobile/control"
+            assert modules["sales"] == "/sales"
+            assert not ({"schedule", "team_schedule", "personal_week", "admin"} & modules.keys())
+            launch = await client.post("/api/portal/launch", data={"destination": "/mobile/control"},
+                                       headers=specialist, allow_redirects=False)
+            assert launch.headers["Location"] == "/mobile/control"
+            opened = await client.get("/mobile/control",
+                                      headers=headers("e", ticket=launch.cookies[portal_launch._COOKIE].value))
+            assert "data-portal-control-readonly" in await opened.text()
+            assert portal_control_mobile.COOKIE not in opened.cookies
+            assert (await client.post("/api/portal/control/registry", headers=specialist, json={"mode": "pending"})).status == 403
+            read = await client.post("/api/portal/control/registry", headers=specialist, json={})
+            assert read.status == 200 and "DO NOT EXPOSE" not in await read.text()
+            no_write = await client.post("/api/control/checks/self-start", headers={**specialist, "X-Wokker-Portal":"control-mobile", "X-Wokker-Control-Context":"1"*32}, json={})
+            assert no_write.status == 403
+            desk = await client.get("/control/reports", headers=headers("e", mobile=False))
+            assert desk.status == 200 and "data-completed-only" in await desk.text()
             for role in ("b", "c", "d"):
                 rejected = await client.post("/api/portal/launch", data={"destination": "/mobile/control"},
                                             headers=headers(role), allow_redirects=False)

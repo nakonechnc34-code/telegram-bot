@@ -130,10 +130,19 @@ async def _json_post(session, path, body, token=None):
     headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
     if token is not None:
         headers["Authorization"] = "Bearer " + token
+    scope=None
+    if os.getenv('WOKKER_IIKO_ACCOUNT_HOLD_ENABLED')=='1':
+        from utils import iiko_account_hold as account
+        scope=account.configured()
+        if scope is not None:
+            try:await asyncio.to_thread(account.check,scope)
+            except account.AccountPaused as exc:raise RosterLimited(str(exc.seconds)) from None
     async with session.post(_BASE + path, json=body, headers=headers, allow_redirects=False) as response:
         if response.status==429:
             values=response.headers.getall("Retry-After", [])
-            raise RosterLimited(values[0] if len(values)==1 else None)
+            limited=RosterLimited(values[0] if len(values)==1 else None)
+            if scope is not None:await asyncio.to_thread(account.report,scope,limited.retry_after)
+            raise limited
         if (response.status != 200 or response.content_type != "application/json"
                 or response.headers.getall("Content-Encoding", []) not in ([], ["identity"])):
             raise ValueError("iiko response unavailable")

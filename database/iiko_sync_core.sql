@@ -41,3 +41,9 @@ CREATE TABLE IF NOT EXISTS wokker_iiko_point_gate (
     PRIMARY KEY(budget_scope,point_key)
 );
 REVOKE ALL ON TABLE wokker_iiko_point_gate FROM PUBLIC;
+
+CREATE TABLE IF NOT EXISTS wokker_iiko_account_hold(scope uuid PRIMARY KEY, not_before timestamptz NOT NULL DEFAULT '-infinity');
+REVOKE ALL ON TABLE wokker_iiko_account_hold FROM PUBLIC;
+
+-- Optional warmer: selected foreground takes the next available roster operation.
+ALTER TABLE wokker_iiko_budget ADD COLUMN IF NOT EXISTS foreground_until timestamptz NOT NULL DEFAULT '-infinity';

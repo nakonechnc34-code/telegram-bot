@@ -120,6 +120,12 @@ async function teamRosterFixture(page, allowed = true, attendance = null, longRo
   return calls;
 }
 
+const ledgerFactTime = (scope, label) => scope.getByRole('group',{name:'Факт',exact:true})
+  .getByRole('img',{name:label,exact:true});
+const ledgerPlanRange = (scope, start, end) => scope.getByRole('group',{name:'План',exact:true})
+  .filter({has:scope.page().getByRole('img',{name:'Приход: '+start,exact:true})})
+  .filter({has:scope.page().getByRole('img',{name:'Уход: '+end,exact:true})}).first();
+
 for(const width of [320,390])test('team roster displays only the selected day at '+width,async({page})=>{
   await page.setViewportSize({width,height:820});
   const calls=await teamRosterFixture(page);
@@ -144,7 +150,7 @@ for(const width of [320,390])test('team roster displays only the selected day at
   await expect(day.nth(4)).toHaveAttribute('aria-pressed','true');
   await expect(day.nth(4)).toHaveAttribute('aria-current','date');
   const card=dialog.locator('.team-roster-card');
-  await expect(card.getByRole('heading',{name:'Метрополис'})).toBeVisible();
+  await expect(dialog.getByRole('region',{name:/^Метрополис,/})).toBeVisible();
   const restaurant=dialog.getByRole('combobox',{name:'Ресторан',exact:true});
   await expect(restaurant).toBeVisible();
   const [weekBox,dateBox,restaurantBox,cardBox]=await Promise.all([
@@ -160,7 +166,7 @@ for(const width of [320,390])test('team roster displays only the selected day at
   ))).toBe(true);
   await expect(card.locator('li')).toHaveCount(4);
   await expect(card.getByText('Повар горячего цеха',{exact:true})).toBeVisible();
-  await expect(card.getByText('09:00–21:00',{exact:true})).toBeVisible();
+  await expect(ledgerPlanRange(card,'09:00','21:00')).toBeVisible();
   expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
   expect(await dates.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
 
@@ -180,7 +186,7 @@ for(const width of [320,390])test('team roster displays only the selected day at
 
   await day.nth(4).click();
   await restaurant.selectOption('beta');
-  await expect(card.getByRole('heading',{name:'Город Лефортово'})).toBeVisible();
+  await expect(dialog.getByRole('region',{name:/^Город Лефортово,/})).toBeVisible();
   await expect(day.nth(4)).toHaveAttribute('aria-pressed','true');
   const next=dialog.getByRole('button',{name:'Следующая неделя'});
   const prev=dialog.getByRole('button',{name:'Предыдущая неделя'});
@@ -218,23 +224,67 @@ for(const width of [320,390])test('team roster displays positive iiko facts only
   await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
   const card=dialog.locator('.team-roster-card');
-  await expect(card.getByText('План 09:00–21:00',{exact:true})).toBeVisible();
-  await expect(card.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
-  await expect(card.getByText('Явка закрыта в 10:00 · способ не подтверждён',{exact:true})).toBeVisible();
+  await expect(ledgerPlanRange(card,'09:00','21:00')).toBeVisible();
+  await expect(ledgerFactTime(card,'Приход: 09:02')).toBeVisible();
+  await expect(ledgerFactTime(card,'Уход: 10:00')).toBeVisible();
   await expect(card.getByRole('heading',{name:'Вне графика'})).toBeVisible();
   await expect(card.getByText('Рита С.',{exact:true})).toBeVisible();
-  await expect(card.getByText('Пришёл в 10:03',{exact:true})).toBeVisible();
+  await expect(ledgerFactTime(card,'Приход: 10:03')).toBeVisible();
+  const attention=dialog.getByRole('button',{name:'Требуют внимания · 1'});
+  await attention.focus(); await page.keyboard.press('Enter');
+  await expect(attention).toHaveAttribute('aria-pressed','true');
+  await expect(card.getByText('Анна К.',{exact:true})).toBeHidden();
+  await expect(card.getByText('Рита С.',{exact:true})).toBeVisible();
+  await dialog.getByRole('button',{name:'Все',exact:true}).click();
+  await expect(card.getByText('Анна К.',{exact:true})).toBeVisible();
   await expect(card.getByText(/не пришёл|ушёл|опоздал/i)).toHaveCount(0);
   expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
   await dialog.getByRole('group',{name:'Дни недели'}).getByRole('button').first().click();
   await expect(card.getByRole('heading',{name:'Вне графика'})).toHaveCount(0);
-  await expect(card.getByText(/Данные о приходе|Пришёл в/)).toHaveCount(0);
-  await expect(card.getByText('09:00–21:00',{exact:true})).toBeVisible();
+  await expect(card.getByText('Данные о приходе пока недоступны.')).toHaveCount(0);
+  await expect(ledgerFactTime(card,'Приход: 09:02')).toHaveCount(0);
+  await expect(ledgerPlanRange(card,'09:00','21:00')).toBeVisible();
+});
+
+test('approved mobile ledger preserves a neutral filter when no exception was confirmed',async({page})=>{
+  await page.setViewportSize({width:320,height:740});
+  await page.addInitScript(ts=>{Date.now=()=>ts;},rosterFixtureNow);
+  await teamRosterFixture(page,true,{...rosterFixtureFact,outside:[]});
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  await expect(dialog.locator('header .roster-brand-emblem')).toBeVisible();
+  await expect(dialog.getByRole('combobox',{name:'Ресторан',exact:true})).toBeVisible();
+  await expect(dialog.locator('.roster-ledger-meta')).toContainText('Расписание и явки');
+  await expect(dialog.locator('.roster-ledger-meta')).toContainText('iiko · 12:00');
+  await expect(dialog.locator('.roster-ledger-metric b')).toHaveText(['4','1','0']);
+  await expect(dialog.getByRole('button',{name:'Требуют внимания',exact:true})).toBeDisabled();
+  await expect(dialog.getByRole('button',{name:'Все',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(dialog.getByText('Факт не подтверждён',{exact:true})).toHaveCount(0);
+  expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+});
+
+test('mapped attendance filters elapsed unmatched shifts, not future or confirmed shifts',async({page})=>{
+  // 11:00 MSK: three shifts have started, one verified, one future, one verified outside plan.
+  const now=Date.parse('2026-12-25T08:01:00Z');
+  await page.addInitScript(ts=>{Date.now=()=>ts;},now);
+  await teamRosterFixture(page,true,{...rosterFixtureFact,mapped_only:true,as_of:'2026-12-25T08:00:00Z'});
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const card=page.locator('.team-roster-card');
+  await expect(card.getByText('iiko · 11:00',{exact:true})).toBeVisible();
+  await expect(card.getByText('Факт не подтверждён',{exact:true})).toHaveCount(2);
+  await card.getByRole('button',{name:'Требуют внимания · 3'}).click();
+  await expect(card.getByText('Анна К.',{exact:true})).toBeHidden();
+  await expect(card.getByText('Максим С.',{exact:true})).toBeHidden();
+  await expect(card.getByText('Лена Р.',{exact:true})).toBeVisible();
+  await expect(card.getByText('Рита С.',{exact:true})).toBeVisible();
+  await card.locator('summary[aria-label="Подробнее о явке: Лена Р."]').click();
+  await expect(card.locator('li').filter({hasText:'Лена Р.'}).getByText(/Возможно, сотрудник ещё не сопоставлен/)).toBeVisible();
 });
 
 for(const width of [320,390,430])test('team roster full closing fact leaves name and plan room at '+width,async({page})=>{
   const employee='Константин Александрович Длиннофамилин';
-  const closure='Явка закрыта в 23:16 · способ не подтверждён';
   const now=Date.parse('2026-12-25T20:20:00Z');
   await page.setViewportSize({width,height:820});
   await page.addInitScript(now=>{Date.now=()=>now;},now);
@@ -245,23 +295,17 @@ for(const width of [320,390,430])test('team roster full closing fact leaves name
   const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
   const row=dialog.locator('.team-roster-card li').filter({hasText:employee});
   await expect(row.getByText('Управляющий ресторанной сменой',{exact:true})).toBeVisible();
-  await expect(row.getByText(closure,{exact:true})).toBeVisible();
-  const boxes=await row.evaluate(el=>{
-    const [info,plan,fact]=Array.from(el.children,x=>x.getBoundingClientRect().toJSON());
-    const name=el.querySelector('b');
-    const text=name.firstChild;
-    const word=document.createRange();
-    word.setStart(text,text.length-'Длиннофамилин'.length);word.setEnd(text,text.length);
-    return {info,plan,fact,wordLines:word.getClientRects().length,planNoWrap:getComputedStyle(el.children[1]).whiteSpace};
-  });
-  expect(boxes.fact.y).toBeGreaterThanOrEqual(Math.max(boxes.info.bottom,boxes.plan.bottom));
-  if(width<=350){
-    expect(boxes.info.width).toBeCloseTo(boxes.fact.width,0);
-    expect(boxes.plan.y).toBeGreaterThanOrEqual(boxes.info.bottom);
-  }else expect(boxes.fact.width).toBeGreaterThan(boxes.info.width);
-  expect(boxes.wordLines).toBe(1);
-  expect(boxes.planNoWrap).toBe('nowrap');
-  await expect(row.getByText('План 09:00–21:00',{exact:true})).toBeVisible();
+  await expect(ledgerFactTime(row,'Уход: 23:16')).toBeVisible();
+  await row.locator('summary').focus();
+  await page.keyboard.press('Enter');
+  await expect(row.getByText('Способ закрытия не подтверждён.',{exact:true})).toBeVisible();
+  const boxes=await row.evaluate(el=>Array.from(el.children,x=>x.getBoundingClientRect().toJSON()));
+  const [info,plan,fact]=boxes;
+  expect(plan.x).toBeGreaterThanOrEqual(info.right);
+  expect(fact.x).toBeGreaterThanOrEqual(plan.right);
+  expect(Math.abs(plan.y-fact.y)).toBeLessThan(1);
+  expect(await row.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await expect(ledgerPlanRange(row,'09:00','21:00')).toBeVisible();
   expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
 });
 
@@ -272,7 +316,8 @@ test('team roster distinguishes a fresh explicitly empty attendance pilot',async
   await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
   const card=page.getByRole('dialog',{name:'Wokker Расписание',exact:true}).locator('.team-roster-card');
   await expect(card.getByText('Отметок пока нет · Проверка одного сотрудника.',{exact:true})).toBeVisible();
-  await expect(card.getByText('09:00–21:00',{exact:true})).toBeVisible();
+  await expect(card.getByText('Факт не подтверждён',{exact:true})).toHaveCount(0);
+  await expect(ledgerPlanRange(card,'09:00','21:00')).toBeVisible();
   await expect(card.getByText(/Вне графика|Рита С\.|Пришёл в|не пришёл/i)).toHaveCount(0);
 });
 
@@ -299,7 +344,11 @@ for (const [label, change] of [
   await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
   const card=page.getByRole('dialog',{name:'Wokker Расписание',exact:true}).locator('.team-roster-card');
   await expect(card.getByText('Данные о приходе пока недоступны.')).toBeVisible();
-  await expect(card.getByText('09:00–21:00',{exact:true})).toBeVisible();
+  await expect(card.getByText('Факт не подтверждён',{exact:true})).toHaveCount(0);
+  await expect(card.getByText(/^iiko ·/)).toHaveCount(0);
+  await expect(card.getByRole('button',{name:/Требуют внимания/})).toHaveCount(0);
+  await expect(ledgerFactTime(card,'Приход: 09:02')).toHaveCount(0);
+  await expect(ledgerPlanRange(card,'09:00','21:00')).toBeVisible();
   await expect(card.getByText(/Вне графика|Рита С\.|Пришёл в|не пришёл|ушёл|опоздал/i)).toHaveCount(0);
 });
 
@@ -821,14 +870,14 @@ test('historical roster facts follow an explicit past choice and ignore a late r
   await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
   const days=dialog.getByRole('group',{name:'Дни недели'}).getByRole('button');
-  const closure=dialog.getByText('Явка закрыта в 23:16 · способ не подтверждён',{exact:true});
+  const closure=ledgerFactTime(dialog,'Уход: 23:16');
   await expect(days.nth(4)).toHaveAttribute('aria-pressed','true');
   expect(calls.filter(x=>x.attendance_date)).toEqual([]);
   await days.nth(3).click();
   await expect.poll(()=>calls.filter(x=>x.attendance_date)).toEqual([
     {restaurant:'alpha',week:'current',attendance_date:'2026-12-24'},
   ]);
-  await expect(dialog.getByText('09:00–21:00',{exact:true})).toBeVisible();
+  await expect(ledgerPlanRange(dialog,'09:00','21:00')).toBeVisible();
   await days.nth(4).click();
   const response=page.waitForResponse(r=>r.request().method()==='POST' &&
     r.request().postDataJSON()?.attendance_date==='2026-12-24');
@@ -839,7 +888,7 @@ test('historical roster facts follow an explicit past choice and ignore a late r
   await days.nth(3).click();
   await expect(closure).toBeVisible();
   await dialog.getByRole('combobox',{name:'Ресторан',exact:true}).selectOption('beta');
-  await expect(dialog.getByRole('heading',{name:'Город Лефортово',exact:true})).toBeVisible();
+  await expect(dialog.getByRole('region',{name:/^Город Лефортово,/})).toBeVisible();
   await expect(days.nth(3)).toHaveAttribute('aria-pressed','true');
   await expect(closure).toBeVisible();
   expect(calls.filter(x=>x.attendance_date).at(-1)).toEqual({
@@ -866,14 +915,14 @@ test('Monday yesterday is reached through previous week without prefetch',async(
   await expect(dates.first()).toHaveAttribute('aria-pressed','true');
   expect(calls.filter(x=>x.attendance_date)).toEqual([]);
   await dates.last().click();
-  await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+  await expect(ledgerFactTime(dialog,'Приход: 09:02')).toBeVisible();
   expect(calls.filter(x=>x.attendance_date)).toEqual([
     {restaurant:'alpha',week:'previous',attendance_date:'2026-12-20'},
   ]);
   await dialog.getByRole('combobox',{name:'Ресторан',exact:true}).selectOption('beta');
-  await expect(dialog.getByRole('heading',{name:'Город Лефортово',exact:true})).toBeVisible();
+  await expect(dialog.getByRole('region',{name:/^Город Лефортово,/})).toBeVisible();
   await expect(dates.last()).toHaveAttribute('aria-pressed','true');
-  await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+  await expect(ledgerFactTime(dialog,'Приход: 09:02')).toBeVisible();
   expect(calls.filter(x=>x.attendance_date)).toEqual([
     {restaurant:'alpha',week:'previous',attendance_date:'2026-12-20'},
     {restaurant:'beta',week:'previous',attendance_date:'2026-12-20'},
@@ -892,7 +941,7 @@ test('legacy history rejection preserves the authorized current roster',async({p
   await previous.click();
   await expect(previous).toBeHidden();
   await expect(dates.nth(4)).toHaveAttribute('aria-pressed','true');
-  await expect(dialog.getByRole('heading',{name:'Метрополис'})).toBeVisible();
+  await expect(dialog.getByRole('region',{name:/^Метрополис,/})).toBeVisible();
   expect(calls.at(-1)).toEqual({restaurant:'alpha',week:'previous'});
   expect(calls.filter(x=>x.attendance_date)).toEqual([]);
 });
@@ -929,13 +978,13 @@ for(const [state,payload] of [
   if(state==='ready'){
     await dialog.getByRole('group',{name:'Дни недели'}).getByRole('button').nth(3).click();
     await expect(dialog.getByRole('heading',{name:'Фактические явки iiko'})).toBeVisible();
-    await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+    await expect(ledgerFactTime(dialog,'Приход: 09:02')).toBeVisible();
     expect(calls.filter(x=>x.attendance_date)).toEqual([
       {restaurant:'alpha',week:'current',attendance_date:'2026-12-24'},
     ]);
     await dialog.getByRole('combobox',{name:'Ресторан',exact:true}).selectOption('beta');
-    await expect(dialog.getByRole('heading',{name:'Город Лефортово',exact:true})).toBeVisible();
-    await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+    await expect(dialog.getByRole('region',{name:/^Город Лефортово,/})).toBeVisible();
+    await expect(ledgerFactTime(dialog,'Приход: 09:02')).toBeVisible();
     expect(calls.slice(-2)).toEqual([
       {restaurant:'beta',week:'current',plan_only:true},
       {restaurant:'beta',week:'current',attendance_date:'2026-12-24'},
@@ -965,7 +1014,7 @@ for (const scenario of ['retry', 'switch', 'close', 'unavailable']) {
     } else {
       await expect(dialog.getByText('Ожидаем данные iiko…')).toBeVisible();
       if (scenario === 'retry') {
-        await expect(dialog.getByText('Пришёл в 09:02', {exact:true})).toBeVisible();
+        await expect(ledgerFactTime(dialog,'Приход: 09:02')).toBeVisible();
         const history = calls.filter(x => x.attendance_date);
         expect(history).toHaveLength(2);
         expect(history[1]).toEqual(history[0]);
@@ -976,7 +1025,7 @@ for (const scenario of ['retry', 'switch', 'close', 'unavailable']) {
     }
     await page.waitForTimeout(1250);
     expect(calls.filter(x => x.attendance_date)).toHaveLength(1);
-    await expect(dialog.getByText('Пришёл в 09:02', {exact:true})).toHaveCount(0);
+    await expect(ledgerFactTime(dialog,'Приход: 09:02')).toHaveCount(0);
   });
 }
 
@@ -995,7 +1044,7 @@ for (const scenario of ['retry', 'bounded']) {
     const dialog = page.getByRole('dialog', {name:'Wokker Расписание', exact:true});
     await expect(dialog.getByText('Ожидаем данные iiko…')).toBeVisible();
     if (scenario === 'retry') {
-      await expect(dialog.getByText('Пришёл в 09:02', {exact:true})).toBeVisible();
+      await expect(ledgerFactTime(dialog,'Приход: 09:02')).toBeVisible();
       expect(calls.filter(x=>x.restaurant)).toEqual([
         {restaurant:'alpha',week:'current'}, {restaurant:'alpha',week:'current'},
       ]);
@@ -1032,9 +1081,9 @@ for (const scenario of ['restore', 'revoke', 'bfcache']) {
     const selector = dialog.getByRole('combobox',{name:'Ресторан',exact:true});
     const days = dialog.getByRole('group',{name:'Дни недели'}).getByRole('button');
     await selector.selectOption('beta');
-    await expect(dialog.getByRole('heading',{name:'Город Лефортово',exact:true})).toBeVisible();
+    await expect(dialog.getByRole('region',{name:/^Город Лефортово,/})).toBeVisible();
     await days.nth(3).click();
-    await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+    await expect(ledgerFactTime(dialog,'Приход: 09:02')).toBeVisible();
     const before = calls.length, beforeReads = workspaceReads;
     await scheduleVisibility(page,true);
     await expect(page.locator('dialog')).toHaveCount(0);
@@ -1051,7 +1100,7 @@ for (const scenario of ['restore', 'revoke', 'bfcache']) {
       expect(workspaceReads).toBe(beforeReads+1);
       return;
     }
-    await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+    await expect(ledgerFactTime(dialog,'Приход: 09:02')).toBeVisible();
     await expect(selector).toHaveValue('beta');
     await expect(days.nth(3)).toHaveAttribute('aria-pressed','true');
     expect(workspaceReads).toBe(beforeReads+1);

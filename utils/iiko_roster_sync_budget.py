@@ -87,3 +87,18 @@ def claim_operation(cur, scope, point, owner):
         cur.execute("ROLLBACK TO SAVEPOINT wokker_op_claim")
     cur.execute("RELEASE SAVEPOINT wokker_op_claim")
     return granted
+
+def foreground_interest(cur,group):
+    cur.execute("UPDATE wokker_iiko_budget SET foreground_until=greatest(foreground_until,clock_timestamp()+interval '45 seconds') WHERE scope=%s RETURNING 1",(str(group),))
+    return cur.fetchone() is not None
+
+def claim_warm(cur,group,point,owner):
+    # Same row/lock order as foreground admission. No lock held across HTTP.
+    cur.execute("SELECT foreground_until<=clock_timestamp() FROM wokker_iiko_budget WHERE scope=%s FOR UPDATE",(str(group),))
+    row=cur.fetchone()
+    return bool(row and row[0] is True and claim_operation(cur,group,point,owner))
+
+def warm_keys(cur,group):
+    cur.execute("SELECT point_key FROM wokker_iiko_point_gate WHERE budget_scope=%s ORDER BY point_key LIMIT 16",(str(group),))
+    keys=tuple(row[0] for row in cur.fetchall())
+    return keys if 1<=len(keys)<=15 else ()

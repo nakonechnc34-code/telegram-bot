@@ -102,7 +102,7 @@ async def _optional(fn, *args, **kwargs):
         return None
 
 
-async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=None, receipt=None):
+async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=None, receipt=None, worker=False):
     global _last_app_attempt, _inflight
     observation_day = now.astimezone(_MOSCOW).date()
     ident = (point.restaurant_key, point.date, observation_day, point.organization_id, point.attendance_types,
@@ -114,6 +114,11 @@ async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=N
     tick = time.monotonic()
     remaining = 0 if _last_app_attempt is None else _last_app_attempt + _APP_SECONDS - tick
     waiting = _Waiting(max(1, min(_APP_SECONDS, math.ceil(remaining))))
+    if worker and not _warm_enabled():return None
+    if not worker and _warm_enabled() and not (cached is not None and tick < cached[0] and cached[1] is not None):
+        try:group=UUID(os.environ['WOKKER_IIKO_ROSTER_OPERATION_SCOPE'])
+        except (KeyError,ValueError):return None
+        if not await _optional(opbudget.foreground_interest,group):return None
     if _gate.locked() and _inflight == ident:
         return waiting
     if cached is not None and tick < cached[0]:
@@ -137,7 +142,7 @@ async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=N
                 return None
             owner=uuid4()
             claimed_at=time.monotonic()
-            if not await _optional(opbudget.claim_operation,group,point.restaurant_key,owner):
+            if not await _optional(opbudget.claim_warm if worker else opbudget.claim_operation,group,point.restaurant_key,owner):
                 return _Waiting(_APP_SECONDS)
             op=(group,owner,claimed_at)
         _point_attempts[attempt_key] = tick + _POINT_SECONDS
@@ -153,6 +158,8 @@ async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=N
         try:
             if scope is not None and receipt is not None and _shared_on():
                 receipt["ticket"] = await _optional(store.issue_ticket)
+            if worker and (not op or not _warm_enabled() or not receipt or not receipt.get('ticket') or point != load_network_point(point.restaurant_key,_now()) or point.date != _now().astimezone(_MOSCOW).date()):
+                return None
             if op and time.monotonic()-op[2]>=10:
                 return waiting
             snapshot = await read_network_attendance(restaurant_key=point.restaurant_key,
@@ -333,3 +340,57 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
     note_network_diagnostic({"unavailable":"fact_unavailable","empty":"fact_empty",
                              "ready":"fact_ready","waiting":"fact_waiting"}[fact["state"]])
     return payload
+
+
+def _warm_enabled():
+    return all(os.getenv(k)=='1' for k in ('WOKKER_IIKO_ROSTER_WARMUP_ENABLED','WOKKER_IIKO_ROSTER_OPERATION_GATE_ENABLED','WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED','WOKKER_IIKO_ACCOUNT_HOLD_ENABLED'))
+
+async def warm_point(key):
+    if not _warm_enabled():return False
+    def current():return load_network_point(key,_now())
+    point=current()
+    if point is None or point.valid_through is None or point.date!=_now().astimezone(_MOSCOW).date():return False
+    ids=await _run(schedule_roster.service_eligible_ids,point)
+    if not ids or point!=current() or not _warm_enabled():return False
+    scope=store.scope_from_point(point,ids)
+    old=await _optional(store.read,scope,_now())
+    if old is None or old.state in ('ready','empty'):return False
+    receipt={}
+    snap=await _snapshot(point,ids,_now(),scope=scope,receipt=receipt,worker=True)
+    if not receipt.get('ticket') or snap is None or isinstance(snap,_Waiting):return False
+    now=_now();state=snap.state(now)
+    if state not in ('ready','empty') or current()!=point or not _warm_enabled():return False
+    remote=dict(point.employees)
+    mapped=tuple(ScopedEmployee(i,key,remote[i],'worker','position') for i in ids)
+    arrivals=confirmed_arrivals(now=now,roster_date=point.date,restaurant_key=key,
+        iiko_organization_id=point.organization_id,fetched_at=snap.fetched_at,complete=True,
+        records=snap.rows,employees=mapped,work_type_ids=point.attendance_types,published_shift_user_ids=(),historical=False)
+    facts=tuple(store.Fact(a.user_id,a.arrived_at,a.closed_at) for a in arrivals)
+    if (state=='empty') != (not facts):return False
+    end=datetime.combine(point.valid_through+timedelta(days=1),daytime.min,tzinfo=_MOSCOW)
+    if ids!=await _run(schedule_roster.service_eligible_ids,point) or not _warm_enabled() or current()!=point:return False
+    return await _optional(store.publish,scope,*receipt['ticket'],snap.fetched_at,end,facts,verified_empty=state=='empty',complete=True) is True
+
+async def _warm_tick(last):
+    if not _warm_enabled():return last
+    group=UUID(os.getenv('WOKKER_IIKO_ROSTER_OPERATION_SCOPE',''))
+    keys=await _optional(opbudget.warm_keys,group) or ()
+    await _optional(store.prune,50)
+    if not keys:return last
+    key=next((k for k in keys if k>last),keys[0])
+    try:await warm_point(key)
+    except (DatabaseError,ValueError,TypeError):pass
+    return key
+
+async def roster_warm_context(app):
+    async def loop():
+        last=''
+        while True:
+            await asyncio.sleep(35)
+            try:last=await _warm_tick(last)
+            except (DatabaseError,ValueError,TypeError):continue
+    task=asyncio.create_task(loop()) if _warm_enabled() else None
+    try:yield
+    finally:
+        if task is not None:
+            task.cancel();await asyncio.gather(task,return_exceptions=True)

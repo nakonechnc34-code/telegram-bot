@@ -102,8 +102,8 @@ def register_portal_control_mobile(app, frontend):
             return web.Response(status=303, headers={**_HEADERS, "Location": "/mobile"})
         secret, key = _portal_secret(), _request_db_key(request)
         user = await get_portal_session_user(request)
-        from routes.portal_control import territory_mobile_reports_allowed
-        if territory_mobile_reports_allowed(user):
+        from routes.portal_control import standards_reports_allowed, territory_mobile_reports_allowed
+        if territory_mobile_reports_allowed(user) or standards_reports_allowed(user):
             return _render_shell(frontend)
         if not secret or not key or not allowed(user):
             return web.Response(status=303, headers={**_HEADERS, "Location": "/mobile"})

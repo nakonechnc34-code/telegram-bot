@@ -609,3 +609,31 @@ def test_competing_operation_and_point_cooldown(connections):
         assert not budget.finish(c,g,False,0,winner)
         assert budget.finish(c,g,False,120,loser)
         assert not budget.claim_operation(c,g,'alpha',winner)
+
+def test_shared_key_backoff_only(connections):
+    from utils import iiko_account_hold as h
+    a,b=connections; g,z=uuid4(),uuid4()
+    with a,a.cursor() as c:
+        with pytest.raises(h.CoordinationUnavailable):h.pending(c,g)
+        c.executemany('INSERT INTO wokker_iiko_account_hold(scope) VALUES(%s)',[(str(g),),(str(z),)])
+        assert h.pending(c,g)==0
+    with b,b.cursor() as c:
+        assert h.pending(c,g)==0
+        h.record(c,g,120)
+    with a,a.cursor() as c:
+        assert 115<=h.pending(c,g)<=120
+        h.record(c,g,1)
+        assert 115<=h.pending(c,g)<=120 and h.pending(c,z)==0
+        h.record(c,g,90000)
+        assert h.pending(c,g)==86401
+
+def test_warm_stands_aside_for_foreground(connections):
+    a,b=connections; g,x,y=uuid4(),uuid4(),uuid4()
+    with a,a.cursor() as c:
+        c.execute('INSERT INTO wokker_iiko_budget(scope) VALUES(%s)',(str(g),))
+        c.execute('INSERT INTO wokker_iiko_point_gate(budget_scope,point_key) VALUES(%s,%s)',(str(g),'alpha'))
+        assert budget.foreground_interest(c,g)
+    with b,b.cursor() as c:
+        assert not budget.claim_warm(c,g,'alpha',x)
+        assert budget.claim_operation(c,g,'alpha',y)
+        assert budget.finish(c,g,False,0,y)

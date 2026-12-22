@@ -1004,3 +1004,88 @@ for (const scenario of ['retry', 'bounded']) {
     }
   });
 }
+
+async function scheduleVisibility(page, hidden) {
+  await page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', {configurable:true, value});
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+}
+
+for (const scenario of ['restore', 'revoke', 'bfcache']) {
+  test('mobile resumes the selected team date after background with fresh authorization: ' + scenario, async ({page}) => {
+    await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+    const calls = await teamRosterFixture(page,true,null,null,async body=>({...rosterFixtureFact,
+      date:body.attendance_date,restaurant_key:body.restaurant,
+      planned:[{shift_index:0,arrived_minute:542}],outside:[]}));
+    let grant = true, workspaceReads = 0;
+    await page.route('**/api/portal/mobile/workspace',r=>{
+      workspaceReads++;
+      return r.fulfill({json:{workdesk_role:'territory_manager',position:'Территориальный управляющий',
+        connected_modules:{staff:'/employer',...(grant?{team_schedule:'/api/portal/employee/mobile/team-schedule'}:{})}}});
+    });
+    await page.goto('/mobile');
+    await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+    const dialog = page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+    const selector = dialog.getByRole('combobox',{name:'Ресторан',exact:true});
+    const days = dialog.getByRole('group',{name:'Дни недели'}).getByRole('button');
+    await selector.selectOption('beta');
+    await expect(dialog.getByRole('heading',{name:'Город Лефортово',exact:true})).toBeVisible();
+    await days.nth(3).click();
+    await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+    const before = calls.length, beforeReads = workspaceReads;
+    await scheduleVisibility(page,true);
+    await expect(page.locator('dialog')).toHaveCount(0);
+    if (scenario === 'revoke') grant=false;
+    if (scenario === 'bfcache') await page.evaluate(()=>{
+      window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+      window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+    });
+    await scheduleVisibility(page,false);
+    if (scenario === 'revoke') {
+      await expect(page.getByRole('button',{name:'Расписание команды',exact:true})).toHaveCount(0);
+      await expect(dialog).toHaveCount(0);
+      expect(calls.length).toBe(before);
+      expect(workspaceReads).toBe(beforeReads+1);
+      return;
+    }
+    await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+    await expect(selector).toHaveValue('beta');
+    await expect(days.nth(3)).toHaveAttribute('aria-pressed','true');
+    expect(workspaceReads).toBe(beforeReads+1);
+    expect(calls.slice(-2)).toEqual([
+      {restaurant:'beta',week:'current',plan_only:true},
+      {restaurant:'beta',week:'current',attendance_date:'2026-12-24'},
+    ]);
+    await dialog.getByRole('button',{name:'На портал',exact:true}).click();
+    const after = calls.length;
+    await scheduleVisibility(page,true);
+    await scheduleVisibility(page,false);
+    await expect(dialog).toHaveCount(0);
+    expect(calls.length).toBe(after);
+  });
+}
+
+test('mobile personal next week resumes after foreground with a fresh request',async({page})=>{
+  const calls=[];
+  await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.join(frontend,'portal-mobile.html')}));
+  await page.route('**/api/portal/mobile/workspace',r=>r.fulfill({json:{workdesk_role:'employee',position:'Повар',
+    connected_modules:{staff:'/employer',personal_week:'/api/portal/mobile/personal-week'}}}));
+  await page.route('**/api/portal/mobile/personal-week/*',r=>{
+    const which = new URL(r.request().url()).pathname.split('/').pop(); calls.push(which);
+    const first = which==='next'?28:21;
+    return r.fulfill({json:{restaurant:'Тестовый ресторан',today:'2026-12-25',days:Array.from({length:7},(_,i)=>({
+      date:new Date(Date.UTC(2026,11,first+i)).toISOString().slice(0,10),shifts:[[600,1200]]}))}});
+  });
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Моё расписание',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Моё расписание',exact:true});
+  await dialog.getByRole('button',{name:'Следующая',exact:true}).click();
+  await expect(dialog.getByText('Тестовый ресторан · Время московское')).toBeVisible();
+  await scheduleVisibility(page,true);
+  await expect(dialog).toHaveCount(0);
+  await scheduleVisibility(page,false);
+  await expect(dialog.getByRole('button',{name:'Следующая',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(dialog.getByText('Тестовый ресторан · Время московское')).toBeVisible();
+  expect(calls).toEqual(['current','next','next']);
+});

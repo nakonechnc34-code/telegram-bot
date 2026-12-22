@@ -267,7 +267,21 @@ function liveCards(current,user){
 // Employee schedule stays in the mobile shell. No route to the planning editor.
 const weekApi = "/api/portal/mobile/personal-week";
 const teamScheduleApi = "/api/portal/employee/mobile/team-schedule";
-let weekDialog;
+let weekDialog, describeWeek, pendingWeek;
+let pageParked = false, restoringWeek = false;
+// Preserve selection only; a hidden document must not retain private roster DOM.
+function parkWeek() {
+  pendingWeek = describeWeek?.() || pendingWeek;
+  if (restoringWeek) { ++revision; restoringWeek = false; }
+  clearWeek();
+}
+function resumeWeek() {
+  if (document.hidden || pageParked || restoringWeek || !pendingWeek) return;
+  restoringWeek = true;
+  workspace.hidden = true;
+  status.textContent = "Восстанавливаем расписание…";
+  void load(true);
+}
 function weekNode(kind, text, cls) {
   const item = document.createElement(kind);
   item.textContent = text;
@@ -281,6 +295,7 @@ function weekButton(text, action) {
   return button;
 }
 function clearWeek() {
+  describeWeek = null;
   if (!weekDialog) return;
   weekDialog.close();
   weekDialog.replaceChildren();
@@ -320,7 +335,7 @@ function weekContent(data, area) {
   }
   area.replaceChildren(content);
 }
-function showWeek() {
+function showWeek(resume) {
   clearWeek();
   const dialog = weekDialog = document.createElement("dialog");
   dialog.className = "personal-week";
@@ -329,8 +344,10 @@ function showWeek() {
   const switcher = weekNode("div", "", "selector");
   const area = weekNode("section", "");
   area.setAttribute("aria-live","polite");
-  let generation = 0;
+  let generation = 0, selectedOffset = 0;
+  describeWeek = () => ({kind:"personal", offset:selectedOffset});
   async function display(which) {
+    selectedOffset = which;
     const id = ++generation;
     for (const [i, button] of Array.from(switcher.children).entries())
       button.setAttribute("aria-pressed", String(i === which));
@@ -358,7 +375,7 @@ function showWeek() {
   dialog.append(top, switcher, area);
   document.body.append(dialog);
   dialog.showModal();
-  void display(0);
+  void display(resume?.offset === 1 ? 1 : 0);
 }
 const rosterDayDate = new Intl.DateTimeFormat("ru", {
   timeZone: "Europe/Moscow", weekday: "long", day: "numeric", month: "long",
@@ -481,7 +498,7 @@ function teamScheduleDay(data, day, area, attendance) {
   }
   area.replaceChildren(panel);
 }
-function showTeamSchedule() {
+function showTeamSchedule(resume) {
   clearWeek();
   const dialog = weekDialog = document.createElement("dialog");
   dialog.className = "personal-week team-roster";
@@ -520,6 +537,9 @@ function showTeamSchedule() {
   let roster = null, attendanceTimer = null, deniedPreviousRestaurant = null, historyRestaurant = null;
   dialog.addEventListener("close", () => clearTimeout(attendanceTimer), {once:true});
   let attendanceSelection = 0, explicitAttendanceDate = null;
+  let resumeSelection = resume;
+  describeWeek = () => resumeSelection || {kind:"team", restaurant:selector.value,
+    week:selectedWeek, index:selectedDay, historical:explicitAttendanceDate};
   function paintDay(currentRoster, day, attendance, now, live) {
     clearTimeout(attendanceTimer);
     teamScheduleDay(currentRoster, day, area, attendance);
@@ -692,7 +712,15 @@ function showTeamSchedule() {
         return option;
       }));
       field.hidden = switcher.hidden = false;
-      void display(selectedWeek);
+      const saved = resumeSelection;
+      resumeSelection = null;
+      if (saved && restaurants.some(point => point.key === saved.restaurant)) {
+        selector.value = saved.restaurant;
+        selectedWeek = saved.week;
+        selectedDay = saved.index;
+        explicitAttendanceDate = saved.historical;
+        void display(selectedWeek, explicitAttendanceDate);
+      } else void display(selectedWeek);
     } catch {
       if (live()) area.replaceChildren(weekNode("p", "Не удалось загрузить рестораны."),
                                        weekButton("Повторить", fillRestaurants));
@@ -704,7 +732,10 @@ function showTeamSchedule() {
   dialog.showModal();
   void fillRestaurants();
 }
-document.addEventListener("visibilitychange", () => { if (document.hidden) clearWeek(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) parkWeek();
+  else resumeWeek();
+});
 function mountIosNewsPush(grant, parent, live) {
   if (!grant || !window.isSecureContext || !/\biPhone\b/i.test(navigator.userAgent) ||
       !(navigator.standalone || matchMedia("(display-mode: standalone)").matches) ||
@@ -786,6 +817,7 @@ function clearWorkspace() {
   node("news").hidden = true;
 }
 function showLogin(message = "") {
+  pendingWeek = null; restoringWeek = false;
   clearWorkspace();
   node("password").value = "";
   entry.hidden = false;
@@ -876,7 +908,7 @@ function draw(user, current) {
   for (const key of displayOrder) {
     const target = targetFor(key, user, grants);
     if (key === "schedule" && staff && grants.team_schedule === teamScheduleApi) {
-      const button = weekButton("", showTeamSchedule);
+      const button = weekButton("", () => showTeamSchedule());
       button.className = "tile week-open";
       button.dataset.module = "team-schedule";
       const glyph = weekNode("span", "", "glyph");
@@ -886,7 +918,7 @@ function draw(user, current) {
       closed.delete(key);
     }
     if (key === "schedule" && grants.personal_week === weekApi) {
-      const button = weekButton("", showWeek);
+      const button = weekButton("", () => showWeek());
       button.className = "tile week-open";
       button.dataset.module = "schedule";
       const glyph = weekNode("span", "", "glyph");
@@ -921,7 +953,7 @@ function draw(user, current) {
   if (staff) mountIosNewsPush(grants.ios_news_push, node("ios-news-push"), () => current === revision);
   liveCards(current,user);
 }
-async function load() {
+async function load(resuming = false) {
   const current = ++revision;
   try {
     let response = await request("/api/portal/mobile/workspace");
@@ -931,7 +963,19 @@ async function load() {
     if (response.status === 401) return showLogin();
     if (!response.ok) throw new Error();
     const user = await response.json();
-    if (current === revision) draw(user, current);
+    if (current === revision) {
+      const saved = resuming ? pendingWeek : null;
+      pendingWeek = null; restoringWeek = false;
+      draw(user, current);
+      // A fresh workspace grant and a fresh scoped response are required.
+      if (saved && !document.hidden && user.workdesk_role !== "secret_guest") {
+        const grants = user.connected_modules;
+        if (saved.kind === "team" && grants?.staff === "/employer" && grants.team_schedule === teamScheduleApi)
+          showTeamSchedule(saved);
+        if (saved.kind === "personal" && grants?.personal_week === weekApi)
+          showWeek(saved);
+      }
+    }
   } catch {
     if (current === revision) showLogin("Портал временно недоступен. Проверьте подключение.");
   }
@@ -998,12 +1042,18 @@ async function restoreGuest() {
   }
 }
 window.addEventListener("pagehide", () => {
+  pageParked = true; parkWeek();
   ++revision;
   guestRetry?.remove();
   guestRetry = null;
   clearWorkspace();
 });
-window.addEventListener("pageshow", event => { if (event.persisted) void load(); });
+window.addEventListener("pageshow", event => {
+  pageParked = false;
+  if (!event.persisted) return;
+  if (pendingWeek) resumeWeek();
+  else if (!restoringWeek && !weekDialog) void load();
+});
 function boot(){
   const meta = document.querySelector('meta[name="wokker-mobile-boot"]');
   const raw = meta?.content;

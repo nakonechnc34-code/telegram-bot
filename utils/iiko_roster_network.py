@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta, timezone
 import json
 import os
+from time import monotonic
 import zlib
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
@@ -29,6 +30,8 @@ _MAX_EMPLOYEES = 100
 _MAX_RESTAURANTS = 50
 _MAX_TYPES = 8
 _MAX_WINDOW = 90
+_ACCESS_TTL = 45 * 60  # Official token duration is one hour.
+_access_cache = None
 
 
 @dataclass(frozen=True)
@@ -219,12 +222,37 @@ def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = 
         return reject(reason)
 
 
-async def _read(session, point, clock, read_day):
-    auth = await _json_post(session, _TOKEN_PATH, {"appId":point.app_id,
-                            "clientSecret":point.client_secret,"apiKey":point.api_key})
-    access = auth.get("token")
-    if not isinstance(access, str) or not _TOKEN.fullmatch(access):
+@dataclass(frozen=True, repr=False)
+class _Access:
+    credentials: tuple[str, str, str]
+    token: str
+    expires: float
+
+
+async def _access(session, point, *, reuse):
+    """One server-memory token; the existing outer request gate serializes reads."""
+    global _access_cache
+    credentials = (point.app_id, point.client_secret, point.api_key)
+    started = monotonic()
+    cached = _access_cache
+    if reuse and cached is not None and cached.credentials == credentials and started < cached.expires:
+        return cached
+    if reuse:
+        _access_cache = None
+    auth = await _json_post(session, _TOKEN_PATH, {"appId":credentials[0],
+                            "clientSecret":credentials[1],"apiKey":credentials[2]})
+    token = auth.get("token")
+    if not isinstance(token, str) or not _TOKEN.fullmatch(token):
         raise ValueError("Invalid iiko token")
+    fresh = _Access(credentials, token, started + _ACCESS_TTL)
+    if reuse:
+        _access_cache = fresh
+    return fresh
+
+
+async def _read(session, point, clock, read_day, *, reuse=False):
+    global _access_cache
+    access = await _access(session, point, reuse=reuse)
     start = datetime.combine(point.date, time.min, tzinfo=_MOSCOW)
     end = datetime.combine(point.date, time(23, 59, 59), tzinfo=_MOSCOW)
     allow = {employee for _, employee in point.employees}
@@ -233,7 +261,13 @@ async def _read(session, point, clock, read_day):
         body = {"organizationId":point.organization_id,"employeeIds":sorted(allow),
                 "attendanceTypeIds":list(point.attendance_types),"startAt":start.isoformat(),
                 "endAt":end.isoformat(),"offset":len(rows),"limit":_PAGE}
-        reply = await _json_post(session, _ATTENDANCE_PATH, body, access)
+        try:
+            reply = await _json_post(session, _ATTENDANCE_PATH, body, access.token)
+        except (ClientError, TimeoutError, ValueError, RecursionError, asyncio.CancelledError):
+            # The transport hides status; refresh only on a later permitted read.
+            if reuse and _access_cache is access:
+                _access_cache = None
+            raise
         observed = clock()
         if not _aware(observed) or observed.astimezone(_MOSCOW).date() != read_day:
             raise ValueError("Invalid observation day")
@@ -280,6 +314,7 @@ async def read_network_attendance(
     try:
         async with _session_factory(timeout=ClientTimeout(total=5, connect=3, sock_read=3),
                                     trust_env=False, auto_decompress=False) as session:
-            return await asyncio.wait_for(_read(session, bounded, clock, started.astimezone(_MOSCOW).date()), timeout=12)
+            return await asyncio.wait_for(_read(session, bounded, clock, started.astimezone(_MOSCOW).date(),
+                                                reuse=_session_factory is ClientSession and environ is None), timeout=12)
     except (ClientError, TimeoutError, ValueError, RecursionError):
         return None

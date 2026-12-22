@@ -405,3 +405,62 @@ def test_generic_admin_rights_preserve_independent_medbook_grants(workspace_db, 
     assert read(workspace_db,"SELECT permissions FROM users WHERE user_id=2") == [({
         "sales_access":True,"mobile_medbooks_network":True,"mobile_medbooks_network_flagged":True},)]
     assert len(read(workspace_db,"SELECT * FROM admin_audit")) == 1
+
+
+def test_desktop_permission_snapshot_serializes_two_saves(workspace_db, monkeypatch):
+    superadmin(monkeypatch, core)
+    initial = {"control_access": True, "mobile_medbooks_network": True,
+               "mobile_medbooks_network_flagged": False}
+    with workspace_db() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE users SET permissions=%s::jsonb WHERE user_id=2", (json.dumps(initial),))
+    barrier = Barrier(2)
+
+    def submit(grants):
+        barrier.wait(timeout=5)
+        response = asyncio.run(core.handle_admin_set_permissions(req({
+            "user_id": 2, "permissions": grants, "expected_permissions": initial,
+        })))
+        return response.status, json.loads(response.body), grants
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(submit, {"sales_access": True})
+        b = pool.submit(submit, {"control_manage": True})
+        results = [a.result(timeout=25), b.result(timeout=25)]
+    assert sorted(result[0] for result in results) == [200, 409]
+    winner = next(result[2] for result in results if result[0] == 200)
+    assert next(result[1] for result in results if result[0] == 409) == {"error": "permissions_changed"}
+    assert read(workspace_db, "SELECT permissions FROM users WHERE user_id=2") == [({
+        **winner, "mobile_medbooks_network": True, "mobile_medbooks_network_flagged": False,
+    },)]
+    assert read(workspace_db, "SELECT action,target_id FROM admin_audit") == [("set_permissions", "2")]
+
+
+def test_desktop_permissions_reject_stale_medbooks_and_legacy_scalar_snapshot(workspace_db, monkeypatch):
+    superadmin(monkeypatch, core)
+    before = {"control_access": True, "users_edit": "1", "mobile_medbooks_network": False}
+    after = {**before, "mobile_medbooks_network": True, "mobile_medbooks_network_flagged": True}
+    with workspace_db() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE users SET permissions=%s::jsonb WHERE user_id=2", (json.dumps(after),))
+        cur.execute("UPDATE users SET is_admin=TRUE WHERE user_id=6")
+
+    def save(snapshot, target=2, grants=None):
+        return asyncio.run(core.handle_admin_set_permissions(req({
+            "user_id": target, "permissions": grants if grants is not None else {"sales_access": True},
+            "expected_permissions": snapshot,
+        })))
+
+    for snapshot in (before, {**after, "control_access": 1}, {**after, "users_edit": True}):
+        response = save(snapshot)
+        assert response.status == 409 and json.loads(response.body) == {"error": "permissions_changed"}
+    for bad in (None, [], {"unknown": True}, {"sales_access": {"v": True}}, {"users_edit": "\x00"}):
+        assert save(bad).status == 400
+    for target in (1, 3, 4, 6, 999):
+        assert save({}, target=target).status == 404
+    assert save(after, grants={"mobile_medbooks_network": False}).status == 400
+    assert read(workspace_db, "SELECT permissions FROM users WHERE user_id=2") == [(after,)]
+    assert read(workspace_db, "SELECT * FROM admin_audit") == []
+    assert save(after).status == 200
+    assert read(workspace_db, "SELECT permissions FROM users WHERE user_id=2") == [({
+        "sales_access": True, "mobile_medbooks_network": True, "mobile_medbooks_network_flagged": True,
+    },)]
+    assert len(read(workspace_db, "SELECT * FROM admin_audit")) == 1

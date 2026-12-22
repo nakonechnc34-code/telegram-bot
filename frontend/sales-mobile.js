@@ -295,13 +295,13 @@ function makeSvg(tag,attrs={}){
 }
 function pairedTurnover(data){
   if (!Array.isArray(data.timeline)||!data.has_data||!finite(data.previous_turnover)) return [];
-  let actual=0, previous=0;
+  let actual=0, previous=0, unpaired=false;
   const points=[];
   for(const [index,row] of data.timeline.slice(0,367).entries()){
     if(!row||row.actual!=null&&!finite(row.actual)||row.previous!=null&&!finite(row.previous)) return [];
     actual+=row.actual??0; previous+=row.previous??0;
     // Do not turn a missing bucket into an observed point. Totals must also reconcile.
-    if(!finite(row.actual)||!finite(row.previous))continue;
+    if(!finite(row.actual)||!finite(row.previous)){unpaired=true;continue;}
     const hour=/^(\d{2}):00$/.exec(row.label);
     const label=hour&&Number(hour[1])<=23 ? String(Number(hour[1])+1).padStart(2,"0")+":00" :
       /^\d{4}-\d{2}-\d{2}$/.test(row.label) ? row.label.slice(8)+"."+row.label.slice(5,7) : "";
@@ -310,13 +310,17 @@ function pairedTurnover(data){
     const slot=hour?Number(hour[1]):Math.round((utc(row.label)-utc(data.date_from))/86400000);
     points.push({label,priorLabel,actual,previous,index:Number.isInteger(slot)?slot:index});
   }
-  return points.length>=2&&points.some((p,i)=>i>0&&p.index===points[i-1].index+1)&&matchKopecks(actual,data.turnover)&&matchKopecks(previous,data.previous_turnover)?points:[];
+  if(!matchKopecks(actual,data.turnover)||!matchKopecks(previous,data.previous_turnover)) return [];
+  const connected=points.some((p,i)=>i>0&&p.index===points[i-1].index+1);
+  const single=points.length===1&&!unpaired&&Number.isInteger(data.cutoff_hour)&&
+    points[0].label===String(data.cutoff_hour).padStart(2,"0")+":00";
+  return connected||single?points:[];
 }
 function turnoverPicture(points,index,overview=false){
   const w=330,h=overview?110:172,left=overview?4:57,right=w-9,top=9,bottom=h-22;
   const a=points.flatMap(p=>[p.actual,p.previous]),max=Math.max(0,...a),min=Math.min(0,...a);
   const scale=Math.max(1,max-min),extent=points.at(-1).index-points[0].index||1;
-  const x=p=>left+(right-left)*(p.index-points[0].index)/extent;
+  const x=p=>points.length===1?(left+right)/2:left+(right-left)*(p.index-points[0].index)/extent;
   const y=v=>bottom-(bottom-top)*(v-min)/scale;
   const s=makeSvg("svg",{viewBox:"0 0 "+w+" "+h,"aria-hidden":"true"});
   s.classList.add("turnover-picture");
@@ -337,7 +341,7 @@ function turnoverPicture(points,index,overview=false){
     s.append(makeSvg("line",{x1:x(p),x2:x(p),y1:top,y2:bottom,class:"turnover-grid turnover-cursor"}));
   }
   for(const k of new Set([0,Math.floor(points.length/2),points.length-1])){
-    const a=points[k],text=makeSvg("text",{x:x(a),y:h-5,"text-anchor":k===0?"start":k===points.length-1?"end":"middle"});
+    const a=points[k],text=makeSvg("text",{x:x(a),y:h-5,"text-anchor":points.length===1?"middle":k===0?"start":k===points.length-1?"end":"middle"});
     text.textContent=a.label;s.append(text);
   }
   if(overview){
@@ -362,7 +366,7 @@ function turnoverPicture(points,index,overview=false){
     for(const [i,p] of points.entries())d+=(i&&p.index===points[i-1].index+1?" L":" M")+x(p)+" "+y(p[key]);
     s.append(makeSvg("path",{d:d.trim(),class:"turnover-"+key}));
     const p=points[index];
-    if(!overview||key==="actual")s.append(makeSvg("circle",{cx:x(p),cy:y(p[key]),r:4,class:"turnover-dot-"+key}));
+    if(!overview||key==="actual"||points.length===1)s.append(makeSvg("circle",{cx:x(p),cy:y(p[key]),r:4,class:"turnover-dot-"+key}));
   }
   return s;
 }
@@ -421,9 +425,12 @@ function showOverview(data) {
   if(points.length){
     const graph=el("button",null,"turnover-trigger");
     graph.type="button";graph.setAttribute("aria-label","Открыть график товарооборота");
-    graph.setAttribute("aria-description","Сплошная линия показывает выбранный период, пунктир – период сравнения");
+    graph.setAttribute("aria-description",points.length===1?"Одна сопоставимая часовая точка; линии пока нет":"Сплошная линия показывает выбранный период, пунктир – период сравнения");
     graph.append(turnoverPicture(points,points.length-1,true));
     graph.addEventListener("click",()=>showTurnoverDialog(data,points,d));hero.append(graph);
+    if(points.length===1) hero.append(el("small","Сравнение до "+points[0].label+" МСК · одна часовая точка","muted"));
+  } else if(isLive && data.has_data && Number.isInteger(data.cutoff_hour)) {
+    hero.append(el("small","Почасовой график пока недоступен: не хватает сопоставимых данных.","muted"));
   }
   report.append(hero);
   if (!data.has_data && !isLive) $("status").textContent = "За этот период данных нет.";

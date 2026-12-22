@@ -37,22 +37,26 @@ def _actor(cur, uid, session_key):
     return cur.fetchone()
 
 
+def _private_actor(cur, actor, *, require_superadmin=False):
+    if not candidate(actor) or actor["is_fired"]:
+        return False
+    if actor["is_super_admin"] is True:
+        return True
+    expected = os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NAK85_USER_ID", "")
+    if require_superadmin or expected != str(actor["user_id"]):
+        return False
+    cur.execute("""SELECT user_id FROM users WHERE lower(btrim(login))='nak85'
+                   ORDER BY user_id LIMIT 2 FOR SHARE""")
+    return [r["user_id"] for r in cur.fetchall()] == [actor["user_id"]]
+
+
 def private_iiko_viewer(account, session_key, *, require_superadmin=False):
     """Reuse the active DB session and bind the pilot login to its verified ID."""
     if not candidate(account) or not session_key:
         return False
-    expected = os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NAK85_USER_ID", "")
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
-        actor = _actor(cur, account["user_id"], session_key)
-        if not candidate(actor) or actor["is_fired"]:
-            return False
-        if actor["is_super_admin"] is True:
-            return True
-        if require_superadmin or expected != str(actor["user_id"]):
-            return False
-        cur.execute("""SELECT user_id FROM users WHERE lower(btrim(login))='nak85'
-                       ORDER BY user_id LIMIT 2 FOR SHARE""")
-        return [r["user_id"] for r in cur.fetchall()] == [actor["user_id"]]
+        return _private_actor(cur, _actor(cur, account["user_id"], session_key),
+                              require_superadmin=require_superadmin)
 
 
 def restaurants(account, session_key):
@@ -286,3 +290,81 @@ def service_eligible_ids(point):
                 or point != load_network_point(key, _service_now())):
             return ()
         return tuple(sorted(uid for uid in employees if indexes[uid] is not None))
+
+
+def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapshot, entry=None):
+    """Bounded current-day private projection. IDs/Scope/Result stay internal."""
+    from utils import iiko_roster_sync_store as store
+    from utils.iiko_roster_network import NetworkPoint, load_network_point
+    from utils.iiko_roster_pilot import _MOSCOW
+
+    if (not candidate(account) or not session_key or not ((entry is not None and key is None) or
+            (isinstance(key,str) and 1<=len(key)<=200)) or type(day) is not date or day != _today()
+            or day != now.astimezone(_MOSCOW).date()):
+        return None
+    start=publication_start()
+    if start is None:
+        return None
+    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        # Keep the existing SELECT FOR SHARE session/identity rules. Do not mark
+        # this transaction READ ONLY (PostgreSQL forbids the row locks in that mode).
+        cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        cur.execute("SET LOCAL statement_timeout = '500ms'")
+        cur.execute("SET LOCAL lock_timeout = '100ms'")
+        actor=_actor(cur,account["user_id"],session_key)
+        if not candidate(actor) or actor["is_fired"]:
+            return None
+        choices=None
+        if entry is not None:
+            # One current authorized directory, same transaction/locks as the day.
+            cur.execute(f"""SELECT r.key,r.name FROM restaurants r
+                            WHERE {_ACTIVE} AND (%s OR r.territory_manager_id=%s)
+                            ORDER BY r.sort,r.name,r.key LIMIT 101 FOR SHARE OF r""",
+                        (schedule_role(actor)!=Role.TERRITORY,actor["user_id"]))
+            raw=cur.fetchall()
+            if len(raw)>100:
+                # The original restaurant selector remains available for a larger deployment.
+                return ({"entry_fallback":True},False,None,{},None,None)
+            choices=[{"key":r["key"],"name":r["name"]} for r in raw
+                     if _norm(r["key"]) not in ("","office","офис") and
+                        _norm(r["name"]) not in ("","office","офис")]
+            if not choices:
+                return ({"restaurants":[]},False,None,{},None,None)
+            restaurant=next((r for r in choices if r["key"]==key),choices[0])
+            key=restaurant["key"]
+            point=load_network_point(key,now) if entry and actor["is_super_admin"] is True else None
+        else:
+            restaurant=_read_restaurant(cur,key,schedule_role(actor)!=Role.TERRITORY,actor["user_id"])
+        if restaurant is None:
+            return None
+        viewer=_private_actor(cur,actor)
+        mapped=(viewer and actor["is_super_admin"] is True and type(point) is NetworkPoint
+                and point.date==day and point.restaurant_key==key and point.valid_through is not None)
+        private_ids=tuple(uid for uid,_ in point.employees) if mapped else ()
+        employees=_read_workers(cur,key,private_ids)
+        rows=_read_published_rows(cur,key,max(start,day),day)
+        value=_projection(restaurant["name"],roster_monday(day,"current"),day,rows,
+                          private_ids=private_ids,fact_date=day,allow_no_plan=True,
+                          allow_split=actor["is_super_admin"] is True)
+        scope,people,hit=None,{},None
+        if private_ids:
+            week,indexes=value
+            people={uid:(indexes[uid],employee) for uid,employee in employees.items()}
+            authorized=tuple(sorted(uid for uid,(matches,_) in people.items() if matches is not None))
+            if authorized:
+                scope=store.scope_from_point(point,authorized)
+                if read_snapshot:
+                    # store.read intentionally takes a tuple cursor, but uses the
+                    # same transaction/generation as the locked day projection.
+                    with db.cursor() as snapshot_cur:
+                        hit=store.read(snapshot_cur,scope,now)
+        else:
+            week=value
+        if day!=_today() or not enabled():
+            return None
+        selected=next(item for item in week["days"] if item["date"]==day.isoformat())
+        payload={"restaurant":restaurant["name"],"restaurant_key":key,"today":day.isoformat(),"day":selected}
+        if choices is not None:
+            payload["restaurants"]=choices
+            return payload,viewer,scope,people,hit,point,actor["is_super_admin"] is True and entry
+        return payload,viewer,scope,people,hit

@@ -233,12 +233,24 @@ def register_mobile_content(app, frontend, can_open):
             return _json({"error": "invalid_request"}, 400)
         if type(body) is not dict:
             return _json({"error": "invalid_request"}, 400)
+        if "open_today" in body:
+            preferred=body.get("restaurant")
+            if (set(body) not in ({"open_today"},{"open_today","restaurant"}) or body["open_today"] is not True
+                    or ("restaurant" in body and (type(preferred) is not str or not 1<=len(preferred)<=200
+                                                    or any(ord(char)<32 for char in preferred)))):
+                return _json({"error":"invalid_request"},400)
+            from routes.schedule_iiko_network import cached_day_only, CachedDayUnavailable
+            try:
+                entry=await cached_day_only(user,key,preferred,entry=True)
+            except CachedDayUnavailable:
+                return _json({"error":"temporarily_unavailable"},503)
+            return _json(entry) if entry is not None else _json({"error":"forbidden"},403)
         if not body:
             rows = await _run(schedule_roster.restaurants, user, key)
             if rows is None:
                 return _json({"error": "forbidden"}, 403)
             return _json({"restaurants": rows})
-        if (set(body) not in ({"restaurant", "week"}, {"restaurant", "week", "attendance_date"}, {"restaurant", "week", "plan_only"})
+        if (set(body) not in ({"restaurant", "week"}, {"restaurant", "week", "attendance_date"}, {"restaurant", "week", "plan_only"}, {"restaurant", "week", "snapshot_only"}, {"restaurant", "week", "refresh_snapshot"}, {"restaurant", "week", "snapshot_day_only"})
                 or type(body["restaurant"]) is not str
                 or not 1 <= len(body["restaurant"]) <= 200 or any(ord(char) < 32 or ord(char) == 127 for char in body["restaurant"])
                 or body["week"] not in ("previous", "current", "next")):
@@ -246,6 +258,19 @@ def register_mobile_content(app, frontend, can_open):
         plan_only = "plan_only" in body
         if plan_only and (body["plan_only"] is not True or body["week"] != "current"):
             return _json({"error":"invalid_request"}, 400)
+        snapshot_only = "snapshot_only" in body
+        allow_stale = "refresh_snapshot" in body
+        if (snapshot_only or allow_stale) and (body["week"] != "current" or body.get("snapshot_only", body.get("refresh_snapshot")) is not True):
+            return _json({"error":"invalid_request"}, 400)
+        if "snapshot_day_only" in body:
+            if body["week"] != "current" or body["snapshot_day_only"] is not True:
+                return _json({"error":"invalid_request"},400)
+            from routes.schedule_iiko_network import cached_day_only, CachedDayUnavailable
+            try:
+                result = await cached_day_only(user,key,body["restaurant"])
+            except CachedDayUnavailable:
+                return _json({"error":"temporarily_unavailable"},503)
+            return _json(result) if result is not None else _json({"error":"forbidden"},403)
         previous = body["week"] == "previous"
         if previous and (os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") != "1"
                          or not await _run(schedule_roster.private_iiko_viewer, user, key)):
@@ -263,7 +288,9 @@ def register_mobile_content(app, frontend, can_open):
             from routes.schedule_iiko_pilot import annotate_current_week
 
             week = await annotate_current_week(user, key, body["restaurant"], week,
-                                               attendance_date=fact_date, which=body["week"])
+                                               attendance_date=fact_date, which=body["week"],
+                                               **({"snapshot_only":True} if snapshot_only else {}),
+                                               **({"allow_stale":True} if allow_stale else {}))
         if week is None:
             return _json({"error": "forbidden"}, 403)
         if plan_only:

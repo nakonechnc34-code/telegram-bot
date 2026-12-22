@@ -255,6 +255,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
                     connected["ios_news_push"] = {"public_key": key}
             if primary and session_key and "staff" in connected and schedule_roster.candidate(user):
                 connected["team_schedule"] = schedule_roster.API_PATH
+                connected["team_schedule_today"] = True
         if primary and (mobile or "schedule" not in connected) and await mobile_week.advertised(
                 user, session_key, legacy_possible=mobile and "staff" in connected):
             connected["personal_week"] = ("/api/portal/mobile/personal-week" if mobile

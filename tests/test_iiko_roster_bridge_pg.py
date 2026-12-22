@@ -119,16 +119,22 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
             app = web.Application()
             register_mobile_content(app, Path("frontend"), lambda user, module: staff_module_allowed(user))
             async with TestClient(TestServer(app)) as client:
-                async def api(uid_, expected=200, *, restaurant="alpha", week="current", date_field=None, full=False, plan_only=None):
+                async def api(uid_, expected=200, *, restaurant="alpha", week="current", date_field=None, full=False, plan_only=None, snapshot_only=None, refresh_snapshot=None, snapshot_day_only=None, raw=None):
                     headers = {"Host":portal_session.PORTAL_HOST,"Origin":portal_session.PORTAL_ORIGIN}
                     if uid_:
                         headers["Cookie"] = f"{portal_session.PORTAL_COOKIE_NAME}={cookies[uid_]}"
                     payload = {"restaurant":restaurant,"week":week}
                     if plan_only is not None:
                         payload["plan_only"] = plan_only
+                    if snapshot_only is not None:
+                        payload["snapshot_only"] = snapshot_only
+                    if refresh_snapshot is not None:
+                        payload["refresh_snapshot"] = refresh_snapshot
+                    if snapshot_day_only is not None:
+                        payload["snapshot_day_only"] = snapshot_day_only
                     if date_field is not None:
                         payload["attendance_date"] = date_field
-                    async with client.post(schedule_roster.API_PATH, json=payload,
+                    async with client.post(schedule_roster.API_PATH, json=(raw if raw is not None else payload),
                                            headers=headers) as res:
                         assert res.status == expected, await res.text()
                         assert res.headers["Cache-Control"] == "no-store"
@@ -496,6 +502,174 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 await check_shared("stale")
                 await check_shared("miss",missing=True)
                 await check_shared("miss",mode="off")
+                # Explicit snapshot-only reads may expose retained positive observations,
+                # never touch the upstream budget, and re-check current authorization.
+                with monkeypatch.context() as m:
+                    m.setenv("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED","1")
+                    sample=store.Fact(5,next_monday-timedelta(minutes=9))
+                    candidate=[store.Result("stale",next_monday-timedelta(minutes=6),(sample,))]
+                    operations=[]
+                    async def cache_read(fn,*args,**kwargs):
+                        assert fn is store.read
+                        operations.append(fn)
+                        return candidate[0]
+                    upstream=[]
+                    async def wait(*args,**kwargs):
+                        upstream.append(1)
+                        return schedule_iiko_network._Waiting(20)
+                    m.setattr(schedule_iiko_network,"_optional",cache_read)
+                    m.setattr(schedule_iiko_network,"_snapshot",wait)
+                    result=await api(9,snapshot_only=True,full=True)
+                    assert result["attendance_refresh_available"] is True
+                    old=result["days"][0]["attendance"]
+                    assert old["state"]=="stale" and len(old["actual_only"])==1
+                    assert not upstream and operations==[store.read]
+                    assert "attendance" not in await api(3,snapshot_only=True)
+                    assert len(operations)==1
+                    result=await api(9,refresh_snapshot=True,full=True)
+                    assert result["days"][0]["attendance"]["state"]=="stale"
+                    assert result["days"][0]["attendance"]["retry_after_seconds"]==20
+                    assert upstream==[1]
+                    candidate[0]=store.Result("ready",next_monday,(sample,))
+                    result=await api(9,snapshot_only=True,full=True)
+                    assert result["days"][0]["attendance"]["state"]=="ready" and upstream==[1]
+                    candidate[0]=store.Result("stale",next_monday-timedelta(minutes=16),(sample,))
+                    assert "attendance" not in await api(9,snapshot_only=True)
+                    candidate[0]=store.Result("stale",next_monday-timedelta(minutes=6),())
+                    assert "attendance" not in await api(9,snapshot_only=True)
+                    await api(9,400,snapshot_only=False)
+                    await api(9,400,week="previous",snapshot_only=True)
+                    await api(9,400,snapshot_only=True,date_field="2026-12-27")
+                    await api(9,400,snapshot_only=True,refresh_snapshot=True)
+                # Fast current-day DTO: one scoped transaction on cache miss, two
+                # on cache hit. Neither provider nor full-week projection is used.
+                from contextlib import contextmanager
+                with monkeypatch.context() as m:
+                    m.setenv("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED","1")
+                    from psycopg2 import OperationalError
+                    orig_get=schedule_roster.get_conn
+                    transactions,reads,sql_calls=[],[],[]
+                    class Meter:
+                        def __init__(self,db): self.db=db
+                        @contextmanager
+                        def cursor(self,*args,**kwargs):
+                            with self.db.cursor(*args,**kwargs) as cur:
+                                class Tap:
+                                    def __getattr__(self,key):
+                                        return getattr(cur,key)
+                                    def execute(self,stmt,*args):
+                                        sql_calls.append(str(stmt).strip().split()[0].upper())
+                                        return cur.execute(stmt,*args)
+                                yield Tap()
+                    @contextmanager
+                    def counted():
+                        transactions.append(1)
+                        with orig_get() as c:
+                            yield Meter(c)
+                    m.setattr(schedule_roster,"get_conn",counted)
+                    sample=store.Fact(5,next_monday-timedelta(minutes=9))
+                    cached=[store.Result("ready",next_monday,(sample,))]
+                    def read_one(cur,scope,clock):
+                        assert scope.allowed_ids==(5,6)
+                        cur.execute("SHOW transaction_isolation")
+                        assert cur.fetchone()==("repeatable read",)
+                        reads.append(scope)
+                        return cached[0]
+                    m.setattr(store,"read",read_one)
+                    async def no_external(*args,**kw):
+                        raise AssertionError("cache-only path cannot claim or contact iiko")
+                    m.setattr(schedule_iiko_network,"_snapshot",no_external)
+                    m.setattr(schedule_iiko_network,"_optional",no_external)
+                    m.setattr(schedule_roster,"week",lambda *a,**kw: (_ for _ in ()).throw(AssertionError("full week")))
+                    response=await api(9,snapshot_day_only=True,full=True)
+                    assert "days" not in response and response["restaurant_key"]=="alpha"
+                    assert response["day"]["attendance"]["state"]=="ready"
+                    assert len(transactions)==2 and len(reads)==2
+                    transactions.clear(); reads.clear(); sql_calls.clear()
+                    entry=await api(9,raw={"open_today":True},full=True)
+                    assert entry["restaurants"]==[{"key":"alpha","name":"Альфа"},{"key":"beta","name":"Бета"}]
+                    assert entry["restaurant_key"]=="alpha" and entry["day"]["attendance"]["state"]=="ready"
+                    assert "days" not in entry and len(transactions)==2 and len(reads)==2
+                    # Exact SQL calls in both authorized passes; synthetic store.read
+                    # executes SHOW rather than the single production generation SELECT.
+                    assert len(sql_calls)==16 and sql_calls.count("SET")==6 and sql_calls.count("SHOW")==2
+                    transactions.clear(); reads.clear(); sql_calls.clear()
+                    # A TU cannot widen their directory by supplying a different preferred key.
+                    restricted=await api(2,raw={"open_today":True,"restaurant":"alpha"},full=True)
+                    assert restricted["restaurants"]==[{"key":"beta","name":"Бета"}]
+                    assert restricted["restaurant_key"]=="beta" and "attendance" not in restricted["day"]
+                    assert len(transactions)==1 and not reads
+                    await api(7,401,raw={"open_today":True})
+                    await api(9,400,raw={"open_today":False})
+                    await api(9,400,raw={"open_today":True,"week":"previous"})
+                    await api(9,400,raw={"open_today":True,"restaurant":None})
+                    transactions.clear(); reads.clear()
+                    cached[0]=store.Result("stale",next_monday-timedelta(minutes=6),(sample,))
+                    assert (await api(9,snapshot_day_only=True,full=True))["day"]["attendance"]["state"]=="stale"
+                    assert len(transactions)==2 and len(reads)==2
+                    transactions.clear(); reads.clear()
+                    cached[0]=store.UNAVAILABLE
+                    response=await api(9,snapshot_day_only=True,full=True)
+                    assert "attendance" not in response["day"] and response["attendance_refresh_available"] is True
+                    assert len(transactions)==1 and len(reads)==1
+                    transactions.clear(); reads.clear()
+                    response=await api(3,snapshot_day_only=True,full=True)
+                    assert "attendance" not in response["day"] and "attendance_refresh_available" not in response
+                    assert len(transactions)==1 and not reads
+                    # A superseding generation in the final pass replaces the
+                    # first result (including a fresh verified-empty generation).
+                    cached[0]=store.Result("ready",next_monday,(sample,))
+                    generation_reads=[]
+                    def superseded(cur,scope,clock):
+                        generation_reads.append(1)
+                        return cached[0] if len(generation_reads)==1 else store.Result("empty",next_monday,())
+                    m.setattr(store,"read",superseded)
+                    response=await api(9,snapshot_day_only=True,full=True)
+                    assert response["day"]["attendance"]["state"]=="empty" and len(generation_reads)==2
+                    m.setattr(store,"read",read_one)
+                    # Concurrent publication between the two transactions:
+                    # no old index mapping may be exposed against a new plan.
+                    actual_view=schedule_roster.snapshot_day_view
+                    changed_calls=[]
+                    def changed(*args,read_snapshot,**kwargs):
+                        result=actual_view(*args,read_snapshot=read_snapshot,**kwargs)
+                        changed_calls.append(1)
+                        if len(changed_calls)==1:
+                            with conn,conn.cursor() as cur:
+                                cur.execute("""INSERT INTO schedule_day_publications VALUES
+                                   ('alpha','2026-12-28',987,'[{"employee_id":5,"role_id":42,"start":500,"end":600}]')""")
+                        return result
+                    try:
+                        m.setattr(schedule_roster,"snapshot_day_view",changed)
+                        response=await api(9,snapshot_day_only=True,full=True)
+                        assert "attendance" not in response["day"] and len(response["day"]["shifts"])==1
+                    finally:
+                        with conn,conn.cursor() as cur:
+                            cur.execute("DELETE FROM schedule_day_publications WHERE restaurant_key='alpha' AND work_date='2026-12-28' AND revision=987")
+                    revoked_calls=[]
+                    def revoked(*args,read_snapshot,**kwargs):
+                        result=actual_view(*args,read_snapshot=read_snapshot,**kwargs)
+                        revoked_calls.append(1)
+                        if len(revoked_calls)==1:
+                            with conn,conn.cursor() as cur:
+                                cur.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=9")
+                        return result
+                    try:
+                        m.setattr(schedule_roster,"snapshot_day_view",revoked)
+                        await api(9,403,snapshot_day_only=True)
+                        with conn,conn.cursor() as cur:
+                            cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=9")
+                        revoked_calls.clear()
+                        await api(9,403,raw={"open_today":True})
+                    finally:
+                        with conn,conn.cursor() as cur:
+                            cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=9")
+                    m.setattr(schedule_roster,"snapshot_day_view",actual_view)
+                    def failed(*args,**kwargs):
+                        raise OperationalError("synthetic snapshot database failure")
+                    m.setattr(store,"read",failed)
+                    await api(9,503,snapshot_day_only=True)
+                    await api(9,400,week="previous",snapshot_day_only=True)
                 point=schedule_iiko_network.load_network_point("alpha",next_monday)
                 first_scope=store.scope_from_point(point,(5,6))
                 assert first_scope!=store.scope_from_point(point,(5,))
@@ -720,3 +894,33 @@ def test_snapshot_source_counts_survive_exact_generation_and_old_schema(connecti
     with b,b.cursor() as cur:
         assert store.publish(cur,scope,t5,o5,o5,ends,(fact,),complete=True,source_counts=(4,2))
     assert read(a,scope,o5).source_counts==(4,2)
+
+
+def test_fifteen_points_retained_observations_without_fresh_coverage_claim(connections):
+    a,b=connections
+    # Production writes reject future observations against PostgreSQL clock.
+    # Use the disposable server clock and leave midnight rollover to its own test.
+    _, now=issue(a)
+    local=now.astimezone(ZoneInfo("Europe/Moscow"))
+    if local.hour==0 and local.minute<10:
+        pytest.skip("15-point same-observation-day rotation crosses midnight")
+    day=local.date()
+    scopes=[]
+    for i in range(15):
+        scope=store.Scope(f"point-{i}",day,f"{i:064x}",(5,6))
+        ticket,_=issue(a)
+        observed=now-timedelta(seconds=i*35)
+        facts=() if i==14 else (store.Fact(5,observed-timedelta(minutes=1)),)
+        with a,a.cursor() as cur:
+            assert store.publish(cur,scope,ticket,observed,observed,now+timedelta(hours=1),facts,
+                                 complete=True,verified_empty=not facts)
+        scopes.append(scope)
+    results=[read(b,scope,now) for scope in scopes]
+    assert [r.state for r in results]==["ready"]*9+["stale"]*5+["unavailable"]
+    assert all(r.facts for r in results[:14]) and not results[14].facts
+    assert all(read(b,scope,now+timedelta(minutes=16)).state=="unavailable" for scope in scopes)
+    ticket,_=issue(a)
+    with a,a.cursor() as cur:
+        assert store.publish(cur,scopes[13],ticket,now,now,now+timedelta(hours=1),
+                             (store.Fact(5,now-timedelta(minutes=1)),),complete=True)
+    assert read(b,scopes[13],now).state=="ready"

@@ -5,9 +5,9 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
 from aiohttp import web
-from aiohttp.test_utils import make_mocked_request
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
-from app import error_middleware
+from app import error_middleware, gzip_middleware
 from middleware.logging_middleware import request_logging_middleware
 
 
@@ -87,3 +87,122 @@ class HttpLogPrivacy(IsolatedAsyncioTestCase):
             response = await error_middleware(request, with_access)
         self.assertEqual(json.loads(response.text)["detail"], "SYNTHETIC_EXCEPTION_DATA")
         self.assertIn("SYNTHETIC_EXCEPTION_DATA", "\n".join(records.output))
+
+
+    async def test_real_http_round_trip_preserves_responses_and_redacts_values(self):
+        async def handler(request):
+            request["user"] = {"user_id": 321654987 if request.query.get("u") != "other" else 987654321}
+            if request.method == "POST":
+                raw = await request.text()
+                raise type("SYNTHETIC_EXCEPTION_CLASS", (ValueError,), {})(raw)
+            return web.Response(text="response-body", headers={"X-Fixture": "kept"})
+
+        async def blocked(request):
+            raise web.HTTPForbidden(text="blocked-response", headers={"X-Fixture": "kept"})
+
+        async def redirect(request):
+            raise web.HTTPFound(location="/audit/fixture")
+
+        app = web.Application(middlewares=[error_middleware, request_logging_middleware])
+        app.router.add_get("/audit/{employee_id}", handler)
+        app.router.add_post("/audit/{employee_id}", handler)
+        app.router.add_get("/blocked/{employee_id}", blocked)
+        app.router.add_get("/redirect", redirect)
+        headers = {"Authorization": "Bearer SYNTHETIC_BEARER", "Cookie": "session=SYNTHETIC_COOKIE",
+                   "X-Request-ID": "SYNTHETIC_CALLER_ID"}
+        with patch("config.APP_ENV", "production"), self.assertLogs("middleware.logging_middleware", level="INFO") as records:
+            async with TestClient(TestServer(app, access_log=None)) as client:
+                async with client.get("/audit/SYNTHETIC_PATH?q=SYNTHETIC_QUERY", headers=headers) as res:
+                    self.assertEqual((res.status, await res.text(), res.headers["X-Fixture"]),
+                                     (200, "response-body", "kept"))
+                async with client.get("/audit/SYNTHETIC_PATH?u=other", headers=headers) as res:
+                    self.assertEqual(res.status, 200)
+                async with client.post("/audit/SYNTHETIC_PATH", headers=headers, data="SYNTHETIC_BODY") as res:
+                    self.assertEqual(res.status, 500)
+                    self.assertEqual(await res.json(), {"error":"internal","detail":"Internal Server Error"})
+                async with client.get("/blocked/SYNTHETIC_PATH", headers=headers) as res:
+                    self.assertEqual((res.status, await res.text(), res.headers["X-Fixture"]),
+                                     (403, "blocked-response", "kept"))
+                async with client.get("/redirect", allow_redirects=False) as res:
+                    self.assertEqual((res.status, res.headers["Location"]), (302, "/audit/fixture"))
+                async with client.get("/SYNTHETIC_UNMATCHED?x=SYNTHETIC_QUERY") as res:
+                    self.assertEqual(res.status, 404)
+                async with client.put("/audit/SYNTHETIC_PATH") as res:
+                    self.assertEqual(res.status, 405)
+        messages = "\n".join(records.output)
+        for forbidden in ("SYNTHETIC_", "321654987", "987654321", "127.0.0.1", "Traceback"):
+            self.assertNotIn(forbidden, messages)
+        access = [line for line in records.output if "http_request " in line]
+        self.assertEqual(len(access), 7)
+        self.assertEqual([int(re.search(r"status=(\d+)", line)[1]) for line in access], [200,200,500,403,302,404,405])
+        self.assertEqual(len({re.search(r" id=([a-f0-9]{32}) ", line)[1] for line in access}), 7)
+        peer_refs = {re.search(r"peer_ref=([a-f0-9]{24})", line)[1] for line in access}
+        self.assertEqual(len(peer_refs), 1)
+        user_refs = [re.search(r"user_ref=([a-f0-9]{24}|-)", line)[1] for line in access]
+        self.assertEqual(user_refs[0], user_refs[2])
+        self.assertNotEqual(user_refs[0], user_refs[1])
+        self.assertEqual(user_refs[3:], ["-"]*4)
+        self.assertIn("route=/audit/{employee_id}", messages)
+        self.assertIn("route=<unmatched>", messages)
+
+    async def test_fixed_error_categories_and_static_skip(self):
+        async def fail_as(request):
+            cls = {"timeout": TimeoutError, "connection": ConnectionError, "os": OSError,
+                   "internal": type("SYNTHETIC_CLASS", (RuntimeError,), {})}[request.match_info["kind"]]
+            raise cls("SYNTHETIC_RAW_EXCEPTION")
+        app = web.Application(middlewares=[error_middleware, request_logging_middleware])
+        app.router.add_get("/failure/{kind}", fail_as)
+        app.router.add_get("/static/{name}", ok_fixture)
+        app.router.add_get("/favicon.ico", ok_fixture)
+        app.router.add_get("/.well-known/assetlinks.json", ok_fixture)
+        with patch("config.APP_ENV", "production"):
+            async with TestClient(TestServer(app, access_log=None)) as client:
+                with self.assertLogs("middleware.logging_middleware", level="INFO") as records:
+                    for kind in ("timeout","connection","os","internal"):
+                        async with client.get("/failure/" + kind) as res:
+                            self.assertEqual(res.status, 500)
+                error_lines = [line for line in records.output if "http_error " in line]
+                self.assertEqual([re.search(r"kind=(\w+)", line)[1] for line in error_lines],
+                                 ["timeout","connection","os","internal"])
+                self.assertNotIn("SYNTHETIC", "\n".join(records.output))
+                with self.assertNoLogs("middleware.logging_middleware", level="INFO"):
+                    for path in ("/static/SYNTHETIC_FILE", "/favicon.ico", "/.well-known/assetlinks.json"):
+                        async with client.get(path) as res:
+                            self.assertEqual((res.status, await res.text()), (200, "ok"))
+
+
+    async def test_gzip_failure_preserves_fallback_response_and_only_safe_production_warning(self):
+        body = "fixture-fallback-body-" * 100
+        async def handler(request):
+            return web.Response(text=body, content_type="text/plain", headers={"X-Fixture": "kept"})
+
+        app = web.Application(middlewares=[error_middleware, request_logging_middleware, gzip_middleware])
+        app.router.add_get("/compression/{employee_id}", handler)
+        headers = {"Accept-Encoding":"gzip", "X-Request-ID":"SYNTHETIC_GZIP_CALLER"}
+        async with TestClient(TestServer(app, access_log=None)) as client:
+            # Positive control: normal successful compression still works.
+            with patch("config.APP_ENV", "production"):
+                async with client.get("/compression/fixture", headers=headers) as res:
+                    self.assertEqual((res.status, await res.text(), res.headers["X-Fixture"]), (200, body, "kept"))
+                    self.assertEqual(res.headers["Content-Encoding"], "gzip")
+                    self.assertEqual(res.headers["Vary"], "Accept-Encoding")
+            with patch("app.gzip.compress", side_effect=ValueError("SYNTHETIC_GZIP_RAW")):
+                for environment in ("production","development"):
+                    with patch("config.APP_ENV", environment), self.assertLogs(level="INFO") as records:
+                        async with client.get("/compression/SYNTHETIC_GZIP_PATH", headers=headers) as res:
+                            self.assertEqual((res.status, await res.text(), res.headers["X-Fixture"]),
+                                             (200, body, "kept"))
+                            self.assertIsNone(res.headers.get("Content-Encoding"))
+                            self.assertIsNone(res.headers.get("Vary"))
+                            self.assertEqual(int(res.headers["Content-Length"]), len(body.encode("utf-8")))
+                    messages = "\n".join(records.output)
+                    if environment == "production":
+                        self.assertIn("http_compression_error ", messages)
+                        self.assertIn("route=/compression/{employee_id} kind=internal", messages)
+                        self.assertIn("status=200", messages)
+                        self.assertNotIn("SYNTHETIC_", messages)
+                        ids = re.findall(r" id=([a-f0-9]{32}) ", messages)
+                        self.assertEqual(len(ids), 2)
+                        self.assertEqual(ids[0], ids[1])
+                    else:
+                        self.assertIn("Gzip compression failed: SYNTHETIC_GZIP_RAW", messages)

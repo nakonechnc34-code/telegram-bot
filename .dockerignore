@@ -14,3 +14,7 @@ node_modules/
 logs/
 data/
 uploads/
+
+# Test suites and Android build sources run from the checkout, not the web image.
+/tests/
+/android-native/

@@ -43,14 +43,23 @@ def _ref(kind, value):
     return hmac.digest(_LOG_KEY, (kind + ":" + str(value)).encode("utf-8"), hashlib.sha256).hex()[:24]
 
 
-def log_production_failure(request, exc):
+def _error_kind(exc):
     # Fixed categories: exception messages, chained tracebacks and arbitrary
     # exception class names can contain confidential request or database data.
-    kind = ("timeout" if isinstance(exc, TimeoutError) else
+    return ("timeout" if isinstance(exc, TimeoutError) else
             "connection" if isinstance(exc, ConnectionError) else
             "os" if isinstance(exc, OSError) else "internal")
+
+
+def log_production_failure(request, exc):
     logger.error("http_error id=%s method=%s route=%s kind=%s status=500",
-                 _request_id(request), _method(request), _route(request), kind)
+                 _request_id(request), _method(request), _route(request), _error_kind(exc))
+
+
+def log_production_compression_failure(request, exc):
+    # Compression failure preserves the original response; do not log a fake 500.
+    logger.warning("http_compression_error id=%s method=%s route=%s kind=%s",
+                   _request_id(request), _method(request), _route(request), _error_kind(exc))
 
 
 @web.middleware

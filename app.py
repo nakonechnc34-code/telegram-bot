@@ -317,7 +317,10 @@ async def gzip_middleware(request, handler):
                     del response.headers["Content-Length"]
                 response.headers["Vary"] = "Accept-Encoding"
         except Exception as e:
-            logging.warning(f"Gzip compression failed: {e}")
+            if config.APP_ENV == "production":
+                log_production_compression_failure(request, e)
+            else:
+                logging.warning(f"Gzip compression failed: {e}")
     return response
 
 
@@ -373,7 +376,9 @@ async def security_headers_middleware(request, handler):
     return response
 
 
-from middleware.logging_middleware import log_production_failure, request_logging_middleware
+from middleware.logging_middleware import (
+    log_production_compression_failure, log_production_failure, request_logging_middleware,
+)
 from middleware.rate_limit import api_rate_middleware
 
 # ============= STATIC FILE SERVING =============

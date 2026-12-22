@@ -117,7 +117,8 @@ async function teamRosterFixture(page, allowed = true, attendance = null, longRo
       if(day) day.attendance=await history(body);
     }
     return r.fulfill({json:{restaurant:body.restaurant==='alpha'?'Метрополис':'Город Лефортово',
-      today,days,...(history&&body.week!=='next'&&!body.attendance_date?{history_available:true}:{})}});
+      today,days,...(history&&body.week!=='next'&&!body.attendance_date?{history_available:true}:{}),
+      ...(body.plan_only && attendance ? {attendance_available:true} : {})}});
   });
   return calls;
 }
@@ -184,7 +185,7 @@ for(const width of [320,390])test('team roster displays only the selected day at
   await page.keyboard.press('Home');
   await expect(day.first()).toBeFocused();
   await expect(card.locator('li')).toHaveCount(4);
-  expect(calls.filter(call=>!call.attendance_date)).toEqual([{}, {restaurant:'alpha',week:'current'}]);
+  expect(calls.filter(call=>!call.attendance_date)).toEqual([{}, {restaurant:'alpha',week:'current',plan_only:true}]);
 
   await day.nth(4).click();
   await restaurant.selectOption('beta');
@@ -201,9 +202,9 @@ for(const width of [320,390])test('team roster displays only the selected day at
   await prev.click();
   await expect(day.nth(4)).toHaveAttribute('aria-pressed','true');
   expect(calls.filter(call=>!call.attendance_date).slice(2)).toEqual([
-    {restaurant:'beta',week:'current'},
+    {restaurant:'beta',week:'current',plan_only:true},
     {restaurant:'beta',week:'next'},
-    {restaurant:'beta',week:'current'},
+    {restaurant:'beta',week:'current',plan_only:true},
   ]);
   await back.click();
   await expect(dialog).toHaveCount(0);
@@ -1120,6 +1121,7 @@ for (const scenario of ['retry', 'bounded']) {
     if (scenario === 'retry') {
       await expect(ledgerFactTime(dialog,'Приход: 09:02')).toBeVisible();
       expect(calls.filter(x=>x.restaurant)).toEqual([
+        {restaurant:'alpha',week:'current',plan_only:true},
         {restaurant:'alpha',week:'current'}, {restaurant:'alpha',week:'current'},
       ]);
     } else {
@@ -1262,3 +1264,51 @@ for(const [width,medbooks,teamSchedule,role] of [[390,true,true,'territory_manag
     }
   });
 }
+
+
+// A slow upstream attendance response must never hold the published plan.
+for (const deniedStatus of [403, 401]) test('Team roster: paint plan before iiko; ignore switched response; revoke '+deniedStatus, async ({page}) => {
+  const endpoint = '/api/portal/employee/mobile/team-schedule';
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  const today = '2026-12-25';
+  const start = new Date(today+'T12:00:00Z');
+  start.setUTCDate(start.getUTCDate()-(start.getUTCDay()+6)%7);
+  const dates = Array.from({length:7},(_,i)=>new Date(start.getTime()+i*86400000).toISOString().slice(0,10));
+  const plan = key => ({restaurant:key==='a'?'Ресторан А':'Ресторан Б',today,history_available:true,attendance_available:true,days:dates.map(date=>({date,shifts:[{employee:key==='a'?'Сотрудник А':'Сотрудник Б',position:'Повар',start:600,end:1200}]}))});
+  let releaseA, releaseB, aRequests=0, bRequests=0, aCompleted=false;
+  const gateA=new Promise(resolve=>releaseA=resolve), gateB=new Promise(resolve=>releaseB=resolve);
+  await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.resolve(__dirname,'../../frontend/portal-mobile.html')}));
+  await page.route('**/api/portal/mobile/workspace',r=>r.fulfill({json:{workdesk_role:'manager',connected_modules:{staff:'/employer',team_schedule:endpoint}}}));
+  await page.route('**/api/portal/employee/**',r=>r.fulfill({json:{}}));
+  await page.route('**'+endpoint,async r=>{
+    const q=r.request().postDataJSON();
+    if (!q.restaurant) return r.fulfill({json:{restaurants:[{key:'a',name:'Ресторан А'},{key:'b',name:'Ресторан Б'}]}});
+    if(q.plan_only===true) return r.fulfill({json:plan(q.restaurant)});
+    if(q.restaurant==='a') {
+      ++aRequests; await gateA;
+      const p=plan('a'); p.days.find(d=>d.date===today).attendance={version:1,date:today,restaurant_key:'a',state:'ready',as_of:'2026-12-25T09:00:00Z',mapped_only:true,planned:[{shift_index:0,arrived_minute:0}],outside:[]};
+      await r.fulfill({json:p}); aCompleted=true; return;
+    }
+    ++bRequests; await gateB;
+    return r.fulfill({status:deniedStatus,json:{}});
+  });
+  try {
+    await page.goto('/mobile');
+    await page.getByRole('button',{name:'Расписание команды'}).click();
+    const panel=page.getByRole('dialog');
+    await expect(panel.getByText('Сотрудник А')).toBeVisible();
+    await expect(panel.getByText('Загружаем явки…')).toBeVisible();
+    await expect.poll(()=>aRequests).toBe(1);
+    await expect(panel.getByText('подтверждено')).toHaveCount(0);
+    await panel.locator('#team-roster-restaurant').selectOption('b');
+    await expect(panel.getByText('Сотрудник Б')).toBeVisible();
+    await expect.poll(()=>bRequests).toBe(1);
+    releaseA(); await expect.poll(()=>aCompleted).toBe(true);
+    await expect(panel.getByText('Сотрудник А')).toHaveCount(0);
+    await expect(panel.getByText('подтверждено')).toHaveCount(0);
+    releaseB();
+    if(deniedStatus===403) await expect(panel.getByText('Расписание команды недоступно.')).toBeVisible();
+    else await expect(panel).toHaveCount(0);
+    await expect(page.getByText('Сотрудник Б')).toHaveCount(0);
+  } finally { releaseA(); releaseB(); }
+});

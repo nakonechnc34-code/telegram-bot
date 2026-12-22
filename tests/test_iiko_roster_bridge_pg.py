@@ -441,9 +441,11 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 monkeypatch.setattr(schedule_iiko_network, "_last_app_attempt", None)
                 held = await api(9, plan_only=True, full=True)
                 assert held["history_available"] is True
+                assert held["attendance_available"] is True
                 assert all("attendance" not in entry for entry in held["days"])
                 ordinary_hold = await api(3, plan_only=True, full=True)
                 assert "history_available" not in ordinary_hold
+                assert "attendance_available" not in ordinary_hold
                 await api(9, 400, plan_only=False)
                 await api(9, 400, week="previous", plan_only=True)
                 await api(9, 400, plan_only=True, date_field="2026-12-28")

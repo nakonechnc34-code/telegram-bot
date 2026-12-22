@@ -70,7 +70,7 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await supplier.getByRole('button',{name:'Открыть заказы'}).click();
   await expect(supplier.getByText('На эту дату утверждённых заказов пока нет.')).toBeVisible();
 
-  for(const [name,restaurant,qty,width] of [['ord02','Тест Сокол','2,5',390],['ord03','Тест Арбат','3',320]]){
+  for(const [name,restaurant,qty,width] of [['ord02','Тест Сокол','2,5',390],['ord03','Тест Арбат','10',320]]){
     const phone=await browser.newPage({viewport:{width,height:800},isMobile:true,hasTouch:true});
     phone.on('dialog',d=>d.accept());
     await login(phone,name);
@@ -129,7 +129,7 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await expect(page.locator('.tu-order-loading')).toHaveAttribute('aria-busy','true');
   await expect(page.locator('.tu-order-skeleton')).toHaveCSS('opacity','1');
   resumeSummary();
-  await expect(page.locator('.tu-qty-total').last()).toHaveText('5,5');
+  await expect(page.locator('.tu-qty-total').last()).toHaveText('12,5');
   const restaurants=page.getByRole('complementary',{name:'Рестораны бланка'});
   await expect(restaurants.getByRole('button',{name:/Тест Выхино · Нет ответа/})).toBeVisible();
   await expect(restaurants.getByRole('button',{name:/Чужой ресторан/})).toHaveCount(0);
@@ -147,6 +147,7 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   const point=page.locator('.tu-branch-total strong');
   const rowSum=page.locator('.tu-branch-amount').last();
   await expect(branch).toHaveText('Тест Арбат');
+  await expect(amount).toHaveValue('10');
   const motion=await page.evaluate(()=>{
     const scope=document.querySelector('.tu-branch-layout');
     // Both actions in the same frame: the final click wins, without a timer or disabled control.
@@ -166,25 +167,25 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   expect(isPulsing).toBe(true);
   await expect(amount).toBeFocused();
   const before=await amount.boundingBox();
-  await amount.fill('4');
+  await amount.fill('5');
   expect(await amount.boundingBox()).toEqual(before);
   await expect(amount).toBeFocused();
   await expect(point).toHaveText('Нет цены');
   await restaurants.getByRole('button',{name:/Тест Сокол · Ответил/}).click();
   await expect(page.getByLabel('Рис жасмин — Тест Сокол',{exact:true})).toHaveValue('2.5');
   await arbat.click();
-  await expect(amount).toHaveValue('4');
+  await expect(amount).toHaveValue('5');
   await restaurants.getByRole('button',{name:/Тест Сокол · Ответил/}).click();
   const second=page.getByLabel('Рис жасмин — Тест Сокол',{exact:true});
   await second.fill('7');
   const save=page.getByRole('button',{name:'Проверить правки',exact:true});
   await save.click();
   const desktopReview=page.getByRole('dialog',{name:'Проверить правки'});
-  await expect(desktopReview.getByRole('row').filter({hasText:'Тест Арбат'})).toContainText('4');
+  await expect(desktopReview.getByRole('row').filter({hasText:'Тест Арбат'})).toContainText('5');
   await expect(desktopReview.getByRole('row').filter({hasText:'Тест Сокол'})).toContainText('7');
   await desktopReview.getByRole('button',{name:'Отменить правку: Тест Сокол — Рис жасмин',exact:true}).click();
   await expect(desktopReview.getByRole('row').filter({hasText:'Тест Сокол'})).toHaveCount(0);
-  await expect(desktopReview.getByRole('row').filter({hasText:'Тест Арбат'})).toContainText('4');
+  await expect(desktopReview.getByRole('row').filter({hasText:'Тест Арбат'})).toContainText('5');
   await page.keyboard.press('Escape');
   await expect(second).toHaveValue('2.5');
   await arbat.click();
@@ -194,18 +195,24 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await save.click();
   await desktopReview.getByRole('button',{name:'Сохранить правки',exact:true}).click();
   await expect(page.getByRole('alert')).toHaveText('Временно не удалось сохранить.');
-  await expect(amount).toHaveValue('4');
+  await expect(amount).toHaveValue('5');
   expect(await amount.boundingBox()).toEqual(beforeSave);
   await save.click();
   await desktopReview.getByRole('button',{name:'Сохранить правки',exact:true}).click();
   // Черновик уже показывает новую сумму. Дожидаемся ответа, прежде чем открывать детализацию.
   await expect(page.locator('#notice')).toHaveText('Правки сохранены.');
-  await expect(page.locator('.tu-qty-total').last()).toHaveText('6,5');
+  await expect(page.locator('.tu-qty-total').last()).toHaveText('7,5');
   await expect(amount).toBeVisible();
-  await expect(amount).toHaveValue('4');
+  await expect(amount).toHaveValue('5');
+  // Reopen the saved batch via the queue: the reduced quantity must come from the server.
+  await page.getByRole('button',{name:'← К заказам',exact:true}).click();
+  await picker.dblclick();
+  await arbat.click();
+  await expect(amount).toHaveValue('5');
+  await expect(page.locator('.tu-qty-total').last()).toHaveText('7,5');
   await page.getByRole('button',{name:'Рис жасмин — по ресторанам',exact:true}).click();
   const breakdown=page.getByRole('dialog',{name:'Рис жасмин'});
-  await expect(breakdown.getByText('Всего: 6,5 · кг')).toBeVisible();
+  await expect(breakdown.getByText('Всего: 7,5 · кг')).toBeVisible();
   await expect(breakdown.getByRole('row').filter({hasText:'Тест Выхино'})).toContainText('Нет ответа');
   await breakdown.getByRole('button',{name:'Закрыть',exact:true}).last().click();
   await page.setViewportSize({width:1280,height:800});
@@ -316,7 +323,7 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   const historical=again.getByRole('listitem').filter({hasText:'Отменён ТУ'});
   await expect(historical).toBeVisible();
   await historical.getByRole('button',{name:/Открыть заказ: Пилот продукты/}).click();
-  await expect(again.getByLabel('Рис жасмин, кг')).toHaveValue('4');
+  await expect(again.getByLabel('Рис жасмин, кг')).toHaveValue('5');
   await again.getByRole('button',{name:'Назад',exact:true}).click();
   await chooseOrder(again,'Пилот продукты',{restaurant:'Тест Арбат'});
   await expect(again.getByLabel('Рис жасмин, кг')).toHaveValue('');

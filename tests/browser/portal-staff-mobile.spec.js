@@ -294,7 +294,7 @@ test('two disjoint shifts show one confirmed daily attendance, not outside or un
 for (const source of ['upstream','local_cache','shared_cache','waiting',null]) test('iiko details: '+source,async({page})=>{
   const now=Date.parse('2026-12-25T08:01:00Z');
   await page.addInitScript(ts=>{Date.now=()=>ts;},now);
-  const c={source,configured:3,eligible:3,upstream_distinct:source==='upstream'?2:null,
+  const c={source,configured:3,eligible:3,upstream_distinct:source==='waiting'?null:2,upstream_rows:source==='waiting'?null:4,
     projected:source==='waiting'?null:2};
   const f={shared:true,gate:true,hold:true,warm:false,allowed_points:15,fresh_points:null};
   const fact=source==='waiting'?{...rosterFixtureFact,state:'waiting',retry_after_seconds:30}:
@@ -313,7 +313,8 @@ for (const source of ['upstream','local_cache','shared_cache','waiting',null]) t
   await expect(items.getByText('Фоновый прогрев: Выключен',{exact:true})).toBeVisible();
   await expect(items.getByText('Точек в разрешённой группе: 15',{exact:true})).toBeVisible();
   await expect(items.getByText('Точек со свежими данными по сети: Не измерено',{exact:true})).toBeVisible();
-  await expect(items.getByText('Сотрудников в ответе iiko: '+(source==='upstream'?'2':'Не измерено'),{exact:true})).toBeVisible();
+  await expect(items.getByText('Записей в ответе iiko: '+(source==='waiting'?'Не измерено':'4'),{exact:true})).toBeVisible();
+  await expect(items.getByText('Сотрудников в ответе iiko: '+(source==='waiting'?'Не измерено':'2'),{exact:true})).toBeVisible();
 });
 
 test('mapped attendance filters elapsed unmatched shifts, not future or confirmed shifts',async({page})=>{

@@ -519,7 +519,9 @@ function rosterDiagnostic(day) {
   line("Источник",source[c.source]);
   line("Сопоставлено в этой точке",count(c.configured));
   line("Допущено к проверке",count(c.eligible));
+  line("Записей в ответе iiko",count(c.upstream_rows));
   line("Сотрудников в ответе iiko",count(c.upstream_distinct));
+  detail.append(weekNode("small", "Ответ iiko уже ограничен точкой, сотрудниками, датой и выбранными типами явок."));
   line("Показано в расписании",count(c.projected));
   if (f && ["shared","gate","hold","warm"].every(k => typeof f[k] === "boolean")) {
     line("Общий кеш", f.shared ? "Включён" : "Выключен");

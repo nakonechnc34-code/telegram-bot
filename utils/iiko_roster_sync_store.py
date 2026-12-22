@@ -75,6 +75,8 @@ class Result:
     state: str
     observed_at: datetime | None = None
     facts: tuple[Fact,...] = ()
+    # (validated rows, distinct staff), only for the exact generation.
+    source_counts: tuple[int,int] | None = None
 
 
 UNAVAILABLE = Result('unavailable')
@@ -98,13 +100,21 @@ def _facts_valid(scope, observed, facts):
     return True
 
 
+def _source_counts(sample, covered, projected):
+    if (type(sample) is tuple and len(sample)==2 and all(type(n) is int for n in sample)
+            and 0 <= projected <= sample[1] <= covered <= 100
+            and sample[1] <= sample[0] <= 400 and bool(sample[1]) == bool(sample[0])):
+        return sample
+    return None
+
+
 def issue_ticket(cur):
     """Issue before any provider I/O; no transaction held during HTTP."""
     cur.execute("SELECT nextval('wokker_sync_ticket'), clock_timestamp()")
     return tuple(cur.fetchone())
 
 
-def publish(cur, scope, ticket, issued_at, observed_at, pilot_end, facts, *, verified_empty=False, complete=False):
+def publish(cur, scope, ticket, issued_at, observed_at, pilot_end, facts, *, verified_empty=False, complete=False, source_counts=None):
     """Only a complete validated provider read can replace an older snapshot."""
     if (type(scope) is not Scope or complete is not True or type(verified_empty) is not bool
             or type(ticket) is not int or not 1<=ticket<=2**63-1
@@ -128,9 +138,17 @@ def publish(cur, scope, ticket, issued_at, observed_at, pilot_end, facts, *, ver
                        covered_count=excluded.covered_count
                    WHERE wokker_schedule_snapshot.ticket<excluded.ticket
                      AND wokker_schedule_snapshot.observed_at<=excluded.observed_at
-                   RETURNING ticket''',(*scope.db_key(),ticket,observed_at,expires,verified_empty,len(scope.allowed_ids),
+                   RETURNING ticket,(to_jsonb(wokker_schedule_snapshot) ? 'source_counts')''',(*scope.db_key(),ticket,observed_at,expires,verified_empty,len(scope.allowed_ids),
                                          observed_at,expires,pilot_end))
-    if cur.fetchone() is None: return False
+    won=cur.fetchone()
+    if won is None: return False
+    sample=_source_counts(source_counts,len(scope.allowed_ids),len(facts))
+    if sample is not None and won[1] is True:
+        # Compatible with an unprovisioned column and pre-diagnostics writers:
+        # the ticket is checked on read; facts + metrics commit together.
+        cur.execute('''UPDATE wokker_schedule_snapshot SET source_counts=%s::bigint[]
+                       WHERE (point_key,work_date,scope_rev,ticket)=(%s,%s,%s,%s)''',
+                    ([ticket,*sample],*scope.db_key(),ticket))
     cur.execute('DELETE FROM wokker_schedule_fact WHERE (point_key,work_date,scope_rev)=(%s,%s,%s)',scope.db_key())
     if facts:
         cur.executemany('INSERT INTO wokker_schedule_fact(point_key,work_date,scope_rev,user_id,started_at,ended_at) VALUES(%s,%s,%s,%s,%s,%s)',
@@ -143,7 +161,7 @@ def read(cur, scope, now):
     if (type(scope) is not Scope or not _aware(now)
             or not 0 <= (now.astimezone(_MOSCOW).date()-scope.work_date).days <= 7):return UNAVAILABLE
     cur.execute('''SELECT h.observed_at,h.expires_at,h.verified_empty,h.covered_count,
-                          f.user_id,f.started_at,f.ended_at
+                          f.user_id,f.started_at,f.ended_at,h.ticket,to_jsonb(h)->'source_counts'
                    FROM wokker_schedule_snapshot h LEFT JOIN wokker_schedule_fact f
                      USING(point_key,work_date,scope_rev)
                    WHERE (h.point_key,h.work_date,h.scope_rev)=(%s,%s,%s)
@@ -157,9 +175,13 @@ def read(cur, scope, now):
         return UNAVAILABLE
     facts=tuple(Fact(row[4],row[5],row[6]) for row in rows if row[4] is not None)
     if (empty is not (not facts)) or not _facts_valid(scope,observed,facts):return UNAVAILABLE
+    ticket,raw=rows[0][7:9]
+    sample=None
+    if type(raw) is list and len(raw)==3 and type(raw[0]) is int and raw[0]==ticket:
+        sample=_source_counts(tuple(raw[1:]), covered, len(facts))
     if now-observed>=FRESH:
         return Result('stale',observed,facts) if facts else UNAVAILABLE
-    return Result('empty' if empty else 'ready',observed,facts)
+    return Result('empty' if empty else 'ready',observed,facts,sample)
 
 
 def prune(cur, limit=100):

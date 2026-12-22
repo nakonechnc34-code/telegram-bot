@@ -19,7 +19,7 @@ class WarmTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(fn,net.store.publish);published.append((args,kw));return True
         async def snapshot(p,ids,clock,scope,receipt,worker):
             self.assertTrue(worker);self.assertEqual(ids,(1,));fetched.append(p);receipt['ticket']=(1,now)
-            return NS(state=lambda clock:state,rows=(),fetched_at=now)
+            return NS(state=lambda clock:state,rows=() if state=="empty" else ({"employeeId":"linked"},{"employeeId":"linked"}),fetched_at=now)
         async def eligible(fn,p):return () if change=='ids' and fetched else (1,)
         def current(*a):return None if fetched and change=='map' else point
         with patch.object(net,'_warm_enabled',return_value=True),patch.object(net,'_now',return_value=now),patch.object(net,'load_network_point',side_effect=current),patch.object(net,'_run',side_effect=eligible),patch.object(net.store,'scope_from_point',return_value=object()),patch.object(net,'_optional',side_effect=db),patch.object(net,'_snapshot',side_effect=snapshot),patch.object(net,'confirmed_arrivals',return_value=() if state in ('empty','unmatched') else (projection,)):
@@ -28,6 +28,7 @@ class WarmTests(unittest.IsolatedAsyncioTestCase):
     async def test_cold_and_stale_refresh(self):
         for old in ('unavailable','stale'):
             ok,calls,rows=await self.scenario(old);self.assertTrue(ok);self.assertEqual(calls,1);self.assertFalse(rows[0][1]['verified_empty'])
+            self.assertEqual(rows[0][1]['source_counts'], (2,1))
     async def test_fresh_skips_and_missing_db_fails_closed(self):
         for s in ('ready','empty',None):
             self.assertEqual(await self.scenario(s),(False,0,[]))
@@ -36,6 +37,7 @@ class WarmTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.scenario(change=change),(False,1,[]))
     async def test_verified_empty_only(self):
         ok,n,rows=await self.scenario(state='empty');self.assertTrue(ok);self.assertTrue(rows[0][1]['verified_empty'])
+        self.assertEqual(rows[0][1]['source_counts'], (0,0))
         self.assertEqual(await self.scenario(state='unavailable'),(False,1,[]))
     async def test_admin_flags_do_not_guess_network_freshness_or_start_warmup(self):
         scope="00000000-0000-4000-8000-000000000001"

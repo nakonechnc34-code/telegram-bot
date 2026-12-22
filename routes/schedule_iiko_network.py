@@ -184,6 +184,12 @@ async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=N
         return snapshot
 
 
+def _source_counts(snap):
+    # _read returns only after validating totalCount, every page and row.
+    # attendanceTypeIds, employeeIds, organization and dates filter server-side.
+    return len(snap.rows), len({row["employeeId"] for row in snap.rows})
+
+
 def _place_fact(fact, indexes, name, position, event, no_plan):
     if no_plan:
         fact["actual_only"].append({"name": name, "position": position, **event})
@@ -201,11 +207,11 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
     """Private server data remains private; only claims matching the latest plan leave."""
     requested = tuple(uid for uid, _ in point.employees)
     # Private out-parameter: never splice point/identities/rows into the public week.
-    def measure(source, eligible, upstream=None, projected=None):
+    def measure(source, eligible, upstream=None, projected=None, rows=None):
         if coverage is not None:
             coverage["sample"] = (point, {"source":source, "configured":len(requested),
                                           "eligible":eligible, "upstream_distinct":upstream,
-                                          "projected":projected})
+                                          "projected":projected, "upstream_rows":rows})
 
     def config():
         return load_network_point(restaurant_key, _now(), attendance_date=attendance_date)
@@ -295,7 +301,8 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
                     event["closed_minute"] = end.hour*60 + end.minute
                 _place_fact(fact, indexes, employee["full_name"], employee["position"], event, plan_unavailable)
         day["attendance"] = fact
-        measure("shared_cache", len(authorized), projected=len(hit.facts))
+        rows, upstream = hit.source_counts or (None,None)
+        measure("shared_cache", len(authorized), upstream, len(hit.facts), rows)
         _note_coverage(restaurant_key, len(requested), len(authorized), -1, len(hit.facts))
         note_network_diagnostic("fact_ready" if hit.state == "ready" else "fact_empty")
         return payload
@@ -345,18 +352,18 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
             facts = () if empty else tuple(store.Fact(a.user_id,a.arrived_at,a.closed_at) for a in arrivals)
             until = datetime.combine(point.valid_through + timedelta(days=1),daytime.min,tzinfo=_MOSCOW)
             published = await _optional(store.publish,scope,*ticket,snap.fetched_at,until,facts,
-                                        verified_empty=empty,complete=True)
+                                        verified_empty=empty,complete=True,source_counts=_source_counts(snap))
             if published:
                 await _optional(store.prune)
             if not await privileged() or not _shared_on() or point != config():
                 return payload
     day["attendance"] = fact
-    upstream = -1 if snap is None else len({row["employeeId"] for row in snap.rows})
+    rows, upstream = (None,-1) if snap is None else _source_counts(snap)
     projected = sum(len(fact.get(key, ())) for key in ("planned", "outside", "actual_only", "split_day"))
     if authorized == _active(people):
         source = receipt.get("source") if valid_input else None
         if source in ("upstream", "local_cache"):
-            measure(source, len(authorized), upstream if source == "upstream" else None, projected)
+            measure(source, len(authorized), upstream, projected, rows)
         else:
             measure("waiting" if fact["state"] == "waiting" else "unavailable", len(authorized))
     _note_coverage(restaurant_key, len(requested), len(authorized), upstream, projected)
@@ -418,7 +425,7 @@ async def warm_point(key):
     if (state=='empty') != (not facts):return False
     end=datetime.combine(point.valid_through+timedelta(days=1),daytime.min,tzinfo=_MOSCOW)
     if ids!=await _run(schedule_roster.service_eligible_ids,point) or not _warm_enabled() or current()!=point:return False
-    return await _optional(store.publish,scope,*receipt['ticket'],snap.fetched_at,end,facts,verified_empty=state=='empty',complete=True) is True
+    return await _optional(store.publish,scope,*receipt['ticket'],snap.fetched_at,end,facts,verified_empty=state=='empty',complete=True,source_counts=_source_counts(snap)) is True
 
 async def _warm_tick(last):
     if not _warm_enabled():return last

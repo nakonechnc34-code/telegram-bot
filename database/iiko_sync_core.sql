@@ -47,3 +47,12 @@ REVOKE ALL ON TABLE wokker_iiko_account_hold FROM PUBLIC;
 
 -- Optional warmer: selected foreground takes the next available roster operation.
 ALTER TABLE wokker_iiko_budget ADD COLUMN IF NOT EXISTS foreground_until timestamptz NOT NULL DEFAULT '-infinity';
+
+-- Optional; old writers/readers and deployments without this column still work.
+-- Contains only generation ticket, validated row count and distinct worker count.
+ALTER TABLE wokker_schedule_snapshot ADD COLUMN IF NOT EXISTS source_counts bigint[]
+    CHECK (source_counts IS NULL OR (array_ndims(source_counts)=1 AND array_lower(source_counts,1)=1
+        AND cardinality(source_counts)=3 AND array_position(source_counts,NULL) IS NULL
+        AND source_counts[1]>0 AND source_counts[2] BETWEEN 0 AND 400
+        AND source_counts[3] BETWEEN 0 AND LEAST(100,source_counts[2])
+        AND (source_counts[2]=0)=(source_counts[3]=0)));

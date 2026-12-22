@@ -304,13 +304,13 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 assert alpha["attendance"]["split_day"] == [{"shift_indexes":[2,3],"arrived_minute":684}]
                 assert net_calls[-1] == ("alpha", (5, 6))
                 assert alpha["attendance_coverage"] == {
-                    "source":"upstream", "configured":3, "eligible":2, "upstream_distinct":2, "projected":2}
+                    "source":"upstream", "configured":3, "eligible":2, "upstream_distinct":2, "upstream_rows":2, "projected":2}
                 assert set(alpha["attendance_core"]) == {"shared","gate","hold","warm","allowed_points","fresh_points"}
                 assert alpha["attendance_core"]["fresh_points"] is None
                 before_diagnostics = len(net_calls)
                 cached_day = await api(9)
                 assert cached_day["attendance_coverage"] == {
-                    "source":"local_cache", "configured":3, "eligible":2, "upstream_distinct":None, "projected":2}
+                    "source":"local_cache", "configured":3, "eligible":2, "upstream_distinct":2, "upstream_rows":2, "projected":2}
                 assert len(net_calls) == before_diagnostics
                 assert [r.getMessage() for r in caplog.records].count(
                     "iiko_roster_coverage configured=3 eligible=2 upstream_distinct=2 projected=2") == 1
@@ -331,8 +331,13 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     cached_day = await api(9)
                     assert cached_day["attendance"] == alpha["attendance"]
                     assert cached_day["attendance_coverage"] == {
-                        "source":"shared_cache", "configured":3, "eligible":2, "upstream_distinct":None, "projected":2}
+                        "source":"shared_cache", "configured":3, "eligible":2, "upstream_distinct":None, "upstream_rows":None, "projected":2}
                     assert touched == [store.read] and len(net_calls) == calls_before_cache
+                    cached = store.Result("ready",now,cached.facts,(4,2))
+                    touched.clear()
+                    info=(await api(9))["attendance_coverage"]
+                    assert (info["source"],info["upstream_rows"],info["upstream_distinct"],info["projected"]) == ("shared_cache",4,2,2)
+                    assert touched == [store.read] and len(net_calls)==calls_before_cache
 
                 # Monday rollover: previous-week plan is still read-only and
                 # does not load facts until an exact past date is requested.
@@ -672,3 +677,44 @@ def test_warm_stands_aside_for_foreground(connections):
         assert not budget.claim_warm(c,g,'alpha',x)
         assert budget.claim_operation(c,g,'alpha',y)
         assert budget.finish(c,g,False,0,y)
+
+
+def test_snapshot_source_counts_survive_exact_generation_and_old_schema(connections):
+    a,b=connections
+    t1,o1=issue(a)
+    day=o1.astimezone(ZoneInfo('Europe/Moscow')).date()
+    scope=store.Scope('synthetic-counts',day,'c'*64,(1,2))
+    ends=o1+timedelta(minutes=30)
+    fact=store.Fact(1,o1)
+    with a,a.cursor() as cur:
+        assert store.publish(cur,scope,t1,o1,o1,ends,(fact,),complete=True,source_counts=(3,2))
+    first=read(b,scope,o1)
+    assert first.state=='ready' and first.facts==(fact,) and first.source_counts==(3,2)
+    # A legacy producer replacing the generation cannot falsely reuse the old counts.
+    t2,o2=issue(b)
+    with b,b.cursor() as cur:
+        assert store.publish(cur,scope,t2,o2,o2,ends,(fact,),complete=True)
+    assert read(a,scope,o2).source_counts is None
+    t3,o3=issue(a)
+    with pytest.raises(RuntimeError):
+        with a,a.cursor() as cur:
+            assert store.publish(cur,scope,t3,o3,o3,ends,(fact,),complete=True,source_counts=(4,2))
+            raise RuntimeError('interrupted synthetic publication')
+    assert read(b,scope,o3).source_counts is None
+    # The optional metadata column may not have been provisioned in Amvera yet.
+    with a,a.cursor() as cur:
+        cur.execute('ALTER TABLE wokker_schedule_snapshot DROP COLUMN source_counts')
+    t4,o4=issue(b)
+    with b,b.cursor() as cur:
+        assert store.publish(cur,scope,t4,o4,o4,ends,(fact,),complete=True,source_counts=(4,2))
+    missing=read(a,scope,o4)
+    assert missing.state=='ready' and missing.facts==(fact,) and missing.source_counts is None
+    # Idempotently applying the optional schema permits the next complete generation.
+    with a,a.cursor() as cur:
+        migration=Path('database/iiko_sync_core.sql').read_text(encoding='utf-8')
+        cur.execute(migration)
+        cur.execute(migration)
+    t5,o5=issue(b)
+    with b,b.cursor() as cur:
+        assert store.publish(cur,scope,t5,o5,o5,ends,(fact,),complete=True,source_counts=(4,2))
+    assert read(a,scope,o5).source_counts==(4,2)

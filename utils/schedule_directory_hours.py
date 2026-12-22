@@ -82,19 +82,30 @@ def resolve_hours(raw_hours, legacy, *, allow_directory, weekday=None):
 
 def shift_bounds(period, source):
     """Prep and closing minutes belong to the shift, not to trading hours."""
-    if period and source == "directory":
+    if period and source in ("directory", "directory_history"):
         return max(0, period[0] - 30), min(1440, period[1] + 30)
     return period
 
 
 def reviewed_hours(raw_hours, legacy, existing_shifts, *, allow_directory, weekday=None):
     """Return display bounds, calculation bounds, source and admin conflict."""
-    period, source = resolve_hours(raw_hours, legacy, allow_directory=allow_directory, weekday=weekday)
+    # Directory-only restaurants have no legacy schedule hours. Crossing midnight
+    # must not hide an already saved day. Prefer legacy history when it exists;
+    # otherwise use the current directory schedule as the explicitly marked fallback.
+    historical_fallback = not allow_directory and legacy is None
+    period, source = resolve_hours(raw_hours, legacy, allow_directory=allow_directory or historical_fallback,
+                                   weekday=weekday)
+    if historical_fallback and source == "directory":
+        source = "directory_history"
+    if period is None and source == "unconfigured" and existing_shifts:
+        # Keep visible saved shifts readable when no operating hours can be resolved.
+        # These are display bounds, never inferred trading or calculation hours.
+        return (min(s["start"] for s in existing_shifts), max(s["end"] for s in existing_shifts)), None, "review", True
     if source == "directory_closed" and existing_shifts:
         start = min(s["start"] for s in existing_shifts)
         end = max(s["end"] for s in existing_shifts)
         return (start, end), None, source, True
-    if source != "directory" or not existing_shifts:
+    if source not in ("directory", "directory_history") or not existing_shifts:
         return period, period, source, False
     start = min(s["start"] for s in existing_shifts)
     end = max(s["end"] for s in existing_shifts)

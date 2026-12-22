@@ -37,6 +37,20 @@ class WarmTests(unittest.IsolatedAsyncioTestCase):
     async def test_verified_empty_only(self):
         ok,n,rows=await self.scenario(state='empty');self.assertTrue(ok);self.assertTrue(rows[0][1]['verified_empty'])
         self.assertEqual(await self.scenario(state='unavailable'),(False,1,[]))
+    async def test_admin_flags_do_not_guess_network_freshness_or_start_warmup(self):
+        scope="00000000-0000-4000-8000-000000000001"
+        env={"WOKKER_IIKO_ROSTER_OPERATION_SCOPE":scope,
+             "WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED":"1","WOKKER_IIKO_ROSTER_OPERATION_GATE_ENABLED":"1",
+             "WOKKER_IIKO_ACCOUNT_HOLD_ENABLED":"1","WOKKER_IIKO_ROSTER_WARMUP_ENABLED":"0"}
+        async def db(f, fn, group):
+            self.assertIs(f,net._store_call);self.assertIs(fn,net.opbudget.point_count)
+            self.assertEqual(str(group),scope);return 15
+        with patch.dict(net.os.environ,env,clear=True),patch.object(net,"_run",side_effect=db),patch.object(net,"_snapshot",side_effect=AssertionError):
+            self.assertEqual(await net.core_counts(),{
+                "shared":True,"gate":True,"hold":True,"warm":False,"allowed_points":15,"fresh_points":None})
+        with patch.dict(net.os.environ,{},clear=True),patch.object(net,"_run",side_effect=AssertionError):
+            self.assertIsNone((await net.core_counts())["allowed_points"])
+
     async def test_round_robin_one_point_per_tick(self):
         keys=('a','b','c');calls=[]
         async def db(fn,*args):return keys if fn is net.opbudget.warm_keys else 0

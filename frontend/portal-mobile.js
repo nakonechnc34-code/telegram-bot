@@ -504,6 +504,34 @@ function rosterLedgerRow(shift, event, kind) {
   }
   return row;
 }
+function withoutRosterDiagnostic(day) {
+  const {attendance_coverage, attendance_core, ...current}=day;return current;
+}
+function rosterDiagnostic(day) {
+  const c = day.attendance_coverage, f = day.attendance_core;
+  const source = {upstream:"Ответ iiko", local_cache:"Локальный кеш", shared_cache:"Общий кеш",
+    waiting:"Ожидание", unavailable:"Данные недоступны", not_requested:"Запрос не выполнялся"};
+  if (!c || !Object.hasOwn(source,c.source)) return null;
+  const count = v => Number.isSafeInteger(v) && v >= 0 ? String(v) : "Не измерено";
+  const detail = weekNode("details", "", "roster-ledger-detail");
+  detail.append(weekNode("summary", "Диагностика iiko"));
+  const line = (k,v) => detail.append(weekNode("p", k + ": " + v));
+  line("Источник",source[c.source]);
+  line("Сопоставлено в этой точке",count(c.configured));
+  line("Допущено к проверке",count(c.eligible));
+  line("Сотрудников в ответе iiko",count(c.upstream_distinct));
+  line("Показано в расписании",count(c.projected));
+  if (f && ["shared","gate","hold","warm"].every(k => typeof f[k] === "boolean")) {
+    line("Общий кеш", f.shared ? "Включён" : "Выключен");
+    line("Лимит запросов", f.gate ? "Включён" : "Выключен");
+    line("Защита при ограничении iiko", f.hold ? "Включена" : "Выключена");
+    line("Фоновый прогрев", f.warm ? "Включён" : "Выключен");
+    line("Точек в разрешённой группе",count(f.allowed_points));
+    line("Точек со свежими данными по сети",count(f.fresh_points));
+    detail.append(weekNode("small", "Настройки на момент загрузки. Включённый прогрев не подтверждает свежесть всех точек."));
+  }
+  return detail;
+}
 function teamScheduleDay(data, day, area, attendance) {
   const panel = weekNode("div", "", "team-roster-card roster-ledger");
   panel.setAttribute("role", "region");
@@ -592,6 +620,8 @@ function teamScheduleDay(data, day, area, attendance) {
   }
   if (day.shifts?.length || extras.length)
     panel.append(weekNode("p", "Верхнее время — приход, нижнее — уход. Прочерк — нет данных.", "roster-ledger-key"));
+  const diagnostic = rosterDiagnostic(day);
+  if (diagnostic) panel.append(diagnostic);
   area.replaceChildren(panel);
 }
 function showTeamSchedule(resume) {
@@ -646,7 +676,7 @@ function showTeamSchedule(resume) {
     teamScheduleDay(currentRoster, day, area, attendance);
     if (attendance?.expires) {
       attendanceTimer = setTimeout(() => {
-        if (live()) teamScheduleDay(currentRoster, day, area, {state: "unavailable"});
+        if (live()) teamScheduleDay(currentRoster, withoutRosterDiagnostic(day), area, {state: "unavailable"});
       }, attendance.expires - now);
     }
   }
@@ -675,14 +705,14 @@ function showTeamSchedule(resume) {
           (day.shifts !== null && !Array.isArray(day.shifts))) throw new Error();
       const attendance = rosterAttendance(result, day, key, Date.now(), historical);
       if (!attendance) {
-        paintDay(selectedRoster, selected, null, Date.now(), live);
+        paintDay(selectedRoster, day, null, Date.now(), live);
         return;
       }
       // Keep revisits to today in sync with the latest authorized response.
       if (!historical) selectedRoster.days[index] = day;
       showFact(selectedRoster, day, index, key, week, live, attendance, historical, retries);
     } catch {
-      if (live()) paintDay(selectedRoster, selected, {state: "unavailable"}, Date.now(), live);
+      if (live()) paintDay(selectedRoster, withoutRosterDiagnostic(selected), {state: "unavailable"}, Date.now(), live);
     }
   }
   function selectDay(index, focus = false, explicit = false) {

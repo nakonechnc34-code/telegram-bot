@@ -892,3 +892,52 @@ def test_cross_assignment_cannot_overlap_a_still_published_shift(database,monkey
         store.save_day(1,"b",day,0,[shift()])
     assert store.publish_day(1,"a",day,2)["published"]
     assert store.save_day(1,"b",day,0,[shift()])["revision"] == 1
+
+
+def test_admin_only_hours_do_not_disappear_after_midnight(database):
+    from utils import schedule_workspace as workspace
+    from utils.schedule_directory_hours import format_weekly_hours
+    today = query(database, "SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Moscow')::date")[0][0]
+    day = today - timedelta(days=1)
+    monday = day - timedelta(days=day.weekday())
+    week_hours = [["10:00", "22:00"] for _ in range(7)]
+    week_hours[day.weekday()] = ["11:00", "21:00"]
+    query(database, "UPDATE restaurants SET hours=%s WHERE key='b' RETURNING key",
+          (format_weekly_hours(week_hours),))
+    original = shift(employee=6, start=630, end=1290)
+    # The past-date save uses the same validated fallback as the workspace.
+    assert store.save_day(2, "b", day, 0, [original])["revision"] == 1
+    before = workspace.week(2, "b", monday, today=day)["days"][day.weekday()]
+    after = workspace.week(2, "b", monday, today=today)["days"][day.weekday()]
+    assert before["shifts"] == after["shifts"] == [original]
+    assert (after["open"], after["close"], after["shift_open"], after["shift_close"]) == (660, 1260, 630, 1290)
+    assert after["hours_source"] == "directory_history" and after["can_edit"] and not after["hours_conflict"]
+    overview = workspace.overview(2, monday, today=today)["restaurants"][0]
+    assert overview["key"] == "b" and overview["days"][day.weekday()]["saved"]
+    assert not any(w["code"] == "missing_working_hours" and w["date"] == day.isoformat() for w in overview["warnings"])
+    query(database, "UPDATE restaurants SET hours='12:00–20:00' WHERE key='b' RETURNING key")
+    changed = workspace.week(2, "b", monday, today=today)["days"][day.weekday()]
+    assert changed["shifts"] == [original] and changed["hours_conflict"] and not changed["can_edit"]
+    with pytest.raises(store.ScheduleConflict):
+        store.save_day(2, "b", day, 1, [])
+    query(database, "UPDATE restaurants SET hours=NULL WHERE key='b' RETURNING key")
+    missing = workspace.week(2, "b", monday, today=today)["days"][day.weekday()]
+    assert missing["shifts"] == [original] and missing["open"] == 630 and missing["close"] == 1290
+    assert missing["hours_conflict"] and not missing["can_edit"]
+    assert store.read_week(2, "b", monday)[day.weekday()]["revision"] == 1
+
+
+def test_fast_navigation_directory_is_scoped_in_same_workspace(database):
+    from utils import schedule_workspace as workspace
+    day = MONDAY
+    store.save_day(1, "a", day, 0, [shift()])
+    result = workspace.week(1, "a", day, include_navigation=True, today=day)
+    assert result["restaurant"]["key"]=="a"
+    assert result["navigation"]["restaurants"]==[{"key":"a","name":"A","saved_days":1}]
+    assert "navigation" not in workspace.week(1,"a",day,today=day)
+    with pytest.raises(store.ScheduleForbidden):
+        workspace.week(1,"b",day,include_navigation=True,today=day)
+    privileged=workspace.week(4,"a",day,include_navigation=True,today=day)
+    assert {r["key"] for r in privileged["navigation"]["restaurants"]}=={"a","b"}
+    for row in privileged["navigation"]["restaurants"]:
+        assert set(row)=={"key","name","saved_days"}

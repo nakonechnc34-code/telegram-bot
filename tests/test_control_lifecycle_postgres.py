@@ -1269,3 +1269,163 @@ def test_portal_mobile_owner_runs_control_without_legacy_password(monkeypatch):
             await conn.close()
 
     asyncio.run(run())
+
+
+def test_portal_mobile_limited_roles_run_ordinary_audits_without_foreign_access(monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from routes import portal_control_mobile as bridge, portal_launch, portal_pilot, portal_session
+    from routes.portal_original import retire_pilot_documents
+    import re
+    dsn = os.getenv("CONTROL_TEST_DSN")
+    if not dsn:
+        pytest.skip("CONTROL_TEST_DSN is not configured")
+    for key, value in {"WOKKER_PORTAL_PILOT":"1", "WOKKER_PORTAL_PRIMARY":"1",
+                       "WOKKER_PORTAL_SESSION_SECRET":"8f"*32}.items():
+        monkeypatch.setenv(key, value)
+
+    async def run():
+        conn = await asyncpg.connect(dsn)
+        tx = conn.transaction(isolation="repeatable_read")
+        await tx.start()
+        root = 981741
+        roles = [(root+1,"Территориальный управляющий",False,{},False),
+                 (root+2,"Специалист по стандартам",True,{},True),
+                 (root+3,"HR",False,{},True),
+                 (root+4,"Руководитель проекта",False,{},True),
+                 (root+5,"Администратор",True,{"admin_access":True,"control_access":True},False)]
+        class SingleConnection:
+            @asynccontextmanager
+            async def acquire(self):
+                yield conn
+        async def session_db_call(fn, *args):
+            if fn is portal_session._sync_get_session_user:
+                return await conn.fetchval("SELECT user_id FROM web_sessions WHERE token=$1",args[0])
+            if fn is portal_session._sync_get_user:
+                row=await conn.fetchrow("SELECT * FROM users WHERE user_id=$1",args[0])
+                return dict(row) if row else None
+            if fn is portal_session._sync_delete_session:
+                await conn.execute("DELETE FROM web_sessions WHERE token=$1",args[0])
+                return
+            raise AssertionError(fn)
+        headers={"Host":portal_session.PORTAL_HOST,"Origin":portal_session.PORTAL_ORIGIN,"Sec-Fetch-Site":"same-origin"}
+        try:
+            await conn.execute("INSERT INTO users(user_id,full_name,login,position,is_super_admin) VALUES($1,'CI owner','ci-audit-owner','Администратор',TRUE)",root)
+            for uid, title, flag, perms, _ in roles:
+                await conn.execute("""INSERT INTO users(user_id,full_name,login,position,is_admin,permissions)
+                    VALUES($1,'CI executor',$2,$3,$4,$5::jsonb)""",uid,"ci-audit-role-"+str(uid),title,flag,json.dumps(perms))
+            await conn.execute("""INSERT INTO restaurants(key,name,force_status,territory_manager_id) VALUES
+                ('audit-role-a','CI A','open',$1),('audit-role-b','CI B','open',$2),
+                ('audit-role-closed','CI closed','temporary_closed',$1)""",root+1,root)
+            await conn.execute("UPDATE users SET restaurant_key='audit-role-a' WHERE user_id BETWEEN $1 AND $2",root+1,root+5)
+            token="N"*64
+            await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'desktop')",
+                               hashlib.sha256(token.encode()).hexdigest(), root)
+            with patch.object(control.db,"get_pool",return_value=SingleConnection()):
+                definitions=[]
+                for category in ("audit","checklist","mystery_guest"):
+                    definition={"title":"CI role "+category,"category":category,"sections":[{"title":"Test","questions":[
+                        {"text":"Рабочая зона","type":"yes_no_na","weight":5,"required":True}]}]}
+                    req=SimpleNamespace(app={},path="/api/control/templates/save",
+                        headers={"Authorization":"Bearer "+token},json=AsyncMock(return_value=definition))
+                    result=await control.save_template(req)
+                    assert result.status==200,result.body
+                    definitions.append(json.loads(result.text))
+                ordinary, checklist, guest = definitions
+                app=web.Application(middlewares=[portal_launch.browser_portal_gate,retire_pilot_documents])
+                app.router.add_post("/api/portal/launch",portal_launch.launch_module)
+                assert portal_pilot.register_portal_pilot(app)
+                app.add_routes(control.routes)
+                monkeypatch.setattr(portal_session,"_run",session_db_call)
+                async with TestClient(TestServer(app)) as client:
+                    async def enter(uid, idx):
+                        cookie="m."+chr(65+idx)*43
+                        key=portal_session._session_db_key(cookie,portal_session._portal_secret())
+                        await conn.execute("INSERT INTO web_sessions(token,user_id,last_used_at) VALUES($1,$2,NOW())",key,uid)
+                        base=f"{portal_session.PORTAL_COOKIE_NAME}={cookie}"
+                        portal={**headers,"Cookie":base}
+                        work=await client.get("/api/portal/mobile/workspace",headers=portal)
+                        assert (await work.json())["control_mobile"]==bridge.PATH
+                        launch=await client.post("/api/portal/launch",data={"destination":bridge.PATH},
+                            headers=portal,allow_redirects=False)
+                        assert launch.headers["Location"]==bridge.PATH
+                        ticket=launch.cookies[portal_launch._COOKIE].value
+                        page=await client.get(bridge.PATH,headers={**portal,"Cookie":base+f"; {portal_launch._COOKIE}={ticket}"},
+                            allow_redirects=False)
+                        assert page.status==200
+                        doc=await page.text()
+                        assert "data-portal-control-audit-only" in doc
+                        nonce=re.search(r'data-portal-control-context="([a-f0-9]{32})"',doc)[1]
+                        return {**headers,"Cookie":base+f"; {bridge.COOKIE}={page.cookies[bridge.COOKIE].value}",
+                                "X-Wokker-Portal":bridge.API_HEADER,bridge.CONTEXT_HEADER:nonce}
+                    async def call(proof,path,body,status=200):
+                        r=await client.post("/api/control/"+path,headers=proof,json=body)
+                        assert r.status==status,(path,r.status,await r.text())
+                        return await r.json()
+                    foreign_id=None
+                    for idx,(uid,title,flag,perms,network) in enumerate(roles):
+                        proof=await enter(uid,idx)
+                        profile=await call(proof,"me",{})
+                        assert profile["can_self_start"] and not profile["can_assign"] and not profile["template_editor"]
+                        catalog=await call(proof,"checks/self-catalog",{})
+                        points={r["key"] for r in catalog["restaurants"]}
+                        assert "audit-role-a" in points and ("audit-role-b" in points)==network
+                        assert "audit-role-closed" not in points
+                        templates={r["id"] for r in catalog["templates"]}
+                        assert ordinary["id"] in templates and checklist["id"] in templates and guest["id"] not in templates
+                        payload={"restaurant_key":"audit-role-a","template_id":ordinary["id"],"version":ordinary["version"]}
+                        await call(proof,"checks/self-start",dict(payload,restaurant_key="audit-role-closed"),404)
+                        if not network: await call(proof,"checks/self-start",dict(payload,restaurant_key="audit-role-b"),404)
+                        await call(proof,"checks/self-start",dict(payload,template_id=guest["id"],version=guest["version"]),404)
+                        await call(proof,"checks/assign",{},403)
+                        await call(proof,"guests",{},403)
+                        started=await call(proof,"checks/self-start",payload,201)
+                        cid=started["check"]["id"]
+                        assert (await call(proof,"checks/self-start",payload))["check"]["id"]==cid
+                        listed=await call(proof,"checks",{})
+                        assert cid in {r["id"] for r in listed["checks"]}
+                        if foreign_id:
+                            assert foreign_id not in {r["id"] for r in listed["checks"]}
+                            await call(proof,"checks/draft",{"id":foreign_id},404)
+                            await call(proof,"checks/report",{"id":foreign_id},404)
+                            await call(proof,"checks/complete",{"id":foreign_id,"revision":0,"answers":{}},404)
+                        # Territory access is rechecked even with the original signed grant.
+                        if idx==0:
+                            await conn.execute("UPDATE restaurants SET territory_manager_id=$1 WHERE key='audit-role-a'",root)
+                            await call(proof,"checks/draft",{"id":cid},404)
+                            await call(proof,"checks/self-start",payload,404)
+                            await conn.execute("UPDATE restaurants SET territory_manager_id=$1 WHERE key='audit-role-a'",uid)
+                        answers={"0:0":{"value":"yes","comment":""}}
+                        saved=await call(proof,"checks/draft/save",{"id":cid,"revision":0,
+                            "draft":{"answers":answers,"comments":{},"index":0}})
+                        if idx==1:
+                            image=io.BytesIO()
+                            Image.new("RGB",(640,320),"white").save(image,format="PNG")
+                            photo=await client.post("/api/control/checks/photo",headers={**proof,
+                                "Content-Type":"application/octet-stream","X-Control-Check-Id":str(cid),
+                                "X-Control-Revision":str(saved["revision"]),"X-Control-Gallery-Slot":"0",
+                                "X-Control-Question-Key":"0:0","X-Control-Request-Id":"b"*32},data=image.getvalue())
+                            assert photo.status==200,await photo.text()
+                            saved=await photo.json()
+                            thumbnail=await client.post("/api/control/checks/draft/photo",headers=proof,
+                                json={"id":cid,"photo_id":str(saved["id"]),"thumbnail":True})
+                            assert thumbnail.status==200
+                        await call(proof,"checks/complete",{"id":cid,"revision":saved["revision"],"answers":answers})
+                        assert (await call(proof,"checks/report",{"id":cid}))["report"]["id"]==cid
+                        assert await conn.fetchval("SELECT completed_by FROM control_checks WHERE id=$1",cid)==uid
+                        if idx==1:
+                            pdf=await client.post("/api/control/checks/operational/download",
+                                headers={**headers,"Cookie":proof["Cookie"]},data={"id":str(cid),"kind":bridge.API_HEADER,
+                                    "session_hint":proof[bridge.CONTEXT_HEADER]})
+                            assert pdf.status==200 and (await pdf.read()).startswith(b"%PDF-")
+                        foreign_id=cid
+                        await conn.execute("UPDATE users SET position='Сотрудник',is_admin=FALSE,permissions='{}' WHERE user_id=$1",uid)
+                        await call(proof,"me",{},403)
+                        await call(proof,"checks/self-start",payload,403)
+                        await conn.execute("UPDATE users SET position=$2,is_admin=$3,permissions=$4::jsonb WHERE user_id=$1",
+                                           uid,title,flag,json.dumps(perms))
+                    assert await conn.fetchval("SELECT count(*) FROM control_sessions WHERE user_id BETWEEN $1 AND $2",root+1,root+5)==0
+        finally:
+            await tx.rollback()
+            await conn.close()
+    asyncio.run(run())

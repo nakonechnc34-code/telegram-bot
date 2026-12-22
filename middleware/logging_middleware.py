@@ -12,7 +12,7 @@ from aiohttp.web_urldispatcher import DynamicResource, PlainResource, StaticReso
 import config
 
 logger = logging.getLogger(__name__)
-_REQUEST_ID = web.AppKey("wokker_http_log_id", str)
+_REQUEST_ID = getattr(web, "RequestKey", web.AppKey)("wokker_http_log_id", str)
 # Correlate repeat requests within a process without publishing an address/user ID.
 # This is intentionally not a durable audit identity; security audit/limits are unchanged.
 _LOG_KEY = secrets.token_bytes(32)

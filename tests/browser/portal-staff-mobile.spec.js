@@ -95,7 +95,7 @@ async function teamRosterFixture(page, allowed = true, attendance = null, longRo
     ]}});
     if(denyPrevious && body.week==='previous') return r.fulfill({status:403,json:{error:'forbidden'}});
     const first=body.week==='next'?28:body.week==='previous'?14:21;
-    const currentAttendance = typeof attendance === "function" && !body.attendance_date && !body.plan_only
+    const currentAttendance = typeof attendance === "function" && !body.attendance_date && !body.plan_only && !body.snapshot_only
       ? await attendance(body) : attendance;
     const days=Array.from({length:7},(_,i)=>{
       const date=new Date(Date.UTC(2026,11,first+i)).toISOString().slice(0,10);
@@ -109,7 +109,7 @@ async function teamRosterFixture(page, allowed = true, attendance = null, longRo
       ];
       if(splitDay && shifts?.length) shifts.push({...shifts[1], start:1100, end:1200});
       if(noPlan.includes(date))shifts=null;
-      return {date,shifts,...(currentAttendance&&!body.attendance_date&&!body.plan_only?{attendance:currentAttendance}: {}),
+      return {date,shifts,...(currentAttendance&&!body.attendance_date&&!body.plan_only&&!body.snapshot_only?{attendance:currentAttendance}: {}),
         ...(diagnostic && date === today && !body.plan_only ? diagnostic : {})};
     });
     if(body.attendance_date && history){
@@ -118,7 +118,8 @@ async function teamRosterFixture(page, allowed = true, attendance = null, longRo
     }
     return r.fulfill({json:{restaurant:body.restaurant==='alpha'?'Метрополис':'Город Лефортово',
       today,days,...(history&&body.week!=='next'&&!body.attendance_date?{history_available:true}:{}),
-      ...(body.plan_only && attendance ? {attendance_available:true} : {})}});
+      ...(body.plan_only && attendance ? {attendance_available:true} : {}),
+      ...(body.snapshot_only && attendance ? {attendance_refresh_available:true} : {})}});
   });
   return calls;
 }
@@ -1122,7 +1123,8 @@ for (const scenario of ['retry', 'bounded']) {
       await expect(ledgerFactTime(dialog,'Приход: 09:02')).toBeVisible();
       expect(calls.filter(x=>x.restaurant)).toEqual([
         {restaurant:'alpha',week:'current',plan_only:true},
-        {restaurant:'alpha',week:'current'}, {restaurant:'alpha',week:'current'},
+        {restaurant:'alpha',week:'current',snapshot_only:true},
+        {restaurant:'alpha',week:'current',refresh_snapshot:true}, {restaurant:'alpha',week:'current',refresh_snapshot:true},
       ]);
     } else {
       await expect(dialog.getByText('Данные о приходе пока недоступны.')).toBeVisible();
@@ -1284,6 +1286,7 @@ for (const deniedStatus of [403, 401]) test('Team roster: paint plan before iiko
     const q=r.request().postDataJSON();
     if (!q.restaurant) return r.fulfill({json:{restaurants:[{key:'a',name:'Ресторан А'},{key:'b',name:'Ресторан Б'}]}});
     if(q.plan_only===true) return r.fulfill({json:plan(q.restaurant)});
+    if(q.snapshot_only===true) return r.fulfill({json:{...plan(q.restaurant),attendance_refresh_available:true}});
     if(q.restaurant==='a') {
       ++aRequests; await gateA;
       const p=plan('a'); p.days.find(d=>d.date===today).attendance={version:1,date:today,restaurant_key:'a',state:'ready',as_of:'2026-12-25T09:00:00Z',mapped_only:true,planned:[{shift_index:0,arrived_minute:0}],outside:[]};
@@ -1311,4 +1314,50 @@ for (const deniedStatus of [403, 401]) test('Team roster: paint plan before iiko
     else await expect(panel).toHaveCount(0);
     await expect(page.getByText('Сотрудник Б')).toHaveCount(0);
   } finally { releaseA(); releaseB(); }
+});
+
+
+for (const state of ['ready','stale','empty_stale']) test('Snapshot-only: '+state+' avoids upstream unless required',async({page})=>{
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  const api='/api/portal/employee/mobile/team-schedule';
+  const calls=[];
+  let releaseRefresh;
+  const gate=new Promise(resolve=>releaseRefresh=resolve);
+  const base={restaurant:'Метрополис',today:'2026-12-25',history_available:true,attendance_available:true,
+    days:Array.from({length:7},(_,i)=>({date:'2026-12-'+(21+i),shifts:[
+      {employee:'Тестовый А',position:'Кассир',start:540,end:1260},
+      {employee:'Тестовый Б',position:'Повар',start:540,end:1260}]}))};
+  function result(fact){const data=JSON.parse(JSON.stringify(base));data.days[4].attendance=fact;return data;}
+  const fresh={version:1,date:'2026-12-25',restaurant_key:'alpha',state:'ready',mapped_only:true,as_of:'2026-12-25T09:00:00Z',planned:[{shift_index:0,arrived_minute:542}],outside:[]};
+  await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.join(frontend,'portal-mobile.html')}));
+  await page.route('**/api/portal/mobile/workspace',r=>r.fulfill({json:{workdesk_role:'territory_manager',position:'Территориальный управляющий',connected_modules:{staff:'/employer',team_schedule:api}}}));
+  await page.route('**'+api,async r=>{
+    const body=r.request().postDataJSON();calls.push(body);
+    if(!body.restaurant) return r.fulfill({json:{restaurants:[{key:'alpha',name:'Метрополис'}]}});
+    if(body.plan_only) return r.fulfill({json:base});
+    if(body.snapshot_only) return r.fulfill({json:{...(state==='ready'?result(fresh):state==='stale'?result({...fresh,state:'stale',as_of:'2026-12-25T08:54:00Z'}):base),attendance_refresh_available:true}});
+    await gate;
+    return r.fulfill({json:result({...fresh,planned:[...fresh.planned,{shift_index:1,arrived_minute:551}]})});
+  });
+  try {
+    await page.goto('/mobile'); await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+    const panel=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+    await expect(panel.getByText('Тестовый А')).toBeVisible();
+    if(state==='ready') {
+      await expect(ledgerFactTime(panel,'Приход: 09:02')).toBeVisible();
+      expect(calls.filter(c=>c.restaurant)).toEqual([{restaurant:'alpha',week:'current',plan_only:true},{restaurant:'alpha',week:'current',snapshot_only:true}]);
+      return;
+    }
+    await expect.poll(()=>calls.filter(c=>c.refresh_snapshot)).toHaveLength(1);
+    if(state==='stale') {
+      await expect(panel.getByText('Последние данные iiko · 11:54')).toBeVisible();
+      await expect(ledgerFactTime(panel,'Приход: 09:02')).toBeVisible();
+    } else await expect(ledgerFactTime(panel,'Приход: 09:02')).toHaveCount(0);
+    await expect(panel.getByText('Факт не подтверждён',{exact:true})).toHaveCount(0);
+    await expect(panel.getByText(/подтверждено|Отметок пока нет/)).toHaveCount(0);
+    releaseRefresh();
+    await expect(ledgerFactTime(panel,'Приход: 09:11')).toBeVisible();
+    await expect(panel.getByText('Последние данные iiko · 11:54')).toHaveCount(0);
+    expect(calls.filter(c=>c.refresh_snapshot)).toHaveLength(1);
+  } finally {releaseRefresh();}
 });

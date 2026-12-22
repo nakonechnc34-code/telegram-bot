@@ -11,6 +11,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -19,11 +22,21 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Compile the real package unsigned, without Firebase project configuration
+        env:
+          PR_HEAD: ${{ github.head_ref }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
+          set -euo pipefail
           sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
           test -x "$sdkmanager"
           "$sdkmanager" 'platforms;android-35' 'build-tools;34.0.0'
-          gradle --no-daemon -p android-native/fcm-production assembleRelease
+          args=()
+          candidate=false
+          if [[ "$PR_HEAD" == "feat/android-native-team-roster-integrated" && "$SAME_REPO" == "true" ]]; then
+            args+=(-PwokkerAndroidVersionCode=15 -PwokkerAndroidVersionName=1.0.4)
+            candidate=true
+          fi
+          gradle --no-daemon -p android-native/fcm-production "${args[@]}" assembleRelease
           apk="$(find android-native/fcm-production/build/outputs/apk/release -name '*-unsigned.apk' -print -quit)"
           test -f "$apk"
           aapt="$ANDROID_HOME/build-tools/34.0.0/aapt"
@@ -32,5 +45,14 @@ jobs:
           "$aapt" dump xmltree "$apk" AndroidManifest.xml > manifest.txt
           grep -q 'ru.wokker.nativepilot.ReleaseNotificationActivity' manifest.txt
           grep -q 'ru.wokker.nativepilot.update' manifest.txt
-          ! grep -q 'com.google.firebase.provider.FirebaseInitProvider' manifest.txt
-          ! unzip -Z1 "$apk" | grep -Fxq 'assets/wokker-firebase.json'
+          if grep -q 'com.google.firebase.provider.FirebaseInitProvider' manifest.txt; then exit 1; fi
+          unzip -Z1 "$apk" > entries.txt
+          if grep -Fxq 'assets/wokker-firebase.json' entries.txt; then exit 1; fi
+          if "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify "$apk" >/dev/null 2>&1; then
+            echo "Production signing is not part of this job"; exit 1
+          fi
+          if [[ "$candidate" == true ]]; then
+            grep -Eq "^package: name='ru[.]wokker[.]nativepilot' versionCode='15' versionName='1[.]0[.]4'" badging.txt
+            echo "Wokker Android unsigned 1.0.4 (15), source $(git rev-parse HEAD)"
+            sha256sum "$apk"
+          fi

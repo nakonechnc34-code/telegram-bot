@@ -13,7 +13,7 @@ final class TerritoryHome {
     TerritoryHome(Context host){this.host=host;style=new WorkspaceStyle(host);}
     void draw(LinearLayout body,JSONObject permit,JSONObject news,JSONObject overview,
               boolean loading,boolean failed,boolean stale,Runnable sales,Runnable orders,
-              Runnable medbooks,Runnable team,Runnable control,Runnable update){
+              Runnable medbooks,Runnable team,Runnable control,Runnable teamSchedule,Runnable update){
         LinearLayout brand=style.row();
         brand.setId(R.id.vitrine_home_brand);
         brand.addView(style.mark(R.drawable.wokker_login_mark,0),new LinearLayout.LayoutParams(style.dp(38),style.dp(38)));
@@ -34,8 +34,10 @@ final class TerritoryHome {
         }
         pair(body,orders==null?null:tile(R.drawable.home_orders,"Заказы","Сводка заказов",BLUE,SKY,orders),
             control==null?null:tile(R.drawable.home_control,"Control","Итоги проверок",GREEN,MINT,control));
+        View teamTile=teamSchedule==null?null:tile(R.drawable.home_schedule,"Wokker Расписание","Смены сотрудников",AMBER,CREAM,teamSchedule);
+        if(teamTile!=null)teamTile.setTag("wokker_team_schedule_tile");
+        pair(body,medbooks==null?null:tile(R.drawable.home_medbooks,"Медкнижки","Сроки и статусы",RED,PINK,medbooks),teamTile);
         if(team!=null)style.add(body,line(R.drawable.home_team,"Моя команда","Сотрудники и рестораны",PURPLE,LAV,team),10);
-        if(medbooks!=null)style.add(body,line(R.drawable.home_medbooks,"Медкнижки","Сроки и статусы",RED,PINK,medbooks),10);
         boolean schedule=present(permit,"schedule"),time=present(permit,"time"),academy=present(permit,"academy"),
             standards=present(permit,"standards");
         if(schedule||time||academy||standards){

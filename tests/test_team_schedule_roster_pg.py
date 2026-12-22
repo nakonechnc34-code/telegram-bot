@@ -3,6 +3,7 @@ import asyncio
 from datetime import date
 import os
 from pathlib import Path
+import time
 from urllib.parse import urlsplit
 
 from aiohttp import web
@@ -24,8 +25,9 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
     secret = bytes.fromhex("ab" * 32)
     monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", secret.hex())
     import db
-    from routes import portal_pilot, portal_session, schedule_roster
+    from routes import portal_pilot, portal_session, schedule_roster, wokker_native
     from routes.portal_staff_mobile import register_mobile_content
+    from utils.wokker_native_token import issue, session_key
     from utils.portal_staff_orders_policy import staff_module_allowed
 
     monkeypatch.setattr(db, "DB_URL", dsn)
@@ -35,6 +37,14 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
     # comparisons are real; Host header is set explicitly on loopback.
     monkeypatch.setattr(portal_pilot, "primary_enabled", portal_session.is_portal_host)
     cookies = {i: "m." + chr(96 + i) * 43 for i in range(1, 8)}
+    native_secret = bytes.fromhex("cd" * 32)
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET", native_secret.hex())
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ENABLED", "1")
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ALL_STAFF", "1")
+    monkeypatch.delenv("WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED", raising=False)
+    now = int(time.time())
+    tokens = {i: issue(now) for i in range(1, 8)}
+    native_keys = {i: session_key(token, native_secret, now) for i, token in tokens.items()}
     conn = psycopg2.connect(dsn)
     try:
         # Refuse to reuse a database containing any application objects.
@@ -44,7 +54,7 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
             cur.execute("""
                 CREATE TABLE users(user_id bigint PRIMARY KEY, full_name text, position text,
                      restaurant_key text, is_fired boolean DEFAULT false, office_employee boolean DEFAULT false,
-                     is_super_admin boolean DEFAULT false);
+                     is_super_admin boolean DEFAULT false, login text);
                 CREATE TABLE restaurants(key text PRIMARY KEY, name text, sort int,
                      force_status text, territory_manager_id bigint);
                 CREATE TABLE positions(id integer PRIMARY KEY, name text, is_archived boolean DEFAULT false);
@@ -70,12 +80,16 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                   ('beta','2026-12-21',1,'[{"employee_id":8,"role_id":42,"start":700,"end":800}]');
                 """)
             for uid, cookie in cookies.items():
-                cur.execute("INSERT INTO web_sessions VALUES (%s,%s,NOW())",
-                            (portal_session._session_db_key(cookie, secret), uid))
+                cur.execute("UPDATE users SET login=%s WHERE user_id=%s", (f"dem{uid:02d}", uid))
+                cur.execute("INSERT INTO web_sessions VALUES (%s,%s,NOW()),(%s,%s,NOW())",
+                            (portal_session._session_db_key(cookie, secret), uid, native_keys[uid], uid))
+            cur.execute("SELECT last_used_at FROM web_sessions WHERE token=%s", (native_keys[1],))
+            native_seen_at = cur.fetchone()[0]
 
         async def run():
             app = web.Application()
             register_mobile_content(app, Path("frontend"), lambda user, module: staff_module_allowed(user))
+            wokker_native.register_wokker_native(app)
             async with TestClient(TestServer(app)) as client:
                 async def api(uid, data, expected, *, origin=portal_session.PORTAL_ORIGIN, raw_cookie=None):
                     headers = {"Host": portal_session.PORTAL_HOST, "Origin": origin}
@@ -86,6 +100,38 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                         assert res.headers["Cache-Control"] == "no-store"
                         return await res.json()
 
+                async def android(uid, payload, expected, *, host=portal_session.PORTAL_HOST, cookie=False):
+                    headers = {"Host": host}
+                    if uid and not cookie:
+                        headers["Authorization"] = "Bearer " + tokens[uid]
+                    if uid and cookie:
+                        headers["Cookie"] = f"{portal_session.PORTAL_COOKIE_NAME}={cookies[uid]}"
+                    async with client.post(wokker_native.PREFIX + "/team-schedule", json=payload, headers=headers) as res:
+                        assert res.status == expected, await res.text()
+                        assert res.headers["Cache-Control"] == "no-store"
+                        return await res.json()
+
+                await android(1, {}, 404)
+                monkeypatch.setenv("WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED", "1")
+                await android(None, {}, 401)
+                await android(1, {}, 401, cookie=True)
+                await android(1, {}, 404, host="untrusted.invalid")
+                for uid, expected in ((5, 403), (6, 403), (7, 401)):
+                    await android(uid, {}, expected)
+                assert [r["key"] for r in (await android(1, {}, 200))["restaurants"]] == ["alpha"]
+                assert [r["key"] for r in (await android(3, {}, 200))["restaurants"]] == ["alpha", "beta"]
+                assert [r["key"] for r in (await android(4, {}, 200))["restaurants"]] == ["alpha", "beta"]
+                for key in ("beta", "closed", "office"):
+                    await android(1, {"restaurant": key, "week": "current"}, 403)
+                weeks = await android(1, {"restaurant": "alpha", "week": "current"}, 200)
+                assert weeks["days"][0]["shifts"] == [{
+                    "employee": "Сотрудник", "position": "Сотрудник", "start": 600, "end": 660,
+                }]
+                assert weeks["days"][1]["shifts"] == [] and weeks["days"][2]["shifts"] is None
+                assert (await android(1, {"restaurant": "alpha", "week": "next"}, 200))["days"][0]["shifts"][0]["start"] == 900
+                with conn, conn.cursor() as cur:
+                    cur.execute("SELECT last_used_at FROM web_sessions WHERE token=%s", (native_keys[1],))
+                    assert cur.fetchone()[0] == native_seen_at
                 assert (await api(1, {}, 200))["restaurants"] == [{"key": "alpha", "name": "Альфа"}]
                 assert (await api(2, {}, 200))["restaurants"] == [{"key": "beta", "name": "Бета"}]
                 for uid in (3, 4):
@@ -114,6 +160,11 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                 assert not (await api(2, {"restaurant": "alpha", "week": "current"}, 200))["days"][0]["shifts"]
                 monkeypatch.setenv("WOKKER_SCHEDULE_SUPERVISOR_ROSTER", "0")
                 await api(1, {}, 404)
+                await android(2, {"restaurant": "alpha", "week": "current"}, 200)
+                await android(1, {"restaurant": "alpha", "week": "current"}, 403)
+                with conn, conn.cursor() as cur:
+                    cur.execute("DELETE FROM web_sessions WHERE token=%s", (native_keys[2],))
+                await android(2, {}, 401)
 
         asyncio.run(run())
     finally:

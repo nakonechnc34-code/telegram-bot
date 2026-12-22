@@ -22,8 +22,12 @@ def enabled():
     return os.getenv("WOKKER_SCHEDULE_SUPERVISOR_ROSTER") == "1" and publication_start() is not None
 
 
-def candidate(account):
-    return bool(enabled() and account and _norm(account.get("position")) not in
+def native_enabled():
+    return os.getenv("WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED") == "1" and publication_start() is not None
+
+
+def candidate(account, *, native=False):
+    return bool((native_enabled() if native else enabled()) and account and _norm(account.get("position")) not in
                 {"тайный гость", "специалист по стандартам"} and schedule_role(account) in _ROLES)
 
 
@@ -55,12 +59,36 @@ def private_iiko_viewer(account, session_key, *, require_superadmin=False):
         return [r["user_id"] for r in cur.fetchall()] == [actor["user_id"]]
 
 
-def restaurants(account, session_key):
-    if not candidate(account) or not session_key:
+def native_session_account(session_key):
+    """Native bearer session; do not extend its lifetime with a roster read."""
+    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT u.user_id,u.login,u.position,u.is_fired,u.is_super_admin
+                       FROM web_sessions s JOIN users u ON u.user_id=s.user_id
+                       WHERE s.token=%s AND s.last_used_at>NOW()-%s*INTERVAL '1 day'
+                         AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)""",
+                    (session_key, SESSION_TTL_DAYS))
+        return cur.fetchone()
+
+
+def _same_supplied_acl(cur, actor, account, native):
+    if not candidate(actor, native=native):
+        return False
+    if not native:
+        return True
+    if actor.get("is_fired"):
+        return False
+    # _actor holds the user row's share lock through this projection.
+    cur.execute("SELECT login FROM users WHERE user_id=%s", (actor["user_id"],))
+    locked = cur.fetchone()
+    return bool(locked and locked["login"] and locked["login"] == account.get("login"))
+
+
+def restaurants(account, session_key, *, native=False):
+    if not candidate(account, native=native) or not session_key:
         return None
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
         actor = _actor(cur, account["user_id"], session_key)
-        if not candidate(actor):
+        if not _same_supplied_acl(cur, actor, account, native):
             return None
         network = schedule_role(actor) != Role.TERRITORY
         cur.execute(f"""SELECT r.key,r.name FROM restaurants r
@@ -138,8 +166,10 @@ def _projection(restaurant, monday, today, rows, *, private_ids=(), fact_date=No
     return result, indexes
 
 
-def week(account, session_key, key, which):
-    return _read_week(account, session_key, key, which)
+def week(account, session_key, key, which, *, native=False):
+    if native and which not in ("current", "next"):
+        return None
+    return _read_week(account, session_key, key, which, native=native)
 
 
 def pilot_week(account, session_key, key, who):
@@ -163,8 +193,10 @@ def network_week(account, session_key, key, user_ids, which="current", fact_date
     return _read_week(account, session_key, key, which, private_ids=user_ids, fact_date=fact_date, allow_no_plan=allow_no_plan)
 
 
-def _read_week(account, session_key, key, which, *, private_ids=(), fact_date=None, allow_no_plan=False):
-    if (not candidate(account) or not session_key or which not in _WEEK_OFFSETS
+def _read_week(account, session_key, key, which, *, private_ids=(), fact_date=None, allow_no_plan=False, native=False):
+    if native and (private_ids or fact_date is not None or allow_no_plan):
+        return None
+    if (not candidate(account, native=native) or not session_key or which not in _WEEK_OFFSETS
             or not isinstance(key,str) or not 1<=len(key)<=200):
         return None
     today = _today()
@@ -177,7 +209,7 @@ def _read_week(account, session_key, key, which, *, private_ids=(), fact_date=No
         return None
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
         actor = _actor(cur, account["user_id"], session_key)
-        if not candidate(actor):
+        if not _same_supplied_acl(cur, actor, account, native):
             return None
         network = schedule_role(actor) != Role.TERRITORY
         restaurant = _read_restaurant(cur, key, network, actor["user_id"])

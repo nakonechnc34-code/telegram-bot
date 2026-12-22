@@ -528,7 +528,7 @@ function rosterLedgerRow(shift, event, kind) {
   return row;
 }
 function withoutRosterDiagnostic(day) {
-  const {attendance_coverage, attendance_core, ...current}=day;return current;
+  const {attendance_coverage, attendance_core, attendance_cache_coverage_allowed, ...current}=day;return current;
 }
 function rosterCoverageReport() {
   const box = weekNode("div", ""), result = weekNode("div", "");
@@ -567,8 +567,25 @@ function rosterCoverageReport() {
           if (typeof p.restaurant !== "string" || !Object.hasOwn(states,p.state)) throw Error();
           const item = weekNode("details","");
           item.append(weekNode("summary",p.restaurant+": "+states[p.state]),
-            weekNode("p","В карте: "+n(p.mapped)+" · допущено: "+n(p.eligible)+" · активных без карты: "+n(p.unmapped_active_cards)),
-            weekNode("p","Строк iiko: "+n(p.upstream_rows)+" · сотрудников iiko: "+n(p.upstream_distinct)+" · в снимке: "+n(p.projected)));
+            weekNode("p","В карте: "+n(p.mapped)+" · допущено: "+n(p.eligible)+" · активных без карты: "+n(p.unmapped_active_cards)));
+          const stale = ["stale_positive","stale_empty_unusable"].includes(p.state);
+          let rows=p.upstream_rows, distinct=p.upstream_distinct, projected=p.projected;
+          if (stale) {
+            const observed=typeof p.observed_at==="string" &&
+              /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/.test(p.observed_at)
+              ? Date.parse(p.observed_at) : NaN;
+            const sourceKnown=Number.isSafeInteger(rows) && rows>=0 && Number.isSafeInteger(distinct) && distinct>=0;
+            if (Number.isFinite(observed)) {
+              const {hour,minute}=Object.fromEntries(rosterClock.formatToParts(new Date(observed)).map(part=>[part.type,part.value]));
+              const clock=hour+":"+minute+" МСК";
+              item.append(weekNode("p",sourceKnown
+                ? "Ответ iiko на "+clock+" (время сохранённого снимка), не текущие данные."
+                : "Сохранённый снимок на "+clock+", не текущие данные."));
+            }
+            if (!Number.isFinite(observed) || !sourceKnown) {rows=null;distinct=null;}
+            if (!Number.isFinite(observed) || p.state==="stale_empty_unusable") projected=null;
+          }
+          item.append(weekNode("p","Строк iiko: "+n(rows)+" · сотрудников iiko: "+n(distinct)+" · в снимке: "+n(projected)));
           section.append(item);
         }
         nodes.push(section);
@@ -586,10 +603,17 @@ function rosterDiagnostic(day) {
   const c = day.attendance_coverage, f = day.attendance_core;
   const source = {upstream:"Ответ iiko", local_cache:"Локальный кеш", shared_cache:"Общий кеш",
     waiting:"Ожидание", unavailable:"Данные недоступны", not_requested:"Запрос не выполнялся"};
-  if (!c || !Object.hasOwn(source,c.source)) return null;
-  const count = v => Number.isSafeInteger(v) && v >= 0 ? String(v) : "Не измерено";
+  const known = c && Object.hasOwn(source,c.source);
+  const allowReport=day.attendance_cache_coverage_allowed===true;
+  if (!known && !allowReport) return null;
   const detail = weekNode("details", "", "roster-ledger-detail");
   detail.append(weekNode("summary", "Диагностика iiko"));
+  if (!known) {
+    // Fast cache DTO has no measured figures. Only the server-authorized action.
+    detail.append(rosterCoverageReport());
+    return detail;
+  }
+  const count = v => Number.isSafeInteger(v) && v >= 0 ? String(v) : "Не измерено";
   const line = (k,v) => detail.append(weekNode("p", k + ": " + v));
   line("Источник",source[c.source]);
   line("Сопоставлено в этой точке",count(c.configured));
@@ -607,7 +631,7 @@ function rosterDiagnostic(day) {
     line("Точек со свежими данными по сети",count(f.fresh_points));
     detail.append(rosterCoverageReport());
     detail.append(weekNode("small", "Настройки на момент загрузки. Включённый прогрев не подтверждает свежесть всех точек."));
-  }
+  } else if (allowReport) detail.append(rosterCoverageReport());
   return detail;
 }
 function teamScheduleDay(data, day, area, attendance) {

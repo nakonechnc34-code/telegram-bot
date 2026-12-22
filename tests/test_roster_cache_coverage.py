@@ -42,11 +42,18 @@ class HeaderTests(TestCase):
         self.assertEqual(self.classify(4.99)["state"],"fresh_positive")
         pos=self.classify(5)
         self.assertEqual((pos["state"],pos["projected"]),("stale_positive",2))
-        self.assertIsNone(pos["upstream_rows"])
-        zero=self.classify(5,verified_empty=True,fact_count=0)
+        self.assertEqual((pos["upstream_rows"],pos["upstream_distinct"]),(4,3))
+        self.assertEqual(pos["observed_at"],self.now.isoformat(timespec="seconds"))
+        zero=self.classify(5,verified_empty=True,fact_count=0,source_counts=[7,0,0])
         self.assertEqual(zero["state"],"stale_empty_unusable");self.assertIsNone(zero["projected"])
-        self.assertEqual(self.classify(15)["state"],"expired")
-        self.assertIsNone(self.classify(15)["projected"])
+        self.assertEqual((zero["upstream_rows"],zero["upstream_distinct"]),(0,0))
+        for raw in ([4,4,3], [7,2,1], None):
+            stale=self.classify(5,source_counts=raw)
+            self.assertEqual(stale["projected"],2)
+            self.assertIsNone(stale["upstream_rows"]);self.assertIsNone(stale["upstream_distinct"])
+        expired=self.classify(15)
+        self.assertEqual(expired["state"],"expired")
+        self.assertIsNone(expired["projected"]);self.assertIsNone(expired["upstream_rows"])
 
     def test_changed_moscow_observation_day(self):
         self.now=datetime(2026,12,22,20,59,tzinfo=timezone.utc)

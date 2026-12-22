@@ -1593,6 +1593,73 @@ for (const mode of ["fresh","no_plan","miss","denied","race","date_race","histor
   } finally { gate.release(); }
 });
 
+
+test('fast roster diagnostics use the server grant and measured stale source only on explicit click',async({page})=>{
+  const api="/api/portal/employee/mobile/team-schedule",today="2026-12-25";
+  const points=[{key:"a",name:"Точка А"},{key:"b",name:"Точка Б"}], calls=[];
+  let granted=true, reportAllowed=true;
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  await page.route(url=>url.pathname==="/mobile",r=>r.fulfill({path:path.join(frontend,"portal-mobile.html")}));
+  await page.route("**/api/portal/mobile/workspace",r=>r.fulfill({json:{workdesk_role:"owner",position:"Руководитель проекта",
+    connected_modules:{staff:"/employer",team_schedule:api,team_schedule_today:true}}}));
+  await page.route("**"+api,r=>{
+    const q=r.request().postDataJSON();calls.push(q);
+    if(q.cache_coverage===true){
+      expect(q).toEqual({cache_coverage:true});
+      if(!reportAllowed)return r.fulfill({status:403,json:{error:"forbidden"}});
+      const header={restaurant:"Тестовая точка",mapped:3,unmapped_active_cards:1,eligible:3};
+      return r.fulfill({json:{state:"measured",gate_points:1,days:[
+        {date:today,points:[{...header,state:"stale_positive",observed_at:today+"T08:54:00Z",upstream_rows:4,upstream_distinct:3,projected:2}]},
+        {date:"2026-12-24",points:[{...header,state:"stale_empty_unusable",observed_at:today+"T08:53:00+00:00",upstream_rows:0,upstream_distinct:0,projected:null}]}
+      ]}});
+    }
+    const key=q.restaurant||"a",restaurant=points.find(p=>p.key===key).name;
+    expect(q.open_today===true || q.snapshot_day_only===true).toBe(true);
+    const day={date:today,shifts:[{employee:key==="a"?"Запись А":"Запись Б",position:"Повар",start:540,end:1080}]};
+    if(granted) {
+      day.attendance_cache_coverage_allowed=true;
+      day.attendance={version:1,date:today,restaurant_key:key,state:"ready",as_of:today+"T09:00:00Z",mapped_only:true,planned:[{shift_index:0,arrived_minute:542}],outside:[]};
+    }
+    return r.fulfill({json:{...(q.open_today?{restaurants:points}:{}),restaurant,restaurant_key:key,today,day,
+      ...(granted?{attendance_refresh_available:true,history_available:true}:{})}});
+  });
+  await page.goto("/mobile");
+  await page.getByRole("button",{name:"Расписание команды",exact:true}).click();
+  const dialog=page.getByRole("dialog"),selector=dialog.locator("#team-roster-restaurant");
+  const summary=dialog.locator("summary").filter({hasText:"Диагностика iiko"});
+  await expect(dialog.getByText("Запись А",{exact:true})).toBeVisible();
+  expect(calls).toEqual([{open_today:true}]);
+  await summary.click();
+  const diagnostics=summary.locator(".."),button=diagnostics.getByRole("button",{name:"Проверить сохранённые явки"});
+  await expect(button).toBeVisible();
+  await expect(diagnostics.getByText("Сопоставлено в этой точке", {exact:false})).toHaveCount(0);
+  expect(calls).toEqual([{open_today:true}]);
+  await button.click();
+  await diagnostics.getByText("Тестовая точка: Сохранённые отметки старше 5 минут",{exact:true}).click();
+  await expect(diagnostics.getByText("Ответ iiko на 11:54 МСК (время сохранённого снимка), не текущие данные.",{exact:true})).toBeVisible();
+  await expect(diagnostics.getByText("Строк iiko: 4 · сотрудников iiko: 3 · в снимке: 2",{exact:true})).toBeVisible();
+  await diagnostics.getByText("Вчера · 2026-12-24",{exact:true}).click();
+  await diagnostics.getByText("Тестовая точка: Пустой снимок устарел",{exact:true}).click();
+  await expect(diagnostics.getByText("Ответ iiko на 11:53 МСК (время сохранённого снимка), не текущие данные.",{exact:true})).toBeVisible();
+  await expect(diagnostics.getByText("Строк iiko: 0 · сотрудников iiko: 0 · в снимке: —",{exact:true})).toBeVisible();
+  await selector.selectOption("b");
+  await expect(dialog.getByText("Запись Б",{exact:true})).toBeVisible();
+  expect(calls).toEqual([{open_today:true},{cache_coverage:true},{restaurant:"b",week:"current",snapshot_day_only:true}]);
+  await summary.click();
+  await expect(button).toBeVisible();
+  reportAllowed=false;
+  await button.click();
+  await expect(diagnostics.getByText("Охват сейчас не измерен.",{exact:true})).toBeVisible();
+  await expect(diagnostics.getByText("Строк iiko:",{exact:false})).toHaveCount(0);
+  granted=false;
+  await selector.selectOption("a");
+  await expect(dialog.getByText("Запись А",{exact:true})).toBeVisible();
+  await expect(summary).toHaveCount(0);
+  await expect(dialog.getByRole("button",{name:"Проверить сохранённые явки"})).toHaveCount(0);
+  expect(calls).toEqual([{open_today:true},{cache_coverage:true},{restaurant:"b",week:"current",snapshot_day_only:true},
+    {cache_coverage:true},{restaurant:"a",week:"current",snapshot_day_only:true}]);
+});
+
 test('current-day attendance refresh shows the authorized plan first and discards late/denied/foreign facts',async({page})=>{
   const api='/api/portal/employee/mobile/team-schedule';
   const date='2026-12-25',points=[{key:'alpha',name:'Альфа'},{key:'beta',name:'Бета'}];let mode='delay',calls=[],slots=[];

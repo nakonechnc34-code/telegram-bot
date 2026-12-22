@@ -707,7 +707,7 @@ function showTeamSchedule(resume) {
     try {
       const query = {restaurant: key, week};
       if (historical) query.attendance_date = selected.date;
-      else if (phase === "cache") query.snapshot_only = true;
+      else if (phase === "cache") query.snapshot_day_only = true;
       else if (phase === "refresh") query.refresh_snapshot = true;
       const response = await request(teamScheduleApi, query);
       if (!live()) return;
@@ -721,9 +721,9 @@ function showTeamSchedule(resume) {
       if (!response.ok) throw new Error();
       const result = await response.json();
       if (!live()) return;
-      const day = result.days?.[index];
+      const day = phase === "cache" ? result.day : result.days?.[index];
       if (result.today !== selectedRoster.today || result.restaurant !== selectedRoster.restaurant ||
-          day?.date !== selected.date ||
+          (phase === "cache" && result.restaurant_key !== key) || day?.date !== selected.date ||
           (day.shifts !== null && !Array.isArray(day.shifts))) throw new Error();
       const attendance = rosterAttendance(result, day, key, Date.now(), historical);
       if (phase === "cache" && result.attendance_refresh_available === true &&
@@ -749,7 +749,14 @@ function showTeamSchedule(resume) {
       }
       showFact(selectedRoster, day, index, key, week, live, attendance, historical, retries);
     } catch {
-      if (live()) paintDay(selectedRoster, withoutRosterDiagnostic(selected), {state: "unavailable"}, Date.now(), live);
+      if (live()) {
+        // A technical failure is not an auth response. Retain only the plan
+        // authorized for this exact still-live view; discard all cached facts.
+        const {attendance, ...plan} = withoutRosterDiagnostic(selected);
+        selectedRoster.days[index] = plan;
+        if (!historical) completedCurrentFact.delete(selectedRoster);
+        paintDay(selectedRoster, plan, {state: "unavailable"}, Date.now(), live);
+      }
     }
   }
   function selectDay(index, focus = false, explicit = false) {

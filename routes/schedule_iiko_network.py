@@ -202,6 +202,94 @@ def _place_fact(fact, indexes, name, position, event, no_plan):
         fact["outside"].append({"name": name, "position": position, **event})
 
 
+def _cached_fact(day,restaurant_key,people,hit,*,retry_seconds=None):
+    """Project validated positive observations onto this exact current plan."""
+    fact={"version":1,"date":day["date"],"restaurant_key":restaurant_key,"state":hit.state,
+          "as_of":hit.observed_at.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00","Z"),
+          "mapped_only":True}
+    if hit.state=="stale" and retry_seconds is not None:
+        fact["retry_after_seconds"]=retry_seconds
+    if hit.state in ("ready","stale"):
+        no_plan=day["shifts"] is None
+        if no_plan:
+            fact.update(actual_only=[])
+        else:
+            fact.update(planned=[],outside=[])
+        for row in sorted(hit.facts,key=lambda x:(x.started_at,x.user_id)):
+            indexes,employee=people[row.user_id]
+            local=row.started_at.astimezone(_MOSCOW)
+            event={"arrived_minute":local.hour*60+local.minute}
+            if row.ended_at is not None:
+                end=row.ended_at.astimezone(_MOSCOW)
+                event["closed_minute"]=end.hour*60+end.minute
+            _place_fact(fact,indexes,employee["full_name"],employee["position"],event,no_plan)
+    return fact
+
+
+class CachedDayUnavailable(RuntimeError):
+    """Technical unavailability, never a partial day or cached fact response."""
+
+
+async def cached_day_only(account,session_key,restaurant_key):
+    """No provider/claim/diagnostics; current-day DTO with exact ACL + scope recheck."""
+    def settings():
+        return (os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED")=="1",
+                os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED")=="1",_shared_on())
+    flags=settings()
+    now=_now()
+    day=now.astimezone(_MOSCOW).date()
+    def configured(clock):
+        return load_network_point(restaurant_key,clock) if flags[0] and flags[2] else None
+    point=configured(now)
+    def current():
+        clock=_now()
+        return (settings()==flags and clock.astimezone(_MOSCOW).date()==day and point==configured(clock))
+    async def read_pass(read_snapshot):
+        return await _run(partial(schedule_roster.snapshot_day_view,account,session_key,
+                                  restaurant_key,day,point,_now(),read_snapshot=read_snapshot))
+    def hint(payload,viewer):
+        if viewer and (flags[0] or flags[1]):
+            payload["attendance_refresh_available"]=True
+            if flags[0]:
+                payload["history_available"]=True
+        return payload
+    try:
+        initial=await read_pass(True)
+        if not current():
+            raise CachedDayUnavailable()
+        if initial is None:
+            return None
+        payload,viewer,scope,people,hit=initial
+        # A miss contains only the freshly authorized day. No additional DB round
+        # trip is needed to tell the client to use its existing protected refresh.
+        if (scope is None or hit is None or hit.state not in ("ready","empty","stale")
+                or (hit.state=="stale" and not hit.facts)):
+            return hint(payload,viewer)
+        # Read the latest generation again inside the compact revalidation pass;
+        # do not paint an older empty/positive generation if a writer superseded it.
+        latest=await read_pass(True)
+        if not current():
+            raise CachedDayUnavailable()
+        if latest is None:
+            return None
+        next_payload,next_viewer,next_scope,next_people,hit=latest
+        if (hit is None or hit.state not in ("ready","empty","stale") or
+                (hit.state=="stale" and not hit.facts)):
+            return hint(next_payload,next_viewer)
+        clock=_now()
+        min_age=store.FRESH if hit.state=="stale" else timedelta(0)
+        max_age=store.RETENTION if hit.state=="stale" else store.FRESH
+        if (not next_viewer or scope!=next_scope or people!=next_people
+                or payload!=next_payload
+                or not min_age <= clock-hit.observed_at < max_age
+                or clock.astimezone(_MOSCOW).date()!=hit.observed_at.astimezone(_MOSCOW).date()):
+            return hint(next_payload,next_viewer)
+        next_payload["day"]["attendance"]=_cached_fact(next_payload["day"],restaurant_key,next_people,hit)
+        return hint(next_payload,next_viewer)
+    except (DatabaseError,ValueError):
+        raise CachedDayUnavailable() from None
+
+
 async def annotate_network_week(account, session_key, restaurant_key, point, *,
                                 attendance_date=None, which="current", coverage=None,
                                 snapshot_only=False, allow_stale=False):
@@ -298,25 +386,7 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
                 or not min_age <= now - hit.observed_at < max_age
                 or now.astimezone(_MOSCOW).date() != hit.observed_at.astimezone(_MOSCOW).date()):
             return payload
-        fact.update(state=hit.state,
-                    as_of=hit.observed_at.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00","Z"),
-                    mapped_only=True)
-        if hit.state == "stale" and retry_seconds is not None:
-            fact["retry_after_seconds"] = retry_seconds
-        if hit.state in ("ready", "stale"):
-            if plan_unavailable:
-                fact.update(actual_only=[])
-            else:
-                fact.update(planned=[],outside=[])
-            for row in sorted(hit.facts, key=lambda x:(x.started_at,x.user_id)):
-                indexes, employee = people[row.user_id]
-                local = row.started_at.astimezone(_MOSCOW)
-                event = {"arrived_minute": local.hour*60 + local.minute}
-                if row.ended_at is not None:
-                    end = row.ended_at.astimezone(_MOSCOW)
-                    event["closed_minute"] = end.hour*60 + end.minute
-                _place_fact(fact, indexes, employee["full_name"], employee["position"], event, plan_unavailable)
-        day["attendance"] = fact
+        day["attendance"] = _cached_fact(day,restaurant_key,people,hit,retry_seconds=retry_seconds)
         # Retained positives are explicitly old; never report them as current coverage.
         if hit.state == "stale":
             return payload

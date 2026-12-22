@@ -119,7 +119,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
             app = web.Application()
             register_mobile_content(app, Path("frontend"), lambda user, module: staff_module_allowed(user))
             async with TestClient(TestServer(app)) as client:
-                async def api(uid_, expected=200, *, restaurant="alpha", week="current", date_field=None, full=False, plan_only=None, snapshot_only=None, refresh_snapshot=None):
+                async def api(uid_, expected=200, *, restaurant="alpha", week="current", date_field=None, full=False, plan_only=None, snapshot_only=None, refresh_snapshot=None, snapshot_day_only=None):
                     headers = {"Host":portal_session.PORTAL_HOST,"Origin":portal_session.PORTAL_ORIGIN}
                     if uid_:
                         headers["Cookie"] = f"{portal_session.PORTAL_COOKIE_NAME}={cookies[uid_]}"
@@ -130,6 +130,8 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                         payload["snapshot_only"] = snapshot_only
                     if refresh_snapshot is not None:
                         payload["refresh_snapshot"] = refresh_snapshot
+                    if snapshot_day_only is not None:
+                        payload["snapshot_day_only"] = snapshot_day_only
                     if date_field is not None:
                         payload["attendance_date"] = date_field
                     async with client.post(schedule_roster.API_PATH, json=payload,
@@ -539,6 +541,101 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     await api(9,400,week="previous",snapshot_only=True)
                     await api(9,400,snapshot_only=True,date_field="2026-12-27")
                     await api(9,400,snapshot_only=True,refresh_snapshot=True)
+                # Fast current-day DTO: one scoped transaction on cache miss, two
+                # on cache hit. Neither provider nor full-week projection is used.
+                from contextlib import contextmanager
+                with monkeypatch.context() as m:
+                    m.setenv("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED","1")
+                    from psycopg2 import OperationalError
+                    orig_get=schedule_roster.get_conn
+                    transactions,reads=[],[]
+                    @contextmanager
+                    def counted():
+                        transactions.append(1)
+                        with orig_get() as c:
+                            yield c
+                    m.setattr(schedule_roster,"get_conn",counted)
+                    sample=store.Fact(5,next_monday-timedelta(minutes=9))
+                    cached=[store.Result("ready",next_monday,(sample,))]
+                    def read_one(cur,scope,clock):
+                        assert scope.allowed_ids==(5,6)
+                        cur.execute("SHOW transaction_isolation")
+                        assert cur.fetchone()==("repeatable read",)
+                        reads.append(scope)
+                        return cached[0]
+                    m.setattr(store,"read",read_one)
+                    async def no_external(*args,**kw):
+                        raise AssertionError("cache-only path cannot claim or contact iiko")
+                    m.setattr(schedule_iiko_network,"_snapshot",no_external)
+                    m.setattr(schedule_iiko_network,"_optional",no_external)
+                    m.setattr(schedule_roster,"week",lambda *a,**kw: (_ for _ in ()).throw(AssertionError("full week")))
+                    response=await api(9,snapshot_day_only=True,full=True)
+                    assert "days" not in response and response["restaurant_key"]=="alpha"
+                    assert response["day"]["attendance"]["state"]=="ready"
+                    assert len(transactions)==2 and len(reads)==2
+                    transactions.clear(); reads.clear()
+                    cached[0]=store.Result("stale",next_monday-timedelta(minutes=6),(sample,))
+                    assert (await api(9,snapshot_day_only=True,full=True))["day"]["attendance"]["state"]=="stale"
+                    assert len(transactions)==2 and len(reads)==2
+                    transactions.clear(); reads.clear()
+                    cached[0]=store.UNAVAILABLE
+                    response=await api(9,snapshot_day_only=True,full=True)
+                    assert "attendance" not in response["day"] and response["attendance_refresh_available"] is True
+                    assert len(transactions)==1 and len(reads)==1
+                    transactions.clear(); reads.clear()
+                    response=await api(3,snapshot_day_only=True,full=True)
+                    assert "attendance" not in response["day"] and "attendance_refresh_available" not in response
+                    assert len(transactions)==1 and not reads
+                    # A superseding generation in the final pass replaces the
+                    # first result (including a fresh verified-empty generation).
+                    cached[0]=store.Result("ready",next_monday,(sample,))
+                    generation_reads=[]
+                    def superseded(cur,scope,clock):
+                        generation_reads.append(1)
+                        return cached[0] if len(generation_reads)==1 else store.Result("empty",next_monday,())
+                    m.setattr(store,"read",superseded)
+                    response=await api(9,snapshot_day_only=True,full=True)
+                    assert response["day"]["attendance"]["state"]=="empty" and len(generation_reads)==2
+                    m.setattr(store,"read",read_one)
+                    # Concurrent publication between the two transactions:
+                    # no old index mapping may be exposed against a new plan.
+                    actual_view=schedule_roster.snapshot_day_view
+                    changed_calls=[]
+                    def changed(*args,read_snapshot,**kwargs):
+                        result=actual_view(*args,read_snapshot=read_snapshot,**kwargs)
+                        changed_calls.append(1)
+                        if len(changed_calls)==1:
+                            with conn,conn.cursor() as cur:
+                                cur.execute("""INSERT INTO schedule_day_publications VALUES
+                                   ('alpha','2026-12-28',987,'[{"employee_id":5,"role_id":42,"start":500,"end":600}]')""")
+                        return result
+                    try:
+                        m.setattr(schedule_roster,"snapshot_day_view",changed)
+                        response=await api(9,snapshot_day_only=True,full=True)
+                        assert "attendance" not in response["day"] and len(response["day"]["shifts"])==1
+                    finally:
+                        with conn,conn.cursor() as cur:
+                            cur.execute("DELETE FROM schedule_day_publications WHERE restaurant_key='alpha' AND work_date='2026-12-28' AND revision=987")
+                    revoked_calls=[]
+                    def revoked(*args,read_snapshot,**kwargs):
+                        result=actual_view(*args,read_snapshot=read_snapshot,**kwargs)
+                        revoked_calls.append(1)
+                        if len(revoked_calls)==1:
+                            with conn,conn.cursor() as cur:
+                                cur.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=9")
+                        return result
+                    try:
+                        m.setattr(schedule_roster,"snapshot_day_view",revoked)
+                        await api(9,403,snapshot_day_only=True)
+                    finally:
+                        with conn,conn.cursor() as cur:
+                            cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=9")
+                    m.setattr(schedule_roster,"snapshot_day_view",actual_view)
+                    def failed(*args,**kwargs):
+                        raise OperationalError("synthetic snapshot database failure")
+                    m.setattr(store,"read",failed)
+                    await api(9,503,snapshot_day_only=True)
+                    await api(9,400,week="previous",snapshot_day_only=True)
                 point=schedule_iiko_network.load_network_point("alpha",next_monday)
                 first_scope=store.scope_from_point(point,(5,6))
                 assert first_scope!=store.scope_from_point(point,(5,))

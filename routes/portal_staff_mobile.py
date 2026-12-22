@@ -238,7 +238,7 @@ def register_mobile_content(app, frontend, can_open):
             if rows is None:
                 return _json({"error": "forbidden"}, 403)
             return _json({"restaurants": rows})
-        if (set(body) not in ({"restaurant", "week"}, {"restaurant", "week", "attendance_date"}, {"restaurant", "week", "plan_only"}, {"restaurant", "week", "snapshot_only"}, {"restaurant", "week", "refresh_snapshot"})
+        if (set(body) not in ({"restaurant", "week"}, {"restaurant", "week", "attendance_date"}, {"restaurant", "week", "plan_only"}, {"restaurant", "week", "snapshot_only"}, {"restaurant", "week", "refresh_snapshot"}, {"restaurant", "week", "snapshot_day_only"})
                 or type(body["restaurant"]) is not str
                 or not 1 <= len(body["restaurant"]) <= 200 or any(ord(char) < 32 or ord(char) == 127 for char in body["restaurant"])
                 or body["week"] not in ("previous", "current", "next")):
@@ -250,6 +250,15 @@ def register_mobile_content(app, frontend, can_open):
         allow_stale = "refresh_snapshot" in body
         if (snapshot_only or allow_stale) and (body["week"] != "current" or body.get("snapshot_only", body.get("refresh_snapshot")) is not True):
             return _json({"error":"invalid_request"}, 400)
+        if "snapshot_day_only" in body:
+            if body["week"] != "current" or body["snapshot_day_only"] is not True:
+                return _json({"error":"invalid_request"},400)
+            from routes.schedule_iiko_network import cached_day_only, CachedDayUnavailable
+            try:
+                result = await cached_day_only(user,key,body["restaurant"])
+            except CachedDayUnavailable:
+                return _json({"error":"temporarily_unavailable"},503)
+            return _json(result) if result is not None else _json({"error":"forbidden"},403)
         previous = body["week"] == "previous"
         if previous and (os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") != "1"
                          or not await _run(schedule_roster.private_iiko_viewer, user, key)):

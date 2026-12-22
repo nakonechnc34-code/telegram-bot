@@ -718,7 +718,7 @@ function showTeamSchedule(resume) {
         selectedRoster.days[index] = day;
       }
       if (!attendance) {
-        if (result.history_available !== true) {
+        if (!historical && result.history_available !== true) {
           historyRestaurant = null;
           previous.hidden = true;
           previous.setAttribute("aria-disabled", "true");

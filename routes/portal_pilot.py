@@ -45,6 +45,14 @@ _MOBILE_ASSETS = {
     **{f"/portal-vitrine-v1/{name}.png": (f"{name}.png", "image/png")
        for name in ("login-fir", "home-fir", "login-gifts", "home-gifts")},
 }
+# Exact immutable public artwork only. This allowlist must not include working data or shells.
+_PUBLIC_MOBILE_ART_REVISIONS = {
+    "/portal-vitrine-v1/home-fir.png": "dc9765938eb84cd8",
+    "/portal-vitrine-v1/home-gifts.png": "0817353d6989bd62",
+    "/portal-vitrine-v1/login-fir.png": "b7605008057be923",
+    "/portal-vitrine-v1/login-gifts.png": "7a79c99a3cfcbade",
+    "/portal-vitrine-v1/tree.webp": "6a7b52a35d922cd5",
+}
 _DESKTOP_HOLIDAY_ASSETS = {
     "/portal-desktop-holiday-v1.css": ("portal-desktop-holiday-v1.css", "text/css"),
     "/portal-desktop-holiday-v1.js": ("portal-desktop-holiday-v1.js", "application/javascript"),
@@ -187,6 +195,10 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         name, mime = _MOBILE_ASSETS[request.path]
         csp = _HEADERS["Content-Security-Policy"] + "; img-src 'self'; manifest-src 'self'; worker-src 'self'"
         headers = {**_HEADERS, "Content-Security-Policy": csp}
+        revision = _PUBLIC_MOBILE_ART_REVISIONS.get(request.path)
+        if (revision and request.query_string == f"v={revision}"
+                and "Authorization" not in request.headers):
+            headers["Cache-Control"] = "public, max-age=31536000, immutable"
         if request.path == "/mobile":
             headers["Vary"] = "Cookie"
         document = (directory / name).read_bytes()

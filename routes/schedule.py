@@ -105,7 +105,14 @@ async def handle_schedule(request, action, user):
             if not isinstance(key,str) or not key or len(key)>200:
                 raise store.ScheduleInvalid("Некорректный ресторан")
             if action=="week":
-                result = await _run(workspace.week,actor,key,day,not mobile)
+                navigation = body.get("navigation",False)
+                if type(navigation) is not bool or (mobile and navigation):
+                    raise store.ScheduleInvalid("Некорректный запрос")
+                if navigation:
+                    result = await _run(workspace.week,actor,key,day,not mobile,True)
+                    result["navigation"]["can_configure"] = schedule_allowed(user, "schedule.configure")
+                else:
+                    result = await _run(workspace.week,actor,key,day,not mobile)
                 start = publication_start()
                 if start is not None and not mobile and schedule_allowed(user, "schedule.write"):
                     result["publication_start"] = max(start, datetime.now(ZoneInfo("Europe/Moscow")).date())

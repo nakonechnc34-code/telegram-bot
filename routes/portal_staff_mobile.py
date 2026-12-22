@@ -233,6 +233,29 @@ def register_mobile_content(app, frontend, can_open):
             return _json({"error": "invalid_request"}, 400)
         if type(body) is not dict:
             return _json({"error": "invalid_request"}, 400)
+        if "check_shift_mapping" in body:
+            from datetime import date
+            from psycopg2 import Error as DatabaseError
+
+            if (set(body)!={"check_shift_mapping","restaurant","work_date","mapping_plan"}
+                    or body["check_shift_mapping"] is not True
+                    or type(body["restaurant"]) is not str or not 1<=len(body["restaurant"])<=200
+                    or any(ord(c)<32 or ord(c)==127 or 0xd800<=ord(c)<=0xdfff for c in body["restaurant"])
+                    or type(body["work_date"]) is not str or len(body["work_date"])!=10
+                    or type(body["mapping_plan"]) is not str or len(body["mapping_plan"])!=64
+                    or any(c not in "0123456789abcdef" for c in body["mapping_plan"])):
+                return _json({"error":"invalid_request"},400)
+            try:
+                day=date.fromisoformat(body["work_date"])
+            except ValueError:
+                return _json({"error":"invalid_request"},400)
+            if day.isoformat()!=body["work_date"] or not 0<=(schedule_roster._today()-day).days<=7:
+                return _json({"error":"invalid_request"},400)
+            try:
+                status,result=await _run(schedule_roster.shift_mapping,user,key,body["restaurant"],day,body["mapping_plan"])
+            except (DatabaseError,ValueError):
+                return _json({"error":"temporarily_unavailable"},503)
+            return _json(result,status)
         if "cache_coverage" in body:
             if set(body)!={"cache_coverage"} or body["cache_coverage"] is not True:
                 return _json({"error":"invalid_request"},400)

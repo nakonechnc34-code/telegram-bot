@@ -248,6 +248,84 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     assert await check_button(9,200)=={"state":"unavailable"}
                     assert measured==[1] and len(net_calls)==before_button
                 assert schedule_roster.service_eligible_ids(beta_point) == (8,)
+
+                # A private per-shift lookup returns ONLY statuses for the exact
+                # already-visible plan. No live transport, including stale/map-miss cases.
+                with monkeypatch.context() as m:
+                    async def no_transport(**kw):
+                        raise AssertionError("diagnostic must not call iiko")
+                    m.setattr(schedule_iiko_network,"read_network_attendance",no_transport)
+                    shifts=[
+                        {"employee_id":5,"role_id":42,"start":500,"end":600},
+                        {"employee_id":5,"role_id":42,"start":510,"end":620},  # overlapping -> ineligible
+                        {"employee_id":6,"role_id":42,"start":520,"end":620},
+                        {"employee_id":10,"role_id":42,"start":530,"end":630},
+                    ]
+                    with conn,conn.cursor() as c:
+                        c.execute("INSERT INTO users(user_id,full_name,position,restaurant_key) VALUES (10,'Тест без карты','Сотрудник','alpha')")
+                        c.execute("INSERT INTO schedule_day_publications VALUES ('alpha',%s,99,%s::jsonb)", (day,json.dumps(shifts)))
+                    try:
+                        owner_plan=await api(9,plan_only=True)
+                        token=owner_plan["mapping_plan"]
+                        assert len(token)==64 and len(owner_plan["shifts"])==4
+                        assert "mapping_plan" not in await api(1,plan_only=True)
+                        assert "mapping_plan" not in await api(3,plan_only=True)
+                        q={"check_shift_mapping":True,"restaurant":"alpha","work_date":day.isoformat(),"mapping_plan":token}
+                        answer=await api(9,raw=q,full=True)
+                        assert answer=={"mapping_plan":token,"statuses":["ineligible","ineligible","mapped","unmapped"]}
+                        await api(1,403,raw=q)
+                        await api(3,403,raw=q)
+                        await api(None,401,raw=q)
+                        await api(9,409,raw={**q,"restaurant":"beta"})
+                        await api(9,409,raw={**q,"work_date":(day-timedelta(days=1)).isoformat()})
+                        await api(9,400,raw={**q,"mapping_plan":"X"*64})
+                        await api(9,400,raw={**q,"employee_id":6})
+                        with monkeypatch.context() as nested:
+                            nested.setattr(schedule_roster,"_today",lambda:day+timedelta(days=1))
+                            nested.setattr(schedule_roster,"_service_now",lambda:now+timedelta(days=1))
+                            await api(9,409,raw=q)  # Moscow-day seal expired
+                        with monkeypatch.context() as nested:
+                            nested.delenv("WOKKER_PORTAL_SESSION_SECRET")
+                            assert schedule_roster._mapping_context(
+                                {"is_super_admin":True,"is_fired":False},"alpha","test-only",day) is None
+                        with monkeypatch.context() as nested:
+                            nested.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP","invalid-map")
+                            assert (await api(9,raw=q,full=True))["statuses"]==["unchecked"]*4
+                        # Identical visible names/time can belong to a changed publication.
+                        # Reject even if the new revision has exactly the same shifts.
+                        with conn,conn.cursor() as c:
+                            c.execute("INSERT INTO schedule_day_publications VALUES ('alpha',%s,100,%s::jsonb)",(day,json.dumps(shifts)))
+                        await api(9,409,raw=q)
+                        fresh=await api(9,plan_only=True)
+                        assert fresh["shifts"]==owner_plan["shifts"] and fresh["mapping_plan"]!=token
+                        # Same display text, same publication revision: swapping two
+                        # underlying employees must invalidate the old identity seal.
+                        with conn,conn.cursor() as c:
+                            c.execute("UPDATE users SET full_name='Одинаковая запись' WHERE user_id IN (6,10)")
+                        same_display=await api(9,plan_only=True)
+                        swapped=[dict(item) for item in shifts]
+                        swapped[2]["employee_id"],swapped[3]["employee_id"]=10,6
+                        with conn,conn.cursor() as c:
+                            c.execute("UPDATE schedule_day_publications SET shifts=%s::jsonb WHERE restaurant_key='alpha' AND work_date=%s AND revision=100",(json.dumps(swapped),day))
+                        changed_ids=await api(9,plan_only=True)
+                        assert changed_ids["shifts"]==same_display["shifts"] and changed_ids["mapping_plan"]!=same_display["mapping_plan"]
+                        await api(9,409,raw={**q,"mapping_plan":same_display["mapping_plan"]})
+                        # A stale account object is not proof of the current role.
+                        with conn,conn.cursor() as c:
+                            c.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=9")
+                        try:
+                            account={"user_id":9,"position":"Сотрудник","is_super_admin":True}
+                            assert schedule_roster.shift_mapping(account,portal_session._session_db_key(cookies[9],secret),
+                                "alpha",day,fresh["mapping_plan"])[0]==403
+                        finally:
+                            with conn,conn.cursor() as c:
+                                c.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=9")
+                        assert not net_calls
+                    finally:
+                        with conn,conn.cursor() as c:
+                            c.execute("DELETE FROM schedule_day_publications WHERE restaurant_key='alpha' AND work_date=%s AND revision IN (99,100)",(day,))
+                            c.execute("UPDATE users SET full_name='Другой человек' WHERE user_id=6")
+                            c.execute("DELETE FROM users WHERE user_id=10")
                 from dataclasses import replace
                 from utils.iiko_roster_sync_store import scope_from_point
                 exact_scope = scope_from_point(alpha_point, (5, 6))
@@ -400,6 +478,12 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     assert detached["attendance"]["planned"]==[{"shift_index":0,"arrived_minute":684}]
                     assert detached["attendance"]["outside"]==[]
                     assert detached["attendance"]["unlinked"]==[{"name":"Свой человек","position":"Сотрудник","arrived_minute":688}]
+                    # Detached fact is not a visible plan row and gets no diagnostic status.
+                    before_mapping=len(net_calls)
+                    token=detached["mapping_plan"]
+                    assert await api(9,raw={"check_shift_mapping":True,"restaurant":"alpha","work_date":day.isoformat(),
+                                           "mapping_plan":token},full=True)=={"mapping_plan":token,"statuses":["mapped"]}
+                    assert len(net_calls)==before_mapping
                     assert detached["attendance_coverage"]["projected"]==2
                     assert schedule_roster.service_eligible_ids(alpha_point)==(5,6)
                     # Normal role gating has not widened; incorrect/duplicate planned

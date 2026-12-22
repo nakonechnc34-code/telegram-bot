@@ -311,7 +311,7 @@ test('team roster needs the existing server grant',async({page})=>{
   expect(calls).toEqual([]);
 });
 
-async function liveHome(page, role='territory_manager', {medbooks=false,tuMobile=false}={}){
+async function liveHome(page, role='territory_manager', {medbooks=false,tuMobile=false,teamSchedule=false}={}){
   const paths=[];
   let mode='full';
   const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'});
@@ -326,6 +326,7 @@ async function liveHome(page, role='territory_manager', {medbooks=false,tuMobile
       if(['owner','territory_manager','manager'].includes(role))grants.orders='/orders';
       if(role==='owner')grants.admin='/admin';
       if(medbooks)grants.medbooks='/mobile/medbooks';
+      if(teamSchedule)grants.team_schedule='/api/portal/employee/mobile/team-schedule';
       if(role==='territory_manager')Object.assign(grants,{schedule:'/schedule',time:'/timesheet',academy:'/academy'});
       if(role!=='secret_guest'&&role!=='manager')grants.sales='/sales';
       if(tuMobile)grants.control='/mobile/control';
@@ -333,6 +334,7 @@ async function liveHome(page, role='territory_manager', {medbooks=false,tuMobile
     }
     if(route==='launch')return r.fulfill({body:'ok'});
     const body=r.request().postDataJSON();
+    if(route==='employee/mobile/team-schedule')return send({restaurants:[]});
     if(route==='employee/workdesk')return send({profile:true,can_see_team:role!=='secret_guest'});
     if(route==='employee/mobile/news')return send({items:[]});
     if(route==='employee/mobile/directory')return send({items:[{key:'alpha',name:'Тестовая точка А',address:'Тестовый адрес'}]});
@@ -1089,3 +1091,51 @@ test('mobile personal next week resumes after foreground with a fresh request',a
   await expect(dialog.getByText('Тестовый ресторан · Время московское')).toBeVisible();
   expect(calls).toEqual(['current','next','next']);
 });
+
+
+for(const [width,medbooks,teamSchedule,role] of [[390,true,true,'territory_manager'],[320,true,true,'territory_manager'],[390,false,true,'territory_manager'],[390,true,false,'territory_manager'],[390,true,true,'owner'],[390,false,false,'territory_manager']]){
+  test(`mobile workdesk tile layout and grants: ${width}/${medbooks}/${teamSchedule}/${role}`,async({page})=>{
+    await page.setViewportSize({width,height:844});
+    const fixture=await liveHome(page,role,{medbooks,teamSchedule,tuMobile:true});
+    await page.goto('/mobile');
+    const grid=page.locator('#sections');
+    await expect(grid.getByRole('link',{name:'Заказы',exact:true})).toBeVisible();
+    const books=grid.getByRole('link',{name:'Медкнижки',exact:true});
+    const roster=grid.getByRole('button',{name:'Расписание команды',exact:true});
+    await expect(books).toHaveCount(medbooks?1:0);
+    await expect(roster).toHaveCount(teamSchedule?1:0);
+    expect(fixture.paths.filter(p=>/medbook|team-schedule/.test(p))).toEqual([]);
+    if(medbooks){
+      await expect(books).toHaveAttribute('href','/mobile/medbooks');
+      await expect(books).toHaveAccessibleDescription('Документы сотрудников');
+      await expect(books.locator('.glyph')).toHaveCSS('color','rgb(16, 87, 104)');
+      if(!teamSchedule){
+        const box=await books.boundingBox(), gridBox=await grid.boundingBox();
+        expect(Math.abs(box.width-gridBox.width)).toBeLessThan(1.1);
+      }
+    }
+    if(teamSchedule){
+      await expect(roster).toHaveAccessibleDescription('Смены ресторанов');
+      await expect(roster.locator('.glyph')).toHaveCSS('color','rgb(128, 75, 13)');
+      const rosterBox=await roster.boundingBox(), gridBox=await grid.boundingBox();
+      if(width>350&&medbooks){
+        const booksBox=await books.boundingBox();
+        expect(Math.abs(rosterBox.y-booksBox.y)).toBeLessThan(1);
+        expect(Math.abs(rosterBox.width-booksBox.width)).toBeLessThan(1);
+        expect(Math.abs(rosterBox.height-booksBox.height)).toBeLessThan(1);
+        expect(rosterBox.x).toBeGreaterThan(booksBox.x + booksBox.width);
+        expect(await roster.locator('.glyph path').getAttribute('d')).not.toBe(await books.locator('.glyph path').getAttribute('d'));
+      }else{
+        expect(Math.abs(rosterBox.width-gridBox.width)).toBeLessThan(1.1);
+        if(medbooks)expect(rosterBox.y).toBeGreaterThan((await books.boundingBox()).y);
+      }
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width);
+      await roster.click();
+      const dialog=page.getByRole('dialog',{name:'Wokker Расписание'});
+      await expect(dialog.getByText('Нет доступных ресторанов.')).toBeVisible();
+      expect(fixture.paths.filter(p=>p==='employee/mobile/team-schedule')).toHaveLength(1);
+      await dialog.getByRole('button',{name:'На портал'}).click();
+      await expect(dialog).toHaveCount(0);
+    }
+  });
+}

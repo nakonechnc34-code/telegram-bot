@@ -102,6 +102,28 @@ def _pilot(env, restaurant_key, employee_user_id, now):
     return _Pilot(restaurant_key, *(str(identifier) for identifier in ids), day, *secrets)
 
 
+class RosterLimited(ValueError):
+    def __init__(self,value,now=None):
+        from email.utils import parsedate_to_datetime
+        from datetime import datetime,timezone
+        from math import ceil
+        super().__init__("iiko operation limited")
+        self.retry_after=None
+        if not isinstance(value,str):
+            return
+        value=value.strip()
+        if value.isascii() and value.isdigit():
+            v=value.lstrip("0") or "0"
+            self.retry_after=86401 if len(v)>5 else int(v)
+        elif len(value)<=100:
+            try:
+                until=parsedate_to_datetime(value)
+                if until.utcoffset() is not None:
+                    self.retry_after=max(0,ceil((until-(now or datetime.now(timezone.utc))).total_seconds()))
+            except (TypeError,ValueError,OverflowError):
+                pass
+
+
 async def _json_post(session, path, body, token=None):
     if path not in (_TOKEN_PATH, _ATTENDANCE_PATH):
         raise ValueError("Unapproved iiko operation")
@@ -109,6 +131,9 @@ async def _json_post(session, path, body, token=None):
     if token is not None:
         headers["Authorization"] = "Bearer " + token
     async with session.post(_BASE + path, json=body, headers=headers, allow_redirects=False) as response:
+        if response.status==429:
+            values=response.headers.getall("Retry-After", [])
+            raise RosterLimited(values[0] if len(values)==1 else None)
         if (response.status != 200 or response.content_type != "application/json"
                 or response.headers.getall("Content-Encoding", []) not in ([], ["identity"])):
             raise ValueError("iiko response unavailable")

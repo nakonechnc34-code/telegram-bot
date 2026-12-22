@@ -33,3 +33,11 @@ CREATE TABLE IF NOT EXISTS wokker_iiko_budget (
     lease_until timestamptz NOT NULL DEFAULT '-infinity'
 );
 REVOKE ALL ON TABLE wokker_iiko_budget FROM PUBLIC;
+
+CREATE TABLE IF NOT EXISTS wokker_iiko_point_gate (
+    budget_scope uuid NOT NULL REFERENCES wokker_iiko_budget(scope),
+    point_key text NOT NULL CHECK(length(point_key) BETWEEN 1 AND 200),
+    not_before timestamptz NOT NULL DEFAULT '-infinity',
+    PRIMARY KEY(budget_scope,point_key)
+);
+REVOKE ALL ON TABLE wokker_iiko_point_gate FROM PUBLIC;

@@ -68,3 +68,22 @@ async def budget_read(scope,*,enabled=False,claim,finish,provider,now=time.monot
     except (TimeoutError,OSError):return 'unavailable',None
     if not await finish(scope,False,0,owner):return 'unavailable',None
     return 'ready',answer
+
+def claim_operation(cur, scope, point, owner):
+    """Claim the whole bounded request and its restaurant cooldown, committed before HTTP."""
+    if type(scope) is not UUID or type(owner) is not UUID or type(point) is not str or not 1<=len(point)<=200:
+        return False
+    cur.execute("SAVEPOINT wokker_op_claim")
+    granted = claim(cur,scope,owner)
+    if granted:
+        # Keep the point time on the same monotonic-observed database clock.
+        cur.execute("""UPDATE wokker_iiko_point_gate p
+            SET not_before = greatest(clock_timestamp(), b.observed_at)+interval '300 seconds'
+            FROM wokker_iiko_budget b WHERE p.budget_scope=b.scope AND p.budget_scope=%s
+              AND p.point_key=%s AND p.not_before<=greatest(clock_timestamp(),b.observed_at)
+            RETURNING 1""",(str(scope),point))
+        granted = cur.fetchone() is not None
+    if not granted:
+        cur.execute("ROLLBACK TO SAVEPOINT wokker_op_claim")
+    cur.execute("RELEASE SAVEPOINT wokker_op_claim")
+    return granted

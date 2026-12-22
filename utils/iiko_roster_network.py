@@ -13,7 +13,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from utils.iiko_roster_arrivals import _uuid
 from utils.iiko_roster_pilot import (
-    PilotSnapshot, _ATTENDANCE_PATH, _MOSCOW, _SECRET, _TOKEN, _TOKEN_PATH,
+    RosterLimited, PilotSnapshot, _ATTENDANCE_PATH, _MOSCOW, _SECRET, _TOKEN, _TOKEN_PATH,
     _attendance_row, _aware, _json_post, _unique_pairs,
 )
 
@@ -297,7 +297,7 @@ async def _read(session, point, clock, read_day, *, reuse=False):
 
 
 async def read_network_attendance(
-    *, restaurant_key, authorized_user_ids, environ=None, attendance_date=None, expected_point=None,
+    *, restaurant_key, authorized_user_ids, environ=None, attendance_date=None, expected_point=None, propagate_limits=False,
     clock=lambda: datetime.now(timezone.utc), _session_factory=ClientSession,
 ):
     """Read only for the already authorized/active configured subset of this point."""
@@ -318,5 +318,9 @@ async def read_network_attendance(
                                     trust_env=False, auto_decompress=False) as session:
             return await asyncio.wait_for(_read(session, bounded, clock, started.astimezone(_MOSCOW).date(),
                                                 reuse=_session_factory is ClientSession and environ is None), timeout=12)
+    except RosterLimited:
+        if propagate_limits:
+            raise
+        return None
     except (ClientError, TimeoutError, ValueError, RecursionError):
         return None

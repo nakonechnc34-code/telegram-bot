@@ -15,7 +15,9 @@ from utils import iiko_roster_sync_store as store
 from routes import schedule_roster
 from utils.iiko_roster_arrivals import ScopedEmployee, confirmed_arrivals
 from utils.iiko_roster_network import load_network_point, read_network_attendance
-from utils.iiko_roster_pilot import _MOSCOW
+from uuid import UUID, uuid4
+from utils import iiko_roster_sync_budget as opbudget
+from utils.iiko_roster_pilot import RosterLimited, _MOSCOW
 
 _POINT_SECONDS = 300
 _APP_SECONDS = 30
@@ -127,6 +129,17 @@ async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=N
                 del _point_attempts[key]
         if len(_point_attempts) >= _MAX_CACHE:
             return None
+        op=None
+        if os.getenv("WOKKER_IIKO_ROSTER_OPERATION_GATE_ENABLED")=="1":
+            try:
+                group=UUID(os.getenv("WOKKER_IIKO_ROSTER_OPERATION_SCOPE",""))
+            except (ValueError,TypeError):
+                return None
+            owner=uuid4()
+            claimed_at=time.monotonic()
+            if not await _optional(opbudget.claim_operation,group,point.restaurant_key,owner):
+                return _Waiting(_APP_SECONDS)
+            op=(group,owner,claimed_at)
         _point_attempts[attempt_key] = tick + _POINT_SECONDS
         for key in tuple(_cache):
             if tick >= _cache[key][0]:
@@ -140,10 +153,20 @@ async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=N
         try:
             if scope is not None and receipt is not None and _shared_on():
                 receipt["ticket"] = await _optional(store.issue_ticket)
+            if op and time.monotonic()-op[2]>=10:
+                return waiting
             snapshot = await read_network_attendance(restaurant_key=point.restaurant_key,
                                                      authorized_user_ids=authorized_ids, clock=_now,
                                                      **({"attendance_date":attendance_date} if attendance_date is not None else {}),
-                                                     **({"expected_point":point} if scope is not None else {}))
+                                                     **({"expected_point":point} if scope is not None or op else {}),
+                                                     **({"propagate_limits":True} if op else {}))
+            if op and snapshot is not None and not await _optional(opbudget.finish,op[0],False,0,op[1]):
+                return None
+        except RosterLimited as exc:
+            if op:
+                hold,sec=opbudget.backoff(exc.retry_after)
+                await _optional(opbudget.finish,op[0],hold,sec,op[1])
+            return None
         finally:
             _inflight = None
         _cache[ident] = (tick + _POINT_SECONDS, snapshot)

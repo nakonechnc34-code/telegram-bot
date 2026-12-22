@@ -460,6 +460,37 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 assert first_scope!=store.scope_from_point(replace(point,api_key="different-synthetic-key"),(5,6))
                 assert first_scope!=store.scope_from_point(replace(point,valid_through=point.valid_through+timedelta(days=1)),(5,6))
 
+                async def check_operation_denial_and_limit(granted):
+                    with monkeypatch.context() as m:
+                        group=uuid4()
+                        m.setenv("WOKKER_IIKO_ROSTER_OPERATION_GATE_ENABLED","1")
+                        m.setenv("WOKKER_IIKO_ROSTER_OPERATION_SCOPE",str(group))
+                        m.setattr(schedule_iiko_network,"_cache",{})
+                        m.setattr(schedule_iiko_network,"_point_attempts",{})
+                        m.setattr(schedule_iiko_network,"_last_app_attempt",None)
+                        operations=[]; calls=[]
+                        async def optional(fn,*args,**kwargs):
+                            operations.append((fn,args))
+                            if fn is budget.claim_operation:return granted
+                            if fn is budget.finish:return True
+                            raise AssertionError("unexpected operation")
+                        async def limited(**kwargs):
+                            calls.append(kwargs)
+                            assert kwargs["expected_point"]==point and kwargs["propagate_limits"] is True
+                            raise schedule_iiko_network.RosterLimited("120")
+                        m.setattr(schedule_iiko_network,"_optional",optional)
+                        m.setattr(schedule_iiko_network,"read_network_attendance",limited)
+                        result=await schedule_iiko_network._snapshot(point,(5,6),next_monday)
+                        assert len(calls)==int(granted)
+                        assert operations[0][0] is budget.claim_operation
+                        if granted:
+                            assert result is None and operations[-1][0] is budget.finish
+                            assert operations[-1][1][0:3]==(group,False,120)
+                        else:
+                            assert isinstance(result,schedule_iiko_network._Waiting) and len(operations)==1
+                await check_operation_denial_and_limit(False)
+                await check_operation_denial_and_limit(True)
+
         asyncio.run(run())
     finally:
         db.close_pool()
@@ -555,3 +586,26 @@ def test_distributed_budget_two_connections_and_owner_token(connections):
         assert budget.claim(cur,scope,loser)
         assert not budget.finish(cur,scope,False,0,winner)
         assert budget.finish(cur,scope,False,0,loser)
+
+def test_competing_operation_and_point_cooldown(connections):
+    a,b=connections; g=uuid4(); s=str(g); owners=(uuid4(),uuid4())
+    with a,a.cursor() as c:
+        c.execute('INSERT INTO wokker_iiko_budget(scope) VALUES(%s)',(s,))
+        c.executemany('INSERT INTO wokker_iiko_point_gate(budget_scope,point_key) VALUES(%s,%s)',[(s,'alpha'),(s,'beta')])
+        assert not budget.claim_operation(c,g,'unknown',owners[0])
+    barrier=Barrier(2)
+    def race(pair):
+        conn,owner=pair;barrier.wait(timeout=5)
+        with conn,conn.cursor() as c:return budget.claim_operation(c,g,'alpha',owner)
+    with ThreadPoolExecutor(2) as ex: result=list(ex.map(race,((a,owners[0]),(b,owners[1]))))
+    assert sum(result)==1
+    winner=owners[result.index(True)]; loser=owners[result.index(False)]
+    with b,b.cursor() as c:
+        assert budget.finish(c,g,False,0,winner)
+        assert not budget.claim_operation(c,g,'beta',loser)
+        c.execute("UPDATE wokker_iiko_budget SET not_before='-infinity' WHERE scope=%s",(s,))
+        assert not budget.claim_operation(c,g,'alpha',loser)
+        assert budget.claim_operation(c,g,'beta',loser)
+        assert not budget.finish(c,g,False,0,winner)
+        assert budget.finish(c,g,False,120,loser)
+        assert not budget.claim_operation(c,g,'alpha',winner)

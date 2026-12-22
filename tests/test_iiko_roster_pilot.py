@@ -24,11 +24,11 @@ ENV = {"WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED": "1",
 
 
 class FakeResponse:
-    def __init__(self, value, status=200, encoding=None):
+    def __init__(self, value, status=200, encoding=None, retry_after=None):
         self.data = value if isinstance(value, bytes) else json.dumps(value).encode("utf-8")
         self.status = status
         self.content_type = "application/json"
-        self.headers = type("Headers", (), {"getall": lambda _s, _k, _d: [encoding] if encoding else []})()
+        self.headers = type("Headers", (), {"getall": lambda _s, key, default: ([retry_after] if retry_after is not None else default) if key == "Retry-After" else ([encoding] if encoding else default)})()
         self.content = self
 
     async def iter_chunked(self, size):
@@ -495,3 +495,22 @@ def test_expected_point_prevents_provider_call_after_config_change():
         expected_point=point, clock=lambda: NOW, _session_factory=session,
     ))
     assert response.state(NOW) == "empty"
+
+def test_network_propagates_429_only_on_explicit_operation_admission():
+    from utils.iiko_roster_network import read_network_attendance
+    from utils.iiko_roster_pilot import RosterLimited
+    for auth_limited in (True,False):
+        def fake():
+            limited=FakeResponse({},status=429,retry_after="120")
+            return FakeSession(limited) if auth_limited else FakeSession(auth(),limited)
+        session=fake()
+        assert asyncio.run(read_network_attendance(
+            restaurant_key="alpha",authorized_user_ids=(41,),environ=_network_env(),clock=lambda:NOW,
+            _session_factory=session)) is None
+        session=fake()
+        with pytest.raises(RosterLimited) as result:
+            asyncio.run(read_network_attendance(
+                restaurant_key="alpha",authorized_user_ids=(41,),environ=_network_env(),clock=lambda:NOW,
+                _session_factory=session,propagate_limits=True))
+        assert result.value.retry_after==120
+        assert len(session.calls)==(1 if auth_limited else 2)

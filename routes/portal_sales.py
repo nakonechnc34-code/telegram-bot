@@ -7,6 +7,7 @@ from routes.portal_access import role_for
 from routes.portal_session import get_portal_session_user, is_portal_host
 from routes.sales import (
     _is_tu, _sales_allowed, _sales_user, _sales_restaurant_scope, sales_dashboard_data, sales_plans_data,
+    standards_sales_read_allowed,
 )
 from routes.sales_rating_board import board
 from utils.auth_helpers import _explicit_permission
@@ -37,6 +38,8 @@ _PERIODS = frozenset({"1d", "yesterday", "7d", "30d", "custom"})
 
 
 def sales_allowed(user):
+    if standards_sales_read_allowed(user):
+        return True
     if not _sales_allowed(user):
         return False
     role = role_for(user.get("position"), user.get("is_super_admin") is True)
@@ -144,7 +147,8 @@ def register_sales(app, frontend):
         user = await get_portal_session_user(request)
         if not user:
             return response({"error": "Войди через рабочий портал."}, 401)
-        if not sales_allowed(user):
+        from routes.portal_pilot import primary_enabled
+        if not sales_allowed(user) or (standards_sales_read_allowed(user) and not primary_enabled(request)):
             return response({"error": "Sales недоступен."}, 403)
         return await reader(request, user)
 

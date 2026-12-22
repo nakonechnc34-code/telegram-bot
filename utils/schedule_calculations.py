@@ -93,6 +93,9 @@ def summarize_week(monday, days, fot_percent, rates, rules):
         opening, closing = minute(day["open"]), minute(day["close"])
         if opening >= closing:
             raise ValueError("Некорректный режим работы")
+        shift_open, shift_close = map(minute, day.get("shift_bounds", (opening, closing)))
+        if not (max(0, opening - 30) <= shift_open <= opening < closing <= shift_close <= min(1440, closing + 30)):
+            raise ValueError("Некорректные границы смены")
         plan = day.get("plan")
         if plan is None:
             known_plan = False
@@ -105,7 +108,7 @@ def summarize_week(monday, days, fot_percent, rates, rules):
         for shift in day["shifts"]:
             employee, role = shift["employee_id"], shift["role_id"]
             start, end = minute(shift["start"]), minute(shift["end"])
-            if not opening <= start < end <= closing:
+            if not shift_open <= start < end <= shift_close:
                 raise ValueError("Смена должна быть в пределах рабочего дня")
             existing = by_employee.setdefault(employee, [])
             if any(start < b and a < end for a, b in existing):

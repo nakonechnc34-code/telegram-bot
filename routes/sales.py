@@ -50,9 +50,21 @@ routes = web.RouteTableDef()
 
 # ==================== ХЕЛПЕРЫ ====================
 
+def is_ordinary_standards_specialist(user):
+    position = user.get("position") if user else None
+    return (isinstance(position, str) and user.get("is_super_admin") is not True
+            and " ".join(position.casefold().split()) == "специалист по стандартам")
+
+
+def standards_sales_read_allowed(user):
+    return bool(is_ordinary_standards_specialist(user) and user.get("login") and not user.get("is_fired"))
+
+
 def _sales_allowed(user):
     """Owner and operations delegates inherit Sales; other admins need a grant."""
     if not user or user.get("is_fired") or (user.get("position") or "").strip().casefold()=="тайный гость":
+        return False
+    if is_ordinary_standards_specialist(user):
         return False
     if operations_admin(user):
         return True
@@ -109,7 +121,7 @@ def sales_required(handler):
             user = await get_portal_session_user(request)
             if not user:
                 return web.json_response({"error": "Sales: требуется вход"}, status=401, headers=no_cache)
-            if not sales_allowed(user):
+            if is_ordinary_standards_specialist(user) or not sales_allowed(user):
                 return web.json_response({"error": "Sales: право доступа отсутствует"}, status=403, headers=no_cache)
         else:
             user = await _sales_user(request)
@@ -527,12 +539,19 @@ async def sales_iiko_check_history(request: web.Request) -> web.Response:
             first, last = limit("start_day"), limit("end_day")
             if first and last and first > last:
                 raise ValueError
+            key = body.get("restaurant_key")
+            if "restaurant_key" in body and (
+                not isinstance(key, str) or not 1 <= len(key) <= 150
+                or key.strip() != key or not key.isprintable()
+                or first is None or first != last
+            ):
+                raise ValueError
         except (ValueError, KeyError, TypeError):
-            return web.json_response({"error": "Можно выбрать только закрытые даты в правильном порядке."},
+            return web.json_response({"error": "Укажи закрытые даты в правильном порядке. Для одного ресторана выбери один день."},
                                      status=400, headers=headers)
         if action == "stop":
             await job.stop()
-        elif not job.start(db.get_pool(request.app), first, last, user["user_id"]):
+        elif not job.start(db.get_pool(request.app), first, last, user["user_id"], restaurant_key=key):
             return web.json_response({"error": "Сейчас уже идёт загрузка или действует пауза iiko."},
                                      status=409, headers=headers)
     return web.json_response(job.progress.copy(), headers=headers)
@@ -703,12 +722,13 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
         receipt_metrics = body.get("receipt_metrics", False)
         receipt_import = body.get("receipt_import", False)
         receipt_channel_checks = body.get("receipt_channel_checks", False)
-        modes = (breakdown, receipt_metrics, receipt_import, receipt_channel_checks)
+        receipt_attribution = body.get("receipt_attribution", False)
+        modes = (breakdown, receipt_metrics, receipt_import, receipt_channel_checks, receipt_attribution)
         if any(type(mode) is not bool for mode in modes) or sum(modes) > 1:
             raise ValueError
         raw_date = body["day"]
         key = body.get("restaurant_key")
-        if (receipt_metrics or receipt_import or receipt_channel_checks) and key is None:
+        if (receipt_metrics or receipt_import or receipt_channel_checks or receipt_attribution) and key is None:
             raise ValueError
         if "restaurant_key" in body:
             if (not isinstance(key, str) or not 1 <= len(key) <= 150 or key.strip() != key
@@ -719,7 +739,7 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
         day = date.fromisoformat(raw_date)
         today = datetime.now(ZoneInfo("Europe/Moscow")).date()
         if raw_date != day.isoformat() or (
-            day != today if receipt_import else not today - timedelta(days=31) <= day < today
+            day != today if receipt_import or receipt_attribution else not today - timedelta(days=31) <= day < today
         ):
             raise ValueError
         if key is None and not all(isinstance(v, str) and 0 < len(v.strip()) <= n and v.isprintable()
@@ -747,6 +767,13 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
     _iiko_next_check = time.monotonic() + 60
     _iiko_check_running = True
     try:
+        if receipt_attribution:
+            diagnostic = await asyncio.wait_for(
+                asyncio.to_thread(iiko_sales.preview_receipt_attribution, name.strip(), code.strip(), day),
+                timeout=58,
+            )
+            return web.json_response({**meta, "success": True, "day": day.isoformat(),
+                                      "receipt_attribution": diagnostic}, headers=headers)
         if receipt_channel_checks:
             diagnostic = await asyncio.wait_for(
                 asyncio.to_thread(iiko_sales.preview_channel_checks, name.strip(), code.strip(), day),
@@ -946,7 +973,8 @@ async def _sales_restaurant_scope(request, conn=None, *, active_only=False, peri
     network_tu = (portal_read and user is not None
                   and role_for(user.get("position"), user.get("is_super_admin") is True) == Role.TERRITORY
                   and _sales_allowed(user) and _explicit_permission(user, "sales_access"))
-    allowed = None if network_tu else await _allowed_rests(request["admin"] if user is None else user)
+    network_standards = portal_read and standards_sales_read_allowed(user)
+    allowed = None if network_tu or network_standards else await _allowed_rests(request["admin"] if user is None else user)
     clause, params = "", []
     if active_only:
         clause = " WHERE " + active_sql("r.force_status")

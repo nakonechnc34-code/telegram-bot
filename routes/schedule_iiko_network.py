@@ -1,0 +1,396 @@
+"""Optional network-sized display overlay for an already protected mobile roster."""
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime, timezone, time as daytime, timedelta
+from functools import partial
+import os
+import logging
+import math
+import time
+
+from psycopg2 import Error as DatabaseError
+
+from db import _run, get_conn
+from utils import iiko_roster_sync_store as store
+from routes import schedule_roster
+from utils.iiko_roster_arrivals import ScopedEmployee, confirmed_arrivals
+from utils.iiko_roster_network import load_network_point, read_network_attendance
+from uuid import UUID, uuid4
+from utils import iiko_roster_sync_budget as opbudget
+from utils.iiko_roster_pilot import RosterLimited, _MOSCOW
+
+_POINT_SECONDS = 300
+_APP_SECONDS = 30
+_MAX_CACHE = 50
+_cache = {}
+_point_attempts = {}
+_last_app_attempt = None
+_inflight = None
+_gate = asyncio.Lock()
+
+
+_DIAGNOSTIC_CODES = frozenset({
+    "network_disabled", "clock_invalid", "map_missing",
+    "map_blank_raw", "map_blank_b64", "map_blank_gzip_b64",
+    "map_conflict_raw_b64", "map_conflict_raw_gzip_b64", "map_conflict_b64_gzip_b64",
+    "map_conflict_raw_b64_gzip_b64", "map_duplicate_identical",
+    "map_value_type_invalid_raw", "map_value_type_invalid_b64", "map_value_type_invalid_gzip_b64",
+    "map_encoding_invalid", "map_schema_invalid", "map_window_invalid", "point_unmapped",
+    "credentials_invalid", "viewer_denied_before", "viewer_denied_after", "schedule_scope_changed",
+    "no_eligible_mapped_worker", "configuration_changed", "published_today_missing", "published_selected_day_missing",
+    "database_unavailable", "fact_waiting", "fact_unavailable", "fact_empty", "fact_ready",
+})
+_last_diagnostic = {}
+_last_coverage = {}
+_log = logging.getLogger(__name__)
+
+
+def note_network_diagnostic(reason):
+    # Fixed codes only, no request, account, restaurant, secrets, or exception data.
+    if reason not in _DIAGNOSTIC_CODES:
+        return
+    tick = time.monotonic()
+    prior = _last_diagnostic.get(reason)
+    if prior is not None and tick < prior + 300:
+        return
+    _last_diagnostic[reason] = tick
+    _log.warning("iiko_roster_diagnostic reason=%s", reason)
+
+
+def _note_coverage(restaurant_key, configured, eligible, upstream, projected):
+    """Bounded internal counts; the restaurant key is used only for throttling."""
+    tick = time.monotonic()
+    for key in tuple(_last_coverage):
+        if tick >= _last_coverage[key]:
+            del _last_coverage[key]
+    if restaurant_key in _last_coverage or len(_last_coverage) >= _MAX_CACHE:
+        return
+    _last_coverage[restaurant_key] = tick + _POINT_SECONDS
+    _log.info("iiko_roster_coverage configured=%d eligible=%d upstream_distinct=%d projected=%d",
+              configured, eligible, upstream, projected)
+
+
+@dataclass(frozen=True)
+class _Waiting:
+    retry_after_seconds: int
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _active(people):
+    return tuple(sorted(uid for uid, (indexes, _) in people.items() if indexes is not None))
+
+
+def _shared_on():
+    return os.environ.get("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED") == "1"
+
+
+def _store_call(fn, *args, **kwargs):
+    # Missing optional schema must not abort an authorization transaction.
+    with get_conn() as db, db.cursor() as cur:
+        cur.execute("SET LOCAL statement_timeout = '300ms'")
+        cur.execute("SET LOCAL lock_timeout = '100ms'")
+        return fn(cur, *args, **kwargs)
+
+
+async def _optional(fn, *args, **kwargs):
+    try:
+        return await _run(partial(_store_call, fn, *args, **kwargs))
+    except DatabaseError:
+        return None
+
+
+async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=None, receipt=None, worker=False):
+    global _last_app_attempt, _inflight
+    observation_day = now.astimezone(_MOSCOW).date()
+    ident = (point.restaurant_key, point.date, observation_day, point.organization_id, point.attendance_types,
+             tuple(item for item in point.employees if item[0] in authorized_ids))
+    if scope is not None:
+        ident += (scope.db_key(),)
+    attempt_key = (point.restaurant_key, point.date, observation_day)
+    cached = _cache.get(ident)
+    tick = time.monotonic()
+    remaining = 0 if _last_app_attempt is None else _last_app_attempt + _APP_SECONDS - tick
+    waiting = _Waiting(max(1, min(_APP_SECONDS, math.ceil(remaining))))
+    if worker and not _warm_enabled():return None
+    if not worker and _warm_enabled() and not (cached is not None and tick < cached[0] and cached[1] is not None):
+        try:group=UUID(os.environ['WOKKER_IIKO_ROSTER_OPERATION_SCOPE'])
+        except (KeyError,ValueError):return None
+        if not await _optional(opbudget.foreground_interest,group):return None
+    if _gate.locked() and _inflight == ident:
+        return waiting
+    if cached is not None and tick < cached[0]:
+        snapshot = cached[1]
+        return snapshot if snapshot is not None and snapshot.state(now) != "unavailable" else None
+    if tick < _point_attempts.get(attempt_key, tick):
+        return None
+    if remaining > 0 or _gate.locked():
+        return waiting
+    async with _gate:
+        for key in tuple(_point_attempts):
+            if tick >= _point_attempts[key]:
+                del _point_attempts[key]
+        if len(_point_attempts) >= _MAX_CACHE:
+            return None
+        op=None
+        if os.getenv("WOKKER_IIKO_ROSTER_OPERATION_GATE_ENABLED")=="1":
+            try:
+                group=UUID(os.getenv("WOKKER_IIKO_ROSTER_OPERATION_SCOPE",""))
+            except (ValueError,TypeError):
+                return None
+            owner=uuid4()
+            claimed_at=time.monotonic()
+            if not await _optional(opbudget.claim_warm if worker else opbudget.claim_operation,group,point.restaurant_key,owner):
+                return _Waiting(_APP_SECONDS)
+            op=(group,owner,claimed_at)
+        _point_attempts[attempt_key] = tick + _POINT_SECONDS
+        for key in tuple(_cache):
+            if tick >= _cache[key][0]:
+                del _cache[key]
+        if len(_cache) >= _MAX_CACHE:
+            _cache.pop(next(iter(_cache)))
+        _last_app_attempt = tick
+        # Set the cooldown before I/O, including errors/cancellation.
+        _cache[ident] = (tick + _POINT_SECONDS, None)
+        _inflight = ident
+        try:
+            if scope is not None and receipt is not None and _shared_on():
+                receipt["ticket"] = await _optional(store.issue_ticket)
+            if worker and (not op or not _warm_enabled() or not receipt or not receipt.get('ticket') or point != load_network_point(point.restaurant_key,_now()) or point.date != _now().astimezone(_MOSCOW).date()):
+                return None
+            if op and time.monotonic()-op[2]>=10:
+                return waiting
+            snapshot = await read_network_attendance(restaurant_key=point.restaurant_key,
+                                                     authorized_user_ids=authorized_ids, clock=_now,
+                                                     **({"attendance_date":attendance_date} if attendance_date is not None else {}),
+                                                     **({"expected_point":point} if scope is not None or op else {}),
+                                                     **({"propagate_limits":True} if op else {}))
+            if op and snapshot is not None and not await _optional(opbudget.finish,op[0],False,0,op[1]):
+                return None
+        except RosterLimited as exc:
+            if op:
+                hold,sec=opbudget.backoff(exc.retry_after)
+                await _optional(opbudget.finish,op[0],hold,sec,op[1])
+            return None
+        finally:
+            _inflight = None
+        _cache[ident] = (tick + _POINT_SECONDS, snapshot)
+        return snapshot
+
+
+async def annotate_network_week(account, session_key, restaurant_key, point, *,
+                                attendance_date=None, which="current"):
+    """Private server data remains private; only claims matching the latest plan leave."""
+    requested = tuple(uid for uid, _ in point.employees)
+    def config():
+        return load_network_point(restaurant_key, _now(), attendance_date=attendance_date)
+
+    async def scoped_week():
+        return await _run(schedule_roster.network_week, account, session_key, restaurant_key,
+                          requested, which, attendance_date, True)
+
+    day_label = point.date.isoformat()
+    try:
+        before = await scoped_week()
+        if before is None:
+            note_network_diagnostic("schedule_scope_changed")
+            return None
+        original_day = next((day for day in before[0]["days"] if day["date"] == day_label), None)
+        if original_day is None:
+            return before[0]
+        authorized = _active(before[1])
+        if not authorized:
+            note_network_diagnostic("no_eligible_mapped_worker")
+            _note_coverage(restaurant_key, len(requested), 0, -1, 0)
+            return before[0]
+        if point != config():
+            return before[0]
+        scope, hit, receipt = None, None, {}
+        async def privileged():
+            try:
+                return await _run(partial(schedule_roster.private_iiko_viewer, account, session_key,
+                                          require_superadmin=True))
+            except DatabaseError:
+                return False
+        if _shared_on() and point.valid_through is not None and await privileged():
+            try:
+                scope = store.scope_from_point(point, authorized)
+            except ValueError:
+                scope = None
+            if scope is not None:
+                candidate = await _optional(store.read, scope, _now())
+                if candidate is not None and candidate.state in ("ready", "empty"):
+                    hit = candidate
+        if hit is not None:
+            snap = None
+        elif scope is not None:
+            snap = await _snapshot(point, authorized, _now(), attendance_date, scope=scope, receipt=receipt)
+        else:
+            snap = await _snapshot(point, authorized, _now(), attendance_date)
+        after = await scoped_week()
+        if after is None:
+            note_network_diagnostic("schedule_scope_changed")
+            return None
+    except DatabaseError:
+        # Never pass back an old allowed list when authorization is uncertain.
+        return None
+    payload, people = after
+    if point != config() or (attendance_date is None and payload["today"] != day_label):
+        return payload
+    day = next((day for day in payload["days"] if day["date"] == day_label), None)
+    if day is None or (day["shifts"] is None) != (original_day["shifts"] is None):
+        note_network_diagnostic("published_selected_day_missing" if attendance_date is not None
+                                else "published_today_missing")
+        return payload
+    plan_unavailable = day["shifts"] is None
+    fact = {"version":1,"date":day["date"],"restaurant_key":restaurant_key,"state":"unavailable"}
+    if hit is not None and authorized == _active(people):
+        if not await privileged():
+            return payload
+        now = _now()
+        if (not _shared_on() or point != config()
+                or not timedelta(0) <= now - hit.observed_at < store.FRESH
+                or now.astimezone(_MOSCOW).date() != hit.observed_at.astimezone(_MOSCOW).date()):
+            return payload
+        fact.update(state=hit.state,
+                    as_of=hit.observed_at.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00","Z"),
+                    mapped_only=True)
+        if hit.state == "ready":
+            if plan_unavailable:
+                fact.update(actual_only=[])
+            else:
+                fact.update(planned=[],outside=[])
+            for row in sorted(hit.facts, key=lambda x:(x.started_at,x.user_id)):
+                indexes, employee = people[row.user_id]
+                local = row.started_at.astimezone(_MOSCOW)
+                event = {"arrived_minute": local.hour*60 + local.minute}
+                if row.ended_at is not None:
+                    end = row.ended_at.astimezone(_MOSCOW)
+                    event["closed_minute"] = end.hour*60 + end.minute
+                if indexes and not plan_unavailable:
+                    fact["planned"].append({"shift_index":indexes[0], **event})
+                else:
+                    fact["actual_only" if plan_unavailable else "outside"].append(
+                        {"name":employee["full_name"],"position":employee["position"], **event})
+        day["attendance"] = fact
+        _note_coverage(restaurant_key, len(requested), len(authorized), -1, len(hit.facts))
+        note_network_diagnostic("fact_ready" if hit.state == "ready" else "fact_empty")
+        return payload
+    if isinstance(snap, _Waiting):
+        if authorized == _active(people):
+            fact.update(state="waiting", retry_after_seconds=snap.retry_after_seconds)
+        snap = None
+    if snap is not None and authorized == _active(people):
+        now = _now()
+        state = snap.state(now)
+        if state in ("empty", "ready"):
+            fact["as_of"] = snap.fetched_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            if state == "empty":
+                fact.update(state="empty", mapped_only=True)
+            else:
+                remote = dict(point.employees)
+                mapped = tuple(ScopedEmployee(uid, restaurant_key, remote[uid], people[uid][1]["full_name"],
+                                               people[uid][1]["position"]) for uid in authorized)
+                arrivals = confirmed_arrivals(
+                    now=now, roster_date=point.date, restaurant_key=restaurant_key,
+                    iiko_organization_id=point.organization_id, fetched_at=snap.fetched_at,
+                    complete=True, records=snap.rows, employees=mapped, work_type_ids=point.attendance_types,
+                    published_shift_user_ids=tuple(uid for uid in authorized if people[uid][0]),
+                    historical=point.date < now.astimezone(_MOSCOW).date(),
+                )
+                if arrivals:
+                    if plan_unavailable:
+                        fact.update(state="ready", mapped_only=True, actual_only=[])
+                    else:
+                        fact.update(state="ready", mapped_only=True, planned=[], outside=[])
+                    for arrival in arrivals:
+                        indexes = people[arrival.user_id][0]
+                        event = {"arrived_minute":60 * arrival.arrived_at.hour + arrival.arrived_at.minute}
+                        if arrival.closed_at is not None:
+                            event["closed_minute"] = 60 * arrival.closed_at.hour + arrival.closed_at.minute
+                        if plan_unavailable:
+                            fact["actual_only"].append({"name":arrival.name,"position":arrival.position,**event})
+                        elif indexes:
+                            fact["planned"].append({"shift_index":indexes[0],**event})
+                        else:
+                            fact["outside"].append({"name":arrival.name,"position":arrival.position,
+                                                    **event})
+    ticket = receipt.get("ticket")
+    if scope is not None:
+        # Even a live fallback in a shared request must not outlive the private gate.
+        if not await privileged() or not _shared_on() or point != config():
+            return payload
+        if (ticket and authorized == _active(people)
+                and fact["state"] in ("ready","empty")):
+            empty = fact["state"] == "empty"
+            facts = () if empty else tuple(store.Fact(a.user_id,a.arrived_at,a.closed_at) for a in arrivals)
+            until = datetime.combine(point.valid_through + timedelta(days=1),daytime.min,tzinfo=_MOSCOW)
+            published = await _optional(store.publish,scope,*ticket,snap.fetched_at,until,facts,
+                                        verified_empty=empty,complete=True)
+            if published:
+                await _optional(store.prune)
+            if not await privileged() or not _shared_on() or point != config():
+                return payload
+    day["attendance"] = fact
+    upstream = -1 if snap is None else len({row["employeeId"] for row in snap.rows})
+    projected = len(fact.get("planned", ())) + len(fact.get("outside", ())) + len(fact.get("actual_only", ()))
+    _note_coverage(restaurant_key, len(requested), len(authorized), upstream, projected)
+    note_network_diagnostic({"unavailable":"fact_unavailable","empty":"fact_empty",
+                             "ready":"fact_ready","waiting":"fact_waiting"}[fact["state"]])
+    return payload
+
+
+def _warm_enabled():
+    return all(os.getenv(k)=='1' for k in ('WOKKER_IIKO_ROSTER_WARMUP_ENABLED','WOKKER_IIKO_ROSTER_OPERATION_GATE_ENABLED','WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED','WOKKER_IIKO_ACCOUNT_HOLD_ENABLED'))
+
+async def warm_point(key):
+    if not _warm_enabled():return False
+    def current():return load_network_point(key,_now())
+    point=current()
+    if point is None or point.valid_through is None or point.date!=_now().astimezone(_MOSCOW).date():return False
+    ids=await _run(schedule_roster.service_eligible_ids,point)
+    if not ids or point!=current() or not _warm_enabled():return False
+    scope=store.scope_from_point(point,ids)
+    old=await _optional(store.read,scope,_now())
+    if old is None or old.state in ('ready','empty'):return False
+    receipt={}
+    snap=await _snapshot(point,ids,_now(),scope=scope,receipt=receipt,worker=True)
+    if not receipt.get('ticket') or snap is None or isinstance(snap,_Waiting):return False
+    now=_now();state=snap.state(now)
+    if state not in ('ready','empty') or current()!=point or not _warm_enabled():return False
+    remote=dict(point.employees)
+    mapped=tuple(ScopedEmployee(i,key,remote[i],'worker','position') for i in ids)
+    arrivals=confirmed_arrivals(now=now,roster_date=point.date,restaurant_key=key,
+        iiko_organization_id=point.organization_id,fetched_at=snap.fetched_at,complete=True,
+        records=snap.rows,employees=mapped,work_type_ids=point.attendance_types,published_shift_user_ids=(),historical=False)
+    facts=tuple(store.Fact(a.user_id,a.arrived_at,a.closed_at) for a in arrivals)
+    if (state=='empty') != (not facts):return False
+    end=datetime.combine(point.valid_through+timedelta(days=1),daytime.min,tzinfo=_MOSCOW)
+    if ids!=await _run(schedule_roster.service_eligible_ids,point) or not _warm_enabled() or current()!=point:return False
+    return await _optional(store.publish,scope,*receipt['ticket'],snap.fetched_at,end,facts,verified_empty=state=='empty',complete=True) is True
+
+async def _warm_tick(last):
+    if not _warm_enabled():return last
+    group=UUID(os.getenv('WOKKER_IIKO_ROSTER_OPERATION_SCOPE',''))
+    keys=await _optional(opbudget.warm_keys,group) or ()
+    await _optional(store.prune,50)
+    if not keys:return last
+    key=next((k for k in keys if k>last),keys[0])
+    try:await warm_point(key)
+    except (DatabaseError,ValueError,TypeError):pass
+    return key
+
+async def roster_warm_context(app):
+    async def loop():
+        last=''
+        while True:
+            await asyncio.sleep(35)
+            try:last=await _warm_tick(last)
+            except (DatabaseError,ValueError,TypeError):continue
+    task=asyncio.create_task(loop()) if _warm_enabled() else None
+    try:yield
+    finally:
+        if task is not None:
+            task.cancel();await asyncio.gather(task,return_exceptions=True)

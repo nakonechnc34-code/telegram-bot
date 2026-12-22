@@ -4,7 +4,13 @@ const datetime = new Intl.DateTimeFormat("ru-RU", {
   dateStyle:"short", timeStyle:"short", timeZone:"Europe/Moscow",
 });
 const percent = new Intl.NumberFormat("ru-RU", {style:"percent", maximumFractionDigits:2});
-let view = "pending", offset = 0, search = "", pending = null, returnFocus = null;
+const completedOnly = document.body.hasAttribute("data-completed-only");
+let view = completedOnly ? "completed" : "pending", offset = 0, search = "", pending = null, returnFocus = null;
+if (completedOnly) {
+  document.querySelector('[data-view="pending"]')?.remove();
+  document.querySelector('[data-view="completed"]')?.setAttribute("aria-pressed", "true");
+  node("leave").textContent = "На портал";
+}
 
 function clearReport() {
   node("report").hidden = true;
@@ -118,6 +124,7 @@ function clearPage() {
   node("more").hidden = true;
 }
 node("leave").addEventListener("click", async () => {
+  if (completedOnly) { clearPage(); window.location.replace("/"); return; }
   const button = node("leave");
   button.disabled = true;
   clearPage();

@@ -79,6 +79,7 @@ test('Sales history check starts explicitly and supports stopping without starti
   await page.route('**/api/sales/**', async route=>{
     const url=new URL(route.request().url()), request=route.request();
     if(url.pathname==='/api/sales/me')return route.fulfill({json:{full_name:'Тест',can_check_iiko:superadmin}});
+    if(url.pathname==='/api/sales/iiko/configured-restaurants')return route.fulfill({json:{restaurants:[{key:'one',name:'Тестовая точка'}]}});
     if(url.pathname==='/api/sales/iiko/checks-history'){
       if(request.method()==='POST'){
         const data=request.postDataJSON();posts.push(data);
@@ -103,9 +104,14 @@ test('Sales history check starts explicitly and supports stopping without starti
   await expect(history.getByRole('status')).toContainText('Загрузка ещё не запускалась');
   expect(posts).toEqual([]);
   await history.getByRole('button',{name:'Дозагрузить чеки',exact:true}).click();
+  expect(posts).toEqual([]);
+  await history.locator('#sales-check-history-restaurant').selectOption('one');
+  await history.getByLabel('С даты').fill('2026-12-20');
+  await history.getByLabel('По дату').fill('2026-12-20');
+  await history.getByRole('button',{name:'Дозагрузить чеки',exact:true}).click();
   await expect(history.getByRole('status')).toContainText('Сверка и дозагрузка идут');
   await expect(history.getByRole('status')).toContainText('Дозагружено: 2');
-  expect(posts).toEqual([{action:'start',start_day:'',end_day:''}]);
+  expect(posts).toEqual([{action:'start',start_day:'2026-12-20',end_day:'2026-12-20',restaurant_key:'one'}]);
   await history.getByRole('button',{name:'Остановить',exact:true}).click();
   await expect(history.getByRole('status')).toContainText('Загрузка остановлена');
   expect(posts[1]).toEqual({action:'stop'});
@@ -1001,9 +1007,14 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
       received=route.request().postDataJSON();
       if(received.receipt_channel_checks)return route.fulfill({json:{success:true,day:received.day,receipt_channel_checks:{
         channel_checks:'matched',verified_checks:93,verified_payment_rows:21}}});
+      if(received.receipt_attribution)return route.fulfill({json:{success:true,day:received.day,receipt_attribution:{
+        receipt_overlap:'identity_unavailable',order_source:'verified_coverage',
+        hourly_receipt_total:55,source_unknown_receipts:7}}});
       if(received.receipt_import)return route.fulfill({json:{success:true,day:received.day,receipt_import:{
-        enabled:true,result:'different',days:{'2026-12-04':{revenue_hours:10,metrics_hours:9,
-          missing_hours:1,extra_hours:0,different_turnover_hours:2}}}}});
+        enabled:true,result:'matched',channel_checks:'matched',
+        channel_checks_by_day:{'2026-12-03':'matched','2026-12-04':'hourly_check_mismatch'},
+        days:{'2026-12-04':{revenue_hours:10,metrics_hours:10,
+          missing_hours:0,extra_hours:0,different_turnover_hours:0}}}}});
       if(received.receipt_metrics)return route.fulfill({json:{success:true,day:received.day,
         receipt_metrics:{revenue:'81.41',checks:1,discount:'3.50'},
         excel_reference:{revenue:'81.41',checks:2,discount:'3.50'}}});
@@ -1040,8 +1051,13 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
   expect(received).toEqual({restaurant_key:'a',day:'2026-12-02',receipt_channel_checks:true});
   await form.getByLabel('Закрытый день').fill('');
   await form.getByRole('button',{name:'Проверить автоимпорт чеков за сегодня'}).click();
-  await expect(form.locator('#sales-iiko-source-result')).toContainText('с разной выручкой 2. Данные не записывались.');
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('с разной выручкой 0. Разбивка за сегодня: число чеков по оплатам не сошлось с общим числом чеков по часам. Данные не записывались.');
   expect(received).toEqual({restaurant_key:'a',day:'2026-12-04',receipt_import:true});
+  await form.getByRole('button',{name:'Проверить источники и пересечения чеков за сегодня'}).click();
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('iiko не подтвердил доступность идентификатора именно чека');
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('из 55 чеков без однозначного источника 7');
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('Каналы WOKKER не назначались. Данные не записывались.');
+  expect(received).toEqual({restaurant_key:'a',day:'2026-12-04',receipt_attribution:true});
 });
 
 test('Sales diagnostic labels the detailed measurement separately from its normal connection', async ({page})=>{

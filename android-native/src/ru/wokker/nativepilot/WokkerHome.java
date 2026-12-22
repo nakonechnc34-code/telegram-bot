@@ -103,8 +103,8 @@ final class WokkerHome {
         new Tile("orders","Заказы",R.drawable.home_orders,0xff1a52b8,0xffe9f0ff),
         new Tile("control","Wokker Control",R.drawable.home_control,0xff087c61,0xffddf2eb),
         new Tile("medbooks","Медкнижки",R.drawable.home_medbooks,RED,0xffffe8ed),
-        new Tile("schedule","Расписание",R.drawable.sales_dock_plans,0xff425885,0xffe8edf8),
-        new Tile("team_schedule","Wokker Расписание",R.drawable.sales_dock_plans,0xff87500a,0xfffff1d9),
+        new Tile("schedule","Расписание",R.drawable.home_schedule,0xff425885,0xffe8edf8),
+        new Tile("team_schedule","Wokker Расписание",R.drawable.home_schedule,0xff87500a,0xfffff1d9),
         new Tile("team","Моя команда",R.drawable.home_team,0xff6345a7,0xffece6fa),
         new Tile("time","Табель",R.drawable.sales_dock_plans,0xff526282,0xffeef1f7),
         new Tile("academy","Академия",R.drawable.home_standards,0xff526282,0xffeef1f7),
@@ -115,7 +115,7 @@ final class WokkerHome {
                         JSONObject overview,boolean loading,boolean failed,boolean stale){
         LinearLayout box=group();
         String key=item.key;
-        boolean primary="sales".equals(key), paired="orders".equals(key)||"control".equals(key);
+        boolean primary="sales".equals(key), paired=pairedSection(key);
         box.setPadding(dp(paired?12:15),dp(12),dp(paired?12:15),dp(12));
         box.setBackground(shape(WHITE,WHITE,0,21));box.setElevation(dp(1));
         boolean narrowPair=paired&&(ui.getResources().getConfiguration().screenWidthDp<350
@@ -143,6 +143,11 @@ final class WokkerHome {
         else if(hint!=null)add(box,text(hint,paired?13:14,"orders".equals(key)?item.ink:MUTED,paired?640:530),8);
         click(box,item.label,action);return box;
     }
+    private boolean pairedSection(String key){
+        return "orders".equals(key)||"control".equals(key)||"medbooks".equals(key)
+                ||"schedule".equals(key)||"team_schedule".equals(key);
+    }
+
     private void placePaired(LinearLayout host,List<View> tiles){
         if(tiles.isEmpty())return;
         if(tiles.size()==1){add(host,tiles.get(0),9);tiles.clear();return;}
@@ -196,7 +201,10 @@ final class WokkerHome {
             if(action==null){pending.add(item);continue;}
             View tile=active(item,action,ownerOrders,permit!=null,overview,loading,failed,stale);
             if("team_schedule".equals(item.key))tile.setTag("wokker_team_schedule_tile");
-            if("orders".equals(item.key)||"control".equals(item.key))paired.add(tile);
+            if(pairedSection(item.key)){
+                paired.add(tile);
+                if(paired.size()==2)placePaired(body,paired);
+            }
             else {placePaired(body,paired);add(body,tile,9);}
             opened=true;
         }

@@ -7,7 +7,9 @@ def test_soft_depth_assets_are_wired():
     html = (ROOT / "admin.html").read_text(encoding="utf-8")
     assert 'href="/admin-soft-depth.css?v=admin-desktop-20261215"' in html
     assert 'src="/admin-dashboard-soft-depth.js?v=admin-desktop-20261215"' in html
-    assert html.index('src="/admin.js?v=admin-desktop-20261220-news-policy-first-login"') < html.index('src="/admin-dashboard-soft-depth.js?v=admin-desktop-20261215"')
+    main_script = html.index('src="/admin.js?v=admin-desktop-20261221-work-week"')
+    assert html.index('src="/admin-iiko-identity-review.js?v=identity-review-2"') < main_script
+    assert main_script < html.index('src="/admin-dashboard-soft-depth.js?v=admin-desktop-20261215"')
 
 def test_dashboard_preserves_existing_endpoint_and_router():
     js = (ROOT / "admin-dashboard-soft-depth.js").read_text(encoding="utf-8")

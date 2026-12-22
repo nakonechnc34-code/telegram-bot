@@ -127,9 +127,10 @@ final class SalesOverview {
             picture.setContentDescription("Открыть график товарооборота");
             picture.setOnClickListener(v->graphDialog(chart,actual,prior));picture.setFocusable(true);SalesControls.press(picture);
             LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(8);hero.addView(picture,p);
-            if(latest!=null&&!cutoff().isEmpty())
+            if(chart.size()==1)add(hero,text("Сравнение до "+chart.get(0).text+" МСК · одна часовая точка",11,MUTED,false),2);
+            else if(latest!=null&&!cutoff().isEmpty())
                 add(hero,text("График по завершённым часам "+cutoff(),11,MUTED,false),2);
-        }
+        }else if(daily&&actual!=null&&!cutoff().isEmpty())add(hero,text("Почасовой график пока недоступен: не хватает сопоставимых данных.",11,MUTED,false),2);
         add(body,hero,9);
         LinearLayout previous=card(WHITE);
         String title=sameDay()?"К прошлой неделе":"Сравнение периодов";
@@ -346,15 +347,18 @@ final class SalesOverview {
     static List<Point> points(JSONObject report,Double actual,Double previous){
         ArrayList<Point> out=new ArrayList<>();
         if(actual==null||previous==null)return out;
-        double now=0,old=0;boolean joined=false;
+        double now=0,old=0;boolean joined=false, unpaired=false;
         List<JSONObject> source=rows(report,"timeline");
         if(source.size()>367)return out;
         for(JSONObject item:source){
             Double a=val(item,"actual"),p=val(item,"previous");
             if(a==null&&!item.isNull("actual")||p==null&&!item.isNull("previous"))return Collections.emptyList();
             now+=a==null?0:a;old+=p==null?0:p;
-            if(a==null||p==null)continue;
-            String name=item.optString("label");long slot;
+            String name=item.optString("label");
+            // Night sales still reconcile into the report total, but do not produce plotted points.
+            if(!SalesChartWindow.visibleBucket(name))continue;
+            if(a==null||p==null){unpaired=true;continue;}
+            long slot;
             if(name.matches("(0[0-9]|1[0-9]|2[0-3]):00")){
                 slot=Integer.parseInt(name.substring(0,2));name=(slot<9?"0":"")+(slot+1)+":00";
             }else try{LocalDate date=LocalDate.parse(name);slot=ChronoUnit.DAYS.between(LocalDate.parse(report.optString("date_from")),date);name=name.substring(8)+"."+name.substring(5,7);}
@@ -367,7 +371,9 @@ final class SalesOverview {
             // A missing side has no dot, but its counterpart still contributes to later totals.
             out.add(new Point(name,priorName,slot,now,old));
         }
-        return joined&&Math.abs(now-actual)<=.05&&Math.abs(old-previous)<=.05?out:Collections.emptyList();
+        Object cutoff=report.opt("cutoff_hour");
+        boolean single=!out.isEmpty()&&SalesChartWindow.single(out.size(),unpaired,cutoff,out.get(0).slot,out.get(0).text.endsWith(":00"));
+        return (joined||single)&&Math.abs(now-actual)<=.05&&Math.abs(old-previous)<=.05?out:Collections.emptyList();
     }
     private void graphDialog(List<Point> points,Double actual,Double previous){
         LinearLayout body=col(), summary=card(PAPER);
@@ -448,11 +454,13 @@ final class SalesOverview {
             float scale=getWidth()/330f;
             float left=(detail?57:4)*scale,right=getWidth()-9*scale,top=9*scale,bottom=getHeight()-22*scale;
             double low=0,high=0;for(Point a:rows){low=Math.min(low,Math.min(a.current,a.past));high=Math.max(high,Math.max(a.current,a.past));}
-            double spread=Math.max(1,high-low), span=Math.max(1,rows.get(rows.size()-1).slot-rows.get(0).slot);
+            boolean hourly=rows.stream().allMatch(row->row.text.endsWith(":00"));
+            long firstSlot=hourly?SalesChartWindow.FIRST_SLOT:rows.get(0).slot;
+            double spread=Math.max(1,high-low), span=hourly?SalesChartWindow.LAST_SLOT-SalesChartWindow.FIRST_SLOT:Math.max(1,rows.get(rows.size()-1).slot-firstSlot);
             p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(Math.max(1,scale));p.setColor(detail?0xffdbe4ef:0xffe6dce2);
             for(int i=0;i<3;i++){float y=top+(bottom-top)*i/2;c.drawLine(left,y,right,y,p);}
             Point point=rows.get(selectedPoint);
-            float focus=left+(float)((point.slot-rows.get(0).slot)/span)*(right-left);
+            float focus=left+(float)((point.slot-firstSlot)/span)*(right-left);
             if(detail){
                 p.setStyle(Paint.Style.FILL);p.setTextSize(dp(10));p.setColor(MUTED);
                 c.drawText(compact(high),dp(1),top+dp(3),p);
@@ -465,7 +473,7 @@ final class SalesOverview {
                     0x339b3047,0x009b3047,android.graphics.Shader.TileMode.CLAMP));
                 Path area=new Path();float priorX=0;long last=Long.MIN_VALUE;
                 for(Point row:rows){
-                    float x=left+(float)((row.slot-rows.get(0).slot)/span)*(right-left);
+                    float x=left+(float)((row.slot-firstSlot)/span)*(right-left);
                     if(row.slot!=last+1){
                         if(last!=Long.MIN_VALUE){area.lineTo(priorX,bottom);area.close();}
                         area.moveTo(x,bottom);
@@ -481,11 +489,11 @@ final class SalesOverview {
                 p.setPathEffect(series==0?null:new DashPathEffect(new float[]{3*scale,4*scale},0));
                 Path path=new Path();long previous=Long.MIN_VALUE;
                 for(Point row:rows){
-                    float x=left+(float)((row.slot-rows.get(0).slot)/span)*(right-left);
+                    float x=left+(float)((row.slot-firstSlot)/span)*(right-left);
                     float y=bottom-(float)(((series==0?row.current:row.past)-low)/spread)*(bottom-top);
                     if(row.slot==previous+1)path.lineTo(x,y);else path.moveTo(x,y);previous=row.slot;
                 }c.drawPath(path,p);
-                if(detail||series==0){
+                if(detail||series==0||rows.size()==1){
                     p.setPathEffect(null);p.setStyle(Paint.Style.FILL);
                     float dot=bottom-(float)(((series==0?point.current:point.past)-low)/spread)*(bottom-top);
                     p.setColor(series==1?WHITE:ink);c.drawCircle(focus,dot,4*scale,p);
@@ -494,6 +502,14 @@ final class SalesOverview {
                 }
             }
             p.setPathEffect(null);p.setStyle(Paint.Style.FILL);p.setColor(MUTED);p.setTextSize(dp(10));
+            if(hourly){
+                for(int hour=9;hour<=24;hour+=3){
+                    String tick=String.format(Locale.ROOT,"%02d:00",hour);
+                    float x=left+(hour-9)*(right-left)/15f, width=p.measureText(tick);
+                    c.drawText(tick,x-(hour==9?0:hour==24?width:width/2),getHeight()-dp(3),p);
+                }
+                return;
+            }
             Point first=rows.get(0),last=rows.get(rows.size()-1);c.drawText(first.text,left,getHeight()-dp(3),p);
             Point middle=rows.get(rows.size()/2);
             if(middle!=first&&middle!=last){

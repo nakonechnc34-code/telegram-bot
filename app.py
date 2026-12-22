@@ -67,6 +67,7 @@ web.json_response = _safe_json_response
 # ============= ИМПОРТ ВСЕХ РОУТОВ =============
 from routes.auth import routes as auth_routes
 from routes.users import routes as users_routes
+from routes.iiko_identity_review import register_iiko_identity_review
 from routes.employee_first_login import routes as employee_first_login_routes
 from routes.medbooks import routes as medbooks_routes
 from routes.mobile_medbook_grants import routes as mobile_medbook_grant_routes
@@ -255,6 +256,7 @@ def run_migrations():
                 cur.execute((migrations / "062_procurement_replacement_orders.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "063_mobile_medbooks_audit.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "064_mobile_medbook_grants.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "066_mobile_medbook_flagged_specialist.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):
@@ -496,6 +498,10 @@ async def handle_admin_dashboard_soft_depth_js(request):
     return await _send_static_file("admin-dashboard-soft-depth.js", "application/javascript")
 
 
+async def handle_admin_iiko_identity_js(request):
+    return await _send_static_file("admin-iiko-identity-review.js", "application/javascript")
+
+
 async def handle_sales_css(request):
     data, mtime = _serve_file(
         "sales.css",
@@ -679,6 +685,7 @@ app = web.Application(
 
 app.add_routes(auth_routes)
 app.add_routes(users_routes)
+register_iiko_identity_review(app)
 app.add_routes(employee_first_login_routes)
 app.add_routes(medbooks_routes)
 app.add_routes(mobile_medbook_grant_routes)
@@ -695,6 +702,8 @@ app.cleanup_ctx.append(owner_news_test_context())
 app.cleanup_ctx.append(news_db_preflight_context())
 app.cleanup_ctx.append(notification_startup())
 app.cleanup_ctx.append(schedule_notification_startup())
+from routes.schedule_iiko_network import roster_warm_context
+app.cleanup_ctx.append(roster_warm_context)
 app.on_cleanup.append(close_iiko_check_history)
 app.add_routes(sales_routes)
 app.add_routes(telegram_reminder_routes.routes)
@@ -759,6 +768,7 @@ app.router.add_get("/admin.css", handle_admin_css)
 app.router.add_get("/admin.js", handle_admin_js)
 app.router.add_get("/admin-soft-depth.css", handle_admin_soft_depth_css)
 app.router.add_get("/admin-dashboard-soft-depth.js", handle_admin_dashboard_soft_depth_js)
+app.router.add_get("/admin-iiko-identity-review.js", handle_admin_iiko_identity_js, allow_head=False)
 app.router.add_get("/academy", handle_academy_page)
 app.router.add_get("/academy/", handle_academy_page)
 app.router.add_get("/timesheet", handle_timesheet_page)

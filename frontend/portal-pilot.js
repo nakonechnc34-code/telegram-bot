@@ -177,9 +177,12 @@ function showDeskWeek() {
       const list = part("ul", "");
       for (const day of data.days) {
         const row = part("li", "");
-        row.append(part("span", date.format(new Date(day.date + "T12:00:00Z"))),
-          part("strong", day.shifts === null ? "Не опубликовано" : day.shifts.length ?
-            day.shifts.map(([a,b]) => time(a) + "–" + time(b)).join(", ") : "Нет смены"));
+        const entries = (day.shifts||[]).map(([start,end]) => ({start,end})).concat(day.assignments||[]);
+        entries.sort((a,b) => a.start-b.start);
+        const label = entries.length ? entries.map(({start,end,restaurant,position}) =>
+            [time(start)+"–"+time(end),restaurant,position].filter(Boolean).join(" · ")).join(", ") :
+            day.shifts === null ? "Не опубликовано" : "Нет смены";
+        row.append(part("span", date.format(new Date(day.date + "T12:00:00Z"))), part("strong",label));
         list.append(row);
       }
       area.replaceChildren(part("p", data.restaurant + " · Время московское"), list);
@@ -343,13 +346,17 @@ async function loadWorkspace() {
     profile.hidden = false;
   } else if (redesigned) {
     const maybe = user.connected_modules || {};
-    const roleModules = full ? sections.filter(([key]) => !["staff", "admin"].includes(key)).map(([key]) => key)
+    const standardsTargets = {sales: "/sales/mobile", control: "/control/reports", medbooks: "/medbooks"};
+    const standards = !full && maybe.control === standardsTargets.control;
+    const roleModules = standards ? Object.keys(standardsTargets)
+      : full ? sections.filter(([key]) => !["staff", "admin"].includes(key)).map(([key]) => key)
       : [...(stagedModules[role] || stagedModules.other), "medbooks"];
     for (const key of roleModules) {
-      const [, name, target] = sections.find(item => item[0] === key);
+      const [, name, originalTarget] = sections.find(item => item[0] === key);
+      const target = standards ? standardsTargets[key] : originalTarget;
       const hasAccess = maybe[key] === target;
-      const ready = full || key === "schedule" || key === "medbooks" || liveForRole[role]?.has(key);
-      if (key === "control" && touchControl.matches) {
+      const ready = standards || full || key === "schedule" || key === "medbooks" || liveForRole[role]?.has(key);
+      if (!standards && key === "control" && touchControl.matches) {
         if (ready && user.control_mobile === "/control/mobile") appendTile(node("sections"), name, "/control/mobile");
         continue;
       }

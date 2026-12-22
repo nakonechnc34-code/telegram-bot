@@ -1136,3 +1136,27 @@ test('Employee card issues a replacement credential without posting an employee-
   await page.getByRole('button',{name:'Готово',exact:true}).click();
   await expect(page.locator('#first-login-new-password')).toHaveText('');
 });
+
+test('restaurant editor keeps receiving hours separate and submits seven work days', async ({page}) => {
+  await login(page);
+  await workspaceRecordFixtures(page,[{...workspaceRestaurants[0],hours:'Пн–Вс: 10:00–22:00',receiving_window:'10:00–18:00'}]);
+  let body;
+  await page.route('**/api/admin/restaurant/update',route=>{
+    body=route.request().postDataJSON();
+    return route.fulfill({json:{ok:true}});
+  });
+  await page.locator('.nav-item[data-page="restaurants"]').click();
+  await page.getByRole('button',{name:'Ресторан Тест 1',exact:true}).click();
+  await page.locator('#workspace-restaurant-edit').click();
+  await expect(page.getByLabel('Пн открытие')).toHaveValue('10:00');
+  await page.getByLabel('Пт закрытие').fill('23:00');
+  await page.locator('#er-work-week .work-week-row').last().getByRole('checkbox').check();
+  await expect(page.getByLabel('Вс закрытие')).toBeDisabled();
+  await page.locator('#er-save').click();
+  await expect.poll(()=>body?.updates?.work_hours_week).toEqual([
+    ['10:00','22:00'],['10:00','22:00'],['10:00','22:00'],['10:00','22:00'],
+    ['10:00','23:00'],['10:00','22:00'],null
+  ]);
+  expect(body.updates.receiving_window).toBe('10:00–18:00');
+  expect(body.updates).not.toHaveProperty('hours');
+});

@@ -391,3 +391,17 @@ def test_create_mobile_employee_validates_and_persists_workplaces(workspace_db, 
     assert read(workspace_db,"SELECT restaurant_key, additional_restaurant_keys, position FROM users WHERE user_id>=10 ORDER BY user_id") == [
         ("a",["same","third"],"Повар"),("a",["same","third"],"Повар")]
     assert len(read(workspace_db,"SELECT * FROM admin_audit WHERE action='user_create'")) == 2
+
+
+def test_generic_admin_rights_preserve_independent_medbook_grants(workspace_db, monkeypatch):
+    superadmin(monkeypatch, core)
+    with workspace_db() as db, db.cursor() as cur:
+        cur.execute("""UPDATE users SET position='Специалист по стандартам',permissions=
+                    '{"mobile_medbooks_network":true,"mobile_medbooks_network_flagged":true,"control_access":true}'::jsonb
+                    WHERE user_id=2""")
+    for key in ('mobile_medbooks_network','mobile_medbooks_network_flagged'):
+        assert asyncio.run(core.handle_admin_set_permissions(req({"user_id":2,"permissions":{key:True}}))).status == 400
+    assert asyncio.run(core.handle_admin_set_permissions(req({"user_id":2,"permissions":{"sales_access":True}}))).status == 200
+    assert read(workspace_db,"SELECT permissions FROM users WHERE user_id=2") == [({
+        "sales_access":True,"mobile_medbooks_network":True,"mobile_medbooks_network_flagged":True},)]
+    assert len(read(workspace_db,"SELECT * FROM admin_audit")) == 1

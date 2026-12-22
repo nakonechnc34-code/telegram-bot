@@ -92,8 +92,8 @@ a,button{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 }
 .tile.unavailable{order:2;min-height:48px;padding:9px 12px;border-radius:14px}
 .tile.unavailable[data-module=standards]{order:3}
-.home-grid:has(>button[data-module=standards])>button:last-of-type:nth-of-type(even),
-.home-grid:not(:has(>button[data-module=standards]))>button:last-of-type:nth-of-type(odd){grid-column:1/-1}
+.home-grid:has(>button[data-module=standards])>button.unavailable:last-of-type:nth-of-type(even),
+.home-grid:not(:has(>button[data-module=standards]))>button.unavailable:last-of-type:nth-of-type(odd){grid-column:1/-1}
 
 .tile.unavailable b{font-size:.87rem;font-weight:630}
 .tile.unavailable .glyph,.news-link.unavailable .glyph{width:19px;height:19px;background:transparent;color:var(--muted)}
@@ -104,10 +104,10 @@ a,button{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 
 /* Mobile home: the whole white surface remains one real link, not a row of nested controls. */
 a.tile{align-content:start;min-height:90px;row-gap:8px}
-a.tile[data-module=orders],a.tile[data-module=control]{min-height:108px;align-content:space-between;padding-block:16px 21px}
+:is(a.tile[data-module=orders],a.tile[data-module=control],a.tile[data-module=medbooks],button.tile[data-module=team-schedule]){min-height:108px;align-content:space-between;padding-block:16px 21px}
 a.tile[data-module=team]{min-height:82px;row-gap:6px;padding-block:14px}
-a.tile .glyph{border-radius:11px}
-a.tile small{font-size:.92rem;line-height:1.28;overflow-wrap:anywhere;min-width:0;font-weight:560;color:var(--muted)}
+a.tile .glyph,button.tile[data-module=team-schedule] .glyph{border-radius:11px}
+a.tile small,button.tile[data-module=team-schedule] small{font-size:.92rem;line-height:1.28;overflow-wrap:anywhere;min-width:0;font-weight:560;color:var(--muted)}
 a.tile[data-module=orders] small{color:#1a52b8;font-weight:640}
 a.tile[data-module=sales],a.tile[data-module=team]{grid-template-columns:auto minmax(0,1fr) auto}
 a.tile[data-module=sales]{min-height:158px;grid-template-rows:auto 1fr;padding-block:15px 16px}
@@ -136,9 +136,8 @@ a.tile .sales-preview.pending{background:
 @media(max-width:350px){
   a.tile[data-module=sales],a.tile[data-module=team]{grid-template-columns:auto minmax(0,1fr)}
   a.tile[data-module=sales]{grid-template-rows:auto;min-height:0;padding-block:13px}
-  a.tile[data-module=orders],a.tile[data-module=control]{padding-block:14px}
+  :is(a.tile[data-module=orders],a.tile[data-module=control],a.tile[data-module=medbooks],button.tile[data-module=team-schedule]){min-height:90px;padding-block:14px}
   .initials{display:none}
-  a.tile[data-module=control],a.tile[data-module=orders]{min-height:90px}
   .stamp{grid-column:1/-1}
   .sales-preview .values{flex-basis:100%}
   .sales-preview svg{height:45px}
@@ -242,13 +241,13 @@ a.tile .sales-preview.pending{background:
   :root[data-portal-iphone-entry]:not([data-portal-native]) #entry .entry-emblem{inline-size:43px;block-size:43px}
 }
 
-/* A single title-only module takes the full row, like the approved compact team tile.
-   This styles an existing authorized link; it never creates or activates a module. */
-@media(max-width:600px){
-  #workspace .home-grid>a.tile[data-module=medbooks]{grid-column:1/-1;min-height:74px;align-content:center;padding-block:12px}
-}
-
-#workspace .home-grid .week-open{grid-column:1/-1;text-align:left;border:0;background:#fff}
+/* Let a single authorized module fill its row, without pairing it with personal schedule. */
+.home-grid:not(:has(>button[data-module=team-schedule]))>a.tile[data-module=medbooks],
+.home-grid:not(:has(>a[data-module=medbooks]))>button.tile[data-module=team-schedule],
+.home-grid>.week-open[data-module=schedule]{grid-column:1/-1}
+.home-grid>.week-open{text-align:left;border:0;background:#fff}
+.home-grid>a.tile[data-module=medbooks] .glyph{background:#e2f5f6;color:#105768}
+.home-grid>button.tile[data-module=team-schedule] .glyph{background:#fff0d6;color:#804b0d}
 .personal-week{width:min(100%,480px);max-width:100%;height:100dvh;max-height:100%;margin:auto;
   padding:max(16px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom));
   background:#f4f5f8;color:#171c26;border:none;overscroll-behavior:contain}
@@ -273,17 +272,130 @@ a.tile .sales-preview.pending{background:
 .personal-week .blank{display:block;padding:28px 4px 0;font-size:1.13rem}
 @media(prefers-reduced-motion:reduce){.personal-week button{transition:none}}
 
+.personal-week.team-roster{background:#f8f5f6;color:#201d25}
 .team-roster [hidden]{display:none}
-.team-roster-point{display:grid;gap:6px;margin:18px 0 0;font-weight:650}
-.team-roster-point select{width:100%;min-height:44px;background:#fff;color:#171c26;
-  border:1px solid #dfe3e9;border-radius:12px;padding:8px 10px;font:inherit}
-.team-roster-days>li{align-items:flex-start;flex-direction:column;justify-content:center}
-.team-roster-days ul{width:100%;padding:0;list-style:none}
-.team-roster-days ul li{background:#fff;margin-top:6px;min-height:0;padding:8px 10px;
-  overflow-wrap:anywhere;gap:6px}
-.team-roster-days ul li span{white-space:nowrap}
-.team-roster-days ul li small{display:block}
+.team-roster>header{display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:8px;
+  align-items:center;margin-inline:-16px;padding:0 16px 8px;
+  background:#fffafa;border-bottom:1px solid #e7dfe3}
+.team-roster>header button{min-height:44px;padding:0 4px;background:transparent;
+  font-size:.84rem;white-space:nowrap;color:#a41438}
+.team-roster-week button{font-size:1.55rem;line-height:1;
+  width:44px;min-height:44px;padding:0;background:transparent}
+.team-roster h2{font-size:1.12rem;overflow-wrap:anywhere}
+.team-roster-point{display:grid;gap:3px;margin:0 0 14px;padding:8px 12px 4px;
+  background:#fff;border:1px solid #e7dfe3;border-radius:16px;color:#625b66;
+  font-size:.76rem;font-weight:650}
+.team-roster-point select{width:100%;min-height:44px;background:transparent;color:#201d25;
+  border:0;border-radius:8px;padding:0 6px 0 0;font:inherit;font-size:1rem;font-weight:720}
+.team-roster-week{display:grid;grid-template-columns:minmax(0,1fr) 44px 44px;gap:2px;align-items:center;margin-top:8px}
+.team-roster .team-roster-range{margin:0;color:#201d25;font-weight:740;overflow-wrap:anywhere}
+.team-roster-week button[aria-disabled=true]{color:#857e87}
+.team-roster-strip{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;
+  margin:2px 0 12px;font-variant-numeric:tabular-nums}
+.team-roster-strip button{display:grid;gap:3px;place-content:center;min-width:0;min-height:52px;padding:4px 1px;
+  color:#201d25;background:#fff;border:1px solid #e7dfe3;border-radius:10px;font:inherit;line-height:1.1}
+.team-roster-strip small{font-size:.68rem;font-weight:680;color:#625b66}
+.team-roster-strip b{font-size:.92rem}
+.team-roster-strip button[aria-pressed=true]{color:#a41438;background:#fbe8ee;border-color:#dc94a8}
+.team-roster-strip button[aria-pressed=true] small{color:inherit}
+.team-roster :is(button,select):focus-visible{outline:2px solid #a41438;outline-offset:1px}
+.team-roster-card{padding:16px;background:#fff;border:1px solid #e7dfe3;border-radius:18px}
+.team-roster .team-roster-date{margin:0 0 7px;color:#a41438;font-size:.73rem;font-weight:760;text-transform:uppercase}
+.team-roster .team-roster-card h3{margin:0 0 12px;padding:0;font-size:1.25rem;overflow-wrap:anywhere}
+.team-roster .team-roster-empty{margin:0;color:#625b66}
+.team-roster-shifts{list-style:none;padding:0;margin:0}
+.team-roster-shifts li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;
+  min-height:0;padding:9px 0;gap:10px;border-top:1px solid #e7dfe3;border-radius:0;overflow-wrap:anywhere}
+.team-roster-shifts small{display:block;color:#625b66;font-size:.80rem}
+.team-roster-shifts span{white-space:nowrap;font-size:.86rem;font-weight:760}
+@media(max-width:350px){
+  .team-roster-card{padding:12px}
+  .team-roster-strip{gap:3px}
+  .team-roster-shifts li{gap:6px}
+}
+@media(max-width:300px){
+  .team-roster-shifts li{grid-template-columns:minmax(0,1fr)}
+}
+.team-roster .team-roster-fact-note{margin:0 0 10px;color:#625b66;font-size:.81rem}
+.team-roster-card h4{margin:14px 0 6px;font-size:.92rem;font-weight:750;color:#625b66}
+.team-roster-fact-times{grid-column:1/-1;min-width:0;text-align:left;overflow-wrap:anywhere}
+.team-roster-shifts .team-roster-plan{white-space:nowrap;text-align:right;font-weight:650}
+.team-roster-shifts .team-roster-arrival{color:#176247}
+@media(max-width:350px){
+  .team-roster-shifts li:has(>.team-roster-plan){grid-template-columns:minmax(0,1fr)}
+  .team-roster-shifts .team-roster-plan{text-align:left}
+}
 
 #ios-news-push:empty, .ios-news-settings p:empty { display: none; }
 .ios-news-settings { display: grid; gap: 8px; margin: 12px 0; }
 .ios-news-settings button { min-height: 44px; }
+
+/* Mobile Wokker schedule: the date strip always precedes the restaurant. */
+.personal-week.team-roster{background:#fff;color:#202924}
+.team-roster>header{background:#fff;border-color:#e4e9e4}
+.team-roster-strip button{border:0;background:#fff}
+.team-roster-strip button[aria-pressed=true]{color:#b31d3d;background:#fcebf0}
+.team-roster-point{display:flex;align-items:center;margin-bottom:12px;padding:2px 0;gap:8px;
+  border:0;border-block:1px solid #e1e6e2;border-radius:0}
+.team-roster-point select{flex:1;min-width:0;font-size:1.04rem}
+.team-roster .roster-ledger{padding:0;border:0;border-radius:0;font-variant-numeric:tabular-nums}
+.roster-ledger-metrics,.roster-ledger-filter{display:flex;flex-flow:row wrap;gap:5px 12px;align-items:center;
+  padding:6px 0 10px;color:#37463d;font-size:.81rem;font-weight:650}
+.roster-ledger-filter button{min-height:44px;background:#fff2dc;color:#744609;border-radius:12px}
+.roster-ledger-filter button[aria-pressed=true]{color:#fff;background:#2c3d33}
+.team-roster .roster-ledger-head,.team-roster .roster-ledger-row{display:grid;
+  grid-template-columns:minmax(0,1.9fr) minmax(0,.84fr) minmax(0,.84fr);gap:8px;align-items:start}
+.roster-ledger-head{padding:8px 0;color:#526357;font-size:.72rem}
+.team-roster .roster-ledger-row{padding:10px 0;border-top:1px solid #e4e9e4}
+.roster-ledger-person{min-width:0;overflow-wrap:anywhere;line-height:1.26}
+.roster-ledger-person b{font-size:.88rem}
+.team-roster .roster-ledger-person small{display:block;color:#546459;font-size:.71rem;margin-top:3px}
+.team-roster .roster-ledger-status::before{content:"";display:inline-block;width:6px;height:6px;
+  margin-right:5px;vertical-align:middle;border-radius:50%;background:#297554}
+.roster-ledger-times{display:grid;grid-template-rows:auto auto;gap:4px;line-height:1.25}
+.team-roster .roster-ledger-times span{white-space:nowrap;font-size:.86rem;font-weight:530}
+.team-roster .roster-ledger-times:last-child span{font-weight:725}
+.roster-ledger-detail{margin-top:4px;font-size:.71rem;color:#59685e}
+.roster-ledger-detail summary{cursor:pointer;min-height:24px;padding-top:3px}
+.roster-ledger-detail summary:focus-visible{outline:2px solid #b31d3d;outline-offset:1px}
+.team-roster .roster-ledger-key{margin:10px 0;color:#647368;font-size:.69rem}
+@media(max-width:350px){.team-roster .roster-ledger-head,.team-roster .roster-ledger-row{gap:4px}}
+
+.team-roster .roster-ledger-asof{color:#607166;font-size:.7rem;font-weight:500;white-space:nowrap;margin-inline-start:auto}
+.team-roster .roster-ledger-attention{background:#fff8e9}
+.team-roster .roster-ledger-pending{color:#85530c;font-weight:650}
+.team-roster .roster-ledger-pending::before{content:"";display:inline-block;width:6px;height:6px;
+  margin-right:5px;border-radius:50%;background:#a36109;vertical-align:middle}
+
+/* Approved mobile roster: fixed scan-lines for identity, place, totals and times. */
+.team-roster>header{min-height:44px;background:white}
+.team-roster>header h2{display:flex;align-items:center;gap:5px;font-weight:450;font-size:1rem}
+.team-roster>header h2 b{font-weight:760}
+.team-roster .roster-brand-emblem{display:block;width:25px;height:25px;flex:none;color:#c51a40}
+.team-roster>header button{color:#5d6962;font-size:.75rem}
+.team-roster-week{grid-template-columns:minmax(0,1fr) max-content max-content max-content;gap:1px}
+.team-roster-week .team-roster-range{font-size:1.13rem;line-height:1.2}
+.team-roster .roster-ledger-year{font-size:.72rem;color:#59655f;white-space:nowrap;margin-right:4px}
+.team-roster-week button{width:36px;min-height:44px;color:#8b2140}
+.team-roster-strip{margin:4px 0 10px}
+.team-roster-point{position:relative;border-bottom:0;margin:0 0 7px;padding:4px 0 0}
+.team-roster-point label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.team-roster-point select{display:block;width:100%;appearance:none;-webkit-appearance:none;padding:0 28px 0 0;
+ min-height:44px;font:700 1.17rem/1.2 system-ui,sans-serif}
+.team-roster-point::after{content:"";position:absolute;right:5px;top:50%;width:7px;height:7px;
+ transform:translateY(-65%) rotate(45deg);border:solid #ab2040;border-width:0 1.7px 1.7px 0;pointer-events:none}
+.roster-ledger-meta{display:flex;justify-content:space-between;align-items:center;gap:8px;color:#5d6962;font-size:.73rem}
+.roster-ledger-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;
+ padding:13px 0 12px;border-bottom:1px solid #e4e9e4}
+.roster-ledger-metric{font-size:.69rem;color:#59665f;font-weight:450}
+.roster-ledger-metric b{font-size:1.08rem;color:#263029;font-weight:740}
+.roster-ledger-filter{gap:7px;padding:4px 0 5px}
+.team-roster .roster-ledger-filter button{min-height:44px;background:transparent;color:#754817;border-radius:0;padding:0 8px;position:relative;isolation:isolate;font-size:.73rem}
+.team-roster .roster-ledger-filter button::before{content:"";position:absolute;inset:7px 0;background:#fff0d6;border-radius:20px;z-index:-1}
+.team-roster .roster-ledger-filter button[aria-pressed=true]{color:white}
+.team-roster .roster-ledger-filter button[aria-pressed=true]::before{background:#28382e}
+.team-roster .roster-ledger-filter button:disabled{opacity:1;color:#626e64}
+.team-roster .roster-ledger-filter button:disabled::before{background:#f0f3ef}
+.team-roster .roster-ledger-row{padding:10px 0;min-height:70px}
+.team-roster .roster-ledger-head,.team-roster .roster-ledger-row{grid-template-columns:minmax(0,1.9fr) minmax(0,.92fr) minmax(0,.84fr)}
+.team-roster .roster-ledger-status{color:#4a6656}

@@ -34,12 +34,10 @@ final class TerritoryHome {
         }
         pair(body,orders==null?null:tile(R.drawable.home_orders,"Заказы","Сводка заказов",BLUE,SKY,orders),
             control==null?null:tile(R.drawable.home_control,"Control","Итоги проверок",GREEN,MINT,control));
-        if(teamSchedule!=null){
-            View scheduleLine=line(R.drawable.sales_dock_plans,"Wokker Расписание","Смены сотрудников",AMBER,CREAM,teamSchedule);
-            scheduleLine.setTag("wokker_team_schedule_tile");style.add(body,scheduleLine,10);
-        }
+        View teamTile=teamSchedule==null?null:tile(R.drawable.home_schedule,"Wokker Расписание","Смены сотрудников",AMBER,CREAM,teamSchedule);
+        if(teamTile!=null)teamTile.setTag("wokker_team_schedule_tile");
+        pair(body,medbooks==null?null:tile(R.drawable.home_medbooks,"Медкнижки","Сроки и статусы",RED,PINK,medbooks),teamTile);
         if(team!=null)style.add(body,line(R.drawable.home_team,"Моя команда","Сотрудники и рестораны",PURPLE,LAV,team),10);
-        if(medbooks!=null)style.add(body,line(R.drawable.home_medbooks,"Медкнижки","Сроки и статусы",RED,PINK,medbooks),10);
         boolean schedule=present(permit,"schedule"),time=present(permit,"time"),academy=present(permit,"academy"),
             standards=present(permit,"standards");
         if(schedule||time||academy||standards){

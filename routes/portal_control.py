@@ -13,6 +13,7 @@ from utils.portal_policy import Role, Scope, action_scope
 from utils.sales_restaurant_status import active_sql
 
 PREFIX = "/portal-pilot/control"
+STANDARDS_REPORTS = "/control/reports"
 API = "/api/portal/control"
 _HEADERS = {
     "Cache-Control": "no-store",
@@ -41,6 +42,14 @@ def territory_mobile_reports_allowed(user):
                 and user["user_id"] > 0 and not is_mystery_guest(user)
                 and role_for(user.get("position"), user.get("is_super_admin") is True) is Role.TERRITORY
                 and action_scope(Role.TERRITORY, "control.reports") is Scope.TERRITORY)
+
+
+def standards_reports_allowed(user):
+    from routes.sales import is_ordinary_standards_specialist
+
+    return bool(is_ordinary_standards_specialist(user) and user.get("login")
+                and not user.get("is_fired") and type(user.get("user_id")) is int
+                and user["user_id"] > 0 and not is_mystery_guest(user))
 
 
 def control_scope(user):
@@ -126,13 +135,25 @@ def register_control(app, frontend):
         return web.Response(body=(frontend / "portal-control.html").read_bytes(),
                             content_type="text/html", charset="utf-8", headers=_HEADERS)
 
+    async def standards_page(request):
+        from routes.portal_pilot import primary_enabled
+        if not primary_enabled(request) or is_mobile_portal_session(request):
+            return web.Response(status=404, headers=_HEADERS)
+        if not standards_reports_allowed(await get_portal_session_user(request)):
+            return web.Response(status=403, headers=_HEADERS)
+        body = (frontend / "portal-control.html").read_bytes()
+        body = body.replace(b"<body>", b"<body data-completed-only>", 1)
+        body = body.replace(b'href="/portal-pilot"', b'href="/"', 1)
+        return web.Response(body=body, content_type="text/html", charset="utf-8", headers=_HEADERS)
+
     async def action(request):
         user = await get_portal_session_user(request)
         if user is None:
             return _response({"error": "Войди через рабочий портал."}, 401)
         from routes.portal_pilot import primary_enabled
-        scope = (Scope.NETWORK if primary_enabled(request) and is_mobile_portal_session(request)
-                 and territory_mobile_reports_allowed(user) else control_scope(user))
+        standards = primary_enabled(request) and standards_reports_allowed(user)
+        scope = (Scope.NETWORK if standards or (primary_enabled(request) and is_mobile_portal_session(request)
+                 and territory_mobile_reports_allowed(user)) else control_scope(user))
         if scope not in {Scope.TERRITORY, Scope.NETWORK}:
             return _response({"error": "Control недоступен."}, 403)
         if request.content_type != "application/json" or not 0 < (request.content_length or 0) <= 8192:
@@ -142,10 +163,15 @@ def register_control(app, frontend):
             if not isinstance(body, dict):
                 raise ValueError()
             reader = registry if request.match_info["operation"] == "registry" else report
+            if standards and reader is registry:
+                if body.get("mode", "completed") != "completed":
+                    return _response({"error": "Доступны только завершённые проверки."}, 403)
+                body = {**body, "mode": "completed"}
             async with db.get_pool(request.app).acquire() as conn:
                 return await reader(conn, user, scope, body)
         except (ValueError, TypeError, RecursionError):
             return _response({"error": "Проверь данные запроса."}, 400)
 
     app.router.add_get(PREFIX, page)
+    app.router.add_get(STANDARDS_REPORTS, standards_page)
     app.router.add_post(API + "/{operation:registry|report}", action)

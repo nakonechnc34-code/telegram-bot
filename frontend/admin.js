@@ -288,6 +288,7 @@ function closeModal() {
 }
 
 function showLogin() {
+    if (typeof clearIikoIdentityView === 'function') clearIikoIdentityView();
     ME = null;
     desktopPermissionDraft = null;
     clearPortalPreviews();
@@ -374,6 +375,7 @@ async function checkAdminAndLoad() {
                 adminsNav.after(button);
             }).catch(() => {});
         }
+        if (typeof refreshIikoIdentityNav === 'function') void refreshIikoIdentityNav();
         $('nav-medbook-grant-diagnostics')?.remove();
         if (PORTAL_ADMIN && ME.is_super_admin === true && adminsNav) {
             const button = document.createElement('button');
@@ -416,10 +418,11 @@ const PAGE_TITLES = {
     news: 'Новости', standards: 'Стандарты', certification: 'Сертификация', faq: 'FAQ',
     restaurants: 'Рестораны', positions: 'Должности', citizenships: 'Гражданства',
     questions: 'Вопросы',
-    admins: 'Администраторы', notificationPositions: 'Уведомления по должностям', reports: 'Отчёты', audit: 'История'
+    admins: 'Администраторы', notificationPositions: 'Уведомления по должностям',
+    iikoIdentityReview: 'Сверка с iiko', reports: 'Отчёты', audit: 'История'
 };
 
-const DESKTOP_ADMIN_PAGES = ['users', 'medbooks', 'admins', 'notificationPositions', 'restaurants', 'positions', 'citizenships', 'audit'];
+const DESKTOP_ADMIN_PAGES = ['users', 'medbooks', 'admins', 'notificationPositions', 'iikoIdentityReview', 'restaurants', 'positions', 'citizenships', 'audit'];
 function setupDesktopAdmin() {
     const nav = $('nav');
     const pages = Object.fromEntries([...nav.querySelectorAll('[data-page]')].map(button => [button.dataset.page,button]));
@@ -447,12 +450,14 @@ function setupDesktopAdmin() {
 function navigate(page, options) {
     if (!ME || !getToken() || (page === 'admins' && !isSuperAdmin()) || !Object.hasOwn(PAGE_LOADERS, page)) return;
     if (page === 'notificationPositions' && (!PORTAL_ADMIN || !isSuperAdmin())) return;
+    if (page === 'iikoIdentityReview' && (!PORTAL_ADMIN || !$('nav-iiko-identity-review'))) return;
     if (PORTAL_ADMIN) {
         if (!DESKTOP_ADMIN_PAGES.includes(page)) return;
         if (desktopPermissionDraft?.isSaving()) return;
         if (desktopPermissionDraft?.isDirty() && !window.confirm('Сбросить несохранённые изменения прав?')) return;
         desktopPermissionDraft = null;
     }
+    if (typeof closeIikoIdentityForm === 'function') closeIikoIdentityForm();
     document.querySelectorAll('.nav-item').forEach(item => {
         item.classList.toggle('nav-item--active', item.dataset.page === page);
         if (item.dataset.page === page) item.setAttribute('aria-current','page');
@@ -1079,9 +1084,9 @@ function bindMobileMedbookGrant(uid, isCurrent) {
     if (!group || !button) return;
     const label=$('ed-medbook-grant-state'), note=$('ed-medbook-grant-note');
     const position=$('ed-position'), admin=$('ed-isadmin');
-    const eligibleInForm=()=>position.value.trim().replace(/\s+/g,' ').toLocaleLowerCase('ru')==='специалист по стандартам'
-        && !admin?.checked;
     let state=null, busy=false;
+    const eligibleInForm=()=>position.value.trim().replace(/\s+/g,' ').toLocaleLowerCase('ru')==='специалист по стандартам'
+        && Boolean(admin?.checked) === (state?.admin_flagged === true);
     const paint=()=>{
         if (!isCurrent() || !group.isConnected) return;
         group.hidden=!state || !eligibleInForm();
@@ -1156,7 +1161,7 @@ async function openEditUser(uid) {
         </div>
         ${isSuperAdmin() && !user.is_super_admin ? `<div class="form-group"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-isadmin" ${user.is_admin?'checked':''}> Права администратора</label><p class="form-hint">Для руководителя проекта и HR включает рабочие права по всей сети. Для остальных вход в платформы назначается отдельно в разделе «Администраторы».</p></div>` : ''}
         ${(isSuperAdmin() || isHR()) && !user.is_super_admin && !user.is_fired ? `<div class="form-group" id="ed-guest-control-group" hidden><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-guest-control" ${user.permissions?.control_access===true?'checked':''}> Доступ к WOKKER CONTROL</label><p class="form-hint">Разрешает вход тайному гостю и назначение проверок. Не выдаёт права администратора.</p></div>` : ''}
-        ${PORTAL_ADMIN && isSuperAdmin() && !user.is_admin && !user.is_super_admin && !user.is_fired
+        ${PORTAL_ADMIN && isSuperAdmin() && !user.is_super_admin && !user.is_fired
           && String(user.position||'').trim().replace(/\s+/g,' ').toLocaleLowerCase('ru')==='специалист по стандартам' ? `
         <section class="form-group" id="ed-mobile-medbook-grant" aria-labelledby="ed-medbook-grant-state" hidden>
             <p id="ed-medbook-grant-state"><strong>Мобильные «Медкнижки»</strong></p>
@@ -2849,6 +2854,77 @@ async function openRestaurantIntegrations(restaurant) {
     activate(0);
 }
 
+const workWeekDays = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
+function workHoursInterval(value) {
+    const m = /^(?:(?:ежедневно|пн\s*[-–—]\s*вс)\s*[:：]?\s*)?([01]\d|2[0-3]):([0-5]\d)\s*[-–—]\s*([01]\d|2[0-4]):([0-5]\d)$/i.exec(value.trim());
+    if (!m) return undefined;
+    const a = Number(m[1])*60+Number(m[2]), b = Number(m[3])*60+Number(m[4]);
+    return a < b && b <= 1440 ? [m[1]+':'+m[2],m[3]+':'+m[4]] : undefined;
+}
+function decodeWorkHours(value) {
+    const daily = workHoursInterval(value);
+    if (daily) return workWeekDays.map(() => daily);
+    const parts = value.split(';'), week = new Map();
+    if (parts.length !== 7) return null;
+    for (const part of parts) {
+        const m = /^([А-Яа-я]{2})\s*:\s*(.+)$/.exec(part.trim());
+        if (!m) return null;
+        const day = workWeekDays.find(d => d.toLowerCase() === m[1].toLowerCase());
+        const period = m[2] === 'выходной' ? null : workHoursInterval(m[2]);
+        if (!day || week.has(day) || period === undefined) return null;
+        week.set(day, period);
+    }
+    return workWeekDays.map(day => week.get(day));
+}
+function workHoursFields(prefix, raw) {
+    const week = decodeWorkHours(raw);
+    const rows = workWeekDays.map((day,i) => {
+        const p = week?.[i], closed = week && p === null;
+        return '<div class="work-week-row"><strong>'+day+'</strong>'+
+            '<input aria-label="'+day+' открытие" data-work-open class="form-input" placeholder="10:00" maxlength="5" value="'+(p?.[0] || '')+'"'+(closed?' disabled':'')+'>'+
+            '<input aria-label="'+day+' закрытие" data-work-close class="form-input" placeholder="22:00" maxlength="5" value="'+(p?.[1] || '')+'"'+(closed?' disabled':'')+'>'+
+            '<label><input data-work-closed type="checkbox"'+(closed?' checked':'')+'> Выходной</label></div>';
+    }).join('');
+    return '<fieldset id="'+prefix+'-work-week" class="work-week"><legend>Часы работы по дням</legend>'+
+        (raw && !week ? '<p class="form-hint">Текущая запись: '+esc(raw)+'. Заполни дни, чтобы заменить её; иначе она сохранится.</p>' : '')+
+        '<div class="work-week-row work-week-head" aria-hidden="true"><span>День</span><span>Открытие</span><span>Закрытие</span><span></span></div>'+rows+
+        '<div class="work-week-copy"><label>Копировать из <select data-work-source aria-label="День для копирования">'+
+        workWeekDays.map((d,i)=>'<option value="'+i+'">'+d+'</option>').join('')+
+        '</select></label><button type="button" class="btn btn--outline" data-work-copy>На остальные дни</button></div></fieldset>';
+}
+function bindWorkHours(prefix) {
+    const root = $(prefix+'-work-week'), rows = Array.from(root.querySelectorAll('.work-week-row:not(.work-week-head)'));
+    let dirty = false;
+    const controls = row => [row.querySelector('[data-work-open]'),row.querySelector('[data-work-close]'),row.querySelector('[data-work-closed]')];
+    for (const row of rows) {
+        const [a,b,c] = controls(row);
+        for (const input of [a,b]) input.addEventListener('input',()=>{ dirty = true; });
+        c.addEventListener('change',()=>{ a.disabled = b.disabled = c.checked; dirty = true; });
+    }
+    const source = root.querySelector('[data-work-source]');
+    root.querySelector('[data-work-copy]').addEventListener('click',()=>{
+        const [a,b,c] = controls(rows[Number(source.value)]);
+        if (!c.checked && !workHoursInterval(a.value+'–'+b.value)) {
+            a.focus(); return;
+        }
+        for (const row of rows) {
+            const [ra,rb,rc] = controls(row);
+            ra.value=a.value; rb.value=b.value; rc.checked=c.checked; ra.disabled=rb.disabled=c.checked;
+        }
+        dirty = true;
+    });
+    return () => {
+        if (!dirty) return {};
+        return {work_hours_week:rows.map((row,i)=>{
+            const [a,b,c] = controls(row);
+            if (c.checked) return null;
+            const p = workHoursInterval(a.value.trim()+'–'+b.value.trim());
+            if (!p) throw Error(workWeekDays[i]+': укажи часы в формате ЧЧ:ММ (в пределах дня) или отметь выходной.');
+            return p;
+        })};
+    };
+}
+
 function openAddRestaurant() {
     openModal('Новый ресторан', `
         <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
@@ -2858,11 +2934,12 @@ function openAddRestaurant() {
         <div class="form-group"><label>Адрес</label><input class="form-input" id="rest-address"></div>
         <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
             <div class="form-group"><label>Телефон</label><input class="form-input" id="rest-phone"></div>
-            <div class="form-group"><label>Часы работы</label><input class="form-input" id="rest-hours"></div>
         </div>
+        ${workHoursFields("rest", "")}
         <div class="form-group"><label>Организация</label><input class="form-input" id="rest-org"></div>
         <div class="form-hint" id="rest-error"></div>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="rest-save">Создать</button>`);
+    const workHours = bindWorkHours('rest');
     $('rest-save').addEventListener('click', async () => {
         const errEl = $('rest-error'); errEl.textContent = '';
         try {
@@ -2871,7 +2948,7 @@ function openAddRestaurant() {
                 name: $('rest-name').value.trim(),
                 address: $('rest-address').value.trim(),
                 phone: $('rest-phone').value.trim(),
-                hours: $('rest-hours').value.trim(),
+                ...workHours(),
                 org: $('rest-org').value.trim(),
             });
             clearCache();
@@ -2890,8 +2967,8 @@ function openEditRestaurant(key) {
         <div class="form-group"><label>Адрес</label><input class="form-input" id="er-address" value="${esc(r.address || '')}"></div>
         <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
             <div class="form-group"><label>Телефон</label><input class="form-input" id="er-phone" value="${esc(r.phone || '')}"></div>
-            <div class="form-group"><label>Часы</label><input class="form-input" id="er-hours" value="${esc(r.hours || '')}"></div>
         </div>
+        ${workHoursFields("er", r.hours || "")}
         <div class="form-group"><label>Организация</label><input class="form-input" id="er-org" value="${esc(r.org || '')}"></div>
         ${canSetReceiving ? `<div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
           <div class="form-group"><label for="er-receiving-from">Приёмка с</label><input class="form-input" type="time" id="er-receiving-from" value="${esc(receivingFrom)}"></div>
@@ -2899,6 +2976,7 @@ function openEditRestaurant(key) {
         </div><p class="form-hint">Время приёмки попадёт в бланк поставщику. Часы работы не изменятся.</p>` : ''}
         <div class="form-hint" id="er-error"></div>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="er-save">Сохранить</button>`);
+    const workHours = bindWorkHours('er');
     $('er-save').addEventListener('click', async () => {
         const errEl = $('er-error'); errEl.textContent = '';
         try {
@@ -2914,7 +2992,7 @@ function openEditRestaurant(key) {
                     name: $('er-name').value.trim(),
                     address: $('er-address').value.trim(),
                     phone: $('er-phone').value.trim(),
-                    hours: $('er-hours').value.trim(),
+                    ...workHours(),
                     org: $('er-org').value.trim(),
                     ...(canSetReceiving ? {receiving_window: from ? from+'–'+to : ''} : {}),
                 }
@@ -3047,7 +3125,8 @@ async function openDesktopAdminPermissions(person, list, trigger) {
         let raw = person.permissions;
         if (typeof raw === 'string') raw = raw.trim() ? JSON.parse(raw) : {};
         if ((raw != null && (typeof raw !== 'object' || Array.isArray(raw))) ||
-                Object.keys(raw || {}).some(k => !permissions.some(p => p.key === k))) {
+                Object.keys(raw || {}).some(k => !["mobile_medbooks_network","mobile_medbooks_network_flagged"].includes(k)
+                    && !permissions.some(p => p.key === k))) {
             throw new Error('Включены отдельные настройки. Чтобы не перезаписать их, этот профиль нельзя изменить здесь.');
         }
         const initial = new Set(permissions.filter(p=>workspaceAssignedPermission(person.permissions,p.key)).map(p=>p.key));
@@ -3062,6 +3141,7 @@ async function openDesktopAdminPermissions(person, list, trigger) {
             control_view_all:'Некоторые должности уже видят всю сеть по роли.',
             control_manage:'Действует в области, которую Control определяет для этой роли.',
             control_receipts_view:'Единое разрешение текущей системы. Раздельная настройка пока недоступна.',
+            medbook_edit:'Только для раздела внутри админ-панели. Для портала и приложения доступ специалисту по стандартам выдаётся отдельно в карточке сотрудника.',
         }[k] || '');
         content.innerHTML = '<button type="button" class="btn btn--ghost desktop-rights-back">← Администраторы</button><div class="desktop-admin-person desktop-rights-person"><span class="desktop-admin-initials" aria-hidden="true">'+esc(adminInitials(name))+'</span><div><h3 tabindex="-1">'+esc(name)+'</h3><small>'+esc(person.position || 'Администратор')+' · @'+esc(person.login || '—')+'</small></div></div><section class="desktop-rights" aria-label="Права администратора"><nav class="desktop-rights-nav" aria-label="Группы разрешений"><p>Права по разделам</p>'+data.map((g,i)=>'<button type="button" class="btn" aria-pressed="'+(i===0)+'" data-studio-tab="'+i+'">'+esc(g.title)+'</button>').join('')+'</nav><div class="desktop-rights-main">'+data.map((g,i)=>'<section data-studio-group="'+i+'" '+(i===0?'':'hidden')+'><h3>'+esc(g.title)+'</h3><div class="desktop-rights-row desktop-rights-captions"><span>Разрешение</span><span>Сводка сервера</span><span>Личное право</span></div>'+g.items.map(p=>'<label class="desktop-rights-row"><span><strong>'+esc(label(p))+'</strong>'+(legacyNote(p.key)?'<small>'+esc(legacyNote(p.key))+'</small>':'')+'</span><span class="desktop-admin-subtle">'+sources[workspacePermissionCell(person,p.key)]+'</span><span class="desktop-rights-switch"><input type="checkbox" aria-label="'+esc(label(p))+'" value="'+esc(p.key)+'" '+(chosen.has(p.key)?'checked':'')+'><i aria-hidden="true"></i></span></label>').join('')+'</section>').join('')+'<p class="desktop-rights-note">Отметка меняет личное разрешение. Ролевые правила и границы по ресторанам проверяет сервер каждого раздела. Раздельных прав на чтение и скачивание чеков, область управления и доступ к автору в этом редакторе пока нет.</p></div><div class="desktop-rights-footer"><output aria-live="polite"></output><button type="button" class="btn btn--ghost" id="desktop-rights-reset">Отменить изменения</button><button type="button" class="btn btn--primary" id="desktop-rights-review">Проверить изменения</button></div></section>';
         const boxes = [...content.querySelectorAll('.desktop-rights-switch input')];
@@ -3427,6 +3507,7 @@ const PAGE_LOADERS = {
     questions: loadQuestions,
     admins: loadAdmins,
     notificationPositions: loadNotificationPositions,
+    iikoIdentityReview: async () => { if (typeof loadIikoIdentityReview === 'function') await loadIikoIdentityReview(); },
     reports: loadReports,
     audit: loadAudit,
 };
@@ -3469,6 +3550,7 @@ document.addEventListener('DOMContentLoaded', () => {
             portalSession = Symbol('portal-admin-return');
             clearCache();
             clearPortalPreviews();
+            if (typeof clearIikoIdentityView === 'function') clearIikoIdentityView();
         });
         window.addEventListener('pageshow', event => {
             if (event.persisted && !portalNavigating) checkAdminAndLoad();

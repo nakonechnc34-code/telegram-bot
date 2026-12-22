@@ -196,6 +196,8 @@ def _source_counts(snap):
 def _place_fact(fact, indexes, name, position, event, no_plan):
     if no_plan:
         fact["actual_only"].append({"name": name, "position": position, **event})
+    elif indexes is schedule_roster._DETACHED_ROLE:
+        fact.setdefault("unlinked", []).append({"name": name, "position": position, **event})
     elif len(indexes) > 1:
         # Keep a day-level fact; do not attach it to any one planned interval.
         fact.setdefault("split_day", []).append({"shift_indexes": list(indexes), **event})
@@ -467,7 +469,7 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
                 return payload
     day["attendance"] = fact
     rows, upstream = (None,-1) if snap is None else _source_counts(snap)
-    projected = sum(len(fact.get(key, ())) for key in ("planned", "outside", "actual_only", "split_day"))
+    projected = sum(len(fact.get(key, ())) for key in ("planned", "outside", "actual_only", "split_day", "unlinked"))
     if authorized == _active(people):
         source = receipt.get("source") if valid_input else None
         if source in ("upstream", "local_cache"):

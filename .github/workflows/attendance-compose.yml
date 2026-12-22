@@ -23,6 +23,22 @@ jobs:
       - name: Verify HTTP endpoints
         run: |
           docker compose -f compose.attendance-test.yml exec -T app python -c "import json, urllib.request; d=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/health')); assert d['status']=='healthy' and d['database']=='ok'; assert urllib.request.urlopen('http://127.0.0.1:8080/timesheet').status==200"
+      - name: Verify runtime image still contains web, reporting and migration assets
+        run: |
+          docker compose -f compose.attendance-test.yml exec -T app python - <<'PY'
+          from pathlib import Path
+          from urllib.request import urlopen
+          base = 'http://127.0.0.1:8080'
+          assert not Path('/app/tests').exists()
+          assert not Path('/app/android-native').exists()
+          assert Path('/app/database/015_attendance_matching.sql').is_file()
+          assert Path('/app/assets/report-fonts/NotoSans-Regular.ttf').is_file()
+          with urlopen(base + '/portal-mobile.webmanifest', timeout=5) as r:
+              import json
+              assert r.status == 200 and json.load(r)['icons']
+          with urlopen(base + '/favicon.ico', timeout=5) as r:
+              assert r.status == 200 and r.read(4) == bytes([0, 0, 1, 0])
+          PY
       - name: Verify backup and restore
         run: |
           docker compose -f compose.attendance-test.yml exec -T db psql -v ON_ERROR_STOP=1 -U attendance_test -d attendance_test -c "INSERT INTO restaurants (key,name) VALUES ('backup-test','Backup test');"

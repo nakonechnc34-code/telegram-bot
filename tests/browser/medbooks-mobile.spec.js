@@ -74,7 +74,8 @@ for(const actor of clients) test('Мобильные медкнижки: ' + act
     await page.goto(origin+'/mobile');
     const tile=page.getByRole('link',{name:'Медкнижки',exact:true});
     await expect(tile).toBeVisible();
-    await expect(tile).toHaveText('Медкнижки');
+    await expect(tile.locator('b')).toHaveText('Медкнижки');
+    await expect(tile).toHaveAccessibleDescription('Документы сотрудников');
     expect(workspaceReads).toBe(actor.editable?0:1);
     if(actor.editable)expect(homeReads).toEqual([]);
     await expect(page.getByText('Сотрудник 01',{exact:true})).toHaveCount(0);

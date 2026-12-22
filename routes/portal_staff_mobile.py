@@ -233,6 +233,12 @@ def register_mobile_content(app, frontend, can_open):
             return _json({"error": "invalid_request"}, 400)
         if type(body) is not dict:
             return _json({"error": "invalid_request"}, 400)
+        if "cache_coverage" in body:
+            if set(body)!={"cache_coverage"} or body["cache_coverage"] is not True:
+                return _json({"error":"invalid_request"},400)
+            from routes.roster_cache_coverage import report
+            coverage=await report(user,key)
+            return _json(coverage) if coverage is not None else _json({"error":"forbidden"},403)
         if "open_today" in body:
             preferred=body.get("restaurant")
             if (set(body) not in ({"open_today"},{"open_today","restaurant"}) or body["open_today"] is not True

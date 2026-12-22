@@ -1760,6 +1760,34 @@ async def sales_order_type_report(request: web.Request) -> web.Response:
 
 
 
+def _channel_receipt_coverage(groups, mapping):
+    """Report only fully covered restaurant/channel groups; no estimate of missing rows."""
+    by_point = {}
+    for group in groups:
+        name = mapping.get(group["payment_method"] or "", "Не распределено")
+        if name not in _SALES_ORDER_TYPES:
+            name = "Не распределено"
+        key = (name, group["restaurant_key"])
+        prior = by_point.get(key, 0)
+        checks = group["payment_checks"]
+        if (prior is None or group["payment_check_rows"] != group["row_count"] or
+                checks is None or not Decimal(checks).is_finite() or checks < 0 or checks != int(checks)):
+            by_point[key] = None
+        else:
+            by_point[key] = prior + int(checks)
+    result = {}
+    for (name, _), count in by_point.items():
+        coverage = result.setdefault(name, {"confirmed_checks": 0, "confirmed_points": 0, "points_with_rows": 0})
+        coverage["points_with_rows"] += 1
+        if count is not None:
+            coverage["confirmed_checks"] += count
+            coverage["confirmed_points"] += 1
+    for coverage in result.values():
+        if not coverage["confirmed_points"]:
+            coverage["confirmed_checks"] = None
+    return result
+
+
 def _executive_restaurant_metrics(rows, mapping):
     """Aggregate real turnover and propagate incomplete check/discount coverage."""
     result = {}
@@ -2451,6 +2479,7 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
                     return amounts, counts
                 totals, channel_checks_now = channel_totals(current)
                 past_channels, channel_checks_before = channel_totals(previous)
+                channel_coverage_now = _channel_receipt_coverage(current, order_mapping)
                 # W|Sales compares the same completed days in each month, independently
                 # of the other widgets' date filter. No current partial day is included.
                 month_start = now_moscow.date().replace(day=1)
@@ -2489,7 +2518,8 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
                           "channels": [{"key": _SALES_CHANNEL_KEYS.get(name, "other"),
                                         "name": "Касса" if name == "Зал" else name,
                                         "turnover": totals.get(name), "previous": past_channels.get(name),
-                                        "checks": channel_checks_now.get(name), "previous_checks": channel_checks_before.get(name)}
+                                        "checks": channel_checks_now.get(name), "previous_checks": channel_checks_before.get(name),
+                                        "checks_coverage": channel_coverage_now.get(name)}
                                        for name in _SALES_ORDER_TYPES
                                        if name in totals or name in past_channels],
                           "live_today": live_today, "timeline": timeline,

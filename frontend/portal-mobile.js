@@ -397,11 +397,13 @@ function rosterAttendance(data, day, restaurantKey, now, historical = false) {
     return Number.isInteger(seconds) && seconds >= 1 && seconds <= 30
       ? {state: "waiting", seconds} : unavailable;
   }
-  if (!["ready", "empty"].includes(fact.state) ||
+  const stale = fact.state === "stale";
+  if ((stale && (fact.mapped_only !== true || fact.pilot_only === true)) ||
+      !["ready", "empty", "stale"].includes(fact.state) ||
       typeof fact.as_of !== "string" ||
       !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(fact.as_of)) return unavailable;
-  const seenAt = Date.parse(fact.as_of), expires = seenAt + 5 * 60 * 1000;
-  if (!Number.isFinite(seenAt) || seenAt > now || expires <= now) return unavailable;
+  const seenAt = Date.parse(fact.as_of), expires = seenAt + (stale ? 15 : 5) * 60 * 1000;
+  if (!Number.isFinite(seenAt) || seenAt > now || expires <= now || (stale && now-seenAt < 5*60*1000)) return unavailable;
   const local = Object.fromEntries(rosterClock.formatToParts(seenAt)
     .filter(part => part.type !== "literal").map(part => [part.type, part.value]));
   const readDate = [local.year, local.month, local.day].join("-");
@@ -409,7 +411,9 @@ function rosterAttendance(data, day, restaurantKey, now, historical = false) {
   const observedMinute = Number(local.hour) * 60 + Number(local.minute);
   const latest = historical ? 1439 : observedMinute;
   const freshness = {expires, observedMinute, latest,
-    networkMapped:fact.mapped_only === true && fact.pilot_only !== true};
+    networkMapped:fact.mapped_only === true && fact.pilot_only !== true,
+    ...(stale && Number.isInteger(fact.retry_after_seconds) && fact.retry_after_seconds >= 1 && fact.retry_after_seconds <= 30
+      ? {seconds:fact.retry_after_seconds}: {})};
   if (fact.state === "empty")
     return fact.pilot_only === true || fact.mapped_only === true
       ? {state:"empty", ...freshness, pilotOnly:fact.pilot_only === true} : unavailable;
@@ -423,7 +427,7 @@ function rosterAttendance(data, day, restaurantKey, now, historical = false) {
     if (fact.mapped_only !== true || "planned" in fact || "outside" in fact || "split_day" in fact ||
         !Array.isArray(fact.actual_only) || !fact.actual_only.length ||
         fact.actual_only.length > 200 || !fact.actual_only.every(validActual)) return unavailable;
-    return {state: "ready", actual: fact.actual_only, ...freshness};
+    return {state: fact.state, actual: fact.actual_only, ...freshness};
   }
   if ("actual_only" in fact || !Array.isArray(fact.planned) || fact.planned.length > day.shifts.length ||
       !Array.isArray(fact.outside) || fact.outside.length > 200) return unavailable;
@@ -460,7 +464,8 @@ function rosterAttendance(data, day, restaurantKey, now, historical = false) {
         ...(event.closed_minute !== undefined ? {closed_minute:event.closed_minute} : {})});
     }
   }
-  return {state: "ready", planned, outside, split, splitRows, ...freshness};
+  if (stale && !planned.size && !outside.length && !split.length) return unavailable;
+  return {state: fact.state, planned, outside, split, splitRows, ...freshness};
 }
 const rosterTime = minutes => String(Math.floor(minutes / 60)).padStart(2, "0") +
                               ":" + String(minutes % 60).padStart(2, "0");
@@ -539,7 +544,8 @@ function teamScheduleDay(data, day, area, attendance) {
   panel.setAttribute("role", "region");
   panel.setAttribute("aria-label", data.restaurant + ", " + rosterDayDate.format(rosterDayFromIso(day.date)));
   const ready = attendance?.state === "ready";
-  const extras = ready ? (attendance.actual ?? attendance.outside ?? []) : [];
+  const stale = attendance?.state === "stale", hasFacts = ready || stale;
+  const extras = hasFacts ? (attendance.actual ?? attendance.outside ?? []) : [];
   const withoutPlan = day.shifts === null;
   const summary = weekNode("div", "", "roster-ledger-metrics");
   const meta = weekNode("div", "", "roster-ledger-meta");
@@ -557,14 +563,17 @@ function teamScheduleDay(data, day, area, attendance) {
   }
   if (attendance?.state === "empty" && attendance.networkMapped && !withoutPlan)
     metric("подтверждено", 0);
-  if ((ready || attendance?.state === "empty") && Number.isInteger(attendance.observedMinute)) {
-    const stamp = weekNode("small", "iiko · " + rosterTime(attendance.observedMinute), "roster-ledger-asof");
+  if ((hasFacts || attendance?.state === "empty") && Number.isInteger(attendance.observedMinute)) {
+    const stamp = weekNode("small", (stale ? "Последние данные iiko · " : "iiko · ") + rosterTime(attendance.observedMinute), "roster-ledger-asof");
     stamp.title = "Время получения данных, Москва";
     meta.append(stamp);
   }
   panel.append(meta);
   if (summary.childNodes.length) panel.append(summary);
-  const notices = {loading:"Загружаем явки…", waiting:"Ожидаем данные iiko…", unavailable:"Данные о приходе пока недоступны."};
+  const notices = {loading:"Загружаем явки…", waiting:"Ожидаем данные iiko…", unavailable:"Данные о приходе пока недоступны.",
+    stale:attendance?.refreshing ? "Обновляем явки. Пока показаны последние сохранённые отметки." :
+      attendance?.seconds ? "Ожидаем обновления iiko. Пока показаны последние отметки." :
+      "Последние сохранённые отметки. Актуальные данные пока не подтверждены."};
   if (attendance && Object.hasOwn(notices, attendance.state))
     panel.append(weekNode("p", notices[attendance.state], "team-roster-fact-note"));
   if (attendance?.state === "empty") {
@@ -575,7 +584,7 @@ function teamScheduleDay(data, day, area, attendance) {
   }
   if (!day.shifts?.length)
     panel.append(weekNode("p", withoutPlan ? "Расписание на этот день пока недоступно." : "На этот день смен нет.", "team-roster-empty"));
-  const hasOutside = !!attendance?.outside?.length && ready && !withoutPlan;
+  const hasOutside = !!attendance?.outside?.length && hasFacts && !withoutPlan;
   const planned = weekNode("ul", "", "team-roster-shifts");
   const unconfirmed = new Set();
   for (const [i, shift] of (day.shifts ?? []).entries()) {
@@ -584,7 +593,7 @@ function teamScheduleDay(data, day, area, attendance) {
       Number.isInteger(shift.start) && shift.start >= 0 && shift.start <= attendance.latest &&
       !attendance.planned?.has(i) && !attendance.splitRows?.has(i);
     if (review) unconfirmed.add(i);
-    planned.append(rosterLedgerRow(shift, ready ? attendance.planned?.get(i) : null,
+    planned.append(rosterLedgerRow(shift, hasFacts ? attendance.planned?.get(i) : null,
       review ? "unconfirmed" : attendance?.splitRows?.has(i) ? "splitPlan" : "planned"));
   }
   let splitHeading, splitList;
@@ -609,7 +618,7 @@ function teamScheduleDay(data, day, area, attendance) {
     panel.append(header);
   }
   if (planned.childNodes.length) panel.append(planned);
-  if (ready && attendance.split?.length) {
+  if (hasFacts && attendance.split?.length) {
     splitList = weekNode("ul", "", "team-roster-shifts");
     for (const event of attendance.split) splitList.append(rosterLedgerRow(null, event, "actual"));
     splitHeading = weekNode("h4", "Явки за день · несколько смен");
@@ -686,16 +695,20 @@ function showTeamSchedule(resume) {
   function showFact(selectedRoster, day, index, key, week, live, attendance, historical, retries = 0) {
     if (attendance?.state === "waiting" && retries >= 2) attendance = {state: "unavailable"};
     paintDay(selectedRoster, day, attendance, Date.now(), live);
-    if (attendance?.state === "waiting") {
+    if (attendance?.state === "waiting" || (attendance?.state === "stale" && attendance.seconds && retries < 2 &&
+        Date.now() + attendance.seconds*1000 < attendance.expires)) {
+      clearTimeout(attendanceTimer);
       attendanceTimer = setTimeout(() => {
-        if (live()) void loadFact(selectedRoster, day, index, key, week, live, historical, retries + 1);
+        if (live()) void loadFact(selectedRoster, day, index, key, week, live, historical, retries + 1, historical ? "normal" : "refresh");
       }, attendance.seconds * 1000);
     }
   }
-  async function loadFact(selectedRoster, selected, index, key, week, live, historical, retries = 0) {
+  async function loadFact(selectedRoster, selected, index, key, week, live, historical, retries = 0, phase = historical ? "normal" : "cache") {
     try {
       const query = {restaurant: key, week};
       if (historical) query.attendance_date = selected.date;
+      else if (phase === "cache") query.snapshot_only = true;
+      else if (phase === "refresh") query.refresh_snapshot = true;
       const response = await request(teamScheduleApi, query);
       if (!live()) return;
       if ([401, 403, 404].includes(response.status)) {
@@ -713,6 +726,13 @@ function showTeamSchedule(resume) {
           day?.date !== selected.date ||
           (day.shifts !== null && !Array.isArray(day.shifts))) throw new Error();
       const attendance = rosterAttendance(result, day, key, Date.now(), historical);
+      if (phase === "cache" && result.attendance_refresh_available === true &&
+          (!attendance || attendance.state === "unavailable" || attendance.state === "stale")) {
+        selectedRoster.days[index] = day;
+        paintDay(selectedRoster, day, attendance?.state === "stale" ? {...attendance,refreshing:true} : {state:"loading"}, Date.now(), live);
+        void loadFact(selectedRoster, day, index, key, week, live, false, 0, "refresh");
+        return;
+      }
       if (!historical) {
         completedCurrentFact.add(selectedRoster);
         selectedRoster.days[index] = day;
@@ -740,7 +760,9 @@ function showTeamSchedule(resume) {
     const selectedRoster = roster, week = selectedWeek, selection = ++attendanceSelection;
     const live = () => dialog === weekDialog && !document.hidden && roster === selectedRoster &&
       selectedWeek === week && selector.value === key && selectedDay === index && selection === attendanceSelection;
-    showFact(selectedRoster, day, index, key, week, live, rosterAttendance(selectedRoster, day, key, now), false);
+    const initialFact = rosterAttendance(selectedRoster, day, key, now);
+    // Re-entering a day never replays retained positives without a new private read.
+    showFact(selectedRoster, day, index, key, week, live, initialFact?.state === "stale" ? {state:"loading"} : initialFact, false);
     if (focus) strip.children[index].focus();
     if (explicit) explicitAttendanceDate = null;
     if (explicit && historyRestaurant === key && week !== "next" && /^\d{4}-\d{2}-\d{2}$/.test(day.date) &&
@@ -750,7 +772,8 @@ function showTeamSchedule(resume) {
       paintDay(selectedRoster, day, {state: "loading"}, now, live);
       void loadFact(selectedRoster, day, index, key, week, live, true);
     } else if (week === "current" && day.date === selectedRoster.today &&
-        selectedRoster.attendance_available === true && !day.attendance && !completedCurrentFact.has(selectedRoster)) {
+        selectedRoster.attendance_available === true && (!day.attendance && !completedCurrentFact.has(selectedRoster) ||
+          rosterAttendance(selectedRoster, day, key, now)?.state === "stale")) {
       paintDay(selectedRoster, day, {state: "loading"}, now, live);
       void loadFact(selectedRoster, day, index, key, week, live, false);
     }

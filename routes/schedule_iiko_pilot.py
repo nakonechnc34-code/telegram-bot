@@ -59,7 +59,8 @@ async def _snapshot_for(uid, cfg, now):
         return _snapshot
 
 
-async def annotate_current_week(account, session_key, restaurant_key, week, *, attendance_date=None, which="current"):
+async def annotate_current_week(account, session_key, restaurant_key, week, *, attendance_date=None, which="current",
+                                snapshot_only=False, allow_stale=False):
     network = os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") == "1"
     if not network and os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED") != "1":
         if "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP_GZIP_B64" in os.environ:
@@ -74,13 +75,18 @@ async def annotate_current_week(account, session_key, restaurant_key, week, *, a
                 note_network_diagnostic("viewer_denied_before")
             return week
         diag = note_network_diagnostic if network else None
-        coverage = {} if network and account.get("is_super_admin") is True else None
+        coverage = {} if network and account.get("is_super_admin") is True and not snapshot_only else None
         annotated = await _annotate_current_week(account, session_key, restaurant_key, week, diagnostic=diag,
-                                                 attendance_date=attendance_date, which=which, coverage=coverage)
+                                                 attendance_date=attendance_date, which=which, coverage=coverage,
+                                                 **({"snapshot_only":True} if snapshot_only else {}),
+                                                 **({"allow_stale":True} if allow_stale else {}))
         if not await _run(schedule_roster.private_iiko_viewer, account, session_key):
             if network:
                 note_network_diagnostic("viewer_denied_after")
             return await _run(schedule_roster.week, account, session_key, restaurant_key, which)
+        if snapshot_only and annotated is not None:
+            # This hint follows a second current private-viewer check, not a cached grant.
+            annotated["attendance_refresh_available"] = True
         if network and annotated is not None:
             annotated["history_available"] = True
             if coverage:
@@ -121,14 +127,17 @@ async def annotate_current_week(account, session_key, restaurant_key, week, *, a
 
 
 async def _annotate_current_week(account, session_key, restaurant_key, week, *, diagnostic=None,
-                                 attendance_date=None, which="current", coverage=None):
+                                 attendance_date=None, which="current", coverage=None,
+                                 snapshot_only=False, allow_stale=False):
     from routes.schedule_iiko_network import annotate_network_week, load_network_point
 
     point = load_network_point(restaurant_key, _now(), diagnostic=diagnostic, attendance_date=attendance_date)
     if point is not None:
         return await annotate_network_week(account, session_key, restaurant_key, point,
-                                           attendance_date=attendance_date, which=which, coverage=coverage)
-    if attendance_date is not None:
+                                           attendance_date=attendance_date, which=which, coverage=coverage,
+                                           **({"snapshot_only":True} if snapshot_only else {}),
+                                           **({"allow_stale":True} if allow_stale else {}))
+    if snapshot_only or attendance_date is not None:
         return week
     target = _target(restaurant_key, _now())
     if not target:

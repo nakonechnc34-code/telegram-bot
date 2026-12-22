@@ -44,3 +44,10 @@ show a neutral unavailable message. A ready snapshot only displays positive
 arrivals and a nonempty `Вне графика` section. Missing rows, stale reads and
 future or currently unverified dates never imply absence, lateness or checkout.
 No iiko data is retained in browser storage.
+
+
+## Snapshot-first refresh (stacked on independent plan loading)
+
+The first current-week request remains `plan_only: true`. Current-day attendance is then requested with `snapshot_only: true`: this performs one scoped PostgreSQL generation read, never an iiko operation, budget lease, foreground intent or refresh. A fresh positive or verified-empty result is final for this visit. A missing result or a positive retained result additionally authorizes one foreground refresh through `refresh_snapshot: true`, subject to existing shared budgets/hold/cooldown and bounded waiting retries. A retained positive generation is eligible only between 5 and 15 minutes, on the same Moscow observation day and exact currently authorized map/employee scope; stale empties never qualify. Positive events are labeled as last received observations at the displayed time, with no present-tense coverage metric, no zero or absence inference. A failed or waiting refresh can retain the positive generation only after obtaining and revalidating it again on the server. Day re-entry asks the server, not a local stale replay. Nothing fetches historical dates proactively. No budget or freshness setting is changed, and legacy clients never request this mode.
+
+At 35-second minimum warm spacing, fifteen points need at least 8m45s for a round. A five-minute fresh window cannot cover them all simultaneously; the retained data window is not a freshness guarantee. Tests distinguish plan-visible-before-provider, fresh cache-only (zero provider calls), stale positive then refresh, stale empty, expired, access rejection, and a 15-point synthetic PostgreSQL rotation. Actual physical-device latency needs measurement after approval and release.

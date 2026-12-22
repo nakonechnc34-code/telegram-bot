@@ -119,13 +119,17 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
             app = web.Application()
             register_mobile_content(app, Path("frontend"), lambda user, module: staff_module_allowed(user))
             async with TestClient(TestServer(app)) as client:
-                async def api(uid_, expected=200, *, restaurant="alpha", week="current", date_field=None, full=False, plan_only=None):
+                async def api(uid_, expected=200, *, restaurant="alpha", week="current", date_field=None, full=False, plan_only=None, snapshot_only=None, refresh_snapshot=None):
                     headers = {"Host":portal_session.PORTAL_HOST,"Origin":portal_session.PORTAL_ORIGIN}
                     if uid_:
                         headers["Cookie"] = f"{portal_session.PORTAL_COOKIE_NAME}={cookies[uid_]}"
                     payload = {"restaurant":restaurant,"week":week}
                     if plan_only is not None:
                         payload["plan_only"] = plan_only
+                    if snapshot_only is not None:
+                        payload["snapshot_only"] = snapshot_only
+                    if refresh_snapshot is not None:
+                        payload["refresh_snapshot"] = refresh_snapshot
                     if date_field is not None:
                         payload["attendance_date"] = date_field
                     async with client.post(schedule_roster.API_PATH, json=payload,
@@ -496,6 +500,45 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 await check_shared("stale")
                 await check_shared("miss",missing=True)
                 await check_shared("miss",mode="off")
+                # Explicit snapshot-only reads may expose retained positive observations,
+                # never touch the upstream budget, and re-check current authorization.
+                with monkeypatch.context() as m:
+                    m.setenv("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED","1")
+                    sample=store.Fact(5,next_monday-timedelta(minutes=9))
+                    candidate=[store.Result("stale",next_monday-timedelta(minutes=6),(sample,))]
+                    operations=[]
+                    async def cache_read(fn,*args,**kwargs):
+                        assert fn is store.read
+                        operations.append(fn)
+                        return candidate[0]
+                    upstream=[]
+                    async def wait(*args,**kwargs):
+                        upstream.append(1)
+                        return schedule_iiko_network._Waiting(20)
+                    m.setattr(schedule_iiko_network,"_optional",cache_read)
+                    m.setattr(schedule_iiko_network,"_snapshot",wait)
+                    result=await api(9,snapshot_only=True,full=True)
+                    assert result["attendance_refresh_available"] is True
+                    old=result["days"][0]["attendance"]
+                    assert old["state"]=="stale" and len(old["actual_only"])==1
+                    assert not upstream and operations==[store.read]
+                    assert "attendance" not in await api(3,snapshot_only=True)
+                    assert len(operations)==1
+                    result=await api(9,refresh_snapshot=True,full=True)
+                    assert result["days"][0]["attendance"]["state"]=="stale"
+                    assert result["days"][0]["attendance"]["retry_after_seconds"]==20
+                    assert upstream==[1]
+                    candidate[0]=store.Result("ready",next_monday,(sample,))
+                    result=await api(9,snapshot_only=True,full=True)
+                    assert result["days"][0]["attendance"]["state"]=="ready" and upstream==[1]
+                    candidate[0]=store.Result("stale",next_monday-timedelta(minutes=16),(sample,))
+                    assert "attendance" not in await api(9,snapshot_only=True)
+                    candidate[0]=store.Result("stale",next_monday-timedelta(minutes=6),())
+                    assert "attendance" not in await api(9,snapshot_only=True)
+                    await api(9,400,snapshot_only=False)
+                    await api(9,400,week="previous",snapshot_only=True)
+                    await api(9,400,snapshot_only=True,date_field="2026-12-27")
+                    await api(9,400,snapshot_only=True,refresh_snapshot=True)
                 point=schedule_iiko_network.load_network_point("alpha",next_monday)
                 first_scope=store.scope_from_point(point,(5,6))
                 assert first_scope!=store.scope_from_point(point,(5,))
@@ -720,3 +763,33 @@ def test_snapshot_source_counts_survive_exact_generation_and_old_schema(connecti
     with b,b.cursor() as cur:
         assert store.publish(cur,scope,t5,o5,o5,ends,(fact,),complete=True,source_counts=(4,2))
     assert read(a,scope,o5).source_counts==(4,2)
+
+
+def test_fifteen_points_retained_observations_without_fresh_coverage_claim(connections):
+    a,b=connections
+    # Production writes reject future observations against PostgreSQL clock.
+    # Use the disposable server clock and leave midnight rollover to its own test.
+    _, now=issue(a)
+    local=now.astimezone(ZoneInfo("Europe/Moscow"))
+    if local.hour==0 and local.minute<10:
+        pytest.skip("15-point same-observation-day rotation crosses midnight")
+    day=local.date()
+    scopes=[]
+    for i in range(15):
+        scope=store.Scope(f"point-{i}",day,f"{i:064x}",(5,6))
+        ticket,_=issue(a)
+        observed=now-timedelta(seconds=i*35)
+        facts=() if i==14 else (store.Fact(5,observed-timedelta(minutes=1)),)
+        with a,a.cursor() as cur:
+            assert store.publish(cur,scope,ticket,observed,observed,now+timedelta(hours=1),facts,
+                                 complete=True,verified_empty=not facts)
+        scopes.append(scope)
+    results=[read(b,scope,now) for scope in scopes]
+    assert [r.state for r in results]==["ready"]*9+["stale"]*5+["unavailable"]
+    assert all(r.facts for r in results[:14]) and not results[14].facts
+    assert all(read(b,scope,now+timedelta(minutes=16)).state=="unavailable" for scope in scopes)
+    ticket,_=issue(a)
+    with a,a.cursor() as cur:
+        assert store.publish(cur,scopes[13],ticket,now,now,now+timedelta(hours=1),
+                             (store.Fact(5,now-timedelta(minutes=1)),),complete=True)
+    assert read(b,scopes[13],now).state=="ready"

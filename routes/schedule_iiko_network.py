@@ -203,7 +203,8 @@ def _place_fact(fact, indexes, name, position, event, no_plan):
 
 
 async def annotate_network_week(account, session_key, restaurant_key, point, *,
-                                attendance_date=None, which="current", coverage=None):
+                                attendance_date=None, which="current", coverage=None,
+                                snapshot_only=False, allow_stale=False):
     """Private server data remains private; only claims matching the latest plan leave."""
     requested = tuple(uid for uid, _ in point.employees)
     # Private out-parameter: never splice point/identities/rows into the public week.
@@ -237,7 +238,8 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
             return before[0]
         if point != config():
             return before[0]
-        scope, hit, receipt = None, None, {}
+        scope, hit, stale, receipt = None, None, None, {}
+        retry_seconds = None
         async def privileged():
             try:
                 return await _run(partial(schedule_roster.private_iiko_viewer, account, session_key,
@@ -253,12 +255,22 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
                 candidate = await _optional(store.read, scope, _now())
                 if candidate is not None and candidate.state in ("ready", "empty"):
                     hit = candidate
-        if hit is not None:
+                elif candidate is not None and candidate.state == "stale" and candidate.facts and (snapshot_only or allow_stale):
+                    stale = candidate
+                    if snapshot_only:
+                        hit = stale
+        if hit is not None or snapshot_only:
             snap = None
         elif scope is not None:
             snap = await _snapshot(point, authorized, _now(), attendance_date, scope=scope, receipt=receipt)
         else:
             snap = await _snapshot(point, authorized, _now(), attendance_date, receipt=receipt)
+        if allow_stale and stale is not None and hit is None:
+            if isinstance(snap, _Waiting):
+                retry_seconds = snap.retry_after_seconds
+                hit = stale
+            elif snap is None or snap.state(_now()) == "unavailable":
+                hit = stale
         after = await scoped_week()
         if after is None:
             note_network_diagnostic("schedule_scope_changed")
@@ -280,14 +292,18 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
         if not await privileged():
             return payload
         now = _now()
+        min_age = store.FRESH if hit.state == "stale" else timedelta(0)
+        max_age = store.RETENTION if hit.state == "stale" else store.FRESH
         if (not _shared_on() or point != config()
-                or not timedelta(0) <= now - hit.observed_at < store.FRESH
+                or not min_age <= now - hit.observed_at < max_age
                 or now.astimezone(_MOSCOW).date() != hit.observed_at.astimezone(_MOSCOW).date()):
             return payload
         fact.update(state=hit.state,
                     as_of=hit.observed_at.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00","Z"),
                     mapped_only=True)
-        if hit.state == "ready":
+        if hit.state == "stale" and retry_seconds is not None:
+            fact["retry_after_seconds"] = retry_seconds
+        if hit.state in ("ready", "stale"):
             if plan_unavailable:
                 fact.update(actual_only=[])
             else:
@@ -301,10 +317,15 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
                     event["closed_minute"] = end.hour*60 + end.minute
                 _place_fact(fact, indexes, employee["full_name"], employee["position"], event, plan_unavailable)
         day["attendance"] = fact
+        # Retained positives are explicitly old; never report them as current coverage.
+        if hit.state == "stale":
+            return payload
         rows, upstream = hit.source_counts or (None,None)
         measure("shared_cache", len(authorized), upstream, len(hit.facts), rows)
         _note_coverage(restaurant_key, len(requested), len(authorized), -1, len(hit.facts))
         note_network_diagnostic("fact_ready" if hit.state == "ready" else "fact_empty")
+        return payload
+    if snapshot_only:
         return payload
     valid_input = False
     if isinstance(snap, _Waiting):

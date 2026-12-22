@@ -489,19 +489,27 @@ function teamScheduleDay(data, day, area, attendance) {
   const extras = ready ? (attendance.actual ?? attendance.outside ?? []) : [];
   const withoutPlan = day.shifts === null;
   const summary = weekNode("div", "", "roster-ledger-metrics");
-  if (Array.isArray(day.shifts)) summary.append(weekNode("span", "По плану: " + day.shifts.length));
+  const meta = weekNode("div", "", "roster-ledger-meta");
+  meta.append(weekNode("span", "Расписание и явки"));
+  const metric = (label, value) => {
+    const item = weekNode("span", "", "roster-ledger-metric");
+    item.append(weekNode("b", String(value)), " " + label);
+    summary.append(item);
+  };
+  if (Array.isArray(day.shifts)) metric("по плану", day.shifts.length);
   if (ready) {
-    if (attendance.planned) summary.append(weekNode("span", "Подтверждено: " + attendance.planned.size));
-    if (attendance.outside) summary.append(weekNode("span", "Вне графика: " + attendance.outside.length));
-    if (attendance.actual) summary.append(weekNode("span", "Подтверждённые явки: " + attendance.actual.length));
+    if (attendance.planned) metric("подтверждено", attendance.planned.size);
+    if (attendance.outside) metric("вне графика", attendance.outside.length);
+    if (attendance.actual) metric("явок iiko", attendance.actual.length);
   }
   if (attendance?.state === "empty" && attendance.networkMapped && !withoutPlan)
-    summary.append(weekNode("span", "Подтверждено: 0"));
+    metric("подтверждено", 0);
   if ((ready || attendance?.state === "empty") && Number.isInteger(attendance.observedMinute)) {
     const stamp = weekNode("small", "iiko · " + rosterTime(attendance.observedMinute), "roster-ledger-asof");
     stamp.title = "Время получения данных, Москва";
-    summary.append(stamp);
+    meta.append(stamp);
   }
+  panel.append(meta);
   if (summary.childNodes.length) panel.append(summary);
   const notices = {loading:"Загружаем явки…", waiting:"Ожидаем данные iiko…", unavailable:"Данные о приходе пока недоступны."};
   if (attendance && Object.hasOwn(notices, attendance.state))
@@ -527,7 +535,7 @@ function teamScheduleDay(data, day, area, attendance) {
       review ? "unconfirmed" : "planned"));
   }
   const attentionCount = unconfirmed.size + (hasOutside ? attendance.outside.length : 0);
-  if (attentionCount && day.shifts?.length) {
+  if (day.shifts?.length && (ready || (attendance?.state === "empty" && attendance.networkMapped))) {
     const filter = weekNode("div", "", "roster-ledger-filter");
     filter.setAttribute("role", "group"); filter.setAttribute("aria-label", "Фильтр ведомости");
     const set = attention => {
@@ -536,7 +544,8 @@ function teamScheduleDay(data, day, area, attendance) {
       check.setAttribute("aria-pressed", String(attention));
     };
     const all = weekButton("Все", () => set(false));
-    const check = weekButton("Требуют внимания · " + attentionCount, () => set(true));
+    const check = weekButton(attentionCount ? "Требуют внимания · " + attentionCount : "Требуют внимания", () => set(true));
+    check.disabled = attentionCount === 0;
     filter.append(all, check); set(false); panel.append(filter);
   }
   if (day.shifts?.length || extras.length) {
@@ -563,7 +572,11 @@ function showTeamSchedule(resume) {
   const top = weekNode("header", "");
   const back = weekButton("На портал", clearWeek);
   back.autofocus = true;
-  const title = weekNode("h2", "Wokker Расписание");
+  const title = weekNode("h2", "");
+  // Reuse the portal’s own vector, not a font approximation or a second image request.
+  const logo = document.querySelector("#entry .entry-emblem")?.cloneNode(true);
+  if (logo) { logo.setAttribute("class","roster-brand-emblem"); logo.setAttribute("aria-hidden","true"); title.append(logo); }
+  title.append(weekNode("b","Wokker"), " Расписание");
   title.id = "team-roster-title";
   top.append(title, back);
   const field = weekNode("div", "", "team-roster-point");
@@ -576,12 +589,13 @@ function showTeamSchedule(resume) {
   const switcher = weekNode("div", "", "team-roster-week");
   const range = weekNode("p", "", "team-roster-range");
   range.setAttribute("aria-live", "polite");
+  const year = weekNode("small", "", "roster-ledger-year");
   const previous = weekButton("‹", () => { if (selectedWeek !== "previous" && (selectedWeek === "next" || (historyRestaurant === selector.value && deniedPreviousRestaurant !== selector.value)))
     void display(selectedWeek === "next" ? "current" : "previous"); });
   previous.setAttribute("aria-label", "Предыдущая неделя");
   const next = weekButton("›", () => { if (selectedWeek !== "next") void display(selectedWeek === "previous" ? "current" : "next"); });
   next.setAttribute("aria-label", "Следующая неделя");
-  switcher.append(range, previous, next);
+  switcher.append(range, year, previous, next);
   switcher.hidden = true;
   const strip = weekNode("div", "", "team-roster-strip");
   strip.setAttribute("role", "group");
@@ -673,6 +687,7 @@ function showTeamSchedule(resume) {
     range.textContent = first.slice(0, 7) === last.slice(0, 7)
       ? Number(first.slice(-2)) + "–" + shortDate.format(rosterDayFromIso(last))
       : shortDate.format(rosterDayFromIso(first)) + " – " + shortDate.format(rosterDayFromIso(last));
+    year.textContent = first.slice(0,4) === last.slice(0,4) ? first.slice(0,4) : first.slice(0,4) + " / " + last.slice(0,4);
     const days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
     strip.replaceChildren(...data.days.map((day, index) => {
       const button = weekButton("", () => selectDay(index, false, true));
@@ -716,6 +731,7 @@ function showTeamSchedule(resume) {
     previous.setAttribute("aria-disabled", String(which === "previous" ||
       (which === "current" && deniedPreviousRestaurant === selector.value)));
     next.setAttribute("aria-disabled", String(which === "next"));
+    year.textContent = "";
     range.textContent = {previous:"Предыдущая неделя", current:"Эта неделя", next:"Следующая неделя"}[which];
     strip.hidden = true;
     area.replaceChildren(weekNode("p", "Загружаем смены…"));

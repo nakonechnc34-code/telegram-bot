@@ -246,6 +246,24 @@ for(const width of [320,390])test('team roster displays positive iiko facts only
   await expect(ledgerPlanRange(card,'09:00','21:00')).toBeVisible();
 });
 
+test('approved mobile ledger preserves a neutral filter when no exception was confirmed',async({page})=>{
+  await page.setViewportSize({width:320,height:740});
+  await page.addInitScript(ts=>{Date.now=()=>ts;},rosterFixtureNow);
+  await teamRosterFixture(page,true,{...rosterFixtureFact,outside:[]});
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  await expect(dialog.locator('header .roster-brand-emblem')).toBeVisible();
+  await expect(dialog.getByRole('combobox',{name:'Ресторан',exact:true})).toBeVisible();
+  await expect(dialog.locator('.roster-ledger-meta')).toContainText('Расписание и явки');
+  await expect(dialog.locator('.roster-ledger-meta')).toContainText('iiko · 12:00');
+  await expect(dialog.locator('.roster-ledger-metric b')).toHaveText(['4','1','0']);
+  await expect(dialog.getByRole('button',{name:'Требуют внимания',exact:true})).toBeDisabled();
+  await expect(dialog.getByRole('button',{name:'Все',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(dialog.getByText('Факт не подтверждён',{exact:true})).toHaveCount(0);
+  expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+});
+
 test('mapped attendance filters elapsed unmatched shifts, not future or confirmed shifts',async({page})=>{
   // 11:00 MSK: three shifts have started, one verified, one future, one verified outside plan.
   const now=Date.parse('2026-12-25T08:01:00Z');

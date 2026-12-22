@@ -12,19 +12,26 @@ async function wire(page,{broken=false}={}){
     enabled:true,version:1,theme:'wokker-winter-2026-vitrine-v1',startsAtMs:start,
     endsAtMs:null,serverNowMs:start-1000,validUntilMs:start+59000
   }}));
-  await page.route('**/portal-vitrine-v1/tree.webp',r=>r.fulfill({path:path.join(frontend,'workdesk-fir-cutout.webp')}));
-  await page.route('**/portal-vitrine-v1/*.png',r=>broken?r.abort():
-    r.fulfill({path:path.join(frontend,new URL(r.request().url()).pathname.split('/').pop())}));
+  const requested=new Set();
+  await page.route(url=>/^\/portal-vitrine-v1\/(?:[\w-]+\.png|tree\.webp)$/.test(url.pathname),r=>{
+    const u=new URL(r.request().url()), file=u.pathname.split('/').pop();
+    expect(u.search).toMatch(/^\?v=[0-9a-f]{16}$/);
+    requested.add(file);
+    if(broken && file.endsWith('.png'))return r.abort();
+    return r.fulfill({path:path.join(frontend,file==='tree.webp'?'workdesk-fir-cutout.webp':file)});
+  });
+  return requested;
 }
 test('opened login crosses UTC boundary and loses decoration offline',async({page})=>{
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.clock.install({time:new Date(start-2000)});
-  await wire(page);
+  const requested=await wire(page);
   await page.goto('/mobile');
   await expect(page.locator('#entry')).toBeVisible();
   await expect(tag(page)).not.toHaveAttribute('data-vitrine','login');
   await page.clock.runFor(2500);
   await expect(tag(page)).toHaveAttribute('data-vitrine','login');
+  expect([...requested].sort()).toEqual(['login-fir.png','login-gifts.png']);
   await expect(page.getByText('С наступающим Новым годом!')).toBeVisible();
   const snow=page.locator('#entry .holiday-snow');
   await expect(snow).toBeHidden();
@@ -62,7 +69,7 @@ test('320 compact and a broken main asset stay ordinary',async({page})=>{
 
 test('iPhone home shows the dedicated decoration, staff subpages do not',async({page})=>{
   await page.clock.install({time:new Date(start)});
-  await wire(page);
+  const requested=await wire(page);
   await page.route('**/api/portal/mobile/workspace',r=>r.fulfill({json:{workdesk_role:'other',connected_modules:{}}}));
   await page.goto('/mobile');
   await expect(page.locator('#workspace')).toBeVisible();
@@ -70,6 +77,7 @@ test('iPhone home shows the dedicated decoration, staff subpages do not',async({
   await expect(tag(page)).toHaveAttribute('data-vitrine','home');
   await expect(page.locator('#entry')).toBeHidden();
   await expect(page.locator('.holiday-mobile-scene')).toBeVisible();
+  expect([...requested].sort()).toEqual(['home-fir.png','home-gifts.png','tree.webp']);
   await page.emulateMedia({reducedMotion:'no-preference'});
   await expect(page.locator('#workspace > .holiday-snow')).toBeVisible();
   await expect(page.locator('#workspace > .holiday-snow')).toHaveCSS('pointer-events','none');
@@ -97,4 +105,28 @@ test('320 layout with 150% text keeps login usable and skips gifts',async({page}
   await enter.scrollIntoViewIfNeeded();
   await expect(enter).toBeInViewport();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(320);
+});
+
+test('late Home decoration never loads underneath the open team schedule',async({page})=>{
+  const requested=await wire(page);
+  await page.route('**/api/portal/mobile/workspace',r=>r.fulfill({json:{workdesk_role:'owner',
+    connected_modules:{staff:'/employer',team_schedule:'/api/portal/employee/mobile/team-schedule'}}}));
+  await page.route('**/api/portal/employee/mobile/team-schedule',r=>r.fulfill({json:{restaurants:[]}}));
+  let release,seen; const wait=new Promise(resolve=>{release=resolve}), started=new Promise(resolve=>{seen=resolve});
+  const data={enabled:true,version:1,theme:'wokker-winter-2026-vitrine-v1',startsAtMs:start,
+    endsAtMs:null,serverNowMs:start+1000,validUntilMs:start+59000};
+  await page.route('**/api/portal/mobile/iphone-vitrine',async r=>{
+    seen(); await wait; try{await r.fulfill({json:data})}catch{/* canceled on scene change */}
+  });
+  await page.goto('/mobile',{waitUntil:'domcontentloaded'});
+  await started;
+  await page.locator('[data-module="team-schedule"]').click();
+  const work=page.getByRole('dialog');
+  await expect(work).toBeVisible();
+  release();
+  await expect(tag(page)).not.toHaveAttribute('data-vitrine','home');
+  expect([...requested]).toEqual([]);
+  await work.getByRole('button',{name:'На портал'}).click();
+  await expect(tag(page)).toHaveAttribute('data-vitrine','home');
+  expect([...requested].sort()).toEqual(['home-fir.png','home-gifts.png','tree.webp']);
 });

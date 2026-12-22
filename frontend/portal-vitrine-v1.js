@@ -32,9 +32,16 @@ function seasonalState({lease, now, platform, page, artReady, foreground,
 if (location.pathname !== "/mobile" || !/iPhone|iPod/.test(navigator.userAgent)) return;
 const root=document.documentElement, entry=document.getElementById("entry"), home=document.getElementById("workspace");
 if (!entry || !home) return;
-const art={}, images=["login-fir","home-fir","login-gifts","home-gifts"];
-for(const name of images) art[name]={url:"/portal-vitrine-v1/"+name+".png",ready:false};
-art.tree={url:"/portal-vitrine-v1/tree.webp",ready:false};
+// Public, content-versioned decorations only; never preload the hidden scene.
+const art={};
+for(const [file,revision] of Object.entries({
+  "home-fir.png":"dc9765938eb84cd8",
+  "home-gifts.png":"0817353d6989bd62",
+  "login-fir.png":"b7605008057be923",
+  "login-gifts.png":"7a79c99a3cfcbade",
+  "tree.webp":"6a7b52a35d922cd5"
+})) art[file.split(".")[0]]={url:"/portal-vitrine-v1/"+file+"?v="+revision,ready:false};
+const sceneArt={login:["login-fir","login-gifts"],home:["home-fir","tree","home-gifts"]};
 function make(tag, className, parent, text) {
   const node=document.createElement(tag);
   node.className=className;
@@ -95,15 +102,16 @@ function buildHomeScene() {
   make("span","scene-boxes",homeScene).setAttribute("aria-hidden","true");
 }
 let lease=null, timer=0, generation=0, abort=null, refreshAt=0;
-function page(){return !entry.hidden?"login":!home.hidden?"home":"";}
+function page(){return document.querySelector("body > dialog[open]")?"":!entry.hidden?"login":!home.hidden?"home":"";}
 function invalidate(){
   ++generation;abort?.abort();abort=null;clearTimeout(timer);lease=null;refreshAt=0;
   delete root.dataset.vitrine;delete root.dataset.vitrineGifts;
 }
-function bootArt(){
-  for(const name of Object.keys(art)) {
+function bootArt(scene){
+  for(const name of sceneArt[scene]) {
     const item=art[name]; if(item.loaded)continue;
     item.loaded=new Image();
+    item.loaded.decoding="async";item.loaded.fetchPriority="low";
     item.loaded.onload=()=>{item.ready=item.loaded.naturalWidth>0;paint()};
     item.loaded.onerror=()=>{item.ready=false;paint()};
     item.loaded.src=item.url;
@@ -125,6 +133,7 @@ function paint(){
   clearTimeout(timer);
   const scene=page(), now=performance.now(), foreground=!document.hidden, online=navigator.onLine!==false;
   if(!scene||!foreground||!online){invalidate();return;}
+  if(lease && now<lease.expire)bootArt(scene);
   const vh=visualViewport?.height||innerHeight;
   const state=seasonalState({lease,now,platform:"iphone-pwa",page:scene,artReady:art[scene+"-fir"].ready,
     foreground,online,keyboard:vh<innerHeight-120 || document.activeElement?.matches("input"),
@@ -157,7 +166,6 @@ async function refresh(){
     const data=await response.json();
     if(epoch!==generation)return;
     const next=leaseFrom(data,requested,performance.now());
-    if(data?.enabled===true && data?.theme===THEME)bootArt();
     lease=next;refreshAt=performance.now()+40000;
   }catch{if(epoch===generation){lease=null;refreshAt=performance.now()+15000;}}
   finally{clearTimeout(limit);if(epoch===generation){abort=null;paint();}}
@@ -165,6 +173,9 @@ async function refresh(){
 const changed=()=>{invalidate();paint()};
 new MutationObserver(paint).observe(entry,{attributes:true,attributeFilter:["hidden"]});
 new MutationObserver(paint).observe(home,{attributes:true,attributeFilter:["hidden"]});
+// Work panels are top-level modal dialogs. Never start decor for the Home beneath one.
+new MutationObserver(records=>{if(records.some(r=>[...r.addedNodes,...r.removedNodes].some(n=>n.nodeName==="DIALOG")))paint()})
+  .observe(document.body,{childList:true});
 document.addEventListener("visibilitychange",changed);
 window.addEventListener("pageshow",changed);
 window.addEventListener("pagehide",invalidate);

@@ -65,3 +65,47 @@ def test_iphone_early_lease_keeps_installed_android_contract(monkeypatch):
             assert (await client.get(iphone_path, headers={"Host": "other.invalid"})).status == 404
 
     asyncio.run(probe())
+
+
+def test_immutable_cache_only_for_exact_public_artwork(monkeypatch):
+    import hashlib
+    from pathlib import Path
+    from routes import portal_pilot as pilot
+
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+    monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
+    root = Path(__file__).resolve().parents[1] / "frontend"
+    css = (root / "portal-vitrine-v1.css").read_text()
+    js = (root / "portal-vitrine-v1.js").read_text()
+    app = web.Application()
+    pilot.register_portal_pilot(app)
+
+    async def probe():
+        async with TestClient(TestServer(app)) as client:
+            host = {"Host": "wokkeruser.ru"}
+            expected = {"home-fir.png", "home-gifts.png", "tree.webp", "login-fir.png", "login-gifts.png"}
+            assert set(pilot._PUBLIC_MOBILE_ART_REVISIONS) == {"/portal-vitrine-v1/" + f for f in expected}
+            for filename in expected:
+                url = "/portal-vitrine-v1/" + filename
+                data = (root / pilot._MOBILE_ASSETS[url][0]).read_bytes()
+                # Git's blob id is used only as a public version label, never for authorization.
+                git_blob = b"blob " + str(len(data)).encode() + b"\0" + data
+                rev = hashlib.sha1(git_blob, usedforsecurity=False).hexdigest()[:16]
+                assert f'{url}?v={rev}' in css and f'"{filename}":"{rev}"' in js
+                response = await client.get(f"{url}?v={rev}", headers=host)
+                assert response.status == 200 and await response.read() == data
+                assert response.headers["Cache-Control"] == "public, max-age=31536000, immutable"
+                for query in ("", "?v=other", f"?v={rev}&extra=1"):
+                    r = await client.get(url + query, headers=host)
+                    assert "no-store" in r.headers["Cache-Control"]
+                r = await client.get(f"{url}?v={rev}", headers={**host, "Authorization": "unused"})
+                assert "no-store" in r.headers["Cache-Control"]
+                r = await client.get(f"{url}?v={rev}", headers={"Host": "other.invalid"})
+                assert r.status == 404 and "no-store" in r.headers["Cache-Control"]
+            for url in ("/mobile", "/portal-mobile.js", "/portal-vitrine-v1.css", "/api/portal/mobile/iphone-vitrine",
+                        "/api/portal/mobile/workspace"):
+                r = await client.get(url + "?v=" + rev, headers=host)
+                assert "no-store" in r.headers["Cache-Control"]
+
+    asyncio.run(probe())

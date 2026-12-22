@@ -548,7 +548,7 @@ function showOverview(data) {
       amount:item.sales,
     })) : (data.channels||[]).filter(item=>!counts||item.turnover!=null||item.checks!=null)
       .map(item=>({key:item.key,amount:counts?item.checks:item.turnover,
-        hadTurnover:finite(item.turnover)&&item.turnover!==0}));
+        hadTurnover:finite(item.turnover)&&item.turnover!==0,coverage:item.checks_coverage}));
     const total=counts?data.metrics?.checks:useLive?data.live_today.turnover:data.turnover, format=counts?checksText:money;
     const channelOrder=Object.keys(channelNames);
     const visible=source.filter(item=>Object.hasOwn(channelNames,item.key)&&(counts
@@ -595,7 +595,12 @@ function showOverview(data) {
     columnLabels.append(el("span","Канал"),el("span",counts?"Чеки":"Сумма"),el("span","Доля"));
     amountRows.append(columnLabels);
     for(const item of visible){
-      const b=rowButton(channelNames[item.key],format(item.amount),null,()=>channelDetail(item.key),false);
+      const c=item.coverage;
+      const partial=counts&&!knownCheck(item.amount)&&c&&Number.isSafeInteger(c.confirmed_points)&&
+        Number.isSafeInteger(c.points_with_rows)&&c.confirmed_points>0&&c.confirmed_points<c.points_with_rows&&
+        Number.isSafeInteger(c.confirmed_checks)&&c.confirmed_checks>=0;
+      const note=partial?"Подтверждено "+checksText(c.confirmed_checks)+" · "+c.confirmed_points+" из "+c.points_with_rows+" точек с записями":null;
+      const b=rowButton(channelNames[item.key],format(item.amount),note,()=>channelDetail(item.key),false);
       b.classList.add("channel-row");b.dataset.channel=item.key;
       b.setAttribute("aria-haspopup","dialog");
       b.append(el("small",shares?asPercent(item.amount/sum):"","channel-share"));

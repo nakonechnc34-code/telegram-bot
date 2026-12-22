@@ -1,7 +1,7 @@
 """Disposable PostgreSQL integration tests for WOKKER scheduling."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
-from datetime import date
+from datetime import date, timedelta
 import os
 from pathlib import Path
 from threading import Barrier
@@ -85,9 +85,9 @@ def shift(employee=5, role=1, start=600, end=1320):
     return {"employee_id": employee, "role_id": role, "start": start, "end": end, "breaks": []}
 
 
-def query(database, statement):
+def query(database, statement, params=None):
     with database() as conn, conn.cursor() as cur:
-        cur.execute(statement)
+        cur.execute(statement, params)
         return cur.fetchall()
 
 
@@ -660,6 +660,41 @@ def test_reopened_restaurant_reads_admin_hours_without_legacy_hours(database):
         settings.save_restaurant(2,"b",1,"19.00")
 
 
+def test_weekday_admin_hours_drive_read_and_write(database):
+    from datetime import timedelta
+    from utils import schedule_workspace as workspace
+    from utils.schedule_directory_hours import format_weekly_hours
+    today = query(database, "SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Moscow')::date")[0][0]
+    monday = today - timedelta(days=today.weekday())
+    if today.weekday() == 6:
+        monday += timedelta(days=7)
+    working = max(today, monday)
+    closed = working + timedelta(days=1)
+    week = [["10:00", "22:00"] for _ in range(7)]
+    week[working.weekday()] = ["11:00", "21:00"]
+    week[closed.weekday()] = None
+    query(database, "UPDATE restaurants SET force_status='open',hours=%s WHERE key='b' RETURNING key",
+          (format_weekly_hours(week),))
+    days = workspace.week(2,"b",monday,today=today)["days"]
+    day = days[working.weekday()]
+    assert (day["open"],day["close"],day["can_edit"]) == (660,1260,True)
+    day = days[closed.weekday()]
+    assert (day["open"],day["close"],day["hours_source"],day["can_edit"]) == (None,None,"directory_closed",False)
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(2,"b",working,0,[shift(employee=6,start=600,end=1200)])
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(2,"b",closed,0,[shift(employee=6,start=660,end=1200)])
+    # Preparation and closing work may fall outside public operating hours.
+    assert (days[working.weekday()]["shift_open"],days[working.weekday()]["shift_close"]) == (630,1290)
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(2,"b",working,0,[shift(employee=6,start=629,end=1290)])
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(2,"b",working,0,[shift(employee=6,start=630,end=1291)])
+    assert store.save_day(2,"b",working,0,[shift(employee=6,start=630,end=1290)])["revision"] == 1
+    refreshed = workspace.week(2,"b",monday,today=today)["days"][working.weekday()]
+    assert refreshed["can_edit"] and not refreshed["hours_conflict"]
+
+
 def test_expanded_next_shift_uses_latest_publication_and_never_uses_draft(database, monkeypatch):
     from datetime import datetime
     from psycopg2.extras import RealDictCursor
@@ -750,3 +785,110 @@ def test_staff_schedule_notice_rechecks_current_personal_publication(database, m
     with database() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("SELECT * FROM users WHERE user_id=10")
         assert mobile_week.read_published_day_notice(cur, cur.fetchone(), "wk-fixture", day, 3) is None
+
+
+def _run_cross_fixture(database, monkeypatch):
+    monkeypatch.setenv("WOKKER_SCHEDULE_CROSS_ASSIGNMENTS_ENABLED","1")
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("""UPDATE restaurants SET territory_manager_id=1,
+                       hours='Пн–Вс: 10:00–22:00' WHERE key='b';
+                       ALTER TABLE users ADD COLUMN login text;
+                       ALTER TABLE users ADD COLUMN office_employee boolean NOT NULL DEFAULT FALSE;
+                       UPDATE users SET login='synthetic-'||user_id;
+                       CREATE TABLE web_sessions(user_id bigint,token text,last_used_at timestamptz);
+                       INSERT INTO web_sessions VALUES (1,'tu-test',NOW()),(5,'worker-test',NOW());
+                       INSERT INTO restaurants(key,name,territory_manager_id,force_status)
+                         VALUES ('foreign','Other',2,'open');
+                       INSERT INTO positions(id,name,is_archived) VALUES (9,'Специалист по стандартам',false);
+                       INSERT INTO users(user_id,position,restaurant_key,login)
+                         VALUES (12,'Жарщик','foreign','outside'),(13,'Специалист по стандартам','a','standards');
+                       SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Moscow')::date""")
+        today = cur.fetchone()[0]
+    day = today-timedelta(days=today.weekday())+timedelta(days=7)
+    # Pin only the local test date; never change server flags outside pytest.
+    monkeypatch.setenv("WOKKER_SCHEDULE_PUBLICATION_START",day.isoformat())
+    monkeypatch.setenv("WOKKER_SCHEDULE_PERSONAL_ALL_STAFF","1")
+    monkeypatch.setenv("WOKKER_SCHEDULE_SUPERVISOR_ROSTER","1")
+    return today, day
+
+
+def test_cross_assignment_preserves_profile_and_projects_published_only(database,monkeypatch):
+    from routes import mobile_week,schedule_roster
+    from utils import schedule_workspace
+    today, day = _run_cross_fixture(database,monkeypatch)
+    monkeypatch.setattr(mobile_week,"get_conn",database)
+    monkeypatch.setattr(mobile_week,"_today",lambda:today)
+    monkeypatch.setattr(schedule_roster,"get_conn",database)
+    monkeypatch.setattr(schedule_roster,"_today",lambda:today)
+    account = {"user_id":5,"login":"synthetic-5","position":"Жарщик","restaurant_key":"a"}
+    supervisor = {"user_id":1,"position":"Территориальный управляющий"}
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE users SET is_fired=false,is_super_admin=false WHERE user_id=5")
+
+    for denied in (shift(12),shift(13),shift(5,9),shift(7,2),shift(8,2)):
+        with pytest.raises(store.ScheduleInvalid):
+            store.save_day(1,"b",day,0,[denied])
+    proposed = {**shift(role=2,start=570,end=1350),"assignment_home":"foreign"}
+    saved = store.save_day(1,"b",day,0,[proposed])
+    assert saved["revision"] == 1 and saved["shifts"][0]["assignment_home"] == "a"
+    ui = schedule_workspace.week(1,"b",day,today=today)
+    assert ui["days"][0]["shifts"] == [shift(role=2,start=570,end=1350)]
+    assert {5,6,10} <= {p["user_id"] for p in ui["assignment_staff"]}
+    assert not {7,8,12,13} & {p["user_id"] for p in ui["assignment_staff"]}
+    assert "assignments" not in mobile_week.read_week(account,"worker-test","next")["days"][0]
+    assert store.publish_day(1,"b",day,1)["published"]
+    row = mobile_week.read_week(account,"worker-test","next")["days"][0]
+    assert row["shifts"] is None
+    assert row["assignments"] == [{"restaurant":"B","position":"Холодный цех","start":570,"end":1350}]
+    team = schedule_roster.week(supervisor,"tu-test","b","next")["days"][0]["shifts"]
+    assert team == [{"employee":"Synthetic","position":"Холодный цех","start":570,"end":1350}]
+    assert query(database,"SELECT position,restaurant_key FROM users WHERE user_id=5") == [("Жарщик","a")]
+
+
+def test_cross_assignment_serializes_two_restaurants_on_first_write(database,monkeypatch):
+    _, day = _run_cross_fixture(database,monkeypatch)
+    barrier = Barrier(2)
+    def write(key):
+        barrier.wait(timeout=5)
+        try:
+            return store.save_day(1,key,day,0,[shift()])["revision"]
+        except store.ScheduleConflict:
+            return 409
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a,b = pool.submit(write,"a"),pool.submit(write,"b")
+        assert sorted([a.result(timeout=25),b.result(timeout=25)]) == [1,409]
+    assert query(database,"SELECT count(*) FROM schedule_days") == [(1,)]
+
+
+def test_outside_territory_assignment_stays_protected_for_destination_tu(database,monkeypatch):
+    from utils import schedule_workspace
+    today, day = _run_cross_fixture(database,monkeypatch)
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE restaurants SET territory_manager_id=2 WHERE key='b'")
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(2,"b",day,0,[shift(5,2,start=570,end=1350)])
+    revision = store.save_day(3,"b",day,0,[shift(5,2,start=570,end=1350)])["revision"]
+    editor = schedule_workspace.week(2,"b",day,today=today)
+    assert editor["days"][0]["shifts"] == [] and editor["days"][0]["has_transfers"]
+    assert {u["user_id"] for u in editor["assignment_staff"]} == {6,12}
+    with pytest.raises(store.ScheduleConflict):
+        store.save_day(2,"b",day,revision,[shift(6,start=570,end=1350)])
+    update = store.save_day(2,"b",day,revision,[shift(6,start=570,end=1350)],[])
+    assert update["shifts"] == [shift(6,start=570,end=1350)]
+    assert store.publish_day(2,"b",day,update["revision"])["published"]
+    row = query(database,"SELECT shifts FROM schedule_day_publications WHERE restaurant_key='b'")
+    assert row[0][0] == [
+        {**shift(5,2,start=570,end=1350),"assignment_home":"a"},
+        shift(6,start=570,end=1350),
+    ]
+
+
+def test_cross_assignment_cannot_overlap_a_still_published_shift(database,monkeypatch):
+    _, day = _run_cross_fixture(database,monkeypatch)
+    assert store.save_day(1,"a",day,0,[shift()])["revision"] == 1
+    assert store.publish_day(1,"a",day,1)["published"]
+    assert store.save_day(1,"a",day,1,[])["revision"] == 2
+    with pytest.raises(store.ScheduleConflict,match="пересекающаяся"):
+        store.save_day(1,"b",day,0,[shift()])
+    assert store.publish_day(1,"a",day,2)["published"]
+    assert store.save_day(1,"b",day,0,[shift()])["revision"] == 1

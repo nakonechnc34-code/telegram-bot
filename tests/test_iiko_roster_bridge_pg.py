@@ -1,0 +1,361 @@
+"""Optional CI-only PostgreSQL check of the actual protected PWA roster route."""
+import asyncio
+import base64
+import gzip
+from datetime import date, datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+import psycopg2
+import pytest
+
+
+@pytest.mark.skipif(not os.getenv("WOKKER_IIKO_BRIDGE_TEST_DSN"), reason="requires disposable PostgreSQL")
+def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
+    caplog.set_level("INFO", "routes.schedule_iiko_network")
+    dsn = os.environ["WOKKER_IIKO_BRIDGE_TEST_DSN"]
+    url = urlsplit(dsn)
+    assert url.scheme == "postgresql" and url.hostname == "127.0.0.1" and url.path == "/wokker_iiko_bridge_test"
+    monkeypatch.setenv("DATABASE_URL", dsn)
+    monkeypatch.setenv("ADMIN_PASSWORD", "test-only-for-roster")
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY_ENABLED", "1")
+    monkeypatch.setenv("WOKKER_SCHEDULE_SUPERVISOR_ROSTER", "1")
+    monkeypatch.setenv("WOKKER_SCHEDULE_PUBLICATION_START", "2026-12-20")
+    monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NAK85_USER_ID", "1")
+    secret = bytes.fromhex("ab" * 32)
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", secret.hex())
+    from routes import portal_pilot, portal_session, schedule_iiko_network, schedule_iiko_pilot, schedule_roster
+    from routes.portal_staff_mobile import register_mobile_content
+    from utils.iiko_roster_pilot import PilotSnapshot
+    from utils.portal_staff_orders_policy import staff_module_allowed
+    import db
+
+    def uid(n):
+        return f"00000000-0000-4000-8000-{n:012x}"
+
+    day = date(2026, 12, 21)
+    now = datetime(2026, 12, 21, 8, 30, tzinfo=timezone.utc)
+    scope = {"source":"iiko_cloud_attendance","restaurant_key":"alpha","organization_id":uid(1),
+             "employee_id":uid(2),"attendance_type_id":uid(3),"wokker_user_id":5,"date":day.isoformat()}
+    monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_PILOT", json.dumps(scope))
+    monkeypatch.delenv("WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED", raising=False)
+    for key in ("APP_ID", "CLIENT_SECRET", "API_KEY"):
+        monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_" + key, "synthetic-value")
+    monkeypatch.setattr(db, "DB_URL", dsn)
+    monkeypatch.setattr(db, "_pool", None)
+    monkeypatch.setattr(schedule_roster, "_today", lambda: day)
+    monkeypatch.setattr(schedule_iiko_pilot, "_now", lambda: now)
+    monkeypatch.setattr(schedule_iiko_pilot, "_snapshot", None)
+    monkeypatch.setattr(schedule_iiko_pilot, "_snapshot_key", None)
+    monkeypatch.setattr(schedule_iiko_pilot, "_next_poll", 0)
+    monkeypatch.setattr(portal_pilot, "primary_enabled", portal_session.is_portal_host)
+    monkeypatch.setattr(schedule_iiko_network, "_now", lambda: now)
+    monkeypatch.setattr(schedule_iiko_network, "_cache", {})
+    monkeypatch.setattr(schedule_iiko_network, "_point_attempts", {})
+    monkeypatch.setattr(schedule_iiko_network, "_last_app_attempt", None)
+    monkeypatch.setattr(schedule_iiko_network, "_last_diagnostic", {})
+    monkeypatch.setattr(schedule_iiko_network, "_last_coverage", {})
+    cookies = {i: "m." + chr(96 + i) * 43 for i in range(1, 10)}
+    conn = psycopg2.connect(dsn)
+    state, calls = {"mode":"positive"}, []
+
+    async def transport(*, restaurant_key, employee_user_id, clock):
+        calls.append((restaurant_key, employee_user_id))
+        assert restaurant_key == "alpha" and employee_user_id == 5 and clock() == now
+        if state["mode"] == "error":
+            return None
+        rows = ({"id":uid(4),"employeeId":uid(2),"organizationId":uid(1),"attendanceTypeId":uid(3),
+                 "startAt":(now-timedelta(minutes=2)).isoformat(),"endAt":(now-timedelta(minutes=1)).isoformat(),"isClosed":True},)
+        return PilotSnapshot(day, "alpha", now, rows if state["mode"] == "positive" else ())
+
+    monkeypatch.setattr(schedule_iiko_pilot, "read_pilot_attendance", transport)
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute("SELECT relname FROM pg_class WHERE relnamespace='public'::regnamespace")
+            assert not cur.fetchall()
+            cur.execute("""
+                CREATE TABLE users(user_id bigint PRIMARY KEY, full_name text, position text,
+                     restaurant_key text, is_fired boolean DEFAULT false, office_employee boolean DEFAULT false,
+                     is_super_admin boolean DEFAULT false, login text);
+                CREATE TABLE restaurants(key text PRIMARY KEY, name text, sort int,
+                     force_status text, territory_manager_id bigint);
+                CREATE TABLE positions(id integer PRIMARY KEY, name text, is_archived boolean DEFAULT false);
+                CREATE TABLE web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
+                CREATE TABLE control_guest_identity_history(user_id bigint PRIMARY KEY);
+                CREATE TABLE schedule_day_publications(restaurant_key text, work_date date, revision int, shifts jsonb,
+                     PRIMARY KEY(restaurant_key,work_date,revision));
+                INSERT INTO users(user_id,full_name,position,restaurant_key) VALUES
+                  (1,'ТУ 1','Территориальный управляющий',NULL),
+                  (2,'ТУ 2','Территориальный управляющий',NULL),
+                  (3,'HR','HR-специалист',NULL),(4,'Проект','Руководитель проекта',NULL),
+                  (5,'Свой человек','Сотрудник','alpha'),(6,'Другой человек','Сотрудник','alpha'),
+                  (7,'Гость','Тайный гость','alpha'),(8,'Сотрудник Б','Сотрудник','beta'),
+                  (9,'Суперадмин','Сотрудник','beta');
+                UPDATE users SET is_super_admin=TRUE WHERE user_id=9;
+                UPDATE users SET login='NAK85' WHERE user_id=1;
+                INSERT INTO restaurants VALUES ('alpha','Альфа',1,'open',1),('beta','Бета',2,'open',2);
+                INSERT INTO positions (id,name) VALUES (42,'Сотрудник');
+                INSERT INTO schedule_day_publications VALUES
+                  ('alpha','2026-12-21',1,'[{"employee_id":5,"role_id":42,"start":500,"end":600},
+                    {"employee_id":6,"role_id":42,"start":510,"end":620}]'),
+                  ('beta','2026-12-21',1,'[]');
+                """)
+            for uid_, cookie in cookies.items():
+                cur.execute("INSERT INTO web_sessions VALUES (%s,%s,NOW())",
+                            (portal_session._session_db_key(cookie, secret), uid_))
+
+        async def run():
+            app = web.Application()
+            register_mobile_content(app, Path("frontend"), lambda user, module: staff_module_allowed(user))
+            async with TestClient(TestServer(app)) as client:
+                async def api(uid_, expected=200, *, restaurant="alpha", week="current", date_field=None, full=False, plan_only=None):
+                    headers = {"Host":portal_session.PORTAL_HOST,"Origin":portal_session.PORTAL_ORIGIN}
+                    if uid_:
+                        headers["Cookie"] = f"{portal_session.PORTAL_COOKIE_NAME}={cookies[uid_]}"
+                    payload = {"restaurant":restaurant,"week":week}
+                    if plan_only is not None:
+                        payload["plan_only"] = plan_only
+                    if date_field is not None:
+                        payload["attendance_date"] = date_field
+                    async with client.post(schedule_roster.API_PATH, json=payload,
+                                           headers=headers) as res:
+                        assert res.status == expected, await res.text()
+                        assert res.headers["Cache-Control"] == "no-store"
+                        data = await res.json()
+                        return (data if full else data["days"][0]) if expected == 200 else None
+
+                assert "attendance" not in await api(1)
+                assert not any(r.name == "routes.schedule_iiko_network" for r in caplog.records)
+                encoded_key = "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP_GZIP_B64"
+                monkeypatch.setenv(encoded_key, "synthetic-only")
+                assert "attendance" not in await api(1)
+                assert "attendance" not in await api(1)
+                assert not calls
+                assert [r.getMessage() for r in caplog.records
+                        if r.name == "routes.schedule_iiko_network"
+                           and r.getMessage().startswith("iiko_roster_diagnostic ")] == [
+                    "iiko_roster_diagnostic reason=network_disabled"]
+                monkeypatch.delenv(encoded_key)
+                monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED", "1")
+                await api(None, 401)
+                await api(2, 403)
+                await api(5, 403)
+                assert "attendance" not in await api(2, restaurant="beta")
+                assert "attendance" not in await api(1, week="next")
+                assert not calls
+                fact = (await api(1))["attendance"]
+                assert fact["state"] == "ready" and fact["planned"] == [{"shift_index":0,"arrived_minute":688,"closed_minute":689}]
+                assert fact["outside"] == []
+                assert calls == [("alpha", 5)]
+                with conn, conn.cursor() as cur:
+                    cur.execute("""INSERT INTO schedule_day_publications VALUES
+                    ('alpha','2026-12-21',2,'[{"employee_id":6,"role_id":42,"start":510,"end":620}]')""")
+                fact = (await api(1))["attendance"]
+                assert fact["planned"] == []
+                assert fact["outside"] == [{"name":"Свой человек","position":"Сотрудник","arrived_minute":688,"closed_minute":689}]
+                assert calls == [("alpha", 5)]
+                for mode in ("empty", "error"):
+                    state["mode"] = mode
+                    monkeypatch.setattr(schedule_iiko_pilot, "_snapshot", None)
+                    monkeypatch.setattr(schedule_iiko_pilot, "_next_poll", 0)
+                    fact = (await api(1))["attendance"]
+                    assert fact["state"] == ("empty" if mode == "empty" else "unavailable")
+                    assert "planned" not in fact and "outside" not in fact
+                    assert ("pilot_only" in fact) is (mode == "empty")
+                with conn, conn.cursor() as cur:
+                    cur.execute("UPDATE users SET restaurant_key='beta' WHERE user_id=5")
+                assert "attendance" not in await api(1)
+                assert calls == [("alpha", 5)] * 3
+
+                # Independent network mode: all mapped venues, one lazily selected
+                # authorized restaurant per request; the superadmin's assigned
+                # restaurant and ordinary job title never narrow owner scope.
+                with conn, conn.cursor() as cur:
+                    cur.execute("UPDATE users SET restaurant_key='alpha' WHERE user_id=5")
+                monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED", "0")
+                monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED", "1")
+                mapping = {"version":1,"source":"iiko_cloud_attendance","valid_from":"2026-12-20",
+                           "valid_until":"2026-12-31","restaurants":[
+                    {"restaurant_key":"alpha","organization_id":uid(1),"attendance_type_ids":[uid(3)],
+                     "employees":[{"wokker_user_id":5,"iiko_employee_id":uid(2)},
+                                  {"wokker_user_id":6,"iiko_employee_id":uid(12)},
+                                  {"wokker_user_id":7,"iiko_employee_id":uid(14)}]},
+                    {"restaurant_key":"beta","organization_id":uid(15),"attendance_type_ids":[uid(16)],
+                     "employees":[{"wokker_user_id":8,"iiko_employee_id":uid(17)}]},
+                ]}
+                monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP", "")
+                raw = json.dumps(mapping).encode()
+                monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP_B64", base64.b64encode(raw).decode())
+                encoded = base64.b64encode(gzip.compress(raw, mtime=0)).decode()
+                monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP_GZIP_B64", encoded)
+                net_calls = []
+
+                async def network(*, restaurant_key, authorized_user_ids, clock):
+                    net_calls.append((restaurant_key, authorized_user_ids))
+                    assert clock() == now
+                    return PilotSnapshot(day, restaurant_key, now, ())
+
+                monkeypatch.setattr(schedule_iiko_network, "read_network_attendance", network)
+                await api(None, 401)
+                await api(5, 403)
+                await api(7, 401)
+                await api(1, 403, restaurant="beta")
+                assert not net_calls
+                for denied in (3, 4):
+                    assert "attendance" not in await api(denied)
+                for role in (1, 9):
+                    alpha = (await api(role))["attendance"]
+                    assert alpha["state"] == "empty" and alpha["mapped_only"] is True
+                    assert "pilot_only" not in alpha
+                assert net_calls == [("alpha", (5, 6))]
+                assert (await api(9, full=True))["history_available"] is True
+                monkeypatch.setattr(schedule_iiko_network, "_last_app_attempt", None)
+                for denied in (2, 3, 4):
+                    assert "attendance" not in await api(denied, restaurant="beta")
+                for role in (9,):
+                    beta = (await api(role, restaurant="beta"))["attendance"]
+                    assert beta["state"] == "empty" and beta["mapped_only"] is True
+                assert net_calls == [("alpha", (5, 6)), ("beta", (8,))]
+                records = [r.getMessage() for r in caplog.records
+                           if r.name == "routes.schedule_iiko_network"
+                           and r.getMessage().startswith("iiko_roster_diagnostic ")]
+                assert records.count("iiko_roster_diagnostic reason=viewer_denied_before") == 1
+                assert records.count("iiko_roster_diagnostic reason=fact_empty") == 1
+                assert records.count("iiko_roster_diagnostic reason=map_blank_raw") == 1
+                assert records.count("iiko_roster_diagnostic reason=map_duplicate_identical") == 1
+                assert all(message in {"iiko_roster_diagnostic reason=" + code
+                                       for code in schedule_iiko_network._DIAGNOSTIC_CODES} for message in records)
+
+
+                # Different role with the same verified home receives its own fact.
+                # A cross-home worker is shown only in the plan; duplicate plan rows
+                # for a mapped home employee are not requested or attached.
+                monkeypatch.setenv("WOKKER_SCHEDULE_CROSS_ASSIGNMENTS_ENABLED", "1")
+                with conn, conn.cursor() as cur:
+                    cur.execute("INSERT INTO positions (id,name) VALUES (43,'Сменная должность')")
+                    cur.execute("""INSERT INTO schedule_day_publications VALUES
+                        ('alpha','2026-12-21',3,'[
+                        {"employee_id":5,"role_id":43,"start":500,"end":600,"assignment_home":"alpha"},
+                        {"employee_id":8,"role_id":43,"start":505,"end":600,"assignment_home":"beta"},
+                        {"employee_id":6,"role_id":42,"start":510,"end":620},
+                        {"employee_id":6,"role_id":42,"start":630,"end":700}]')""")
+
+                async def positive_network(*, restaurant_key, authorized_user_ids, clock):
+                    net_calls.append((restaurant_key, authorized_user_ids))
+                    assert clock() == now
+                    return PilotSnapshot(day, restaurant_key, now, (
+                        {"id":uid(4),"employeeId":uid(2),"organizationId":uid(1),"attendanceTypeId":uid(3),
+                         "startAt":(now-timedelta(minutes=2)).isoformat(),"endAt":None,"isClosed":False},))
+
+                monkeypatch.setattr(schedule_iiko_network, "read_network_attendance", positive_network)
+                for cache in ("_cache", "_point_attempts", "_last_coverage"):
+                    monkeypatch.setattr(schedule_iiko_network, cache, {})
+                monkeypatch.setattr(schedule_iiko_network, "_last_app_attempt", None)
+                alpha = await api(9)
+                assert [row["position"] for row in alpha["shifts"]] == [
+                    "Сменная должность","Сменная должность","Сотрудник","Сотрудник"]
+                assert alpha["attendance"]["planned"] == [{"shift_index":0,"arrived_minute":688}]
+                assert alpha["attendance"]["outside"] == []
+                assert net_calls[-1] == ("alpha", (5,))
+                await api(9)
+                assert [r.getMessage() for r in caplog.records].count(
+                    "iiko_roster_coverage configured=3 eligible=1 upstream_distinct=1 projected=1") == 1
+
+
+                # Monday rollover: previous-week plan is still read-only and
+                # does not load facts until an exact past date is requested.
+                next_monday = now + timedelta(days=7)
+                monkeypatch.setattr(schedule_roster, "_today", lambda: next_monday.date())
+                monkeypatch.setattr(schedule_iiko_pilot, "_now", lambda: next_monday)
+                monkeypatch.setattr(schedule_iiko_network, "_now", lambda: next_monday)
+                monkeypatch.setattr(schedule_iiko_network, "_last_app_attempt", None)
+                before_history = len(net_calls)
+
+                async def historical_network(*, restaurant_key, authorized_user_ids, clock, attendance_date):
+                    net_calls.append((restaurant_key, authorized_user_ids))
+                    assert clock() == next_monday and attendance_date == day
+                    return PilotSnapshot(day, restaurant_key, next_monday, (
+                        {"id":uid(4),"employeeId":uid(2),"organizationId":uid(1),"attendanceTypeId":uid(3),
+                         "startAt":(now-timedelta(minutes=2)).isoformat(),
+                         "endAt":(now-timedelta(minutes=1)).isoformat(),"isClosed":True},
+                    ), observation_date=next_monday.date())
+
+                monkeypatch.setattr(schedule_iiko_network, "read_network_attendance", historical_network)
+                previous = await api(9, week="previous", full=True)
+                assert previous["today"] == "2026-12-28"
+                assert previous["history_available"] is True
+                assert previous["days"][0]["date"] == "2026-12-21"
+                assert "attendance" not in previous["days"][0]
+                await api(9, 400, date_field="2026-12-21")
+                await api(9, 400, date_field="2026-12-29")
+                await api(9, 400, week="previous", date_field="2026-12-20")
+                await api(9, 400, week="next", date_field="2027-01-04")
+                await api(3, 403, week="previous", date_field="2026-12-21")
+                await api(3, 403, week="previous")
+                assert "history_available" not in await api(3, full=True)
+                assert len(net_calls) == before_history
+                # Same date already cached during the previous observation day
+                # may not prevent a new-day history read.
+                response = await api(9, week="previous", date_field="2026-12-21", full=True)
+                assert response["history_available"] is True
+                past = response["days"][0]
+                assert past["attendance"]["planned"] == [{"shift_index":0,"arrived_minute":688,"closed_minute":689}]
+                assert past["attendance"]["as_of"].startswith("2026-12-28")
+                assert len(net_calls) == before_history + 1
+                await api(9, week="previous", date_field="2026-12-21")
+                assert len(net_calls) == before_history + 1
+
+                # No published plan: one protected, exact-date read; mapped active
+                # employees only, positive facts separately, no outside claim.
+                async def no_plan_network(*, restaurant_key, authorized_user_ids, clock, attendance_date=None):
+                    net_calls.append((restaurant_key, authorized_user_ids))
+                    selected = attendance_date or next_monday.date()
+                    assert restaurant_key == "alpha" and authorized_user_ids == (5, 6)
+                    started = datetime.combine(selected, next_monday.timetz()) - timedelta(minutes=2)
+                    return PilotSnapshot(selected, restaurant_key, next_monday, (
+                        {"id":uid(4),"employeeId":uid(2),"organizationId":uid(1),"attendanceTypeId":uid(3),
+                         "startAt":started.isoformat(),"endAt":None,"isClosed":False},),
+                        observation_date=next_monday.date())
+
+                monkeypatch.setattr(schedule_iiko_network, "read_network_attendance", no_plan_network)
+                await api(3, 403, week="previous", date_field="2026-12-22")
+                ordinary = await api(3, full=True)
+                assert ordinary["days"][0]["shifts"] is None and "attendance" not in ordinary["days"][0]
+                assert len(net_calls) == before_history + 1
+                for selected, which, index in (("2026-12-22", "previous", 1), (None, "current", 0)):
+                    monkeypatch.setattr(schedule_iiko_network, "_last_app_attempt", None)
+                    monkeypatch.setattr(schedule_iiko_network, "_point_attempts", {})
+                    monkeypatch.setattr(schedule_iiko_network, "_cache", {})
+                    calls_before_selection = len(net_calls)
+                    result = await api(9, week=which, date_field=selected, full=True)
+                    assert len(net_calls) == calls_before_selection + 1, (selected, result["days"][index])
+                    entry = result["days"][index]
+                    assert entry["shifts"] is None
+                    assert entry["attendance"]["state"] == "ready", (selected, entry)
+                    assert entry["attendance"]["actual_only"] == [
+                        {"name":"Свой человек","position":"Сотрудник","arrived_minute":688}]
+                    assert not {"planned", "outside"} & set(entry["attendance"])
+                assert len(net_calls) == before_history + 3
+                # A point switch carrying a historical date must skip today's read.
+                for transport_state in ("_cache", "_point_attempts"):
+                    monkeypatch.setattr(schedule_iiko_network, transport_state, {})
+                monkeypatch.setattr(schedule_iiko_network, "_last_app_attempt", None)
+                held = await api(9, plan_only=True, full=True)
+                assert held["history_available"] is True
+                assert all("attendance" not in entry for entry in held["days"])
+                ordinary_hold = await api(3, plan_only=True, full=True)
+                assert "history_available" not in ordinary_hold
+                await api(9, 400, plan_only=False)
+                await api(9, 400, week="previous", plan_only=True)
+                await api(9, 400, plan_only=True, date_field="2026-12-28")
+                assert schedule_iiko_network._last_app_attempt is None
+                assert len(net_calls) == before_history + 3
+
+        asyncio.run(run())
+    finally:
+        db.close_pool()
+        conn.close()

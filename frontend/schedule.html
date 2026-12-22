@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wokker | Расписание</title>
-<link rel="stylesheet" href="/schedule.css">
-<script src="/schedule.js" defer></script>
+<link rel="stylesheet" href="/schedule.css?v=shift-employee-search-1">
+<script src="/schedule.js?v=shift-employee-search-1" defer></script>
 </head>
 <body>
 <section id="login" class="login" hidden>
@@ -68,7 +68,10 @@
 <dialog id="shift-dialog">
   <form id="shift-form">
     <h2 id="shift-title">Добавить сотрудника</h2>
-    <label>Сотрудник<select id="employee" required></select></label>
+    <label>Поиск сотрудника<input id="employee-search" type="search" placeholder="Часть имени, фамилии или ресторана" autocomplete="off" aria-controls="employee"></label>
+    <p id="employee-search-status" class="employee-search-status" role="status" hidden></p>
+    <label>Сотрудник<select id="employee" required autofocus></select></label>
+    <div id="shift-role-wrap" hidden><label>Должность на смене<select id="shift-role" required disabled></select></label></div>
     <div class="fields">
       <label>Начало<input id="start" type="time" required></label>
       <label>Окончание<input id="end" type="time" required></label>

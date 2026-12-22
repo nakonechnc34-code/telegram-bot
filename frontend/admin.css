@@ -655,3 +655,23 @@ table.t tr:hover td { background: #f8fafc; }
 .mobile-assignment fieldset{margin:.65rem 0 0;padding:.6rem .75rem;border:1px solid #dedbe2;border-radius:.65rem;min-width:0}
 .mobile-assignment legend{padding:0 .25rem;font-weight:650}
 .mobile-assignment-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:.5rem}
+
+/* Narrow desktop attendance reconciliation; no styles leak to other sections. */
+.iiko-identity-review{max-width:820px}
+.iiko-identity-review h3{margin:0 0 8px}
+.iiko-identity-review form{margin-top:20px;max-width:700px}
+.iiko-identity-template{margin-block:12px 18px;font-size:.88rem}
+.iiko-identity-template summary{cursor:pointer}
+.iiko-identity-actions{display:flex;flex-wrap:wrap;gap:8px;margin-block:12px}
+.iiko-identity-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-block:16px}
+.iiko-identity-metric{border:1px solid #e8e4e6;border-radius:12px;padding:12px}
+.iiko-identity-metric dt{font-size:.83rem}
+.iiko-identity-metric dd{margin:4px 0 0;font-weight:750;font-size:1.45rem;font-variant-numeric:tabular-nums}
+
+.work-week { margin: 0 0 16px; padding: 10px 12px; min-inline-size: 0; border: 1px solid #dcdce2; border-radius: 12px; }
+.work-week legend { font-weight: 650; padding: 0 6px; }
+.work-week-row { display: grid; grid-template-columns: 2rem minmax(0,1fr) minmax(0,1fr) auto; gap: 8px; align-items: center; margin: 5px 0; }
+.work-week-head { font-size: .82rem; }
+.work-week-row .form-input { padding: 5px 7px; }
+.work-week-row label { white-space: nowrap; font-size: .86rem; }
+.work-week-copy { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:10px; }

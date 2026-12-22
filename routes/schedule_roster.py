@@ -1,6 +1,6 @@
 """Private, read-only view of published teams for approved scheduling supervisors."""
 import os
-from datetime import timedelta
+from datetime import date, timedelta
 
 from psycopg2.extras import RealDictCursor
 
@@ -9,6 +9,7 @@ from db import get_conn
 from routes.mobile_week import _norm, _today
 from utils.portal_policy import Role
 from utils.schedule_access import publication_start, schedule_role
+from utils.schedule_repository import cross_assignments_enabled
 
 API_PATH = "/api/portal/employee/mobile/team-schedule"
 _ROLES = {Role.TERRITORY, Role.HR, Role.PROJECT, Role.OWNER}
@@ -36,6 +37,24 @@ def _actor(cur, uid, session_key):
     return cur.fetchone()
 
 
+def private_iiko_viewer(account, session_key):
+    """Reuse the active DB session and bind the pilot login to its verified ID."""
+    if not candidate(account) or not session_key:
+        return False
+    expected = os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NAK85_USER_ID", "")
+    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        actor = _actor(cur, account["user_id"], session_key)
+        if not candidate(actor) or actor["is_fired"]:
+            return False
+        if actor["is_super_admin"] is True:
+            return True
+        if expected != str(actor["user_id"]):
+            return False
+        cur.execute("""SELECT user_id FROM users WHERE lower(btrim(login))='nak85'
+                       ORDER BY user_id LIMIT 2 FOR SHARE""")
+        return [r["user_id"] for r in cur.fetchall()] == [actor["user_id"]]
+
+
 def restaurants(account, session_key):
     if not candidate(account) or not session_key:
         return None
@@ -52,30 +71,98 @@ def restaurants(account, session_key):
                    _norm(row["name"]) not in ("","office","офис")]
 
 
-def _projection(restaurant, monday, today, rows):
+_WEEK_OFFSETS = {"previous":-1, "current":0, "next":1}
+
+
+def roster_monday(today, which):
+    return today-timedelta(days=today.weekday())+timedelta(weeks=_WEEK_OFFSETS[which])
+
+
+def parse_attendance_date(raw, which):
+    if type(raw) is not str or len(raw) != 10 or which not in ("previous","current"):
+        raise ValueError("Invalid attendance date")
+    target = date.fromisoformat(raw)
+    today = _today()
+    monday = roster_monday(today, which)
+    if (target.isoformat() != raw or not monday <= target < monday + timedelta(days=7)
+            or not 0 <= (today-target).days <= 7):
+        raise ValueError("Invalid attendance date")
+    return target
+
+
+def _projection(restaurant, monday, today, rows, *, private_ids=(), fact_date=None, allow_no_plan=False):
+    fact_date = today if fact_date is None else fact_date
     days = {}
+    raw_today_matches = dict.fromkeys(private_ids, 0)
+    indexes_by_user = {uid: [] for uid in private_ids}
     for row in rows:
         day = row["work_date"]
         projected = days.setdefault(day, [])
+        scheduled_uid = row.get("planned_user_id")
+        if type(scheduled_uid) is int and day == fact_date and scheduled_uid in raw_today_matches:
+            raw_today_matches[scheduled_uid] += 1
         # A previously valid assignment may no longer correspond to the same
         # active employee/position. Do not retain or infer an old identity.
-        if (not row["full_name"] or _norm(row["position"]) != _norm(row["role_title"])
-                or _norm(row["position"]) in ("", "тайный гость", "специалист по стандартам")):
+        if (not row["full_name"]
+                or (not row.get("explicit_assignment") and _norm(row["position"]) != _norm(row["role_title"]))
+                or _norm(row["position"]) in ("", "тайный гость", "специалист по стандартам")
+                or _norm(row["role_title"]) in ("", "тайный гость", "специалист по стандартам")):
             continue
         a,b = row["begin_at"],row["end_at"]
         if type(a) is int and type(b) is int and 0 <= a < b <= 1440:
+            matched_uid = row.get("worker_id")
+            if (day == fact_date and matched_uid in indexes_by_user
+                    and (not row.get("explicit_assignment") or row.get("assignment_same_home") is True)):
+                indexes_by_user[matched_uid].append(len(projected))
             projected.append({"employee":row["full_name"],"position":row["role_title"],"start":a,"end":b})
-    return {"restaurant":restaurant,"today":today.isoformat(),
-            "days":[{"date":day.isoformat(),"shifts":days.get(day)}
-                    for day in (monday+timedelta(days=i) for i in range(7))]}
+    result = {"restaurant":restaurant,"today":today.isoformat(),
+              "days":[{"date":day.isoformat(),"shifts":days.get(day)}
+                      for day in (monday+timedelta(days=i) for i in range(7))]}
+    if not private_ids:
+        return result
+    # Never associate an ambiguous or stale planned row with an actual event.
+    # The network caller may elect to show facts alone for an unpublished day.
+    indexes = {
+        uid: user_indexes if (fact_date in days or allow_no_plan) and raw_today_matches[uid] == len(user_indexes) <= 1 else None
+        for uid, user_indexes in indexes_by_user.items()
+    }
+    return result, indexes
 
 
 def week(account, session_key, key, which):
-    if (not candidate(account) or not session_key or which not in ("current","next")
+    return _read_week(account, session_key, key, which)
+
+
+def pilot_week(account, session_key, key, who):
+    """Internal, same locked scope; return private approved mapping separately."""
+    if type(who) is not int or who < 1:
+        return None
+    selected = network_week(account, session_key, key, (who,))
+    if selected is None or who not in selected[1]:
+        return None
+    data, people = selected
+    indexes, employee = people[who]
+    return data, indexes, employee
+
+
+def network_week(account, session_key, key, user_ids, which="current", fact_date=None, allow_no_plan=False):
+    """Internal, scope-checked projection with private IDs kept out of response."""
+    if (type(user_ids) is not tuple or not 1 <= len(user_ids) <= 100
+            or any(type(uid) is not int or uid < 1 for uid in user_ids)
+            or len(set(user_ids)) != len(user_ids)):
+        return None
+    return _read_week(account, session_key, key, which, private_ids=user_ids, fact_date=fact_date, allow_no_plan=allow_no_plan)
+
+
+def _read_week(account, session_key, key, which, *, private_ids=(), fact_date=None, allow_no_plan=False):
+    if (not candidate(account) or not session_key or which not in _WEEK_OFFSETS
             or not isinstance(key,str) or not 1<=len(key)<=200):
         return None
     today = _today()
-    monday = today-timedelta(days=today.weekday())+timedelta(weeks=int(which=="next"))
+    monday = roster_monday(today, which)
+    if fact_date is not None and (not monday <= fact_date < monday + timedelta(days=7)
+                                  or not 0 <= (today-fact_date).days <= 7):
+        return None
     start = publication_start()
     if start is None:
         return None
@@ -91,6 +178,16 @@ def week(account, session_key, key, which):
         if (restaurant is None or _norm(restaurant["key"]) in ("","office","офис")
                 or _norm(restaurant["name"]) in ("","office","офис")):
             return None
+        employees = {}
+        if private_ids:
+            cur.execute("""SELECT u.user_id,u.full_name,u.position FROM users u
+                           WHERE u.user_id=ANY(%s) AND u.restaurant_key=%s
+                             AND NOT COALESCE(u.is_fired,FALSE)
+                             AND NOT COALESCE(u.office_employee,FALSE)
+                             AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+                           FOR SHARE OF u""", (list(private_ids), key))
+            employees = {row["user_id"]:row for row in cur.fetchall() if row["full_name"] and
+                         _norm(row["position"]) not in ("", "тайный гость", "специалист по стандартам")}
         cur.execute("""WITH latest AS (
                           SELECT DISTINCT ON (work_date) work_date,shifts
                           FROM schedule_day_publications
@@ -98,17 +195,33 @@ def week(account, session_key, key, which):
                           ORDER BY work_date,revision DESC
                        )
                        SELECT l.work_date,s.item->'start' AS begin_at,s.item->'end' AS end_at,
-                              worker.full_name,worker.position,worker.role_title
+                              worker.full_name,worker.position,worker.role_title,
+                              s.item->'employee_id' AS planned_user_id, worker.user_id AS worker_id,
+                              worker.explicit_assignment,worker.assignment_same_home
                        FROM latest l LEFT JOIN LATERAL jsonb_array_elements(l.shifts) s(item) ON TRUE
                        LEFT JOIN LATERAL (
-                         SELECT u.full_name,u.position,p.name AS role_title
+                         SELECT u.user_id,u.full_name,u.position,p.name AS role_title,
+                                s.item ? 'assignment_home' AS explicit_assignment,
+                                u.restaurant_key=%s AS assignment_same_home
                          FROM users u JOIN positions p ON s.item->'role_id'=to_jsonb(p.id)
-                         WHERE s.item->'employee_id'=to_jsonb(u.user_id) AND u.restaurant_key=%s
+                         JOIN restaurants home ON home.key=u.restaurant_key
+                         WHERE s.item->'employee_id'=to_jsonb(u.user_id) AND (
+                             (NOT (s.item ? 'assignment_home') AND u.restaurant_key=%s)
+                             OR (%s AND s.item->>'assignment_home'=u.restaurant_key
+                                 AND lower(btrim(COALESCE(home.force_status,'open'))) IN ('','open')
+                                 AND lower(btrim(home.key)) NOT IN ('','office','офис')
+                                 AND lower(btrim(home.name)) NOT IN ('','office','офис')
+                                 AND NOT COALESCE(u.is_super_admin,FALSE))
+                         )
                            AND NOT COALESCE(u.is_fired,FALSE) AND NOT COALESCE(u.office_employee,FALSE)
                            AND NOT COALESCE(p.is_archived,FALSE)
                            AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
-                         FOR SHARE OF u,p
+                         FOR SHARE OF u,p,home
                        ) worker ON TRUE
                        ORDER BY l.work_date,begin_at,worker.full_name,worker.role_title""",
-                    (key,max(monday,start),monday+timedelta(days=6),key))
-        return _projection(restaurant["name"],monday,today,cur.fetchall())
+                    (key,max(monday,start),monday+timedelta(days=6),key,key,cross_assignments_enabled()))
+        result = _projection(restaurant["name"],monday,today,cur.fetchall(), private_ids=private_ids, fact_date=fact_date, allow_no_plan=allow_no_plan)
+        if not private_ids:
+            return result
+        payload, indexes = result
+        return payload, {uid:(indexes[uid],employee) for uid,employee in employees.items()}

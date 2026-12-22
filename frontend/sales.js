@@ -1993,11 +1993,12 @@
                 <label for="sales-iiko-card">Ресторан из карточки</label> <select id="sales-iiko-card" name="restaurant_key"><option value="">Ввести название и код вручную</option></select>
                 <p class="section-note" id="sales-iiko-card-status" role="status"></p>
                 <fieldset id="sales-iiko-manual"><label>Название <input type="text" name="name" maxlength="150" required></label> <label>Код <input type="text" name="code" maxlength="40" required></label></fieldset>
-                <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button> <button class="btn" type="submit" value="receipt-metrics">Проверить чеки и скидки</button> <button class="btn" type="submit" value="receipt-channel-checks">Сверить чеки по каналам</button> <button class="btn" type="submit" value="receipt-import" formnovalidate>Проверить автоимпорт чеков за сегодня</button> <button class="btn" type="submit" value="snapshot-diagnostic" formnovalidate>Проверить снимок почасового плана</button>
+                <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button> <button class="btn" type="submit" value="receipt-metrics">Проверить чеки и скидки</button> <button class="btn" type="submit" value="receipt-channel-checks">Сверить чеки по каналам</button> <button class="btn" type="submit" value="receipt-import" formnovalidate>Проверить автоимпорт чеков за сегодня</button> <button class="btn" type="submit" value="receipt-attribution" formnovalidate>Проверить источники и пересечения чеков за сегодня</button> <button class="btn" type="submit" value="snapshot-diagnostic" formnovalidate>Проверить снимок почасового плана</button>
                 <p class="section-note" id="sales-iiko-source-result" role="status"></p><div class="table-wrap" id="sales-iiko-source-breakdown" hidden></div></form></details>`;
             const iikoCheckHistory=`<details id="sales-iiko-check-history"><summary>Дозагрузить историю чеков по каналам</summary>
                 <form>
-                    <p class="section-note">Только закрытые дни с сохранённым снимком iiko. Без дат проверяется вся доступная история. Товарооборот, скидки и уже сохранённые итоги не меняются.</p>
+                    <p class="section-note">Только закрытые дни с сохранённым снимком iiko. Для одного ресторана укажи одну дату в обоих полях. Товарооборот, скидки и уже сохранённые итоги не меняются.</p>
+                    <label for="sales-check-history-restaurant">Ресторан</label> <select id="sales-check-history-restaurant" name="restaurant_key" required><option value="" selected disabled>Выбери ресторан</option><option value="__all__" data-all-restaurants>Все рестораны</option></select>
                     <label>С даты <input type="date" name="start_day"></label>
                     <label>По дату <input type="date" name="end_day"></label>
                     <button class="btn" type="submit">Дозагрузить чеки</button>
@@ -2147,19 +2148,43 @@
             if(checkHistory){
                 const form=checkHistory.querySelector('form'), status=checkHistory.querySelector('[role=status]');
                 const start=form.querySelector('button[type=submit]'), stop=form.querySelector('[data-history-stop]');
-                let pending=false, timer;
+                const scope=form.querySelector('[name=restaurant_key]');
+                let pending=false, timer, loadingScope=false;
+                const loadScope=async()=>{
+                    if(loadingScope)return;
+                    loadingScope=true;
+                    try{
+                        const response=await apiFetch('/api/sales/iiko/configured-restaurants',{method:'POST',body:'{}'});
+                        if(!scope.isConnected)return;
+                        const current=scope.value;
+                        for(const option of Array.from(scope.options).slice(2))option.remove();
+                        for(const {key,name} of (response.restaurants||[]))scope.add(new Option(name,key));
+                        if(current&&Array.from(scope.options).some(option=>option.value===current))scope.value=current;
+                    }catch(e){if(scope.isConnected)status.textContent='Не удалось загрузить рестораны.';}
+                    finally{loadingScope=false;}
+                };
                 const sync=async(action)=>{
                     if(pending)return;
                     pending=true;
                     start.disabled=true; stop.disabled=true;
                     clearTimeout(timer);
                     try {
-                        const options=action?{method:'POST',body:JSON.stringify(action==='start'?
-                            {action,...Object.fromEntries(new FormData(form))}:{action})}:{};
+                        let payload={action};
+                        if(action==='start'){
+                            const all=scope.selectedOptions[0]?.hasAttribute('data-all-restaurants');
+                            if(!scope.value&&!all){
+                                status.textContent='Выбери ресторан или явно укажи «Все рестораны».';
+                                stop.disabled=true; start.disabled=false; return;
+                            }
+                            payload={action,start_day:form.elements.start_day.value,end_day:form.elements.end_day.value};
+                            if(!all)payload.restaurant_key=scope.value;
+                        }
+                        const options=action?{method:'POST',body:JSON.stringify(payload)}:{};
                         const p=await apiFetch('/api/sales/iiko/checks-history',options);
                         const states={idle:'Загрузка ещё не запускалась',running:'Сверка и дозагрузка идут',
                             finished:'Проход завершён',stopped:'Загрузка остановлена',paused:'Пауза iiko',
                             provider_stopped:'iiko не подтвердила следующий запрос; загрузка остановлена',
+                            restaurant_unavailable:'Ресторан закрыт либо его настройки iiko не подтверждены однозначно',
                             failed:'Загрузка остановлена из-за ошибки'};
                         status.textContent=(states[p.state]||'Статус неизвестен')+'.'+(p.candidates==null?'':' Снимков в очереди: '+p.candidates+
                             '. Дозагружено: '+p.filled+'. Не подтвердилось: '+p.unconfirmed+
@@ -2172,7 +2197,7 @@
                     }catch(error){status.textContent=error.message;start.disabled=false;stop.disabled=false;}
                     finally{pending=false;}
                 };
-                checkHistory.addEventListener('toggle',()=>checkHistory.open?sync():clearTimeout(timer));
+                checkHistory.addEventListener('toggle',()=>{if(checkHistory.open){loadScope();sync();}else clearTimeout(timer);});
                 form.addEventListener('submit',event=>{event.preventDefault();void sync('start');});
                 stop.addEventListener('click',()=>sync('stop'));
                 form.querySelector('[data-history-refresh]').addEventListener('click',()=>sync());
@@ -2230,9 +2255,9 @@
                     if(!fields.restaurant_key){result.textContent='Для сверки чеков по каналам выбери ресторан из карточек.';return;}
                     fields.receipt_channel_checks=true;
                 }
-                if(event.submitter?.value==='receipt-import'){
+                if(['receipt-import','receipt-attribution'].includes(event.submitter?.value)){
                     if(!fields.restaurant_key){result.textContent='Для диагностики выбери ресторан из карточек.';return;}
-                    fields.receipt_import=true;
+                    fields[event.submitter.value.replace('-','_')]=true;
                     fields.day=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
                 }
                 const snapshot=event.submitter?.value==='snapshot-diagnostic';
@@ -2242,7 +2267,7 @@
                 }
                 iikoCard.disabled=true;
                 buttons.forEach(button=>button.disabled=true);
-                result.textContent=snapshot?'Читаю сохранённый снимок…':fields.receipt_channel_checks?'Сверяю чеки по каналам с почасовым итогом iiko…':(fields.receipt_metrics||fields.receipt_import)?'Запрашиваю дневные итоги чеков и скидок в iiko…':'Запрашиваю выручку в iiko…';
+                result.textContent=snapshot?'Читаю сохранённый снимок…':fields.receipt_attribution?'Проверяю источники и пересечения чеков в iiko…':fields.receipt_channel_checks?'Сверяю чеки по каналам с почасовым итогом iiko…':(fields.receipt_metrics||fields.receipt_import)?'Запрашиваю дневные итоги чеков и скидок в iiko…':'Запрашиваю выручку в iiko…';
                 try {
                     if(snapshot){
                         const value=await apiFetch('/api/sales/iiko/snapshot-diagnostic',{method:'POST',body:JSON.stringify({restaurant_key:fields.restaurant_key,day:fields.day})});
@@ -2277,8 +2302,42 @@
                                 (reason[r.channel_checks] || 'Разбивка не подтверждена'))+'. Импорт не запускался.';
                         return;
                     }
+                    if(fields.receipt_attribution){
+                        const r=value.receipt_attribution;
+                        const reason=new Map([
+                            ['identity_unavailable','iiko не подтвердил доступность идентификатора именно чека'],
+                            ['source_unavailable','iiko не подтвердил доступность поля «Источник заказа»'],
+                            ['no_verified_hourly_total','нет подтверждённого почасового итога'],
+                            ['provider_error','iiko не вернул отчёт'],
+                            ['invalid_rows','строки отчёта iiko не прошли проверку'],
+                            ['baseline_mismatch','итоги не сошлись с проверенным отчётом по часам или оплатам'],
+                            ['time_budget','не хватило времени на запрос отчёта'],
+                        ]);
+                        const overlap=r.receipt_overlap==='verified'
+                            ? 'Подтверждённых уникальных чеков: '+r.hourly_receipt_total+
+                              '. Из них с несколькими способами оплаты: '+r.overlapping_receipts+
+                              ' (повторных учётов по оплатам: '+r.repeated_payment_count+').'
+                            : 'Пересечения оплат: '+(reason.get(r.receipt_overlap)||'результат не подтверждён')+'.';
+                        const source=r.order_source==='verified_coverage'
+                            ? 'Источник заказа: из '+r.hourly_receipt_total+' чеков без однозначного источника '+r.source_unknown_receipts+'.'
+                            : 'Источник заказа: '+(reason.get(r.order_source)||'результат не подтверждён')+'.';
+                        result.textContent=overlap+' '+source+' Каналы WOKKER не назначались. Данные не записывались.';
+                        return;
+                    }
                     if(fields.receipt_import){
                         const r=value.receipt_import, t=r.days?.[value.day];
+                        const channelStatus=r.channel_checks_by_day?.[value.day];
+                        const channelMeaning=new Map([
+                            ['matched','суммы по оплатам и число чеков сошлись'],
+                            ['payment_turnover_mismatch','не совпали группы оплат или суммы выручки по ним'],
+                            ['hourly_check_mismatch','число чеков по оплатам не сошлось с общим числом чеков по часам'],
+                            ['no_verified_hourly_total','нет подтверждённого общего числа чеков по часам'],
+                            ['no_revenue','нет строк с продажами'],
+                            ['disabled','проверка разбивки отключена'],
+                            ['time_budget','не хватило времени на запрос разбивки'],
+                            ['provider_error','iiko не вернул отчёт по оплатам'],
+                            ['invalid_rows','iiko вернул некорректные строки отчёта по оплатам'],
+                        ]);
                         const meaning={matched:'Отчёты совпали',different:'Отчёты не сошлись по часам',
                             no_revenue:'Нет выручки',fields_missing:'Не найдены поля чеков или скидок',
                             time_budget:'Первый отчёт исчерпал время запроса',
@@ -2288,7 +2347,9 @@
                             (meaning[r.result]||'Результат не подтверждён')+'.'+
                             (t?' За сегодня: часов с выручкой '+t.revenue_hours+', часов в отчёте чеков '+t.metrics_hours+
                                 ', отсутствуют '+t.missing_hours+', лишних '+t.extra_hours+
-                                ', с разной выручкой '+t.different_turnover_hours+'.':'')+' Данные не записывались.';
+                                ', с разной выручкой '+t.different_turnover_hours+'.':'')+
+                            (channelMeaning.has(channelStatus)?' Разбивка за сегодня: '+channelMeaning.get(channelStatus)+'.':'')+
+                            ' Данные не записывались.';
                         return;
                     }
                     if(fields.receipt_metrics){

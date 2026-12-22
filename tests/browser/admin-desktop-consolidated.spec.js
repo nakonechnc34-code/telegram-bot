@@ -31,6 +31,8 @@ async function launch(page,{superadmin=true} = {}) {
       const change = route.request().postDataJSON();writes.push(change);stored=change.permissions;
       return route.fulfill({json:{ok:true}});
     }
+    // This regression exercises the default-disabled reconciliation setup.
+    if (url === '/api/admin/iiko-identity-review/scope') return route.fulfill({status:404,json:{error:'not_found'}});
     if (url.endsWith('/medbooks') && !superadmin) return route.fulfill({status:403,json:{error:'forbidden'}});
     return route.fulfill({json:{users:[],staff:[],restaurants:[],positions:[],citizenships:[],doctors:[],tests:[],vaccines:[],audit:[]}});
   });

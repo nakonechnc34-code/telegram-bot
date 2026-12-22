@@ -79,6 +79,238 @@ test('five workspaces use the mobile shell, not the legacy employee app',async (
   expect(legacy).toEqual([]);
 });
 
+
+async function teamRosterFixture(page, allowed = true, attendance = null, longRosterName = null, history = null, today = '2026-12-25', denyPrevious = false, noPlan = []) {
+  const api='/api/portal/employee/mobile/team-schedule';
+  const calls=[];
+  await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.join(frontend,'portal-mobile.html')}));
+  await page.route('**/api/portal/mobile/workspace',r=>r.fulfill({json:{
+    workdesk_role:allowed?'territory_manager':'employee', position:allowed?'Территориальный управляющий':'Повар',
+    connected_modules:{staff:'/employer', ...(allowed?{team_schedule:api}:{})}
+  }}));
+  await page.route('**'+api,async r=>{
+    const body=r.request().postDataJSON();calls.push(body);
+    if(!body.restaurant) return r.fulfill({json:{restaurants:[
+      {key:'alpha',name:'Метрополис'},{key:'beta',name:'Город Лефортово'}
+    ]}});
+    if(denyPrevious && body.week==='previous') return r.fulfill({status:403,json:{error:'forbidden'}});
+    const first=body.week==='next'?28:body.week==='previous'?14:21;
+    const currentAttendance = typeof attendance === "function" && !body.attendance_date && !body.plan_only
+      ? await attendance(body) : attendance;
+    const days=Array.from({length:7},(_,i)=>{
+      const date=new Date(Date.UTC(2026,11,first+i)).toISOString().slice(0,10);
+      let shifts=null;
+      if(i===2)shifts=[];
+      if(i===4||i===0||(history&&(i===3||i===6)))shifts=[
+        {employee:longRosterName??'Анна К.',position:longRosterName?'Управляющий ресторанной сменой':'Управляющий смены',start:540,end:1260},
+        {employee:'Никита М.',position:'Повар горячего цеха',start:540,end:1080},
+        {employee:'Лена Р.',position:'Повар холодного цеха',start:600,end:1200},
+        {employee:'Максим С.',position:'Кассир',start:720,end:1320},
+      ];
+      if(noPlan.includes(date))shifts=null;
+      return {date,shifts,...(currentAttendance&&!body.attendance_date&&!body.plan_only?{attendance:currentAttendance}: {})};
+    });
+    if(body.attendance_date && history){
+      const day=days.find(day=>day.date===body.attendance_date);
+      if(day) day.attendance=await history(body);
+    }
+    return r.fulfill({json:{restaurant:body.restaurant==='alpha'?'Метрополис':'Город Лефортово',
+      today,days,...(history&&body.week!=='next'&&!body.attendance_date?{history_available:true}:{})}});
+  });
+  return calls;
+}
+
+for(const width of [320,390])test('team roster displays only the selected day at '+width,async({page})=>{
+  await page.setViewportSize({width,height:820});
+  const calls=await teamRosterFixture(page);
+  await page.goto('/mobile');
+  const tile=page.getByRole('button',{name:'Расписание команды',exact:true});
+  await expect(tile).toBeVisible();
+  expect(calls).toEqual([]);
+  await tile.focus();
+  await tile.press('Enter');
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  const title=dialog.getByRole('heading',{name:'Wokker Расписание',exact:true});
+  const back=dialog.getByRole('button',{name:'На портал',exact:true});
+  await expect(title).toBeVisible();
+  await expect(back).toBeFocused();
+  await expect(dialog.getByText('Рабочий портал',{exact:true})).toHaveCount(0);
+  const [titleBox,backBox]=await Promise.all([title.boundingBox(),back.boundingBox()]);
+  expect(titleBox.x+titleBox.width).toBeLessThan(backBox.x);
+  expect(Math.abs(titleBox.y+titleBox.height/2-backBox.y-backBox.height/2)).toBeLessThan(2);
+  const dates=dialog.getByRole('group',{name:'Дни недели'});
+  const day=dates.getByRole('button');
+  await expect(day).toHaveCount(7);
+  await expect(day.nth(4)).toHaveAttribute('aria-pressed','true');
+  await expect(day.nth(4)).toHaveAttribute('aria-current','date');
+  const card=dialog.locator('.team-roster-card');
+  await expect(card.getByRole('heading',{name:'Метрополис'})).toBeVisible();
+  const restaurant=dialog.getByRole('combobox',{name:'Ресторан',exact:true});
+  await expect(restaurant).toBeVisible();
+  const [weekBox,dateBox,restaurantBox,cardBox]=await Promise.all([
+    dialog.locator('.team-roster-week').boundingBox(), dates.boundingBox(),
+    restaurant.boundingBox(), card.boundingBox(),
+  ]);
+  expect(weekBox.y+weekBox.height).toBeLessThan(dateBox.y);
+  expect(dateBox.y+dateBox.height).toBeLessThan(restaurantBox.y);
+  expect(restaurantBox.y+restaurantBox.height).toBeLessThan(cardBox.y);
+  expect(await restaurant.evaluate(el=>Boolean(
+    el.closest('dialog').querySelector('.team-roster-strip')
+      .compareDocumentPosition(el)&Node.DOCUMENT_POSITION_FOLLOWING
+  ))).toBe(true);
+  await expect(card.locator('li')).toHaveCount(4);
+  await expect(card.getByText('Повар горячего цеха',{exact:true})).toBeVisible();
+  await expect(card.getByText('09:00–21:00',{exact:true})).toBeVisible();
+  expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  expect(await dates.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+
+  await day.nth(4).focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(day.nth(3)).toBeFocused();
+  await expect(day.nth(3)).toHaveAttribute('aria-pressed','true');
+  await expect(card.getByText('Расписание на этот день пока недоступно.')).toBeVisible();
+  await page.keyboard.press('ArrowLeft');
+  await expect(card.getByText('На этот день смен нет.')).toBeVisible();
+  await page.keyboard.press('End');
+  await expect(day.nth(6)).toBeFocused();
+  await page.keyboard.press('Home');
+  await expect(day.first()).toBeFocused();
+  await expect(card.locator('li')).toHaveCount(4);
+  expect(calls.filter(call=>!call.attendance_date)).toEqual([{}, {restaurant:'alpha',week:'current'}]);
+
+  await day.nth(4).click();
+  await restaurant.selectOption('beta');
+  await expect(card.getByRole('heading',{name:'Город Лефортово'})).toBeVisible();
+  await expect(day.nth(4)).toHaveAttribute('aria-pressed','true');
+  const next=dialog.getByRole('button',{name:'Следующая неделя'});
+  const prev=dialog.getByRole('button',{name:'Предыдущая неделя'});
+  await expect(prev).toBeHidden();
+  await next.click();
+  await expect(next).toBeDisabled();
+  await expect(day.first()).toHaveAttribute('aria-pressed','true');
+  await expect(day.first()).toHaveAccessibleName(/28 декабря/);
+  await expect(day.last()).toHaveAccessibleName(/3 января/);
+  await prev.click();
+  await expect(day.nth(4)).toHaveAttribute('aria-pressed','true');
+  expect(calls.filter(call=>!call.attendance_date).slice(2)).toEqual([
+    {restaurant:'beta',week:'current'},
+    {restaurant:'beta',week:'next'},
+    {restaurant:'beta',week:'current'},
+  ]);
+  await back.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveURL(/\/mobile$/);
+  await expect(tile).toBeFocused();
+});
+
+
+const rosterFixtureNow=Date.parse("2026-12-25T09:01:00Z");
+const rosterFixtureFact={
+  version:1,state:'ready',restaurant_key:'alpha',date:'2026-12-25',as_of:'2026-12-25T09:00:00Z',
+  planned:[{shift_index:0,arrived_minute:542,closed_minute:600}],
+  outside:[{name:'Рита С.',position:'Кассир',arrived_minute:603}],
+};
+for(const width of [320,390])test('team roster displays positive iiko facts only for today at '+width,async({page})=>{
+  await page.setViewportSize({width,height:820});
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  await teamRosterFixture(page,true,rosterFixtureFact);
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  const card=dialog.locator('.team-roster-card');
+  await expect(card.getByText('План 09:00–21:00',{exact:true})).toBeVisible();
+  await expect(card.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+  await expect(card.getByText('Явка закрыта в 10:00 · способ не подтверждён',{exact:true})).toBeVisible();
+  await expect(card.getByRole('heading',{name:'Вне графика'})).toBeVisible();
+  await expect(card.getByText('Рита С.',{exact:true})).toBeVisible();
+  await expect(card.getByText('Пришёл в 10:03',{exact:true})).toBeVisible();
+  await expect(card.getByText(/не пришёл|ушёл|опоздал/i)).toHaveCount(0);
+  expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await dialog.getByRole('group',{name:'Дни недели'}).getByRole('button').first().click();
+  await expect(card.getByRole('heading',{name:'Вне графика'})).toHaveCount(0);
+  await expect(card.getByText(/Данные о приходе|Пришёл в/)).toHaveCount(0);
+  await expect(card.getByText('09:00–21:00',{exact:true})).toBeVisible();
+});
+
+for(const width of [320,390,430])test('team roster full closing fact leaves name and plan room at '+width,async({page})=>{
+  const employee='Константин Александрович Длиннофамилин';
+  const closure='Явка закрыта в 23:16 · способ не подтверждён';
+  const now=Date.parse('2026-12-25T20:20:00Z');
+  await page.setViewportSize({width,height:820});
+  await page.addInitScript(now=>{Date.now=()=>now;},now);
+  await teamRosterFixture(page,true,{...rosterFixtureFact,as_of:'2026-12-25T20:19:00Z',
+    planned:[{shift_index:0,arrived_minute:542,closed_minute:1396}]},employee);
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  const row=dialog.locator('.team-roster-card li').filter({hasText:employee});
+  await expect(row.getByText('Управляющий ресторанной сменой',{exact:true})).toBeVisible();
+  await expect(row.getByText(closure,{exact:true})).toBeVisible();
+  const boxes=await row.evaluate(el=>{
+    const [info,plan,fact]=Array.from(el.children,x=>x.getBoundingClientRect().toJSON());
+    const name=el.querySelector('b');
+    const text=name.firstChild;
+    const word=document.createRange();
+    word.setStart(text,text.length-'Длиннофамилин'.length);word.setEnd(text,text.length);
+    return {info,plan,fact,wordLines:word.getClientRects().length,planNoWrap:getComputedStyle(el.children[1]).whiteSpace};
+  });
+  expect(boxes.fact.y).toBeGreaterThanOrEqual(Math.max(boxes.info.bottom,boxes.plan.bottom));
+  if(width<=350){
+    expect(boxes.info.width).toBeCloseTo(boxes.fact.width,0);
+    expect(boxes.plan.y).toBeGreaterThanOrEqual(boxes.info.bottom);
+  }else expect(boxes.fact.width).toBeGreaterThan(boxes.info.width);
+  expect(boxes.wordLines).toBe(1);
+  expect(boxes.planNoWrap).toBe('nowrap');
+  await expect(row.getByText('План 09:00–21:00',{exact:true})).toBeVisible();
+  expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+});
+
+test('team roster distinguishes a fresh explicitly empty attendance pilot',async({page})=>{
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  await teamRosterFixture(page,true,{...rosterFixtureFact,state:'empty',pilot_only:true});
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const card=page.getByRole('dialog',{name:'Wokker Расписание',exact:true}).locator('.team-roster-card');
+  await expect(card.getByText('Отметок пока нет · Проверка одного сотрудника.',{exact:true})).toBeVisible();
+  await expect(card.getByText('09:00–21:00',{exact:true})).toBeVisible();
+  await expect(card.getByText(/Вне графика|Рита С\.|Пришёл в|не пришёл/i)).toHaveCount(0);
+});
+
+
+test('team roster scopes a verified empty network response to mapped people',async({page})=>{
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  await teamRosterFixture(page,true,{...rosterFixtureFact,state:'empty',mapped_only:true});
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const card=page.getByRole('dialog',{name:'Wokker Расписание',exact:true}).locator('.team-roster-card');
+  await expect(card.getByText('Отметок пока нет · По сопоставленным сотрудникам.',{exact:true})).toBeVisible();
+  await expect(card.getByText(/не пришёл|Проверка одного сотрудника/i)).toHaveCount(0);
+});
+
+for (const [label, change] of [
+  ['stale',{as_of:'2026-12-25T08:55:00Z'}],
+  ['wrong-restaurant',{restaurant_key:'beta'}],
+  ['partial',{state:'unavailable'}],
+  ['invalid-minutes',{planned:[{shift_index:0,arrived_minute:1450}]}],
+]) test('team roster keeps plan without inferred iiko facts when '+label,async({page})=>{
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  await teamRosterFixture(page,true,{...rosterFixtureFact,...change});
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const card=page.getByRole('dialog',{name:'Wokker Расписание',exact:true}).locator('.team-roster-card');
+  await expect(card.getByText('Данные о приходе пока недоступны.')).toBeVisible();
+  await expect(card.getByText('09:00–21:00',{exact:true})).toBeVisible();
+  await expect(card.getByText(/Вне графика|Рита С\.|Пришёл в|не пришёл|ушёл|опоздал/i)).toHaveCount(0);
+});
+
+test('team roster needs the existing server grant',async({page})=>{
+  const calls=await teamRosterFixture(page,false);
+  await page.goto('/mobile');
+  await expect(page.locator('#workspace')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Расписание команды',exact:true})).toHaveCount(0);
+  expect(calls).toEqual([]);
+});
+
 async function liveHome(page, role='territory_manager', {medbooks=false,tuMobile=false,teamSchedule=false}={}){
   const paths=[];
   let mode='full';
@@ -575,10 +807,296 @@ for (const state of ["guest", "signed-out", "unavailable"]) {
   });
 }
 
-for(const [width,medbooks,teamSchedule] of [[390,true,true],[320,true,true],[390,false,true],[390,false,false]]){
-  test(`mobile workdesk tile layout and grants: ${width}/${medbooks}/${teamSchedule}`,async({page})=>{
+
+test('historical roster facts follow an explicit past choice and ignore a late response',async({page})=>{
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  let unblock, first=true;
+  const wait=new Promise(resolve=>{unblock=resolve;});
+  const calls=await teamRosterFixture(page,true,null,null,async body=>{
+    if(first){first=false;await wait;}
+    return {...rosterFixtureFact,date:body.attendance_date,restaurant_key:body.restaurant,
+      planned:[{shift_index:0,arrived_minute:542,closed_minute:1396}],outside:[]};
+  });
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  const days=dialog.getByRole('group',{name:'Дни недели'}).getByRole('button');
+  const closure=dialog.getByText('Явка закрыта в 23:16 · способ не подтверждён',{exact:true});
+  await expect(days.nth(4)).toHaveAttribute('aria-pressed','true');
+  expect(calls.filter(x=>x.attendance_date)).toEqual([]);
+  await days.nth(3).click();
+  await expect.poll(()=>calls.filter(x=>x.attendance_date)).toEqual([
+    {restaurant:'alpha',week:'current',attendance_date:'2026-12-24'},
+  ]);
+  await expect(dialog.getByText('09:00–21:00',{exact:true})).toBeVisible();
+  await days.nth(4).click();
+  const response=page.waitForResponse(r=>r.request().method()==='POST' &&
+    r.request().postDataJSON()?.attendance_date==='2026-12-24');
+  unblock();
+  await (await response).finished();
+  await expect(days.nth(4)).toHaveAttribute('aria-pressed','true');
+  await expect(closure).toHaveCount(0);
+  await days.nth(3).click();
+  await expect(closure).toBeVisible();
+  await dialog.getByRole('combobox',{name:'Ресторан',exact:true}).selectOption('beta');
+  await expect(dialog.getByRole('heading',{name:'Город Лефортово',exact:true})).toBeVisible();
+  await expect(days.nth(3)).toHaveAttribute('aria-pressed','true');
+  await expect(closure).toBeVisible();
+  expect(calls.filter(x=>x.attendance_date).at(-1)).toEqual({
+    restaurant:'beta',week:'current',attendance_date:'2026-12-24',
+  });
+  await days.nth(6).click();
+  await expect(closure).toHaveCount(0);
+  expect(calls.filter(x=>x.attendance_date).length).toBe(3);
+});
+
+test('Monday yesterday is reached through previous week without prefetch',async({page})=>{
+  await page.addInitScript(now=>{Date.now=()=>now;},Date.parse('2026-12-21T09:01:00Z'));
+  const calls=await teamRosterFixture(page,true,null,null,async body=>({
+    ...rosterFixtureFact,date:body.attendance_date,restaurant_key:body.restaurant,as_of:'2026-12-21T09:00:00Z',
+    planned:[{shift_index:0,arrived_minute:542}],outside:[],
+  }),'2026-12-21');
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  const dates=dialog.getByRole('group',{name:'Дни недели'}).getByRole('button');
+  await expect(dates.first()).toHaveAttribute('aria-current','date');
+  await dialog.getByRole('button',{name:'Предыдущая неделя'}).click();
+  await expect(dates.last()).toHaveAccessibleName(/20 декабря/);
+  await expect(dates.first()).toHaveAttribute('aria-pressed','true');
+  expect(calls.filter(x=>x.attendance_date)).toEqual([]);
+  await dates.last().click();
+  await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+  expect(calls.filter(x=>x.attendance_date)).toEqual([
+    {restaurant:'alpha',week:'previous',attendance_date:'2026-12-20'},
+  ]);
+  await dialog.getByRole('combobox',{name:'Ресторан',exact:true}).selectOption('beta');
+  await expect(dialog.getByRole('heading',{name:'Город Лефортово',exact:true})).toBeVisible();
+  await expect(dates.last()).toHaveAttribute('aria-pressed','true');
+  await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+  expect(calls.filter(x=>x.attendance_date)).toEqual([
+    {restaurant:'alpha',week:'previous',attendance_date:'2026-12-20'},
+    {restaurant:'beta',week:'previous',attendance_date:'2026-12-20'},
+  ]);
+});
+
+
+test('legacy history rejection preserves the authorized current roster',async({page})=>{
+  const calls=await teamRosterFixture(page,true,null,null,async()=>null,'2026-12-25',true);
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  const dates=dialog.getByRole('group',{name:'Дни недели'}).getByRole('button');
+  const previous=dialog.getByRole('button',{name:'Предыдущая неделя'});
+  await expect(dates.nth(4)).toHaveAttribute('aria-pressed','true');
+  await previous.click();
+  await expect(previous).toBeHidden();
+  await expect(dates.nth(4)).toHaveAttribute('aria-pressed','true');
+  await expect(dialog.getByRole('heading',{name:'Метрополис'})).toBeVisible();
+  expect(calls.at(-1)).toEqual({restaurant:'alpha',week:'previous'});
+  expect(calls.filter(x=>x.attendance_date)).toEqual([]);
+});
+
+
+const actualOnlyRosterFact={
+  version:1,state:'ready',restaurant_key:'alpha',date:'2026-12-25',as_of:'2026-12-25T09:00:00Z',
+  mapped_only:true,actual_only:[{name:'Работник Тестовый',position:'Кассир',arrived_minute:542}],
+};
+for(const [state,payload] of [
+  ['ready',actualOnlyRosterFact],
+  ['empty',{...actualOnlyRosterFact,state:'empty',actual_only:undefined}],
+  ['unavailable',{...actualOnlyRosterFact,state:'unavailable',actual_only:undefined}],
+])test('no-plan roster separates confirmed actuals, verified empty and unavailable: '+state,async({page})=>{
+  await page.setViewportSize({width:320,height:820});
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  const calls=await teamRosterFixture(page,true,payload,null,async body=>({
+    ...actualOnlyRosterFact,date:body.attendance_date,restaurant_key:body.restaurant,
+  }),'2026-12-25',false,['2026-12-24','2026-12-25']);
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  await expect(dialog.getByText('Расписание на этот день пока недоступно.')).toBeVisible();
+  expect(calls.filter(x=>x.attendance_date)).toEqual([]);
+  await expect(dialog.getByText('Вне графика',{exact:true})).toHaveCount(0);
+  if(state==='unavailable'){
+    await expect(dialog.getByText('Данные о приходе пока недоступны.')).toBeVisible();
+    await expect(dialog.getByText('Фактические явки iiko',{exact:true})).toHaveCount(0);
+  }else{
+    await expect(dialog.getByRole('heading',{name:'Фактические явки iiko'})).toBeVisible();
+    if(state==='empty') await expect(dialog.getByText('Отметок пока нет · По сопоставленным сотрудникам.',{exact:true})).toBeVisible();
+    else await expect(dialog.getByText('Работник Тестовый',{exact:true})).toBeVisible();
+  }
+  if(state==='ready'){
+    await dialog.getByRole('group',{name:'Дни недели'}).getByRole('button').nth(3).click();
+    await expect(dialog.getByRole('heading',{name:'Фактические явки iiko'})).toBeVisible();
+    await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+    expect(calls.filter(x=>x.attendance_date)).toEqual([
+      {restaurant:'alpha',week:'current',attendance_date:'2026-12-24'},
+    ]);
+    await dialog.getByRole('combobox',{name:'Ресторан',exact:true}).selectOption('beta');
+    await expect(dialog.getByRole('heading',{name:'Город Лефортово',exact:true})).toBeVisible();
+    await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+    expect(calls.slice(-2)).toEqual([
+      {restaurant:'beta',week:'current',plan_only:true},
+      {restaurant:'beta',week:'current',attendance_date:'2026-12-24'},
+    ]);
+    await expect(dialog.getByText('Вне графика',{exact:true})).toHaveCount(0);
+  }
+});
+
+for (const scenario of ['retry', 'switch', 'close', 'unavailable']) {
+  test('past attendance retries only a still selected local wait: ' + scenario, async ({page}) => {
+    await page.addInitScript(now => { Date.now = () => now; }, rosterFixtureNow);
+    let attempts = 0;
+    const calls = await teamRosterFixture(page, true, null, null, async body => {
+      const bound = {version: 1, date: body.attendance_date, restaurant_key: body.restaurant};
+      if (++attempts === 1) return scenario === 'unavailable'
+        ? {...bound, state: 'unavailable'}
+        : {...bound, state: 'waiting', retry_after_seconds: 1};
+      return {...rosterFixtureFact, ...bound, planned: [{shift_index: 0, arrived_minute: 542}], outside: []};
+    });
+    await page.goto('/mobile');
+    await page.getByRole('button', {name:'Расписание команды', exact:true}).click();
+    const dialog = page.getByRole('dialog', {name:'Wokker Расписание', exact:true});
+    const days = dialog.getByRole('group', {name:'Дни недели'}).getByRole('button');
+    await days.nth(3).click();
+    if (scenario === 'unavailable') {
+      await expect(dialog.getByText('Данные о приходе пока недоступны.')).toBeVisible();
+    } else {
+      await expect(dialog.getByText('Ожидаем данные iiko…')).toBeVisible();
+      if (scenario === 'retry') {
+        await expect(dialog.getByText('Пришёл в 09:02', {exact:true})).toBeVisible();
+        const history = calls.filter(x => x.attendance_date);
+        expect(history).toHaveLength(2);
+        expect(history[1]).toEqual(history[0]);
+        return;
+      }
+      if (scenario === 'close') await dialog.getByRole('button', {name:'На портал'}).click();
+      if (scenario === 'switch') await days.nth(4).click();
+    }
+    await page.waitForTimeout(1250);
+    expect(calls.filter(x => x.attendance_date)).toHaveLength(1);
+    await expect(dialog.getByText('Пришёл в 09:02', {exact:true})).toHaveCount(0);
+  });
+}
+
+for (const scenario of ['retry', 'bounded']) {
+  test('today attendance uses a bounded exact-point retry: ' + scenario, async ({page}) => {
+    await page.addInitScript(now => { Date.now = () => now; }, rosterFixtureNow);
+    let attempts = 0;
+    const calls = await teamRosterFixture(page, true, async body => {
+      const bound = {version: 1, date: '2026-12-25', restaurant_key: body.restaurant};
+      if (++attempts === 1 || scenario === 'bounded')
+        return {...bound, state: 'waiting', retry_after_seconds: 1};
+      return {...rosterFixtureFact, ...bound, planned: [{shift_index: 0, arrived_minute: 542}], outside: []};
+    });
+    await page.goto('/mobile');
+    await page.getByRole('button', {name:'Расписание команды', exact:true}).click();
+    const dialog = page.getByRole('dialog', {name:'Wokker Расписание', exact:true});
+    await expect(dialog.getByText('Ожидаем данные iiko…')).toBeVisible();
+    if (scenario === 'retry') {
+      await expect(dialog.getByText('Пришёл в 09:02', {exact:true})).toBeVisible();
+      expect(calls.filter(x=>x.restaurant)).toEqual([
+        {restaurant:'alpha',week:'current'}, {restaurant:'alpha',week:'current'},
+      ]);
+    } else {
+      await expect(dialog.getByText('Данные о приходе пока недоступны.')).toBeVisible();
+      await page.waitForTimeout(1250);
+      expect(attempts).toBe(3);
+    }
+  });
+}
+
+async function scheduleVisibility(page, hidden) {
+  await page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', {configurable:true, value});
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+}
+
+for (const scenario of ['restore', 'revoke', 'bfcache']) {
+  test('mobile resumes the selected team date after background with fresh authorization: ' + scenario, async ({page}) => {
+    await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+    const calls = await teamRosterFixture(page,true,null,null,async body=>({...rosterFixtureFact,
+      date:body.attendance_date,restaurant_key:body.restaurant,
+      planned:[{shift_index:0,arrived_minute:542}],outside:[]}));
+    let grant = true, workspaceReads = 0;
+    await page.route('**/api/portal/mobile/workspace',r=>{
+      workspaceReads++;
+      return r.fulfill({json:{workdesk_role:'territory_manager',position:'Территориальный управляющий',
+        connected_modules:{staff:'/employer',...(grant?{team_schedule:'/api/portal/employee/mobile/team-schedule'}:{})}}});
+    });
+    await page.goto('/mobile');
+    await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+    const dialog = page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+    const selector = dialog.getByRole('combobox',{name:'Ресторан',exact:true});
+    const days = dialog.getByRole('group',{name:'Дни недели'}).getByRole('button');
+    await selector.selectOption('beta');
+    await expect(dialog.getByRole('heading',{name:'Город Лефортово',exact:true})).toBeVisible();
+    await days.nth(3).click();
+    await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+    const before = calls.length, beforeReads = workspaceReads;
+    await scheduleVisibility(page,true);
+    await expect(page.locator('dialog')).toHaveCount(0);
+    if (scenario === 'revoke') grant=false;
+    if (scenario === 'bfcache') await page.evaluate(()=>{
+      window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+      window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+    });
+    await scheduleVisibility(page,false);
+    if (scenario === 'revoke') {
+      await expect(page.getByRole('button',{name:'Расписание команды',exact:true})).toHaveCount(0);
+      await expect(dialog).toHaveCount(0);
+      expect(calls.length).toBe(before);
+      expect(workspaceReads).toBe(beforeReads+1);
+      return;
+    }
+    await expect(dialog.getByText('Пришёл в 09:02',{exact:true})).toBeVisible();
+    await expect(selector).toHaveValue('beta');
+    await expect(days.nth(3)).toHaveAttribute('aria-pressed','true');
+    expect(workspaceReads).toBe(beforeReads+1);
+    expect(calls.slice(-2)).toEqual([
+      {restaurant:'beta',week:'current',plan_only:true},
+      {restaurant:'beta',week:'current',attendance_date:'2026-12-24'},
+    ]);
+    await dialog.getByRole('button',{name:'На портал',exact:true}).click();
+    const after = calls.length;
+    await scheduleVisibility(page,true);
+    await scheduleVisibility(page,false);
+    await expect(dialog).toHaveCount(0);
+    expect(calls.length).toBe(after);
+  });
+}
+
+test('mobile personal next week resumes after foreground with a fresh request',async({page})=>{
+  const calls=[];
+  await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.join(frontend,'portal-mobile.html')}));
+  await page.route('**/api/portal/mobile/workspace',r=>r.fulfill({json:{workdesk_role:'employee',position:'Повар',
+    connected_modules:{staff:'/employer',personal_week:'/api/portal/mobile/personal-week'}}}));
+  await page.route('**/api/portal/mobile/personal-week/*',r=>{
+    const which = new URL(r.request().url()).pathname.split('/').pop(); calls.push(which);
+    const first = which==='next'?28:21;
+    return r.fulfill({json:{restaurant:'Тестовый ресторан',today:'2026-12-25',days:Array.from({length:7},(_,i)=>({
+      date:new Date(Date.UTC(2026,11,first+i)).toISOString().slice(0,10),shifts:[[600,1200]]}))}});
+  });
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Моё расписание',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Моё расписание',exact:true});
+  await dialog.getByRole('button',{name:'Следующая',exact:true}).click();
+  await expect(dialog.getByText('Тестовый ресторан · Время московское')).toBeVisible();
+  await scheduleVisibility(page,true);
+  await expect(dialog).toHaveCount(0);
+  await scheduleVisibility(page,false);
+  await expect(dialog.getByRole('button',{name:'Следующая',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(dialog.getByText('Тестовый ресторан · Время московское')).toBeVisible();
+  expect(calls).toEqual(['current','next','next']);
+});
+
+
+for(const [width,medbooks,teamSchedule,role] of [[390,true,true,'territory_manager'],[320,true,true,'territory_manager'],[390,false,true,'territory_manager'],[390,true,false,'territory_manager'],[390,true,true,'owner'],[390,false,false,'territory_manager']]){
+  test(`mobile workdesk tile layout and grants: ${width}/${medbooks}/${teamSchedule}/${role}`,async({page})=>{
     await page.setViewportSize({width,height:844});
-    const fixture=await liveHome(page,'territory_manager',{medbooks,teamSchedule});
+    const fixture=await liveHome(page,role,{medbooks,teamSchedule,tuMobile:true});
     await page.goto('/mobile');
     const grid=page.locator('#sections');
     await expect(grid.getByRole('link',{name:'Заказы',exact:true})).toBeVisible();
@@ -591,6 +1109,10 @@ for(const [width,medbooks,teamSchedule] of [[390,true,true],[320,true,true],[390
       await expect(books).toHaveAttribute('href','/mobile/medbooks');
       await expect(books).toHaveAccessibleDescription('Документы сотрудников');
       await expect(books.locator('.glyph')).toHaveCSS('color','rgb(16, 87, 104)');
+      if(!teamSchedule){
+        const box=await books.boundingBox(), gridBox=await grid.boundingBox();
+        expect(Math.abs(box.width-gridBox.width)).toBeLessThan(1.1);
+      }
     }
     if(teamSchedule){
       await expect(roster).toHaveAccessibleDescription('Смены ресторанов');
@@ -609,10 +1131,10 @@ for(const [width,medbooks,teamSchedule] of [[390,true,true],[320,true,true],[390
       }
       expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width);
       await roster.click();
-      const dialog=page.getByRole('dialog',{name:'Расписание команды'});
+      const dialog=page.getByRole('dialog',{name:'Wokker Расписание'});
       await expect(dialog.getByText('Нет доступных ресторанов.')).toBeVisible();
       expect(fixture.paths.filter(p=>p==='employee/mobile/team-schedule')).toHaveLength(1);
-      await dialog.getByRole('button',{name:'‹ Назад'}).click();
+      await dialog.getByRole('button',{name:'На портал'}).click();
       await expect(dialog).toHaveCount(0);
     }
   });

@@ -1,3 +1,4 @@
+from utils.schedule_directory_hours import format_weekly_hours
 from routes.news_outbox import enabled as news_outbox_enabled, published as enqueue_published_news
 import asyncio
 import time
@@ -426,6 +427,11 @@ async def handle_admin_restaurant_add(request):
     if not key or not name or len(name) > 100:
         return web.json_response({"error": "invalid"}, status=400)
 
+    try:
+        hours = format_weekly_hours(body["work_hours_week"]) if "work_hours_week" in body else body.get("hours", "")
+    except ValueError:
+        return web.json_response({"error": "Проверь часы работы по всем семи дням."}, status=400)
+
     def _sync():
         with get_conn() as conn:
             with conn.cursor() as cur:
@@ -435,7 +441,7 @@ async def handle_admin_restaurant_add(request):
                 cur.execute(
                     "INSERT INTO restaurants (key, name, address, hours, phone, org, lat, lon, force_status, sort) "
                     "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'open', 100)",
-                    (key, name, body.get("address", ""), body.get("hours", ""), body.get("phone", ""),
+                    (key, name, body.get("address", ""), hours, body.get("phone", ""),
                      body.get("org", ""), body.get("lat"), body.get("lon"))
                 )
                 cur.execute(
@@ -477,6 +483,11 @@ async def handle_admin_restaurant_update(request):
     updates = body.get("updates") or {}
     if not isinstance(updates,dict):
         return web.json_response({"error":"Некорректные данные."},status=400)
+    if "work_hours_week" in updates:
+        try:
+            updates["hours"] = format_weekly_hours(updates.pop("work_hours_week"))
+        except ValueError:
+            return web.json_response({"error": "Проверь часы работы по всем семи дням."}, status=400)
     allowed = {"name", "address", "phone", "hours", "org", "lat", "lon"}
     receiving = "receiving_window" in updates
     value = None

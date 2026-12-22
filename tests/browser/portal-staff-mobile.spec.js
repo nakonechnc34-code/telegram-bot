@@ -857,6 +857,27 @@ for (const state of ["guest", "signed-out", "unavailable"]) {
 }
 
 
+test('published historical network plan keeps just the one unconfirmed row in review',async({page})=>{
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  await teamRosterFixture(page,true,null,null,async body=>({
+    ...rosterFixtureFact,date:body.attendance_date,restaurant_key:body.restaurant,mapped_only:true,
+    planned:[0,1,2].map(shift_index=>({shift_index,arrived_minute:541+shift_index})),outside:[],
+  }));
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Wokker Расписание',exact:true});
+  await dialog.getByRole('group',{name:'Дни недели'}).getByRole('button').nth(3).click();
+  const card=dialog.locator('.team-roster-card');
+  await expect(card.getByText('Факт не подтверждён',{exact:true})).toHaveCount(1);
+  const review=card.getByRole('button',{name:'Требуют внимания · 1',exact:true});
+  await expect(review).toBeEnabled(); await review.click();
+  const row=card.locator('li:visible'); await expect(row).toHaveCount(1);
+  await expect(row.getByText('Максим С.',{exact:true})).toBeVisible();
+  await row.locator('summary').click();
+  await expect(row.getByText(/Возможно, сотрудник ещё не сопоставлен/)).toBeVisible();
+  await expect(card.getByText(/не вышел|автозакрытие/i)).toHaveCount(0);
+});
+
 test('historical roster facts follow an explicit past choice and ignore a late response',async({page})=>{
   await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
   let unblock, first=true;

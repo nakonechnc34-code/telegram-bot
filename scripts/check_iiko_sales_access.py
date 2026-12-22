@@ -67,7 +67,8 @@ def _retry_after_seconds(value, now=None):
         return None
     raw = value.strip()
     if raw.isascii() and raw.isdecimal():
-        return int(raw) if len(raw) <= 9 else 999_999_999
+        digits=raw.lstrip('0') or '0'
+        return int(digits) if len(digits)<=9 else 999_999_999
     try:
         until = parsedate_to_datetime(raw)
         if until.tzinfo is None:
@@ -370,7 +371,18 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
         error.reason = reason
         return error
 
+    account_scope=None
     try:
+        if os.getenv('WOKKER_IIKO_ACCOUNT_HOLD_ENABLED')=='1':
+            try:from utils import iiko_account_hold as account
+            except ImportError:raise failure('coordination','недоступна проверка лимита iiko.') from None
+            try:
+                account_scope=account.configured()
+                if account_scope is not None:account.check(account_scope)
+            except account.AccountPaused as pause:
+                raise failure('account_pause','действует общая пауза iiko.',status=429,retry_after=True,retry_after_seconds=pause.seconds) from None
+            except account.CoordinationUnavailable:
+                raise failure('coordination','недоступна проверка лимита iiko.') from None
         with opener.open(request, timeout=timeout) as response:
             if response.headers.get_content_type() != "application/json":
                 raise failure("content_type", "ожидался JSON.")
@@ -399,8 +411,14 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
             429: "превышен лимит запросов; повторите позже",
             503: "метод iiko временно недоступен",
         }.get(status, "проверьте доступность iiko и настройки доступа")
-        retry_after = error.headers.get("Retry-After") if error.headers is not None else None
+        hs=error.headers
+        if hs is None:values=[]
+        elif hasattr(hs,'get_all'):values=hs.get_all('Retry-After') or []
+        elif isinstance(hs,dict):values=[v for k,v in hs.items() if isinstance(k,str) and k.lower()=='retry-after']
+        else:values=[]
+        retry_after=values[0] if len(values)==1 and isinstance(values[0],str) else None
         error.close()
+        if status==429 and account_scope is not None:account.report(account_scope,_retry_after_seconds(retry_after))
         raise failure("http_error", f"HTTP {status}, {tip}.", status=status, retry_after=retry_after is not None,
                       retry_after_seconds=_retry_after_seconds(retry_after)) from None
     except (OSError, http.client.HTTPException) as error:

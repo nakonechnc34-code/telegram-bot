@@ -1,6 +1,6 @@
 """Private, read-only view of published teams for approved scheduling supervisors."""
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from psycopg2.extras import RealDictCursor
 
@@ -37,7 +37,7 @@ def _actor(cur, uid, session_key):
     return cur.fetchone()
 
 
-def private_iiko_viewer(account, session_key):
+def private_iiko_viewer(account, session_key, *, require_superadmin=False):
     """Reuse the active DB session and bind the pilot login to its verified ID."""
     if not candidate(account) or not session_key:
         return False
@@ -48,7 +48,7 @@ def private_iiko_viewer(account, session_key):
             return False
         if actor["is_super_admin"] is True:
             return True
-        if expected != str(actor["user_id"]):
+        if require_superadmin or expected != str(actor["user_id"]):
             return False
         cur.execute("""SELECT user_id FROM users WHERE lower(btrim(login))='nak85'
                        ORDER BY user_id LIMIT 2 FOR SHARE""")
@@ -171,57 +171,108 @@ def _read_week(account, session_key, key, which, *, private_ids=(), fact_date=No
         if not candidate(actor):
             return None
         network = schedule_role(actor) != Role.TERRITORY
-        cur.execute(f"""SELECT r.key,r.name FROM restaurants r
-                        WHERE r.key=%s AND {_ACTIVE} AND (%s OR r.territory_manager_id=%s)
-                        FOR SHARE OF r""",(key,network,actor["user_id"]))
-        restaurant = cur.fetchone()
-        if (restaurant is None or _norm(restaurant["key"]) in ("","office","офис")
-                or _norm(restaurant["name"]) in ("","office","офис")):
+        restaurant = _read_restaurant(cur, key, network, actor["user_id"])
+        if restaurant is None:
             return None
-        employees = {}
-        if private_ids:
-            cur.execute("""SELECT u.user_id,u.full_name,u.position FROM users u
-                           WHERE u.user_id=ANY(%s) AND u.restaurant_key=%s
-                             AND NOT COALESCE(u.is_fired,FALSE)
-                             AND NOT COALESCE(u.office_employee,FALSE)
-                             AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
-                           FOR SHARE OF u""", (list(private_ids), key))
-            employees = {row["user_id"]:row for row in cur.fetchall() if row["full_name"] and
-                         _norm(row["position"]) not in ("", "тайный гость", "специалист по стандартам")}
-        cur.execute("""WITH latest AS (
-                          SELECT DISTINCT ON (work_date) work_date,shifts
-                          FROM schedule_day_publications
-                          WHERE restaurant_key=%s AND work_date BETWEEN %s AND %s
-                          ORDER BY work_date,revision DESC
-                       )
-                       SELECT l.work_date,s.item->'start' AS begin_at,s.item->'end' AS end_at,
-                              worker.full_name,worker.position,worker.role_title,
-                              s.item->'employee_id' AS planned_user_id, worker.user_id AS worker_id,
-                              worker.explicit_assignment,worker.assignment_same_home
-                       FROM latest l LEFT JOIN LATERAL jsonb_array_elements(l.shifts) s(item) ON TRUE
-                       LEFT JOIN LATERAL (
-                         SELECT u.user_id,u.full_name,u.position,p.name AS role_title,
-                                s.item ? 'assignment_home' AS explicit_assignment,
-                                u.restaurant_key=%s AS assignment_same_home
-                         FROM users u JOIN positions p ON s.item->'role_id'=to_jsonb(p.id)
-                         JOIN restaurants home ON home.key=u.restaurant_key
-                         WHERE s.item->'employee_id'=to_jsonb(u.user_id) AND (
-                             (NOT (s.item ? 'assignment_home') AND u.restaurant_key=%s)
-                             OR (%s AND s.item->>'assignment_home'=u.restaurant_key
-                                 AND lower(btrim(COALESCE(home.force_status,'open'))) IN ('','open')
-                                 AND lower(btrim(home.key)) NOT IN ('','office','офис')
-                                 AND lower(btrim(home.name)) NOT IN ('','office','офис')
-                                 AND NOT COALESCE(u.is_super_admin,FALSE))
-                         )
-                           AND NOT COALESCE(u.is_fired,FALSE) AND NOT COALESCE(u.office_employee,FALSE)
-                           AND NOT COALESCE(p.is_archived,FALSE)
-                           AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
-                         FOR SHARE OF u,p,home
-                       ) worker ON TRUE
-                       ORDER BY l.work_date,begin_at,worker.full_name,worker.role_title""",
-                    (key,max(monday,start),monday+timedelta(days=6),key,key,cross_assignments_enabled()))
-        result = _projection(restaurant["name"],monday,today,cur.fetchall(), private_ids=private_ids, fact_date=fact_date, allow_no_plan=allow_no_plan)
+        employees = _read_workers(cur, key, private_ids)
+        rows = _read_published_rows(cur, key, max(monday, start), monday+timedelta(days=6))
+        result = _projection(restaurant["name"],monday,today,rows, private_ids=private_ids, fact_date=fact_date, allow_no_plan=allow_no_plan)
         if not private_ids:
             return result
         payload, indexes = result
         return payload, {uid:(indexes[uid],employee) for uid,employee in employees.items()}
+
+def _read_restaurant(cur, key, network, actor_uid):
+    cur.execute(f"""SELECT r.key,r.name FROM restaurants r
+                    WHERE r.key=%s AND {_ACTIVE} AND (%s OR r.territory_manager_id=%s)
+                    FOR SHARE OF r""",(key, network, actor_uid))
+    restaurant = cur.fetchone()
+    if (restaurant is None or _norm(restaurant["key"]) in ("","office","офис")
+            or _norm(restaurant["name"]) in ("","office","офис")):
+        return None
+    return restaurant
+
+
+def _read_workers(cur, key, private_ids):
+    employees = {}
+    if private_ids:
+        cur.execute("""SELECT u.user_id,u.full_name,u.position FROM users u
+                       WHERE u.user_id=ANY(%s) AND u.restaurant_key=%s
+                         AND NOT COALESCE(u.is_fired,FALSE)
+                         AND NOT COALESCE(u.office_employee,FALSE)
+                         AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+                       FOR SHARE OF u""", (list(private_ids), key))
+        employees = {row["user_id"]:row for row in cur.fetchall() if row["full_name"] and
+                     _norm(row["position"]) not in ("", "тайный гость", "специалист по стандартам")}
+    return employees
+
+
+def _read_published_rows(cur, key, first, last):
+    cur.execute("""WITH latest AS (
+                      SELECT DISTINCT ON (work_date) work_date,shifts
+                      FROM schedule_day_publications
+                      WHERE restaurant_key=%s AND work_date BETWEEN %s AND %s
+                      ORDER BY work_date,revision DESC
+                   )
+                   SELECT l.work_date,s.item->'start' AS begin_at,s.item->'end' AS end_at,
+                          worker.full_name,worker.position,worker.role_title,
+                          s.item->'employee_id' AS planned_user_id, worker.user_id AS worker_id,
+                          worker.explicit_assignment,worker.assignment_same_home
+                   FROM latest l LEFT JOIN LATERAL jsonb_array_elements(l.shifts) s(item) ON TRUE
+                   LEFT JOIN LATERAL (
+                     SELECT u.user_id,u.full_name,u.position,p.name AS role_title,
+                            s.item ? 'assignment_home' AS explicit_assignment,
+                            u.restaurant_key=%s AS assignment_same_home
+                     FROM users u JOIN positions p ON s.item->'role_id'=to_jsonb(p.id)
+                     JOIN restaurants home ON home.key=u.restaurant_key
+                     WHERE s.item->'employee_id'=to_jsonb(u.user_id) AND (
+                         (NOT (s.item ? 'assignment_home') AND u.restaurant_key=%s)
+                         OR (%s AND s.item->>'assignment_home'=u.restaurant_key
+                             AND lower(btrim(COALESCE(home.force_status,'open'))) IN ('','open')
+                             AND lower(btrim(home.key)) NOT IN ('','office','офис')
+                             AND lower(btrim(home.name)) NOT IN ('','office','офис')
+                             AND NOT COALESCE(u.is_super_admin,FALSE))
+                     )
+                       AND NOT COALESCE(u.is_fired,FALSE) AND NOT COALESCE(u.office_employee,FALSE)
+                       AND NOT COALESCE(p.is_archived,FALSE)
+                       AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+                     FOR SHARE OF u,p,home
+                   ) worker ON TRUE
+                   ORDER BY l.work_date,begin_at,worker.full_name,worker.role_title""",
+                (key, first, last, key, key, cross_assignments_enabled()))
+    return cur.fetchall()
+
+
+def _service_now():
+    return datetime.now(timezone.utc)
+
+
+def service_eligible_ids(point):
+    """Today-only service read for a current verified map point. Never an API."""
+    from utils.iiko_roster_network import NetworkPoint, load_network_point
+
+    if (type(point) is not NetworkPoint or not enabled()
+            or os.getenv("WOKKER_IIKO_ROSTER_WARMUP_ENABLED") != "1"):
+        return ()
+    key = point.restaurant_key
+    today = _today()
+    start = publication_start()
+    if (point.date != today or start is None
+            or point != load_network_point(key, _service_now())):
+        return ()
+    private_ids = tuple(uid for uid, _ in point.employees)
+    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        restaurant = _read_restaurant(cur, key, True, 0)
+        if restaurant is None:
+            return ()
+        employees = _read_workers(cur, key, private_ids)
+        if not employees:
+            return ()
+        rows = _read_published_rows(cur, key, max(start, today), today) if start <= today else ()
+        _, indexes = _projection(restaurant["name"], roster_monday(today, "current"), today,
+                                 rows, private_ids=private_ids, allow_no_plan=True)
+        if (today != _today() or not enabled()
+                or os.getenv("WOKKER_IIKO_ROSTER_WARMUP_ENABLED") != "1"
+                or point != load_network_point(key, _service_now())):
+            return ()
+        return tuple(sorted(uid for uid in employees if indexes[uid] is not None))

@@ -701,6 +701,8 @@ app.cleanup_ctx.append(owner_news_test_context())
 app.cleanup_ctx.append(news_db_preflight_context())
 app.cleanup_ctx.append(notification_startup())
 app.cleanup_ctx.append(schedule_notification_startup())
+from routes.schedule_iiko_network import roster_warm_context
+app.cleanup_ctx.append(roster_warm_context)
 app.on_cleanup.append(close_iiko_check_history)
 app.add_routes(sales_routes)
 app.add_routes(telegram_reminder_routes.routes)

@@ -32,6 +32,8 @@ jobs:
         if: failure()
         with:
           name: control-webkit-traces
+          # Only diagnostics; approved visual-review artifacts below are not shortened.
+          retention-days: ${{ !contains(github.event.pull_request.labels.*.name, 'preserve-evidence') && 14 || 0 }}
           path: tests/browser/test-results/
           if-no-files-found: ignore
 

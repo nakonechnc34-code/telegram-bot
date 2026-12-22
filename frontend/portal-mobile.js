@@ -268,12 +268,16 @@ function liveCards(current,user){
 const weekApi = "/api/portal/mobile/personal-week";
 const teamScheduleApi = "/api/portal/employee/mobile/team-schedule";
 let weekDialog, describeWeek, pendingWeek;
-let pageParked = false, restoringWeek = false;
+let pageParked = false, restoringWeek = false, rosterOnlyRevision = null;
 // Preserve selection only; a hidden document must not retain private roster DOM.
 function parkWeek() {
   pendingWeek = describeWeek?.() || pendingWeek;
-  if (restoringWeek) { ++revision; restoringWeek = false; }
-  clearWeek();
+  if (weekDialog || restoringWeek) {
+    // Drop both private surfaces and invalidate old preview callbacks while
+    // parked. Keep only the restaurant/date selection, never an old grant.
+    ++revision; restoringWeek = false;
+    clearWorkspace();
+  }
 }
 function resumeWeek() {
   if (document.hidden || pageParked || restoringWeek || !pendingWeek) return;
@@ -301,6 +305,17 @@ function clearWeek() {
   weekDialog.replaceChildren();
   weekDialog.remove();
   weekDialog = null;
+}
+function returnFromRoster() {
+  const needsHome = rosterOnlyRevision === revision;
+  clearWeek();
+  if (!needsHome) return;
+  // The restored dialog did not mount Home. Re-read grants before showing it:
+  // a role or restaurant may have changed while the roster was open.
+  rosterOnlyRevision = null;
+  pendingWeek = null;
+  status.textContent = "Открываем портал…";
+  void load();
 }
 function weekContent(data, area) {
   const dates = data.days;
@@ -340,7 +355,7 @@ function showWeek(resume) {
   const dialog = weekDialog = document.createElement("dialog");
   dialog.className = "personal-week";
   dialog.setAttribute("aria-label", "Моё расписание");
-  dialog.addEventListener("cancel", e => { e.preventDefault(); clearWeek(); });
+  dialog.addEventListener("cancel", e => { e.preventDefault(); returnFromRoster(); });
   const switcher = weekNode("div", "", "selector");
   const area = weekNode("section", "");
   area.setAttribute("aria-live","polite");
@@ -371,7 +386,7 @@ function showWeek(resume) {
   }
   switcher.append(weekButton("Эта неделя", () => display(0)), weekButton("Следующая", () => display(1)));
   const top = weekNode("header","");
-  top.append(weekButton("‹ Назад", clearWeek), weekNode("h2", "Моё расписание"));
+  top.append(weekButton("‹ Назад", returnFromRoster), weekNode("h2", "Моё расписание"));
   dialog.append(top, switcher, area);
   document.body.append(dialog);
   dialog.showModal();
@@ -640,9 +655,9 @@ function showTeamSchedule(resume, compactEnabled=false) {
   const dialog = weekDialog = document.createElement("dialog");
   dialog.className = "personal-week team-roster";
   dialog.setAttribute("aria-labelledby", "team-roster-title");
-  dialog.addEventListener("cancel", e => { e.preventDefault(); clearWeek(); });
+  dialog.addEventListener("cancel", e => { e.preventDefault(); returnFromRoster(); });
   const top = weekNode("header", "");
-  const back = weekButton("На портал", clearWeek);
+  const back = weekButton("На портал", returnFromRoster);
   back.autofocus = true;
   const title = weekNode("h2", "");
   // Reuse the portal’s own vector, not a font approximation or a second image request.
@@ -851,6 +866,7 @@ function showTeamSchedule(resume, compactEnabled=false) {
   function denied(statusCode) {
     if (statusCode === 401) { ++revision; showLogin("Войди снова."); return true; }
     if ([403, 404].includes(statusCode)) {
+      if (rosterOnlyRevision === revision) { returnFromRoster(); return true; }
       field.hidden = switcher.hidden = strip.hidden = true;
       area.replaceChildren(weekNode("p", "Расписание команды недоступно."));
       return true;
@@ -1081,6 +1097,7 @@ function mountIosNewsPush(grant, parent, live) {
 }
 
 function clearWorkspace() {
+  rosterOnlyRevision = null;
   clearWeek();
   node("ios-news-push").replaceChildren();
   clearTimeout(rollover);
@@ -1245,15 +1262,20 @@ async function load(resuming = false) {
     if (current === revision) {
       const saved = resuming ? pendingWeek : null;
       pendingWeek = null; restoringWeek = false;
-      draw(user, current);
-      // A fresh workspace grant and a fresh scoped response are required.
-      if (saved && !document.hidden && user.workdesk_role !== "secret_guest") {
-        const grants = user.connected_modules;
-        if (saved.kind === "team" && grants?.staff === "/employer" && grants.team_schedule === teamScheduleApi)
-          showTeamSchedule(saved,grants.team_schedule_today===true);
-        if (saved.kind === "personal" && grants?.personal_week === weekApi)
-          showWeek(saved);
-      }
+      // Revalidate workspace AND the roster endpoint. Do not mount or read
+      // unrelated Home previews behind a resumed schedule dialog.
+      const grants = user.connected_modules;
+      const permitted = !!saved && !document.hidden && user.workdesk_role !== "secret_guest";
+      const team = permitted && saved.kind === "team" && grants?.staff === "/employer" && grants.team_schedule === teamScheduleApi;
+      const personal = permitted && saved.kind === "personal" && grants?.personal_week === weekApi;
+      if (team || personal) {
+        clearWorkspace();
+        entry.hidden = true;
+        status.textContent = "";
+        rosterOnlyRevision = current;
+        if (team) showTeamSchedule(saved,grants.team_schedule_today===true);
+        else showWeek(saved);
+      } else draw(user, current);
     }
   } catch {
     if (current === revision) showLogin("Портал временно недоступен. Проверьте подключение.");

@@ -180,6 +180,18 @@ async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=N
         return snapshot
 
 
+def _place_fact(fact, indexes, name, position, event, no_plan):
+    if no_plan:
+        fact["actual_only"].append({"name": name, "position": position, **event})
+    elif len(indexes) > 1:
+        # Keep a day-level fact; do not attach it to any one planned interval.
+        fact.setdefault("split_day", []).append({"shift_indexes": list(indexes), **event})
+    elif indexes:
+        fact["planned"].append({"shift_index": indexes[0], **event})
+    else:
+        fact["outside"].append({"name": name, "position": position, **event})
+
+
 async def annotate_network_week(account, session_key, restaurant_key, point, *,
                                 attendance_date=None, which="current"):
     """Private server data remains private; only claims matching the latest plan leave."""
@@ -269,11 +281,7 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
                 if row.ended_at is not None:
                     end = row.ended_at.astimezone(_MOSCOW)
                     event["closed_minute"] = end.hour*60 + end.minute
-                if indexes and not plan_unavailable:
-                    fact["planned"].append({"shift_index":indexes[0], **event})
-                else:
-                    fact["actual_only" if plan_unavailable else "outside"].append(
-                        {"name":employee["full_name"],"position":employee["position"], **event})
+                _place_fact(fact, indexes, employee["full_name"], employee["position"], event, plan_unavailable)
         day["attendance"] = fact
         _note_coverage(restaurant_key, len(requested), len(authorized), -1, len(hit.facts))
         note_network_diagnostic("fact_ready" if hit.state == "ready" else "fact_empty")
@@ -310,13 +318,7 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
                         event = {"arrived_minute":60 * arrival.arrived_at.hour + arrival.arrived_at.minute}
                         if arrival.closed_at is not None:
                             event["closed_minute"] = 60 * arrival.closed_at.hour + arrival.closed_at.minute
-                        if plan_unavailable:
-                            fact["actual_only"].append({"name":arrival.name,"position":arrival.position,**event})
-                        elif indexes:
-                            fact["planned"].append({"shift_index":indexes[0],**event})
-                        else:
-                            fact["outside"].append({"name":arrival.name,"position":arrival.position,
-                                                    **event})
+                        _place_fact(fact, indexes, arrival.name, arrival.position, event, plan_unavailable)
     ticket = receipt.get("ticket")
     if scope is not None:
         # Even a live fallback in a shared request must not outlive the private gate.
@@ -335,7 +337,7 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
                 return payload
     day["attendance"] = fact
     upstream = -1 if snap is None else len({row["employeeId"] for row in snap.rows})
-    projected = len(fact.get("planned", ())) + len(fact.get("outside", ())) + len(fact.get("actual_only", ()))
+    projected = sum(len(fact.get(key, ())) for key in ("planned", "outside", "actual_only", "split_day"))
     _note_coverage(restaurant_key, len(requested), len(authorized), upstream, projected)
     note_network_diagnostic({"unavailable":"fact_unavailable","empty":"fact_empty",
                              "ready":"fact_ready","waiting":"fact_waiting"}[fact["state"]])

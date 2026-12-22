@@ -80,7 +80,7 @@ test('five workspaces use the mobile shell, not the legacy employee app',async (
 });
 
 
-async function teamRosterFixture(page, allowed = true, attendance = null, longRosterName = null, history = null, today = '2026-12-25', denyPrevious = false, noPlan = []) {
+async function teamRosterFixture(page, allowed = true, attendance = null, longRosterName = null, history = null, today = '2026-12-25', denyPrevious = false, noPlan = [], splitDay = false) {
   const api='/api/portal/employee/mobile/team-schedule';
   const calls=[];
   await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.join(frontend,'portal-mobile.html')}));
@@ -107,6 +107,7 @@ async function teamRosterFixture(page, allowed = true, attendance = null, longRo
         {employee:'Лена Р.',position:'Повар холодного цеха',start:600,end:1200},
         {employee:'Максим С.',position:'Кассир',start:720,end:1320},
       ];
+      if(splitDay && shifts?.length) shifts.push({...shifts[1], start:1100, end:1200});
       if(noPlan.includes(date))shifts=null;
       return {date,shifts,...(currentAttendance&&!body.attendance_date&&!body.plan_only?{attendance:currentAttendance}: {})};
     });
@@ -262,6 +263,31 @@ test('approved mobile ledger preserves a neutral filter when no exception was co
   await expect(dialog.getByRole('button',{name:'Все',exact:true})).toHaveAttribute('aria-pressed','true');
   await expect(dialog.getByText('Факт не подтверждён',{exact:true})).toHaveCount(0);
   expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+});
+
+test('two disjoint shifts show one confirmed daily attendance, not outside or unconfirmed',async({page})=>{
+  const now=Date.parse('2026-12-25T18:01:00Z');
+  await page.addInitScript(ts=>{Date.now=()=>ts;},now);
+  await teamRosterFixture(page,true,{...rosterFixtureFact,mapped_only:true,
+    as_of:'2026-12-25T18:00:00Z',planned:[],outside:[],
+    split_day:[{shift_indexes:[1,4],arrived_minute:541,closed_minute:1190}]},
+    null,null,'2026-12-25',false,[],true);
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const card=page.locator('.team-roster-card');
+  const title=card.getByRole('heading',{name:'Явки за день · несколько смен',exact:true});
+  await expect(title).toBeVisible();
+  await expect(card.getByText('Явка за день приведена ниже',{exact:true})).toHaveCount(2);
+  await expect(card.getByText('Факт не подтверждён',{exact:true})).toHaveCount(3);
+  const daily=card.locator('li').filter({hasText:'Несколько плановых смен'});
+  await expect(daily).toHaveCount(1);
+  await expect(ledgerFactTime(daily,'Приход: 09:01')).toBeVisible();
+  await expect(ledgerFactTime(daily,'Уход: 19:50')).toBeVisible();
+  await card.getByRole('button',{name:'Требуют внимания · 3'}).click();
+  await expect(title).toBeHidden();
+  await expect(daily).toBeHidden();
+  await card.getByRole('button',{name:'Все',exact:true}).click();
+  await expect(title).toBeVisible();
 });
 
 test('mapped attendance filters elapsed unmatched shifts, not future or confirmed shifts',async({page})=>{

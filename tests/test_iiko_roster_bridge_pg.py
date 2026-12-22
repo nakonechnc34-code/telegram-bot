@@ -264,8 +264,8 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
 
 
                 # Different role with the same verified home receives its own fact.
-                # A cross-home worker is shown only in the plan; duplicate plan rows
-                # for a mapped home employee are not requested or attached.
+                # A cross-home worker remains plan-only. Two separate valid same-home
+                # shifts get one daily fact, not a fabricated per-shift attribution.
                 monkeypatch.setenv("WOKKER_SCHEDULE_CROSS_ASSIGNMENTS_ENABLED", "1")
                 with conn, conn.cursor() as cur:
                     cur.execute("INSERT INTO positions (id,name) VALUES (43,'Сменная должность')")
@@ -276,14 +276,17 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                         {"employee_id":6,"role_id":42,"start":510,"end":620},
                         {"employee_id":6,"role_id":42,"start":630,"end":700}]')""")
 
-                assert schedule_roster.service_eligible_ids(alpha_point) == (5,)
+                assert schedule_roster.service_eligible_ids(alpha_point) == (5, 6)
 
                 async def positive_network(*, restaurant_key, authorized_user_ids, clock):
                     net_calls.append((restaurant_key, authorized_user_ids))
                     assert clock() == now
                     return PilotSnapshot(day, restaurant_key, now, (
                         {"id":uid(4),"employeeId":uid(2),"organizationId":uid(1),"attendanceTypeId":uid(3),
-                         "startAt":(now-timedelta(minutes=2)).isoformat(),"endAt":None,"isClosed":False},))
+                         "startAt":(now-timedelta(minutes=2)).isoformat(),"endAt":None,"isClosed":False},
+                        {"id":uid(24),"employeeId":uid(12),"organizationId":uid(1),"attendanceTypeId":uid(3),
+                         "startAt":(now-timedelta(minutes=6)).isoformat(),"endAt":None,"isClosed":False},
+                    ))
 
                 monkeypatch.setattr(schedule_iiko_network, "read_network_attendance", positive_network)
                 for cache in ("_cache", "_point_attempts", "_last_coverage"):
@@ -295,11 +298,27 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 assert alpha["attendance"]["state"] == "ready" and alpha["attendance"]["mapped_only"] is True
                 assert alpha["attendance"]["planned"] == [{"shift_index":0,"arrived_minute":688}]
                 assert alpha["attendance"]["outside"] == []
-                assert net_calls[-1] == ("alpha", (5,))
+                assert alpha["attendance"]["split_day"] == [{"shift_indexes":[2,3],"arrived_minute":684}]
+                assert net_calls[-1] == ("alpha", (5, 6))
                 await api(9)
                 assert [r.getMessage() for r in caplog.records].count(
-                    "iiko_roster_coverage configured=3 eligible=1 upstream_distinct=1 projected=1") == 1
-
+                    "iiko_roster_coverage configured=3 eligible=2 upstream_distinct=2 projected=2") == 1
+                # Shared-cache hits must produce the exact same day-wide fact, not
+                # revert to a guessed first shift or omit the second employee.
+                with monkeypatch.context() as m:
+                    m.setenv("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED", "1")
+                    cached = store.Result("ready", now, (
+                        store.Fact(5, now-timedelta(minutes=2)),
+                        store.Fact(6, now-timedelta(minutes=6)),
+                    ))
+                    touched = []
+                    async def read_split_cache(fn, *args, **kwargs):
+                        touched.append(fn)
+                        return cached
+                    calls_before_cache = len(net_calls)
+                    m.setattr(schedule_iiko_network, "_optional", read_split_cache)
+                    assert (await api(9))["attendance"] == alpha["attendance"]
+                    assert touched == [store.read] and len(net_calls) == calls_before_cache
 
                 # Monday rollover: previous-week plan is still read-only and
                 # does not load facts until an exact past date is requested.

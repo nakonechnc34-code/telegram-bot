@@ -1143,6 +1143,62 @@ async function scheduleVisibility(page, hidden) {
   }, hidden);
 }
 
+// bfcache/visibility restoration must reauthorize the work screen without
+// racing its own request against unrelated, hidden Home previews.
+for (const mode of ['return','workspace-revoked','roster-denied','session-ended']) {
+  test('restored roster never reads behind-the-dialog Home previews: '+mode,async({page})=>{
+    const f=await liveHome(page,'territory_manager',{tuMobile:true,teamSchedule:true});
+    const optional=['employee/workdesk','employee/mobile/news','employee/mobile/team','sales/home-preview',
+      'control/registry','orders/territory_queue'].sort();
+    const optionalReads=()=>f.paths.filter(p=>optional.includes(p)).sort();
+    let restoring=false, rosterReads=0, workspaceReads=0;
+    await page.route('**/api/portal/mobile/workspace',r=>{
+      workspaceReads++;
+      if(restoring && (mode==='workspace-revoked' || mode==='roster-denied' && workspaceReads>2))
+        return r.fulfill({json:{workdesk_role:'secret_guest',connected_modules:{}}});
+      return r.fallback();
+    });
+    await page.route('**/api/portal/employee/mobile/team-schedule',r=>{
+      rosterReads++;
+      if(restoring && ['roster-denied','session-ended'].includes(mode))
+        return r.fulfill({status:mode==='session-ended'?401:403,json:{}});
+      return r.fallback();
+    });
+    await page.goto('/mobile');
+    await expect.poll(optionalReads).toEqual(optional);
+    await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+    const dialog=page.getByRole('dialog',{name:'Wokker Расписание'});
+    await expect(dialog.getByText('Нет доступных ресторанов.')).toBeVisible();
+    await scheduleVisibility(page,true);
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator('#sections > *')).toHaveCount(0);
+    restoring=true;f.paths.length=0;
+    await scheduleVisibility(page,false);
+    if(mode==='return'){
+      await expect(dialog.getByText('Нет доступных ресторанов.')).toBeVisible();
+      expect(workspaceReads).toBe(2);expect(rosterReads).toBe(2);
+      expect(optionalReads()).toEqual([]);
+      await expect(page.locator('#sections > *')).toHaveCount(0);
+      await dialog.getByRole('button',{name:'На портал'}).click();
+      await expect.poll(optionalReads).toEqual(optional);
+      expect(workspaceReads).toBe(3);
+      await expect(page.getByRole('button',{name:'Расписание команды',exact:true})).toBeVisible();
+    }else if(mode==='session-ended'){
+      await expect(page.locator('#entry')).toBeVisible();
+      await expect(page.locator('#status')).toContainText('Войди снова');
+      expect(workspaceReads).toBe(2);expect(rosterReads).toBe(2);
+      expect(optionalReads()).toEqual([]);
+    }else{
+      await expect(page.locator('a[href="/api/control/guest/workspace"]')).toBeVisible();
+      await expect(page.getByRole('button',{name:'Расписание команды',exact:true})).toHaveCount(0);
+      expect(workspaceReads).toBe(mode==='workspace-revoked'?2:3);
+      expect(rosterReads).toBe(mode==='workspace-revoked'?1:2);
+      expect(optionalReads()).toEqual([]);
+    }
+    await expect(dialog).toHaveCount(0);
+  });
+}
+
 for (const scenario of ['restore', 'revoke', 'bfcache']) {
   test('mobile resumes the selected team date after background with fresh authorization: ' + scenario, async ({page}) => {
     await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
@@ -1198,10 +1254,15 @@ for (const scenario of ['restore', 'revoke', 'bfcache']) {
 }
 
 test('mobile personal next week resumes after foreground with a fresh request',async({page})=>{
-  const calls=[];
+  const calls=[],home=[];
+  let workspaces=0;
   await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.join(frontend,'portal-mobile.html')}));
-  await page.route('**/api/portal/mobile/workspace',r=>r.fulfill({json:{workdesk_role:'employee',position:'Повар',
-    connected_modules:{staff:'/employer',personal_week:'/api/portal/mobile/personal-week'}}}));
+  await page.route('**/api/portal/mobile/workspace',r=>{
+    workspaces++;return r.fulfill({json:{workdesk_role:'employee',position:'Повар',
+      connected_modules:{staff:'/employer',personal_week:'/api/portal/mobile/personal-week'}}});
+  });
+  await page.route('**/api/portal/employee/workdesk',r=>{home.push('staff');return r.fulfill({json:{profile:true}})});
+  await page.route('**/api/portal/employee/mobile/news',r=>{home.push('news');return r.fulfill({json:{items:[]}})});
   await page.route('**/api/portal/mobile/personal-week/*',r=>{
     const which = new URL(r.request().url()).pathname.split('/').pop(); calls.push(which);
     const first = which==='next'?28:21;
@@ -1209,6 +1270,7 @@ test('mobile personal next week resumes after foreground with a fresh request',a
       date:new Date(Date.UTC(2026,11,first+i)).toISOString().slice(0,10),shifts:[[600,1200]]}))}});
   });
   await page.goto('/mobile');
+  await expect.poll(()=>home.length).toBe(2);
   await page.getByRole('button',{name:'Моё расписание',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'Моё расписание',exact:true});
   await dialog.getByRole('button',{name:'Следующая',exact:true}).click();
@@ -1219,6 +1281,10 @@ test('mobile personal next week resumes after foreground with a fresh request',a
   await expect(dialog.getByRole('button',{name:'Следующая',exact:true})).toHaveAttribute('aria-pressed','true');
   await expect(dialog.getByText('Тестовый ресторан · Время московское')).toBeVisible();
   expect(calls).toEqual(['current','next','next']);
+  expect(home).toEqual(['staff','news']);expect(workspaces).toBe(2);
+  await dialog.getByRole('button',{name:'‹ Назад'}).click();
+  await expect.poll(()=>home.length).toBe(4);
+  expect(home).toEqual(['staff','news','staff','news']);expect(workspaces).toBe(3);
 });
 
 

@@ -1351,6 +1351,7 @@ for (const state of ['ready','stale','empty_stale']) test('Snapshot-only: '+stat
     await expect.poll(()=>calls.filter(c=>c.refresh_snapshot)).toHaveLength(1);
     if(state==='stale') {
       await expect(panel.getByText('Последние данные iiko · 11:54')).toBeVisible();
+      await expect(panel.getByText('Обновляем явки. Пока показаны последние сохранённые отметки.')).toBeVisible();
       await expect(ledgerFactTime(panel,'Приход: 09:02')).toBeVisible();
     } else await expect(ledgerFactTime(panel,'Приход: 09:02')).toHaveCount(0);
     await expect(panel.getByText('Факт не подтверждён',{exact:true})).toHaveCount(0);

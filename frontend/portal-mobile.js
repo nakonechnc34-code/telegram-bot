@@ -571,7 +571,9 @@ function teamScheduleDay(data, day, area, attendance) {
   panel.append(meta);
   if (summary.childNodes.length) panel.append(summary);
   const notices = {loading:"Загружаем явки…", waiting:"Ожидаем данные iiko…", unavailable:"Данные о приходе пока недоступны.",
-    stale:"Последние сохранённые отметки. Они могут измениться; актуальные данные пока не подтверждены."};
+    stale:attendance?.refreshing ? "Обновляем явки. Пока показаны последние сохранённые отметки." :
+      attendance?.seconds ? "Ожидаем обновления iiko. Пока показаны последние отметки." :
+      "Последние сохранённые отметки. Актуальные данные пока не подтверждены."};
   if (attendance && Object.hasOwn(notices, attendance.state))
     panel.append(weekNode("p", notices[attendance.state], "team-roster-fact-note"));
   if (attendance?.state === "empty") {
@@ -727,7 +729,7 @@ function showTeamSchedule(resume) {
       if (phase === "cache" && result.attendance_refresh_available === true &&
           (!attendance || attendance.state === "unavailable" || attendance.state === "stale")) {
         selectedRoster.days[index] = day;
-        paintDay(selectedRoster, day, attendance?.state === "stale" ? attendance : {state:"loading"}, Date.now(), live);
+        paintDay(selectedRoster, day, attendance?.state === "stale" ? {...attendance,refreshing:true} : {state:"loading"}, Date.now(), live);
         void loadFact(selectedRoster, day, index, key, week, live, false, 0, "refresh");
         return;
       }

@@ -767,9 +767,13 @@ def test_snapshot_source_counts_survive_exact_generation_and_old_schema(connecti
 
 def test_fifteen_points_retained_observations_without_fresh_coverage_claim(connections):
     a,b=connections
-    # Synthetic time one day ahead of database clock avoids a midnight race.
-    now=(datetime.now(timezone.utc)+timedelta(days=1)).replace(hour=12,minute=0,second=0,microsecond=0)
-    day=now.astimezone(ZoneInfo("Europe/Moscow")).date()
+    # Production writes reject future observations against PostgreSQL clock.
+    # Use the disposable server clock and leave midnight rollover to its own test.
+    _, now=issue(a)
+    local=now.astimezone(ZoneInfo("Europe/Moscow"))
+    if local.hour==0 and local.minute<10:
+        pytest.skip("15-point same-observation-day rotation crosses midnight")
+    day=local.date()
     scopes=[]
     for i in range(15):
         scope=store.Scope(f"point-{i}",day,f"{i:064x}",(5,6))

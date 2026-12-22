@@ -304,7 +304,7 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
                     if plan_unavailable:
                         fact.update(state="ready", mapped_only=True, actual_only=[])
                     else:
-                        fact.update(state="ready", planned=[], outside=[])
+                        fact.update(state="ready", mapped_only=True, planned=[], outside=[])
                     for arrival in arrivals:
                         indexes = people[arrival.user_id][0]
                         event = {"arrived_minute":60 * arrival.arrived_at.hour + arrival.arrived_at.minute}

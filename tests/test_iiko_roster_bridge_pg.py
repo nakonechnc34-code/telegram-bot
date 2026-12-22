@@ -292,6 +292,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 alpha = await api(9)
                 assert [row["position"] for row in alpha["shifts"]] == [
                     "Сменная должность","Сменная должность","Сотрудник","Сотрудник"]
+                assert alpha["attendance"]["state"] == "ready" and alpha["attendance"]["mapped_only"] is True
                 assert alpha["attendance"]["planned"] == [{"shift_index":0,"arrived_minute":688}]
                 assert alpha["attendance"]["outside"] == []
                 assert net_calls[-1] == ("alpha", (5,))
@@ -341,6 +342,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 response = await api(9, week="previous", date_field="2026-12-21", full=True)
                 assert response["history_available"] is True
                 past = response["days"][0]
+                assert past["attendance"]["state"] == "ready" and past["attendance"]["mapped_only"] is True
                 assert past["attendance"]["planned"] == [{"shift_index":0,"arrived_minute":688,"closed_minute":689}]
                 assert past["attendance"]["as_of"].startswith("2026-12-28")
                 assert len(net_calls) == before_history + 1

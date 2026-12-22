@@ -152,8 +152,9 @@ def register_control(app, frontend):
             return _response({"error": "Войди через рабочий портал."}, 401)
         from routes.portal_pilot import primary_enabled
         standards = primary_enabled(request) and standards_reports_allowed(user)
-        scope = (Scope.NETWORK if standards or (primary_enabled(request) and is_mobile_portal_session(request)
-                 and territory_mobile_reports_allowed(user)) else control_scope(user))
+        from routes.portal_control_mobile import executor_kind
+        mobile_kind = (executor_kind(user) if primary_enabled(request) and is_mobile_portal_session(request) else None)
+        scope = (Scope.NETWORK if standards or mobile_kind in ("network","territory") else control_scope(user))
         if scope not in {Scope.TERRITORY, Scope.NETWORK}:
             return _response({"error": "Control недоступен."}, 403)
         if request.content_type != "application/json" or not 0 < (request.content_length or 0) <= 8192:
@@ -163,7 +164,7 @@ def register_control(app, frontend):
             if not isinstance(body, dict):
                 raise ValueError()
             reader = registry if request.match_info["operation"] == "registry" else report
-            if standards and reader is registry:
+            if (standards or mobile_kind == "network") and reader is registry:
                 if body.get("mode", "completed") != "completed":
                     return _response({"error": "Доступны только завершённые проверки."}, 403)
                 body = {**body, "mode": "completed"}

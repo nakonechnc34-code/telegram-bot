@@ -1,5 +1,6 @@
-"""Mobile territorial Control opens once through portal and stays read-only."""
+"""Mobile audits are separately authenticated; shared reports remain redacted."""
 import asyncio
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from routes.control import control_user
 from routes.portal_pilot import register_portal_pilot
 
 
-def test_territorial_mobile_control_no_legacy_grant_and_no_author(monkeypatch):
+def test_territorial_mobile_control_limited_grant_and_no_author(monkeypatch):
     for key, value in {"WOKKER_PORTAL_PILOT": "1", "WOKKER_PORTAL_PRIMARY": "1",
                        "WOKKER_PORTAL_SESSION_SECRET": "8f" * 32}.items():
         monkeypatch.setenv(key, value)
@@ -31,6 +32,9 @@ def test_territorial_mobile_control_no_legacy_grant_and_no_author(monkeypatch):
 
     class Conn:
         async def fetch(self, query, *args):
+            if "SELECT key FROM restaurants WHERE territory_manager_id" in query:
+                assert args == (41,)
+                return [{"key":"own-point"}]
             assert args[0] is None, "Network read must not constrain territory_manager_id"
             assert "guest_id IS NULL" in query
             return [{"id": 17, "report_state": "active", "restaurant_name": "Другая территория",
@@ -70,6 +74,8 @@ def test_territorial_mobile_control_no_legacy_grant_and_no_author(monkeypatch):
             return web.Response(status=200 if await control_user(request) else 403)
 
         app.router.add_post("/api/control/checks/self-start", raw)
+        app.router.add_post("/api/control/checks/assign", raw)
+        app.router.add_post("/api/control/guests", raw)
         async with TestClient(TestServer(app)) as client:
             work = await client.get("/api/portal/mobile/workspace", headers=headers())
             assert work.status == 200
@@ -87,9 +93,19 @@ def test_territorial_mobile_control_no_legacy_grant_and_no_author(monkeypatch):
             body = await opened.text()
             assert opened.status == 200 and 'href="/mobile"' in body
             assert '<section id="login" hidden></section>' in body and 'id="loginForm"' not in body
-            assert 'data-portal-control-readonly' in body and 'control-mobile-v3.css' in body
-            assert 'data-portal-control-completed-only' not in body
-            assert 'control-report-v3.js' not in body and portal_control_mobile.COOKIE not in opened.cookies
+            assert 'data-portal-control-audit-only' in body and 'control-mobile-v3.css' in body
+            assert 'data-portal-control-shared-reports' in body and 'control-report-v3.js' in body
+            assert 'data-portal-control-readonly' not in body
+            nonce = re.search(r'data-portal-control-context="([a-f0-9]{32})"',body)[1]
+            grant = opened.cookies[portal_control_mobile.COOKIE].value
+            linked = {**headers(), "Cookie":headers()["Cookie"]+"; "+portal_control_mobile.COOKIE+"="+grant,
+                      "X-Wokker-Portal":"control-mobile", "X-Wokker-Control-Context":nonce}
+            assert (await client.post("/api/control/checks/self-start",headers=linked,json={})).status == 200
+            assert (await client.post("/api/control/checks/assign",headers=linked,json={})).status == 403
+            assert (await client.post("/api/control/guests",headers=linked,json={})).status == 403
+            accounts["a"]["is_super_admin"] = True
+            assert (await client.post("/api/control/checks/self-start",headers=linked,json={})).status == 403
+            accounts["a"]["is_super_admin"] = False
 
             items = await client.post("/api/portal/control/registry", headers=headers(), json={"mode": "completed"})
             assert items.status == 200 and "Другая территория" == (await items.json())["checks"][0]["restaurant"]
@@ -114,25 +130,24 @@ def test_territorial_mobile_control_no_legacy_grant_and_no_author(monkeypatch):
             opened = await client.get("/mobile/control",
                                       headers=headers("e", ticket=launch.cookies[portal_launch._COOKIE].value))
             specialist_body = await opened.text()
-            assert "data-portal-control-readonly" in specialist_body
-            assert "data-portal-control-completed-only" in specialist_body
-            assert "journal-readonly-3" in specialist_body
-            assert portal_control_mobile.COOKIE not in opened.cookies
+            assert "data-portal-control-audit-only" in specialist_body
+            assert "data-portal-control-shared-reports" in specialist_body
+            assert "audit-execution-1" in specialist_body
+            assert portal_control_mobile.COOKIE in opened.cookies
             assert (await client.post("/api/portal/control/registry", headers=specialist, json={"mode": "pending"})).status == 403
             read = await client.post("/api/portal/control/registry", headers=specialist, json={})
             assert read.status == 200 and "DO NOT EXPOSE" not in await read.text()
             no_write = await client.post("/api/control/checks/self-start", headers={**specialist, "X-Wokker-Portal":"control-mobile", "X-Wokker-Control-Context":"1"*32}, json={})
             assert no_write.status == 403
-            # The actual specialist may retain an independent legacy admin bit.
-            # It must neither change the completed-only launch nor grant execution.
+            # The independent legacy admin bit cannot change the limited grant to owner.
             accounts["e"]["is_admin"] = True
             flagged_launch = await client.post("/api/portal/launch", data={"destination": "/mobile/control"},
                                               headers=specialist, allow_redirects=False)
             assert flagged_launch.headers["Location"] == "/mobile/control"
             flagged = await client.get("/mobile/control",
                 headers=headers("e", ticket=flagged_launch.cookies[portal_launch._COOKIE].value))
-            assert "data-portal-control-completed-only" in await flagged.text()
-            assert portal_control_mobile.COOKIE not in flagged.cookies
+            assert "data-portal-control-audit-only" in await flagged.text()
+            assert portal_control_mobile.COOKIE in flagged.cookies
             assert (await client.post("/api/portal/control/registry", headers=specialist, json={"mode": "pending"})).status == 403
             desk = await client.get("/control/reports", headers=headers("e", mobile=False))
             assert desk.status == 200 and "data-completed-only" in await desk.text()

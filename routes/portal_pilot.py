@@ -240,8 +240,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
                     CONTROL_MOBILE_PORTAL_PATH if mobile and control_mobile_portal_allowed(user) else "/control/mobile"
                 )
         if primary and mobile:
-            from routes.portal_control import standards_reports_allowed, territory_mobile_reports_allowed
-            if territory_mobile_reports_allowed(user) or standards_reports_allowed(user):
+            from routes.portal_control_mobile import executor_kind
+            if executor_kind(user) is not None:
                 connected["control"] = CONTROL_MOBILE_PORTAL_PATH
                 if "control" not in modules:
                     modules.append("control")

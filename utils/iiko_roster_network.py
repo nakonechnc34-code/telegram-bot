@@ -44,6 +44,7 @@ class NetworkPoint:
     app_id: str = field(repr=False)
     client_secret: str = field(repr=False)
     api_key: str = field(repr=False)
+    valid_through: date | None = None
 
 
 @dataclass(frozen=True)
@@ -217,7 +218,7 @@ def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = 
             return reject("credentials_invalid")
         if duplicate and diagnostic is not None:
             diagnostic("map_duplicate_identical")
-        return NetworkPoint(*found, *secrets)
+        return NetworkPoint(*found, *secrets, valid_through=last)
     except (TypeError, ValueError, RecursionError, OverflowError, zlib.error):
         return reject(reason)
 
@@ -296,13 +297,14 @@ async def _read(session, point, clock, read_day, *, reuse=False):
 
 
 async def read_network_attendance(
-    *, restaurant_key, authorized_user_ids, environ=None, attendance_date=None,
+    *, restaurant_key, authorized_user_ids, environ=None, attendance_date=None, expected_point=None,
     clock=lambda: datetime.now(timezone.utc), _session_factory=ClientSession,
 ):
     """Read only for the already authorized/active configured subset of this point."""
     started = clock()
     point = load_network_point(restaurant_key, started, environ, attendance_date=attendance_date)
-    if (point is None or not isinstance(authorized_user_ids, (list, tuple))
+    if (point is None or (expected_point is not None and point != expected_point)
+            or not isinstance(authorized_user_ids, (list, tuple))
             or not 1 <= len(authorized_user_ids) <= _MAX_EMPLOYEES
             or any(type(uid) is not int for uid in authorized_user_ids)):
         return None

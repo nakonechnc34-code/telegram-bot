@@ -37,7 +37,7 @@ def _actor(cur, uid, session_key):
     return cur.fetchone()
 
 
-def private_iiko_viewer(account, session_key):
+def private_iiko_viewer(account, session_key, *, require_superadmin=False):
     """Reuse the active DB session and bind the pilot login to its verified ID."""
     if not candidate(account) or not session_key:
         return False
@@ -48,7 +48,7 @@ def private_iiko_viewer(account, session_key):
             return False
         if actor["is_super_admin"] is True:
             return True
-        if expected != str(actor["user_id"]):
+        if require_superadmin or expected != str(actor["user_id"]):
             return False
         cur.execute("""SELECT user_id FROM users WHERE lower(btrim(login))='nak85'
                        ORDER BY user_id LIMIT 2 FOR SHARE""")

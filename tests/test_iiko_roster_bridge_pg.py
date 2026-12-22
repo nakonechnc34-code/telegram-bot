@@ -349,7 +349,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
 
                 # No published plan: one protected, exact-date read; mapped active
                 # employees only, positive facts separately, no outside claim.
-                async def no_plan_network(*, restaurant_key, authorized_user_ids, clock, attendance_date=None):
+                async def no_plan_network(*, restaurant_key, authorized_user_ids, clock, attendance_date=None, expected_point=None):
                     net_calls.append((restaurant_key, authorized_user_ids))
                     selected = attendance_date or next_monday.date()
                     assert restaurant_key == "alpha" and authorized_user_ids == (5, 6)
@@ -377,6 +377,23 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     assert entry["attendance"]["actual_only"] == [
                         {"name":"Свой человек","position":"Сотрудник","arrived_minute":688}]
                     assert not {"planned", "outside"} & set(entry["attendance"])
+                    with monkeypatch.context() as m:
+                        m.setenv("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED","1")
+                        observed=next_monday
+                        event_time=datetime.combine(date.fromisoformat(selected) if selected else observed.date(), observed.timetz())-timedelta(minutes=2)
+                        cached=store.Result("ready",observed,(store.Fact(5,event_time),))
+                        touched=[]
+                        async def shared_read(fn,*args,**kwargs):
+                            touched.append(fn)
+                            return cached
+                        m.setattr(schedule_iiko_network,"_optional",shared_read)
+                        cached_view=await api(9,week=which,date_field=selected,full=True)
+                        assert cached_view["days"][index]["attendance"]==entry["attendance"]
+                        assert touched==[store.read]
+                        assert len(net_calls)==calls_before_selection+1
+                        touched.clear()
+                        await api(3,full=True)
+                        assert not touched
                 assert len(net_calls) == before_history + 3
                 # A point switch carrying a historical date must skip today's read.
                 for transport_state in ("_cache", "_point_attempts"):
@@ -392,6 +409,56 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 await api(9, 400, plan_only=True, date_field="2026-12-28")
                 assert schedule_iiko_network._last_app_attempt is None
                 assert len(net_calls) == before_history + 3
+
+                from dataclasses import replace
+                from psycopg2 import ProgrammingError
+                async def check_shared(state, *, mode="on", revoked=False, missing=False):
+                    with monkeypatch.context() as m:
+                        if mode=="on": m.setenv("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED","1")
+                        else: m.delenv("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED",raising=False)
+                        m.setattr(schedule_iiko_network,"_cache",{})
+                        m.setattr(schedule_iiko_network,"_point_attempts",{})
+                        m.setattr(schedule_iiko_network,"_last_app_attempt",None)
+                        reads=[]; auth=[]; orig=schedule_roster.private_iiko_viewer
+                        def gate(*a,**kw):
+                            if kw.get("require_superadmin"):
+                                auth.append(1)
+                                if revoked and len(auth)>1: return False
+                            return orig(*a,**kw)
+                        m.setattr(schedule_roster,"private_iiko_viewer",gate)
+                        def dbop(fn,*args,**kw):
+                            reads.append(fn)
+                            if missing: raise ProgrammingError("synthetic missing schema")
+                            if fn is store.read:
+                                if state=="empty": return store.Result("empty",next_monday,())
+                                if state=="stale": return store.Result("stale",next_monday-timedelta(minutes=6),())
+                                return store.UNAVAILABLE
+                            if fn is store.issue_ticket: return None
+                            raise AssertionError("unexpected cache operation")
+                        m.setattr(schedule_iiko_network,"_store_call",dbop)
+                        before_calls=len(net_calls)
+                        response=await api(9,full=True)
+                        fact=response["days"][0].get("attendance")
+                        if revoked:
+                            assert not fact or fact["state"]=="unavailable"
+                        elif state=="empty" and not missing and mode=="on":
+                            assert fact["state"]=="empty" and fact["mapped_only"]
+                        else: assert fact["state"]=="ready" and len(fact["actual_only"])==1
+                        delta=len(net_calls)-before_calls
+                        assert delta==(0 if state=="empty" and mode=="on" and not missing else 1)
+                        assert bool(reads)==(mode=="on")
+                await check_shared("empty")
+                await check_shared("empty",revoked=True)
+                await check_shared("miss",revoked=True)
+                await check_shared("miss")
+                await check_shared("stale")
+                await check_shared("miss",missing=True)
+                await check_shared("miss",mode="off")
+                point=schedule_iiko_network.load_network_point("alpha",next_monday)
+                first_scope=store.scope_from_point(point,(5,6))
+                assert first_scope!=store.scope_from_point(point,(5,))
+                assert first_scope!=store.scope_from_point(replace(point,api_key="different-synthetic-key"),(5,6))
+                assert first_scope!=store.scope_from_point(replace(point,valid_through=point.valid_through+timedelta(days=1)),(5,6))
 
         asyncio.run(run())
     finally:

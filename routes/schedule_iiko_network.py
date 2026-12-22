@@ -1,14 +1,17 @@
 """Optional network-sized display overlay for an already protected mobile roster."""
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timezone, time as daytime, timedelta
+from functools import partial
+import os
 import logging
 import math
 import time
 
 from psycopg2 import Error as DatabaseError
 
-from db import _run
+from db import _run, get_conn
+from utils import iiko_roster_sync_store as store
 from routes import schedule_roster
 from utils.iiko_roster_arrivals import ScopedEmployee, confirmed_arrivals
 from utils.iiko_roster_network import load_network_point, read_network_attendance
@@ -78,11 +81,32 @@ def _active(people):
     return tuple(sorted(uid for uid, (indexes, _) in people.items() if indexes is not None))
 
 
-async def _snapshot(point, authorized_ids, now, attendance_date=None):
+def _shared_on():
+    return os.environ.get("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED") == "1"
+
+
+def _store_call(fn, *args, **kwargs):
+    # Missing optional schema must not abort an authorization transaction.
+    with get_conn() as db, db.cursor() as cur:
+        cur.execute("SET LOCAL statement_timeout = '300ms'")
+        cur.execute("SET LOCAL lock_timeout = '100ms'")
+        return fn(cur, *args, **kwargs)
+
+
+async def _optional(fn, *args, **kwargs):
+    try:
+        return await _run(partial(_store_call, fn, *args, **kwargs))
+    except DatabaseError:
+        return None
+
+
+async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=None, receipt=None):
     global _last_app_attempt, _inflight
     observation_day = now.astimezone(_MOSCOW).date()
     ident = (point.restaurant_key, point.date, observation_day, point.organization_id, point.attendance_types,
              tuple(item for item in point.employees if item[0] in authorized_ids))
+    if scope is not None:
+        ident += (scope.db_key(),)
     attempt_key = (point.restaurant_key, point.date, observation_day)
     cached = _cache.get(ident)
     tick = time.monotonic()
@@ -114,9 +138,12 @@ async def _snapshot(point, authorized_ids, now, attendance_date=None):
         _cache[ident] = (tick + _POINT_SECONDS, None)
         _inflight = ident
         try:
+            if scope is not None and receipt is not None and _shared_on():
+                receipt["ticket"] = await _optional(store.issue_ticket)
             snapshot = await read_network_attendance(restaurant_key=point.restaurant_key,
                                                      authorized_user_ids=authorized_ids, clock=_now,
-                                                     **({"attendance_date":attendance_date} if attendance_date is not None else {}))
+                                                     **({"attendance_date":attendance_date} if attendance_date is not None else {}),
+                                                     **({"expected_point":point} if scope is not None else {}))
         finally:
             _inflight = None
         _cache[ident] = (tick + _POINT_SECONDS, snapshot)
@@ -150,7 +177,28 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
             return before[0]
         if point != config():
             return before[0]
-        snap = await _snapshot(point, authorized, _now(), attendance_date)
+        scope, hit, receipt = None, None, {}
+        async def privileged():
+            try:
+                return await _run(partial(schedule_roster.private_iiko_viewer, account, session_key,
+                                          require_superadmin=True))
+            except DatabaseError:
+                return False
+        if _shared_on() and point.valid_through is not None and await privileged():
+            try:
+                scope = store.scope_from_point(point, authorized)
+            except ValueError:
+                scope = None
+            if scope is not None:
+                candidate = await _optional(store.read, scope, _now())
+                if candidate is not None and candidate.state in ("ready", "empty"):
+                    hit = candidate
+        if hit is not None:
+            snap = None
+        elif scope is not None:
+            snap = await _snapshot(point, authorized, _now(), attendance_date, scope=scope, receipt=receipt)
+        else:
+            snap = await _snapshot(point, authorized, _now(), attendance_date)
         after = await scoped_week()
         if after is None:
             note_network_diagnostic("schedule_scope_changed")
@@ -168,6 +216,38 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
         return payload
     plan_unavailable = day["shifts"] is None
     fact = {"version":1,"date":day["date"],"restaurant_key":restaurant_key,"state":"unavailable"}
+    if hit is not None and authorized == _active(people):
+        if not await privileged():
+            return payload
+        now = _now()
+        if (not _shared_on() or point != config()
+                or not timedelta(0) <= now - hit.observed_at < store.FRESH
+                or now.astimezone(_MOSCOW).date() != hit.observed_at.astimezone(_MOSCOW).date()):
+            return payload
+        fact.update(state=hit.state,
+                    as_of=hit.observed_at.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00","Z"),
+                    mapped_only=True)
+        if hit.state == "ready":
+            if plan_unavailable:
+                fact.update(actual_only=[])
+            else:
+                fact.update(planned=[],outside=[])
+            for row in sorted(hit.facts, key=lambda x:(x.started_at,x.user_id)):
+                indexes, employee = people[row.user_id]
+                local = row.started_at.astimezone(_MOSCOW)
+                event = {"arrived_minute": local.hour*60 + local.minute}
+                if row.ended_at is not None:
+                    end = row.ended_at.astimezone(_MOSCOW)
+                    event["closed_minute"] = end.hour*60 + end.minute
+                if indexes and not plan_unavailable:
+                    fact["planned"].append({"shift_index":indexes[0], **event})
+                else:
+                    fact["actual_only" if plan_unavailable else "outside"].append(
+                        {"name":employee["full_name"],"position":employee["position"], **event})
+        day["attendance"] = fact
+        _note_coverage(restaurant_key, len(requested), len(authorized), -1, len(hit.facts))
+        note_network_diagnostic("fact_ready" if hit.state == "ready" else "fact_empty")
+        return payload
     if isinstance(snap, _Waiting):
         if authorized == _active(people):
             fact.update(state="waiting", retry_after_seconds=snap.retry_after_seconds)
@@ -207,6 +287,22 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
                         else:
                             fact["outside"].append({"name":arrival.name,"position":arrival.position,
                                                     **event})
+    ticket = receipt.get("ticket")
+    if scope is not None:
+        # Even a live fallback in a shared request must not outlive the private gate.
+        if not await privileged() or not _shared_on() or point != config():
+            return payload
+        if (ticket and authorized == _active(people)
+                and fact["state"] in ("ready","empty")):
+            empty = fact["state"] == "empty"
+            facts = () if empty else tuple(store.Fact(a.user_id,a.arrived_at,a.closed_at) for a in arrivals)
+            until = datetime.combine(point.valid_through + timedelta(days=1),daytime.min,tzinfo=_MOSCOW)
+            published = await _optional(store.publish,scope,*ticket,snap.fetched_at,until,facts,
+                                        verified_empty=empty,complete=True)
+            if published:
+                await _optional(store.prune)
+            if not await privileged() or not _shared_on() or point != config():
+                return payload
     day["attendance"] = fact
     upstream = -1 if snap is None else len({row["employeeId"] for row in snap.rows})
     projected = len(fact.get("planned", ())) + len(fact.get("outside", ())) + len(fact.get("actual_only", ()))

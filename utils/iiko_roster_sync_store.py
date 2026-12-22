@@ -55,7 +55,8 @@ def scope_from_point(point, authorized_ids):
     subset=tuple((uid,remote) for uid,remote in point.employees if uid in authorized_ids)
     if tuple(uid for uid,_ in subset)!=authorized_ids:
         raise ValueError('Unknown authorized ID')
-    payload=json.dumps((1,point.restaurant_key,point.date.isoformat(),point.organization_id,
+    payload=json.dumps((2,point.valid_through.isoformat() if point.valid_through else None,
+                        point.restaurant_key,point.date.isoformat(),point.organization_id,
                         point.attendance_types,tuple(point.employees),subset,point.app_id,point.client_secret),
                        ensure_ascii=True,separators=(',',':')).encode('utf-8')
     digest=hmac.new(point.api_key.encode('utf-8'),payload,hashlib.sha256).hexdigest()

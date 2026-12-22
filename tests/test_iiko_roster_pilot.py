@@ -474,3 +474,24 @@ def test_network_history_uses_exact_selected_day_bounds_and_real_freshness():
         _session_factory=out_of_day, attendance_date=selected,
     ))
     assert result is None
+
+
+def test_expected_point_prevents_provider_call_after_config_change():
+    from dataclasses import replace
+    from utils.iiko_roster_network import load_network_point, read_network_attendance
+    env = _network_env()
+    point = load_network_point("alpha", NOW, env)
+    assert point.valid_through is not None
+    blocked = FakeSession()
+    response = asyncio.run(read_network_attendance(
+        restaurant_key="alpha", authorized_user_ids=(41,), environ=env,
+        expected_point=replace(point,api_key="different-synthetic-key"),
+        clock=lambda: NOW, _session_factory=blocked,
+    ))
+    assert response is None and not blocked.calls and not blocked.config
+    session = FakeSession(auth(), page([]))
+    response = asyncio.run(read_network_attendance(
+        restaurant_key="alpha", authorized_user_ids=(41,), environ=env,
+        expected_point=point, clock=lambda: NOW, _session_factory=session,
+    ))
+    assert response.state(NOW) == "empty"

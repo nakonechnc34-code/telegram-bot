@@ -300,9 +300,11 @@ function pairedTurnover(data){
   for(const [index,row] of data.timeline.slice(0,367).entries()){
     if(!row||row.actual!=null&&!finite(row.actual)||row.previous!=null&&!finite(row.previous)) return [];
     actual+=row.actual??0; previous+=row.previous??0;
-    // Do not turn a missing bucket into an observed point. Totals must also reconcile.
-    if(!finite(row.actual)||!finite(row.previous)){unpaired=true;continue;}
+    // Reconcile all source totals, but display only the 09:00–24:00 working window.
     const hour=/^(\d{2}):00$/.exec(row.label);
+    if(hour&&Number(hour[1])<9)continue;
+    // Do not turn a missing working-hour bucket into an observed point.
+    if(!finite(row.actual)||!finite(row.previous)){unpaired=true;continue;}
     const label=hour&&Number(hour[1])<=23 ? String(Number(hour[1])+1).padStart(2,"0")+":00" :
       /^\d{4}-\d{2}-\d{2}$/.test(row.label) ? row.label.slice(8)+"."+row.label.slice(5,7) : "";
     const priorLabel=/^\d{4}-\d{2}-\d{2}$/.test(row.previous_label||"") ? row.previous_label.slice(8)+"."+row.previous_label.slice(5,7) : null;
@@ -319,8 +321,11 @@ function pairedTurnover(data){
 function turnoverPicture(points,index,overview=false){
   const w=330,h=overview?110:172,left=overview?4:57,right=w-9,top=9,bottom=h-22;
   const a=points.flatMap(p=>[p.actual,p.previous]),max=Math.max(0,...a),min=Math.min(0,...a);
-  const scale=Math.max(1,max-min),extent=points.at(-1).index-points[0].index||1;
-  const x=p=>points.length===1?(left+right)/2:left+(right-left)*(p.index-points[0].index)/extent;
+  const hourly=points.every(p=>/^\d{2}:00$/.test(p.label));
+  const start=hourly?8:points[0].index,end=hourly?23:points.at(-1).index;
+  const scale=Math.max(1,max-min),extent=end-start||1;
+  // Hour bucket index denotes the beginning; its point is shown at the closing boundary.
+  const x=p=>!hourly&&points.length===1?(left+right)/2:left+(right-left)*(p.index-start)/extent;
   const y=v=>bottom-(bottom-top)*(v-min)/scale;
   const s=makeSvg("svg",{viewBox:"0 0 "+w+" "+h,"aria-hidden":"true"});
   s.classList.add("turnover-picture");
@@ -340,8 +345,10 @@ function turnoverPicture(points,index,overview=false){
     const p=points[index];
     s.append(makeSvg("line",{x1:x(p),x2:x(p),y1:top,y2:bottom,class:"turnover-grid turnover-cursor"}));
   }
-  for(const k of new Set([0,Math.floor(points.length/2),points.length-1])){
-    const a=points[k],text=makeSvg("text",{x:x(a),y:h-5,"text-anchor":points.length===1?"middle":k===0?"start":k===points.length-1?"end":"middle"});
+  const ticks=hourly?[9,12,15,18,21,24].map(hour=>({index:hour-1,label:String(hour).padStart(2,"0")+":00"})):
+    [...new Set([0,Math.floor(points.length/2),points.length-1])].map(k=>points[k]);
+  for(const [k,a] of ticks.entries()){
+    const text=makeSvg("text",{x:x(a),y:h-5,"text-anchor":ticks.length===1?"middle":k===0?"start":k===ticks.length-1?"end":"middle"});
     text.textContent=a.label;s.append(text);
   }
   if(overview){

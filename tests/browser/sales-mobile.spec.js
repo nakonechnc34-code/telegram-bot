@@ -748,7 +748,7 @@ test.describe('iPhone Sales',()=>{
       live_today:{date:'2026-12-22',loaded_at:'11:36',turnover:35374,channels:[]},
       metrics:{checks:17},previous_metrics:{checks:12},restaurants:[],channels:[],
       timeline:incomplete?[{label:'09:00',actual:null,previous:3000},{label:'10:00',actual:18741,previous:4770}]:
-        [{label:'10:00',actual:18741,previous:7770}],
+        [{label:'00:00',actual:0,previous:0},{label:'08:00',actual:null,previous:0},{label:'10:00',actual:18741,previous:7770}],
     }}));
     await page.goto('/sales/mobile');
     const chart=page.getByRole('button',{name:'Открыть график товарооборота'});
@@ -756,9 +756,15 @@ test.describe('iPhone Sales',()=>{
     await expect(hero.locator('#live-amount')).toContainText(/35\s*374\s*₽/);
     await expect(page.getByRole('button',{name:/К прошлой неделе/})).toContainText(/\+10\s*971\s*₽/);
     await expect(chart.locator('circle')).toHaveCount(2);
+    await expect(chart.locator('svg text')).toHaveText(['09:00','12:00','15:00','18:00','21:00','24:00']);
+    const dotX=Number(await chart.locator('.turnover-dot-actual').getAttribute('cx'));
+    const firstX=Number(await chart.locator('svg text').first().getAttribute('x'));
+    const lastX=Number(await chart.locator('svg text').last().getAttribute('x'));
+    expect((dotX-firstX)/(lastX-firstX)).toBeCloseTo(2/15,5);
     await expect(hero).toContainText('Сравнение до 11:00 МСК · одна часовая точка');
     await chart.click();
     await expect(page.getByRole('dialog').getByRole('heading',{name:'К 11:00 МСК'})).toBeVisible();
+    await expect(page.getByRole('dialog').getByRole('group',{name:'Выбрать час'}).getByRole('button')).toHaveText(['11:00']);
     await expect(page.getByRole('dialog').getByText(/18\s*741\s*₽/)).toBeVisible();
     await page.goBack();
     incomplete=true;await page.reload();await expect(chart).toHaveCount(0);

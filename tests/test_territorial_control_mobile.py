@@ -88,6 +88,7 @@ def test_territorial_mobile_control_no_legacy_grant_and_no_author(monkeypatch):
             assert opened.status == 200 and 'href="/mobile"' in body
             assert '<section id="login" hidden></section>' in body and 'id="loginForm"' not in body
             assert 'data-portal-control-readonly' in body and 'control-mobile-v3.css' in body
+            assert 'data-portal-control-completed-only' not in body
             assert 'control-report-v3.js' not in body and portal_control_mobile.COOKIE not in opened.cookies
 
             items = await client.post("/api/portal/control/registry", headers=headers(), json={"mode": "completed"})
@@ -112,13 +113,27 @@ def test_territorial_mobile_control_no_legacy_grant_and_no_author(monkeypatch):
             assert launch.headers["Location"] == "/mobile/control"
             opened = await client.get("/mobile/control",
                                       headers=headers("e", ticket=launch.cookies[portal_launch._COOKIE].value))
-            assert "data-portal-control-readonly" in await opened.text()
+            specialist_body = await opened.text()
+            assert "data-portal-control-readonly" in specialist_body
+            assert "data-portal-control-completed-only" in specialist_body
+            assert "journal-readonly-3" in specialist_body
             assert portal_control_mobile.COOKIE not in opened.cookies
             assert (await client.post("/api/portal/control/registry", headers=specialist, json={"mode": "pending"})).status == 403
             read = await client.post("/api/portal/control/registry", headers=specialist, json={})
             assert read.status == 200 and "DO NOT EXPOSE" not in await read.text()
             no_write = await client.post("/api/control/checks/self-start", headers={**specialist, "X-Wokker-Portal":"control-mobile", "X-Wokker-Control-Context":"1"*32}, json={})
             assert no_write.status == 403
+            # The actual specialist may retain an independent legacy admin bit.
+            # It must neither change the completed-only launch nor grant execution.
+            accounts["e"]["is_admin"] = True
+            flagged_launch = await client.post("/api/portal/launch", data={"destination": "/mobile/control"},
+                                              headers=specialist, allow_redirects=False)
+            assert flagged_launch.headers["Location"] == "/mobile/control"
+            flagged = await client.get("/mobile/control",
+                headers=headers("e", ticket=flagged_launch.cookies[portal_launch._COOKIE].value))
+            assert "data-portal-control-completed-only" in await flagged.text()
+            assert portal_control_mobile.COOKIE not in flagged.cookies
+            assert (await client.post("/api/portal/control/registry", headers=specialist, json={"mode": "pending"})).status == 403
             desk = await client.get("/control/reports", headers=headers("e", mobile=False))
             assert desk.status == 200 and "data-completed-only" in await desk.text()
             for role in ("b", "c", "d"):

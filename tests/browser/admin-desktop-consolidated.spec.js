@@ -28,7 +28,13 @@ async function launch(page,{superadmin=true} = {}) {
     if (url.endsWith('/admins')) return route.fulfill({json:{admins:[owner,{...admin,permissions:stored}]}});
     if (url.endsWith('/permissions-list')) return route.fulfill({json:{permissions}});
     if (url.endsWith('/set-permissions')) {
-      const change = route.request().postDataJSON();writes.push(change);stored=change.permissions;
+      const change = route.request().postDataJSON();writes.push(change);
+      const canon = value=>JSON.stringify(value,Object.keys(value||{}).sort());
+      if (canon(change.expected_permissions) !== canon(stored)) {
+        return route.fulfill({status:409,json:{error:'permissions_changed'}});
+      }
+      stored={...change.permissions,
+        ...Object.fromEntries(Object.entries(stored).filter(([key])=>['mobile_medbooks_network','mobile_medbooks_network_flagged'].includes(key)))};
       return route.fulfill({json:{ok:true}});
     }
     // This regression exercises the default-disabled reconciliation setup.
@@ -39,7 +45,7 @@ async function launch(page,{superadmin=true} = {}) {
   await page.goto('/admin.html');
   await expect(page.locator('#users-search')).toBeVisible();
   expect(calls.filter(url => forbidden.has(url))).toEqual([]);
-  return {calls,writes,errors};
+  return {calls,writes,errors,replaceStored:value=>{stored={...value};},readStored:()=>({...stored})};
 }
 for (const width of [1440,1280]) {
   test('desktop portal rights preserve legacy grants and review changes at '+width,async ({page},testInfo)=>{
@@ -89,7 +95,7 @@ for (const width of [1440,1280]) {
     await page.getByRole('button',{name:'Проверить изменения'}).click();
     await page.getByRole('button',{name:'Подтвердить',exact:true}).click();
     await expect.poll(()=>writes.length).toBe(1);
-    expect(writes[0]).toEqual({user_id:92,permissions:{control_access:true,sales_access:true,control_receipts_view:true}});
+    expect(writes[0]).toEqual({user_id:92,permissions:{control_access:true,sales_access:true,control_receipts_view:true},expected_permissions:admin.permissions});
     await expect(page.getByRole('button',{name:'Права: '+admin.full_name})).toBeVisible();
     await expect(page.locator('.desktop-admin-list')).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width);
@@ -122,4 +128,36 @@ test('reduced motion preference disables desktop rights animation',async ({page}
   await expect(page.getByRole('dialog')).toHaveCSS('animation-name','none');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button',{name:'Проверить изменения'})).toBeFocused();
+});
+test('stale desktop permissions do not retry or discard independent medbook grants',async ({page})=>{
+  const {writes,replaceStored,readStored,errors}=await launch(page);
+  await page.locator('#nav-admins').click();
+  await page.getByRole('button',{name:'Права: '+admin.full_name}).click();
+  const receipts=page.getByRole('checkbox',{name:'Просматривать и скачивать чеки'});
+  await expect(receipts).not.toBeChecked();
+  const newer={...admin.permissions,control_manage:true,mobile_medbooks_network:true,mobile_medbooks_network_flagged:false};
+  replaceStored(newer);
+  await receipts.press('Space');
+  await page.getByRole('button',{name:'Проверить изменения'}).click();
+  const confirm=page.getByRole('button',{name:'Подтвердить',exact:true});
+  await confirm.click();
+  await expect(page.locator('#desktop-rights-error')).toContainText('Права уже изменили');
+  await expect(confirm).toBeDisabled();
+  expect(writes).toHaveLength(1);
+  expect(writes[0].expected_permissions).toEqual(admin.permissions);
+  expect(readStored()).toEqual(newer);
+  await page.getByRole('button',{name:'Назад',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Проверить изменения'})).toBeDisabled();
+  await page.getByRole('button',{name:'Отменить изменения'}).click();
+  await page.locator('.desktop-rights-back').click();
+  await page.getByRole('button',{name:'Права: '+admin.full_name}).click();
+  await expect(page.getByRole('checkbox',{name:'Управлять проверками'})).toBeChecked();
+  await page.getByRole('checkbox',{name:'Просматривать и скачивать чеки'}).press('Space');
+  await page.getByRole('button',{name:'Проверить изменения'}).click();
+  await page.getByRole('button',{name:'Подтвердить',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Права: '+admin.full_name})).toBeVisible();
+  expect(writes).toHaveLength(2);
+  expect(writes[1].expected_permissions).toEqual(newer);
+  expect(readStored()).toEqual({...newer,control_receipts_view:true});
+  expect(errors).toEqual([]);
 });

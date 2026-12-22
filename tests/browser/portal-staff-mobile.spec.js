@@ -1453,13 +1453,14 @@ for (const state of ['ready','stale','empty_stale','wrong_scope','new_plan','tec
   } finally {releaseRefresh();}
 });
 
-for (const mode of ["fresh","no_plan","miss","denied","race","date_race"]) test("One trip roster today: "+mode,async({page})=>{
+for (const mode of ["fresh","no_plan","miss","denied","race","date_race","history_today_switch","history_today_resume"]) test("One trip roster today: "+mode,async({page})=>{
   const api="/api/portal/employee/mobile/team-schedule", today="2026-12-25";
   await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
   const pts=[{key:"a",name:"Точка А"},{key:"b",name:"Точка Б"}], calls=[];
+  if (mode==="history_today_resume") await page.clock.setFixedTime(new Date(rosterFixtureNow));
   const gate={}; gate.wait=new Promise(resolve=>gate.release=resolve);
   function day(key,date,withFact=true) {
-    const arrived=mode==="date_race" && date!==today ? 607 : 542;
+    const arrived=["date_race","history_today_switch","history_today_resume"].includes(mode) && date!==today ? 607 : 542;
     const name=key==="a"?"Запись А":"Запись Б";
     const emptyPlan=mode==="no_plan" && date===today;
     return {date,shifts:emptyPlan?null:[{employee:name,position:"Повар",start:540,end:1080}],
@@ -1509,6 +1510,32 @@ for (const mode of ["fresh","no_plan","miss","denied","race","date_race"]) test(
     }
     await expect(ledgerFactTime(d,"Приход: 09:02")).toBeVisible();
     expect(calls).toEqual([{open_today:true}]);
+    if(mode==="history_today_switch" || mode==="history_today_resume"){
+      const days=d.getByRole("group",{name:"Дни недели"}).getByRole("button");
+      await days.nth(3).click();
+      await expect.poll(()=>calls.filter(q=>q.attendance_date)).toHaveLength(1);
+      await expect(days.nth(3)).toHaveAttribute("aria-pressed","true");
+      await expect(ledgerFactTime(d,"Приход: 10:07")).toBeVisible();
+      await days.nth(4).click();
+      await expect.poll(()=>calls.filter(q=>q.restaurant==="a" && q.snapshot_day_only)).toHaveLength(1);
+      await expect(ledgerFactTime(d,"Приход: 09:02")).toBeVisible();
+      if(mode==="history_today_resume"){
+        const before=calls.length;
+        await scheduleVisibility(page,true);
+        await expect(d).toHaveCount(0);
+        await scheduleVisibility(page,false);
+        await expect(ledgerFactTime(d,"Приход: 09:02")).toBeVisible();
+        await expect(days.nth(4)).toHaveAttribute("aria-pressed","true");
+        await expect(sel).toHaveValue("a");
+        expect(calls.slice(before)).toEqual([{open_today:true,restaurant:"a"}]);
+        return;
+      }
+      await sel.selectOption("b");
+      await expect(d.getByText("Запись Б",{exact:true})).toBeVisible();
+      await expect(days.nth(4)).toHaveAttribute("aria-pressed","true");
+      expect(calls.filter(q=>q.restaurant==="b")).toEqual([switchB]);
+      return;
+    }
     await sel.selectOption("b");
     if(mode==="denied"){
       await expect(d.getByText("Расписание команды недоступно.")).toBeVisible();

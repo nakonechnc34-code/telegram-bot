@@ -784,6 +784,8 @@ function showTeamSchedule(resume, compactEnabled=false) {
     const selectedRoster = roster, week = selectedWeek, selection = ++attendanceSelection;
     const live = () => dialog === weekDialog && !document.hidden && roster === selectedRoster &&
       selectedWeek === week && selector.value === key && selectedDay === index && selection === attendanceSelection;
+    // Clear the previous history selection before compact today can return early.
+    if (explicit) explicitAttendanceDate = null;
     if (day.unloaded) {
       // Only calendar labels exist for these days. Never turn "not read" into
       // "unpublished", an empty shift, or an attendance read for an adjacent day.
@@ -815,7 +817,6 @@ function showTeamSchedule(resume, compactEnabled=false) {
     // Re-entering a day never replays retained positives without a new private read.
     showFact(selectedRoster, day, index, key, week, live, initialFact?.state === "stale" ? {state:"loading"} : initialFact, false);
     if (focus) strip.children[index].focus();
-    if (explicit) explicitAttendanceDate = null;
     if (explicit && historyRestaurant === key && week !== "next" && /^\d{4}-\d{2}-\d{2}$/.test(day.date) &&
         /^\d{4}-\d{2}-\d{2}$/.test(roster.today) && day.date < roster.today && rosterDayFromIso(roster.today) - rosterDayFromIso(day.date) <= 7 * 86400000 &&
         (day.shifts === null || Array.isArray(day.shifts))) {

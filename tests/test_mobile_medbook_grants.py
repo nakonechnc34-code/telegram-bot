@@ -188,3 +188,60 @@ def test_diagnostics_counts_strict_legacy_values_and_does_not_mutate(grant_db):
     with grant_db() as db, db.cursor() as cur:
         cur.execute("SELECT count(*) FROM mobile_medbook_grant_audit")
         assert cur.fetchone()[0] == 0
+
+
+def test_flagged_specialist_has_separate_migrated_grant(grant_db, monkeypatch):
+    feature = "WOKKER_MOBILE_MEDBOOKS_FLAGGED_SPECIALIST_ENABLED"
+    monkeypatch.delenv(feature, raising=False)
+    with grant_db() as db, db.cursor() as cur:
+        cur.execute("UPDATE users SET is_admin=TRUE WHERE user_id=4")
+        cur.execute("""UPDATE users SET permissions=permissions
+                       || '{"mobile_medbooks_network":true,"admin_access":"true"}'::jsonb
+                       WHERE user_id=4""")
+    assert grants._apply(1,4)[0] == 404
+    monkeypatch.setenv(feature,"1")
+    with grant_db() as db, db.cursor() as cur:
+        cur.execute("""UPDATE users SET permissions=permissions || '{"mobile_medbooks_network_flagged":true}'::jsonb
+                       WHERE user_id=4""")
+    assert grants._apply(1,4)[0] == 404
+    assert mobile_medbooks.execute(4,"list",{})[0] == 403
+    with grant_db() as db, db.cursor() as cur:
+        cur.execute("UPDATE users SET permissions=permissions-'mobile_medbooks_network_flagged' WHERE user_id=4")
+    migration = (Path(__file__).parents[1]/"database/066_mobile_medbook_flagged_specialist.sql").read_text()
+    with grant_db() as db, db.cursor() as cur:
+        cur.execute(migration)
+        cur.execute(migration)
+    status, state = grants._apply(1,4)
+    assert status == 200 and state["admin_flagged"] and not state["enabled"]
+    assert mobile_medbooks.execute(4,"get",{"id":5})[0] == 403
+    assert grants._apply(1,4,True,True,int(state["revision"]))[1]["enabled"] is True
+    monkeypatch.setattr(mobile_medbooks,"_read_medbook_refs",lambda cur: ([{"id":10,"name":"Демо осмотр","validity_months":12}],[],[]))
+    with grant_db() as db, db.cursor() as cur:
+        cur.execute((Path(__file__).parents[1]/"database/063_mobile_medbooks_audit.sql").read_text())
+        cur.execute("CREATE TABLE medbook_doctors (id integer PRIMARY KEY); INSERT INTO medbook_doctors VALUES (10)")
+        cur.execute("ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS force_status text")
+    assert mobile_medbooks.execute(4,"get",{"id":5})[1]["editable"] is True
+    assert mobile_medbooks.execute(4,"date",{"id":5,"section":"doctors","reference":10,"date":"2026-06-07","expected":None})[0] == 200
+    with grant_db() as db, db.cursor() as cur:
+        cur.execute("SELECT actor_user_id,target_user_id FROM mobile_medbook_audit")
+        assert cur.fetchall() == [(4,5)]
+    with grant_db() as db, db.cursor() as cur:
+        cur.execute("""UPDATE users SET permissions=permissions || '{"admin_access":1}'::jsonb
+                       WHERE user_id=4""")
+    assert grants._apply(1,4)[1]["enabled"] is True
+    with grant_db() as db, db.cursor() as cur:
+        cur.execute("""UPDATE users SET permissions=permissions || '{"admin_access":true}'::jsonb
+                       WHERE user_id=4""")
+    assert grants._apply(1,4)[0] == 404
+    assert mobile_medbooks.execute(4,"date",{"id":5,"section":"doctors","reference":10,
+                                           "date":"2026-06-07","expected":None})[0] == 403
+    with grant_db() as db, db.cursor() as cur:
+        cur.execute("UPDATE users SET permissions=permissions-'admin_access' WHERE user_id=4")
+        cur.execute("SELECT permissions FROM users WHERE user_id=4")
+        after = cur.fetchone()[0]
+        assert after["mobile_medbooks_network"] is True and "mobile_medbooks_network_flagged" not in after
+        assert after["control_access"] is True and after["other"] == {"keep":"value"}
+        cur.execute("SELECT actor_user_id,target_user_id,action FROM mobile_medbook_grant_audit ORDER BY id")
+        assert cur.fetchall() == [(1,4,"granted"),(None,4,"employee_changed")]
+    assert grants._apply(1,4)[1]["enabled"] is False
+    assert mobile_medbooks.execute(4,"list",{})[0] == 403

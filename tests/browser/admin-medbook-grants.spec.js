@@ -10,10 +10,11 @@ const staff = {user_id:18, login:'syn18', full_name:'Тестовый сотру
 const shell = readFileSync(join(__dirname,'../../frontend/admin.html'),'utf8')
   .replace('<head>','<head><meta name="wokker-portal" content="admin">');
 
-async function desktopOwner(page,{owner=true,gate=true}={}) {
+async function desktopOwner(page,{owner=true,gate=true,flagged=false}={}) {
+  const target = {...specialist, is_admin:flagged};
   const calls = [];
   const updateCalls = [];
-  const server = {enabled:false,revision:'0'};
+  const server = {enabled:false,revision:'0',...(flagged ? {admin_flagged:true} : {})};
   await page.route('**/admin.html',r=>r.fulfill({contentType:'text/html', body:shell}));
   await page.route('**/api/admin/**',async r=>{
     const route=new URL(r.request().url()).pathname;
@@ -21,8 +22,8 @@ async function desktopOwner(page,{owner=true,gate=true}={}) {
     if (route==='/api/admin/me') return r.fulfill({json:{profile:{full_name:'Тест',
       login:'own00',is_super_admin:owner,is_admin:true,position:owner?'Владелец':'HR',
       permissions:{users_edit:true}}}});
-    if (route==='/api/admin/users') return r.fulfill({json:{users:[specialist,staff]}});
-    if (route==='/api/admin/user/get') return r.fulfill({json:{user:body.user_id===17?specialist:staff}});
+    if (route==='/api/admin/users') return r.fulfill({json:{users:[target,staff]}});
+    if (route==='/api/admin/user/get') return r.fulfill({json:{user:body.user_id===17?target:staff}});
     if (route==='/api/admin/positions') return r.fulfill({json:{positions:[{id:1,name:specialist.position},{id:2,name:staff.position}]}});
     if (route==='/api/admin/restaurants') return r.fulfill({json:{restaurants:[{key:'demo',name:'Тестовый ресторан'}]}});
     if (route==='/api/admin/user/update') {updateCalls.push(body);return r.fulfill({json:{ok:true}});}
@@ -100,4 +101,17 @@ test('desktop owner opens aggregate without sending employee identifiers',async 
   await expect(page.locator('#modal-body')).toContainText('Записей с ключом: 2');
   await expect(page.locator('#modal-body')).toContainText('Активных прав: 1');
   expect(calls).toEqual([{route:'/api/admin/mobile-medbook-grant/diagnostics',body:{}}]);
+});
+
+test('already flagged specialist uses separate grant without changing employee role',async ({page})=>{
+  const {calls,updateCalls,edit}=await desktopOwner(page,{flagged:true});
+  await edit();
+  await expect(page.locator('#ed-isadmin')).toBeChecked();
+  const panel=page.locator('#ed-mobile-medbook-grant');
+  await expect(panel).toBeVisible();
+  await panel.getByRole('button',{name:'Выдать доступ',exact:true}).click();
+  await expect(panel).toContainText('доступ выдан');
+  await expect(page.locator('#ed-isadmin')).toBeChecked();
+  expect(calls.at(-1).body).toEqual({user_id:17,enabled:true,revision:'0'});
+  expect(updateCalls).toEqual([]);
 });

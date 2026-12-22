@@ -14,11 +14,13 @@ from routes.medbooks import (
 )
 
 from routes.portal_access import role_for
+from utils.auth_helpers import admin_panel_allowed
 from utils.portal_policy import Role
 
 _HEADERS = {"Cache-Control": "no-store, private", "Referrer-Policy": "no-referrer"}
 _SPECIALIST = "специалист по стандартам"
 _PERMISSION = "mobile_medbooks_network"
+_FLAGGED_PERMISSION = "mobile_medbooks_network_flagged"
 _SECTIONS = ("doctors", "tests", "vaccines")
 _REFERENCE = {section: "medbook_" + section for section in _SECTIONS}
 _PAGE = 30
@@ -33,6 +35,15 @@ def feature_on():
     return os.getenv("WOKKER_MOBILE_MEDBOOKS_ENABLED") == "1"
 
 
+def flagged_specialist_enabled():
+    return os.getenv("WOKKER_MOBILE_MEDBOOKS_FLAGGED_SPECIALIST_ENABLED") == "1"
+
+
+def flagged_policy_ready(cur):
+    cur.execute("SELECT to_regprocedure(format('%I.wokker_medbook_flagged_policy_v1()', current_schema())) IS NOT NULL AS ready")
+    return cur.fetchone()["ready"] is True
+
+
 def capability(user):
     """The specialist grant is independent of every existing platform right."""
     if not feature_on() or not user or not user.get("login") or user.get("is_fired"):
@@ -44,7 +55,12 @@ def capability(user):
         return "network_read"
     perms = user.get("permissions")
     if position == _SPECIALIST:
-        return "network_edit" if (isinstance(perms, dict) and perms.get(_PERMISSION) is True) else None
+        key = _PERMISSION
+        if user.get("is_admin") and flagged_specialist_enabled():
+            if admin_panel_allowed(user):
+                return None
+            key = _FLAGGED_PERMISSION
+        return "network_edit" if (isinstance(perms, dict) and perms.get(key) is True) else None
     role = role_for(position)
     if role == Role.TERRITORY:
         return "territory_read"
@@ -119,8 +135,12 @@ def execute(actor, op, body):
                         ([actor, ident],))
         cur.execute("""SELECT login,position,is_fired,is_admin,is_super_admin,permissions
                       FROM users WHERE user_id=%s FOR SHARE""", (actor,))
-        access = capability(cur.fetchone())
+        current_actor = cur.fetchone()
+        access = capability(current_actor)
         if not access or (op == "date" and access != "network_edit"):
+            return 403, {"error": "forbidden"}
+        if (access == "network_edit" and current_actor.get("is_admin")
+                and flagged_specialist_enabled() and not flagged_policy_ready(cur)):
             return 403, {"error": "forbidden"}
         if op == "date":
             # The interpolated table is strictly from the internal allowlist.

@@ -282,6 +282,23 @@ def _unique_roster_object(pairs):
     return result
 
 
+async def native_attendance_day(request):
+    from routes.native_roster_day_adapter import enabled, read_native_selected_day
+    if not enabled(request):
+        return _json({"error":"native_unavailable"},404)
+    if (request.content_type != "application/json"
+            or request.headers.getall("Content-Encoding", []) not in ([], ["identity"])
+            or not 0 < (request.content_length or 0) <= 1024):
+        return _json({"error":"invalid_request"},400)
+    try:
+        body=json.loads((await request.read()).decode("utf-8"), object_pairs_hook=_unique_roster_object)
+    except (ValueError,RecursionError):
+        return _json({"error":"invalid_request"},400)
+    status, data = await read_native_selected_day(request,body)
+    return _json(data if status==200 else {"error":{400:"invalid_request",401:"unauthorized",
+                 403:"forbidden",404:"native_unavailable",503:"attendance_unavailable"}.get(status,"attendance_unavailable")},status)
+
+
 async def team_schedule(request):
     secret = _secret(request)
     if secret is None or not schedule_roster.native_enabled():
@@ -313,7 +330,11 @@ async def team_schedule(request):
             rows = await _run(partial(schedule_roster.restaurants, native=True), account, key)
             if rows is None:
                 return _json({"error": "forbidden"}, 403)
-            return _json({"restaurants": rows})
+            from routes.native_roster_day_adapter import advertised
+            result = {"restaurants": rows}
+            if await advertised(request, account, key):
+                result["explicit_iiko_day"] = True
+            return _json(result)
         if (set(body) != {"restaurant", "week"} or type(body["restaurant"]) is not str
                 or not 1 <= len(body["restaurant"]) <= 200
                 or any(ord(char) < 32 or ord(char) == 127 or 0xd800 <= ord(char) <= 0xdfff
@@ -473,6 +494,7 @@ def register_wokker_native(app):
     app.router.add_get(PREFIX+"/workspace", workspace, allow_head=False)
     app.router.add_get(PREFIX+"/team", team, allow_head=False)
     app.router.add_post(PREFIX+"/team-schedule", team_schedule)
+    app.router.add_post(PREFIX+"/team-attendance-day", native_attendance_day)
     app.router.add_get(PREFIX+"/personal-week/{week:current|next}", personal_week, allow_head=False)
     app.router.add_get(PREFIX+"/home/restaurants", _home_read("directory", read_directory), allow_head=False)
     app.router.add_get(PREFIX+"/home/news", _home_read("news", read_news), allow_head=False)

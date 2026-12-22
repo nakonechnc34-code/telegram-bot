@@ -1322,7 +1322,7 @@ public final class MainActivity extends Activity {
         vitrine.bind(null,false);
         // Force recreation of the home container on returning from this separate content view.
         homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
-        teamScheduleScreen=new TeamScheduleScreen(this,this::leaveTeamSchedule,this::loadTeamSchedule);
+        teamScheduleScreen=new TeamScheduleScreen(this,this::leaveTeamSchedule,this::loadTeamSchedule,this::loadTeamFacts);
         teamScheduleScreen.open();
     }
     private void loadTeamSchedule(String restaurant,String week,int screenRevision){
@@ -1342,6 +1342,21 @@ public final class MainActivity extends Activity {
             if(http==401){clear("Сессия истекла. Войдите снова.");return;}
             if(http==403||http==404){leaveTeamSchedule();return;}
             screen.failed();
+        });
+    }
+    private void loadTeamFacts(String restaurant,String week,String day,int requestId){
+        TeamScheduleScreen screen=teamScheduleScreen;
+        String credential=token;
+        run(()->read(NativeHttp.Route.TEAM_ATTENDANCE_DAY,credential,new JSONObject()
+                .put("restaurant",restaurant).put("week",week).put("attendance_date",day)),data->{
+            if(teamScheduleScreen!=screen||!screen.acceptsFact(requestId)||!Objects.equals(credential,token)
+                    ||!teamSchedulePermit||!active())return;
+            screen.factResult(restaurant,day,data);
+        },error->{
+            if(teamScheduleScreen!=screen||!screen.acceptsFact(requestId)||!Objects.equals(credential,token))return;
+            int status=code(error);
+            if(status==401){clear("Сессия истекла. Войдите снова.");return;}
+            screen.factFailed(status);
         });
     }
     private void openTeam(){

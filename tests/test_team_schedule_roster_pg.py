@@ -100,13 +100,13 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                         assert res.headers["Cache-Control"] == "no-store"
                         return await res.json()
 
-                async def android(uid, payload, expected, *, host=portal_session.PORTAL_HOST, cookie=False):
+                async def android(uid, payload, expected, *, host=portal_session.PORTAL_HOST, cookie=False, path="/team-schedule"):
                     headers = {"Host": host}
                     if uid and not cookie:
                         headers["Authorization"] = "Bearer " + tokens[uid]
                     if uid and cookie:
                         headers["Cookie"] = f"{portal_session.PORTAL_COOKIE_NAME}={cookies[uid]}"
-                    async with client.post(wokker_native.PREFIX + "/team-schedule", json=payload, headers=headers) as res:
+                    async with client.post(wokker_native.PREFIX + path, json=payload, headers=headers) as res:
                         assert res.status == expected, await res.text()
                         assert res.headers["Cache-Control"] == "no-store"
                         return await res.json()
@@ -132,6 +132,51 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                 with conn, conn.cursor() as cur:
                     cur.execute("SELECT last_used_at FROM web_sessions WHERE token=%s", (native_keys[1],))
                     assert cur.fetchone()[0] == native_seen_at
+                fact_path="/team-attendance-day"
+                query={"restaurant":"alpha","week":"current","attendance_date":"2026-12-21"}
+                await android(4,query,404,path=fact_path)
+                with monkeypatch.context() as pilot:
+                    pilot.setenv("WOKKER_NATIVE_ANDROID_IIKO_FACTS_ENABLED","1")
+                    pilot.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED","1")
+                    pilot.setenv("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED","1")
+                    from routes import schedule_iiko_network
+                    # No map is deliberately different from a verified zero. Never call upstream.
+                    pilot.setattr(schedule_iiko_network,"load_network_point",lambda *a,**kw:None)
+                    await android(4,query,401,path=fact_path,cookie=True)
+                    for uid in (1,3,4,5,6,7):
+                        await android(uid,query,403,path=fact_path)
+                    assert "explicit_iiko_day" not in await android(1,{},200)
+                    with conn,conn.cursor() as cur:
+                        cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=4")
+                    try:
+                        assert (await android(4,{},200))["explicit_iiko_day"] is True
+                        day=await android(4,query,200,path=fact_path)
+                        assert day["attendance"]=={"state":"unavailable"} and day["shifts"][0]["employee"]=="Сотрудник"
+                        await android(4,dict(query,attendance_date="2026-12-22"),400,path=fact_path)
+                        await android(4,dict(query,restaurant="closed"),403,path=fact_path)
+                        await android(4,dict(query,week="next"),400,path=fact_path)
+                        await android(4,dict(query,login="adm01"),400,path=fact_path)
+                        # Exercise the actual bearer route/projection against synthetic positive cache output.
+                        from types import SimpleNamespace
+                        point=SimpleNamespace(valid_through=date(2026,12,27))
+                        pilot.setattr(schedule_iiko_network,"load_network_point",lambda *a,**kw:point)
+                        async def confirmed(actor,key,restaurant,selected,*,attendance_date,which,snapshot_only):
+                            assert snapshot_only and actor["user_id"]==4 and restaurant=="alpha"
+                            current=await db._run(schedule_roster.week,actor,key,restaurant,which)
+                            current["days"][0]["attendance"]={"version":1,"date":attendance_date.isoformat(),
+                                "restaurant_key":restaurant,"state":"ready","mapped_only":True,
+                                "private_marker":"never-project","as_of":schedule_iiko_network._now().isoformat(),
+                                "planned":[{"shift_index":0,"arrived_minute":610}]}
+                            return current
+                        pilot.setattr(schedule_iiko_network,"annotate_network_week",confirmed)
+                        scoped=await android(4,query,200,path=fact_path)
+                        assert scoped["attendance"]=={"state":"ready","mapped_only":True,
+                            "events":[{"kind":"planned","shift_indexes":[0],"arrived_minute":610}]}
+                        assert "private_marker" not in repr(scoped)
+                    finally:
+                        with conn,conn.cursor() as cur:
+                            cur.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=4")
+                    await android(4,query,403,path=fact_path)
                 assert (await api(1, {}, 200))["restaurants"] == [{"key": "alpha", "name": "Альфа"}]
                 assert (await api(2, {}, 200))["restaurants"] == [{"key": "beta", "name": "Бета"}]
                 for uid in (3, 4):

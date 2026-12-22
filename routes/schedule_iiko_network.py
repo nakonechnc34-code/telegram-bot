@@ -193,7 +193,7 @@ def _place_fact(fact, indexes, name, position, event, no_plan):
 
 
 async def annotate_network_week(account, session_key, restaurant_key, point, *,
-                                attendance_date=None, which="current"):
+                                attendance_date=None, which="current", snapshot_only=False):
     """Private server data remains private; only claims matching the latest plan leave."""
     requested = tuple(uid for uid, _ in point.employees)
     def config():
@@ -237,6 +237,10 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
                     hit = candidate
         if hit is not None:
             snap = None
+        elif snapshot_only:
+            # Android preview must not duplicate foreground iiko polling, claim a budget,
+            # issue a ticket, publish a snapshot, or infer empty from a cache miss.
+            return before[0]
         elif scope is not None:
             snap = await _snapshot(point, authorized, _now(), attendance_date, scope=scope, receipt=receipt)
         else:

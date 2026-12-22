@@ -263,6 +263,10 @@ def test_native_team_roster_capability_and_request_contract(monkeypatch):
             assert (await client.post(path, headers=bearer, json={})).status == 404
             monkeypatch.setenv("WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED", "1")
             await workspace(True)
+            with monkeypatch.context() as excluded:
+                excluded.setattr(native.schedule_roster, "native_session_account", lambda token: None)
+                await workspace(False)
+                assert (await client.post(path, headers=bearer, json={})).status == 401
             assert (await client.get(path, headers=bearer)).status == 405
             auth_error = await client.post(path, headers=host, json={})
             assert auth_error.status == 401 and auth_error.headers["Cache-Control"] == "no-store"
@@ -287,7 +291,7 @@ def test_native_team_roster_capability_and_request_contract(monkeypatch):
             assert calls == ["list", ("alpha", "next"), ("foreign", "current")]
             state["position"] = "HR-специалист"
             await workspace(True)
-            for position in ("Сотрудник", "Специалист по стандартам"):
+            for position in ("Сотрудник", "Специалист по стандартам", "Управляющий сменой", "Администратор"):
                 state["position"] = position
                 await workspace(False)
                 assert (await client.post(path, headers=bearer, json={})).status == 403

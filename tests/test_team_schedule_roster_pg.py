@@ -42,6 +42,7 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
     monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ENABLED", "1")
     monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ALL_STAFF", "1")
     monkeypatch.delenv("WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED", raising=False)
+    monkeypatch.delenv("WOKKER_NATIVE_ANDROID_IIKO_FACTS_ENABLED", raising=False)
     now = int(time.time())
     tokens = {i: issue(now) for i in range(1, 8)}
     native_keys = {i: session_key(token, native_secret, now) for i, token in tokens.items()}
@@ -151,6 +152,36 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                     with conn,conn.cursor() as cur:
                         cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=4")
                     try:
+                        # Exercise the switches independently with a valid owner and every other gate open.
+                        for flag in ("WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED",
+                                     "WOKKER_NATIVE_ANDROID_IIKO_FACTS_ENABLED"):
+                            with pilot.context() as disabled:
+                                for value in (None, "0", "true"):
+                                    if value is None:
+                                        disabled.delenv(flag)
+                                    else:
+                                        disabled.setenv(flag, value)
+                                    await android(4, query, 404, path=fact_path)
+                                    if flag == "WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED":
+                                        await android(4, {}, 404)
+                                    else:
+                                        assert "explicit_iiko_day" not in await android(4, {}, 200)
+                        with pilot.context() as restricted:
+                            restricted.setenv("WOKKER_NATIVE_ANDROID_ALL_STAFF", "0")
+                            restricted.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS", "dem01")
+                            await android(4, {}, 401)
+                            await android(4, query, 403, path=fact_path)
+                        with conn, conn.cursor() as cur:
+                            cur.execute("INSERT INTO control_guest_identity_history VALUES (4)")
+                        await android(4, {}, 401)
+                        await android(4, query, 403, path=fact_path)
+                        with conn, conn.cursor() as cur:
+                            cur.execute("DELETE FROM control_guest_identity_history WHERE user_id=4")
+                            cur.execute("UPDATE users SET is_fired=TRUE WHERE user_id=4")
+                        await android(4, {}, 401)
+                        await android(4, query, 403, path=fact_path)
+                        with conn, conn.cursor() as cur:
+                            cur.execute("UPDATE users SET is_fired=FALSE WHERE user_id=4")
                         assert (await android(4,{},200))["explicit_iiko_day"] is True
                         day=await android(4,query,200,path=fact_path)
                         assert day["attendance"]=={"state":"unavailable"} and day["shifts"][0]["employee"]=="Сотрудник"

@@ -170,14 +170,15 @@ async def workspace(request):
         modules.append("orders_owner_read")
     elif _can_order(account, home):
         modules.append("orders")
-    if await mobile_week.advertised(account, _request_key(request, secret), legacy_possible=bool(home.get("directory"))):
+    session_key = _request_key(request, secret)
+    if await mobile_week.advertised(account, session_key, legacy_possible=bool(home.get("directory"))):
         modules.append("personal_week")
         if "schedule" not in home["tiles"]:
             home["tiles"].append("schedule")
         home["preview_tiles"] = [t for t in home.get("preview_tiles", []) if t != "schedule"]
     if team_allowed(account, home):
         modules.append("team")
-    if schedule_roster.candidate(account, native=True):
+    if await _team_schedule_advertised(account, session_key):
         modules.append("team_schedule")
         home["tiles"].append("team_schedule")
     if medbooks_capability(account):
@@ -271,6 +272,19 @@ async def personal_week(request):
             and not home_access(account).get("directory")):
         return _json({"error": "forbidden"}, 403)
     return await mobile_week.serve(request, account, _request_key(request, secret))
+
+
+async def _team_schedule_advertised(account, key):
+    if not key or not schedule_roster.candidate(account, native=True):
+        return False
+    # The roster excludes identities with guest history even after a role change.
+    try:
+        actor = await _run(schedule_roster.native_session_account, key)
+    except DatabaseError:
+        return False
+    return (schedule_roster.candidate(actor, native=True)
+            and actor["user_id"] == account["user_id"]
+            and actor["login"] == account.get("login") and _pilot_login_allowed(actor["login"]))
 
 
 def _unique_roster_object(pairs):

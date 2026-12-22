@@ -266,9 +266,13 @@ def register_mobile_content(app, frontend, can_open):
                                                attendance_date=fact_date, which=body["week"])
         if week is None:
             return _json({"error": "forbidden"}, 403)
-        if plan_only and os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") == "1":
-            if await _run(schedule_roster.private_iiko_viewer, user, key):
-                week["history_available"] = True
+        if plan_only:
+            network_enabled = os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") == "1"
+            pilot_enabled = os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED") == "1"
+            if (network_enabled or pilot_enabled) and await _run(schedule_roster.private_iiko_viewer, user, key):
+                week["attendance_available"] = True
+                if network_enabled:
+                    week["history_available"] = True
         if previous:
             if (os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") != "1"
                     or not await _run(schedule_roster.private_iiko_viewer, user, key)):

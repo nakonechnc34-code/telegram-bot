@@ -102,7 +102,7 @@ async def _optional(fn, *args, **kwargs):
         return None
 
 
-async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=None, receipt=None, worker=False):
+async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=None, receipt=None, worker=False, require_ticket=False, before_provider=None):
     global _last_app_attempt, _inflight
     observation_day = now.astimezone(_MOSCOW).date()
     ident = (point.restaurant_key, point.date, observation_day, point.organization_id, point.attendance_types,
@@ -160,8 +160,11 @@ async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=N
         try:
             if scope is not None and receipt is not None and _shared_on():
                 receipt["ticket"] = await _optional(store.issue_ticket)
+            if require_ticket and (scope is None or not receipt or not receipt.get("ticket") or not _shared_on()):
+                return None
             if worker and (not op or not _warm_enabled() or not receipt or not receipt.get('ticket') or point != load_network_point(point.restaurant_key,_now()) or point.date != _now().astimezone(_MOSCOW).date()):
                 return None
+            if before_provider is not None and not await before_provider():return None
             if op and time.monotonic()-op[2]>=10:
                 return waiting
             snapshot = await read_network_attendance(restaurant_key=point.restaurant_key,
@@ -256,7 +259,11 @@ async def cached_day_only(account,session_key,restaurant_key,*,entry=False):
         return await _run(partial(schedule_roster.snapshot_day_view,account,session_key,
                                   restaurant_key,day,point,_now(),read_snapshot=read_snapshot,
                                   **({"entry":flags[0] and flags[2]} if entry else {})))
-    def hint(payload,viewer):
+    def hint(payload,viewer,scope=None):
+        fact_state=(payload.get('day',{}).get('attendance') or {}).get('state')
+        if viewer and scope is not None and fact_state not in ('ready','empty') and os.getenv('WOKKER_IIKO_ROSTER_REFRESH_DAY_ENABLED')=='1':
+            from routes.schedule_iiko_refresh_day import enabled as refresh_enabled
+            if refresh_enabled():payload['attendance_refresh_day_available']=True
         if viewer and (flags[0] or flags[1]):
             payload["attendance_refresh_available"]=True
             if flags[0]:
@@ -273,7 +280,7 @@ async def cached_day_only(account,session_key,restaurant_key,*,entry=False):
         # trip is needed to tell the client to use its existing protected refresh.
         if (scope is None or hit is None or hit.state not in ("ready","empty","stale")
                 or (hit.state=="stale" and not hit.facts)):
-            return hint(payload,viewer)
+            return hint(payload,viewer,scope)
         # Read the latest generation again inside the compact revalidation pass;
         # do not paint an older empty/positive generation if a writer superseded it.
         latest=await read_pass(True)
@@ -284,7 +291,7 @@ async def cached_day_only(account,session_key,restaurant_key,*,entry=False):
         next_payload,next_viewer,next_scope,next_people,hit=latest[:5]
         if (hit is None or hit.state not in ("ready","empty","stale") or
                 (hit.state=="stale" and not hit.facts)):
-            return hint(next_payload,next_viewer)
+            return hint(next_payload,next_viewer,next_scope)
         clock=_now()
         min_age=store.FRESH if hit.state=="stale" else timedelta(0)
         max_age=store.RETENTION if hit.state=="stale" else store.FRESH
@@ -292,9 +299,9 @@ async def cached_day_only(account,session_key,restaurant_key,*,entry=False):
                 or payload!=next_payload
                 or not min_age <= clock-hit.observed_at < max_age
                 or clock.astimezone(_MOSCOW).date()!=hit.observed_at.astimezone(_MOSCOW).date()):
-            return hint(next_payload,next_viewer)
+            return hint(next_payload,next_viewer,next_scope)
         next_payload["day"]["attendance"]=_cached_fact(next_payload["day"],next_payload["restaurant_key"],next_people,hit)
-        return hint(next_payload,next_viewer)
+        return hint(next_payload,next_viewer,next_scope)
     except (DatabaseError,ValueError):
         raise CachedDayUnavailable() from None
 

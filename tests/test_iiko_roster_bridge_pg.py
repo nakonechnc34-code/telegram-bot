@@ -704,6 +704,206 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                             assert operations[-1][1][0:3]==(group,False,120)
                         else:
                             assert isinstance(result,schedule_iiko_network._Waiting) and len(operations)==1
+                with monkeypatch.context() as m:
+                    from contextlib import contextmanager
+                    from routes import schedule_iiko_refresh_day as compact
+                    from time import perf_counter
+                    here=datetime.now(tz=timezone.utc)
+                    local_day=here.astimezone(ZoneInfo("Europe/Moscow")).date()
+                    m.setattr(schedule_iiko_network,"_now",lambda:datetime.now(tz=timezone.utc))
+                    m.setattr(schedule_iiko_pilot,"_now",lambda:datetime.now(tz=timezone.utc))
+                    m.setattr(schedule_roster,"_today",lambda:local_day)
+                    m.setenv("WOKKER_SCHEDULE_PUBLICATION_START",(local_day-timedelta(days=14)).isoformat())
+                    localmap={**mapping,"valid_from":(local_day-timedelta(days=7)).isoformat(),"valid_until":(local_day+timedelta(days=7)).isoformat()}
+                    m.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP",json.dumps(localmap))
+                    m.delenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP_B64",raising=False)
+                    m.delenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP_GZIP_B64",raising=False)
+                    m.setenv("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED","1")
+                    m.setenv("WOKKER_IIKO_ROSTER_REFRESH_DAY_ENABLED","1")
+                    g=str(uuid4());acct=str(uuid4())
+                    m.setenv("WOKKER_IIKO_ROSTER_OPERATION_SCOPE",g)
+                    m.setenv("WOKKER_IIKO_ACCOUNT_HOLD_SCOPE",acct)
+                    m.setenv("WOKKER_IIKO_ROSTER_OPERATION_GATE_ENABLED","1")
+                    m.setenv("WOKKER_IIKO_ROSTER_WARMUP_ENABLED","1")
+                    m.setenv("WOKKER_IIKO_ACCOUNT_HOLD_ENABLED","1")
+                    with conn,conn.cursor() as c:
+                        c.execute(Path("database/iiko_sync_core.sql").read_text())
+                        c.execute("INSERT INTO wokker_iiko_budget(scope) VALUES(%s)",(g,))
+                        c.execute("INSERT INTO wokker_iiko_point_gate(budget_scope,point_key) VALUES(%s,'alpha')",(g,))
+                        c.execute("INSERT INTO wokker_iiko_account_hold(scope) VALUES(%s)",(acct,))
+                    frames=[]; sqls=[]; ranges=[];provider=[]; sabotage=[None];outcome=['ready']
+                    original_get=schedule_roster.get_conn
+                    class Meter:
+                        def __init__(self,db):self.db=db
+                        @contextmanager
+                        def cursor(self,*args,**kwargs):
+                            with self.db.cursor(*args,**kwargs) as cur:
+                                class Tap:
+                                    def __getattr__(self,key):return getattr(cur,key)
+                                    def execute(self,stmt,*args):
+                                        sqls.append(str(stmt).strip().split()[0])
+                                        return cur.execute(stmt,*args)
+                                    def executemany(self,stmt,args):
+                                        sqls.extend(["INSERT"]*len(args));return cur.executemany(stmt,args)
+                                yield Tap()
+                    @contextmanager
+                    def counted():
+                        frames.append(1)
+                        with original_get() as c:yield Meter(c)
+                    m.setattr(schedule_roster,"get_conn",counted);m.setattr(schedule_iiko_network,"get_conn",counted)
+                    original_rows=schedule_roster._read_published_rows
+                    def counted_rows(cur,key,start,end):
+                        ranges.append((start,end));return original_rows(cur,key,start,end)
+                    m.setattr(schedule_roster,"_read_published_rows",counted_rows)
+                    async def transport(*,restaurant_key,authorized_user_ids,clock,expected_point,propagate_limits):
+                        provider.append(1);t=clock();assert restaurant_key=="alpha" and authorized_user_ids==(5,6)
+                        if callable(sabotage[0]):sabotage[0]()
+                        elif sabotage[0]:
+                            with conn,conn.cursor() as c:c.execute(sabotage[0])
+                        if outcome[0]=="unavailable":return None
+                        if outcome[0]=="empty":return PilotSnapshot(local_day,restaurant_key,t,(),observation_date=local_day)
+                        return PilotSnapshot(local_day,restaurant_key,t,(
+                            {"id":uid(4),"employeeId":uid(2),"organizationId":uid(1),"attendanceTypeId":uid(3),
+                             "startAt":t.isoformat(),"endAt":None,"isClosed":False},),observation_date=local_day)
+                    m.setattr(schedule_iiko_network,"read_network_attendance",transport)
+                    compact_body={"restaurant":"alpha","week":"current","refresh_today_only":True,"work_date":local_day.isoformat()}
+                    legacy_body={"restaurant":"alpha","week":"current","refresh_snapshot":True}
+                    def reset_case():
+                        m.setattr(schedule_iiko_network,"_cache",{});m.setattr(schedule_iiko_network,"_point_attempts",{})
+                        m.setattr(schedule_iiko_network,"_last_app_attempt",None)
+                        with conn,conn.cursor() as c:
+                            c.execute("DELETE FROM wokker_schedule_snapshot WHERE point_key='alpha'")
+                            c.execute("UPDATE wokker_iiko_budget SET not_before='-infinity',owner=NULL,lease_until='-infinity',foreground_until='-infinity' WHERE scope=%s",(g,))
+                            c.execute("UPDATE wokker_iiko_point_gate SET not_before='-infinity' WHERE budget_scope=%s",(g,))
+                    def fresh_metrics():
+                        frames.clear();sqls.clear();ranges.clear();provider.clear()
+                    measurements={}
+                    samples={};cases=(("legacy",legacy_body),("compact",compact_body))
+                    repeats=min(30,max(1,int(os.getenv("WOKKER_ROSTER_BENCH_REPEATS","1"))))
+                    for rep in range(repeats):
+                        for key,body in (cases if rep%2==0 else reversed(cases)):
+                            reset_case()
+                            for temperature in ("miss","hit"):
+                                fresh_metrics();start=perf_counter();resp=await api(9,raw=body,full=True)
+                                selected_row=(resp["day"] if "day" in resp else next(d for d in resp["days"] if d["date"]==local_day.isoformat()))
+                                assert selected_row["attendance"]["state"]=="ready" and selected_row["attendance"]["actual_only"][0]["name"]=="Свой человек"
+                                assert selected_row["attendance_coverage"]["configured"]>=2 and "attendance_core" in selected_row
+                                assert len(provider)==int(temperature=="miss")
+                                measurements[key,temperature]=(len(frames),len(sqls),round((perf_counter()-start)*1000,1),len(json.dumps(resp,ensure_ascii=False).encode()))
+                                samples.setdefault((key,temperature),[]).append(measurements[key,temperature][2])
+                                if key=="compact":
+                                    assert ranges and all(a==b==local_day for a,b in ranges)
+                                    assert "days" not in resp and resp["restaurant_key"]=="alpha"
+                                else:assert any(a!=b for a,b in ranges)
+                    for k in ("miss","hit"):
+                        assert measurements["compact",k][0]<measurements["legacy",k][0]
+                        assert measurements["compact",k][1]<measurements["legacy",k][1]
+                        assert measurements["compact",k][3]<measurements["legacy",k][3]
+                    import math
+                    percentiles={k:tuple(sorted(xs)[math.ceil(len(xs)*p)-1] for p in (0.50,0.95)) for k,xs in samples.items()}
+                    print("SELECTED_DAY_MEASUREMENTS",measurements,"N",repeats,"P50_P95",percentiles)
+                    reset_case();fresh_metrics()
+                    await api(3,403,raw=compact_body)
+                    await api(1,403,raw=compact_body)
+                    await api(9,400,raw={**compact_body,"work_date":(local_day-timedelta(days=1)).isoformat()})
+                    assert not provider
+                    sabotage[0]="UPDATE users SET is_super_admin=FALSE WHERE user_id=9"
+                    try:await api(9,403,raw=compact_body)
+                    finally:
+                        with conn,conn.cursor() as c:c.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=9")
+                    assert len(provider)==1
+                    with conn,conn.cursor() as c:
+                        c.execute("SELECT COUNT(*) FROM wokker_schedule_snapshot WHERE point_key='alpha'")
+                        assert c.fetchone()[0]==0
+                    sabotage[0]=None
+                    reset_case();fresh_metrics();outcome[0]="empty"
+                    response=await api(9,raw=compact_body,full=True)
+                    assert response["day"]["attendance"]["state"]=="empty" and len(provider)==1
+                    reset_case();fresh_metrics();outcome[0]="unavailable"
+                    response=await api(9,raw=compact_body,full=True)
+                    assert response["day"]["attendance"]["state"]=="unavailable" and len(provider)==1
+                    outcome[0]="ready";reset_case();fresh_metrics()
+                    sabotage[0]="UPDATE users SET office_employee=TRUE WHERE user_id=6"
+                    try:
+                        result=await api(9,raw=compact_body,full=True)
+                        assert "attendance" not in result["day"]
+                    finally:
+                        with conn,conn.cursor() as c:c.execute("UPDATE users SET office_employee=FALSE WHERE user_id=6")
+                        sabotage[0]=None
+                    with conn,conn.cursor() as c:
+                        c.execute("SELECT COUNT(*) FROM wokker_schedule_snapshot WHERE point_key='alpha'")
+                        assert c.fetchone()[0]==0
+                    # A published revision arrives while iiko is in flight: re-render the
+                    # authorized final plan without attaching a fact from the old shift indexes.
+                    reset_case();fresh_metrics()
+                    def republish():
+                        with conn,conn.cursor() as c:
+                            c.execute("""INSERT INTO schedule_day_publications VALUES ('alpha',%s,999,
+                                '[{"employee_id":6,"role_id":42,"start":500,"end":600}]')""",(local_day,))
+                    sabotage[0]=republish
+                    try:
+                        result=await api(9,raw=compact_body,full=True)
+                        assert [row["employee"] for row in result["day"]["shifts"]]==["Другой человек"]
+                        assert "attendance" not in result["day"]
+                    finally:
+                        with conn,conn.cursor() as c:
+                            c.execute("DELETE FROM schedule_day_publications WHERE restaurant_key='alpha' AND work_date=%s AND revision=999",(local_day,))
+                        sabotage[0]=None
+                    reset_case();fresh_metrics()
+                    with conn,conn.cursor() as c:c.execute("UPDATE wokker_iiko_budget SET not_before=clock_timestamp()+interval '60 seconds' WHERE scope=%s",(g,))
+                    result=await api(9,raw=compact_body,full=True)
+                    assert not provider and result["day"]["attendance"]["state"]=="waiting"
+                    # A fresher verified-empty generation wins over the in-flight positive.
+                    reset_case();fresh_metrics()
+                    testpoint=compact.load_network_point("alpha",compact.net._now())
+                    testscope=store.scope_from_point(testpoint,(5,6))
+                    def install_newer():
+                        clock=compact.net._now()
+                        with conn,conn.cursor() as c:
+                            ticket=store.issue_ticket(c)
+                            assert store.publish(c,testscope,*ticket,clock,clock+timedelta(days=1),(),
+                                                 verified_empty=True,complete=True,source_counts=(0,0))
+                    sabotage[0]=install_newer
+                    result=await api(9,raw=compact_body,full=True)
+                    assert len(provider)==1 and result["day"]["attendance"]["state"]=="empty"
+                    assert result["day"]["attendance_coverage"]["source"]=="shared_cache"
+                    sabotage[0]=None
+                    reset_case();fresh_metrics()
+                    # A DB outage is not an invitation to read iiko or return cached PII.
+                    with monkeypatch.context() as h:
+                        def unavailable(*a,**kw):raise psycopg2.OperationalError("isolated synthetic outage")
+                        h.setattr(store,"read",unavailable)
+                        await api(9,503,raw=compact_body)
+                        assert not provider
+                    with monkeypatch.context() as h:
+                        h.setattr(store,"issue_ticket",lambda *a:None)
+                        result=await api(9,raw=compact_body,full=True)
+                        assert not provider and result["day"]["attendance"]["state"]=="unavailable"
+                    # Scope rechecked after permit, before the one source call.
+                    reset_case();fresh_metrics()
+                    with monkeypatch.context() as h:
+                        orig=store.issue_ticket
+                        def revoke(cur):
+                            with conn,conn.cursor() as c:c.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=9")
+                            return orig(cur)
+                        h.setattr(store,"issue_ticket",revoke)
+                        try:await api(9,403,raw=compact_body)
+                        finally:
+                            with conn,conn.cursor() as c:c.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=9")
+                        assert not provider
+                    # Stored old positives are explicit, dated, and never presented as current coverage.
+                    # At Moscow midnight subtracting six minutes may legitimately cross the day boundary.
+                    if (compact.net._now()-timedelta(minutes=6)).astimezone(ZoneInfo("Europe/Moscow")).date()==local_day:
+                        reset_case();fresh_metrics()
+                        await api(9,raw=compact_body,full=True)
+                        with conn,conn.cursor() as c:
+                            c.execute("UPDATE wokker_schedule_snapshot SET observed_at=observed_at-interval '6 minutes', expires_at=expires_at-interval '6 minutes' WHERE point_key='alpha'")
+                            c.execute("UPDATE wokker_schedule_fact SET started_at=started_at-interval '6 minutes' WHERE point_key='alpha'")
+                        m.setattr(schedule_iiko_network,"_cache",{})
+                        result=await api(9,raw=compact_body,full=True)
+                        assert result["day"]["attendance"]["state"]=="stale" and "as_of" in result["day"]["attendance"]
+                        assert result["day"]["attendance_coverage"]["projected"] is None
+
                 await check_operation_denial_and_limit(False)
                 await check_operation_denial_and_limit(True)
 

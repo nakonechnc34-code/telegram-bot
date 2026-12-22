@@ -292,7 +292,7 @@ def service_eligible_ids(point):
         return tuple(sorted(uid for uid in employees if indexes[uid] is not None))
 
 
-def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapshot, entry=None):
+def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapshot, entry=None, private_only=False, final=None):
     """Bounded current-day private projection. IDs/Scope/Result stay internal."""
     from utils import iiko_roster_sync_store as store
     from utils.iiko_roster_network import NetworkPoint, load_network_point
@@ -312,7 +312,7 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
         cur.execute("SET LOCAL statement_timeout = '500ms'")
         cur.execute("SET LOCAL lock_timeout = '100ms'")
         actor=_actor(cur,account["user_id"],session_key)
-        if not candidate(actor) or actor["is_fired"]:
+        if not candidate(actor) or actor["is_fired"] or (private_only and actor["is_super_admin"] is not True):
             return None
         choices=None
         if entry is not None:
@@ -337,7 +337,8 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
             restaurant=_read_restaurant(cur,key,schedule_role(actor)!=Role.TERRITORY,actor["user_id"])
         if restaurant is None:
             return None
-        viewer=_private_actor(cur,actor)
+        viewer=_private_actor(cur,actor,require_superadmin=private_only)
+        if private_only and not viewer:return None
         mapped=(viewer and actor["is_super_admin"] is True and type(point) is NetworkPoint
                 and point.date==day and point.restaurant_key==key and point.valid_through is not None)
         private_ids=tuple(uid for uid,_ in point.employees) if mapped else ()
@@ -364,6 +365,12 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
             return None
         selected=next(item for item in week["days"] if item["date"]==day.isoformat())
         payload={"restaurant":restaurant["name"],"restaurant_key":key,"today":day.isoformat(),"day":selected}
+        if final is not None:
+            # Finalization is internal synchronous SQL only, while this exact authorized
+            # session/day/membership is still locked. Never hold the transaction across HTTP.
+            if not private_only or entry is not None:raise ValueError("Invalid selected-day finalizer")
+            with db.cursor() as result_cur:
+                return final(payload,viewer,scope,people,hit,result_cur)
         if choices is not None:
             payload["restaurants"]=choices
             return payload,viewer,scope,people,hit,point,actor["is_super_admin"] is True and entry

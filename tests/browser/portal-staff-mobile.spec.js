@@ -270,6 +270,24 @@ test('approved mobile ledger preserves a neutral filter when no exception was co
   expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
 });
 
+test('confirmed same-home attendance with an obsolete planned role stays separate from every shift',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await page.addInitScript(ts=>{Date.now=()=>ts;},rosterFixtureNow);
+  await teamRosterFixture(page,true,{...rosterFixtureFact,mapped_only:true,planned:[],outside:[],
+    unlinked:[{name:'Дежурный Пример',position:'Повар',arrived_minute:541,closed_minute:700}]});
+  await page.goto('/mobile');
+  await page.getByRole('button',{name:'Расписание команды',exact:true}).click();
+  const card=page.locator('.team-roster-card');
+  await expect(card.getByRole('heading',{name:'Явки без привязки к смене',exact:true})).toBeVisible();
+  const loose=card.locator('li').filter({hasText:'Дежурный Пример'});
+  await expect(loose).toHaveCount(1);
+  await expect(ledgerFactTime(loose,'Приход: 09:01')).toBeVisible();
+  await expect(ledgerFactTime(loose,'Уход: 11:40')).toBeVisible();
+  await expect(loose.getByRole('group',{name:'План'}).getByRole('img',{name:'Приход: нет данных'})).toBeVisible();
+  await expect(card.getByRole('heading',{name:'Вне графика'})).toHaveCount(0);
+  await expect(ledgerFactTime(card,'Приход: 09:01')).toHaveCount(1);
+});
+
 test('two disjoint shifts show one confirmed daily attendance, not outside or unconfirmed',async({page})=>{
   const now=Date.parse('2026-12-25T18:01:00Z');
   await page.addInitScript(ts=>{Date.now=()=>ts;},now);

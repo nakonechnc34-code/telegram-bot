@@ -379,6 +379,42 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                     assert (info["source"],info["upstream_rows"],info["upstream_distinct"],info["projected"]) == ("shared_cache",4,2,2)
                     assert touched == [store.read] and len(net_calls)==calls_before_cache
 
+                # A verified active employee on one obsolete implicit role keeps their
+                # positive fact, not a plan assignment. Guest/other-home never queried.
+                with conn,conn.cursor() as cur:
+                    cur.execute("""INSERT INTO schedule_day_publications VALUES ('alpha','2026-12-21',4,'[
+                        {"employee_id":5,"role_id":43,"start":500,"end":600},
+                        {"employee_id":6,"role_id":42,"start":510,"end":620}]')""")
+                try:
+                    compare_batch()
+                    async def fetch_detached():
+                        with monkeypatch.context() as m:
+                            m.setattr(schedule_iiko_network, "_last_app_attempt",None)
+                            m.setattr(schedule_iiko_network, "_point_attempts",{})
+                            m.setattr(schedule_iiko_network, "_cache",{})
+                            return await api(9)
+                    before_detached=len(net_calls)
+                    detached=await fetch_detached()
+                    assert net_calls[before_detached:]==[("alpha",(5,6))]
+                    assert [s["employee"] for s in detached["shifts"]]==["Другой человек"]
+                    assert detached["attendance"]["planned"]==[{"shift_index":0,"arrived_minute":684}]
+                    assert detached["attendance"]["outside"]==[]
+                    assert detached["attendance"]["unlinked"]==[{"name":"Свой человек","position":"Сотрудник","arrived_minute":688}]
+                    assert detached["attendance_coverage"]["projected"]==2
+                    assert schedule_roster.service_eligible_ids(alpha_point)==(5,6)
+                    # Normal role gating has not widened; incorrect/duplicate planned
+                    # rows cannot make the same employee eligible for the new case.
+                    assert schedule_roster.network_week({"user_id":1,"position":"Территориальный управляющий"},
+                        portal_session._session_db_key(cookies[1],secret),"alpha",(5,),allow_no_plan=True)[1][5][0] is None
+                    with conn,conn.cursor() as cur:
+                        cur.execute("""UPDATE schedule_day_publications SET shifts=shifts||jsonb_build_array(shifts->0)
+                                       WHERE restaurant_key='alpha' AND revision=4""")
+                    assert schedule_roster.service_eligible_ids(alpha_point)==(6,)
+                    compare_batch()
+                finally:
+                    with conn,conn.cursor() as cur:
+                        cur.execute("DELETE FROM schedule_day_publications WHERE restaurant_key='alpha' AND revision=4")
+
                 # Monday rollover: previous-week plan is still read-only and
                 # does not load facts until an exact past date is requested.
                 next_monday = now + timedelta(days=7)
@@ -1274,8 +1310,8 @@ def test_batch_eligibility_15_points_matches_production_per_point_oracle(connect
             assert counter.n==3
         assert actual==expected and len(actual)==15
         assert actual[keys[1]]==actual[keys[2]]==()
-        for n in (3,4,5,6,7,8,11,12,14):assert actual[keys[n]]==(ids(n)[1],)
-        for n in (0,9,10):assert actual[keys[n]]==ids(n)
+        for n in (3,4,5,6,8,11,12,14):assert actual[keys[n]]==(ids(n)[1],)
+        for n in (0,7,9,10):assert actual[keys[n]]==ids(n)
         assert actual[keys[13]]==(ids(13) if cross else (ids(13)[1],))
 
 
@@ -1309,7 +1345,8 @@ def test_batch_eligibility_15_points_matches_production_per_point_oracle(connect
     assert (a0["state"],a0["eligible"],a0["projected"],a0["upstream_rows"])==("fresh_empty",2,0,0)
     assert a0["mapped"]==2 and a0["unmapped_active_cards"]==b0["unmapped_active_cards"]==1
     assert b0["state"]=="no_snapshot" and b0["upstream_rows"] is b0["projected"] is None
-    assert today["points"][7]["eligible"]==1 and yesterday["points"][7]["eligible"]==2
+    assert today["points"][7]["eligible"]==yesterday["points"][7]["eligible"]==2  # verified role-drift fact candidate
+    assert today["points"][8]["eligible"]==1 and yesterday["points"][8]["eligible"]==2  # overlapping plan remains ambiguous
     assert all(set(r)==set(a0) for r in today["points"]+yesterday["points"])
     assert "Test worker" not in repr(today) and "synthetic-value" not in repr(today)
 

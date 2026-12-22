@@ -11,7 +11,7 @@ if (/\b(?:iPhone|iPod)\b/i.test(navigator.userAgent)) {
 if (/\bAndroid\b[^)]*;\s*wv\b/i.test(navigator.userAgent)) {
   document.documentElement.dataset.portalNative = "";
 }
-const icons={medbooks:'M6 3h12v18H6zM9 10h6m-3-3v6',home:'M3 11 12 4l9 7v9h-6v-6H9v6H3z',profile:'M5 20v-1a7 7 0 0 1 14 0v1M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0',sales:'M4 4v15h16M8 16v-4m4 4V8m4 8v-6m4 6v-8',orders:'m3 7 9-4 9 4v10l-9 4-9-4zm0 0 9 4 9-4m-9 4v10',restaurants:'M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 0 1 16 0zm-5 0a3 3 0 1 0-6 0 3 3 0 0 0 6 0',schedule:'M4 6h16v15H4zM7 3v6m10-6v6M4 11h16',control:'M12 3 21 7v5c0 3-2.6 6.7-9 10-6.4-3.3-9-7-9-10V7l9-4Zm-4 9 2.8 2.8 5-5',academy:'m3 9 9-5 9 5-9 5zM7 12v5c3 2 7 2 10 0v-5',standards:'M12 5c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-3-1-6-1-9 1v15',team:'M4 20v-2a5 5 0 0 1 5-5h1a5 5 0 0 1 5 5v2m1-8a4 4 0 0 1 4 4v3M13 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0',time:'M12 7v5l3 2m6-2a9 9 0 1 1-18 0 9 9 0 0 1 18 0',news:'M4 5h16v14H4zM8 9h8m-8 3h8m-8 3h5'};
+const icons={medbooks:'M5 5a2 2 0 0 1 2-2h12v18H7a2 2 0 0 1-2-2zm0 12h14M9 3v14m3-7h4m-2-2v4',home:'M3 11 12 4l9 7v9h-6v-6H9v6H3z',profile:'M5 20v-1a7 7 0 0 1 14 0v1M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0',sales:'M4 4v15h16M8 16v-4m4 4V8m4 8v-6m4 6v-8',orders:'m3 7 9-4 9 4v10l-9 4-9-4zm0 0 9 4 9-4m-9 4v10',restaurants:'M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 0 1 16 0zm-5 0a3 3 0 1 0-6 0 3 3 0 0 0 6 0',schedule:'M4 6h16v15H4zM7 3v6m10-6v6M4 11h16',team_schedule:'M4 6h16v15H4zM8 3v6m8-6v6M4 11h16m-12 4h1m3 0h1m3 0h1m-9 3h1m3 0h1',control:'M12 3 21 7v5c0 3-2.6 6.7-9 10-6.4-3.3-9-7-9-10V7l9-4Zm-4 9 2.8 2.8 5-5',academy:'m3 9 9-5 9 5-9 5zM7 12v5c3 2 7 2 10 0v-5',standards:'M12 5c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-3-1-6-1-9 1v15',team:'M4 20v-2a5 5 0 0 1 5-5h1a5 5 0 0 1 5 5v2m1-8a4 4 0 0 1 4 4v3M13 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0',time:'M12 7v5l3 2m6-2a9 9 0 1 1-18 0 9 9 0 0 1 18 0',news:'M4 5h16v14H4zM8 9h8m-8 3h8m-8 3h5'};
 const node = id => document.getElementById(id);
 const byKey = {
   sales: ["Sales", "/sales", "/sales/mobile"], orders: ["Заказы", "/orders"],
@@ -121,11 +121,11 @@ function span(style,copy=""){
   const item=document.createElement("span");
   item.className=style;item.textContent=copy;return item;
 }
-function tileCaption(card,text){
+function tileCaption(card,text,name=byKey[card.dataset.module][0]){
   let caption=card.querySelector("small");
   if(!caption){caption=document.createElement("small");card.append(caption);}
   caption.textContent=text;
-  card.setAttribute("aria-label",byKey[card.dataset.module][0]);
+  card.setAttribute("aria-label",name);
   caption.id="preview-"+card.dataset.module;
   card.setAttribute("aria-describedby",caption.id);
 }
@@ -912,8 +912,9 @@ function draw(user, current) {
       button.className = "tile week-open";
       button.dataset.module = "team-schedule";
       const glyph = weekNode("span", "", "glyph");
-      glyph.append(icon("schedule"));
+      glyph.append(icon("team_schedule"));
       button.append(glyph, weekNode("b", "Расписание команды"));
+      tileCaption(button, "Смены ресторанов", "Расписание команды");
       node("sections").append(button);
       closed.delete(key);
     }
@@ -926,7 +927,11 @@ function draw(user, current) {
       button.append(glyph, weekNode("b", "Моё расписание"));
       node("sections").append(button);
     } else if (closed.has(key)) node("sections").append(preview(key));
-    else if (target) node("sections").append(link(key, target, "tile"));
+    else if (target) {
+      const card = link(key, target, "tile");
+      if (key === "medbooks") tileCaption(card, "Документы сотрудников");
+      node("sections").append(card);
+    }
   }
   const firstPreview = node("sections").querySelector("button.unavailable");
   if (firstPreview) {

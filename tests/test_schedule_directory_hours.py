@@ -59,3 +59,23 @@ def test_bad_admin_week_rejected(bad):
     from utils.schedule_directory_hours import format_weekly_hours
     with pytest.raises(ValueError):
         format_weekly_hours(bad)
+
+
+def test_past_directory_only_fallback_keeps_saved_times_visible():
+    from utils.schedule_directory_hours import shift_bounds
+    shifts = [{"start": 570, "end": 1350}]
+    result = reviewed_hours("Пн–Вс: 10:00–22:00", None, shifts, allow_directory=False, weekday=0)
+    assert result == ((600, 1320), (600, 1320), "directory_history", False)
+    assert shift_bounds(result[0], result[2]) == (570, 1350)
+    assert reviewed_hours("10:00–22:00", (540, 1380), shifts, allow_directory=False, weekday=0) == (
+        (540, 1380), (540, 1380), "schedule", False
+    )
+    assert reviewed_hours("11:00–21:00", None, shifts, allow_directory=False, weekday=0) == (
+        (570, 1350), None, "review", True
+    )
+    assert reviewed_hours(None, None, shifts, allow_directory=False, weekday=0) == (
+        (570, 1350), None, "review", True
+    )
+    assert reviewed_hours(None, None, [], allow_directory=False, weekday=0) == (
+        None, None, "unconfigured", False
+    )

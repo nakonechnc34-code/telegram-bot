@@ -40,6 +40,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: control-operational-pdf-sample
+          # Routine PR samples only. Main/manual runs and marked evidence retain the default.
+          retention-days: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'preserve-evidence') && 14 || 0 }}
           path: artifacts/operational-report/
           if-no-files-found: warn
       - name: Check shell script syntax

@@ -723,12 +723,15 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
         receipt_import = body.get("receipt_import", False)
         receipt_channel_checks = body.get("receipt_channel_checks", False)
         receipt_attribution = body.get("receipt_attribution", False)
-        modes = (breakdown, receipt_metrics, receipt_import, receipt_channel_checks, receipt_attribution)
+        receipt_evidence = body.get("receipt_evidence", False)
+        modes = (breakdown, receipt_metrics, receipt_import, receipt_channel_checks, receipt_attribution, receipt_evidence)
+        if receipt_evidence and set(body) != {"restaurant_key", "day", "receipt_evidence"}:
+            raise ValueError
         if any(type(mode) is not bool for mode in modes) or sum(modes) > 1:
             raise ValueError
         raw_date = body["day"]
         key = body.get("restaurant_key")
-        if (receipt_metrics or receipt_import or receipt_channel_checks or receipt_attribution) and key is None:
+        if (receipt_metrics or receipt_import or receipt_channel_checks or receipt_attribution or receipt_evidence) and key is None:
             raise ValueError
         if "restaurant_key" in body:
             if (not isinstance(key, str) or not 1 <= len(key) <= 150 or key.strip() != key
@@ -738,9 +741,11 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
             name, code = body["name"], body["code"]
         day = date.fromisoformat(raw_date)
         today = datetime.now(ZoneInfo("Europe/Moscow")).date()
-        if raw_date != day.isoformat() or (
-            day != today if receipt_import or receipt_attribution else not today - timedelta(days=31) <= day < today
-        ):
+        allowed_day = (day == today if receipt_import or receipt_attribution else
+                       today - timedelta(days=7 if receipt_evidence else 31) <= day < today)
+        if raw_date != day.isoformat() or not allowed_day:
+            if receipt_evidence:
+                return web.json_response({"error": "Выбери один закрытый день за последние 7 дней."}, status=400, headers=headers)
             raise ValueError
         if key is None and not all(isinstance(v, str) and 0 < len(v.strip()) <= n and v.isprintable()
                    for v, n in ((name, 150), (code, 40))):
@@ -756,6 +761,23 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
         pool = db.get_pool(request.app)
         async with pool.acquire() as conn:
             saved = await conn.fetchrow(ACTIVE_CARD_RESTAURANTS + " AND r.key = $1", key)
+            if saved is not None and receipt_evidence:
+                pause_until = await iiko_sales_resync.active_pause_until(conn)
+                if pause_until is not None:
+                    return web.json_response({"error": str(iiko_sales_resync.ResyncPaused(pause_until))}, status=429, headers=headers)
+                # An unset mapping is not authority to assume the legacy channel defaults.
+                try:
+                    raw = await conn.fetchval("SELECT mapping FROM sales_order_type_settings WHERE id = 1")
+                except UndefinedTableError:
+                    raw = None
+                try:
+                    confirmed_mapping = json.loads(raw) if isinstance(raw, str) else raw
+                except ValueError:
+                    confirmed_mapping = None
+                if not isinstance(confirmed_mapping, dict):
+                    confirmed_mapping = {}
+                confirmed_mapping = {k: v for k, v in confirmed_mapping.items()
+                                     if isinstance(k, str) and isinstance(v, str) and v in _SALES_CHANNEL_TYPES.values()}
         if saved is None:
             return web.json_response({"error": "Ресторан закрыт либо его название и код iiko не настроены."},
                                      status=409, headers=headers)
@@ -767,9 +789,10 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
     _iiko_next_check = time.monotonic() + 60
     _iiko_check_running = True
     try:
-        if receipt_attribution:
+        if receipt_attribution or receipt_evidence:
+            options = {"evidence_mapping": confirmed_mapping} if receipt_evidence else {}
             diagnostic = await asyncio.wait_for(
-                asyncio.to_thread(iiko_sales.preview_receipt_attribution, name.strip(), code.strip(), day),
+                asyncio.to_thread(iiko_sales.preview_receipt_attribution, name.strip(), code.strip(), day, **options),
                 timeout=58,
             )
             return web.json_response({**meta, "success": True, "day": day.isoformat(),
@@ -1760,6 +1783,34 @@ async def sales_order_type_report(request: web.Request) -> web.Response:
 
 
 
+def _channel_receipt_coverage(groups, mapping):
+    """Report only fully covered restaurant/channel groups; no estimate of missing rows."""
+    by_point = {}
+    for group in groups:
+        name = mapping.get(group["payment_method"] or "", "Не распределено")
+        if name not in _SALES_ORDER_TYPES:
+            name = "Не распределено"
+        key = (name, group["restaurant_key"])
+        prior = by_point.get(key, 0)
+        checks = group["payment_checks"]
+        if (prior is None or group["payment_check_rows"] != group["row_count"] or
+                checks is None or not Decimal(checks).is_finite() or checks < 0 or checks != int(checks)):
+            by_point[key] = None
+        else:
+            by_point[key] = prior + int(checks)
+    result = {}
+    for (name, _), count in by_point.items():
+        coverage = result.setdefault(name, {"confirmed_checks": 0, "confirmed_points": 0, "points_with_rows": 0})
+        coverage["points_with_rows"] += 1
+        if count is not None:
+            coverage["confirmed_checks"] += count
+            coverage["confirmed_points"] += 1
+    for coverage in result.values():
+        if not coverage["confirmed_points"]:
+            coverage["confirmed_checks"] = None
+    return result
+
+
 def _executive_restaurant_metrics(rows, mapping):
     """Aggregate real turnover and propagate incomplete check/discount coverage."""
     result = {}
@@ -2451,6 +2502,7 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
                     return amounts, counts
                 totals, channel_checks_now = channel_totals(current)
                 past_channels, channel_checks_before = channel_totals(previous)
+                channel_coverage_now = _channel_receipt_coverage(current, order_mapping)
                 # W|Sales compares the same completed days in each month, independently
                 # of the other widgets' date filter. No current partial day is included.
                 month_start = now_moscow.date().replace(day=1)
@@ -2489,7 +2541,8 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
                           "channels": [{"key": _SALES_CHANNEL_KEYS.get(name, "other"),
                                         "name": "Касса" if name == "Зал" else name,
                                         "turnover": totals.get(name), "previous": past_channels.get(name),
-                                        "checks": channel_checks_now.get(name), "previous_checks": channel_checks_before.get(name)}
+                                        "checks": channel_checks_now.get(name), "previous_checks": channel_checks_before.get(name),
+                                        "checks_coverage": channel_coverage_now.get(name)}
                                        for name in _SALES_ORDER_TYPES
                                        if name in totals or name in past_channels],
                           "live_today": live_today, "timeline": timeline,

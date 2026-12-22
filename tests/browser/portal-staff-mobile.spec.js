@@ -317,6 +317,27 @@ for (const source of ['upstream','local_cache','shared_cache','waiting',null]) t
   await expect(items.getByText('Фоновый прогрев: Выключен',{exact:true})).toBeVisible();
   await expect(items.getByText('Точек в разрешённой группе: 15',{exact:true})).toBeVisible();
   await expect(items.getByText('Точек со свежими данными по сети: Не измерено',{exact:true})).toBeVisible();
+  if (source==='upstream') {
+    let calls=0;
+    await page.route('**/api/portal/employee/mobile/team-schedule',async route=>{
+      if(route.request().postDataJSON().cache_coverage!==true)return route.fallback();
+      calls++;
+      const head={restaurant:'Тестовая точка',mapped:3,unmapped_active_cards:1,eligible:3};
+      return route.fulfill({json:{state:'measured',gate_points:1,days:[
+        {date:'2026-12-25',points:[{...head,state:'fresh_empty',upstream_rows:0,upstream_distinct:0,projected:0}]},
+        {date:'2026-12-24',points:[{...head,state:'no_snapshot',upstream_rows:null,upstream_distinct:null,projected:null}]}
+      ]}});
+    });
+    const check=items.getByRole('button',{name:'Проверить сохранённые явки'});
+    await expect(check).toBeVisible(); expect(calls).toBe(0);
+    await check.click();
+    await items.getByText('Тестовая точка: Свежий пустой снимок',{exact:true}).click();
+    await expect(items.getByText('Строк iiko: 0 · сотрудников iiko: 0 · в снимке: 0',{exact:true})).toBeVisible();
+    await items.getByText('Вчера · 2026-12-24',{exact:true}).click();
+    await items.getByText('Тестовая точка: Нет снимка для текущей карты',{exact:true}).click();
+    await expect(items.getByText('Строк iiko: — · сотрудников iiko: — · в снимке: —',{exact:true})).toBeVisible();
+    expect(calls).toBe(1);
+  }
   await expect(items.getByText('Записей в ответе iiko: '+(source==='waiting'?'Не измерено':'4'),{exact:true})).toBeVisible();
   await expect(items.getByText('Сотрудников в ответе iiko: '+(source==='waiting'?'Не измерено':'2'),{exact:true})).toBeVisible();
 });
@@ -1552,4 +1573,55 @@ for (const mode of ["fresh","no_plan","miss","denied","race","date_race","histor
     }
     expect(calls).toEqual([{open_today:true},switchB]);
   } finally { gate.release(); }
+});
+
+test('current-day attendance refresh shows the authorized plan first and discards late/denied/foreign facts',async({page})=>{
+  const api='/api/portal/employee/mobile/team-schedule';
+  const date='2026-12-25',points=[{key:'alpha',name:'Альфа'},{key:'beta',name:'Бета'}];let mode='delay',calls=[],slots=[];
+  await page.addInitScript(ts=>{Date.now=()=>ts},Date.parse(date+'T09:01:00Z'));
+  const apiResult=(k,ready=false,waiting=false)=>({date,
+    shifts:[{employee:k==='alpha'?'Сотрудник А':'Сотрудник Б',position:'Повар',start:540,end:1080}],
+    ...(ready||waiting?{attendance:waiting?{version:1,state:'waiting',date,restaurant_key:k,retry_after_seconds:20}:
+      {version:1,state:'ready',date,restaurant_key:k,as_of:date+'T09:00:00Z',mapped_only:true,planned:[{shift_index:0,arrived_minute:542}],outside:[]}}:{})});
+  const who={workdesk_role:'super_admin',connected_modules:{staff:'/employer',team_schedule:api,team_schedule_today:true}};
+  await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({contentType:'text/html',
+    body:fs.readFileSync(path.join(frontend,'portal-mobile.html'),'utf8').replace('wokker-mobile-boot" content=""','wokker-mobile-boot" content="'+JSON.stringify(who).replaceAll('"','&quot;')+'"')}));
+  await page.route('**/api/portal/mobile/workspace',r=>r.fulfill({json:who}));
+
+  await page.route('**'+api,async r=>{
+    const q=r.request().postDataJSON(), k=q.restaurant||'alpha', tag=q.open_today?'entry':q.snapshot_day_only?'cache':q.refresh_today_only?'day':q.refresh_snapshot?'week':'unexpected';
+    const restaurant=points.find(p=>p.key===k).name;
+    calls.push([k,tag]);const ok=json=>r.fulfill({headers:{'cache-control':'private, no-store'},json});
+    if(tag==='entry'||tag==='cache')return ok({...(tag==='entry'?{restaurants:points}:{}),restaurant,restaurant_key:k,today:date,
+      day:apiResult(k,mode==='hit'),attendance_refresh_available:true,attendance_refresh_day_available:mode!=='legacy'});
+    if(tag==='day') {
+      expect(q.work_date).toBe(date);expect(q.week).toBe('current');
+      if(mode==='delay' && k==='alpha')await new Promise(resolve=>slots.push(resolve));
+      if(mode==='denied')return r.fulfill({status:403,json:{error:'deny'}});
+      return ok({restaurant,restaurant_key:mode==='wrong-key'?'foreign':k,today:date,
+        day:{...apiResult(k,true),...(mode==='wrong-date'?{date:'2026-12-24'}:{})},history_available:true});
+    }
+    expect(tag).toBe('week');
+    return ok({restaurant,today:date,days:Array.from({length:7},(_,i)=>({...apiResult(k,true),date:'2026-12-'+(21+i)}))});
+  });
+  const tile=page.locator('[data-module="team-schedule"]'), dialog=page.getByRole('dialog',{name:'Wokker Расписание'}), pick=dialog.getByRole('combobox',{name:'Ресторан'});
+  await page.goto('/mobile');await tile.click();
+  await expect(dialog.getByText('Сотрудник А',{exact:true})).toBeVisible();
+  await expect.poll(()=>slots.length).toBe(1);
+  expect(calls).toEqual([['alpha','entry'],['alpha','day']]);
+  // Selected restaurant changes while alpha's provider response is still withheld.
+  mode='hit';await pick.selectOption('beta');await expect(ledgerFactTime(dialog,'Приход: 09:02')).toBeVisible();
+  expect(calls.at(-1)).toEqual(['beta','cache']);
+  slots[0]();await expect(dialog.getByText('Сотрудник Б',{exact:true})).toBeVisible();
+  await expect(dialog.getByText('Сотрудник А',{exact:true})).toHaveCount(0);
+  mode='good';calls=[];await pick.selectOption('alpha');await expect(ledgerFactTime(dialog,'Приход: 09:02')).toBeVisible();
+  expect(calls).toEqual([['alpha','cache'],['alpha','day']]);
+  mode='legacy';calls=[];await pick.selectOption('beta');await expect(ledgerFactTime(dialog,'Приход: 09:02')).toBeVisible();
+  expect(calls).toEqual([['beta','cache'],['beta','week']]);
+  mode='wrong-key';await pick.selectOption('alpha');await expect(dialog.getByText('Данные о приходе пока недоступны.')).toBeVisible();
+  await expect(ledgerFactTime(dialog,'Приход: 09:02')).toHaveCount(0);
+  mode='wrong-date';await pick.selectOption('beta');await expect(dialog.getByText('Данные о приходе пока недоступны.')).toBeVisible();
+  await expect(ledgerFactTime(dialog,'Приход: 09:02')).toHaveCount(0);
+  mode='denied';await pick.selectOption('alpha');await expect(dialog.getByText('Расписание команды недоступно.')).toBeVisible();
+  await expect(dialog.getByText('Сотрудник А',{exact:true})).toHaveCount(0);
 });

@@ -527,6 +527,58 @@ function rosterLedgerRow(shift, event, kind) {
 function withoutRosterDiagnostic(day) {
   const {attendance_coverage, attendance_core, ...current}=day;return current;
 }
+function rosterCoverageReport() {
+  const box = weekNode("div", ""), result = weekNode("div", "");
+  result.setAttribute("aria-live","polite");
+  const button = weekNode("button","Проверить сохранённые явки");
+  button.type = "button";
+  const states = {
+    fresh_positive:"Свежий снимок", fresh_empty:"Свежий пустой снимок",
+    stale_positive:"Сохранённые отметки старше 5 минут", stale_empty_unusable:"Пустой снимок устарел",
+    expired:"Срок снимка истёк", no_snapshot:"Нет снимка для текущей карты",
+    no_eligible:"Нет допущенных сотрудников", unmapped_restaurant:"Ресторан не сопоставлен",
+    mapping_unavailable:"Карта недоступна на эту дату", unmeasured:"Не измерено"
+  };
+  const n = v => Number.isSafeInteger(v) && v >= 0 ? String(v) : "—";
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    result.textContent = "Проверяю сохранённые данные…";
+    try {
+      const res = await request(teamScheduleApi,{cache_coverage:true});
+      if (!res.ok) throw Error();
+      const body = await res.json();
+      if (body.state === "busy") {
+        result.textContent = "Проверка уже запрошена. Повторите через 30 секунд."; return;
+      }
+      if (body.state !== "measured" || !Number.isInteger(body.gate_points) || body.gate_points < 0 ||
+          body.gate_points > 15 || !Array.isArray(body.days) || body.days.length !== 2) throw Error();
+      const nodes = [weekNode("p","Точек в проверке: " + body.gate_points),
+        weekNode("small","Без нового запроса в iiko. Прочерк означает, что измерения нет, а не невыход.")];
+      for (const [i,day] of body.days.entries()) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day.date) || !Array.isArray(day.points) ||
+            day.points.length !== body.gate_points) throw Error();
+        const section = weekNode("details","");
+        section.open = i === 0;
+        section.append(weekNode("summary",(i===0?"Сегодня":"Вчера") + " · " + day.date));
+        for (const p of day.points) {
+          if (typeof p.restaurant !== "string" || !Object.hasOwn(states,p.state)) throw Error();
+          const item = weekNode("details","");
+          item.append(weekNode("summary",p.restaurant+": "+states[p.state]),
+            weekNode("p","В карте: "+n(p.mapped)+" · допущено: "+n(p.eligible)+" · активных без карты: "+n(p.unmapped_active_cards)),
+            weekNode("p","Строк iiko: "+n(p.upstream_rows)+" · сотрудников iiko: "+n(p.upstream_distinct)+" · в снимке: "+n(p.projected)));
+          section.append(item);
+        }
+        nodes.push(section);
+      }
+      result.replaceChildren(...nodes);
+    } catch (_) {
+      result.textContent = "Охват сейчас не измерен.";
+    } finally { button.disabled = false; }
+  });
+  box.append(button,result);
+  return box;
+}
+
 function rosterDiagnostic(day) {
   const c = day.attendance_coverage, f = day.attendance_core;
   const source = {upstream:"Ответ iiko", local_cache:"Локальный кеш", shared_cache:"Общий кеш",
@@ -550,6 +602,7 @@ function rosterDiagnostic(day) {
     line("Фоновый прогрев", f.warm ? "Включён" : "Выключен");
     line("Точек в разрешённой группе",count(f.allowed_points));
     line("Точек со свежими данными по сети",count(f.fresh_points));
+    detail.append(rosterCoverageReport());
     detail.append(weekNode("small", "Настройки на момент загрузки. Включённый прогрев не подтверждает свежесть всех точек."));
   }
   return detail;
@@ -725,7 +778,9 @@ function showTeamSchedule(resume, compactEnabled=false) {
       const query = {restaurant: key, week};
       if (historical) query.attendance_date = selected.date;
       else if (phase === "cache") query.snapshot_day_only = true;
-      else if (phase === "refresh") query.refresh_snapshot = true;
+      else if (phase === "refresh" && selectedRoster.refreshTodayOnly===true) {
+        query.refresh_today_only=true;query.work_date=selected.date;
+      } else if (phase === "refresh") query.refresh_snapshot = true;
       const response = await request(teamScheduleApi, query);
       if (!live()) return;
       if ([401, 403, 404].includes(response.status)) {
@@ -738,14 +793,16 @@ function showTeamSchedule(resume, compactEnabled=false) {
       if (!response.ok) throw new Error();
       const result = await response.json();
       if (!live()) return;
-      const day = phase === "cache" ? result.day : result.days?.[index];
+      const oneDay=phase==="cache" || query.refresh_today_only===true;
+      const day = oneDay ? result.day : result.days?.[index];
       if (result.today !== selectedRoster.today || result.restaurant !== selectedRoster.restaurant ||
-          (phase === "cache" && result.restaurant_key !== key) || day?.date !== selected.date ||
+          (oneDay && result.restaurant_key !== key) || day?.date !== selected.date ||
           (day.shifts !== null && !Array.isArray(day.shifts))) throw new Error();
       const attendance = rosterAttendance(result, day, key, Date.now(), historical);
       if (phase === "cache" && result.attendance_refresh_available === true &&
           (!attendance || attendance.state === "unavailable" || attendance.state === "stale")) {
         selectedRoster.days[index] = day;
+        selectedRoster.refreshTodayOnly=result.attendance_refresh_day_available===true;
         paintDay(selectedRoster, day, attendance?.state === "stale" ? {...attendance,refreshing:true} : {state:"loading"}, Date.now(), live);
         void loadFact(selectedRoster, day, index, key, week, live, false, 0, "refresh");
         return;
@@ -964,7 +1021,8 @@ function showTeamSchedule(resume, compactEnabled=false) {
       const days=Array.from({length:7},(_,i)=>i===dayIndex ? data.day :
         {date:new Date(d.getTime()+(i-dayIndex)*86400000).toISOString().slice(0,10),unloaded:true});
       renderWeek({restaurant:data.restaurant,today:data.today,days,compactToday:true,
-        history_available:data.history_available===true,attendance_available:data.attendance_refresh_available===true});
+        history_available:data.history_available===true,attendance_available:data.attendance_refresh_available===true,
+        refreshTodayOnly:data.attendance_refresh_day_available===true});
     } catch {
       // Temporary snapshot/schema/old-server failure: one existing authorized
       // plan-first flow, never a loop and never data from the previous selection.

@@ -318,7 +318,8 @@ def service_eligible_ids(point):
         return tuple(sorted(uid for uid in employees if indexes[uid] is not None))
 
 
-def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapshot, entry=None, native_week=None):
+def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapshot, entry=None,
+                      private_only=False, final=None, native_week=None):
     """Bounded private projection for web today or an explicit native date."""
     from utils import iiko_roster_sync_store as store
     from utils.iiko_roster_network import NetworkPoint, load_network_point
@@ -332,10 +333,13 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
     if native_week is None:
         if day != today:
             return None
-    elif (entry is not None or not native_enabled() or native_week not in ("previous", "current")
-            or not 0 <= (today - day).days <= 7
-            or roster_monday(today, native_week) != roster_monday(day, "current")):
-        return None
+    else:
+        # Native v16 only reads existing snapshots. The web refresh can publish via final.
+        if (entry is not None or final is not None or not read_snapshot or not native_enabled()
+                or native_week not in ("previous", "current") or not 0 <= (today - day).days <= 7
+                or roster_monday(today, native_week) != roster_monday(day, "current")):
+            return None
+        private_only = True
     start=publication_start()
     if start is None:
         return None
@@ -346,10 +350,9 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
         cur.execute("SET LOCAL statement_timeout = '500ms'")
         cur.execute("SET LOCAL lock_timeout = '100ms'")
         actor=_actor(cur,account["user_id"],session_key)
-        if not candidate(actor) or actor["is_fired"]:
+        if not candidate(actor) or actor["is_fired"] or (private_only and actor["is_super_admin"] is not True):
             return None
-        if native_week is not None and (actor["is_super_admin"] is not True
-                or not _same_supplied_acl(actor, account, native=True)):
+        if native_week is not None and not _same_supplied_acl(actor, account, native=True):
             return None
         choices=None
         if entry is not None:
@@ -374,7 +377,8 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
             restaurant=_read_restaurant(cur,key,schedule_role(actor)!=Role.TERRITORY,actor["user_id"])
         if restaurant is None:
             return None
-        viewer=_private_actor(cur,actor)
+        viewer=_private_actor(cur,actor,require_superadmin=private_only)
+        if private_only and not viewer:return None
         mapped=(viewer and actor["is_super_admin"] is True and type(point) is NetworkPoint
                 and point.date==day and point.restaurant_key==key and point.valid_through is not None)
         private_ids=tuple(uid for uid,_ in point.employees) if mapped else ()
@@ -401,6 +405,12 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
             return None
         selected=next(item for item in week["days"] if item["date"]==day.isoformat())
         payload={"restaurant":restaurant["name"],"restaurant_key":key,"today":today.isoformat(),"day":selected}
+        if final is not None:
+            # Finalization is internal synchronous SQL only, while this exact authorized
+            # session/day/membership is still locked. Never hold the transaction across HTTP.
+            if not private_only or entry is not None:raise ValueError("Invalid selected-day finalizer")
+            with db.cursor() as result_cur:
+                return final(payload,viewer,scope,people,hit,result_cur)
         if choices is not None:
             payload["restaurants"]=choices
             return payload,viewer,scope,people,hit,point,actor["is_super_admin"] is True and entry

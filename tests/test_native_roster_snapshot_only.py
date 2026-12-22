@@ -9,6 +9,28 @@ from routes import schedule_roster
 from utils import iiko_roster_sync_store as store
 
 
+def test_native_date_cannot_use_web_refresh_finalizer(monkeypatch):
+    now = datetime.now(network._MOSCOW)
+    monkeypatch.setattr(schedule_roster, "_today", lambda: now.date())
+    monkeypatch.setenv("WOKKER_SCHEDULE_SUPERVISOR_ROSTER", "1")
+    monkeypatch.setenv("WOKKER_SCHEDULE_PUBLICATION_START", "2026-01-01")
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED", "1")
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_IIKO_FACTS_ENABLED", "1")
+    monkeypatch.setenv("WOKKER_IIKO_ROSTER_REFRESH_DAY_ENABLED", "1")
+    actor = {"position": "Руководитель проекта", "is_super_admin": True}
+    assert schedule_roster.candidate(actor) and schedule_roster.native_enabled()
+
+    def unexpected(*args):
+        raise AssertionError("Native date must reject a web refresh before opening a transaction")
+
+    monkeypatch.setattr(schedule_roster, "get_conn", unexpected)
+    for read, final in ((True, unexpected), (False, None)):
+        assert schedule_roster.snapshot_day_view(
+            actor, "synthetic", "r", now.date(), None, now, read_snapshot=read,
+            private_only=True, final=final, native_week="current",
+        ) is None
+
+
 def test_native_revalidates_current_generation_before_projecting(monkeypatch):
     now = datetime.now(network._MOSCOW)
     day = now.date()

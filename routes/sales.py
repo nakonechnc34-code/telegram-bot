@@ -50,9 +50,21 @@ routes = web.RouteTableDef()
 
 # ==================== ХЕЛПЕРЫ ====================
 
+def is_ordinary_standards_specialist(user):
+    position = user.get("position") if user else None
+    return (isinstance(position, str) and user.get("is_super_admin") is not True
+            and " ".join(position.casefold().split()) == "специалист по стандартам")
+
+
+def standards_sales_read_allowed(user):
+    return bool(is_ordinary_standards_specialist(user) and user.get("login") and not user.get("is_fired"))
+
+
 def _sales_allowed(user):
     """Owner and operations delegates inherit Sales; other admins need a grant."""
     if not user or user.get("is_fired") or (user.get("position") or "").strip().casefold()=="тайный гость":
+        return False
+    if is_ordinary_standards_specialist(user):
         return False
     if operations_admin(user):
         return True
@@ -109,7 +121,7 @@ def sales_required(handler):
             user = await get_portal_session_user(request)
             if not user:
                 return web.json_response({"error": "Sales: требуется вход"}, status=401, headers=no_cache)
-            if not sales_allowed(user):
+            if is_ordinary_standards_specialist(user) or not sales_allowed(user):
                 return web.json_response({"error": "Sales: право доступа отсутствует"}, status=403, headers=no_cache)
         else:
             user = await _sales_user(request)
@@ -961,7 +973,8 @@ async def _sales_restaurant_scope(request, conn=None, *, active_only=False, peri
     network_tu = (portal_read and user is not None
                   and role_for(user.get("position"), user.get("is_super_admin") is True) == Role.TERRITORY
                   and _sales_allowed(user) and _explicit_permission(user, "sales_access"))
-    allowed = None if network_tu else await _allowed_rests(request["admin"] if user is None else user)
+    network_standards = portal_read and standards_sales_read_allowed(user)
+    allowed = None if network_tu or network_standards else await _allowed_rests(request["admin"] if user is None else user)
     clause, params = "", []
     if active_only:
         clause = " WHERE " + active_sql("r.force_status")

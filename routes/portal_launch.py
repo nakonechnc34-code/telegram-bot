@@ -132,10 +132,15 @@ async def _module_allowed(request, destination):
     user = await get_portal_session_user(request)
     if user is None:
         return False
+    if destination in {"/sales", "/sales/mobile"}:
+        from routes.sales import is_ordinary_standards_specialist, standards_sales_read_allowed
+        if is_ordinary_standards_specialist(user):
+            return destination == "/sales/mobile" and standards_sales_read_allowed(user)
     if destination == "/mobile/control":
-        from routes.portal_control import territory_mobile_reports_allowed
+        from routes.portal_control import standards_reports_allowed, territory_mobile_reports_allowed
         from routes.portal_control_mobile import allowed
-        return is_mobile_portal_session(request) and (allowed(user) or territory_mobile_reports_allowed(user))
+        return is_mobile_portal_session(request) and (
+            allowed(user) or territory_mobile_reports_allowed(user) or standards_reports_allowed(user))
     if destination == LEGACY_CONTROL_MOBILE:
         from routes.control import control_allowed, is_mystery_guest
         from routes.portal_control import territory_mobile_reports_allowed

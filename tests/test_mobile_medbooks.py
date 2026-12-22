@@ -307,8 +307,20 @@ def test_desktop_portal_button_read_only_and_no_admin_grant(monkeypatch):
             actor["permissions"] = {"mobile_medbooks_network": True}
             async with client.post(prefix + "get", json={"id": 5}, headers=desktop) as r:
                 assert r.status == 200
-                assert (await r.json())["editable"] is False
-            for op in ("date", "upload", "download", "attachments"):
+                assert (await r.json())["editable"] is True
+            async with client.post(prefix + "date", json={}, headers=desktop) as r:
+                assert r.status == 200
+            async with client.post(prefix + "date", json={}, headers={**desktop, "Origin":"https://external.invalid"}) as r:
+                assert r.status == 401
+            actor["permissions"] = {}
+            async with client.post(prefix + "date", json={}, headers=desktop) as r:
+                assert r.status == 403
+            actor["position"] = "HR"
+            async with client.post(prefix + "date", json={}, headers=desktop) as r:
+                assert r.status == 403
+            actor["position"] = "Специалист по стандартам"
+            actor["permissions"] = {"mobile_medbooks_network": True}
+            for op in ("upload", "download", "attachments"):
                 async with client.post(prefix + op, json={}, headers=desktop) as r:
                     assert r.status == 404
             for headers in (mobile, {**desktop, "Origin": "https://external.invalid"}, site):
@@ -341,4 +353,4 @@ def test_desktop_portal_button_read_only_and_no_admin_grant(monkeypatch):
                 assert r.status == 404
 
     asyncio.run(visit())
-    assert seen == [(42, "get", {"id": 5})]
+    assert seen == [(42, "get", {"id": 5}), (42, "date", {})]

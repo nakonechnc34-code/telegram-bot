@@ -141,7 +141,8 @@ def connected_for(user, *, primary=False):
         connected["staff"] = STAFF_PATH
     if orders_allowed(user, "orders"):
         connected["orders"] = ORDERS_PATH
-    if sales_allowed(user):
+    from routes.sales import standards_sales_read_allowed
+    if sales_allowed(user) and (primary or not standards_sales_read_allowed(user)):
         connected["sales"] = SALES_PATH
     if "control" in modules:
         connected["control"] = CONTROL_PATH
@@ -225,13 +226,22 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
             from routes.control import control_allowed, is_mystery_guest
             from routes.portal_original import original_links
             connected = original_links(user, connected)
+            if not mobile:
+                from routes.portal_control import STANDARDS_REPORTS, standards_reports_allowed
+                from routes.sales import standards_sales_read_allowed
+                if standards_sales_read_allowed(user) and "sales" in connected:
+                    connected["sales"] = "/sales/mobile"
+                if standards_reports_allowed(user):
+                    connected["control"] = STANDARDS_REPORTS
+                    if "control" not in modules:
+                        modules.append("control")
             if "control" in modules and control_allowed(user) and not is_mystery_guest(user):
                 extras["control_mobile"] = (
                     CONTROL_MOBILE_PORTAL_PATH if mobile and control_mobile_portal_allowed(user) else "/control/mobile"
                 )
         if primary and mobile:
-            from routes.portal_control import territory_mobile_reports_allowed
-            if territory_mobile_reports_allowed(user):
+            from routes.portal_control import standards_reports_allowed, territory_mobile_reports_allowed
+            if territory_mobile_reports_allowed(user) or standards_reports_allowed(user):
                 connected["control"] = CONTROL_MOBILE_PORTAL_PATH
                 if "control" not in modules:
                     modules.append("control")

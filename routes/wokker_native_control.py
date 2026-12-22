@@ -1,13 +1,14 @@
 """Native read-only adapter for the existing redacted, completed CONTROL reports."""
 import db
-from routes.portal_control import _response, registry, report, territory_mobile_reports_allowed
+from routes.portal_control import _response, registry, report, standards_reports_allowed, territory_mobile_reports_allowed
 from routes.portal_control_mobile import allowed
 from routes.portal_pilot import primary_enabled
 from utils.portal_policy import Scope
 
 
 def control_access(request, account):
-    return primary_enabled(request) and (allowed(account) or territory_mobile_reports_allowed(account))
+    return primary_enabled(request) and (
+        allowed(account) or territory_mobile_reports_allowed(account) or standards_reports_allowed(account))
 
 
 async def serve_control(request, account):

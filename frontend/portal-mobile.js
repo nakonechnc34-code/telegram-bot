@@ -778,7 +778,9 @@ function showTeamSchedule(resume, compactEnabled=false) {
       const query = {restaurant: key, week};
       if (historical) query.attendance_date = selected.date;
       else if (phase === "cache") query.snapshot_day_only = true;
-      else if (phase === "refresh") query.refresh_snapshot = true;
+      else if (phase === "refresh" && selectedRoster.refreshTodayOnly===true) {
+        query.refresh_today_only=true;query.work_date=selected.date;
+      } else if (phase === "refresh") query.refresh_snapshot = true;
       const response = await request(teamScheduleApi, query);
       if (!live()) return;
       if ([401, 403, 404].includes(response.status)) {
@@ -791,14 +793,16 @@ function showTeamSchedule(resume, compactEnabled=false) {
       if (!response.ok) throw new Error();
       const result = await response.json();
       if (!live()) return;
-      const day = phase === "cache" ? result.day : result.days?.[index];
+      const oneDay=phase==="cache" || query.refresh_today_only===true;
+      const day = oneDay ? result.day : result.days?.[index];
       if (result.today !== selectedRoster.today || result.restaurant !== selectedRoster.restaurant ||
-          (phase === "cache" && result.restaurant_key !== key) || day?.date !== selected.date ||
+          (oneDay && result.restaurant_key !== key) || day?.date !== selected.date ||
           (day.shifts !== null && !Array.isArray(day.shifts))) throw new Error();
       const attendance = rosterAttendance(result, day, key, Date.now(), historical);
       if (phase === "cache" && result.attendance_refresh_available === true &&
           (!attendance || attendance.state === "unavailable" || attendance.state === "stale")) {
         selectedRoster.days[index] = day;
+        selectedRoster.refreshTodayOnly=result.attendance_refresh_day_available===true;
         paintDay(selectedRoster, day, attendance?.state === "stale" ? {...attendance,refreshing:true} : {state:"loading"}, Date.now(), live);
         void loadFact(selectedRoster, day, index, key, week, live, false, 0, "refresh");
         return;
@@ -1017,7 +1021,8 @@ function showTeamSchedule(resume, compactEnabled=false) {
       const days=Array.from({length:7},(_,i)=>i===dayIndex ? data.day :
         {date:new Date(d.getTime()+(i-dayIndex)*86400000).toISOString().slice(0,10),unloaded:true});
       renderWeek({restaurant:data.restaurant,today:data.today,days,compactToday:true,
-        history_available:data.history_available===true,attendance_available:data.attendance_refresh_available===true});
+        history_available:data.history_available===true,attendance_available:data.attendance_refresh_available===true,
+        refreshTodayOnly:data.attendance_refresh_day_available===true});
     } catch {
       // Temporary snapshot/schema/old-server failure: one existing authorized
       // plan-first flow, never a loop and never data from the previous selection.

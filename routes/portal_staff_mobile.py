@@ -239,6 +239,24 @@ def register_mobile_content(app, frontend, can_open):
             from routes.roster_cache_coverage import report
             coverage=await report(user,key)
             return _json(coverage) if coverage is not None else _json({"error":"forbidden"},403)
+        if "refresh_today_only" in body:
+            from datetime import date
+            from routes.schedule_iiko_refresh_day import refresh_day, enabled as refresh_enabled
+            from routes.schedule_iiko_network import CachedDayUnavailable
+            if (set(body)!={"restaurant","week","refresh_today_only","work_date"}
+                    or body["refresh_today_only"] is not True or body["week"]!="current"
+                    or type(body["restaurant"]) is not str or not 1<=len(body["restaurant"])<=200
+                    or any(ord(c)<32 or ord(c)==127 for c in body["restaurant"])
+                    or type(body["work_date"]) is not str or len(body["work_date"])!=10):
+                return _json({"error":"invalid_request"},400)
+            try:day=date.fromisoformat(body["work_date"])
+            except ValueError:return _json({"error":"invalid_request"},400)
+            if day.isoformat()!=body["work_date"] or day!=schedule_roster._today():
+                return _json({"error":"invalid_request"},400)
+            if not refresh_enabled():return _json({"error":"not_found"},404)
+            try:result=await refresh_day(user,key,body["restaurant"],day)
+            except CachedDayUnavailable:return _json({"error":"temporarily_unavailable"},503)
+            return _json(result) if result is not None else _json({"error":"forbidden"},403)
         if "open_today" in body:
             preferred=body.get("restaurant")
             if (set(body) not in ({"open_today"},{"open_today","restaurant"}) or body["open_today"] is not True

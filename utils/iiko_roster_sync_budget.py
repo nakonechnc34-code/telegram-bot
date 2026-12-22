@@ -98,10 +98,28 @@ def claim_warm(cur,group,point,owner):
     row=cur.fetchone()
     return bool(row and row[0] is True and claim_operation(cur,group,point,owner))
 
-def warm_keys(cur,group):
-    cur.execute("SELECT point_key FROM wokker_iiko_point_gate WHERE budget_scope=%s ORDER BY point_key LIMIT 16",(str(group),))
-    keys=tuple(row[0] for row in cur.fetchall())
-    return keys if 1<=len(keys)<=15 else ()
+def warm_keys(cur, group, account):
+    """Advisory bounded worklist only; claim_warm and transport holds remain authoritative."""
+    if type(group) is not UUID or type(account) is not UUID:
+        return ()
+    # Return every configured candidate (up to overflow sentinel) before filtering
+    # per-point cooldown. Otherwise a 16th point could silently relax the pilot cap.
+    cur.execute("""WITH tick AS MATERIALIZED (SELECT clock_timestamp() AS ts)
+                   SELECT p.point_key,p.not_before<=greatest(t.ts,b.observed_at) AS due
+                   FROM wokker_iiko_point_gate p
+                   JOIN wokker_iiko_budget b ON b.scope=p.budget_scope
+                   JOIN wokker_iiko_account_hold h ON h.scope=%s
+                   CROSS JOIN tick t
+                   WHERE p.budget_scope=%s AND h.not_before<=t.ts
+                     AND b.foreground_until<=t.ts
+                     AND b.not_before<=greatest(t.ts,b.observed_at)
+                     AND (b.owner IS NULL OR b.lease_until<=greatest(t.ts,b.observed_at))
+                   ORDER BY p.point_key LIMIT 16""", (str(account),str(group)))
+    rows = cur.fetchall()
+    if not 1 <= len(rows) <= 15:
+        return ()
+    # Same ordering as the Python round-robin cursor, independent of DB collation.
+    return tuple(sorted(key for key, due in rows if due is True))
 
 
 def point_count(cur, group):

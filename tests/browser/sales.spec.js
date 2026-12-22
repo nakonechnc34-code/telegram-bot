@@ -721,6 +721,19 @@ test('V4.7 channel cards show scoped receipts and average checks without inventi
   await expect(page.locator('#exec-analytics-result')).toContainText('Доставка ↓ / зал ↑');
 });
 
+test('channel cards label confirmed checks as partial without a fabricated average',async ({page})=>{
+  await openSales(page);
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{channel:'all'},imports:[],executive_restaurants:[
+    {key:'a',name:'Альфа',current:{sales:700,hall:700,hall_checks:7,hall_has_activity:true}},
+    {key:'b',name:'Бета',current:{sales:200,hall:200,hall_checks:null,hall_has_activity:true}},
+  ]}}}));
+  await openAnalyticsReport(page,'channels');
+  const hall=page.locator('.v47-channel-card').filter({has:page.getByRole('heading',{name:'Зал',exact:true})});
+  await expect(hall.locator('.v47-channel-mini strong').nth(0)).toHaveText('—');
+  await expect(hall.locator('.v47-channel-mini strong').nth(1)).toHaveText('—');
+  await expect(hall.getByText('Подтверждено 7 шт. · 1 из 2 точек с активностью',{exact:true})).toBeVisible();
+});
+
 test('Management pages expose only relevant filters',async ({page})=>{
   await openSales(page);
   const requests=[];

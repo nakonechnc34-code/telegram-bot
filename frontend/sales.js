@@ -1347,7 +1347,11 @@
                 const channelCard=(k,label)=>{
                     const now=aggregate(list,'current',k),before=aggregate(list,'previous',k),checks=aggregate(list,'current',k+'_checks'),oldChecks=aggregate(list,'previous',k+'_checks');
                     const average=ratio(now,checks),oldAverage=ratio(before,oldChecks);
-                    return '<article class="panel v47-channel-card"><h3>'+label+'</h3><div class="v47-channel-value"><strong>'+val(now)+'</strong>'+change(growth(now,before),percent)+'</div><p class="section-note">Было '+val(before)+'</p><div class="v47-channel-mini"><div><span>Чеки</span><strong>'+val(checks,formatNumber)+'</strong><small>Было '+val(oldChecks,formatNumber)+' · '+change(growth(checks,oldChecks),percent)+'</small></div><div><span>Средний чек</span><strong>'+val(average)+'</strong><small>Было '+val(oldAverage)+' · '+change(growth(average,oldAverage),percent)+'</small></div></div></article>';
+                    const active=list.filter(r=>r.current?.[k+'_has_activity']===true);
+                    const covered=active.filter(r=>Number.isSafeInteger(r.current[k+'_checks'])&&r.current[k+'_checks']>=0);
+                    const partial=checks==null&&covered.length>0&&covered.length<active.length;
+                    const coverage=partial?'<small>Подтверждено '+formatNumber(covered.reduce((n,r)=>n+r.current[k+'_checks'],0))+' шт. · '+covered.length+' из '+active.length+' точек с активностью</small>':'';
+                    return '<article class="panel v47-channel-card"><h3>'+label+'</h3><div class="v47-channel-value"><strong>'+val(now)+'</strong>'+change(growth(now,before),percent)+'</div><p class="section-note">Было '+val(before)+'</p><div class="v47-channel-mini"><div><span>Чеки</span><strong>'+val(checks,formatNumber)+'</strong><small>Было '+val(oldChecks,formatNumber)+' · '+change(growth(checks,oldChecks),percent)+'</small>'+coverage+'</div><div><span>Средний чек</span><strong>'+val(average)+'</strong><small>Было '+val(oldAverage)+' · '+change(growth(average,oldAverage),percent)+'</small></div></div></article>';
                 };
                 html=channelCard('hall','Зал')+channelCard('delivery','Доставка');
                 const other=aggregate(list,'current','other'),oldOther=aggregate(list,'previous','other');

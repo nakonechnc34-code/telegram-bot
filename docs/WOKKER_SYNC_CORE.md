@@ -1,0 +1,29 @@
+# WOKKER Sync Core — isolated prototype
+
+22 December 2026. **Not installed in production.** No real employee data, credentials, API calls or database changes. `python -m unittest -v` executes virtual-clock simulations.
+
+## Goal
+
+Serve protected mobile screens from a validated cache immediately and refresh data in the background without creating extra provider load. Initial integration: Wokker schedule actual attendance. Other domains (Sales, orders, directory) use their own scope and freshness policy; if sharing a provider/key/group, they must use one budget and one backoff.
+
+## Rules
+
+- One immutable key identifies domain, restaurant, selected Moscow date and exact mapping/config version; serving rechecks current account and current restaurant/employee scope.
+- Fetch only complete, bounded paginated snapshots. Keep last complete result on error; distinguish stale, unavailable and verified empty. Never label stale empty as absence. Display timestamp; facts from stale results are not current confirmations.
+- Refresh starts no faster than the current 30-second app gate; per point 300-second cooldown; priority for selected point, but cold points fill before cached refresh to prevent starvation. Existing provider 429/Retry-After takes precedence.
+- One provider budget covers all cooperating domains within a process. Production adapters also need a process-shared coordinator (distributed lease / existing scheduling worker coordination), not a new independent loop per replica. No new or lowered request limit.
+- iiko public attendance/list accepts one organization per request. With 15 approved points and 30 seconds between starts, theoretical cold fill minimum is 420 seconds after first start; repeat-cycle floor 450 seconds, not counting provider latency, pagination/limits and Sales. Current 5-minute freshness remains; older positive snapshot clearly marked stale and never interpreted as currently confirmed.
+- No identifiers, personal data or secrets in diagnostics. No persistent raw employee payloads. Scope change invalidates snapshots. Shutdown cancels active tasks.
+
+## Integration sequence
+
+1. PR #509 reduces authorization round trips using one exact credential-bound token in memory. It also restores current mobile schedule selection after foreground; no background warming.
+2. Share existing protected mapped-worker eligibility and week projection with a private today-only worker service function; return IDs only, no user/session key. Default off. Ensure worker scope (15 points, 43 exact mappings at this time) is explicit and expiry checked.
+3. One coordinator for existing foreground and background reads with same provider budget. Before connecting Sales, account for its method-group limits and working retry/backoff; do not make Sales slower or disable error protection.
+4. Add safe warm-start and last-good read cache, freshness labels and live telemetry (aggregate queue wait, provider latency, cache hit, partial/error). Prove authorization changes, dropped mappings, date rollover, missing plan, stale historical and active scope on protected Postgres/browser tests. Roll out only on explicitly approved scope and release; no network activation without approval.
+
+## Foundation candidate (not connected)
+
+`database/iiko_sync_core.sql` is an explicit provisioning schema, **not** a startup migration. `utils/iiko_roster_sync_store.py` contains atomic, generation-fenced positive snapshot and verified-empty primitives. `utils/iiko_roster_sync_budget.py` provides a short committed distributed claim/finish protocol for each real transport invocation, including a 429 hold. `routes/schedule_roster.py` shares existing actor-bound admission queries with a today-only service helper gated OFF. No background worker, new route, runtime cache read, DDL or provider call is started by this candidate. All schema application in this change is confined to the isolated PostgreSQL test.
+
+A runtime integration must re-check the real current superadmin and exact point/eligible scope before and after each shared-cache read; stale positive results require explicit timestamps in the UI and stale empty must be shown as unavailable. Database clock monotonicity across replicas is not guaranteed by PostgreSQL; before activation, verify clock synchronization and topology. The 30-second global window is an existing conservative WOKKER constraint, not a quoted iiko numerical limit. Do not blindly apply it to unrelated method groups or shorten it without evidence. Test every HTTP/page and explicit 429 propagation before enabling the warmer. A production rollout requires separate approval of retention, worker scope, schema and startup switches.

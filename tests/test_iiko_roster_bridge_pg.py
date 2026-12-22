@@ -1,5 +1,12 @@
 """Optional CI-only PostgreSQL check of the actual protected PWA roster route."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+from psycopg2 import sql
+from utils import iiko_roster_sync_budget as budget
+from utils import iiko_roster_sync_store as store
 import base64
 import gzip
 from datetime import date, datetime, timedelta, timezone
@@ -193,6 +200,31 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 encoded = base64.b64encode(gzip.compress(raw, mtime=0)).decode()
                 monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP_GZIP_B64", encoded)
                 net_calls = []
+                # Internal service admission is disabled by default, exact map only.
+                monkeypatch.setattr(schedule_roster, "_service_now", lambda: now)
+                alpha_point = schedule_iiko_network.load_network_point("alpha", now)
+                beta_point = schedule_iiko_network.load_network_point("beta", now)
+                assert schedule_roster.service_eligible_ids(alpha_point) == ()
+                monkeypatch.setenv("WOKKER_IIKO_ROSTER_WARMUP_ENABLED", "1")
+                assert schedule_roster.service_eligible_ids(alpha_point) == (5, 6)
+                assert schedule_roster.service_eligible_ids(beta_point) == (8,)
+                from dataclasses import replace
+                from utils.iiko_roster_sync_store import scope_from_point
+                exact_scope = scope_from_point(alpha_point, (5, 6))
+                assert exact_scope.revision != scope_from_point(alpha_point, (5,)).revision
+                assert exact_scope.revision != scope_from_point(replace(alpha_point,api_key="test-only-rotation"),(5,6)).revision
+                with pytest.raises(ValueError):
+                    scope_from_point(alpha_point, (5, 8))
+                with conn, conn.cursor() as cur:
+                    cur.execute("UPDATE restaurants SET force_status='closed' WHERE key='beta'")
+                assert schedule_roster.service_eligible_ids(beta_point) == ()
+                with conn, conn.cursor() as cur:
+                    cur.execute("UPDATE restaurants SET force_status='open' WHERE key='beta'")
+                with conn, conn.cursor() as cur:
+                    cur.execute("UPDATE users SET office_employee=TRUE WHERE user_id=6")
+                assert schedule_roster.service_eligible_ids(alpha_point) == (5,)
+                with conn, conn.cursor() as cur:
+                    cur.execute("UPDATE users SET office_employee=FALSE WHERE user_id=6")
 
                 async def network(*, restaurant_key, authorized_user_ids, clock):
                     net_calls.append((restaurant_key, authorized_user_ids))
@@ -244,6 +276,8 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                         {"employee_id":6,"role_id":42,"start":510,"end":620},
                         {"employee_id":6,"role_id":42,"start":630,"end":700}]')""")
 
+                assert schedule_roster.service_eligible_ids(alpha_point) == (5,)
+
                 async def positive_network(*, restaurant_key, authorized_user_ids, clock):
                     net_calls.append((restaurant_key, authorized_user_ids))
                     assert clock() == now
@@ -270,6 +304,10 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                 # does not load facts until an exact past date is requested.
                 next_monday = now + timedelta(days=7)
                 monkeypatch.setattr(schedule_roster, "_today", lambda: next_monday.date())
+                monkeypatch.setattr(schedule_roster, "_service_now", lambda: next_monday)
+                next_point = schedule_iiko_network.load_network_point("alpha", next_monday)
+                assert schedule_roster.service_eligible_ids(next_point) == (5, 6)
+                assert schedule_roster.service_eligible_ids(alpha_point) == ()
                 monkeypatch.setattr(schedule_iiko_pilot, "_now", lambda: next_monday)
                 monkeypatch.setattr(schedule_iiko_network, "_now", lambda: next_monday)
                 monkeypatch.setattr(schedule_iiko_network, "_last_app_attempt", None)
@@ -359,3 +397,94 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
     finally:
         db.close_pool()
         conn.close()
+
+
+@pytest.fixture
+def connections():
+    dsn=os.getenv('WOKKER_IIKO_BRIDGE_TEST_DSN')
+    if not dsn:pytest.skip('requires disposable PostgreSQL')
+    url=urlsplit(dsn)
+    assert url.scheme=='postgresql' and url.hostname=='127.0.0.1' and url.path=='/wokker_iiko_bridge_test'
+    schema='sync_core_test_'+uuid4().hex
+    first=psycopg2.connect(dsn); second=psycopg2.connect(dsn)
+    try:
+        with first,first.cursor() as cur:
+            cur.execute(sql.SQL('CREATE SCHEMA {}').format(sql.Identifier(schema)))
+            cur.execute(sql.SQL('SET search_path TO {}').format(sql.Identifier(schema)))
+            cur.execute(Path('database/iiko_sync_core.sql').read_text(encoding='utf-8'))
+        with second,second.cursor() as cur:
+            cur.execute(sql.SQL('SET search_path TO {}').format(sql.Identifier(schema)))
+        yield first,second
+    finally:
+        first.rollback(); second.rollback(); second.close()
+        with first,first.cursor() as cur:
+            cur.execute(sql.SQL('DROP SCHEMA IF EXISTS {} CASCADE').format(sql.Identifier(schema)))
+        first.close()
+
+
+def issue(conn):
+    with conn,conn.cursor() as cur:return store.issue_ticket(cur)
+
+
+def read(conn,scope,now):
+    with conn,conn.cursor() as cur:return store.read(cur,scope,now)
+
+
+def test_guarded_generation_fresh_stale_empty_and_pruning(connections):
+    a,b=connections
+    t1,o1=issue(a);t2,o2=issue(b)
+    day=o2.astimezone(ZoneInfo('Europe/Moscow')).date()
+    scope=store.Scope('synthetic',day,'a'*64,(1,2))
+    ends=o2+timedelta(minutes=30)
+    f1=store.Fact(1,o1 if o1.astimezone(ZoneInfo('Europe/Moscow')).date()==day else o2)
+    f2=store.Fact(2,o2)
+    with b,b.cursor() as cur:
+        assert store.publish(cur,scope,t2,o2,o2,ends,(f2,),complete=True)
+    with a,a.cursor() as cur:
+        assert not store.publish(cur,scope,t1,o1,o2,ends,(f1,),complete=True)
+    assert read(a,scope,o2).facts==(f2,)
+    # Header + child replacement must be rolled back together.
+    t3,o3=issue(a)
+    with pytest.raises(RuntimeError):
+        with a,a.cursor() as cur:
+            assert store.publish(cur,scope,t3,o3,o3,ends,(f1,),complete=True)
+            raise RuntimeError('synthetic interruption')
+    assert read(b,scope,o3).facts==(f2,)
+    if (o2+timedelta(minutes=6)).astimezone(ZoneInfo('Europe/Moscow')).date()==day:
+        assert read(b,scope,o2+timedelta(minutes=6)).state=='stale'
+    assert read(b,scope,o2+timedelta(minutes=16)).state=='unavailable'
+    assert read(b,store.Scope('synthetic',day,'b'*64,(1,2)),o3).state=='unavailable'
+    t4,o4=issue(b)
+    with b,b.cursor() as cur:
+        assert not store.publish(cur,scope,t4,o4,o4,ends,(),verified_empty=True,complete=False)
+        assert not store.publish(cur,scope,t4,o4,o4,ends,(store.Fact(3,o4),),complete=True)
+        assert store.publish(cur,scope,t4,o4,o4,ends,(),verified_empty=True,complete=True)
+    assert read(a,scope,o4).state=='empty'
+    assert read(a,scope,o4+timedelta(minutes=6)).state=='unavailable'
+    with a,a.cursor() as cur:
+        cur.execute("UPDATE wokker_schedule_snapshot SET observed_at=clock_timestamp()-interval '16 minutes',expires_at=clock_timestamp()-interval '2 minutes'")
+        assert store.prune(cur)==1
+    assert read(b,scope,o4).state=='unavailable'
+
+
+def test_distributed_budget_two_connections_and_owner_token(connections):
+    a,b=connections; scope=uuid4(); owners=(uuid4(),uuid4())
+    with a,a.cursor() as cur:cur.execute('INSERT INTO wokker_iiko_budget(scope) VALUES(%s)',(str(scope),))
+    barrier=Barrier(2)
+    def try_claim(pair):
+        conn,owner=pair;barrier.wait(timeout=5)
+        with conn,conn.cursor() as cur:return budget.claim(cur,scope,owner)
+    with ThreadPoolExecutor(2) as executor:
+        result=list(executor.map(try_claim,((a,owners[0]),(b,owners[1]))))
+    assert sum(result)==1
+    winner=owners[result.index(True)]; loser=owners[result.index(False)]
+    with b,b.cursor() as cur:
+        assert not budget.finish(cur,scope,False,0,loser)
+        assert budget.finish(cur,scope,False,90,winner)
+        assert not budget.claim(cur,scope,loser)
+        cur.execute('SELECT EXTRACT(epoch FROM not_before-clock_timestamp()) FROM wokker_iiko_budget WHERE scope=%s',(str(scope),))
+        assert 85<=float(cur.fetchone()[0])<=90
+        cur.execute("UPDATE wokker_iiko_budget SET not_before=clock_timestamp()-interval '1 second' WHERE scope=%s",(str(scope),))
+        assert budget.claim(cur,scope,loser)
+        assert not budget.finish(cur,scope,False,0,winner)
+        assert budget.finish(cur,scope,False,0,loser)

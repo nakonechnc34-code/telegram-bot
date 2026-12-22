@@ -829,32 +829,77 @@ async def handle_admin_set_permissions(request):
     if not isinstance(perms, dict) or any(k not in PERM_KEYS or type(v) is not bool for k, v in perms.items()):
         return web.json_response({"error": "invalid_permissions"}, status=400)
     cleaned = {k: True for k in PERM_KEYS if perms.get(k) is True}
+    # The desktop editor compares its original personal grants, not effective
+    # (role-derived) permissions. Preserve the old write contract for legacy clients.
+    compare = "expected_permissions" in body
+    expected = body.get("expected_permissions")
+    if compare:
+        if not isinstance(expected, dict) or any(
+            k not in PERM_KEYS and k not in ("mobile_medbooks_network", "mobile_medbooks_network_flagged")
+            for k in expected
+        ):
+            return web.json_response({"error": "invalid_expected_permissions"}, status=400)
+        # Compare as JSONB (so True is not the number 1). Accept the legacy scalar
+        # values the existing editor can display; no values from this field are saved.
+        for value in expected.values():
+            if value is None or type(value) is bool:
+                continue
+            if type(value) is int and -(2**63) <= value < 2**63:
+                continue
+            if type(value) is float and float("-inf") < value < float("inf"):
+                continue
+            if isinstance(value, str) and "\x00" not in value:
+                try:
+                    value.encode("utf-8")
+                    continue
+                except UnicodeEncodeError:
+                    pass
+            return web.json_response({"error": "invalid_expected_permissions"}, status=400)
 
     def _sync():
         with get_conn() as conn:
             with conn.cursor() as cur:
-                # The target predicate is part of the UPDATE, not a separate read.
+                target_filter = (
+                    "user_id = %s "
+                    "AND COALESCE(is_admin, FALSE) = TRUE "
+                    "AND COALESCE(is_super_admin, FALSE) = FALSE "
+                    "AND COALESCE(is_fired, FALSE) = FALSE "
+                    "AND LOWER(BTRIM(COALESCE(position, ''))) <> 'тайный гость'"
+                )
+                if compare:
+                    # Serialize concurrent saves; JSONB comparison and the row lock
+                    # cover both independent medbooks grants too. No stale update/audit.
+                    cur.execute(
+                        "SELECT COALESCE(NULLIF(permissions, 'null'::jsonb), '{}'::jsonb) = %s::jsonb "
+                        "FROM users WHERE " + target_filter + " FOR UPDATE",
+                        (Json(expected), uid),
+                    )
+                    current = cur.fetchone()
+                    if current is None:
+                        return "not_found"
+                    if current[0] is not True:
+                        return "permissions_changed"
+                # Preserve grants managed by the independent medbooks editor.
                 cur.execute(
                     "UPDATE users SET permissions = %s::jsonb "
                     "|| (CASE WHEN permissions ? 'mobile_medbooks_network' "
                     "THEN jsonb_build_object('mobile_medbooks_network',permissions->'mobile_medbooks_network') ELSE '{}'::jsonb END) "
                     "|| (CASE WHEN permissions ? 'mobile_medbooks_network_flagged' "
                     "THEN jsonb_build_object('mobile_medbooks_network_flagged',permissions->'mobile_medbooks_network_flagged') ELSE '{}'::jsonb END) "
-                    "WHERE user_id = %s "
-                    "AND COALESCE(is_admin, FALSE) = TRUE "
-                    "AND COALESCE(is_super_admin, FALSE) = FALSE "
-                    "AND COALESCE(is_fired, FALSE) = FALSE "
-                    "AND LOWER(BTRIM(COALESCE(position, ''))) <> 'тайный гость'",
+                    "WHERE " + target_filter,
                     (Json(cleaned), uid),
                 )
                 if cur.rowcount != 1:
-                    return False
+                    return "not_found"
                 cur.execute(
                     "INSERT INTO admin_audit (admin_id, action, target_type, target_id, details) VALUES (%s,%s,%s,%s,%s)",
                     (admin["user_id"], "set_permissions", "user", str(uid), ",".join(sorted(cleaned)))
                 )
                 return True
-    if not await _run(_sync):
+    result = await _run(_sync)
+    if result == "permissions_changed":
+        return web.json_response({"error": result}, status=409)
+    if result is not True:
         return web.json_response({"error": "not_found"}, status=404)
     return web.json_response({"ok": True})
 

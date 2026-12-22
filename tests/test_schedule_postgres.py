@@ -925,3 +925,19 @@ def test_admin_only_hours_do_not_disappear_after_midnight(database):
     assert missing["shifts"] == [original] and missing["open"] == 630 and missing["close"] == 1290
     assert missing["hours_conflict"] and not missing["can_edit"]
     assert store.read_week(2, "b", monday)[day.weekday()]["revision"] == 1
+
+
+def test_fast_navigation_directory_is_scoped_in_same_workspace(database):
+    from utils import schedule_workspace as workspace
+    day = MONDAY
+    store.save_day(1, "a", day, 0, [shift()])
+    result = workspace.week(1, "a", day, include_navigation=True, today=day)
+    assert result["restaurant"]["key"]=="a"
+    assert result["navigation"]["restaurants"]==[{"key":"a","name":"A","saved_days":1}]
+    assert "navigation" not in workspace.week(1,"a",day,today=day)
+    with pytest.raises(store.ScheduleForbidden):
+        workspace.week(1,"b",day,include_navigation=True,today=day)
+    privileged=workspace.week(4,"a",day,include_navigation=True,today=day)
+    assert {r["key"] for r in privileged["navigation"]["restaurants"]}=={"a","b"}
+    for row in privileged["navigation"]["restaurants"]:
+        assert set(row)=={"key","name","saved_days"}

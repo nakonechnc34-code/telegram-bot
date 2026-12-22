@@ -42,6 +42,10 @@ async def original_document(request, key):
     user = await get_portal_session_user(request)
     if user is None:
         return web.Response(status=303, headers={**_HEADERS, "Location": "/"}) if request.get("portal_module_launch") else None
+    if key == "sales":
+        from routes.sales import is_ordinary_standards_specialist
+        if is_ordinary_standards_specialist(user):
+            return web.Response(status=403, text="Для этой должности Sales доступен только для просмотра.", headers=_HEADERS)
     canonical, filename, _ = DOCUMENTS[key]
     _, connected = connected_for(user, primary=True)
     if original_links(user, connected).get(key) != canonical:

@@ -346,13 +346,17 @@ async function loadWorkspace() {
     profile.hidden = false;
   } else if (redesigned) {
     const maybe = user.connected_modules || {};
-    const roleModules = full ? sections.filter(([key]) => !["staff", "admin"].includes(key)).map(([key]) => key)
+    const standardsTargets = {sales: "/sales/mobile", control: "/control/reports", medbooks: "/medbooks"};
+    const standards = !full && maybe.control === standardsTargets.control;
+    const roleModules = standards ? Object.keys(standardsTargets)
+      : full ? sections.filter(([key]) => !["staff", "admin"].includes(key)).map(([key]) => key)
       : [...(stagedModules[role] || stagedModules.other), "medbooks"];
     for (const key of roleModules) {
-      const [, name, target] = sections.find(item => item[0] === key);
+      const [, name, originalTarget] = sections.find(item => item[0] === key);
+      const target = standards ? standardsTargets[key] : originalTarget;
       const hasAccess = maybe[key] === target;
-      const ready = full || key === "schedule" || key === "medbooks" || liveForRole[role]?.has(key);
-      if (key === "control" && touchControl.matches) {
+      const ready = standards || full || key === "schedule" || key === "medbooks" || liveForRole[role]?.has(key);
+      if (!standards && key === "control" && touchControl.matches) {
         if (ready && user.control_mobile === "/control/mobile") appendTile(node("sections"), name, "/control/mobile");
         continue;
       }

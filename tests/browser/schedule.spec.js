@@ -173,21 +173,69 @@ test('historical day retains saved shifts and distinguishes unknown hours from a
 });
 
 
-test('restaurant switch overlaps fresh overview and selected week without early paint',async({page})=>{
- let switching=false, weekStarted=false, allowOverview;
- const overviewGate=new Promise(r=>allowOverview=r);
- await open(page,{beforeRespond:async(path,body)=>{
+test('restaurant switches paint before full overview and ignore old session errors',async({page})=>{
+ let switching=false,summaries=0,releaseOld;
+ const oldGate=new Promise(r=>releaseOld=r);
+ await open(page,{beforeRespond:async(path,body,data)=>{
   if(!switching)return;
-  if(path.endsWith('/week')&&body.restaurant_key==='b')weekStarted=true;
-  if(path.endsWith('/overview'))await overviewGate;
+  if(path.endsWith('/week')&&body.navigation){
+   data.restaurant={key:body.restaurant_key};
+   data.navigation={can_configure:true,restaurants:[{key:'a',name:'Астана A1',saved_days:0},{key:'b',name:'Астана A2',saved_days:0}]};
+   data.roles[0].name='Результат '+body.restaurant_key;
+  }
+  if(path.endsWith('/overview')&&++summaries===1){await oldGate;return {status:401,json:{error:'Истёк старый ответ'}}}
+ }});
+ await page.locator('.day').nth(1).click();
+ const date=await page.locator('.day.selected').textContent();
+ switching=true;
+ try{
+  await page.locator('.restaurant-select').filter({hasText:'Астана A2'}).click();
+  await expect(page.locator('.restaurant.selected')).toContainText('Астана A2');
+  await expect(page.locator('#grid')).toContainText('Результат b');
+  await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
+  await expect(page.locator('.restaurant.selected')).toContainText('Сводка обновляется');
+  await expect(page.locator('.day.selected')).toHaveText(date);
+  await expect.poll(()=>summaries).toBe(1);
+  await page.locator('.restaurant-select').filter({hasText:'Астана A1'}).click();
+  await expect(page.locator('.restaurant.selected')).toContainText('Астана A1');
+  await expect(page.locator('#grid')).toContainText('Результат a');
+  await expect(page.locator('#grid')).not.toContainText('Результат b');
+  await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
+  expect(summaries).toBe(1);
+ }finally{releaseOld();}
+ await expect.poll(()=>summaries).toBe(2);
+ await expect(page.locator('.restaurant.selected')).toContainText('Астана A1');
+ await expect(page.locator('.restaurant.selected')).not.toContainText('Сводка обновляется');
+ await expect(page.locator('#grid')).toContainText('Результат a');
+ await expect(page.locator('#message')).toBeHidden();
+ await expect(page.locator('#login')).toBeHidden();
+});
+
+test('fresh summary revocation clears a previously opened restaurant safely',async({page})=>{
+ let switching=false,release,started=false;
+ const gate=new Promise(r=>release=r);
+ await open(page,{beforeRespond:async(path,body,data)=>{
+  if(!switching)return;
+  if(path.endsWith('/week')&&body.navigation){
+   data.restaurant={key:body.restaurant_key};
+   data.navigation={can_configure:true,restaurants:[{key:'a',name:'Астана A1',saved_days:0},{key:'b',name:'Астана A2',saved_days:0}]};
+   data.roles[0].name='Результат b';
+  }
+  if(path.endsWith('/overview')){started=true;await gate;data.restaurants=data.restaurants.filter(r=>r.key!=='b')}
  }});
  switching=true;
- await page.locator('.restaurant-select').filter({hasText:'Астана A2'}).click();
  try{
-  await expect.poll(()=>weekStarted).toBe(true);
-  await expect(page.locator('.restaurant.selected')).toContainText('Астана A1');
- }finally{allowOverview();}
- await expect(page.locator('.restaurant.selected')).toContainText('Астана A2');
+  await page.locator('.restaurant-select').filter({hasText:'Астана A2'}).click();
+  await expect(page.locator('#grid')).toContainText('Результат b');
+  await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
+  await expect.poll(()=>started).toBe(true);
+ }finally{release();}
+ await expect(page.locator('.restaurant.selected')).toHaveCount(0);
+ await expect(page.locator('#grid')).not.toContainText('Результат b');
+ await expect(page.locator('#add')).toBeDisabled();
+ await expect(page.locator('#save')).toBeDisabled();
+ await expect(page.getByRole('button',{name:'Обновить расписание'})).toBeVisible();
+ await expect(page.locator('#message')).toHaveText('Ресторан больше недоступен.');
 });
 
 for(const scenario of ['removed','week-error'])test('restaurant switch respects fresh access: '+scenario,async({page})=>{
@@ -207,14 +255,16 @@ for(const scenario of ['removed','week-error'])test('restaurant switch respects 
  switching=true;
  await page.locator('.restaurant-select').filter({hasText:'Астана A2'}).click();
  await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
- await expect(page.locator('.restaurant.selected')).toContainText('Астана A1');
  await expect(page.locator('#grid')).not.toContainText('Чужой результат B');
  if(scenario==='removed'){
+  await expect(page.locator('.restaurant.selected')).toContainText('Астана A1');
   await expect(page.locator('.restaurant-select').filter({hasText:'Астана A2'})).toHaveCount(0);
   await expect(page.locator('#message')).toBeHidden();
   expect(weekKeys).toEqual(['b','a']);
  }else{
-  await expect(page.locator('.restaurant-select').filter({hasText:'Астана A2'})).toHaveCount(1);
+  await expect(page.locator('.restaurant.selected')).toHaveCount(0);
+  await expect(page.locator('#grid')).not.toContainText('Холодный цех');
+  await expect(page.getByRole('button',{name:'Обновить расписание'})).toBeVisible();
   await expect(page.locator('#message')).toHaveText('Ресторан недоступен');
   expect(weekKeys).toEqual(['b']);
  }

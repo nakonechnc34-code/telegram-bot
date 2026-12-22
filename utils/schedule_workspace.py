@@ -31,19 +31,22 @@ def _actor(cur, actor_id):
     return schedule_network_scope(actor)
 
 
+def _restaurant_directory(cur, actor_id, privileged, monday):
+    cur.execute(f"""SELECT r.key,r.name,COUNT(s.work_date)::int AS saved_days
+                   FROM restaurants r LEFT JOIN schedule_days s ON s.restaurant_key=r.key
+                     AND s.work_date BETWEEN %s AND %s
+                   WHERE {store.ACTIVE_RESTAURANT}
+                     AND (%s OR r.territory_manager_id=%s)
+                   GROUP BY r.key,r.name,r.sort ORDER BY r.sort,r.name,r.key""",
+                (monday,monday+timedelta(days=6),privileged,actor_id))
+    return [dict(row) for row in cur.fetchall()]
+
+
 def restaurants(actor_id, monday):
     _week_date(monday)
     with store.get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         privileged = _actor(cur, actor_id)
-        cur.execute(f"""SELECT r.key,r.name,COUNT(s.work_date)::int AS saved_days
-                       FROM restaurants r LEFT JOIN schedule_days s ON s.restaurant_key=r.key
-                         AND s.work_date BETWEEN %s AND %s
-                       WHERE {store.ACTIVE_RESTAURANT}
-                         AND (%s OR r.territory_manager_id=%s)
-                       GROUP BY r.key,r.name,r.sort ORDER BY r.sort,r.name,r.key""",
-                    (monday,monday+timedelta(days=6),privileged,actor_id))
-        return {"can_edit": True, "restaurants": [dict(row) for row in cur.fetchall()]}
-
+        return {"can_edit": True, "restaurants": _restaurant_directory(cur, actor_id, privileged, monday)}
 
 def _forecast(cur, key, days, today):
     expected = {day: comparable_dates(day,today) for day in days}
@@ -74,7 +77,7 @@ def _forecast(cur, key, days, today):
     return result
 
 
-def week(actor_id, key, monday, include_assignment_options=True, *, today=None):
+def week(actor_id, key, monday, include_assignment_options=True, include_navigation=False, *, today=None):
     _week_date(monday)
     today = today or datetime.now(ZoneInfo("Europe/Moscow")).date()
     dates = [monday+timedelta(days=i) for i in range(7)]
@@ -184,6 +187,7 @@ def week(actor_id, key, monday, include_assignment_options=True, *, today=None):
                 "can_edit":rest["active"],"employees":employees,"roles":roles,
                 "fot_percent":settings["fot_percent"] if settings else None,
                 "days":output,"summary":summary,"warnings":warnings,
+                **({"navigation":{"restaurants":_restaurant_directory(cur,actor_id,privileged,monday)}} if include_navigation else {}),
                 **({"assignment_staff":list(staff.values()), "assignment_role_ids":sorted(assignment_role_ids)} if cross and rest["active"] and include_assignment_options else {})}
 
 

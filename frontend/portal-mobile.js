@@ -420,7 +420,7 @@ function rosterAttendance(data, day, restaurantKey, now, historical = false) {
     event.name.length <= 150 && typeof event.position === "string" && !!event.position.trim() &&
     event.position.length <= 100 && isMinute(event.arrived_minute) && !invalidClose(event);
   if (noPlan) {
-    if (fact.mapped_only !== true || "planned" in fact || "outside" in fact ||
+    if (fact.mapped_only !== true || "planned" in fact || "outside" in fact || "split_day" in fact ||
         !Array.isArray(fact.actual_only) || !fact.actual_only.length ||
         fact.actual_only.length > 200 || !fact.actual_only.every(validActual)) return unavailable;
     return {state: "ready", actual: fact.actual_only, ...freshness};
@@ -438,7 +438,29 @@ function rosterAttendance(data, day, restaurantKey, now, historical = false) {
     if (!validActual(event)) return unavailable;
     outside.push(event);
   }
-  return {state: "ready", planned, outside, ...freshness};
+  const split = [], splitRows = new Set();
+  if ("split_day" in fact) {
+    if (!freshness.networkMapped || !Array.isArray(fact.split_day) || fact.split_day.length > 100) return unavailable;
+    for (const event of fact.split_day) {
+      const group = event?.shift_indexes;
+      if (!Array.isArray(group) || group.length < 2 || group.length > day.shifts.length ||
+          !isMinute(event.arrived_minute) || invalidClose(event)) return unavailable;
+      let name, priorEnd = -1;
+      for (const i of group) {
+        if (!Number.isSafeInteger(i) || i < 0 || i >= day.shifts.length || planned.has(i) || splitRows.has(i))
+          return unavailable;
+        const row = day.shifts[i];
+        if (!row || typeof row.employee !== "string" || !row.employee.trim() ||
+            (name !== undefined && name !== row.employee) ||
+            !Number.isInteger(row.start) || !Number.isInteger(row.end) ||
+            row.start < 0 || row.end > 1440 || row.start >= row.end || row.start < priorEnd) return unavailable;
+        name = row.employee; priorEnd = row.end; splitRows.add(i);
+      }
+      split.push({name, position:"Несколько плановых смен", arrived_minute:event.arrived_minute,
+        ...(event.closed_minute !== undefined ? {closed_minute:event.closed_minute} : {})});
+    }
+  }
+  return {state: "ready", planned, outside, split, splitRows, ...freshness};
 }
 const rosterTime = minutes => String(Math.floor(minutes / 60)).padStart(2, "0") +
                               ":" + String(minutes % 60).padStart(2, "0");
@@ -454,6 +476,7 @@ function rosterLedgerRow(shift, event, kind) {
     who.append(tag);
   }
   if (missing) who.append(weekNode("small", "Факт не подтверждён", "roster-ledger-pending"));
+  if (kind === "splitPlan") who.append(weekNode("small", "Явка за день приведена ниже", "roster-ledger-status"));
   function column(label, start, end) {
     const col = weekNode("div", "", "roster-ledger-times");
     col.setAttribute("role", "group");
@@ -498,7 +521,7 @@ function teamScheduleDay(data, day, area, attendance) {
   };
   if (Array.isArray(day.shifts)) metric("по плану", day.shifts.length);
   if (ready) {
-    if (attendance.planned) metric("подтверждено", attendance.planned.size);
+    if (attendance.planned) metric("подтверждено", attendance.planned.size + attendance.split.length);
     if (attendance.outside) metric("вне графика", attendance.outside.length);
     if (attendance.actual) metric("явок iiko", attendance.actual.length);
   }
@@ -529,17 +552,19 @@ function teamScheduleDay(data, day, area, attendance) {
     // The global mapped network is not proof this individual was eligible.
     const review = (ready || attendance?.state === "empty") && attendance.networkMapped &&
       Number.isInteger(shift.start) && shift.start >= 0 && shift.start <= attendance.latest &&
-      !attendance.planned?.has(i);
+      !attendance.planned?.has(i) && !attendance.splitRows?.has(i);
     if (review) unconfirmed.add(i);
     planned.append(rosterLedgerRow(shift, ready ? attendance.planned?.get(i) : null,
-      review ? "unconfirmed" : "planned"));
+      review ? "unconfirmed" : attendance?.splitRows?.has(i) ? "splitPlan" : "planned"));
   }
+  let splitHeading, splitList;
   const attentionCount = unconfirmed.size + (hasOutside ? attendance.outside.length : 0);
   if (day.shifts?.length && (ready || (attendance?.state === "empty" && attendance.networkMapped))) {
     const filter = weekNode("div", "", "roster-ledger-filter");
     filter.setAttribute("role", "group"); filter.setAttribute("aria-label", "Фильтр ведомости");
     const set = attention => {
       Array.from(planned.childNodes).forEach((row, i) => { row.hidden = attention && !unconfirmed.has(i); });
+      if (splitHeading) splitHeading.hidden = splitList.hidden = attention;
       all.setAttribute("aria-pressed", String(!attention));
       check.setAttribute("aria-pressed", String(attention));
     };
@@ -554,6 +579,12 @@ function teamScheduleDay(data, day, area, attendance) {
     panel.append(header);
   }
   if (planned.childNodes.length) panel.append(planned);
+  if (ready && attendance.split?.length) {
+    splitList = weekNode("ul", "", "team-roster-shifts");
+    for (const event of attendance.split) splitList.append(rosterLedgerRow(null, event, "actual"));
+    splitHeading = weekNode("h4", "Явки за день · несколько смен");
+    panel.append(splitHeading, splitList);
+  }
   if (extras.length) {
     const rows = weekNode("ul", "", "team-roster-shifts");
     for (const event of extras) rows.append(rosterLedgerRow(null, event, hasOutside ? "outside" : "actual"));

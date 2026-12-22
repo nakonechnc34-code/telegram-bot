@@ -118,7 +118,7 @@ def parse_attendance_date(raw, which):
     return target
 
 
-def _projection(restaurant, monday, today, rows, *, private_ids=(), fact_date=None, allow_no_plan=False):
+def _projection(restaurant, monday, today, rows, *, private_ids=(), fact_date=None, allow_no_plan=False, allow_split=False):
     fact_date = today if fact_date is None else fact_date
     days = {}
     raw_today_matches = dict.fromkeys(private_ids, 0)
@@ -150,10 +150,19 @@ def _projection(restaurant, monday, today, rows, *, private_ids=(), fact_date=No
         return result
     # Never associate an ambiguous or stale planned row with an actual event.
     # The network caller may elect to show facts alone for an unpublished day.
-    indexes = {
-        uid: user_indexes if (fact_date in days or allow_no_plan) and raw_today_matches[uid] == len(user_indexes) <= 1 else None
-        for uid, user_indexes in indexes_by_user.items()
-    }
+    def safe_indexes(uid, group):
+        if (fact_date not in days and not allow_no_plan) or raw_today_matches[uid] != len(group):
+            return None
+        if len(group) <= 1:
+            return group
+        # The editor allows several non-overlapping shifts. Every source row must
+        # project to this same active home employee; never guess one shift index.
+        if not allow_split:
+            return None
+        rows = [days[fact_date][i] for i in group]
+        return group if all(a["end"] <= b["start"] for a, b in zip(rows, rows[1:])) else None
+
+    indexes = {uid: safe_indexes(uid, group) for uid, group in indexes_by_user.items()}
     return result, indexes
 
 
@@ -208,7 +217,8 @@ def _read_week(account, session_key, key, which, *, private_ids=(), fact_date=No
             return None
         employees = _read_workers(cur, key, private_ids)
         rows = _read_published_rows(cur, key, max(monday, start), monday+timedelta(days=6))
-        result = _projection(restaurant["name"],monday,today,rows, private_ids=private_ids, fact_date=fact_date, allow_no_plan=allow_no_plan)
+        result = _projection(restaurant["name"],monday,today,rows, private_ids=private_ids, fact_date=fact_date,
+                             allow_no_plan=allow_no_plan, allow_split=allow_no_plan and actor["is_super_admin"] is True)
         if not private_ids:
             return result
         payload, indexes = result
@@ -302,7 +312,7 @@ def service_eligible_ids(point):
             return ()
         rows = _read_published_rows(cur, key, max(start, today), today) if start <= today else ()
         _, indexes = _projection(restaurant["name"], roster_monday(today, "current"), today,
-                                 rows, private_ids=private_ids, allow_no_plan=True)
+                                 rows, private_ids=private_ids, allow_no_plan=True, allow_split=True)
         if (today != _today() or not enabled()
                 or os.getenv("WOKKER_IIKO_ROSTER_WARMUP_ENABLED") != "1"
                 or point != load_network_point(key, _service_now())):

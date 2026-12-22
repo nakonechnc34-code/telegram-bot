@@ -123,6 +123,6 @@ def eligible_points(cur, points, today, start, cross):
             result[key] = None
         else:
             _, indexes = _projection("_", monday, today, rows[key],
-                                     private_ids=tuple(eligible[key]), allow_no_plan=True, allow_split=True)
+                                     private_ids=tuple(eligible[key]), allow_no_plan=True, allow_split=True, allow_detached=True)
             result[key] = tuple(sorted(uid for uid, idx in indexes.items() if idx is not None))
     return result

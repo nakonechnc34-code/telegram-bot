@@ -585,9 +585,11 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         shell('input', 'tap', str((left + right) // 2), str((top + bottom) // 2))
         lookup('Тестовый повар А · отметка за день, несколько смен', scroll_login=True)
         lookup('Приход 00:00', scroll_login=True)
+        # A confirmed mark survives a role change without a false "вне графика" label.
+        lookup('Тест В · Кассир', scroll_login=True)
         tap('Вернуться к плану', scroll_login=True)
         lookup('Тестовый повар А')
-        print('PASS: Android 1.0.5 (16), выбор ресторана и даты, матрица ТУ/суперадмин, явка PostgreSQL')
+        print('PASS: Android 1.0.5 (16), выбор ресторана и даты, матрица ТУ/суперадмин, явки PostgreSQL при нескольких сменах и смене должности')
         return
 
     def home_layout(width):

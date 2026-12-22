@@ -196,6 +196,8 @@ def _source_counts(snap):
 def _place_fact(fact, indexes, name, position, event, no_plan):
     if no_plan:
         fact["actual_only"].append({"name": name, "position": position, **event})
+    elif indexes is schedule_roster._DETACHED_ROLE:
+        fact.setdefault("unlinked", []).append({"name": name, "position": position, **event})
     elif len(indexes) > 1:
         # Keep a day-level fact; do not attach it to any one planned interval.
         fact.setdefault("split_day", []).append({"shift_indexes": list(indexes), **event})
@@ -234,7 +236,7 @@ class CachedDayUnavailable(RuntimeError):
 
 
 async def cached_day_only(account,session_key,restaurant_key,*,entry=False):
-    """No provider/claim/diagnostics; current-day DTO with exact ACL + scope recheck."""
+    """No provider/claim/measurement; current-day DTO with exact ACL + scope recheck."""
     def settings():
         return (os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED")=="1",
                 os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED")=="1",_shared_on())
@@ -258,6 +260,7 @@ async def cached_day_only(account,session_key,restaurant_key,*,entry=False):
     async def read_pass(read_snapshot):
         return await _run(partial(schedule_roster.snapshot_day_view,account,session_key,
                                   restaurant_key,day,point,_now(),read_snapshot=read_snapshot,
+                                  coverage_hint=flags[0] and flags[2],
                                   **({"entry":flags[0] and flags[2]} if entry else {})))
     def hint(payload,viewer,scope=None):
         fact_state=(payload.get('day',{}).get('attendance') or {}).get('state')
@@ -466,7 +469,7 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
                 return payload
     day["attendance"] = fact
     rows, upstream = (None,-1) if snap is None else _source_counts(snap)
-    projected = sum(len(fact.get(key, ())) for key in ("planned", "outside", "actual_only", "split_day"))
+    projected = sum(len(fact.get(key, ())) for key in ("planned", "outside", "actual_only", "split_day", "unlinked"))
     if authorized == _active(people):
         source = receipt.get("source") if valid_input else None
         if source in ("upstream", "local_cache"):

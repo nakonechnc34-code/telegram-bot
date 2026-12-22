@@ -235,6 +235,16 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                             stale.setattr(schedule_iiko_network, "_now", lambda: clock + timedelta(minutes=6))
                             assert (await android(4, selected, 200, path=fact_path))["attendance"] == {"state": "unavailable"}
                         with conn, conn.cursor() as cur:
+                            cur.execute("INSERT INTO positions (id,name) VALUES (43,'Прежняя должность')")
+                            cur.execute("""INSERT INTO schedule_day_publications VALUES
+                                ('alpha',%s,4,'[{"employee_id":5,"role_id":43,"start":600,"end":660}]')""", (day,))
+                        detached = await android(4, selected, 200, path=fact_path)
+                        assert detached["shifts"] == []
+                        assert detached["attendance"]["events"] == [
+                            {"kind": "actual_only", "name": "Сотрудник", "position": "Сотрудник",
+                             "arrived_minute": 610, "closed_minute": 1090},
+                        ]
+                        with conn, conn.cursor() as cur:
                             cur.execute("DELETE FROM schedule_day_publications WHERE restaurant_key='alpha' AND work_date=%s", (day,))
                         actual = await android(4, selected, 200, path=fact_path)
                         assert actual["shifts"] is None

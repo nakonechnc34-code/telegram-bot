@@ -9,6 +9,20 @@ def fact(state="ready",**parts): return {"state":state,"version":1,"date":DATE,"
 def week(shifts,attendance): return {"days":[{"date":"2026-12-20","shifts":[shift("unrelated")]},{"date":DATE,"shifts":shifts,"attendance":attendance}],"raw":"not-for-client"}
 
 class NativeDayTest(unittest.TestCase):
+    def test_role_change_keeps_neutral_v16_event_alongside_other_shifts(self):
+        mark = {"name": "B", "position": "Кассир", "arrived_minute": 605}
+        sample = fact(planned=[{"shift_index": 0, "arrived_minute": 480}],
+                      unlinked=[dict(mark, raw_uid=55)])
+        out = selected_projection(week([shift()], sample), "r", DATE)
+        self.assertEqual(out["attendance"]["events"], [
+            {"kind": "planned", "shift_indexes": [0], "arrived_minute": 480},
+            {"kind": "actual_only", **mark},
+        ])
+        inconsistent = week([], fact("empty", unlinked=[mark]))
+        self.assertEqual(selected_projection(inconsistent, "r", DATE)["attendance"], {"state": "unavailable"})
+        with self.assertRaises(ValueError):
+            selected_projection(week(None, fact(unlinked=[mark])), "r", DATE)
+
     def test_split_without_attaching_to_individual_shifts(self):
         data=week([shift(),shift()],fact(split_day=[{"shift_indexes":[0,1],"arrived_minute":550,"closed_minute":1200,"raw_uid":42}]))
         out=selected_projection(data,"r",DATE)

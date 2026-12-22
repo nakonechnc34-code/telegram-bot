@@ -62,19 +62,23 @@ def seed_roster(app, cur, source, now):
     cur.execute("""UPDATE restaurants SET sort=CASE key WHEN 'a' THEN -2 ELSE -1 END WHERE key IN ('a','b');
                    INSERT INTO users(user_id,full_name,position,restaurant_key) VALUES
                        (81,'Тестовый повар А','Тестовый повар','a'),
-                       (82,'Тестовый повар Б','Тестовый повар','b');
+                       (82,'Тестовый повар Б','Тестовый повар','b'),
+                       (83,'Тест В','Кассир','a');
                    INSERT INTO schedule_day_publications (restaurant_key,work_date,revision,shifts) VALUES
                        ('a',%s,1,jsonb_build_array(
                          jsonb_build_object('employee_id',81,'role_id',%s,'start',540,'end',720),
-                         jsonb_build_object('employee_id',81,'role_id',%s,'start',780,'end',1200))),
+                         jsonb_build_object('employee_id',81,'role_id',%s,'start',780,'end',1200),
+                         jsonb_build_object('employee_id',83,'role_id',%s,'start',540,'end',900))),
                        ('b',%s,1,jsonb_build_array(
                          jsonb_build_object('employee_id',82,'role_id',%s,'start',600,'end',900)))""",
-                (day,role_id,role_id,day,role_id))
-    point = NetworkPoint("a", "fixture-org", ("fixture-type",), ((81, "fixture-employee"),),
+                (day,role_id,role_id,role_id,day,role_id))
+    point = NetworkPoint("a", "fixture-org", ("fixture-type",),
+                         ((81, "fixture-employee"), (83, "fixture-new-role")),
                          day, "fixture-app", "fixture-secret", "fixture-key", day + timedelta(days=7))
     ticket, observed = snapshot_store.issue_ticket(cur)
-    scope = snapshot_store.scope_from_point(point, (81,))
-    marks = (snapshot_store.Fact(81, datetime.combine(day, time.min, tzinfo=now.tzinfo)),)
+    scope = snapshot_store.scope_from_point(point, (81, 83))
+    marks = tuple(snapshot_store.Fact(uid, datetime.combine(day, time.min, tzinfo=now.tzinfo))
+                  for uid in (81, 83))
     assert snapshot_store.publish(cur, scope, ticket, observed, observed, now + timedelta(days=1),
                                   marks, complete=True)
     app[ROSTER_POINT] = point

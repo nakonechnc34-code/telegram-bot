@@ -11,6 +11,8 @@ from utils.portal_policy import Role
 from utils.schedule_access import publication_start, schedule_role
 from utils.schedule_repository import cross_assignments_enabled
 
+_DETACHED_ROLE = object()  # Internal placement, never a public ID or a shift index.
+
 API_PATH = "/api/portal/employee/mobile/team-schedule"
 _ROLES = {Role.TERRITORY, Role.HR, Role.PROJECT, Role.OWNER}
 _ACTIVE = """lower(btrim(COALESCE(r.force_status,'open'))) IN ('','open')
@@ -116,11 +118,12 @@ def parse_attendance_date(raw, which):
     return target
 
 
-def _projection(restaurant, monday, today, rows, *, private_ids=(), fact_date=None, allow_no_plan=False, allow_split=False):
+def _projection(restaurant, monday, today, rows, *, private_ids=(), fact_date=None, allow_no_plan=False, allow_split=False, allow_detached=False):
     fact_date = today if fact_date is None else fact_date
     days = {}
     raw_today_matches = dict.fromkeys(private_ids, 0)
     indexes_by_user = {uid: [] for uid in private_ids}
+    detached = set()
     for row in rows:
         day = row["work_date"]
         projected = days.setdefault(day, [])
@@ -129,12 +132,23 @@ def _projection(restaurant, monday, today, rows, *, private_ids=(), fact_date=No
             raw_today_matches[scheduled_uid] += 1
         # A previously valid assignment may no longer correspond to the same
         # active employee/position. Do not retain or infer an old identity.
-        if (not row["full_name"]
-                or (not row.get("explicit_assignment") and _norm(row["position"]) != _norm(row["role_title"]))
-                or _norm(row["position"]) in ("", "тайный гость", "специалист по стандартам")
-                or _norm(row["role_title"]) in ("", "тайный гость", "специалист по стандартам")):
-            continue
+        position, title = _norm(row["position"]), _norm(row["role_title"])
         a,b = row["begin_at"],row["end_at"]
+        if (allow_detached and type(scheduled_uid) is int and scheduled_uid in indexes_by_user
+                and day == fact_date and type(row.get("worker_id")) is int and row["worker_id"] == scheduled_uid
+                and row.get("explicit_assignment") is False and row.get("assignment_same_home") is True
+                and row["full_name"] and position != title
+                and position not in ("", "тайный гость", "специалист по стандартам")
+                and title not in ("", "тайный гость", "специалист по стандартам")
+                and type(a) is int and type(b) is int and 0 <= a < b <= 1440):
+            # Current same-home identity and work role are verified by the SQL join.
+            # Only the obsolete implicit planned role cannot be trusted.
+            detached.add(scheduled_uid)
+        if (not row["full_name"]
+                or (not row.get("explicit_assignment") and position != title)
+                or position in ("", "тайный гость", "специалист по стандартам")
+                or title in ("", "тайный гость", "специалист по стандартам")):
+            continue
         if type(a) is int and type(b) is int and 0 <= a < b <= 1440:
             matched_uid = row.get("worker_id")
             if (day == fact_date and matched_uid in indexes_by_user
@@ -149,6 +163,8 @@ def _projection(restaurant, monday, today, rows, *, private_ids=(), fact_date=No
     # Never associate an ambiguous or stale planned row with an actual event.
     # The network caller may elect to show facts alone for an unpublished day.
     def safe_indexes(uid, group):
+        if uid in detached and raw_today_matches[uid] == 1 and not group:
+            return _DETACHED_ROLE
         if (fact_date not in days and not allow_no_plan) or raw_today_matches[uid] != len(group):
             return None
         if len(group) <= 1:
@@ -216,7 +232,8 @@ def _read_week(account, session_key, key, which, *, private_ids=(), fact_date=No
         employees = _read_workers(cur, key, private_ids)
         rows = _read_published_rows(cur, key, max(monday, start), monday+timedelta(days=6))
         result = _projection(restaurant["name"],monday,today,rows, private_ids=private_ids, fact_date=fact_date,
-                             allow_no_plan=allow_no_plan, allow_split=allow_no_plan and actor["is_super_admin"] is True)
+                             allow_no_plan=allow_no_plan, allow_split=allow_no_plan and actor["is_super_admin"] is True,
+                             allow_detached=allow_no_plan and actor["is_super_admin"] is True)
         if not private_ids:
             return result
         payload, indexes = result
@@ -310,7 +327,7 @@ def service_eligible_ids(point):
             return ()
         rows = _read_published_rows(cur, key, max(start, today), today) if start <= today else ()
         _, indexes = _projection(restaurant["name"], roster_monday(today, "current"), today,
-                                 rows, private_ids=private_ids, allow_no_plan=True, allow_split=True)
+                                 rows, private_ids=private_ids, allow_no_plan=True, allow_split=True, allow_detached=True)
         if (today != _today() or not enabled()
                 or os.getenv("WOKKER_IIKO_ROSTER_WARMUP_ENABLED") != "1"
                 or point != load_network_point(key, _service_now())):
@@ -318,8 +335,8 @@ def service_eligible_ids(point):
         return tuple(sorted(uid for uid in employees if indexes[uid] is not None))
 
 
-def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapshot, entry=None,
-                      private_only=False, final=None, native_week=None):
+def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapshot, entry=None, private_only=False,
+                      final=None, coverage_hint=False, native_week=None):
     """Bounded private projection for web today or an explicit native date."""
     from utils import iiko_roster_sync_store as store
     from utils.iiko_roster_network import NetworkPoint, load_network_point
@@ -386,7 +403,7 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
         rows=_read_published_rows(cur,key,max(start,day),day)
         value=_projection(restaurant["name"],roster_monday(day,"current"),today,rows,
                           private_ids=private_ids,fact_date=day,allow_no_plan=True,
-                          allow_split=actor["is_super_admin"] is True)
+                          allow_split=actor["is_super_admin"] is True, allow_detached=actor["is_super_admin"] is True)
         scope,people,hit=None,{},None
         if private_ids:
             week,indexes=value
@@ -404,6 +421,11 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
         if today != _today() or not enabled() or (native_week is not None and not native_enabled()):
             return None
         selected=next(item for item in week["days"] if item["date"]==day.isoformat())
+        # Pure capability from this same locked session/actor read. No counts,
+        # additional query or provider operation until the explicit report request.
+        if (coverage_hint is True and not private_only and viewer
+                and account.get("is_super_admin") is True and actor["is_super_admin"] is True):
+            selected["attendance_cache_coverage_allowed"]=True
         payload={"restaurant":restaurant["name"],"restaurant_key":key,"today":today.isoformat(),"day":selected}
         if final is not None:
             # Finalization is internal synchronous SQL only, while this exact authorized

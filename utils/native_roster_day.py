@@ -54,8 +54,9 @@ def selected_projection(week, restaurant, selected):
         return result
     if f.get("mapped_only") is not True:
         return result
+    kinds = ("planned", "split_day", "outside", "actual_only", "unlinked")
     if f.get("state") == "empty":
-        if any(f.get(k) for k in ("planned","outside","actual_only","split_day")):
+        if any(f.get(k) for k in kinds):
             return result
         result["attendance"] = {"state":"empty","mapped_only":True}
         return result
@@ -63,13 +64,13 @@ def selected_projection(week, restaurant, selected):
         return result
     rows = []
     occupied = set()
-    for kind in ("planned","split_day","outside","actual_only"):
+    for kind in kinds:
         source=f.get(kind, [])
         if type(source) is not list or len(source)+len(rows)>100 or (source and (planned is None) != (kind=="actual_only")):
             raise ValueError("Invalid confirmed roster")
         for item in source:
             event=_positive_event(item)
-            if kind in ("outside","actual_only"):
+            if kind in ("outside","actual_only","unlinked"):
                 if not _small_text(item.get("name")) or not _small_text(item.get("position")):
                     raise ValueError("Invalid confirmed employee")
                 event.update(name=item["name"],position=item["position"])
@@ -81,7 +82,9 @@ def selected_projection(week, restaurant, selected):
                     raise ValueError("Invalid shift link")
                 occupied.update(ids)
                 event["shift_indexes"]=list(ids)
-            rows.append({"kind":kind, **event})
+            # v16 renders actual_only with the current name and role. A changed
+            # role cannot be linked to an old shift or labelled as outside it.
+            rows.append({"kind": "actual_only" if kind == "unlinked" else kind, **event})
     if rows:
         result["attendance"]={"state":"ready","mapped_only":True,"events":rows}
     return result

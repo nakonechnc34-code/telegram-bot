@@ -95,6 +95,8 @@ async function teamRosterFixture(page, allowed = true, attendance = null, longRo
     ]}});
     if(denyPrevious && body.week==='previous') return r.fulfill({status:403,json:{error:'forbidden'}});
     const first=body.week==='next'?28:body.week==='previous'?14:21;
+    const currentAttendance = typeof attendance === "function" && !body.attendance_date && !body.plan_only
+      ? await attendance(body) : attendance;
     const days=Array.from({length:7},(_,i)=>{
       const date=new Date(Date.UTC(2026,11,first+i)).toISOString().slice(0,10);
       let shifts=null;
@@ -106,7 +108,7 @@ async function teamRosterFixture(page, allowed = true, attendance = null, longRo
         {employee:'Максим С.',position:'Кассир',start:720,end:1320},
       ];
       if(noPlan.includes(date))shifts=null;
-      return {date,shifts,...(attendance&&!body.attendance_date&&!body.plan_only?{attendance}: {})};
+      return {date,shifts,...(currentAttendance&&!body.attendance_date&&!body.plan_only?{attendance:currentAttendance}: {})};
     });
     if(body.attendance_date && history){
       const day=days.find(day=>day.date===body.attendance_date);
@@ -939,3 +941,66 @@ for(const [state,payload] of [
     await expect(dialog.getByText('Вне графика',{exact:true})).toHaveCount(0);
   }
 });
+
+for (const scenario of ['retry', 'switch', 'close', 'unavailable']) {
+  test('past attendance retries only a still selected local wait: ' + scenario, async ({page}) => {
+    await page.addInitScript(now => { Date.now = () => now; }, rosterFixtureNow);
+    let attempts = 0;
+    const calls = await teamRosterFixture(page, true, null, null, async body => {
+      const bound = {version: 1, date: body.attendance_date, restaurant_key: body.restaurant};
+      if (++attempts === 1) return scenario === 'unavailable'
+        ? {...bound, state: 'unavailable'}
+        : {...bound, state: 'waiting', retry_after_seconds: 1};
+      return {...rosterFixtureFact, ...bound, planned: [{shift_index: 0, arrived_minute: 542}], outside: []};
+    });
+    await page.goto('/mobile');
+    await page.getByRole('button', {name:'Расписание команды', exact:true}).click();
+    const dialog = page.getByRole('dialog', {name:'Wokker Расписание', exact:true});
+    const days = dialog.getByRole('group', {name:'Дни недели'}).getByRole('button');
+    await days.nth(3).click();
+    if (scenario === 'unavailable') {
+      await expect(dialog.getByText('Данные о приходе пока недоступны.')).toBeVisible();
+    } else {
+      await expect(dialog.getByText('Ожидаем данные iiko…')).toBeVisible();
+      if (scenario === 'retry') {
+        await expect(dialog.getByText('Пришёл в 09:02', {exact:true})).toBeVisible();
+        const history = calls.filter(x => x.attendance_date);
+        expect(history).toHaveLength(2);
+        expect(history[1]).toEqual(history[0]);
+        return;
+      }
+      if (scenario === 'close') await dialog.getByRole('button', {name:'На портал'}).click();
+      if (scenario === 'switch') await days.nth(4).click();
+    }
+    await page.waitForTimeout(1250);
+    expect(calls.filter(x => x.attendance_date)).toHaveLength(1);
+    await expect(dialog.getByText('Пришёл в 09:02', {exact:true})).toHaveCount(0);
+  });
+}
+
+for (const scenario of ['retry', 'bounded']) {
+  test('today attendance uses a bounded exact-point retry: ' + scenario, async ({page}) => {
+    await page.addInitScript(now => { Date.now = () => now; }, rosterFixtureNow);
+    let attempts = 0;
+    const calls = await teamRosterFixture(page, true, async body => {
+      const bound = {version: 1, date: '2026-12-25', restaurant_key: body.restaurant};
+      if (++attempts === 1 || scenario === 'bounded')
+        return {...bound, state: 'waiting', retry_after_seconds: 1};
+      return {...rosterFixtureFact, ...bound, planned: [{shift_index: 0, arrived_minute: 542}], outside: []};
+    });
+    await page.goto('/mobile');
+    await page.getByRole('button', {name:'Расписание команды', exact:true}).click();
+    const dialog = page.getByRole('dialog', {name:'Wokker Расписание', exact:true});
+    await expect(dialog.getByText('Ожидаем данные iiko…')).toBeVisible();
+    if (scenario === 'retry') {
+      await expect(dialog.getByText('Пришёл в 09:02', {exact:true})).toBeVisible();
+      expect(calls.filter(x=>x.restaurant)).toEqual([
+        {restaurant:'alpha',week:'current'}, {restaurant:'alpha',week:'current'},
+      ]);
+    } else {
+      await expect(dialog.getByText('Данные о приходе пока недоступны.')).toBeVisible();
+      await page.waitForTimeout(1250);
+      expect(attempts).toBe(3);
+    }
+  });
+}

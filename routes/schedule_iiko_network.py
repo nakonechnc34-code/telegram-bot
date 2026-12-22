@@ -1,7 +1,9 @@
 """Optional network-sized display overlay for an already protected mobile roster."""
 import asyncio
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
+import math
 import time
 
 from psycopg2 import Error as DatabaseError
@@ -18,6 +20,7 @@ _MAX_CACHE = 50
 _cache = {}
 _point_attempts = {}
 _last_app_attempt = None
+_inflight = None
 _gate = asyncio.Lock()
 
 
@@ -30,7 +33,7 @@ _DIAGNOSTIC_CODES = frozenset({
     "map_encoding_invalid", "map_schema_invalid", "map_window_invalid", "point_unmapped",
     "credentials_invalid", "viewer_denied_before", "viewer_denied_after", "schedule_scope_changed",
     "no_eligible_mapped_worker", "configuration_changed", "published_today_missing", "published_selected_day_missing",
-    "database_unavailable", "fact_unavailable", "fact_empty", "fact_ready",
+    "database_unavailable", "fact_waiting", "fact_unavailable", "fact_empty", "fact_ready",
 })
 _last_diagnostic = {}
 _last_coverage = {}
@@ -62,6 +65,11 @@ def _note_coverage(restaurant_key, configured, eligible, upstream, projected):
               configured, eligible, upstream, projected)
 
 
+@dataclass(frozen=True)
+class _Waiting:
+    retry_after_seconds: int
+
+
 def _now():
     return datetime.now(timezone.utc)
 
@@ -71,19 +79,24 @@ def _active(people):
 
 
 async def _snapshot(point, authorized_ids, now, attendance_date=None):
-    global _last_app_attempt
+    global _last_app_attempt, _inflight
     observation_day = now.astimezone(_MOSCOW).date()
     ident = (point.restaurant_key, point.date, observation_day, point.organization_id, point.attendance_types,
              tuple(item for item in point.employees if item[0] in authorized_ids))
     attempt_key = (point.restaurant_key, point.date, observation_day)
     cached = _cache.get(ident)
     tick = time.monotonic()
+    remaining = 0 if _last_app_attempt is None else _last_app_attempt + _APP_SECONDS - tick
+    waiting = _Waiting(max(1, min(_APP_SECONDS, math.ceil(remaining))))
+    if _gate.locked() and _inflight == ident:
+        return waiting
     if cached is not None and tick < cached[0]:
         snapshot = cached[1]
         return snapshot if snapshot is not None and snapshot.state(now) != "unavailable" else None
-    if (_gate.locked() or tick < _point_attempts.get(attempt_key, tick)
-            or _last_app_attempt is not None and tick < _last_app_attempt + _APP_SECONDS):
+    if tick < _point_attempts.get(attempt_key, tick):
         return None
+    if remaining > 0 or _gate.locked():
+        return waiting
     async with _gate:
         for key in tuple(_point_attempts):
             if tick >= _point_attempts[key]:
@@ -99,9 +112,13 @@ async def _snapshot(point, authorized_ids, now, attendance_date=None):
         _last_app_attempt = tick
         # Set the cooldown before I/O, including errors/cancellation.
         _cache[ident] = (tick + _POINT_SECONDS, None)
-        snapshot = await read_network_attendance(restaurant_key=point.restaurant_key,
-                                                 authorized_user_ids=authorized_ids, clock=_now,
-                                                 **({"attendance_date":attendance_date} if attendance_date is not None else {}))
+        _inflight = ident
+        try:
+            snapshot = await read_network_attendance(restaurant_key=point.restaurant_key,
+                                                     authorized_user_ids=authorized_ids, clock=_now,
+                                                     **({"attendance_date":attendance_date} if attendance_date is not None else {}))
+        finally:
+            _inflight = None
         _cache[ident] = (tick + _POINT_SECONDS, snapshot)
         return snapshot
 
@@ -151,6 +168,10 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
         return payload
     plan_unavailable = day["shifts"] is None
     fact = {"version":1,"date":day["date"],"restaurant_key":restaurant_key,"state":"unavailable"}
+    if isinstance(snap, _Waiting):
+        if authorized == _active(people):
+            fact.update(state="waiting", retry_after_seconds=snap.retry_after_seconds)
+        snap = None
     if snap is not None and authorized == _active(people):
         now = _now()
         state = snap.state(now)
@@ -190,5 +211,6 @@ async def annotate_network_week(account, session_key, restaurant_key, point, *,
     upstream = -1 if snap is None else len({row["employeeId"] for row in snap.rows})
     projected = len(fact.get("planned", ())) + len(fact.get("outside", ())) + len(fact.get("actual_only", ()))
     _note_coverage(restaurant_key, len(requested), len(authorized), upstream, projected)
-    note_network_diagnostic({"unavailable":"fact_unavailable","empty":"fact_empty","ready":"fact_ready"}[fact["state"]])
+    note_network_diagnostic({"unavailable":"fact_unavailable","empty":"fact_empty",
+                             "ready":"fact_ready","waiting":"fact_waiting"}[fact["state"]])
     return payload

@@ -374,8 +374,13 @@ function rosterAttendance(data, day, restaurantKey, now, historical = false) {
   if (fact?.version !== 1 || (historical ? day.date >= data.today : day.date !== data.today)) return null;
   const unavailable = {state: "unavailable"};
   const noPlan = day.shifts === null;
-  if ((!noPlan && !Array.isArray(day.shifts)) || !["ready", "empty"].includes(fact.state) ||
-      fact.date !== day.date || fact.restaurant_key !== restaurantKey ||
+  if ((!noPlan && !Array.isArray(day.shifts)) || fact.date !== day.date || fact.restaurant_key !== restaurantKey) return unavailable;
+  if (fact.state === "waiting") {
+    const seconds = fact.retry_after_seconds;
+    return Number.isInteger(seconds) && seconds >= 1 && seconds <= 30
+      ? {state: "waiting", seconds} : unavailable;
+  }
+  if (!["ready", "empty"].includes(fact.state) ||
       typeof fact.as_of !== "string" ||
       !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(fact.as_of)) return unavailable;
   const seenAt = Date.parse(fact.as_of), expires = seenAt + 5 * 60 * 1000;
@@ -429,6 +434,8 @@ function teamScheduleDay(data, day, area, attendance) {
   panel.append(heading, restaurant);
   if (attendance?.state === "loading")
     panel.append(weekNode("p", "Загружаем явки…", "team-roster-fact-note"));
+  if (attendance?.state === "waiting")
+    panel.append(weekNode("p", "Ожидаем данные iiko…", "team-roster-fact-note"));
   if (attendance?.state === "unavailable")
     panel.append(weekNode("p", "Данные о приходе пока недоступны.", "team-roster-fact-note"));
   if (attendance?.state === "empty") {
@@ -522,26 +529,37 @@ function showTeamSchedule() {
       }, attendance.expires - now);
     }
   }
-  async function loadPast(selectedRoster, selected, index, key, week, live) {
+  function showFact(selectedRoster, day, index, key, week, live, attendance, historical, retries = 0) {
+    if (attendance?.state === "waiting" && retries >= 2) attendance = {state: "unavailable"};
+    paintDay(selectedRoster, day, attendance, Date.now(), live);
+    if (attendance?.state === "waiting") {
+      attendanceTimer = setTimeout(() => {
+        if (live()) void loadFact(selectedRoster, day, index, key, week, live, historical, retries + 1);
+      }, attendance.seconds * 1000);
+    }
+  }
+  async function loadFact(selectedRoster, selected, index, key, week, live, historical, retries = 0) {
     try {
-      const response = await request(teamScheduleApi, {restaurant: key, week, attendance_date: selected.date});
+      const query = {restaurant: key, week};
+      if (historical) query.attendance_date = selected.date;
+      const response = await request(teamScheduleApi, query);
       if (!live()) return;
       if (response.status === 401) { denied(401); return; }
       if (!response.ok) throw new Error();
       const result = await response.json();
       if (!live()) return;
       const day = result.days?.[index];
-      const now = Date.now();
       if (result.today !== selectedRoster.today || result.restaurant !== selectedRoster.restaurant ||
           day?.date !== selected.date ||
           (day.shifts !== null && !Array.isArray(day.shifts))) throw new Error();
-      const attendance = rosterAttendance(result, day, key, now, true);
+      const attendance = rosterAttendance(result, day, key, Date.now(), historical);
       if (!attendance) {
-        paintDay(selectedRoster, selected, null, now, live);
+        paintDay(selectedRoster, selected, null, Date.now(), live);
         return;
       }
-      if (attendance.state === "unavailable") throw new Error();
-      paintDay(selectedRoster, day, attendance, now, live);
+      // Keep revisits to today in sync with the latest authorized response.
+      if (!historical) selectedRoster.days[index] = day;
+      showFact(selectedRoster, day, index, key, week, live, attendance, historical, retries);
     } catch {
       if (live()) paintDay(selectedRoster, selected, {state: "unavailable"}, Date.now(), live);
     }
@@ -554,7 +572,7 @@ function showTeamSchedule() {
     const selectedRoster = roster, week = selectedWeek, selection = ++attendanceSelection;
     const live = () => dialog === weekDialog && !document.hidden && roster === selectedRoster &&
       selectedWeek === week && selector.value === key && selectedDay === index && selection === attendanceSelection;
-    paintDay(selectedRoster, day, rosterAttendance(selectedRoster, day, key, now), now, live);
+    showFact(selectedRoster, day, index, key, week, live, rosterAttendance(selectedRoster, day, key, now), false);
     if (focus) strip.children[index].focus();
     if (explicit) explicitAttendanceDate = null;
     if (explicit && historyRestaurant === key && week !== "next" && /^\d{4}-\d{2}-\d{2}$/.test(day.date) &&
@@ -562,7 +580,7 @@ function showTeamSchedule() {
         (day.shifts === null || Array.isArray(day.shifts))) {
       explicitAttendanceDate = day.date;
       paintDay(selectedRoster, day, {state: "loading"}, now, live);
-      void loadPast(selectedRoster, day, index, key, week, live);
+      void loadFact(selectedRoster, day, index, key, week, live, true);
     }
   }
   strip.addEventListener("keydown", event => {

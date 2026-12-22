@@ -238,11 +238,14 @@ def register_mobile_content(app, frontend, can_open):
             if rows is None:
                 return _json({"error": "forbidden"}, 403)
             return _json({"restaurants": rows})
-        if (set(body) not in ({"restaurant", "week"}, {"restaurant", "week", "attendance_date"})
+        if (set(body) not in ({"restaurant", "week"}, {"restaurant", "week", "attendance_date"}, {"restaurant", "week", "plan_only"})
                 or type(body["restaurant"]) is not str
                 or not 1 <= len(body["restaurant"]) <= 200 or any(ord(char) < 32 or ord(char) == 127 for char in body["restaurant"])
                 or body["week"] not in ("previous", "current", "next")):
             return _json({"error": "invalid_request"}, 400)
+        plan_only = "plan_only" in body
+        if plan_only and (body["plan_only"] is not True or body["week"] != "current"):
+            return _json({"error":"invalid_request"}, 400)
         previous = body["week"] == "previous"
         if previous and (os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") != "1"
                          or not await _run(schedule_roster.private_iiko_viewer, user, key)):
@@ -256,13 +259,16 @@ def register_mobile_content(app, frontend, can_open):
         week = await _run(schedule_roster.week, user, key, body["restaurant"], body["week"])
         if week is None:
             return _json({"error": "forbidden"}, 403)
-        if body["week"] == "current" or fact_date is not None:
+        if not plan_only and (body["week"] == "current" or fact_date is not None):
             from routes.schedule_iiko_pilot import annotate_current_week
 
             week = await annotate_current_week(user, key, body["restaurant"], week,
                                                attendance_date=fact_date, which=body["week"])
         if week is None:
             return _json({"error": "forbidden"}, 403)
+        if plan_only and os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") == "1":
+            if await _run(schedule_roster.private_iiko_viewer, user, key):
+                week["history_available"] = True
         if previous:
             if (os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") != "1"
                     or not await _run(schedule_roster.private_iiko_viewer, user, key)):

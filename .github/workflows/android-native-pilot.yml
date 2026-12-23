@@ -155,3 +155,76 @@ jobs:
             ${{ runner.temp }}/native-tu-design/*.mp4
           retention-days: 7
           if-no-files-found: error
+
+  android-schedule-v7-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android emulator and SDK image
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          test -x "$sdkmanager"
+          "$sdkmanager" "emulator" "system-images;android-35;default;x86_64"
+      - name: Native Schedule V7 synthetic role scenarios, personal and own restaurant
+        env:
+          NATIVE_CI_SCHEDULE_V7_ONLY: '1'
+          NATIVE_CI_VISUAL_DIR: ${{ runner.temp }}/native-schedule-v7
+        run: bash android-native/emulator-smoke.sh
+      - name: Save synthetic V7 screenshots (no APK)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-schedule-v7-synthetic-screens
+          path: ${{ runner.temp }}/native-schedule-v7/*.png
+          retention-days: 7
+          if-no-files-found: warn
+
+  android-schedule-v7-real:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: native_ci
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: wokker_native_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U native_ci -d wokker_native_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ENV: test
+      DATABASE_URL: postgresql://native_ci:ci-only@127.0.0.1:5432/wokker_native_test
+      ADMIN_PASSWORD: ci-only-not-used-for-login
+      NATIVE_CI_POSTGRES: '1'
+      NATIVE_CI_ROSTER_V7: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+      - name: Install Android emulator and SDK image
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          test -x "$sdkmanager"
+          "$sdkmanager" "emulator" "system-images;android-35;default;x86_64"
+      - name: Native Schedule V7 with actual API and PostgreSQL
+        run: bash android-native/emulator-smoke.sh

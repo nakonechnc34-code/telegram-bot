@@ -49,6 +49,8 @@ class Fixture(BaseHTTPRequestHandler):
     orders_submitted = False
     reject_first_order = True
     layout_role = False
+    schedule_v7_role = None
+    schedule_v7_calls = []
     layout_gate = Event()
     layout_reads = 0
     layout_control_pages = False
@@ -80,6 +82,13 @@ class Fixture(BaseHTTPRequestHandler):
             if server.workspace_mode in (401,403,503):
                 self.send(server.workspace_mode, {'error': 'fixture_access_denied'})
                 return
+            if server.schedule_v7_role:
+                role=server.schedule_v7_role
+                self.send(200,{'name':'Демо','role':role,'modules':['team_schedule'],
+                    'team_schedule_v7':True,'team_schedule_v7_single_restaurant':role=='manager','team_schedule_v7_facts':role=='owner',
+                    'home':{'tiles':['team_schedule'],'preview_tiles':[],'directory':False,'news':False,
+                            'position':'Управляющий сменой' if role=='manager' else 'HR'}})
+                return
             if server.daily_case == 'legacy':
                 self.send(200, {'name': 'Демо', 'role': 'owner', 'modules': ['sales']})
                 return
@@ -99,6 +108,31 @@ class Fixture(BaseHTTPRequestHandler):
                 'modules': ['sales','orders'] if server.orders_enabled else ['sales'], 'home': {
                 'tiles': ['orders','control','schedule','standards','team','admin'], 'preview_tiles':['time','academy'],
                 'directory': True, 'news': True, 'position': 'HR'}})
+        elif command=='team-schedule-v7' and server.schedule_v7_role:
+            role=server.schedule_v7_role
+            assert set(payload) in ({'date','plan_only'}, {'date','plan_only','restaurant'}, {'date'}, {'date','restaurant'}), payload
+            server.schedule_v7_calls.append(payload)
+            date=payload['date']
+            datetime.date.fromisoformat(date)
+            only=payload.get('plan_only',False) or role=='manager'
+            assert role!='manager' or payload=={'date':date,'plan_only':True},payload
+            def summary(key,name):
+                return {'key':key,'name':name,'planned_count':2 if key=='a' else 0,
+                        'confirmed_count':None if only else 1 if key=='a' else None,
+                        'attendance_state':'plan_only' if only else 'partial' if key=='a' else 'waiting',
+                        'observed_at':None}
+            if 'restaurant' not in payload and role!='manager':
+                self.send(200,{'date':date,'scope':'network','restaurants':[summary('a','Точка А'),summary('b','Точка Б')]})
+                return
+            key=payload.get('restaurant','a')
+            assert key in ('a','b'),payload
+            self.send(200,{'scope':'own' if role=='manager' else 'network','date':date,'restaurant_key':key,
+                'summary':summary(key,'Точка А' if key=='a' else 'Точка Б'),
+                'shifts':[{'employee':'Тестовый повар А','position':'Повар','start':540,'end':1020},
+                    {'employee':'Тестовый повар Б','position':'Кассир','start':720,'end':1320}] if key=='a' else [],
+                'attendance':{'state':'unavailable' if only else 'ready','mapped_only':not only,
+                   'events':[] if only else [{'kind':'planned','shift_indexes':[0],'arrived_minute':540,'closed_minute':1020},
+                       {'kind':'outside','name':'Сотрудник вне плана','position':'Кассир','arrived_minute':700}]}})
         elif command in ('control/registry','control/report') and server.layout_role:
             now=datetime.datetime.now(ZoneInfo('Europe/Moscow'))
             checks=[{'id':str(i),'restaurant':'Точка '+site,'title':title,'score':score,
@@ -290,6 +324,14 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path.startswith('/__fixture_schedule_v7_'):
+            mode=path.removeprefix('/__fixture_schedule_v7_')
+            if mode!='state':
+                assert mode in ('manager','owner','off')
+                type(self).schedule_v7_role=None if mode=='off' else mode
+                type(self).schedule_v7_calls=[]
+            self.send(200,{'calls':type(self).schedule_v7_calls})
+            return
         if path in ('/__fixture_vitrine_on','/__fixture_vitrine_off'):
             type(self).vitrine = path.endswith('_on')
             self.send(200, {'ok': True})
@@ -439,7 +481,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.send(401, {'error': 'invalid_credentials'})
 
 def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_design=False, orders_only=False,
-           vitrine_only=False, roster_v16=False):
+           vitrine_only=False, roster_v16=False, schedule_v7=False, schedule_v7_real=False):
     viewport = 360 if tu_design or roster_v16 else (390 if normal_dock else 320)
     def shell(*args):
         return sp.check_output([adb, 'shell', *args], timeout=30)
@@ -565,6 +607,72 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         shell('input','keyevent','4')
         lookup('Разделы')
 
+    if schedule_v7_real:
+        assert real
+        sign_in('dem01');tap('Wokker расписание',scroll_login=True)
+        lookup('Моя территория · 1');lookup('Точка А');lookup('План: 1')
+        assert not any(n.get('text')=='Точка Б' for n in nodes())
+        # The real V7 fixture explicitly enables supervisor facts. Initial read must
+        # stay plan-only, then an intentional action reveals the scoped snapshot.
+        tap('Точка А');lookup('Тестовый повар А',scroll_login=True)
+        assert not any(n.get('text') in ('Приход 00:00','Явки без привязки к смене') for n in nodes())
+        tap('Показать явки за эту дату',scroll_login=True)
+        lookup('Явки без привязки к смене',scroll_login=True)
+        lookup('Приход 00:00',scroll_login=True)
+        shell('input','keyevent','4');lookup('Моя территория · 1')
+        shell('input','keyevent','4');sign_out()
+        sign_in('dem03');tap('Wokker расписание',scroll_login=True)
+        lookup('Точка А');plan_start=time.monotonic();tap('Точка А');lookup('Тестовый повар А',scroll_login=True)
+        print('Isolated emulator plan observed ms:', round((time.monotonic()-plan_start)*1000))
+        facts_start=time.monotonic();tap('Показать явки за эту дату',scroll_login=True)
+        lookup('Явки без привязки к смене',scroll_login=True)
+        print('Isolated emulator fact observed ms:',round((time.monotonic()-facts_start)*1000),'(scroll/ADB included; not physical p95)')
+        lookup('Приход 00:00',scroll_login=True)
+        shell('input','keyevent','4');lookup('Точка А');shell('input','keyevent','4');sign_out()
+        sign_in('dem04');tap('Wokker расписание',scroll_login=True);lookup('Мой ресторан');lookup('Ресторан Икс')
+        lookup('Тестовый повар Икс',scroll_login=True)
+        assert not any(n.get('text') in ('Точка Б','Показать явки за эту дату','Все рестораны') for n in nodes())
+        shell('input','keyevent','4');sign_out()
+        sign_in('dem02')
+        assert not any(n.get('text')=='Wokker расписание' for n in nodes())
+        sign_out()
+        print('PASS: V7 native actual API + PostgreSQL, TU scoped plan and explicit facts, superadmin facts, own manager, employee denial')
+        return
+    if schedule_v7:
+        assert not real
+        def capture(name):
+            target=os.environ.get('NATIVE_CI_VISUAL_DIR')
+            if target:
+                with open(os.path.join(target,name+'.png'),'wb') as output:
+                    output.write(sp.check_output([adb,'exec-out','screencap','-p'],timeout=20))
+        def state(mode):
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_schedule_v7_{mode}',timeout=3) as response:
+                return json.load(response)['calls']
+        state('owner')
+        try:
+            sign_in('fixture12')
+            tap('Wokker расписание',scroll_login=True)
+            lookup('Точка А');lookup('Точка Б',scroll_login=True);capture(f'android-{viewport}-schedule-v7-territory')
+            assert len(state('state'))==1 and state('state')[0]['plan_only'] is True
+            tap('Точка А',scroll_login=True);lookup('Тестовый повар А',scroll_login=True)
+            assert len(state('state'))==2
+            tap('Показать явки за эту дату',scroll_login=True)
+            lookup('Приход 09:00',scroll_login=True)
+            lookup('Вне расписания',scroll_login=True);capture(f'android-{viewport}-schedule-v7-detail')
+            assert len(state('state'))==3 and 'plan_only' not in state('state')[-1]
+            shell('input','keyevent','4');lookup('Точка А')
+            shell('input','keyevent','4');sign_out()
+            state('manager')
+            sign_in('fixture12')
+            tap('Wokker расписание',scroll_login=True);lookup('Мой ресторан')
+            lookup('Тестовый повар А',scroll_login=True);capture(f'android-{viewport}-schedule-v7-own')
+            assert len(state('state'))==1 and state('state')[0]['plan_only'] is True
+            assert not any(n.get('text') in ('Все рестораны','Показать явки за эту дату','Точка Б') for n in nodes())
+            shell('input','keyevent','4');sign_out()
+            print('PASS: V7 native mock contract, explicit facts, scope own, one request per screen transition')
+        finally:
+            state('off')
+        return
     if roster_v16:
         assert real
         sign_in('dem01')
@@ -1836,7 +1944,7 @@ if __name__ == '__main__':
         ThreadingHTTPServer(('127.0.0.1', PORT), Fixture).serve_forever()
     else:
         mode=sys.argv[1]
-        run_ui(sys.argv[2], normal_dock=mode in ('dock','entry390','direct-update','tu-design','orders-shift'),
+        run_ui(sys.argv[2], normal_dock=mode in ('dock','entry390','direct-update','tu-design','orders-shift','schedule-v7-390'),
                entry_only=mode in ('entry320','entry390'), direct_update=mode=='direct-update',
                tu_design=mode=='tu-design', orders_only=mode=='orders-shift', vitrine_only=mode=='vitrine',
-               roster_v16=mode=='roster-v16')
+               roster_v16=mode=='roster-v16',schedule_v7=mode in ('schedule-v7-320','schedule-v7-390'),schedule_v7_real=mode=='schedule-v7-real')

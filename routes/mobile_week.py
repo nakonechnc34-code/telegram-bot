@@ -143,7 +143,7 @@ def read_published_day_notice(cur, account, session_key, day, revision):
     return sorted(shifts)[:16] or None
 
 
-def read_week(account, session_key, week):
+def read_week(account, session_key, week, include_position=False):
     """Lock the live identity, assignment and session. No client identity selectors."""
     start = publication_start()
     if not start or not personal_candidate(account) or not session_key or week not in ("current", "next"):
@@ -212,6 +212,7 @@ def read_week(account, session_key, week):
                     {"restaurant":row["restaurant"],"position":row["position"],"start":begin,"end":end})
         days = [monday + timedelta(days=i) for i in range(7)]
         return {"restaurant": current["name"], "today": today.isoformat(),
+                **({"position": current["position"]} if include_position else {}),
                 # Old binaries keep their legacy home-only view; they never
                 # label a shift at a new destination as a shift at home.
                 "days": [{"date": d.isoformat(), "shifts": by_day.get(d),
@@ -278,7 +279,12 @@ async def serve(request, account, session_key):
     if not publication_start():
         return reply({"error": "unavailable"}, 404)
     try:
-        data = await _run(read_week, account, session_key, request.match_info["week"])
+        # Add the locked home position only for mobile clients; the desktop
+        # response contract remains unchanged, and older mobile binaries
+        # ignore the additive metadata without relabelling external shifts.
+        mobile = request.path.startswith(("/api/portal/mobile/personal-week/",
+                                          "/api/wokker/native/v1/personal-week/"))
+        data = await _run(read_week, account, session_key, request.match_info["week"], mobile)
     except DatabaseError:
         return reply({"error": "unavailable"}, 503)
     return reply(data, 200) if data is not None else reply({"error": "forbidden"}, 403)

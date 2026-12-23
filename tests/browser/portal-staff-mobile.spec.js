@@ -1313,15 +1313,15 @@ test('mobile personal next week resumes after foreground with a fresh request',a
   await page.getByRole('button',{name:'Моё расписание',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'Моё расписание',exact:true});
   await dialog.getByRole('button',{name:'Следующая',exact:true}).click();
-  await expect(dialog.getByText('Тестовый ресторан · Время московское')).toBeVisible();
+  await expect(dialog.locator('.personal-shift-restaurant').first()).toHaveText('Тестовый ресторан');
   await scheduleVisibility(page,true);
   await expect(dialog).toHaveCount(0);
   await scheduleVisibility(page,false);
   await expect(dialog.getByRole('button',{name:'Следующая',exact:true})).toHaveAttribute('aria-pressed','true');
-  await expect(dialog.getByText('Тестовый ресторан · Время московское')).toBeVisible();
+  await expect(dialog.locator('.personal-shift-restaurant').first()).toHaveText('Тестовый ресторан');
   expect(calls).toEqual(['current','next','next']);
   expect(home).toEqual(['staff','news']);expect(workspaces).toBe(2);
-  await dialog.getByRole('button',{name:'‹ Назад'}).click();
+  await dialog.getByRole('button',{name:'Назад',exact:true}).click();
   await expect.poll(()=>home.length).toBe(4);
   expect(home).toEqual(['staff','news','staff','news']);expect(workspaces).toBe(3);
 });

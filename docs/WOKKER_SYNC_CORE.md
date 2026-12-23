@@ -38,3 +38,51 @@ Foreground operation admission: WOKKER_IIKO_ROSTER_OPERATION_GATE_ENABLED defaul
 Shared account 429 feedback defaults OFF. Provision one opaque WOKKER_IIKO_ACCOUNT_HOLD_SCOPE per actual key before WOKKER_IIKO_ACCOUNT_HOLD_ENABLED=1. Sales is not subject to roster permits. DB read failure denies opted-in HTTP calls; DB write failure retains a local hold, not a cross-replica guarantee. In-flight requests may complete. Clear an indefinite hold only after investigation, including restarting affected processes. No automatic warmup.
 
 Warmup is opt-in: WOKKER_IIKO_ROSTER_WARMUP_ENABLED=1 also requires shared-fresh, operation admission and account-hold enabled, provisioned rows and a valid current map. Start a single designated warmer where possible. One point/tick every 35s, today only, sorted round robin, no worker when disabled at startup. Foreground demand holds priority for 45s; an already-running HTTP operation cannot be preempted. Operation and point gates apply across replicas. Fewer cold waits are an objective, not a measured SLA. Do not enable until all Sales/roster replicas share account hold and provisioned account, and the secret owners attest they refer to the same actual credential. Avoid overlapping rollout/cold workers. Removal after pilot must include expired-row cleanup. No raw employee names, remote payloads or credentials persisted.
+
+
+## Reconciliation contract (next incremental step)
+
+The currently deployed attendance and Sales workers have separate acquisition,
+normalization and persistence paths. The shared provider hold protects iiko from
+excess requests but does not itself reconcile the domains. Do not start a second
+poller or create a machine-learning estimator.
+
+For each exact scope (domain, restaurant, Moscow date/hour, time window, source
+report definition, authorization/map version and observation generation), keep
+distinct stages and use one explicit accounting unit:
+- source control total / rows fetched and complete pagination;
+- validated unique IDs and classified rejection counts (invalid, duplicate,
+  mapping/ACL unavailable, ambiguous), with no IDs exposed in diagnostics;
+- disjoint confirmed partitions (receipt count once per receipt; attendance
+  employees once per point/date), residual unknown until independently resolved;
+- saved generation / reported aggregate and timestamp of original observation.
+Never subtract unrelated units (revenue vs receipts; attendance records vs
+distinct staff). A repeated fetch or cache hit is not a new source watermark.
+Require matching control totals and complete source evidence for a claim of
+complete coverage. Missing source or unknown partition is not zero. Positive
+partial items remain separately identifiable; do not certify a complete total
+or allocate the residual proportionally.
+
+`utils/iiko_data_quality.py` provides a pure comparison of same-unit control and
+reported counts. It makes no claim about scope/authorization, disjointness, or
+freshness. In roster Sync Core exact-ticket source evidence now prevents a
+contradictory empty projection from replacing a prior good snapshot or being
+served as verified empty. The explicit two-day coverage report labels the count
+gap between the validated distinct staff from iiko and the saved projection.
+Its scope is already filtered by approved mapping and eligibility; even a
+reconciled projection does not prove all staff or all raw iiko records were
+requested. No additional queries, new retention, provider limits or data access.
+
+Next (separate candidates): reconcile each Sales receipt/hour with its identical
+control window; do not let an uncertain hour invalidate unrelated confirmed
+hours, while only complete days claim exact full-channel totals. Reconcile
+historical day/point coverage before serving a range; expose no-data/partial
+rather than inventing zero; bounded backfill under existing allowance. Keep
+last independently validated snapshot, don't refresh its observation time on a
+failed/incomplete fetch. Track aggregate rejected-stage reasons, stale age,
+operation start wait, provider latency, processing latency, exact cache hit,
+and queue backlog across replicas. Targets on the test stand: 100% conservation
+of known unique units; no false zero; no count inferred on incomplete scope;
+no extra iiko requests per render; measure p95 cached entry on physical devices,
+and measure coverage by source generation rather than promising provider
+freshness faster than the existing global/per-point gates permit.

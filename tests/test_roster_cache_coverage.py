@@ -19,6 +19,9 @@ class HeaderTests(TestCase):
         r=self.classify()
         self.assertEqual((r["state"], r["upstream_rows"],r["upstream_distinct"],r["projected"]),
                          ("fresh_positive",4,3,2))
+        self.assertEqual((r["reconciliation"],r["projection_gap"]),("partial",1))
+        complete=self.classify(fact_count=3)
+        self.assertEqual((complete["reconciliation"],complete["projection_gap"]),("reconciled",0))
 
     def test_no_header_is_unknown(self):
         r=self.classify(observed_at=None)
@@ -29,7 +32,9 @@ class HeaderTests(TestCase):
         r=self.classify(fact_count=0,verified_empty=True,source_counts=[7,0,0])
         self.assertEqual((r["state"],r["upstream_rows"],r["projected"]),("fresh_empty",0,0))
         r=self.classify(fact_count=0,verified_empty=True,source_counts=[7,1,1])
-        self.assertEqual((r["upstream_distinct"],r["projected"]),(1,0))
+        self.assertEqual((r["state"],r["upstream_distinct"],r["projected"]),("unmeasured",1,None))
+        self.assertEqual((r["reconciliation"],r["projection_gap"]),("partial",1))
+        self.assertEqual(self.classify(fact_count=0,verified_empty=True,source_counts=[7,0,1])["state"],"unmeasured")
 
     def test_never_borrow_old_metrics_or_invalid_counts(self):
         for raw in ([4,4,3],[7,2,1],[7,2,4],[True,1,1],None,[7,401,3]):
@@ -37,6 +42,8 @@ class HeaderTests(TestCase):
                 res=self.classify(source_counts=raw)
                 self.assertEqual(res["projected"],2)
                 self.assertIsNone(res["upstream_rows"])
+                self.assertEqual(res["reconciliation"],"unmeasured")
+                self.assertIsNone(res["projection_gap"])
 
     def test_retention_positive_and_empty(self):
         self.assertEqual(self.classify(4.99)["state"],"fresh_positive")

@@ -1391,6 +1391,31 @@ def test_guarded_generation_fresh_stale_empty_and_pruning(connections):
     assert read(b,scope,o4).state=='unavailable'
 
 
+def test_contradictory_empty_cannot_replace_positive_or_be_served(connections):
+    a,b=connections
+    t1,o1=issue(a)
+    day=o1.astimezone(ZoneInfo('Europe/Moscow')).date()
+    scope=store.Scope('synthetic-quality',day,'e'*64,(1,2))
+    ends=o1+timedelta(minutes=30)
+    fact=store.Fact(1,o1)
+    with a,a.cursor() as cur:
+        assert store.publish(cur,scope,t1,o1,o1,ends,(fact,),complete=True,source_counts=(1,1))
+    t2,o2=issue(b)
+    with b,b.cursor() as cur:
+        assert not store.publish(cur,scope,t2,o2,o2,ends,(),verified_empty=True,complete=True,source_counts=(1,1))
+        assert not store.publish(cur,scope,t2,o2,o2,ends,(),verified_empty=True,complete=True,source_counts=(0,1))
+    assert read(a,scope,o2).facts==(fact,)
+    with b,b.cursor() as cur:
+        assert store.publish(cur,scope,t2,o2,o2,ends,(),verified_empty=True,complete=True,source_counts=(0,0))
+    assert read(a,scope,o2).state=='empty'
+    # Simulate a legacy writer persisting contradictory but ticket-matching
+    # source counts on an empty observation. All consumers must refuse it.
+    with b,b.cursor() as cur:
+        cur.execute("UPDATE wokker_schedule_snapshot SET source_counts=%s::bigint[] WHERE point_key=%s",
+                    ([t2,1,1],scope.point_key))
+    assert read(a,scope,o2).state=='unavailable'
+
+
 def test_distributed_budget_two_connections_and_owner_token(connections):
     a,b=connections; scope=uuid4(); owners=(uuid4(),uuid4())
     with a,a.cursor() as cur:cur.execute('INSERT INTO wokker_iiko_budget(scope) VALUES(%s)',(str(scope),))

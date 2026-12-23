@@ -16,6 +16,7 @@ from routes.roster_coverage_eligibility import eligible_points
 from utils.iiko_roster_network import load_network_point
 from utils.iiko_roster_sync_store import FRESH, RETENTION, _source_counts, scope_from_point
 from routes.mobile_week import _norm
+from utils.iiko_data_quality import reconcile_counts
 from routes.roster_coverage_eligibility import _EXCLUDED
 
 _MSK=ZoneInfo("Europe/Moscow")
@@ -41,7 +42,7 @@ def _at():
 def _classify(row, now):
     """Distinguish a missing snapshot from zero. Never mix sources across generations."""
     output = dict(state="no_snapshot", observed_at=None, upstream_rows=None,
-                  upstream_distinct=None, projected=None)
+                  upstream_distinct=None, projected=None, reconciliation="unmeasured", projection_gap=None)
     seen = row["observed_at"]
     if seen is None:
         return output
@@ -71,6 +72,13 @@ def _classify(row, now):
         sample = _source_counts(tuple(raw[1:]), covered, n)
         if sample is not None:
             output["upstream_rows"], output["upstream_distinct"] = sample
+            quality = reconcile_counts(sample[1],n)
+            output.update(reconciliation=quality.state, projection_gap=quality.gap)
+        # Keep the exact source evidence but never call a contradictory empty
+        # snapshot fresh or usable. The normal read path independently refuses it.
+        if n == 0 and (sample is None or output["reconciliation"] != "reconciled"):
+            output["state"] = "unmeasured"
+            return output
     if age >= FRESH:
         # Store serves retained positives only, never a stale zero/absence.
         output["state"] = "stale_positive" if n else "stale_empty_unusable"
@@ -132,7 +140,8 @@ def _day_report(cur, entries, day, now, settings, tick):
         if time.monotonic()-tick>3:
             return None
         row=dict(restaurant=name,state="unmeasured",mapped=None,unmapped_active_cards=None,
-                 eligible=None,upstream_rows=None,upstream_distinct=None,projected=None,observed_at=None)
+                 eligible=None,upstream_rows=None,upstream_distinct=None,projected=None,observed_at=None,
+                 reconciliation="unmeasured",projection_gap=None)
         output[key]=row
         if not active:
             continue

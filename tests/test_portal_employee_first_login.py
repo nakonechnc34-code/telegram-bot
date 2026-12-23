@@ -161,3 +161,142 @@ def test_ticket_is_consumed_atomically_and_expiry_and_admin_reset_are_respected(
     finally:
         with connect() as db, db.cursor() as cur:
             cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+@pytest.mark.parametrize("enabled, delegated, actor_kind, target_kind, expected_reset, expected_legacy", [
+    ("0", "0", "editor", "employee", False, True),
+    ("1", "0", "editor", "employee", False, False),
+    ("1", "1", "editor", "employee", True, False),
+    ("1", "0", "owner", "employee", True, False),
+    ("1", "0", "owner", "super", False, True),
+    ("0", "0", "editor", "super", False, False),
+    ("0", "0", "editor", "admin", False, False),
+    ("0", "0", "editor", "operations", False, False),
+    ("0", "0", "no_edit", "employee", False, False),
+    ("1", "1", "editor", "admin", False, False),
+    ("1", "1", "editor", "out_of_scope", None, None),
+])
+def test_employee_card_advertises_only_existing_password_capabilities(
+        monkeypatch, enabled, delegated, actor_kind, target_kind, expected_reset, expected_legacy):
+    monkeypatch.setenv("WOKKER_EMPLOYEE_FIRST_LOGIN", enabled)
+    monkeypatch.setenv("WOKKER_EMPLOYEE_DELEGATED_RESETS", delegated)
+    actor = {"user_id": 41, "login": "adm41", "position": "HR", "is_admin": True,
+             "is_super_admin": actor_kind == "owner", "permissions": {}}
+    if actor_kind == "no_edit":
+        actor["position"] = "Повар"
+    target = {"user_id": 11, "login": "emp11", "position": "Повар",
+              "is_admin": target_kind == "admin", "is_super_admin": target_kind == "super"}
+    if target_kind == "operations":
+        target["position"] = "Руководитель проекта"
+
+    async def get_admin(_request):
+        return actor, None
+
+    async def can_manage(_actor, uid):
+        return uid == 11 and target_kind != "out_of_scope"
+
+    monkeypatch.setattr(users, "get_admin_user", get_admin)
+    monkeypatch.setattr(users, "_check_admin_can_manage_user", can_manage)
+    monkeypatch.setattr(users, "_sync_get_user_by_id", lambda uid: target if uid == 11 else None)
+
+    async def scenario():
+        app = web.Application()
+        app.add_routes(users.routes)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.post("/api/admin/user/get", json={"user_id": 11},
+                                         headers={**_HEADERS, "X-Wokker-Portal": "admin"})
+            if expected_reset is None:
+                assert response.status == 403
+                return
+            assert response.status == 200
+            assert response.headers["Cache-Control"] == "no-store"
+            body = await response.json()
+            assert body["password_reset_enabled"] is expected_reset
+            assert body["legacy_password_edit_allowed"] is expected_legacy
+            assert not (expected_reset and expected_legacy)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not os.getenv("PORTAL_TEST_DSN"), reason="isolated PostgreSQL required")
+def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_other_role():
+    """Rehearse the existing migration under an ordinary effective DB role."""
+    from psycopg2.extensions import parse_dsn, TRANSACTION_STATUS_IDLE
+
+    dsn = os.environ["PORTAL_TEST_DSN"]
+    spec = parse_dsn(dsn)
+    if spec.get("host") not in {"127.0.0.1", "localhost", "::1"} or spec.get("dbname") != "portal_test":
+        pytest.skip("role rehearsal requires the isolated loopback portal_test database")
+    suffix = uuid.uuid4().hex
+    schema, owner, reader = ("first_login_role_" + suffix,
+                             "first_login_owner_" + suffix,
+                             "first_login_reader_" + suffix)
+    conn = psycopg2.connect(dsn)
+    conn.autocommit = True
+    created_roles = []
+    schema_created = False
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT current_database(), rolsuper FROM pg_roles WHERE rolname=current_user")
+            name, is_provisioning_superuser = cur.fetchone()
+            if name != "portal_test" or not is_provisioning_superuser:
+                pytest.skip("role rehearsal needs the isolated test provisioning connection")
+            for role in (owner, reader):
+                cur.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS").format(
+                    sql.Identifier(role)))
+                created_roles.append(role)
+            cur.execute(sql.SQL("CREATE SCHEMA {} AUTHORIZATION {}").format(sql.Identifier(schema), sql.Identifier(owner)))
+            schema_created = True
+            cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(owner)))
+            cur.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+            cur.execute("SELECT current_user, rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user")
+            assert cur.fetchone() == (owner, False)
+            cur.execute("CREATE TABLE users(user_id bigint PRIMARY KEY)")
+            cur.execute((Path(__file__).resolve().parents[1] / "database/065_employee_first_login.sql").read_text())
+            cur.execute("""SELECT c.relrowsecurity,c.relforcerowsecurity,pg_get_userbyid(c.relowner),
+                           row_security_active(c.oid),
+                           has_table_privilege(c.oid,'SELECT'),
+                           has_table_privilege(c.oid,'INSERT'),
+                           has_table_privilege(c.oid,'DELETE'),
+                           NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(c.relacl,acldefault('r',c.relowner))) a WHERE a.grantee=0)
+                       FROM pg_class c WHERE c.oid=to_regclass('wokker_employee_first_login')""")
+            assert cur.fetchone() == (True, False, owner, False, True, True, True, True)
+
+            cur.execute("INSERT INTO users(user_id) VALUES(11)")
+            temporary = setup.issue()
+            setup.install(cur, 11, "emp11", temporary)
+            cur.execute("SELECT temporary_hash FROM wokker_employee_first_login WHERE user_id=11")
+            assert verify_password(temporary, cur.fetchone()[0])
+
+            # A separate ordinary role with table SELECT still cannot see rows,
+            # since the existing migration deliberately has no RLS policies.
+            cur.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(sql.Identifier(schema), sql.Identifier(reader)))
+            cur.execute(sql.SQL("GRANT SELECT ON wokker_employee_first_login TO {}").format(sql.Identifier(reader)))
+            cur.execute("RESET ROLE")
+            cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(reader)))
+            cur.execute("SELECT current_user,row_security_active('wokker_employee_first_login'::regclass)")
+            assert cur.fetchone() == (reader, True)
+            cur.execute("SELECT count(*) FROM wokker_employee_first_login")
+            assert cur.fetchone()[0] == 0
+
+            cur.execute("RESET ROLE")
+            cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(owner)))
+            cur.execute("DELETE FROM wokker_employee_first_login WHERE user_id=11")
+            assert cur.rowcount == 1
+            cur.execute("SELECT count(*) FROM wokker_employee_first_login")
+            assert cur.fetchone()[0] == 0
+    finally:
+        try:
+            with conn.cursor() as cur:
+                # The migration contains an explicit BEGIN; leave no aborted
+                # transaction or test role even when a rehearsal assertion fails.
+                if conn.get_transaction_status() != TRANSACTION_STATUS_IDLE:
+                    cur.execute("ROLLBACK")
+                cur.execute("RESET ROLE")
+                cur.execute("RESET search_path")
+                if schema_created:
+                    cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+                for role in reversed(created_roles):
+                    cur.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
+        finally:
+            conn.close()

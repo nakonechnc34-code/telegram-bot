@@ -353,8 +353,21 @@ async def handle_admin_user_get(request):
     reset_enabled = (first.enabled() and portal_admin_request(request) and is_portal_same_origin(request)
                      and require_perm(admin, "users_edit") is None
                      and _can_reset_employee(admin, user))
-    return web.json_response({"user": user, "password_reset_enabled": reset_enabled},
+    return web.json_response({"user": user, "password_reset_enabled": reset_enabled,
+                              "legacy_password_edit_allowed": _legacy_password_edit_allowed(admin, user)},
                              headers={"Cache-Control": "no-store"})
+
+
+def _legacy_password_edit_allowed(actor, target):
+    """Describe the existing password-update guard; never authorize a mutation."""
+    if not actor or not target or require_perm(actor, "users_edit") is not None:
+        return False
+    if first.enabled() and not target.get("is_super_admin"):
+        return False
+    if actor.get("is_super_admin"):
+        return True
+    return not (target.get("is_super_admin") or target.get("is_admin")
+                or is_operations_position(target.get("position")))
 
 
 def _can_reset_employee(actor, target):

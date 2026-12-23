@@ -260,10 +260,15 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
                         assert primary_cur is not None
                         other=psycopg2.connect(dsn)
                         try:
+                            # Fixture admin may set synthetic session authorization;
+                            # production guard accepts only exact LOGIN, not SET ROLE.
+                            other.autocommit=True
+                            with other.cursor() as setup:
+                                setup.execute("SET SESSION AUTHORIZATION review_runtime_ci")
+                            other.autocommit=False
                             with other,other.cursor(cursor_factory=RealDictCursor) as c:
                                 c.execute("SET TRANSACTION ISOLATION LEVEL "+("SERIALIZABLE" if serializable else "READ COMMITTED")+
                                           (", READ ONLY" if read_only else ", READ WRITE"))
-                                c.execute("SET LOCAL ROLE review_runtime_ci")
                                 c.execute("SET LOCAL lock_timeout='800ms'")
                                 c.execute("SET LOCAL statement_timeout='2s'")
                                 yield c

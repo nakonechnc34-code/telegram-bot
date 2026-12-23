@@ -105,4 +105,4 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt
-      - run: python -m pytest -q tests/test_iiko_review_connection_pg.py
+      - run: python -m pytest -q tests/test_iiko_review_connection_pg.py tests/test_iiko_home_links_dedicated_bundle_pg.py

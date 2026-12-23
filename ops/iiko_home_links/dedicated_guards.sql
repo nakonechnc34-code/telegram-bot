@@ -14,11 +14,21 @@ DECLARE
  verifier_name text:=current_setting('wokker.review_verifier_role');
  runtime_oid oid; verifier_oid oid; storage_oid oid; acl_schema oid; guard_oid oid; public_oid oid;
  r record;
- body constant text:=$guard$
+ body text:=$guard$
 DECLARE
  number text;
  ids bigint[];
 BEGIN
+ -- SECURITY DEFINER changes current_user, not session_user. Bind challenge
+ -- to the exact provisioned LOGIN principal, including direct helper calls.
+ IF session_user <> __RUNTIME_ROLE_LITERAL__ OR NOT EXISTS(
+      SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname=session_user
+       AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolbypassrls
+       AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication
+       AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
+       AND NOT pg_catalog.has_database_privilege(r.oid,pg_catalog.current_database(),'CREATE')
+       AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_database d WHERE d.datname=pg_catalog.current_database() AND d.datdba=r.oid)
+ ) THEN RETURN; END IF;
  IF pg_catalog.current_setting('transaction_isolation')<>'serializable'
     OR pg_catalog.current_setting('transaction_read_only')<>'off'
     OR p_actor IS NULL OR p_actor<1 OR p_staff IS NULL OR p_staff<1
@@ -75,6 +85,7 @@ BEGIN
    OR EXISTS(SELECT 1 FROM pg_database d WHERE d.datname=current_database() AND d.datdba=r.oid)
  THEN RAISE EXCEPTION 'approved dedicated runtime required'; END IF;
  runtime_oid:=r.oid;
+ body:=replace(body,'__RUNTIME_ROLE_LITERAL__',quote_literal(runtime_name));
  SELECT * INTO r FROM pg_roles WHERE rolname=verifier_name;
  IF NOT FOUND OR r.rolcanlogin OR r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication
    OR r.oid=runtime_oid OR r.rolname IN ('postgres','anon','authenticated','service_role','authenticator')

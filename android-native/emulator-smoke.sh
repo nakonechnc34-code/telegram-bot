@@ -48,7 +48,8 @@ fi
 fixture_pid=$!
 # Rebuild a disposable isolated copy with loopback transport. It is not a distributable artifact.
 mkdir "$w/fixture-app"
-cp -a AndroidManifest.xml build.sh res src "$w/fixture-app/"
+client_dir="${NATIVE_CI_ROSTER_CLIENT:-$source_dir}"
+cp -a "$client_dir"/{AndroidManifest.xml,build.sh,res,src} "$w/fixture-app/"
 # Only the disposable mock fixture may inspect its encrypted app-private file.
 if [[ "${NATIVE_CI_POSTGRES:-0}" != 1 ]]; then
   sed -i 's/android:allowBackup="false"/android:allowBackup="false" android:debuggable="true"/' "$w/fixture-app/AndroidManifest.xml"
@@ -90,7 +91,12 @@ XML
     "$w/fixture-app/AndroidManifest.xml"
   export WOKKER_ANDROID_PILOT_UPDATE_ORIGIN=https://localhost:39148
 fi
-bash "$w/fixture-app/build.sh"
+if [[ -n "${NATIVE_CI_ROSTER_CLIENT:-}" ]]; then
+  test "${NATIVE_CI_POSTGRES:-0}" == 1
+  WOKKER_ANDROID_VERSION_CODE=16 WOKKER_ANDROID_VERSION_NAME=1.0.5 bash "$w/fixture-app/build.sh"
+else
+  bash "$w/fixture-app/build.sh"
+fi
 keytool -genkeypair -keystore "$w/test-only.jks" -alias local-test -storepass testonly -keypass testonly -dname "CN=Isolated CI" -keyalg RSA -validity 1
 "$tools/apksigner" sign --ks "$w/test-only.jks" --ks-pass pass:testonly --out "$w/signed-fixture.apk" "$w/fixture-app/build/Wokker-Native-Internal-UNSIGNED.apk"
 if [[ "${NATIVE_CI_DIRECT_UPDATE:-0}" == 1 ]]; then
@@ -124,6 +130,16 @@ fi
 "$adb" shell settings get system font_scale
 "$adb" shell input keyevent 82
 "$adb" install -r "$w/signed-fixture.apk"
+if [[ -n "${NATIVE_CI_ROSTER_CLIENT:-}" ]]; then
+  installed="$("$adb" shell dumpsys package ru.wokker.nativepilot)"
+  grep -Fq 'versionCode=16 ' <<< "$installed"
+  grep -Fq 'versionName=1.0.5' <<< "$installed"
+  "$adb" shell wm size 360x800
+  "$adb" shell settings put system font_scale 1.0
+  "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
+  python3 "$source_dir/tests/emulator_fixture.py" roster-v16 "$adb"
+  exit 0
+fi
 if [[ "${NATIVE_CI_DIRECT_UPDATE:-0}" == 1 ]]; then
   "$adb" reverse tcp:39148 tcp:39148
   "$adb" shell wm size 390x844

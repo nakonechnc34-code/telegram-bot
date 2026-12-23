@@ -40,11 +40,26 @@ self.addEventListener('fetch', (event) => {
 // загружается уже после открытия, с обычной проверкой доступа.
 const IOS_NEWS_PUSH_KIND = 'wokker.ios.news.v1';
 
+function workPush(payload) {
+    return payload && Object.keys(payload).length === 2 &&
+        ['wokker.ios.news.v2', 'wokker.ios.schedule.v2'].includes(payload.kind) &&
+        typeof payload.handle === 'string' &&
+        /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(payload.handle);
+}
+
 self.addEventListener('push', (event) => {
     let payload;
     try {
         payload = event.data?.json();
     } catch {
+        return;
+    }
+    if (workPush(payload)) {
+        const shift = payload.kind === 'wokker.ios.schedule.v2';
+        event.waitUntil(self.registration.showNotification('Wokker', {
+            body: shift ? 'Обновлено ваше расписание.' : 'Новая новость в Wokker.',
+            tag: payload.handle, data: payload
+        }));
         return;
     }
     if (payload?.kind !== IOS_NEWS_PUSH_KIND || Object.keys(payload).length !== 1) return;
@@ -55,7 +70,13 @@ self.addEventListener('push', (event) => {
 });
 
 self.addEventListener('notificationclick', (event) => {
-    if (event.notification.data?.kind !== IOS_NEWS_PUSH_KIND) return;
+    const data = event.notification.data;
+    if (workPush(data)) {
+        event.notification.close();
+        event.waitUntil(self.clients.openWindow(new URL('/mobile#work-' + data.handle, self.location.origin).href));
+        return;
+    }
+    if (data?.kind !== IOS_NEWS_PUSH_KIND) return;
     event.notification.close();
     event.waitUntil(self.clients.openWindow(new URL('/mobile/news', self.location.origin).href));
 });

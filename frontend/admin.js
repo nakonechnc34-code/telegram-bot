@@ -3442,7 +3442,9 @@ async function loadNotificationPositions() {
             const saved = new Set(doc.denied.map(d => cell(d.position, d.kind)));
             content.innerHTML = `<section class="card" aria-label="Получатели уведомлений">
               <h3>Получатели по должностям</h3>
-              <p>${doc.news_policy_active === true
+              <p>${doc.unified === true
+                  ? '<strong>Общие правила для Android и iPhone.</strong> Отправка требует отдельного включения каждого канала и согласия на устройстве. Обновления APK доступны только на Android.'
+                  : doc.news_policy_active === true
                   ? '<strong>Правила новостей действуют на Android.</strong> Остальные столбцы пока черновик. iPhone не подключён.'
                   : '<strong>Черновик правил.</strong> Сохранение не влияет на действующую рассылку. iPhone пока не подключён.'}</p>
               <p>Отметка разрешает получать уведомления только в пределах обычных прав на раздел и ресторан и при согласии на устройстве. Сними отметку, чтобы запретить отправку должности.</p>
@@ -3456,7 +3458,7 @@ async function loadNotificationPositions() {
               <p>Тайные гости, аудиторы и неизвестные должности не получают доступ через эту матрицу.</p>
               <p id="notification-positions-status" role="status" aria-live="polite"></p>
               <button type="button" class="btn btn--ghost" id="notification-positions-reset">Отменить правки</button>
-              <button type="button" class="btn btn--primary" id="notification-positions-save">${doc.news_policy_active === true ? 'Сохранить правила' : 'Сохранить черновик'}</button>
+              <button type="button" class="btn btn--primary" id="notification-positions-save">${doc.unified === true || doc.news_policy_active === true ? 'Сохранить правила' : 'Сохранить черновик'}</button>
             </section>`;
             const boxes = [...content.querySelectorAll('input[data-position][data-kind]')];
             const save = $('notification-positions-save'), reset = $('notification-positions-reset');
@@ -3483,7 +3485,9 @@ async function loadNotificationPositions() {
                     const {data: updated} = await api('/api/admin/notification-positions/save', {revision:doc.revision,denied});
                     if (!active()) return;
                     render(updated);
-                    $('notification-positions-status').textContent = updated.news_policy_active === true
+                    $('notification-positions-status').textContent = updated.unified === true
+                        ? 'Сохранено. Ограничения применяются к обоим каналам. Старые события повторно не отправляются.'
+                        : updated.news_policy_active === true
                         ? 'Сохранено. Правила общесетевых новостей действуют для новых отправок.'
                         : 'Черновик сохранён. Рассылка не изменена.';
                 } catch (e) {

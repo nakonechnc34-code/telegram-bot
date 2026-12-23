@@ -30,6 +30,9 @@ def deliver_one(connect, transmit, after=(0, 0)):
 
 def deliver_if_configured(connect, env, after=(0, 0), *, pool_factory=None):
     """Staging adapter only. No startup or environment selection by itself."""
+    # A switched deployment uses the shared admission queue exclusively.
+    if env.get("WOKKER_NOTIFICATION_UNIFIED") == "1":
+        return None, None
     if env.get("WOKKER_IOS_NEWS_ENROLLMENT") != "1" or env.get("WOKKER_IOS_NEWS_SENDER") != "1":
         return None, None
     from utils.ios_news_transport import build_vapid, new_pool, send_once

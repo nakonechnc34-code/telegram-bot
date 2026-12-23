@@ -1,6 +1,7 @@
 """Synthetic staff Schedule send-admission boundary on dedicated loopback PostgreSQL."""
 import json
 import os
+import secrets
 from contextlib import closing
 from pathlib import Path
 
@@ -36,9 +37,10 @@ def test_schedule_sender_is_private_deduped_and_revocation_aware(monkeypatch):
     def install(name):
         execute((Path("docs/sql") / name).read_text())
 
+    password = secrets.token_hex(24)
     execute("""
       CREATE ROLE wokker_push_schedule_definer NOLOGIN;
-      CREATE ROLE wokker_push_schedule_sender LOGIN;
+      CREATE ROLE wokker_push_schedule_sender LOGIN PASSWORD %s;
       CREATE TABLE users(user_id bigint PRIMARY KEY, login text, position text,
           restaurant_key text, is_fired bool NOT NULL DEFAULT false, is_super_admin bool NOT NULL DEFAULT false,
           office_employee bool NOT NULL DEFAULT false, is_admin bool NOT NULL DEFAULT false);
@@ -61,7 +63,7 @@ def test_schedule_sender_is_private_deduped_and_revocation_aware(monkeypatch):
       INSERT INTO control_guest_identity_history VALUES (49);
       INSERT INTO web_sessions (token,user_id) SELECT 'session-'||u.user_id,u.user_id FROM users u;
       INSERT INTO web_sessions (token,user_id) VALUES ('session-48-second',48);
-    """)
+    """, (password,))
     install("wokker-native-push-pilot.sql")
     install("wokker-notification-outbox-draft.sql")
     install("wokker-notification-delivery-draft.sql")
@@ -158,7 +160,7 @@ def test_schedule_sender_is_private_deduped_and_revocation_aware(monkeypatch):
 
     async def exercise():
         pool = await asyncpg.create_pool(
-            user="wokker_push_schedule_sender", database="schedule_sender_test",
+            user="wokker_push_schedule_sender", password=password, database="schedule_sender_test",
             host="127.0.0.1", port=55472, min_size=1, max_size=1,
         )
         assert await _admit(pool, "schedule_sender_test")

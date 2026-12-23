@@ -102,8 +102,7 @@ def _today():
     return datetime.now(ZoneInfo("Europe/Moscow")).date()
 
 
-def read_published_day_notice(cur, account, session_key, day, revision):
-    """Return only the current personal assignment for a published day notice."""
+def _notice_role(cur, account, session_key, day):
     start = publication_start()
     if not start or not candidate(account) or not session_key:
         return None
@@ -111,7 +110,7 @@ def read_published_day_notice(cur, account, session_key, day, revision):
     monday = today - timedelta(days=today.weekday())
     if not max(start, today) <= day <= monday + timedelta(days=13):
         return None
-    point, uid = account["restaurant_key"], account["user_id"]
+    point = account["restaurant_key"]
     current = _active_point(cur, account, session_key)
     if current is None:
         return None
@@ -124,6 +123,40 @@ def read_published_day_notice(cur, account, session_key, day, revision):
                    WHERE restaurant_key=%s AND work_date=%s FOR SHARE""", (point, day))
     if not cur.fetchone():
         return None
+    return role_id
+
+
+def read_confirmed_cancellation(cur, account, session_key, day, revision):
+    """Only after unified live() verified the delivered target and its consent.
+
+    A gap between published revisions may contain drafts. Recheck the
+    immediate published predecessor and every publication since removal.
+    """
+    role_id = _notice_role(cur, account, session_key, day)
+    if role_id is None:
+        return False
+    cur.execute("""WITH publications AS (
+                     SELECT revision,shifts FROM schedule_day_publications
+                     WHERE restaurant_key=%s AND work_date=%s
+                   ), prior AS (
+                     SELECT shifts FROM publications WHERE revision<%s ORDER BY revision DESC LIMIT 1
+                   )
+                   SELECT 1 WHERE EXISTS (SELECT FROM publications WHERE revision=%s)
+                     AND EXISTS (SELECT FROM prior, jsonb_array_elements(shifts) x
+                         WHERE x->'employee_id'=to_jsonb(%s::bigint) AND x->'role_id'=to_jsonb(%s::int))
+                     AND NOT EXISTS (SELECT FROM publications p, jsonb_array_elements(p.shifts) x
+                         WHERE p.revision>=%s AND x->'employee_id'=to_jsonb(%s::bigint))""",
+                (account["restaurant_key"], day, revision, revision, account["user_id"], role_id,
+                 revision, account["user_id"]))
+    return cur.fetchone() is not None
+
+
+def read_published_day_notice(cur, account, session_key, day, revision):
+    """Return only the current personal assignment for a published day notice."""
+    role_id = _notice_role(cur, account, session_key, day)
+    if role_id is None:
+        return None
+    point, uid = account["restaurant_key"], account["user_id"]
     cur.execute("""WITH latest AS (
                       SELECT revision, shifts FROM schedule_day_publications
                       WHERE restaurant_key=%s AND work_date=%s

@@ -11,7 +11,7 @@ final class TerritoryProfile {
     private final MainActivity host;
     private final WorkspaceStyle style;
     TerritoryProfile(MainActivity host){this.host=host;style=new WorkspaceStyle(host);}
-    void draw(LinearLayout body,String name,String position,Runnable directory,Runnable team,Runnable logout,
+    void draw(LinearLayout body,String name,String position,boolean territory,Runnable directory,Runnable team,Runnable logout,
               String token,BooleanSupplier visible){
         style.add(body,style.heading("Профиль",26),9);
         LinearLayout identity=style.card(15);LinearLayout row=style.row();
@@ -21,7 +21,7 @@ final class TerritoryProfile {
         if(!position.isEmpty())style.add(user,style.text(position,12,SUB,520),5);
         style.weighted(row,user);style.add(identity,row,0);style.add(body,identity,15);
         if(directory!=null||team!=null){
-            style.add(body,style.heading("Моя территория",15),18);LinearLayout links=style.card(0);style.pad(links,14,0);
+            style.add(body,style.heading(territory?"Моя территория":"Моя работа",15),18);LinearLayout links=style.card(0);style.pad(links,14,0);
             if(directory!=null)link(links,R.drawable.ws_store,"Рестораны",directory);
             if(team!=null){if(directory!=null)links.addView(style.divider());link(links,R.drawable.home_team,"Моя команда",team);}
             style.add(body,links,10);
@@ -57,10 +57,13 @@ final class TerritoryProfile {
         if(DirectUpdate.origin(host).isEmpty())return;
         style.gap(release,13);release.addView(style.divider());style.gap(release,4);
         BooleanSupplier current=()->release.isAttachedToWindow()&&visible.getAsBoolean();
-        if(offer==null){
-            link(release,R.drawable.ws_refresh,"Проверить обновления",()->DirectUpdate.check(host,token,current,
-                (newCode,transfer)->renderUpdate(release,token,visible,newCode,transfer)));
-        }else{
+        link(release,R.drawable.ws_refresh,"Проверить обновления",()->{
+            // A retry invalidates the displayed offer before fetching fresh metadata.
+            if(offer!=null)renderUpdate(release,token,visible,null,null);
+            DirectUpdate.check(host,token,current,
+                (newCode,transfer)->renderUpdate(release,token,visible,newCode,transfer));
+        });
+        if(offer!=null){
             LinearLayout next=style.row();style.weighted(next,style.text("Установка после подтверждения",12,SUB,520));
             next.addView(style.action("Обновить",WHITE,RED,R.drawable.ws_download,offer));style.add(release,next,7);
             if(SalesControls.motionEnabled()){release.setAlpha(.7f);release.animate().alpha(1).setDuration(150).start();}

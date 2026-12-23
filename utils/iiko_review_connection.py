@@ -101,13 +101,25 @@ _IDENTITY="""SELECT r.rolname::text AS principal,current_database() AS database,
           'supabase_admin','supabase_auth_admin','supabase_storage_admin') OR left(r.rolname,3)='pg_')
        AND NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
        AND d.datdba<>r.oid AND NOT has_database_privilege(r.oid,d.oid,'CREATE')
-       AND NOT has_schema_privilege(r.oid,'public','CREATE,USAGE WITH GRANT OPTION')
+       -- Least privilege across ALL non-system schemas, including auth/storage
+       -- and unrelated objects in either private schema. Existing inherited or
+       -- PUBLIC default grants are a reason for operator review, not to waive
+       -- this guard or weaken the rest of the database.
+       AND NOT EXISTS(SELECT 1 FROM pg_namespace n
+          WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
+          AND has_schema_privilege(r.oid,n.oid,'CREATE,USAGE WITH GRANT OPTION'))
        AND NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-          WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f')
-          AND (has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-               OR has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
+          WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
+          AND c.relkind IN ('r','p','v','m','f','S')
+          AND NOT (n.nspname='wokker_review_private' AND c.relname='roster_link_review' AND c.relkind='r')
+          AND CASE WHEN c.relkind='S' THEN has_sequence_privilege(r.oid,c.oid,'SELECT,USAGE,UPDATE')
+              ELSE (has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                    OR has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')) END)
        AND NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-          WHERE n.nspname='public' AND p.prosecdef AND has_function_privilege(r.oid,p.oid,'EXECUTE'))) AS safe
+          WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
+          AND p.prosecdef AND p.oid IS DISTINCT FROM
+              to_regprocedure('wokker_review_acl.guard_approval(bigint,text,text,bigint)')::oid
+          AND has_function_privilege(r.oid,p.oid,'EXECUTE'))) AS safe
 FROM pg_roles r JOIN pg_database d ON d.datname=current_database() WHERE r.rolname=current_user"""
 
 _OBJECTS="""WITH objects AS (

@@ -97,7 +97,7 @@ def test_independent_connection_and_actual_role(monkeypatch):
     admin=psycopg2.connect(DSN);admin.autocommit=True
     with admin.cursor() as c:
         c.execute("""SELECT NOT EXISTS(SELECT 1 FROM pg_namespace
-                    WHERE nspname IN ('wokker_review_private','wokker_review_acl'))
+                    WHERE nspname IN ('wokker_review_private','wokker_review_acl','wokker_third_fixture'))
                     AND to_regclass('public.users') IS NULL
                     AND (SELECT rolsuper FROM pg_roles WHERE rolname=current_user)""")
         assert c.fetchone()[0] is True
@@ -188,6 +188,47 @@ def test_independent_connection_and_actual_role(monkeypatch):
         high.close()
         with admin.cursor() as c:
             c.execute("ALTER POLICY roster_link_read ON wokker_review_private.roster_link_review USING(true)")
+            c.execute("""CREATE SCHEMA wokker_third_fixture;
+                CREATE TABLE wokker_third_fixture.unrelated(id int);
+                CREATE SEQUENCE wokker_third_fixture.unrelated_seq;
+                CREATE FUNCTION wokker_third_fixture.unrelated_fn() RETURNS boolean
+                  LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS 'SELECT true';
+                REVOKE ALL ON FUNCTION wokker_third_fixture.unrelated_fn() FROM PUBLIC;
+                CREATE TABLE wokker_review_private.unrelated(id int);
+                CREATE TABLE wokker_review_acl.unrelated(id int);""")
+            c.execute(sql.SQL("GRANT USAGE ON SCHEMA wokker_third_fixture TO {}").format(sql.Identifier(role)))
+        # Every extra privilege independently blocks a usable connection; revoking
+        # only this disposable grant recovers the prior dedicated-ready contract.
+        for grant,revoke in (
+            ("GRANT SELECT(id) ON wokker_third_fixture.unrelated TO {r}",
+             "REVOKE SELECT(id) ON wokker_third_fixture.unrelated FROM {r}"),
+            ("GRANT USAGE ON SEQUENCE wokker_third_fixture.unrelated_seq TO {r}",
+             "REVOKE USAGE ON SEQUENCE wokker_third_fixture.unrelated_seq FROM {r}"),
+            ("GRANT EXECUTE ON FUNCTION wokker_third_fixture.unrelated_fn() TO {r}",
+             "REVOKE EXECUTE ON FUNCTION wokker_third_fixture.unrelated_fn() FROM {r}"),
+            ("GRANT CREATE ON SCHEMA wokker_third_fixture TO {r}",
+             "REVOKE CREATE ON SCHEMA wokker_third_fixture FROM {r}"),
+            ("GRANT SELECT ON wokker_review_private.unrelated TO {r}",
+             "REVOKE SELECT ON wokker_review_private.unrelated FROM {r}"),
+            ("GRANT SELECT ON wokker_review_acl.unrelated TO {r}",
+             "REVOKE SELECT ON wokker_review_acl.unrelated FROM {r}"),
+        ):
+            with admin.cursor() as c:
+                c.execute(sql.SQL(grant).format(r=sql.Identifier(role)))
+            with primary(True) as high:
+                with prepare(high) as cur:
+                    assert d.preflight(cur,opener=open_as_runtime,environ=settings)=="operator_review"
+                    with pytest.raises(d.DedicatedUnavailable):
+                        with d.transaction(read_only=True,serializable=False,primary_cur=cur,
+                                           opener=open_as_runtime,environ=settings):pass
+            high.close()
+            with admin.cursor() as c:
+                c.execute(sql.SQL(revoke).format(r=sql.Identifier(role)))
+            with primary(True) as high:
+                with prepare(high) as cur:
+                    assert d.preflight(cur,opener=open_as_runtime,environ=settings)=="dedicated_ready"
+            high.close()
+        with admin.cursor() as c:
             c.execute("CREATE TABLE public.users(id int)")
             c.execute(sql.SQL("GRANT SELECT ON public.users TO {}").format(sql.Identifier(role)))
         with primary(True) as high:
@@ -202,6 +243,6 @@ def test_independent_connection_and_actual_role(monkeypatch):
             if not connection.closed:connection.close()
         with admin.cursor() as c:
             c.execute("RESET ROLE")
-            c.execute("DROP SCHEMA IF EXISTS wokker_review_private CASCADE; DROP SCHEMA IF EXISTS wokker_review_acl CASCADE; DROP TABLE IF EXISTS public.users")
+            c.execute("DROP SCHEMA IF EXISTS wokker_review_private CASCADE; DROP SCHEMA IF EXISTS wokker_review_acl CASCADE; DROP SCHEMA IF EXISTS wokker_third_fixture CASCADE; DROP TABLE IF EXISTS public.users")
             c.execute(sql.SQL("DROP ROLE IF EXISTS {},{}").format(sql.Identifier(role),sql.Identifier(owner)))
         admin.close()

@@ -309,7 +309,9 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
                     base={"version":1,"source":"iiko_cloud_attendance","valid_from":today.isoformat(),
                           "valid_until":(today+timedelta(days=3)).isoformat(),"restaurants":[
                           {"restaurant_key":"alpha","organization_id":uid(1),"attendance_type_ids":[uid(2)],
-                           "employees":[{"wokker_user_id":11,"iiko_employee_id":uid(11)}]}]}
+                           "employees":[{"wokker_user_id":11,"iiko_employee_id":uid(11)}]},
+                          {"restaurant_key":"beta","organization_id":uid(20),"attendance_type_ids":[uid(21)],
+                           "employees":[{"wokker_user_id":12,"iiko_employee_id":uid(22)}]}]}
                     m.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP",json.dumps(base))
                     calls=[]
                     async def verify(point,number,*,recheck):
@@ -354,6 +356,34 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
                     assert all(r["status"] in ("approved","conflict","recheck","unavailable") for r in answers)
                     assert (await post(2,path+"approve",approval,200))=={"status":"recheck"}
                     assert (await post(2,path+"staff",{"restaurant":"alpha"},200))=={"status":"no_eligible"}
+                    # Separate public/private reads preserve original global
+                    # exclusion-before-LIMIT semantics, even after a transfer.
+                    attempted=len(calls)
+                    with conn,conn.cursor() as c:
+                        c.execute("""INSERT INTO users(user_id,position,restaurant_key,personnel_number,full_name)
+                          SELECT i,'Повар','alpha','card-'||i,'Synthetic '||i
+                          FROM generate_series(1001,1100) AS i""")
+                    try:
+                        result=await post(2,path+"staff",{"restaurant":"alpha"},200)
+                        assert len(result["items"])==100
+                        assert {row["wokker_user_id"] for row in result["items"]}=={str(i) for i in range(1001,1101)}
+                        with conn,conn.cursor() as c:
+                            c.execute("""INSERT INTO users(user_id,position,restaurant_key,personnel_number,full_name)
+                                         VALUES(1101,'Повар','alpha','card-1101','Overflow')""")
+                        assert await post(2,path+"staff",{"restaurant":"alpha"},200)=={"status":"conflict"}
+                    finally:
+                        with conn,conn.cursor() as c:
+                            c.execute("DELETE FROM users WHERE user_id BETWEEN 1001 AND 1101")
+                    with conn,conn.cursor() as c:
+                        c.execute("UPDATE users SET restaurant_key='beta' WHERE user_id=5")
+                    try:
+                        result=await post(2,path+"staff",{"restaurant":"beta"},200)
+                        assert {row["wokker_user_id"] for row in result["items"]}=={"6"}
+                        assert await post(2,path+"verify",{"restaurant":"beta","wokker_user_id":"5"},200)=={"status":"conflict"}
+                        assert len(calls)==attempted  # do not contact iiko for existing approved ID
+                    finally:
+                        with conn,conn.cursor() as c:
+                            c.execute("UPDATE users SET restaurant_key='alpha' WHERE user_id=5")
                     with conn,conn.cursor() as c:
                         c.execute("SELECT staff_id,remote_id::text,effective_from FROM wokker_review_private.roster_link_review")
                         assert c.fetchall()==[(5,uid(3),today)]

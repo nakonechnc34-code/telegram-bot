@@ -25,7 +25,8 @@ def test_exact_provision_guard_factory(monkeypatch):
     owner="bundle_owner_"+suffix
     verifier="bundle_guard_"+suffix
     outsider="bundle_out_"+suffix
-    test_env={connection.URL_KEY:f"postgresql://{runtime}:synthetic@db.abcdefghijklmnopqrst.supabase.co:5432/{dbname}",
+    fixture_password=uuid4().hex+uuid4().hex  # ephemeral, localhost service only
+    test_env={connection.URL_KEY:f"postgresql://{runtime}:{fixture_password}@db.abcdefghijklmnopqrst.supabase.co:5432/{dbname}",
               connection.MODE_KEY:"direct",connection.CA_KEY:"/synthetic/fixture-ca.pem",connection.ROLE_KEY:runtime}
     primary=psycopg2.connect(DSN)
     installer=psycopg2.connect(DSN)
@@ -37,12 +38,10 @@ def test_exact_provision_guard_factory(monkeypatch):
         # production configuration, identity, witness, ACL and tx logic are real.
         calls.append(kwargs)
         assert kwargs["user"]==runtime and kwargs["sslmode"]=="verify-full"
-        conn=psycopg2.connect(DSN)
-        conn.autocommit=True
-        with conn.cursor() as c:
-            c.execute(sql.SQL("SET SESSION AUTHORIZATION {}").format(sql.Identifier(role)))
-        conn.autocommit=False
-        return conn
+        assert kwargs["password"]==fixture_password
+        # Actually authenticate as the restricted LOGIN. Do not impersonate
+        # it with SET ROLE or SET SESSION AUTHORIZATION in this acceptance test.
+        return psycopg2.connect(DSN,user=role,password=kwargs["password"])
     opener=lambda **kw:open_as(runtime,**kw)
     def inspect(environ=test_env,openfn=opener):
         with primary,primary.cursor(cursor_factory=RealDictCursor) as c:
@@ -60,7 +59,10 @@ def test_exact_provision_guard_factory(monkeypatch):
     try:
         # Exact production #547 operator requirements; no test-only policies/grants.
         for role,kind in ((runtime,"LOGIN"),(owner,"NOLOGIN"),(verifier,"NOLOGIN"),(outsider,"LOGIN")):
-            clause(sql.SQL("CREATE ROLE {} "+kind).format(sql.Identifier(role)))
+            if kind=="LOGIN":
+                clause(sql.SQL("CREATE ROLE {} LOGIN PASSWORD %s").format(sql.Identifier(role)),(fixture_password,))
+            else:
+                clause(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(role)))
         clause(sql.SQL("GRANT CREATE ON DATABASE {} TO {}").format(sql.Identifier(dbname),sql.Identifier(owner)))
         clause("""CREATE TABLE public.users(user_id bigint PRIMARY KEY,position text,restaurant_key text,
                     is_fired boolean NOT NULL DEFAULT false,is_super_admin boolean NOT NULL DEFAULT false,

@@ -19,7 +19,7 @@ async function boot(page,{role='hr',scope=200,scopeBody=null,samePoint=null,runt
     if(route==='/api/admin/users')return r.fulfill({json:{users:[]}});
     if(!route.includes('/iiko-identity-review/'))return r.fulfill({status:404,json:{}});
     calls.push({route:route.split('/').pop(),payload:r.request().postDataJSON(),headers:r.request().headers()});
-    if(route.endsWith('/scope') && r.request().postDataJSON()?.check==='backend_role' && runtimeRole)
+    if(route.endsWith('/scope') && ['backend_role','dedicated_link_store'].includes(r.request().postDataJSON()?.check) && runtimeRole)
       return runtimeRole(r);
     if(route.endsWith('/scope')){
       return scope===200?r.fulfill({json:scopeBody??{restaurants:[{key:'alpha',name:'Альфа'},{key:'beta',name:'Бета'}]}})
@@ -207,6 +207,49 @@ for(const mode of ["restricted_candidate","privileged_or_shared","operator_revie
         await page.getByRole("button",{name:"Сотрудники",exact:true}).first().click();
         await nav.click();
         await expect(status).toHaveText("");
+      }
+      expect(manual).toHaveLength(1);
+    }finally{release();}
+  });
+}
+
+for(const [mode,needle] of [
+  ["not_configured","не настроено"],["dedicated_candidate","оператор должен подготовить"],
+  ["dedicated_ready","автоматически не включены"],["operator_review","не прошло проверку"],
+  ["403","с текущими правами"],["429","Повтори вручную позже"],["503","Заключение не получено"],
+  ["unexpected","Заключение не получено"],["hr",null],["old_server",null],["late",null]
+]){
+  test("separate attendance storage manual preflight "+mode,async({page})=>{
+    const manual=[];
+    let release; const gate=new Promise(r=>release=r);
+    const calls=await boot(page,{role:mode==="hr"?"hr":"owner",scopeBody:{restaurants:[],
+      runtime_role_check:true,...(mode==="old_server"?{}:{dedicated_link_check:true})},
+      runtimeRole:async r=>{
+        manual.push(r.request().postDataJSON());
+        await gate;
+        if(["403","429","503"].includes(mode))
+          return r.fulfill({status:Number(mode),json:{detail:"PRIVATE ERROR FIXTURE"}});
+        return r.fulfill({json:mode==="unexpected"?{verdict:"dedicated_ready",secret:"PRIVATE ERROR FIXTURE"}:
+                           {verdict:mode==="late"?"dedicated_ready":mode}});
+      }});
+    const nav=page.getByRole("button",{name:"Сверка с iiko",exact:true});
+    const btn=page.getByRole("button",{name:"Проверить отдельное подключение",exact:true});
+    const result=page.locator("#iiko-dedicated-link-status");
+    try{
+      await nav.click();
+      expect(calls.map(x=>x.payload)).toEqual([{}]);
+      if(["hr","old_server"].includes(mode)){await expect(btn).toHaveCount(0);return;}
+      await expect(btn).toBeEnabled();await btn.click();await expect(btn).toBeDisabled();
+      await expect.poll(()=>manual).toEqual([{check:"dedicated_link_store"}]);
+      if(mode==="late"){
+        await page.getByRole("button",{name:"Сотрудники",exact:true}).first().click();await nav.click();
+        const finished=page.waitForResponse(resp=>resp.request().postDataJSON()?.check==="dedicated_link_store");
+        release();await(await finished).finished();
+        await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+        await expect(result).toHaveText("");
+      } else {
+        release();await expect(result).toContainText(needle);
+        await expect(page.getByText("PRIVATE ERROR FIXTURE",{exact:true})).toHaveCount(0);
       }
       expect(manual).toHaveLength(1);
     }finally{release();}

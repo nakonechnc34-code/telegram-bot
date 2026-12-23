@@ -12,8 +12,6 @@ import json
 import os
 from uuid import UUID
 from zoneinfo import ZoneInfo
-from routes import schedule_roster as roster
-from routes.mobile_week import _norm
 
 MSK = ZoneInfo("Europe/Moscow")
 FLAG = "WOKKER_IIKO_ROSTER_LINK_REVIEW_ENABLED"
@@ -127,10 +125,16 @@ def approve_addition(cur, *, actor_uid, session_key, evidence, current_base, sec
          e.effective_from==today and today<=e.expires_on)
     cur.execute("SHOW transaction_isolation")
     need(cur.fetchone()["transaction_isolation"]=="serializable")
-    # Standard active genuine superadmin and scope locks; no alternate auth.
-    actor=roster._actor(cur,actor_uid,session_key)
-    need(roster._private_actor(cur,actor,require_superadmin=True))
-    need(roster._read_restaurant(cur,e.key,True,actor_uid) is not None)
+    # A statically scoped SECURITY DEFINER guard revalidates the actual
+    # actor/session/active home/card and uniqueness with row locks in this
+    # very same SERIALIZABLE restricted transaction. No legacy fallback.
+    cur.execute("SELECT eligible,exact_code FROM wokker_review_acl.guard_approval(%s,%s,%s,%s)",
+                (actor_uid,session_key,e.key,e.staff_id))
+    guarded=cur.fetchone()
+    if guarded is None:
+        raise PermissionError("forbidden")
+    need(guarded["eligible"] is True)
+    need(hmac.compare_digest(code_fingerprint(secret,guarded["exact_code"]),e.code_digest))
     base=current_base()
     need(isinstance(base,Base))
     base_digest=base.fingerprint(secret)
@@ -139,21 +143,6 @@ def approve_addition(cur, *, actor_uid, session_key, evidence, current_base, sec
     matched=[p for p in base.points if p[0]==e.key and p[1]==e.organization]
     need(len(matched)==1)
     need(all(uid!=e.staff_id and remote!=e.remote_id for _,_,_,people in base.points for uid,remote in people))
-    cur.execute("""SELECT user_id, btrim(personnel_number) AS code, position,
-                   restaurant_key, (full_name IS NOT NULL AND full_name<>\'\') AS has_name, is_fired, office_employee
-                   FROM users WHERE user_id=%s AND NOT EXISTS
-                   (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=users.user_id)
-                   FOR SHARE""",(e.staff_id,))
-    row=cur.fetchone()
-    need(row is not None and row["restaurant_key"]==e.key and not row["is_fired"] and
-         not row["office_employee"] and row["has_name"] is True and
-         _norm(row["position"]) not in ("","тайный гость","специалист по стандартам"))
-    need(hmac.compare_digest(code_fingerprint(secret,row["code"]),e.code_digest))
-    # Exact active code must still uniquely identify this employee. Serializable
-    # isolation protects concurrent predicate reads/inserts; no staff PII leaves DB.
-    cur.execute("""SELECT user_id FROM users WHERE btrim(personnel_number)=%s
-                   AND NOT COALESCE(is_fired,FALSE) LIMIT 2 FOR SHARE""",(row["code"],))
-    need([r["user_id"] for r in cur.fetchall()]==[e.staff_id])
     cur.execute(f"""SELECT approval_id::text, actor_uid, base_digest, point_key,
                    organization_id::text, staff_id, remote_id::text, code_digest,
                    source_checked_at, effective_from, expires_on FROM {TABLE}

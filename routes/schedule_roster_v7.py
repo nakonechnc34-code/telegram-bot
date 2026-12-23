@@ -69,7 +69,7 @@ def facts_enabled(actor, native, target, today, plan_only):
         {Role.TERRITORY,Role.HR,Role.PROJECT} and os.getenv("WOKKER_SCHEDULE_ROSTER_V7_SUPERVISOR_FACTS_ENABLED")=="1")
 
 
-def _read_published_rows_batch(cur, keys, day):
+def _read_published_rows_batch(cur, keys, day, cross):
     cur.execute("""WITH latest AS (
                       SELECT DISTINCT ON (restaurant_key,work_date) restaurant_key,work_date,revision,shifts
                       FROM schedule_day_publications
@@ -101,7 +101,7 @@ def _read_published_rows_batch(cur, keys, day):
                      FOR SHARE OF u,p,home
                    ) worker ON TRUE
                    ORDER BY l.restaurant_key,l.work_date,begin_at,worker.full_name,worker.role_title LIMIT 20101""",
-                (keys, day, cross_assignments_enabled()))
+                (keys, day, cross))
     return cur.fetchall()
 
 
@@ -192,7 +192,7 @@ def read(account, session_key, body, *, native=False):
                      and roster._norm(r["position"]) not in ("","тайный гость","специалист по стандартам")}
         rows=defaultdict(list)
         if keys and start<=day:
-            for row in _read_published_rows_batch(cur,keys,day):
+            for row in _read_published_rows_batch(cur,keys,day,cross):
                 rows[row["restaurant_key"]].append(row)
                 if len(rows[row["restaurant_key"]])>200:
                     return 503,None

@@ -55,6 +55,10 @@ def _provider(monkeypatch, scenario):
         assert agg==[iiko.NET_FIELD,"Checks","Discounts"]
         if scenario=="hourly_error":
             raise access.ProbeError("hourly unavailable")
+        if scenario=="hourly_throttled":
+            raise access.ProbeHTTPError("429",status=429)
+        if scenario=="hourly_retry_after":
+            raise access.ProbeHTTPError("503",status=503,retry_after=True)
         return {"data":[{**group(PREVIOUS,10),iiko.NET_FIELD:20,"Checks":2,"Discounts":1},
                         {**group(DAY,10),iiko.NET_FIELD:90,"Checks":3,"Discounts":4},
                         {**group(DAY,21),iiko.NET_FIELD:30,"Checks":1,"Discounts":2}]}
@@ -122,19 +126,44 @@ def test_failed_optional_report_preserves_canonical_revenue_with_at_most_three_r
         assert sum(r["iiko_hour_checks_contribution"] for r in rows)==4
 
 
-@pytest.mark.parametrize("scenario",["throttled","retry_after"])
-def test_pilot_never_retries_provider_throttle(monkeypatch,scenario):
+@pytest.mark.parametrize(("scenario","expected_calls"),[
+    ("throttled",1),("retry_after",1),("hourly_throttled",2),("hourly_retry_after",2),
+])
+def test_pilot_never_retries_provider_throttle(monkeypatch,scenario,expected_calls):
     calls=_provider(monkeypatch,scenario)
     monkeypatch.setenv(iiko.COMBINED_CHECKS_CARD_ENV,CARD.restaurant_key)
     with pytest.raises(access.ProbeHTTPError):
         iiko.fetch_card_sales(CARD,DAY,opener=object(),stop_on_throttle=True)
+    assert len(calls)==expected_calls
+
+
+def test_hard_budget_never_starts_an_extra_fallback_if_canonical_read_cannot_fit(monkeypatch):
+    calls=_provider(monkeypatch,"combined_error")
+    monkeypatch.setenv(iiko.COMBINED_CHECKS_CARD_ENV,CARD.restaurant_key)
+    clock=iter((0,0,41))
+    monkeypatch.setattr(iiko.time,"monotonic",lambda:next(clock,41))
+    with pytest.raises(iiko.SyncError):
+        iiko.fetch_card_sales(CARD,DAY,opener=object(),stop_on_throttle=True)
     assert len(calls)==1
+
+
+def test_insufficient_preflight_budget_keeps_original_request_order(monkeypatch):
+    calls=_provider(monkeypatch,"valid")
+    monkeypatch.setenv(iiko.COMBINED_CHECKS_CARD_ENV,CARD.restaurant_key)
+    clock=iter((0,27,43,47))
+    monkeypatch.setattr(iiko.time,"monotonic",lambda:next(clock,47))
+    iiko.fetch_card_sales(CARD,DAY,opener=object())
+    assert len(calls)==3
+    assert calls[0][0]["aggregateFields"]==[iiko.NET_FIELD]
 
 
 def test_one_exact_card_only_and_manual_history_remains_default(monkeypatch):
     calls=_provider(monkeypatch,"valid")
     monkeypatch.setenv(iiko.COMBINED_CHECKS_CARD_ENV,"other")
     iiko.fetch_card_sales(CARD,DAY,opener=object())
+    assert len(calls)==3 and calls[0][0]["aggregateFields"]==[iiko.NET_FIELD]
+    calls=_provider(monkeypatch,"valid")
+    iiko.fetch_card_sales(iiko.RestaurantCard("",CARD.name,CARD.code),DAY,opener=object())
     assert len(calls)==3 and calls[0][0]["aggregateFields"]==[iiko.NET_FIELD]
     calls=_provider(monkeypatch,"valid")
     monkeypatch.setenv(iiko.COMBINED_CHECKS_CARD_ENV,CARD.restaurant_key)

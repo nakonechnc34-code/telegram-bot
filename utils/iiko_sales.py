@@ -533,7 +533,8 @@ def fetch_card_sales(card: RestaurantCard, day: date, *, opener=None, stop_on_th
     if with_metrics and os.getenv(CARD_CHANNEL_CHECKS_ENV, "").lower() == "true":
         options["with_channel_checks"] = True
         # Explicit one-point pilot. No history, resync or manual preview uses it.
-        if os.getenv(COMBINED_CHECKS_CARD_ENV, "") == card.restaurant_key:
+        selected = os.getenv(COMBINED_CHECKS_CARD_ENV, "")
+        if selected and selected == card.restaurant_key:
             options["combined_channel_report"] = True
     return fetch_card_sales_range(card, day - timedelta(days=1), day, opener=opener,
                                   with_metrics=with_metrics, **options)

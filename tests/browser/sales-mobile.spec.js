@@ -657,7 +657,7 @@ test.describe('iPhone Sales',()=>{
       turnover:1000,has_data:true,restaurants:[],metrics:{checks:555},
       channels:[
         {key:'hall',turnover:700,checks:0},
-        {key:'delivery',turnover:300,checks:null,checks_coverage:{confirmed_checks:7,confirmed_points:1,points_with_rows:2}},
+        {key:'delivery',turnover:300,checks:null,checks_coverage:{confirmed_checks:7,confirmed_points:1,points_with_rows:2,confirmed_partial_checks:2}},
         {key:'kiosk',turnover:0,checks:0},
       ],
     }}));
@@ -667,7 +667,7 @@ test.describe('iPhone Sales',()=>{
     await expect(mix.locator('.mix-total strong')).toHaveText('555 шт.');
     await expect(mix.getByRole('button',{name:/Касса.*0 шт/})).toBeVisible();
     await expect(mix.getByRole('button',{name:/Доставка.*—/})).toBeVisible();
-    await expect(mix.getByText('Подтверждено 7 шт. · 1 из 2 точек с записями',{exact:true})).toBeVisible();
+    await expect(mix.getByText('Подтверждено 9 шт. · полностью 1 из 2 точек',{exact:true})).toBeVisible();
     await expect(mix.getByRole('button',{name:/Киоск/})).toHaveCount(0);
     await expect(mix.locator('.channel-mix')).toHaveCount(0);
   });

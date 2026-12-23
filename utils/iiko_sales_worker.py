@@ -200,17 +200,25 @@ async def _store_snapshot(conn, key, day, rows, save_records, *, observed_at=Non
         for output, original in zip(rows, raw_rows):
             output.update({check_key: original[check_key], discount_key: original[discount_key]})
     fingerprint = revenue_fingerprint + ":" + _fingerprint(rows) if has_metrics else revenue_fingerprint
-    # A fully reconciled day may additionally carry genuine payment-row counts.
-    # Fingerprint hourly-only and enriched snapshots separately so an unchanged
-    # fallback poll cannot blank a previously verified breakdown.
+    # Write only complete verified hours. Never assign a payment count to
+    # one row of a partially verified hour, or use hourly contributions as counts.
     check_count_key = "iiko_verified_payment_checks"
-    has_channel_checks = has_metrics and not empty and all(
-        type(row.get(check_count_key)) is int and 0 <= row[check_count_key] <= 2147483647
-        for row in raw_rows
-    )
+    by_hour = {}
+    if has_metrics and not empty:
+        for index, row in enumerate(raw_rows):
+            by_hour.setdefault(row["opening_hour"], []).append(index)
+    checked_indices = []
+    for indices in by_hour.values():
+        values = [raw_rows[index].get(check_count_key) for index in indices]
+        total = [raw_rows[index][check_key] for index in indices]
+        if (all(type(v) is int and 0 <= v <= 2147483647 for v in values + total)
+                and not any(raw_rows[index].get("iiko_payment_checks_rejected") for index in indices)
+                and sum(values) == sum(total)):
+            checked_indices.extend(indices)
+    has_channel_checks = bool(checked_indices)
     if has_channel_checks:
-        for output, original in zip(rows, raw_rows):
-            output["check_count"] = original[check_count_key]
+        for index in checked_indices:
+            rows[index]["check_count"] = raw_rows[index][check_count_key]
         fingerprint += ":" + _fingerprint(rows)
     if empty:
         fingerprint = "confirmed-empty:" + fingerprint

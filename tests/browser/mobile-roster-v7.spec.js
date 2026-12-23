@@ -1,0 +1,54 @@
+
+const {test,expect,devices}=require('@playwright/test');
+const path=require('node:path');
+const {defaultBrowserType,...phone}=devices['iPhone 13'];
+test.use(phone);
+const api='/api/portal/employee/mobile/team-schedule-v7';
+for(const single of [false,true])test('V7: '+(single?'own restaurant plan only':'territory and selected day') ,async({page})=>{
+  const calls=[];
+  await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.resolve(__dirname,'../../frontend/portal-mobile.html')}));
+  await page.route('**/api/portal/mobile/workspace',r=>r.fulfill({json:{
+    workdesk_role:single?'manager':'territory_manager',connected_modules:{staff:'/employer',team_schedule_v7:api,
+      ...(single?{team_schedule_v7_single_restaurant:true}:{})}
+  }}));
+  await page.route('**/api/portal/employee/**',r=>r.fulfill({json:{}}));
+  await page.route('**'+api,r=>{
+    const body=r.request().postDataJSON();calls.push(body);
+    const summary={key:'alpha',name:'Альфа',planned_count:2,confirmed_count:single?null:1,
+      attendance_state:single?'plan_only':'partial',observed_at:single?null:new Date().toISOString()};
+    const result={date:body.date,today:new Date().toISOString().slice(0,10)};
+    if(single||body.restaurant)return r.fulfill({json:{...result,restaurant_key:'alpha',
+      ...(single?{scope:'own'}:{}),summary,shifts:[{employee:'Сотрудник А',position:'Повар',start:540,end:1260}],
+      attendance:single?{state:'unavailable'}:{state:'ready',events:[{kind:'planned',shift_indexes:[0],arrived_minute:541}]}}});
+    return r.fulfill({json:{...result,restaurants:[summary,{...summary,key:'beta',name:'Бета',confirmed_count:null,attendance_state:'unavailable',observed_at:null}]}});
+  });
+  await page.goto('/mobile');
+  await page.locator('[data-module="team-schedule"]').click();
+  const panel=page.getByRole('dialog',{name:'Wokker расписание'});
+  await expect(panel).toBeVisible();
+  if(!single){
+    await expect(panel.getByText('Бета')).toBeVisible();
+    await expect(panel.getByText(/Не менее 1 подтверждено/)).toBeVisible();
+    await expect(panel.getByText(/— \/ 2/)).toBeVisible();
+    await panel.getByRole('button',{name:/Альфа/}).click();
+  }
+  await expect(panel.getByText('Сотрудник А')).toBeVisible();
+  await expect(panel.getByText('09:00–21:00')).toBeVisible();
+  await expect(panel.getByText('Вне расписания')).toHaveCount(0);
+  if(single){
+    await expect(panel.getByText(/Мой ресторан/)).toBeVisible();
+    await expect(panel.getByText(/Приход/)).toHaveCount(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].plan_only).toBe(true);
+    expect(calls[0].restaurant).toBeUndefined();
+  }else{
+    await expect(panel.getByText('Приход 09:01')).toBeVisible();
+    expect(calls).toHaveLength(2);
+  }
+  await panel.getByRole('button',{name:'Предыдущий день'}).click();
+  await expect(panel.getByText('Сотрудник А')).toBeVisible();
+  expect(calls).toHaveLength(single?2:3);
+  await panel.getByRole('button',{name:'Назад',exact:true}).click();
+  if(single)await expect(panel).toHaveCount(0);
+  else await expect(panel.getByText('Бета')).toBeVisible();
+});

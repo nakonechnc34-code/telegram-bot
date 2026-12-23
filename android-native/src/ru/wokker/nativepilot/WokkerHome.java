@@ -104,6 +104,7 @@ final class WokkerHome {
         new Tile("control","Wokker Control",R.drawable.home_control,0xff087c61,0xffddf2eb),
         new Tile("medbooks","Медкнижки",R.drawable.home_medbooks,RED,0xffffe8ed),
         new Tile("schedule","Расписание",R.drawable.sales_dock_plans,0xff425885,0xffe8edf8),
+        new Tile("team_schedule","Wokker расписание",R.drawable.sales_dock_plans,0xff87500a,0xfffff1d9),
         new Tile("team","Моя команда",R.drawable.home_team,0xff6345a7,0xffece6fa),
         new Tile("time","Табель",R.drawable.sales_dock_plans,0xff526282,0xffeef1f7),
         new Tile("academy","Академия",R.drawable.home_standards,0xff526282,0xffeef1f7),
@@ -133,6 +134,7 @@ final class WokkerHome {
             case "orders": hint=ownerOrders?"Сводка заказов":"Мои заказы и новая заявка"; break;
             case "control": hint=narrowPair?"Журнал смены":"Журнал смены · Итоги проверок"; break;
             case "schedule": hint="Мои смены на неделю"; break;
+            case "team_schedule": hint="Смены сотрудников"; break;
             case "team": hint="Сотрудники и рестораны"; break;
             case "medbooks": hint="Сроки и статусы"; break;
             default: hint=null;
@@ -178,7 +180,7 @@ final class WokkerHome {
 
     void main(LinearLayout body,JSONObject permit,boolean sales,JSONObject news,JSONObject overview,
               boolean loading,boolean failed,boolean stale,Runnable openSales,Runnable openOrders,
-              Runnable openMedbooks,Runnable openTeam,Runnable openControl,Runnable openWeek,boolean ownerOrders){
+              Runnable openMedbooks,Runnable openTeam,Runnable openControl,Runnable openWeek,Runnable openTeamSchedule,boolean ownerOrders){
         header(body,true);
         add(body,heading("Разделы",14),14);
         if(permit==null)add(body,text("Сервер пока не передал полный список разделов.",13,MUTED,540),6);
@@ -186,12 +188,14 @@ final class WokkerHome {
         ArrayList<View> paired=new ArrayList<>(2);
         boolean opened=false;
         for(Tile item:TILES){
+            if("team_schedule".equals(item.key)&&openTeamSchedule==null)continue;
             boolean granted="medbooks".equals(item.key)?openMedbooks!=null:"sales".equals(item.key)?sales:includes(permit,"tiles",item.key);
             if(!granted&&!includes(permit,"preview_tiles",item.key))continue;
             Runnable action=!granted?null:"sales".equals(item.key)?openSales:"orders".equals(item.key)?openOrders:"medbooks".equals(item.key)?openMedbooks:
-                "schedule".equals(item.key)?openWeek:"team".equals(item.key)?openTeam:"control".equals(item.key)?openControl:null;
+                "schedule".equals(item.key)?openWeek:"team_schedule".equals(item.key)?openTeamSchedule:"team".equals(item.key)?openTeam:"control".equals(item.key)?openControl:null;
             if(action==null){pending.add(item);continue;}
             View tile=active(item,action,ownerOrders,permit!=null,overview,loading,failed,stale);
+            if("team_schedule".equals(item.key))tile.setTag("wokker_team_schedule_tile");
             if("orders".equals(item.key)||"control".equals(item.key))paired.add(tile);
             else {placePaired(body,paired);add(body,tile,9);}
             opened=true;

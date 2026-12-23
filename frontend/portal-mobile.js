@@ -317,51 +317,132 @@ function returnFromRoster() {
   status.textContent = "Открываем портал…";
   void load();
 }
-function weekContent(data, area) {
+function weekContent(data, area, selectedDate, onSelect) {
   const dates = data.days;
-  if (!Array.isArray(dates) || dates.length !== 7) throw new Error();
+  const validDate = iso => typeof iso === "string" && /^\d{4}-\d{2}-\d{2}$/.test(iso)
+    && Number.isFinite(Date.parse(iso + "T12:00:00Z"));
+  const label = value => typeof value === "string" && value.trim() ? value.trim() : "";
+  if (!Array.isArray(dates) || dates.length !== 7 || !validDate(data.today) || !label(data.restaurant) ||
+      !dates.every((day, i) => validDate(day?.date) &&
+        Date.parse(day.date+"T12:00:00Z") === Date.parse(dates[0].date+"T12:00:00Z")+i*86400000)) throw new Error();
+  const validShift = ({start,end,restaurant}) => Number.isInteger(start) && Number.isInteger(end) &&
+    start >= 0 && start < end && end <= 1440 && !!restaurant;
+  const published = dates.map(day => {
+    if ((day.shifts !== null && !Array.isArray(day.shifts)) ||
+        (day.assignments !== undefined && !Array.isArray(day.assignments))) throw new Error();
+    const entries = (day.shifts || []).map(pair => {
+      if (!Array.isArray(pair) || pair.length !== 2) throw new Error();
+      return {start:pair[0], end:pair[1], restaurant:label(data.restaurant), position:label(data.position)};
+    }).concat((day.assignments || []).map(assignment => ({
+      start:assignment?.start, end:assignment?.end,
+      restaurant:label(assignment?.restaurant), position:label(assignment?.position)
+    })));
+    if (!entries.every(validShift)) throw new Error();
+    entries.sort((a,b) => a.start-b.start || a.end-b.end);
+    return {day, entries};
+  });
   const format = iso => shortDate.format(new Date(iso+"T12:00:00Z"));
   const time = minutes => String(Math.floor(minutes / 60)).padStart(2,"0") +
                           ":" + String(minutes % 60).padStart(2,"0");
+  // Only identify the nearest remaining shift using a clock matching the
+  // server's Moscow date. If the device date is inconsistent, omit the label.
+  const parts = Object.fromEntries(rosterClock.formatToParts(new Date())
+    .filter(part => part.type !== "literal").map(part => [part.type, part.value]));
+  const clockMatches = [parts.year,parts.month,parts.day].join("-") === data.today;
+  const minute = Number(parts.hour)*60+Number(parts.minute);
+  const nearest = clockMatches && dates.some(day => day.date === data.today)
+    ? published.find(({day,entries}) => day.date >= data.today &&
+        entries.some(shift => day.date > data.today || shift.end > minute)) : undefined;
+  const nearestShift = nearest?.entries.find(shift => nearest.day.date !== data.today || shift.end > minute);
+  let picked = dates.some(day => day.date === selectedDate) ? selectedDate :
+    nearest?.day.date || (dates.some(day => day.date === data.today) ? data.today :
+      published.find(({entries}) => entries.length)?.day.date || dates[0].date);
+  const period = weekNode("div", "", "personal-period");
+  const first = dates[0].date, last = dates[6].date;
+  const range = first.slice(0,7) === last.slice(0,7)
+    ? Number(first.slice(-2))+"–"+format(last) : format(first)+" – "+format(last);
+  period.append(weekNode("h3",range), weekNode("span","Московское время","personal-timezone"));
   const content = document.createDocumentFragment();
-  content.append(weekNode("h3", format(dates[0].date) + " – " + format(dates[6].date)),
-                 weekNode("p", data.restaurant + " · Время московское", "location"));
-  if (dates.every(day => day.shifts === null && !day.assignments?.length)) {
+  content.append(period);
+  if (published.every(({day,entries}) => day.shifts === null && !entries.length)) {
     content.append(weekNode("strong", "Расписание ещё не опубликовано", "blank"),
                    weekNode("p", "Здесь появятся твои смены на выбранную неделю."));
   } else {
-    const list = weekNode("ol", "");
-    for (const [i, day] of dates.entries()) {
-      const row = weekNode("li", "");
+    const list = weekNode("ol", "", "personal-days");
+    const rows = [];
+    function applySelection(date) {
+      picked = date;
+      onSelect(date);
+      for (const {day,row,button,details} of rows) {
+        const expanded = day.date === date;
+        row.classList.toggle("personal-selected",expanded);
+        if (button) button.setAttribute("aria-expanded",String(expanded));
+        for (const node of details) node.hidden = !expanded;
+      }
+    }
+    for (const [i,{day,entries}] of published.entries()) {
+      const row = weekNode("li", "", "personal-day");
       const today = data.today === day.date;
       if (today) row.setAttribute("aria-current","date");
-      const title = weekNode("span", (today ? "Сегодня" : ["Пн","Вт","Ср","Чт","Пт","Сб","Вс"][i])
-                                   + ", " + format(day.date));
-      const shifts = day.shifts;
-      const entries = (shifts || []).map(([start,end]) => ({start,end})).concat(day.assignments||[]);
-      entries.sort((a,b) => a.start-b.start);
-      const label = entries.length ? entries.map(({start,end,restaurant,position}) =>
-          [time(start)+"–"+time(end),restaurant,position].filter(Boolean).join(" · ")).join("\n") :
-          shifts === null ? "Не опубликовано" : "Нет смены";
-      row.append(title, weekNode(entries.length ? "strong" : "small", label));
-      list.append(row);
+      const dateBox = weekNode("span","","personal-day-date");
+      dateBox.append(weekNode("small",["Пн","Вт","Ср","Чт","Пт","Сб","Вс"][i]),
+                     weekNode("strong",String(Number(day.date.slice(-2)))));
+      const body = weekNode("span","","personal-day-body");
+      const details = [];
+      let button = null;
+      if (entries.length) {
+        for (const [index,entry] of entries.entries()) {
+          const shift = weekNode("span","","personal-shift");
+          if (index === 0 || entry === nearestShift) {
+            const caption = weekNode("small",entry === nearestShift ? "Ближайшая смена" : "Смена","personal-shift-caption");
+            if (entry === nearestShift) caption.classList.add("personal-nearest");
+            shift.append(caption);details.push(caption);
+          }
+          shift.append(weekNode("strong",time(entry.start)+"–"+time(entry.end),"personal-shift-time"),
+                       weekNode("span",entry.restaurant,"personal-shift-restaurant"));
+          if (entry.position) {
+            const position = weekNode("small",entry.position,"personal-shift-role");
+            shift.append(position);details.push(position);
+          }
+          body.append(shift);
+        }
+        button = weekButton("",() => applySelection(day.date));
+        button.className = "personal-day-control";
+        button.setAttribute("aria-label",format(day.date)+", "+entries.map(({start,end,restaurant,position}) =>
+          [time(start)+"–"+time(end),restaurant,position].filter(Boolean).join(", ")).join("; "));
+        const chevron = weekNode("span","›","personal-day-chevron");
+        chevron.setAttribute("aria-hidden","true");
+        button.append(dateBox,body,chevron);
+        row.append(button);
+      } else {
+        const empty = weekNode("div","","personal-day-empty");
+        body.append(weekNode("small",day.shifts === null ? "Не опубликовано" : "Нет смены","personal-empty-label"));
+        if (today) body.append(weekNode("small","Сегодня","personal-today-label"));
+        empty.append(dateBox,body);
+        row.append(empty);
+      }
+      rows.push({row,day,button,details});list.append(row);
     }
+    applySelection(picked);
     content.append(list);
   }
+  onSelect(picked);
   area.replaceChildren(content);
 }
 function showWeek(resume) {
   clearWeek();
   const dialog = weekDialog = document.createElement("dialog");
-  dialog.className = "personal-week";
+  dialog.className = "personal-week personal-week-v7";
   dialog.setAttribute("aria-label", "Моё расписание");
   dialog.addEventListener("cancel", e => { e.preventDefault(); returnFromRoster(); });
   const switcher = weekNode("div", "", "selector");
   const area = weekNode("section", "");
   area.setAttribute("aria-live","polite");
-  let generation = 0, selectedOffset = 0;
-  describeWeek = () => ({kind:"personal", offset:selectedOffset});
+  let generation = 0, selectedOffset = resume?.offset === 1 ? 1 : 0;
+  let selectedDate = typeof resume?.date === "string" ? resume.date : null;
+  describeWeek = () => ({kind:"personal", offset:selectedOffset, date:selectedDate});
   async function display(which) {
+    if (which !== selectedOffset) selectedDate = null;
     selectedOffset = which;
     const id = ++generation;
     for (const [i, button] of Array.from(switcher.children).entries())
@@ -378,7 +459,9 @@ function showWeek(resume) {
       }
       if (!response.ok) throw new Error();
       const data = await response.json();
-      if (live()) weekContent(data, area);
+      if (live()) {
+        weekContent(data,area,selectedDate,date => { selectedDate = date; });
+      }
     } catch {
       if (live()) area.replaceChildren(weekNode("p", "Не удалось загрузить расписание."),
                                      weekButton("Повторить", () => display(which)));
@@ -386,11 +469,14 @@ function showWeek(resume) {
   }
   switcher.append(weekButton("Эта неделя", () => display(0)), weekButton("Следующая", () => display(1)));
   const top = weekNode("header","");
-  top.append(weekButton("‹ Назад", returnFromRoster), weekNode("h2", "Моё расписание"));
+  const back = weekButton("‹",returnFromRoster);
+  back.className = "personal-back";
+  back.setAttribute("aria-label","Назад");
+  top.append(back, weekNode("h2", "Wokker расписание"));
   dialog.append(top, switcher, area);
   document.body.append(dialog);
   dialog.showModal();
-  void display(resume?.offset === 1 ? 1 : 0);
+  void display(selectedOffset);
 }
 const rosterDayDate = new Intl.DateTimeFormat("ru", {
   timeZone: "Europe/Moscow", weekday: "long", day: "numeric", month: "long",
@@ -789,6 +875,169 @@ function teamScheduleDay(data, day, area, attendance, mappingContext=null) {
   if (diagnostic) panel.append(diagnostic);
   area.replaceChildren(panel);
 }
+
+const teamV7Api = teamScheduleApi + "-v7";
+function showTeamV7(resume=null,single=false) {
+  clearWeek();
+  const dialog=weekDialog=document.createElement("dialog");
+  dialog.className="personal-week roster-v7"+(single?" v7-own":"");
+  dialog.setAttribute("aria-label","Wokker расписание");
+  const area=weekNode("section","");
+  area.setAttribute("aria-live","polite");
+  const top=weekNode("header","");
+  const back=weekButton("‹",()=>restaurant&&!single ? open(null) : returnFromRoster());
+  back.setAttribute("aria-label","Назад");
+  const title=weekNode("h2","Wokker расписание");
+  top.append(back,title);
+  const dateRow=weekNode("div","","v7-date");
+  const calendar=document.createElement("input");
+  calendar.type="date"; calendar.setAttribute("aria-label","Выбрать дату");
+  const label=weekNode("span","");
+  const prev=weekButton("‹",()=>move(-1)), next=weekButton("›",()=>move(1));
+  prev.setAttribute("aria-label","Предыдущий день");
+  next.setAttribute("aria-label","Следующий день");
+  const datePicker=weekNode("label","","v7-picker");
+  datePicker.append(icon("schedule"),label,weekNode("span","⌄","v7-calendar-chevron"),calendar);
+  dateRow.append(prev,datePicker,next);
+  const point=weekNode("div","","v7-point");
+  const pointButton=weekButton("Все рестораны",()=>open(null)); pointButton.disabled=single;point.append(pointButton);
+  dialog.append(top,dateRow,point,area);
+  let restaurant=resume?.restaurant||null, day=resume?.date||moscowDay(), serial=0, axisStart=480, factAvailable=false;
+  let explicit=resume ? resume.explicit===true : true, today=moscowDay(), expiryTimer;
+  dialog.addEventListener("close",()=>clearTimeout(expiryTimer),{once:true});
+  function moscowDay() {
+    return new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Moscow",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+  }
+  function offset(iso,n) {const d=new Date(iso+"T12:00:00Z");d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);}
+  function maxDate() {const d=new Date(today+"T12:00:00Z");return offset(today,13-((d.getUTCDay()+6)%7));}
+  function updateDate() {
+    calendar.min=offset(today,-7);calendar.max=maxDate();calendar.value=day;
+    label.textContent=new Intl.DateTimeFormat("ru-RU",{weekday:"long",day:"numeric",month:"long",timeZone:"UTC"}).format(new Date(day+"T12:00:00Z"));
+    prev.disabled=day<=calendar.min;next.disabled=day>=calendar.max;
+  }
+  function changeDay(value) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)||value<calendar.min||value>calendar.max)return;
+    day=value;explicit=true;void fetchView();
+  }
+  function move(n){changeDay(offset(day,n));}
+  calendar.addEventListener("change",()=>changeDay(calendar.value));
+  function open(key){restaurant=key;explicit=true;void fetchView();}
+  describeWeek=()=>({kind:"team-v7",restaurant,date:day,explicit});
+  dialog.addEventListener("cancel",e=>{e.preventDefault();if(restaurant&&!single)open(null);else returnFromRoster();});
+  const fmt=n=>Number.isSafeInteger(n)&&n>=0&&n<=1440?String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0"):"—";
+  const count=n=>Number.isSafeInteger(n)&&n>=0?n:"—";
+  function status(s) {
+    if(s.attendance_state==="partial")return s.confirmed_count===null?"Покрытие явок неполное":"Не менее "+s.confirmed_count+" подтверждено · неполные данные";
+    if(s.attendance_state==="ready"||s.attendance_state==="empty")
+      return s.planned_count-s.confirmed_count+" не подтверждено";
+    if(s.attendance_state==="plan_only")return "Только план";
+    return "Явки пока недоступны";
+  }
+  function progress(s) {
+    const bar=document.createElement("progress");
+    bar.className="v7-progress";
+    bar.max=Math.max(1,s.planned_count||0);
+    bar.value=Math.max(0,Math.min(bar.max,s.confirmed_count||0));
+    if(s.confirmed_count===null)bar.classList.add("unknown");
+    bar.setAttribute("aria-label","Подтверждённые явки");
+    return bar;
+  }
+  function territory(data) {
+    if(!Array.isArray(data.restaurants))throw new Error();
+    const h=weekNode("div","","v7-list-head");
+    h.append(weekNode("b","Рестораны"),weekNode("small","Есть факт / в плане"));
+    const list=weekNode("div","","v7-card v7-restaurants");
+    for(const s of data.restaurants) {
+      const row=weekButton("",()=>open(s.key));row.className="v7-restaurant-row";
+      const head=weekNode("div","","v7-row-head");
+      head.append(weekNode("strong",s.name),weekNode("b",count(s.confirmed_count)+" / "+count(s.planned_count)+"  ›"));
+      row.append(head,progress(s),weekNode("small",status(s)));
+      list.append(row);
+    }
+    if(!data.restaurants.length)list.append(weekNode("p","Нет доступных ресторанов"));
+    area.replaceChildren(h,list);
+  }
+  function svg(name,attrs) {
+    const n=document.createElementNS("http://www.w3.org/2000/svg",name);
+    for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));
+    return n;
+  }
+  function timeline(shift,fact) {
+    const view=svg("svg",{viewBox:axisStart+" 0 "+(1440-axisStart)+" 60",preserveAspectRatio:"none",class:"v7-timeline","aria-hidden":"true"});
+    for(let i=0;i<5;i++){const x=axisStart+(1440-axisStart)*i/4;view.append(svg("line",{x1:x,x2:x,y1:6,y2:54,class:"v7-grid"}));}
+    if(!single)view.append(svg("line",{x1:axisStart,x2:1440,y1:30,y2:30,class:"v7-track"}));
+    if(shift)view.append(svg("line",{x1:shift.start,x2:shift.end,y1:single?30:22,y2:single?30:22,class:"v7-plan"}));
+    if(fact) {
+      const a=fact.arrived_minute,b=fact.closed_minute;
+      if(Number.isSafeInteger(b))view.append(svg("line",{x1:a,x2:b,y1:43,y2:43,class:"v7-fact"}));
+      view.append(svg("line",{x1:a,x2:a,y1:35,y2:53,class:"v7-mark"}));
+      if(Number.isSafeInteger(b))view.append(svg("line",{x1:b,x2:b,y1:35,y2:53,class:"v7-end"}));
+    }
+    return view;
+  }
+  function shiftRow(shift,fact,extra) {
+    const row=weekNode("div","","v7-shift");
+    const head=weekNode("div","","v7-row-head");
+    head.append(weekNode("strong",shift?.employee||fact?.name||"Сотрудник"),
+      single ? weekNode("b",shift?fmt(shift.start)+"–"+fmt(shift.end):"") : weekNode("small",fact?"Подтверждено":extra?"Вне расписания":factAvailable?"Не подтверждено":"Нет данных",fact?"v7-confirmed":"v7-neutral"));
+    const role=weekNode("div","","v7-row-head");
+    role.append(weekNode("small",shift?.position||fact?.position||""),weekNode("b",shift&&!single?fmt(shift.start)+"–"+fmt(shift.end):""));
+    const actual=weekNode("div","","v7-row-head");
+    actual.append(weekNode("small","Приход "+fmt(fact?.arrived_minute)),weekNode("small","Уход "+fmt(fact?.closed_minute)));
+    row.append(head,role,timeline(shift,fact));if(!single)row.append(actual);
+    if(fact&&Number.isSafeInteger(fact.closed_minute))row.append(weekNode("small","Способ закрытия явки не подтверждён"));
+    return row;
+  }
+  function detail(data) {
+    if(data.restaurant_key!==restaurant||!data.summary||!(data.shifts===null||Array.isArray(data.shifts)))throw new Error();
+    const s=data.summary;
+    pointButton.textContent=s.name+(single?" · Мой ресторан":"  ▾");
+    const card=weekNode("div","","v7-card v7-summary");
+    const heading=weekNode("div","","v7-row-head");
+    heading.append(weekNode("strong",count(s.planned_count)+" в плане"),weekNode("strong",count(s.confirmed_count)+" с явкой"));
+    card.append(heading,progress(s),weekNode("small",status(s)));
+    if(s.observed_at)card.append(weekNode("small","Снимок "+new Intl.DateTimeFormat("ru-RU",{timeZone:"Europe/Moscow",hour:"2-digit",minute:"2-digit"}).format(new Date(s.observed_at))));
+    const shiftHead=weekNode("div","","v7-list-head");shiftHead.append(weekNode("b","Смены"),weekNode("small",single?count(s.planned_count)+" сотрудников":"План · Факт"));
+    const list=weekNode("div","","v7-card");
+    const events=Array.isArray(data.attendance?.events)?data.attendance.events:[];
+    factAvailable=s.attendance_state==="ready"||s.attendance_state==="empty";
+    axisStart=(data.shifts||[]).some(x=>x.start<480)||events.some(x=>x.arrived_minute<480)?0:480;
+    const scale=weekNode("div","","v7-row-head v7-scale");scale.append(...(axisStart?["08","12","16","20","24"]:["00","06","12","18","24"]).map(x=>weekNode("small",x)));list.append(scale);
+    const byShift=new Map();
+    for(const e of events)if(e.kind==="planned"&&e.shift_indexes?.length===1)byShift.set(e.shift_indexes[0],e);
+    for(const [i,shift] of (data.shifts||[]).entries())list.append(shiftRow(shift,byShift.get(i)));
+    if(!data.shifts?.length)list.append(weekNode("p",data.shifts===null?"Расписание не опубликовано":"Нет смен"));
+    const detached=events.filter(e=>e.kind==="actual_only"||e.kind==="split_day");
+    const outside=events.filter(e=>e.kind==="outside");
+    area.replaceChildren(...(single?[]:[card]),shiftHead,list);
+    if(single){area.append(weekNode("p","Только опубликованные смены"));return;}
+    if(detached.length){const d=weekNode("details","","v7-card");d.append(weekNode("summary","Явки без привязки к смене"));for(const e of detached){const linked=e.kind==="split_day"?data.shifts?.[e.shift_indexes?.[0]]:null;d.append(shiftRow(null,linked?{...e,name:linked.employee,position:"Раздельные смены"}:e));}area.append(d);}
+    if(outside.length){const d=weekNode("details","","v7-card");d.append(weekNode("summary","Вне расписания · "+outside.length));for(const e of outside)d.append(shiftRow(null,e,true));area.append(d);}
+  }
+  async function fetchView() {
+    clearTimeout(expiryTimer);
+    const my=++serial, live=()=>dialog===weekDialog&&!document.hidden&&my===serial;
+    updateDate();pointButton.textContent=restaurant?"Ресторан":"Все рестораны";
+    area.replaceChildren(weekNode("p","Загружаем расписание…"));
+    try {
+      const response=await request(teamV7Api,{date:day,...(restaurant&&!single?{restaurant}:{}),...(!explicit||single?{plan_only:true}:{})});
+      if(!live())return;
+      if(response.status===401){returnFromRoster();showLogin();return;}
+      if(response.status===403){area.replaceChildren(weekNode("p","Доступ изменился"));return;}
+      if(!response.ok)throw new Error();
+      const data=await response.json();if(!live()||data.date!==day)return;
+      today=data.today;updateDate();
+      if(data.scope==="own"&&single){restaurant=data.restaurant_key;detail(data);}else if(restaurant)detail(data);else territory(data);
+      const times=(data.restaurants||[data.summary]).map(p=>Date.parse(p?.observed_at)).filter(Number.isFinite);
+      if(times.length){const expires=Math.min(...times)+300000-Date.now();expiryTimer=setTimeout(()=>{if(live()){
+        area.replaceChildren(weekNode("p","Снимок явок устарел"),weekButton("Обновить расписание",fetchView));
+      }},Math.max(0,expires));}
+    }catch{if(live())area.replaceChildren(weekNode("p","Данные временно недоступны"),weekButton("Повторить",fetchView));}
+  }
+  document.body.append(dialog);
+  dialog.showModal();void fetchView();
+}
+
 function showTeamSchedule(resume, compactEnabled=false) {
   clearWeek();
   const dialog = weekDialog = document.createElement("dialog");
@@ -1346,8 +1595,8 @@ function draw(user, current) {
   }
   for (const key of displayOrder) {
     const target = targetFor(key, user, grants);
-    if (key === "schedule" && staff && grants.team_schedule === teamScheduleApi) {
-      const button = weekButton("", () => showTeamSchedule(null,grants.team_schedule_today===true));
+    if (key === "schedule" && staff && (grants.team_schedule === teamScheduleApi || grants.team_schedule_v7 === teamV7Api)) {
+      const button = weekButton("", () => grants.team_schedule_v7 === teamV7Api ? showTeamV7(null,grants.team_schedule_v7_single_restaurant===true) : showTeamSchedule(null,grants.team_schedule_today===true));
       button.className = "tile week-open";
       button.dataset.module = "team-schedule";
       const glyph = weekNode("span", "", "glyph");
@@ -1415,13 +1664,15 @@ async function load(resuming = false) {
       const grants = user.connected_modules;
       const permitted = !!saved && !document.hidden && user.workdesk_role !== "secret_guest";
       const team = permitted && saved.kind === "team" && grants?.staff === "/employer" && grants.team_schedule === teamScheduleApi;
+      const v7 = permitted && saved.kind === "team-v7" && grants?.staff === "/employer" && grants.team_schedule_v7 === teamV7Api;
       const personal = permitted && saved.kind === "personal" && grants?.personal_week === weekApi;
-      if (team || personal) {
+      if (team || personal || v7) {
         clearWorkspace();
         entry.hidden = true;
         status.textContent = "";
         rosterOnlyRevision = current;
-        if (team) showTeamSchedule(saved,grants.team_schedule_today===true);
+        if (v7) showTeamV7(saved,grants.team_schedule_v7_single_restaurant===true);
+        else if (team) showTeamSchedule(saved,grants.team_schedule_today===true);
         else showWeek(saved);
       } else draw(user, current);
     }

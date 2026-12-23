@@ -182,6 +182,10 @@ def read(cur, scope, now):
                    WHERE (h.point_key,h.work_date,h.scope_rev)=(%s,%s,%s)
                      AND h.expires_at>clock_timestamp() ORDER BY f.user_id''',scope.db_key())
     rows=cur.fetchall()
+    return _decode_rows(scope, now, rows)
+
+
+def _decode_rows(scope, now, rows):
     if not rows:return UNAVAILABLE
     observed,expires,empty,covered=rows[0][:4]
     if (not _aware(observed) or not _aware(expires) or not timedelta(0)<=now-observed<RETENTION
@@ -201,6 +205,37 @@ def read(cur, scope, now):
     if now-observed>=FRESH:
         return Result('stale',observed,facts) if facts else UNAVAILABLE
     return Result('empty' if empty else 'ready',observed,facts,sample)
+
+
+def read_many(cur, scopes, now):
+    """Bounded single MVCC read for verified exact generations; no cross-point scan."""
+    if not _aware(now) or len(scopes)>100 or any(type(s) is not Scope or not 0 <=
+            (now.astimezone(_MOSCOW).date()-s.work_date).days <= 7 for s in scopes):
+        raise ValueError("Invalid snapshot batch")
+    by_key={s.db_key():s for s in scopes}
+    if len(by_key)!=len(scopes):
+        raise ValueError("Duplicate snapshot scope")
+    if not scopes:
+        return {}
+    cur.execute("""SELECT h.point_key,h.work_date,h.scope_rev,
+                          h.observed_at,h.expires_at,h.verified_empty,h.covered_count,
+                          f.user_id,f.started_at,f.ended_at,h.ticket,to_jsonb(h)->'source_counts'
+                   FROM unnest(%s::text[], %s::date[], %s::text[]) k(point_key,work_date,scope_rev)
+                   JOIN wokker_schedule_snapshot h USING(point_key,work_date,scope_rev)
+                   LEFT JOIN wokker_schedule_fact f USING(point_key,work_date,scope_rev)
+                   WHERE h.expires_at>clock_timestamp()
+                   ORDER BY h.point_key,h.work_date,h.scope_rev,f.user_id LIMIT 10101""",
+                ([s.point_key for s in scopes],[s.work_date for s in scopes],[s.revision for s in scopes]))
+    rows=cur.fetchall()
+    if len(rows)>10000:
+        raise ValueError("Snapshot overflow")
+    grouped={}
+    for row in rows:
+        key=tuple(row[:3])
+        if key not in by_key:
+            raise ValueError("Unexpected snapshot scope")
+        grouped.setdefault(key,[]).append(row[3:])
+    return {key:_decode_rows(scope,now,grouped.get(key,())) for key,scope in by_key.items()}
 
 
 def prune(cur, limit=100):

@@ -5,7 +5,7 @@ test.use({serviceWorkers:'block'});
 const frontend=path.resolve(__dirname,'../../frontend');
 const uid=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 
-async function boot(page,{role='hr',scope=200,scopeBody=null}={}){
+async function boot(page,{role='hr',scope=200,scopeBody=null,samePoint=null}={}){
   const calls=[];
   await page.setViewportSize({width:1360,height:900});
   const html=(await fs.readFile(path.join(frontend,'admin.html'),'utf8'))
@@ -23,6 +23,7 @@ async function boot(page,{role='hr',scope=200,scopeBody=null}={}){
       return scope===200?r.fulfill({json:scopeBody??{restaurants:[{key:'alpha',name:'Альфа'},{key:'beta',name:'Бета'}]}})
         :r.fulfill({status:scope,json:{error:'forbidden'}});
     }
+    if(route.includes('/same-point/') && samePoint) return samePoint(route,r);
     if(route.endsWith('/export'))return r.fulfill({json:{items:[
       {wokker_user_id:'41',restaurant_key:'alpha',personnel_number:'007',not_for_export:'fixture only'}
     ]}});
@@ -96,5 +97,53 @@ for(const entry of [{role:'hr',scope:403},{role:'owner',scope:404},{role:'other'
     if(entry.role!=='other')await expect.poll(()=>calls.length).toBe(1);
     await expect(page.getByRole('button',{name:'Сверка с iiko',exact:true})).toHaveCount(0);
     expect(calls.map(x=>x.route)).toEqual(entry.role==='other'?[]:['scope']);
+  });
+}
+for(const mode of ['success','waiting','late','off','hr']){
+  test('same point manual reconciliation '+mode,async({page})=>{
+    const manual=[];
+    let release;
+    const gate=new Promise(r=>release=r);
+    const handle='test-seal-x12345678901234567890';
+    const calls=await boot(page,{role:mode==='hr'?'hr':'owner',scopeBody:{
+      restaurants:[{key:'alpha',name:'Альфа'},{key:'beta',name:'Бета'}],
+      ...(['hr','off'].includes(mode)?{}:{same_point_review:true})},
+      samePoint:async(route,r)=>{
+        const kind=route.split('/').pop();manual.push([kind,r.request().postDataJSON()]);
+        if(kind==='staff')return r.fulfill({json:{items:[{wokker_user_id:'41',display_name:'Сотрудник А'}]}});
+        if(kind==='verify'){
+          if(mode==='waiting')return r.fulfill({json:{status:'waiting'}});
+          await gate;
+          return r.fulfill({json:{status:'verified',review_handle:handle,expires_at:new Date(Date.now()+120000).toISOString()}});
+        }
+        return r.fulfill({json:{status:'approved'}});
+      }});
+    try{
+      await page.getByRole('button',{name:'Сверка с iiko',exact:true}).click();
+      const load=page.getByRole('button',{name:'Показать сотрудников без привязки'});
+      if(['hr','off'].includes(mode)){await expect(load).toHaveCount(0);expect(calls.map(c=>c.route)).toEqual(['scope']);return;}
+      await page.getByLabel('Ресторан',{exact:true}).selectOption('alpha');
+      expect(manual).toHaveLength(0);
+      await load.click();
+      await page.getByLabel('Сотрудник без привязки').selectOption('41');
+      expect(manual).toEqual([['staff',{restaurant:'alpha'}]]);
+      const approval=page.getByRole('button',{name:'Подтвердить привязку'});
+      await expect(approval).toBeHidden();
+      await page.getByRole('button',{name:'Проверить одного в iiko'}).click();
+      await expect.poll(()=>manual.length).toBe(2);
+      expect(manual[1]).toEqual(['verify',{restaurant:'alpha',wokker_user_id:'41'}]);
+      if(mode==='late'){
+        await page.getByLabel('Ресторан',{exact:true}).selectOption('beta');
+        release();
+        await expect(approval).toBeHidden();expect(manual).toHaveLength(2);return;
+      }
+      release();
+      if(mode==='waiting'){await expect(page.locator('#iiko-same-point-status')).toContainText('Лимит iiko занят');await expect(approval).toBeHidden();return;}
+      await expect(approval).toBeEnabled();
+      expect(manual).toHaveLength(2);
+      await approval.click();
+      await expect(page.locator('#iiko-same-point-status')).toContainText('Проверенная привязка сохранена');
+      expect(manual[2]).toEqual(['approve',{restaurant:'alpha',wokker_user_id:'41',review_handle:handle}]);
+    }finally{release();}
   });
 }

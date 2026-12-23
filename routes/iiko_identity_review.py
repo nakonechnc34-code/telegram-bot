@@ -81,7 +81,7 @@ def _preview(body):
     return _keys([row[0] for row in loc_rows]), loc_rows, iiko_rows
 
 
-def _actor_status(cur, session_key):
+def _admin_actor(cur, session_key):
     # Restrict to a live desktop portal session, without a heartbeat write.
     cur.execute("""SELECT u.user_id,u.position,u.is_admin,u.is_super_admin,u.is_fired,u.permissions
                    FROM web_sessions s JOIN users u ON u.user_id=s.user_id
@@ -89,6 +89,11 @@ def _actor_status(cur, session_key):
                      AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
                    FOR SHARE OF u,s""",(session_key,SESSION_TTL_DAYS))
     actor = cur.fetchone()
+    return actor
+
+
+def _actor_status(cur, session_key):
+    actor=_admin_actor(cur,session_key)
     if actor is None or actor.get("is_fired"):
         return 401
     return 200 if portal_admin_allowed(actor) else 403
@@ -102,7 +107,13 @@ def _read_scope(session_key):
         cur.execute(f"""SELECT r.key,r.name FROM restaurants r
                          WHERE {_ACTIVE} ORDER BY r.sort,r.name,r.key LIMIT 201""")
         rows = cur.fetchall()
-        return (409,None) if len(rows)>200 else (200,rows)
+        if len(rows)>200: return 409,None
+        data={"restaurants":rows}
+        if os.getenv("WOKKER_IIKO_ROSTER_LINK_REVIEW_ENABLED")=="1":
+            from routes.iiko_same_point_review import admin_enabled
+            if admin_enabled() and (_admin_actor(cur,session_key) or {}).get("is_super_admin") is True:
+                data["same_point_review"]=True
+        return 200,data
 
 
 def _export_rows(session_key, selected):
@@ -161,7 +172,7 @@ async def _review(request, *, preview=False, scope=False):
     if status != 200:
         return _response({"error":{401:"unauthorized",403:"forbidden",409:"export_too_large"}[status]},status)
     if scope:
-        return _response({"restaurants":rows})
+        return _response(rows)
     if not preview:
         return _response({"items":rows})
     today = datetime.now(_MOSCOW).date().isoformat()
@@ -187,6 +198,8 @@ async def _show_preview(request):
 
 
 def register_iiko_identity_review(app):
+    from routes.iiko_same_point_review import register_same_point_review
+    register_same_point_review(app)
     app.router.add_post(_PREFIX + "/scope", _scope)
     app.router.add_post(_PREFIX + "/export", _export)
     app.router.add_post(_PREFIX + "/preview", _show_preview)

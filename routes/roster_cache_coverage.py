@@ -25,7 +25,8 @@ _FLAGS=("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED","WOKKER_IIKO_ROSTER_OPERATION_
         "WOKKER_IIKO_ACCOUNT_HOLD_ENABLED","WOKKER_IIKO_ROSTER_WARMUP_ENABLED",
         "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED")
 _PREFIX="WOKKER_IIKO_ROSTER_ATTENDANCE_"
-_ENV=(*_FLAGS, "WOKKER_IIKO_ROSTER_OPERATION_SCOPE",
+_LINK_READ_FLAG="WOKKER_IIKO_ROSTER_LINK_READ_ENABLED"
+_ENV=(*_FLAGS, "WOKKER_IIKO_ROSTER_OPERATION_SCOPE", _LINK_READ_FLAG,
       *(_PREFIX+s for s in ("NETWORK_MAP","NETWORK_MAP_B64","NETWORK_MAP_GZIP_B64","APP_ID","CLIENT_SECRET","API_KEY")))
 
 def _settings():
@@ -169,6 +170,12 @@ def _day_report(cur, entries, day, now, settings, tick):
     return {"date":day.isoformat(),"points":list(output.values())}
 
 
+def _mapping_basis(env):
+    # This network report deliberately reads only the server-owned v1 map.
+    # No per-point additional queries or implication that additions were measured.
+    return {"mapping_basis":"base_only"} if env.get(_LINK_READ_FLAG)=="1" else {}
+
+
 def _measure(settings):
     global _not_before
     if not _guard.acquire(blocking=False):
@@ -209,7 +216,8 @@ def _measure(settings):
                     or time.monotonic()-tick>4):
                 return {"state":"unavailable"}
             return {"state":"measured","as_of":now.isoformat(timespec="seconds"),
-                    "gate_points":len(entries),"days":reports}
+                    "gate_points":len(entries),"days":reports,
+                    **_mapping_basis(env)}
     except (DatabaseError,KeyError,ValueError,TypeError,OverflowError):
         return {"state":"unavailable"}
     finally:

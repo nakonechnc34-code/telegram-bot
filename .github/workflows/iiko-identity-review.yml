@@ -4,6 +4,13 @@ on:
     paths:
       - '.github/workflows/iiko-identity-review.yml'
       - 'app.py'
+      - 'routes/iiko_same_point_review.py'
+      - 'utils/iiko_link*.py'
+      - 'utils/iiko_identity_verify.py'
+      - 'utils/iiko_roster_link_review.py'
+      - 'tests/fixtures/iiko_roster_link_review.sql'
+      - 'tests/test_iiko_roster_link_review.py'
+      - 'tests/test_iiko_identity_verify.py'
       - 'routes/iiko_identity_review.py'
       - 'scripts/wokker_iiko_map.py'
       - 'tests/test_iiko_identity_review_pg.py'
@@ -36,4 +43,4 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
-      - run: python -m pytest -q tests/test_iiko_identity_review_pg.py
+      - run: python -m pytest -q tests/test_iiko_identity_review_pg.py tests/test_iiko_identity_verify.py tests/test_iiko_roster_link_review.py

@@ -1213,6 +1213,18 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                             assert has_new_fact(await api(9,raw=cached,full=True))
                             assert has_new_fact(await api(9,raw=compact_body,full=True))
                             assert post.await_count==1
+                            # Native v16 remains static-snapshot-only even while the web
+                            # overlay is ON. Never query the review table or expose its IDs.
+                            with monkeypatch.context() as native:
+                                native.setenv("WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED","1")
+                                token=portal_session._session_db_key(cookies[9],secret)
+                                owner=schedule_roster.native_session_account(token)
+                                review_queries.clear()
+                                seen=schedule_roster.snapshot_day_view(owner,token,"alpha",local_day,
+                                     source.point,compact.net._now(),read_snapshot=True,native_week="current")
+                                assert seen and seen[1] and seen[2] is not None
+                                assert 101 not in seen[2].allowed_ids and not review_queries
+                                assert post.await_count==1
                             # Changing home, firing, or changing personnel number after approval
                             # invalidates the effective generation, even for an already-warm cache.
                             for invalid,restore in (

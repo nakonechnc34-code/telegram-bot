@@ -1830,7 +1830,7 @@ test("approved same-home facts remain selected-point only across date and portal
     if(q.open_today||q.snapshot_day_only)
       return r.fulfill({json:{...(q.open_today?{restaurants:points}:{}),restaurant,restaurant_key:key,today,
         day:day(key,today,true),history_available:true}});
-    return r.fulfill({json:{restaurant,today,history_available:true,days:Array.from({length:7},(_,i)=>{
+    return r.fulfill({json:{restaurant,today,history_available:true,attendance_available:true,days:Array.from({length:7},(_,i)=>{
       const date="2026-12-"+(21+i),item=day(key,date);
       if(q.attendance_date===date && key==="a" && date===yesterday)
         item.attendance={version:1,date,restaurant_key:key,state:"history_unmeasured",retry_after_seconds:1};

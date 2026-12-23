@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 from zoneinfo import ZoneInfo
+from utils.iiko_data_quality import reconcile_counts
 
 _MOSCOW = ZoneInfo('Europe/Moscow')
 _SCOPE = re.compile(r'[0-9a-f]{64}')
@@ -134,6 +135,12 @@ def publish(cur, scope, ticket, issued_at, observed_at, pilot_end, facts, *, ver
             or (verified_empty is not (not facts))
             or not _facts_valid(scope,observed_at,facts)):
         return False
+    # A validated positive provider count cannot certify a zero projection.
+    # Reject before the header update so the last good generation remains intact.
+    sample=_source_counts(source_counts,len(scope.allowed_ids),len(facts))
+    if verified_empty and source_counts is not None and (sample is None or
+            reconcile_counts(sample[1],0).state != "reconciled"):
+        return False
     expires=min(observed_at+RETENTION,pilot_end)
     # Header row lock, guarded by generation. If a newer writer won, never delete its facts.
     cur.execute('''INSERT INTO wokker_schedule_snapshot(point_key,work_date,scope_rev,ticket,observed_at,
@@ -151,7 +158,6 @@ def publish(cur, scope, ticket, issued_at, observed_at, pilot_end, facts, *, ver
                                          observed_at,expires,pilot_end))
     won=cur.fetchone()
     if won is None: return False
-    sample=_source_counts(source_counts,len(scope.allowed_ids),len(facts))
     if sample is not None and won[1] is True:
         # Compatible with an unprovisioned column and pre-diagnostics writers:
         # the ticket is checked on read; facts + metrics commit together.
@@ -188,6 +194,10 @@ def read(cur, scope, now):
     sample=None
     if type(raw) is list and len(raw)==3 and type(raw[0]) is int and raw[0]==ticket:
         sample=_source_counts(tuple(raw[1:]), covered, len(facts))
+        # Old writers may have persisted a contradictory exact-generation zero.
+        # Never substitute it for absence or overwrite it during a read.
+        if empty and (sample is None or reconcile_counts(sample[1],0).state != "reconciled"):
+            return UNAVAILABLE
     if now-observed>=FRESH:
         return Result('stale',observed,facts) if facts else UNAVAILABLE
     return Result('empty' if empty else 'ready',observed,facts,sample)

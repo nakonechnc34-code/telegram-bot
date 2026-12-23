@@ -1609,7 +1609,7 @@ test('fast roster diagnostics use the server grant and measured stale source onl
       if(!reportAllowed)return r.fulfill({status:403,json:{error:"forbidden"}});
       const header={restaurant:"Тестовая точка",mapped:3,unmapped_active_cards:1,eligible:3};
       return r.fulfill({json:{state:"measured",mapping_basis:"base_only",gate_points:1,days:[
-        {date:today,points:[{...header,state:"stale_positive",observed_at:today+"T08:54:00Z",upstream_rows:4,upstream_distinct:3,projected:2}]},
+        {date:today,points:[{...header,state:"stale_positive",observed_at:today+"T08:54:00Z",upstream_rows:4,upstream_distinct:3,projected:2,reconciliation:"partial",projection_gap:1}]},
         {date:"2026-12-24",points:[{...header,state:"stale_empty_unusable",observed_at:today+"T08:53:00+00:00",upstream_rows:0,upstream_distinct:0,projected:null}]}
       ]}});
     }
@@ -1639,6 +1639,7 @@ test('fast roster diagnostics use the server grant and measured stale source onl
   await diagnostics.getByText("Тестовая точка: Сохранённые отметки старше 5 минут",{exact:true}).click();
   await expect(diagnostics.getByText("Ответ iiko на 11:54 МСК (время сохранённого снимка), не текущие данные.",{exact:true})).toBeVisible();
   await expect(diagnostics.getByText("Строк iiko: 4 · сотрудников iiko: 3 · в снимке: 2",{exact:true})).toBeVisible();
+  await expect(diagnostics.getByText("Расхождение при обработке: число сотрудников, не вошедших в снимок из ответа iiko, — 1. Это не отсутствие на смене.",{exact:true})).toBeVisible();
   await diagnostics.getByText("Вчера · 2026-12-24",{exact:true}).click();
   await diagnostics.getByText("Тестовая точка: Пустой снимок устарел",{exact:true}).click();
   await expect(diagnostics.getByText("Ответ iiko на 11:53 МСК (время сохранённого снимка), не текущие данные.",{exact:true})).toBeVisible();

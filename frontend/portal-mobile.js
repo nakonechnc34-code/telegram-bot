@@ -592,6 +592,9 @@ function rosterCoverageReport() {
             if (!Number.isFinite(observed) || p.state==="stale_empty_unusable") projected=null;
           }
           item.append(weekNode("p","Строк iiko: "+n(rows)+" · сотрудников iiko: "+n(distinct)+" · в снимке: "+n(projected)));
+          if (p.reconciliation === "partial" && Number.isSafeInteger(p.projection_gap) && p.projection_gap > 0) {
+            item.append(weekNode("p","Расхождение при обработке: число сотрудников, не вошедших в снимок из ответа iiko, — "+p.projection_gap+". Это не отсутствие на смене."));
+          }
           section.append(item);
         }
         nodes.push(section);

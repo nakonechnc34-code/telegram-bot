@@ -634,7 +634,45 @@ function rosterDiagnostic(day) {
   } else if (allowReport) detail.append(rosterCoverageReport());
   return detail;
 }
-function teamScheduleDay(data, day, area, attendance) {
+function rosterShiftMapping(day, area, panel, planned, context) {
+  const token=day.mapping_plan;
+  if (!context || typeof token!=="string" || !/^[0-9a-f]{64}$/.test(token) ||
+      !Array.isArray(day.shifts) || !day.shifts.length || day.shifts.length>200) return null;
+  const labels={mapped:"сопоставлен", unmapped:"нет в карте", ineligible:"не допущен", unchecked:"не проверено"};
+  const box=weekNode("div",""), result=weekNode("p","");
+  result.setAttribute("aria-live","polite");
+  const button=weekButton("Проверить сопоставление смен",async()=>{
+    if (button.disabled || !context.live() || !area.contains(panel)) return;
+    button.disabled=true;
+    for (const old of planned.querySelectorAll(".roster-mapping-state")) old.remove();
+    result.textContent="Проверяю сопоставление…";
+    const live=()=>context.live() && area.contains(panel) && area.contains(planned);
+    try {
+      const response=await request(teamScheduleApi,{check_shift_mapping:true,restaurant:context.key,
+        work_date:day.date,mapping_plan:token});
+      if (!live()) return;
+      if ([401,403,404].includes(response.status)) { context.denied(response.status);return; }
+      if (response.status===409) {
+        result.textContent="Расписание изменилось. Открой этот день заново.";return;
+      }
+      if (!response.ok) throw Error();
+      const body=await response.json();
+      if (!live()) return;
+      if (body.mapping_plan!==token || !Array.isArray(body.statuses) ||
+          body.statuses.length!==day.shifts.length || body.statuses.length!==planned.children.length ||
+          !body.statuses.every(v=>typeof v==="string" && Object.hasOwn(labels,v))) throw Error();
+      const spots=Array.from(planned.children).map(row=>row.querySelector(".roster-ledger-person"));
+      if (spots.some(spot=>!spot)) throw Error();
+      spots.forEach((spot,i)=>spot.append(weekNode("small","iiko: "+labels[body.statuses[i]],"roster-mapping-state")));
+      result.textContent="Только сопоставление смен в плане. Оно не подтверждает приход или уход.";
+    } catch {
+      if (live()) result.textContent="Сопоставление сейчас не проверено.";
+    } finally { if (live()) button.disabled=false; }
+  });
+  box.append(button,result);
+  return box;
+}
+function teamScheduleDay(data, day, area, attendance, mappingContext=null) {
   const panel = weekNode("div", "", "team-roster-card roster-ledger");
   panel.setAttribute("role", "region");
   panel.setAttribute("aria-label", data.restaurant + ", " + rosterDayDate.format(rosterDayFromIso(day.date)));
@@ -716,6 +754,8 @@ function teamScheduleDay(data, day, area, attendance) {
     panel.append(header);
   }
   if (planned.childNodes.length) panel.append(planned);
+  const mappingCheck=rosterShiftMapping(day,area,panel,planned,mappingContext);
+  if (mappingCheck) panel.append(mappingCheck);
   if (hasFacts && attendance.split?.length) {
     splitList = weekNode("ul", "", "team-roster-shifts");
     for (const event of attendance.split) splitList.append(rosterLedgerRow(null, event, "actual"));
@@ -791,10 +831,13 @@ function showTeamSchedule(resume, compactEnabled=false) {
     viewDate:roster?.today};
   function paintDay(currentRoster, day, attendance, now, live) {
     clearTimeout(attendanceTimer);
-    teamScheduleDay(currentRoster, day, area, attendance);
+    const mappingContext={key:selector.value,live,denied:status=>{
+      roster=null; ++generation; ++attendanceSelection; clearTimeout(attendanceTimer); denied(status);
+    }};
+    teamScheduleDay(currentRoster, day, area, attendance, mappingContext);
     if (attendance?.expires) {
       attendanceTimer = setTimeout(() => {
-        if (live()) teamScheduleDay(currentRoster, withoutRosterDiagnostic(day), area, {state: "unavailable"});
+        if (live()) teamScheduleDay(currentRoster, withoutRosterDiagnostic(day), area, {state: "unavailable"}, mappingContext);
       }, attendance.expires - now);
     }
   }

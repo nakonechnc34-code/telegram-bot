@@ -1476,3 +1476,82 @@ def test_today_pace_uses_the_same_minute_but_separate_basis_per_channel(monkeypa
             await conn.close()
 
     asyncio.run(scenario())
+
+
+def test_order_evidence_reads_only_owned_point_day_in_postgres(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from datetime import date
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 23, 12, tzinfo=tz)
+
+    class Request(dict):
+        app = None
+        async def json(self):
+            return self["body"]
+
+    async def scenario():
+        conn = await asyncpg.connect(DSN)
+        schema = "sales_order_evidence_" + uuid4().hex
+        try:
+            await conn.execute(f'CREATE SCHEMA "{schema}"')
+            await conn.execute(f'SET search_path TO "{schema}"')
+            await conn.execute("""
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text, force_status text);
+                CREATE TABLE restaurant_integrations (restaurant_key text, iiko_name text, iiko_code text);
+                CREATE TABLE sales_order_type_settings (id int, mapping jsonb);
+                CREATE TABLE sales_imports (id bigint PRIMARY KEY, status text);
+                CREATE TABLE sales_records (import_id bigint, restaurant_key text, sale_date date,
+                    payment_method text, quantity int, total_amount numeric, extra_data jsonb);
+                CREATE TABLE sales_iiko_snapshots (restaurant_key text, sale_date date, import_id bigint);
+                CREATE TABLE sales_iiko_schedule (state text, next_attempt timestamptz);
+                INSERT INTO restaurants VALUES ('a','Тест A','open'),('b','Тест B','open');
+                INSERT INTO restaurant_integrations VALUES ('a','Тест A','01'),('b','Тест B','02');
+                INSERT INTO sales_order_type_settings VALUES (1,'{"Cash":"Зал","App":"Доставка"}');
+                INSERT INTO sales_imports VALUES (1,'completed'),(2,'completed');
+                INSERT INTO sales_iiko_snapshots VALUES ('a','2026-12-22',1),('b','2026-12-22',2);
+                INSERT INTO sales_records VALUES
+                    (1,'a','2026-12-22','Cash',NULL,40,'{"opening_hour":10,"iiko_hour_checks_contribution":3,"check_count":2}'),
+                    (1,'a','2026-12-22','App',NULL,60,'{"opening_hour":10,"iiko_hour_checks_contribution":0}'),
+                    (2,'b','2026-12-22','Cash',NULL,999,'{"opening_hour":10,"iiko_hour_checks_contribution":99}'),
+                    (1,'a','2026-12-21','Cash',NULL,999,'{"opening_hour":10,"iiko_hour_checks_contribution":99}');
+            """)
+            class Pool:
+                @asynccontextmanager
+                async def acquire(self):
+                    yield conn
+            monkeypatch.setattr(sales.db, "get_pool", lambda app: Pool())
+            monkeypatch.setattr(sales, "datetime", Clock)
+            monkeypatch.setattr(sales, "_sales_user", AsyncMock(return_value={"is_super_admin":True}))
+            monkeypatch.setattr(sales, "_iiko_next_check", 0)
+            monkeypatch.setattr(sales, "_iiko_check_running", False)
+            probe = Mock(return_value={"state":"order_totals_mismatch"})
+            monkeypatch.setattr(sales.iiko_sales_order_evidence, "preview", probe)
+            async def call():
+                response = await sales.sales_iiko_source_preview(Request(body={
+                    "restaurant_key":"a","day":"2026-12-22","receipt_order_evidence":True}))
+                assert response.status == 200, response.text
+                return probe.call_args.args
+            a = await call()
+            assert a[:4] == ("Тест A","01",date(2026,12,22),{"Cash":"Зал","App":"Доставка"})
+            rows = {r["payment_method"]:dict(r) for r in a[4]}
+            assert set(rows) == {"Cash","App"}
+            assert rows["Cash"]["total_checks"] == 3 and rows["Cash"]["payment_checks"] == 2
+            assert rows["App"]["total_checks"] == 0 and rows["App"]["payment_checks"] is None
+            assert await conn.fetchval("SELECT COUNT(*) FROM sales_records") == 4
+            # A foreign row on the exact point/day blocks snapshot comparison;
+            # it is never silently included, overwritten or removed.
+            await conn.execute("""
+                INSERT INTO sales_records VALUES
+                (2,'a','2026-12-22','Cash',NULL,10,'{"opening_hour":10}')
+            """)
+            monkeypatch.setattr(sales, "_iiko_next_check", 0)
+            assert not (await call())[4]
+            assert await conn.fetchval("SELECT COUNT(*) FROM sales_records") == 5
+        finally:
+            await conn.execute("RESET search_path")
+            await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await conn.close()
+    asyncio.run(scenario())

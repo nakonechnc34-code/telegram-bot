@@ -595,7 +595,7 @@ def excel_receipt_reference(records) -> dict | None:
 
 def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receipt_metrics=False, with_metrics=False,
                    with_channel_checks=False, diagnostics=None, stop_on_throttle=False,
-                   receipt_attribution=False, evidence_mapping=None, combined_channel_report=False):
+                   receipt_attribution=False, evidence_mapping=None, order_evidence_mapping=None, stored_groups=None, combined_channel_report=False):
     started = time.monotonic()
     values = access.credentials(interactive=False)
     auth = access.iiko_request(opener, 0, values, timeout=_PREVIEW_AUTH_TIMEOUT)
@@ -834,6 +834,13 @@ def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receip
                     for date_key, status in channel_days.items():
                         if status == "time_budget":
                             channel_days[date_key] = channel_state
+        if order_evidence_mapping is not None:
+            from utils import iiko_sales_order_evidence
+            diagnostics["order_evidence"] = iiko_sales_order_evidence.preview_reports(
+                opener, token, snapshots[first_day], first_day, scope, checked_uid,
+                use_rms_id or include_echoed_id, groups, cols, fields, hour_field, payment_field, started,
+                order_evidence_mapping, stored_groups,
+            )
         if receipt_attribution:
             diagnostics["attribution"] = _preview_attribution_report(
                 opener, token, snapshots[first_day], first_day, scope, checked_uid,

@@ -1,8 +1,23 @@
 -- Manual, after the position stage, Android News/Schedule and iOS News scripts.
 -- Run as the trusted owner of these tables. No worker gets direct table access.
 BEGIN;
+SET LOCAL lock_timeout='5s';
+SET LOCAL search_path=pg_catalog;
+SELECT pg_advisory_xact_lock(681327401,74110393);
+
+-- Run the exact same file again without recreating identities, windows or grants.
+-- A different installer or partial schema must be reviewed, never silently adopted.
+DO $install$
+DECLARE
+    ddl constant text := $ddl$
 CREATE SCHEMA wokker_work;
 REVOKE ALL ON SCHEMA wokker_work FROM PUBLIC;
+CREATE TABLE wokker_work.installation (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    fingerprint bytea NOT NULL,
+    paused boolean NOT NULL DEFAULT false,
+    reserved text[] NOT NULL DEFAULT '{}'
+);
 
 -- A News subscription never implies consent to shift notifications.
 CREATE TABLE wokker_work.schedule_subscriptions (
@@ -69,6 +84,30 @@ CREATE INDEX work_publication ON wokker_work.targets(work_date,revision) WHERE s
 CREATE INDEX work_leases ON wokker_work.targets(lease_until) WHERE state='sending';
 ALTER TABLE wokker_work.targets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE wokker_work.rollout ENABLE ROW LEVEL SECURITY;
+ALTER TABLE wokker_work.installation ENABLE ROW LEVEL SECURITY;
+ALTER TABLE wokker_work.installation FORCE ROW LEVEL SECURITY;
+ALTER TABLE wokker_work.targets FORCE ROW LEVEL SECURITY;
+ALTER TABLE wokker_work.rollout FORCE ROW LEVEL SECURITY;
+ALTER TABLE wokker_work.schedule_subscriptions FORCE ROW LEVEL SECURITY;
+CREATE POLICY installer ON wokker_work.installation TO CURRENT_USER USING (true) WITH CHECK (true);
+CREATE POLICY installer ON wokker_work.targets TO CURRENT_USER USING (true) WITH CHECK (true);
+CREATE POLICY installer ON wokker_work.rollout TO CURRENT_USER USING (true) WITH CHECK (true);
+CREATE POLICY installer ON wokker_work.schedule_subscriptions TO CURRENT_USER USING (true) WITH CHECK (true);
+
+-- A deleted/expired window must never return that feed to a previous binary.
+-- Record the cutover atomically with the first explicitly authorized window.
+CREATE FUNCTION wokker_work.reserve() RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE feed text := NEW.channel||'/'||NEW.kind;
+BEGIN
+    UPDATE wokker_work.installation SET reserved=array_append(reserved,feed)
+    WHERE singleton AND NOT feed=ANY(reserved);
+    IF NOT EXISTS (SELECT FROM wokker_work.installation WHERE singleton AND feed=ANY(reserved))
+    THEN RAISE EXCEPTION 'Missing installation'; END IF;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER work_reserve AFTER INSERT OR UPDATE OF channel,kind ON wokker_work.rollout
+    FOR EACH ROW EXECUTE FUNCTION wokker_work.reserve();
 
 CREATE FUNCTION wokker_work.identity_key(u public.users) RETURNS bytea
 LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
@@ -96,6 +135,8 @@ BEGIN
        OR NEW.kind NOT IN ('news.published','schedule.published')
        OR NOT EXISTS (SELECT FROM wokker_work.rollout a WHERE a.kind=NEW.kind
              AND NEW.created_at>=a.starts_at AND clock_timestamp()<a.ends_at) THEN RETURN NULL; END IF;
+    PERFORM FROM wokker_work.installation WHERE singleton AND NOT paused FOR SHARE;
+    IF NOT FOUND THEN RETURN NULL; END IF;
     IF NEW.kind='schedule.published' THEN
         SELECT p.work_date,p.revision,p.shifts INTO day,rev,current_rows
         FROM public.schedule_day_publications p
@@ -178,6 +219,8 @@ DECLARE
     r wokker_work.rollout%ROWTYPE; today date; shifts jsonb; rev int; role_id int;
     count_roles int; selected text; valid_until timestamptz;
 BEGIN
+    PERFORM FROM wokker_work.installation WHERE singleton AND NOT paused FOR SHARE;
+    IF NOT FOUND THEN RETURN false; END IF;
     SELECT * INTO r FROM wokker_work.rollout WHERE epoch=t.epoch AND kind=t.kind AND channel=t.channel FOR SHARE;
     IF NOT FOUND OR t.expires_at<=clock_timestamp() OR clock_timestamp() NOT BETWEEN r.starts_at AND r.ends_at
        OR (t.channel='ios' AND pilot IS DISTINCT FROM r.pilot_login) THEN RETURN false; END IF;
@@ -273,6 +316,8 @@ RETURNS TABLE(event_id bigint,uid bigint,handle uuid,destination text,p256dh tex
 LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE t wokker_work.targets%ROWTYPE; tick timestamptz;
 BEGIN
+    PERFORM FROM wokker_work.installation WHERE singleton AND NOT paused FOR SHARE;
+    IF NOT FOUND THEN RETURN; END IF;
     IF kind_filter='schedule.published' AND NOT EXISTS (
         SELECT FROM wokker_push_schedule.settings WHERE singleton AND first_publication_day=first_day FOR SHARE
     ) THEN RETURN; END IF;
@@ -295,13 +340,16 @@ BEGIN
         UPDATE wokker_work.targets q SET state='suppressed' WHERE q.handle=t.handle;
         IF wokker_work.live(t,NULL,pilot) IS NOT TRUE THEN CONTINUE; END IF;
         tick:=clock_timestamp();
+        UPDATE wokker_work.targets q SET state='sending',lease_until=least(t.expires_at,tick+interval '30 seconds')
+        WHERE q.handle=t.handle;
         IF ch='android' THEN
             SELECT d.provider_token INTO destination FROM public.wokker_native_push_devices d
              WHERE d.binding=t.binding AND length(d.provider_token) BETWEEN 20 AND 4096
                AND d.provider_token COLLATE "C" ~ '^[A-Za-z0-9_:.-]+$';
-            IF NOT FOUND THEN CONTINUE; END IF;
-            UPDATE wokker_work.targets q SET state='sending',lease_until=least(t.expires_at,tick+interval '30 seconds')
-            WHERE q.handle=t.handle;
+            IF NOT FOUND THEN
+                UPDATE wokker_work.targets q SET state='suppressed',lease_until=NULL WHERE q.handle=t.handle;
+                CONTINUE;
+            END IF;
             INSERT INTO public.wokker_notification_recipient_claims(outbox_id,user_id)
                 VALUES(t.event_id,t.uid) ON CONFLICT DO NOTHING;
             IF NOT FOUND THEN
@@ -315,14 +363,14 @@ BEGIN
             SELECT d.endpoint,d.p256dh,d.auth INTO destination,p256dh,auth
             FROM wokker_ios_news_queue.claim_news(t.news_id,t.uid) d
             JOIN wokker_ios_news.subscriptions w ON w.binding=t.binding AND w.endpoint=d.endpoint;
-            IF NOT FOUND THEN CONTINUE; END IF;
         ELSE
             SELECT d.endpoint,d.p256dh,d.auth INTO destination,p256dh,auth
             FROM wokker_work.schedule_subscriptions d WHERE d.binding=t.binding;
-            IF NOT FOUND THEN CONTINUE; END IF;
         END IF;
-        UPDATE wokker_work.targets q SET state='sending',lease_until=least(t.expires_at,tick+interval '30 seconds')
-        WHERE q.handle=t.handle AND ch='ios';
+        IF destination IS NULL THEN
+            UPDATE wokker_work.targets q SET state='suppressed',lease_until=NULL WHERE q.handle=t.handle;
+            CONTINUE;
+        END IF;
         event_id:=t.event_id; uid:=t.uid; handle:=t.handle;
         RETURN NEXT;
         RETURN;
@@ -334,8 +382,8 @@ END $$;
 CREATE FUNCTION wokker_work.guard_claim() RETURNS trigger LANGUAGE plpgsql
 SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
-    IF EXISTS (SELECT FROM public.wokker_notification_outbox o JOIN wokker_work.rollout a ON a.kind=o.kind
-               WHERE o.id=NEW.outbox_id AND a.channel='android')
+    IF EXISTS (SELECT FROM public.wokker_notification_outbox o CROSS JOIN wokker_work.installation i
+               WHERE o.id=NEW.outbox_id AND ('android/'||o.kind)=ANY(i.reserved))
        AND NOT EXISTS (SELECT FROM wokker_work.targets t WHERE t.event_id=NEW.outbox_id
                       AND t.uid=NEW.user_id AND t.channel='android' AND t.state='sending')
     THEN RETURN NULL; END IF;
@@ -343,6 +391,22 @@ BEGIN
 END $$;
 CREATE TRIGGER work_guard BEFORE INSERT ON public.wokker_notification_recipient_claims
     FOR EACH ROW EXECUTE FUNCTION wokker_work.guard_claim();
+
+-- The previous iPhone worker uses this same unique attempt, including if its
+-- response was lost. A legacy call cannot win a reserved publication.
+CREATE FUNCTION wokker_work.guard_ios_claim() RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+    IF EXISTS (SELECT FROM wokker_work.installation WHERE 'ios/news.published'=ANY(reserved))
+       AND NOT EXISTS (SELECT FROM wokker_work.targets WHERE channel='ios' AND news_id=NEW.news_id
+                       AND uid=NEW.user_id AND state='sending')
+    THEN RETURN NULL; END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER work_guard_ios BEFORE INSERT ON wokker_ios_news_queue.attempts
+    FOR EACH ROW EXECUTE FUNCTION wokker_work.guard_ios_claim();
+CREATE INDEX work_apple_article ON wokker_work.targets(news_id,uid)
+    WHERE channel='ios' AND news_id IS NOT NULL;
 
 CREATE FUNCTION wokker_work.android_news() RETURNS TABLE(outbox_id bigint,user_id bigint,generation bigint,provider_token text)
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
@@ -374,10 +438,55 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
           lease_until=NULL WHERE handle=id AND channel='ios' AND state='sending'
           AND outcome IN ('accepted','rejected','uncertain') RETURNING state
 $$;
+-- Server-side reads never grant SELECT on targets or access to the dispatcher.
+CREATE FUNCTION wokker_work.android_open(event bigint, employee bigint, session_key text)
+RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT session_key IS NOT NULL AND EXISTS (
+        SELECT FROM wokker_work.targets t WHERE t.event_id=event AND t.uid=employee
+          AND t.channel='android' AND (t.state='accepted' OR (t.state='sending' AND t.lease_until>clock_timestamp()))
+          AND wokker_work.live(t,session_key,NULL))
+$$;
+CREATE FUNCTION wokker_work.ios_open(ref uuid, session_key text, pilot text)
+RETURNS TABLE(kind text,work_date date,revision int,uid bigint)
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT t.kind,t.work_date,t.revision,t.uid FROM wokker_work.targets t
+    WHERE session_key IS NOT NULL AND pilot IS NOT NULL AND t.channel='ios' AND t.handle=ref
+      AND (t.state='accepted' OR (t.state='sending' AND t.lease_until>clock_timestamp()))
+      AND wokker_work.live(t,session_key,pilot)
+$$;
+CREATE FUNCTION wokker_work.windows() RETURNS TABLE(kind text,channel text)
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT a.kind,a.channel FROM wokker_work.rollout a
+    WHERE EXISTS (SELECT FROM wokker_work.installation WHERE singleton AND NOT paused)
+      AND a.starts_at<=clock_timestamp() AND a.ends_at>clock_timestamp()
+$$;
+
 REVOKE ALL ON ALL TABLES IN SCHEMA wokker_work FROM PUBLIC;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA wokker_work FROM PUBLIC;
 GRANT USAGE ON SCHEMA wokker_work TO wokker_push_news_sender,wokker_push_schedule_sender,wokker_push_ios_sender;
 GRANT EXECUTE ON FUNCTION wokker_work.android_news() TO wokker_push_news_sender;
 GRANT EXECUTE ON FUNCTION wokker_work.android_schedule(date) TO wokker_push_schedule_sender;
 GRANT EXECUTE ON FUNCTION wokker_work.ios_take(text,text,date),wokker_work.ios_finish(uuid,text) TO wokker_push_ios_sender;
+$ddl$;
+BEGIN
+    IF to_regnamespace('wokker_work') IS NULL THEN
+        EXECUTE ddl;
+        INSERT INTO wokker_work.installation(fingerprint) VALUES (sha256(convert_to(ddl,'UTF8')));
+    ELSIF NOT EXISTS (SELECT FROM pg_namespace WHERE nspname='wokker_work' AND nspowner=current_user::regrole)
+       OR to_regclass('wokker_work.installation') IS NULL THEN
+        RAISE EXCEPTION 'Unknown notification installation or owner';
+    END IF;
+    IF NOT EXISTS (SELECT FROM wokker_work.installation WHERE singleton
+                   AND fingerprint=sha256(convert_to(ddl,'UTF8')))
+       OR (SELECT count(*) FROM pg_class WHERE relnamespace='wokker_work'::regnamespace
+           AND relname IN ('targets','rollout','schedule_subscriptions','installation')
+           AND relrowsecurity AND relforcerowsecurity AND relowner=current_user::regrole)<>4
+       OR (SELECT count(*) FROM pg_trigger tr JOIN pg_proc p ON tr.tgfoid=p.oid
+           WHERE p.pronamespace='wokker_work'::regnamespace AND tr.tgenabled='O')<>9
+       OR NOT has_function_privilege('wokker_push_ios_sender','wokker_work.ios_take(text,text,date)','EXECUTE')
+       OR NOT has_function_privilege('wokker_push_news_sender','wokker_work.android_news()','EXECUTE')
+       OR NOT has_function_privilege('wokker_push_schedule_sender','wokker_work.android_schedule(date)','EXECUTE')
+    THEN RAISE EXCEPTION 'Notification installation mismatch'; END IF;
+END
+$install$;
 COMMIT;

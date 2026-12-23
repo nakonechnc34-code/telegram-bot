@@ -198,10 +198,8 @@ def read_staff_delivery(session_key, uid, notice_id=None):
             if unified and event.kind in (Kind.NEWS_PUBLISHED, Kind.SCHEDULE_PUBLISHED):
                 if event.kind == Kind.NEWS_PUBLISHED and not scoped_news:
                     continue
-                cur.execute("""SELECT wokker_work.live(t,%s,NULL) AS allowed
-                               FROM wokker_work.targets t WHERE t.event_id=%s AND t.uid=%s
-                               AND t.channel='android' AND t.state IN ('sending','accepted')""",
-                            (session_key, row["id"], uid))
+                cur.execute("SELECT wokker_work.android_open(%s,%s,%s) AS allowed",
+                            (row["id"], uid, session_key))
                 match = cur.fetchone()
                 if not match or match["allowed"] is not True:
                     continue

@@ -52,8 +52,7 @@ def edit_matrix(actor_id, proposed=None, revision=None):
             cur.execute("SELECT FROM public.control_guest_identity_history WHERE user_id=%s", (actor_id,))
             if cur.fetchone() is not None:
                 raise PermissionError()
-            cur.execute("""SELECT kind,channel FROM wokker_work.rollout
-                        WHERE starts_at<=clock_timestamp() AND ends_at>clock_timestamp() ORDER BY channel""")
+            cur.execute("SELECT kind,channel FROM wokker_work.windows() ORDER BY channel")
             for kind, channel in cur.fetchall():
                 windows.setdefault(kind, []).append(channel)
         news_active = False

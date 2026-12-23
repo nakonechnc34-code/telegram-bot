@@ -243,10 +243,8 @@ def _open_work(session_key, handle):
         cur.execute("SELECT pg_advisory_xact_lock_shared(%s,%s)", _POSITION_LOCK)
         cur.execute("""SELECT t.kind,t.work_date,t.revision,u.user_id,u.login,u.position,u.restaurant_key,
                               u.is_super_admin,u.office_employee,u.is_fired
-                       FROM wokker_work.targets t JOIN public.users u ON t.uid=u.user_id
-                       WHERE t.channel='ios' AND t.handle=%s::uuid
-                       AND (t.state='accepted' OR (t.state='sending' AND t.lease_until>clock_timestamp()))
-                       AND wokker_work.live(t,%s,%s)""", (handle, session_key, pilot))
+                       FROM wokker_work.ios_open(%s::uuid,%s,%s) t
+                       JOIN public.users u ON t.uid=u.user_id""", (handle, session_key, pilot))
         row = cur.fetchone()
         if not row or not _matches_pilot(row) or not _staff_account(row):
             return None

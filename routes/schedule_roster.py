@@ -27,13 +27,17 @@ def enabled():
     return os.getenv("WOKKER_SCHEDULE_SUPERVISOR_ROSTER") == "1" and publication_start() is not None
 
 
-def candidate(account):
-    return bool(enabled() and account and _norm(account.get("position")) not in
+def native_enabled():
+    return os.getenv("WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED") == "1" and publication_start() is not None
+
+
+def candidate(account, *, native=False):
+    return bool((native_enabled() if native else enabled()) and account and _norm(account.get("position")) not in
                 {"тайный гость", "специалист по стандартам"} and schedule_role(account) in _ROLES)
 
 
 def _actor(cur, uid, session_key):
-    cur.execute("""SELECT u.user_id,u.position,u.is_fired,u.is_super_admin FROM users u
+    cur.execute("""SELECT u.user_id,u.position,u.is_fired,u.is_super_admin,u.login FROM users u
                    JOIN web_sessions s ON s.user_id=u.user_id
                    WHERE u.user_id=%s AND s.token=%s
                      AND s.last_used_at>NOW()-%s*INTERVAL '1 day'
@@ -64,12 +68,30 @@ def private_iiko_viewer(account, session_key, *, require_superadmin=False):
                               require_superadmin=require_superadmin)
 
 
-def restaurants(account, session_key):
-    if not candidate(account) or not session_key:
+def native_session_account(session_key):
+    """Native bearer session; do not extend its lifetime with a roster read."""
+    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT u.user_id,u.login,u.position,u.is_fired,u.is_super_admin
+                       FROM web_sessions s JOIN users u ON u.user_id=s.user_id
+                       WHERE s.token=%s AND s.last_used_at>NOW()-%s*INTERVAL '1 day'
+                         AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)""",
+                    (session_key, SESSION_TTL_DAYS))
+        return cur.fetchone()
+
+
+def _same_supplied_acl(actor, account, native):
+    if not candidate(actor, native=native):
+        return False
+    # _actor holds the user row's share lock through this projection.
+    return not native or bool(actor["login"] and actor["login"] == account.get("login"))
+
+
+def restaurants(account, session_key, *, native=False):
+    if not candidate(account, native=native) or not session_key:
         return None
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
         actor = _actor(cur, account["user_id"], session_key)
-        if not candidate(actor):
+        if not _same_supplied_acl(actor, account, native):
             return None
         network = schedule_role(actor) != Role.TERRITORY
         cur.execute(f"""SELECT r.key,r.name FROM restaurants r
@@ -215,8 +237,10 @@ def _projection(restaurant, monday, today, rows, *, private_ids=(), fact_date=No
     return result, indexes
 
 
-def week(account, session_key, key, which):
-    return _read_week(account, session_key, key, which)
+def week(account, session_key, key, which, *, native=False):
+    if native and which not in ("current", "next"):
+        return None
+    return _read_week(account, session_key, key, which, native=native)
 
 
 def pilot_week(account, session_key, key, who):
@@ -240,8 +264,10 @@ def network_week(account, session_key, key, user_ids, which="current", fact_date
     return _read_week(account, session_key, key, which, private_ids=user_ids, fact_date=fact_date, allow_no_plan=allow_no_plan)
 
 
-def _read_week(account, session_key, key, which, *, private_ids=(), fact_date=None, allow_no_plan=False):
-    if (not candidate(account) or not session_key or which not in _WEEK_OFFSETS
+def _read_week(account, session_key, key, which, *, private_ids=(), fact_date=None, allow_no_plan=False, native=False):
+    if native and (private_ids or fact_date is not None or allow_no_plan):
+        return None
+    if (not candidate(account, native=native) or not session_key or which not in _WEEK_OFFSETS
             or not isinstance(key,str) or not 1<=len(key)<=200):
         return None
     today = _today()
@@ -254,7 +280,7 @@ def _read_week(account, session_key, key, which, *, private_ids=(), fact_date=No
         return None
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
         actor = _actor(cur, account["user_id"], session_key)
-        if not candidate(actor):
+        if not _same_supplied_acl(actor, account, native):
             return None
         network = schedule_role(actor) != Role.TERRITORY
         restaurant = _read_restaurant(cur, key, network, actor["user_id"])
@@ -265,7 +291,7 @@ def _read_week(account, session_key, key, which, *, private_ids=(), fact_date=No
         result = _projection(restaurant["name"],monday,today,rows, private_ids=private_ids, fact_date=fact_date,
                              allow_no_plan=allow_no_plan, allow_split=allow_no_plan and actor["is_super_admin"] is True,
                              allow_detached=allow_no_plan and actor["is_super_admin"] is True,
-                             mapping_context=_mapping_context(actor,key,session_key,today))
+                             mapping_context=None if native else _mapping_context(actor,key,session_key,today))
         if not private_ids:
             return result
         payload, indexes = result
@@ -368,16 +394,27 @@ def service_eligible_ids(point):
 
 
 def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapshot, entry=None, private_only=False,
-                      final=None, coverage_hint=False):
-    """Bounded current-day private projection. IDs/Scope/Result stay internal."""
+                      final=None, coverage_hint=False, native_week=None):
+    """Bounded private projection for web today or an explicit native date."""
     from utils import iiko_roster_sync_store as store
     from utils.iiko_roster_network import NetworkPoint, load_network_point
     from utils.iiko_roster_pilot import _MOSCOW
 
+    today = _today()
     if (not candidate(account) or not session_key or not ((entry is not None and key is None) or
-            (isinstance(key,str) and 1<=len(key)<=200)) or type(day) is not date or day != _today()
-            or day != now.astimezone(_MOSCOW).date()):
+            (isinstance(key,str) and 1<=len(key)<=200)) or type(day) is not date
+            or today != now.astimezone(_MOSCOW).date()):
         return None
+    if native_week is None:
+        if day != today:
+            return None
+    else:
+        # Native v16 only reads existing snapshots. The web refresh can publish via final.
+        if (entry is not None or final is not None or not read_snapshot or not native_enabled()
+                or native_week not in ("previous", "current") or not 0 <= (today - day).days <= 7
+                or roster_monday(today, native_week) != roster_monday(day, "current")):
+            return None
+        private_only = True
     start=publication_start()
     if start is None:
         return None
@@ -389,6 +426,8 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
         cur.execute("SET LOCAL lock_timeout = '100ms'")
         actor=_actor(cur,account["user_id"],session_key)
         if not candidate(actor) or actor["is_fired"] or (private_only and actor["is_super_admin"] is not True):
+            return None
+        if native_week is not None and not _same_supplied_acl(actor, account, native=True):
             return None
         choices=None
         if entry is not None:
@@ -420,10 +459,10 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
         private_ids=tuple(uid for uid,_ in point.employees) if mapped else ()
         employees=_read_workers(cur,key,private_ids)
         rows=_read_published_rows(cur,key,max(start,day),day)
-        value=_projection(restaurant["name"],roster_monday(day,"current"),day,rows,
+        value=_projection(restaurant["name"],roster_monday(day,"current"),today,rows,
                           private_ids=private_ids,fact_date=day,allow_no_plan=True,
                           allow_split=actor["is_super_admin"] is True, allow_detached=actor["is_super_admin"] is True,
-                          mapping_context=_mapping_context(actor,key,session_key,day))
+                          mapping_context=None if native_week is not None else _mapping_context(actor,key,session_key,today))
         scope,people,hit=None,{},None
         if private_ids:
             week,indexes=value
@@ -438,7 +477,7 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
                         hit=store.read(snapshot_cur,scope,now)
         else:
             week=value
-        if day!=_today() or not enabled():
+        if today != _today() or not enabled() or (native_week is not None and not native_enabled()):
             return None
         selected=next(item for item in week["days"] if item["date"]==day.isoformat())
         # Pure capability from this same locked session/actor read. No counts,
@@ -446,7 +485,7 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
         if (coverage_hint is True and not private_only and viewer
                 and account.get("is_super_admin") is True and actor["is_super_admin"] is True):
             selected["attendance_cache_coverage_allowed"]=True
-        payload={"restaurant":restaurant["name"],"restaurant_key":key,"today":day.isoformat(),"day":selected}
+        payload={"restaurant":restaurant["name"],"restaurant_key":key,"today":today.isoformat(),"day":selected}
         if final is not None:
             # Finalization is internal synchronous SQL only, while this exact authorized
             # session/day/membership is still locked. Never hold the transaction across HTTP.

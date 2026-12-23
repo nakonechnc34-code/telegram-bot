@@ -1,8 +1,9 @@
 """Opt-in disposable local PostgreSQL test; never point this at a working database."""
 import asyncio
-from datetime import date
+from datetime import date, datetime, time as wall_time, timedelta
 import os
 from pathlib import Path
+import time
 from urllib.parse import urlsplit
 
 from aiohttp import web
@@ -24,8 +25,9 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
     secret = bytes.fromhex("ab" * 32)
     monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", secret.hex())
     import db
-    from routes import portal_pilot, portal_session, schedule_roster
+    from routes import portal_pilot, portal_session, schedule_roster, wokker_native
     from routes.portal_staff_mobile import register_mobile_content
+    from utils.wokker_native_token import issue, session_key
     from utils.portal_staff_orders_policy import staff_module_allowed
 
     monkeypatch.setattr(db, "DB_URL", dsn)
@@ -35,6 +37,15 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
     # comparisons are real; Host header is set explicitly on loopback.
     monkeypatch.setattr(portal_pilot, "primary_enabled", portal_session.is_portal_host)
     cookies = {i: "m." + chr(96 + i) * 43 for i in range(1, 8)}
+    native_secret = bytes.fromhex("cd" * 32)
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET", native_secret.hex())
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ENABLED", "1")
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ALL_STAFF", "1")
+    monkeypatch.delenv("WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED", raising=False)
+    monkeypatch.delenv("WOKKER_NATIVE_ANDROID_IIKO_FACTS_ENABLED", raising=False)
+    now = int(time.time())
+    tokens = {i: issue(now) for i in range(1, 8)}
+    native_keys = {i: session_key(token, native_secret, now) for i, token in tokens.items()}
     conn = psycopg2.connect(dsn)
     try:
         # Refuse to reuse a database containing any application objects.
@@ -44,7 +55,7 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
             cur.execute("""
                 CREATE TABLE users(user_id bigint PRIMARY KEY, full_name text, position text,
                      restaurant_key text, is_fired boolean DEFAULT false, office_employee boolean DEFAULT false,
-                     is_super_admin boolean DEFAULT false);
+                     is_super_admin boolean DEFAULT false, login text);
                 CREATE TABLE restaurants(key text PRIMARY KEY, name text, sort int,
                      force_status text, territory_manager_id bigint);
                 CREATE TABLE positions(id integer PRIMARY KEY, name text, is_archived boolean DEFAULT false);
@@ -70,12 +81,16 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                   ('beta','2026-12-21',1,'[{"employee_id":8,"role_id":42,"start":700,"end":800}]');
                 """)
             for uid, cookie in cookies.items():
-                cur.execute("INSERT INTO web_sessions VALUES (%s,%s,NOW())",
-                            (portal_session._session_db_key(cookie, secret), uid))
+                cur.execute("UPDATE users SET login=%s WHERE user_id=%s", (f"dem{uid:02d}", uid))
+                cur.execute("INSERT INTO web_sessions VALUES (%s,%s,NOW()),(%s,%s,NOW())",
+                            (portal_session._session_db_key(cookie, secret), uid, native_keys[uid], uid))
+            cur.execute("SELECT last_used_at FROM web_sessions WHERE token=%s", (native_keys[1],))
+            native_seen_at = cur.fetchone()[0]
 
         async def run():
             app = web.Application()
             register_mobile_content(app, Path("frontend"), lambda user, module: staff_module_allowed(user))
+            wokker_native.register_wokker_native(app)
             async with TestClient(TestServer(app)) as client:
                 async def api(uid, data, expected, *, origin=portal_session.PORTAL_ORIGIN, raw_cookie=None):
                     headers = {"Host": portal_session.PORTAL_HOST, "Origin": origin}
@@ -86,6 +101,178 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                         assert res.headers["Cache-Control"] == "no-store"
                         return await res.json()
 
+                async def android(uid, payload, expected, *, host=portal_session.PORTAL_HOST, cookie=False, path="/team-schedule"):
+                    headers = {"Host": host}
+                    if uid and not cookie:
+                        headers["Authorization"] = "Bearer " + tokens[uid]
+                    if uid and cookie:
+                        headers["Cookie"] = f"{portal_session.PORTAL_COOKIE_NAME}={cookies[uid]}"
+                    async with client.post(wokker_native.PREFIX + path, json=payload, headers=headers) as res:
+                        assert res.status == expected, await res.text()
+                        assert res.headers["Cache-Control"] == "no-store"
+                        return await res.json()
+
+                await android(1, {}, 404)
+                monkeypatch.setenv("WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED", "1")
+                await android(None, {}, 401)
+                await android(1, {}, 401, cookie=True)
+                await android(1, {}, 404, host="untrusted.invalid")
+                for uid, expected in ((5, 403), (6, 403), (7, 401)):
+                    await android(uid, {}, expected)
+                assert [r["key"] for r in (await android(1, {}, 200))["restaurants"]] == ["alpha"]
+                assert [r["key"] for r in (await android(3, {}, 200))["restaurants"]] == ["alpha", "beta"]
+                assert [r["key"] for r in (await android(4, {}, 200))["restaurants"]] == ["alpha", "beta"]
+                for key in ("beta", "closed", "office"):
+                    await android(1, {"restaurant": key, "week": "current"}, 403)
+                weeks = await android(1, {"restaurant": "alpha", "week": "current"}, 200)
+                assert weeks["days"][0]["shifts"] == [{
+                    "employee": "Сотрудник", "position": "Сотрудник", "start": 600, "end": 660,
+                }]
+                assert weeks["days"][1]["shifts"] == [] and weeks["days"][2]["shifts"] is None
+                assert (await android(1, {"restaurant": "alpha", "week": "next"}, 200))["days"][0]["shifts"][0]["start"] == 900
+                with conn, conn.cursor() as cur:
+                    cur.execute("SELECT last_used_at FROM web_sessions WHERE token=%s", (native_keys[1],))
+                    assert cur.fetchone()[0] == native_seen_at
+                fact_path="/team-attendance-day"
+                query={"restaurant":"alpha","week":"current","attendance_date":"2026-12-21"}
+                await android(4,query,404,path=fact_path)
+                with monkeypatch.context() as pilot:
+                    pilot.setenv("WOKKER_NATIVE_ANDROID_IIKO_FACTS_ENABLED","1")
+                    pilot.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED","1")
+                    pilot.setenv("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED","1")
+                    from routes import schedule_iiko_network
+                    pilot.setattr(schedule_iiko_network, "_now",
+                                  lambda: datetime(2026, 12, 21, 12, tzinfo=schedule_iiko_network._MOSCOW))
+                    # No map is deliberately different from a verified zero. Never call upstream.
+                    pilot.setattr(schedule_iiko_network,"load_network_point",lambda *a,**kw:None)
+                    await android(4,query,401,path=fact_path,cookie=True)
+                    for uid in (1,3,4,5,6,7):
+                        await android(uid,query,403,path=fact_path)
+                    assert "explicit_iiko_day" not in await android(1,{},200)
+                    with conn,conn.cursor() as cur:
+                        cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=4")
+                    try:
+                        # Exercise the switches independently with a valid owner and every other gate open.
+                        for flag in ("WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED",
+                                     "WOKKER_NATIVE_ANDROID_IIKO_FACTS_ENABLED"):
+                            with pilot.context() as disabled:
+                                for value in (None, "0", "true"):
+                                    if value is None:
+                                        disabled.delenv(flag)
+                                    else:
+                                        disabled.setenv(flag, value)
+                                    await android(4, query, 404, path=fact_path)
+                                    if flag == "WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED":
+                                        await android(4, {}, 404)
+                                    else:
+                                        assert "explicit_iiko_day" not in await android(4, {}, 200)
+                        with pilot.context() as restricted:
+                            restricted.setenv("WOKKER_NATIVE_ANDROID_ALL_STAFF", "0")
+                            restricted.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS", "dem01")
+                            await android(4, {}, 401)
+                            await android(4, query, 403, path=fact_path)
+                        with conn, conn.cursor() as cur:
+                            cur.execute("INSERT INTO control_guest_identity_history VALUES (4)")
+                        await android(4, {}, 401)
+                        await android(4, query, 403, path=fact_path)
+                        with conn, conn.cursor() as cur:
+                            cur.execute("DELETE FROM control_guest_identity_history WHERE user_id=4")
+                            cur.execute("UPDATE users SET is_fired=TRUE WHERE user_id=4")
+                        await android(4, {}, 401)
+                        await android(4, query, 403, path=fact_path)
+                        with conn, conn.cursor() as cur:
+                            cur.execute("UPDATE users SET is_fired=FALSE WHERE user_id=4")
+                        assert (await android(4,{},200))["explicit_iiko_day"] is True
+                        # #542 is deliberately web-only, even for an actual native owner.
+                        native_week=await android(4,{"restaurant":"alpha","week":"current"},200)
+                        assert all("mapping_plan" not in row for row in native_week["days"])
+
+                        day=await android(4,query,200,path=fact_path)
+                        assert day["attendance"]=={"state":"unavailable"} and day["shifts"][0]["employee"]=="Сотрудник"
+                        await android(4,dict(query,attendance_date="2026-12-22"),400,path=fact_path)
+                        await android(4,dict(query,restaurant="closed"),403,path=fact_path)
+                        await android(4,dict(query,week="next"),400,path=fact_path)
+                        await android(4,dict(query,login="adm01"),400,path=fact_path)
+                        # Validate the production cache reader and projection on real PostgreSQL.
+                        from utils import iiko_roster_sync_store as store
+                        from utils.iiko_roster_network import NetworkPoint
+
+                        clock = datetime.now(schedule_iiko_network._MOSCOW) + timedelta(seconds=2)
+                        day = clock.date() - timedelta(days=1)
+                        if day in {date(2026, 12, 21), date(2026, 12, 22), date(2026, 12, 28)}:
+                            day -= timedelta(days=3)
+                        selected_week = ("previous" if day < clock.date() - timedelta(days=clock.weekday())
+                                         else "current")
+                        selected = dict(query, attendance_date=day.isoformat(), week=selected_week)
+                        point = NetworkPoint("alpha", "synthetic-org", ("synthetic-type",),
+                                             ((5, "synthetic-worker"),), day,
+                                             "synthetic-app", "synthetic-secret", "synthetic-key", day + timedelta(days=7))
+                        pilot.setattr(schedule_iiko_network, "load_network_point", lambda *a, **kw: point)
+                        pilot.setattr(schedule_iiko_network, "_now", lambda: clock)
+                        pilot.setattr(schedule_roster, "_today", lambda: clock.date())
+                        pilot.setenv("WOKKER_SCHEDULE_PUBLICATION_START", "2026-01-01")
+                        scope = store.scope_from_point(point, (5,))
+                        arrival = datetime.combine(day, wall_time(10, 10), tzinfo=clock.tzinfo)
+                        close = arrival + timedelta(hours=8)
+
+                        def publish(facts):
+                            with conn, conn.cursor() as cur:
+                                ticket, observed = store.issue_ticket(cur)
+                                assert store.publish(cur, scope, ticket, observed, observed,
+                                                     clock + timedelta(days=1), facts,
+                                                     complete=True, verified_empty=not facts)
+
+                        with conn, conn.cursor() as cur:
+                            cur.execute(Path("database/iiko_sync_core.sql").read_text())
+                            cur.execute("""INSERT INTO schedule_day_publications VALUES
+                                ('alpha',%s,3,'[{"employee_id":5,"role_id":42,"start":600,"end":660},
+                                                {"employee_id":5,"role_id":42,"start":900,"end":1000}]')""", (day,))
+                        assert (await android(4, selected, 200, path=fact_path))["attendance"] == {"state": "unavailable"}
+                        publish((store.Fact(5, arrival, close),))
+                        scoped = await android(4, selected, 200, path=fact_path)
+                        assert scoped["attendance"] == {"state": "ready", "mapped_only": True, "events": [
+                            {"kind": "split_day", "shift_indexes": [0, 1], "arrived_minute": 610, "closed_minute": 1090},
+                        ]}
+                        assert set(scoped) == {"date", "restaurant_key", "shifts", "attendance"}
+                        assert "synthetic-worker" not in repr(scoped)
+                        with pilot.context() as stale:
+                            stale.setattr(schedule_iiko_network, "_now", lambda: clock + timedelta(minutes=6))
+                            assert (await android(4, selected, 200, path=fact_path))["attendance"] == {"state": "unavailable"}
+                        with conn, conn.cursor() as cur:
+                            cur.execute("INSERT INTO positions (id,name) VALUES (43,'Прежняя должность')")
+                            cur.execute("""INSERT INTO schedule_day_publications VALUES
+                                ('alpha',%s,4,'[{"employee_id":5,"role_id":43,"start":600,"end":660}]')""", (day,))
+                        detached = await android(4, selected, 200, path=fact_path)
+                        assert detached["shifts"] == []
+                        assert detached["attendance"]["events"] == [
+                            {"kind": "actual_only", "name": "Сотрудник", "position": "Сотрудник",
+                             "arrived_minute": 610, "closed_minute": 1090},
+                        ]
+                        with conn, conn.cursor() as cur:
+                            cur.execute("DELETE FROM schedule_day_publications WHERE restaurant_key='alpha' AND work_date=%s", (day,))
+                        actual = await android(4, selected, 200, path=fact_path)
+                        assert actual["shifts"] is None
+                        assert actual["attendance"]["events"] == [
+                            {"kind": "actual_only", "name": "Сотрудник", "position": "Сотрудник",
+                             "arrived_minute": 610, "closed_minute": 1090},
+                        ]
+                        publish(())
+                        assert (await android(4, selected, 200, path=fact_path))["attendance"] == {
+                            "state": "empty", "mapped_only": True,
+                        }
+                        from dataclasses import replace
+                        pilot.setattr(schedule_iiko_network, "load_network_point",
+                                      lambda *a, **kw: replace(point, employees=((5, "changed-worker"),)))
+                        assert (await android(4, selected, 200, path=fact_path))["attendance"] == {"state": "unavailable"}
+                        with conn, conn.cursor() as cur:
+                            cur.execute("SELECT COUNT(*) FROM wokker_iiko_budget")
+                            assert cur.fetchone() == (0,)
+                            cur.execute("SELECT last_value FROM wokker_sync_ticket")
+                            assert cur.fetchone() == (2,)
+                    finally:
+                        with conn,conn.cursor() as cur:
+                            cur.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=4")
+                    await android(4,query,403,path=fact_path)
                 assert (await api(1, {}, 200))["restaurants"] == [{"key": "alpha", "name": "Альфа"}]
                 assert (await api(2, {}, 200))["restaurants"] == [{"key": "beta", "name": "Бета"}]
                 for uid in (3, 4):
@@ -114,6 +301,11 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                 assert not (await api(2, {"restaurant": "alpha", "week": "current"}, 200))["days"][0]["shifts"]
                 monkeypatch.setenv("WOKKER_SCHEDULE_SUPERVISOR_ROSTER", "0")
                 await api(1, {}, 404)
+                await android(2, {"restaurant": "alpha", "week": "current"}, 200)
+                await android(1, {"restaurant": "alpha", "week": "current"}, 403)
+                with conn, conn.cursor() as cur:
+                    cur.execute("DELETE FROM web_sessions WHERE token=%s", (native_keys[2],))
+                await android(2, {}, 401)
 
         asyncio.run(run())
     finally:

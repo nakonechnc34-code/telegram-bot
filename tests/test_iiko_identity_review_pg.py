@@ -84,6 +84,7 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
                 selection={"restaurants":["alpha"]}
                 await post(1,"export",selection,404)
                 await post(1,"scope",{},404)
+                await post(2,"scope",{"check":"backend_role"},404)
                 monkeypatch.setenv("WOKKER_IIKO_IDENTITY_REVIEW_ENABLED","1")
                 await post(None,"export",selection,401)
                 await post(None,"scope",{},401)
@@ -92,6 +93,88 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
                 ]
                 await post(3,"scope",{},403)
                 await post(1,"scope",{"restaurants":["alpha"]},400)
+                # Role probe uses existing desktop scope POST, requires configured
+                # session + genuine superadmin, and reveals only one fixed verdict.
+                from utils import iiko_runtime_preflight as runtime_probe
+                role_body={"check":"backend_role"}
+                # Real HTTP entry, real service role from the app's get_conn(), and
+                # the checked-in catalog SQL. The disposable CI DB has an elevated
+                # service login; return exactly one coarse denial, never its name.
+                with monkeypatch.context() as actual_gate:
+                    actual_gate.setattr(runtime_probe,"_running",False)
+                    actual_gate.setattr(runtime_probe,"_not_before",0.0)
+                    assert await post(2,"scope",role_body,200)=={"verdict":"privileged_or_shared"}
+                    assert await post(2,"scope",role_body,429)=={"error":"busy"}
+                with monkeypatch.context() as role_patch:
+                    role_calls=[]; claims=[]; releases=[]; mode=["restricted_candidate"]
+                    def claim():
+                        claims.append(1)
+                        return mode[0]!="busy"
+                    def release():
+                        releases.append(1)
+                    def inspect(cur):
+                        role_calls.append(1)
+                        cur.execute("SHOW transaction_read_only")
+                        assert cur.fetchone()["transaction_read_only"]=="on"
+                        cur.execute("SHOW transaction_isolation")
+                        assert cur.fetchone()["transaction_isolation"]=="read committed"
+                        cur.execute("SHOW statement_timeout")
+                        assert cur.fetchone()["statement_timeout"]=="2s"
+                        if mode[0]=="revoke":
+                            with conn,conn.cursor() as c:
+                                c.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=2")
+                            return "restricted_candidate"
+                        if mode[0]=="expire":
+                            with conn,conn.cursor() as c:
+                                c.execute("DELETE FROM web_sessions WHERE token=%s",
+                                          (portal_session._session_db_key(cookies[2],secret),))
+                            return "restricted_candidate"
+                        if mode[0]=="db_error":
+                            raise psycopg2.OperationalError("synthetic private detail")
+                        if mode[0]=="unavailable":
+                            raise runtime_probe.PreflightUnavailable()
+                        return mode[0]
+                    role_patch.setattr(runtime_probe,"acquire",claim)
+                    role_patch.setattr(runtime_probe,"release",release)
+                    role_patch.setattr(runtime_probe,"inspect",inspect)
+                    assert (await post(2,"scope",{},200))["runtime_role_check"] is True
+                    assert "runtime_role_check" not in await post(1,"scope",{},200)
+                    assert claims==role_calls==releases==[]
+                    await post(None,"scope",role_body,401)
+                    await post(2,"scope",role_body,403,raw_cookie=mobile)
+                    await post(2,"scope",role_body,403,headers={**h,"Origin":"https://other.invalid"})
+                    for who in (1,3,4,5,7,8):
+                        await post(who,"scope",role_body,401 if who==8 else 403)
+                    await post(2,"scope",{"check":"backend_role","role":"postgres"},400)
+                    await post(2,"scope",{"check":"role"},400)
+                    await post(2,"scope",{"check":True},400)
+                    assert claims==role_calls==releases==[]
+                    for verdict in ("restricted_candidate","privileged_or_shared","operator_review"):
+                        mode[0]=verdict
+                        assert await post(2,"scope",role_body,200)=={"verdict":verdict}
+                    assert len(claims)==len(role_calls)==len(releases)==3
+                    mode[0]="busy"
+                    assert await post(2,"scope",role_body,429)=={"error":"busy"}
+                    assert len(role_calls)==len(releases)==3
+                    for verdict in ("unexpected_private_value","db_error","unavailable"):
+                        mode[0]=verdict
+                        assert await post(2,"scope",role_body,503)=={"error":"unavailable"}
+                    mode[0]="revoke"
+                    try:
+                        assert await post(2,"scope",role_body,403)=={"error":"forbidden"}
+                    finally:
+                        with conn,conn.cursor() as c:
+                            c.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=2")
+                    mode[0]="expire"
+                    try:
+                        assert await post(2,"scope",role_body,401)=={"error":"unauthorized"}
+                    finally:
+                        token=portal_session._session_db_key(cookies[2],secret)
+                        original=next(value for key,value in before if key==token)
+                        with conn,conn.cursor() as c:
+                            c.execute("INSERT INTO web_sessions VALUES (%s,2,%s)",(token,original))
+                    assert len(role_calls)==len(releases)==8 and len(claims)==9
+
                 await post(1,"export",selection,403,raw_cookie=mobile)
                 await post(1,"export",selection,403,headers={**h,"Origin":"https://other.invalid"})
                 for uid_ in (3,4,5,7,8):

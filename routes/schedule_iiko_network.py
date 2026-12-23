@@ -102,8 +102,12 @@ async def _optional(fn, *args, **kwargs):
         return None
 
 
-async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=None, receipt=None, worker=False, require_ticket=False, before_provider=None):
+async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=None, receipt=None, worker=False, require_ticket=False, before_provider=None, effective_reader=None):
     global _last_app_attempt, _inflight
+    if effective_reader is not None and (worker or not require_ticket or scope is None or receipt is None
+            or os.getenv("WOKKER_IIKO_ROSTER_OPERATION_GATE_ENABLED")!="1"
+            or os.getenv("WOKKER_IIKO_ACCOUNT_HOLD_ENABLED")!="1"):
+        return None
     observation_day = now.astimezone(_MOSCOW).date()
     ident = (point.restaurant_key, point.date, observation_day, point.organization_id, point.attendance_types,
              tuple(item for item in point.employees if item[0] in authorized_ids))
@@ -127,7 +131,7 @@ async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=N
             receipt["source"] = "local_cache"
         return snapshot if snapshot is not None and snapshot.state(now) != "unavailable" else None
     if tick < _point_attempts.get(attempt_key, tick):
-        return None
+        return _Waiting(max(1, math.ceil(_point_attempts[attempt_key]-tick))) if effective_reader is not None else None
     if remaining > 0 or _gate.locked():
         return waiting
     async with _gate:
@@ -167,11 +171,15 @@ async def _snapshot(point, authorized_ids, now, attendance_date=None, *, scope=N
             if before_provider is not None and not await before_provider():return None
             if op and time.monotonic()-op[2]>=10:
                 return waiting
-            snapshot = await read_network_attendance(restaurant_key=point.restaurant_key,
-                                                     authorized_user_ids=authorized_ids, clock=_now,
-                                                     **({"attendance_date":attendance_date} if attendance_date is not None else {}),
-                                                     **({"expected_point":point} if scope is not None or op else {}),
-                                                     **({"propagate_limits":True} if op else {}))
+            if effective_reader is not None:
+                if not op or not _shared_on():return None
+                snapshot=await effective_reader()
+            else:
+                snapshot = await read_network_attendance(restaurant_key=point.restaurant_key,
+                                                         authorized_user_ids=authorized_ids, clock=_now,
+                                                         **({"attendance_date":attendance_date} if attendance_date is not None else {}),
+                                                         **({"expected_point":point} if scope is not None or op else {}),
+                                                         **({"propagate_limits":True} if op else {}))
             if receipt is not None and snapshot is not None:
                 receipt["source"] = "upstream"
             if op and snapshot is not None and not await _optional(opbudget.finish,op[0],False,0,op[1]):
@@ -268,7 +276,10 @@ async def cached_day_only(account,session_key,restaurant_key,*,entry=False):
             from routes.schedule_iiko_refresh_day import enabled as refresh_enabled
             if refresh_enabled():payload['attendance_refresh_day_available']=True
         if viewer and (flags[0] or flags[1]):
-            payload["attendance_refresh_available"]=True
+            # Unknown effective map is a capability problem, not an instruction
+            # to retry via the older static-only provider.
+            if not (scope is None and fact_state=="unavailable"):
+                payload["attendance_refresh_available"]=True
             if flags[0]:
                 payload["history_available"]=True
         return payload

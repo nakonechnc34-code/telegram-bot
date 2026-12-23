@@ -32,7 +32,7 @@ final class ManagerScheduleV7 {
     private final Activity host;
     private final WorkspaceStyle style;
     private final Runnable leave;
-    private final boolean own;
+    private final boolean own,factPermit;
     private final Load load;
     private final LinearLayout body, content;
     private final TextView dateLabel,prev,next,back;
@@ -42,8 +42,8 @@ final class ManagerScheduleV7 {
     private boolean explicit,closed;
     private int revision;
     private DatePickerDialog picker;
-    ManagerScheduleV7(Activity host,Runnable leave,Load load,Selection resume,boolean own){
-        this.host=host;this.style=new WorkspaceStyle(host);this.leave=leave;this.load=load;this.own=own;
+    ManagerScheduleV7(Activity host,Runnable leave,Load load,Selection resume,boolean own,boolean factPermit){
+        this.host=host;this.style=new WorkspaceStyle(host);this.leave=leave;this.load=load;this.own=own;this.factPermit=!own&&factPermit;
         today=LocalDate.now(MSK); date=resume==null?today:resume.date;
         if(!inRange(date))date=today;
         restaurant=own||resume==null?null:resume.restaurant;
@@ -90,7 +90,7 @@ final class ManagerScheduleV7 {
         if(closed)return;
         updateControls();content.removeAllViews();scroll.scrollTo(0,0);
         style.add(content,style.text("Загружаем расписание…",15,SUB,500),4);
-        load.run(date.toString(),own?null:restaurant,own||!explicit,++revision);
+        load.run(date.toString(),own?null:restaurant,!factPermit||!explicit||date.isAfter(today),++revision);
     }
     void failed(){
         if(closed)return;content.removeAllViews();
@@ -115,11 +115,11 @@ final class ManagerScheduleV7 {
             String key=required(row,"key"),name=required(row,"name");
             if(!seen.add(key))throw new IllegalArgumentException("Duplicate restaurant");
             LinearLayout card=summary(row,name);
-            style.bind(card,name+". "+statusLine(row),()->{restaurant=key;request();});
+            style.bind(card,name,()->{restaurant=key;request();});
             style.add(layout,card,9);
         }
         if(rows.length()==0)style.add(layout,style.text("Нет доступных ресторанов.",14,SUB,500),10);
-        if(!explicit)style.add(layout,style.action("Показать явки за эту дату",RED,WHITE,()->change(date)),12);
+        if(factPermit&&!explicit&&!date.isAfter(today))style.add(layout,style.action("Показать явки за эту дату",RED,WHITE,()->change(date)),12);
     }
     private LinearLayout summary(JSONObject row,String name)throws Exception{
         LinearLayout card=style.card(13);
@@ -127,6 +127,7 @@ final class ManagerScheduleV7 {
         style.add(card,style.text(statusLine(row),14,SUB,600),7);
         Integer plan=count(row,"planned_count"),fact=count(row,"confirmed_count");
         String state=required(row,"attendance_state");
+        if((!factPermit||!explicit||date.isAfter(today))&&(!"plan_only".equals(state)||fact!=null))throw new IllegalArgumentException("Unexpected fact summary");
         if(plan!=null&&plan>0&&fact!=null&&("ready".equals(state)||"empty".equals(state)||"partial".equals(state)))
             style.add(card,new Bar(host,0,Math.min(fact,plan),plan),8);
         return card;
@@ -159,10 +160,11 @@ final class ManagerScheduleV7 {
         if(shifts!=null&&shifts.length()>500)throw new IllegalArgumentException("Too many shifts");
         JSONObject facts=data.getJSONObject("attendance");
         String state=required(facts,"state");
+        if((!factPermit||!explicit)&&(!"plan_only".equals(required(summary,"attendance_state"))||count(summary,"confirmed_count")!=null))throw new IllegalArgumentException("Unexpected fact summary");
         JSONArray events=facts.optJSONArray("events");
         HashMap<Integer,JSONObject> byShift=new HashMap<>();
         ArrayList<JSONObject> separate=new ArrayList<>();
-        if(!own&&explicit&&Boolean.TRUE.equals(facts.opt("mapped_only"))&&"ready".equals(state)&&events!=null){
+        if(factPermit&&explicit&&!date.isAfter(today)&&Boolean.TRUE.equals(facts.opt("mapped_only"))&&"ready".equals(state)&&events!=null){
             if(events.length()>500)throw new IllegalArgumentException("Too many facts");
             for(int i=0;i<events.length();i++){
                 JSONObject event=events.getJSONObject(i);String kind=required(event,"kind");
@@ -203,7 +205,7 @@ final class ManagerScheduleV7 {
             // A common time axis, with overnight end supported to 24:00.
             style.add(card,new Bar(host,start-axisStart,end-axisStart,1440-axisStart,0xffacadb1),8);
             JSONObject event=byShift.get(i);
-            if(event!=null)marks(card,event);else if(!own&&explicit&&!"plan_only".equals(required(summary,"attendance_state")))
+            if(event!=null)marks(card,event);else if(factPermit&&explicit&&!"plan_only".equals(required(summary,"attendance_state")))
                 style.add(card,style.text("Подтверждённых отметок нет",13,SUB,500),8);
             style.add(shiftsCard,card,12);
         }
@@ -225,13 +227,13 @@ final class ManagerScheduleV7 {
                 style.add(card,style.heading(employee,15),5);marks(card,event);style.add(layout,card,8);
             }
         }
-        if(!own&&!explicit)style.add(layout,style.action("Показать явки за эту дату",RED,WHITE,()->change(date)),10);
+        if(factPermit&&!explicit)style.add(layout,style.action("Показать явки за эту дату",RED,WHITE,()->change(date)),10);
         if(own)style.add(layout,style.text("Только опубликованные смены",12,SUB,500),12);
     }
     private void marks(LinearLayout card,JSONObject event)throws Exception{
-        style.add(card,style.text("Приход  "+clock(minute(event,"arrived_minute")),14,GREEN,700),8);
+        style.add(card,style.text("Приход "+clock(minute(event,"arrived_minute")),14,GREEN,700),8);
         String end=event.has("closed_minute")&&!event.isNull("closed_minute")?clock(minute(event,"closed_minute")):"—";
-        style.add(card,style.text("Уход  "+end,14,INK,600),5);
+        style.add(card,style.text("Уход "+end,14,INK,600),5);
         if(!"—".equals(end))style.add(card,style.text("Способ закрытия не подтверждён",11,SUB,500),4);
     }
     private static Integer count(JSONObject obj,String key)throws Exception{

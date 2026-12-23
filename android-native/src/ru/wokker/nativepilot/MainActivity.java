@@ -80,7 +80,7 @@ public final class MainActivity extends Activity {
     private TeamScheduleScreen teamScheduleScreen;
     private ManagerScheduleV7 managerScheduleV7;
     private ManagerScheduleV7.Selection managerScheduleResume;
-    private boolean managerScheduleV7Permit,managerScheduleOwn;
+    private boolean managerScheduleV7Permit,managerScheduleOwn,managerScheduleFacts;
     private boolean teamSchedulePermit;
     private boolean restoreTeamScheduleFocus;
     private boolean weekPermit;
@@ -421,6 +421,7 @@ public final class MainActivity extends Activity {
         }
         managerScheduleV7Permit=teamSchedulePermit&&Boolean.TRUE.equals(response.opt("team_schedule_v7"));
         managerScheduleOwn=managerScheduleV7Permit&&Boolean.TRUE.equals(response.opt("team_schedule_v7_single_restaurant"));
+        managerScheduleFacts=managerScheduleV7Permit&&!managerScheduleOwn&&Boolean.TRUE.equals(response.opt("team_schedule_v7_facts"));
         openingSession=false;busy=false;status="";
         checkReleaseHint();
         if(releasePush!=null)releasePush.refresh(token);
@@ -500,7 +501,7 @@ public final class MainActivity extends Activity {
         if(teamScheduleScreen!=null){teamScheduleScreen.clear();getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);}
         teamScheduleScreen=null;teamSchedulePermit=false;
         if(managerScheduleV7!=null){managerScheduleV7.clear();getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);}
-        managerScheduleV7=null;managerScheduleV7Permit=false;managerScheduleOwn=false;
+        managerScheduleV7=null;managerScheduleV7Permit=false;managerScheduleOwn=false;managerScheduleFacts=false;
         controlScreen=null;controlPermit=false;
         ordersScreen=null;ordersPermit=false;ownerOrders=false;
         if(medbooks!=null){medbooks.suspend();getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);}
@@ -1333,14 +1334,15 @@ public final class MainActivity extends Activity {
                 ||weekScreen!=null||ordersScreen!=null||medbooks!=null||teamScreen!=null||controlScreen!=null)return;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         vitrine.bind(null,false);homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
-        managerScheduleV7=new ManagerScheduleV7(this,this::leaveTeamSchedule,this::loadManagerDay,resume,managerScheduleOwn);
+        managerScheduleV7=new ManagerScheduleV7(this,this::leaveTeamSchedule,this::loadManagerDay,resume,managerScheduleOwn,managerScheduleFacts);
         managerScheduleV7.open();
     }
     private void loadManagerDay(String day,String restaurant,boolean planOnly,int request){
         ManagerScheduleV7 screen=managerScheduleV7;
         String checked=token;
         run(()->{
-            JSONObject input=new JSONObject().put("date",day).put("plan_only",planOnly);
+            JSONObject input=new JSONObject().put("date",day);
+            if(planOnly)input.put("plan_only",true);
             if(restaurant!=null)input.put("restaurant",restaurant);
             return read(NativeHttp.Route.TEAM_SCHEDULE_V7,checked,input);
         },response->{

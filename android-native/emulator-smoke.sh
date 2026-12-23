@@ -188,4 +188,12 @@ else
   "$adb" shell pm clear ru.wokker.nativepilot
   "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
   python3 "$source_dir/tests/emulator_fixture.py" dock "$adb"
+  "$adb" shell pm clear ru.wokker.nativepilot
+  "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
+  python3 "$source_dir/tests/emulator_fixture.py" schedule-v7-390 "$adb"
+  "$adb" shell wm size 320x720
+  "$adb" shell settings put system font_scale 1.5
+  "$adb" shell pm clear ru.wokker.nativepilot
+  "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
+  python3 "$source_dir/tests/emulator_fixture.py" schedule-v7-320 "$adb"
 fi

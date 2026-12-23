@@ -233,6 +233,26 @@ def register_mobile_content(app, frontend, can_open):
             return _json({"error": "invalid_request"}, 400)
         if type(body) is not dict:
             return _json({"error": "invalid_request"}, 400)
+        if "compare_attendance_source" in body:
+            from datetime import date
+            from routes.roster_source_probe import compare, enabled as probe_enabled
+
+            if not probe_enabled():
+                return _json({"error":"not_found"},404)
+            if (set(body)!={"compare_attendance_source","restaurant","work_date"}
+                    or body["compare_attendance_source"] is not True
+                    or type(body["restaurant"]) is not str or not 1<=len(body["restaurant"])<=200
+                    or any(ord(c)<32 or ord(c)==127 or 0xd800<=ord(c)<=0xdfff for c in body["restaurant"])
+                    or type(body["work_date"]) is not str or len(body["work_date"])!=10):
+                return _json({"error":"invalid_request"},400)
+            try:
+                day=date.fromisoformat(body["work_date"])
+            except ValueError:
+                return _json({"error":"invalid_request"},400)
+            if day.isoformat()!=body["work_date"] or not 0<=(schedule_roster._today()-day).days<=7:
+                return _json({"error":"invalid_request"},400)
+            status,result=await compare(user,key,body["restaurant"],day)
+            return _json(result,status)
         if "check_shift_mapping" in body:
             from datetime import date
             from psycopg2 import Error as DatabaseError

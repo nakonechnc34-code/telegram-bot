@@ -10,6 +10,8 @@ const iikoIdentityUI = (() => {
     let scopeSession = null;
     let samePointAllowed = false;
     let closeSamePoint = null;
+    let closeRuntimeRole = null;
+    let runtimeRoleAllowed = false;
 
     function el(tag, text = '', className = '') {
         const node = document.createElement(tag);
@@ -19,6 +21,7 @@ const iikoIdentityUI = (() => {
     }
 
     function close() {
+        closeRuntimeRole?.(); closeRuntimeRole = null;
         closeSamePoint?.(); closeSamePoint = null;
         activeSection?.querySelectorAll('input[type=file]').forEach(input => { input.value = ''; });
         activeSection = null;
@@ -29,6 +32,7 @@ const iikoIdentityUI = (() => {
         restaurants = [];
         scopeSession = null;
         samePointAllowed = false;
+        runtimeRoleAllowed = false;
         $('nav-iiko-identity-review')?.remove();
     }
 
@@ -126,14 +130,17 @@ const iikoIdentityUI = (() => {
         try {
             const result = await api(prefix + 'scope', {});
             if (getToken() !== session || !users.isConnected || $('nav-iiko-identity-review')) return;
-            if (!result || !(Object.keys(result).length === 1 || (Object.keys(result).length === 2 &&
-                    result.same_point_review === true && ME?.is_super_admin === true)) || !Array.isArray(result.restaurants) || result.restaurants.length > 200 ||
+            if (!result || Object.keys(result).some(k=>!["restaurants","same_point_review","runtime_role_check"].includes(k)) ||
+                (Object.hasOwn(result,"same_point_review") && result.same_point_review!==true) ||
+                (Object.hasOwn(result,"runtime_role_check") && result.runtime_role_check!==true) ||
+                !Array.isArray(result.restaurants) || result.restaurants.length > 200 ||
                 result.restaurants.some(row=>typeof row?.key !== 'string' || !row.key || row.key.length > 200 ||
                                              typeof row.name !== 'string' || !row.name || row.name.length > 200) ||
                 new Set(result.restaurants.map(row=>row.key)).size !== result.restaurants.length) return;
             restaurants = result.restaurants;
             scopeSession = session;
             samePointAllowed = result.same_point_review === true && ME?.is_super_admin === true;
+            runtimeRoleAllowed = result.runtime_role_check === true && ME?.is_super_admin === true;
             const button = el('button', 'Сверка с iiko', 'nav-item');
             button.id = 'nav-iiko-identity-review';
             button.dataset.page = 'iikoIdentityReview';
@@ -168,7 +175,53 @@ const iikoIdentityUI = (() => {
         invalid_mapping:'Сверка отклонена. Проверь привязки и дубли.',
     };
 
+    function runtimeRole(root, session) {
+        const panel = el('section', '', 'iiko-identity-review');
+        panel.append(el('h3','Проверка подключения к базе'),
+            el('p','Проверка только читает служебный статус подключения. Ничего не изменяется; это не разрешение на миграцию.'));
+        const button = el('button','Проверить подключение к базе','btn btn--ghost');
+        button.type = 'button';
+        const result = el('p','','form-hint');
+        result.id = 'iiko-runtime-role-status';
+        result.setAttribute('aria-live','polite');
+        panel.append(button,result); root.append(panel);
+        let stopped = false;
+        const live = () => !stopped && root === activeSection && root.isConnected &&
+            session === getToken() && PORTAL_ADMIN && ME?.is_super_admin === true && runtimeRoleAllowed;
+        const verdicts = {
+            restricted_candidate:'По ограниченному тесту подключение подходит для дальнейшей проверки.',
+            privileged_or_shared:'Подключение с повышенными или общими правами. Нужна проверка администратором базы.',
+            operator_review:'Недостаточно данных. Нужна проверка администратором базы.'
+        };
+        button.addEventListener('click',async()=>{
+            if (!live() || button.disabled) return;
+            button.disabled=true;
+            result.textContent='Проверяю подключение…';
+            try {
+                // Use the ordinary authenticated admin transport headers, and
+                // classify HTTP status without displaying raw errors or bodies.
+                const res=await fetch(prefix+'scope',{
+                    method:'POST',headers:{'Content-Type':'application/json',...adminHeaders()},
+                    credentials:'same-origin',cache:'no-store',redirect:'error',
+                    body:JSON.stringify({check:'backend_role'})
+                });
+                if (!live()) return;
+                if(res.status===401){ clearToken(); showLogin(); return; }
+                if(res.status===403){result.textContent='Проверка недоступна с текущими правами.';return;}
+                if(res.status===429){result.textContent='Лимит проверки занят. Повтори вручную позже.';return;}
+                if(!res.ok) throw Error();
+                const data=await res.json();
+                if(!live()) return;
+                if(!data || Object.keys(data).length!==1 || !Object.hasOwn(verdicts,data.verdict)) throw Error();
+                result.textContent=verdicts[data.verdict];
+            } catch { if(live()) result.textContent='Проверка недоступна. Заключение не получено.'; }
+            finally { if(live()) button.disabled=false; }
+        });
+        return ()=>{stopped=true;result.textContent='';button.disabled=true;};
+    }
+
     async function page() {
+        closeRuntimeRole?.(); closeRuntimeRole = null;
         closeSamePoint?.(); closeSamePoint = null;
         const host = $('page-content'), session = getToken();
         if (!PORTAL_ADMIN || scopeSession !== session || !$('nav-iiko-identity-review')) return;
@@ -177,6 +230,7 @@ const iikoIdentityUI = (() => {
         host.replaceChildren(root);
         root.append(el('h3', 'Сверка сотрудников'));
         root.append(el('p', 'Сопоставляем табельные номера в выбранном ресторане. Учётные записи не создаются, данные не меняются.'));
+        if (runtimeRoleAllowed && ME?.is_super_admin === true) closeRuntimeRole = runtimeRole(root, session);
         if (!restaurants.length) {
             root.append(el('p', 'Нет активных ресторанов для сверки.', 'empty'));
             return;

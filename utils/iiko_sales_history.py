@@ -7,12 +7,63 @@ from datetime import date, datetime, timedelta
 
 from utils.iiko_sales import SyncError, fetch_card_sales_range
 from utils.iiko_sales_worker import CARD_IDENTITY, CLOCK, RESTAURANT_ACTIVE, _store_snapshot
+from utils.iiko_sales_resync import active_pause_until
 
 _OCCUPIED = """
     SELECT sale_date FROM sales_records WHERE restaurant_key=$1 AND sale_date BETWEEN $2 AND $3
     UNION
     SELECT sale_date FROM sales_iiko_snapshots WHERE restaurant_key=$1 AND sale_date BETWEEN $2 AND $3
 """
+
+
+_INVENTORY = """
+    SELECT restaurant_key, sale_date, bool_or(has_records) AS has_records
+      FROM (
+        SELECT restaurant_key, sale_date, TRUE AS has_records FROM sales_records
+         WHERE restaurant_key=ANY($1::text[]) AND sale_date BETWEEN $2 AND $3
+         GROUP BY restaurant_key,sale_date
+        UNION ALL
+        SELECT restaurant_key, sale_date, FALSE FROM sales_iiko_snapshots
+         WHERE restaurant_key=ANY($1::text[]) AND sale_date BETWEEN $2 AND $3
+      ) occupied
+     GROUP BY restaurant_key,sale_date
+"""
+
+
+def _ranges(days):
+    """Return contiguous date intervals without treating absence as zero turnover."""
+    windows = []
+    for day in days:
+        if windows and day == windows[-1][1] + timedelta(days=1):
+            windows[-1][1] = day
+        else:
+            windows.append([day, day])
+    return [[first.isoformat(), last.isoformat()] for first, last in windows]
+
+
+async def history_inventory(pool, keys, start, end, *, clock=datetime):
+    """Read only the local Sales dates; no provider call or writes."""
+    if (type(start) is not date or type(end) is not date
+            or not 0 <= (end-start).days <= 366
+            or end >= clock.now(CLOCK).date() - timedelta(days=1)):
+        raise SyncError("Покрытие архива: от 1 до 367 дней, до позавчера включительно.")
+    keys = sorted(set(keys))
+    days = tuple(start + timedelta(days=i) for i in range((end-start).days + 1))
+    by_key = {key: {} for key in keys}
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(_INVENTORY, keys, start, end)
+    for row in rows:
+        by_key[row["restaurant_key"]][row["sale_date"]] = row["has_records"]
+    result = {}
+    for key, occupied in by_key.items():
+        protected = sorted(day for day, has_records in occupied.items() if not has_records)
+        missing = [day for day in days if day not in occupied]
+        result[key] = {"requested_days": len(days),
+                       "stored_days": len(occupied) - len(protected),
+                       "protected_snapshot_days": len(protected),
+                       "missing_days": len(missing),
+                       "missing_ranges": _ranges(missing)}
+    return result
 
 
 def history_days(start, end, today):
@@ -23,7 +74,7 @@ def history_days(start, end, today):
 
 
 async def history_batch(pool, card, start, end, *, save_records, recalc_summary, apply=False,
-                        fetch=fetch_card_sales_range, clock=datetime):
+                        fetch=None, clock=datetime):
     """Report one result per day; write only to still-empty, active restaurant dates."""
     days = history_days(start, end, clock.now(CLOCK).date())
     key = card.restaurant_key
@@ -35,9 +86,13 @@ async def history_batch(pool, card, start, end, *, save_records, recalc_summary,
         if not await conn.fetchval(RESTAURANT_ACTIVE, key) or not await conn.fetchval(CARD_IDENTITY, key, *card.identity):
             return {day: "inactive_or_changed" for day in days}
         existing = await occupied(conn)
-
-    if len(existing) == len(days):
-        return {day: "existing" for day in days}
+        if len(existing) == len(days):
+            return {day: "existing" for day in days}
+        if await active_pause_until(conn) is not None:
+            raise SyncError("История не загружается во время общей паузы iiko.")
+    if fetch is None:
+        def fetch(point, first, last):
+            return fetch_card_sales_range(point, first, last, stop_on_throttle=True)
     # Leave the connection and transaction before the external call.
     snapshots = await asyncio.wait_for(asyncio.to_thread(fetch, card, start, end), timeout=58)
     if set(snapshots) != set(days):
@@ -59,6 +114,7 @@ async def history_batch(pool, card, start, end, *, save_records, recalc_summary,
         for day in days:
             result[day] = ("existing" if day in existing else
                            await _store_snapshot(conn, key, day, snapshots[day], save_records))
-        if "imported" in result.values():
-            await recalc_summary(conn, key)
+        changed = sorted(day for day, state in result.items() if state == "imported")
+        if changed:
+            await recalc_summary(conn, key, sale_dates=changed)
         return result

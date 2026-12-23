@@ -171,6 +171,46 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert zero["empty"]["turnover"]["total"] == 0
             await conn.execute("DELETE FROM sales_records WHERE restaurant_key=\'empty\' AND sale_date=\'2026-11-20\'")
             await conn.execute("UPDATE restaurants SET force_status=\'open\' WHERE key=\'a\'")
+            # Whole past month and calendar year use saved history, not the live-import window.
+            historical = {"period": "custom", "date_from": "2026-11-01", "date_to": "2026-11-27"}
+            report = await call(sales.sales_dashboard, historical)
+            assert report["overview"]["total_sales"] == 2477
+            assert report["overview"]["history_coverage"] == {
+                "requested_days": 27, "selected_points": 2, "points_with_data": 1,
+                "stored_point_days": 2, "requested_point_days": 54,
+            }
+
+            year = {"period": "custom", "date_from": "2025-01-01", "date_to": "2025-12-31"}
+            async def mobile_year():
+                response = await sales.sales_dashboard_data(
+                    Request(), {**year, "mobile_summary": True}, portal_user=manager)
+                assert response.status == 200, response.text
+                return json.loads(response.text)
+            unknown = await mobile_year()
+            assert unknown["has_data"] is False and unknown["turnover"] is None
+            assert all(row["turnover"] is None for row in unknown["restaurants"])
+            await conn.execute("""
+                INSERT INTO sales_records (import_id,restaurant_key,sale_date,quantity,total_amount,payment_method)
+                VALUES (1,'a','2025-02-01',1,111,'Cash'), (1,'empty','2025-02-01',0,0,'Cash'),
+                       (1,'b','2025-02-01',1,444,'Secret'), (1,'office','2025-02-01',1,777,'Office');
+                INSERT INTO sales_iiko_snapshots (restaurant_key,sale_date,import_id,fingerprint)
+                VALUES ('a','2025-02-02',NULL,'deleted');
+            """)
+            old = await mobile_year()
+            assert old["has_data"] and old["turnover"] == 111
+            assert old["history_coverage"] == {
+                "requested_days": 365, "selected_points": 2, "points_with_data": 2,
+                "stored_point_days": 2, "requested_point_days": 730,
+            }
+            assert {row["key"]: row["turnover"] for row in old["restaurants"]} == {"a": 111, "empty": 0}
+            from datetime import date
+            from utils.iiko_sales_history import history_inventory
+            inventory = await history_inventory(Pool(), ["a", "empty"], date(2025,2,1), date(2025,2,3))
+            assert inventory["a"] == {"requested_days": 3, "stored_days": 1, "protected_snapshot_days": 1,
+                                      "missing_days": 1, "missing_ranges": [["2025-02-03", "2025-02-03"]]}
+            assert inventory["empty"]["stored_days"] == 1
+            await conn.execute("DELETE FROM sales_iiko_snapshots WHERE sale_date='2025-02-02'; "
+                               "DELETE FROM sales_records WHERE sale_date='2025-02-01'")
             data = await call(sales.sales_dashboard, {"period": "1d"})
             overview = data["overview"]
             assert overview["total_sales"] == 1000

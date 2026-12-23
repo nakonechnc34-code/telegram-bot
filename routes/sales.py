@@ -2249,6 +2249,9 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
         conditions.append("sr.restaurant_key = ANY($3)")
         params.append(scoped_keys)
     cutoff = now_moscow.hour if days == 1 and date_from == now_moscow.date() else None
+    # Count saved date/restaurant pairs for historical totals, not trading days.
+    # No extra database query or provider request on the current-day fast path.
+    historical_coverage = cutoff is None and channel == "all"
     cutoff_condition = _sales_completed_hour_condition(cutoff) if cutoff is not None else None
     if cutoff_condition is not None:
         conditions.append(cutoff_condition)
@@ -2391,14 +2394,25 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
             join_filter += " AND " + _sales_completed_hour_condition(cutoff)
         if channel_condition is not None:
             join_filter += " AND " + channel_condition
+        stored_dates_sql = "COUNT(DISTINCT sr.sale_date)" if historical_coverage else "0"
         by_rest = await conn.fetch(f"""
             SELECT r.name, r.key, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id,
                    CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name, SUM(sr.total_amount) total,
-                   SUM(sr.profit_amount) profit
+                   SUM(sr.profit_amount) profit, {stored_dates_sql} AS stored_days
             FROM restaurants r LEFT JOIN users u ON u.user_id = r.territory_manager_id LEFT JOIN sales_records sr
               ON sr.restaurant_key = r.key AND sr.sale_date >= $1 AND sr.sale_date < $2 {join_filter}
             {rest_filter}
             GROUP BY r.key, r.name, r.territory_manager_id, u.position, u.full_name ORDER BY total DESC NULLS LAST, r.name""", *params)
+
+        history_coverage = None
+        if historical_coverage:
+            history_coverage = {
+                "requested_days": days, "selected_points": len(by_rest),
+                "points_with_data": sum(r["stored_days"] > 0 for r in by_rest),
+                "stored_point_days": sum(r["stored_days"] for r in by_rest),
+                "requested_point_days": days * len(by_rest),
+            }
+            overview["history_coverage"] = history_coverage
 
         if portal_user is not None:
             mobile = {}
@@ -2550,9 +2564,12 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
             return web.json_response({
                 **mobile,
                 "date_from": date_from.isoformat(), "date_to": date_to.isoformat(),
-                "turnover": ts, "has_data": overview["has_data"] or confirmed_empty, "cutoff_hour": cutoff,
+                "turnover": ts if not historical_coverage or overview["has_data"] else None,
+                "has_data": overview["has_data"] or confirmed_empty, "cutoff_hour": cutoff,
+                **({"history_coverage": history_coverage} if history_coverage is not None else {}),
                 "restaurants": [{"key": row["key"], "name": row["name"],
-                                 "turnover": float(row["total"] or 0)} for row in by_rest],
+                                 "turnover": (float(row["total"]) if row["total"] is not None else
+                                              None if historical_coverage else 0)} for row in by_rest],
             })
 
         # Per-restaurant channel split uses the same authorized scope and date range.

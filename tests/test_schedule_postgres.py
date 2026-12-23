@@ -600,6 +600,7 @@ def test_mobile_week_clients_use_same_published_snapshot(database, monkeypatch, 
                 rows = [None, None, None, [], [], None, [[600,780],[900,1440]]]
                 assert await get(prefix, headers) == {
                     "today": sunday.isoformat(), "restaurant": "A",
+                    **({"position": title} if prefix != desktop_prefix else {}),
                     "days": [{"date": (MONDAY + timedelta(days=i)).isoformat(), "shifts": item}
                              for i, item in enumerate(rows)]}
                 assert (await get(prefix, headers, "next"))["days"][0]["shifts"] == [[600,1200]]

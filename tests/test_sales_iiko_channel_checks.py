@@ -167,6 +167,16 @@ def test_writer_ignores_unverified_counts_and_retains_only_safe_fallback():
         assert await store(rejected) == "imported"
         assert [row.get("check_count") for row in conn.rows] == [None, None]
         assert [row["iiko_hour_checks_contribution"] for row in conn.rows] == [3, 0]
+        # Neither payment row from an incomplete hour can carry a count.
+        partial = verified + [
+            row | {"opening_hour": 11, "iiko_hour_checks_contribution": count}
+            for row, count in zip(raw, (4, 0))
+        ]
+        partial[2]["iiko_verified_payment_checks"] = 4
+        assert await store(partial) == "imported"
+        assert [row.get("check_count") for row in conn.rows] == [2, 1, None, None]
+        assert sum(row["iiko_hour_checks_contribution"] for row in conn.rows) == 7
+        assert await store(partial) == "unchanged"
 
     asyncio.run(scenario())
 

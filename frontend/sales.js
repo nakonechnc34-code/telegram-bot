@@ -1668,6 +1668,12 @@
             const kpi=overviewKpi,channelKpis=overviewChannelKpis(data);
 
             const availableDates=DOM.dateFrom.value&&DOM.dateTo.value?formatDate(DOM.dateFrom.value)+(DOM.dateFrom.value===DOM.dateTo.value?'':' — '+formatDate(DOM.dateTo.value)):(trend.length?formatDate(trend[0].date)+' — '+formatDate(trend[trend.length-1].date):'Нет загруженных данных');
+            const coverage=o.history_coverage;
+            const coverageText=coverage && Number.isSafeInteger(coverage.stored_point_days) &&
+                Number.isSafeInteger(coverage.requested_point_days) && coverage.stored_point_days>=0 &&
+                coverage.requested_point_days>coverage.stored_point_days
+                ? 'Сохранено в WOKKER: '+coverage.stored_point_days+' из '+coverage.requested_point_days+
+                    ' пар «ресторан × день». Итог только по сохранённым данным.' : '';
             const widgets=executiveOverviewWidgets(data);
             const missingMetric=o.has_iiko_revenue?'Нет данных':'—';
             const live = o.live_today;
@@ -1685,7 +1691,7 @@
                 '<div class="executive-comparison-note v47-comparison"><strong>Текущий период: '+esc(availableDates)+'</strong><span>Сравнение: '+esc(prior.date_from?formatDate(prior.date_from)+(prior.date_to&&prior.date_to!==prior.date_from?' — '+formatDate(prior.date_to):''):'Нет данных о периоде сравнения')+'</span></div>'+
                 '<div class="sales-v2-kpis sales-v4-kpis sales-compact-kpis">'+
                   kpi('sales','₽',live?'Товарооборот сейчас':'Товарооборот',live?(live.turnover==null?'Нет данных':money(live.turnover)):(total==null?'—':money(total)),
-                      live?esc(liveTurnoverText(live)):'',live?'<div class="v47-turnover-comparison"><div><small>Прошлый период</small><b>'+(priorTotal==null?'Нет данных':money(priorTotal))+'</b></div></div>':turnoverComparison,live?live.turnover:total,'money',Boolean(live))+
+                      live?esc(liveTurnoverText(live)):esc(coverageText),live?'<div class="v47-turnover-comparison"><div><small>Прошлый период</small><b>'+(priorTotal==null?'Нет данных':money(priorTotal))+'</b></div></div>':turnoverComparison,live?live.turnover:total,'money',Boolean(live))+
                   Object.values(channelKpis).join('')+
                   kpi('checks','▣','Количество чеков',o.checks==null?missingMetric:formatNumber(o.checks),'',comparison(o.checks,prior.checks,formatNumber),o.checks,'number')+
                   kpi('average','▤','Средний чек',o.avg_check==null?missingMetric:money(o.avg_check),'',comparison(o.avg_check,prior.avg_check,money),o.avg_check)+
@@ -2305,8 +2311,11 @@
                             provider_error:'iiko не вернула разбивку по оплатам',time_budget:'iiko не успела вернуть разбивку',
                             invalid_rows:'В разбивке iiko есть неподходящие строки'};
                         const matched=r.channel_checks==='matched' && Number.isSafeInteger(r.verified_checks) && r.verified_checks>=0;
+                        const h=r.channel_hours_by_day?.[value.day];
+                        const partial=r.channel_checks==='partial'&&h&&Number.isSafeInteger(h.verified_hours)&&Number.isSafeInteger(h.observed_hours)&&Number.isSafeInteger(r.verified_checks);
                         result.textContent=(value.restaurant_name || iikoCard.selectedOptions[0]?.textContent || 'Ресторан')+
                             ' · '+formatDate(value.day)+'. '+(matched ? 'Сверка прошла: чеков '+formatNumber(r.verified_checks) :
+                                partial ? 'Частичная сверка: '+h.verified_hours+' из '+h.observed_hours+' часов, подтверждено '+formatNumber(r.verified_checks)+' чеков; с расхождением выручки '+h.payment_turnover_mismatch_hours+', числа чеков '+h.hourly_check_mismatch_hours :
                                 (reason[r.channel_checks] || 'Разбивка не подтверждена'))+'. Импорт не запускался.';
                         return;
                     }
@@ -2364,6 +2373,7 @@
                         const channelStatus=r.channel_checks_by_day?.[value.day];
                         const channelMeaning=new Map([
                             ['matched','суммы по оплатам и число чеков сошлись'],
+                            ['partial','часть часов подтверждена, остальные не сошлись'],
                             ['payment_turnover_mismatch','не совпали группы оплат или суммы выручки по ним'],
                             ['hourly_check_mismatch','число чеков по оплатам не сошлось с общим числом чеков по часам'],
                             ['no_verified_hourly_total','нет подтверждённого общего числа чеков по часам'],

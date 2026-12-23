@@ -26,7 +26,7 @@ const iikoSamePointReview = (() => {
         status.id = 'iiko-same-point-status';
         [load,verify,approve].forEach(b=>b.type='button');
         const actions = node('div','','iiko-identity-actions');
-        actions.append(load,verify,approve);
+        actions.append(load,verify);
         root.append(label,staff,actions,status); host.append(root);
         let epoch=0, busy=false, people=[], candidate=null, timer=null, closed=false;
         const live = (v,k) => !closed && isLive() && session===getToken() &&
@@ -39,7 +39,10 @@ const iikoSamePointReview = (() => {
             load.disabled=busy||!restaurant.value;
             staff.disabled=busy||!people.length;
             verify.disabled=busy||!people.includes(staff.value);
-            approve.hidden=!candidate;
+            // A disabled .btn may still have CSS display:inline-flex. Before evidence exists,
+            // keep the confirmation control out of the DOM/focus/accessibility tree entirely.
+            if(candidate && !approve.isConnected)actions.append(approve);
+            else if(!candidate && approve.isConnected)approve.remove();
             approve.disabled=busy||!candidate||candidate.expires<=Date.now();
         }
         function setPeople(rows) {

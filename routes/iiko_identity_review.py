@@ -115,6 +115,7 @@ def _read_scope(session_key):
         data={"restaurants":rows}
         if actor.get("is_super_admin") is True and actor.get("is_fired") is False:
             data["runtime_role_check"]=True
+            data["dedicated_link_check"]=True
         if actor.get("is_super_admin") is True and os.getenv("WOKKER_IIKO_ROSTER_LINK_REVIEW_ENABLED")=="1":
             from routes.iiko_same_point_review import admin_enabled
             if admin_enabled():
@@ -122,8 +123,9 @@ def _read_scope(session_key):
         return 200,data
 
 
-def _check_backend_role(session_key):
+def _check_backend_role(session_key, dedicated=False):
     from utils import iiko_runtime_preflight as probe
+    from utils import iiko_review_connection as isolated
 
     # A new short READ ONLY transaction cannot lock actor rows; two READ
     # COMMITTED checks observe a revoke/session deletion during the catalog read.
@@ -140,7 +142,7 @@ def _check_backend_role(session_key):
         if not probe.acquire():
             return 429, None
         try:
-            verdict = probe.inspect(cur)
+            verdict = isolated.preflight(cur) if dedicated else probe.inspect(cur)
             final = _admin_actor(cur, session_key, lock=False)
             status = _status(final)
             if status != 200:
@@ -149,12 +151,14 @@ def _check_backend_role(session_key):
                     or final.get("user_id") != start.get("user_id")
                     or os.getenv(_FLAGS) != "1"):
                 return 403, None
-            if type(verdict) is not str or verdict not in ("restricted_candidate","privileged_or_shared","operator_review"):
+            allowed = (("not_configured","dedicated_candidate","dedicated_ready","operator_review") if dedicated
+                       else ("restricted_candidate","privileged_or_shared","operator_review"))
+            if type(verdict) is not str or verdict not in allowed:
                 return 503, None
             return 200, {"verdict":verdict}
         except probe.PreflightBusy:
             return 429, None
-        except probe.PreflightUnavailable:
+        except (probe.PreflightUnavailable,isolated.DedicatedUnavailable):
             return 503, None
         finally:
             probe.release()
@@ -199,7 +203,7 @@ async def _review(request, *, preview=False, scope=False):
     try:
         body = json.loads((await request.read()).decode("utf-8"), object_pairs_hook=_unique_pairs)
         if scope:
-            if type(body) is not dict or (body and body != {"check":"backend_role"}):
+            if type(body) is not dict or (body and body not in ({"check":"backend_role"},{"check":"dedicated_link_store"})):
                 raise ValueError("Unexpected scope shape")
         elif preview:
             selected, locations, employees = _preview(body)
@@ -211,7 +215,10 @@ async def _review(request, *, preview=False, scope=False):
         return _response({"error":"invalid_request"},400)
     try:
         if scope:
-            status, rows = await _run(_check_backend_role if body else _read_scope, key)
+            if body:
+                status, rows = await _run(_check_backend_role, key, body["check"] == "dedicated_link_store")
+            else:
+                status, rows = await _run(_read_scope, key)
         else:
             status, rows = await _run(_export_rows, key, selected)
     except DatabaseError:

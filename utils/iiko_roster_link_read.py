@@ -8,7 +8,7 @@ from routes import schedule_roster as roster
 from routes.mobile_week import _norm
 from utils.iiko_roster_network import NetworkPoint
 from utils.iiko_roster_link_review import (
-    Base, FLAG, MSK, TABLE, ReviewRejected, canonical_uuid, code_fingerprint,
+    Base, FLAG, MSK, ReviewRejected, canonical_uuid, code_fingerprint,
     digest, need,
 )
 
@@ -82,18 +82,28 @@ def apply_rows(point, base, secret, now, rows):
     return EffectivePoint(result,"extended" if additions else "base",rev)
 
 
-_ROWS=f"""WITH scoped AS MATERIALIZED (
-  SELECT a.approval_id::text,a.base_digest,a.point_key,a.organization_id::text,
-         a.staff_id,a.remote_id::text,a.code_digest,a.source_checked_at,a.approved_at,
-         a.effective_from,a.expires_on,u.restaurant_key AS home,
+# The private table is never accessed on the ordinary main cursor. Only
+# selected, server-derived immutable evidence may cross this DB boundary.
+# Genuine actor/session + restaurant are already locked on the main transaction;
+# dedicated role is separately bound to this database by connection preflight.
+_EVIDENCE_KEYS = ("approval_id","base_digest","point_key","organization_id","staff_id",
+                  "remote_id","code_digest","source_checked_at","approved_at",
+                  "effective_from","expires_on")
+_PRIVATE_READ = """SELECT approval_id::text,base_digest,point_key,organization_id::text,
+    staff_id,remote_id::text,code_digest,source_checked_at,approved_at,effective_from,expires_on
+    FROM wokker_review_private.roster_link_review
+    WHERE base_digest=%s AND point_key=%s
+    ORDER BY staff_id LIMIT 101"""
+_MAIN_ELIGIBILITY = """WITH selected AS MATERIALIZED (
+  SELECT unnest(%s::bigint[]) AS staff_id
+), scoped AS MATERIALIZED (
+  SELECT s.staff_id,u.restaurant_key AS home,
          (u.full_name IS NOT NULL AND u.full_name<>'') AS has_name,
          (u.user_id IS NOT NULL AND NOT coalesce(u.is_fired,false)) AS active,
          (u.user_id IS NOT NULL AND NOT coalesce(u.office_employee,false)) AS not_office,
-         NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=a.staff_id) AS not_guest,
+         NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=s.staff_id) AS not_guest,
          u.position,btrim(u.personnel_number) AS code
-    FROM {TABLE} a LEFT JOIN users u ON u.user_id=a.staff_id
-   WHERE a.base_digest=%s AND a.point_key=%s
-   ORDER BY a.staff_id LIMIT 101
+    FROM selected s LEFT JOIN users u ON u.user_id=s.staff_id
 ), codes AS MATERIALIZED (
   SELECT DISTINCT code FROM scoped WHERE code IS NOT NULL AND code<>''
 ), unique_counts AS MATERIALIZED (
@@ -104,19 +114,52 @@ _ROWS=f"""WITH scoped AS MATERIALIZED (
 )
 SELECT s.*, (c.n=1) AS unique_code
 FROM scoped s LEFT JOIN unique_counts c ON s.code=c.code
-ORDER BY s.staff_id
-"""
+ORDER BY s.staff_id"""
+_ELIGIBILITY_KEYS=("staff_id","home","has_name","active","not_office","not_guest","position","code","unique_code")
+
+
+def _private_rows(primary_cur, *, point, rev):
+    from utils import iiko_review_connection as dedicated
+
+    with dedicated.transaction(read_only=True,serializable=False,primary_cur=primary_cur) as cur:
+        cur.execute(_PRIVATE_READ,(rev,point.restaurant_key))
+        rows=cur.fetchall()
+        need(type(rows) is list and len(rows)<=MAX)
+        for row in rows:
+            need(set(row)==set(_EVIDENCE_KEYS))
+        return [dict(row) for row in rows]
+
+
+def _selected_rows(cur, *, point, rev):
+    # The dedicated transaction is short and closed before the main cursor
+    # verifies current authoritative cards. The approval records are immutable;
+    # reject future/inconsistent evidence in apply_rows and re-resolve before
+    # and after any provider I/O in the existing callers.
+    private=_private_rows(cur,point=point,rev=rev)
+    ids=[r["staff_id"] for r in private]
+    need(all(type(v) is int and 0<v<2**63 for v in ids) and len(ids)==len(set(ids)))
+    if not ids:
+        return []
+    cur.execute(_MAIN_ELIGIBILITY,(ids,))
+    facts=cur.fetchall()
+    need(type(facts) is list and len(facts)==len(ids))
+    need(all(set(row)==set(_ELIGIBILITY_KEYS) for row in facts))
+    by_id={row["staff_id"]:dict(row) for row in facts}
+    need(set(by_id)==set(ids))
+    return [{**row,**by_id[row["staff_id"]]} for row in private]
 
 
 def effective_point(cur, *, actor_uid, session_key, point, current_base, secret, now=None):
     """Private manual caller owns short REPEATABLE READ / SERIALIZABLE txn, RealDictCursor.
     Auth helpers lock session/user/restaurant; this read does not write or
-    contact the provider. No SQL if OFF. Database error propagates; rollback and
-    return unavailable(point) at transaction boundary, never verified empty.
+    contact the provider. No SQL if OFF. Dedicated failures or optional main
+    eligibility read failures become unavailable, never verified empty.
     PermissionError is forbidden, never serve unauthorized base.
     """
     if not enabled():
         return EffectivePoint(point,"off")
+    from utils.iiko_review_connection import DedicatedUnavailable
+    from psycopg2 import Error as DatabaseError
     now=now or datetime.now(timezone.utc)
     cur.execute("SHOW transaction_isolation")
     need(cur.fetchone()["transaction_isolation"] in ("repeatable read","serializable"))
@@ -126,11 +169,18 @@ def effective_point(cur, *, actor_uid, session_key, point, current_base, secret,
     try:
         base=current_base()
         rev=base.fingerprint(secret)
-        cur.execute(_ROWS,(rev,point.restaurant_key))
-        result=apply_rows(point,base,secret,now,cur.fetchall())
+        cur.execute("SAVEPOINT wokker_reviewed_point")
+        try:
+            selected=_selected_rows(cur,point=point,rev=rev)
+        except (DatabaseError,DedicatedUnavailable,ReviewRejected,TypeError,KeyError,AttributeError,ValueError,OverflowError):
+            cur.execute("ROLLBACK TO SAVEPOINT wokker_reviewed_point")
+            cur.execute("RELEASE SAVEPOINT wokker_reviewed_point")
+            return unavailable(point)
+        cur.execute("RELEASE SAVEPOINT wokker_reviewed_point")
+        result=apply_rows(point,base,secret,now,selected)
         need(enabled() and current_base().fingerprint(secret)==rev)
         return result
-    except (ReviewRejected,TypeError,KeyError,AttributeError,ValueError,OverflowError):
+    except (DedicatedUnavailable,DatabaseError,ReviewRejected,TypeError,KeyError,AttributeError,ValueError,OverflowError):
         return unavailable(point)
 
 
@@ -154,6 +204,7 @@ def resolve_selected(cur, *, account, actor, session_key, point, now):
         or actor.get("is_fired")):
         return EffectivePoint(point,"off")
     from routes.portal_session import _portal_secret
+    from utils.iiko_review_connection import DedicatedUnavailable
     from psycopg2 import Error as DatabaseError
     from utils import iiko_link_base as authority
     secret=_portal_secret()
@@ -178,9 +229,8 @@ def resolve_selected(cur, *, account, actor, session_key, point, now):
         # is missing/unreadable. Never substitute a base snapshot for unknown.
         cur.execute("SAVEPOINT wokker_reviewed_point")
         try:
-            cur.execute(_ROWS,(rev,point.restaurant_key))
-            rows=cur.fetchall()
-        except DatabaseError:
+            rows=_selected_rows(cur,point=point,rev=rev)
+        except (DatabaseError,DedicatedUnavailable,ReviewRejected,TypeError,KeyError,AttributeError,ValueError,OverflowError):
             cur.execute("ROLLBACK TO SAVEPOINT wokker_reviewed_point")
             cur.execute("RELEASE SAVEPOINT wokker_reviewed_point")
             return unavailable(point)

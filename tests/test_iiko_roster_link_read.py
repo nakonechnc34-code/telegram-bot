@@ -47,25 +47,61 @@ def test_off(monkeypatch):
 
 def test_resolve_selected_without_reauth(monkeypatch):
     from routes import portal_session
-    from utils import iiko_link_base as authority
+    from utils import iiko_link_base as authority, iiko_review_connection as dedicated
+    from contextlib import contextmanager
     from types import SimpleNamespace
     class Cursor:
         def __init__(self):self.calls=[];self.rows=[]
         def execute(self,query,args=()):
-            self.calls.append(query)
+            self.calls.append((query,args))
             if query.startswith("SHOW"):self.rows=[{"transaction_isolation":"repeatable read"}]
-            else:self.rows=[row]
+            elif query==r._MAIN_ELIGIBILITY:self.rows=[{k:row[k] for k in r._ELIGIBILITY_KEYS}]
         def fetchone(self):return self.rows.pop(0)
         def fetchall(self):return self.rows
+
+    low_calls=[]
+    private_rows=[{k:row[k] for k in r._EVIDENCE_KEYS}]
+    class PrivateCursor:
+        def execute(self,query,args):
+            low_calls.append((query,args))
+            assert query==r._PRIVATE_READ
+        def fetchall(self):
+            return list(private_rows)
+
+    @contextmanager
+    def transaction(*,read_only,serializable,primary_cur):
+        assert read_only is True and serializable is False and isinstance(primary_cur,Cursor)
+        yield PrivateCursor()
+
     monkeypatch.setattr(r,"enabled",lambda:True)
     monkeypatch.setattr(r.roster,"candidate",lambda a:True)
     monkeypatch.setattr(portal_session,"_portal_secret",lambda:secret)
     monkeypatch.setattr(authority,"current",lambda key,t:SimpleNamespace(point=point,base=base))
+    monkeypatch.setattr(dedicated,"transaction",transaction)
     actor={"user_id":1,"is_super_admin":True,"is_fired":False}
     cursor=Cursor()
     result=r.resolve_selected(cursor,account=actor,actor=actor,session_key="sess",point=point,now=now)
-    assert result.status=="extended" and sum("wokker_review_private.roster_link_review" in q for q in cursor.calls)==1
+    assert result.status=="extended"
+    assert low_calls==[(r._PRIVATE_READ,(base.fingerprint(secret),"a"))]
+    assert [args for q,args in cursor.calls if q==r._MAIN_ELIGIBILITY]==[([7],)]
+    assert not any("wokker_review" in q and not q.startswith(("SAVEPOINT","RELEASE","ROLLBACK")) for q,_ in cursor.calls)
     for other in ({"user_id":2,"is_super_admin":True},{"user_id":1,"is_super_admin":False}):
         cursor=Cursor()
         assert r.resolve_selected(cursor,account=other,actor=actor,session_key="sess",point=point,now=now).status=="off"
         assert cursor.calls==[]
+        assert len(low_calls)==1
+
+    # Missing/malformed dedicated response is never a measured empty base.
+    private_rows[:]=[{**private_rows[0],"extraneous":"not permitted"}]
+    assert r.resolve_selected(Cursor(),account=actor,actor=actor,session_key="sess",point=point,now=now).status=="unavailable"
+    private_rows[:]=[]
+    cursor=Cursor()
+    assert r.resolve_selected(cursor,account=actor,actor=actor,session_key="sess",point=point,now=now).status=="base"
+    assert not any(q==r._MAIN_ELIGIBILITY for q,_ in cursor.calls)
+
+    @contextmanager
+    def unavailable(**kwargs):
+        raise dedicated.DedicatedUnavailable("unavailable")
+        yield
+    monkeypatch.setattr(dedicated,"transaction",unavailable)
+    assert r.resolve_selected(Cursor(),account=actor,actor=actor,session_key="sess",point=point,now=now).status=="unavailable"

@@ -12,6 +12,7 @@ const iikoIdentityUI = (() => {
     let closeSamePoint = null;
     let closeRuntimeRole = null;
     let runtimeRoleAllowed = false;
+    let dedicatedLinkCheck = false;
 
     function el(tag, text = '', className = '') {
         const node = document.createElement(tag);
@@ -33,6 +34,7 @@ const iikoIdentityUI = (() => {
         scopeSession = null;
         samePointAllowed = false;
         runtimeRoleAllowed = false;
+        dedicatedLinkCheck = false;
         $('nav-iiko-identity-review')?.remove();
     }
 
@@ -130,9 +132,10 @@ const iikoIdentityUI = (() => {
         try {
             const result = await api(prefix + 'scope', {});
             if (getToken() !== session || !users.isConnected || $('nav-iiko-identity-review')) return;
-            if (!result || Object.keys(result).some(k=>!["restaurants","same_point_review","runtime_role_check"].includes(k)) ||
+            if (!result || Object.keys(result).some(k=>!["restaurants","same_point_review","runtime_role_check","dedicated_link_check"].includes(k)) ||
                 (Object.hasOwn(result,"same_point_review") && result.same_point_review!==true) ||
                 (Object.hasOwn(result,"runtime_role_check") && result.runtime_role_check!==true) ||
+                (Object.hasOwn(result,"dedicated_link_check") && result.dedicated_link_check!==true) ||
                 !Array.isArray(result.restaurants) || result.restaurants.length > 200 ||
                 result.restaurants.some(row=>typeof row?.key !== 'string' || !row.key || row.key.length > 200 ||
                                              typeof row.name !== 'string' || !row.name || row.name.length > 200) ||
@@ -141,6 +144,7 @@ const iikoIdentityUI = (() => {
             scopeSession = session;
             samePointAllowed = result.same_point_review === true && ME?.is_super_admin === true;
             runtimeRoleAllowed = result.runtime_role_check === true && ME?.is_super_admin === true;
+            dedicatedLinkCheck = result.dedicated_link_check === true && runtimeRoleAllowed;
             const button = el('button', 'Сверка с iiko', 'nav-item');
             button.id = 'nav-iiko-identity-review';
             button.dataset.page = 'iikoIdentityReview';
@@ -175,20 +179,25 @@ const iikoIdentityUI = (() => {
         invalid_mapping:'Сверка отклонена. Проверь привязки и дубли.',
     };
 
-    function runtimeRole(root, session) {
+    function runtimeRole(root, session, dedicated = false) {
         const panel = el('section', '', 'iiko-identity-review');
-        panel.append(el('h3','Проверка подключения к базе'),
+        panel.append(el('h3',dedicated ? 'Отдельное подключение для привязок' : 'Проверка подключения к базе'),
             el('p','Проверка только читает служебный статус подключения. Ничего не изменяется; это не разрешение на миграцию.'));
-        const button = el('button','Проверить подключение к базе','btn btn--ghost');
+        const button = el('button',dedicated ? 'Проверить отдельное подключение' : 'Проверить подключение к базе','btn btn--ghost');
         button.type = 'button';
         const result = el('p','','form-hint');
-        result.id = 'iiko-runtime-role-status';
+        result.id = dedicated ? 'iiko-dedicated-link-status' : 'iiko-runtime-role-status';
         result.setAttribute('aria-live','polite');
         panel.append(button,result); root.append(panel);
         let stopped = false;
         const live = () => !stopped && root === activeSection && root.isConnected &&
-            session === getToken() && PORTAL_ADMIN && ME?.is_super_admin === true && runtimeRoleAllowed;
-        const verdicts = {
+            session === getToken() && PORTAL_ADMIN && ME?.is_super_admin === true && runtimeRoleAllowed && (!dedicated || dedicatedLinkCheck);
+        const verdicts = dedicated ? {
+            not_configured:'Отдельное подключение не настроено. Основное подключение для привязок не используется.',
+            dedicated_candidate:'Ограниченная роль подключилась к той же базе. Прежде чем включать привязки, оператор должен подготовить и проверить хранилище.',
+            dedicated_ready:'Отдельное подключение и права хранилища проверены. Привязки автоматически не включены.',
+            operator_review:'Отдельное подключение не прошло проверку. Не включай привязки; нужна проверка оператором базы.'
+        } : {
             restricted_candidate:'По ограниченному тесту подключение подходит для дальнейшей проверки.',
             privileged_or_shared:'Подключение с повышенными или общими правами. Нужна проверка администратором базы.',
             operator_review:'Недостаточно данных. Нужна проверка администратором базы.'
@@ -203,7 +212,7 @@ const iikoIdentityUI = (() => {
                 const res=await fetch(prefix+'scope',{
                     method:'POST',headers:{'Content-Type':'application/json',...adminHeaders()},
                     credentials:'same-origin',cache:'no-store',redirect:'error',
-                    body:JSON.stringify({check:'backend_role'})
+                    body:JSON.stringify({check:dedicated ? 'dedicated_link_store' : 'backend_role'})
                 });
                 if (!live()) return;
                 if(res.status===401){ clearToken(); showLogin(); return; }
@@ -230,7 +239,11 @@ const iikoIdentityUI = (() => {
         host.replaceChildren(root);
         root.append(el('h3', 'Сверка сотрудников'));
         root.append(el('p', 'Сопоставляем табельные номера в выбранном ресторане. Учётные записи не создаются, данные не меняются.'));
-        if (runtimeRoleAllowed && ME?.is_super_admin === true) closeRuntimeRole = runtimeRole(root, session);
+        if (runtimeRoleAllowed && ME?.is_super_admin === true) {
+            const closePrimary = runtimeRole(root,session);
+            const closeDedicated = dedicatedLinkCheck ? runtimeRole(root,session,true) : null;
+            closeRuntimeRole = () => { closePrimary(); closeDedicated?.(); };
+        }
         if (!restaurants.length) {
             root.append(el('p', 'Нет активных ресторанов для сверки.', 'empty'));
             return;

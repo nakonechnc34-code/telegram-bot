@@ -97,6 +97,37 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
                 # session + genuine superadmin, and reveals only one fixed verdict.
                 from utils import iiko_runtime_preflight as runtime_probe
                 role_body={"check":"backend_role"}
+                linked_body={"check":"dedicated_link_store"}
+                from utils import iiko_review_connection as isolated
+                with monkeypatch.context() as fresh:
+                    for key in (isolated.URL_KEY,isolated.MODE_KEY,isolated.CA_KEY,isolated.ROLE_KEY):
+                        fresh.delenv(key,raising=False)
+                    fresh.setattr(runtime_probe,"_running",False)
+                    fresh.setattr(runtime_probe,"_not_before",0.0)
+                    assert (await post(2,"scope",{},200))["dedicated_link_check"] is True
+                    assert "dedicated_link_check" not in await post(1,"scope",{},200)
+                    await post(None,"scope",linked_body,401)
+                    await post(2,"scope",linked_body,403,raw_cookie=mobile)
+                    await post(2,"scope",linked_body,403,headers={**h,"Origin":"https://other.invalid"})
+                    for who in (1,3,4,5,7,8):
+                        await post(who,"scope",linked_body,401 if who==8 else 403)
+                    await post(2,"scope",{**linked_body,"role":"operator"},400)
+                    # No fallback even though the ordinary elevated test DB is up.
+                    assert await post(2,"scope",linked_body,200)=={"verdict":"not_configured"}
+                    assert await post(2,"scope",linked_body,429)=={"error":"busy"}
+                with monkeypatch.context() as checked:
+                    checked.setattr(runtime_probe,"acquire",lambda:True)
+                    checked.setattr(runtime_probe,"release",lambda:None)
+                    for value in ("dedicated_candidate","dedicated_ready","operator_review","private_value"):
+                        def test_verdict(cur):
+                            cur.execute("SHOW transaction_read_only")
+                            assert cur.fetchone()["transaction_read_only"]=="on"
+                            return value
+                        checked.setattr(isolated,"preflight",test_verdict)
+                        if value=="private_value":
+                            assert await post(2,"scope",linked_body,503)=={"error":"unavailable"}
+                        else:
+                            assert await post(2,"scope",linked_body,200)=={"verdict":value}
                 # Real HTTP entry, real service role from the app's get_conn(), and
                 # the checked-in catalog SQL. The disposable CI DB has an elevated
                 # service login; return exactly one coarse denial, never its name.
@@ -212,6 +243,58 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
                         c.execute("ALTER TABLE users ADD COLUMN full_name text DEFAULT 'Сотрудник теста'")
                         c.execute("ALTER TABLE restaurants ADD COLUMN territory_manager_id bigint")
                         c.execute(Path("tests/fixtures/iiko_roster_link_review.sql").read_text())
+                        c.execute("ALTER TABLE wokker_review_private.roster_link_review FORCE ROW LEVEL SECURITY")
+                        c.execute("CREATE ROLE review_runtime_ci LOGIN; CREATE ROLE review_verifier_ci NOLOGIN")
+                        c.execute("GRANT USAGE ON SCHEMA wokker_review_private TO review_runtime_ci")
+                        c.execute("GRANT SELECT, INSERT ON wokker_review_private.roster_link_review TO review_runtime_ci")
+                        c.execute("CREATE POLICY ci_review_read ON wokker_review_private.roster_link_review FOR SELECT TO review_runtime_ci USING(true)")
+                        c.execute("CREATE POLICY ci_review_insert ON wokker_review_private.roster_link_review FOR INSERT TO review_runtime_ci WITH CHECK(true)")
+                        migration=Path("ops/iiko_home_links/dedicated_guards.sql").read_text()
+                        c.execute(migration.replace("REPLACE_WITH_VERIFIED_RUNTIME_ROLE","review_runtime_ci").replace(
+                            "REPLACE_WITH_APPROVED_NOLOGIN_VERIFIER","review_verifier_ci"))
+                    from contextlib import contextmanager
+                    from psycopg2.extras import RealDictCursor
+                    from utils import iiko_review_connection as restricted
+                    @contextmanager
+                    def isolated_review_tx(*,read_only,serializable,primary_cur):
+                        assert primary_cur is not None
+                        other=psycopg2.connect(dsn)
+                        try:
+                            # Fixture admin may set synthetic session authorization;
+                            # production guard accepts only exact LOGIN, not SET ROLE.
+                            other.autocommit=True
+                            with other.cursor() as setup:
+                                setup.execute("SET SESSION AUTHORIZATION review_runtime_ci")
+                            other.autocommit=False
+                            with other,other.cursor(cursor_factory=RealDictCursor) as c:
+                                c.execute("SET TRANSACTION ISOLATION LEVEL "+("SERIALIZABLE" if serializable else "READ COMMITTED")+
+                                          (", READ ONLY" if read_only else ", READ WRITE"))
+                                c.execute("SET LOCAL lock_timeout='800ms'")
+                                c.execute("SET LOCAL statement_timeout='2s'")
+                                yield c
+                        finally:
+                            other.close()
+                    m.setattr(restricted,"transaction",isolated_review_tx)
+                    # Verify direct runtime disallows raw public card/session and guard
+                    # only accepts actual actor/session/point/card in restricted SERIALIZABLE.
+                    with conn,conn.cursor() as c:
+                        c.execute("""SELECT has_any_column_privilege('review_runtime_ci','public.users','SELECT,INSERT,UPDATE'),
+                          has_any_column_privilege('review_runtime_ci','public.web_sessions','SELECT,INSERT,UPDATE'),
+                          has_function_privilege('review_runtime_ci','wokker_review_acl.guard_approval(bigint,text,text,bigint)','EXECUTE')""")
+                        assert c.fetchone()==(False,False,True)
+                    with conn,conn.cursor() as primary:
+                        with isolated_review_tx(read_only=False,serializable=True,primary_cur=primary) as c:
+                            badtoken=portal_session._session_db_key(cookies[1],secret)
+                            c.execute("SELECT * FROM wokker_review_acl.guard_approval(%s,%s,%s,%s)",(1,badtoken,"alpha",5))
+                            assert c.fetchall()==[]
+                            c.execute("SELECT * FROM wokker_review_acl.guard_approval(%s,%s,%s,%s)",(2,badtoken,"alpha",5))
+                            assert c.fetchall()==[]
+                            token=portal_session._session_db_key(cookies[2],secret)
+                            c.execute("SELECT * FROM wokker_review_acl.guard_approval(%s,%s,%s,%s)",(2,token,"beta",5))
+                            assert c.fetchone()=={"eligible":False,"exact_code":None}
+                            c.execute("SELECT * FROM wokker_review_acl.guard_approval(%s,%s,%s,%s)",(2,token,"alpha",5))
+                            assert c.fetchone()=={"eligible":True,"exact_code":"007"}
+
                     q={"restaurant":"alpha","wokker_user_id":"5"}
                     path="same-point/"
                     await post(2,path+"staff",{"restaurant":"alpha"},404)
@@ -226,7 +309,9 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
                     base={"version":1,"source":"iiko_cloud_attendance","valid_from":today.isoformat(),
                           "valid_until":(today+timedelta(days=3)).isoformat(),"restaurants":[
                           {"restaurant_key":"alpha","organization_id":uid(1),"attendance_type_ids":[uid(2)],
-                           "employees":[{"wokker_user_id":11,"iiko_employee_id":uid(11)}]}]}
+                           "employees":[{"wokker_user_id":11,"iiko_employee_id":uid(11)}]},
+                          {"restaurant_key":"beta","organization_id":uid(20),"attendance_type_ids":[uid(21)],
+                           "employees":[{"wokker_user_id":12,"iiko_employee_id":uid(22)}]}]}
                     m.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP",json.dumps(base))
                     calls=[]
                     async def verify(point,number,*,recheck):
@@ -242,6 +327,15 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
                     assert (await post(2,path+"staff",{"restaurant":"alpha"},200))=={
                         "items":[{"display_name":"Сотрудник теста","wokker_user_id":"5"}]}
                     assert not calls
+                    with m.context() as missing:
+                        @contextmanager
+                        def unavailable(**kwargs):
+                            raise restricted.DedicatedUnavailable()
+                            yield
+                        missing.setattr(restricted,"transaction",unavailable)
+                        assert await post(2,path+"staff",{"restaurant":"alpha"},200)=={"status":"unavailable"}
+                        assert await post(2,path+"verify",q,200)=={"status":"unavailable"}
+                        assert not calls
                     out=await post(2,path+"verify",q,200)
                     assert set(out)=={"status","expires_at","review_handle"} and out["status"]=="verified"
                     assert len(calls)==1
@@ -262,6 +356,34 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
                     assert all(r["status"] in ("approved","conflict","recheck","unavailable") for r in answers)
                     assert (await post(2,path+"approve",approval,200))=={"status":"recheck"}
                     assert (await post(2,path+"staff",{"restaurant":"alpha"},200))=={"status":"no_eligible"}
+                    # Separate public/private reads preserve original global
+                    # exclusion-before-LIMIT semantics, even after a transfer.
+                    attempted=len(calls)
+                    with conn,conn.cursor() as c:
+                        c.execute("""INSERT INTO users(user_id,position,restaurant_key,personnel_number,full_name)
+                          SELECT i,'Повар','alpha','card-'||i,'Synthetic '||i
+                          FROM generate_series(1001,1100) AS i""")
+                    try:
+                        result=await post(2,path+"staff",{"restaurant":"alpha"},200)
+                        assert len(result["items"])==100
+                        assert {row["wokker_user_id"] for row in result["items"]}=={str(i) for i in range(1001,1101)}
+                        with conn,conn.cursor() as c:
+                            c.execute("""INSERT INTO users(user_id,position,restaurant_key,personnel_number,full_name)
+                                         VALUES(1101,'Повар','alpha','card-1101','Overflow')""")
+                        assert await post(2,path+"staff",{"restaurant":"alpha"},200)=={"status":"conflict"}
+                    finally:
+                        with conn,conn.cursor() as c:
+                            c.execute("DELETE FROM users WHERE user_id BETWEEN 1001 AND 1101")
+                    with conn,conn.cursor() as c:
+                        c.execute("UPDATE users SET restaurant_key='beta' WHERE user_id=5")
+                    try:
+                        result=await post(2,path+"staff",{"restaurant":"beta"},200)
+                        assert {row["wokker_user_id"] for row in result["items"]}=={"6"}
+                        assert await post(2,path+"verify",{"restaurant":"beta","wokker_user_id":"5"},200)=={"status":"conflict"}
+                        assert len(calls)==attempted  # do not contact iiko for existing approved ID
+                    finally:
+                        with conn,conn.cursor() as c:
+                            c.execute("UPDATE users SET restaurant_key='alpha' WHERE user_id=5")
                     with conn,conn.cursor() as c:
                         c.execute("SELECT staff_id,remote_id::text,effective_from FROM wokker_review_private.roster_link_review")
                         assert c.fetchall()==[(5,uid(3),today)]
@@ -277,4 +399,14 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
             assert cur.fetchone()[0]==10
     finally:
         db.close_pool()
-        conn.close()
+        try:
+            with conn,conn.cursor() as c:
+                c.execute("DROP SCHEMA IF EXISTS wokker_review_acl CASCADE")
+                for name in ("review_runtime_ci","review_verifier_ci"):
+                    c.execute("SELECT 1 FROM pg_roles WHERE rolname=%s",(name,))
+                    if c.fetchone():
+                        from psycopg2 import sql
+                        c.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(name)))
+                        c.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(name)))
+        finally:
+            conn.close()

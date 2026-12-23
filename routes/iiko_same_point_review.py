@@ -15,10 +15,17 @@ from routes.portal_session import (_portal_secret, _request_db_key, is_mobile_po
                                    is_portal_same_origin)
 from utils import iiko_identity_verify as source, iiko_link_base as authority, iiko_roster_link_review as store
 from utils.iiko_link_handles import ReviewHandles
+from utils import iiko_review_connection as restricted
 from utils.auth_helpers import portal_admin_allowed, portal_admin_request
 
 _HANDLES=ReviewHandles()
 _TTL=timedelta(seconds=120)
+_MAX_REVIEWABLE=100
+# The authoritative map permits at most 50 points × 100 employees.
+# Approved additions are globally unique (base_digest, staff_id), and each
+# point's approval cap includes its base roster. This safe upper bound makes
+# the split-query result equivalent to filtering before LIMIT 101.
+_MAX_APPROVED=50*100
 
 
 def admin_enabled():
@@ -57,14 +64,36 @@ def _scope(session,key,uid):
              AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
              AND NULLIF(btrim(u.personnel_number),'') IS NOT NULL"""
         if uid is None:
-            cur.execute(f"""SELECT u.user_id::text AS wokker_user_id,u.full_name AS display_name
+            cur.execute(f"""SELECT u.user_id AS staff_id
                 FROM users u WHERE {eligible} AND char_length(u.full_name)<=250
                 AND NOT (u.user_id=ANY(%s::bigint[]))
-                AND NOT EXISTS(SELECT 1 FROM {store.TABLE} l WHERE l.base_digest=%s AND l.staff_id=u.user_id)
-                ORDER BY u.full_name,u.user_id LIMIT 101""",(key,list(base.local_ids),digest))
+                ORDER BY u.full_name,u.user_id LIMIT %s""",
+                (key,list(base.local_ids),_MAX_APPROVED+_MAX_REVIEWABLE+1))
             rows=cur.fetchall()
-            if len(rows)>100: raise store.ReviewRejected
-            return list(rows)
+            if len(rows)>_MAX_APPROVED+_MAX_REVIEWABLE:raise store.ReviewRejected
+            # Actual high session/restaurant locks stay held while dedicated
+            # role checks only IDs in this already-selected bounded list.
+            # The global base+staff uniqueness survives transfers: no point
+            # restriction can permit a second provider verification/proposal.
+            local_ids={row["staff_id"] for row in rows}
+            with restricted.transaction(read_only=True,serializable=False,primary_cur=cur) as private_cur:
+                private_cur.execute(f"""SELECT staff_id FROM {store.TABLE}
+                    WHERE base_digest=%s AND staff_id=ANY(%s::bigint[]) LIMIT %s""",
+                    (digest,sorted(local_ids),_MAX_APPROVED+1))
+                approved=private_cur.fetchall()
+                claimed={row["staff_id"] for row in approved}
+                if (len(approved)>_MAX_APPROVED or len(claimed)!=len(approved)
+                        or not claimed<=local_ids):raise store.ReviewRejected
+            remaining=local_ids-claimed
+            if len(remaining)>_MAX_REVIEWABLE:raise store.ReviewRejected
+            if not remaining:return []
+            # Do not bring approved workers' names out of PostgreSQL. Read
+            # display labels only for the <=100 still-reviewable local cards,
+            # from the same authorized REPEATABLE READ transaction.
+            cur.execute("""SELECT user_id::text AS wokker_user_id, full_name AS display_name
+                FROM users WHERE restaurant_key=%s AND user_id=ANY(%s::bigint[])
+                ORDER BY full_name,user_id""",(key,sorted(remaining)))
+            return cur.fetchall()
         if uid in base.local_ids: raise store.ReviewRejected
         cur.execute(f"""SELECT btrim(u.personnel_number) AS pn FROM users u
                         WHERE u.user_id=%s AND {eligible} FOR SHARE""",(uid,key))
@@ -74,27 +103,32 @@ def _scope(session,key,uid):
         cur.execute("""SELECT user_id FROM users WHERE btrim(personnel_number)=%s
                         AND NOT COALESCE(is_fired,FALSE) LIMIT 2 FOR SHARE""",(number,))
         if [r["user_id"] for r in cur.fetchall()]!=[uid]: raise store.ReviewRejected
-        cur.execute(f"SELECT 1 FROM {store.TABLE} WHERE base_digest=%s AND staff_id=%s",(digest,uid))
-        if cur.fetchone(): raise store.ReviewRejected
+        with restricted.transaction(read_only=True,serializable=False,primary_cur=cur) as private_cur:
+            private_cur.execute(f"SELECT 1 FROM {store.TABLE} WHERE base_digest=%s AND staff_id=%s",(digest,uid))
+            if private_cur.fetchone():raise store.ReviewRejected
         return aid,base,number,digest
 
 
 def _confirm(session,key,uid,handle):
     if not admin_enabled(): raise PermissionError
     secret=_portal_secret()
-    with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        cur.execute("SET LOCAL statement_timeout='800ms'")
-        cur.execute("SET LOCAL lock_timeout='150ms'")
-        actor=_actor(cur,session)
-        proof=_HANDLES.take(handle,actor=actor,session_binding=store.session_fingerprint(secret,session),
-                            restaurant=key,worker=uid)
-        if not proof:return "recheck"
-        status=store.approve_addition(cur,actor_uid=actor,session_key=session,evidence=proof,
-                                      current_base=lambda:_current(key).base,secret=secret)
-        if not admin_enabled():raise PermissionError
-        return "approved" if status in ("approved","already_approved") else "recheck"
-
+    # Existing high auth cursor is used only for scope/identity witness and
+    # never queries approved links or writes durable state.
+    with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as primary_cur:
+        primary_cur.execute("SET LOCAL statement_timeout='800ms'")
+        primary_cur.execute("SET LOCAL lock_timeout='150ms'")
+        actor=_actor(primary_cur,session)
+        if not roster._read_restaurant(primary_cur,key,True,actor):raise PermissionError
+        # The restricted inner transaction owns every final auth/card lock
+        # and immutable approval write, independently of outer read-only work.
+        with restricted.transaction(read_only=False,serializable=True,primary_cur=primary_cur) as cur:
+            proof=_HANDLES.take(handle,actor=actor,session_binding=store.session_fingerprint(secret,session),
+                                restaurant=key,worker=uid)
+            if not proof:return "recheck"
+            status=store.approve_addition(cur,actor_uid=actor,session_key=session,evidence=proof,
+                                          current_base=lambda:_current(key).base,secret=secret)
+            if not admin_enabled():raise PermissionError
+            return "approved" if status in ("approved","already_approved") else "recheck"
 
 async def _handle(request,operation):
     response=admin._response
@@ -148,7 +182,7 @@ async def _handle(request,operation):
         return response({"status":"verified","review_handle":token,"expires_at":(observed+_TTL).isoformat()})
     except PermissionError:return response({"error":"forbidden"},403)
     except store.ReviewRejected:return response({"status":"conflict"})
-    except (DatabaseError,ValueError,KeyError,RecursionError,OverflowError,OSError):
+    except (DatabaseError,restricted.DedicatedUnavailable,ValueError,KeyError,RecursionError,OverflowError,OSError):
         return response({"status":"unavailable"})
 
 

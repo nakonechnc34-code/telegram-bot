@@ -328,7 +328,7 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
                     with m.context() as missing:
                         @contextmanager
                         def unavailable(**kwargs):
-                            raise restricted.DedicatedUnavailable("unconfigured")
+                            raise restricted.DedicatedUnavailable()
                             yield
                         missing.setattr(restricted,"transaction",unavailable)
                         assert await post(2,path+"staff",{"restaurant":"alpha"},200)=={"status":"unavailable"}

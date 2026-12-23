@@ -136,13 +136,13 @@ SELECT o.store_schema IS NULL AND o.guard_schema IS NULL AND o.store IS NULL AS 
        AND EXISTS(SELECT 1 FROM pg_policy p WHERE p.polrelid=c.oid AND p.polname='roster_link_insert'
           AND p.polcmd='a' AND p.polpermissive AND p.polroles=ARRAY[r.oid]
           AND pg_get_expr(p.polwithcheck,p.polrelid)='true' AND p.polqual IS NULL)
-       AND NOT EXISTS(SELECT 1 FROM pg_namespace n,LATERAL aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) acl
+       AND NOT EXISTS(SELECT 1 FROM pg_namespace n,LATERAL aclexplode(CASE WHEN n.nspacl IS NULL THEN acldefault('n',n.nspowner) WHEN cardinality(n.nspacl)>0 THEN n.nspacl END) acl
           WHERE n.oid IN(o.store_schema,o.guard_schema) AND acl.grantee=0)
-       AND NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) acl WHERE acl.grantee=0)
-       AND NOT EXISTS(SELECT 1 FROM pg_attribute a,LATERAL aclexplode(coalesce(a.attacl,'{}'::aclitem[])) acl
+       AND NOT EXISTS(SELECT 1 FROM aclexplode(CASE WHEN c.relacl IS NULL THEN acldefault('r',c.relowner) WHEN cardinality(c.relacl)>0 THEN c.relacl END) acl WHERE acl.grantee=0)
+       AND NOT EXISTS(SELECT 1 FROM pg_attribute a,LATERAL aclexplode(CASE WHEN cardinality(a.attacl)>0 THEN a.attacl END) acl
           WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped AND acl.grantee=0)
        AND o.approve IS NOT NULL
-       AND NOT EXISTS(SELECT 1 FROM pg_proc p,LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) acl
+       AND NOT EXISTS(SELECT 1 FROM pg_proc p,LATERAL aclexplode(CASE WHEN p.proacl IS NULL THEN acldefault('f',p.proowner) WHEN cardinality(p.proacl)>0 THEN p.proacl END) acl
           WHERE p.pronamespace IN(o.store_schema,o.guard_schema) AND acl.grantee=0)
        AND (SELECT count(*) FROM pg_proc p JOIN pg_roles owner ON owner.oid=p.proowner
               WHERE p.oid=o.approve AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog']

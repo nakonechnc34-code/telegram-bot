@@ -273,6 +273,36 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                         with conn,conn.cursor() as cur:
                             cur.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=4")
                     await android(4,query,403,path=fact_path)
+                v7path="/team-schedule-v7"
+                day="2026-12-21"
+                await android(1,{"date":day},404,path=v7path)
+                monkeypatch.setenv("WOKKER_SCHEDULE_ROSTER_V7_ENABLED","1")
+                for uid, keys in ((1,["alpha"]),(2,["beta"]),(3,["alpha","beta"]),(4,["alpha","beta"])):
+                    summary=await android(uid,{"date":day,"plan_only":True},200,path=v7path)
+                    assert [p["key"] for p in summary["restaurants"]]==keys
+                    assert all(p["planned_count"]==1 and p["confirmed_count"] is None
+                               and p["attendance_state"]=="plan_only" for p in summary["restaurants"])
+                for key in ("beta","closed","office"):
+                    await android(1,{"date":day,"restaurant":key},403,path=v7path)
+                await android(5,{"date":day},403,path=v7path)
+                await android(6,{"date":day},403,path=v7path)
+                await android(7,{"date":day},401,path=v7path)
+                await android(1,{"date":"2026-11-01"},400,path=v7path)
+                assert (await android(1,{"date":"2026-12-22","restaurant":"alpha"},200,path=v7path))["shifts"]==[]
+                assert (await android(1,{"date":"2026-12-23","restaurant":"alpha"},200,path=v7path))["shifts"] is None
+                with conn,conn.cursor() as cur:
+                    cur.execute("UPDATE users SET restaurant_key='alpha',position='Управляющий сменой' WHERE user_id=1")
+                await android(1,{"date":day},403,path=v7path)
+                monkeypatch.setenv("WOKKER_SCHEDULE_ROSTER_V7_MANAGER_PLAN_ENABLED","1")
+                own=await android(1,{"date":day},200,path=v7path)
+                assert own["scope"]=="own" and own["restaurant_key"]=="alpha"
+                assert own["summary"]["planned_count"]==1 and own["attendance"]=={"state":"unavailable"}
+                await android(1,{"date":day,"restaurant":"beta"},403,path=v7path)
+                await android(1,{},403) # no expansion of legacy endpoint
+                with conn,conn.cursor() as cur:
+                    cur.execute("UPDATE users SET restaurant_key=NULL,position='Территориальный управляющий' WHERE user_id=1")
+                monkeypatch.delenv("WOKKER_SCHEDULE_ROSTER_V7_ENABLED")
+                monkeypatch.delenv("WOKKER_SCHEDULE_ROSTER_V7_MANAGER_PLAN_ENABLED")
                 assert (await api(1, {}, 200))["restaurants"] == [{"key": "alpha", "name": "Альфа"}]
                 assert (await api(2, {}, 200))["restaurants"] == [{"key": "beta", "name": "Бета"}]
                 for uid in (3, 4):

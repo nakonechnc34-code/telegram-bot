@@ -268,6 +268,11 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
             if primary and session_key and "staff" in connected and schedule_roster.candidate(user):
                 connected["team_schedule"] = schedule_roster.API_PATH
                 connected["team_schedule_today"] = True
+            from routes import schedule_roster_v7 as v7
+            if primary and session_key and "staff" in connected and v7.candidate(user):
+                connected["team_schedule_v7"] = v7.API_PATH
+                if v7.is_manager(user):
+                    connected["team_schedule_v7_single_restaurant"] = True
         if primary and (mobile or "schedule" not in connected) and await mobile_week.advertised(
                 user, session_key, legacy_possible=mobile and "staff" in connected):
             connected["personal_week"] = ("/api/portal/mobile/personal-week" if mobile

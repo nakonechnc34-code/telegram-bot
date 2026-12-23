@@ -354,6 +354,34 @@ def register_mobile_content(app, frontend, can_open):
             week["history_available"] = True
         return _json(week)
 
+    from routes import schedule_roster_v7 as v7
+
+    async def team_schedule_v7(request):
+        from routes.portal_pilot import primary_enabled
+        from routes.portal_session import _request_db_key, is_portal_same_origin
+        from routes.wokker_native import _roster_body
+        from psycopg2 import Error as DatabaseError
+        if not primary_enabled(request) or not v7.enabled():
+            return _json({"error":"not_found"},404)
+        if not is_portal_same_origin(request):
+            return _json({"error":"forbidden"},403)
+        if not is_mobile_portal_session(request) or not (key := _request_db_key(request)):
+            return _json({"error":"unauthorized"},401)
+        actor=await allowed_user(request)
+        if not actor:
+            return _json({"error":"unauthorized"},401)
+        body=await _roster_body(request)
+        try:
+            v7.parse_body(body,schedule_roster._today())
+        except (ValueError,TypeError):
+            return _json({"error":"invalid_request"},400)
+        try:
+            code,data=await _run(v7.read,actor,key,body)
+        except (DatabaseError,ValueError):
+            return _json({"error":"temporarily_unavailable"},503)
+        return _json(data if code==200 else {"error":"forbidden" if code==403 else "temporarily_unavailable"},code)
+
+    app.router.add_post(v7.API_PATH, team_schedule_v7)
     app.router.add_post(schedule_roster.API_PATH, team_schedule)
     app.router.add_get("/api/control/guest/{guest_view:directory|profile}", guest_document, allow_head=False)
     app.router.add_get("/mobile/{view:team|news|standards|directory|profile}", document)

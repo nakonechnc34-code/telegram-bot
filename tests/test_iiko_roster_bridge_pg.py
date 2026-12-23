@@ -102,7 +102,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                   (5,'Свой человек','Сотрудник','alpha'),(6,'Другой человек','Сотрудник','alpha'),
                   (7,'Гость','Тайный гость','alpha'),(8,'Сотрудник Б','Сотрудник','beta'),
                   (9,'Суперадмин','Сотрудник','beta');
-                UPDATE users SET is_super_admin=TRUE WHERE user_id=9;
+                UPDATE users SET is_super_admin=TRUE, login='synthetic_native_admin' WHERE user_id=9;
                 UPDATE users SET login='NAK85' WHERE user_id=1;
                 INSERT INTO restaurants VALUES ('alpha','Альфа',1,'open',1),('beta','Бета',2,'open',2);
                 INSERT INTO positions (id,name) VALUES (42,'Сотрудник');
@@ -273,6 +273,38 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                         q={"check_shift_mapping":True,"restaurant":"alpha","work_date":day.isoformat(),"mapping_plan":token}
                         answer=await api(9,raw=q,full=True)
                         assert answer=={"mapping_plan":token,"statuses":["ineligible","ineligible","mapped","unmapped"]}
+
+                        # Approved same-home overlay must drive diagnostic labels too.
+                        # Resolver itself has independent storage/authorization tests.
+                        from dataclasses import replace
+                        from types import SimpleNamespace
+                        from utils import iiko_roster_link_read as link_read
+                        with monkeypatch.context() as nested:
+                            probe_calls=[]
+                            outcomes=["extended","extended"]
+                            revisions=["one","one"]
+                            def resolved(cur,*,account,actor,session_key,point,now):
+                                assert account["is_super_admin"] is True and actor["is_super_admin"] is True
+                                assert point.restaurant_key=="alpha" and point.date==day
+                                probe_calls.append(1)
+                                status=outcomes.pop(0)
+                                revision=revisions.pop(0)
+                                return SimpleNamespace(
+                                    point=replace(point,employees=(*point.employees,(10,uid(40)))),
+                                    status=status,revision=revision)
+                            nested.setattr(link_read,"resolve_selected",resolved)
+                            assert (await api(9,raw=q,full=True))["statuses"]==["ineligible","ineligible","mapped","mapped"]
+                            assert len(probe_calls)==2
+                            outcomes[:]=["unavailable","unavailable"]
+                            revisions[:]=[None,None]
+                            assert (await api(9,raw=q,full=True))["statuses"]==["unchecked"]*4
+                            outcomes[:]=["extended","extended"]
+                            revisions[:]=["one","two"]
+                            await api(9,409,raw=q)  # Authority generation changed.
+                            before=len(probe_calls)
+                            await api(1,403,raw=q)
+                            await api(3,403,raw=q)
+                            assert len(probe_calls)==before
                         await api(1,403,raw=q)
                         await api(3,403,raw=q)
                         await api(None,401,raw=q)
@@ -931,7 +963,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                         c.execute("INSERT INTO wokker_iiko_budget(scope) VALUES(%s)",(g,))
                         c.execute("INSERT INTO wokker_iiko_point_gate(budget_scope,point_key) VALUES(%s,'alpha')",(g,))
                         c.execute("INSERT INTO wokker_iiko_account_hold(scope) VALUES(%s)",(acct,))
-                    frames=[]; sqls=[]; ranges=[];provider=[]; sabotage=[None];outcome=['ready']
+                    frames=[]; sqls=[]; ranges=[];provider=[]; sabotage=[None];outcome=['ready'];review_queries=[]
                     original_get=schedule_roster.get_conn
                     class Meter:
                         def __init__(self,db):self.db=db
@@ -942,6 +974,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                                     def __getattr__(self,key):return getattr(cur,key)
                                     def execute(self,stmt,*args):
                                         sqls.append(str(stmt).strip().split()[0])
+                                        if "wokker_review_private.roster_link_review" in str(stmt):review_queries.append(1)
                                         return cur.execute(stmt,*args)
                                     def executemany(self,stmt,args):
                                         sqls.extend(["INSERT"]*len(args));return cur.executemany(stmt,args)
@@ -1103,6 +1136,183 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                         result=await api(9,raw=compact_body,full=True)
                         assert result["day"]["attendance"]["state"]=="stale" and "as_of" in result["day"]["attendance"]
                         assert result["day"]["attendance_coverage"]["projected"] is None
+
+                    # Opt-in addition: exercise the real same-home review table, real
+                    # authenticated HTTP route, exact effective transport parser and exact
+                    # cache generation. Only iiko HTTP is stubbed.
+                    from utils import iiko_link_base as authority, iiko_roster_link_review as review
+                    from utils import iiko_review_connection as dedicated
+                    from utils import iiko_roster_network as upstream
+                    from unittest.mock import AsyncMock
+                    from psycopg2.extras import RealDictCursor
+                    runtime_flag="WOKKER_IIKO_ROSTER_LINK_READ_ENABLED"
+                    private_reads=[]
+                    reader_role="review_read_"+uuid4().hex
+                    @contextmanager
+                    def restricted_read(*,read_only,serializable,primary_cur):
+                        # Separate fixture session and a role with no public table
+                        # grants. Connection binding/TLS is independently exercised
+                        # by dedicated-connection PG tests; here exercise the route.
+                        assert read_only is True and serializable is False and primary_cur is not None
+                        private_reads.append(1)
+                        reader=psycopg2.connect(dsn)
+                        try:
+                            with reader,reader.cursor(cursor_factory=RealDictCursor) as c:
+                                c.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                                c.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(reader_role)))
+                                yield c
+                        finally:
+                            reader.close()
+                    with monkeypatch.context() as links:
+                        links.setattr(dedicated,"transaction",restricted_read)
+                        links.setattr(schedule_roster,"_service_now",lambda:datetime.now(timezone.utc))
+                        links.setenv(review.FLAG,"1")
+                        links.setenv("WOKKER_IIKO_ROSTER_LINK_BASE_GENERATION","1")
+                        links.setenv(runtime_flag,"0")
+                        reset_case();fresh_metrics();review_queries.clear()
+                        baseline=await api(9,raw=compact_body,full=True)
+                        assert baseline["day"]["attendance"]["state"]=="ready" and not review_queries and not private_reads
+                        assert len(provider)==1  # missing review schema when OFF must be irrelevant
+                        reset_case();fresh_metrics()
+                        with conn,conn.cursor() as c:
+                            c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS personnel_number text")
+                            c.execute(Path("tests/fixtures/iiko_roster_link_review.sql").read_text())
+                            c.execute(Path("tests/fixtures/iiko_roster_link_read_index.sql").read_text())
+                            c.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOINHERIT").format(sql.Identifier(reader_role)))
+                            c.execute(sql.SQL("GRANT USAGE ON SCHEMA wokker_review_private TO {}").format(sql.Identifier(reader_role)))
+                            c.execute(sql.SQL("GRANT SELECT ON wokker_review_private.roster_link_review TO {}").format(sql.Identifier(reader_role)))
+                            c.execute(sql.SQL("CREATE POLICY fixture_read_scope ON wokker_review_private.roster_link_review FOR SELECT TO {} USING (true)").format(sql.Identifier(reader_role)))
+                            c.execute("""INSERT INTO users(user_id,full_name,position,restaurant_key,personnel_number)
+                                         VALUES(101,'Новая синтетическая карточка','Сотрудник','alpha','000101')""")
+                            c.execute("""INSERT INTO schedule_day_publications VALUES ('alpha',%s,10001,
+                              '[{"employee_id":101,"role_id":42,"start":500,"end":600}]')""",(local_day,))
+                        try:
+                            check_at=compact.net._now()
+                            source=authority.current("alpha",check_at)
+                            evidence=review.Evidence(str(uuid4()),9,
+                                review.session_fingerprint(secret,portal_session._session_db_key(cookies[9],secret)),
+                                source.base.fingerprint(secret),"alpha",uid(1),101,uid(101),
+                                review.code_fingerprint(secret,"000101"),check_at,local_day,source.base.valid_until)
+                            # A synthetic previously approved immutable row is
+                            # fixture data. Writer approval is verified separately.
+                            with conn,conn.cursor() as c:
+                                c.execute("""INSERT INTO wokker_review_private.roster_link_review
+                                    (approval_id,actor_uid,base_digest,point_key,organization_id,staff_id,remote_id,
+                                     code_digest,source_checked_at,effective_from,expires_on)
+                                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                                    (evidence.approval_id,evidence.actor_uid,evidence.base_digest,evidence.key,
+                                     evidence.organization,evidence.staff_id,evidence.remote_id,evidence.code_digest,
+                                     evidence.source_checked_at,evidence.effective_from,evidence.expires_on))
+                            for table in ("users","web_sessions","restaurants","schedule_day_publications"):
+                                with conn,conn.cursor() as c:
+                                    c.execute("SELECT has_table_privilege(%s,%s,'SELECT')",(reader_role,"public."+table))
+                                    assert c.fetchone()[0] is False
+                            links.setenv(runtime_flag,"1")
+                            links.setattr(upstream,"_access_cache",upstream._Access(
+                                ("synthetic-value",)*3,"test-token",upstream.monotonic()+3600))
+                            async def source_reply(session, path, body, token):
+                                assert path==upstream._ATTENDANCE_PATH and token=="test-token"
+                                assert body["organizationId"]==uid(1)
+                                assert set(body["employeeIds"])=={uid(2),uid(12),uid(101)}
+                                assert body["attendanceTypeIds"]==[uid(3)]
+                                clock=compact.net._now()
+                                if callable(sabotage[0]):sabotage[0]()
+                                elif sabotage[0]:
+                                    with conn,conn.cursor() as c:c.execute(sabotage[0])
+                                return {"offset":0,"totalCount":1,"items":[
+                                    {"id":uid(102),"employeeId":uid(101),"organizationId":uid(1),
+                                     "attendanceTypeId":uid(3),"startAt":clock.isoformat(),
+                                     "endAt":None,"isClosed":False}]}
+                            post=AsyncMock(side_effect=source_reply)
+                            links.setattr(upstream,"_json_post",post)
+                            for who in (1,3):await api(who,403,raw=compact_body)
+                            assert post.await_count==0 and not private_reads
+                            await api(9,400,raw={**compact_body,"work_date":(local_day-timedelta(days=1)).isoformat()})
+                            assert post.await_count==0
+                            resp=await api(9,raw=compact_body,full=True)
+                            def has_new_fact(reply):
+                                day=reply.get("day",{})
+                                fact=day.get("attendance") or {}
+                                return any(day["shifts"][r["shift_index"]]["employee"]=="Новая синтетическая карточка"
+                                           for r in fact.get("planned",[]))
+                            assert has_new_fact(resp) and post.await_count==1 and not provider and private_reads
+                            assert not review_queries  # no private SQL on the main connection
+                            assert resp["day"]["attendance"]["state"]=="ready"
+                            assert str(uid(101)) not in json.dumps(resp)
+                            # Actual protected first screen/cache route reuses the effective
+                            # generation without issuing another read.
+                            cached={"restaurant":"alpha","week":"current","snapshot_day_only":True}
+                            assert has_new_fact(await api(9,raw=cached,full=True))
+                            assert has_new_fact(await api(9,raw=compact_body,full=True))
+                            assert post.await_count==1 and not review_queries
+                            # A known base-only zero is not an authoritative
+                            # answer when dedicated mapping lookup is unavailable.
+                            with conn,conn.cursor() as c:
+                                observed=compact.net._now();ticket=store.issue_ticket(c)
+                                base_scope=store.scope_from_point(source.point,(5,6))
+                                assert store.publish(c,base_scope,*ticket,observed,observed+timedelta(days=1),(),
+                                                     verified_empty=True,complete=True,source_counts=(0,0))
+                            with monkeypatch.context() as missing:
+                                @contextmanager
+                                def no_reader(**kw):
+                                    raise dedicated.DedicatedUnavailable("unavailable")
+                                    yield
+                                missing.setattr(dedicated,"transaction",no_reader)
+                                for body in (cached,compact_body):
+                                    absent=await api(9,raw=body,full=True)
+                                    assert absent["day"]["attendance"]["state"]=="unavailable"
+                                    assert not has_new_fact(absent)
+                                    assert post.await_count==1 and not provider and not review_queries
+                            # Native v16 remains static-snapshot-only even while the web
+                            # overlay is ON. Never query the review table or expose its IDs.
+                            with monkeypatch.context() as native:
+                                native.setenv("WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED","1")
+                                token=portal_session._session_db_key(cookies[9],secret)
+                                owner=schedule_roster.native_session_account(token)
+                                review_queries.clear()
+                                low_before=len(private_reads)
+                                seen=schedule_roster.snapshot_day_view(owner,token,"alpha",local_day,
+                                     source.point,compact.net._now(),read_snapshot=True,native_week="current")
+                                assert seen and seen[1] and seen[2] is not None
+                                assert 101 not in seen[2].allowed_ids and not review_queries and len(private_reads)==low_before
+                                assert post.await_count==1
+                            # Changing home, firing, or changing personnel number after approval
+                            # invalidates the effective generation, even for an already-warm cache.
+                            for invalid,restore in (
+                                ("restaurant_key='beta'","restaurant_key='alpha'"),
+                                ("is_fired=TRUE","is_fired=FALSE"),
+                                ("personnel_number='000102'","personnel_number='000101'")):
+                                with conn,conn.cursor() as c:c.execute("UPDATE users SET "+invalid+" WHERE user_id=101")
+                                try:
+                                    assert not has_new_fact(await api(9,raw=cached,full=True))
+                                    assert post.await_count==1
+                                finally:
+                                    with conn,conn.cursor() as c:c.execute("UPDATE users SET "+restore+" WHERE user_id=101")
+                            # Local flag OFF drops effective cache immediately. No persisted
+                            # effective sample may be painted by the static reader.
+                            links.setenv(runtime_flag,"0");review_queries.clear()
+                            low_before=len(private_reads)
+                            assert not has_new_fact(await api(9,raw=cached,full=True))
+                            assert not review_queries and post.await_count==1 and len(private_reads)==low_before
+                            links.setenv(runtime_flag,"1")
+                            reset_case();fresh_metrics()
+                            sabotage[0]="UPDATE users SET is_super_admin=FALSE WHERE user_id=9"
+                            try:await api(9,403,raw=compact_body)
+                            finally:
+                                with conn,conn.cursor() as c:c.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=9")
+                                sabotage[0]=None
+                            assert post.await_count==2
+                            with conn,conn.cursor() as c:
+                                c.execute("SELECT count(*) FROM wokker_schedule_snapshot WHERE point_key='alpha'")
+                                assert c.fetchone()[0]==0
+                        finally:
+                            sabotage[0]=None
+                            with conn,conn.cursor() as c:
+                                c.execute("DELETE FROM schedule_day_publications WHERE restaurant_key='alpha' AND work_date=%s AND revision=10001",(local_day,))
+                                c.execute("DELETE FROM users WHERE user_id=101")
+                                c.execute("DROP SCHEMA wokker_review_private CASCADE")
+                                c.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(reader_role)))
+                            reset_case();fresh_metrics()
 
                 await check_operation_denial_and_limit(False)
                 await check_operation_denial_and_limit(True)

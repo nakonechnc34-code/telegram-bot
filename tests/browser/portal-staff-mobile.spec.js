@@ -1608,7 +1608,7 @@ test('fast roster diagnostics use the server grant and measured stale source onl
       expect(q).toEqual({cache_coverage:true});
       if(!reportAllowed)return r.fulfill({status:403,json:{error:"forbidden"}});
       const header={restaurant:"Тестовая точка",mapped:3,unmapped_active_cards:1,eligible:3};
-      return r.fulfill({json:{state:"measured",gate_points:1,days:[
+      return r.fulfill({json:{state:"measured",mapping_basis:"base_only",gate_points:1,days:[
         {date:today,points:[{...header,state:"stale_positive",observed_at:today+"T08:54:00Z",upstream_rows:4,upstream_distinct:3,projected:2}]},
         {date:"2026-12-24",points:[{...header,state:"stale_empty_unusable",observed_at:today+"T08:53:00+00:00",upstream_rows:0,upstream_distinct:0,projected:null}]}
       ]}});
@@ -1635,6 +1635,7 @@ test('fast roster diagnostics use the server grant and measured stale source onl
   await expect(diagnostics.getByText("Сопоставлено в этой точке", {exact:false})).toHaveCount(0);
   expect(calls).toEqual([{open_today:true}]);
   await button.click();
+  await expect(diagnostics.getByText("Важно: отчёт только по базовой карте. Дополнительные проверенные привязки и их снимки здесь не учтены.",{exact:true})).toBeVisible();
   await diagnostics.getByText("Тестовая точка: Сохранённые отметки старше 5 минут",{exact:true}).click();
   await expect(diagnostics.getByText("Ответ iiko на 11:54 МСК (время сохранённого снимка), не текущие данные.",{exact:true})).toBeVisible();
   await expect(diagnostics.getByText("Строк iiko: 4 · сотрудников iiko: 3 · в снимке: 2",{exact:true})).toBeVisible();
@@ -1803,4 +1804,77 @@ for (const mode of ["fresh","ordinary","bad_token","point_switch","date_switch",
     }
     if(mode!=="fresh")await expect(d.locator(".roster-mapping-state")).toHaveCount(0);
   }finally{releaseDiagnostic();releaseRefresh();}
+});
+
+test("approved same-home facts remain selected-point only across date and portal navigation",async({page})=>{
+  const api="/api/portal/employee/mobile/team-schedule",today="2026-12-25",yesterday="2026-12-24";
+  const points=[{key:"a",name:"Точка А"},{key:"b",name:"Точка Б"}],calls=[];
+  const token=(k,d)=>(k==="b"?"b":d===today?"a":"c").repeat(64);
+  const day=(k,d,measured=false)=>({date:d,mapping_plan:token(k,d),
+    shifts:[{employee:k==="a"?"Новая привязка плана":"Другой ресторан",position:"Повар",start:540,end:1080}],
+    ...(measured&&k==="a"&&d===today?{attendance:{...rosterFixtureFact,date:d,restaurant_key:k,mapped_only:true,
+      planned:[{shift_index:0,arrived_minute:542,closed_minute:600}],
+      outside:[{name:"Новая привязка вне графика",position:"Повар",arrived_minute:603}]}}:{})});
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  await page.route(url=>url.pathname==="/mobile",r=>r.fulfill({path:path.join(frontend,"portal-mobile.html")}));
+  await page.route("**/api/portal/mobile/workspace",r=>r.fulfill({json:{
+    workdesk_role:"owner",position:"Повар",
+    connected_modules:{staff:"/employer",team_schedule:api,team_schedule_today:true}}}));
+  await page.route("**"+api,async r=>{
+    const q=r.request().postDataJSON();calls.push(q);
+    const key=q.restaurant||"a",restaurant=points.find(p=>p.key===key).name;
+    if(q.check_shift_mapping){
+      expect(q).toEqual({check_shift_mapping:true,restaurant:"a",work_date:today,mapping_plan:token("a",today)});
+      return r.fulfill({json:{mapping_plan:q.mapping_plan,statuses:["mapped"]}});
+    }
+    if(q.open_today||q.snapshot_day_only)
+      return r.fulfill({json:{...(q.open_today?{restaurants:points}:{}),restaurant,restaurant_key:key,today,
+        day:day(key,today,true),history_available:true}});
+    return r.fulfill({json:{restaurant,today,history_available:true,attendance_available:true,days:Array.from({length:7},(_,i)=>{
+      const date="2026-12-"+(21+i),item=day(key,date);
+      if(q.attendance_date===date && key==="a" && date===yesterday)
+        item.attendance={version:1,date,restaurant_key:key,state:"history_unmeasured",retry_after_seconds:1};
+      return item;
+    })}});
+  });
+  const tile=page.getByRole("button",{name:"Расписание команды",exact:true});
+  await page.goto("/mobile");
+  await tile.click();
+  const d=page.getByRole("dialog",{name:"Wokker Расписание",exact:true}),days=d.getByRole("group",{name:"Дни недели"}).getByRole("button");
+  const planned=d.locator("li").filter({hasText:"Новая привязка плана"});
+  const outside=d.locator("li").filter({hasText:"Новая привязка вне графика"});
+  await expect(planned).toHaveCount(1);await expect(outside).toHaveCount(1);
+  await expect(ledgerFactTime(planned,"Приход: 09:02")).toBeVisible();
+  await expect(ledgerFactTime(planned,"Уход: 10:00")).toBeVisible();
+  await expect(ledgerFactTime(outside,"Приход: 10:03")).toBeVisible();
+  expect(calls).toEqual([{open_today:true}]);
+  await d.getByRole("button",{name:"Проверить сопоставление смен",exact:true}).click();
+  await expect(planned.locator(".roster-mapping-state")).toHaveText("iiko: сопоставлен");
+  await expect(outside.locator(".roster-mapping-state")).toHaveCount(0);
+  await days.nth(3).click();
+  await expect(d.getByText("Исторические явки этой даты пока не измерены по актуальной карте. Показан только план.",{exact:true})).toBeVisible();
+  await expect(planned).toHaveCount(1);await expect(outside).toHaveCount(0);
+  await expect(d.locator(".roster-mapping-state")).toHaveCount(0);
+  await expect(ledgerFactTime(d,"Приход: 09:02")).toHaveCount(0);
+  await expect(d.getByText("Отметок пока нет",{exact:false})).toHaveCount(0);
+  // Even an adversarial retry field on the explicit unknown state must not
+  // schedule a follow-up; waiting responses are the only retryable state.
+  await page.waitForTimeout(1300);
+  expect(calls.filter(q=>q.attendance_date)).toEqual([{restaurant:"a",week:"current",attendance_date:yesterday}]);
+  await days.nth(4).click();
+  await expect(ledgerFactTime(planned,"Приход: 09:02")).toBeVisible();
+  await expect(outside).toHaveCount(1);
+  const pick=d.getByRole("combobox",{name:"Ресторан",exact:true});
+  await pick.selectOption("b");
+  await expect(d.getByText("Другой ресторан",{exact:true})).toBeVisible();
+  await expect(planned).toHaveCount(0);await expect(outside).toHaveCount(0);
+  await expect(d.locator(".roster-mapping-state")).toHaveCount(0);
+  await expect(ledgerFactTime(d,"Приход: 09:02")).toHaveCount(0);
+  await d.getByRole("button",{name:"На портал",exact:true}).click();
+  await expect(d).toHaveCount(0);
+  await tile.click();
+  await expect(d).toBeVisible();
+  await expect(d.locator(".team-roster-shifts").first()).toBeVisible();
+  await expect(d.locator(".roster-mapping-state")).toHaveCount(0);
+  expect(calls.filter(q=>q.check_shift_mapping)).toHaveLength(1);
 });

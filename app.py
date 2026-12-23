@@ -507,6 +507,10 @@ async def handle_admin_dashboard_soft_depth_js(request):
     return await _send_static_file("admin-dashboard-soft-depth.js", "application/javascript")
 
 
+async def handle_admin_iiko_same_point_js(request):
+    return await _send_static_file("admin-iiko-same-point-review.js", "application/javascript")
+
+
 async def handle_admin_iiko_identity_js(request):
     return await _send_static_file("admin-iiko-identity-review.js", "application/javascript")
 
@@ -778,6 +782,7 @@ app.router.add_get("/admin.css", handle_admin_css)
 app.router.add_get("/admin.js", handle_admin_js)
 app.router.add_get("/admin-soft-depth.css", handle_admin_soft_depth_css)
 app.router.add_get("/admin-dashboard-soft-depth.js", handle_admin_dashboard_soft_depth_js)
+app.router.add_get("/admin-iiko-same-point-review.js", handle_admin_iiko_same_point_js, allow_head=False)
 app.router.add_get("/admin-iiko-identity-review.js", handle_admin_iiko_identity_js, allow_head=False)
 app.router.add_get("/academy", handle_academy_page)
 app.router.add_get("/academy/", handle_academy_page)

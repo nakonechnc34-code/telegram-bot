@@ -83,3 +83,10 @@ class AuthorizationTests(IsolatedAsyncioTestCase):
         permission=[True,True]
         with patch.object(coverage,"_run",side_effect=run), patch.object(coverage,"_settings",side_effect=[(1,),(2,)]):
             self.assertEqual(await coverage.report({"is_super_admin":True},"session"),{"state":"unavailable"})
+
+
+class MappingBasisTests(TestCase):
+    def test_base_only_marker_is_opt_in(self):
+        self.assertEqual(coverage._mapping_basis({}), {})
+        self.assertEqual(coverage._mapping_basis({coverage._LINK_READ_FLAG:'0'}), {})
+        self.assertEqual(coverage._mapping_basis({coverage._LINK_READ_FLAG:'1'}), {'mapping_basis':'base_only'})

@@ -81,28 +81,87 @@ def _preview(body):
     return _keys([row[0] for row in loc_rows]), loc_rows, iiko_rows
 
 
-def _actor_status(cur, session_key):
+def _admin_actor(cur, session_key, *, lock=True):
     # Restrict to a live desktop portal session, without a heartbeat write.
     cur.execute("""SELECT u.user_id,u.position,u.is_admin,u.is_super_admin,u.is_fired,u.permissions
                    FROM web_sessions s JOIN users u ON u.user_id=s.user_id
                    WHERE s.token=%s AND s.last_used_at>NOW()-%s*INTERVAL '1 day'
                      AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
-                   FOR SHARE OF u,s""",(session_key,SESSION_TTL_DAYS))
+                   """ + ("FOR SHARE OF u,s" if lock else ""), (session_key,SESSION_TTL_DAYS))
     actor = cur.fetchone()
+    return actor
+
+
+def _status(actor):
     if actor is None or actor.get("is_fired"):
         return 401
     return 200 if portal_admin_allowed(actor) else 403
 
 
+def _actor_status(cur, session_key):
+    return _status(_admin_actor(cur,session_key))
+
+
 def _read_scope(session_key):
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
-        status = _actor_status(cur, session_key)
+        actor = _admin_actor(cur, session_key)
+        status = _status(actor)
         if status != 200:
             return status, None
         cur.execute(f"""SELECT r.key,r.name FROM restaurants r
                          WHERE {_ACTIVE} ORDER BY r.sort,r.name,r.key LIMIT 201""")
         rows = cur.fetchall()
-        return (409,None) if len(rows)>200 else (200,rows)
+        if len(rows)>200: return 409,None
+        data={"restaurants":rows}
+        if actor.get("is_super_admin") is True and actor.get("is_fired") is False:
+            data["runtime_role_check"]=True
+            data["dedicated_link_check"]=True
+        if actor.get("is_super_admin") is True and os.getenv("WOKKER_IIKO_ROSTER_LINK_REVIEW_ENABLED")=="1":
+            from routes.iiko_same_point_review import admin_enabled
+            if admin_enabled():
+                data["same_point_review"]=True
+        return 200,data
+
+
+def _check_backend_role(session_key, dedicated=False):
+    from utils import iiko_runtime_preflight as probe
+    from utils import iiko_review_connection as isolated
+
+    # A new short READ ONLY transaction cannot lock actor rows; two READ
+    # COMMITTED checks observe a revoke/session deletion during the catalog read.
+    # No heartbeat, employee data, role names, or catalog result leaves this route.
+    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY")
+        cur.execute("SET LOCAL statement_timeout = '2s'")
+        start = _admin_actor(cur, session_key, lock=False)
+        status = _status(start)
+        if status != 200:
+            return status, None
+        if start.get("is_super_admin") is not True or start.get("is_fired") is not False:
+            return 403, None
+        if not probe.acquire():
+            return 429, None
+        try:
+            verdict = isolated.preflight(cur) if dedicated else probe.inspect(cur)
+            final = _admin_actor(cur, session_key, lock=False)
+            status = _status(final)
+            if status != 200:
+                return status, None
+            if (final.get("is_super_admin") is not True or final.get("is_fired") is not False
+                    or final.get("user_id") != start.get("user_id")
+                    or os.getenv(_FLAGS) != "1"):
+                return 403, None
+            allowed = (("not_configured","dedicated_candidate","dedicated_ready","operator_review") if dedicated
+                       else ("restricted_candidate","privileged_or_shared","operator_review"))
+            if type(verdict) is not str or verdict not in allowed:
+                return 503, None
+            return 200, {"verdict":verdict}
+        except probe.PreflightBusy:
+            return 429, None
+        except (probe.PreflightUnavailable,isolated.DedicatedUnavailable):
+            return 503, None
+        finally:
+            probe.release()
 
 
 def _export_rows(session_key, selected):
@@ -144,7 +203,7 @@ async def _review(request, *, preview=False, scope=False):
     try:
         body = json.loads((await request.read()).decode("utf-8"), object_pairs_hook=_unique_pairs)
         if scope:
-            if type(body) is not dict or body:
+            if type(body) is not dict or (body and body not in ({"check":"backend_role"},{"check":"dedicated_link_store"})):
                 raise ValueError("Unexpected scope shape")
         elif preview:
             selected, locations, employees = _preview(body)
@@ -155,13 +214,20 @@ async def _review(request, *, preview=False, scope=False):
     except (ValueError, RecursionError):
         return _response({"error":"invalid_request"},400)
     try:
-        status, rows = await (_run(_read_scope, key) if scope else _run(_export_rows, key, selected))
+        if scope:
+            if body:
+                status, rows = await _run(_check_backend_role, key, body["check"] == "dedicated_link_store")
+            else:
+                status, rows = await _run(_read_scope, key)
+        else:
+            status, rows = await _run(_export_rows, key, selected)
     except DatabaseError:
         return _response({"error":"unavailable"},503)
     if status != 200:
-        return _response({"error":{401:"unauthorized",403:"forbidden",409:"export_too_large"}[status]},status)
+        return _response({"error":{401:"unauthorized",403:"forbidden",409:"export_too_large",
+                                   429:"busy",503:"unavailable"}[status]},status)
     if scope:
-        return _response({"restaurants":rows})
+        return _response(rows)
     if not preview:
         return _response({"items":rows})
     today = datetime.now(_MOSCOW).date().isoformat()
@@ -187,6 +253,8 @@ async def _show_preview(request):
 
 
 def register_iiko_identity_review(app):
+    from routes.iiko_same_point_review import register_same_point_review
+    register_same_point_review(app)
     app.router.add_post(_PREFIX + "/scope", _scope)
     app.router.add_post(_PREFIX + "/export", _export)
     app.router.add_post(_PREFIX + "/preview", _show_preview)

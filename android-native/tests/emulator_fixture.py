@@ -551,7 +551,19 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         else: lookup(expected)
 
     def sign_out():
-        tap('Профиль'); tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
+        tap('Профиль'); tap('Выйти из Wokker',scroll_login=True); tap('Выйти'); lookup('Вход для сотрудников')
+
+    def assert_profile(position, *, territory=False, team=False):
+        tap('Профиль')
+        lookup(position)
+        lookup('Моя территория' if territory else 'Моя работа')
+        visible=nodes()
+        assert any(n.get('text')=='Моя команда' or n.get('content-desc')=='Моя команда' for n in visible)==team
+        lookup('Приложение',scroll_login=True)
+        assert any(n.get('text','').startswith('Версия ') for n in nodes()), 'installed version missing'
+        lookup('Выйти из Wokker',scroll_login=True)
+        shell('input','keyevent','4')
+        lookup('Разделы')
 
     if roster_v16:
         assert real
@@ -798,11 +810,11 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         tap('Закрыть')
         mode('bad-digest')
         check()
-        tap('Скачать')
+        tap('Обновить',scroll_login=True)
         lookup('Разрешение Android')
         tap('Отмена')
         check()
-        tap('Скачать')
+        tap('Обновить',scroll_login=True)
         tap('Настройки')
         deadline=time.monotonic()+15
         while time.monotonic()<deadline:
@@ -815,14 +827,14 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             raise AssertionError('Android source permission switch not shown')
         shell('input','keyevent','4')
         check()
-        tap('Скачать')
+        tap('Обновить',scroll_login=True)
         lookup('Не удалось проверить или скачать обновление.',wait_seconds=20)
         tap('Закрыть')
         assert app_version() == b'1'
         mode('valid')
         for action in ('Cancel','Update'):
             check()
-            tap('Скачать')
+            tap('Обновить',scroll_login=True)
             lookup('Обновление скачано',wait_seconds=20)
             tap('Установить')
             control=lookup(action,wait_seconds=20)
@@ -1201,7 +1213,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         assert lookup('В Яндекс Картах',scroll_login=True).get('enabled')=='true'
         assert lookup('Позвонить',scroll_login=True).get('enabled')=='true'
         tap('Закрыть')
-        tap('Профиль'); lookup('Демо'); lookup('HR'); lookup('Выйти из Wokker')
+        tap('Профиль'); lookup('Демо'); lookup('HR'); lookup('Моя работа'); lookup('Приложение'); lookup('Выйти из Wokker',scroll_login=True)
         snapshot('android-390-wokker-profile'); tap('Главная'); home_visible()
         print('PASS: native Home entitlement tiles, no name until Profile, business Restaurants, one News preview and exit in Profile')
         sign_out()
@@ -1674,11 +1686,12 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         home_visible(); sign_out()
         print('PASS: TU single session, assigned Orders + Team and Control')
         sign_in('dem02')
+        assert_profile('Сотрудник')
         lookup('Библиотека стандартов')
         assert all(n.get('text') not in ('Sales','Админ-панель','Моя команда','Заказы','Только для точки А') for n in nodes())
         lookup('Общая опубликованная новость',scroll_login=True)
         sign_out()
-        sign_in('dem03'); lookup('Sales'); lookup('Рестораны')
+        sign_in('dem03'); assert_profile('Администратор',team=True); lookup('Sales'); lookup('Рестораны')
         assert not any(n.get(key) in ('Админ-панель','Администрирование') for n in nodes()
                        for key in ('text','content-desc'))
         tap('Заказы'); lookup('Сводка заказов'); lookup('Только просмотр · закреплённые рестораны')
@@ -1706,7 +1719,16 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         lookup('Выйти из Wokker'); tap('Главная'); lookup('Разделы'); sign_out()
         print('PASS: owner login with native Orders, Team and Control, plus scoped directory')
         print('PASS: native owner Control, redacted completed report from PostgreSQL, back and Profile')
-        sign_in('dem04'); tap('Заказы'); lookup('Пока нет заказов'); tap('Создать заказ')
+        # The existing application theme is fixed light; system dark must not
+        # obscure the common profile or break navigation/session handling.
+        shell('cmd','uimode','night','yes')
+        try:
+            sign_in('dem04')
+            assert_profile('Управляющий сменой')
+        finally:
+            shell('cmd','uimode','night','no')
+        home_visible()
+        tap('Заказы'); lookup('Пока нет заказов'); tap('Создать заказ')
         lookup('Выбрать ресторан'); lookup('Ресторан Икс'); lookup('Ресторан Игрек')
         assert not any(n.get('text') in ('Точка Б','Точка закрыта','Офис') for n in nodes())
         tap('Ресторан Игрек'); tap('Изменить дату поставки'); tap('Выбрать дату')

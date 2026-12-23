@@ -908,8 +908,8 @@ public final class MainActivity extends Activity {
     }
     private void renderPortal(){
         WokkerHome design=new WokkerHome(this);
-        ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(territoryPresentation()?WorkspaceStyle.PAPER:WokkerHome.PAPER);scroll.setFillViewport(true);
-        LinearLayout body=col();int edge=dp(territoryPresentation()?15:16);body.setPadding(edge,dp(12),edge,dp(80));scroll.addView(body);
+        ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor((territoryPresentation()||homeTab==2)?WorkspaceStyle.PAPER:WokkerHome.PAPER);scroll.setFillViewport(true);
+        LinearLayout body=col();int edge=dp((territoryPresentation()||homeTab==2)?15:16);body.setPadding(edge,dp(12),edge,dp(80));scroll.addView(body);
         body.setFocusableInTouchMode(true);body.requestFocus();
         if(busy){
             homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
@@ -925,22 +925,12 @@ public final class MainActivity extends Activity {
             case 2:
                 Runnable exit=()->showSalesDialog(new AlertDialog.Builder(this).setTitle("Выйти из Wokker?")
                     .setNegativeButton("Отмена",null).setPositiveButton("Выйти",(d,w)->logout()).create());
-                if(territoryPresentation()){
-                    String loggedToken=token;long loggedRevision=revision;
-                    new TerritoryProfile(this).draw(body,name,WorkspaceStyle.value(homePermit,"position"),
-                        directory?()->selectHomeTab(1):null,teamPermit?this::openTeam:null,exit,loggedToken,
-                        ()->homeTab==2&&!busy&&!suspended&&teamScreen==null&&ordersScreen==null&&revision==loggedRevision&&
-                            java.util.Objects.equals(loggedToken,token)&&active());
-                    appendReleasePush(body);
-                    break;
-                }
-                design.profile(body,name,homePermit,exit);
-                if (!DirectUpdate.origin(this).isEmpty()) {
-                    Button update = new Button(this);
-                    update.setText("Проверить обновления");
-                    update.setOnClickListener(v -> openDirectUpdater());
-                    body.addView(update);
-                }
+                // One native profile for every role. Actions depend only on current server grants.
+                String loggedToken=token;long loggedRevision=revision;
+                new TerritoryProfile(this).draw(body,name,WorkspaceStyle.value(homePermit,"position"),territoryPresentation(),
+                    directory?()->selectHomeTab(1):null,teamPermit?this::openTeam:null,exit,loggedToken,
+                    ()->homeTab==2&&!busy&&!suspended&&teamScreen==null&&ordersScreen==null&&revision==loggedRevision&&
+                        java.util.Objects.equals(loggedToken,token)&&active());
                 appendReleasePush(body);
                 break;
             default:
@@ -998,7 +988,7 @@ public final class MainActivity extends Activity {
     private void padHome(){
         if(homeContent==null||homeDock==null||homeDock.getHeight()==0)return;
         LinearLayout body=(LinearLayout)homeContent.getChildAt(0);
-        boolean territorial=territoryPresentation();
+        boolean territorial=territoryPresentation()||homeTab==2;
         int overlap=territorial?homeDock.getHeight()+dp(8):0;
         FrameLayout.LayoutParams content=(FrameLayout.LayoutParams)homeContent.getLayoutParams();
         if(content.bottomMargin!=overlap){content.bottomMargin=overlap;homeContent.setLayoutParams(content);}

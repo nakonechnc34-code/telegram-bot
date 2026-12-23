@@ -746,11 +746,15 @@ def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receip
                         matched_days = _attach_channel_checks(
                             snapshots, channel_report, scope, checked_uid, use_rms_id or include_echoed_id,
                             hour_field, payment_field, fields["checks"], day_diagnostics=channel_days,
+                            hour_diagnostics=diagnostics.setdefault("channel_hours_by_day", {}) if diagnostics is not None else None,
                         )
                     except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
                         channel_state = "invalid_rows"
                     else:
-                        channel_state = "matched" if matched_days else "different"
+                        channel_state = "matched" if matched_days else "partial" if any(
+                            "iiko_verified_payment_checks" in row
+                            for day_rows in snapshots.values() for row in day_rows
+                        ) else "different"
                         if diagnostics is not None:
                             diagnostics["channel_checks_matched_days"] = matched_days
             if diagnostics is not None:
@@ -843,8 +847,8 @@ def _attach_hour_metrics(snapshots, report, scope, department, check_department,
 
 
 def _attach_channel_checks(snapshots, report, scope, department, check_department,
-                           hour_field, payment_field, checks_field, *, day_diagnostics=None):
-    """Attach counts only when each payment bucket and each ungrouped hour reconcile."""
+                           hour_field, payment_field, checks_field, *, day_diagnostics=None, hour_diagnostics=None):
+    """Preserve only whole hours with exact payment buckets and independent check totals."""
     data = report["data"]
     if not isinstance(data, list) or len(data) > 500 * len(snapshots):
         raise ValueError
@@ -873,29 +877,48 @@ def _attach_channel_checks(snapshots, report, scope, department, check_departmen
             continue
         observed = {key: value for key, value in actual[day].items()
                     if key in expected or value != (0, 0) or not _without_payment(key[1])}
-        if observed.keys() != expected.keys() or any(
-                observed[key][0] != row["total_amount"] for key, row in expected.items()):
-            if day_diagnostics is not None:
-                day_diagnostics[day.isoformat()] = "payment_turnover_mismatch"
-            for row in expected.values():
+        expected_hours = {hour for hour, _ in expected}
+        # A new payment bucket missing from the revenue/total baseline might
+        # be a channel absent from the saved day. Fail closed rather than let
+        # that channel look complete merely because no null row represents it.
+        extra_buckets = observed.keys() - expected.keys()
+        extra_hours = {hour for hour, _ in observed} - expected_hours
+        verified_hours = 0
+        payment_mismatch = check_mismatch = 0
+        for hour in expected_hours:
+            want = {key: row for key, row in expected.items() if key[0] == hour}
+            got = {key: value for key, value in observed.items() if key[0] == hour}
+            if extra_buckets or got.keys() != want.keys() or any(
+                    got[key][0] != row["total_amount"] for key, row in want.items()):
+                payment_mismatch += 1
+            elif sum(row["iiko_hour_checks_contribution"] for row in want.values()) != sum(
+                    value[1] for value in got.values()):
+                check_mismatch += 1
+            else:
+                verified_hours += 1
+                for key, row in want.items():
+                    row["iiko_verified_payment_checks"] = got[key][1]
+                continue
+            for row in want.values():
                 row["iiko_payment_checks_rejected"] = True
-            continue
-        hourly = {}
-        for key, row in expected.items():
-            independently_verified, subdivided = hourly.get(key[0], (0, 0))
-            hourly[key[0]] = (independently_verified + row["iiko_hour_checks_contribution"],
-                              subdivided + observed[key][1])
-        if any(total != per_payment for total, per_payment in hourly.values()):
-            if day_diagnostics is not None:
-                day_diagnostics[day.isoformat()] = "hourly_check_mismatch"
-            for row in expected.values():
-                row["iiko_payment_checks_rejected"] = True
-            continue
-        for key, row in expected.items():
-            row["iiko_verified_payment_checks"] = observed[key][1]
+        if hour_diagnostics is not None:
+            hour_diagnostics[day.isoformat()] = {
+                "verified_hours": verified_hours, "observed_hours": len(expected_hours),
+                "payment_turnover_mismatch_hours": payment_mismatch,
+                "hourly_check_mismatch_hours": check_mismatch, "extra_hours": len(extra_hours),
+                "extra_payment_buckets": len(extra_buckets),
+            }
+        if verified_hours == len(expected_hours):
+            matched += 1
+            reason = "matched"
+        elif verified_hours:
+            reason = "partial"
+        elif payment_mismatch:
+            reason = "payment_turnover_mismatch"
+        else:
+            reason = "hourly_check_mismatch"
         if day_diagnostics is not None:
-            day_diagnostics[day.isoformat()] = "matched"
-        matched += 1
+            day_diagnostics[day.isoformat()] = reason
     return matched
 
 

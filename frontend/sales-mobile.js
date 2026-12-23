@@ -596,10 +596,15 @@ function showOverview(data) {
     amountRows.append(columnLabels);
     for(const item of visible){
       const c=item.coverage;
+      const confirmed=c?.confirmed_checks;
+      const partialChecks=c?.confirmed_partial_checks;
+      const hasPartial=Number.isSafeInteger(partialChecks)&&partialChecks>=0;
+      const hasConfirmed=Number.isSafeInteger(confirmed)&&confirmed>=0;
       const partial=counts&&!knownCheck(item.amount)&&c&&Number.isSafeInteger(c.confirmed_points)&&
-        Number.isSafeInteger(c.points_with_rows)&&c.confirmed_points>0&&c.confirmed_points<c.points_with_rows&&
-        Number.isSafeInteger(c.confirmed_checks)&&c.confirmed_checks>=0;
-      const note=partial?"Подтверждено "+checksText(c.confirmed_checks)+" · "+c.confirmed_points+" из "+c.points_with_rows+" точек с записями":null;
+        Number.isSafeInteger(c.points_with_rows)&&c.confirmed_points>=0&&c.confirmed_points<c.points_with_rows&&
+        ((hasConfirmed&&c.confirmed_points>0)||hasPartial);
+      const note=partial?"Подтверждено "+checksText((hasConfirmed?confirmed:0)+(hasPartial?partialChecks:0))+
+        (hasPartial?" · полностью "+c.confirmed_points+" из "+c.points_with_rows+" точек":" · "+c.confirmed_points+" из "+c.points_with_rows+" точек с записями"):null;
       const b=rowButton(channelNames[item.key],format(item.amount),note,()=>channelDetail(item.key),false);
       b.classList.add("channel-row");b.dataset.channel=item.key;
       b.setAttribute("aria-haspopup","dialog");

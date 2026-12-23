@@ -655,6 +655,26 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert (await mobile(mobile_refresh=True))["live_today"] == known["live_today"]
             assert all(row["current"]["discount_share"] == 0 for row in known["comparisons"])
 
+            # A partial restaurant/day must preserve the independently verified
+            # total and show only complete payment hours as partial channel evidence.
+            await conn.execute("""
+                INSERT INTO sales_records (import_id,restaurant_key,sale_date,quantity,total_amount,payment_method,extra_data)
+                VALUES
+                (1,'a','2026-10-10',NULL,40,'Cash','{"opening_hour":10,"check_count":1,"iiko_hour_checks_contribution":2,"iiko_hour_discount_contribution":"0"}'),
+                (1,'a','2026-10-10',NULL,60,'Courier','{"opening_hour":10,"check_count":1,"iiko_hour_checks_contribution":0,"iiko_hour_discount_contribution":"0"}'),
+                (1,'a','2026-10-10',NULL,100,'Cash','{"opening_hour":11,"iiko_hour_checks_contribution":3,"iiko_hour_discount_contribution":"0"}'),
+                (1,'a','2026-10-10',NULL,100,'Courier','{"opening_hour":11,"iiko_hour_checks_contribution":0,"iiko_hour_discount_contribution":"0"}')
+            """)
+            partial_checks = await mobile(period="custom", date_from="2026-10-10",
+                                          date_to="2026-10-10", restaurant_keys=["a"])
+            assert partial_checks["turnover"] == 300
+            assert partial_checks["metrics"]["checks"] == 5
+            channel_rows = {row["key"]: row for row in partial_checks["channels"]}
+            for name in ("hall", "delivery"):
+                assert channel_rows[name]["checks"] is None
+                assert channel_rows[name]["checks_coverage"] == dict(
+                    confirmed_checks=None, confirmed_points=0, points_with_rows=1, confirmed_partial_checks=1)
+
         finally:
             await conn.execute("RESET search_path")
             await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')

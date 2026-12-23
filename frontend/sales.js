@@ -2305,8 +2305,11 @@
                             provider_error:'iiko не вернула разбивку по оплатам',time_budget:'iiko не успела вернуть разбивку',
                             invalid_rows:'В разбивке iiko есть неподходящие строки'};
                         const matched=r.channel_checks==='matched' && Number.isSafeInteger(r.verified_checks) && r.verified_checks>=0;
+                        const h=r.channel_hours_by_day?.[value.day];
+                        const partial=r.channel_checks==='partial'&&h&&Number.isSafeInteger(h.verified_hours)&&Number.isSafeInteger(h.observed_hours)&&Number.isSafeInteger(r.verified_checks);
                         result.textContent=(value.restaurant_name || iikoCard.selectedOptions[0]?.textContent || 'Ресторан')+
                             ' · '+formatDate(value.day)+'. '+(matched ? 'Сверка прошла: чеков '+formatNumber(r.verified_checks) :
+                                partial ? 'Частичная сверка: '+h.verified_hours+' из '+h.observed_hours+' часов, подтверждено '+formatNumber(r.verified_checks)+' чеков; с расхождением выручки '+h.payment_turnover_mismatch_hours+', числа чеков '+h.hourly_check_mismatch_hours :
                                 (reason[r.channel_checks] || 'Разбивка не подтверждена'))+'. Импорт не запускался.';
                         return;
                     }
@@ -2364,6 +2367,7 @@
                         const channelStatus=r.channel_checks_by_day?.[value.day];
                         const channelMeaning=new Map([
                             ['matched','суммы по оплатам и число чеков сошлись'],
+                            ['partial','часть часов подтверждена, остальные не сошлись'],
                             ['payment_turnover_mismatch','не совпали группы оплат или суммы выручки по ним'],
                             ['hourly_check_mismatch','число чеков по оплатам не сошлось с общим числом чеков по часам'],
                             ['no_verified_hourly_total','нет подтверждённого общего числа чеков по часам'],

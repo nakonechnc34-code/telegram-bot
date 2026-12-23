@@ -1784,27 +1784,45 @@ async def sales_order_type_report(request: web.Request) -> web.Response:
 
 
 def _channel_receipt_coverage(groups, mapping):
-    """Report only fully covered restaurant/channel groups; no estimate of missing rows."""
+    """Report complete points and, separately, proven groups in partial points."""
+    by_hour = {}
+    def valid_count(value):
+        return value is not None and Decimal(value).is_finite() and value >= 0 and value == int(value)
+    for group in groups:
+        key = (group["restaurant_key"], group.get("day"), group.get("hour"))
+        if key[1] is not None and key[2] is not None:
+            by_hour.setdefault(key, []).append(group)
+    verified_hours = {
+        key for key, items in by_hour.items()
+        if all(g["payment_check_rows"] == g["row_count"] == g.get("check_rows")
+               and valid_count(g["payment_checks"]) and valid_count(g.get("checks")) for g in items)
+        and sum(g["payment_checks"] for g in items) == sum(g["checks"] for g in items)
+    }
     by_point = {}
     for group in groups:
         name = mapping.get(group["payment_method"] or "", "Не распределено")
         if name not in _SALES_ORDER_TYPES:
             name = "Не распределено"
         key = (name, group["restaurant_key"])
-        prior = by_point.get(key, 0)
+        point = by_point.setdefault(key, {"complete": True, "checks": 0, "partial_checks": None})
         checks = group["payment_checks"]
-        if (prior is None or group["payment_check_rows"] != group["row_count"] or
-                checks is None or not Decimal(checks).is_finite() or checks < 0 or checks != int(checks)):
-            by_point[key] = None
+        if group["payment_check_rows"] != group["row_count"] or not valid_count(checks):
+            point["complete"] = False
         else:
-            by_point[key] = prior + int(checks)
+            point["checks"] += int(checks)
+            # Partial-point subtotals must never include a single reconciled
+            # bucket from an hour with an incomplete independent baseline.
+            if (group["restaurant_key"], group.get("day"), group.get("hour")) in verified_hours:
+                point["partial_checks"] = (point["partial_checks"] or 0) + int(checks)
     result = {}
-    for (name, _), count in by_point.items():
+    for (name, _), point in by_point.items():
         coverage = result.setdefault(name, {"confirmed_checks": 0, "confirmed_points": 0, "points_with_rows": 0})
         coverage["points_with_rows"] += 1
-        if count is not None:
-            coverage["confirmed_checks"] += count
+        if point["complete"]:
+            coverage["confirmed_checks"] += point["checks"]
             coverage["confirmed_points"] += 1
+        elif point["partial_checks"] is not None:
+            coverage["confirmed_partial_checks"] = coverage.get("confirmed_partial_checks", 0) + point["partial_checks"]
     for coverage in result.values():
         if not coverage["confirmed_points"]:
             coverage["confirmed_checks"] = None

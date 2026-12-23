@@ -102,7 +102,7 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                   (5,'Свой человек','Сотрудник','alpha'),(6,'Другой человек','Сотрудник','alpha'),
                   (7,'Гость','Тайный гость','alpha'),(8,'Сотрудник Б','Сотрудник','beta'),
                   (9,'Суперадмин','Сотрудник','beta');
-                UPDATE users SET is_super_admin=TRUE WHERE user_id=9;
+                UPDATE users SET is_super_admin=TRUE, login='synthetic_native_admin' WHERE user_id=9;
                 UPDATE users SET login='NAK85' WHERE user_id=1;
                 INSERT INTO restaurants VALUES ('alpha','Альфа',1,'open',1),('beta','Бета',2,'open',2);
                 INSERT INTO positions (id,name) VALUES (42,'Сотрудник');

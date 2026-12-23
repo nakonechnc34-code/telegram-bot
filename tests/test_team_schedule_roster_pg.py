@@ -92,11 +92,11 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
             register_mobile_content(app, Path("frontend"), lambda user, module: staff_module_allowed(user))
             wokker_native.register_wokker_native(app)
             async with TestClient(TestServer(app)) as client:
-                async def api(uid, data, expected, *, origin=portal_session.PORTAL_ORIGIN, raw_cookie=None):
+                async def api(uid, data, expected, *, origin=portal_session.PORTAL_ORIGIN, raw_cookie=None, path=schedule_roster.API_PATH):
                     headers = {"Host": portal_session.PORTAL_HOST, "Origin": origin}
                     if uid:
                         headers["Cookie"] = f"{portal_session.PORTAL_COOKIE_NAME}={raw_cookie or cookies[uid]}"
-                    async with client.post(schedule_roster.API_PATH, json=data, headers=headers) as res:
+                    async with client.post(path, json=data, headers=headers) as res:
                         assert res.status == expected, await res.text()
                         assert res.headers["Cache-Control"] == "no-store"
                         return await res.json()
@@ -234,6 +234,21 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                             {"kind": "split_day", "shift_indexes": [0, 1], "arrived_minute": 610, "closed_minute": 1090},
                         ]}
                         assert set(scoped) == {"date", "restaurant_key", "shifts", "attendance"}
+                        with pilot.context() as v7:
+                            v7.setenv("WOKKER_SCHEDULE_ROSTER_V7_ENABLED","1")
+                            summary=await android(4,{"date":day.isoformat()},200,path="/team-schedule-v7")
+                            alpha=next(p for p in summary["restaurants"] if p["key"]=="alpha")
+                            assert alpha["planned_count"]==1 and alpha["confirmed_count"]==1
+                            assert alpha["attendance_state"]=="partial" # source count unavailable in legacy snapshot
+                            actual=await android(4,{"date":day.isoformat(),"restaurant":"alpha"},200,path="/team-schedule-v7")
+                            assert actual["attendance"]["events"]==scoped["attendance"]["events"]
+                            unprivileged=await android(1,{"date":day.isoformat()},200,path="/team-schedule-v7")
+                            assert unprivileged["restaurants"][0]["confirmed_count"] is None
+                            v7.setenv("WOKKER_SCHEDULE_ROSTER_V7_SUPERVISOR_FACTS_ENABLED","1")
+                            authorized=await android(1,{"date":day.isoformat()},200,path="/team-schedule-v7")
+                            assert authorized["restaurants"][0]["confirmed_count"]==1
+                            await android(1,{"date":day.isoformat(),"restaurant":"beta"},403,path="/team-schedule-v7")
+
                         assert "synthetic-worker" not in repr(scoped)
                         with pilot.context() as stale:
                             stale.setattr(schedule_iiko_network, "_now", lambda: clock + timedelta(minutes=6))
@@ -273,6 +288,73 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                         with conn,conn.cursor() as cur:
                             cur.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=4")
                     await android(4,query,403,path=fact_path)
+                v7path="/team-schedule-v7"
+                day="2026-12-21"
+                await android(1,{"date":day},404,path=v7path)
+                monkeypatch.setenv("WOKKER_SCHEDULE_ROSTER_V7_ENABLED","1")
+                for uid, keys in ((1,["alpha"]),(2,["beta"]),(3,["alpha","beta"]),(4,["alpha","beta"])):
+                    summary=await android(uid,{"date":day,"plan_only":True},200,path=v7path)
+                    assert [p["key"] for p in summary["restaurants"]]==keys
+                    assert all(p["planned_count"]==1 and p["confirmed_count"] is None
+                               and p["attendance_state"]=="plan_only" for p in summary["restaurants"])
+                v7web=schedule_roster.API_PATH+"-v7"
+                web_scope=await api(1,{"date":day},200,path=v7web)
+                assert [p["key"] for p in web_scope["restaurants"]]==["alpha"]
+                await api(1,{"date":day},403,path=v7web,origin="https://elsewhere.invalid")
+                for key in ("beta","closed","office"):
+                    await android(1,{"date":day,"restaurant":key},403,path=v7path)
+                    await api(1,{"date":day,"restaurant":key},403,path=v7web)
+                await android(5,{"date":day},403,path=v7path)
+                await android(6,{"date":day},403,path=v7path)
+                await android(7,{"date":day},401,path=v7path)
+                await android(1,{"date":"2026-11-01"},400,path=v7path)
+                assert (await android(1,{"date":"2026-12-22","restaurant":"alpha"},200,path=v7path))["shifts"]==[]
+                assert (await android(1,{"date":"2026-12-23","restaurant":"alpha"},200,path=v7path))["shifts"] is None
+                with conn,conn.cursor() as cur:
+                    cur.execute("UPDATE users SET restaurant_key='alpha',position='Управляющий сменой' WHERE user_id=1")
+                await android(1,{"date":day},403,path=v7path)
+                monkeypatch.setenv("WOKKER_SCHEDULE_ROSTER_V7_MANAGER_PLAN_ENABLED","1")
+                own=await android(1,{"date":day},200,path=v7path)
+                assert own["scope"]=="own" and own["restaurant_key"]=="alpha"
+                assert (await api(1,{"date":day},200,path=v7web))["scope"]=="own"
+                await api(1,{"date":day,"restaurant":"beta"},403,path=v7web)
+                assert own["summary"]["planned_count"]==1 and own["attendance"]=={"state":"unavailable"}
+                await android(1,{"date":day,"restaurant":"beta"},403,path=v7path)
+                await android(1,{},403) # no expansion of legacy endpoint
+                with conn,conn.cursor() as cur:
+                    cur.execute("UPDATE users SET restaurant_key=NULL,position='Территориальный управляющий' WHERE user_id=1")
+                # Read-only synthetic network benchmark. Legacy has no territory summary:
+                # compare directory + per-point published plan reads to one V7 summary.
+                # This is localhost API latency, not physical-device render time.
+                with conn,conn.cursor() as cur:
+                    cur.execute("""INSERT INTO restaurants(key,name,sort,force_status,territory_manager_id)
+                        SELECT 'bench-'||g,'Benchmark '||g,g+100,'open',1 FROM generate_series(1,13) g;
+                        INSERT INTO users(user_id,full_name,position,restaurant_key)
+                        SELECT 10000+g*20+u,'Worker '||g||'-'||u,'Сотрудник','bench-'||g
+                        FROM generate_series(1,13) g CROSS JOIN generate_series(1,10) u;
+                        INSERT INTO schedule_day_publications
+                        SELECT 'bench-'||g,'2026-12-21'::date,1,
+                        jsonb_agg(jsonb_build_object('employee_id',10000+g*20+u,'role_id',42,'start',540,'end',1260))
+                        FROM generate_series(1,13) g CROSS JOIN generate_series(1,10) u GROUP BY g;""")
+                baseline,candidate=[],[]
+                for _ in range(12):
+                    start_time=time.perf_counter()
+                    points=(await android(3,{},200))["restaurants"]
+                    for p in points:
+                        await android(3,{"restaurant":p["key"],"week":"current"},200)
+                    baseline.append((time.perf_counter()-start_time)*1000)
+                    start_time=time.perf_counter()
+                    summary=(await android(3,{"date":"2026-12-21","plan_only":True},200,path=v7path))["restaurants"]
+                    candidate.append((time.perf_counter()-start_time)*1000)
+                    assert len(summary)==15 and sum(p["planned_count"] for p in summary)==132
+                # With 12 samples, nearest-rank p95 is the slowest sample.
+                print(f"V7 plan-only localhost PG 15-point p95 baseline={max(baseline):.1f}ms candidate={max(candidate):.1f}ms")
+                with conn,conn.cursor() as cur:
+                    cur.execute("DELETE FROM schedule_day_publications WHERE restaurant_key LIKE 'bench-%'")
+                    cur.execute("DELETE FROM users WHERE restaurant_key LIKE 'bench-%'")
+                    cur.execute("DELETE FROM restaurants WHERE key LIKE 'bench-%'")
+                monkeypatch.delenv("WOKKER_SCHEDULE_ROSTER_V7_ENABLED")
+                monkeypatch.delenv("WOKKER_SCHEDULE_ROSTER_V7_MANAGER_PLAN_ENABLED")
                 assert (await api(1, {}, 200))["restaurants"] == [{"key": "alpha", "name": "Альфа"}]
                 assert (await api(2, {}, 200))["restaurants"] == [{"key": "beta", "name": "Бета"}]
                 for uid in (3, 4):

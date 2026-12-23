@@ -178,14 +178,25 @@ async def workspace(request):
         home["preview_tiles"] = [t for t in home.get("preview_tiles", []) if t != "schedule"]
     if team_allowed(account, home):
         modules.append("team")
-    if await _team_schedule_advertised(account, session_key):
+    from routes import schedule_roster_v7 as v7
+    v7_allowed = False
+    v7_facts = False
+    if v7.candidate(account, native=True) and session_key:
+        try:
+            actor = await _run(schedule_roster.native_session_account, session_key)
+            v7_allowed = (v7.candidate(actor, native=True) and actor['user_id']==account['user_id']
+                          and actor['login']==account.get('login') and _pilot_login_allowed(actor['login']))
+            v7_facts = bool(v7_allowed and v7.facts_enabled(actor,True,schedule_roster._today(),schedule_roster._today(),False))
+        except DatabaseError:
+            pass
+    if v7_allowed or await _team_schedule_advertised(account, session_key):
         modules.append("team_schedule")
         home["tiles"].append("team_schedule")
     if medbooks_capability(account):
         modules.append("medbooks")
     return _json({"name": account.get("full_name") or "Сотрудник",
                   "role": role_for(account.get("position"), account.get("is_super_admin") is True).value,
-                  "modules": modules, "home": home})
+                  "modules": modules, "home": home, **({"team_schedule_v7": True, **({"team_schedule_v7_single_restaurant": True} if v7.is_manager(account) else {}), **({"team_schedule_v7_facts": True} if v7_facts else {})} if v7_allowed else {})})
 
 
 def _can_order(account, home):
@@ -363,6 +374,31 @@ async def team_schedule(request):
     return _json(week) if week is not None else _json({"error": "forbidden"}, 403)
 
 
+async def team_schedule_v7(request):
+    from routes import schedule_roster_v7 as v7
+    secret = _secret(request)
+    if secret is None or not v7.enabled(native=True):
+        return _json({"error":"native_unavailable"},404)
+    key = _request_key(request,secret)
+    if not key:
+        return _json({"error":"unauthorized"},401)
+    body = await _roster_body(request)
+    if body is None:
+        return _json({"error":"invalid_request"},400)
+    try:
+        v7.parse_body(body,schedule_roster._today())
+    except (ValueError,TypeError):
+        return _json({"error":"invalid_request"},400)
+    try:
+        actor = await _run(schedule_roster.native_session_account,key)
+        if not _staff_account(actor) or not _pilot_login_allowed(actor.get("login")):
+            return _json({"error":"unauthorized"},401)
+        code,data = await _run(partial(v7.read,native=True),actor,key,body)
+    except (DatabaseError,ValueError):
+        return _json({"error":"temporarily_unavailable"},503)
+    return _json(data if code==200 else {"error":"forbidden" if code==403 else "temporarily_unavailable"},code)
+
+
 async def team(request):
     secret = _secret(request)
     if secret is None:
@@ -510,6 +546,7 @@ def register_wokker_native(app):
     app.router.add_get(PREFIX+"/workspace", workspace, allow_head=False)
     app.router.add_get(PREFIX+"/team", team, allow_head=False)
     app.router.add_post(PREFIX+"/team-schedule", team_schedule)
+    app.router.add_post(PREFIX+"/team-schedule-v7", team_schedule_v7)
     app.router.add_post(PREFIX+"/team-attendance-day", native_attendance_day)
     app.router.add_get(PREFIX+"/personal-week/{week:current|next}", personal_week, allow_head=False)
     app.router.add_get(PREFIX+"/home/restaurants", _home_read("directory", read_directory), allow_head=False)

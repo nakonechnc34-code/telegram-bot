@@ -528,7 +528,7 @@ function rosterLedgerRow(shift, event, kind) {
   return row;
 }
 function withoutRosterDiagnostic(day) {
-  const {attendance_coverage, attendance_core, attendance_cache_coverage_allowed, ...current}=day;return current;
+  const {attendance_coverage, attendance_core, attendance_cache_coverage_allowed, attendance_source_probe_allowed, ...current}=day;return current;
 }
 function rosterCoverageReport() {
   const box = weekNode("div", ""), result = weekNode("div", "");
@@ -599,18 +599,49 @@ function rosterCoverageReport() {
   return box;
 }
 
-function rosterDiagnostic(day) {
+function rosterSourceProbe(day, context) {
+  const box=weekNode("div",""), out=weekNode("p","");
+  out.setAttribute("aria-live","polite");
+  const button=weekButton("Сверить типы явок в iiko",async()=>{
+    if (button.disabled || !context.live() || !box.isConnected) return;
+    button.disabled=true;
+    out.textContent="Сверяю одну точку и дату…";
+    const live=()=>box.isConnected && context.live();
+    try {
+      const res=await request(teamScheduleApi,{compare_attendance_source:true,restaurant:context.key,work_date:day.date});
+      if (!live()) return;
+      if ([401,403].includes(res.status)) { context.denied(res.status);return; }
+      if (!res.ok) throw Error();
+      const v=await res.json();
+      if (!live()) return;
+      if (v.work_date!==day.date) throw Error();
+      if (v.status==="waiting") {out.textContent="Лимит запросов занят. Автоповтора нет.";return;}
+      if (v.status==="no_eligible") {out.textContent="Нет допущенных сотрудников. Запрос не выполнялся.";return;}
+      const n=[v.with_allowed,v.other_only,v.no_row];
+      if (v.status!=="measured" || typeof v.observed_msk!=="string" ||
+          !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+03:00$/.test(v.observed_msk) ||
+          !n.every(x=>Number.isInteger(x)&&x>=0) || n.reduce((x,y)=>x+y,0)<1 || n.reduce((x,y)=>x+y,0)>20) throw Error();
+      out.textContent="На "+v.observed_msk.slice(0,10)+" "+v.observed_msk.slice(11,19)+" МСК · разрешённый тип: "+n[0]+
+        " · только другой тип: "+n[1]+" · без строки: "+n[2]+". Без строки в ответе не означает невыход.";
+    } catch { if(live()) out.textContent="Сверка недоступна. Числа не измерены."; }
+  });
+  box.append(button,out);
+  return box;
+}
+function rosterDiagnostic(day, context) {
   const c = day.attendance_coverage, f = day.attendance_core;
   const source = {upstream:"Ответ iiko", local_cache:"Локальный кеш", shared_cache:"Общий кеш",
     waiting:"Ожидание", unavailable:"Данные недоступны", not_requested:"Запрос не выполнялся"};
   const known = c && Object.hasOwn(source,c.source);
   const allowReport=day.attendance_cache_coverage_allowed===true;
-  if (!known && !allowReport) return null;
+  const allowProbe=day.attendance_source_probe_allowed===true && context;
+  if (!known && !allowReport && !allowProbe) return null;
   const detail = weekNode("details", "", "roster-ledger-detail");
   detail.append(weekNode("summary", "Диагностика iiko"));
+  if (allowProbe) detail.append(rosterSourceProbe(day,context));
   if (!known) {
     // Fast cache DTO has no measured figures. Only the server-authorized action.
-    detail.append(rosterCoverageReport());
+    if (allowReport) detail.append(rosterCoverageReport());
     return detail;
   }
   const count = v => Number.isSafeInteger(v) && v >= 0 ? String(v) : "Не измерено";
@@ -775,7 +806,7 @@ function teamScheduleDay(data, day, area, attendance, mappingContext=null) {
   }
   if (day.shifts?.length || extras.length || unlinked.length)
     panel.append(weekNode("p", "Верхнее время — приход, нижнее — уход. Прочерк — нет данных.", "roster-ledger-key"));
-  const diagnostic = rosterDiagnostic(day);
+  const diagnostic = rosterDiagnostic(day,mappingContext);
   if (diagnostic) panel.append(diagnostic);
   area.replaceChildren(panel);
 }

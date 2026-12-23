@@ -1804,3 +1804,49 @@ for (const mode of ["fresh","ordinary","bad_token","point_switch","date_switch",
     if(mode!=="fresh")await expect(d.locator(".roster-mapping-state")).toHaveCount(0);
   }finally{releaseDiagnostic();releaseRefresh();}
 });
+
+for (const mode of ["measured","waiting","switch","ordinary"]) test("Single-point source comparison: "+mode,async({page})=>{
+  const api="/api/portal/employee/mobile/team-schedule",today="2026-12-25",points=[{key:"a",name:"Точка А"},{key:"b",name:"Точка Б"}],manual=[];
+  let release;
+  const gate=new Promise(r=>release=r);
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  await page.route(url=>url.pathname==="/mobile",r=>r.fulfill({path:path.join(frontend,"portal-mobile.html")}));
+  await page.route("**/api/portal/mobile/workspace",r=>r.fulfill({json:{
+    workdesk_role:mode==="ordinary"?"territory_manager":"owner",position:"Повар",
+    connected_modules:{staff:"/employer",team_schedule:api,team_schedule_today:true}}}));
+  await page.route("**"+api,async r=>{
+    const q=r.request().postDataJSON(), key=q.restaurant||"a";
+    if(q.compare_attendance_source){
+      manual.push(q);
+      await gate;
+      return r.fulfill({json:mode==="waiting"?{status:"waiting",work_date:today}:
+        {status:"measured",work_date:today,observed_msk:"2026-12-25T13:41:15+03:00",with_allowed:1,other_only:1,no_row:1}});
+    }
+    const restaurant=points.find(p=>p.key===key).name, day={date:today,shifts:[],
+      ...(mode==="ordinary"?{}:{attendance_source_probe_allowed:true})};
+    return r.fulfill({json:{...(q.open_today?{restaurants:points}:{}),restaurant,restaurant_key:key,today,day}});
+  });
+  try {
+    await page.goto("/mobile");
+    await page.getByRole("button",{name:"Расписание команды",exact:true}).click();
+    const d=page.getByRole("dialog",{name:"Wokker Расписание",exact:true});
+    const button=d.getByRole("button",{name:"Сверить типы явок в iiko",exact:true});
+    if (mode==="ordinary") {await expect(d.locator(".roster-ledger")).toBeVisible();await expect(button).toHaveCount(0);expect(manual).toHaveLength(0);return;}
+    await d.getByText("Диагностика iiko",{exact:true}).click();
+    await expect(button).toBeEnabled();expect(manual).toHaveLength(0);
+    await button.click();
+    await expect(button).toBeDisabled();
+    await expect.poll(()=>manual).toEqual([{compare_attendance_source:true,restaurant:"a",work_date:today}]);
+    if (mode==="switch"){
+      await d.getByRole("combobox",{name:"Ресторан",exact:true}).selectOption("b");
+      await expect(d.getByRole("region",{name:/Точка Б/})).toBeVisible();
+    }
+    const completed=page.waitForResponse(v=>new URL(v.url()).pathname===api &&
+      v.request().postDataJSON()?.compare_attendance_source===true);
+    release();await(await completed).finished();
+    if(mode==="measured")await expect(d.getByText(/разрешённый тип: 1 · только другой тип: 1 · без строки: 1/)).toBeVisible();
+    else if(mode==="waiting")await expect(d.getByText("Лимит запросов занят. Автоповтора нет.")).toBeVisible();
+    else await expect(d.getByText(/разрешённый тип: 1/)).toHaveCount(0);
+    expect(manual).toHaveLength(1);
+  } finally {release();}
+});

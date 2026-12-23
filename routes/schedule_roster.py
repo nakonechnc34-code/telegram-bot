@@ -183,6 +183,10 @@ def _projection(restaurant, monday, today, rows, *, private_ids=(), fact_date=No
     if mapping_context:
         for projected_day in result["days"]:
             day = date.fromisoformat(projected_day["date"])
+            if os.getenv("WOKKER_IIKO_ROSTER_SOURCE_CHECK") == "1" and 0 <= (today-day).days <= 7:
+                from routes.roster_source_probe import enabled as source_check_enabled
+                if source_check_enabled():
+                    projected_day["attendance_source_probe_allowed"] = True
             identities = diagnostic_rows.get(day, ())
             if len(identities) != len(projected_day["shifts"] or ()) or any(
                     type(item[0]) is not int or item[0]<1 or type(item[1]) is not int

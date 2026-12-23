@@ -931,6 +931,49 @@ def test_iiko_pwa_overlay_uses_only_the_approved_person(monkeypatch, caplog):
                         c.execute("INSERT INTO wokker_iiko_budget(scope) VALUES(%s)",(g,))
                         c.execute("INSERT INTO wokker_iiko_point_gate(budget_scope,point_key) VALUES(%s,'alpha')",(g,))
                         c.execute("INSERT INTO wokker_iiko_account_hold(scope) VALUES(%s)",(acct,))
+                    # Exercise explicit action with actual PG auth, eligibility, account hold,
+                    # global/point gate and no snapshots. Only final external HTTP is replaced.
+                    with monkeypatch.context() as source_case:
+                        from routes import roster_source_probe as probe
+                        from utils import iiko_roster_network as net
+                        from unittest.mock import AsyncMock
+                        source_case.setattr(schedule_roster,"_service_now",lambda:datetime.now(timezone.utc))
+                        q={"compare_attendance_source":True,"restaurant":"alpha","work_date":local_day.isoformat()}
+                        await api(9,404,raw=q)
+                        source_case.setenv("WOKKER_IIKO_ROSTER_SOURCE_CHECK","1")
+                        source_case.setattr(net,"_access_cache",net._Access(("synthetic-value",)*3,"test-token",net.monotonic()+3600))
+                        http=AsyncMock(return_value={"items":[],"totalCount":0,"offset":0})
+                        source_case.setattr(probe,"_json_post",http)
+                        await api(None,401,raw=q)
+                        for who in (1,3):await api(who,403,raw=q)
+                        await api(9,400,raw={**q,"employeeIds":[1]})
+                        await api(9,403,raw={**q,"restaurant":"typo"})
+                        assert http.await_count==0
+                        result=await api(9,raw=q,full=True)
+                        assert result["status"]=="measured" and result["no_row"]==2
+                        assert set(result)=={"status","work_date","observed_msk","with_allowed","other_only","no_row"}
+                        body=http.await_args.args[2]
+                        assert set(body["employeeIds"])=={uid(2),uid(12)} and "attendanceTypeIds" not in body
+                        assert "isClosed" not in body and body["organizationId"]==uid(1)
+                        assert (await api(9,raw=q,full=True))=={"status":"waiting","work_date":local_day.isoformat()}
+                        assert http.await_count==1
+                        with conn,conn.cursor() as c:
+                            c.execute("SELECT COUNT(*) FROM wokker_schedule_snapshot");assert c.fetchone()[0]==0
+                            c.execute("UPDATE wokker_iiko_budget SET not_before='-infinity',owner=NULL,lease_until='-infinity' WHERE scope=%s",(g,))
+                            c.execute("UPDATE wokker_iiko_point_gate SET not_before='-infinity' WHERE budget_scope=%s",(g,))
+                        def revoke(*args):
+                            with conn,conn.cursor() as c:
+                                c.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=9")
+                            return {"items":[],"totalCount":0,"offset":0}
+                        http.side_effect=revoke
+                        try:
+                            await api(9,403,raw=q)
+                            assert http.await_count==2
+                        finally:
+                            with conn,conn.cursor() as c:
+                                c.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=9")
+                                c.execute("UPDATE wokker_iiko_budget SET not_before='-infinity',owner=NULL,lease_until='-infinity' WHERE scope=%s",(g,))
+                                c.execute("UPDATE wokker_iiko_point_gate SET not_before='-infinity' WHERE budget_scope=%s",(g,))
                     frames=[]; sqls=[]; ranges=[];provider=[]; sabotage=[None];outcome=['ready']
                     original_get=schedule_roster.get_conn
                     class Meter:

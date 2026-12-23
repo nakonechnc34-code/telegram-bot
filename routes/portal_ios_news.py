@@ -107,8 +107,17 @@ def _parse(body):
     return sub["endpoint"], keys
 
 
-def sync_save(session_key, endpoint=None, keys=None):
+SCHEDULE_PATH = "/api/portal/mobile/ios-schedule/subscription"
+
+
+def schedule_enrollment():
+    return (os.getenv("WOKKER_NOTIFICATION_UNIFIED") == "1"
+            and os.getenv("WOKKER_IOS_SCHEDULE_ENROLLMENT") == "1")
+
+
+def sync_save(session_key, endpoint=None, keys=None, schedule=False):
     """Lock account then session in the same order as account security writes."""
+    table = "wokker_work.schedule_subscriptions" if schedule else "wokker_ios_news.subscriptions"
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("SELECT user_id FROM public.web_sessions WHERE token = %s", (session_key,))
         hit = cur.fetchone()
@@ -123,6 +132,17 @@ def sync_save(session_key, endpoint=None, keys=None):
         if not account:
             return False
         if endpoint is not None:
+            if schedule:
+                from routes import mobile_week
+                if not schedule_enrollment():
+                    return False
+                cur.execute("SELECT user_id,login,position,restaurant_key,is_super_admin,is_fired,office_employee "
+                            "FROM public.users WHERE user_id=%s", (uid,))
+                account = cur.fetchone()
+                if (not mobile_week.candidate(account)
+                        or not mobile_week._active_point(cur, account, session_key)
+                        or mobile_week._unique_role(cur, account["position"]) is None):
+                    return False
             role = role_for(account.get("position"), account.get("is_super_admin") is True)
             if (not _matches_pilot(account) or not _staff_account(account)
                     or action_scope(role, ENTRY_ACTION["staff"]) == Scope.NONE):
@@ -140,21 +160,31 @@ def sync_save(session_key, endpoint=None, keys=None):
         if not cur.fetchone():
             return False
         if endpoint is None:
-            cur.execute("DELETE FROM wokker_ios_news.subscriptions WHERE session_key = %s",
+            cur.execute(f"DELETE FROM {table} WHERE session_key = %s",
                         (session_key,))
         else:
             # Account lock serializes all enrollment attempts for the selected login.
             # Do not silently move consent or replace a different registered device.
             cur.execute(
-                "SELECT 1 FROM wokker_ios_news.subscriptions s "
+                f"SELECT 1 FROM {table} s "
                 "JOIN public.web_sessions w ON w.token=s.session_key "
                 "WHERE w.user_id=%s AND w.token<>%s LIMIT 1",
                 (uid, session_key),
             )
             if cur.fetchone():
                 raise PilotDeviceAlreadyBound()
+            if os.getenv("WOKKER_NOTIFICATION_UNIFIED") == "1":
+                # Both topics must belong to one installed, authenticated device.
+                other = "wokker_ios_news.subscriptions" if schedule else "wokker_work.schedule_subscriptions"
+                cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 901))", (endpoint,))
+                cur.execute(f"""SELECT 1 FROM {other} s JOIN public.web_sessions w ON w.token=s.session_key
+                              WHERE (w.user_id=%s OR s.endpoint=%s) AND
+                              (s.session_key,s.endpoint,s.p256dh,s.auth) IS DISTINCT FROM (%s,%s,%s,%s)""",
+                            (uid, endpoint, session_key, endpoint, keys["p256dh"], keys["auth"]))
+                if cur.fetchone():
+                    raise PilotDeviceAlreadyBound()
             cur.execute(
-                "INSERT INTO wokker_ios_news.subscriptions(session_key, endpoint, p256dh, auth) "
+                f"INSERT INTO {table}(session_key, endpoint, p256dh, auth) "
                 "VALUES (%s, %s, %s, %s) ON CONFLICT(session_key) DO UPDATE SET "
                 "endpoint = EXCLUDED.endpoint, p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth, "
                 "consented_at = clock_timestamp()",
@@ -163,6 +193,7 @@ def sync_save(session_key, endpoint=None, keys=None):
     return True
 
 
+@_ROUTES.post(SCHEDULE_PATH)
 @_ROUTES.post(PATH)
 async def subscription(request):
     from routes.portal_pilot import primary_enabled
@@ -187,10 +218,11 @@ async def subscription(request):
     except (ValueError, RecursionError):
         return _json({"error": "invalid_subscription"}, status=400)
     # Revocation must remain possible when new enrollment is paused.
-    if endpoint is not None and public_key() is None:
+    schedule = request.path == SCHEDULE_PATH
+    if endpoint is not None and (public_key() is None or (schedule and not schedule_enrollment())):
         return _json({"error": "unavailable"}, status=404)
     try:
-        accepted = await _run(sync_save, session_key, endpoint, keys)
+        accepted = await _run(sync_save, session_key, endpoint, keys, schedule)
     except (errors.UniqueViolation, PilotDeviceAlreadyBound):
         return _json({"error": "subscription_conflict"}, status=409)
     except DatabaseError:
@@ -198,6 +230,60 @@ async def subscription(request):
     if not accepted:
         return _json({"error": "unauthorized"}, status=401)
     return web.Response(status=204, headers={"Cache-Control": "no-store"})
+
+
+def _open_work(session_key, handle):
+    from routes import mobile_week
+    from utils.wokker_notification_news_runtime import _POSITION_LOCK
+    from utils.wokker_notification_contract import Kind, event_enabled
+    pilot = _pilot_login()
+    if not pilot:
+        return None
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT pg_advisory_xact_lock_shared(%s,%s)", _POSITION_LOCK)
+        cur.execute("""SELECT t.kind,t.work_date,t.revision,u.user_id,u.login,u.position,u.restaurant_key,
+                              u.is_super_admin,u.office_employee,u.is_fired
+                       FROM wokker_work.ios_open(%s::uuid,%s,%s) t
+                       JOIN public.users u ON t.uid=u.user_id""", (handle, session_key, pilot))
+        row = cur.fetchone()
+        if not row or not _matches_pilot(row) or not _staff_account(row):
+            return None
+        if row["kind"] == Kind.NEWS_PUBLISHED.value and event_enabled(Kind.NEWS_PUBLISHED):
+            return {"target": "news"}
+        if (row["kind"] != Kind.SCHEDULE_PUBLISHED.value or not schedule_enrollment()
+                or not event_enabled(Kind.SCHEDULE_PUBLISHED)):
+            return None
+        day = row["work_date"]
+        if not mobile_week.read_published_day_notice(cur, row, session_key, day, row["revision"]):
+            return None
+        today = mobile_week._today()
+        return {"target": "personal_schedule", "week": "next" if (day - today).days + today.weekday() >= 7 else "current"}
+
+
+@_ROUTES.post("/api/portal/mobile/ios-work/open")
+async def open_work(request):
+    from routes.portal_pilot import primary_enabled
+    if (not primary_enabled(request) or os.getenv("WOKKER_NOTIFICATION_UNIFIED") != "1"
+            or public_key() is None):
+        return _json({"error": "unavailable"}, status=404)
+    if not is_portal_same_origin(request) or not is_mobile_portal_session(request):
+        return _json({"error": "forbidden"}, status=403)
+    session_key = _request_db_key(request)
+    if not session_key:
+        return _json({"error": "unauthorized"}, status=401)
+    try:
+        if request.content_type != "application/json" or not 1 <= (request.content_length or 0) <= 128:
+            raise ValueError()
+        body = await request.json()
+        if (not isinstance(body, dict) or set(body) != {"handle"} or not isinstance(body["handle"], str)
+                or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", body["handle"])):
+            raise ValueError()
+        result = await _run(_open_work, session_key, body["handle"])
+    except (ValueError, RecursionError):
+        return _json({"error": "invalid_request"}, status=400)
+    except DatabaseError:
+        return _json({"error": "unavailable"}, status=503)
+    return _json(result) if result else _json({"error": "forbidden"}, status=403)
 
 
 def register(app):

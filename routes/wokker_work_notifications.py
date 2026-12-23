@@ -20,6 +20,7 @@ from utils.schedule_access import publication_start
 from utils.wokker_notification_news_runtime import _POSITION_LOCK, position_policy_enabled
 from utils.wokker_notification_contract import (
     DESTINATION, Event, Kind, LiveAccess, claim_recipient, eligible, event_enabled, restaurant_ref,
+    android_mode_valid, android_pilot_uid,
 )
 
 WORK_HINT = "work_event"
@@ -33,7 +34,9 @@ _MAX_BIGINT = 9223372036854775807
 
 
 def enabled():
-    return os.getenv("WOKKER_WORK_PUSH_ENABLED") == "1" and bool(pilots())
+    # The legacy reader trusts a recipient claim without a current delivery.
+    return (android_mode_valid(os.environ) and os.getenv("WOKKER_NOTIFICATION_UNIFIED") != "1"
+            and os.getenv("WOKKER_WORK_PUSH_ENABLED") == "1" and bool(pilots()))
 
 
 def pilots():
@@ -164,9 +167,12 @@ def read_staff_delivery(session_key, uid, notice_id=None):
         return None
     from config import SESSION_TTL_DAYS
 
+    unified = os.getenv('WOKKER_NOTIFICATION_UNIFIED') == '1'
+    if not android_mode_valid(os.environ) or (unified and uid != android_pilot_uid(os.environ)):
+        return None
     scoped_news = position_policy_enabled()
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
-        if scoped_news:
+        if scoped_news or unified:
             # Separate statement takes policy lock before any account lock and snapshot of rights.
             cur.execute("SELECT pg_catalog.pg_advisory_xact_lock_shared(%s,%s)", _POSITION_LOCK)
         cur.execute("""SELECT u.* FROM web_sessions s
@@ -192,6 +198,14 @@ def read_staff_delivery(session_key, uid, notice_id=None):
             event = _event(row)
             if not event or event.kind not in work_acl.KINDS:
                 continue
+            if unified and event.kind in (Kind.NEWS_PUBLISHED, Kind.SCHEDULE_PUBLISHED):
+                if event.kind == Kind.NEWS_PUBLISHED and not scoped_news:
+                    continue
+                cur.execute("SELECT wokker_work.android_open(%s,%s,%s) AS allowed",
+                            (row["id"], uid, session_key))
+                match = cur.fetchone()
+                if not match or match["allowed"] is not True:
+                    continue
             if scoped_news and event.kind == Kind.NEWS_PUBLISHED:
                 cur.execute("SELECT wokker_push_policy.news_position_allowed(%s,%s) AS allowed",
                             (account.get("position"),row["created_at"]))

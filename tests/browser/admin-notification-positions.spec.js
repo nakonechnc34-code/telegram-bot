@@ -6,10 +6,10 @@ test.use({serviceWorkers:'block'});
 const shell = readFileSync(join(__dirname,'../../frontend/admin.html'),'utf8')
   .replace('<head>','<head><meta name="wokker-portal" content="admin">');
 
-async function launch(page, {owner=true, enabled=true, policyActive=false}={}) {
+async function launch(page, {owner=true, enabled=true, policyActive=false, unified=false}={}) {
   const calls = [], writes = [];
   let revision = 0, denied = [];
-  const doc = () => ({draft:!policyActive, news_policy_active:policyActive, revision, denied,
+  const doc = () => ({unified,draft:!policyActive&&!unified, news_policy_active:policyActive, revision, denied,
     positions:[
       {key:'cold_shop',label:'Холодный цех',aliases:['Повар холодного цеха'],kinds:['news.published','schedule.published']},
       {key:'territory_manager',label:'Территориальный управляющий',aliases:[],kinds:['news.published']},
@@ -82,4 +82,15 @@ test('staged rollout labels only News as active',async ({page})=>{
   await page.getByRole('button',{name:'Сохранить правила'}).click();
   await expect(page.locator('#notification-positions-status')).toContainText('Сохранено');
   expect(writes).toEqual([{revision:0,denied:[{position:'cold_shop',kind:'news.published'}]}]);
+});
+
+test('one restrict-only policy applies to both channels',async ({page})=>{
+  const {writes}=await launch(page,{unified:true});
+  await page.getByRole('button',{name:'Уведомления',exact:true}).click();
+  await expect(page.getByText('Общие правила для Android и iPhone.')).toBeVisible();
+  await expect(page.getByText(/Обновления APK доступны только на Android/)).toBeVisible();
+  await page.getByRole('checkbox',{name:'Получать: Холодный цех, Расписание'}).uncheck();
+  await page.getByRole('button',{name:'Сохранить правила'}).click();
+  await expect(page.locator('#notification-positions-status')).toContainText('обоим каналам');
+  expect(writes).toEqual([{revision:0,denied:[{position:'cold_shop',kind:'schedule.published'}]}]);
 });

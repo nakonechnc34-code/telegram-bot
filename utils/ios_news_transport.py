@@ -3,6 +3,8 @@
 No polling, retries, updates, or startup hooks in this module.
 """
 import base64
+import json
+from uuid import UUID
 from enum import Enum
 import re
 import ssl
@@ -57,7 +59,14 @@ def new_pool():
     )
 
 
-def send_once(pool, vapid, subject, endpoint, p256dh, auth):
+def send_once(pool, vapid, subject, endpoint, p256dh, auth, *, topic=None, handle=None):
+    if topic is None and handle is None:
+        marker = MARKER
+    elif topic in ("news", "schedule") and isinstance(handle, UUID):
+        marker = json.dumps({"kind": "wokker.ios." + topic + ".v2", "handle": str(handle)},
+                            separators=(",", ":")).encode("ascii")
+    else:
+        return Outcome.INVALID
     if (vapid is None or not isinstance(subject, str) or not _SUBJECT.fullmatch(subject)
             or not valid_endpoint(endpoint)):
         return Outcome.INVALID
@@ -69,7 +78,7 @@ def send_once(pool, vapid, subject, endpoint, p256dh, auth):
                   "exp": int(time.time()) + 600}
         headers = dict(vapid.sign(claims))
         body = WebPusher({"endpoint": endpoint, "keys": {"p256dh": p256dh, "auth": auth}},
-                         verbose=False).encode(MARKER, content_encoding="aes128gcm")["body"]
+                         verbose=False).encode(marker, content_encoding="aes128gcm")["body"]
         headers.update({"Content-Encoding": "aes128gcm",
                         "Content-Type": "application/octet-stream", "TTL": "900"})
     except Exception:

@@ -7,6 +7,25 @@ import os
 import re
 
 
+ANDROID_PILOT_UID = "WOKKER_ANDROID_NOTIFICATION_PILOT_USER_ID"
+
+
+def android_pilot_uid(env):
+    """One exact database ID. No whitespace, lists, signs, Unicode digits or fallback."""
+    raw = env.get(ANDROID_PILOT_UID)
+    if not isinstance(raw, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", raw):
+        return None
+    uid = int(raw)
+    return uid if uid <= 2**63 - 1 else None
+
+
+def android_mode_valid(env):
+    if env.get("WOKKER_NOTIFICATION_UNIFIED") == "1":
+        return android_pilot_uid(env) is not None
+    # A configured pilot must never fall back to the legacy broad sender.
+    return env.get("WOKKER_NOTIFICATION_UNIFIED") in (None, "0") and ANDROID_PILOT_UID not in env
+
+
 class Kind(str, Enum):
     ANDROID_RELEASE = "android.release"
     SCHEDULE_PUBLISHED = "schedule.published"

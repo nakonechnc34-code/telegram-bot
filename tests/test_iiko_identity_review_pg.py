@@ -114,6 +114,74 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
                     assert result["counts"]["matched_employees"]==1
                     assert result["counts"]["onboarding_unverified"]==1
                     assert "onboarding_confirmed_missing" not in result["counts"]
+                # Explicit same-home review; one live-equivalent mocked provider result,
+                # real desktop auth, PostgreSQL locks, store, single-use handle and ACL.
+                import json
+                from pathlib import Path
+                from datetime import datetime,timezone,timedelta
+                from routes import iiko_same_point_review as links
+                from utils import iiko_identity_verify as source
+                from utils import iiko_roster_link_review as store
+                now=datetime.now(timezone.utc); today=now.astimezone(store.MSK).date()
+                with monkeypatch.context() as m:
+                    m.setattr(links,"primary_enabled",portal_session.is_portal_host)
+                    with conn,conn.cursor() as c:
+                        c.execute("ALTER TABLE users ADD COLUMN full_name text DEFAULT 'Сотрудник теста'")
+                        c.execute("ALTER TABLE restaurants ADD COLUMN territory_manager_id bigint")
+                        c.execute(Path("tests/fixtures/iiko_roster_link_review.sql").read_text())
+                    q={"restaurant":"alpha","wokker_user_id":"5"}
+                    path="same-point/"
+                    await post(2,path+"staff",{"restaurant":"alpha"},404)
+                    for n in ("WOKKER_SCHEDULE_SUPERVISOR_ROSTER","WOKKER_IIKO_ROSTER_LINK_REVIEW_ENABLED",
+                              "WOKKER_IIKO_IDENTITY_VERIFY_ENABLED","WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED",
+                              "WOKKER_IIKO_ROSTER_OPERATION_GATE_ENABLED","WOKKER_IIKO_ACCOUNT_HOLD_ENABLED"):
+                        m.setenv(n,"1")
+                    m.setenv("WOKKER_IIKO_ROSTER_LINK_BASE_GENERATION","1")
+                    m.setenv("WOKKER_SCHEDULE_PUBLICATION_START",(today-timedelta(days=3)).isoformat())
+                    for n in ("APP_ID","CLIENT_SECRET","API_KEY"):
+                        m.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_"+n,"synthetic-value")
+                    base={"version":1,"source":"iiko_cloud_attendance","valid_from":today.isoformat(),
+                          "valid_until":(today+timedelta(days=3)).isoformat(),"restaurants":[
+                          {"restaurant_key":"alpha","organization_id":uid(1),"attendance_type_ids":[uid(2)],
+                           "employees":[{"wokker_user_id":11,"iiko_employee_id":uid(11)}]}]}
+                    m.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP",json.dumps(base))
+                    calls=[]
+                    async def verify(point,number,*,recheck):
+                        assert await recheck() is True and number=="007" and point.restaurant_key=="alpha"
+                        calls.append(1)
+                        return source.Verification("verified",uid(3),datetime.now(timezone.utc))
+                    m.setattr(source,"verify",verify)
+                    assert "same_point_review" not in await post(1,"scope",{},200)
+                    assert (await post(2,"scope",{},200))["same_point_review"] is True
+                    await post(1,path+"staff",{"restaurant":"alpha"},403)
+                    await post(2,path+"staff",{"restaurant":"alpha"},403,raw_cookie=mobile)
+                    await post(2,path+"verify",{**q,"employee_id":uid(3)},400)
+                    assert (await post(2,path+"staff",{"restaurant":"alpha"},200))=={
+                        "items":[{"display_name":"Сотрудник теста","wokker_user_id":"5"}]}
+                    assert not calls
+                    out=await post(2,path+"verify",q,200)
+                    assert set(out)=={"status","expires_at","review_handle"} and out["status"]=="verified"
+                    assert len(calls)==1
+                    with conn,conn.cursor() as c:
+                        c.execute("UPDATE users SET personnel_number='08' WHERE user_id=5")
+                    approval={**q,"review_handle":out["review_handle"]}
+                    assert (await post(2,path+"approve",approval,200))["status"]=="conflict"
+                    with conn,conn.cursor() as c:
+                        c.execute("SELECT COUNT(*) FROM wokker_review_private.roster_link_review");assert c.fetchone()[0]==0
+                        c.execute("UPDATE users SET personnel_number='007' WHERE user_id=5")
+                    out=await post(2,path+"verify",q,200);approval={**q,"review_handle":out["review_handle"]}
+                    # Two independently reviewed proposals race for the same identity.
+                    second=await post(2,path+"verify",q,200)
+                    rival={**q,"review_handle":second["review_handle"]}
+                    answers=await asyncio.gather(post(2,path+"approve",approval,200),
+                                                 post(2,path+"approve",rival,200))
+                    assert sum(r["status"]=="approved" for r in answers)==1
+                    assert all(r["status"] in ("approved","conflict","recheck","unavailable") for r in answers)
+                    assert (await post(2,path+"approve",approval,200))=={"status":"recheck"}
+                    assert (await post(2,path+"staff",{"restaurant":"alpha"},200))=={"status":"no_eligible"}
+                    with conn,conn.cursor() as c:
+                        c.execute("SELECT staff_id,remote_id::text,effective_from FROM wokker_review_private.roster_link_review")
+                        assert c.fetchall()==[(5,uid(3),today)]
                 await post(3,"preview",payload,403)
                 await post(1,"preview",{**payload,"anchors":[{"personnel_number":"7","anchor_status":"absent"}]},400)
                 await post(1,"preview",{**payload,"employees":[{**payload["employees"][0],"name":"Данные не нужны"}]},400)

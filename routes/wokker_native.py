@@ -4,6 +4,8 @@ A native access token is bound to this API and never promoted to an existing
 browser, module, desktop-admin or standalone Sales session.
 """
 import asyncio
+from functools import partial
+import json
 import os
 import re
 import time
@@ -14,7 +16,7 @@ from psycopg2.extras import RealDictCursor
 
 from db import _run, get_conn
 from middleware.rate_limit import get_client_ip
-from routes import mobile_week
+from routes import mobile_week, schedule_roster
 from routes.mobile_medbooks import capability as medbooks_capability, serve as serve_medbooks
 from routes.auth import _sync_get_user_by_login
 from routes.portal_access import role_for
@@ -168,13 +170,17 @@ async def workspace(request):
         modules.append("orders_owner_read")
     elif _can_order(account, home):
         modules.append("orders")
-    if await mobile_week.advertised(account, _request_key(request, secret), legacy_possible=bool(home.get("directory"))):
+    session_key = _request_key(request, secret)
+    if await mobile_week.advertised(account, session_key, legacy_possible=bool(home.get("directory"))):
         modules.append("personal_week")
         if "schedule" not in home["tiles"]:
             home["tiles"].append("schedule")
         home["preview_tiles"] = [t for t in home.get("preview_tiles", []) if t != "schedule"]
     if team_allowed(account, home):
         modules.append("team")
+    if await _team_schedule_advertised(account, session_key):
+        modules.append("team_schedule")
+        home["tiles"].append("team_schedule")
     if medbooks_capability(account):
         modules.append("medbooks")
     return _json({"name": account.get("full_name") or "Сотрудник",
@@ -266,6 +272,95 @@ async def personal_week(request):
             and not home_access(account).get("directory")):
         return _json({"error": "forbidden"}, 403)
     return await mobile_week.serve(request, account, _request_key(request, secret))
+
+
+async def _team_schedule_advertised(account, key):
+    if not key or not schedule_roster.candidate(account, native=True):
+        return False
+    # The roster excludes identities with guest history even after a role change.
+    try:
+        actor = await _run(schedule_roster.native_session_account, key)
+    except DatabaseError:
+        return False
+    return (schedule_roster.candidate(actor, native=True)
+            and actor["user_id"] == account["user_id"]
+            and actor["login"] == account.get("login") and _pilot_login_allowed(actor["login"]))
+
+
+def _unique_roster_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key")
+        result[key] = value
+    return result
+
+
+async def _roster_body(request):
+    if (request.content_type != "application/json"
+            or request.headers.getall("Content-Encoding", []) not in ([], ["identity"])
+            or not 0 < (request.content_length or 0) <= 1024):
+        return None
+    try:
+        body = json.loads((await request.read()).decode("utf-8"), object_pairs_hook=_unique_roster_object)
+    except (ValueError,RecursionError):
+        return None
+    return body if type(body) is dict else None
+
+
+async def native_attendance_day(request):
+    from routes.native_roster_day_adapter import enabled, read_native_selected_day
+    if not enabled(request):
+        return _json({"error": "native_unavailable"}, 404)
+    body = await _roster_body(request)
+    if body is None:
+        return _json({"error": "invalid_request"}, 400)
+    status, data = await read_native_selected_day(request, body)
+    if status == 200:
+        return _json(data)
+    errors = {400: "invalid_request", 401: "unauthorized", 403: "forbidden", 404: "native_unavailable"}
+    return _json({"error": errors.get(status, "attendance_unavailable")}, status)
+
+
+async def team_schedule(request):
+    secret = _secret(request)
+    if secret is None or not schedule_roster.native_enabled():
+        return _json({"error": "native_unavailable"}, 404)
+    key = _request_key(request, secret)
+    if not key:
+        return _json({"error": "unauthorized"}, 401)
+    try:
+        # Do not refresh the general session heartbeat on this read-only route.
+        account = await _run(schedule_roster.native_session_account, key)
+    except DatabaseError:
+        return _json({"error": "team_schedule_unavailable"}, 503)
+    if not _staff_account(account) or not _pilot_login_allowed(account.get("login")):
+        return _json({"error": "unauthorized"}, 401)
+    if not schedule_roster.candidate(account, native=True):
+        return _json({"error": "forbidden"}, 403)
+    body = await _roster_body(request)
+    if body is None:
+        return _json({"error": "invalid_request"}, 400)
+    try:
+        if not body:
+            rows = await _run(partial(schedule_roster.restaurants, native=True), account, key)
+            if rows is None:
+                return _json({"error": "forbidden"}, 403)
+            from routes.native_roster_day_adapter import advertised
+            result = {"restaurants": rows}
+            if await advertised(request, account, key):
+                result["explicit_iiko_day"] = True
+            return _json(result)
+        if (set(body) != {"restaurant", "week"} or type(body["restaurant"]) is not str
+                or not 1 <= len(body["restaurant"]) <= 200
+                or any(ord(char) < 32 or ord(char) == 127 or 0xd800 <= ord(char) <= 0xdfff
+                       for char in body["restaurant"])
+                or body["week"] not in ("current", "next")):
+            return _json({"error": "invalid_request"}, 400)
+        week = await _run(partial(schedule_roster.week, native=True), account, key, body["restaurant"], body["week"])
+    except DatabaseError:
+        return _json({"error": "team_schedule_unavailable"}, 503)
+    return _json(week) if week is not None else _json({"error": "forbidden"}, 403)
 
 
 async def team(request):
@@ -414,6 +509,8 @@ def register_wokker_native(app):
     app.router.add_post(PREFIX+"/logout", logout)
     app.router.add_get(PREFIX+"/workspace", workspace, allow_head=False)
     app.router.add_get(PREFIX+"/team", team, allow_head=False)
+    app.router.add_post(PREFIX+"/team-schedule", team_schedule)
+    app.router.add_post(PREFIX+"/team-attendance-day", native_attendance_day)
     app.router.add_get(PREFIX+"/personal-week/{week:current|next}", personal_week, allow_head=False)
     app.router.add_get(PREFIX+"/home/restaurants", _home_read("directory", read_directory), allow_head=False)
     app.router.add_get(PREFIX+"/home/news", _home_read("news", read_news), allow_head=False)

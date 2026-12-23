@@ -246,8 +246,26 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                             assert unprivileged["restaurants"][0]["confirmed_count"] is None
                             v7.setenv("WOKKER_SCHEDULE_ROSTER_V7_SUPERVISOR_FACTS_ENABLED","1")
                             authorized=await android(1,{"date":day.isoformat()},200,path="/team-schedule-v7")
+                            assert [p["key"] for p in authorized["restaurants"]]==["alpha"]
                             assert authorized["restaurants"][0]["confirmed_count"]==1
                             await android(1,{"date":day.isoformat(),"restaurant":"beta"},403,path="/team-schedule-v7")
+                            hr=await android(3,{"date":day.isoformat()},200,path="/team-schedule-v7")
+                            assert [p["key"] for p in hr["restaurants"]]==["alpha","beta"]
+                            assert hr["restaurants"][0]["confirmed_count"]==1
+                            assert hr["restaurants"][1]["confirmed_count"] is None
+                            # The project-manager fixture was separately promoted to superadmin
+                            # for the legacy pilot. Remove elevation temporarily to verify the
+                            # ordinary project-manager grant, then restore for legacy assertions.
+                            with conn,conn.cursor() as cur:
+                                cur.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=4")
+                            try:
+                                project=await android(4,{"date":day.isoformat()},200,path="/team-schedule-v7")
+                                assert [p["key"] for p in project["restaurants"]]==["alpha","beta"]
+                                assert project["restaurants"][0]["confirmed_count"]==1
+                                assert project["restaurants"][1]["confirmed_count"] is None
+                            finally:
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=4")
 
                         assert "synthetic-worker" not in repr(scoped)
                         with pilot.context() as stale:

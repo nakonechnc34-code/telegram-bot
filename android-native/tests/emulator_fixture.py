@@ -610,11 +610,16 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
     if schedule_v7_real:
         assert real
         sign_in('dem01');tap('Wokker расписание',scroll_login=True)
-        lookup('Точка А')
-        assert not any(n.get('text') in ('Точка Б','Показать явки за эту дату') for n in nodes())
+        lookup('Моя территория · 1');lookup('Точка А');lookup('План: 1')
+        assert not any(n.get('text')=='Точка Б' for n in nodes())
+        # The real V7 fixture explicitly enables supervisor facts. Initial read must
+        # stay plan-only, then an intentional action reveals the scoped snapshot.
         tap('Точка А');lookup('Тестовый повар А',scroll_login=True)
-        assert not any(n.get('text')=='Показать явки за эту дату' for n in nodes())
-        shell('input','keyevent','4');lookup('Точка А')
+        assert not any(n.get('text') in ('Приход 00:00','Явки без привязки к смене') for n in nodes())
+        tap('Показать явки за эту дату',scroll_login=True)
+        lookup('Явки без привязки к смене',scroll_login=True)
+        lookup('Приход 00:00',scroll_login=True)
+        shell('input','keyevent','4');lookup('Моя территория · 1')
         shell('input','keyevent','4');sign_out()
         sign_in('dem03');tap('Wokker расписание',scroll_login=True)
         lookup('Точка А');plan_start=time.monotonic();tap('Точка А');lookup('Тестовый повар А',scroll_login=True)
@@ -624,14 +629,14 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         print('Isolated emulator fact observed ms:',round((time.monotonic()-facts_start)*1000),'(scroll/ADB included; not physical p95)')
         lookup('Приход 00:00',scroll_login=True)
         shell('input','keyevent','4');lookup('Точка А');shell('input','keyevent','4');sign_out()
-        sign_in('dem04');tap('Wokker расписание',scroll_login=True);lookup('Мой ресторан')
+        sign_in('dem04');tap('Wokker расписание',scroll_login=True);lookup('Мой ресторан');lookup('Ресторан Икс')
         lookup('Тестовый повар Икс',scroll_login=True)
         assert not any(n.get('text') in ('Точка Б','Показать явки за эту дату','Все рестораны') for n in nodes())
         shell('input','keyevent','4');sign_out()
         sign_in('dem02')
         assert not any(n.get('text')=='Wokker расписание' for n in nodes())
         sign_out()
-        print('PASS: V7 native actual API + PostgreSQL, TU plan, explicit superadmin facts, own manager, employee denial')
+        print('PASS: V7 native actual API + PostgreSQL, TU scoped plan and explicit facts, superadmin facts, own manager, employee denial')
         return
     if schedule_v7:
         assert not real

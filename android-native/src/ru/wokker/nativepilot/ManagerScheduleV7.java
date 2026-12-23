@@ -106,6 +106,15 @@ final class ManagerScheduleV7 {
         else if(restaurant==null)territory(staged,data);else detail(staged,data);
         content.removeAllViews();style.add(content,staged,0);
     }
+    // WorkspaceStyle.add uses WRAP_CONTENT. Plain Views otherwise consume the available
+    // height under ScrollView.fillViewport's AT_MOST pass, hiding later rows.
+    private void addFixed(LinearLayout parent,View child,int margin,int height){
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Math.max(1,height));
+        lp.topMargin=style.dp(margin);parent.addView(child,lp);
+    }
+    private void addGraphic(LinearLayout parent,View child,int margin){
+        addFixed(parent,child,margin,child.getMinimumHeight());
+    }
     private void territory(LinearLayout layout,JSONObject value)throws Exception{
         JSONArray rows=value.getJSONArray("restaurants");
         if(rows.length()>200)throw new IllegalArgumentException("Too many restaurants");
@@ -120,7 +129,7 @@ final class ManagerScheduleV7 {
             JSONObject row=rows.getJSONObject(i);
             String key=required(row,"key"),name=required(row,"name");
             if(!seen.add(key))throw new IllegalArgumentException("Duplicate restaurant");
-            if(i>0)style.add(group,style.divider(),10);
+            if(i>0)addFixed(group,style.divider(),10,style.dp(1));
             LinearLayout card=pointRow(row,name);
             style.bind(card,name,()->{restaurant=key;request();});
             style.add(group,card,i==0?0:10);
@@ -151,7 +160,7 @@ final class ManagerScheduleV7 {
         TextView amount=style.heading(ratio+"  ›",15);amount.setGravity(Gravity.END);title.addView(amount);style.add(card,title,0);
         if(plan!=null&&plan>0&&fact!=null){
             boolean complete="ready".equals(state)||"empty".equals(state);
-            style.add(card,new Progress(host,fact,plan,complete),8);
+            addGraphic(card,new Progress(host,fact,plan,complete),8);
         }
         style.add(card,style.text(statusLine(row),13,statusTone(plan,fact,state),650),7);
         return card;
@@ -184,7 +193,7 @@ final class ManagerScheduleV7 {
             factBox.setPadding(style.dp(8),0,0,0);style.weighted(total,factBox);
         }
         style.add(card,total,0);
-        if(plan!=null&&plan>0&&fact!=null)style.add(card,new Progress(host,fact,plan,"ready".equals(state)||"empty".equals(state)),8);
+        if(plan!=null&&plan>0&&fact!=null)addGraphic(card,new Progress(host,fact,plan,"ready".equals(state)||"empty".equals(state)),8);
         style.add(card,style.text(statusLine(row),13,statusTone(plan,fact,state),650),7);
         String observed=observation(row);if(!observed.isEmpty())style.add(card,style.text(observed,11,SUB,500),4);
         return card;
@@ -250,14 +259,14 @@ final class ManagerScheduleV7 {
         if(shifts!=null)for(int i=0;i<shifts.length();i++)axisStart=Math.min(axisStart,(minute(shifts.getJSONObject(i),"start")/240)*240);
         for(JSONObject e:byShift.values())axisStart=Math.min(axisStart,(minute(e,"arrived_minute")/240)*240);
         LinearLayout shiftsCard=style.card(13);
-        style.add(shiftsCard,new Axis(host,axisStart),0);
+        addGraphic(shiftsCard,new Axis(host,axisStart),0);
         if(shifts==null)style.add(layout,style.text("План не опубликован.",14,SUB,500),8);
         else if(shifts.length()==0)style.add(layout,style.text("Нет запланированных смен.",14,SUB,500),8);
         else for(int i=0;i<shifts.length();i++){
             JSONObject item=shifts.getJSONObject(i);int start=minute(item,"start"),end=minute(item,"end");
             if(start>=end)throw new IllegalArgumentException("Invalid interval");
             LinearLayout card=style.group();
-            if(i>0)style.add(shiftsCard,style.divider(),10);
+            if(i>0)addFixed(shiftsCard,style.divider(),10,style.dp(1));
             style.add(card,style.heading(required(item,"employee"),15),0);
             style.add(card,style.text(required(item,"position")+" · Смена "+clock(start)+"–"+clock(end),13,SUB,600),5);
             JSONObject event=byShift.get(i);
@@ -265,7 +274,7 @@ final class ManagerScheduleV7 {
             Integer endFact=event==null||event.isNull("closed_minute")?null:minute(event,"closed_minute");
             // Shared axis; factual marks are points and a dashed interval, never guessed closure.
             int span=1440-axisStart;
-            style.add(card,new Timeline(host,start-axisStart,end-axisStart,span,arrival==null?null:arrival-axisStart,endFact==null?null:endFact-axisStart),8);
+            addGraphic(card,new Timeline(host,start-axisStart,end-axisStart,span,arrival==null?null:arrival-axisStart,endFact==null?null:endFact-axisStart),8);
             if(event!=null)marks(card,event);else if(factPermit&&explicit&&!"plan_only".equals(required(summary,"attendance_state"))){
                 style.add(card,style.text("Факт не подтверждён",13,AMBER,700),6);
                 style.add(card,style.text("Приход —       Уход —",13,SUB,500),5);

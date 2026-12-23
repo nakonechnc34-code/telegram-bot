@@ -223,7 +223,7 @@ def read(account, session_key, body, *, native=False):
                 or overlay!=reviewed.enabled()
                 or any(point_for(k,clock)!=points.get(k) for k in keys if wanted and not overlay)):
             return 503,None
-        result={"date":day.isoformat(),"today":today.isoformat(),"restaurants":[]}
+        result={"date":day.isoformat(),"today":today.isoformat(),"scope":"territory" if role is Role.TERRITORY else "network","restaurants":[]}
         for choice in choices:
             k=choice["key"]
             selected,planned,people=values[k]

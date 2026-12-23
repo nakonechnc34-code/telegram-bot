@@ -37,7 +37,7 @@ def candidate(account, *, native=False):
 
 
 def _actor(cur, uid, session_key):
-    cur.execute("""SELECT u.user_id,u.position,u.is_fired,u.is_super_admin,u.login FROM users u
+    cur.execute("""SELECT u.user_id,u.position,u.is_fired,u.is_super_admin,u.login,u.restaurant_key FROM users u
                    JOIN web_sessions s ON s.user_id=u.user_id
                    WHERE u.user_id=%s AND s.token=%s
                      AND s.last_used_at>NOW()-%s*INTERVAL '1 day'

@@ -2003,7 +2003,7 @@
                 <label for="sales-iiko-card">Ресторан из карточки</label> <select id="sales-iiko-card" name="restaurant_key"><option value="">Ввести название и код вручную</option></select>
                 <p class="section-note" id="sales-iiko-card-status" role="status"></p>
                 <fieldset id="sales-iiko-manual"><label>Название <input type="text" name="name" maxlength="150" required></label> <label>Код <input type="text" name="code" maxlength="40" required></label></fieldset>
-                <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button> <button class="btn" type="submit" value="receipt-metrics">Проверить чеки и скидки</button> <button class="btn" type="submit" value="receipt-channel-checks">Сверить чеки по каналам</button> <button class="btn" type="submit" value="receipt-import" formnovalidate>Проверить автоимпорт чеков за сегодня</button> <button class="btn" type="submit" value="receipt-attribution" formnovalidate>Проверить источники и пересечения чеков за сегодня</button> <button class="btn" type="submit" value="receipt-evidence">Сверить уникальные чеки за выбранный день</button> <button class="btn" type="submit" value="snapshot-diagnostic" formnovalidate>Проверить снимок почасового плана</button>
+                <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button> <button class="btn" type="submit" value="receipt-metrics">Проверить чеки и скидки</button> <button class="btn" type="submit" value="receipt-channel-checks">Сверить чеки по каналам</button> <button class="btn" type="submit" value="receipt-import" formnovalidate>Проверить автоимпорт чеков за сегодня</button> <button class="btn" type="submit" value="receipt-attribution" formnovalidate>Проверить источники и пересечения чеков за сегодня</button> <button class="btn" type="submit" value="receipt-evidence">Сверить уникальные чеки за выбранный день</button> <button class="btn" type="submit" value="receipt-order-evidence">Сверить чеки по заказам и оплатам (без записи)</button> <button class="btn" type="submit" value="snapshot-diagnostic" formnovalidate>Проверить снимок почасового плана</button>
                 <p class="section-note" id="sales-iiko-source-result" role="status"></p><div class="table-wrap" id="sales-iiko-source-breakdown" hidden></div></form></details>`;
             const iikoCheckHistory=`<details id="sales-iiko-check-history"><summary>Дозагрузить историю чеков по каналам</summary>
                 <form>
@@ -2265,9 +2265,9 @@
                     if(!fields.restaurant_key){result.textContent='Для сверки чеков по каналам выбери ресторан из карточек.';return;}
                     fields.receipt_channel_checks=true;
                 }
-                if(event.submitter?.value==='receipt-evidence'){
+                if(['receipt-evidence','receipt-order-evidence'].includes(event.submitter?.value)){
                     if(!fields.restaurant_key){result.textContent='Выбери один ресторан и закрытый день за последние 7 дней.';return;}
-                    fields.receipt_evidence=true;
+                    fields[event.submitter.value.replaceAll('-','_')]=true;
                 }
                 if(['receipt-import','receipt-attribution'].includes(event.submitter?.value)){
                     if(!fields.restaurant_key){result.textContent='Для диагностики выбери ресторан из карточек.';return;}
@@ -2281,7 +2281,7 @@
                 }
                 iikoCard.disabled=true;
                 buttons.forEach(button=>button.disabled=true);
-                result.textContent=snapshot?'Читаю сохранённый снимок…':(fields.receipt_attribution||fields.receipt_evidence)?'Проверяю источники и пересечения чеков в iiko…':fields.receipt_channel_checks?'Сверяю чеки по каналам с почасовым итогом iiko…':(fields.receipt_metrics||fields.receipt_import)?'Запрашиваю дневные итоги чеков и скидок в iiko…':'Запрашиваю выручку в iiko…';
+                result.textContent=snapshot?'Читаю сохранённый снимок…':fields.receipt_order_evidence?'Сверяю счётчики iiko на уровне заказов и оплат…':(fields.receipt_attribution||fields.receipt_evidence)?'Проверяю источники и пересечения чеков в iiko…':fields.receipt_channel_checks?'Сверяю чеки по каналам с почасовым итогом iiko…':(fields.receipt_metrics||fields.receipt_import)?'Запрашиваю дневные итоги чеков и скидок в iiko…':'Запрашиваю выручку в iiko…';
                 try {
                     if(snapshot){
                         const value=await apiFetch('/api/sales/iiko/snapshot-diagnostic',{method:'POST',body:JSON.stringify({restaurant_key:fields.restaurant_key,day:fields.day})});
@@ -2318,6 +2318,50 @@
                                 partial ? 'Частичная сверка: '+h.verified_hours+' из '+h.observed_hours+' часов, подтверждено '+formatNumber(r.verified_checks)+' чеков; с расхождением выручки '+h.payment_turnover_mismatch_hours+', числа чеков '+h.hourly_check_mismatch_hours :
                                 (reason[r.channel_checks] || 'Разбивка не подтверждена'))+'. Импорт не запускался.';
                         return;
+                    }
+                    if(fields.receipt_order_evidence){
+                        const e=value.receipt_order_evidence||{}, saved=e.stored_comparison||{};
+                        const reason={order_or_status_fields_unavailable:'iiko не подтвердил поля ID заказа, возврата или удаления.',
+                            no_verified_hourly_total:'Нет независимого почасового итога.',
+                            order_rows_unavailable:'Не удалось получить ограниченный отчёт по заказам.',
+                            order_identity_conflict:'ID заказа встречается повторно или в разных часах/статусах.',
+                            order_totals_mismatch:'Счётчики или выручка по заказам не сошлись с независимым итогом.',
+                            order_payment_identity_conflict:'Оплаты не соответствуют заказу, часу или статусу.',
+                            duplicate_order_payment:'В отчёте по заказам и оплатам есть повторная группа.',
+                            payment_buckets_mismatch:'По оплатам отличаются группы или суммы от базовой выручки.',
+                            order_payment_amount_mismatch:'Выручка по оплатам не сошлась с итогом самого заказа.',
+                            order_payment_count_mismatch:'Счётчики оплат не покрывают независимый счётчик заказа.',
+                            time_budget:'Не хватило времени на ограниченную проверку.',
+                            provider_throttled:'iiko ограничил запросы. Не повторяй проверку сейчас.',
+                            provider_error:'iiko не вернул один из двух отчётов.',
+                            invalid_rows:'В отчётах есть неподтверждённые поля или значения.'};
+                        const parts=[value.restaurant_name+' · '+formatDate(value.day)+'.'];
+                        if(e.state==='reconciled'){
+                            parts.push('Сошлись '+e.covered_hours+' час. Независимый счётчик iiko: '+e.independent_checks+
+                                '; групп заказов: '+e.order_groups+' (это не число фискальных чеков).');
+                            parts.push('По оплатам одного канала: '+['Зал','Доставка','Приложение','Киоск'].map(k=>
+                                (k==='Зал'?'Касса':k)+' '+e.confirmed_channels[k]).join(', ')+'.');
+                            parts.push('Остаются без привязки: возврат/удаление '+e.unresolved.returns_or_deleted+
+                                ', отрицательные суммы '+e.unresolved.negative_amount+', нет правила оплаты '+e.unresolved.missing_mapping+
+                                ', смешанные каналы '+e.unresolved.multiple_channels+'.');
+                            parts.push('Несколько оплат внутри одного канала: '+e.same_channel_multiple_payment_checks+
+                                '; сумма счётчиков по группам «заказ × оплата»: '+e.order_payment_group_checks+'.');
+                            if(saved.state==='compared')parts.push('В сохранённой разбивке на том же основании: '+saved.confirmed_checks+
+                                ' чеков в '+saved.covered_hours+' из '+saved.observed_hours+' час.');
+                            else parts.push('Сохранённая разбивка отсутствует или не совпадает с текущим основанием сравнения.');
+                        }else{
+                            parts.push(reason[e.state]||'Доказательство не получено.');
+                            const d=e.details||{};
+                            if(e.state==='order_totals_mismatch')parts.push('Независимо: '+d.independent_checks+
+                                '; в группах заказов: '+d.order_group_checks+'; часов с разным числом '+d.check_mismatch_hours+
+                                ', с разной выручкой '+d.turnover_mismatch_hours+', отсутствуют '+d.missing_hours+', лишних '+d.extra_hours+'.');
+                            if(e.state==='payment_buckets_mismatch')parts.push('Пропущено групп заказов '+d.missing_order_groups+
+                                ', групп оплат '+d.missing_buckets+', лишних оплат '+d.extra_buckets+', с разной выручкой '+d.turnover_mismatch_buckets+'.');
+                            if(Number.isSafeInteger(d.mismatching_order_groups))parts.push('Групп заказов с расхождением: '+d.mismatching_order_groups+'.');
+                            if(saved.state==='compared')parts.push('В сохранённой разбивке на том же основании: '+saved.confirmed_checks+
+                                ' чеков в '+saved.covered_hours+' из '+saved.observed_hours+' час.');
+                        }
+                        parts.push('Ничего не импортировано и не записано.');result.textContent=parts.join(' ');return;
                     }
                     if(fields.receipt_evidence){
                         const r=value.receipt_attribution||{}, e=r.receipt_evidence||{}, w=r.web_filter_check||{};

@@ -122,7 +122,7 @@ class Fixture(BaseHTTPRequestHandler):
                         'attendance_state':'plan_only' if only else 'partial' if key=='a' else 'waiting',
                         'observed_at':None}
             if 'restaurant' not in payload and role!='manager':
-                self.send(200,{'date':date,'restaurants':[summary('a','Точка А'),summary('b','Точка Б')]})
+                self.send(200,{'date':date,'scope':'network','restaurants':[summary('a','Точка А'),summary('b','Точка Б')]})
                 return
             key=payload.get('restaurant','a')
             assert key in ('a','b'),payload
@@ -481,7 +481,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.send(401, {'error': 'invalid_credentials'})
 
 def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_design=False, orders_only=False,
-           vitrine_only=False, roster_v16=False, schedule_v7=False):
+           vitrine_only=False, roster_v16=False, schedule_v7=False, schedule_v7_real=False):
     viewport = 360 if tu_design or roster_v16 else (390 if normal_dock else 320)
     def shell(*args):
         return sp.check_output([adb, 'shell', *args], timeout=30)
@@ -607,8 +607,39 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         shell('input','keyevent','4')
         lookup('Разделы')
 
+    if schedule_v7_real:
+        assert real
+        sign_in('dem01');tap('Wokker расписание',scroll_login=True)
+        lookup('Точка А')
+        assert not any(n.get('text') in ('Точка Б','Показать явки за эту дату') for n in nodes())
+        tap('Точка А');lookup('Тестовый повар А',scroll_login=True)
+        assert not any(n.get('text')=='Показать явки за эту дату' for n in nodes())
+        shell('input','keyevent','4');lookup('Точка А')
+        shell('input','keyevent','4');sign_out()
+        sign_in('dem03');tap('Wokker расписание',scroll_login=True)
+        lookup('Точка А');plan_start=time.monotonic();tap('Точка А');lookup('Тестовый повар А',scroll_login=True)
+        print('Isolated emulator plan observed ms:', round((time.monotonic()-plan_start)*1000))
+        facts_start=time.monotonic();tap('Показать явки за эту дату',scroll_login=True)
+        lookup('Явки без привязки к смене',scroll_login=True)
+        print('Isolated emulator fact observed ms:',round((time.monotonic()-facts_start)*1000),'(scroll/ADB included; not physical p95)')
+        lookup('Приход 00:00',scroll_login=True)
+        shell('input','keyevent','4');lookup('Точка А');shell('input','keyevent','4');sign_out()
+        sign_in('dem04');tap('Wokker расписание',scroll_login=True);lookup('Мой ресторан')
+        lookup('Тестовый повар Икс',scroll_login=True)
+        assert not any(n.get('text') in ('Точка Б','Показать явки за эту дату','Все рестораны') for n in nodes())
+        shell('input','keyevent','4');sign_out()
+        sign_in('dem02')
+        assert not any(n.get('text')=='Wokker расписание' for n in nodes())
+        sign_out()
+        print('PASS: V7 native actual API + PostgreSQL, TU plan, explicit superadmin facts, own manager, employee denial')
+        return
     if schedule_v7:
         assert not real
+        def capture(name):
+            target=os.environ.get('NATIVE_CI_VISUAL_DIR')
+            if target:
+                with open(os.path.join(target,name+'.png'),'wb') as output:
+                    output.write(sp.check_output([adb,'exec-out','screencap','-p'],timeout=20))
         def state(mode):
             with urlopen(f'http://127.0.0.1:{PORT}/__fixture_schedule_v7_{mode}',timeout=3) as response:
                 return json.load(response)['calls']
@@ -616,20 +647,20 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         try:
             sign_in('fixture12')
             tap('Wokker расписание',scroll_login=True)
-            lookup('Точка А');lookup('Точка Б',scroll_login=True)
+            lookup('Точка А');lookup('Точка Б',scroll_login=True);capture(f'android-{viewport}-schedule-v7-territory')
             assert len(state('state'))==1 and state('state')[0]['plan_only'] is True
             tap('Точка А',scroll_login=True);lookup('Тестовый повар А',scroll_login=True)
             assert len(state('state'))==2
             tap('Показать явки за эту дату',scroll_login=True)
             lookup('Приход 09:00',scroll_login=True)
-            lookup('Вне расписания',scroll_login=True)
+            lookup('Вне расписания',scroll_login=True);capture(f'android-{viewport}-schedule-v7-detail')
             assert len(state('state'))==3 and 'plan_only' not in state('state')[-1]
             shell('input','keyevent','4');lookup('Точка А')
             shell('input','keyevent','4');sign_out()
             state('manager')
             sign_in('fixture12')
             tap('Wokker расписание',scroll_login=True);lookup('Мой ресторан')
-            lookup('Тестовый повар А',scroll_login=True)
+            lookup('Тестовый повар А',scroll_login=True);capture(f'android-{viewport}-schedule-v7-own')
             assert len(state('state'))==1 and state('state')[0]['plan_only'] is True
             assert not any(n.get('text') in ('Все рестораны','Показать явки за эту дату','Точка Б') for n in nodes())
             shell('input','keyevent','4');sign_out()
@@ -1911,4 +1942,4 @@ if __name__ == '__main__':
         run_ui(sys.argv[2], normal_dock=mode in ('dock','entry390','direct-update','tu-design','orders-shift','schedule-v7-390'),
                entry_only=mode in ('entry320','entry390'), direct_update=mode=='direct-update',
                tu_design=mode=='tu-design', orders_only=mode=='orders-shift', vitrine_only=mode=='vitrine',
-               roster_v16=mode=='roster-v16',schedule_v7=mode in ('schedule-v7-320','schedule-v7-390'))
+               roster_v16=mode=='roster-v16',schedule_v7=mode in ('schedule-v7-320','schedule-v7-390'),schedule_v7_real=mode=='schedule-v7-real')

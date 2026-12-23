@@ -44,6 +44,7 @@ MIGRATIONS = (
 PASSWORD = "testOnly42"
 PORT = 39147
 ROSTER_V16 = bool(os.getenv("NATIVE_CI_ROSTER_CLIENT"))
+ROSTER_V7 = os.getenv("NATIVE_CI_ROSTER_V7") == "1"
 ROSTER_POINT = web.AppKey("roster_point", NetworkPoint)
 
 
@@ -55,6 +56,10 @@ def seed_roster(app, cur, source, now):
                       WOKKER_NATIVE_ANDROID_IIKO_FACTS_ENABLED="1",
                       WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED="1",
                       WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED="1")
+    if ROSTER_V7:
+        os.environ.update(WOKKER_SCHEDULE_ROSTER_V7_ENABLED="1",
+                          WOKKER_SCHEDULE_ROSTER_V7_MANAGER_PLAN_ENABLED="1",
+                          WOKKER_SCHEDULE_ROSTER_V7_SUPERVISOR_FACTS_ENABLED="1")
     for name in ("018_control_guest_identity_history.sql", "043_schedule.sql", "iiko_sync_core.sql"):
         cur.execute((source / name).read_text(encoding="utf-8"))
     cur.execute("""INSERT INTO positions(name) VALUES ('Тестовый повар') RETURNING id""")
@@ -72,6 +77,11 @@ def seed_roster(app, cur, source, now):
                        ('b',%s,1,jsonb_build_array(
                          jsonb_build_object('employee_id',82,'role_id',%s,'start',600,'end',900)))""",
                 (day,role_id,role_id,role_id,day,role_id))
+    if ROSTER_V7:
+        cur.execute("""INSERT INTO users(user_id,full_name,position,restaurant_key) VALUES
+                    (84,'Тестовый повар Икс','Тестовый повар','x');
+                    INSERT INTO schedule_day_publications (restaurant_key,work_date,revision,shifts) VALUES
+                    ('x',%s,1,jsonb_build_array(jsonb_build_object('employee_id',84,'role_id',%s,'start',540,'end',1260)))""", (day,role_id))
     point = NetworkPoint("a", "fixture-org", ("fixture-type",),
                          ((81, "fixture-employee"), (83, "fixture-new-role")),
                          day, "fixture-app", "fixture-secret", "fixture-key", day + timedelta(days=7))
@@ -80,7 +90,7 @@ def seed_roster(app, cur, source, now):
     marks = tuple(snapshot_store.Fact(uid, datetime.combine(day, time.min, tzinfo=now.tzinfo))
                   for uid in (81, 83))
     assert snapshot_store.publish(cur, scope, ticket, observed, observed, now + timedelta(days=1),
-                                  marks, complete=True)
+                                  marks, complete=True, **({"source_counts":(2,2)} if ROSTER_V7 else {}))
     app[ROSTER_POINT] = point
 
 
@@ -164,7 +174,7 @@ async def open_database(app):
             (9002,'a',9002,3,now(),3,now(),'{}',70,2),
             (9003,'closed-home',9001,3,now(),3,now(),'{}',65,NULL),
             (9004,'b',9004,3,now(),3,'2026-12-10T12:00:00Z','{"private":"Непубличный ответ"}',82,NULL)""")
-        if ROSTER_V16:
+        if ROSTER_V16 or ROSTER_V7:
             seed_roster(app, cur, source, now)
     await db.init_async_pool()
     yield

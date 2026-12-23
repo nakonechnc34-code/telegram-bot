@@ -140,6 +140,33 @@ if [[ -n "${NATIVE_CI_ROSTER_CLIENT:-}" ]]; then
   python3 "$source_dir/tests/emulator_fixture.py" roster-v16 "$adb"
   exit 0
 fi
+if [[ "${NATIVE_CI_ROSTER_V7:-0}" == 1 ]]; then
+  test "${NATIVE_CI_POSTGRES:-0}" == 1
+  "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
+  python3 "$source_dir/tests/emulator_fixture.py" schedule-v7-real "$adb"
+  python3 -c 'import os, psycopg2; conn=psycopg2.connect(os.environ["DATABASE_URL"]); cur=conn.cursor(); cur.execute("SELECT COUNT(*) FROM web_sessions"); assert cur.fetchone()==(0,), "Native logout did not remove the sessions"'
+  exit 0
+fi
+if [[ "${NATIVE_CI_SCHEDULE_V7_ONLY:-0}" == 1 ]]; then
+  test "${NATIVE_CI_POSTGRES:-0}" != 1
+  "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
+  python3 "$source_dir/tests/emulator_fixture.py" schedule-v7-320 "$adb"
+  "$adb" shell wm size 390x844
+  "$adb" shell settings put system font_scale 1.0
+  "$adb" shell pm clear ru.wokker.nativepilot
+  "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
+  python3 "$source_dir/tests/emulator_fixture.py" schedule-v7-390 "$adb"
+  kill "$fixture_pid"; wait "$fixture_pid" || true
+  python3 "$source_dir/tests/personal_week_emulator.py" server &
+  fixture_pid=$!
+  for ((i=0;i<20;i++)); do
+    if curl -fsS -m 2 http://127.0.0.1:39147/__personal_state; then break; fi
+    sleep 1
+  done
+  kill -0 "$fixture_pid"
+  python3 "$source_dir/tests/personal_week_emulator.py" ui "$adb"
+  exit 0
+fi
 if [[ "${NATIVE_CI_DIRECT_UPDATE:-0}" == 1 ]]; then
   "$adb" reverse tcp:39148 tcp:39148
   "$adb" shell wm size 390x844
@@ -188,12 +215,4 @@ else
   "$adb" shell pm clear ru.wokker.nativepilot
   "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
   python3 "$source_dir/tests/emulator_fixture.py" dock "$adb"
-  "$adb" shell pm clear ru.wokker.nativepilot
-  "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
-  python3 "$source_dir/tests/emulator_fixture.py" schedule-v7-390 "$adb"
-  "$adb" shell wm size 320x720
-  "$adb" shell settings put system font_scale 1.5
-  "$adb" shell pm clear ru.wokker.nativepilot
-  "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
-  python3 "$source_dir/tests/emulator_fixture.py" schedule-v7-320 "$adb"
 fi

@@ -38,7 +38,7 @@ from utils.auth_helpers import _explicit_permission, _is_tu, _sync_get_tu_rests
 from utils.auth_helpers import can_enter_sales_turnover
 
 from scripts import check_iiko_sales_access as iiko_probe, check_iiko_sales_rating as iiko_rating_probe
-from utils import iiko_rating_cash_check, iiko_rating_preview, iiko_sales, iiko_sales_check_history, iiko_sales_resync
+from utils import iiko_rating_cash_check, iiko_rating_preview, iiko_sales, iiko_sales_check_history, iiko_sales_resync, iiko_sales_order_evidence
 from utils.sales_monthly_plan import allocate_month
 from utils.auth_helpers import operations_admin
 from utils.sales_restaurant_status import active_sql
@@ -724,14 +724,18 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
         receipt_channel_checks = body.get("receipt_channel_checks", False)
         receipt_attribution = body.get("receipt_attribution", False)
         receipt_evidence = body.get("receipt_evidence", False)
-        modes = (breakdown, receipt_metrics, receipt_import, receipt_channel_checks, receipt_attribution, receipt_evidence)
+        receipt_order_evidence = body.get("receipt_order_evidence", False)
+        modes = (breakdown, receipt_metrics, receipt_import, receipt_channel_checks, receipt_attribution,
+                 receipt_evidence, receipt_order_evidence)
         if receipt_evidence and set(body) != {"restaurant_key", "day", "receipt_evidence"}:
+            raise ValueError
+        if receipt_order_evidence and set(body) != {"restaurant_key", "day", "receipt_order_evidence"}:
             raise ValueError
         if any(type(mode) is not bool for mode in modes) or sum(modes) > 1:
             raise ValueError
         raw_date = body["day"]
         key = body.get("restaurant_key")
-        if (receipt_metrics or receipt_import or receipt_channel_checks or receipt_attribution or receipt_evidence) and key is None:
+        if (receipt_metrics or receipt_import or receipt_channel_checks or receipt_attribution or receipt_evidence or receipt_order_evidence) and key is None:
             raise ValueError
         if "restaurant_key" in body:
             if (not isinstance(key, str) or not 1 <= len(key) <= 150 or key.strip() != key
@@ -742,9 +746,9 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
         day = date.fromisoformat(raw_date)
         today = datetime.now(ZoneInfo("Europe/Moscow")).date()
         allowed_day = (day == today if receipt_import or receipt_attribution else
-                       today - timedelta(days=7 if receipt_evidence else 31) <= day < today)
+                       today - timedelta(days=7 if receipt_evidence or receipt_order_evidence else 31) <= day < today)
         if raw_date != day.isoformat() or not allowed_day:
-            if receipt_evidence:
+            if receipt_evidence or receipt_order_evidence:
                 return web.json_response({"error": "Выбери один закрытый день за последние 7 дней."}, status=400, headers=headers)
             raise ValueError
         if key is None and not all(isinstance(v, str) and 0 < len(v.strip()) <= n and v.isprintable()
@@ -761,7 +765,7 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
         pool = db.get_pool(request.app)
         async with pool.acquire() as conn:
             saved = await conn.fetchrow(ACTIVE_CARD_RESTAURANTS + " AND r.key = $1", key)
-            if saved is not None and receipt_evidence:
+            if saved is not None and (receipt_evidence or receipt_order_evidence):
                 pause_until = await iiko_sales_resync.active_pause_until(conn)
                 if pause_until is not None:
                     return web.json_response({"error": str(iiko_sales_resync.ResyncPaused(pause_until))}, status=429, headers=headers)
@@ -778,6 +782,29 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
                     confirmed_mapping = {}
                 confirmed_mapping = {k: v for k, v in confirmed_mapping.items()
                                      if isinstance(k, str) and isinstance(v, str) and v in _SALES_CHANNEL_TYPES.values()}
+                if receipt_order_evidence:
+                    # Only the existing iiko-owned point/day snapshot. Ignore
+                    # foreign rows rather than comparing a mixed/Excel basis.
+                    try:
+                        stored_groups = await conn.fetch(f"""
+                            SELECT sr.payment_method, CASE WHEN (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
+                                   THEN (sr.extra_data::jsonb->>'opening_hour')::int END AS hour,
+                                   SUM(sr.total_amount) AS sales, COUNT(*) AS row_count,
+                                   COUNT({PAYMENT_CHECKS}) AS payment_check_rows, SUM({PAYMENT_CHECKS}) AS payment_checks,
+                                   COUNT({ALL_CHECKS}) AS total_check_rows, SUM({ALL_CHECKS}) AS total_checks
+                            FROM sales_records sr JOIN sales_iiko_snapshots s
+                              ON s.restaurant_key=sr.restaurant_key AND s.sale_date=sr.sale_date AND s.import_id=sr.import_id
+                            JOIN sales_imports si ON si.id=s.import_id AND si.status='completed'
+                            WHERE sr.restaurant_key=$1 AND sr.sale_date=$2
+                              AND NOT EXISTS (SELECT 1 FROM sales_records other
+                                WHERE other.restaurant_key=$1 AND other.sale_date=$2
+                                  AND other.import_id IS DISTINCT FROM sr.import_id)
+                            GROUP BY 1,2 LIMIT 501
+                        """, key, day)
+                    except UndefinedTableError:
+                        stored_groups = []
+                    if len(stored_groups) > 500:
+                        stored_groups = []
         if saved is None:
             return web.json_response({"error": "Ресторан закрыт либо его название и код iiko не настроены."},
                                      status=409, headers=headers)
@@ -789,6 +816,14 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
     _iiko_next_check = time.monotonic() + 60
     _iiko_check_running = True
     try:
+        if receipt_order_evidence:
+            diagnostic = await asyncio.wait_for(
+                asyncio.to_thread(iiko_sales_order_evidence.preview, name.strip(), code.strip(), day,
+                                  confirmed_mapping, stored_groups),
+                timeout=58,
+            )
+            return web.json_response({**meta, "success": True, "day": day.isoformat(),
+                                      "receipt_order_evidence": diagnostic}, headers=headers)
         if receipt_attribution or receipt_evidence:
             options = {"evidence_mapping": confirmed_mapping} if receipt_evidence else {}
             diagnostic = await asyncio.wait_for(

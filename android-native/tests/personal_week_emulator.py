@@ -101,7 +101,11 @@ def run_ui(adb):
         tap('Рабочий логин'); shell('input','text','fixture12')
         tap('Рабочий пароль'); shell('input','text','testOnly42')
         tap('Войти',True)
-        tap('Моё расписание',True)
+        try:
+            tap('Расписание',True)
+        except AssertionError:
+            for _ in range(4):shell('input','swipe',str(width//2),str(height//3),str(width//2),str(height*3//4),'350')
+            tap('Моё расписание',True)
 
     assert request('__personal_state') == {'reads':[]},'Use a fresh dedicated fixture'
     for width,height,scale in [(390,844,'1.0'),(320,720,'1.5')]:
@@ -136,7 +140,7 @@ def run_ui(adb):
     tap('Следующая')
     time.sleep(2)
     assert not any(node.get('text') in ('Wokker расписание','Ереван Плаза') for node in nodes())
-    assert not any(node.get('text')=='Моё расписание' for node in nodes())
+    assert not any(node.get('text') in ('Расписание','Моё расписание') for node in nodes())
     print('PASS native personal access revocation')
 
 if __name__=='__main__':

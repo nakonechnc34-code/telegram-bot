@@ -24,7 +24,7 @@ final class NativeHttp {
         ORDERS_SUPPLIERS("POST","/orders/supplier_choices"), ORDERS_FORM("POST","/orders/form"),
         ORDERS_OWNER_QUEUE("POST","/orders/owner_queue"),
         ORDERS_SUBMIT("POST","/orders/submit"),
-        TEAM("GET","/team"),
+        TEAM("GET","/team"), TEAM_SCHEDULE("POST","/team-schedule"), TEAM_ATTENDANCE_DAY("POST","/team-attendance-day"), TEAM_SCHEDULE_V7("POST","/team-schedule-v7"),
         WEEK_CURRENT("GET","/personal-week/current"), WEEK_NEXT("GET","/personal-week/next"),
         CONTROL_LIST("POST","/control/registry"), CONTROL_REPORT("POST","/control/report"),
         MEDBOOKS_LIST("POST","/medbooks/list"), MEDBOOKS_GET("POST","/medbooks/get"), MEDBOOKS_DATE("POST","/medbooks/date");

@@ -51,6 +51,12 @@ public final class PilotContractTest {
             check(e.getRequestMethod().equals("GET")&&input.isEmpty(),"home routes read without a request body");
             if(!active.get()||!AUTH.equals(auth)){response(e,401,"{}");return;}
             response(e,200,"{\"synthetic_home\":true}");return;
+        case "/team-schedule-v7":
+            check(e.getRequestMethod().equals("POST")&&e.getRequestHeaders().getFirst("Content-Type").equals("application/json"),"V7 POST JSON");
+            if(!active.get()||!AUTH.equals(auth)){response(e,401,"{}");return;}
+            if(!grant.get()){response(e,403,"{}");return;}
+            check(input.equals("{\"date\":\"2026-12-23\",\"plan_only\":true}"),"Explicit date and plan-only flag preserved");
+            response(e,200,"{\"date\":\"2026-12-23\",\"restaurants\":[]}");return;
         case "/sales/restaurants":
             check(e.getRequestMethod().equals("GET")&&input.isEmpty(),"restaurants GET with no body");
             if(!active.get()||!AUTH.equals(auth)){response(e,401,"{}");return;}
@@ -97,7 +103,9 @@ public final class PilotContractTest {
                 check(transport.request(r,TOKEN,null).contains("synthetic_home"),r.name());
             }
             status(403,()->transport.request(NativeHttp.Route.RESTAURANTS,TOKEN,null));
+            status(403,()->transport.request(NativeHttp.Route.TEAM_SCHEDULE_V7,TOKEN,"{\"date\":\"2026-12-23\",\"plan_only\":true}"));
             grant.set(true);
+            check(transport.request(NativeHttp.Route.TEAM_SCHEDULE_V7,TOKEN,"{\"date\":\"2026-12-23\",\"plan_only\":true}").contains("restaurants"),"V7 authorized snapshot");
             check(transport.request(NativeHttp.Route.WORKSPACE,TOKEN,null).contains("\"sales\""),"server grant appears");
             check(transport.request(NativeHttp.Route.RESTAURANTS,TOKEN,null).contains("Тест"),"UTF-8 restaurant directory");
             for(NativeHttp.Route r:new NativeHttp.Route[]{NativeHttp.Route.OVERVIEW,NativeHttp.Route.PLANS,NativeHttp.Route.RATING})

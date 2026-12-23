@@ -74,6 +74,46 @@ async def annotate_current_week(account, session_key, restaurant_key, week, *, a
             if network:
                 note_network_diagnostic("viewer_denied_before")
             return week
+        # Alternate week clients can also request today. Route them through the
+        # exact same one-day implementation instead of presenting a static-only
+        # result where an approved same-home addition exists. No extra iiko read.
+        from utils import iiko_roster_link_read as reviewed
+        current_date=schedule_roster._today()
+        if (network and account.get("is_super_admin") is True and reviewed.enabled()
+                and which=="current" and attendance_date in (None,current_date)):
+            from routes import schedule_iiko_refresh_day as compact, schedule_iiko_network as net
+            if not compact.enabled():
+                return await _run(schedule_roster.week,account,session_key,restaurant_key,which)
+            # Read the public plan first. No additional awaits may extend the
+            # effective proof beyond the canonical day implementation's final ACL.
+            fresh=await _run(schedule_roster.week,account,session_key,restaurant_key,which)
+            if not fresh:return fresh
+            daily=(await net.cached_day_only(account,session_key,restaurant_key) if snapshot_only
+                   else await compact.refresh_day(account,session_key,restaurant_key,current_date))
+            if (not daily or daily.get("restaurant_key")!=restaurant_key
+                    or daily.get("today")!=current_date.isoformat() or fresh.get("today")!=daily.get("today")):
+                return await _run(schedule_roster.week,account,session_key,restaurant_key,which)
+            d=daily.get("day") or {}
+            for row in fresh.get("days",()):
+                if row.get("date")==current_date.isoformat() and row.get("shifts")==d.get("shifts") and row.get("mapping_plan")==d.get("mapping_plan"):
+                    for k in ("attendance","attendance_coverage","attendance_core"):
+                        if k in d:row[k]=d[k]
+                    if daily.get("attendance_refresh_available"):fresh["attendance_refresh_available"]=True
+                    fresh["history_available"]=True
+                    break
+            return fresh
+        # Legacy explicit historical reads must never display a base-map result
+        # as complete when verified same-point additions affect the selected date.
+        from routes.roster_link_history_guard import guard, history_without_measurement
+        before_history = await guard(account, session_key, restaurant_key, attendance_date) if network else None
+        if before_history is not None and before_history[0] != "base":
+            fresh = await _run(schedule_roster.week, account, session_key, restaurant_key, which)
+            if not await _run(schedule_roster.private_iiko_viewer, account, session_key):
+                return fresh
+            if before_history[0] == "denied":
+                return fresh
+            return history_without_measurement(fresh, restaurant_key, attendance_date)
+
         diag = note_network_diagnostic if network else None
         coverage = {} if network and account.get("is_super_admin") is True and not snapshot_only else None
         annotated = await _annotate_current_week(account, session_key, restaurant_key, week, diagnostic=diag,
@@ -84,6 +124,14 @@ async def annotate_current_week(account, session_key, restaurant_key, week, *, a
             if network:
                 note_network_diagnostic("viewer_denied_after")
             return await _run(schedule_roster.week, account, session_key, restaurant_key, which)
+        after_history = await guard(account, session_key, restaurant_key, attendance_date) if network else None
+        if before_history != after_history or (after_history is not None and after_history[0] != "base"):
+            fresh = await _run(schedule_roster.week, account, session_key, restaurant_key, which)
+            if not await _run(schedule_roster.private_iiko_viewer, account, session_key):
+                return fresh
+            if after_history is not None and after_history[0]=="denied":
+                return fresh
+            return history_without_measurement(fresh, restaurant_key, attendance_date)
         if snapshot_only and annotated is not None:
             # This hint follows a second current private-viewer check, not a cached grant.
             annotated["attendance_refresh_available"] = True
@@ -119,6 +167,16 @@ async def annotate_current_week(account, session_key, restaurant_key, week, *, a
                                 if core is not None:
                                     day["attendance_core"] = core
                                 break
+        # The optional count-only awaits above must not outlive the selected
+        # effective map generation either.
+        final_history = await guard(account, session_key, restaurant_key, attendance_date) if network and coverage else after_history
+        if final_history != after_history:
+            fresh = await _run(schedule_roster.week, account, session_key, restaurant_key, which)
+            if not await _run(schedule_roster.private_iiko_viewer, account, session_key):
+                return fresh
+            if final_history is not None and final_history[0]=="denied":
+                return fresh
+            return history_without_measurement(fresh, restaurant_key, attendance_date)
         return annotated
     except DatabaseError:
         if network:

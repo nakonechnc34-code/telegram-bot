@@ -368,7 +368,7 @@ def service_eligible_ids(point):
 
 
 def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapshot, entry=None, private_only=False,
-                      final=None, coverage_hint=False):
+                      final=None, coverage_hint=False, link_context=False):
     """Bounded current-day private projection. IDs/Scope/Result stay internal."""
     from utils import iiko_roster_sync_store as store
     from utils.iiko_roster_network import NetworkPoint, load_network_point
@@ -417,6 +417,17 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
         if private_only and not viewer:return None
         mapped=(viewer and actor["is_super_admin"] is True and type(point) is NetworkPoint
                 and point.date==day and point.restaurant_key==key and point.valid_through is not None)
+        base_point=point
+        link=None
+        if mapped and account.get("is_super_admin") is True:
+            from utils import iiko_roster_link_read as reviewed
+            if reviewed.enabled():
+                link=reviewed.resolve_selected(cur,account=account,actor=actor,session_key=session_key,point=point,now=now)
+                if link.status=="unavailable":
+                    # Never serve a previous base-only zero/positive for unknown coverage.
+                    mapped=False
+                elif link.status=="extended":
+                    point=link.point
         private_ids=tuple(uid for uid,_ in point.employees) if mapped else ()
         employees=_read_workers(cur,key,private_ids)
         rows=_read_published_rows(cur,key,max(start,day),day)
@@ -431,6 +442,8 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
             authorized=tuple(sorted(uid for uid,(matches,_) in people.items() if matches is not None))
             if authorized:
                 scope=store.scope_from_point(point,authorized)
+                if link is not None and link.status=="extended":
+                    scope=store.with_link_revision(scope,link.revision,point.api_key)
                 if read_snapshot:
                     # store.read intentionally takes a tuple cursor, but uses the
                     # same transaction/generation as the locked day projection.
@@ -447,16 +460,18 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
                 and account.get("is_super_admin") is True and actor["is_super_admin"] is True):
             selected["attendance_cache_coverage_allowed"]=True
         payload={"restaurant":restaurant["name"],"restaurant_key":key,"today":day.isoformat(),"day":selected}
+        if link is not None and link.status=="unavailable":
+            selected["attendance"]={"version":1,"date":day.isoformat(),"restaurant_key":key,"state":"unavailable"}
         if final is not None:
             # Finalization is internal synchronous SQL only, while this exact authorized
             # session/day/membership is still locked. Never hold the transaction across HTTP.
             if not private_only or entry is not None:raise ValueError("Invalid selected-day finalizer")
             with db.cursor() as result_cur:
-                return final(payload,viewer,scope,people,hit,result_cur)
+                return final(payload,viewer,scope,people,hit,result_cur,*((link,) if link_context else ()))
         if choices is not None:
             payload["restaurants"]=choices
-            return payload,viewer,scope,people,hit,point,actor["is_super_admin"] is True and entry
-        return payload,viewer,scope,people,hit
+            return payload,viewer,scope,people,hit,base_point,actor["is_super_admin"] is True and entry
+        return (payload,viewer,scope,people,hit)+((link,) if link_context else ())
 
 
 def shift_mapping(account, session_key, key, work_date, token):
@@ -485,8 +500,7 @@ def shift_mapping(account, session_key, key, work_date, token):
     now = _service_now()
     if now.astimezone(_MOSCOW).date()!=today:
         return 409, {"error":"plan_changed"}
-    point = load_network_point(key, now, attendance_date=work_date)
-    mapped_ids = tuple(uid for uid,_ in point.employees) if point is not None else ()
+    base_point = load_network_point(key, now, attendance_date=work_date)
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         cur.execute("SET LOCAL statement_timeout = '500ms'")
@@ -498,6 +512,16 @@ def shift_mapping(account, session_key, key, work_date, token):
         restaurant = _read_restaurant(cur, key, True, actor["user_id"])
         if context is None or restaurant is None:
             return 403, {"error":"forbidden"}
+        from utils.iiko_roster_link_read import resolve_selected
+
+        try:
+            effective = resolve_selected(cur, account=account, actor=actor, session_key=session_key,
+                                         point=base_point, now=now) if base_point is not None else None
+        except PermissionError:
+            return 403, {"error":"forbidden"}
+        # Diagnostic must not claim 'нет в карте' when overlay verification failed.
+        point = effective.point if effective is not None and effective.status in ("off","base","extended") else None
+        mapped_ids = tuple(uid for uid,_ in point.employees) if point is not None else ()
         employees = _read_workers(cur, key, mapped_ids)
         rows = _read_published_rows(cur, key, max(start,work_date), work_date)
         identities = {}
@@ -528,6 +552,13 @@ def shift_mapping(account, session_key, key, work_date, token):
         if (_mapping_context(current_actor,key,session_key,today) != context or today!=_today()
                 or clock.astimezone(_MOSCOW).date()!=today or start!=publication_start()
                 or cross!=cross_assignments_enabled()
-                or point!=load_network_point(key,clock,attendance_date=work_date)):
+                or base_point!=load_network_point(key,clock,attendance_date=work_date)):
+            return 409, {"error":"plan_changed"}
+        try:
+            current_effective=resolve_selected(cur, account=account, actor=current_actor, session_key=session_key,
+                                               point=base_point, now=clock) if base_point is not None else None
+        except PermissionError:
+            return 403, {"error":"forbidden"}
+        if current_effective != effective:
             return 409, {"error":"plan_changed"}
         return 200, {"mapping_plan":current_token,"statuses":statuses}

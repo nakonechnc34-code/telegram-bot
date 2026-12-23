@@ -63,6 +63,15 @@ def scope_from_point(point, authorized_ids):
     return Scope(point.restaurant_key,point.date,digest,authorized_ids)
 
 
+def with_link_revision(scope, verification_revision, api_key):
+    """Separate an opt-in verified overlay from base snapshots and superseded approvals."""
+    if type(scope) is not Scope or type(verification_revision) is not str or not _SCOPE.fullmatch(verification_revision):
+        raise ValueError("Invalid reviewed-link generation")
+    material=("effective-same-home-v1:"+scope.revision+":"+verification_revision).encode("ascii")
+    rev=hmac.new(api_key.encode("utf-8"),material,hashlib.sha256).hexdigest()
+    return Scope(scope.point_key,scope.work_date,rev,scope.allowed_ids)
+
+
 @dataclass(frozen=True, repr=False)
 class Fact:
     user_id: int

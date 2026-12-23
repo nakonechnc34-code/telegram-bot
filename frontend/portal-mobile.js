@@ -407,6 +407,8 @@ function rosterAttendance(data, day, restaurantKey, now, historical = false) {
   const unavailable = {state: "unavailable"};
   const noPlan = day.shifts === null;
   if ((!noPlan && !Array.isArray(day.shifts)) || fact.date !== day.date || fact.restaurant_key !== restaurantKey) return unavailable;
+  if (historical && fact.state === "history_unmeasured")
+    return {state:"history_unmeasured"};
   if (fact.state === "waiting") {
     const seconds = fact.retry_after_seconds;
     return Number.isInteger(seconds) && seconds >= 1 && seconds <= 30
@@ -557,6 +559,8 @@ function rosterCoverageReport() {
           body.gate_points > 15 || !Array.isArray(body.days) || body.days.length !== 2) throw Error();
       const nodes = [weekNode("p","Точек в проверке: " + body.gate_points),
         weekNode("small","Без нового запроса в iiko. Прочерк означает, что измерения нет, а не невыход.")];
+      if (body.mapping_basis === "base_only") nodes.push(weekNode("p",
+        "Важно: отчёт только по базовой карте. Дополнительные проверенные привязки и их снимки здесь не учтены."));
       for (const [i,day] of body.days.entries()) {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(day.date) || !Array.isArray(day.points) ||
             day.points.length !== body.gate_points) throw Error();
@@ -566,7 +570,9 @@ function rosterCoverageReport() {
         for (const p of day.points) {
           if (typeof p.restaurant !== "string" || !Object.hasOwn(states,p.state)) throw Error();
           const item = weekNode("details","");
-          item.append(weekNode("summary",p.restaurant+": "+states[p.state]),
+          const stateLabel = body.mapping_basis === "base_only" && p.state === "no_snapshot"
+            ? "Нет снимка для базовой карты" : states[p.state];
+          item.append(weekNode("summary",p.restaurant+": "+stateLabel),
             weekNode("p","В карте: "+n(p.mapped)+" · допущено: "+n(p.eligible)+" · активных без карты: "+n(p.unmapped_active_cards)));
           const stale = ["stale_positive","stale_empty_unusable"].includes(p.state);
           let rows=p.upstream_rows, distinct=p.upstream_distinct, projected=p.projected;
@@ -705,6 +711,7 @@ function teamScheduleDay(data, day, area, attendance, mappingContext=null) {
   panel.append(meta);
   if (summary.childNodes.length) panel.append(summary);
   const notices = {loading:"Загружаем явки…", waiting:"Ожидаем данные iiko…", unavailable:"Данные о приходе пока недоступны.",
+    history_unmeasured:"Исторические явки этой даты пока не измерены по актуальной карте. Показан только план.",
     stale:attendance?.refreshing ? "Обновляем явки. Пока показаны последние сохранённые отметки." :
       attendance?.seconds ? "Ожидаем обновления iiko. Пока показаны последние отметки." :
       "Последние сохранённые отметки. Актуальные данные пока не подтверждены."};

@@ -39,7 +39,7 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
             cur.execute("""
                 CREATE TABLE users(user_id bigint PRIMARY KEY, position text, is_admin boolean,
                      is_super_admin boolean, is_fired boolean DEFAULT false, office_employee boolean DEFAULT false,
-                     permissions jsonb DEFAULT '{}', personnel_number text, restaurant_key text);
+                     permissions jsonb DEFAULT '{}', personnel_number text, restaurant_key text, login text UNIQUE);
                 CREATE TABLE restaurants(key text PRIMARY KEY, name text, force_status text, sort int DEFAULT 0);
                 CREATE TABLE web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
                 CREATE TABLE control_guest_identity_history(user_id bigint PRIMARY KEY);

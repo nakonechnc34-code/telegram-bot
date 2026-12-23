@@ -20,6 +20,7 @@ from utils.schedule_access import publication_start
 from utils.wokker_notification_news_runtime import _POSITION_LOCK, position_policy_enabled
 from utils.wokker_notification_contract import (
     DESTINATION, Event, Kind, LiveAccess, claim_recipient, eligible, event_enabled, restaurant_ref,
+    android_mode_valid, android_pilot_uid,
 )
 
 WORK_HINT = "work_event"
@@ -34,7 +35,7 @@ _MAX_BIGINT = 9223372036854775807
 
 def enabled():
     # The legacy reader trusts a recipient claim without a current delivery.
-    return (os.getenv("WOKKER_NOTIFICATION_UNIFIED") != "1"
+    return (android_mode_valid(os.environ) and os.getenv("WOKKER_NOTIFICATION_UNIFIED") != "1"
             and os.getenv("WOKKER_WORK_PUSH_ENABLED") == "1" and bool(pilots()))
 
 
@@ -167,6 +168,8 @@ def read_staff_delivery(session_key, uid, notice_id=None):
     from config import SESSION_TTL_DAYS
 
     unified = os.getenv('WOKKER_NOTIFICATION_UNIFIED') == '1'
+    if not android_mode_valid(os.environ) or (unified and uid != android_pilot_uid(os.environ)):
+        return None
     scoped_news = position_policy_enabled()
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
         if scoped_news or unified:

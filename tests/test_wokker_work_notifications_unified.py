@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import asyncpg
 import psycopg2
-from psycopg2.errors import InsufficientPrivilege
+from psycopg2.errors import InsufficientPrivilege, RaiseException
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -74,7 +74,7 @@ def template():
                     CREATE TABLE schedule_day_publications(restaurant_key text,work_date date,revision int, shifts jsonb,
                         PRIMARY KEY(restaurant_key,work_date,revision));
                     CREATE TABLE admin_audit(admin_id bigint,action text,target_type text,target_id text,details text);
-                    CREATE TABLE news(id integer PRIMARY KEY,status text,restaurant_key text);
+                    CREATE TABLE news(id integer PRIMARY KEY,status text,restaurant_key text,title text DEFAULT 'Fixture news');
                 """)
                 for path in ("notification-outbox-draft", "notification-delivery-draft", "notification-supervisor-draft",
                              "native-push-pilot", "notification-position-policy-draft", "push-news-runtime",
@@ -115,7 +115,7 @@ def db(template, monkeypatch):
             key = ec.generate_private_key(ec.SECP256R1())
             public = base64.urlsafe_b64encode(key.public_key().public_bytes(
                 serialization.Encoding.X962,serialization.PublicFormat.UncompressedPoint)).decode().rstrip("=")
-            env = dict(WOKKER_NOTIFICATION_UNIFIED="1", WOKKER_NOTIFICATION_SCHEDULE_ENQUEUE="1",
+            env = dict(WOKKER_NOTIFICATION_UNIFIED="1", WOKKER_ANDROID_NOTIFICATION_PILOT_USER_ID="1", WOKKER_NOTIFICATION_SCHEDULE_ENQUEUE="1",
                 WOKKER_NOTIFICATION_OUTBOX_NEWS="1", WOKKER_WORK_PUSH_STAFF_DELIVERY="1",
                 WOKKER_WORK_NOTIFICATION_NEWS_POSITION_POLICY="1", WOKKER_IOS_NEWS_ENROLLMENT="1",
                 WOKKER_IOS_SCHEDULE_ENROLLMENT="1", WOKKER_IOS_SCHEDULE_SENDER="1", WOKKER_IOS_NEWS_SENDER="1",
@@ -145,7 +145,8 @@ def db(template, monkeypatch):
               INSERT INTO wokker_push_schedule.settings VALUES (true,clock_timestamp(),%s);
               INSERT INTO wokker_ios_news_queue.activation(starts_at,ends_at) VALUES (now(),now()+interval '1 day');
             """,(day,))
-            def activate():
+            def activate(uid=1,login="fixture"):
+                query("SELECT wokker_work.select_android_pilot(%s,%s)", (uid,login))
                 query("""INSERT INTO wokker_work.rollout(channel,kind,pilot_login,ends_at)
                          SELECT ch,k,CASE WHEN ch='ios' THEN 'fixture' END,clock_timestamp()+interval '1 day'
                          FROM unnest(ARRAY['ios','android']) ch CROSS JOIN unnest(ARRAY['news.published','schedule.published']) k""")
@@ -170,8 +171,11 @@ def db(template, monkeypatch):
                     cur.execute("INSERT INTO news(id,status) VALUES (%s,'published')",(i,))
                     return enqueue_if_enabled(cur, Event(Kind.NEWS_PUBLISHED,f"news:{i}"))
 
-            def take():
-                return query("SELECT * FROM wokker_work.android_schedule(%s)",(day,),role=ROLES[3])
+            def take(uid=1):
+                return query("SELECT * FROM wokker_work.android_schedule(%s,%s)",(day,uid),role=ROLES[3])
+
+            def take_news(uid=1):
+                return query("SELECT * FROM wokker_work.android_news(%s)",(uid,),role=ROLES[2])
 
             def apple(kind=SCHEDULE):
                 return query("SELECT handle::text FROM wokker_work.ios_take(%s,'fixture',%s)",(kind,day),ROLES[4])
@@ -195,7 +199,8 @@ def test_published_personal_changes_only_and_android_only_apk(db):
     db.publish(3,list(reversed(rows)))
     assert db.take()==db.apple()==[]
     second=db.publish(4,[(1,1,600),(1,1,810),(2,2,650)])
-    assert db.take()==[(second,2,1,"synthetic-fixture-token-2")]
+    assert db.take()==db.take(2)==[]
+    assert db.query("SELECT uid FROM wokker_work.targets WHERE event_id=%s", (second,))==[]
     assert db.take()==db.apple()==[]
     db.query("INSERT INTO wokker_notification_outbox(kind,occurrence) VALUES ('android.release','release:99')")
     assert db.apple("android.release")==[]
@@ -203,7 +208,7 @@ def test_published_personal_changes_only_and_android_only_apk(db):
     with pytest.raises(InsufficientPrivilege):
         db.query("SELECT endpoint FROM wokker_ios_news.subscriptions",role=ROLES[4])
     with pytest.raises(InsufficientPrivilege):
-        db.query("SELECT * FROM wokker_work.android_news()",role=ROLES[3])
+        db.query("SELECT * FROM wokker_work.android_news(1)",role=ROLES[3])
 
 
 @pytest.mark.parametrize("change",[
@@ -237,7 +242,8 @@ def test_new_consent_does_not_authorize_an_old_publication(db):
     db.publish(2,[(1,1,640)])
     assert ios.sync_save("apple",schedule=True) and db.consent()
     assert db.apple()==[]
-    assert len(db.take())==1
+    # Opting in again changes the binding and cannot re-authorize the pilot.
+    assert db.take()==[]
     db.news(101)
     assert len(db.apple(NEWS))==1
 
@@ -266,7 +272,7 @@ def test_queue_commit_crash_expiry_and_concurrent_claim(db):
     db.publish(1)
     with pytest.raises(RuntimeError):
         with db.connect() as conn, conn.cursor() as c:
-            c.execute("SELECT * FROM wokker_work.android_schedule(%s)", (db.day,))
+            c.execute("SELECT * FROM wokker_work.android_schedule(%s,1)", (db.day,))
             assert c.fetchone()
             raise RuntimeError("abort before commit")
     with ThreadPoolExecutor(4) as executor:
@@ -341,9 +347,9 @@ def test_isolated_transports_and_tap_after_logout(db):
                         assert await run_ios_cycle(pool,topic,db.env,transport_factory=Transport)=="accepted"
                         assert await run_ios_cycle(pool,topic,db.env,transport_factory=Transport) is None
                 elif role==ROLES[3]:
-                    assert await run_schedule_cycle(pool,sender=provide,enabled=True,unified=True,first_day=db.day)=="accepted"
+                    assert await run_schedule_cycle(pool,sender=provide,enabled=True,unified=True,pilot_uid=1,first_day=db.day)=="accepted"
                 else:
-                    assert await run_news_cycle(pool,sender=provide,enabled=True,position_policy=True,unified=True)=="accepted"
+                    assert await run_news_cycle(pool,sender=provide,enabled=True,position_policy=True,unified=True,pilot_uid=1)=="accepted"
     asyncio.run(run())
     assert sends==["firebase","firebase","apple","apple"]
     tokens=dict(db.query("SELECT kind,handle::text FROM wokker_work.targets WHERE channel='ios'"))
@@ -360,7 +366,8 @@ def test_other_workers_edit_does_not_lose_or_repeat_pending_shift(db):
     db.publish(1,[(1,1,550),(2,2,810)])
     latest=db.publish(2,[(1,1,550),(2,2,880)])
     assert db.query("SELECT * FROM wokker_push_schedule.take_schedule()",role=ROLES[3])==[]
-    assert [db.take()[0][:2],db.take()[0][:2]]==[(latest,1),(latest,2)]
+    assert db.take()[0][:2]==(latest,1)
+    assert db.take()==db.take(2)==[]
     assert len(db.apple())==1
     db.publish(3,[(1,1,550),(2,2,880)])
     assert db.take()==db.apple()==[]
@@ -439,7 +446,7 @@ def test_mismatched_publication_start_keeps_both_channels_paused(db):
     assert db.consent()
     db.publish(1)
     wrong = db.day + timedelta(days=1)
-    assert db.query("SELECT * FROM wokker_work.android_schedule(%s)", (wrong,), ROLES[3]) == []
+    assert db.query("SELECT * FROM wokker_work.android_schedule(%s,1)", (wrong,), ROLES[3]) == []
     assert db.query("SELECT * FROM wokker_work.ios_take(%s,'fixture',%s)", (SCHEDULE,wrong), ROLES[4]) == []
     assert db.query("SELECT DISTINCT state FROM wokker_work.targets") == [("pending",)]
     assert db.take() and db.apple()
@@ -460,4 +467,253 @@ def test_published_break_change_and_no_legacy_reader(db, monkeypatch):
     assert not native.enabled()
     assert native.read_current("android-1", 1, event) is None
     monkeypatch.setenv("WOKKER_NOTIFICATION_UNIFIED", "0")
+    assert not native.enabled()
+    monkeypatch.delenv("WOKKER_ANDROID_NOTIFICATION_PILOT_USER_ID")
     assert native.enabled()
+
+
+def test_android_pilot_strict_configuration_and_no_legacy_fallback():
+    from utils.wokker_notification_contract import ANDROID_PILOT_UID, android_mode_valid, android_pilot_uid
+    from utils.wokker_notification_schedule_startup import _GATES, _enabled
+
+    mode = {"WOKKER_NOTIFICATION_UNIFIED":"1", "WOKKER_SCHEDULE_PUBLICATION_START":"2026-01-01",
+            **dict.fromkeys(_GATES,"1")}
+    assert not _enabled(mode)
+    for invalid in ("", "0", "01", "-1", " 1", "1 ", "1,2", "*", "１", "1\n", str(2**63), True, 1, None):
+        env = {**mode, ANDROID_PILOT_UID:invalid}
+        assert android_pilot_uid(env) is None and not android_mode_valid(env)
+        assert not _enabled(env)
+    valid = {**mode, ANDROID_PILOT_UID:"42"}
+    assert _enabled(valid) and android_pilot_uid(valid)==42
+    for value in ("0", "yes", None):
+        assert not android_mode_valid(dict(valid,WOKKER_NOTIFICATION_UNIFIED=value))
+    # No pool acquisition or call to a provider for an absent or malformed selection.
+    for uid in (None, 0, "1,2", True, 2**63):
+        assert asyncio.run(run_news_cycle(None, sender=None, enabled=True, position_policy=True,
+                                          unified=True, pilot_uid=uid)) is None
+        assert asyncio.run(run_schedule_cycle(None, sender=None, enabled=True, first_day="2026-01-01",
+                                              unified=True, pilot_uid=uid)) is None
+
+
+def android_consents(db):
+    return db.query("""SELECT session_key,binding,work_consent,expires_at,installed,token_digest
+                       FROM wokker_native_push_devices ORDER BY session_key""")
+
+
+def test_no_default_selection_or_automatic_replacement(db):
+    before = android_consents(db)
+    with pytest.raises(RaiseException):
+        db.query("""INSERT INTO wokker_work.rollout(channel,kind,ends_at)
+                    VALUES ('android','news.published',now()+interval '1 hour')""")
+    choose = "SELECT wokker_work.select_android_pilot(%s,%s)"
+    for pair in ((None,None), (0,"fixture"), (1,"second"), (1,"*"), (1," fixture"),
+                 (5,"guest"), (6,"fired"), (7,"removed"), (999,"fixture")):
+        with pytest.raises(RaiseException):
+            db.query(choose, pair)
+    db.query("INSERT INTO users(user_id,login,position,restaurant_key) VALUES (10,'FIXTURE','Холодный цех','a')")
+    with pytest.raises(RaiseException):
+        db.query(choose, (1,"fixture"))
+    db.query("DELETE FROM users WHERE user_id=10")
+    db.query("""INSERT INTO web_sessions(token,user_id) VALUES ('another',1);
+                INSERT INTO wokker_native_push_devices(session_key,token_digest,provider_token,work_consent,installed,expires_at)
+                VALUES ('another',md5('extra'),'synthetic-extra-android-1',true,16,now()+interval '1 day')""")
+    with pytest.raises(RaiseException):
+        db.query(choose, (1,"fixture"))
+    db.query("DELETE FROM web_sessions WHERE token='another'")
+    assert android_consents(db)==before
+    db.activate()
+    with pytest.raises(RaiseException):
+        db.query(choose, (2,"second"))
+    with pytest.raises(RaiseException):
+        db.query("SELECT wokker_work.clear_android_pilot(2)")
+    db.news(401)
+    db.publish(1,[(1,1,600),(2,2,605)])
+    db.query("SELECT wokker_work.clear_android_pilot(1)")
+    assert db.take()==db.take_news()==[]
+    assert db.query("SELECT state,count(*) FROM wokker_work.targets GROUP BY state")==[("suppressed",2)]
+    assert db.query("SELECT channel,count(*) FROM wokker_work.rollout GROUP BY channel")==[("ios",2)]
+    db.news(402)
+    db.publish(2,[(1,1,665),(2,2,660)])
+    assert not db.query("SELECT 1 FROM wokker_push_runtime.take_news_with_position_policy()",role=ROLES[2])
+    assert not db.query("SELECT 1 FROM wokker_push_schedule.take_schedule()",role=ROLES[3])
+    assert android_consents(db)==before
+    # Deliberate reassignment requires fresh windows. No catch-up.
+    db.query(choose,(2,"second"))
+    db.query("""INSERT INTO wokker_work.rollout(channel,kind,ends_at)
+                SELECT 'android',kind,clock_timestamp()+interval '1 hour' FROM wokker_work.rollout WHERE channel='ios'""")
+    assert not db.take(2) and not db.take_news(2)
+    db.news(403)
+    db.publish(3,[(1,1,670),(2,2,680)])
+    assert db.take()==db.take_news()==[]
+    assert db.take(2)[0][1]==db.take_news(2)[0][1]==2
+    assert android_consents(db)==before
+
+
+def test_android_exact_one_recipient_real_cycles_restart_and_taps(db,monkeypatch):
+    from utils.wokker_notification_contract import ANDROID_PILOT_UID
+    before = android_consents(db)
+    db.activate(2,"second")
+    monkeypatch.setenv(ANDROID_PILOT_UID, "2")
+    assert db.consent() and db.consent(schedule=False)
+    # A newly eligible employee at the same point, in the same position, has their own opt-in.
+    db.query("""INSERT INTO users(user_id,login,position,restaurant_key) VALUES (9,'newcomer','Горячий цех','a');
+                INSERT INTO web_sessions(token,user_id) VALUES ('android-9',9);
+                INSERT INTO wokker_native_push_devices(session_key,token_digest,provider_token,work_consent,installed,expires_at)
+                VALUES ('android-9',md5('extra'),'synthetic-extra-android-9',true,16,now()+interval '1 day')""")
+    rows=[(1,1,550),(2,2,640),(2,2,820),(9,2,700)]
+    article=db.news(201)
+    shift=db.publish(1,rows)
+    assert db.publish(1,rows) is None
+    assert db.query("SELECT channel,uid,count(*) FROM wokker_work.targets GROUP BY 1,2 ORDER BY 1")==[
+        ("android",2,2),("ios",1,2)]
+    assert db.take(1)==db.take_news(1)==db.take(9)==db.take_news(9)==[]
+    assert db.query("SELECT 1 FROM wokker_push_runtime.take_news()",role=ROLES[2])==[]
+    assert db.query("SELECT 1 FROM wokker_push_schedule.take_schedule()",role=ROLES[3])==[]
+    calls=[]
+    async def transport(token):
+        calls.append(token)
+        return SimpleNamespace(outcome=ProviderOutcome.ACCEPTED)
+
+    async def run(uid):
+        result=[]
+        for role in ROLES[2:4]:
+            async with asyncpg.create_pool(host="127.0.0.1",port=5432,database=db.name,user=role,
+                                           password="ci-test-only",min_size=1,max_size=1) as pool:
+                if role==ROLES[2]:
+                    state=await run_news_cycle(pool,sender=transport,enabled=True,unified=True,
+                                               position_policy=True,pilot_uid=uid)
+                else:
+                    state=await run_schedule_cycle(pool,sender=transport,enabled=True,unified=True,
+                                                   first_day=db.day,pilot_uid=uid)
+                result.append(state)
+        return result
+
+    assert asyncio.run(run(1))==[None,None] and not calls
+    assert asyncio.run(run(2))==["accepted","accepted"]
+    # All pools are closed between cycles. A restart cannot create a second claim.
+    assert asyncio.run(run(2))==[None,None]
+    assert calls==["synthetic-fixture-token-2"]*2
+    assert db.query("SELECT user_id,count(*) FROM wokker_notification_recipient_claims GROUP BY 1")==[(2,2)]
+    assert native.read_staff_delivery("android-2",2,article)["title"]=="Fixture news"
+    assert native.read_staff_delivery("android-2",2,shift)["shifts"]==[[640,730],[820,910]]
+    for uid in (1,9):
+        for event in (article,shift):
+            assert native.read_staff_delivery(f"android-{uid}",uid,event) is None
+    monkeypatch.setenv(ANDROID_PILOT_UID,"1")
+    assert native.read_staff_delivery("android-2",2,article) is None
+    monkeypatch.setenv(ANDROID_PILOT_UID,"2")
+    db.publish(2,[(1,1,550),(2,2,640),(2,2,820),(9,2,780)])
+    assert asyncio.run(run(2))==[None,None]
+    db.publish(3,[(1,1,550),(2,2,650),(2,2,820),(9,2,780)])
+    assert asyncio.run(run(2))==[None,"accepted"]
+    assert calls==["synthetic-fixture-token-2"]*3
+    assert db.apple(NEWS) and db.apple()
+    assert android_consents(db)[:len(before)]==before
+    db.query("SELECT wokker_work.clear_android_pilot(2)")
+    assert native.read_staff_delivery("android-2",2,article) is None
+
+
+@pytest.mark.parametrize("change",[
+    "UPDATE users SET is_fired=true WHERE user_id=1",
+    "UPDATE users SET restaurant_key='b' WHERE user_id=1",
+    "UPDATE users SET position='Повар' WHERE user_id=1",
+    "UPDATE users SET login='renamed' WHERE user_id=1",
+    "INSERT INTO users(user_id,login) VALUES (9,'FIXTURE')",
+    "UPDATE wokker_native_push_devices SET work_consent=false WHERE session_key='android-1'",
+    "UPDATE wokker_native_push_devices SET provider_token='synthetic-replacement-01' WHERE session_key='android-1'",
+    "DELETE FROM web_sessions WHERE token='android-1'",
+    "INSERT INTO control_guest_identity_history VALUES (1)",
+    "INSERT INTO wokker_push_policy.position_denials SELECT 'cold_shop',kind FROM wokker_work.rollout WHERE channel='android'",
+])
+def test_android_revoked_pilot_cannot_receive_or_open_either_topic(db,change):
+    db.activate()
+    first = db.news(301)
+    db.publish(1,[(1,1,500),(2,2,510)])
+    sent_shift = db.take()[0][0]
+    assert db.take_news()[0][0]==first
+    assert native.read_staff_delivery("android-1",1,first)
+    assert native.read_staff_delivery("android-1",1,sent_shift)
+    db.news(302)
+    db.publish(2,[(1,1,610),(2,2,610)])
+    db.query(change)
+    assert db.take()==db.take_news()==[]
+    assert native.read_staff_delivery("android-1",1,first) is None
+    assert native.read_staff_delivery("android-1",1,sent_shift) is None
+    db.news(303)
+    db.publish(3,[(1,1,660),(2,2,660)])
+    assert db.take()==db.take_news()==db.take(2)==db.take_news(2)==[]
+    assert db.query("SELECT DISTINCT user_id FROM wokker_notification_recipient_claims")==[(1,)]
+
+
+def test_parallel_android_selections_and_lost_receipts(db):
+    def choose(pair):
+        try:
+            db.query("SELECT wokker_work.select_android_pilot(%s,%s)", pair)
+            return pair[0]
+        except RaiseException:
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        winners = list(pool.map(choose, [(1,"fixture"), (2,"second")]))
+    assert winners.count(None)==1
+    uid = next(x for x in winners if x)
+    db.query("""INSERT INTO wokker_work.rollout(channel,kind,ends_at)
+                SELECT 'android',kind,clock_timestamp()+interval '1 hour' FROM
+                unnest(ARRAY['news.published','schedule.published']) kind""")
+    db.publish(1,[(1,1,580),(2,2,620)])
+    db.news(501)
+    assert db.take(uid)[0][1] == db.take_news(uid)[0][1] == uid
+    db.query("""UPDATE wokker_work.targets SET lease_until=now()-interval '1 second';
+                UPDATE wokker_notification_deliveries SET lease_until=now()-interval '1 second'""")
+    db.query("SELECT wokker_work.clear_android_pilot(%s)",(uid,))
+    assert db.query("SELECT state,count(*) FROM wokker_work.targets GROUP BY state")==[("uncertain",2)]
+    assert db.query("SELECT state,count(*) FROM wokker_notification_deliveries GROUP BY state")==[("uncertain",2)]
+    assert db.take(uid)==db.take_news(uid)==[]
+    assert not db.query("SELECT 1 FROM wokker_push_runtime.take_news_with_position_policy()",role=ROLES[2])
+    assert not db.query("SELECT 1 FROM wokker_push_schedule.take_schedule()",role=ROLES[3])
+
+
+def test_iphone_does_not_depend_on_android_selection(db, monkeypatch):
+    monkeypatch.delenv("WOKKER_ANDROID_NOTIFICATION_PILOT_USER_ID")
+    assert db.consent() and db.consent(schedule=False)
+    db.query("""INSERT INTO wokker_work.rollout(channel,kind,pilot_login,ends_at)
+                SELECT 'ios',kind,'fixture',clock_timestamp()+interval '1 hour' FROM
+                unnest(ARRAY['news.published','schedule.published']) kind""")
+    db.publish(1)
+    db.news(601)
+    assert db.take()==db.take_news()==[]
+    assert db.query("SELECT DISTINCT channel,uid FROM wokker_work.targets")==[("ios",1)]
+    assert ios._open_work("apple",db.apple(NEWS)[0][0])=={"target":"news"}
+    assert ios._open_work("apple",db.apple()[0][0])=={"target":"personal_schedule","week":"current"}
+
+
+def test_missing_or_invalid_selector_never_initializes_android_workers():
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+    from aiohttp import web
+    from utils.wokker_notification_aiohttp_lifecycle_draft import _GATES
+    from utils.wokker_notification_startup import notification_startup
+    from utils.wokker_notification_schedule_startup import schedule_notification_startup
+    from utils.wokker_notification_contract import ANDROID_PILOT_UID
+
+    env = dict(dict.fromkeys(_GATES,"1"),
+               WOKKER_NOTIFICATION_UNIFIED="1", WOKKER_WORK_NOTIFICATION_RUNTIME_NEWS="1",
+               WOKKER_WORK_NOTIFICATION_RUNTIME_SCHEDULE="1", WOKKER_WORK_PUSH_STAFF_DELIVERY="1",
+               WOKKER_WORK_NOTIFICATION_NEWS_POSITION_POLICY="1", WOKKER_NOTIFICATION_OUTBOX_NEWS="1",
+               WOKKER_NOTIFICATION_SCHEDULE_ENQUEUE="1", WOKKER_SCHEDULE_PUBLICATION_START="2026-01-01",
+               WOKKER_WORK_NOTIFICATION_DATABASE_URL="synthetic-news",
+               WOKKER_SCHEDULE_NOTIFICATION_DATABASE_URL="synthetic-shift",
+               WOKKER_WORK_NOTIFICATION_DATABASE_NAME="fixture", WOKKER_SCHEDULE_NOTIFICATION_DATABASE_NAME="fixture",
+               WOKKER_WORK_NOTIFICATION_SENDER_EMAIL="fixture", WOKKER_SCHEDULE_NOTIFICATION_SENDER_EMAIL="fixture")
+
+    async def verify():
+        pool = AsyncMock(side_effect=AssertionError("unexpected worker startup"))
+        for flags in ({},env,{**env,ANDROID_PILOT_UID:"1,2"},
+                      {**env,ANDROID_PILOT_UID:"2","WOKKER_NOTIFICATION_UNIFIED":"0"}):
+            app = web.Application()
+            for start in (notification_startup, schedule_notification_startup):
+                async with asynccontextmanager(start(env=flags,open_pool=pool))(app):
+                    assert len(app)==0
+        pool.assert_not_awaited()
+
+    asyncio.run(verify())

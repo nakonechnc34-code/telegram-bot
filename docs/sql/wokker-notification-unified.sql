@@ -16,7 +16,11 @@ CREATE TABLE wokker_work.installation (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     fingerprint bytea NOT NULL,
     paused boolean NOT NULL DEFAULT false,
-    reserved text[] NOT NULL DEFAULT '{}'
+    reserved text[] NOT NULL DEFAULT '{}',
+    android_uid bigint CHECK (android_uid > 0),
+    android_binding uuid,
+    android_identity bytea,
+    CHECK (num_nonnulls(android_uid,android_binding,android_identity) IN (0,3))
 );
 
 -- A News subscription never implies consent to shift notifications.
@@ -100,6 +104,10 @@ CREATE FUNCTION wokker_work.reserve() RETURNS trigger LANGUAGE plpgsql
 SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE feed text := NEW.channel||'/'||NEW.kind;
 BEGIN
+    IF NEW.channel='android' THEN
+        PERFORM FROM wokker_work.installation WHERE singleton AND android_uid IS NOT NULL FOR SHARE;
+        IF NOT FOUND THEN RAISE EXCEPTION 'Select one Android pilot before opening a window'; END IF;
+    END IF;
     UPDATE wokker_work.installation SET reserved=array_append(reserved,feed)
     WHERE singleton AND NOT feed=ANY(reserved);
     IF NOT EXISTS (SELECT FROM wokker_work.installation WHERE singleton AND feed=ANY(reserved))
@@ -114,6 +122,70 @@ LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
     SELECT sha256(convert_to(jsonb_build_array(u.login,u.position,u.restaurant_key,
                 u.is_super_admin,u.office_employee)::text,'UTF8'))
 $$;
+
+-- Operator-only selection. Both Android topics share the same immutable
+-- employee, employment snapshot and consent generation. Never write consent.
+CREATE FUNCTION wokker_work.select_android_pilot(employee bigint, expected_login text)
+RETURNS void LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE
+    account public.users%ROWTYPE;
+    devices uuid[];
+BEGIN
+    PERFORM FROM wokker_work.installation WHERE singleton AND android_uid IS NULL FOR UPDATE;
+    IF NOT FOUND OR employee IS NULL OR employee<=0 OR expected_login IS NULL
+       OR btrim(expected_login)='' OR btrim(expected_login)<>expected_login
+       OR EXISTS (SELECT FROM wokker_work.rollout WHERE channel='android')
+       OR EXISTS (SELECT FROM public.wokker_notification_deliveries d
+                  JOIN public.wokker_notification_outbox o ON d.outbox_id=o.id
+                  WHERE o.kind IN ('schedule.published','news.published') AND d.state IN ('ready','leased','sending'))
+    THEN RAISE EXCEPTION 'Android selection unavailable'; END IF;
+
+    SELECT * INTO account FROM public.users u
+    WHERE u.user_id=employee AND u.login COLLATE "C"=expected_login AND NOT u.is_fired
+      AND (wokker_push_policy.news_position_key(u.position) IS NOT NULL
+           OR wokker_push_schedule.position_key(u.position) IS NOT NULL)
+      AND NOT EXISTS (SELECT FROM public.control_guest_identity_history g WHERE g.user_id=u.user_id)
+    FOR SHARE;
+    IF NOT FOUND OR (SELECT count(*) FROM public.users WHERE lower(login)=lower(expected_login))<>1
+    THEN RAISE EXCEPTION 'Android selection unavailable'; END IF;
+
+    SELECT array_agg(binding) INTO devices FROM (
+        SELECT w.binding FROM public.web_sessions s
+        JOIN public.wokker_native_push_devices w ON w.session_key=s.token
+        WHERE s.user_id=employee AND w.work_consent AND w.installed>=12
+          AND s.last_used_at>clock_timestamp()-interval '30 days' AND w.expires_at>clock_timestamp()
+        ORDER BY s.token LIMIT 2 FOR SHARE OF s,w
+    ) active;
+    IF cardinality(devices) IS DISTINCT FROM 1 THEN
+        RAISE EXCEPTION 'Android selection unavailable';
+    END IF;
+    -- Reserve both feeds even if only one window is requested. Stopping a
+    -- pilot or expiring a window must never restore legacy mass delivery.
+    UPDATE wokker_work.installation SET android_uid=employee, android_binding=devices[1],
+        android_identity=wokker_work.identity_key(account),
+        reserved=ARRAY(SELECT DISTINCT x FROM unnest(reserved ||
+            ARRAY['android/news.published','android/schedule.published']) x ORDER BY x)
+    WHERE singleton;
+END $$;
+
+CREATE FUNCTION wokker_work.clear_android_pilot(employee bigint)
+RETURNS void LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    PERFORM FROM wokker_work.installation WHERE singleton AND android_uid=employee FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Android selection mismatch'; END IF;
+    -- Let the existing result trigger close expired attempts. Do not lose
+    -- their unique claims or switch recipients during a live provider call.
+    UPDATE public.wokker_notification_deliveries d SET state='uncertain',lease_until=NULL
+      FROM wokker_work.targets t WHERE t.channel='android' AND t.state='sending'
+      AND (d.outbox_id,d.user_id)=(t.event_id,t.uid)
+      AND d.state='sending' AND d.lease_until<=clock_timestamp();
+    IF EXISTS (SELECT FROM wokker_work.targets WHERE channel='android' AND state='sending')
+    THEN RAISE EXCEPTION 'Drain active Android attempts before changing the pilot'; END IF;
+    DELETE FROM wokker_work.rollout WHERE channel='android';
+    UPDATE wokker_work.targets SET state='suppressed' WHERE channel='android' AND state='pending';
+    UPDATE wokker_work.installation SET android_uid=NULL,android_binding=NULL,android_identity=NULL
+    WHERE singleton;
+END $$;
 
 -- Compare the employee's published work only. Draft revisions, row order and
 -- other employees' edits must not generate another notification.
@@ -181,7 +253,11 @@ BEGIN
     WHERE a.kind=NEW.kind AND NEW.created_at>=a.starts_at AND clock_timestamp()<a.ends_at
       AND s.last_used_at>clock_timestamp()-interval '30 days'
       AND NOT u.is_fired AND nullif(btrim(u.login),'') IS NOT NULL AND k.position_key IS NOT NULL
-      AND (a.channel='android' OR lower(u.login)=a.pilot_login)
+      AND ((a.channel='android' AND EXISTS (
+              SELECT FROM wokker_work.installation i WHERE i.singleton AND i.android_uid=u.user_id
+               AND i.android_binding=d.binding AND i.android_identity=wokker_work.identity_key(u))
+            AND (SELECT count(*) FROM public.users p WHERE lower(p.login)=lower(u.login))=1)
+           OR (a.channel='ios' AND lower(u.login)=a.pilot_login))
       AND NOT EXISTS (SELECT FROM public.control_guest_identity_history g WHERE g.user_id=u.user_id)
       AND NOT EXISTS (SELECT FROM wokker_push_policy.position_denials v
                       WHERE v.kind=a.kind AND v.position_key=k.position_key)
@@ -219,7 +295,9 @@ DECLARE
     r wokker_work.rollout%ROWTYPE; today date; shifts jsonb; rev int; role_id int;
     count_roles int; selected text; valid_until timestamptz;
 BEGIN
-    PERFORM FROM wokker_work.installation WHERE singleton AND NOT paused FOR SHARE;
+    PERFORM FROM wokker_work.installation WHERE singleton AND NOT paused
+      AND (t.channel='ios' OR (t.channel='android' AND android_uid=t.uid
+           AND android_binding=t.binding AND android_identity=t.identity_key)) FOR SHARE;
     IF NOT FOUND THEN RETURN false; END IF;
     SELECT * INTO r FROM wokker_work.rollout WHERE epoch=t.epoch AND kind=t.kind AND channel=t.channel FOR SHARE;
     IF NOT FOUND OR t.expires_at<=clock_timestamp() OR clock_timestamp() NOT BETWEEN r.starts_at AND r.ends_at
@@ -263,6 +341,7 @@ BEGIN
     SELECT * INTO u FROM public.users WHERE user_id=t.uid AND NOT is_fired FOR SHARE;
     IF NOT FOUND OR wokker_work.identity_key(u)<>t.identity_key
        OR EXISTS (SELECT FROM public.control_guest_identity_history g WHERE g.user_id=t.uid)
+       OR (t.channel='android' AND (SELECT count(*) FROM public.users p WHERE lower(p.login)=lower(u.login))<>1)
        OR (t.channel='ios' AND (lower(u.login) IS DISTINCT FROM pilot OR
            (SELECT count(*) FROM public.users WHERE lower(login)=pilot)<>1)) THEN RETURN false; END IF;
     IF t.kind='news.published' THEN
@@ -316,7 +395,8 @@ RETURNS TABLE(event_id bigint,uid bigint,handle uuid,destination text,p256dh tex
 LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE t wokker_work.targets%ROWTYPE; tick timestamptz;
 BEGIN
-    PERFORM FROM wokker_work.installation WHERE singleton AND NOT paused FOR SHARE;
+    PERFORM FROM wokker_work.installation WHERE singleton AND NOT paused
+      AND (ch='ios' OR (ch='android' AND android_uid::text=pilot)) FOR SHARE;
     IF NOT FOUND THEN RETURN; END IF;
     IF kind_filter='schedule.published' AND NOT EXISTS (
         SELECT FROM wokker_push_schedule.settings WHERE singleton AND first_publication_day=first_day FOR SHARE
@@ -408,13 +488,13 @@ CREATE TRIGGER work_guard_ios BEFORE INSERT ON wokker_ios_news_queue.attempts
 CREATE INDEX work_apple_article ON wokker_work.targets(news_id,uid)
     WHERE channel='ios' AND news_id IS NOT NULL;
 
-CREATE FUNCTION wokker_work.android_news() RETURNS TABLE(outbox_id bigint,user_id bigint,generation bigint,provider_token text)
+CREATE FUNCTION wokker_work.android_news(employee bigint) RETURNS TABLE(outbox_id bigint,user_id bigint,generation bigint,provider_token text)
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
-    SELECT event_id,uid,1::bigint,destination FROM wokker_work.take('news.published','android',NULL,NULL)
+    SELECT event_id,uid,1::bigint,destination FROM wokker_work.take('news.published','android',employee::text,NULL)
 $$;
-CREATE FUNCTION wokker_work.android_schedule(first_day date) RETURNS TABLE(outbox_id bigint,user_id bigint,generation bigint,provider_token text)
+CREATE FUNCTION wokker_work.android_schedule(first_day date,employee bigint) RETURNS TABLE(outbox_id bigint,user_id bigint,generation bigint,provider_token text)
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
-    SELECT event_id,uid,1::bigint,destination FROM wokker_work.take('schedule.published','android',NULL,first_day)
+    SELECT event_id,uid,1::bigint,destination FROM wokker_work.take('schedule.published','android',employee::text,first_day)
 $$;
 CREATE FUNCTION wokker_work.android_result() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
@@ -464,8 +544,8 @@ $$;
 REVOKE ALL ON ALL TABLES IN SCHEMA wokker_work FROM PUBLIC;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA wokker_work FROM PUBLIC;
 GRANT USAGE ON SCHEMA wokker_work TO wokker_push_news_sender,wokker_push_schedule_sender,wokker_push_ios_sender;
-GRANT EXECUTE ON FUNCTION wokker_work.android_news() TO wokker_push_news_sender;
-GRANT EXECUTE ON FUNCTION wokker_work.android_schedule(date) TO wokker_push_schedule_sender;
+GRANT EXECUTE ON FUNCTION wokker_work.android_news(bigint) TO wokker_push_news_sender;
+GRANT EXECUTE ON FUNCTION wokker_work.android_schedule(date,bigint) TO wokker_push_schedule_sender;
 GRANT EXECUTE ON FUNCTION wokker_work.ios_take(text,text,date),wokker_work.ios_finish(uuid,text) TO wokker_push_ios_sender;
 $ddl$;
 BEGIN
@@ -484,8 +564,8 @@ BEGIN
        OR (SELECT count(*) FROM pg_trigger tr JOIN pg_proc p ON tr.tgfoid=p.oid
            WHERE p.pronamespace='wokker_work'::regnamespace AND tr.tgenabled='O')<>9
        OR NOT has_function_privilege('wokker_push_ios_sender','wokker_work.ios_take(text,text,date)','EXECUTE')
-       OR NOT has_function_privilege('wokker_push_news_sender','wokker_work.android_news()','EXECUTE')
-       OR NOT has_function_privilege('wokker_push_schedule_sender','wokker_work.android_schedule(date)','EXECUTE')
+       OR NOT has_function_privilege('wokker_push_news_sender','wokker_work.android_news(bigint)','EXECUTE')
+       OR NOT has_function_privilege('wokker_push_schedule_sender','wokker_work.android_schedule(date,bigint)','EXECUTE')
     THEN RAISE EXCEPTION 'Notification installation mismatch'; END IF;
 END
 $install$;

@@ -5,6 +5,7 @@ import logging
 import os
 
 from utils.wokker_notification_aiohttp_lifecycle_draft import _sources
+from utils.wokker_notification_contract import android_mode_valid, android_pilot_uid
 from utils.wokker_notification_firebase_assembly import build_firebase_cleanup_context
 from utils.wokker_notification_db_preflight import _target, _verified_tls
 from utils.wokker_notification_news_runtime import (
@@ -32,11 +33,11 @@ def notification_startup(*, admission=None, env=None, open_pool=_open_pool,
         database = env.get("WOKKER_WORK_NOTIFICATION_DATABASE_NAME")
         gate = admission
         options = {}
-        sources = _sources(env)
+        sources = _sources(env) if android_mode_valid(env) else ()
         if gate is None and sources == ("news",) and env.get("WOKKER_WORK_NOTIFICATION_RUNTIME_NEWS") == "1":
             if database:
                 async def gate(pool, enabled_sources):
-                    if (env.get("WOKKER_WORK_NOTIFICATION_RUNTIME_NEWS") != "1"
+                    if (not android_mode_valid(env) or env.get("WOKKER_WORK_NOTIFICATION_RUNTIME_NEWS") != "1"
                             or env.get("WOKKER_WORK_PUSH_STAFF_DELIVERY") != "1"):
                         return False
                     if env.get("WOKKER_NOTIFICATION_UNIFIED") == "1" and not position_policy_enabled(env):
@@ -46,11 +47,12 @@ def notification_startup(*, admission=None, env=None, open_pool=_open_pool,
                     return await admit_news_runtime(pool, enabled_sources, database)
 
                 async def dispatch(pool, *, sender, enabled):
-                    if (env.get("WOKKER_WORK_NOTIFICATION_RUNTIME_NEWS") == "1"
+                    if (android_mode_valid(env) and env.get("WOKKER_WORK_NOTIFICATION_RUNTIME_NEWS") == "1"
                             and env.get("WOKKER_WORK_PUSH_STAFF_DELIVERY") == "1"):
                         if env.get("WOKKER_NOTIFICATION_UNIFIED") == "1":
                             await run_news_cycle(pool, sender=sender, enabled=enabled,
-                                                 position_policy=position_policy_enabled(env), unified=True)
+                                                 position_policy=position_policy_enabled(env), unified=True,
+                                                 pilot_uid=android_pilot_uid(env))
                         elif position_policy_enabled(env):
                             await run_news_cycle(pool, sender=sender, enabled=enabled, position_policy=True)
                         else:

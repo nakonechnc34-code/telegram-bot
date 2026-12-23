@@ -160,14 +160,21 @@ def test_rehearsal(query):
          INSERT INTO wokker_ios_news_queue.activation(starts_at,ends_at) VALUES (now(),now()+interval '1 hour');
     """, (day,), "ci")
     establish_consent(q)
-    snapshot = q("SELECT binding FROM wokker_native_push_devices")
+    def consents():
+        return (q("SELECT binding,work_consent,expires_at,installed FROM wokker_native_push_devices"),
+                q("SELECT binding,consented_at FROM wokker_ios_news.subscriptions"),
+                q("SELECT binding,consented_at FROM wokker_work.schedule_subscriptions"))
+    snapshot = consents()
     publish(q, day, 1)
     assert q("SELECT count(*) FROM wokker_work.targets") == [(0,)]
     for worker in (NEWS, SCHEDULE, LEGACY):
         assert len(take_old(q, worker, 1)) == 1
         assert not take_old(q, worker, 1)
     # A previous request may have reached the provider. Keep the durable fence.
+    with pytest.raises(RaiseException, match="selection unavailable"):
+        q("SELECT wokker_work.select_android_pilot(78421,'fixture')")
     finish_android(q, "uncertain")
+    q("SELECT wokker_work.select_android_pilot(78421,'fixture')")
     q("""INSERT INTO wokker_work.rollout(channel,kind,pilot_login,ends_at)
          SELECT ch,k,CASE WHEN ch='ios' THEN 'fixture' END,clock_timestamp()+interval '1 hour'
          FROM unnest(ARRAY['ios','android']) ch CROSS JOIN unnest(ARRAY['news.published','schedule.published']) k""")
@@ -179,7 +186,8 @@ def test_rehearsal(query):
     q(INSTALL)
     q(WEB)
     assert before == q("SELECT event_id,channel,handle,binding,epoch FROM wokker_work.targets ORDER BY 1,2")
-    assert snapshot == q("SELECT binding FROM wokker_native_push_devices")
+    assert snapshot == consents()
+    assert q("SELECT android_uid FROM wokker_work.installation")==[(78421,)]
     q("REVOKE CREATE ON SCHEMA public,wokker_ios_news FROM wk_test_owner", role="ci")
     verify_roles(q)
     # Simulate the end of one deployment and workers starting on a second replica.
@@ -195,6 +203,8 @@ def test_rehearsal(query):
     with pytest.raises(RaiseException, match="Drain active"):
         q(PAUSE)
     assert q("SELECT paused FROM wokker_work.installation") == [(False,)]
+    with pytest.raises(RaiseException, match="Drain active Android"):
+        q("SELECT wokker_work.clear_android_pilot(78421)")
     finish_android(q, "accepted")
     handles = q("SELECT handle::text FROM wokker_work.targets WHERE channel='ios'")
     for handle, in handles:
@@ -228,6 +238,8 @@ def test_rehearsal(query):
         ("accepted", 4), ("suppressed", 4)]
     assert q("SELECT count(*) FROM wokker_notification_recipient_claims") == [(4,)]
     assert q("SELECT count(*) FROM wokker_ios_news_queue.attempts", role="ci") == [(2,)]
+    q("SELECT wokker_work.clear_android_pilot(78421)")
+    assert snapshot == consents()
     q("DELETE FROM wokker_work.schedule_subscriptions WHERE session_key='i1'", role=PORTAL)
     assert q("SELECT count(*) FROM wokker_work.schedule_subscriptions") == [(0,)]
 
@@ -263,9 +275,9 @@ def take_old(q, role, rev):
 
 def take_new(q, topic, day):
     if topic == NEWS:
-        return q("SELECT 1 FROM wokker_work.android_news()", role=NEWS)
+        return q("SELECT 1 FROM wokker_work.android_news(78421)", role=NEWS)
     if topic == SCHEDULE:
-        return q("SELECT 1 FROM wokker_work.android_schedule(%s)", (day,), SCHEDULE)
+        return q("SELECT 1 FROM wokker_work.android_schedule(%s,78421)", (day,), SCHEDULE)
     kind = "news.published" if topic == "ios-news" else "schedule.published"
     return q("SELECT 1 FROM wokker_work.ios_take(%s,'fixture',%s)", (kind, day), IOS)
 
@@ -283,6 +295,10 @@ def verify_roles(q):
     assert q("""SELECT count(*) FROM pg_class WHERE relnamespace='wokker_work'::regnamespace
                 AND relrowsecurity AND relforcerowsecurity AND row_security_active(oid)""") == [(4,)]
     for role in (PORTAL, NEWS, SCHEDULE, IOS, LEGACY):
+        with pytest.raises(InsufficientPrivilege):
+            q("SELECT wokker_work.select_android_pilot(78421,'fixture')", role=role)
+        with pytest.raises(InsufficientPrivilege):
+            q("SELECT wokker_work.clear_android_pilot(78421)", role=role)
         for table in ("targets", "installation", "rollout"):
             with pytest.raises(InsufficientPrivilege):
                 q(f"SELECT * FROM wokker_work.{table}", role=role)

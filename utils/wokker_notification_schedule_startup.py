@@ -9,7 +9,7 @@ from aiohttp import web
 
 from utils.schedule_access import publication_start
 from utils.wokker_fcm_work_sender import prepare_work_sender
-from utils.wokker_notification_contract import SCHEDULE_ENQUEUE_FLAG
+from utils.wokker_notification_contract import SCHEDULE_ENQUEUE_FLAG, android_mode_valid, android_pilot_uid
 from utils.wokker_notification_db_preflight import _verified_tls
 from utils.wokker_notification_schedule_runtime import run_schedule_cycle
 
@@ -70,7 +70,8 @@ SELECT current_user='wokker_push_schedule_sender'
 
 def _enabled(env):
     return (
-        all(env.get(key) == "1" for key in _GATES)
+        android_mode_valid(env)
+        and all(env.get(key) == "1" for key in _GATES)
         and env.get("WOKKER_NOTIFICATION_OUTBOX_SCHEDULE") != "1"
         and (env.get("WOKKER_NOTIFICATION_UNIFIED") != "1" or publication_start(env) is not None)
     )
@@ -140,7 +141,8 @@ def schedule_notification_startup(*, env=None, open_pool=_open_pool,
                         if callable(sender) and _enabled(env):
                             unified = env.get("WOKKER_NOTIFICATION_UNIFIED") == "1"
                             await asyncio.wait_for(run_schedule_cycle(
-                                pool, sender=sender, enabled=True, unified=unified, first_day=publication_start(env)), timeout=22)
+                                pool, sender=sender, enabled=True, unified=unified, first_day=publication_start(env),
+                                pilot_uid=android_pilot_uid(env)), timeout=22)
                     except Exception:
                         # Не выводить DSN, токен, данные смены или текст исключения.
                         _LOG.warning("WOKKER Schedule: ошибка цикла уведомлений")

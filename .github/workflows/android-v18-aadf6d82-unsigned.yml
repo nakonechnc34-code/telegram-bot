@@ -1,0 +1,75 @@
+name: Android v18 exact unsigned release candidate
+on:
+  push:
+    branches:
+      - release/android-v18-unsigned-aadf6d82
+    paths:
+      - '.github/workflows/android-v18-aadf6d82-unsigned.yml'
+permissions:
+  contents: read
+jobs:
+  exact-source-unsigned:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: aadf6d82b1041e2d0d743b31e1202522b7482444
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Assemble exact unsigned v18, no Firebase project configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "aadf6d82b1041e2d0d743b31e1202522b7482444"
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          test -x "$sdkmanager"
+          "$sdkmanager" 'platforms;android-35' 'build-tools;34.0.0'
+          gradle --no-daemon -p android-native/fcm-production assembleRelease -PwokkerAndroidVersionCode=18 -PwokkerAndroidVersionName=1.0.7
+          apk="$(find android-native/fcm-production/build/outputs/apk/release -name '*-unsigned.apk' -print -quit)"
+          test -f "$apk"
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          mkdir -p v18-output
+          "$tools/zipalign" -f 4 "$apk" v18-output/Wokker-1.0.7-18-UNSIGNED-NO-FCM-CONFIG.apk
+          cd v18-output
+          name=Wokker-1.0.7-18-UNSIGNED-NO-FCM-CONFIG.apk
+          "$tools/zipalign" -c 4 "$name"
+          test "$(stat -c %s "$name")" -lt 4194304
+          "$tools/aapt" dump badging "$name" > badging.txt
+          grep -Eq "^package: name='ru[.]wokker[.]nativepilot' versionCode='18' versionName='1[.]0[.]7'" badging.txt
+          "$tools/aapt" dump xmltree "$name" AndroidManifest.xml > manifest.txt
+          grep -q 'ru.wokker.nativepilot.ReleaseNotificationActivity' manifest.txt
+          grep -q 'ru.wokker.nativepilot.FcmReleaseService' manifest.txt
+          grep -q 'ru.wokker.nativepilot.update' manifest.txt
+          grep -q 'https://wokkeruser.ru' manifest.txt
+          grep -q 'android.permission.POST_NOTIFICATIONS' manifest.txt
+          ! grep -q 'com.google.firebase.provider.FirebaseInitProvider' manifest.txt
+          ! unzip -Z1 "$name" | grep -Fxq 'assets/wokker-firebase.json'
+          ! "$tools/apksigner" verify "$name"
+          python - "$name" <<'PY'
+          import zipfile,sys
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert z.testzip() is None
+              dex=b"".join(z.read(n) for n in z.namelist() if n.startswith("classes") and n.endswith(".dex"))
+              strings=[b"/team-schedule-v7",b"team_schedule_v7_facts",b"team_schedule_v7_single_restaurant",
+                       b"Lru/wokker/nativepilot/ManagerScheduleV7;",b"/personal-week/current",
+                       b"/personal-week/next",b"https://wokkeruser.ru"]
+              assert all(x in dex for x in strings)
+          print("PASS exact APK DEX schedule endpoints, capabilities, native class and fixed portal")
+          PY
+          git rev-parse HEAD > SOURCE-COMMIT
+          git rev-parse HEAD^{tree} > SOURCE-TREE
+          test "$(cat SOURCE-COMMIT)" = "aadf6d82b1041e2d0d743b31e1202522b7482444"
+          sha256sum "$name" > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wokker-v18-aadf6d82-unsigned-no-fcm-config
+          path: v18-output/
+          if-no-files-found: error
+          retention-days: 7

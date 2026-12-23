@@ -1710,3 +1710,97 @@ test('current-day attendance refresh shows the authorized plan first and discard
   mode='denied';await pick.selectOption('alpha');await expect(dialog.getByText('Расписание команды недоступно.')).toBeVisible();
   await expect(dialog.getByText('Сотрудник А',{exact:true})).toHaveCount(0);
 });
+
+
+for (const mode of ["fresh","ordinary","bad_token","point_switch","date_switch","plan_refresh","denied","stale"]) test("Explicit shift mapping: "+mode,async({page})=>{
+  const api="/api/portal/employee/mobile/team-schedule",today="2026-12-25",points=[{key:"a",name:"Точка А"},{key:"b",name:"Точка Б"}],calls=[];
+  let releaseDiagnostic,releaseRefresh;
+  const diagnosticGate=new Promise(resolve=>releaseDiagnostic=resolve);
+  const refreshGate=new Promise(resolve=>releaseRefresh=resolve);
+  const token=(k,d,fresh=false)=>(fresh?"f":k==="b"?"b":d===today?"a":"c").repeat(64);
+  const day=(key,date,fresh=false)=>({date,
+    ...(mode==="fresh"?{attendance:{...rosterFixtureFact,date,restaurant_key:key,mapped_only:true,planned:[],outside:[],
+      unlinked:[{name:"Факт без строки плана",position:"Повар",arrived_minute:541}]}}:{}),
+    shifts:[
+      {employee:fresh?"Новая запись":key==="b"?"Запись Б":"Одинаковая запись",position:"Повар",start:540,end:1080},
+      {employee:"Одинаковая запись",position:"Повар",start:540,end:1080},
+      {employee:"Третья запись",position:"Повар",start:550,end:1080},
+      {employee:"Четвёртая запись",position:"Повар",start:560,end:1080}],
+    ...(mode==="ordinary"?{}:{mapping_plan:token(key,date,fresh)})});
+  await page.addInitScript(now=>{Date.now=()=>now;},rosterFixtureNow);
+  await page.route(url=>url.pathname==="/mobile",r=>r.fulfill({path:path.join(frontend,"portal-mobile.html")}));
+  await page.route("**/api/portal/mobile/workspace",r=>r.fulfill({json:{
+    workdesk_role:mode==="ordinary"?"territory_manager":"owner",position:"Повар",
+    connected_modules:{staff:"/employer",team_schedule:api,team_schedule_today:true}}}));
+  await page.route("**"+api,async r=>{
+    const q=r.request().postDataJSON();calls.push(q);
+    const key=q.restaurant||"a",restaurant=points.find(p=>p.key===key).name;
+    if(q.check_shift_mapping){
+      await diagnosticGate;
+      if(mode==="denied") return r.fulfill({status:403,json:{}});
+      if(mode==="stale") return r.fulfill({status:409,json:{error:"plan_changed"}});
+      return r.fulfill({json:{mapping_plan:mode==="bad_token"?"d".repeat(64):q.mapping_plan,
+        statuses:["mapped","unmapped","ineligible","unchecked"]}});
+    }
+    if(q.refresh_snapshot){
+      await refreshGate;
+      return r.fulfill({json:{restaurant,today,days:Array.from({length:7},(_,i)=>day(key,"2026-12-"+(21+i),true))}});
+    }
+    if(q.open_today||q.snapshot_day_only){
+      return r.fulfill({json:{...(q.open_today?{restaurants:points}:{}),restaurant,restaurant_key:key,today,day:day(key,today),
+        ...(mode==="plan_refresh"?{attendance_refresh_available:true}:{})}});
+    }
+    return r.fulfill({json:{restaurant,today,days:Array.from({length:7},(_,i)=>day(key,"2026-12-"+(21+i)))}});
+  });
+  const done=()=>page.waitForResponse(r=>new URL(r.url()).pathname===api &&
+       r.request().postDataJSON()?.check_shift_mapping===true);
+  try{
+    await page.goto("/mobile");
+    await page.getByRole("button",{name:"Расписание команды",exact:true}).click();
+    const d=page.getByRole("dialog",{name:"Wokker Расписание",exact:true});
+    const button=d.getByRole("button",{name:"Проверить сопоставление смен",exact:true});
+    await expect(d.getByText("Одинаковая запись",{exact:true})).toHaveCount(2);
+    expect(calls.filter(q=>q.check_shift_mapping)).toHaveLength(0);
+    if(mode==="ordinary") { await expect(button).toHaveCount(0);expect(calls).toEqual([{open_today:true}]);return; }
+    await button.click();
+    await expect(button).toBeDisabled();
+    await expect.poll(()=>calls.filter(q=>q.check_shift_mapping)).toEqual([
+      {check_shift_mapping:true,restaurant:"a",work_date:today,mapping_plan:token("a",today)}]);
+    if (mode==="point_switch") {
+      await d.getByRole("combobox",{name:"Ресторан",exact:true}).selectOption("b");
+      await expect(d.getByText("Запись Б",{exact:true})).toBeVisible();
+    }
+    if (mode==="date_switch") {
+      await d.getByRole("group",{name:"Дни недели"}).getByRole("button").nth(3).click();
+      await expect(d.getByRole("group",{name:"Дни недели"}).getByRole("button").nth(3)).toHaveAttribute("aria-pressed","true");
+      await expect(button).toBeEnabled();
+    }
+    if (mode==="plan_refresh") {
+      await expect.poll(()=>calls.filter(q=>q.refresh_snapshot)).toHaveLength(1);
+      releaseRefresh();
+      await expect(d.getByText("Новая запись",{exact:true})).toBeVisible();
+    }
+    const completed=done();
+    releaseDiagnostic();
+    await (await completed).finished();
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    if(mode==="fresh"){
+      const rows=d.locator(".team-roster-shifts").first().locator("li");
+      for(const [i,label] of ["сопоставлен","нет в карте","не допущен","не проверено"].entries())
+        await expect(rows.nth(i).locator(".roster-mapping-state")).toHaveText("iiko: "+label);
+      await expect(d.getByText(/Оно не подтверждает приход или уход/)).toBeVisible();
+      const detached=d.locator("li").filter({hasText:"Факт без строки плана"});
+      await expect(detached).toHaveCount(1);
+      await expect(detached.locator(".roster-mapping-state")).toHaveCount(0);
+      expect(calls).toHaveLength(2);
+    }else if(mode==="denied"){
+      await expect(d.getByText("Расписание команды недоступно.")).toBeVisible();
+      await expect(d.getByText("Одинаковая запись",{exact:true})).toHaveCount(0);
+    }else if(mode==="stale"){
+      await expect(d.getByText("Расписание изменилось. Открой этот день заново.")).toBeVisible();
+    }else if(mode==="bad_token"){
+      await expect(d.getByText("Сопоставление сейчас не проверено.")).toBeVisible();
+    }
+    if(mode!=="fresh")await expect(d.locator(".roster-mapping-state")).toHaveCount(0);
+  }finally{releaseDiagnostic();releaseRefresh();}
+});

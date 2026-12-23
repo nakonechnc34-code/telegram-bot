@@ -183,6 +183,10 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                         with conn, conn.cursor() as cur:
                             cur.execute("UPDATE users SET is_fired=FALSE WHERE user_id=4")
                         assert (await android(4,{},200))["explicit_iiko_day"] is True
+                        # #542 is deliberately web-only, even for an actual native owner.
+                        native_week=await android(4,{"restaurant":"alpha","week":"current"},200)
+                        assert all("mapping_plan" not in row for row in native_week["days"])
+
                         day=await android(4,query,200,path=fact_path)
                         assert day["attendance"]=={"state":"unavailable"} and day["shifts"][0]["employee"]=="Сотрудник"
                         await android(4,dict(query,attendance_date="2026-12-22"),400,path=fact_path)

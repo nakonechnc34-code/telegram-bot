@@ -1,4 +1,7 @@
 """Private, read-only view of published teams for approved scheduling supervisors."""
+import hashlib
+import hmac
+import json
 import os
 from datetime import date, datetime, timedelta, timezone
 
@@ -118,9 +121,43 @@ def parse_attendance_date(raw, which):
     return target
 
 
-def _projection(restaurant, monday, today, rows, *, private_ids=(), fact_date=None, allow_no_plan=False, allow_split=False, allow_detached=False):
+_MAPPING_MAX_SHIFTS = 200
+_MAPPING_TOKEN = "mapping_plan"
+
+
+def _mapping_context(actor, key, session_key, today):
+    # The current network is the only supported source of verified association.
+    # This gate adds no DB or upstream reads to the ordinary roster path.
+    if (actor["is_super_admin"] is True and not actor["is_fired"]
+            and os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") == "1"):
+        from routes.portal_session import _portal_secret
+
+        secret = _portal_secret()
+        if secret is not None and type(session_key) is str and session_key:
+            return (key, session_key, secret, today)
+    return None
+
+
+def _mapping_token(context, day, identities):
+    """Opaque per-session seal of the exact ordered visible plan generation.
+
+    Internal publication revision and identities are never returned. Even two
+    employees with identical display fields cannot be interchanged undetected.
+    """
+    if not context or not 1 <= len(identities) <= _MAPPING_MAX_SHIFTS:
+        return None
+    key, session_key, secret, today = context
+    # Moscow day rollover invalidates the seal even if the selected historical
+    # publication is unchanged. Current session validity is independently checked.
+    value = json.dumps(["wokker:roster-mapping-plan:v1", session_key, key, today.isoformat(), day.isoformat(), identities],
+                       ensure_ascii=True, separators=(",", ":"), sort_keys=True).encode("ascii")
+    return hmac.new(secret, value, hashlib.sha256).hexdigest()
+
+
+def _projection(restaurant, monday, today, rows, *, private_ids=(), fact_date=None, allow_no_plan=False, allow_split=False, allow_detached=False,
+                mapping_context=None, mapping_rows=None):
     fact_date = today if fact_date is None else fact_date
-    days = {}
+    days, diagnostic_rows = {}, {}
     raw_today_matches = dict.fromkeys(private_ids, 0)
     indexes_by_user = {uid: [] for uid in private_ids}
     detached = set()
@@ -154,10 +191,30 @@ def _projection(restaurant, monday, today, rows, *, private_ids=(), fact_date=No
             if (day == fact_date and matched_uid in indexes_by_user
                     and (not row.get("explicit_assignment") or row.get("assignment_same_home") is True)):
                 indexes_by_user[matched_uid].append(len(projected))
-            projected.append({"employee":row["full_name"],"position":row["role_title"],"start":a,"end":b})
+            shift = {"employee":row["full_name"],"position":row["role_title"],"start":a,"end":b}
+            projected.append(shift)
+            if mapping_context and 0 <= (today-day).days <= 7:
+                collected = diagnostic_rows.setdefault(day, [])
+                # Keep at most one overflow sentinel; do not seal unbounded rows.
+                if len(collected) <= _MAPPING_MAX_SHIFTS:
+                    collected.append((row.get("publication_revision"), scheduled_uid, matched_uid,
+                                      row.get("explicit_assignment"), row.get("assignment_same_home"), row.get("position"), shift))
     result = {"restaurant":restaurant,"today":today.isoformat(),
               "days":[{"date":day.isoformat(),"shifts":days.get(day)}
                       for day in (monday+timedelta(days=i) for i in range(7))]}
+    if mapping_context:
+        for projected_day in result["days"]:
+            day = date.fromisoformat(projected_day["date"])
+            identities = diagnostic_rows.get(day, ())
+            if len(identities) != len(projected_day["shifts"] or ()) or any(
+                    type(item[0]) is not int or item[0]<1 or type(item[1]) is not int
+                    or type(item[2]) is not int or item[1]!=item[2] for item in identities):
+                continue
+            token = _mapping_token(mapping_context, day, identities)
+            if token is not None:
+                projected_day[_MAPPING_TOKEN] = token
+                if mapping_rows is not None:
+                    mapping_rows[day] = tuple(item[2] for item in identities)
     if not private_ids:
         return result
     # Never associate an ambiguous or stale planned row with an actual event.
@@ -233,7 +290,8 @@ def _read_week(account, session_key, key, which, *, private_ids=(), fact_date=No
         rows = _read_published_rows(cur, key, max(monday, start), monday+timedelta(days=6))
         result = _projection(restaurant["name"],monday,today,rows, private_ids=private_ids, fact_date=fact_date,
                              allow_no_plan=allow_no_plan, allow_split=allow_no_plan and actor["is_super_admin"] is True,
-                             allow_detached=allow_no_plan and actor["is_super_admin"] is True)
+                             allow_detached=allow_no_plan and actor["is_super_admin"] is True,
+                             mapping_context=None if native else _mapping_context(actor,key,session_key,today))
         if not private_ids:
             return result
         payload, indexes = result
@@ -266,12 +324,12 @@ def _read_workers(cur, key, private_ids):
 
 def _read_published_rows(cur, key, first, last):
     cur.execute("""WITH latest AS (
-                      SELECT DISTINCT ON (work_date) work_date,shifts
+                      SELECT DISTINCT ON (work_date) work_date,revision,shifts
                       FROM schedule_day_publications
                       WHERE restaurant_key=%s AND work_date BETWEEN %s AND %s
                       ORDER BY work_date,revision DESC
                    )
-                   SELECT l.work_date,s.item->'start' AS begin_at,s.item->'end' AS end_at,
+                   SELECT l.work_date,l.revision AS publication_revision,s.item->'start' AS begin_at,s.item->'end' AS end_at,
                           worker.full_name,worker.position,worker.role_title,
                           s.item->'employee_id' AS planned_user_id, worker.user_id AS worker_id,
                           worker.explicit_assignment,worker.assignment_same_home
@@ -403,7 +461,8 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
         rows=_read_published_rows(cur,key,max(start,day),day)
         value=_projection(restaurant["name"],roster_monday(day,"current"),today,rows,
                           private_ids=private_ids,fact_date=day,allow_no_plan=True,
-                          allow_split=actor["is_super_admin"] is True, allow_detached=actor["is_super_admin"] is True)
+                          allow_split=actor["is_super_admin"] is True, allow_detached=actor["is_super_admin"] is True,
+                          mapping_context=None if native_week is not None else _mapping_context(actor,key,session_key,today))
         scope,people,hit=None,{},None
         if private_ids:
             week,indexes=value
@@ -437,3 +496,77 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
             payload["restaurants"]=choices
             return payload,viewer,scope,people,hit,point,actor["is_super_admin"] is True and entry
         return payload,viewer,scope,people,hit
+
+
+def shift_mapping(account, session_key, key, work_date, token):
+    """One explicit private roster lookup. No provider, cache read or writes.
+
+    A digest is only a generation constraint, never authorization. The current
+    active session and the superadmin grant are checked again under row locks.
+    The returned index order belongs exclusively to the matching plan seal.
+    """
+    from utils.iiko_roster_network import load_network_point
+    from utils.iiko_roster_pilot import _MOSCOW
+
+    if (not account or account.get("is_super_admin") is not True
+            or not candidate(account) or not session_key):
+        return 403, {"error":"forbidden"}
+    today = _today()
+    start = publication_start()
+    cross = cross_assignments_enabled()
+    if (type(work_date) is not date or not 0 <= (today-work_date).days <= 7
+            or start is None or type(token) is not str or len(token)!=64
+            or any(c not in "0123456789abcdef" for c in token)
+            or type(key) is not str or not 1<=len(key)<=200
+            or any(ord(c)<32 or ord(c)==127 or 0xd800<=ord(c)<=0xdfff for c in key)
+            or os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED")!="1"):
+        return 403, {"error":"forbidden"}
+    now = _service_now()
+    if now.astimezone(_MOSCOW).date()!=today:
+        return 409, {"error":"plan_changed"}
+    point = load_network_point(key, now, attendance_date=work_date)
+    mapped_ids = tuple(uid for uid,_ in point.employees) if point is not None else ()
+    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        cur.execute("SET LOCAL statement_timeout = '500ms'")
+        cur.execute("SET LOCAL lock_timeout = '100ms'")
+        actor = _actor(cur, account["user_id"], session_key)
+        if not _private_actor(cur, actor, require_superadmin=True):
+            return 403, {"error":"forbidden"}
+        context = _mapping_context(actor,key,session_key,today)
+        restaurant = _read_restaurant(cur, key, True, actor["user_id"])
+        if context is None or restaurant is None:
+            return 403, {"error":"forbidden"}
+        employees = _read_workers(cur, key, mapped_ids)
+        rows = _read_published_rows(cur, key, max(start,work_date), work_date)
+        identities = {}
+        value = _projection(restaurant["name"], roster_monday(work_date,"current"), today, rows,
+                            private_ids=mapped_ids, fact_date=work_date,
+                            allow_no_plan=True, allow_split=True, allow_detached=True,
+                            mapping_context=context,mapping_rows=identities)
+        payload, indexes = value if mapped_ids else (value,{})
+        selected = next((item for item in payload["days"] if item["date"]==work_date.isoformat()),None)
+        current_token = selected.get(_MAPPING_TOKEN) if selected else None
+        if current_token is None or not hmac.compare_digest(token,current_token):
+            return 409, {"error":"plan_changed"}
+        statuses = []
+        for i,uid in enumerate(identities[work_date]):
+            if point is None:
+                statuses.append("unchecked")
+            elif uid not in mapped_ids:
+                statuses.append("unmapped")
+            elif uid not in employees or not isinstance(indexes.get(uid),list) or i not in indexes[uid]:
+                statuses.append("ineligible")
+            else:
+                statuses.append("mapped")
+        # No new plan rows nor source identifiers can leave this response.
+        current_actor = _actor(cur, account["user_id"], session_key)
+        if not _private_actor(cur, current_actor, require_superadmin=True):
+            return 403, {"error":"forbidden"}
+        clock = _service_now()
+        if (_mapping_context(current_actor,key,session_key,today) != context or today!=_today()
+                or clock.astimezone(_MOSCOW).date()!=today or start!=publication_start()
+                or cross!=cross_assignments_enabled()
+                or point!=load_network_point(key,clock,attendance_date=work_date)):
+            return 409, {"error":"plan_changed"}
+        return 200, {"mapping_plan":current_token,"statuses":statuses}

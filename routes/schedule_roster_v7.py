@@ -5,6 +5,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 import os
 
+from psycopg2 import Error as DatabaseError
 from psycopg2.extras import RealDictCursor
 from db import get_conn
 from routes import schedule_roster as roster
@@ -57,7 +58,6 @@ def parse_body(body, today):
 
 def facts_enabled(actor, native, target, today, plan_only):
     if plan_only or target>today or not network._shared_on():
-        # Reviewed overlays require the existing individually verified detail path.
         return False
     if os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") != "1":
         return False
@@ -214,8 +214,16 @@ def read(account, session_key, body, *, native=False):
             values[k]=(selected,planned,people)
         hits={}
         if scopes:
-            with db.cursor() as snapshot_cur:
-                hits=store.read_many(snapshot_cur,list(scopes.values()),now)
+            # Cached facts are optional; an unavailable/old schema or timeout must
+            # not discard the already-authorized published plan or trigger provider I/O.
+            cur.execute('SAVEPOINT v7_cached_facts')
+            try:
+                with db.cursor() as snapshot_cur:
+                    hits=store.read_many(snapshot_cur,list(scopes.values()),now)
+            except (DatabaseError,ValueError):
+                cur.execute('ROLLBACK TO SAVEPOINT v7_cached_facts')
+            finally:
+                cur.execute('RELEASE SAVEPOINT v7_cached_facts')
         clock=network._now()
         if (today!=roster._today() or not candidate(actor,native) or start!=publication_start()
                 or cross!=roster.cross_assignments_enabled()

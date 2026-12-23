@@ -174,8 +174,11 @@ def read(account, session_key, body, *, native=False):
         keys=[r["key"] for r in choices]
         wanted=facts_enabled(actor,native,day,today,plan_only)
         overlay=reviewed.enabled()
-        points={k:network.load_network_point(k,now,attendance_date=day) for k in keys} if wanted and not overlay else {}
-        points={k:p for k,p in points.items() if p is not None and p.valid_through is not None}
+        def point_for(k, when):
+            p=network.load_network_point(k,when,attendance_date=day)
+            return p if p is not None and p.restaurant_key==k and p.date==day and p.valid_through is not None else None
+        points={k:point_for(k,now) for k in keys} if wanted and not overlay else {}
+        points={k:p for k,p in points.items() if p is not None}
         ids=sorted({uid for p in points.values() for uid,_ in p.employees})
         workers={}
         if ids:
@@ -218,7 +221,7 @@ def read(account, session_key, body, *, native=False):
                 or cross!=roster.cross_assignments_enabled()
                 or wanted!=facts_enabled(actor,native,day,today,plan_only)
                 or overlay!=reviewed.enabled()
-                or any(network.load_network_point(k,clock,attendance_date=day)!=points.get(k) for k in keys if wanted and not overlay)):
+                or any(point_for(k,clock)!=points.get(k) for k in keys if wanted and not overlay)):
             return 503,None
         result={"date":day.isoformat(),"today":today.isoformat(),"restaurants":[]}
         for choice in choices:

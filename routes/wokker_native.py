@@ -180,11 +180,13 @@ async def workspace(request):
         modules.append("team")
     from routes import schedule_roster_v7 as v7
     v7_allowed = False
+    v7_facts = False
     if v7.candidate(account, native=True) and session_key:
         try:
             actor = await _run(schedule_roster.native_session_account, session_key)
             v7_allowed = (v7.candidate(actor, native=True) and actor['user_id']==account['user_id']
                           and actor['login']==account.get('login') and _pilot_login_allowed(actor['login']))
+            v7_facts = bool(v7_allowed and v7.facts_enabled(actor,True,schedule_roster._today(),schedule_roster._today(),False))
         except DatabaseError:
             pass
     if v7_allowed or await _team_schedule_advertised(account, session_key):
@@ -194,7 +196,7 @@ async def workspace(request):
         modules.append("medbooks")
     return _json({"name": account.get("full_name") or "Сотрудник",
                   "role": role_for(account.get("position"), account.get("is_super_admin") is True).value,
-                  "modules": modules, "home": home, **({"team_schedule_v7": True, **({"team_schedule_v7_single_restaurant": True} if v7.is_manager(account) else {})} if v7_allowed else {})})
+                  "modules": modules, "home": home, **({"team_schedule_v7": True, **({"team_schedule_v7_single_restaurant": True} if v7.is_manager(account) else {}), **({"team_schedule_v7_facts": True} if v7_facts else {})} if v7_allowed else {})})
 
 
 def _can_order(account, home):

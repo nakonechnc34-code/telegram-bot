@@ -817,7 +817,8 @@ function showTeamV7(resume=null,single=false) {
   const pointButton=weekButton("Все рестораны",()=>open(null)); pointButton.disabled=single;point.append(pointButton);
   dialog.append(top,dateRow,point,area);
   let restaurant=resume?.restaurant||null, day=resume?.date||moscowDay(), serial=0, axisStart=480, factAvailable=false;
-  let explicit=resume ? resume.explicit===true : true, today=moscowDay();
+  let explicit=resume ? resume.explicit===true : true, today=moscowDay(), expiryTimer;
+  dialog.addEventListener("close",()=>clearTimeout(expiryTimer),{once:true});
   function moscowDay() {
     return new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Moscow",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
   }
@@ -840,7 +841,7 @@ function showTeamV7(resume=null,single=false) {
   const fmt=n=>Number.isSafeInteger(n)&&n>=0&&n<=1440?String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0"):"—";
   const count=n=>Number.isSafeInteger(n)&&n>=0?n:"—";
   function status(s) {
-    if(s.attendance_state==="partial")return "Часть явок подтверждена";
+    if(s.attendance_state==="partial")return s.confirmed_count===null?"Покрытие явок неполное":"Не менее "+s.confirmed_count+" подтверждено · неполные данные";
     if(s.attendance_state==="ready"||s.attendance_state==="empty")
       return s.planned_count-s.confirmed_count+" не подтверждено";
     if(s.attendance_state==="plan_only")return "Только план";
@@ -927,6 +928,7 @@ function showTeamV7(resume=null,single=false) {
     if(outside.length){const d=weekNode("details","","v7-card");d.append(weekNode("summary","Вне расписания · "+outside.length));for(const e of outside)d.append(shiftRow(null,e,true));area.append(d);}
   }
   async function fetchView() {
+    clearTimeout(expiryTimer);
     const my=++serial, live=()=>dialog===weekDialog&&!document.hidden&&my===serial;
     updateDate();pointButton.textContent=restaurant?"Ресторан":"Все рестораны";
     area.replaceChildren(weekNode("p","Загружаем расписание…"));
@@ -939,6 +941,10 @@ function showTeamV7(resume=null,single=false) {
       const data=await response.json();if(!live()||data.date!==day)return;
       today=data.today;updateDate();
       if(data.scope==="own"&&single){restaurant=data.restaurant_key;detail(data);}else if(restaurant)detail(data);else territory(data);
+      const times=(data.restaurants||[data.summary]).map(p=>Date.parse(p?.observed_at)).filter(Number.isFinite);
+      if(times.length){const expires=Math.min(...times)+300000-Date.now();expiryTimer=setTimeout(()=>{if(live()){
+        area.replaceChildren(weekNode("p","Снимок явок устарел"),weekButton("Обновить расписание",fetchView));
+      }},Math.max(0,expires));}
     }catch{if(live())area.replaceChildren(weekNode("p","Данные временно недоступны"),weekButton("Повторить",fetchView));}
   }
   dialog.showModal();void fetchView();

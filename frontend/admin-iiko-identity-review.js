@@ -8,6 +8,8 @@ const iikoIdentityUI = (() => {
     let activeSection = null;
     let restaurants = [];
     let scopeSession = null;
+    let samePointAllowed = false;
+    let closeSamePoint = null;
 
     function el(tag, text = '', className = '') {
         const node = document.createElement(tag);
@@ -17,6 +19,7 @@ const iikoIdentityUI = (() => {
     }
 
     function close() {
+        closeSamePoint?.(); closeSamePoint = null;
         activeSection?.querySelectorAll('input[type=file]').forEach(input => { input.value = ''; });
         activeSection = null;
     }
@@ -25,6 +28,7 @@ const iikoIdentityUI = (() => {
         close();
         restaurants = [];
         scopeSession = null;
+        samePointAllowed = false;
         $('nav-iiko-identity-review')?.remove();
     }
 
@@ -122,12 +126,14 @@ const iikoIdentityUI = (() => {
         try {
             const result = await api(prefix + 'scope', {});
             if (getToken() !== session || !users.isConnected || $('nav-iiko-identity-review')) return;
-            if (!result || Object.keys(result).length !== 1 || !Array.isArray(result.restaurants) || result.restaurants.length > 200 ||
+            if (!result || !(Object.keys(result).length === 1 || (Object.keys(result).length === 2 &&
+                    result.same_point_review === true && ME?.is_super_admin === true)) || !Array.isArray(result.restaurants) || result.restaurants.length > 200 ||
                 result.restaurants.some(row=>typeof row?.key !== 'string' || !row.key || row.key.length > 200 ||
                                              typeof row.name !== 'string' || !row.name || row.name.length > 200) ||
                 new Set(result.restaurants.map(row=>row.key)).size !== result.restaurants.length) return;
             restaurants = result.restaurants;
             scopeSession = session;
+            samePointAllowed = result.same_point_review === true && ME?.is_super_admin === true;
             const button = el('button', 'Сверка с iiko', 'nav-item');
             button.id = 'nav-iiko-identity-review';
             button.dataset.page = 'iikoIdentityReview';
@@ -163,6 +169,7 @@ const iikoIdentityUI = (() => {
     };
 
     async function page() {
+        closeSamePoint?.(); closeSamePoint = null;
         const host = $('page-content'), session = getToken();
         if (!PORTAL_ADMIN || scopeSession !== session || !$('nav-iiko-identity-review')) return;
         const root = el('section', '', 'card iiko-identity-review');
@@ -208,6 +215,10 @@ const iikoIdentityUI = (() => {
         result.setAttribute('aria-live','polite');
         form.append(scope,mapField,employeesField,hint,template,actions,status,result);
         root.append(form);
+        if (samePointAllowed && ME?.is_super_admin === true && typeof iikoSamePointReview !== 'undefined') {
+            closeSamePoint = iikoSamePointReview.mount(root, select, session,
+                () => root === activeSection && root.isConnected && samePointAllowed);
+        }
         let busy = false, revision = 0;
         const live = (id, key) => root.isConnected && root === activeSection && session === getToken() &&
             id === revision && key === select.value;

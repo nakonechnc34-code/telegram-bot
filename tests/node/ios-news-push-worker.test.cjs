@@ -59,3 +59,22 @@ test('Only iPhone news taps are handled, and only the fixed news route opens', a
     await w.pending[0];
     assert.deepEqual(w.opened, [origin + '/mobile/news']);
 });
+
+test('work push uses a fixed local destination and no user data or APK payloads', async () => {
+    const w=worker(), handle='aa000000-0000-4000-8000-000000000033';
+    for (const bad of [{kind:'android.release',handle},{kind:'wokker.ios.schedule.v2',handle:'https://test.invalid'},
+        {kind:'wokker.ios.news.v2',handle,url:'/admin'}, {kind:'wokker.ios.unknown.v2',handle}]) {
+        w.receive({json:()=>bad});
+        w.click(bad);
+    }
+    assert.equal(w.pending.length,0);
+    for(const topic of ['news','schedule']) {
+        const marker={kind:'wokker.ios.'+topic+'.v2',handle};
+        w.receive({json:()=>marker});
+        assert.equal(w.shown.at(-1).tag,handle);
+        w.click(w.shown.at(-1).data);
+    }
+    await Promise.all(w.pending);
+    assert.deepEqual(w.opened,Array(2).fill(origin+'/mobile#work-'+handle));
+    assert.equal(w.closed(),2);
+});

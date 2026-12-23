@@ -3,6 +3,13 @@ on:
   pull_request:
     paths:
       - 'routes/wokker_work_notifications.py'
+      - 'routes/notification_positions.py'
+      - 'routes/portal_ios_news.py'
+      - 'frontend/sw.js'
+      - 'utils/ios_news_*.py'
+      - 'utils/wokker_notification_*runtime.py'
+      - 'utils/wokker_notification_schedule_startup.py'
+      - 'docs/sql/wokker-notification-unified.sql'
       - 'routes/wokker_native_push.py'
       - 'routes/wokker_native.py'
       - 'utils/wokker_notification_contract.py'
@@ -42,8 +49,33 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt pytest
       - run: python -m pytest tests/test_wokker_work_notifications*.py tests/test_wokker_notification_contract.py -q
+      - run: node --test tests/node/ios-news-push-worker.test.cjs
 
       - name: Rehearse notification migrations and restore
         env:
           POSTGRES_SERVICE_ID: ${{ job.services.postgres.id }}
         run: bash scripts/rehearse_notification_migrations_ci.sh "$POSTGRES_SERVICE_ID"
+
+  android-notification-tap:
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android 35 test image
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          "$sdkmanager" "emulator" "system-images;android-35;default;x86_64"
+      - name: Synthetic work tap, personal schedule and revoked notice
+        env:
+          NATIVE_CI_DIRECT_UPDATE: '1'
+        run: |
+          bash android-native/test.sh
+          bash android-native/emulator-smoke.sh

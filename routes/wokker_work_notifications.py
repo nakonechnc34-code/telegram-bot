@@ -164,9 +164,10 @@ def read_staff_delivery(session_key, uid, notice_id=None):
         return None
     from config import SESSION_TTL_DAYS
 
+    unified = os.getenv('WOKKER_NOTIFICATION_UNIFIED') == '1'
     scoped_news = position_policy_enabled()
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
-        if scoped_news:
+        if scoped_news or unified:
             # Separate statement takes policy lock before any account lock and snapshot of rights.
             cur.execute("SELECT pg_catalog.pg_advisory_xact_lock_shared(%s,%s)", _POSITION_LOCK)
         cur.execute("""SELECT u.* FROM web_sessions s
@@ -192,6 +193,16 @@ def read_staff_delivery(session_key, uid, notice_id=None):
             event = _event(row)
             if not event or event.kind not in work_acl.KINDS:
                 continue
+            if unified and event.kind in (Kind.NEWS_PUBLISHED, Kind.SCHEDULE_PUBLISHED):
+                if event.kind == Kind.NEWS_PUBLISHED and not scoped_news:
+                    continue
+                cur.execute("""SELECT wokker_work.live(t,%s,NULL) AS allowed
+                               FROM wokker_work.targets t WHERE t.event_id=%s AND t.uid=%s
+                               AND t.channel='android' AND t.state IN ('sending','accepted')""",
+                            (session_key, row["id"], uid))
+                match = cur.fetchone()
+                if not match or match["allowed"] is not True:
+                    continue
             if scoped_news and event.kind == Kind.NEWS_PUBLISHED:
                 cur.execute("SELECT wokker_push_policy.news_position_allowed(%s,%s) AS allowed",
                             (account.get("position"),row["created_at"]))

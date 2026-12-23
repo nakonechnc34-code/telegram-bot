@@ -7,7 +7,7 @@ def test_soft_depth_assets_are_wired():
     html = (ROOT / "admin.html").read_text(encoding="utf-8")
     assert 'href="/admin-soft-depth.css?v=admin-desktop-20261215"' in html
     assert 'src="/admin-dashboard-soft-depth.js?v=admin-desktop-20261215"' in html
-    main_script = html.index('src="/admin.js?v=admin-desktop-20261222-stale-permissions"')
+    main_script = html.index('src="/admin.js?v=admin-desktop-20261223-notification-channels"')
     assert html.index('src="/admin-iiko-identity-review.js?v=identity-review-2"') < main_script
     assert main_script < html.index('src="/admin-dashboard-soft-depth.js?v=admin-desktop-20261215"')
 

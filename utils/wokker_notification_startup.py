@@ -39,6 +39,8 @@ def notification_startup(*, admission=None, env=None, open_pool=_open_pool,
                     if (env.get("WOKKER_WORK_NOTIFICATION_RUNTIME_NEWS") != "1"
                             or env.get("WOKKER_WORK_PUSH_STAFF_DELIVERY") != "1"):
                         return False
+                    if env.get("WOKKER_NOTIFICATION_UNIFIED") == "1" and not position_policy_enabled(env):
+                        return False
                     if position_policy_enabled(env):
                         return await admit_news_runtime(pool, enabled_sources, database, position_policy=True)
                     return await admit_news_runtime(pool, enabled_sources, database)
@@ -46,7 +48,10 @@ def notification_startup(*, admission=None, env=None, open_pool=_open_pool,
                 async def dispatch(pool, *, sender, enabled):
                     if (env.get("WOKKER_WORK_NOTIFICATION_RUNTIME_NEWS") == "1"
                             and env.get("WOKKER_WORK_PUSH_STAFF_DELIVERY") == "1"):
-                        if position_policy_enabled(env):
+                        if env.get("WOKKER_NOTIFICATION_UNIFIED") == "1":
+                            await run_news_cycle(pool, sender=sender, enabled=enabled,
+                                                 position_policy=position_policy_enabled(env), unified=True)
+                        elif position_policy_enabled(env):
                             await run_news_cycle(pool, sender=sender, enabled=enabled, position_policy=True)
                         else:
                             await run_news_cycle(pool, sender=sender, enabled=enabled)

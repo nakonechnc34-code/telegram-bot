@@ -87,13 +87,15 @@ async def admit_news_runtime(pool, sources, database, *, position_policy=False):
         return not position_policy or await conn.fetchval(_POSITION_CONTRACT, _OWNER, timeout=3) is True
 
 
-async def run_news_cycle(pool, *, sender, enabled=False, position_policy=False):
+async def run_news_cycle(pool, *, sender, enabled=False, position_policy=False, unified=False):
     """Отправлять только после COMMIT; не повторять неясный результат."""
-    if enabled is not True:
+    if enabled is not True or (unified and position_policy is not True):
         return None
     async with pool.acquire(timeout=3) as conn, conn.transaction(isolation="read_committed"):
         statement = ("SELECT * FROM wokker_push_runtime.take_news_with_position_policy()" if position_policy
                      else "SELECT * FROM wokker_push_runtime.take_news()")
+        if unified:
+            statement = "SELECT * FROM wokker_work.android_news()"
         row = await conn.fetchrow(statement, timeout=3)
     if row is None:
         return None

@@ -261,10 +261,12 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         if mobile:
             connected.pop("admin", None)
             if primary and session_key and "staff" in connected:
-                from routes.portal_ios_news import public_key_for
+                from routes.portal_ios_news import public_key_for, schedule_enrollment
                 key = public_key_for(user)
                 if key:
                     connected["ios_news_push"] = {"public_key": key}
+                    if schedule_enrollment() and mobile_week.candidate(user):
+                        connected["ios_news_push"]["schedule"] = True
             if primary and session_key and "staff" in connected and schedule_roster.candidate(user):
                 connected["team_schedule"] = schedule_roster.API_PATH
                 connected["team_schedule_today"] = True

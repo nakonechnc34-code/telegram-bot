@@ -7,6 +7,7 @@ from urllib.parse import unquote, urlsplit
 
 from aiohttp import web
 
+from utils.schedule_access import publication_start
 from utils.wokker_fcm_work_sender import prepare_work_sender
 from utils.wokker_notification_contract import SCHEDULE_ENQUEUE_FLAG
 from utils.wokker_notification_db_preflight import _verified_tls
@@ -71,10 +72,11 @@ def _enabled(env):
     return (
         all(env.get(key) == "1" for key in _GATES)
         and env.get("WOKKER_NOTIFICATION_OUTBOX_SCHEDULE") != "1"
+        and (env.get("WOKKER_NOTIFICATION_UNIFIED") != "1" or publication_start(env) is not None)
     )
 
 
-def _target(dsn, database):
+def _target(dsn, database, *, expected_role=_ROLE):
     if (not dsn or len(dsn) > 2048 or any(ord(c) < 33 or ord(c) == 127 for c in dsn)
             or not database or not re.fullmatch(r"[a-zA-Z0-9_]{1,63}", database)):
         raise ValueError("Invalid Schedule sender database configuration")
@@ -84,7 +86,7 @@ def _target(dsn, database):
     host = p.hostname or ""
     if (p.scheme not in ("postgresql", "postgres") or p.port != 5432
             or not re.fullmatch(r"aws-[0-9]+-[a-z0-9-]+\.pooler\.supabase\.com", host)
-            or not re.fullmatch(re.escape(_ROLE) + r"\.[a-z0-9]{20}", role)
+            or not re.fullmatch(re.escape(expected_role) + r"\.[a-z0-9]{20}", role)
             or not password or "\x00" in password or p.path != "/" + database
             or p.query not in ("", "sslmode=verify-full") or p.fragment):
         raise ValueError("Invalid Schedule sender database configuration")
@@ -136,7 +138,9 @@ def schedule_notification_startup(*, env=None, open_pool=_open_pool,
                             continue
                         sender = await asyncio.wait_for(prepare("wokker-62b62", email, env=env), timeout=12)
                         if callable(sender) and _enabled(env):
-                            await asyncio.wait_for(run_schedule_cycle(pool, sender=sender, enabled=True), timeout=22)
+                            unified = env.get("WOKKER_NOTIFICATION_UNIFIED") == "1"
+                            await asyncio.wait_for(run_schedule_cycle(
+                                pool, sender=sender, enabled=True, unified=unified, first_day=publication_start(env)), timeout=22)
                     except Exception:
                         # Не выводить DSN, токен, данные смены или текст исключения.
                         _LOG.warning("WOKKER Schedule: ошибка цикла уведомлений")

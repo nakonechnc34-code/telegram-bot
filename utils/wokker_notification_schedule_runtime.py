@@ -5,12 +5,15 @@ import re
 from utils.wokker_notification_delivery import ProviderOutcome
 
 
-async def run_schedule_cycle(pool, *, sender, enabled=False):
+async def run_schedule_cycle(pool, *, sender, enabled=False, unified=False, first_day=None):
     """Claim only via the restricted SQL boundary, commit, then send once."""
-    if enabled is not True:
+    if enabled is not True or (unified and first_day is None):
         return None
     async with pool.acquire(timeout=3) as conn, conn.transaction(isolation="read_committed"):
-        row = await conn.fetchrow("SELECT * FROM wokker_push_schedule.take_schedule()", timeout=3)
+        query = ("SELECT * FROM wokker_work.android_schedule($1)" if unified
+                 else "SELECT * FROM wokker_push_schedule.take_schedule()")
+        args = (first_day,) if unified else ()
+        row = await conn.fetchrow(query, *args, timeout=3)
     if row is None:
         return None
     fence = tuple(row[key] for key in ("outbox_id", "user_id", "generation"))

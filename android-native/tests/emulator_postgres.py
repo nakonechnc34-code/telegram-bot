@@ -1,7 +1,7 @@
 """Loopback-only Android test server using the real native routes and synthetic PostgreSQL."""
 import os
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -21,7 +21,10 @@ os.environ["WOKKER_NATIVE_ANDROID_ALL_STAFF"] = "1"
 os.environ["WOKKER_NATIVE_ANDROID_SESSION_SECRET"] = secrets.token_hex(32)
 
 import db
+from routes import schedule_iiko_network
 from routes.wokker_native import PREFIX, register_wokker_native
+from utils import iiko_roster_sync_store as snapshot_store
+from utils.iiko_roster_network import NetworkPoint
 from utils.security import hash_password
 
 MIGRATIONS = (
@@ -40,11 +43,51 @@ MIGRATIONS = (
 )
 PASSWORD = "testOnly42"
 PORT = 39147
+ROSTER_V16 = bool(os.getenv("NATIVE_CI_ROSTER_CLIENT"))
+ROSTER_POINT = web.AppKey("roster_point", NetworkPoint)
+
+
+def seed_roster(app, cur, source, now):
+    day = now.date()
+    os.environ.update(WOKKER_SCHEDULE_SUPERVISOR_ROSTER="1",
+                      WOKKER_SCHEDULE_PUBLICATION_START=(day - timedelta(days=7)).isoformat(),
+                      WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED="1",
+                      WOKKER_NATIVE_ANDROID_IIKO_FACTS_ENABLED="1",
+                      WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED="1",
+                      WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED="1")
+    for name in ("018_control_guest_identity_history.sql", "043_schedule.sql", "iiko_sync_core.sql"):
+        cur.execute((source / name).read_text(encoding="utf-8"))
+    cur.execute("""INSERT INTO positions(name) VALUES ('Тестовый повар') RETURNING id""")
+    role_id = cur.fetchone()[0]
+    cur.execute("""UPDATE restaurants SET sort=CASE key WHEN 'a' THEN -2 ELSE -1 END WHERE key IN ('a','b');
+                   INSERT INTO users(user_id,full_name,position,restaurant_key) VALUES
+                       (81,'Тестовый повар А','Тестовый повар','a'),
+                       (82,'Тестовый повар Б','Тестовый повар','b'),
+                       (83,'Тест В','Кассир','a');
+                   INSERT INTO schedule_day_publications (restaurant_key,work_date,revision,shifts) VALUES
+                       ('a',%s,1,jsonb_build_array(
+                         jsonb_build_object('employee_id',81,'role_id',%s,'start',540,'end',720),
+                         jsonb_build_object('employee_id',81,'role_id',%s,'start',780,'end',1200),
+                         jsonb_build_object('employee_id',83,'role_id',%s,'start',540,'end',900))),
+                       ('b',%s,1,jsonb_build_array(
+                         jsonb_build_object('employee_id',82,'role_id',%s,'start',600,'end',900)))""",
+                (day,role_id,role_id,role_id,day,role_id))
+    point = NetworkPoint("a", "fixture-org", ("fixture-type",),
+                         ((81, "fixture-employee"), (83, "fixture-new-role")),
+                         day, "fixture-app", "fixture-secret", "fixture-key", day + timedelta(days=7))
+    ticket, observed = snapshot_store.issue_ticket(cur)
+    scope = snapshot_store.scope_from_point(point, (81, 83))
+    marks = tuple(snapshot_store.Fact(uid, datetime.combine(day, time.min, tzinfo=now.tzinfo))
+                  for uid in (81, 83))
+    assert snapshot_store.publish(cur, scope, ticket, observed, observed, now + timedelta(days=1),
+                                  marks, complete=True)
+    app[ROSTER_POINT] = point
 
 
 async def open_database(app):
     source = Path(__file__).resolve().parents[2] / "database"
-    today = datetime.now(ZoneInfo("Europe/Moscow")).date()
+    now = datetime.now(ZoneInfo("Europe/Moscow"))
+    today = now.date()
     yesterday = today - timedelta(days=1)
     pw = hash_password(PASSWORD)
     with db.get_conn() as conn, conn.cursor() as cur:
@@ -121,6 +164,8 @@ async def open_database(app):
             (9002,'a',9002,3,now(),3,now(),'{}',70,2),
             (9003,'closed-home',9001,3,now(),3,now(),'{}',65,NULL),
             (9004,'b',9004,3,now(),3,'2026-12-10T12:00:00Z','{"private":"Непубличный ответ"}',82,NULL)""")
+        if ROSTER_V16:
+            seed_roster(app, cur, source, now)
     await db.init_async_pool()
     yield
     await db.close_async_pool()
@@ -147,8 +192,13 @@ def main():
     # The canonical production Host guard is covered in the web integration tests.
     # Here only the deliberately isolated emulator loopback ingress is accepted.
     loopback_host = lambda request: request.host == f"127.0.0.1:{PORT}"
+    def fixture_point(restaurant, now, *, attendance_date):
+        point = app.get(ROSTER_POINT)
+        return point if point and point.restaurant_key == restaurant and point.date == attendance_date else None
+
     with patch("routes.wokker_native.is_portal_host", loopback_host), \
-            patch("routes.portal_pilot.is_portal_host", loopback_host):
+            patch("routes.portal_pilot.is_portal_host", loopback_host), \
+            patch.object(schedule_iiko_network, "load_network_point", fixture_point):
         web.run_app(app, host="127.0.0.1", port=PORT, access_log=None, print=None)
 
 

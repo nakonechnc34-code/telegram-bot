@@ -72,14 +72,20 @@ async def refresh_day(account,session_key,key,work_date):
         clock=net._now()
         return (_gate_config()==gates and clock.astimezone(_MOSCOW).date()==work_date
                 and load_network_point(key,clock)==point)
+    from utils import iiko_roster_link_read as reviewed
+    runtime=account.get("is_super_admin") is True and reviewed.enabled()
     async def view(final=None,read=True):
         return await _run(partial(roster.snapshot_day_view,account,session_key,key,work_date,point,net._now(),
-                                  read_snapshot=read,private_only=True,final=final))
+                                  read_snapshot=read,private_only=True,final=final,**({"link_context":True} if runtime else {})))
     try:
         initial=await view()
         if initial is None or not current():return None
         original,viewer,scope,people,hit=initial[:5]
         if not viewer:return None
+        link=initial[5] if runtime and len(initial)>5 else None
+        if link is not None and link.status=="unavailable":
+            return original
+        read_point=link.point if link is not None and link.status=="extended" else point
         snap=None;receipt={};fetched=None
         if scope is not None and not _stored(hit,net._now(),work_date):
             # One existing private operation, never a request per employee/hour.
@@ -87,18 +93,36 @@ async def refresh_day(account,session_key,key,work_date):
                 if not current():return False
                 pre=await view(read=False)
                 return (pre is not None and pre[1] and pre[2]==scope and pre[3]==people and pre[0]==original and current())
-            snap=await net._snapshot(point,scope.allowed_ids,net._now(),scope=scope,receipt=receipt,
-                                     require_ticket=True,before_provider=allowed_before_provider)
+            if link is not None and link.status=="extended":
+                # One existing foreground operation for the exact effective membership. Do
+                # not send the ordinary static read as a fallback on a failed proof.
+                from utils import iiko_effective_transport as transport, iiko_link_base as authority
+                base=authority.current(key,net._now())
+                if base is None or base.point!=point:return original
+                evidence=transport.EffectiveScope(base,read_point,scope.allowed_ids,link.revision)
+                async def revalidate():
+                    if not current() or not reviewed.enabled():return None
+                    pre=await view(read=False)
+                    if (pre is None or not pre[1] or pre[2]!=scope or pre[3]!=people or pre[0]!=original
+                            or len(pre)<6 or pre[5]!=link or not current()):return None
+                    return evidence
+                async def effective_reader():
+                    return await transport.read_effective_attendance(expected=evidence,resolve=revalidate,clock=net._now)
+                snap=await net._snapshot(read_point,scope.allowed_ids,net._now(),scope=scope,receipt=receipt,
+                                         require_ticket=True,effective_reader=effective_reader)
+            else:
+                snap=await net._snapshot(point,scope.allowed_ids,net._now(),scope=scope,receipt=receipt,
+                                         require_ticket=True,before_provider=allowed_before_provider)
             if not current():return None
-            fetched=_normalized(point,scope,snap,net._now())
+            fetched=_normalized(read_point,scope,snap,net._now())
         # Optional diagnostic read is before, not after, the last locked authorization.
         core=await net.core_counts()
-        def finish(payload,viewer,actual,latest_people,latest,cur):
+        def finish(payload,viewer,actual,latest_people,latest,cur,latest_link=None):
             if not viewer or not current():return None
             payload["history_available"]=True
             day=payload["day"];clock=net._now()
             if payload["restaurant_key"]!=key or day["date"]!=work_date.isoformat():return None
-            if (actual!=scope or people!=latest_people or original["day"]!=day
+            if (latest_link!=link or actual!=scope or people!=latest_people or original["day"]!=day
                     or original["restaurant"]!=payload["restaurant"]):
                 return payload # changed plan/membership: never attach prior shift indexes
             source="not_requested" if actual is None else "unavailable"
@@ -135,7 +159,7 @@ async def refresh_day(account,session_key,key,work_date):
                                    "state":"waiting" if retry else "unavailable",
                                    **({"retry_after_seconds":retry} if retry else {})}
             counts=sample.source_counts if sample is not None and sample.state!="stale" else None
-            day["attendance_coverage"]={"source":source,"configured":len(point.employees),
+            day["attendance_coverage"]={"source":source,"configured":len(read_point.employees),
                 "eligible":len(actual.allowed_ids) if actual else 0,"upstream_rows":counts[0] if counts else None,
                 "upstream_distinct":counts[1] if counts else None,
                 "projected":len(sample.facts) if sample is not None and sample.state!="stale" else None}

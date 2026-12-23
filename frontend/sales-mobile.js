@@ -273,6 +273,14 @@ function comparisonDetails(title, metric, rows, current, previous, formatter, di
     draw(); target.append(table);
   }, source);
 }
+function historyCoverageText(data) {
+  const c=data.history_coverage;
+  if (!c || !Number.isSafeInteger(c.stored_point_days) ||
+      !Number.isSafeInteger(c.requested_point_days) || c.stored_point_days<0 ||
+      c.requested_point_days<=0 || c.stored_point_days>=c.requested_point_days) return "";
+  return "Сохранено в WOKKER: "+c.stored_point_days+" из "+c.requested_point_days+
+    " пар «ресторан × день». Итог только по сохранённым данным.";
+}
 function liveText(data) {
   const d=periodDates(), live=period === "1d" ? data.live_today : null;
   const isLive=live?.turnover != null;
@@ -428,6 +436,8 @@ function showOverview(data) {
   const amount=el("strong",headline.amount,"amount"), stamp=el("p",headline.stamp,"muted");
   amount.id="live-amount"; stamp.id="live-stamp";
   hero.append(amount,stamp);
+  const coverageText=historyCoverageText(data);
+  if(coverageText) hero.append(el("small",coverageText,"muted"));
   const points=pairedTurnover(data);
   if(points.length){
     const graph=el("button",null,"turnover-trigger");
@@ -596,10 +606,15 @@ function showOverview(data) {
     amountRows.append(columnLabels);
     for(const item of visible){
       const c=item.coverage;
+      const confirmed=c?.confirmed_checks;
+      const partialChecks=c?.confirmed_partial_checks;
+      const hasPartial=Number.isSafeInteger(partialChecks)&&partialChecks>=0;
+      const hasConfirmed=Number.isSafeInteger(confirmed)&&confirmed>=0;
       const partial=counts&&!knownCheck(item.amount)&&c&&Number.isSafeInteger(c.confirmed_points)&&
-        Number.isSafeInteger(c.points_with_rows)&&c.confirmed_points>0&&c.confirmed_points<c.points_with_rows&&
-        Number.isSafeInteger(c.confirmed_checks)&&c.confirmed_checks>=0;
-      const note=partial?"Подтверждено "+checksText(c.confirmed_checks)+" · "+c.confirmed_points+" из "+c.points_with_rows+" точек с записями":null;
+        Number.isSafeInteger(c.points_with_rows)&&c.confirmed_points>=0&&c.confirmed_points<c.points_with_rows&&
+        ((hasConfirmed&&c.confirmed_points>0)||hasPartial);
+      const note=partial?"Подтверждено "+checksText((hasConfirmed?confirmed:0)+(hasPartial?partialChecks:0))+
+        (hasPartial?" · полностью "+c.confirmed_points+" из "+c.points_with_rows+" точек":" · "+c.confirmed_points+" из "+c.points_with_rows+" точек с записями"):null;
       const b=rowButton(channelNames[item.key],format(item.amount),note,()=>channelDetail(item.key),false);
       b.classList.add("channel-row");b.dataset.channel=item.key;
       b.setAttribute("aria-haspopup","dialog");

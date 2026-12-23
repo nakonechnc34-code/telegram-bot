@@ -15,3 +15,21 @@ def test_partial_channel_counts_exclude_incomplete_point_and_preserve_unknown():
     assert cov["Зал"] == dict(confirmed_checks=7, confirmed_points=1, points_with_rows=2)
     assert cov["Доставка"] == dict(confirmed_checks=None, confirmed_points=0, points_with_rows=1)
     assert cov["Киоск"] == dict(confirmed_checks=0, confirmed_points=1, points_with_rows=1)
+
+
+def test_partial_subtotal_requires_whole_hour_and_independent_check_total():
+    def row(point, method, hour, count, total):
+        return dict(restaurant_key=point, payment_method=method, day="2026-12-23", hour=hour,
+                    payment_checks=count, payment_check_rows=int(count is not None),
+                    row_count=1, check_rows=1, checks=total)
+    groups = [
+        row("a", "Cash", 10, 4, 5), row("a", "Delivery", 10, 1, 0),
+        row("a", "Cash", 11, 2, 4), row("a", "Delivery", 11, None, 0),
+        row("a", "Cash", 12, 3, 5), row("a", "Delivery", 12, 1, 0),
+        row("a", "Cash", 13, None, 2),
+    ]
+    cov = _channel_receipt_coverage(groups, {"Cash": "Зал", "Delivery": "Доставка"})
+    assert cov["Зал"] == dict(confirmed_checks=None, confirmed_points=0, points_with_rows=1,
+                              confirmed_partial_checks=4)
+    assert cov["Доставка"] == dict(confirmed_checks=None, confirmed_points=0, points_with_rows=1,
+                                   confirmed_partial_checks=1)

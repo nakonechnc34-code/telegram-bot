@@ -657,7 +657,7 @@ test.describe('iPhone Sales',()=>{
       turnover:1000,has_data:true,restaurants:[],metrics:{checks:555},
       channels:[
         {key:'hall',turnover:700,checks:0},
-        {key:'delivery',turnover:300,checks:null,checks_coverage:{confirmed_checks:7,confirmed_points:1,points_with_rows:2}},
+        {key:'delivery',turnover:300,checks:null,checks_coverage:{confirmed_checks:7,confirmed_points:1,points_with_rows:2,confirmed_partial_checks:2}},
         {key:'kiosk',turnover:0,checks:0},
       ],
     }}));
@@ -667,7 +667,7 @@ test.describe('iPhone Sales',()=>{
     await expect(mix.locator('.mix-total strong')).toHaveText('555 шт.');
     await expect(mix.getByRole('button',{name:/Касса.*0 шт/})).toBeVisible();
     await expect(mix.getByRole('button',{name:/Доставка.*—/})).toBeVisible();
-    await expect(mix.getByText('Подтверждено 7 шт. · 1 из 2 точек с записями',{exact:true})).toBeVisible();
+    await expect(mix.getByText('Подтверждено 9 шт. · полностью 1 из 2 точек',{exact:true})).toBeVisible();
     await expect(mix.getByRole('button',{name:/Киоск/})).toHaveCount(0);
     await expect(mix.locator('.channel-mix')).toHaveCount(0);
   });
@@ -804,6 +804,46 @@ test.describe('iPhone Sales',()=>{
     await expect(rest.locator('.channel-share')).toHaveText('');
     await expect(mix.locator('.mix-total .channel-share')).toHaveText('');
     await expect(mix.locator('.mix-total')).toContainText(/1\s*000\s*₽/);
+  });
+
+  test('historical month and year preserve exact dates and distinguish unavailable data from zero',async ({page})=>{
+    await page.clock.setFixedTime(new Date('2026-01-15T12:15:00Z'));
+    await mockSales(page);
+    const periods=[];
+    await page.route('**/api/portal/sales/overview',route=>{
+      const body=route.request().postDataJSON();
+      if(body.period!=='custom') return route.fallback();
+      periods.push([body.date_from,body.date_to]);
+      const year=body.date_from==='2025-01-01';
+      const requested=year?365:31;
+      return route.fulfill({json:{
+        date_from:body.date_from,date_to:body.date_to,
+        has_data:!year,turnover:year?null:950,previous_turnover:null,cutoff_hour:null,
+        history_coverage:{requested_days:requested, selected_points:1,
+          points_with_data:year?0:1, stored_point_days:year?0:1, requested_point_days:requested},
+        restaurants:[{key:'one',name:'Беляево',turnover:year?null:950}],
+        metrics:{},previous_metrics:{},comparisons:[],channels:[],timeline:[],
+      }});
+    });
+    await page.goto('/sales/mobile');
+    const calendar=page.locator('#calendar-dialog');
+    await page.locator('#choose-dates').click();
+    await calendar.locator('#prev-month').click();
+    await calendar.locator('#days button').first().click();
+    await calendar.locator('#days button').last().click();
+    await calendar.locator('#apply-dates').click();
+    await expect.poll(()=>periods.at(-1)).toEqual(['2025-12-01','2025-12-31']);
+    await expect(page.locator('#live-amount')).toContainText('950');
+    await expect(page.locator('.hero')).toContainText('Сохранено в WOKKER: 1 из 31');
+
+    await page.locator('#choose-dates').click();
+    await calendar.locator('#days button').last().click();
+    for(let i=0;i<11;i++) await calendar.locator('#prev-month').click();
+    await calendar.locator('#days button').first().click();
+    await calendar.locator('#apply-dates').click();
+    await expect.poll(()=>periods.at(-1)).toEqual(['2025-01-01','2025-12-31']);
+    await expect(page.locator('#live-amount')).toHaveText('—');
+    await expect(page.locator('.hero')).toContainText('Сохранено в WOKKER: 0 из 365');
   });
 
   test('no Sales grant means no tile on iPhone',async ({page})=>{

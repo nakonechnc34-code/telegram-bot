@@ -1020,6 +1020,12 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
       received=route.request().postDataJSON();
       if(received.receipt_channel_checks)return route.fulfill({json:{success:true,day:received.day,receipt_channel_checks:{
         channel_checks:'matched',verified_checks:93,verified_payment_rows:21}}});
+      if(received.receipt_order_evidence)return route.fulfill({json:{success:true,restaurant_name:'Беляево',day:received.day,receipt_order_evidence:{
+        state:'reconciled',covered_hours:2,independent_checks:5,order_groups:3,
+        confirmed_channels:{'Зал':3,'Доставка':1,'Приложение':0,'Киоск':0},
+        unresolved:{returns_or_deleted:0,negative_amount:0,missing_mapping:0,multiple_channels:1},
+        same_channel_multiple_payment_checks:2,order_payment_group_checks:7,
+        stored_comparison:{state:'compared',covered_hours:1,observed_hours:2,confirmed_checks:1}}}});
       if(received.receipt_evidence)return route.fulfill({json:{success:true,restaurant_name:'Беляево',day:received.day,receipt_attribution:{
         receipt_overlap:'baseline_mismatch',receipt_evidence:{state:'partial',covered_hours:1,observed_hours:2,
           day_unique_receipts:null,covered_receipts:3,covered_turnover:'150.00',overlap_in_covered_hours:1,
@@ -1083,6 +1089,13 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
   await expect(form.locator('#sales-iiko-source-result')).toContainText('Касса 2');
   await expect(form.locator('#sales-iiko-source-result')).toContainText('Без правила оплаты: 1');
   expect(received).toEqual({restaurant_key:'a',day:'2026-12-02',receipt_evidence:true});
+  await form.getByRole('button',{name:'Сверить чеки по заказам и оплатам (без записи)'}).click();
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('Независимый счётчик iiko: 5; групп заказов: 3');
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('Касса 3, Доставка 1');
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('смешанные каналы 1');
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('В сохранённой разбивке на том же основании: 1');
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('Ничего не импортировано и не записано.');
+  expect(received).toEqual({restaurant_key:'a',day:'2026-12-02',receipt_order_evidence:true});
 });
 
 test('Sales diagnostic labels the detailed measurement separately from its normal connection', async ({page})=>{

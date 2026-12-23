@@ -600,3 +600,65 @@ def test_closed_receipt_evidence_is_scoped_read_only_and_respects_pause(monkeypa
         conn.executemany.assert_not_called()
         assert (await call()).status == 429
     asyncio.run(run())
+
+
+def test_closed_order_evidence_is_scoped_read_only_and_respects_pause(monkeypatch):
+    from contextlib import asynccontextmanager
+    from datetime import date, datetime
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 22, 12, tzinfo=tz)
+
+    class Request(dict):
+        app = None
+        async def json(self):
+            return self["body"]
+
+    saved = [{"hour": 10, "sales": 100}]
+    conn = Mock(fetchrow=AsyncMock(return_value={"name":"Test","iiko_name":"Test","iiko_code":"01"}),
+                fetchval=AsyncMock(return_value={"P": "Зал", "Q": "Untrusted"}),
+                fetch=AsyncMock(return_value=saved))
+    @asynccontextmanager
+    async def acquire():
+        yield conn
+    pool = Mock(return_value=Mock(acquire=acquire))
+    role = AsyncMock(return_value={"is_super_admin": False})
+    probe = Mock(return_value={"state": "order_totals_mismatch"})
+    pause = AsyncMock(return_value=None)
+    monkeypatch.setattr(sales, "datetime", Clock)
+    monkeypatch.setattr(sales.db, "get_pool", pool)
+    monkeypatch.setattr(sales, "_sales_user", role)
+    monkeypatch.setattr(sales, "_iiko_next_check", 0)
+    monkeypatch.setattr(sales, "_iiko_check_running", False)
+    monkeypatch.setattr(sales.iiko_sales_order_evidence, "preview", probe)
+    monkeypatch.setattr(sales.iiko_sales_resync, "active_pause_until", pause)
+    def call(**change):
+        return sales.sales_iiko_source_preview(Request(body={
+            "day":"2026-12-21", "restaurant_key":"x", "receipt_order_evidence":True} | change))
+    async def run():
+        assert (await call()).status == 403
+        role.return_value = {"is_super_admin": True}
+        for payload in ({"day":"2026-12-22"}, {"day":"2026-12-14"}, {"restaurant_key":["x","y"]},
+                        {"receipt_attribution":True}, {"mapping":{"P":"Киоск"}}, {"receipt_order_evidence":1}):
+            assert (await call(**payload)).status == 400
+        pool.assert_not_called()
+        conn.fetchrow.return_value = None
+        assert (await call()).status == 409
+        conn.fetchrow.return_value = {"name":"Test", "iiko_name":"Test", "iiko_code":"01"}
+        pause.return_value = Clock.now()
+        assert (await call()).status == 429
+        probe.assert_not_called()
+        conn.fetch.assert_not_called()
+        pause.return_value = None
+        response = await call()
+        assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+        probe.assert_called_once_with("Test","01",date(2026,12,21),{"P":"Зал"},saved)
+        args = conn.fetch.call_args.args
+        assert "JOIN sales_iiko_snapshots" in args[0] and "NOT EXISTS" in args[0]
+        assert args[1:] == ("x", date(2026,12,21))
+        conn.execute.assert_not_called()
+        conn.executemany.assert_not_called()
+        assert (await call()).status == 429
+    asyncio.run(run())

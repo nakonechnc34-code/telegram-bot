@@ -1034,6 +1034,7 @@ function showTeamV7(resume=null,single=false) {
       }},Math.max(0,expires));}
     }catch{if(live())area.replaceChildren(weekNode("p","Данные временно недоступны"),weekButton("Повторить",fetchView));}
   }
+  document.body.append(dialog);
   dialog.showModal();void fetchView();
 }
 

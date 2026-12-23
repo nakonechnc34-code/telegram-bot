@@ -48,16 +48,20 @@ function showOverview(report) {
   const through = report.cutoff_hour == null ? "" : " · завершённые часы до " +
     String(report.cutoff_hour).padStart(2, "0") + ":00 МСК";
   node("as-of").textContent = period + through;
-  node("total").textContent = money.format(report.turnover);
+  node("total").textContent = report.has_data && report.turnover != null ? money.format(report.turnover) : "—";
   for (const row of report.restaurants) {
     const tr = node("rows").insertRow();
     tr.insertCell().textContent = row.name;
-    tr.insertCell().textContent = money.format(row.turnover);
+    tr.insertCell().textContent = row.turnover != null && report.has_data ? money.format(row.turnover) : "—";
   }
   node("restaurants").hidden = !report.restaurants.length;
   node("report").hidden = !report.restaurants.length;
+  const c = report.history_coverage;
+  const partial = c && c.requested_point_days > c.stored_point_days;
   node("status").textContent = !report.restaurants.length ? "Нет доступных ресторанов." :
-    (report.has_data ? "" : "За этот период данных нет. Показаны открытые рестораны.");
+    !report.has_data ? "За этот период данных нет. Показаны открытые рестораны." :
+    partial ? "Итог только по сохранённым записям: " + c.stored_point_days +
+      " из " + c.requested_point_days + " пар «ресторан × день»." : "";
 }
 
 function detail(name, value, note) {

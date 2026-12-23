@@ -81,6 +81,10 @@ def summarize(order_report, payment_report, *, day, scope, department, check_dep
         amount, count = baseline.get(hour, (Decimal(0), 0))
         baseline[hour] = (amount + row["total_amount"], count + _count(row["iiko_hour_checks_contribution"]))
 
+    def failure(state, **details):
+        return {"state": state, "details": details,
+                "stored_comparison": _stored_comparison(stored, expected, baseline)}
+
     def checked_rows(report):
         data = report["data"]
         if not isinstance(data, list) or not data or len(data) > ROW_LIMIT:
@@ -107,25 +111,32 @@ def summarize(order_report, payment_report, *, day, scope, department, check_dep
         # A repeated ID (even if hour/status differs) cannot be an independent
         # grouping at this scope. Do not mix returns with sales or across hours.
         if uid in orders:
-            return {"state": "order_identity_conflict"}
+            return failure("order_identity_conflict")
         orders[uid] = (hour, flags, amount, count)
         old_amount, old_count = hourly.get(hour, (Decimal(0), 0))
         hourly[hour] = old_amount + amount, old_count + count
     if hourly != baseline:
-        return {"state": "order_totals_mismatch"}
+        common = hourly.keys() & baseline.keys()
+        return failure("order_totals_mismatch",
+                       independent_checks=sum(v[1] for v in baseline.values()),
+                       order_group_checks=sum(v[1] for v in hourly.values()),
+                       check_mismatch_hours=sum(hourly[h][1] != baseline[h][1] for h in common),
+                       turnover_mismatch_hours=sum(hourly[h][0] != baseline[h][0] for h in common),
+                       missing_hours=len(baseline.keys() - hourly.keys()),
+                       extra_hours=len(hourly.keys() - baseline.keys()))
 
     payments, buckets = {}, {}
     grouped_payment_checks = 0
     for uid, hour, flags, amount, count, row in checked_rows(payment_report):
         if uid not in orders or orders[uid][:2] != (hour, flags):
-            return {"state": "order_payment_identity_conflict"}
+            return failure("order_payment_identity_conflict")
         method = row[payment_field]
         if (type(method) is not str or not 1 <= len(method) <= 150 or method.strip() != method
                 or not method.isprintable()):
             raise ValueError
         methods = payments.setdefault(uid, {})
         if method in methods:
-            return {"state": "duplicate_order_payment"}
+            return failure("duplicate_order_payment")
         methods[method] = amount, count
         grouped_payment_checks += count
         if amount or not sales._without_payment(method):
@@ -133,16 +144,24 @@ def summarize(order_report, payment_report, *, day, scope, department, check_dep
             buckets[key] = buckets.get(key, Decimal(0)) + amount
     if (payments.keys() != orders.keys() or
             buckets != {key: row["total_amount"] for key, row in expected.items()}):
-        return {"state": "payment_buckets_mismatch"}
-    if any(sum((v[0] for v in payments[uid].values()), Decimal(0)) != order[2]
-           for uid, order in orders.items()):
-        return {"state": "order_payment_amount_mismatch"}
+        return failure("payment_buckets_mismatch",
+                       missing_order_groups=len(orders.keys() - payments.keys()),
+                       missing_buckets=len(expected.keys() - buckets.keys()),
+                       extra_buckets=len(buckets.keys() - expected.keys()),
+                       turnover_mismatch_buckets=sum(buckets[k] != expected[k]["total_amount"]
+                                                     for k in buckets.keys() & expected.keys()))
+    amount_mismatches = sum(sum((v[0] for v in payments[uid].values()), Decimal(0)) != order[2]
+                            for uid, order in orders.items())
+    if amount_mismatches:
+        return failure("order_payment_amount_mismatch", mismatching_order_groups=amount_mismatches)
     # A payment-group count can overlap another group but must not exceed the
     # order's independent total or collectively cover fewer units.
+    count_mismatches = 0
     for uid, order in orders.items():
         counts = [v[1] for v in payments[uid].values()]
-        if any(value > order[3] for value in counts) or sum(counts) < order[3]:
-            return {"state": "order_payment_count_mismatch"}
+        count_mismatches += bool(any(value > order[3] for value in counts) or sum(counts) < order[3])
+    if count_mismatches:
+        return failure("order_payment_count_mismatch", mismatching_order_groups=count_mismatches)
 
     channels = dict.fromkeys(CHANNELS, 0)
     unresolved = dict.fromkeys(("returns_or_deleted", "negative_amount", "missing_mapping", "multiple_channels"), 0)

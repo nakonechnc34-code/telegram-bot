@@ -2349,7 +2349,18 @@
                             if(saved.state==='compared')parts.push('В сохранённой разбивке на том же основании: '+saved.confirmed_checks+
                                 ' чеков в '+saved.covered_hours+' из '+saved.observed_hours+' час.');
                             else parts.push('Сохранённая разбивка отсутствует или не совпадает с текущим основанием сравнения.');
-                        }else parts.push(reason[e.state]||'Доказательство не получено.');
+                        }else{
+                            parts.push(reason[e.state]||'Доказательство не получено.');
+                            const d=e.details||{};
+                            if(e.state==='order_totals_mismatch')parts.push('Независимо: '+d.independent_checks+
+                                '; в группах заказов: '+d.order_group_checks+'; часов с разным числом '+d.check_mismatch_hours+
+                                ', с разной выручкой '+d.turnover_mismatch_hours+', отсутствуют '+d.missing_hours+', лишних '+d.extra_hours+'.');
+                            if(e.state==='payment_buckets_mismatch')parts.push('Пропущено групп заказов '+d.missing_order_groups+
+                                ', групп оплат '+d.missing_buckets+', лишних оплат '+d.extra_buckets+', с разной выручкой '+d.turnover_mismatch_buckets+'.');
+                            if(Number.isSafeInteger(d.mismatching_order_groups))parts.push('Групп заказов с расхождением: '+d.mismatching_order_groups+'.');
+                            if(saved.state==='compared')parts.push('В сохранённой разбивке на том же основании: '+saved.confirmed_checks+
+                                ' чеков в '+saved.covered_hours+' из '+saved.observed_hours+' час.');
+                        }
                         parts.push('Ничего не импортировано и не записано.');result.textContent=parts.join(' ');return;
                     }
                     if(fields.receipt_evidence){

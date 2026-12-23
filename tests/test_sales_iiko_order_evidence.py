@@ -89,14 +89,22 @@ def test_bad_proof_never_outputs_channel_counts(change,state):
     if change == "duplicate_payment": payments["data"].append(payments["data"][0].copy())
     if change == "changed_bucket": payments["data"][0][sales.NET_FIELD] += 1
     if change == "payment_count": payments["data"][0]["Checks"] = 3
-    assert run(orders,payments) == {"state":state}
+    result = run(orders,payments)
+    assert result["state"] == state and "confirmed_channels" not in result
+    assert ONE not in json.dumps(result) and TWO not in json.dumps(result)
+    if change == "order_count":
+        assert result["details"] == dict(independent_checks=3, order_group_checks=2, check_mismatch_hours=1,
+            turnover_mismatch_hours=0, missing_hours=0, extra_hours=0)
 
 
 def test_per_order_revenue_is_independently_checked_despite_same_payment_totals():
     orders,payments = fixture()
     orders["data"][0][sales.NET_FIELD] = 90
     orders["data"][1][sales.NET_FIELD] = 30
-    assert run(orders,payments) == {"state":"order_payment_amount_mismatch"}
+    result = run(orders,payments)
+    assert result["state"] == "order_payment_amount_mismatch"
+    assert result["details"] == {"mismatching_order_groups":2}
+    assert "confirmed_channels" not in result
 
 
 def test_cross_scope_and_invalid_ids_are_rejected():

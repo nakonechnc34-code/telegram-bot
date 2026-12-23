@@ -1130,9 +1130,12 @@ function bindMobileMedbookGrant(uid, isCurrent) {
 }
 
 async function openEditUser(uid) {
-    let user, restaurants, positions, citizens, passwordReset=false;
+    let user, restaurants, positions, citizens, passwordReset=false, legacyPasswordEdit=false;
     try {
-        const uData = await api('/api/admin/user/get', { user_id: uid }); user = uData.user; passwordReset = uData.password_reset_enabled === true;
+        const uData = await api('/api/admin/user/get', { user_id: uid });
+        user = uData.user;
+        passwordReset = uData.password_reset_enabled === true;
+        legacyPasswordEdit = uData.legacy_password_edit_allowed === true;
         const r = await api('/api/admin/restaurants', {}); restaurants = (r.restaurants || []).filter(r => r.force_status !== 'closed' && String(r.key || '').trim().toLowerCase() !== 'office' && String(r.name || '').trim().toLocaleLowerCase('ru') !== 'офис');
         const p = await api('/api/admin/positions', {}); positions = p.positions || [];
         const c = await api('/api/admin/citizenships', {}); citizens = c.citizenships || [];
@@ -1141,7 +1144,9 @@ async function openEditUser(uid) {
     openModal('Редактировать: ' + (user.full_name||''), `
         <div class="form-group"><label>Логин</label><input class="form-input" value="${esc(user.login||'')}" readonly></div>
         <div class="form-group"><label>ФИО</label><input class="form-input" id="ed-full-name" value="${esc(user.full_name||'')}"></div>
-        ${passwordReset ? '<div class="form-group"><label>Вход в Wokker</label><button class="btn btn--ghost" type="button" id="ed-password-reset">Сбросить пароль</button><small>Старый пароль и сеансы перестанут действовать.</small></div>' : '<div class="form-group"><label>Новый пароль (оставьте пустым, если не нужно менять)</label><input class="form-input" id="ed-password" type="password"></div>'}
+        ${passwordReset ? '<div class="form-group"><label>Вход в Wokker</label><button class="btn btn--ghost" type="button" id="ed-password-reset">Сбросить пароль</button><small>Старый пароль и сеансы перестанут действовать.</small></div>' : legacyPasswordEdit
+            ? '<div class="form-group"><label>Новый пароль (оставьте пустым, если не нужно менять)</label><input class="form-input" id="ed-password" type="password"></div>'
+            : '<div class="form-group"><label>Вход в Wokker</label><small id="ed-password-unavailable">' + (isSuperAdmin() ? 'Изменение пароля недоступно для этого сотрудника.' : 'Для изменения пароля обратитесь к суперадминистратору.') + '</small></div>'}
         <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
             <div class="form-group"><label>Телефон</label><input class="form-input" id="ed-phone" value="${esc(user.phone||'')}"></div>
             <div class="form-group"><label>Дата рождения</label><input class="form-input" id="ed-birth" value="${esc(user.birth_date||'')}"></div>

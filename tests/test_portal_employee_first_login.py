@@ -161,3 +161,58 @@ def test_ticket_is_consumed_atomically_and_expiry_and_admin_reset_are_respected(
     finally:
         with connect() as db, db.cursor() as cur:
             cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+@pytest.mark.parametrize("enabled, delegated, actor_kind, target_kind, expected_reset, expected_legacy", [
+    ("0", "0", "editor", "employee", False, True),
+    ("1", "0", "editor", "employee", False, False),
+    ("1", "1", "editor", "employee", True, False),
+    ("1", "0", "owner", "employee", True, False),
+    ("1", "0", "owner", "super", False, True),
+    ("0", "0", "editor", "super", False, False),
+    ("0", "0", "editor", "admin", False, False),
+    ("0", "0", "editor", "operations", False, False),
+    ("0", "0", "no_edit", "employee", False, False),
+    ("1", "1", "editor", "admin", False, False),
+    ("1", "1", "editor", "out_of_scope", None, None),
+])
+def test_employee_card_advertises_only_existing_password_capabilities(
+        monkeypatch, enabled, delegated, actor_kind, target_kind, expected_reset, expected_legacy):
+    monkeypatch.setenv("WOKKER_EMPLOYEE_FIRST_LOGIN", enabled)
+    monkeypatch.setenv("WOKKER_EMPLOYEE_DELEGATED_RESETS", delegated)
+    actor = {"user_id": 41, "login": "adm41", "position": "HR", "is_admin": True,
+             "is_super_admin": actor_kind == "owner", "permissions": {}}
+    if actor_kind == "no_edit":
+        actor["position"] = "Повар"
+    target = {"user_id": 11, "login": "emp11", "position": "Повар",
+              "is_admin": target_kind == "admin", "is_super_admin": target_kind == "super"}
+    if target_kind == "operations":
+        target["position"] = "Руководитель проекта"
+
+    async def get_admin(_request):
+        return actor, None
+
+    async def can_manage(_actor, uid):
+        return uid == 11 and target_kind != "out_of_scope"
+
+    monkeypatch.setattr(users, "get_admin_user", get_admin)
+    monkeypatch.setattr(users, "_check_admin_can_manage_user", can_manage)
+    monkeypatch.setattr(users, "_sync_get_user_by_id", lambda uid: target if uid == 11 else None)
+
+    async def scenario():
+        app = web.Application()
+        app.add_routes(users.routes)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.post("/api/admin/user/get", json={"user_id": 11},
+                                         headers={**_HEADERS, "X-Wokker-Portal": "admin"})
+            if expected_reset is None:
+                assert response.status == 403
+                return
+            assert response.status == 200
+            assert response.headers["Cache-Control"] == "no-store"
+            body = await response.json()
+            assert body["password_reset_enabled"] is expected_reset
+            assert body["legacy_password_edit_allowed"] is expected_legacy
+            assert not (expected_reset and expected_legacy)
+
+    asyncio.run(scenario())

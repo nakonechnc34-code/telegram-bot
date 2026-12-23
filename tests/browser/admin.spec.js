@@ -1160,3 +1160,40 @@ test('restaurant editor keeps receiving hours separate and submits seven work da
   expect(body.updates.receiving_window).toBe('10:00–18:00');
   expect(body.updates).not.toHaveProperty('hours');
 });
+
+
+for (const legacyAllowed of [false,true]) {
+  test(`Employee password editor respects server capability: ${legacyAllowed}`, async ({page})=>{
+    await login(page);
+    const employee={user_id:11,full_name:'Тестовый повар',login:'emp11',position:'Повар',
+      restaurant_key:'demo',restaurant_name:'Беляево',office_employee:false};
+    const saves=[];
+    await page.route('**/api/admin/users',r=>r.fulfill({json:{users:[employee]}}));
+    await page.route('**/api/admin/user/get',r=>r.fulfill({json:{user:employee,
+      password_reset_enabled:false,legacy_password_edit_allowed:legacyAllowed}}));
+    await page.route('**/api/admin/restaurants',r=>r.fulfill({json:{restaurants:[{key:'demo',name:'Беляево'}]}}));
+    await page.route('**/api/admin/positions',r=>r.fulfill({json:{positions:[{name:'Повар'}]}}));
+    await page.route('**/api/admin/citizenships',r=>r.fulfill({json:{citizenships:[{id:7,name:'Россия'}]}}));
+    await page.route('**/api/admin/user/update',r=>{
+      saves.push(r.request().postDataJSON());
+      return r.fulfill({json:{ok:true}});
+    });
+    await page.locator('.nav-item[data-page="users"]').click();
+    await page.getByRole('button',{name:'Изменить',exact:true}).click();
+    await expect(page.locator('#ed-password-reset')).toHaveCount(0);
+    if(legacyAllowed) {
+      await expect(page.locator('#ed-password')).toBeVisible();
+      await expect(page.locator('#ed-password-unavailable')).toHaveCount(0);
+      await page.locator('#ed-password').fill('synthetic-test-password');
+    } else {
+      await expect(page.locator('#ed-password')).toHaveCount(0);
+      await expect(page.locator('#ed-password-unavailable')).toBeVisible();
+    }
+    await page.locator('#ed-full-name').fill('Тестовый повар обновлён');
+    await page.locator('#ed-save').click();
+    await expect.poll(()=>saves.length).toBe(1);
+    expect(saves[0].updates.full_name).toBe('Тестовый повар обновлён');
+    if(legacyAllowed) expect(saves[0].updates.password).toBe('synthetic-test-password');
+    else expect(saves[0].updates).not.toHaveProperty('password');
+  });
+}

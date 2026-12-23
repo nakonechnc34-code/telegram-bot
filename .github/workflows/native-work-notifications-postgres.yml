@@ -7,6 +7,12 @@ on:
       - 'routes/portal_ios_news.py'
       - 'frontend/sw.js'
       - 'utils/ios_news_*.py'
+      - 'utils/schedule_access.py'
+      - 'tests/test_portal_ios_news.py'
+      - 'tests/test_ios_news_transport.py'
+      - 'tests/postgres/test_ios_news_delivery.py'
+      - 'tests/node/ios-news-push-worker.test.cjs'
+      - 'docs/sql/wokker-ios-news-*.sql'
       - 'utils/wokker_notification_*runtime.py'
       - 'utils/wokker_notification_schedule_startup.py'
       - 'docs/sql/wokker-notification-unified.sql'
@@ -37,6 +43,30 @@ jobs:
           POSTGRES_DB: wokker_work_ci
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U ci -d wokker_work_ci" --health-interval 5s --health-timeout 5s --health-retries 10
+      shift-sender:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: ci-test-only
+          POSTGRES_DB: schedule_sender_test
+        ports: ['127.0.0.1:55472:5432']
+        options: --health-cmd "pg_isready -U test -d schedule_sender_test" --health-interval 5s --health-timeout 5s --health-retries 10
+      iphone-subscription:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: ci-test-only
+          POSTGRES_DB: ios_news_synthetic_test
+        ports: ['127.0.0.1:55479:5432']
+        options: --health-cmd "pg_isready -U test -d ios_news_synthetic_test" --health-interval 5s --health-timeout 5s --health-retries 10
+      iphone-claims:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: ci-test-only
+          POSTGRES_DB: ios_news_claim_test
+        ports: ['127.0.0.1:55491:5432']
+        options: --health-cmd "pg_isready -U test -d ios_news_claim_test" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       ENV: test
       ADMIN_PASSWORD: ci-only-not-used-for-login
@@ -48,7 +78,16 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt pytest
-      - run: python -m pytest tests/test_wokker_work_notifications*.py tests/test_wokker_notification_contract.py -q
+      - name: Android and iPhone contracts on disposable databases
+        env:
+          PGPASSWORD: ci-test-only
+          WOKKER_SCHEDULE_SENDER_TEST_DSN: postgresql://test@127.0.0.1:55472/schedule_sender_test
+          WOKKER_IOS_NEWS_LOCAL_TEST: '1'
+          WOKKER_IOS_NEWS_CLAIM_LOCAL: '1'
+        run: |
+          python -m pytest -q -rs tests/test_wokker_work_notifications*.py \
+            tests/test_wokker_notification_contract.py tests/test_portal_ios_news.py \
+            tests/test_ios_news_transport.py tests/postgres/test_ios_news_delivery.py
       - run: node --test tests/node/ios-news-push-worker.test.cjs
 
       - name: Rehearse notification migrations and restore

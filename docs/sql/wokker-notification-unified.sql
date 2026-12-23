@@ -81,7 +81,8 @@ $$;
 CREATE FUNCTION wokker_work.shifts(items jsonb, uid bigint) RETURNS jsonb
 LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
     SELECT coalesce(jsonb_agg(s ORDER BY s),'[]'::jsonb) FROM (
-        SELECT jsonb_build_array(x->'role_id',x->'start',x->'end',x->'assignment_home') s
+        SELECT jsonb_build_array(x->'role_id',x->'start',x->'end',x->'assignment_home',
+                                 coalesce(x->'breaks','[]'::jsonb)) s
         FROM jsonb_array_elements(items) x WHERE x->'employee_id'=to_jsonb(uid)
     ) q
 $$;

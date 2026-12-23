@@ -33,7 +33,9 @@ _MAX_BIGINT = 9223372036854775807
 
 
 def enabled():
-    return os.getenv("WOKKER_WORK_PUSH_ENABLED") == "1" and bool(pilots())
+    # The legacy reader trusts a recipient claim without a current delivery.
+    return (os.getenv("WOKKER_NOTIFICATION_UNIFIED") != "1"
+            and os.getenv("WOKKER_WORK_PUSH_ENABLED") == "1" and bool(pilots()))
 
 
 def pilots():

@@ -154,8 +154,9 @@ def db(template, monkeypatch):
                 return ios.sync_save(session,"https://web.push.apple.com/synthetic",{
                     "p256dh":public,"auth":base64.urlsafe_b64encode(b"a"*16).decode().rstrip("=")},schedule)
 
-            def publish(rev, items=((1,1,600),), date=day):
-                shifts = json.dumps([dict(employee_id=uid,role_id=role,start=start,end=start+90)
+            def publish(rev, items=((1,1,600),), date=day, breaks=None):
+                shifts = json.dumps([dict(employee_id=uid,role_id=role,start=start,end=start+90,
+                                          **({} if breaks is None else {'breaks':breaks}))
                                      for uid,role,start in items])
                 with connect() as conn, conn.cursor() as cur:
                     cur.execute("""INSERT INTO schedule_days VALUES ('a',%s,%s,%s)
@@ -442,3 +443,21 @@ def test_mismatched_publication_start_keeps_both_channels_paused(db):
     assert db.query("SELECT * FROM wokker_work.ios_take(%s,'fixture',%s)", (SCHEDULE,wrong), ROLES[4]) == []
     assert db.query("SELECT DISTINCT state FROM wokker_work.targets") == [("pending",)]
     assert db.take() and db.apple()
+
+
+def test_published_break_change_and_no_legacy_reader(db, monkeypatch):
+    db.activate()
+    assert db.consent()
+    db.publish(1)
+    assert db.take() and db.apple()
+    db.publish(2, breaks=[])
+    assert db.take() == db.apple() == []
+    event = db.publish(3, breaks=[[620, 630]])
+    assert db.take()[0][0] == event and db.apple()
+    monkeypatch.setenv("WOKKER_WORK_PUSH_ENABLED", "1")
+    monkeypatch.setenv("WOKKER_WORK_PUSH_LOGINS", "fixture")
+    monkeypatch.setenv("WOKKER_WORK_PUSH_STAFF_DELIVERY", "0")
+    assert not native.enabled()
+    assert native.read_current("android-1", 1, event) is None
+    monkeypatch.setenv("WOKKER_NOTIFICATION_UNIFIED", "0")
+    assert native.enabled()

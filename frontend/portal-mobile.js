@@ -811,7 +811,7 @@ function showTeamV7(resume=null,single=false) {
   prev.setAttribute("aria-label","Предыдущий день");
   next.setAttribute("aria-label","Следующий день");
   const datePicker=weekNode("label","","v7-picker");
-  datePicker.append(label,calendar);
+  datePicker.append(icon("schedule"),label,weekNode("span","⌄","v7-calendar-chevron"),calendar);
   dateRow.append(prev,datePicker,next);
   const point=weekNode("div","","v7-point");
   const pointButton=weekButton("Все рестораны",()=>open(null)); pointButton.disabled=single;point.append(pointButton);
@@ -878,8 +878,9 @@ function showTeamV7(resume=null,single=false) {
   }
   function timeline(shift,fact) {
     const view=svg("svg",{viewBox:axisStart+" 0 "+(1440-axisStart)+" 60",preserveAspectRatio:"none",class:"v7-timeline","aria-hidden":"true"});
-    view.append(svg("line",{x1:axisStart,x2:1440,y1:30,y2:30,class:"v7-track"}));
-    if(shift)view.append(svg("line",{x1:shift.start,x2:shift.end,y1:22,y2:22,class:"v7-plan"}));
+    for(let i=0;i<5;i++){const x=axisStart+(1440-axisStart)*i/4;view.append(svg("line",{x1:x,x2:x,y1:6,y2:54,class:"v7-grid"}));}
+    if(!single)view.append(svg("line",{x1:axisStart,x2:1440,y1:30,y2:30,class:"v7-track"}));
+    if(shift)view.append(svg("line",{x1:shift.start,x2:shift.end,y1:single?30:22,y2:single?30:22,class:"v7-plan"}));
     if(fact) {
       const a=fact.arrived_minute,b=fact.closed_minute;
       if(Number.isSafeInteger(b))view.append(svg("line",{x1:a,x2:b,y1:43,y2:43,class:"v7-fact"}));

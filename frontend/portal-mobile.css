@@ -447,3 +447,10 @@ a.tile .sales-preview.pending{background:
 .roster-v7.v7-own .v7-track{stroke:#e6e5e5}
 .roster-v7.v7-own .v7-shift{padding:18px 0}
 .roster-v7 header button{color:#b11d35}
+
+.personal-week.roster-v7{padding:max(16px,env(safe-area-inset-top)) 14px max(24px,env(safe-area-inset-bottom))}
+.roster-v7 .v7-picker{display:flex;justify-content:center;align-items:center;gap:7px}
+.roster-v7 .v7-picker svg{width:18px;height:18px;flex-shrink:0;color:#b11d35}
+.roster-v7 .v7-calendar-chevron{font-size:1.15rem;color:#6d6670;flex-shrink:0}
+.roster-v7 .v7-grid{stroke:#e6e3e5;stroke-width:6}
+.roster-v7 .v7-scale{margin-bottom:4px}

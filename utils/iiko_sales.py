@@ -878,15 +878,17 @@ def _attach_channel_checks(snapshots, report, scope, department, check_departmen
         observed = {key: value for key, value in actual[day].items()
                     if key in expected or value != (0, 0) or not _without_payment(key[1])}
         expected_hours = {hour for hour, _ in expected}
-        # A new hour missing from the revenue/total baseline cannot be attributed
-        # to a snapshot. Fail closed, even if the earlier hours happen to agree.
+        # A new payment bucket missing from the revenue/total baseline might
+        # be a channel absent from the saved day. Fail closed rather than let
+        # that channel look complete merely because no null row represents it.
+        extra_buckets = observed.keys() - expected.keys()
         extra_hours = {hour for hour, _ in observed} - expected_hours
         verified_hours = 0
         payment_mismatch = check_mismatch = 0
         for hour in expected_hours:
             want = {key: row for key, row in expected.items() if key[0] == hour}
             got = {key: value for key, value in observed.items() if key[0] == hour}
-            if extra_hours or got.keys() != want.keys() or any(
+            if extra_buckets or got.keys() != want.keys() or any(
                     got[key][0] != row["total_amount"] for key, row in want.items()):
                 payment_mismatch += 1
             elif sum(row["iiko_hour_checks_contribution"] for row in want.values()) != sum(
@@ -904,6 +906,7 @@ def _attach_channel_checks(snapshots, report, scope, department, check_departmen
                 "verified_hours": verified_hours, "observed_hours": len(expected_hours),
                 "payment_turnover_mismatch_hours": payment_mismatch,
                 "hourly_check_mismatch_hours": check_mismatch, "extra_hours": len(extra_hours),
+                "extra_payment_buckets": len(extra_buckets),
             }
         if verified_hours == len(expected_hours):
             matched += 1

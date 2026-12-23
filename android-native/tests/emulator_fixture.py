@@ -25,6 +25,7 @@ class Fixture(BaseHTTPRequestHandler):
     session_ttl = 43200
     workspace_mode = 200
     work_notice_allowed = True
+    work_shift_cancelled = False
     work_notice_calls = 0
     daily_case = 'normal'
     workspace_calls = 0
@@ -69,8 +70,9 @@ class Fixture(BaseHTTPRequestHandler):
             return
         if command == 'updates/push/work/open':
             server.work_notice_calls += 1
+            shifts = [] if server.work_shift_cancelled else [[540,1020]]
             self.send(200, {'notice': {'target':'personal_schedule','notice':'5','day':'2026-12-20',
-                'shifts':[[540,1020]]} if server.work_notice_allowed and payload == {'notice':'5'} else None})
+                'shifts':shifts} if server.work_notice_allowed and payload == {'notice':'5'} else None})
             return
         if command == 'workspace':
             server.workspace_calls += 1
@@ -339,6 +341,10 @@ class Fixture(BaseHTTPRequestHandler):
                 server.entry_workspace_gate.set()
             else:
                 raise AssertionError(command)
+            self.send(200, {'ok': True})
+            return
+        if path == '/__fixture_cancel_shift':
+            type(self).work_shift_cancelled = True
             self.send(200, {'ok': True})
             return
         if path == '/__fixture_work_notice_revoke':
@@ -778,6 +784,13 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         lookup('Моё расписание',wait_seconds=20)
         lookup('2026-12-20\n09:00 — 17:00')
         tap('Закрыть')
+        with urlopen(f'http://127.0.0.1:{PORT}/__fixture_cancel_shift', timeout=5) as reply:
+            assert json.load(reply)['ok']
+        work_event()
+        lookup('Моё расписание',wait_seconds=20)
+        lookup('2026-12-20\nУ тебя нет смен в этой публикации.')
+        tap('Закрыть')
+        print('PASS: personal cancellation opens an empty day')
         with urlopen(f'http://127.0.0.1:{PORT}/__fixture_work_notice_revoke', timeout=5) as reply:
             attempted = json.load(reply)['calls']
         work_event()

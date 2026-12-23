@@ -5,7 +5,8 @@ import re
 from utils.wokker_notification_delivery import ProviderOutcome
 
 
-async def run_schedule_cycle(pool, *, sender, enabled=False, unified=False, first_day=None, pilot_uid=None):
+async def run_schedule_cycle(pool, *, sender, enabled=False, unified=False, first_day=None, pilot_uid=None,
+                             cancellations=False):
     """Claim only via the restricted SQL boundary, commit, then send once."""
     if (enabled is not True or (pilot_uid is not None and not unified)
             or (unified and (first_day is None or type(pilot_uid) is not int
@@ -15,6 +16,8 @@ async def run_schedule_cycle(pool, *, sender, enabled=False, unified=False, firs
         query = ("SELECT * FROM wokker_work.android_schedule($1,$2)" if unified
                  else "SELECT * FROM wokker_push_schedule.take_schedule()")
         args = (first_day,pilot_uid) if unified else ()
+        if unified and cancellations is True:
+            await conn.execute("SET LOCAL wokker_work.allow_cancellation = 'on'", timeout=3)
         row = await conn.fetchrow(query, *args, timeout=3)
         if unified and row is not None and row["user_id"] != pilot_uid:
             raise RuntimeError("Unexpected Android recipient")

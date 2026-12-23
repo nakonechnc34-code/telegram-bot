@@ -317,7 +317,7 @@ function returnFromRoster() {
   status.textContent = "Открываем портал…";
   void load();
 }
-function weekContent(data, area) {
+function weekContent(data, area, cancelledDay) {
   const dates = data.days;
   if (!Array.isArray(dates) || dates.length !== 7) throw new Error();
   const format = iso => shortDate.format(new Date(iso+"T12:00:00Z"));
@@ -342,7 +342,8 @@ function weekContent(data, area) {
       entries.sort((a,b) => a.start-b.start);
       const label = entries.length ? entries.map(({start,end,restaurant,position}) =>
           [time(start)+"–"+time(end),restaurant,position].filter(Boolean).join(" · ")).join("\n") :
-          shifts === null ? "Не опубликовано" : "Нет смены";
+          shifts === null ? "Не опубликовано" :
+          day.date === cancelledDay && Array.isArray(shifts) ? "Смена отменена" : "Нет смены";
       row.append(title, weekNode(entries.length ? "strong" : "small", label));
       list.append(row);
     }
@@ -378,7 +379,7 @@ function showWeek(resume) {
       }
       if (!response.ok) throw new Error();
       const data = await response.json();
-      if (live()) weekContent(data, area);
+      if (live()) weekContent(data, area, resume?.cancelledDay);
     } catch {
       if (live()) area.replaceChildren(weekNode("p", "Не удалось загрузить расписание."),
                                      weekButton("Повторить", () => display(which)));
@@ -1416,7 +1417,8 @@ async function load(resuming = false, workHandle = null) {
         if (current !== revision || document.hidden) return;
         if (notice?.target === "news") return location.replace("/mobile/news");
         if (notice?.target === "personal_schedule" && ["current","next"].includes(notice.week))
-          saved = {kind:"personal", offset:notice.week === "next" ? 1 : 0};
+          saved = {kind:"personal", offset:notice.week === "next" ? 1 : 0,
+                   cancelledDay:notice.cancelled_day};
       }
       pendingWeek = null; restoringWeek = false;
       // Revalidate workspace AND the roster endpoint. Do not mount or read

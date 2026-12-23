@@ -6,10 +6,10 @@ SET LOCAL search_path=pg_catalog;
 SELECT pg_advisory_xact_lock(681327401,74110393);
 
 -- Run the exact same file again without recreating identities, windows or grants.
--- A different installer or partial schema must be reviewed, never silently adopted.
+-- Only the exact paused #546 predecessor is eligible for the explicit upgrade.
 DO $install$
 DECLARE
-    ddl constant text := $ddl$
+    schema_sql constant text := $ddl$
 CREATE SCHEMA wokker_work;
 REVOKE ALL ON SCHEMA wokker_work FROM PUBLIC;
 CREATE TABLE wokker_work.installation (
@@ -198,7 +198,18 @@ LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
     ) q
 $$;
 
-CREATE FUNCTION wokker_work.capture() RETURNS trigger
+$ddl$;
+    cancellation_sql constant text := $ddl$
+-- Off for all existing and new windows unless the operator chooses a cutoff.
+ALTER TABLE wokker_work.rollout ADD COLUMN cancellations_from timestamptz
+    CHECK (cancellations_from IS NULL OR (kind='schedule.published'
+        AND cancellations_from>=starts_at AND cancellations_from<ends_at));
+-- The event ID points to the first empty publication. Only its immediate
+-- predecessor can establish ownership. No historical shift data is copied.
+ALTER TABLE wokker_work.targets ADD COLUMN cancelled_from integer
+    CHECK (cancelled_from IS NULL OR (kind='schedule.published' AND revision IS NOT NULL
+           AND cancelled_from<revision));
+CREATE OR REPLACE FUNCTION wokker_work.capture() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE
     day date; rev int; prior int; article int; current_rows jsonb; previous_rows jsonb;
@@ -226,7 +237,7 @@ BEGIN
         UPDATE wokker_work.targets t SET event_id=NEW.id,revision=rev
         FROM public.wokker_notification_outbox o
         WHERE t.event_id=o.id AND t.state='pending' AND t.kind=NEW.kind
-          AND t.work_date=day AND t.revision=prior AND o.restaurant_key=NEW.restaurant_key
+          AND t.work_date=day AND t.revision=prior AND t.cancelled_from IS NULL AND o.restaurant_key=NEW.restaurant_key
           AND wokker_work.shifts(current_rows,t.uid)=wokker_work.shifts(previous_rows,t.uid);
     ELSE
         SELECT n.id INTO article FROM public.news n WHERE NEW.occurrence='news:'||n.id::text
@@ -234,22 +245,24 @@ BEGIN
         IF NOT FOUND THEN RETURN NULL; END IF;
     END IF;
     INSERT INTO wokker_work.targets(event_id,uid,channel,kind,epoch,binding,identity_key,
-                                    position_key,work_date,revision,news_id,expires_at)
+                                    position_key,work_date,revision,news_id,cancelled_from,expires_at)
     SELECT NEW.id,u.user_id,a.channel,NEW.kind,a.epoch,d.binding,wokker_work.identity_key(u),
-           k.position_key,day,rev,article,least(a.ends_at,NEW.created_at+
+           k.position_key,day,rev,article,CASE WHEN change.removed THEN prior END,least(a.ends_at,NEW.created_at+
                CASE WHEN a.channel='ios' THEN interval '15 minutes' ELSE interval '2 days' END)
     FROM wokker_work.rollout a JOIN (
-        SELECT 'android' AS channel,session_key,binding FROM public.wokker_native_push_devices
+        SELECT 'android' AS channel,session_key,binding,installed FROM public.wokker_native_push_devices
         WHERE work_consent AND expires_at>clock_timestamp() AND installed>=CASE WHEN day IS NULL THEN 12 ELSE 14 END
         UNION ALL
-        SELECT 'ios',session_key,binding FROM wokker_ios_news.subscriptions WHERE day IS NULL
+        SELECT 'ios',session_key,binding,NULL FROM wokker_ios_news.subscriptions WHERE day IS NULL
         UNION ALL
-        SELECT 'ios',session_key,binding FROM wokker_work.schedule_subscriptions WHERE day IS NOT NULL
+        SELECT 'ios',session_key,binding,NULL FROM wokker_work.schedule_subscriptions WHERE day IS NOT NULL
     ) d USING(channel)
     JOIN public.web_sessions s ON s.token=d.session_key
     JOIN public.users u ON u.user_id=s.user_id
     CROSS JOIN LATERAL (SELECT CASE WHEN day IS NULL THEN wokker_push_policy.news_position_key(u.position)
                          ELSE wokker_push_schedule.position_key(u.position) END AS position_key) k
+    CROSS JOIN LATERAL (SELECT day IS NOT NULL AND prior IS NOT NULL
+          AND wokker_work.shifts(current_rows,u.user_id)='[]'::jsonb AS removed) change
     WHERE a.kind=NEW.kind AND NEW.created_at>=a.starts_at AND clock_timestamp()<a.ends_at
       AND s.last_used_at>clock_timestamp()-interval '30 days'
       AND NOT u.is_fired AND nullif(btrim(u.login),'') IS NOT NULL AND k.position_key IS NOT NULL
@@ -262,7 +275,12 @@ BEGIN
       AND NOT EXISTS (SELECT FROM wokker_push_policy.position_denials v
                       WHERE v.kind=a.kind AND v.position_key=k.position_key)
       AND (day IS NULL OR (NOT u.is_super_admin AND NOT u.office_employee AND u.restaurant_key=NEW.restaurant_key
-          AND EXISTS (SELECT FROM jsonb_array_elements(current_rows) x JOIN public.positions r
+          AND (NOT change.removed OR (
+               current_setting('wokker_work.capture_cancellation',true)='on'
+               AND NEW.created_at>=a.cancellations_from
+               AND (a.channel='ios' OR d.installed=16)))
+          AND EXISTS (SELECT FROM jsonb_array_elements(
+              CASE WHEN change.removed THEN previous_rows ELSE current_rows END) x JOIN public.positions r
                 ON x->'role_id'=to_jsonb(r.id) AND NOT r.is_archived
                 WHERE x->'employee_id'=to_jsonb(u.user_id)
                   AND (NOT x?'assignment_home' OR x->>'assignment_home'=u.restaurant_key)
@@ -271,24 +289,20 @@ BEGIN
     ON CONFLICT DO NOTHING;
     RETURN NULL;
 END $$;
-CREATE TRIGGER work_capture AFTER INSERT ON public.wokker_notification_outbox
-    FOR EACH ROW EXECUTE FUNCTION wokker_work.capture();
 
 -- No catch-up after a restriction is lifted. The editor takes the exclusive
 -- policy lock before changing the set of vetoes.
-CREATE FUNCTION wokker_work.veto() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+CREATE OR REPLACE FUNCTION wokker_work.veto() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog AS $$
 BEGIN
     UPDATE wokker_work.targets SET state='suppressed'
     WHERE state='pending' AND kind=NEW.kind AND position_key=NEW.position_key;
     RETURN NULL;
 END $$;
-CREATE TRIGGER work_veto AFTER INSERT ON wokker_push_policy.position_denials
-    FOR EACH ROW EXECUTE FUNCTION wokker_work.veto();
 
 -- A single, locked admission check for both channels, also used on tap.
 -- No tokens, subscription data or message contents in the durable queue.
-CREATE FUNCTION wokker_work.live(t wokker_work.targets, required_session text, pilot text)
+CREATE OR REPLACE FUNCTION wokker_work.live(t wokker_work.targets, required_session text, pilot text)
 RETURNS boolean LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE
     u public.users%ROWTYPE; o public.wokker_notification_outbox%ROWTYPE;
@@ -325,7 +339,25 @@ BEGIN
         IF NOT FOUND THEN RETURN false; END IF;
         SELECT p.shifts,p.revision INTO shifts,rev FROM public.schedule_day_publications p
          WHERE restaurant_key=o.restaurant_key AND work_date=t.work_date ORDER BY revision DESC LIMIT 1 FOR SHARE;
-        IF NOT FOUND OR rev<>t.revision THEN RETURN false; END IF;
+        IF NOT FOUND THEN RETURN false; END IF;
+        IF t.cancelled_from IS NULL THEN
+            IF rev<>t.revision THEN RETURN false; END IF;
+        ELSE
+            -- Do not move an empty-day event across revisions. An unrelated
+            -- edit is harmless, any restoration permanently invalidates it.
+            IF current_setting('wokker_work.allow_cancellation',true) IS DISTINCT FROM 'on'
+               OR r.cancellations_from IS NULL OR o.created_at<r.cancellations_from
+               OR NOT EXISTS (SELECT FROM public.schedule_day_publications p
+                   WHERE p.restaurant_key=o.restaurant_key AND p.work_date=t.work_date AND p.revision=t.revision)
+               OR EXISTS (SELECT FROM public.schedule_day_publications p
+                   WHERE p.restaurant_key=o.restaurant_key AND p.work_date=t.work_date
+                     AND p.revision>=t.revision AND wokker_work.shifts(p.shifts,t.uid)<>'[]'::jsonb)
+            THEN RETURN false; END IF;
+            SELECT p.shifts,p.revision INTO shifts,rev FROM public.schedule_day_publications p
+              WHERE p.restaurant_key=o.restaurant_key AND p.work_date=t.work_date AND p.revision<t.revision
+              ORDER BY p.revision DESC LIMIT 1 FOR SHARE;
+            IF NOT FOUND OR rev<>t.cancelled_from THEN RETURN false; END IF;
+        END IF;
     ELSIF t.kind='news.published' AND o.restaurant_key IS NULL THEN
         PERFORM FROM public.news n WHERE n.id=t.news_id AND o.occurrence='news:'||n.id::text
             AND n.status='published' AND nullif(n.restaurant_key,'') IS NULL FOR SHARE;
@@ -372,6 +404,7 @@ BEGIN
             SELECT s.token,w.binding,least(w.expires_at,s.last_used_at+interval '30 days') expiry
             FROM public.web_sessions s JOIN public.wokker_native_push_devices w ON w.session_key=s.token
             WHERE s.user_id=t.uid AND w.work_consent AND w.installed>=CASE WHEN t.work_date IS NULL THEN 12 ELSE 14 END
+              AND (t.cancelled_from IS NULL OR w.installed=16)
               AND s.last_used_at>clock_timestamp()-interval '30 days' AND w.expires_at>clock_timestamp()
             ORDER BY s.token LIMIT 2 FOR SHARE OF s,w
         ) d HAVING count(*)=1 AND bool_and(d.binding=t.binding);
@@ -390,7 +423,7 @@ END $$;
 
 -- Existing FCM sender roles only receive their own tokens. Keep the existing
 -- Android claims and receipt tables for the native read/tap API.
-CREATE FUNCTION wokker_work.take(kind_filter text, ch text, pilot text, first_day date)
+CREATE OR REPLACE FUNCTION wokker_work.take(kind_filter text, ch text, pilot text, first_day date)
 RETURNS TABLE(event_id bigint,uid bigint,handle uuid,destination text,p256dh text,auth text)
 LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE t wokker_work.targets%ROWTYPE; tick timestamptz;
@@ -456,6 +489,13 @@ BEGIN
         RETURN;
     END LOOP;
 END $$;
+
+$ddl$;
+    grants_sql constant text := $ddl$
+CREATE TRIGGER work_capture AFTER INSERT ON public.wokker_notification_outbox
+    FOR EACH ROW EXECUTE FUNCTION wokker_work.capture();
+CREATE TRIGGER work_veto AFTER INSERT ON wokker_push_policy.position_denials
+    FOR EACH ROW EXECUTE FUNCTION wokker_work.veto();
 
 -- A legacy Android task must not bypass the matrix or take the same event
 -- while a channel is reserved for unified dispatch (including a paused window).
@@ -548,6 +588,9 @@ GRANT EXECUTE ON FUNCTION wokker_work.android_news(bigint) TO wokker_push_news_s
 GRANT EXECUTE ON FUNCTION wokker_work.android_schedule(date,bigint) TO wokker_push_schedule_sender;
 GRANT EXECUTE ON FUNCTION wokker_work.ios_take(text,text,date),wokker_work.ios_finish(uuid,text) TO wokker_push_ios_sender;
 $ddl$;
+    ddl constant text := schema_sql || cancellation_sql || grants_sql;
+    -- SHA-256 of the exact installer body in #546 d1009530.
+    previous constant bytea := decode('a53bc296018d772894183d9e88bc55e07d414ae7ad38042c2c4845b7c0da4ba9','hex');
 BEGIN
     IF to_regnamespace('wokker_work') IS NULL THEN
         EXECUTE ddl;
@@ -555,6 +598,15 @@ BEGIN
     ELSIF NOT EXISTS (SELECT FROM pg_namespace WHERE nspname='wokker_work' AND nspowner=current_user::regrole)
        OR to_regclass('wokker_work.installation') IS NULL THEN
         RAISE EXCEPTION 'Unknown notification installation or owner';
+    END IF;
+    IF EXISTS (SELECT FROM wokker_work.installation WHERE singleton AND fingerprint=previous FOR UPDATE) THEN
+        IF NOT EXISTS (SELECT FROM wokker_work.installation WHERE singleton AND paused)
+           OR EXISTS (SELECT FROM wokker_work.rollout)
+           OR EXISTS (SELECT FROM wokker_work.targets WHERE state IN ('pending','sending'))
+           OR EXISTS (SELECT FROM public.wokker_notification_deliveries WHERE state IN ('ready','leased','sending'))
+        THEN RAISE EXCEPTION 'Pause and drain notification workers before upgrade'; END IF;
+        EXECUTE cancellation_sql;
+        UPDATE wokker_work.installation SET fingerprint=sha256(convert_to(ddl,'UTF8')) WHERE singleton;
     END IF;
     IF NOT EXISTS (SELECT FROM wokker_work.installation WHERE singleton
                    AND fingerprint=sha256(convert_to(ddl,'UTF8')))

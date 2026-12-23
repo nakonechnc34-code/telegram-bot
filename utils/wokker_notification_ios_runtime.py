@@ -7,6 +7,7 @@ import re
 from aiohttp import web
 
 from utils.schedule_access import publication_start
+from utils.wokker_notification_contract import cancellations_enabled
 from utils.wokker_notification_db_preflight import _verified_tls
 from utils.wokker_notification_schedule_startup import _target
 
@@ -44,6 +45,9 @@ async def run_ios_cycle(pool, topic, env, *, transport_factory=None):
         return None
     pilot = env["WOKKER_IOS_NEWS_PILOT_LOGIN"].strip().lower()
     async with pool.acquire(timeout=3) as conn, conn.transaction(isolation="read_committed"):
+        if (topic == "schedule" and cancellations_enabled(env)
+                and env.get("WOKKER_IOS_SCHEDULE_CANCELLATION_SENDER") == "1"):
+            await conn.execute("SET LOCAL wokker_work.allow_cancellation = 'on'", timeout=3)
         row = await conn.fetchrow("SELECT * FROM wokker_work.ios_take($1,$2,$3)",
                                   topic + ".published", pilot, publication_start(env), timeout=3)
     if row is None:

@@ -92,11 +92,11 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
             register_mobile_content(app, Path("frontend"), lambda user, module: staff_module_allowed(user))
             wokker_native.register_wokker_native(app)
             async with TestClient(TestServer(app)) as client:
-                async def api(uid, data, expected, *, origin=portal_session.PORTAL_ORIGIN, raw_cookie=None):
+                async def api(uid, data, expected, *, origin=portal_session.PORTAL_ORIGIN, raw_cookie=None, path=schedule_roster.API_PATH):
                     headers = {"Host": portal_session.PORTAL_HOST, "Origin": origin}
                     if uid:
                         headers["Cookie"] = f"{portal_session.PORTAL_COOKIE_NAME}={raw_cookie or cookies[uid]}"
-                    async with client.post(schedule_roster.API_PATH, json=data, headers=headers) as res:
+                    async with client.post(path, json=data, headers=headers) as res:
                         assert res.status == expected, await res.text()
                         assert res.headers["Cache-Control"] == "no-store"
                         return await res.json()
@@ -297,8 +297,13 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                     assert [p["key"] for p in summary["restaurants"]]==keys
                     assert all(p["planned_count"]==1 and p["confirmed_count"] is None
                                and p["attendance_state"]=="plan_only" for p in summary["restaurants"])
+                v7web=schedule_roster.API_PATH+"-v7"
+                web_scope=await api(1,{"date":day},200,path=v7web)
+                assert [p["key"] for p in web_scope["restaurants"]]==["alpha"]
+                await api(1,{"date":day},403,path=v7web,origin="https://elsewhere.invalid")
                 for key in ("beta","closed","office"):
                     await android(1,{"date":day,"restaurant":key},403,path=v7path)
+                    await api(1,{"date":day,"restaurant":key},403,path=v7web)
                 await android(5,{"date":day},403,path=v7path)
                 await android(6,{"date":day},403,path=v7path)
                 await android(7,{"date":day},401,path=v7path)
@@ -311,6 +316,8 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                 monkeypatch.setenv("WOKKER_SCHEDULE_ROSTER_V7_MANAGER_PLAN_ENABLED","1")
                 own=await android(1,{"date":day},200,path=v7path)
                 assert own["scope"]=="own" and own["restaurant_key"]=="alpha"
+                assert (await api(1,{"date":day},200,path=v7web))["scope"]=="own"
+                await api(1,{"date":day,"restaurant":"beta"},403,path=v7web)
                 assert own["summary"]["planned_count"]==1 and own["attendance"]=={"state":"unavailable"}
                 await android(1,{"date":day,"restaurant":"beta"},403,path=v7path)
                 await android(1,{},403) # no expansion of legacy endpoint

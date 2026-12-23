@@ -65,7 +65,7 @@ for (const [mode, enabled, installed, status] of [
 }
 
 const ref='00000000-0000-4000-8000-000000000033';
-for (const mode of ['current','next','revoked','no-grant','news','consent']) {
+for (const mode of ['current','next','revoked','no-grant','news','consent','cancelled','restored']) {
   test('iPhone work notification '+mode,async ({page})=>{
     const requests=[], root=path.resolve(__dirname,'../../frontend');
     const key=Buffer.concat([Buffer.from([4]),Buffer.alloc(64)]).toString('base64url');
@@ -91,9 +91,11 @@ for (const mode of ['current','next','revoked','no-grant','news','consent']) {
         staff:'/employer',ios_news_push:{public_key:key,schedule:true},
         personal_week:mode==='no-grant'?null:'/api/portal/mobile/personal-week'}}});
       if(pathname.endsWith('/ios-work/open'))return r.fulfill({status:mode==='revoked'?403:200,
-        json:{target:mode==='news'?'news':'personal_schedule',week:mode==='next'?'next':'current'}});
+        json:{target:mode==='news'?'news':'personal_schedule',week:mode==='next'?'next':'current',
+          cancelled_day:['cancelled','restored'].includes(mode)?'2026-12-23':undefined}});
       if(pathname.includes('/personal-week/'))return r.fulfill({json:{restaurant:'Тест',
-        days:Array.from({length:7},(_,i)=>({date:'2026-12-'+(21+i),shifts:[[600,840]]}))}});
+        days:Array.from({length:7},(_,i)=>({date:'2026-12-'+(21+i),
+          shifts:mode==='cancelled' && i===2?[]:[[600,840]]}))}});
       if(pathname.endsWith('/subscription'))return r.fulfill({status:204});
       return r.fulfill({json:{}});
     });
@@ -113,10 +115,14 @@ for (const mode of ['current','next','revoked','no-grant','news','consent']) {
       return;
     }
     if(mode==='news')await expect(page).toHaveURL(base+'/mobile/news');
-    else if(['current','next'].includes(mode)){
+    else if(['current','next','cancelled','restored'].includes(mode)){
       const dialog=page.getByRole('dialog',{name:'Моё расписание'});
       await expect(dialog).toContainText('10:00–14:00');
-      expect(requests[2][0]).toBe('/api/portal/mobile/personal-week/'+mode);
+      expect(requests[2][0]).toBe('/api/portal/mobile/personal-week/'+(mode==='next'?'next':'current'));
+      if(mode==='cancelled'){
+        await expect(dialog.getByText('Смена отменена')).toHaveCount(1);
+        await expect(dialog.locator('li').nth(2)).toContainText('Смена отменена');
+      }else await expect(dialog).not.toContainText('Смена отменена');
     }else{
       await expect(page.locator('#workspace')).toBeVisible();
       expect(requests.some(([url])=>url.includes('personal-week'))).toBe(false);

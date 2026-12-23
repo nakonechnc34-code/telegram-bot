@@ -235,12 +235,15 @@ async def subscription(request):
 def _open_work(session_key, handle):
     from routes import mobile_week
     from utils.wokker_notification_news_runtime import _POSITION_LOCK
-    from utils.wokker_notification_contract import Kind, event_enabled
+    from utils.wokker_notification_contract import Kind, event_enabled, cancellations_enabled
     pilot = _pilot_login()
     if not pilot:
         return None
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("SELECT pg_advisory_xact_lock_shared(%s,%s)", _POSITION_LOCK)
+        cancellations = cancellations_enabled(os.environ)
+        if cancellations:
+            cur.execute("SET LOCAL wokker_work.allow_cancellation = 'on'")
         cur.execute("""SELECT t.kind,t.work_date,t.revision,u.user_id,u.login,u.position,u.restaurant_key,
                               u.is_super_admin,u.office_employee,u.is_fired
                        FROM wokker_work.ios_open(%s::uuid,%s,%s) t
@@ -254,10 +257,15 @@ def _open_work(session_key, handle):
                 or not event_enabled(Kind.SCHEDULE_PUBLISHED)):
             return None
         day = row["work_date"]
-        if not mobile_week.read_published_day_notice(cur, row, session_key, day, row["revision"]):
-            return None
         today = mobile_week._today()
-        return {"target": "personal_schedule", "week": "next" if (day - today).days + today.weekday() >= 7 else "current"}
+        result = {"target": "personal_schedule",
+                  "week": "next" if (day - today).days + today.weekday() >= 7 else "current"}
+        if not mobile_week.read_published_day_notice(cur, row, session_key, day, row["revision"]):
+            if not cancellations or not mobile_week.read_confirmed_cancellation(
+                    cur, row, session_key, day, row["revision"]):
+                return None
+            result["cancelled_day"] = day.isoformat()
+        return result
 
 
 @_ROUTES.post("/api/portal/mobile/ios-work/open")

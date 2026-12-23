@@ -717,3 +717,255 @@ def test_missing_or_invalid_selector_never_initializes_android_workers():
         pool.assert_not_awaited()
 
     asyncio.run(verify())
+
+# The common publication is the deduplication key. Removal of the last
+# assignment is a private subtype, never a new addressable audience.
+CANCEL = "WOKKER_NOTIFICATION_SCHEDULE_CANCELLATIONS"
+IOS_CANCEL = "WOKKER_IOS_SCHEDULE_CANCELLATION_SENDER"
+
+
+def cancellation_window(db, monkeypatch, *, enable=True, activate=True):
+    if activate:
+        db.activate()
+    assert db.consent()
+    if enable:
+        monkeypatch.setenv(CANCEL, "1")
+        db.env.update({CANCEL: "1", IOS_CANCEL: "1"})
+    db.query("""UPDATE wokker_work.rollout SET cancellations_from=clock_timestamp()
+                WHERE kind='schedule.published'""")
+
+
+def cancel_take(db, channel="android", uid=1):
+    if channel == "android":
+        return db.query("""SET LOCAL wokker_work.allow_cancellation='on';
+                        SELECT outbox_id FROM wokker_work.android_schedule(%s,%s)""", (db.day,uid), ROLES[3])
+    return db.query("""SET LOCAL wokker_work.allow_cancellation='on';
+                    SELECT handle::text FROM wokker_work.ios_take(%s,'fixture',%s)""", (SCHEDULE,db.day), ROLES[4])
+
+
+def test_cancel_only_last_published_personal_shift(db, monkeypatch):
+    # The predecessor may predate the pilot. Consent must exist at removal.
+    db.publish(1,[(1,1,540),(1,1,880),(2,2,810)])
+    cancellation_window(db,monkeypatch)
+    db.query("UPDATE schedule_days SET shifts='[]',revision=2")
+    assert not db.query("SELECT 1 FROM wokker_work.targets")
+    # Removing one of two shifts is a single ordinary personal change.
+    partial = db.publish(3,[(1,1,540),(2,2,810)])
+    assert db.take()[0][0] == partial and len(db.apple()) == 1
+    assert native.read_staff_delivery("android-1",1,partial)["shifts"] == [[540,630]]
+    db.publish(4,[(1,1,540)])
+    assert not cancel_take(db) and not cancel_take(db,"ios")
+    db.query("UPDATE schedule_days SET shifts='[]',revision=5")
+    assert not db.query("SELECT 1 FROM wokker_work.targets WHERE cancelled_from IS NOT NULL")
+    cancelled = db.publish(6,[])
+    assert db.publish(6,[]) is None
+    db.publish(7,[(2,2,550)])  # unrelated edit before delivery
+    assert db.query("""SELECT event_id,channel,uid,cancelled_from FROM wokker_work.targets
+                       WHERE cancelled_from IS NOT NULL ORDER BY 2""") == [
+                           (cancelled,"android",1,4),(cancelled,"ios",1,4)]
+    assert not cancel_take(db,uid=2)
+    assert cancel_take(db) == [(cancelled,)]
+    handle = cancel_take(db,"ios")[0][0]
+    assert not cancel_take(db) and not cancel_take(db,"ios")
+    assert native.read_staff_delivery("android-1",1,partial) is None
+    assert native.read_staff_delivery("android-1",1,cancelled) == {
+        "target":"personal_schedule","day":str(db.day),"notice":str(cancelled),"shifts":[]}
+    assert ios._open_work("apple",handle) == {
+        "target":"personal_schedule","week":"current","cancelled_day":str(db.day)}
+    assert native.read_staff_delivery("android-2",2,cancelled) is None
+    assert ios._open_work("not-pilot",handle) is None
+    db.publish(8,[(2,2,560)])
+    assert not cancel_take(db) and not cancel_take(db,"ios")
+    db.publish(9)
+    assert not ios._open_work("apple",handle)
+    assert not native.read_staff_delivery("android-1",1,cancelled)
+    db.publish(10,[])
+    assert not ios._open_work("apple",handle)
+    assert not native.read_staff_delivery("android-1",1,cancelled)
+
+
+def test_cancel_stub_transports_restart_revoke_and_preserve_consent(db, monkeypatch):
+    db.publish(1)
+    cancellation_window(db,monkeypatch)
+    def consents():
+        return android_consents(db), db.query("SELECT binding,consented_at FROM wokker_work.schedule_subscriptions")
+    before = consents()
+    tomorrow = db.day + timedelta(days=7)
+    db.publish(1,date=tomorrow)
+    db.publish(3,[],date=tomorrow)
+    android, apple = [], []
+
+    async def provide(token):
+        android.append(token)
+        return SimpleNamespace(outcome=ProviderOutcome.ACCEPTED)
+
+    class Transport:
+        def request(self, method, url, **kw):
+            assert url == "https://web.push.apple.com/synthetic" and method == "POST"
+            assert kw["retries"] is kw["redirect"] is False
+            assert kw["headers"]["Content-Encoding"] == "aes128gcm"
+            assert str(tomorrow).encode() not in kw["body"]
+            apple.append(1)
+            return SimpleNamespace(status=201,close=lambda:None,release_conn=lambda:None)
+
+        def clear(self):
+            pass
+
+    async def run():
+        for role in ROLES[3:]:
+            async with asyncpg.create_pool(host="127.0.0.1",port=5432,database=db.name,user=role,
+                                           password="ci-test-only",min_size=1,max_size=2) as pool:
+                def cycle():
+                    if role == ROLES[3]:
+                        return run_schedule_cycle(pool,sender=provide,enabled=True,unified=True,pilot_uid=1,
+                                                  first_day=db.day,cancellations=True)
+                    return run_ios_cycle(pool,"schedule",db.env,transport_factory=Transport)
+                await asyncio.gather(cycle(),cycle())
+
+    asyncio.run(run())
+    asyncio.run(run())
+    assert android == ["synthetic-fixture-token-1"] and apple == [1]
+    assert consents() == before
+    event, handle = db.query("""SELECT event_id,handle::text FROM wokker_work.targets
+                                WHERE channel='ios' AND state='accepted'""")[0]
+    assert ios._open_work("apple",handle) == {
+        "target":"personal_schedule","week":"next","cancelled_day":str(tomorrow)}
+    assert native.read_staff_delivery("android-1",1,event)["shifts"] == []
+    db.query("UPDATE users SET position='Повар' WHERE user_id=1")
+    assert not ios._open_work("apple",handle)
+    assert not native.read_staff_delivery("android-1",1,event)
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE users SET restaurant_key='b' WHERE user_id=1",
+    "UPDATE users SET position='Горячий цех' WHERE user_id=1",
+    "UPDATE users SET is_fired=true WHERE user_id=1",
+    "DELETE FROM web_sessions WHERE user_id=1",
+    "INSERT INTO wokker_push_policy.position_denials VALUES ('cold_shop','schedule.published')",
+    """UPDATE wokker_native_push_devices SET work_consent=false WHERE session_key='android-1';
+       DELETE FROM wokker_work.schedule_subscriptions""",
+    "UPDATE restaurants SET force_status='closed' WHERE key='a'",
+])
+def test_cancel_access_checked_on_claim_and_tap(db,monkeypatch,change):
+    db.publish(1)
+    db.publish(1,date=db.day+timedelta(days=1))
+    cancellation_window(db,monkeypatch)
+    event = db.publish(2,[])
+    assert cancel_take(db) == [(event,)]
+    handle = cancel_take(db,"ios")[0][0]
+    db.publish(2,[],date=db.day+timedelta(days=1))
+    db.query(change)
+    assert not cancel_take(db) and not cancel_take(db,"ios")
+    assert not ios._open_work("apple",handle)
+    assert not native.read_staff_delivery("android-1",1,event)
+
+
+def test_cancellation_disabled_by_default_and_separate_channel_gates(db,monkeypatch):
+    from utils.wokker_notification_contract import cancellations_enabled
+
+    assert not cancellations_enabled({})
+    db.publish(1)
+    db.activate()
+    assert db.consent()
+    db.publish(2,[])
+    assert not db.query("SELECT 1 FROM wokker_work.targets")
+    db.publish(3)
+    monkeypatch.setenv(CANCEL, "1")
+    db.publish(4,[])  # no database activation
+    db.publish(5)
+    monkeypatch.delenv(CANCEL)
+    cancellation_window(db,monkeypatch,enable=False,activate=False)
+    db.publish(6,[])  # database activation alone is insufficient
+    assert not db.query("SELECT 1 FROM wokker_work.targets WHERE cancelled_from IS NOT NULL")
+    monkeypatch.setenv(CANCEL, "1")
+    db.publish(7)
+    db.publish(8,[])
+    assert db.take() == db.apple() == []  # old workers cannot consume cancellations
+    assert db.query("SELECT DISTINCT state FROM wokker_work.targets") == [("suppressed",)]
+    db.publish(9)
+    db.query("UPDATE wokker_native_push_devices SET installed=14")
+    db.publish(10,[])
+    assert not cancel_take(db)
+    assert len(cancel_take(db,"ios")) == 1
+
+
+def test_restored_shift_never_replays_previous_removal(db,monkeypatch):
+    db.publish(1)
+    cancellation_window(db,monkeypatch)
+    old = db.publish(2,[])
+    db.publish(4)
+    latest = db.publish(5,[])
+    assert cancel_take(db) == [(latest,)]
+    assert len(cancel_take(db,"ios")) == 1
+    assert db.query("SELECT DISTINCT state FROM wokker_work.targets WHERE event_id=%s",(old,)) == [("suppressed",)]
+    assert not cancel_take(db) and not cancel_take(db,"ios")
+
+
+def test_no_cancellation_for_foreign_or_invalid_prior_assignment(db,monkeypatch):
+    db.publish(1,[(1,2,550),(2,2,650)])
+    cancellation_window(db,monkeypatch)
+    db.publish(2,[])
+    db.publish(4)
+    db.query("""UPDATE schedule_day_publications SET shifts=jsonb_set(shifts,'{0,assignment_home}','"b"')
+                WHERE revision=4""")
+    db.publish(5,[])
+    assert not db.query("SELECT 1 FROM wokker_work.targets WHERE cancelled_from IS NOT NULL")
+    assert not cancel_take(db) and not cancel_take(db,"ios")
+
+
+def test_repository_draft_repeated_publication_and_pilot_shutdown(db,monkeypatch):
+    from utils import schedule_repository as store
+    monkeypatch.setattr(store, "get_conn", db.connect)
+    db.query("""ALTER TABLE restaurants ADD COLUMN territory_manager_id bigint, ADD COLUMN hours text;
+                ALTER TABLE schedule_day_publications ADD COLUMN published_by bigint""")
+    db.publish(1,[(1,1,550),(2,2,670)])
+    cancellation_window(db,monkeypatch)
+    db.query("UPDATE schedule_days SET revision=4,shifts='[]'")
+    assert not db.query("SELECT 1 FROM wokker_work.targets")
+    with pytest.raises(store.ScheduleForbidden):
+        store.publish_day(2,"a",db.day,4)
+    with pytest.raises(store.ScheduleConflict):
+        store.publish_day(8,"a",db.day,3)
+    assert not db.query("SELECT 1 FROM wokker_work.targets")
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: store.publish_day(8,"a",db.day,4)["published"], range(2)))
+    assert sorted(results) == [False,True]
+    assert db.query("SELECT uid,channel,cancelled_from FROM wokker_work.targets ORDER BY channel") == [
+        (1,"android",1),(1,"ios",1)]
+    db.query("SELECT wokker_work.clear_android_pilot(1)")
+    assert not cancel_take(db) and not cancel_take(db,uid=2)
+    assert len(cancel_take(db,"ios")) == 1
+    assert not db.query("SELECT 1 FROM wokker_push_schedule.take_schedule()", role=ROLES[3])
+
+
+def test_cancel_activation_cutoff_and_new_consent(db,monkeypatch):
+    db.publish(1)
+    cancellation_window(db,monkeypatch)
+    db.query("""UPDATE wokker_work.rollout SET cancellations_from=clock_timestamp()+interval '1 hour'
+                WHERE kind='schedule.published'""")
+    db.publish(2,[])
+    assert not db.query("SELECT 1 FROM wokker_work.targets")
+    db.query("""UPDATE wokker_work.rollout SET cancellations_from=clock_timestamp()
+                WHERE kind='schedule.published'""")
+    assert not cancel_take(db) and not cancel_take(db,"ios")
+    db.publish(3)
+    db.publish(4,[])
+    db.query("""UPDATE wokker_native_push_devices SET work_consent=false WHERE session_key='android-1';
+                UPDATE wokker_native_push_devices SET work_consent=true WHERE session_key='android-1';
+                DELETE FROM wokker_work.schedule_subscriptions""")
+    assert db.consent()
+    assert not cancel_take(db) and not cancel_take(db,"ios")
+
+
+def test_cancellation_uncertain_after_restart_and_no_retry(db,monkeypatch):
+    db.publish(1)
+    cancellation_window(db,monkeypatch)
+    db.publish(2,[])
+    assert cancel_take(db) and cancel_take(db,"ios")
+    db.query("""UPDATE wokker_work.targets SET lease_until=now()-interval '1 second';
+                UPDATE wokker_notification_deliveries SET lease_until=now()-interval '1 second'""")
+    for _ in range(2):
+        assert not cancel_take(db) and not cancel_take(db,"ios")
+    assert db.query("SELECT channel,state FROM wokker_work.targets ORDER BY channel") == [
+        ("android","uncertain"),("ios","uncertain")]
+    assert db.query("SELECT state FROM wokker_notification_deliveries") == [("uncertain",)]

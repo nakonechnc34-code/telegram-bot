@@ -108,6 +108,13 @@ _EVENT_FLAGS = {
 SCHEDULE_ENQUEUE_FLAG = "WOKKER_NOTIFICATION_SCHEDULE_ENQUEUE"
 
 
+def cancellations_enabled(env):
+    return (env.get("WOKKER_NOTIFICATION_UNIFIED") == "1"
+            and env.get(SCHEDULE_ENQUEUE_FLAG) == "1"
+            and env.get("WOKKER_NOTIFICATION_OUTBOX_SCHEDULE") != "1"
+            and env.get("WOKKER_NOTIFICATION_SCHEDULE_CANCELLATIONS") == "1")
+
+
 def event_enabled(kind):
     if kind == Kind.SCHEDULE_PUBLISHED and os.getenv(SCHEDULE_ENQUEUE_FLAG) == "1":
         return True
@@ -130,6 +137,8 @@ def enqueue_if_enabled(cur, event):
 async def enqueue_async_if_enabled(conn, event):
     if not event_enabled(event.kind):
         return None
+    if event.kind == Kind.SCHEDULE_PUBLISHED and cancellations_enabled(os.environ):
+        await conn.execute("SET LOCAL wokker_work.capture_cancellation = 'on'")
     return await conn.fetchval(
         """INSERT INTO wokker_notification_outbox (kind, occurrence, restaurant_key)
            VALUES ($1, $2, $3)
@@ -140,6 +149,8 @@ async def enqueue_async_if_enabled(conn, event):
 
 def enqueue(cur, event: Event):
     """Call in the already-open transaction that commits the domain event."""
+    if event.kind == Kind.SCHEDULE_PUBLISHED and cancellations_enabled(os.environ):
+        cur.execute("SET LOCAL wokker_work.capture_cancellation = 'on'")
     cur.execute(
         """INSERT INTO wokker_notification_outbox (kind, occurrence, restaurant_key)
            VALUES (%s, %s, %s)

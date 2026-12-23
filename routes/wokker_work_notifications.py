@@ -7,7 +7,7 @@ import re
 from psycopg2.extras import RealDictCursor
 
 from db import get_conn
-from routes.mobile_week import read_published_day_notice
+from routes.mobile_week import read_confirmed_cancellation, read_published_day_notice
 from routes.portal_access import role_for
 from routes.mobile_medbooks import capability as medbook_capability
 from utils.auth_helpers import _sync_user_has_perm
@@ -20,7 +20,7 @@ from utils.schedule_access import publication_start
 from utils.wokker_notification_news_runtime import _POSITION_LOCK, position_policy_enabled
 from utils.wokker_notification_contract import (
     DESTINATION, Event, Kind, LiveAccess, claim_recipient, eligible, event_enabled, restaurant_ref,
-    android_mode_valid, android_pilot_uid,
+    android_mode_valid, android_pilot_uid, cancellations_enabled,
 )
 
 WORK_HINT = "work_event"
@@ -171,7 +171,10 @@ def read_staff_delivery(session_key, uid, notice_id=None):
     if not android_mode_valid(os.environ) or (unified and uid != android_pilot_uid(os.environ)):
         return None
     scoped_news = position_policy_enabled()
+    cancellations = unified and cancellations_enabled(os.environ)
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        if cancellations:
+            cur.execute("SET LOCAL wokker_work.allow_cancellation = 'on'")
         if scoped_news or unified:
             # Separate statement takes policy lock before any account lock and snapshot of rights.
             cur.execute("SELECT pg_catalog.pg_advisory_xact_lock_shared(%s,%s)", _POSITION_LOCK)
@@ -213,8 +216,7 @@ def read_staff_delivery(session_key, uid, notice_id=None):
                 if not policy or policy["allowed"] is not True:
                     continue
             if event.kind == Kind.SCHEDULE_PUBLISHED:
-                # The generic draft ACL is intentionally not enough to read a
-                # staff notice: require the actual current personal assignment.
+                # An empty day is only visible for a verified unified delivery.
                 match = _SCHEDULE.fullmatch(event.occurrence)
                 point = account.get("restaurant_key")
                 if (not event_enabled(event.kind) or not match or point != event.restaurant_key
@@ -229,7 +231,10 @@ def read_staff_delivery(session_key, uid, notice_id=None):
                 if not staff_delivery_enabled():
                     return None
                 if not shifts:
-                    continue
+                    if not cancellations or not read_confirmed_cancellation(
+                            cur, account, session_key, day, int(match[3])):
+                        continue
+                    shifts = []
                 notice = {"notice": str(row["id"])}
                 if notice_id is not None:
                     notice.update(target=DESTINATION[event.kind], day=day.isoformat(), shifts=shifts)

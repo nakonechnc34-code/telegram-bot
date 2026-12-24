@@ -22,11 +22,30 @@ ROOT = Path(__file__).resolve().parents[1] / "frontend"
 PREFIX = "/api/admin/vendor-reviews"
 LIMIT = 500
 MOSCOW = ZoneInfo("Europe/Moscow")
-ISSUES = {"unknown":"Причина не уточнена", "missing_item":"Не доложили позицию",
+ISSUES = {"details":"Подробности в Vendor", "no_comment":"Без комментария", "missing_item":"Не доложили позицию",
           "missing_salad":"Не доложили салат", "wrong_order":"Неверный заказ",
           "quality":"Жалоба на качество", "cold":"Холодное блюдо",
-          "late":"Задержка", "packaging":"Упаковка", "other":"Другая жалоба"}
-LINK = "кабинет Яндекс Vendor"
+          "late":"Задержка", "packaging":"Упаковка", "other":"Другая жалоба",
+          "suggestion":"Предложение по улучшению", "tasty":"Понравился вкус",
+          "service":"Понравилось обслуживание", "fast":"Понравилась скорость",
+          "good_order":"Понравился заказ"}
+COMMON_ISSUES={"details","no_comment"}
+COMPLAINT_ISSUES={"missing_item","missing_salad","wrong_order","quality","cold","late","packaging","other"}
+NEUTRAL_ISSUES={"suggestion"}
+PRAISE_ISSUES={"tasty","service","fast","good_order"}
+CATEGORY_FIELDS=("complaint_enabled","neutral_enabled","praise_enabled")
+
+
+def category(rating):
+    return "complaint" if rating<=3 else "neutral" if rating==4 else "praise"
+
+
+def eligible(binding,rating):
+    return binding[category(rating)+"_enabled"] is True
+
+
+def issue_allowed(rating,issue):
+    return issue in COMMON_ISSUES or issue in (COMPLAINT_ISSUES if rating<=3 else NEUTRAL_ISSUES if rating==4 else PRAISE_ISSUES)
 ACTIVE = """lower(btrim(COALESCE(force_status,'open'))) IN ('','open')
              AND lower(btrim(key)) NOT IN ('','office','офис')
              AND lower(btrim(name)) NOT IN ('','office','офис')"""
@@ -98,7 +117,7 @@ def parse_snapshot(data, now):
         h,k,rate,issue=row["source_hash"],row["restaurant_key"],row["rating"],row["issue"]
         if (type(h) is not str or not re.fullmatch(r"[0-9a-f]{64}",h) or h in hashes
                 or type(k) is not str or not 1<=len(k)<=100 or not k.isprintable() or k!=k.strip()
-                or type(rate) is not int or not 1<=rate<=5 or type(issue) is not str or issue not in ISSUES
+                or type(rate) is not int or not 1<=rate<=5 or type(issue) is not str or not issue_allowed(rate,issue)
                 or type(row["source_date"]) is not str):
             raise ValueError
         day=date.fromisoformat(row["source_date"])
@@ -121,7 +140,8 @@ def state(cur, uid):
         cur.execute("SELECT state,count(*) AS n FROM wokker_vendor_reviews.seen WHERE revision=%s GROUP BY state",(str(b["revision"]),))
         counts={x["state"]:x["n"] for x in cur.fetchall()}
     return {"binding": None if not b else {
-        "revision":str(b["revision"]), "topic_link":b["topic_link"],"threshold":b["threshold"],
+        "revision":str(b["revision"]), "topic_link":b["topic_link"],
+        **{field:b[field] for field in CATEGORY_FIELDS},
         "interval_minutes":b["interval_minutes"],"test_state":b["test_state"],
         "enabled":b["enabled_at"] is not None, "baseline_ready":b["baseline_at"] is not None,
         "last_checked":b["last_checked"].isoformat() if b["last_checked"] else None,
@@ -155,7 +175,7 @@ def action(key, uid, op, body):
             if body!={}: raise ValueError
             return state(cur,uid)
         if op=="save":
-            if type(body) is not dict or set(body)!={"revision","topic_link","threshold","interval_minutes"}:
+            if type(body) is not dict or set(body)!={"revision","topic_link","interval_minutes",*CATEGORY_FIELDS}:
                 raise ValueError
             previous=body["revision"]
             if previous is not None: validate_revision(previous)
@@ -163,18 +183,21 @@ def action(key, uid, op, body):
             if (b is None)!=(previous is None): raise Conflict
             chat,topic=parse_link(body["topic_link"])
             if type(chat) is not int or not -2**63<chat<0: raise ValueError
-            threshold,interval=body["threshold"],body["interval_minutes"]
-            if type(threshold) is not int or not 1<=threshold<=3 or type(interval) is not int or interval not in (15,30,60):
+            categories=tuple(body[k] for k in CATEGORY_FIELDS)
+            interval=body["interval_minutes"]
+            if any(type(x) is not bool for x in categories) or not any(categories) or type(interval) is not int or interval not in (15,30,60):
                 raise ValueError
             target_ok(cur,chat,topic)
             cur.execute("UPDATE wokker_vendor_reviews.seen SET state='suppressed' WHERE state='pending'")
             cur.execute("""INSERT INTO wokker_vendor_reviews.binding(singleton,revision,owner_id,chat_id,topic_id,
-                topic_link,threshold,interval_minutes,test_state) VALUES(true,%s,%s,%s,%s,%s,%s,%s,'untested')
+                topic_link,complaint_enabled,neutral_enabled,praise_enabled,interval_minutes,test_state)
+                VALUES(true,%s,%s,%s,%s,%s,%s,%s,%s,%s,'untested')
                 ON CONFLICT(singleton) DO UPDATE SET revision=EXCLUDED.revision,owner_id=EXCLUDED.owner_id,
                 chat_id=EXCLUDED.chat_id,topic_id=EXCLUDED.topic_id,topic_link=EXCLUDED.topic_link,
-                threshold=EXCLUDED.threshold,interval_minutes=EXCLUDED.interval_minutes,test_state='untested',
+                complaint_enabled=EXCLUDED.complaint_enabled,neutral_enabled=EXCLUDED.neutral_enabled,
+                praise_enabled=EXCLUDED.praise_enabled,interval_minutes=EXCLUDED.interval_minutes,test_state='untested',
                 enabled_at=NULL,baseline_at=NULL,last_checked=NULL,last_count=NULL""",
-                (str(uuid4()),uid,chat,topic,body["topic_link"].strip(),threshold,interval))
+                (str(uuid4()),uid,chat,topic,body["topic_link"].strip(),*categories,interval))
             return state(cur,uid)
         fields={"revision","snapshot"} if op=="snapshot" else {"revision"}
         if type(body) is not dict or set(body)!=fields: raise ValueError
@@ -206,16 +229,16 @@ def action(key, uid, op, body):
             cutoff=b["enabled_at"].astimezone(MOSCOW).date()
             baseline=b["baseline_at"] is None
             for h,day,k,rate,issue in rows:
-                status="baseline" if baseline else "pending" if day>=cutoff and rate<=b["threshold"] else "not_eligible"
-                cur.execute("""INSERT INTO wokker_vendor_reviews.seen(source_hash,revision,source_date,restaurant_key,rating,issue,state)
-                  VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(source_hash) DO NOTHING""",
-                  (h,rev,day,k,rate,issue,status))
+                status="baseline" if baseline else "pending" if day>=cutoff and eligible(b,rate) else "not_eligible"
+                cur.execute("""INSERT INTO wokker_vendor_reviews.seen(source_hash,revision,first_seen,source_date,restaurant_key,rating,issue,state)
+                  VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(source_hash) DO NOTHING""",
+                  (h,rev,observed,day,k,rate,issue,status))
             # If a pending review vanished or was edited to a non-eligible
             # rating, suppress it rather than sending stale content. Never
             # revive an existing ID on edits/reappearance.
-            eligible=[x[0] for x in rows if x[1]>=cutoff and x[3]<=b["threshold"]]
+            eligible_hashes=[x[0] for x in rows if x[1]>=cutoff and eligible(b,x[3])]
             cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed'
-                WHERE revision=%s AND state='pending' AND NOT(source_hash=ANY(%s::text[]))""",(rev,eligible))
+                WHERE revision=%s AND state='pending' AND NOT(source_hash=ANY(%s::text[]))""",(rev,eligible_hashes))
             # Suppress changed content/rating, don't guess identity or resend.
             for h,day,k,rate,issue in rows:
                 cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed'
@@ -244,6 +267,17 @@ def action(key, uid, op, body):
         raise ValueError
 
 
+def render(row):
+    rating=row["rating"]
+    heading={"complaint":"🔴 WOKKER | Жалоба","neutral":"🟡 WOKKER | Отзыв","praise":"🟢 WOKKER | Хороший отзыв"}[category(rating)]
+    return ("<b>"+heading+"</b>\nИсточник: Яндекс Vendor"
+            +"\nРесторан: "+html.escape(row["name"])
+            +"\nОценка: "+"⭐"*rating+" "+str(rating)+"/5"
+            +"\nДата отзыва: "+row["source_date"].strftime("%d.%m.%Y")
+            +"\nОбнаружено: "+row["first_seen"].astimezone(MOSCOW).strftime("%d.%m.%Y %H:%M")+" МСК"
+            +"\n"+ISSUES[row["issue"]])
+
+
 def finish(key,uid,rev,h=None,expected_checked=None):
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440191,))
@@ -264,13 +298,11 @@ def finish(key,uid,rev,h=None,expected_checked=None):
               FOR SHARE OF r,s""",(h,rev))
             row=cur.fetchone()
             if not row: raise Conflict
-            if (row["rating"]>b["threshold"] or row["source_date"]<b["enabled_at"].astimezone(MOSCOW).date()
+            if (not eligible(b,row["rating"]) or row["source_date"]<b["enabled_at"].astimezone(MOSCOW).date()
                 or row["first_seen"]<datetime.now(timezone.utc)-timedelta(hours=24)
                 or b["last_checked"]<datetime.now(timezone.utc)-timedelta(minutes=10)):
                 raise Conflict
-            message=("⚠️ <b>WOKKER · Новый отзыв</b>\nЯндекс Vendor · "+html.escape(row["name"])
-                    +"\nОценка: "+str(row["rating"])+"/5\nДата: "+row["source_date"].strftime("%d.%m.%Y")
-                    +"\n"+ISSUES[row["issue"]]+"\nПодробности: "+LINK)
+            message=render(row)
         try:
             client=api()
             verify_group(client,b["chat_id"])

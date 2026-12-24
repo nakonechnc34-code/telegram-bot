@@ -18,7 +18,7 @@
   function paint(value,fill=true) {
     current=value;
     const b=value.binding;
-    if(fill&&b) {$("topic").value=b.topic_link;$("threshold").value=String(b.threshold);$("interval").value=String(b.interval_minutes)}
+    if(fill&&b) {$("topic").value=b.topic_link;$("complaint").checked=b.complaint_enabled;$("neutral").checked=b.neutral_enabled;$("praise").checked=b.praise_enabled;$("interval").value=String(b.interval_minutes)}
     $("state").textContent=b?
       ("Тест: "+({sent:"подтверждён",untested:"не выполнен",attempted:"не подтверждён",unconfirmed:"не подтверждён"}[b.test_state]||"неизвестно")+
        ". Доставка: "+(b.enabled?"включена, "+(b.baseline_ready?"база сравнения готова":"ждём первый полный снимок"):"выключена")+
@@ -46,7 +46,7 @@
     finally{busy=false;buttons()}
   }
   const revision=()=>({revision:current?.binding?.revision||null});
-  $("save").onclick=()=>run("save",{...revision(),topic_link:$("topic").value,threshold:Number($("threshold").value),interval_minutes:Number($("interval").value)});
+  $("save").onclick=()=>run("save",{...revision(),topic_link:$("topic").value,complaint_enabled:$("complaint").checked,neutral_enabled:$("neutral").checked,praise_enabled:$("praise").checked,interval_minutes:Number($("interval").value)});
   $("test").onclick=()=>run("test",revision());
   $("enable").onclick=()=>run("enable",revision());
   $("disable").onclick=()=>run("disable",revision());

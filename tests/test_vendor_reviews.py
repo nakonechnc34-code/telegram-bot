@@ -13,7 +13,8 @@ OWNER=11
 DSN=os.getenv("VENDOR_REVIEW_TEST_DSN")
 
 
-def row(h,rating=1,issue="missing_salad"):
+def row(h,rating=1,issue=None):
+    issue=issue or ("missing_salad" if rating<=3 else "suggestion" if rating==4 else "tasty")
     return {"source_hash":h*64,"source_date":datetime.now(v.MOSCOW).date().isoformat(),
             "restaurant_key":"alpha","rating":rating,"issue":issue}
 
@@ -31,7 +32,7 @@ def test_snapshot_privacy_and_full_coverage():
     assert v.parse_snapshot(snapshot([row("a")]),now)[1][0][4]=="missing_salad"
     for payload in [snapshot([row("a"),row("a")]),snapshot([row("a")],complete=False),
                     snapshot([row("a")],unfiltered=False),snapshot([row("a")],expected_count=2),
-                    snapshot([dict(row("a"),phone="111")]),snapshot([row("a",issue="Личный текст")]),
+                    snapshot([dict(row("a"),phone="111")]),snapshot([row("a",issue="Личный текст")]),snapshot([row("a",rating=5,issue="missing_salad")]),
                     snapshot([row("a",rating=True)]),snapshot([row("a")],observed_at="2020-01-01T00:00:00Z")]:
         with pytest.raises(ValueError):
             v.parse_snapshot(payload,now)
@@ -73,8 +74,9 @@ def test_owner_binding_complete_baseline_and_no_replay(monkeypatch):
         sender=Mock(return_value=100)
         monkeypatch.setattr(v,"send",sender)
         def act(op,payload): return v.action(KEY,OWNER,op,payload)
-        def save(link=TOPIC,revision=None):
-            return act("save",{"revision":revision,"topic_link":link,"threshold":2,"interval_minutes":15})
+        def save(link=TOPIC,revision=None,**extra):
+            return act("save",dict({"revision":revision,"topic_link":link,"complaint_enabled":True,
+                "neutral_enabled":True,"praise_enabled":True,"interval_minutes":15},**extra))
         with pytest.raises(PermissionError): v.action("other_session",OWNER,"read",{})
         with pytest.raises(v.Conflict): save("https://t.me/c/1234567890/3/100")
         initial=save()["binding"]
@@ -89,13 +91,18 @@ def test_owner_binding_complete_baseline_and_no_replay(monkeypatch):
         assert sender.call_count==1
         assert act("dispatch",rev)["binding"]["counts"]=={"baseline":2}
         # Existing IDs edited to low rating are not reinterpreted as new.
-        next_rows=[row("a"),row("b",1),row("c",2)]
-        assert act("snapshot",dict(rev,snapshot=snapshot(next_rows)))["binding"]["counts"]["pending"]==1
+        next_rows=[row("a"),row("b",1),row("c",2),row("e",4),row("f",5)]
+        assert act("snapshot",dict(rev,snapshot=snapshot(next_rows)))["binding"]["counts"]["pending"]==3
         assert act("dispatch",rev)["binding"]["counts"]["sent"]==1
-        assert sender.call_args.args[2]==8 and "Не доложили салат" in sender.call_args.args[3]
+        assert act("dispatch",rev)["binding"]["counts"]["sent"]==2
+        assert act("dispatch",rev)["binding"]["counts"]["sent"]==3
+        messages=[c.args[3] for c in sender.call_args_list[1:]]
+        assert any("🔴 WOKKER | Жалоба" in m and "Не доложили салат" in m and "Обнаружено:" in m for m in messages)
+        assert any("🟡 WOKKER | Отзыв" in m and "4/5" in m for m in messages)
+        assert any("🟢 WOKKER | Хороший отзыв" in m and "5/5" in m for m in messages)
         act("snapshot",dict(rev,snapshot=snapshot(next_rows)))
         act("dispatch",rev)
-        assert sender.call_count==2
+        assert sender.call_count==4
         # Unknown/inactive restaurant causes entire snapshot rejection.
         with pytest.raises(ValueError):
             act("snapshot",dict(rev,snapshot=snapshot(next_rows+[dict(row("d"),restaurant_key="closed")])))
@@ -103,15 +110,27 @@ def test_owner_binding_complete_baseline_and_no_replay(monkeypatch):
         sender.side_effect=TimeoutError()
         assert act("dispatch",rev)["binding"]["counts"]["unconfirmed"]==1
         act("dispatch",rev)
-        assert sender.call_count==3
+        assert sender.call_count==5
         assert not act("disable",rev)["binding"]["enabled"]
         with pytest.raises(v.Conflict): act("dispatch",rev)
-        new=save(revision=rev["revision"])["binding"]
+        new=save(revision=rev["revision"],neutral_enabled=False)["binding"]
+        assert not new["neutral_enabled"] and new["complaint_enabled"] and new["praise_enabled"]
         newrev={"revision":new["revision"]}
+        sender.side_effect=None
+        assert act("test",newrev)["binding"]["test_state"]=="sent"
+        act("enable",newrev)
+        act("snapshot",dict(newrev,snapshot=snapshot(next_rows+[row("d")])))
+        latest=next_rows+[row("d"),row("1",4),row("2",5)]
+        counts=act("snapshot",dict(newrev,snapshot=snapshot(latest)))["binding"]["counts"]
+        assert counts["not_eligible"]==1 and counts["pending"]==1
+        assert act("dispatch",newrev)["binding"]["counts"]["sent"]==1
+        assert "🟢 WOKKER | Хороший отзыв" in sender.call_args.args[3]
+        act("disable",newrev)
+        third={"revision":save(revision=newrev["revision"])["binding"]["revision"]}
         preflight.side_effect=RuntimeError("closed or unavailable forum")
-        assert act("test",newrev)["binding"]["test_state"]=="unconfirmed"
-        assert sender.call_count==3
-        with pytest.raises(v.Conflict): act("enable",newrev)
+        assert act("test",third)["binding"]["test_state"]=="unconfirmed"
+        assert sender.call_count==7
+        with pytest.raises(v.Conflict): act("enable",third)
         with conn,conn.cursor() as c: c.execute("UPDATE public.users SET is_super_admin=false WHERE user_id=11")
         with pytest.raises(PermissionError): act("read",{})
     finally:
@@ -145,3 +164,13 @@ def test_http_owner_route_fails_closed(monkeypatch):
             fake_action.assert_called_once_with("synthetic",11,"read",{})
             assert (await client.post(url,headers=headers,data='{"x":1,"x":2}',skip_auto_headers={"Content-Type"},)).status==400
     asyncio.run(scenario())
+
+def test_categories_and_empty_comment():
+    now=datetime.now(timezone.utc)
+    base={"name":"Тест <ресторан>","source_date":now.astimezone(v.MOSCOW).date(),"first_seen":now}
+    for rating,prefix in [(1,"🔴"),(2,"🔴"),(3,"🔴"),(4,"🟡"),(5,"🟢")]:
+        msg=v.render(dict(base,rating=rating,issue="no_comment"))
+        assert msg.startswith("<b>"+prefix) and "Без комментария" in msg
+        assert "&lt;ресторан&gt;" in msg and "Обнаружено:" in msg and "МСК" in msg
+    assert "Подробности в Vendor" in v.render(dict(base,rating=5,issue="details"))
+    assert not v.eligible({"complaint_enabled":True,"neutral_enabled":False,"praise_enabled":True},4)

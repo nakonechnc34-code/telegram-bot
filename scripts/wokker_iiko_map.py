@@ -70,7 +70,7 @@ def window(start, end):
         raise ValueError("Период должен быть не длиннее 90 календарных дней")
 
 
-def build(wokker, iiko, locations, start, end, anchors=()):
+def build(wokker, iiko, locations, start, end, anchors=(), *, explain=False):
     window(start, end)
     if not 1 <= len(locations) <= 50:
         raise ValueError("Таблица точек: от 1 до 50 строк")
@@ -86,6 +86,7 @@ def build(wokker, iiko, locations, start, end, anchors=()):
     wrows, irows = defaultdict(list), defaultdict(list)
     wseen, iseen, wcodes, icodes = Counter(), Counter(), Counter(), Counter()
     anchor_status = defaultdict(list)
+    active_orgs_by_code = defaultdict(list)
     for number, status in anchors:
         if status not in {"absent", "present", "ambiguous", "unverified"}:
             raise ValueError("Некорректный статус проверки учётной записи")
@@ -106,6 +107,8 @@ def build(wokker, iiko, locations, start, end, anchors=()):
         iseen[employee] += 1
         if number:
             icodes[code(number)] += 1
+            if explain and is_fired == "false":
+                active_orgs_by_code[number].append((organization, employee))
         if not number or organization not in orgs or is_fired != "false":
             stats["iiko_ineligible_outside_or_missing"] += 1
             continue
@@ -116,8 +119,22 @@ def build(wokker, iiko, locations, start, end, anchors=()):
         if (len(left) > 1 or len(right) > 1
                 or any(wseen[key] != 1 for key in left) or any(iseen[key] != 1 for key in right)):
             stats["duplicate_groups_excluded"] += 1
+            if explain:
+                stats["wokker_ambiguous_rows"] += len(left)
         elif not left or not right:
             stats["unmatched_attendance_groups_excluded"] += 1
+            if explain and left:
+                number = pair[1]
+                remote = active_orgs_by_code.get(number, [])
+                if not icodes[number]:
+                    reason = "wokker_unmatched_code_not_in_export"
+                elif (wcodes[number] == 1 and icodes[number] == 1 and len(remote) == 1
+                        and iseen[remote[0][1]] == 1 and remote[0][0] != links[pair[0]][0]
+                        and remote[0][0] in orgs):
+                    reason = "wokker_unmatched_unique_other_organization"
+                else:
+                    reason = "wokker_unmatched_unproven"
+                stats[reason] += len(left)
             if right:
                 number = pair[1]
                 status = anchor_status.get(number, [])
@@ -145,6 +162,17 @@ def build(wokker, iiko, locations, start, end, anchors=()):
                       "attendance_type_ids":list(types),"employees":sorted(employees,key=lambda row:row["wokker_user_id"])})
     stats["mapped_restaurants"] = len(items)
     stats["restaurants_without_matches"] = len(links) - len(items)
+    if explain:
+        # Count input Wokker rows, not distinct iiko employees, groups or arrivals.
+        # These are observations of the supplied export, never proof of live absence.
+        categories = ("matched_employees", "wokker_outside_or_missing", "wokker_ambiguous_rows",
+                      "wokker_unmatched_code_not_in_export", "wokker_unmatched_unique_other_organization",
+                      "wokker_unmatched_unproven")
+        for reason in categories:
+            stats.setdefault(reason, 0)
+        stats["wokker_export_rows"] = len(wokker)
+        if sum(stats[key] for key in categories) != len(wokker):
+            raise ValueError("Не удалось сверить количество строк Wokker")
     return {"version":1,"source":"iiko_cloud_attendance","valid_from":start,"valid_until":end,"restaurants":items}, stats, review
 
 
@@ -154,15 +182,19 @@ def main():
         parser.add_argument("--"+key, required=True, type=Path)
     parser.add_argument("--valid-from", required=True)
     parser.add_argument("--valid-until", required=True)
-    parser.add_argument("--out", required=True, type=Path)
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument("--out", type=Path)
+    output.add_argument("--report-only", action="store_true", help="только причины и количество строк; не создавать карту")
     parser.add_argument("--anchors", type=Path, help="опциональная отдельная глобальная проверка учётных записей")
     args = parser.parse_args()
     try:
         result, stats, _review = build(
             *(read_csv(getattr(args, key), key) for key in HEADS), args.valid_from, args.valid_until,
-            read_csv(args.anchors, "anchors") if args.anchors else (),
+            read_csv(args.anchors, "anchors") if args.anchors else (), explain=args.report_only,
         )
         print(json.dumps(dict(stats), ensure_ascii=False, sort_keys=True))
+        if args.report_only:
+            return 0
         if not result["restaurants"]:
             raise ValueError("Нет однозначно подтверждённых совпадений, карта не создана")
         payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False)

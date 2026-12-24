@@ -1,0 +1,69 @@
+"""Synthetic rendered browser fixtures: no network or production data."""
+import json,re,unittest,os
+from datetime import datetime,timezone,timedelta
+from utils.vendor_visible_robot import LocalRobot,RobotError,visible_read,pack_observation
+from utils.yandex_ui_poll import vendor_all_order_window
+from utils import yandex_collector_contract as c
+
+NOW=datetime(2026,12,24,11,tzinfo=timezone.utc)
+MAPPING={"point_a":"Адрес А, Российская Федерация","point_b":"Адрес Б, Российская Федерация"}
+KEY=b"x"*32
+URL="https://vendor.yandex.ru/feedback/places?from=2026-12-23&period=day&service=all&to=2026-12-24"
+
+def card(order,address,rating):
+    stars="".join('<span class="_star_xVuUm'+(' _defaultStar_YAlYa' if i>=rating else '')+'"><svg><path d="M11.9999 16L6.12209 1" /></svg></span>' for i in range(5))
+    return '<div><div class="_cardContent_NOLDK"><a class="_orderLinkLabel_edelo"><h6>Заказ № '+order+'</h6></a><span>Воккер・'+address+'</span>'+stars+'</div></div>'
+
+def fixture(incomplete=False,wrong_point=False):
+    a,b=MAPPING.values()
+    cards=card("261224-1000001",a,5)+card("261224-1000002",b,2)
+    extra=card("261223-1000003",a,4)
+    scope='<div class="_item__ui_fixture">Выбрать все доступные 3 ресторанов<label><input type="checkbox"></label></div>'
+    for addr,checked in [(a,True),(b,not wrong_point),("Закрытая точка",wrong_point)]:
+        scope+=f'<div class="_item__ui_fixture">Воккер {addr}<label><input type="checkbox" {"checked" if checked else ""}></label></div>'
+    return """<html><style>svg{width:24px;height:24px}._star_xVuUm path{fill:rgba(0,0,0,.87)} ._defaultStar_YAlYa path{fill:rgb(227,232,234)}</style>
+    <a href="#">На рестораны</a><button onclick="document.querySelector('#scope').hidden=false">+1</button>
+    <div id="scope" hidden>"""+scope+"""<div>Выбрано ресторанов 2 / 3</div><button onclick="document.querySelector('#scope').hidden=true">Применить</button></div>"""+ "".join('<div role="combobox">'+x+'</div>' for x in ["За день","Все сервисы","Все оценки","Все комментарии","Все статусы"])+ """<h6>Всего 3 отзыва на рестораны</h6><section><h6>Сегодня</h6><div>"""+cards+"""</div></section><section><h6>Вчера</h6><div id="extra"></div></section>"""+("" if incomplete else '<button id="more" onclick="document.querySelector(\'#extra\').innerHTML=decodeURIComponent(escape(atob(this.dataset.fragment)));this.remove()" data-fragment="'+__import__('base64').b64encode(extra.encode()).decode()+'">Посмотреть ещё</button>')+"</html>"
+
+class DataTests(unittest.TestCase):
+    def observation(self,raw,now=NOW):
+        hi=now.astimezone(c.MOSCOW).date()
+        return pack_observation(MAPPING,raw,len(raw),now,hi-timedelta(days=1),hi)
+    def row(self,n,r=2):
+        return {"order":f"Заказ № 261224-{n:07d}","address":MAPPING["point_a"],"day":"Сегодня","rating":r}
+    def test_baseline_and_reappear(self):
+        r=LocalRobot(MAPPING,KEY)
+        for i,(rows,want) in enumerate([([self.row(1)],0),([],0),([self.row(1)],0),([self.row(1),self.row(2,5)],1)]):
+            now=NOW+timedelta(minutes=5*i)
+            result=r.accept(self.observation(rows,now),now)
+            self.assertEqual(result["new_order_observations"],want)
+            self.assertFalse(result["feedback_id_verified"]);self.assertFalse(result["telegram_sent"])
+    def test_duplicate_rejected(self):
+        with self.assertRaises(ValueError):
+            vendor_all_order_window(MAPPING,self.observation([self.row(1),self.row(1)]),NOW,KEY)
+
+@unittest.skipUnless(os.getenv('WOKKER_VENDOR_BROWSER_FIXTURE')=='1', 'dedicated browser fixture only')
+class BrowserTests(unittest.TestCase):
+    def setUp(self):
+        from playwright.sync_api import sync_playwright
+        self.pw=sync_playwright().start()
+        self.addCleanup(self.pw.stop)
+        executable=os.getenv('WOKKER_FIXTURE_CHROMIUM')
+        self.browser=self.pw.chromium.launch(headless=True,**({'executable_path':executable} if executable else {}))
+        self.addCleanup(self.browser.close)
+        self.page=self.browser.new_page()
+        self.page.route("**/*",lambda route:route.fulfill(status=200,content_type="text/html; charset=utf-8",body=self.html) if route.request.url==URL else route.abort())
+    def read(self,html):
+        self.html=html
+        self.page.goto(URL)
+        return visible_read(self.page,MAPPING,lambda:NOW)
+    def test_full_visible_list(self):
+        result=self.read(fixture())
+        self.assertEqual(result["visible_total"],3)
+        self.assertEqual(sorted(r["rating"] for r in result["rows"]),[2,4,5])
+        self.assertEqual({r["restaurant_key"] for r in result["rows"]},set(MAPPING))
+    def test_partial_and_changed_scope(self):
+        for html in (fixture(incomplete=True),fixture(wrong_point=True),fixture().replace("_defaultStar_YAlYa","unknownStar")):
+            with self.assertRaises(RobotError):self.read(html)
+
+if __name__=="__main__":unittest.main()

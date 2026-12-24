@@ -1,7 +1,7 @@
 from datetime import datetime,timezone,timedelta
 from urllib.parse import urlencode
 import pytest
-from utils.yandex_ui_poll import PollCoordinator,Proof,State,vendor_order_evidence
+from utils.yandex_ui_poll import PollCoordinator,Proof,State,vendor_order_evidence,vendor_all_order_window,VendorOrderComparison
 
 NOW=datetime(2026,12,24,7,0,tzinfo=timezone.utc)
 MAPS={f"p{i}":str(100+i) for i in range(15)}
@@ -88,3 +88,62 @@ def test_all_failed_source_states_hold_same_generation():
         assert p.poll(proof(),NOW,lambda:NOW,True)==expected
         assert p.poll(proof(),NOW+timedelta(minutes=5),lambda:NOW,True)==expected
         assert calls==["read"]
+
+def all_service_window(at=NOW,rows=None):
+    if rows is None:
+        rows=[dict(restaurant_key="p0",source_key=VENDOR["p0"],visible_order_number=f"261223-{i:07d}",
+                   display_group_day="2026-12-23",rating=None,kind="restaurant_feedback") for i in range(60)]
+        rows += [dict(restaurant_key="p1",source_key=VENDOR["p1"],visible_order_number=f"261224-{i:07d}",
+                      display_group_day="2026-12-24",rating=5,kind="restaurant_feedback") for i in range(14)]
+    return dict(source="vendor",service="vendor_all",filter="all",interface="authorized_visible_ui",
+                complete=True,pagination_complete=True,from_date="2026-12-23",through_date="2026-12-24",
+                observed_at=at.isoformat(),rows=rows,visible_total=len(rows),point_scope=VENDOR,
+                all_ratings=True,all_comments=True,all_statuses=True,window_mode="rolling_day_ui")
+
+def test_vendor_all_services_74_to_73_reappearance_is_not_new_feedback():
+    comparison=VendorOrderComparison(VENDOR,KEY)
+    first=all_service_window()
+    assert comparison.compare(first,NOW)==dict(baseline=True,visible_rows=74,
+        new_order_observations=0,not_visible_now=0,reappeared=0,changed_observations=0)
+    at=NOW+timedelta(minutes=5)
+    second=all_service_window(at,first["rows"][1:])
+    assert comparison.compare(second,at)==dict(baseline=False,visible_rows=73,
+        new_order_observations=0,not_visible_now=1,reappeared=0,changed_observations=0)
+    at+=timedelta(minutes=5)
+    restored=all_service_window(at,first["rows"])
+    assert comparison.compare(restored,at)["reappeared"]==1
+    at+=timedelta(minutes=5)
+    edited=[dict(r,rating=4) if i==0 else r for i,r in enumerate(first["rows"])]
+    edit_result=comparison.compare(all_service_window(at,edited),at)
+    assert edit_result["changed_observations"]==1 and edit_result["new_order_observations"]==0
+    at+=timedelta(minutes=5)
+    new=edited+[dict(edited[-1],visible_order_number="261224-9999999",rating=2)]
+    result=comparison.compare(all_service_window(at,new),at)
+    assert result["new_order_observations"]==1 and result["visible_rows"]==75
+    assert "261224-" not in repr(comparison.previous)
+    assert "261223-" not in repr(comparison.seen)
+
+@pytest.mark.parametrize("changes",[
+    dict(filter="eda"),dict(service="yandex_eats"),dict(pagination_complete=False),
+    dict(visible_total=75),dict(visible_total=200),dict(point_scope={"p0":VENDOR["p0"]}),
+    dict(from_date="2026-12-22"),dict(all_statuses=False),dict(window_mode="unknown"),
+])
+def test_vendor_all_services_rejects_uncertain_observation(changes):
+    raw=all_service_window();raw.update(changes)
+    with pytest.raises(ValueError):vendor_all_order_window(VENDOR,raw,NOW,KEY)
+
+def test_vendor_all_services_ambiguous_orders_and_stale_observation_fail_closed():
+    raw=all_service_window();comparison=VendorOrderComparison(VENDOR,KEY)
+    comparison.compare(raw,NOW)
+    with pytest.raises(ValueError):comparison.compare(raw,NOW)
+    at=NOW+timedelta(minutes=5)
+    rows=raw["rows"]+[dict(raw["rows"][0],rating=3)]
+    with pytest.raises(ValueError):comparison.compare(all_service_window(at,rows),at)
+    assert comparison.previous["visible_rows"]==74
+    assert comparison.compare(all_service_window(at,raw["rows"]),at)["new_order_observations"]==0
+
+def test_vendor_all_services_next_day_silent_baseline():
+    comparison=VendorOrderComparison(VENDOR,KEY);comparison.compare(all_service_window(),NOW)
+    at=NOW+timedelta(days=1)
+    raw=all_service_window(at,[]);raw["from_date"]="2026-12-24";raw["through_date"]="2026-12-25"
+    assert comparison.compare(raw,at)["baseline"] is True

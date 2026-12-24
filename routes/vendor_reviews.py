@@ -265,6 +265,39 @@ def validate_revision(raw):
     return raw
 
 
+def accept_snapshot(cur, body, now, source, cards, b, ss, rev, epoch):
+    observed,rows=parse_snapshot(body["snapshot"],now,source,cards)
+    if observed<ss["enabled_at"] or (ss["last_checked"] and observed<=ss["last_checked"]): raise Conflict
+    cur.execute("SELECT key FROM public.restaurants WHERE "+ACTIVE+" AND key=ANY(%s::text[]) FOR SHARE",
+                (list(set(x[2] for x in rows)),))
+    if {r["key"] for r in cur.fetchall()}!={x[2] for x in rows}: raise ValueError
+    cutoff=ss["enabled_at"].astimezone(MOSCOW).date()
+    baseline=ss["baseline_at"] is None
+    for h,day,k,rate,issue,order in rows:
+        status="baseline" if baseline else "pending" if day>=cutoff and eligible(b,rate) else "not_eligible"
+        cur.execute("""INSERT INTO wokker_vendor_reviews.seen(source,source_hash,revision,source_epoch,first_seen,
+        source_date,restaurant_key,rating,issue,state,visible_order_number)
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(source,source_hash) DO NOTHING""",
+        (source,h,rev,epoch,observed,day,k,rate,issue,status,order if status=="pending" else None))
+    eligible_hashes=[x[0] for x in rows if x[1]>=cutoff and eligible(b,x[3])]
+    cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL
+       WHERE source=%s AND revision=%s AND source_epoch=%s AND state='pending'
+        AND NOT(source_hash=ANY(%s::text[]))""",(source,rev,epoch,eligible_hashes))
+    for h,day,k,rate,issue,order in rows:
+        cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL
+           WHERE source=%s AND source_hash=%s AND revision=%s AND source_epoch=%s AND state='pending'
+           AND (source_date,restaurant_key,rating,issue) IS DISTINCT FROM (%s,%s,%s,%s)""",
+           (source,h,rev,epoch,day,k,rate,issue))
+        cur.execute("""UPDATE wokker_vendor_reviews.seen SET visible_order_number=NULL
+           WHERE source=%s AND source_hash=%s AND revision=%s AND source_epoch=%s AND state='pending'
+           AND visible_order_number IS DISTINCT FROM %s""",(source,h,rev,epoch,order))
+    cur.execute("""UPDATE wokker_vendor_reviews.seen SET visible_order_number=NULL
+        WHERE state='attempted' AND attempted_at<clock_timestamp()-INTERVAL '24 hours'""")
+    cur.execute("""UPDATE wokker_vendor_reviews.source_status SET baseline_at=COALESCE(baseline_at,clock_timestamp()),
+               last_checked=%s,last_count=%s WHERE source=%s AND epoch=%s""",(observed,len(rows),source,epoch))
+    return len(rows)
+
+
 def action(key, uid, op, body):
     # A claim is committed before the provider call. If interrupted after
     # claim, the row is deliberately not retryable (no idempotency at Telegram).
@@ -370,35 +403,7 @@ def action(key, uid, op, body):
         now=datetime.now(timezone.utc)
         cards=None if source=="vendor" else {c["card_id"]:c["restaurant_key"] for c in registry(cur,require_full=True)}
         if op=="snapshot":
-            observed,rows=parse_snapshot(body["snapshot"],now,source,cards)
-            if observed<ss["enabled_at"] or (ss["last_checked"] and observed<=ss["last_checked"]): raise Conflict
-            cur.execute("SELECT key FROM public.restaurants WHERE "+ACTIVE+" AND key=ANY(%s::text[]) FOR SHARE",
-                        (list(set(x[2] for x in rows)),))
-            if {r["key"] for r in cur.fetchall()}!={x[2] for x in rows}: raise ValueError
-            cutoff=ss["enabled_at"].astimezone(MOSCOW).date()
-            baseline=ss["baseline_at"] is None
-            for h,day,k,rate,issue,order in rows:
-                status="baseline" if baseline else "pending" if day>=cutoff and eligible(b,rate) else "not_eligible"
-                cur.execute("""INSERT INTO wokker_vendor_reviews.seen(source,source_hash,revision,source_epoch,first_seen,
-                source_date,restaurant_key,rating,issue,state,visible_order_number)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(source,source_hash) DO NOTHING""",
-                (source,h,rev,epoch,observed,day,k,rate,issue,status,order if status=="pending" else None))
-            eligible_hashes=[x[0] for x in rows if x[1]>=cutoff and eligible(b,x[3])]
-            cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL
-               WHERE source=%s AND revision=%s AND source_epoch=%s AND state='pending'
-                AND NOT(source_hash=ANY(%s::text[]))""",(source,rev,epoch,eligible_hashes))
-            for h,day,k,rate,issue,order in rows:
-                cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL
-                   WHERE source=%s AND source_hash=%s AND revision=%s AND source_epoch=%s AND state='pending'
-                   AND (source_date,restaurant_key,rating,issue) IS DISTINCT FROM (%s,%s,%s,%s)""",
-                   (source,h,rev,epoch,day,k,rate,issue))
-                cur.execute("""UPDATE wokker_vendor_reviews.seen SET visible_order_number=NULL
-                   WHERE source=%s AND source_hash=%s AND revision=%s AND source_epoch=%s AND state='pending'
-                   AND visible_order_number IS DISTINCT FROM %s""",(source,h,rev,epoch,order))
-            cur.execute("""UPDATE wokker_vendor_reviews.seen SET visible_order_number=NULL
-                WHERE state='attempted' AND attempted_at<clock_timestamp()-INTERVAL '24 hours'""")
-            cur.execute("""UPDATE wokker_vendor_reviews.source_status SET baseline_at=COALESCE(baseline_at,clock_timestamp()),
-                       last_checked=%s,last_count=%s WHERE source=%s AND epoch=%s""",(observed,len(rows),source,epoch))
+            accept_snapshot(cur,body,now,source,cards,b,ss,rev,epoch)
             return state(cur,uid)
         if op=="dispatch":
             if not ss["baseline_at"] or not ss["last_checked"] or ss["last_checked"]<now-timedelta(minutes=10):

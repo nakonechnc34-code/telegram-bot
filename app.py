@@ -84,6 +84,7 @@ from utils import iiko_rating_worker, iiko_sales, iiko_sales_check_history, iiko
 from routes import telegram_group_reminders as telegram_reminder_routes
 from routes import vendor_reviews as vendor_review_routes
 from routes import yandex_ratings as yandex_rating_routes
+from routes import yandex_collector as yandex_collector_routes
 from routes.control import (
     GUEST_WORKSPACE_PATH, portal_guest_document_allowed, routes as control_routes, schedule_worker,
 )
@@ -723,6 +724,7 @@ app.add_routes(sales_routes)
 app.add_routes(telegram_reminder_routes.routes)
 app.add_routes(vendor_review_routes.routes)
 app.add_routes(yandex_rating_routes.routes)
+app.add_routes(yandex_collector_routes.routes)
 app.add_routes(control_routes)
 app.add_routes(control_email_routes)
 app.add_routes(schedule_routes)

@@ -42,6 +42,7 @@ class DataTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             vendor_all_order_window(MAPPING,self.observation([self.row(1),self.row(1)]),NOW,KEY)
 
+@unittest.skipUnless(os.getenv('WOKKER_VENDOR_BROWSER_FIXTURE')=='1', 'dedicated browser fixture only')
 class BrowserTests(unittest.TestCase):
     def setUp(self):
         from playwright.sync_api import sync_playwright

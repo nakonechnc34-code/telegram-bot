@@ -4,6 +4,8 @@ on:
     paths:
       - 'utils/vendor_visible_robot.py'
       - 'utils/vendor_observation_outbox.py'
+      - 'utils/vendor_observation_client.py'
+      - 'tests/test_vendor_observation_client.py'
       - 'tests/test_vendor_observation_outbox.py'
       - 'scripts/vendor_visible_robot.py'
       - 'tests/test_vendor_visible_robot.py'
@@ -28,4 +30,4 @@ jobs:
         run: python -m unittest discover -s tests -p test_vendor_visible_robot.py -v
 
       - name: Durable observation outbox tests
-        run: python -m unittest discover -s tests -p test_vendor_observation_outbox.py -v
+        run: python -m unittest discover -s tests -p 'test_vendor_observation_*.py' -v

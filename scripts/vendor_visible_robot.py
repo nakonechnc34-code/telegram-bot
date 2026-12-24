@@ -1,9 +1,10 @@
 """Run read-only Vendor observation prototype in an ordinary isolated browser.
 
 The initial sign-in and filter selection are manual; no password or session
-export, no provider API, no headless/stealth override, no Telegram.
+export, no provider API, no headless/stealth override. Optional separate WOKKER transport is explicitly gated.
 """
 import argparse
+import getpass
 from datetime import datetime,timezone
 import json
 import os
@@ -14,6 +15,7 @@ import tempfile
 import time
 from utils.vendor_visible_robot import LocalRobot, RobotError, visible_read, POLL_SECONDS
 from utils.vendor_observation_outbox import ObservationOutbox
+from utils.vendor_observation_client import ObservationTransport,TransportError
 
 def clock():return datetime.now(timezone.utc)
 
@@ -44,7 +46,10 @@ def main(argv=None):
     cli.add_argument("--outbox-dir",type=Path,help="Prepare durable observations in a private local directory; no sending")
     cli.add_argument("--display-names",type=Path,help="JSON object of the exact restaurant keys to WOKKER display names")
     cli.add_argument("--binding-revision",help="Exact owner-bound destination revision from an authorized server adapter")
+    cli.add_argument("--server-submit",action="store_true",help="Submit validated observations to the explicitly configured WOKKER endpoint")
+    cli.add_argument("--server-dispatch",action="store_true",help="Request delivery only through the gated verified WOKKER Telegram binding")
     a=cli.parse_args(argv)
+    if a.server_dispatch and not a.server_submit:cli.error("--server-dispatch requires --server-submit")
     if bool(a.outbox_dir)!=bool(a.display_names) or bool(a.outbox_dir)!=bool(a.binding_revision):
         print("STOP: для очереди нужны все три настройки",file=sys.stderr);return 2
     if (not sys.stdin.isatty() or not sys.stdout.isatty() or not a.permit_rendered_read or not 1<=a.max_cycles<=12):
@@ -57,6 +62,7 @@ def main(argv=None):
         if input("Вы уполномочены компанией и подтвердили, что такой режим разрешён поставщиком? Введите ДА: ").strip()!="ДА":
             raise RobotError("permission_required")
         robot=LocalRobot(mapping,secrets.token_bytes(32))
+        transport=ObservationTransport(getpass.getpass("Отдельный токен WOKKER (не пароль Яндекса): ")) if a.server_submit else None
         if a.outbox_dir:
             key=local_outbox_key(a.outbox_dir)
             names=json.loads(a.display_names.read_text(encoding="utf-8-sig"))
@@ -81,6 +87,15 @@ def main(argv=None):
                     result=robot.accept(observation,clock())
                     if queue is not None:
                         result["durable_queue"]=queue.accept(observation,clock())
+                    if transport is not None:
+                        result["server"]=transport.post("snapshot",observation)
+                        if a.server_dispatch:
+                            outcomes={}
+                            for _ in range(10):
+                                state=transport.post("dispatch",{})["state"]
+                                outcomes[state]=outcomes.get(state,0)+1
+                                if state in ("empty","unconfirmed"):break
+                            result["dispatch"]=outcomes
                     print(json.dumps(result,ensure_ascii=False),flush=True)
                     if i+1<(a.max_cycles if a.watch else 1):
                         elapsed=time.monotonic()-begun
@@ -90,10 +105,10 @@ def main(argv=None):
         return 0
     except (KeyboardInterrupt,EOFError):
         print("STOP: остановлено оператором",file=sys.stderr);return 2
-    except RobotError as exc:
+    except (RobotError,TransportError) as exc:
         print("STOP: "+str(exc),file=sys.stderr);return 2
     except Exception:
-        print("STOP: не удалось подтвердить источник. Ничего не отправлено.",file=sys.stderr);return 2
+        print("STOP: не удалось завершить проверку. Статус отправки не подтверждён.",file=sys.stderr);return 2
     finally:
         if queue is not None:queue.close()
 if __name__=="__main__":raise SystemExit(main())

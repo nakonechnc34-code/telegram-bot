@@ -329,3 +329,33 @@ async def handle_ingest(request):
 async def script(_request):
     return web.FileResponse(Path(__file__).resolve().parents[1]/"frontend/admin-yandex-collector.js",
                             headers={"Cache-Control":"no-store"})
+
+# Independent order-observation credential and endpoint. No access to other
+# collector scopes, raw Telegram targets, or feedback-ID proof.
+@routes.post("/api/internal/vendor-order-observation/{op:snapshot|dispatch}")
+async def handle_vendor_observation(request):
+    from utils import vendor_observation_transport as obs
+    try:
+        cfg=obs.config()
+    except obs.Reject:
+        return reply({"error":"unavailable"},404)
+    if not transport_secure(request):return reply({"error":"forbidden"},403)
+    try:
+        if (request.headers.getall("Cookie",[]) or request.headers.getall("Origin",[])
+            or request.headers.getall("X-Token",[]) or request.query
+            or len(request.headers.getall("Authorization",[]))!=1):
+            raise obs.Reject
+        header=request.headers.get("Authorization","")
+        obs.authenticate(header,cfg)
+        operation=request.match_info["op"]
+        body=await input_json(request,MAX_BYTES if operation=="snapshot" else 128)
+        if operation=="snapshot":
+            return reply(await _run(obs.ingest,header,body))
+        exact(body)
+        return reply(await _run(obs.dispatch,header))
+    except (obs.Reject,PermissionError,v.Conflict,r.Conflict):
+        return reply({"error":"forbidden_or_not_ready"},403)
+    except (ValueError,TypeError,KeyError,AttributeError,RecursionError):
+        return reply({"error":"invalid_input"},400)
+    except DatabaseError:
+        return reply({"error":"unavailable"},503)

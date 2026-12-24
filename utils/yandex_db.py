@@ -130,6 +130,12 @@ _ATTEST="""WITH runtime AS (
  ('wokker_yandex_health','settings',true,true,true,false),
  ('wokker_yandex_health','status',true,true,true,false),
  ('wokker_yandex_health','attempt',true,true,true,false)
+ UNION ALL SELECT * FROM (VALUES
+ ('wokker_vendor_reviews','order_observation_feed',true,true,true,false),
+ ('wokker_vendor_reviews','order_observation_seen',true,true,true,false)
+ ) AS observation_tables(schema_name,table_name,can_read,can_insert,can_update,can_delete)
+ WHERE to_regclass('wokker_vendor_reviews.order_observation_feed') IS NOT NULL
+    OR to_regclass('wokker_vendor_reviews.order_observation_seen') IS NOT NULL
 ), allowed_functions AS (
  SELECT to_regprocedure('wokker_yandex_acl.'||s) AS oid FROM unnest(%s::text[]) s
 ), wanted_schemas(name,owner_name) AS (VALUES
@@ -204,7 +210,7 @@ SELECT r.rolname AS role,current_database() AS database,
    AND NOT EXISTS(SELECT 1 FROM pg_attribute a,LATERAL aclexplode(a.attacl) x WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped AND x.grantee=0)
    AND NOT EXISTS(SELECT 1 FROM pg_roles api WHERE api.rolname IN('anon','authenticated','service_role','authenticator')
      AND (has_table_privilege(api.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR
-          has_any_column_privilege(api.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))))=19
+          has_any_column_privilege(api.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))))=(SELECT count(*) FROM expected)
  AND EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
    WHERE n.nspname='wokker_yandex_collector' AND c.relname='audit_id_seq' AND c.relkind='S'
    AND c.relowner=n.nspowner AND has_sequence_privilege(r.oid,c.oid,'USAGE')

@@ -27,7 +27,7 @@ def test_bundle_exact_component_bytes_and_single_transaction():
     assert "PASSWORD NULL" in bundle and "PASSWORD '" not in bundle
 
 @pytest.mark.skipif(not DSN,reason="dedicated loopback PG17 only")
-def test_pg17_non_super_operator_atomic_install_and_role_drift():
+def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
     parsed=parse_dsn(DSN)
     assert parsed.get("host")=="127.0.0.1" and parsed.get("dbname")=="postgres" and parsed.get("user")=="scope_bootstrap"
     admin=psycopg2.connect(DSN)
@@ -134,6 +134,101 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift():
             finally:
                 runtime.close()
         attest()
+        # Independently install the order-observation transport on the existing
+        # exact scoped schema; its transaction cannot create partial tables.
+        migration=(ROOT/"docs/sql/wokker-vendor-observation-transport.sql").read_text()
+        with operator.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="division by zero"):
+                cur.execute(migration.rsplit("COMMIT;",1)[0]+"SELECT 1/0; COMMIT;")
+            cur.execute("ROLLBACK")
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('wokker_vendor_reviews.order_observation_feed'),to_regclass('wokker_vendor_reviews.order_observation_seen')")
+            assert cur.fetchone()==(None,None)
+        with operator.cursor() as cur:
+            cur.execute(migration)
+        attest()
+        from contextlib import contextmanager
+        from datetime import datetime,timedelta,timezone
+        from zoneinfo import ZoneInfo
+        import hashlib
+        from utils import vendor_observation_transport as obs
+        from routes import vendor_reviews as reviews
+        from uuid import uuid4
+        generation,binding,mapping_rev=map(str,(uuid4(),uuid4(),uuid4()))
+        token=secrets.token_urlsafe(32)
+        header="WokkerVendorObservation "+token
+        for key,value in {
+            "WOKKER_VENDOR_OBSERVATION_ENABLED":"1","WOKKER_VENDOR_OBSERVATION_SOURCE_ALLOWED":"1",
+            "WOKKER_VENDOR_OBSERVATION_SEND":"1","WOKKER_VENDOR_OBSERVATION_GENERATION":generation,
+            "WOKKER_VENDOR_OBSERVATION_BINDING":binding,"WOKKER_VENDOR_OBSERVATION_MAPPING":mapping_rev,
+            "WOKKER_VENDOR_OBSERVATION_TOKEN_SHA256":hashlib.sha256(token.encode()).hexdigest(),
+            "WOKKER_VENDOR_OBSERVATION_HMAC_KEY":secrets.token_hex(32),
+            "WOKKER_VENDOR_REVIEW_ADMIN":"1","WOKKER_VENDOR_REVIEW_OWNER_ID":"11",
+            "WOKKER_YANDEX_RATINGS_ADMIN":"1","WOKKER_YANDEX_RATINGS_OWNER_ID":"11",
+            "WOKKER_VENDOR_REVIEW_IDS_VERIFIED":"0"
+        }.items():monkeypatch.setenv(key,value)
+        @contextmanager
+        def isolated_connection():
+            runtime=connect_as(ROLES[0],runtime_secret)
+            try:
+                with runtime,runtime.cursor(cursor_factory=RealDictCursor) as cur:
+                    scope._attest(cur,SimpleNamespace(role=ROLES[0],dbname="postgres"))
+                    yield runtime
+            finally:runtime.close()
+        monkeypatch.setattr(obs,"get_conn",isolated_connection)
+        with isolated_connection() as conn,conn.cursor() as cur:
+            cur.execute("""INSERT INTO wokker_vendor_reviews.binding
+                (revision,owner_id,chat_id,topic_id,topic_link,interval_minutes,test_state,test_receipt,tested_at)
+                 VALUES(%s,11,-100123,8,'synthetic',15,'sent',1,NOW())""",(binding,))
+            cur.execute("""INSERT INTO wokker_yandex_ratings.settings(owner_id,revision,mapping) VALUES(11,%s,'{"a":{"vendor":"Point A address"}}')""",(mapping_rev,))
+        calls=[]
+        monkeypatch.setattr(reviews,"api",lambda:object())
+        monkeypatch.setattr(reviews,"verify_group",lambda client,chat:None)
+        def delivered(client,chat,topic,message):
+            assert (chat,topic)==(-100123,8)
+            calls.append(message)
+            return 987
+        monkeypatch.setattr(reviews,"send",delivered)
+        now=datetime(2026,12,24,10,tzinfo=timezone.utc)
+        day=now.astimezone(ZoneInfo("Europe/Moscow")).date()
+        def snapshot(at,ratings):
+            return {"source":"vendor","service":"vendor_all","filter":"all","interface":"authorized_visible_ui",
+                "window_mode":"rolling_day_ui","complete":True,"pagination_complete":True,"all_ratings":True,
+                "all_comments":True,"all_statuses":True,"from_date":(day-timedelta(days=1)).isoformat(),
+                "through_date":day.isoformat(),"observed_at":at.isoformat(),"visible_total":len(ratings),
+                "point_scope":{"a":"Point A address"},"rows":[{"restaurant_key":"a","source_key":"Point A address",
+                "visible_order_number":f"261224-{i:07d}","display_group_day":day.isoformat(),"rating":rate,
+                "kind":"restaurant_feedback"} for i,rate in ratings]}
+        first=snapshot(now,[(1,5)])
+        with pytest.raises(obs.Reject):obs.ingest("wrong",first,now)
+        assert obs.ingest(header,first,now)=={"baseline":True,"visible":1,"queued":0}
+        assert obs.dispatch(header,now)=={"state":"empty"}
+        later=now+timedelta(minutes=5)
+        second=snapshot(later,[(1,5),(2,2)])
+        assert obs.ingest(header,second,later)=={"baseline":False,"visible":2,"queued":1}
+        monkeypatch.setenv("WOKKER_VENDOR_OBSERVATION_SEND","0")
+        with pytest.raises(obs.Reject):obs.dispatch(header,later)
+        monkeypatch.setenv("WOKKER_VENDOR_OBSERVATION_SEND","1")
+        assert obs.dispatch(header,later)=={"state":"sent"}
+        assert obs.dispatch(header,later)=={"state":"empty"}
+        assert len(calls)==1 and "261224-0000002" in calls[0] and "оценка по заказу" in calls[0]
+        with pytest.raises(obs.Reject):obs.ingest(header,second,later)
+        later+=timedelta(minutes=5)
+        assert obs.ingest(header,snapshot(later,[(1,5),(2,2),(3,4)]),later)["queued"]==1
+        def uncertain(*args):raise TimeoutError
+        monkeypatch.setattr(reviews,"send",uncertain)
+        assert obs.dispatch(header,later)=={"state":"unconfirmed"}
+        assert obs.dispatch(header,later)=={"state":"empty"}
+        with isolated_connection() as conn,conn.cursor() as cur:
+            cur.execute("SELECT state,order_number FROM wokker_vendor_reviews.order_observation_seen ORDER BY state")
+            assert cur.fetchall()==[("baseline",None),("sent",None),("unconfirmed",None)]
+        # Revoking owner or changing pinned configuration must stop both endpoints.
+        monkeypatch.setenv("WOKKER_VENDOR_OBSERVATION_MAPPING",str(uuid4()))
+        with pytest.raises(obs.Reject):obs.dispatch(header,later)
+        monkeypatch.setenv("WOKKER_VENDOR_OBSERVATION_MAPPING",mapping_rev)
+        monkeypatch.setenv("WOKKER_VENDOR_OBSERVATION_SOURCE_ALLOWED","0")
+        with pytest.raises(obs.Reject):obs.ingest(header,snapshot(later,[(1,5)]),later)
         # Real restricted login has the dormant view ACL but cannot access schema.
         runtime=connect_as(ROLES[0],runtime_secret)
         try:

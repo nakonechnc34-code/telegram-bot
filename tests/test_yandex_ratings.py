@@ -83,26 +83,47 @@ def test_card_colors_complete_and_transport():
     with pytest.raises(Exception): g.send_photo(client,-1001234567890,8,image)
 
 
+def test_weekday_catchup_and_period():
+    now=datetime(2026,12,23,14,30,tzinfo=r.MOSCOW) # Wednesday
+    b={"daily_time":"12:00","weekdays":[0,2,4],"test_state":"sent",
+        "enabled_at":now-timedelta(days=1),"overview_periods":{"0":[3,1],"2":[2,1],"4":[2,1]}}
+    at=r.due(b,now)
+    assert at.hour==12 and at.weekday()==2
+    assert [x.isoformat() for x in r.period_for(b,at)]==["2026-12-21","2026-12-22"]
+    assert r.due(b,now+timedelta(days=1)) is None # not Thursday
+    assert r.due(dict(b,enabled_at=now),now) is None # no retroactive enable
+    assert r.due(b,now.replace(hour=1)) is None
+    assert r.parse_weekdays([4,0,2])==[0,2,4]
+    assert r.parse_periods({"0":[3,1],"2":[2,1],"4":[2,1]},[0,2,4])["0"]==[3,1]
+    for values in [[],[1,1],[7],[True]]:
+        with pytest.raises(ValueError):r.parse_weekdays(values)
+    for values in [{"0":[0,1]},{"0":[1,2]},{"0":[8,1]},{"0":[3,1],"2":[2,1]}]:
+        with pytest.raises(ValueError):r.parse_periods(values,[0])
+
+
 @pytest.mark.skipif(not DSN,reason="requires isolated PostgreSQL")
-def test_owner_daily_claim_snapshot_and_reconfigure(monkeypatch):
+def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_rating_test"
     try:
         with conn,conn.cursor() as c:
-            c.execute("""CREATE TABLE public.users(user_id bigint PRIMARY KEY,is_super_admin boolean,is_fired boolean,position text);
+            c.execute("""CREATE TABLE public.users(user_id bigint PRIMARY KEY,is_super_admin boolean,is_fired boolean,position text,full_name text);
             CREATE TABLE public.web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
             CREATE TABLE public.control_guest_identity_history(user_id bigint);
-            CREATE TABLE public.restaurants(key text PRIMARY KEY,name text,force_status text);
+            CREATE TABLE public.restaurants(key text PRIMARY KEY,name text,force_status text,territory_manager_id bigint);
             CREATE TABLE public.sales_telegram_schedules(chat_id bigint,topic_id integer);
             CREATE TABLE public.telegram_group_reminders(chat_id bigint,topic_id integer);
             CREATE SCHEMA wokker_vendor_reviews;
             CREATE TABLE wokker_vendor_reviews.binding(chat_id bigint,topic_id integer);
-            INSERT INTO public.users VALUES (11,true,false,'Админ'),(12,true,false,'Админ');
+            INSERT INTO public.users VALUES (11,true,false,'Админ','Владелец'),(12,true,false,'Админ','Другой'),
+                (21,false,false,'ТУ','Территория А'),(22,false,false,'ТУ','Территория Б');
             INSERT INTO public.web_sessions VALUES ('synthetic_owner',11,NOW()),('other_session',12,NOW());
-            INSERT INTO public.restaurants VALUES ('a','Альфа','open'),('b','Бета','open'),('closed','Закрыт','closed'),('office','Офис','open');
+            INSERT INTO public.restaurants VALUES ('a','Альфа','open',21),('b','Бета','open',22),('closed','Закрыт','closed',21),('office','Офис','open',22);
             INSERT INTO public.sales_telegram_schedules VALUES(-1001234567890,3);
             INSERT INTO wokker_vendor_reviews.binding VALUES(-1001234567890,6);""")
-            c.execute((Path(__file__).resolve().parents[1]/"docs/sql/wokker-yandex-ratings.sql").read_text())
+            sql=(Path(__file__).resolve().parents[1]/"docs/sql/wokker-yandex-ratings.sql").read_text()
+            c.execute(sql)
+            c.execute(sql) # repeat installation is non-destructive
         @contextmanager
         def pool():
             db=psycopg2.connect(DSN)
@@ -115,55 +136,114 @@ def test_owner_daily_claim_snapshot_and_reconfigure(monkeypatch):
         transport=Mock()
         monkeypatch.setattr(r,"api",lambda:transport)
         monkeypatch.setattr(r,"private_topic",Mock())
+        monkeypatch.setattr(r,"overview_available",lambda:True)
         test_sender=Mock(return_value=100)
         photo_sender=Mock(return_value=101)
         monkeypatch.setattr(r,"send",test_sender)
         monkeypatch.setattr(r,"send_photo",photo_sender)
+        seen_cards=[]
+        def checked_card(at,rows):
+            seen_cards.append([p["name"] for p in rows])
+            return g.card(at,rows)
+        monkeypatch.setattr(r,"card",checked_card)
+        overview_calls=[]
+        def overview(cur,active,now,start,end):
+            overview_calls.append(([p["key"] for p in active],start,end))
+            if not active:return None
+            return g.card(now.astimezone(r.MOSCOW),[{"name":"Обзор","vendor":45,"maps":None}])
+        monkeypatch.setattr(r,"overview_payload",overview)
         def act(op,payload): return r.action(KEY,OWNER,op,payload)
-        def save(link=LINK,prev=None,mapping=MAPPING):
-            return act("save",{"revision":prev,"topic_link":link,"daily_time":"00:00","mapping":mapping})
+        def save(topic=8,territory="21",days=None,include=True,ref=None):
+            selected=list(range(7)) if days is None else days
+            prev=ref or {"schedule_id":None,"revision":None}
+            return act("save_schedule",{**prev,"topic_link":f"https://t.me/c/1234567890/{topic}/100","territory_id":territory,
+                "daily_time":"00:00","weekdays":selected,"overview_periods":{str(d):[2 if d in (2,4) else 3,1] for d in selected},"include_overview":include})
+        def ref(b):return {"schedule_id":b["schedule_id"],"revision":b["revision"]}
+        def select(state,topic):
+            return next(s for s in state["schedules"] if s["topic_link"].endswith(f"/{topic}/100"))
+        def test_enable(b):
+            assert select(act("test",ref(b)),int(b["topic_link"].split("/")[-2]))["test_state"]=="sent"
+            assert select(act("enable",ref(b)),int(b["topic_link"].split("/")[-2]))["enabled"]
         with pytest.raises(PermissionError):r.action("other_session",OWNER,"read",{})
         for topic in (3,6):
-            with pytest.raises(r.Conflict):save(f"https://t.me/c/1234567890/{topic}/100")
-        initial=save()["binding"]
-        rev={"revision":initial["revision"]}
-        assert not initial["enabled"]
-        with pytest.raises(r.Conflict):act("enable",rev)
-        assert act("test",rev)["binding"]["test_state"]=="sent"
-        assert test_sender.call_count==1 and photo_sender.call_count==0
-        with pytest.raises(r.Conflict):act("test",rev)
-        assert act("enable",rev)["binding"]["enabled"]
-        first=snapshot("vendor")
-        assert act("snapshot",dict(rev,snapshot=first))["sources"]["vendor"]["fresh"]
-        with pytest.raises(r.Conflict):act("snapshot",dict(rev,snapshot=first))
-        data=act("snapshot",dict(rev,snapshot=snapshot("maps")))
-        assert data["sources"]["maps"]["fresh"] and len(data["points"])==2 and "—" in data["preview"]
-        assert act("preview",{}).startswith(b"\x89PNG")
-        test_sender.assert_called_once()
-        photo_sender.assert_not_called()
-        # Separate isolated DB setup: schedule became eligible yesterday;
-        # use current real UTC date because the worker rechecks real clock.
+            with pytest.raises(r.Conflict):save(topic)
+        state=act("save_mapping",{"mapping_revision":None,"mapping":MAPPING})
+        mapping_rev=state["mapping_revision"]
+        assert {t["id"] for t in state["territories"]}=={"21","22"} and len(state["points"])==2
+        first=select(save(),8)
+        second=select(save(topic=9,territory="22",include=False),9)
+        assert not first["enabled"] and first["scope_count"]==1 and second["scope_count"]==1
+        with pytest.raises(r.Conflict):save(topic=8,territory="22")
+        with pytest.raises(r.Conflict):save(topic=11,territory="999")
+        with pytest.raises(r.Conflict):act("enable",ref(first))
+        test_enable(first)
+        test_enable(second)
+        with pytest.raises(r.Conflict):act("test",ref(first))
+        data=snapshot("vendor")
+        assert act("snapshot",{"mapping_revision":mapping_rev,"snapshot":data})["sources"]["vendor"]["fresh"]
+        with pytest.raises(r.Conflict):act("snapshot",{"mapping_revision":mapping_rev,"snapshot":data})
+        other=snapshot("maps")
+        other["rows"][1]["rating"]="4,8"
+        assert act("snapshot",{"mapping_revision":mapping_rev,"snapshot":other})["sources"]["maps"]["fresh"]
+        assert act("preview",{"schedule_id":first["schedule_id"],"kind":"ratings"}).startswith(b"\x89PNG")
+        assert seen_cards[-1]==["Альфа"]
+        assert photo_sender.call_count==0
+        # Simulate previously enabled schedules recovered after a restart on the current Moscow day.
         with conn,conn.cursor() as c:
-            c.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NOW()-INTERVAL '1 day'")
-        r.tick(datetime.now(timezone.utc))
-        assert photo_sender.call_count==1
-        r.tick(datetime.now(timezone.utc))
-        assert photo_sender.call_count==1
-        assert act("read",{})["last_dispatch"]["state"]=="sent"
-        assert not act("disable",rev)["binding"]["enabled"]
-        new=save(prev=rev["revision"])["binding"]
-        newrev={"revision":new["revision"]}
-        assert act("test",newrev)["binding"]["test_state"]=="sent"
-        act("enable",newrev)
-        act("snapshot",dict(newrev,snapshot=snapshot("vendor")))
-        act("snapshot",dict(newrev,snapshot=snapshot("maps")))
+            c.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NOW()-INTERVAL '2 days'")
+        seen_cards.clear()
+        r.tick(datetime.now(timezone.utc),{})
+        assert photo_sender.call_count==3 # ratings A, overview A, ratings B
+        assert seen_cards and all(x in (["Альфа"],["Бета"]) for x in seen_cards)
+        assert overview_calls and all(x[0]==["a"] for x in overview_calls)
+        last=select(act("read",{}),8)["last_dispatch"]
+        assert last["ratings"]["state"]=="sent" and last["overview"]["state"]=="sent"
+        r.tick(datetime.now(timezone.utc),{}) # new process retry state
+        assert photo_sender.call_count==3
         with conn,conn.cursor() as c:
-            c.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NOW()-INTERVAL '1 day'")
-        r.tick(datetime.now(timezone.utc))
-        assert photo_sender.call_count==1 # global day claim survives new revision
+            c.execute("SELECT kind,report_date,period_from,period_through FROM wokker_yandex_ratings.dispatch WHERE schedule_id=%s ORDER BY kind",(first["schedule_id"],))
+            claims=c.fetchall()
+        assert len(claims)==2 and claims[0][0]=="overview" and claims[0][2]<claims[0][1] and claims[0][3]<claims[0][1]
+        assert claims[1][0]=="ratings" and claims[1][2:] == (None,None)
+        assert not select(act("disable",ref(first)),8)["enabled"]
+        revised=select(save(ref=ref(first)),8)
+        assert revised["schedule_id"]==first["schedule_id"] and revised["test_state"]=="sent" and not revised["enabled"]
+        act("enable",ref(revised))
+        with conn,conn.cursor() as c:c.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NOW()-INTERVAL '2 days' WHERE schedule_id=%s",(first["schedule_id"],))
+        r.tick(datetime.now(timezone.utc),{})
+        assert photo_sender.call_count==3 # same schedule/time/day/kind survives revision
+        # A separate schedule has no ready source after stale snapshots, then recovers once.
+        third=select(save(topic=10,territory="22",include=False),10)
+        test_enable(third)
         with conn,conn.cursor() as c:
-            c.execute("UPDATE public.users SET is_super_admin=false WHERE user_id=11")
+            c.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NOW()-INTERVAL '2 days' WHERE schedule_id=%s",(third["schedule_id"],))
+            c.execute("""UPDATE wokker_yandex_ratings.snapshot SET observed_at=NOW()-INTERVAL '3 hours',
+                report_date=((NOW()-INTERVAL '3 hours') AT TIME ZONE 'Europe/Moscow')::date""")
+        r.tick(datetime.now(timezone.utc),{})
+        assert photo_sender.call_count==3
+        act("snapshot",{"mapping_revision":mapping_rev,"snapshot":snapshot("vendor")})
+        act("snapshot",{"mapping_revision":mapping_rev,"snapshot":other|{"observed_at":datetime.now(timezone.utc).isoformat()}})
+        photo_sender.side_effect=TimeoutError()
+        r.tick(datetime.now(timezone.utc),{})
+        assert photo_sender.call_count==4
+        r.tick(datetime.now(timezone.utc),{})
+        assert photo_sender.call_count==4
+        assert select(act("read",{}),10)["last_dispatch"]["ratings"]["state"]=="unconfirmed"
+        # Weekday omitted: no send; snapshot period follows immutable chosen slot.
+        today=datetime.now(r.MOSCOW).weekday()
+        fourth=select(save(topic=11,territory="21",days=[(today-1)%7],include=False),11)
+        test_enable(fourth)
+        with conn,conn.cursor() as c:c.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NOW()-INTERVAL '2 days' WHERE schedule_id=%s",(fourth["schedule_id"],))
+        r.tick(datetime.now(timezone.utc),{})
+        assert photo_sender.call_count==4
+        assert select(act("read",{}),11)["missed_previous_day"]["ratings"]
+        # Changing mapping pauses all schedules; stale revision cannot ingest.
+        new=act("save_mapping",{"mapping_revision":mapping_rev,"mapping":MAPPING})
+        assert not any(b["enabled"] for b in new["schedules"])
+        with pytest.raises(r.Conflict):act("snapshot",{"mapping_revision":mapping_rev,"snapshot":snapshot("vendor")})
+        with conn,conn.cursor() as c:c.execute("UPDATE public.users SET is_super_admin=false WHERE user_id=11")
         with pytest.raises(PermissionError):act("read",{})
+        with pytest.raises(PermissionError):r.tick(datetime.now(timezone.utc),{})
     finally:
         conn.close()
 

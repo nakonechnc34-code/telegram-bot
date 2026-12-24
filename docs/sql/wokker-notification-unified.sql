@@ -219,6 +219,7 @@ CREATE FUNCTION wokker_work.v7_allowed(ch text, installed integer, point_cap boo
 RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
     SELECT coalesce(point_cap IS TRUE AND current_setting('wokker_work.v7_points',true)='on'
       AND EXISTS (SELECT FROM wokker_work.installation i WHERE i.singleton AND i.v7_points
+          AND current_setting('wokker_work.v7_version',true)=i.v7_android_version::text
           AND (ch='ios' OR (ch='android' AND installed=i.v7_android_version))),false)
 $$;
 CREATE FUNCTION wokker_work.v7_assignments(items jsonb, u public.users, point text)

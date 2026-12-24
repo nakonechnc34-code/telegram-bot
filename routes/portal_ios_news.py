@@ -13,7 +13,7 @@ from psycopg2.extras import RealDictCursor
 from config import SESSION_TTL_DAYS
 from db import _run, get_conn
 from utils.wokker_notification_contract import (AUDIENCE, STAFF_TRANSACTION, staff_audience,
-    V7_POINT_CAPABILITY, V7_POINT_TRANSACTION, v7_point_enabled)
+    V7_POINT_CAPABILITY, v7_point_transaction, v7_point_enabled)
 from utils.portal_staff_orders_policy import role_for
 from utils.portal_policy import ENTRY_ACTION, Scope, action_scope
 from routes.portal_session import (
@@ -276,7 +276,7 @@ def _open_work(session_key, handle, capability=None):
         if cancellations:
             cur.execute("SET LOCAL wokker_work.allow_cancellation = 'on'")
         if staff and capability == V7_POINT_CAPABILITY and v7_point_enabled(os.environ):
-            cur.execute(V7_POINT_TRANSACTION)
+            cur.execute(v7_point_transaction(os.environ))
             cur.execute("""SELECT t.restaurant_key AS destination,t.work_date,t.revision,t.cancelled_from,
                                   u.user_id,u.login,u.position,u.restaurant_key,u.is_super_admin,
                                   u.office_employee,u.is_fired

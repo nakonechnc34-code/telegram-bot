@@ -20,7 +20,7 @@ from utils.schedule_access import publication_start
 from utils.wokker_notification_news_runtime import _POSITION_LOCK, position_policy_enabled
 from utils.wokker_notification_contract import (
     DESTINATION, Event, Kind, LiveAccess, claim_recipient, eligible, event_enabled, restaurant_ref,
-    STAFF_TRANSACTION, V7_POINT_TRANSACTION, V7_POINT_CAPABILITY, v7_point_enabled,
+    STAFF_TRANSACTION, v7_point_transaction, V7_POINT_CAPABILITY, v7_point_enabled,
     android_mode_valid, android_pilot_uid, cancellations_enabled, staff_audience,
 )
 
@@ -178,7 +178,7 @@ def read_staff_delivery(session_key, uid, notice_id=None, capability=None):
         if staff:
             cur.execute(STAFF_TRANSACTION)
             if v7_point_enabled(os.environ):
-                cur.execute(V7_POINT_TRANSACTION)
+                cur.execute(v7_point_transaction(os.environ))
         if cancellations:
             cur.execute("SET LOCAL wokker_work.allow_cancellation = 'on'")
         if scoped_news or unified:

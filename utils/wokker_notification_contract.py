@@ -27,8 +27,18 @@ V7_POINT_TRANSACTION = "SET LOCAL wokker_work.v7_points = 'on'"
 
 
 def v7_point_enabled(env):
-    return staff_audience(env) and env.get("WOKKER_NOTIFICATION_V7_POINT_PROJECTION") == "1" \
-        and env.get("WOKKER_SCHEDULE_CROSS_ASSIGNMENTS_ENABLED") == "1"
+    raw = env.get("WOKKER_NOTIFICATION_V7_ANDROID_VERSION", "")
+    return (staff_audience(env) and env.get("WOKKER_NOTIFICATION_V7_POINT_PROJECTION") == "1"
+            and env.get("WOKKER_SCHEDULE_CROSS_ASSIGNMENTS_ENABLED") == "1"
+            and isinstance(raw, str) and bool(re.fullmatch(r"[1-9][0-9]{0,9}",raw))
+            and 18 < int(raw) <= 2100000000)
+
+
+def v7_point_transaction(env):
+    if not v7_point_enabled(env):
+        raise ValueError("V7 point mode unavailable")
+    # Integer input is pinned and validated above; no user-controlled SQL.
+    return V7_POINT_TRANSACTION + "; SET LOCAL wokker_work.v7_version = '" + env["WOKKER_NOTIFICATION_V7_ANDROID_VERSION"] + "'"
 
 
 def v7_android_registration(env, version, capability):
@@ -180,7 +190,7 @@ async def enqueue_async_if_enabled(conn, event):
     if staff_audience(os.environ) and event.kind in (Kind.SCHEDULE_PUBLISHED, Kind.NEWS_PUBLISHED):
         await conn.execute(STAFF_TRANSACTION)
     if event.kind == Kind.SCHEDULE_PUBLISHED and v7_point_enabled(os.environ):
-        await conn.execute(V7_POINT_TRANSACTION)
+        await conn.execute(v7_point_transaction(os.environ))
     if event.kind == Kind.SCHEDULE_PUBLISHED and cancellations_enabled(os.environ):
         await conn.execute("SET LOCAL wokker_work.capture_cancellation = 'on'")
     return await conn.fetchval(
@@ -196,7 +206,7 @@ def enqueue(cur, event: Event):
     if staff_audience(os.environ) and event.kind in (Kind.SCHEDULE_PUBLISHED, Kind.NEWS_PUBLISHED):
         cur.execute(STAFF_TRANSACTION)
     if event.kind == Kind.SCHEDULE_PUBLISHED and v7_point_enabled(os.environ):
-        cur.execute(V7_POINT_TRANSACTION)
+        cur.execute(v7_point_transaction(os.environ))
     if event.kind == Kind.SCHEDULE_PUBLISHED and cancellations_enabled(os.environ):
         cur.execute("SET LOCAL wokker_work.capture_cancellation = 'on'")
     cur.execute(

@@ -1335,6 +1335,10 @@ def test_v7_point_capture_delivery_open_and_legacy_isolation(db,monkeypatch):
     result=native.read_staff_delivery("android-1",1,event,V7_NOTICE_CAPABILITY)
     assert result["point_shifts"]==[{"restaurant":"Point B","position":"Горячий цех","start":750,"end":840}]
     assert ios._open_work("apple",handle,V7_NOTICE_CAPABILITY)["restaurant"]=="Point B"
+    monkeypatch.setenv("WOKKER_NOTIFICATION_V7_ANDROID_VERSION","20")
+    assert not native.read_staff_delivery("android-1",1,event,V7_NOTICE_CAPABILITY)
+    assert not ios._open_work("apple",handle,V7_NOTICE_CAPABILITY)
+    monkeypatch.setenv("WOKKER_NOTIFICATION_V7_ANDROID_VERSION","19")
     cancelled=publish("b",4,[legacy_visit])
     assert staff_run(db)==([1],["apple"])
     assert staff_run(db)==([],[])

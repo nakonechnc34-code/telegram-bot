@@ -1,4 +1,4 @@
-"""Opt-in desktop-superadmin editor; deliberately not wired to dispatch."""
+"""Desktop-superadmin vetoes shared by enabled notification channels."""
 import json
 import os
 
@@ -9,10 +9,11 @@ from db import _run, get_conn
 from routes.portal_session import is_mobile_portal_session
 from utils.auth_helpers import denied, get_admin_user, portal_admin_request
 from utils.wokker_notification_position_policy import (
-    NEWS, denial_payload, matrix_document, validate_denials,
+    NEWS, SCHEDULE, denial_payload, matrix_document, validate_denials,
 )
 
 from utils.wokker_notification_news_runtime import _POSITION_LOCK, position_policy_enabled
+from utils.wokker_notification_contract import staff_audience
 
 routes = web.RouteTableDef()
 FLAG = "WOKKER_NOTIFICATION_POSITION_MATRIX_ADMIN"
@@ -46,8 +47,17 @@ def edit_matrix(actor_id, proposed=None, revision=None):
         cur.execute("""SELECT position_key,kind FROM wokker_push_policy.position_denials
                        ORDER BY position_key,kind""")
         current = tuple(cur.fetchall())
+        unified = os.getenv("WOKKER_NOTIFICATION_UNIFIED") == "1"
+        windows = {}
+        if unified:
+            cur.execute("SELECT FROM public.control_guest_identity_history WHERE user_id=%s", (actor_id,))
+            if cur.fetchone() is not None:
+                raise PermissionError()
+            cur.execute("SELECT kind,channel FROM wokker_work.windows() ORDER BY channel")
+            for kind, channel in cur.fetchall():
+                windows.setdefault(kind, []).append(channel)
         news_active = False
-        if position_policy_enabled():
+        if position_policy_enabled() or unified:
             cur.execute("""SELECT EXISTS (SELECT FROM wokker_push_policy.news_rollout
                           WHERE singleton AND activated_at<=clock_timestamp())""")
             news_active = cur.fetchone()[0] is True
@@ -67,13 +77,24 @@ def edit_matrix(actor_id, proposed=None, revision=None):
             version += 1
             cur.execute("""UPDATE wokker_push_policy.position_matrix SET revision=%s
                            WHERE singleton IS TRUE""", (version,))
-            details = json.dumps({"draft": not news_active, "revision": version, "before": denial_payload(current),
+            details = json.dumps({"draft": not (news_active or unified), "revision": version, "before": denial_payload(current),
                                   "after": denial_payload(proposed)}, ensure_ascii=False, separators=(",",":"))
             cur.execute("""INSERT INTO public.admin_audit(admin_id,action,target_type,target_id,details)
                            VALUES (%s,'notification_position_matrix','notification_policy','positions',%s)""",
                         (actor_id, details))
             current = proposed
-        return matrix_document(version, current, news_policy_active=news_active)
+        doc = matrix_document(version, current, news_policy_active=news_active)
+        if unified:
+            doc.update(unified=True, draft=False)
+            for item in doc["kinds"]:
+                if item["key"] in (NEWS, SCHEDULE):
+                    channels = ["Android" if c == "android" else "iPhone" for c in windows.get(item["key"], [])]
+                    if staff_audience(os.environ):
+                        item["status"] = ("Окно для сотрудников · " + ", ".join(channels)
+                                          if channels else "Окно для сотрудников закрыто")
+                    else:
+                        item["status"] = "Окно пилота · " + ", ".join(channels) if channels else "Пилот закрыт"
+        return doc
 
 
 def result(body, status=200):

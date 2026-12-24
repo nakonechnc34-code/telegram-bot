@@ -7,6 +7,49 @@ import os
 import re
 
 
+ANDROID_PILOT_UID = "WOKKER_ANDROID_NOTIFICATION_PILOT_USER_ID"
+
+
+AUDIENCE = "WOKKER_NOTIFICATION_AUDIENCE"
+IOS_PILOT = "WOKKER_IOS_NEWS_PILOT_LOGIN"
+STAFF_TRANSACTION = "SET LOCAL wokker_work.staff = 'on'"
+
+
+def staff_audience(env):
+    """Explicit release mode. A missing pilot selector never enables a wider audience."""
+    return (env.get(AUDIENCE) == "staff" and env.get("WOKKER_NOTIFICATION_UNIFIED") == "1"
+            and not any(k in env for k in (ANDROID_PILOT_UID, IOS_PILOT, "WOKKER_WORK_PUSH_LOGINS"))
+            and env.get("WOKKER_WORK_PUSH_ENABLED") != "1")
+
+
+def valid_target(unified, pilot_uid, staff):
+    if staff is True:
+        return unified is True and pilot_uid is None
+    if staff is not False:
+        return False
+    if unified:
+        return type(pilot_uid) is int and 0 < pilot_uid < 2**63
+    return pilot_uid is None
+
+
+def android_pilot_uid(env):
+    """One exact database ID. No whitespace, lists, signs, Unicode digits or fallback."""
+    raw = env.get(ANDROID_PILOT_UID)
+    if not isinstance(raw, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", raw):
+        return None
+    uid = int(raw)
+    return uid if uid <= 2**63 - 1 else None
+
+
+def android_mode_valid(env):
+    if AUDIENCE in env:
+        return staff_audience(env)
+    if env.get("WOKKER_NOTIFICATION_UNIFIED") == "1":
+        return android_pilot_uid(env) is not None
+    # A configured pilot must never fall back to the legacy broad sender.
+    return env.get("WOKKER_NOTIFICATION_UNIFIED") in (None, "0") and ANDROID_PILOT_UID not in env
+
+
 class Kind(str, Enum):
     ANDROID_RELEASE = "android.release"
     SCHEDULE_PUBLISHED = "schedule.published"
@@ -89,6 +132,13 @@ _EVENT_FLAGS = {
 SCHEDULE_ENQUEUE_FLAG = "WOKKER_NOTIFICATION_SCHEDULE_ENQUEUE"
 
 
+def cancellations_enabled(env):
+    return (env.get("WOKKER_NOTIFICATION_UNIFIED") == "1"
+            and env.get(SCHEDULE_ENQUEUE_FLAG) == "1"
+            and env.get("WOKKER_NOTIFICATION_OUTBOX_SCHEDULE") != "1"
+            and env.get("WOKKER_NOTIFICATION_SCHEDULE_CANCELLATIONS") == "1")
+
+
 def event_enabled(kind):
     if kind == Kind.SCHEDULE_PUBLISHED and os.getenv(SCHEDULE_ENQUEUE_FLAG) == "1":
         return True
@@ -111,6 +161,10 @@ def enqueue_if_enabled(cur, event):
 async def enqueue_async_if_enabled(conn, event):
     if not event_enabled(event.kind):
         return None
+    if staff_audience(os.environ) and event.kind in (Kind.SCHEDULE_PUBLISHED, Kind.NEWS_PUBLISHED):
+        await conn.execute(STAFF_TRANSACTION)
+    if event.kind == Kind.SCHEDULE_PUBLISHED and cancellations_enabled(os.environ):
+        await conn.execute("SET LOCAL wokker_work.capture_cancellation = 'on'")
     return await conn.fetchval(
         """INSERT INTO wokker_notification_outbox (kind, occurrence, restaurant_key)
            VALUES ($1, $2, $3)
@@ -121,6 +175,10 @@ async def enqueue_async_if_enabled(conn, event):
 
 def enqueue(cur, event: Event):
     """Call in the already-open transaction that commits the domain event."""
+    if staff_audience(os.environ) and event.kind in (Kind.SCHEDULE_PUBLISHED, Kind.NEWS_PUBLISHED):
+        cur.execute(STAFF_TRANSACTION)
+    if event.kind == Kind.SCHEDULE_PUBLISHED and cancellations_enabled(os.environ):
+        cur.execute("SET LOCAL wokker_work.capture_cancellation = 'on'")
     cur.execute(
         """INSERT INTO wokker_notification_outbox (kind, occurrence, restaurant_key)
            VALUES (%s, %s, %s)

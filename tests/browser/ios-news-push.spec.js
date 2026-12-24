@@ -63,3 +63,72 @@ for (const [mode, enabled, installed, status] of [
     expect(requests[1]).toEqual({action:'unsubscribe'});
   });
 }
+
+const ref='00000000-0000-4000-8000-000000000033';
+for (const mode of ['current','next','revoked','no-grant','news','consent','cancelled','restored']) {
+  test('iPhone work notification '+mode,async ({page})=>{
+    const requests=[], root=path.resolve(__dirname,'../../frontend');
+    const key=Buffer.concat([Buffer.from([4]),Buffer.alloc(64)]).toString('base64url');
+    await page.addInitScript(()=>{
+      Object.defineProperty(navigator,'standalone',{value:true});
+      Object.defineProperty(window,'PushManager',{value:class {}});
+      Object.defineProperty(window,'Notification',{value:{permission:'granted'}});
+      const pushManager={subscribe:async()=>({toJSON:()=>({endpoint:'https://mock.push.apple.com/test',
+        keys:{auth:'mock-auth',p256dh:'mock-key'}})})};
+      Object.defineProperty(navigator,'serviceWorker',{value:{ready:Promise.resolve({
+        scope:new URL('/',location.href).href,pushManager}),register:async()=>({})}});
+    });
+    await page.route('**/*',async r=>{
+      const url=new URL(r.request().url()), pathname=url.pathname;
+      if(url.origin!==base) return r.abort();
+      if(pathname==='/mobile')return r.fulfill({path:path.join(root,'portal-mobile.html')});
+      if(pathname==='/mobile/news')return r.fulfill({body:'Новости',contentType:'text/html; charset=utf-8'});
+      if(['/portal-mobile.js','/portal-mobile.css'].includes(pathname))
+        return r.fulfill({path:path.join(root,pathname.slice(1))});
+      if(!pathname.startsWith('/api/'))return r.fulfill({status:404});
+      requests.push([pathname,r.request().postDataJSON()]);
+      if(pathname.endsWith('/workspace'))return r.fulfill({json:{workdesk_role:'employee',connected_modules:{
+        staff:'/employer',ios_news_push:{public_key:key,schedule:true},
+        personal_week:mode==='no-grant'?null:'/api/portal/mobile/personal-week'}}});
+      if(pathname.endsWith('/ios-work/open'))return r.fulfill({status:mode==='revoked'?403:200,
+        json:{target:mode==='news'?'news':'personal_schedule',week:mode==='next'?'next':'current',
+          cancelled_day:['cancelled','restored'].includes(mode)?'2026-12-23':undefined}});
+      if(pathname.includes('/personal-week/'))return r.fulfill({json:{restaurant:'Тест',today:'2026-12-21',
+        days:Array.from({length:7},(_,i)=>({date:'2026-12-'+(21+i),
+          shifts:mode==='cancelled' && i===2?[]:[[600,840]]}))}});
+      if(pathname.endsWith('/subscription'))return r.fulfill({status:204});
+      return r.fulfill({json:{}});
+    });
+    await page.goto(base+'/mobile'+(mode==='consent'?'':'#work-'+ref));
+    if(mode==='consent'){
+      const enable=page.getByRole('button',{name:'Включить уведомления о моих сменах'});
+      await expect(enable).toBeVisible();
+      expect(requests.filter(([url])=>url.endsWith('subscription'))).toHaveLength(0);
+      await enable.click();
+      await expect(page.getByText('Подписка на свои смены сохранена.')).toBeVisible();
+      await page.getByRole('button',{name:'Выключить уведомления о моих сменах'}).click();
+      await expect(page.getByText('Подписка на свои смены удалена.')).toBeVisible();
+      const changes=requests.filter(([url])=>url.endsWith('subscription'));
+      expect(changes.map(([url])=>url)).toEqual(Array(2).fill('/api/portal/mobile/ios-schedule/subscription'));
+      expect(changes[0][1].consent).toBe(true);
+      expect(changes[1][1]).toEqual({action:'unsubscribe'});
+      return;
+    }
+    if(mode==='news')await expect(page).toHaveURL(base+'/mobile/news');
+    else if(['current','next','cancelled','restored'].includes(mode)){
+      const dialog=page.getByRole('dialog',{name:'Моё расписание'});
+      await expect(dialog).toContainText('10:00–14:00');
+      expect(requests[2][0]).toBe('/api/portal/mobile/personal-week/'+(mode==='next'?'next':'current'));
+      if(mode==='cancelled'){
+        await expect(dialog.getByText('Смена отменена')).toHaveCount(1);
+        await expect(dialog.locator('li').nth(2)).toContainText('Смена отменена');
+      }else await expect(dialog).not.toContainText('Смена отменена');
+    }else{
+      await expect(page.locator('#workspace')).toBeVisible();
+      expect(requests.some(([url])=>url.includes('personal-week'))).toBe(false);
+    }
+    expect(requests[0][0]).toBe('/api/portal/mobile/workspace');
+    expect(requests[1]).toEqual(['/api/portal/mobile/ios-work/open',{handle:ref}]);
+    expect(page.url()).not.toContain(ref);
+  });
+}

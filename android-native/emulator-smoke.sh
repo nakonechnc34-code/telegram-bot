@@ -49,6 +49,16 @@ fixture_pid=$!
 # Rebuild a disposable isolated copy with loopback transport. It is not a distributable artifact.
 mkdir "$w/fixture-app"
 client_dir="${NATIVE_CI_ROSTER_CLIENT:-$source_dir}"
+notice_version="${NATIVE_CI_NOTIFICATION_VERSION:-}"
+if [[ -n "$notice_version" ]]; then
+  test "${NATIVE_CI_POSTGRES:-0}" != 1
+  test "${NATIVE_CI_DIRECT_UPDATE:-0}" != 1
+  case "$notice_version" in
+    16) client_dir="${NATIVE_CI_NOTIFICATION_V16_SOURCE:?}"; notice_name=1.0.5 ;;
+    18) notice_name=1.0.7 ;;
+    *) exit 1 ;;
+  esac
+fi
 cp -a "$client_dir"/{AndroidManifest.xml,build.sh,res,src} "$w/fixture-app/"
 # Only the disposable mock fixture may inspect its encrypted app-private file.
 if [[ "${NATIVE_CI_POSTGRES:-0}" != 1 ]]; then
@@ -80,6 +90,9 @@ XML
   sed -i 's/android:allowBackup="false"/android:allowBackup="false" android:networkSecurityConfig="@xml\/test_update_trust"/' "$w/fixture-app/AndroidManifest.xml"
   sed -i 's@^  \[\[ "\$origin" == .*@  [[ "$origin" == https://localhost:39148 ]] || {@' "$w/fixture-app/build.sh"
   sed -i 's@^            return "https://wokkeruser.ru".equals(s).*@            return "https://localhost:39148".equals(s) ? s : "";@' "$w/fixture-app/src/ru/wokker/nativepilot/DirectUpdate.java"
+  export WOKKER_ANDROID_PILOT_UPDATE_ORIGIN=https://localhost:39148
+fi
+if [[ "${NATIVE_CI_DIRECT_UPDATE:-0}" == 1 || -n "$notice_version" ]]; then
   # Do not expose a synthetic receiver outside the disposable signed loopback fixture.
   mock_dir="$w/fixture-app/src/ru/wokker/nativepilot"
   cp "$source_dir/tests/SyntheticPush.java.fixture" "$mock_dir/SyntheticPush.java"
@@ -89,9 +102,10 @@ XML
     -e '/<activity /i <activity android:name=".WorkNotificationActivity" android:exported="false" android:noHistory="true" android:theme="@android:style/Theme.NoDisplay"/>' \
     -e '/<activity /i <activity android:name=".ReleaseNotificationActivity" android:exported="false" android:noHistory="true" android:theme="@android:style/Theme.NoDisplay"/>' \
     "$w/fixture-app/AndroidManifest.xml"
-  export WOKKER_ANDROID_PILOT_UPDATE_ORIGIN=https://localhost:39148
 fi
-if [[ -n "${NATIVE_CI_ROSTER_CLIENT:-}" ]]; then
+if [[ -n "$notice_version" ]]; then
+  WOKKER_ANDROID_VERSION_CODE="$notice_version" WOKKER_ANDROID_VERSION_NAME="$notice_name" bash "$w/fixture-app/build.sh"
+elif [[ -n "${NATIVE_CI_ROSTER_CLIENT:-}" ]]; then
   test "${NATIVE_CI_POSTGRES:-0}" == 1
   WOKKER_ANDROID_VERSION_CODE=16 WOKKER_ANDROID_VERSION_NAME=1.0.5 bash "$w/fixture-app/build.sh"
 else
@@ -130,6 +144,16 @@ fi
 "$adb" shell settings get system font_scale
 "$adb" shell input keyevent 82
 "$adb" install -r "$w/signed-fixture.apk"
+if [[ -n "$notice_version" ]]; then
+  installed="$("$adb" shell dumpsys package ru.wokker.nativepilot)"
+  grep -Fq "versionName=$notice_name" <<< "$installed"
+  "$adb" shell wm size 390x844
+  "$adb" shell settings put system font_scale 1.0
+  "$adb" shell pm grant ru.wokker.nativepilot android.permission.POST_NOTIFICATIONS
+  "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
+  python3 "$source_dir/tests/emulator_fixture.py" "work-$notice_version" "$adb"
+  exit 0
+fi
 if [[ -n "${NATIVE_CI_ROSTER_CLIENT:-}" ]]; then
   installed="$("$adb" shell dumpsys package ru.wokker.nativepilot)"
   grep -Fq 'versionCode=16 ' <<< "$installed"

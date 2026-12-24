@@ -445,7 +445,13 @@ public final class MainActivity extends Activity {
     private void openWorkNotification(String notice){
         if(!active())return;
         String checked=token;
-        run(()->read(NativeHttp.Route.WORK_NOTICE_OPEN,checked,new JSONObject().put("notice",notice)),response->{
+        run(()->{
+            JSONObject request=new JSONObject().put("notice",notice);
+            android.content.pm.PackageInfo info=getPackageManager().getPackageInfo(getPackageName(),0);
+            long installed=android.os.Build.VERSION.SDK_INT>=28?info.getLongVersionCode():info.versionCode;
+            if(installed>18)request.put("capability","personal_schedule_point_v7");
+            return read(NativeHttp.Route.WORK_NOTICE_OPEN,checked,request);
+        },response->{
             if(!Objects.equals(checked,token)||!active())return;
             JSONObject item=response.optJSONObject("notice");
             if(item==null){workUnavailable();return;}
@@ -468,6 +474,11 @@ public final class MainActivity extends Activity {
                     if(medbooksPermit){openMedbooks();return;}
                     break;
                 case "personal_schedule":
+                    if (item.has("capability")) {
+                        if ("personal_schedule_point_v7".equals(item.optString("capability"))
+                                && showPointNotice(item,checked)) return;
+                        break;
+                    }
                     String day=item.optString("day");
                     if(!day.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"))break;
                     StringBuilder message=new StringBuilder(day);
@@ -1297,11 +1308,43 @@ public final class MainActivity extends Activity {
             onError.accept(Math.max(0,http));
         });
     }
-    private void openWeek(boolean next){
+    // Only future compatible clients receive this explicit contract; other
+    // notification payloads retain the established home-only dialog.
+    private boolean showPointNotice(JSONObject item,String checked){
+        if(!weekPermit||!active()||!Objects.equals(checked,token))return false;
+        String point=item.optString("restaurant").trim(), week=item.optString("week");
+        if(point.isEmpty()||!item.has("cancelled_at_point")
+                ||!(item.opt("cancelled_at_point") instanceof Boolean)
+                ||(!"current".equals(week)&&!"next".equals(week)))return false;
+        LocalDate day;
+        try{day=LocalDate.parse(item.optString("day"));}catch(Exception e){return false;}
+        JSONArray shifts=item.optJSONArray("point_shifts");
+        if(shifts==null||shifts.length()<1||shifts.length()>16)return false;
+        boolean cancelled=item.optBoolean("cancelled_at_point");
+        StringBuilder text=new StringBuilder(day.toString()).append("\n").append(point);
+        for(int i=0;i<shifts.length();i++){
+            JSONObject row=shifts.optJSONObject(i);
+            if(row==null||!point.equals(row.optString("restaurant"))||row.optString("position").trim().isEmpty())return false;
+            Object a=row.opt("start"),b=row.opt("end");
+            if(!(a instanceof Integer)||!(b instanceof Integer))return false;
+            int start=(Integer)a,end=(Integer)b;
+            if(start<0||start>=end||end>1440)return false;
+            text.append("\n").append(shiftTime(start)).append(" — ").append(shiftTime(end))
+                .append(", ").append(row.optString("position"));
+        }
+        showSalesDialog(new AlertDialog.Builder(this).setTitle(cancelled?"Отмена смены в ресторане":"Изменение смены в ресторане")
+            .setMessage(text.toString()).setNegativeButton("Закрыть",null)
+            .setPositiveButton("Открыть расписание",(d,w)->{
+                if(active()&&Objects.equals(checked,token))openWeek("next".equals(week),day);
+            }).create());
+        return true;
+    }
+    private void openWeek(boolean next){openWeek(next,null);}
+    private void openWeek(boolean next,LocalDate requestedDay){
         if(!weekPermit||!active()||busy||sales||ordersScreen!=null||medbooks!=null
                 ||teamScreen!=null||controlScreen!=null)return;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        PersonalWeek current=new PersonalWeek(this,next,this::workspace,this::openWeek);
+        PersonalWeek current=new PersonalWeek(this,next,this::workspace,this::openWeek,requestedDay);
         weekScreen=current;
         String key=token;
         NativeHttp.Route route=next?NativeHttp.Route.WEEK_NEXT:NativeHttp.Route.WEEK_CURRENT;

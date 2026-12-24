@@ -253,7 +253,7 @@ def read_v7_notice_projection(cur, account, session_key, day, destination, revis
         if publications[0]["revision"] != revision:
             return None
         shifts = own(publications[0]["shifts"])
-        if not shifts:
+        if not shifts or len(shifts)>16:
             return None
         cancelled = False
     else:
@@ -264,7 +264,7 @@ def read_v7_notice_projection(cur, account, session_key, day, destination, revis
         if previous != cancelled_from:
             return None
         shifts = own(by_revision[cancelled_from])
-        if not shifts:
+        if not shifts or len(shifts)>16:
             return None
         # A later reappearance invalidates the historical cancellation even if
         # removed again. Unknown/invalid data also fails closed.

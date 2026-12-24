@@ -100,6 +100,7 @@ public final class FcmTransport implements ReleasePush.Transport {
                     if(GENERATION.get()!=generation||!current(bearer)||!notificationAllowed())return;
                     JSONObject body=new JSONObject().put("token",task.getResult())
                         .put("versionCode",installed()).put("workConsent",true);
+                    if(installed()>18)body.put("pointCapability","personal_schedule_point_v7");
                     ok=new JSONObject(new NativeHttp().request(NativeHttp.Route.PUSH_REGISTER,bearer,body.toString()))
                         .optBoolean("ok",false);
                     synchronized(STATE){

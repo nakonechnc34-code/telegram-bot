@@ -7,7 +7,7 @@ import re
 from psycopg2.extras import RealDictCursor
 
 from db import get_conn
-from routes.mobile_week import read_confirmed_cancellation, read_published_day_notice
+from routes.mobile_week import read_confirmed_cancellation, read_published_day_notice, read_v7_notice_projection
 from routes.portal_access import role_for
 from routes.mobile_medbooks import capability as medbook_capability
 from utils.auth_helpers import _sync_user_has_perm
@@ -20,7 +20,8 @@ from utils.schedule_access import publication_start
 from utils.wokker_notification_news_runtime import _POSITION_LOCK, position_policy_enabled
 from utils.wokker_notification_contract import (
     DESTINATION, Event, Kind, LiveAccess, claim_recipient, eligible, event_enabled, restaurant_ref,
-    STAFF_TRANSACTION, android_mode_valid, android_pilot_uid, cancellations_enabled, staff_audience,
+    STAFF_TRANSACTION, V7_POINT_TRANSACTION, V7_POINT_CAPABILITY, v7_point_enabled,
+    android_mode_valid, android_pilot_uid, cancellations_enabled, staff_audience,
 )
 
 WORK_HINT = "work_event"
@@ -161,7 +162,7 @@ def read_current(session_key, uid, notice_id=None):
     return read_latest(session_key, uid, notice_id, details=True if notice_id is not None else "identity")
 
 
-def read_staff_delivery(session_key, uid, notice_id=None):
+def read_staff_delivery(session_key, uid, notice_id=None, capability=None):
     """Read an actual in-flight/accepted delivery, with no pilot fallback."""
     if not staff_delivery_enabled():
         return None
@@ -176,6 +177,8 @@ def read_staff_delivery(session_key, uid, notice_id=None):
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
         if staff:
             cur.execute(STAFF_TRANSACTION)
+            if v7_point_enabled(os.environ):
+                cur.execute(V7_POINT_TRANSACTION)
         if cancellations:
             cur.execute("SET LOCAL wokker_work.allow_cancellation = 'on'")
         if scoped_news or unified:
@@ -206,6 +209,20 @@ def read_staff_delivery(session_key, uid, notice_id=None):
                 continue
             if staff and event.kind not in (Kind.NEWS_PUBLISHED, Kind.SCHEDULE_PUBLISHED):
                 continue
+            if (event.kind == Kind.SCHEDULE_PUBLISHED and event_enabled(event.kind) and staff and v7_point_enabled(os.environ)
+                    and (notice_id is None or capability == V7_POINT_CAPABILITY)):
+                cur.execute("SELECT * FROM wokker_work.v7_android_open(%s,%s,%s)",
+                            (row["id"],uid,session_key))
+                point = cur.fetchone()
+                if point:
+                    projection = read_v7_notice_projection(cur,account,session_key,point["work_date"],
+                        point["restaurant_key"],point["revision"],capability=V7_POINT_CAPABILITY,
+                        cancelled_from=point["cancelled_from"])
+                    if not staff_delivery_enabled() or not v7_point_enabled(os.environ):
+                        return None
+                    if projection:
+                        return {"notice":str(row["id"]), **(projection if notice_id is not None else {})}
+                    continue
             if unified and event.kind in (Kind.NEWS_PUBLISHED, Kind.SCHEDULE_PUBLISHED):
                 if event.kind == Kind.NEWS_PUBLISHED and not scoped_news:
                     continue

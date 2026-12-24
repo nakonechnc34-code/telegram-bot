@@ -317,7 +317,19 @@ function returnFromRoster() {
   status.textContent = "Открываем портал…";
   void load();
 }
-function weekContent(data, area, selectedDate, onSelect, cancelledDay) {
+function pointNotice(notice) {
+  if (notice?.capability !== "personal_schedule_point_v7" ||
+      !["current","next"].includes(notice.week) || !/^\d{4}-\d{2}-\d{2}$/.test(notice.day) ||
+      typeof notice.restaurant !== "string" || !notice.restaurant.trim() ||
+      typeof notice.cancelled_at_point !== "boolean" ||
+      !Array.isArray(notice.point_shifts) || !notice.point_shifts.length || notice.point_shifts.length > 16 ||
+      !notice.point_shifts.every(s => s?.restaurant === notice.restaurant &&
+        typeof s.position === "string" && s.position.trim() &&
+        Number.isInteger(s.start) && Number.isInteger(s.end) && s.start >= 0 && s.start < s.end && s.end <= 1440)) return null;
+  return {day: notice.day, restaurant: notice.restaurant, cancelled: notice.cancelled_at_point,
+          shifts: notice.point_shifts};
+}
+function weekContent(data, area, selectedDate, onSelect, cancelledDay, pointEvent) {
   const dates = data.days;
   const validDate = iso => typeof iso === "string" && /^\d{4}-\d{2}-\d{2}$/.test(iso)
     && Number.isFinite(Date.parse(iso + "T12:00:00Z"));
@@ -364,6 +376,15 @@ function weekContent(data, area, selectedDate, onSelect, cancelledDay) {
   period.append(weekNode("h3",range), weekNode("span","Московское время","personal-timezone"));
   const content = document.createDocumentFragment();
   content.append(period);
+  if (pointEvent && dates.some(day => day.date === pointEvent.day)) {
+    const event = weekNode("section","","personal-period");
+    event.setAttribute("aria-label","Изменение личной смены");
+    event.append(weekNode("strong", (pointEvent.cancelled ? "Отмена смены: " : "Изменение смены: ") +
+      pointEvent.restaurant + ", " + format(pointEvent.day)));
+    for (const shift of pointEvent.shifts)
+      event.append(weekNode("p",time(shift.start)+"–"+time(shift.end)+", "+shift.position));
+    content.append(event);
+  }
   if (published.every(({day,entries}) => day.shifts === null && !entries.length)) {
     content.append(weekNode("strong", "Расписание ещё не опубликовано", "blank"),
                    weekNode("p", "Здесь появятся твои смены на выбранную неделю."));
@@ -462,7 +483,7 @@ function showWeek(resume) {
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (live()) {
-        weekContent(data,area,selectedDate,date => { selectedDate = date; },resume?.cancelledDay);
+        weekContent(data,area,selectedDate,date => { selectedDate = date; },resume?.cancelledDay,resume?.pointEvent);
       }
     } catch {
       if (live()) area.replaceChildren(weekNode("p", "Не удалось загрузить расписание."),
@@ -1471,7 +1492,8 @@ function mountIosNewsPush(grant, parent, live, schedule = false) {
     void Promise.resolve(pending).then(subscription => {
       if (!active()) return;
       const {endpoint, keys} = subscription.toJSON();
-      return save({action: "subscribe", consent: true, subscription: {endpoint, keys}},
+      return save({action: "subscribe", consent: true, subscription: {endpoint, keys},
+        ...(schedule && grant.point_capability === "personal_schedule_point_v7" ? {capability:grant.point_capability}: {})},
         schedule ? "Подписка на свои смены сохранена." : "Подписка на новости сохранена.");
     }).catch(() => {
       if (!active()) return;
@@ -1665,13 +1687,22 @@ async function load(resuming = false, workHandle = null) {
     if (current === revision) {
       let saved = resuming ? pendingWeek : null;
       if (workHandle && user.workdesk_role !== "secret_guest" && user.connected_modules?.staff === "/employer") {
-        const checked = await request("/api/portal/mobile/ios-work/open", {handle: workHandle});
+        const checked = await request("/api/portal/mobile/ios-work/open", {handle: workHandle,
+          ...(user.connected_modules?.ios_news_push?.point_capability === "personal_schedule_point_v7" ?
+            {capability:"personal_schedule_point_v7"}: {})});
         const notice = checked.ok ? await checked.json() : null;
         if (current !== revision || document.hidden) return;
         if (notice?.target === "news") return location.replace("/mobile/news");
-        if (notice?.target === "personal_schedule" && ["current","next"].includes(notice.week))
-          saved = {kind:"personal", offset:notice.week === "next" ? 1 : 0,
-                   cancelledDay:notice.cancelled_day};
+        if (notice?.target === "personal_schedule" && ["current","next"].includes(notice.week)) {
+          if (notice.capability === "personal_schedule_point_v7") {
+            const pointEvent=pointNotice(notice);
+            if (pointEvent) saved={kind:"personal",offset:notice.week === "next" ? 1 : 0,
+              date:pointEvent.day,pointEvent};
+          } else if (notice.capability === undefined) {
+            saved = {kind:"personal", offset:notice.week === "next" ? 1 : 0,
+                     cancelledDay:notice.cancelled_day};
+          }
+        }
       }
       pendingWeek = null; restoringWeek = false;
       // Revalidate workspace AND the roster endpoint. Do not mount or read

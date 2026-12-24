@@ -192,6 +192,64 @@ ALTER TABLE wokker_work.targets ADD COLUMN cancelled_from integer
            AND cancelled_from<revision));
 $ddl$;
     release_sql constant text := $ddl$
+-- Point-capable bindings are deliberately disabled until operator activation.
+ALTER TABLE wokker_work.installation ADD COLUMN v7_points boolean NOT NULL DEFAULT false,
+    ADD COLUMN v7_android_version integer CHECK (v7_android_version>18 AND v7_android_version<=2100000000),
+    ADD CHECK (NOT v7_points OR v7_android_version IS NOT NULL);
+ALTER TABLE public.wokker_native_push_devices ADD COLUMN point_v7 boolean NOT NULL DEFAULT false;
+ALTER TABLE wokker_work.schedule_subscriptions ADD COLUMN point_v7 boolean NOT NULL DEFAULT false;
+ALTER TABLE wokker_work.targets ADD COLUMN point_v7 boolean NOT NULL DEFAULT false;
+CREATE OR REPLACE FUNCTION wokker_work.rotate_binding() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    IF TG_TABLE_SCHEMA='public' THEN
+        IF (OLD.work_consent,OLD.provider_token,OLD.session_key,OLD.point_v7) IS DISTINCT FROM
+           (NEW.work_consent,NEW.provider_token,NEW.session_key,NEW.point_v7)
+           OR ((OLD.point_v7 OR NEW.point_v7) AND OLD.installed<>NEW.installed) THEN
+            NEW.binding := gen_random_uuid();
+        END IF;
+    ELSIF (OLD.endpoint,OLD.p256dh,OLD.auth,OLD.session_key) IS DISTINCT FROM
+          (NEW.endpoint,NEW.p256dh,NEW.auth,NEW.session_key)
+          OR (to_jsonb(OLD)->'point_v7') IS DISTINCT FROM (to_jsonb(NEW)->'point_v7') THEN
+        NEW.binding := gen_random_uuid();
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE FUNCTION wokker_work.v7_allowed(ch text, installed integer, point_cap boolean)
+RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT coalesce(point_cap IS TRUE AND current_setting('wokker_work.v7_points',true)='on'
+      AND EXISTS (SELECT FROM wokker_work.installation i WHERE i.singleton AND i.v7_points
+          AND (ch='ios' OR (ch='android' AND installed=i.v7_android_version))),false)
+$$;
+CREATE FUNCTION wokker_work.v7_assignments(items jsonb, u public.users, point text)
+RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT NOT u.is_fired AND NOT u.is_super_admin AND NOT u.office_employee
+      AND EXISTS (SELECT FROM public.restaurants r WHERE r.key=u.restaurant_key
+          AND wokker_push_schedule.normal_title(r.key) NOT IN ('','office','офис')
+          AND wokker_push_schedule.normal_title(r.name) NOT IN ('','office','офис')
+          AND wokker_push_schedule.normal_title(coalesce(r.force_status,'')) IN ('','open'))
+      AND EXISTS (SELECT FROM public.restaurants r WHERE r.key=point
+          AND wokker_push_schedule.normal_title(r.key) NOT IN ('','office','офис')
+          AND wokker_push_schedule.normal_title(r.name) NOT IN ('','office','офис')
+          AND wokker_push_schedule.normal_title(coalesce(r.force_status,'')) IN ('','open'))
+      AND (SELECT count(*) FROM public.positions p WHERE NOT p.is_archived
+              AND wokker_push_schedule.normal_title(p.name)=wokker_push_schedule.normal_title(u.position))=1
+      AND (SELECT count(*) FROM jsonb_array_elements(items) x WHERE x->'employee_id'=to_jsonb(u.user_id)) BETWEEN 1 AND 16
+      AND NOT EXISTS (
+          SELECT FROM jsonb_array_elements(items) x
+          WHERE x->'employee_id'=to_jsonb(u.user_id) AND NOT EXISTS (
+              SELECT FROM public.positions p WHERE NOT p.is_archived
+                AND x->'role_id'=to_jsonb(p.id)
+                AND wokker_push_schedule.normal_title(p.name) NOT IN ('','тайный гость','специалист по стандартам')
+                AND ((x?'assignment_home' AND x->>'assignment_home'=u.restaurant_key)
+                     OR (NOT x?'assignment_home' AND point=u.restaurant_key
+                         AND wokker_push_schedule.normal_title(p.name)=wokker_push_schedule.normal_title(u.position)))
+                AND CASE WHEN jsonb_typeof(x->'start')='number' AND jsonb_typeof(x->'end')='number'
+                    AND x->>'start' ~ '^(0|[1-9][0-9]{0,3})$' AND x->>'end' ~ '^[1-9][0-9]{0,3}$'
+                    THEN (x->>'start')::int<(x->>'end')::int AND (x->>'end')::int<=1440 ELSE false END))
+$$;
+
+REVOKE ALL ON FUNCTION wokker_work.v7_allowed(text,integer,boolean),wokker_work.v7_assignments(jsonb,public.users,text) FROM PUBLIC;
 -- A staff window can only be opened explicitly. A missing pilot selector
 -- never promotes an existing installation. Both the writer and worker opt in.
 ALTER TABLE wokker_work.rollout
@@ -282,17 +340,18 @@ BEGIN
         WHERE login IS NOT NULL GROUP BY lower(login) HAVING count(*)=1
     )
     INSERT INTO wokker_work.targets(event_id,uid,channel,kind,epoch,binding,identity_key,
-                                    position_key,work_date,revision,news_id,staff,cancelled_from,expires_at)
+                                    position_key,work_date,revision,news_id,staff,cancelled_from,expires_at,point_v7)
     SELECT DISTINCT ON (u.user_id,a.channel) NEW.id,u.user_id,a.channel,NEW.kind,a.epoch,d.binding,wokker_work.identity_key(u),
            k.position_key,day,rev,article,a.staff,CASE WHEN change.removed THEN prior END,least(a.ends_at,NEW.created_at+
-               CASE WHEN a.channel='ios' THEN interval '15 minutes' ELSE interval '2 days' END)
+               CASE WHEN a.channel='ios' THEN interval '15 minutes' ELSE interval '2 days' END),
+           coalesce(v7.allowed,false)
     FROM wokker_work.rollout a JOIN (
-        SELECT 'android' AS channel,session_key,binding,installed FROM public.wokker_native_push_devices
+        SELECT 'android' AS channel,session_key,binding,installed,point_v7 FROM public.wokker_native_push_devices
         WHERE work_consent AND expires_at>clock_timestamp() AND installed>=CASE WHEN day IS NULL THEN 12 ELSE 14 END
         UNION ALL
-        SELECT 'ios',session_key,binding,NULL FROM wokker_ios_news.subscriptions WHERE day IS NULL
+        SELECT 'ios',session_key,binding,NULL,false FROM wokker_ios_news.subscriptions WHERE day IS NULL
         UNION ALL
-        SELECT 'ios',session_key,binding,NULL FROM wokker_work.schedule_subscriptions WHERE day IS NOT NULL
+        SELECT 'ios',session_key,binding,NULL,point_v7 FROM wokker_work.schedule_subscriptions WHERE day IS NOT NULL
     ) d USING(channel)
     JOIN public.web_sessions s ON s.token=d.session_key
     JOIN public.users u ON u.user_id=s.user_id
@@ -301,6 +360,7 @@ BEGIN
                          ELSE wokker_push_schedule.position_key(u.position) END AS position_key) k
     CROSS JOIN LATERAL (SELECT day IS NOT NULL AND prior IS NOT NULL
           AND wokker_work.shifts(current_rows,u.user_id)='[]'::jsonb AS removed) change
+    CROSS JOIN LATERAL (SELECT day IS NOT NULL AND a.staff AND wokker_work.v7_allowed(a.channel,d.installed,d.point_v7) AS allowed) v7
     WHERE a.kind=NEW.kind AND NEW.created_at>=a.starts_at AND clock_timestamp()<a.ends_at
       AND a.staff=(current_setting('wokker_work.staff',true) IS NOT DISTINCT FROM 'on')
       AND s.last_used_at>clock_timestamp()-interval '30 days'
@@ -313,17 +373,20 @@ BEGIN
       AND NOT EXISTS (SELECT FROM public.control_guest_identity_history g WHERE g.user_id=u.user_id)
       AND NOT EXISTS (SELECT FROM wokker_push_policy.position_denials v
                       WHERE v.kind=a.kind AND v.position_key=k.position_key)
-      AND (day IS NULL OR (NOT u.is_super_admin AND NOT u.office_employee AND u.restaurant_key=NEW.restaurant_key
+      AND (day IS NULL OR (NOT u.is_super_admin AND NOT u.office_employee
           AND (NOT change.removed OR (
                current_setting('wokker_work.capture_cancellation',true)='on'
                AND NEW.created_at>=a.cancellations_from
-               AND (a.channel='ios' OR d.installed IN (16,18))))
-          AND EXISTS (SELECT FROM jsonb_array_elements(
+               AND (a.channel='ios' OR d.installed IN (16,18) OR v7.allowed)))
+          AND ((v7.allowed AND wokker_work.v7_assignments(
+                  CASE WHEN change.removed THEN previous_rows ELSE current_rows END,u,NEW.restaurant_key))
+                OR (NOT coalesce(v7.allowed,false) AND u.restaurant_key=NEW.restaurant_key
+                  AND EXISTS (SELECT FROM jsonb_array_elements(
               CASE WHEN change.removed THEN previous_rows ELSE current_rows END) x JOIN public.positions r
                 ON x->'role_id'=to_jsonb(r.id) AND NOT r.is_archived
                 WHERE x->'employee_id'=to_jsonb(u.user_id)
                   AND (NOT x?'assignment_home' OR x->>'assignment_home'=u.restaurant_key)
-                  AND wokker_push_schedule.normal_title(r.name)=wokker_push_schedule.normal_title(u.position))
+                  AND wokker_push_schedule.normal_title(r.name)=wokker_push_schedule.normal_title(u.position))))
           AND wokker_work.shifts(current_rows,u.user_id)<>wokker_work.shifts(previous_rows,u.user_id)))
     -- One recipient per channel even with several consenting Android devices.
     -- Pin the most recently used eligible session, never reroute after revocation.
@@ -422,9 +485,15 @@ BEGIN
     IF t.kind='news.published' THEN
         IF wokker_push_policy.news_position_allowed(u.position,o.created_at) IS NOT TRUE THEN RETURN false; END IF;
     ELSE
-        IF u.restaurant_key IS DISTINCT FROM o.restaurant_key OR u.office_employee IS NOT FALSE
+        IF (NOT t.point_v7 AND u.restaurant_key IS DISTINCT FROM o.restaurant_key) OR u.office_employee IS NOT FALSE
            OR u.is_super_admin IS NOT FALSE OR wokker_push_schedule.position_key(u.position) IS DISTINCT FROM t.position_key
            THEN RETURN false; END IF;
+        IF t.point_v7 THEN
+            IF NOT t.staff THEN RETURN false; END IF;
+            PERFORM FROM public.restaurants WHERE key IN (u.restaurant_key,o.restaurant_key) ORDER BY key FOR SHARE;
+            PERFORM FROM public.positions WHERE NOT is_archived ORDER BY id FOR SHARE;
+            IF wokker_work.v7_assignments(shifts,u,o.restaurant_key) IS NOT TRUE THEN RETURN false; END IF;
+        ELSE
         SELECT count(*),min(p.id) INTO count_roles,role_id FROM (
             SELECT id FROM public.positions WHERE NOT is_archived
               AND wokker_push_schedule.normal_title(name)=wokker_push_schedule.normal_title(u.position)
@@ -441,20 +510,23 @@ BEGIN
                     AND x->>'start' ~ '^(0|[1-9][0-9]{0,3})$' AND x->>'end' ~ '^[1-9][0-9]{0,3}$'
                     THEN (x->>'start')::int<(x->>'end')::int AND (x->>'end')::int<=1440 ELSE false END)
         ) THEN RETURN false; END IF;
+        END IF;
     END IF;
     IF t.channel='android' THEN
         SELECT min(d.token),min(d.expiry) INTO selected,valid_until FROM (
             SELECT s.token,w.binding,least(w.expires_at,s.last_used_at+interval '30 days') expiry
             FROM public.web_sessions s JOIN public.wokker_native_push_devices w ON w.session_key=s.token
             WHERE s.user_id=t.uid AND (NOT t.staff OR w.binding=t.binding) AND w.work_consent AND w.installed>=CASE WHEN t.work_date IS NULL THEN 12 ELSE 14 END
-              AND (t.cancelled_from IS NULL OR w.installed IN (16,18))
+              AND (t.cancelled_from IS NULL OR w.installed IN (16,18) OR t.point_v7)
+              AND (NOT t.point_v7 OR wokker_work.v7_allowed('android',w.installed,w.point_v7))
               AND s.last_used_at>clock_timestamp()-interval '30 days' AND w.expires_at>clock_timestamp()
             ORDER BY s.token LIMIT 2 FOR SHARE OF s,w
         ) d HAVING count(*)=1 AND bool_and(d.binding=t.binding);
     ELSIF t.kind='schedule.published' THEN
         SELECT s.token,s.last_used_at+interval '30 days' INTO selected,valid_until
         FROM public.web_sessions s JOIN wokker_work.schedule_subscriptions w ON w.session_key=s.token
-        WHERE s.user_id=t.uid AND w.binding=t.binding FOR SHARE OF s,w;
+        WHERE s.user_id=t.uid AND w.binding=t.binding
+            AND (NOT t.point_v7 OR wokker_work.v7_allowed('ios',NULL,w.point_v7)) FOR SHARE OF s,w;
     ELSE
         SELECT s.token,s.last_used_at+interval '30 days' INTO selected,valid_until
         FROM public.web_sessions s JOIN wokker_ios_news.subscriptions w ON w.session_key=s.token
@@ -543,7 +615,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
     SELECT t.kind,t.work_date,t.revision,t.uid FROM wokker_work.targets t
     WHERE session_key IS NOT NULL AND (pilot IS NOT NULL OR t.staff) AND t.channel='ios' AND t.handle=ref
       AND (t.state='accepted' OR (t.state='sending' AND t.lease_until>clock_timestamp()))
-      AND wokker_work.live(t,session_key,pilot)
+      AND NOT t.point_v7 AND wokker_work.live(t,session_key,pilot)
 $$;
 $ddl$;
     grants_sql constant text := $ddl$
@@ -635,7 +707,38 @@ GRANT EXECUTE ON FUNCTION wokker_work.android_news(bigint) TO wokker_push_news_s
 GRANT EXECUTE ON FUNCTION wokker_work.android_schedule(date,bigint) TO wokker_push_schedule_sender;
 GRANT EXECUTE ON FUNCTION wokker_work.ios_take(text,text,date),wokker_work.ios_finish(uuid,text) TO wokker_push_ios_sender;
 $ddl$;
-    ddl constant text := schema_sql || cancellation_sql || release_sql || grants_sql;
+    point_open_sql constant text := $ddl$
+CREATE OR REPLACE FUNCTION wokker_work.android_open(event bigint, employee bigint, session_key text)
+RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT session_key IS NOT NULL AND EXISTS (
+        SELECT FROM wokker_work.targets t WHERE t.event_id=event AND t.uid=employee
+          AND t.channel='android' AND (t.state='accepted' OR (t.state='sending' AND t.lease_until>clock_timestamp()))
+          AND NOT t.point_v7 AND wokker_work.live(t,session_key,NULL))
+$$;
+CREATE FUNCTION wokker_work.v7_android_open(event bigint, employee bigint, session_key text)
+RETURNS TABLE(restaurant_key text,work_date date,revision int,cancelled_from int)
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT o.restaurant_key,t.work_date,t.revision,t.cancelled_from
+    FROM wokker_work.targets t JOIN public.wokker_notification_outbox o ON t.event_id=o.id
+    WHERE session_key IS NOT NULL AND t.event_id=event AND t.uid=employee
+      AND t.channel='android' AND t.kind='schedule.published' AND t.point_v7
+      AND (t.state='accepted' OR (t.state='sending' AND t.lease_until>clock_timestamp()))
+      AND wokker_work.live(t,session_key,NULL)
+$$;
+CREATE FUNCTION wokker_work.v7_ios_open(ref uuid, session_key text)
+RETURNS TABLE(restaurant_key text,work_date date,revision int,cancelled_from int,uid bigint)
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT o.restaurant_key,t.work_date,t.revision,t.cancelled_from,t.uid
+    FROM wokker_work.targets t JOIN public.wokker_notification_outbox o ON t.event_id=o.id
+    WHERE session_key IS NOT NULL AND t.handle=ref
+      AND t.channel='ios' AND t.kind='schedule.published' AND t.point_v7
+      AND (t.state='accepted' OR (t.state='sending' AND t.lease_until>clock_timestamp()))
+      AND wokker_work.live(t,session_key,NULL)
+$$;
+
+REVOKE ALL ON FUNCTION wokker_work.v7_android_open(bigint,bigint,text), wokker_work.v7_ios_open(uuid,text) FROM PUBLIC;
+$ddl$;
+    ddl constant text := schema_sql || cancellation_sql || release_sql || grants_sql || point_open_sql;
     -- SHA-256 of the exact installer bodies in #558 and #546.
     with_cancellations constant bytea := decode('773f0418b6b5d5205a2e8164bdacab0d20d23c37c900bbc2aab0931898d23e12','hex');
     previous constant bytea := decode('a53bc296018d772894183d9e88bc55e07d414ae7ad38042c2c4845b7c0da4ba9','hex');
@@ -657,6 +760,7 @@ BEGIN
             EXECUTE cancellation_sql;
         END IF;
         EXECUTE release_sql;
+        EXECUTE point_open_sql;
         UPDATE wokker_work.installation SET fingerprint=sha256(convert_to(ddl,'UTF8')) WHERE singleton;
     END IF;
     IF NOT EXISTS (SELECT FROM wokker_work.installation WHERE singleton

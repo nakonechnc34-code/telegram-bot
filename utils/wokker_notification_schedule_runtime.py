@@ -1,8 +1,9 @@
 """Unregistered, default-OFF transport adapter for the private schedule queue."""
 import asyncio
 import re
+import os
 
-from utils.wokker_notification_contract import STAFF_TRANSACTION, valid_target
+from utils.wokker_notification_contract import STAFF_TRANSACTION, V7_POINT_TRANSACTION, v7_point_enabled, valid_target
 from utils.wokker_notification_delivery import ProviderOutcome
 
 
@@ -15,6 +16,8 @@ async def run_schedule_cycle(pool, *, sender, enabled=False, unified=False, firs
     async with pool.acquire(timeout=3) as conn, conn.transaction(isolation="read_committed"):
         if staff:
             await conn.execute(STAFF_TRANSACTION, timeout=3)
+            if v7_point_enabled(os.environ):
+                await conn.execute(V7_POINT_TRANSACTION, timeout=3)
         query = ("SELECT * FROM wokker_work.android_schedule($1,$2)" if unified
                  else "SELECT * FROM wokker_push_schedule.take_schedule()")
         args = (first_day,pilot_uid) if unified else ()

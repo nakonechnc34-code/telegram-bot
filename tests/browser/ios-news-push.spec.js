@@ -65,7 +65,7 @@ for (const [mode, enabled, installed, status] of [
 }
 
 const ref='00000000-0000-4000-8000-000000000033';
-for (const mode of ['current','next','revoked','no-grant','news','consent','cancelled','restored']) {
+for (const mode of ['current','next','revoked','no-grant','news','consent','cancelled','restored','point','point-cancel','point-invalid']) {
   test('iPhone work notification '+mode,async ({page})=>{
     const requests=[], root=path.resolve(__dirname,'../../frontend');
     const key=Buffer.concat([Buffer.from([4]),Buffer.alloc(64)]).toString('base64url');
@@ -88,14 +88,17 @@ for (const mode of ['current','next','revoked','no-grant','news','consent','canc
       if(!pathname.startsWith('/api/'))return r.fulfill({status:404});
       requests.push([pathname,r.request().postDataJSON()]);
       if(pathname.endsWith('/workspace'))return r.fulfill({json:{workdesk_role:'employee',connected_modules:{
-        staff:'/employer',ios_news_push:{public_key:key,schedule:true},
+        staff:'/employer',ios_news_push:{public_key:key,schedule:true,...(mode.startsWith('point')?{point_capability:'personal_schedule_point_v7'}:{})},
         personal_week:mode==='no-grant'?null:'/api/portal/mobile/personal-week'}}});
       if(pathname.endsWith('/ios-work/open'))return r.fulfill({status:mode==='revoked'?403:200,
         json:{target:mode==='news'?'news':'personal_schedule',week:mode==='next'?'next':'current',
-          cancelled_day:['cancelled','restored'].includes(mode)?'2026-12-23':undefined}});
+          cancelled_day:['cancelled','restored'].includes(mode)?'2026-12-23':undefined,
+          ...(['point','point-cancel','point-invalid'].includes(mode)?{capability:'personal_schedule_point_v7',day:'2026-12-23',
+            restaurant:'Вторая точка',cancelled_at_point:mode==='point-cancel',point_shifts:[{restaurant:mode==='point-invalid'?'Чужая точка':'Вторая точка',position:'Горячий цех',start:900,end:1020}]}:{})}});
       if(pathname.includes('/personal-week/'))return r.fulfill({json:{restaurant:'Тест',today:'2026-12-21',
         days:Array.from({length:7},(_,i)=>({date:'2026-12-'+(21+i),
-          shifts:mode==='cancelled' && i===2?[]:[[600,840]]}))}});
+          shifts:mode==='cancelled' && i===2?[]:[[600,840]],
+          ...(mode==='point'&&i===2?{assignments:[{restaurant:'Вторая точка',position:'Горячий цех',start:900,end:1020}]}:{})}))}});
       if(pathname.endsWith('/subscription'))return r.fulfill({status:204});
       return r.fulfill({json:{}});
     });
@@ -115,10 +118,17 @@ for (const mode of ['current','next','revoked','no-grant','news','consent','canc
       return;
     }
     if(mode==='news')await expect(page).toHaveURL(base+'/mobile/news');
-    else if(['current','next','cancelled','restored'].includes(mode)){
+    else if(['current','next','cancelled','restored','point','point-cancel'].includes(mode)){
       const dialog=page.getByRole('dialog',{name:'Моё расписание'});
       await expect(dialog).toContainText('10:00–14:00');
       expect(requests[2][0]).toBe('/api/portal/mobile/personal-week/'+(mode==='next'?'next':'current'));
+      if(['point','point-cancel'].includes(mode)){
+        const event=dialog.getByRole('region',{name:'Изменение личной смены'});
+        await expect(event).toContainText((mode==='point-cancel'?'Отмена смены: ':'Изменение смены: ')+'Вторая точка');
+        await expect(event).toContainText('15:00–17:00, Горячий цех');
+        await expect(dialog.locator('li.personal-selected')).toContainText('23');
+        await expect(dialog.locator('li.personal-selected')).toContainText('10:00–14:00');
+      }
       if(mode==='cancelled'){
         await expect(dialog.getByText('Смена отменена')).toHaveCount(1);
         await expect(dialog.locator('li').nth(2)).toContainText('Смена отменена');
@@ -128,7 +138,7 @@ for (const mode of ['current','next','revoked','no-grant','news','consent','canc
       expect(requests.some(([url])=>url.includes('personal-week'))).toBe(false);
     }
     expect(requests[0][0]).toBe('/api/portal/mobile/workspace');
-    expect(requests[1]).toEqual(['/api/portal/mobile/ios-work/open',{handle:ref}]);
+    expect(requests[1]).toEqual(['/api/portal/mobile/ios-work/open',{handle:ref,...(mode.startsWith('point')?{capability:'personal_schedule_point_v7'}:{})}]);
     expect(page.url()).not.toContain(ref);
   });
 }

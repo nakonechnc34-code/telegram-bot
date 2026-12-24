@@ -221,6 +221,23 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
  await page.getByRole('button',{name:'Начать проверку',exact:true}).click();
  await expect(page.getByRole('button',{name:'Начать аудит: Соблюдение стандартов'})).toBeVisible();
  await expect(page.locator('.self-start-arrow').first()).toHaveText('Начать');
+ const longTemplate=page.getByRole('button',{name:'Начать аудит: Соблюдение стандартов'});
+ const catalogGeometry=await longTemplate.evaluate(button=>{
+   const title=button.querySelector('.self-start-copy strong');
+   const action=button.querySelector('.self-start-arrow');
+   const range=document.createRange(); range.setStart(title.firstChild,0);
+   range.setEnd(title.firstChild,title.textContent.indexOf(' '));
+   const lines=Array.from(range.getClientRects());
+   const b=button.getBoundingClientRect(),t=title.getBoundingClientRect(),a=action.getBoundingClientRect();
+   return {wordLineCount:lines.length,buttonHeight:b.height,
+     fits:[t,a].every(r=>r.left>=b.left-.5&&r.right<=b.right+.5&&r.top>=b.top-.5&&r.bottom<=b.bottom+.5),
+     overlap:Math.min(t.right,a.right)>Math.max(t.left,a.left)+.5&&Math.min(t.bottom,a.bottom)>Math.max(t.top,a.top)+.5};
+ });
+ expect(catalogGeometry.wordLineCount).toBe(1);
+ expect(catalogGeometry.buttonHeight).toBeGreaterThanOrEqual(44);
+ expect(catalogGeometry.fits).toBe(true);
+ expect(catalogGeometry.overlap).toBe(false);
+ expect(calls.filter(action=>action==='checks/self-start')).toHaveLength(0);
  await capture(page,'control-wokker-'+width+'-catalog');
  await page.getByRole('button',{name:'Начать аудит: Проверка смены'}).click();
  await expect(page.getByText('Зона готова к работе?',{exact:true})).toBeVisible();

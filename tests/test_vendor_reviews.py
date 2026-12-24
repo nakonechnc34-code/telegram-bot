@@ -1,0 +1,118 @@
+import os
+from contextlib import contextmanager
+from datetime import datetime,timedelta,timezone
+from pathlib import Path
+from unittest.mock import Mock
+import psycopg2
+import pytest
+from routes import vendor_reviews as v
+
+TOPIC="https://t.me/c/1234567890/8/100"
+KEY="synthetic_owner_session"
+OWNER=11
+DSN=os.getenv("VENDOR_REVIEW_TEST_DSN")
+
+
+def row(h,rating=1,issue="missing_salad"):
+    return {"source_hash":h*64,"source_date":datetime.now(v.MOSCOW).date().isoformat(),
+            "restaurant_key":"alpha","rating":rating,"issue":issue}
+
+
+def snapshot(rows,**overrides):
+    now=datetime.now(timezone.utc)
+    day=now.astimezone(v.MOSCOW).date()
+    return dict({"complete":True,"unfiltered":True,"expected_count":len(rows),
+        "observed_at":now.isoformat(),"from_date":(day-timedelta(days=2)).isoformat(),
+        "through_date":day.isoformat(),"reviews":rows},**overrides)
+
+
+def test_snapshot_privacy_and_full_coverage():
+    now=datetime.now(timezone.utc)
+    assert v.parse_snapshot(snapshot([row("a")]),now)[1][0][4]=="missing_salad"
+    for payload in [snapshot([row("a"),row("a")]),snapshot([row("a")],complete=False),
+                    snapshot([row("a")],unfiltered=False),snapshot([row("a")],expected_count=2),
+                    snapshot([dict(row("a"),phone="111")]),snapshot([row("a",issue="Личный текст")]),
+                    snapshot([row("a",rating=True)]),snapshot([row("a")],observed_at="2020-01-01T00:00:00Z")]:
+        with pytest.raises(ValueError):
+            v.parse_snapshot(payload,now)
+
+
+@pytest.mark.skipif(not DSN,reason="requires isolated PostgreSQL")
+def test_owner_binding_complete_baseline_and_no_replay(monkeypatch):
+    # This fixture is deliberately allowed only in its fresh dedicated CI database.
+    conn=psycopg2.connect(DSN)
+    assert conn.info.dbname=="vendor_review_test"
+    try:
+        with conn,conn.cursor() as c:
+            c.execute("""CREATE TABLE public.users(user_id bigint PRIMARY KEY,is_super_admin boolean,is_fired boolean,position text);
+            CREATE TABLE public.web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
+            CREATE TABLE public.control_guest_identity_history(user_id bigint);
+            CREATE TABLE public.restaurants(key text PRIMARY KEY,name text,force_status text);
+            CREATE TABLE public.sales_telegram_schedules(chat_id bigint,topic_id integer);
+            CREATE TABLE public.telegram_group_reminders(chat_id bigint,topic_id integer);
+            INSERT INTO public.users VALUES (11,true,false,'Админ'),(12,true,false,'Админ');
+            INSERT INTO public.web_sessions VALUES ('synthetic_owner_session',11,NOW()),('other_session',12,NOW());
+            INSERT INTO public.restaurants VALUES ('alpha','Альфа','open'),('closed','Закрыт','closed');
+            INSERT INTO public.sales_telegram_schedules VALUES(-1001234567890,3);""")
+            c.execute((Path(__file__).resolve().parents[1]/"docs/sql/wokker-vendor-reviews.sql").read_text())
+        @contextmanager
+        def pool():
+            db=psycopg2.connect(DSN)
+            try:
+                with db: yield db
+            finally: db.close()
+        monkeypatch.setattr(v,"get_conn",pool)
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_ADMIN","1")
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_OWNER_ID","11")
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_TEST","1")
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_SEND","1")
+        transport=Mock()
+        monkeypatch.setattr(v,"api",lambda:transport)
+        preflight=Mock()
+        monkeypatch.setattr(v,"verify_group",preflight)
+        sender=Mock(return_value=100)
+        monkeypatch.setattr(v,"send",sender)
+        def act(op,payload): return v.action(KEY,OWNER,op,payload)
+        def save(link=TOPIC,revision=None):
+            return act("save",{"revision":revision,"topic_link":link,"threshold":2,"interval_minutes":15})
+        with pytest.raises(PermissionError): v.action("other_session",OWNER,"read",{})
+        with pytest.raises(v.Conflict): save("https://t.me/c/1234567890/3/100")
+        initial=save()["binding"]
+        rev={"revision":initial["revision"]}
+        sender.assert_not_called()
+        with pytest.raises(v.Conflict): act("enable",rev)
+        assert act("test",rev)["binding"]["test_state"]=="sent"
+        assert sender.call_count==1 and sender.call_args.args[2]==8
+        with pytest.raises(v.Conflict): act("test",rev)
+        assert act("enable",rev)["binding"]["enabled"]
+        assert act("snapshot",dict(rev,snapshot=snapshot([row("a"),row("b",5)])))["binding"]["baseline_ready"]
+        assert sender.call_count==1
+        assert act("dispatch",rev)["binding"]["counts"]=={"baseline":2}
+        # Existing IDs edited to low rating are not reinterpreted as new.
+        next_rows=[row("a"),row("b",1),row("c",2)]
+        assert act("snapshot",dict(rev,snapshot=snapshot(next_rows)))["binding"]["counts"]["pending"]==1
+        assert act("dispatch",rev)["binding"]["counts"]["sent"]==1
+        assert sender.call_args.args[2]==8 and "Не доложили салат" in sender.call_args.args[3]
+        act("snapshot",dict(rev,snapshot=snapshot(next_rows)))
+        act("dispatch",rev)
+        assert sender.call_count==2
+        # Unknown/inactive restaurant causes entire snapshot rejection.
+        with pytest.raises(ValueError):
+            act("snapshot",dict(rev,snapshot=snapshot(next_rows+[dict(row("d"),restaurant_key="closed")])))
+        act("snapshot",dict(rev,snapshot=snapshot(next_rows+[row("d")])))
+        sender.side_effect=TimeoutError()
+        assert act("dispatch",rev)["binding"]["counts"]["unconfirmed"]==1
+        act("dispatch",rev)
+        assert sender.call_count==3
+        assert not act("disable",rev)["binding"]["enabled"]
+        with pytest.raises(v.Conflict): act("dispatch",rev)
+        new=save(revision=rev["revision"])["binding"]
+        newrev={"revision":new["revision"]}
+        preflight.side_effect=RuntimeError("closed or unavailable forum")
+        assert act("test",newrev)["binding"]["test_state"]=="unconfirmed"
+        assert sender.call_count==3
+        with pytest.raises(v.Conflict): act("enable",newrev)
+        with conn,conn.cursor() as c: c.execute("UPDATE public.users SET is_super_admin=false WHERE user_id=11")
+        with pytest.raises(PermissionError): act("read",{})
+    finally:
+        conn.close()

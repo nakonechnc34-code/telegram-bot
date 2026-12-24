@@ -1,0 +1,38 @@
+-- Manual Operator SQL; not a startup migration. Run only on an isolated
+-- copy first. Runtime must be the verified least-privilege owner of this
+-- private schema (or explicit constrained RLS policies). Never grant BYPASSRLS.
+BEGIN;
+CREATE SCHEMA IF NOT EXISTS wokker_vendor_reviews;
+REVOKE ALL ON SCHEMA wokker_vendor_reviews FROM PUBLIC;
+CREATE TABLE IF NOT EXISTS wokker_vendor_reviews.binding (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    revision uuid NOT NULL UNIQUE,
+    owner_id bigint NOT NULL CHECK (owner_id > 0),
+    chat_id bigint NOT NULL CHECK (chat_id < 0),
+    topic_id integer NOT NULL CHECK (topic_id > 1),
+    topic_link text NOT NULL CHECK (char_length(topic_link) <= 250),
+    threshold integer NOT NULL CHECK (threshold BETWEEN 1 AND 3),
+    interval_minutes integer NOT NULL CHECK (interval_minutes IN (15,30,60)),
+    test_state text NOT NULL CHECK (test_state IN ('untested','attempted','sent','unconfirmed')),
+    enabled_at timestamptz,
+    baseline_at timestamptz,
+    last_checked timestamptz,
+    last_count integer CHECK (last_count BETWEEN 0 AND 500)
+);
+CREATE TABLE IF NOT EXISTS wokker_vendor_reviews.seen (
+    source_hash text PRIMARY KEY CHECK (source_hash ~ '^[0-9a-f]{64}$'),
+    revision uuid NOT NULL,
+    first_seen timestamptz NOT NULL DEFAULT clock_timestamp(),
+    source_date date NOT NULL,
+    restaurant_key text NOT NULL CHECK (char_length(restaurant_key) BETWEEN 1 AND 100),
+    rating smallint NOT NULL CHECK (rating BETWEEN 1 AND 5),
+    issue text NOT NULL CHECK (issue IN ('unknown','missing_item','missing_salad','wrong_order','quality','cold','late','packaging','other')),
+    state text NOT NULL CHECK (state IN ('baseline','not_eligible','pending','attempted','sent','unconfirmed','suppressed')),
+    attempted_at timestamptz,
+    receipt bigint
+);
+CREATE INDEX IF NOT EXISTS vendor_review_pending_idx ON wokker_vendor_reviews.seen(revision,state,first_seen);
+ALTER TABLE wokker_vendor_reviews.binding ENABLE ROW LEVEL SECURITY;
+ALTER TABLE wokker_vendor_reviews.seen ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON ALL TABLES IN SCHEMA wokker_vendor_reviews FROM PUBLIC;
+COMMIT;

@@ -1,0 +1,27 @@
+name: Supabase public CA and pooler TLS
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/supabase-ca.yml'
+      - 'Dockerfile'
+      - 'certs/supabase-prod-ca-2021.crt'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ca:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch provider public certificate and verify no-credential TLS
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 --fail --show-error --silent --max-time 30 'https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt' -o /tmp/supabase-ca.crt
+          openssl x509 -in /tmp/supabase-ca.crt -noout -subject -issuer -dates -fingerprint -sha256
+          sha256sum /tmp/supabase-ca.crt
+          openssl x509 -in /tmp/supabase-ca.crt -outform DER | sha256sum
+          openssl verify -CAfile /tmp/supabase-ca.crt /tmp/supabase-ca.crt
+          cat /tmp/supabase-ca.crt
+          timeout 20 openssl s_client -starttls postgres -connect aws-0-eu-west-1.pooler.supabase.com:5432 -servername aws-0-eu-west-1.pooler.supabase.com -verify_hostname aws-0-eu-west-1.pooler.supabase.com -CAfile /tmp/supabase-ca.crt -verify_return_error -brief </dev/null

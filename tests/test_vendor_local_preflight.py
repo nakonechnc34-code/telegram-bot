@@ -49,20 +49,54 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(p.child_reason(23),"firefox_sandbox_not_verified")
         self.assertEqual(p.child_reason(24),"firefox_diagnostics_navigation_failed")
 
-    def test_kernel_isolation_requires_additional_filter_and_distinct_namespaces(self):
-        from scripts.vendor_browser_preflight import real_content_isolated
+    def test_firefox_kernel_expected_boundaries(self):
+        from scripts.vendor_browser_preflight import content_isolation_reason
         par={"Seccomp_filters":"1"}
-        child={"Uid":"10001 10001 10001 10001","CapEff":"0000000000000000",
+        child={"Uid":"10001 10001 10001 10001","Gid":"10001 10001 10001 10001",
+               "CapEff":"0","CapPrm":"0","CapInh":"0","CapAmb":"0",
                "NoNewPrivs":"1","Seccomp":"2","Seccomp_filters":"2"}
-        ns={"user":"user:[1]","mnt":"mnt:[2]"}
-        childns={"user":"user:[3]","mnt":"mnt:[4]"}
-        self.assertTrue(real_content_isolated(par,child,10001,ns,childns))
-        self.assertFalse(real_content_isolated(par,{**child,"Seccomp_filters":"1"},10001,ns,childns))
-        self.assertFalse(real_content_isolated(par,{**child,"NoNewPrivs":"0"},10001,ns,childns))
-        self.assertFalse(real_content_isolated(par,{**child,"CapEff":"1"},10001,ns,childns))
-        self.assertFalse(real_content_isolated(par,{**child,"Uid":"0 0 0 0"},10001,ns,childns))
-        self.assertFalse(real_content_isolated(par,child,10001,ns,{**childns,"user":ns["user"]}))
-        self.assertFalse(real_content_isolated(par,child,10001,ns,{**childns,"mnt":ns["mnt"]}))
-        self.assertFalse(real_content_isolated(par,child,10001,ns,{}))
+        ns={"user":"user:[1]","net":"net:[2]","ipc":"ipc:[3]","mnt":"mnt:[4]"}
+        # Real Firefox need not create a mount namespace. All three native
+        # namespaces must differ and the actual chroot/cwd must be proven.
+        childns={"user":"user:[5]","net":"net:[6]","ipc":"ipc:[7]","mnt":"mnt:[4]"}
+        root="/proc/123/fdinfo (deleted)"
+        def reason(**overrides):
+            args=dict(parent=par,child=child,uid=10001,gid=10001,parent_ns=ns,
+                      child_ns=childns,root=root,cwd=root,threads=[child,child])
+            return content_isolation_reason(**(args|overrides))
+        self.assertEqual(reason(),0)
+        for key,code in zip(("user","net","ipc"),(30,31,32)):
+            self.assertEqual(reason(child_ns=childns|{key:ns[key]}),code)
+        self.assertEqual(reason(child_ns={}),28)
+        self.assertEqual(reason(child_ns=childns|{"user":"net:[99]"}),28)
+        self.assertEqual(reason(root="/",cwd="/"),33)
+        self.assertEqual(reason(root="/tmp/not-chroot",cwd="/tmp/not-chroot"),33)
+        self.assertEqual(reason(root="/proc/123/fdinfo",cwd="/proc/123/fdinfo"),33)
+        self.assertEqual(reason(cwd="/app"),33)
+        self.assertEqual(reason(threads=[]),28)
+        self.assertEqual(reason(child=child|{"Seccomp_filters":"1"}),34)
+        self.assertEqual(reason(child=child|{"NoNewPrivs":"0"}),34)
+        self.assertEqual(reason(child=child|{"Seccomp":"0"}),34)
+        self.assertEqual(reason(child=child|{"Uid":"10001 10001 0 10001"}),35)
+        self.assertEqual(reason(child=child|{"Gid":"10001 10001 0 10001"}),35)
+        for cap in ("CapEff","CapPrm","CapInh","CapAmb"):
+            self.assertEqual(reason(child=child|{cap:"1"}),35)
+        # One unfiltered or privileged thread is also a refusal.
+        self.assertEqual(reason(threads=[child,child|{"Seccomp_filters":"1"}]),34)
+        self.assertEqual(reason(threads=[child,child|{"CapPrm":"1"}]),35)
+        missing=child.copy()
+        del missing["CapPrm"]
+        self.assertEqual(reason(threads=[child,missing]),28)
+
+    def test_firefox_fixed_diagnostic_classes(self):
+        expected={29:"firefox_content_process_not_found",
+                  30:"firefox_user_namespace_not_isolated",
+                  31:"firefox_network_namespace_not_isolated",
+                  32:"firefox_ipc_namespace_not_isolated",
+                  33:"firefox_chroot_not_verified",
+                  34:"firefox_thread_filter_not_verified",
+                  35:"firefox_content_credentials_not_verified",
+                  36:"firefox_build_revision_not_verified"}
+        for rc,label in expected.items():self.assertEqual(p.child_reason(rc),label)
 
 if __name__=="__main__":unittest.main()

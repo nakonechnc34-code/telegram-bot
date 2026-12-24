@@ -3,6 +3,7 @@ import os
 import re
 from urllib.parse import quote
 from pathlib import Path
+from importlib.metadata import version
 import secrets
 import signal
 import subprocess as sp
@@ -37,10 +38,9 @@ def firefox_sandbox_ok(rows):
         configured=int(rows["content-sandbox-level"])
         effective=int(rows["effective-content-sandbox-level"])
     except (KeyError,ValueError,TypeError):return False
-    return configured>=4 and effective>=configured
+    return configured==6 and effective>=configured
 
-def firefox_sandbox_state(ctx):
-    page=ctx.pages[0] if ctx.pages else ctx.new_page()
+def firefox_sandbox_state(page):
     try:
         page.goto("about:support",wait_until="commit",timeout=8000)
     except Exception:return None,24
@@ -77,36 +77,90 @@ def descendant_pids(root):
     if queue:raise ValueError('synthetic process tree too large')
     return seen-{root}
 
-def proc_status(pid):
-    return dict(line.split(":",1) for line in (Path("/proc")/str(pid)/"status").read_text().splitlines() if ":" in line)
+# This version-specific attestation is tied to Playwright 1.66.1, Firefox
+# 162.0.1 (browser revision 1589; Mozilla source ce6adfe35a9021167733ceda961c17a59df8928b).
+# SandboxLaunch::Configure uses user/net/IPC namespaces, not CLONE_NEWNS.
+# SandboxLaunch::StartChrootServer sets root and cwd to the empty, deleted
+# /proc/<helper-pid>/fdinfo directory. Do not equate container mount namespace
+# inheritance with a missing Firefox sandbox. Check the actual chroot.
+NAMESPACES=("user","net","ipc")
+CHROOT_RE=re.compile(r"/proc/[1-9][0-9]*/fdinfo \(deleted\)")
 
-def real_content_isolated(parent,child,uid,parent_ns,child_ns):
+def proc_status(path):
+    return dict(line.split(":",1) for line in path.read_text().splitlines() if ":" in line)
+
+def thread_reason(parent,child,uid,gid):
     try:
-        # Own content child, baseline filter count from our launch process.
-        # Distinct unprivileged user and mount namespaces, no capabilities,
-        # no new privileges and an additional kernel seccomp filter.
-        return (int(child["Uid"].split()[1])==uid
-                and int(child["CapEff"].strip(),16)==0
-                and int(child["NoNewPrivs"])==1
-                and int(child["Seccomp"])==2
-                and int(child["Seccomp_filters"])>int(parent["Seccomp_filters"])
-                and all(parent_ns[k] and child_ns[k] and parent_ns[k]!=child_ns[k]
-                        for k in ("user","mnt")))
-    except (KeyError,ValueError,TypeError,IndexError):return False
+        # All identity slots and usable capability sets must be unprivileged,
+        # not just EUID/CapEff of the process leader.
+        if ([int(v) for v in child["Uid"].split()]!=[uid]*4
+                or [int(v) for v in child["Gid"].split()]!=[gid]*4
+                or any(int(child[k].strip(),16)!=0 for k in ("CapEff","CapPrm","CapInh","CapAmb"))):
+            return 35
+        baseline=int(parent["Seccomp_filters"])
+        if (baseline<0 or int(child["NoNewPrivs"])!=1 or int(child["Seccomp"])!=2
+                or int(child["Seccomp_filters"])<=baseline):
+            return 34
+    except (KeyError,ValueError,TypeError,IndexError):return 28
+    return 0
+
+def namespace_reason(parent_ns,child_ns):
+    for ns,code in zip(NAMESPACES,(30,31,32)):
+        try:
+            a,b=parent_ns[ns],child_ns[ns]
+            if not all(re.fullmatch(rf"{ns}:\[[0-9]+\]",p) for p in (a,b)):return 28
+            if a==b:return code
+        except (KeyError,TypeError):return 28
+    return 0
+
+def content_isolation_reason(parent,child,uid,gid,parent_ns,child_ns,root,cwd,threads):
+    reason=thread_reason(parent,child,uid,gid) or namespace_reason(parent_ns,child_ns)
+    if reason:return reason
+    if not isinstance(root,str) or not CHROOT_RE.fullmatch(root) or cwd!=root:return 33
+    if not threads:return 28
+    for thread in threads:
+        reason=thread_reason(parent,thread,uid,gid)
+        if reason:return reason
+    return 0
 
 def verify_content_kernel():
-    parent=proc_status(os.getpid())
-    parent_ns={k:os.readlink(f"/proc/self/ns/{k}") for k in ("user","mnt")}
-    candidates=[]
-    for pid in descendant_pids(os.getpid()):
+    """Only our synthetic descendant renderers; never output PIDs or paths."""
+    parent=proc_status(Path("/proc/self/status"))
+    parent_ns={k:os.readlink(f"/proc/self/ns/{k}") for k in NAMESPACES}
+    candidates=0
+    tree=descendant_pids(os.getpid())
+    for pid in tree:
         try:
-            args=(Path("/proc")/str(pid)/"cmdline").read_bytes().split(bytes([0]))
+            proc=Path("/proc")/str(pid)
+            # Verify direct parent remains in the observed synthetic tree
+            # before examining argv. A disappeared/reparented PID is not proof.
+            try:child=proc_status(proc/"status")
+            except (FileNotFoundError,ProcessLookupError):continue
+            if int(child["PPid"]) not in tree|{os.getpid()}:return 28
+            args=(proc/"cmdline").read_bytes().split(bytes([0]))
             if b"-contentproc" not in args or b"tab" not in args:continue
-            child=proc_status(pid)
-            child_ns={k:os.readlink(f"/proc/{pid}/ns/{k}") for k in ("user","mnt")}
-            candidates.append(real_content_isolated(parent,child,os.getuid(),parent_ns,child_ns))
-        except (OSError,ValueError):return False
-    return bool(candidates) and all(candidates)
+            candidates+=1
+            reason=thread_reason(parent,child,os.getuid(),os.getgid())
+            if reason:return reason
+            child_ns={k:os.readlink(proc/"ns"/k) for k in NAMESPACES}
+            reason=namespace_reason(parent_ns,child_ns)
+            if reason:return reason
+            # Missing /proc access is an inconclusive result, not a bypass.
+            # Do not dereference these links or inspect contents of the chroot.
+            root=os.readlink(proc/"root")
+            cwd=os.readlink(proc/"cwd")
+            tasks=sorted((proc/"task").iterdir())
+            if not tasks or len(tasks)>512:return 28
+            threads=[proc_status(task/"status") for task in tasks]
+            if tasks!=sorted((proc/"task").iterdir()):return 28
+            if any(int(th["Tgid"])!=pid for th in threads):return 28
+            # Refuse if process identity changed while sampling.
+            if (proc/"cmdline").read_bytes().split(bytes([0]))!=args:return 28
+            reason=content_isolation_reason(parent,child,os.getuid(),os.getgid(),
+                                            parent_ns,child_ns,root,cwd,threads)
+            if reason:return reason
+        except (OSError,ValueError,KeyError,TypeError):return 28
+    return 0 if candidates else 29
 
 def main():
     signal.signal(signal.SIGTERM,interrupt)
@@ -133,10 +187,12 @@ def main():
         try:from playwright.sync_api import sync_playwright
         except ImportError:return 16
         with sync_playwright() as pw:
+            if (version("playwright")!="1.66.1"
+                    or "firefox-1589" not in Path(pw.firefox.executable_path).parts):return 36
             try:
                 ctx=pw.firefox.launch_persistent_context(str(path/"synthetic-profile"),headless=False,
                     accept_downloads=False,viewport={"width":1280,"height":900},env=env,timeout=15000,
-                    firefox_user_prefs={"security.sandbox.content.level":6})
+                    firefox_user_prefs={"security.sandbox.content.level":6,"media.cubeb.sandbox":True})
             except Exception as exc:return browser_failure_code(exc)
             try:
                 ctx.route(re.compile(r"^(?:https?|wss?|ftp)://",re.I),lambda route:route.abort())
@@ -145,15 +201,18 @@ def main():
                 # direct kernel evidence from only the synthetic descendants,
                 # never change browser-internal access controls.
                 try:
-                    state,reason=firefox_sandbox_state(ctx)
+                    diag=ctx.pages[0] if ctx.pages else ctx.new_page()
+                    state,reason=firefox_sandbox_state(diag)
                     if not reason and not firefox_sandbox_ok(state):return 23
                 except Exception:return 26
                 page=ctx.new_page()
                 html="<html><body>"+ "".join("<article><h2>Fixture "+str(i)+"</h2><p>Test only</p></article>" for i in range(100))+"</body></html>"
                 page.goto("data:text/html,"+quote(html),wait_until="domcontentloaded",timeout=8000)
                 if page.locator("article").count()!=100:return 21
+                diag.close()
                 try:
-                    if not verify_content_kernel():return 27
+                    reason=verify_content_kernel()
+                    if reason:return reason
                 except (OSError,ValueError):return 28
             except Exception:return 21
             finally:ctx.close()

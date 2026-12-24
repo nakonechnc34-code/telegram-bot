@@ -404,7 +404,7 @@ def action(key,uid,op,body):
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         set_short_lock_timeout(cur)
         actor(cur,key,uid)
-        if op=="access":
+        if op=="scope":
             fields(body,())
             return {"allowed":True}
         if op=="read":
@@ -712,7 +712,7 @@ def unique_pairs(items):
 
 
 
-@routes.post(PREFIX+"/{op:access|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview}")
+@routes.post(PREFIX+"/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview}")
 async def handle(request):
     if not owner(): return reply({"error":"unavailable"},404)
     if not is_portal_same_origin(request): return reply({"error":"forbidden"},403)

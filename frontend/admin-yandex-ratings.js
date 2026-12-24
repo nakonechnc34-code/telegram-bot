@@ -4,12 +4,23 @@
   const url="/api/admin/yandex-ratings/";
   async function post(name,data) {
     const response=await fetch(url+name,{method:"POST",credentials:"same-origin",cache:"no-store",
-      headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+      headers:{"Content-Type":"application/json","X-Wokker-Portal":"admin"},body:JSON.stringify(data)});
     if(!response.ok)throw Error("HTTP "+response.status);
     return response.json();
   }
   if(nav&&!page) {
-    post("access",{}).then(()=>{nav.style.display="";}).catch(()=>{});
+    // Admin bootstrap reveals its existing superadmin item only after a real profile response.
+    // Avoid even probing the feature for ordinary admin/HR or legacy/mobile surfaces.
+    const marker=document.getElementById("nav-admins");
+    if(!marker)return;
+    let tried=false;
+    const reveal=()=>{
+      if(tried||typeof PORTAL_ADMIN==="undefined"||PORTAL_ADMIN!==true||typeof isSuperAdmin!=="function"||!isSuperAdmin())return;
+      tried=true;observer.disconnect();
+      post("scope",{}).then(value=>{if(value?.allowed===true){nav.classList.add("nav-item");nav.style.display="";}}).catch(()=>{});
+    };
+    const observer=new MutationObserver(reveal);
+    observer.observe(marker,{attributes:true,attributeFilter:["style"]});reveal();
     return;
   }
   if(!page)return;
@@ -85,7 +96,7 @@
       const opt=document.createElement("option");opt.value=b.territory_id;opt.textContent="Территория недоступна";$("territory").append(opt);
     }
     $("territory").value=b?.territory_id||"";
-    $("topic").value=b?.topic_link||"";$("time").value=b?.daily_time||"";
+    $("topic").value=b?.topic_link||"";$("time").value=b?.daily_time||"10:00";
     for(const d of days())d.checked=b?b.weekdays.includes(Number(d.value)):true;
     $("overview").checked=b?.include_overview||false;
     buildPeriods(b);
@@ -157,7 +168,7 @@
     if(busy)return;
     busy=true;buttons();
     try{
-      const response=await fetch(url+"preview",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({schedule_id:selected,kind})});
+      const response=await fetch(url+"preview",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-Wokker-Portal":"admin"},body:JSON.stringify({schedule_id:selected,kind})});
       if(!response.ok||!response.headers.get("Content-Type")?.startsWith("image/png"))throw Error("HTTP "+response.status);
       if(imageURL)URL.revokeObjectURL(imageURL);
       imageURL=URL.createObjectURL(await response.blob());$("image").src=imageURL;$("image").hidden=false;

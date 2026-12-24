@@ -3,11 +3,11 @@
 BEGIN;
 CREATE SCHEMA IF NOT EXISTS wokker_yandex_ratings;
 REVOKE ALL ON SCHEMA wokker_yandex_ratings FROM PUBLIC;
-DO $ BEGIN
+DO $wokker_guard$ BEGIN
     IF to_regclass('wokker_yandex_ratings.binding') IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM information_schema.columns WHERE table_schema='wokker_yandex_ratings' AND table_name='binding' AND column_name='schedule_id'
     ) THEN RAISE EXCEPTION 'Superseded singleton schema detected; operator migration required'; END IF;
-END $;
+END $wokker_guard$;
 CREATE TABLE IF NOT EXISTS wokker_yandex_ratings.settings (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     owner_id bigint NOT NULL CHECK (owner_id > 0),

@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
@@ -330,6 +331,41 @@ async def script(_request):
     return web.FileResponse(Path(__file__).resolve().parents[1]/"frontend/admin-yandex-collector.js",
                             headers={"Cache-Control":"no-store"})
 
+# Restricted diagnostic: a genuine observation credential may identify the
+# immediate private socket peer for the operator. This never grants trust.
+# Do not log request content, forwarded addresses, credentials or public IPs.
+_OBSERVATION_TLS_DIAG_SEEN=set()
+_OBSERVATION_TLS_LOG=logging.getLogger(__name__)
+_OBSERVATION_PRIVATE_NETS=tuple(ipaddress.ip_network(x) for x in
+    ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","fc00::/7"))
+
+def observation_tls_rejected(request,cfg,obs):
+    if (request.headers.getall("Cookie",[]) or request.headers.getall("Origin",[])
+        or request.headers.getall("X-Token",[]) or request.query
+        or len(request.headers.getall("Authorization",[]))!=1):
+        return
+    try:
+        obs.authenticate(request.headers.get("Authorization",""),cfg)
+    except obs.Reject:
+        return
+    # The observed address is evidence to verify against deployment topology,
+    # never an allowlist update; keep the existing request rejection unchanged.
+    peer="unavailable"
+    try:
+        sock=request.transport.get_extra_info("peername") if request.transport else None
+        address=ipaddress.ip_address(sock[0]) if sock else None
+        if address is not None:
+            peer=str(address) if any(address in net for net in _OBSERVATION_PRIVATE_NETS) else "nonprivate"
+    except (ValueError,TypeError,IndexError):
+        pass
+    entry=(request.host.lower()==PORTAL_HOST,bool(request.secure),peer,
+           request.headers.getall("X-Forwarded-Proto",[])==["https"])
+    if entry in _OBSERVATION_TLS_DIAG_SEEN or len(_OBSERVATION_TLS_DIAG_SEEN)>=8:
+        return
+    _OBSERVATION_TLS_DIAG_SEEN.add(entry)
+    _OBSERVATION_TLS_LOG.warning("Vendor observation TLS rejected host_ok=%s direct_tls=%s private_peer=%s forwarded_https=%s",*entry)
+
+
 # Independent order-observation credential and endpoint. No access to other
 # collector scopes, raw Telegram targets, or feedback-ID proof.
 @routes.post("/api/internal/vendor-order-observation/{op:snapshot|dispatch}")
@@ -339,7 +375,9 @@ async def handle_vendor_observation(request):
         cfg=obs.config()
     except obs.Reject:
         return reply({"error":"unavailable"},404)
-    if not transport_secure(request):return reply({"error":"forbidden"},403)
+    if not transport_secure(request):
+        observation_tls_rejected(request,cfg,obs)
+        return reply({"error":"forbidden"},403)
     try:
         if (request.headers.getall("Cookie",[]) or request.headers.getall("Origin",[])
             or request.headers.getall("X-Token",[]) or request.query

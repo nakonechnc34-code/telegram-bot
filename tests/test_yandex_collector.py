@@ -365,3 +365,55 @@ def test_vendor_count_only_complete_all_five_and_no_fabricated_ids():
     with pytest.raises(ValueError):d.parse_complete_snapshot(bad,points,NOW)
     bad=copy.deepcopy(p["snapshot"]);bad["coverage"].pop()
     with pytest.raises(ValueError):d.parse_complete_snapshot(bad,points,NOW)
+
+def test_observation_tls_diagnostic_only_authenticated_private_peer(monkeypatch,caplog):
+    import hashlib
+    import logging
+    from types import SimpleNamespace
+    from multidict import CIMultiDict
+    from utils import vendor_observation_transport as obs
+    token="Z"*43
+    config=("g","b","m",hashlib.sha256(token.encode()).hexdigest(),b"k"*32)
+    transport=Mock()
+    transport.get_extra_info.return_value=("10.20.30.40",443)
+    req=SimpleNamespace(
+        host=a.PORTAL_HOST,secure=False,transport=transport,query={},
+        headers=CIMultiDict({"Authorization":"WokkerVendorObservation "+token,
+                             "X-Forwarded-Proto":"https"}))
+    monkeypatch.setattr(a,"_OBSERVATION_TLS_DIAG_SEEN",set())
+    monkeypatch.delenv("WOKKER_COLLECTOR_TLS_PROXY_IPS",raising=False)
+    assert not a.transport_secure(req)
+    with caplog.at_level(logging.WARNING):
+        req.headers["Authorization"]="WokkerVendorObservation "+"X"*43
+        a.observation_tls_rejected(req,config,obs)
+        assert not caplog.records
+        req.headers["Authorization"]="WokkerVendorObservation "+token
+        req.headers["Cookie"]="secret-cookie"
+        a.observation_tls_rejected(req,config,obs)
+        assert not caplog.records
+        del req.headers["Cookie"]
+        a.observation_tls_rejected(req,config,obs)
+        a.observation_tls_rejected(req,config,obs)
+        assert len(caplog.records)==1
+        assert "private_peer=10.20.30.40" in caplog.text
+        assert "forwarded_https=True" in caplog.text
+        assert token not in caplog.text and "secret-cookie" not in caplog.text
+        assert not a.transport_secure(req)
+        transport.get_extra_info.return_value=("8.8.8.8",443)
+        a.observation_tls_rejected(req,config,obs)
+        assert "private_peer=nonprivate" in caplog.text and "8.8.8.8" not in caplog.text
+    # Route still rejects before invoking the ingestion worker, even with a
+    # valid token and a captured proxy address.
+    async def scenario():
+        app=web.Application()
+        app.add_routes(a.routes)
+        fake=Mock(side_effect=AssertionError("must not ingest"))
+        monkeypatch.setattr(obs,"config",lambda:config)
+        monkeypatch.setattr(obs,"ingest",fake)
+        async with TestClient(TestServer(app)) as client:
+            response=await client.post("/api/internal/vendor-order-observation/snapshot",
+                json={},headers={"Authorization":"WokkerVendorObservation "+token,
+                                 "X-Forwarded-Proto":"https"})
+            assert response.status==403 and await response.json()=={"error":"forbidden"}
+        fake.assert_not_called()
+    asyncio.run(scenario())

@@ -1,0 +1,23 @@
+name: Vendor visible robot prototype
+on:
+  pull_request:
+    paths:
+      - 'utils/vendor_visible_robot.py'
+      - 'scripts/vendor_visible_robot.py'
+      - 'tests/test_vendor_visible_robot.py'
+      - 'utils/yandex_ui_poll.py'
+      - '.github/workflows/vendor-visible-robot.yml'
+permissions:
+  contents: read
+jobs:
+  rendered-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install playwright
+      - run: playwright install --with-deps chromium
+      - run: python -m unittest discover -s tests -p test_vendor_visible_robot.py -v

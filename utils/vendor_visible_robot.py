@@ -1,0 +1,186 @@
+"""Read visible Vendor restaurant feedback; diagnostic only.
+
+Observed UI layout 24 Dec 2026: 14/15 selected; rolling day; 73/73 cards.
+No hidden endpoints, cookies, credentials, guest text, Telegram or production.
+"""
+from collections import Counter
+from datetime import timedelta
+import re
+from urllib.parse import parse_qs,urlsplit
+from . import yandex_collector_contract as c
+from .yandex_ui_poll import VendorOrderComparison, vendor_all_order_window
+
+ORDER = re.compile(r"^Заказ\s*№\s*([0-9]{6}-[0-9]{7})$")
+TOTAL = re.compile(r"^Всего\s+(\d{1,4})\s+отзыв(?:ов|а)?\s+на рестораны$")
+FILTERS = ("За день", "Все сервисы", "Все оценки", "Все комментарии", "Все статусы")
+POLL_SECONDS = 300
+MAX_PAGES = 10
+
+class RobotError(ValueError):
+    pass
+
+def _one(loc, code):
+    found=[loc.nth(i) for i in range(loc.count()) if loc.nth(i).is_visible()]
+    if len(found)!=1: raise RobotError(code)
+    return found[0]
+
+def _origin(page, now):
+    u=urlsplit(page.url)
+    hi=now.astimezone(c.MOSCOW).date()
+    lo=hi-timedelta(days=1)
+    if (u.scheme!="https" or u.hostname!="vendor.yandex.ru" or u.port not in (None,443)
+        or u.username or u.password or u.path.rstrip("/")!="/feedback/places"):
+        raise RobotError("login_or_origin_changed")
+    if parse_qs(u.query,keep_blank_values=True)!={"from":[lo.isoformat()],"period":["day"],
+                "service":["all"],"to":[hi.isoformat()]}:
+        raise RobotError("rolling_window_or_filters_changed")
+    return lo,hi
+
+def _check_blockers(page):
+    for pattern in (r"^Войдите в аккаунт$",r"^Войти в Яндекс ID$",r"^Подтвердите, что вы не робот$",
+                    r"^Вы не робот\??$",r"^Captcha$",r"^Access denied$",r"^Доступ ограничен$",
+                    r"^Слишком много запросов$",r"^Too Many Requests$"):
+        loc=page.get_by_text(re.compile(pattern,re.I))
+        if any(loc.nth(i).is_visible() for i in range(loc.count())):
+            raise RobotError("access_or_activity_blocked")
+
+def _check_filters(page):
+    for label in FILTERS:
+        combo=_one(page.get_by_role("combobox").filter(has_text=re.compile("^"+re.escape(label)+"$")),
+                   "filter_unverified")
+        if not combo.is_enabled(): raise RobotError("filter_unavailable")
+    _one(page.get_by_role("link",name="На рестораны",exact=True),"restaurant_tab_unverified")
+
+def _total(page):
+    txt=_one(page.get_by_role("heading",name=TOTAL),"total_unverified").inner_text().strip()
+    match=TOTAL.fullmatch(txt)
+    if not match or not 0<=int(match[1])<200:raise RobotError("visible_comment_cap")
+    return int(match[1])
+
+def _scope(page,mapping):
+    # The chosen-point chip and visible selector were verified in the live UI.
+    if len(mapping)<2: raise RobotError("scope_unverified")
+    _one(page.get_by_text("+"+str(len(mapping)-1),exact=True),"point_chip_unverified").click()
+    label=_one(page.get_by_text(re.compile(r"^Выбрано ресторанов\s+\d+\s*/\s*\d+$")),"point_count_unverified")
+    counts=re.fullmatch(r"Выбрано ресторанов\s+(\d+)\s*/\s*(\d+)",label.inner_text().strip())
+    if not counts or int(counts[1])!=len(mapping): raise RobotError("point_scope_changed")
+    # Read only visibly rendered list items; input checkbox opacity is zero
+    # because the UI uses a styled label, so require a visible parent item.
+    rows=page.locator('input[type="checkbox"]').evaluate_all("""els => els.map(e=>{
+      const item=e.closest('[class*="_item__ui_"]'); if(!item||!item.getClientRects().length)return null;
+      return {text:item.innerText.replace(/\\s+/g,' ').trim(),checked:e.checked};
+    }).filter(Boolean)""")
+    chosen=[]; all_rows=0
+    for row in rows:
+        t=row["text"]
+        if re.fullmatch(r"Выбрать все доступные \d+ ресторанов",t):continue
+        if not t.startswith("Воккер") or type(row["checked"]) is not bool:raise RobotError("point_scope_changed")
+        all_rows+=1
+        if row["checked"]:chosen.append(t[len("Воккер"):].strip())
+    norm=lambda x:re.sub(r"\s+"," ",x).strip()
+    expected=[norm(v) for v in mapping.values()]
+    if all_rows!=int(counts[2]) or sorted(chosen)!=sorted(expected) or len(set(chosen))!=len(chosen):
+        raise RobotError("point_scope_changed")
+    # Apply unchanged view filters; no checkboxes toggled or account edits.
+    _one(page.get_by_role("button",name="Применить",exact=True),"point_apply_missing").click()
+
+CARD_SCAN = """els => els.map(a=>{
+    if(!a.getClientRects().length)return null;
+    const c=a.closest('._cardContent_NOLDK');
+    if(!c||!c.getClientRects().length||c.querySelectorAll('a._orderLinkLabel_edelo').length!==1)return null;
+    const address=Array.from(c.querySelectorAll('span')).filter(s=>s.children.length===0 &&
+        s.getClientRects().length && s.innerText.trim().startsWith('Воккер・'));
+    const stars=Array.from(c.querySelectorAll('._star_xVuUm')).filter(s=>s.getClientRects().length);
+    if(address.length!==1||stars.length!==5)return null;
+    const states=stars.map(s=>{
+        if(s.querySelectorAll('svg path').length!==1)return null;
+        const path=s.querySelector('svg path');
+        if(!(path.getAttribute('d')||'').startsWith('M11.9999 16L6.12209 '))return null;
+        const empty=s.classList.contains('_defaultStar_YAlYa');
+        const fill=getComputedStyle(path).fill;
+        if(empty?fill!=='rgb(227, 232, 234)':fill!=='rgba(0, 0, 0, 0.87)')return null;
+        return empty?0:1;
+    });
+    const rating=states.reduce((a,b)=>a+(b===1?1:0),0);
+    if(states.some(s=>s===null)||rating<1||states.join('')!=='1'.repeat(rating)+'0'.repeat(5-rating))return null;
+    const group=c.parentElement?.parentElement?.parentElement;
+    if(!group)return null;
+    const headings=Array.from(group.querySelectorAll('h6')).filter(h=>h.getClientRects().length && /^(Сегодня|Вчера)$/.test(h.innerText.trim()));
+    if(headings.length!==1)return null;
+    return {order:a.innerText.trim(),address:address[0].innerText.trim().slice('Воккер・'.length),
+            day:headings[0].innerText.trim(),rating};
+})"""
+
+def _cards(page, total):
+    rows=page.locator('a._orderLinkLabel_edelo')
+    more=page.get_by_role("button",name="Посмотреть ещё",exact=True)
+    for _ in range(MAX_PAGES):
+        _check_blockers(page)
+        if _total(page)!=total:raise RobotError("list_changed_during_read")
+        before=rows.count()
+        matches=[more.nth(i) for i in range(more.count()) if more.nth(i).is_visible()]
+        if not matches:
+            if before!=total:raise RobotError("pagination_incomplete")
+            break
+        if len(matches)!=1 or not 0<before<total:raise RobotError("pagination_incomplete")
+        matches[0].click()
+        # Wait on a rendered order count, not on any provider API.
+        try:
+            page.locator('a._orderLinkLabel_edelo').nth(before).wait_for(state="visible",timeout=12000)
+        except Exception:raise RobotError("pagination_incomplete") from None
+        if rows.count()<=before:raise RobotError("pagination_incomplete")
+    else:raise RobotError("pagination_limit")
+    raw=rows.evaluate_all(CARD_SCAN)
+    if len(raw)!=total or any(x is None for x in raw):raise RobotError("card_layout_changed")
+    return raw
+
+def pack_observation(mapping,raw,total,now,lo,hi):
+    c.manifest_keys(mapping)
+    by_address={v:k for k,v in mapping.items()}
+    if len(by_address)!=len(mapping) or type(total) is not int or len(raw)!=total:
+        raise RobotError("coverage_unverified")
+    rows=[]
+    for item in raw:
+        if type(item) is not dict or set(item)!={"order","address","day","rating"}:
+            raise RobotError("card_layout_changed")
+        match=ORDER.fullmatch(item["order"]) if type(item["order"]) is str else None
+        address=item["address"]; day=item["day"]; rating=item["rating"]
+        if (not match or address not in by_address or day not in ("Сегодня","Вчера")
+                or type(rating) is not int or not 1<=rating<=5):
+            raise RobotError("unverified_card")
+        rows.append({"restaurant_key":by_address[address],"source_key":address,
+                     "visible_order_number":match[1],"display_group_day":(hi if day=="Сегодня" else lo).isoformat(),
+                     "rating":rating,"kind":"restaurant_feedback"})
+    return {"source":"vendor","service":"vendor_all","filter":"all","interface":"authorized_visible_ui",
+            "complete":True,"pagination_complete":True,"from_date":lo.isoformat(),"through_date":hi.isoformat(),
+            "observed_at":now.isoformat(),"rows":rows,"visible_total":total,"point_scope":dict(mapping),
+            "all_ratings":True,"all_comments":True,"all_statuses":True,"window_mode":"rolling_day_ui"}
+
+def visible_read(page,mapping,clock):
+    """One bounded read of the already authorized rendered page. Exceptions stop."""
+    try:
+        start=clock();lo,hi=_origin(page,start)
+        _check_blockers(page);_check_filters(page)
+        _total(page)
+        _scope(page,mapping)
+        _check_filters(page)
+        total=_total(page);raw=_cards(page,total)
+        end=clock()
+        if not start<=end<start+timedelta(seconds=POLL_SECONDS):raise RobotError("read_timeout")
+        if _origin(page,end)!=(lo,hi):raise RobotError("rolling_window_changed")
+        _check_filters(page);_check_blockers(page)
+        if _total(page)!=total:raise RobotError("list_changed_during_read")
+        return pack_observation(mapping,raw,total,end,lo,hi)
+    except RobotError:raise
+    except Exception:raise RobotError("visible_source_unavailable") from None
+
+class LocalRobot:
+    """Diagnostic output only. First run is silent; changes are observations, not review IDs."""
+    def __init__(self,mapping,key):
+        self.mapping=dict(mapping);self.key=key;self.comparison=VendorOrderComparison(mapping,key)
+    def accept(self,observation,now):
+        snapshot=vendor_all_order_window(self.mapping,observation,now,self.key)
+        counts=Counter(r[2] for r in snapshot["order_observations"].values())
+        result=self.comparison.compare(observation,now)
+        return {**result,"ratings":dict(sorted(counts.items())),"source":"vendor_all",
+                "feedback_id_verified":False,"publication_time_verified":False,"telegram_sent":False}

@@ -189,12 +189,12 @@ for (const scenario of [
     else await expect(ratings).toBeHidden();
     expect(errors).toEqual([]);
     if(scenario.superadmin&&scenario.yandexReviews) {
-      await page.route('**/admin/vendor-reviews',route=>route.fulfill({contentType:'text/html',body:'<h1>Отзывы и жалобы</h1>'}));
+      await page.route('**/admin/vendor-reviews',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ru"><head><meta charset="utf-8"></head><body><h1>Отзывы и жалобы</h1></body></html>'}));
       await reviews.click();
       await expect(page).toHaveURL(/\/admin\/vendor-reviews$/);
       await expect(page.getByRole('heading',{name:'Отзывы и жалобы'})).toBeVisible();
     } else if(scenario.superadmin&&scenario.yandexRatings) {
-      await page.route('**/admin/yandex-ratings',route=>route.fulfill({contentType:'text/html',body:'<h1>Рейтинги Яндекса</h1>'}));
+      await page.route('**/admin/yandex-ratings',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ru"><head><meta charset="utf-8"></head><body><h1>Рейтинги Яндекса</h1></body></html>'}));
       await ratings.click();
       await expect(page).toHaveURL(/\/admin\/yandex-ratings$/);
       await expect(page.getByRole('heading',{name:'Рейтинги Яндекса'})).toBeVisible();

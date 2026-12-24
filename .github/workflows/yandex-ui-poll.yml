@@ -1,0 +1,22 @@
+name: Yandex rendered capture fixture checks
+on:
+  pull_request:
+    paths:
+      - 'utils/yandex_ui_poll.py'
+      - 'utils/yandex_collector_contract.py'
+      - 'tests/test_yandex_ui_poll.py'
+      - '.github/workflows/yandex-ui-poll.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pytest
+      - run: python -m pytest -q tests/test_yandex_ui_poll.py

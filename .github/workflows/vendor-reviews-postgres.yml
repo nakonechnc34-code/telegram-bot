@@ -6,6 +6,9 @@ on:
       - 'docs/sql/wokker-vendor-reviews.sql'
       - 'frontend/admin-vendor-reviews.*'
       - 'tests/test_vendor_reviews.py'
+      - 'docs/sql/wokker-review-daily-digest.sql'
+      - 'utils/yandex_review_digest.py'
+      - 'tests/test_yandex_review_digest.py'
       - '.github/workflows/vendor-reviews-postgres.yml'
   workflow_dispatch:
 permissions:
@@ -39,4 +42,5 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt
       - run: python -m pytest -q tests/test_vendor_reviews.py
+      - run: python -m pytest -q tests/test_yandex_review_digest.py
       - run: node --check frontend/admin-vendor-reviews.js

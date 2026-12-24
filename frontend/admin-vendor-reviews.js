@@ -29,6 +29,7 @@
   let current=null,busy=false;
   function paint(value,fill=true) {
     current=value;
+    $("aggregate-panel").hidden=value.aggregate_available!==true;
     const b=value.binding;
     if(fill&&b) {$("topic").value=b.topic_link;$("complaint").checked=b.complaint_enabled;$("neutral").checked=b.neutral_enabled;$("praise").checked=b.praise_enabled;$("interval").value=String(b.interval_minutes)}
     for(const source of ["vendor","maps"]){$(source+"-toggle").checked=!!b?.sources[source]?.selected;}
@@ -60,6 +61,7 @@
     $("ingest").disabled=busy||!selected||!selected.enabled||!current.send_available;
     $("dispatch").disabled=busy||!selected||!selected.enabled||!current.send_available||!pending;
     $("refresh").disabled=busy;
+    $("aggregate-ingest").disabled=busy||current?.aggregate_available!==true;
   }
   async function run(name,data,fill=true){
     if(busy)return;
@@ -79,5 +81,18 @@
   for(const source of ["vendor","maps"])$(source+"-toggle").onchange=()=>run("source",{...revision(),source,enabled:$(source+"-toggle").checked},false);
   $("save-cards").onclick=()=>{try{void run("cards",{...revision(),cards:JSON.parse($("cards").value)})}catch{$("status").textContent="Некорректный реестр JSON"}};
   $("ingest").onclick=()=>{try{const snapshot=JSON.parse($("snapshot").value);void run("snapshot",{...revision(),source:$("snapshot-source").value,snapshot},false)}catch{$("status").textContent="Некорректный JSON"}};
+  $("aggregate-ingest").onclick=async()=>{
+    if(busy||current?.aggregate_available!==true)return;
+    let snapshot;try{snapshot=JSON.parse($("aggregate-snapshot").value)}catch{$("aggregate-status").textContent="Некорректный JSON";return}
+    busy=true;buttons();
+    try{
+      const data=await post("aggregate",{snapshot});
+      if(data?.accepted!==true)throw Error("unexpected");
+      $("aggregate-snapshot").value="";
+      $("aggregate-status").textContent="Подтверждённый снимок принят: "+data.restaurant_days+" ресторанодней, "+data.total_reviews+" отзывов.";
+    }catch{
+      $("aggregate-status").textContent="Снимок не принят. Проверьте полноту, фильтр, даты и доступ; нули не сохранены.";
+    }finally{busy=false;buttons()}
+  };
   void run("read",{});
 })();

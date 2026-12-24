@@ -49,6 +49,24 @@ def test_v2_contract_never_accepts_legacy_or_review_rows():
                   dict(snap,visible_service_options=["Еда"]),dict(snap,service_scope_version=True)]:
         with pytest.raises(ValueError):parse_complete_snapshot(wrong,points,NOW)
 
+def test_v2_server_rejects_capped_point_day_even_when_network_totals_match():
+    points=[{"key":"p1","name":"One"},{"key":"p2","name":"Two"}]
+    snapshot=dict(service="vendor_all",service_scope_version=2,visible_service_filter="Все сервисы",
+        visible_service_options=["Еда","Деливери"],service_filter_confirmed=True,complete=True,all_ratings=True,
+        expected_count=398,observed_at=NOW.isoformat(),from_date=DAY.isoformat(),through_date=DAY.isoformat(),
+        coverage=[dict(restaurant_key=p["key"],source_date=DAY.isoformat(),complete=True,count_observed=True,
+            expected_count=199,ratings={"1":1,"2":0,"3":0,"4":1,"5":197}) for p in points])
+    # The network total can exceed 200; cap rejection is per point/day.
+    assert sum(c[2] for c in parse_complete_snapshot(snapshot,points,NOW)[2].values())==398
+    for capped in (200,201):
+        snapshot["coverage"][0]["expected_count"]=capped
+        snapshot["coverage"][0]["ratings"]["5"]=capped-2
+        snapshot["expected_count"]=199+capped
+        # The manual/import server parser must reject it even if the visible
+        # adapter wasn't used and all supplied counts are internally consistent.
+        with pytest.raises(ValueError):parse_complete_snapshot(snapshot,points,NOW)
+
+
 def test_isolated_postgres_union_never_reads_or_overwrites_legacy(monkeypatch):
     import os
     from pathlib import Path
@@ -83,6 +101,10 @@ def test_isolated_postgres_union_never_reads_or_overwrites_legacy(monkeypatch):
             union=d.read_overview(c,points,NOW,DAY,DAY)
             assert union["service"]=="vendor_all" and union["totals"][0]==(90,615,15,15)
             assert d.overview_png(c,points,NOW,DAY,DAY).startswith(bytes([0x89])+b"PNG")
+            # A previously accepted capped row cannot be advertised as complete.
+            c.execute("UPDATE wokker_vendor_reviews.daily_counts_all SET all_count=200 WHERE restaurant_key='p0'")
+            assert d.read_overview(c,points,NOW,DAY,DAY) is None
+            assert d.overview_png(c,points,NOW,DAY,DAY) is None
             monkeypatch.delenv(d.ALL_FLAG,raising=False)
             assert d.read_overview(c,points,NOW,DAY,DAY)["totals"][0][0]==15
     finally:

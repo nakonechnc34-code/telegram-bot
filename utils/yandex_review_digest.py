@@ -22,6 +22,8 @@ def _tables(service):
     raise ValueError("unverified_service")
 
 MAX_ROWS = 2000
+# Exact source list cap is not proof of complete point/day coverage.
+VENDOR_VISIBLE_POINT_DAY_CAP = 200
 MAX_POINTS = 200
 FONT_DIR = Path(__file__).resolve().parents[1] / "assets/report-fonts"
 WEEKDAYS=("Понедельник","Вторник","Среда","Четверг","Пятница","Суббота","Воскресенье")
@@ -116,7 +118,9 @@ def parse_complete_snapshot(body, points, now):
                 raise ValueError
             key=c["restaurant_key"];day=confirmed_day(c["source_date"],days);cnt=c["expected_count"];ratings=c["ratings"]
             if (type(key) is not str or key not in keys or (key,day) in counted
-                or type(cnt) is not int or not 0<=cnt<=MAX_ROWS or type(ratings) is not dict or set(ratings)!={"1","2","3","4","5"}
+                or type(cnt) is not int or not 0<=cnt<=MAX_ROWS
+                or (service==ALL_SERVICES and cnt>=VENDOR_VISIBLE_POINT_DAY_CAP)
+                or type(ratings) is not dict or set(ratings)!={"1","2","3","4","5"}
                 or any(type(n) is not int or not 0<=n<=MAX_ROWS for n in ratings.values()) or sum(ratings.values())!=cnt):
                 raise ValueError
             counted[key,day]=[sum(ratings[k] for k in ("1","2","3")),ratings["5"],cnt]
@@ -204,6 +208,10 @@ def read_overview(cur, scoped_points, now, start_date, end_date):
         k,day,low,high,total=(r[f] for f in ("restaurant_key","source_date","low_count","high_count","all_count"))
         if k not in keys or day not in days or any(type(n) is not int or n<0 for n in (low,high,total)) or low+high>total:
             raise ValueError
+        # Older imports before this check may contain a capped total.
+        # Do not render it as a confirmed zero or partial/complete count.
+        if service==ALL_SERVICES and total>=VENDOR_VISIBLE_POINT_DAY_CAP:
+            return None
         entries[k,day]=(low,high)
     if not entries: return None
     rows=[(keys[k],tuple(entries.get((k,day)) for day in days)) for k in keys]

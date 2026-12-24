@@ -113,7 +113,7 @@
       for(const kind of ["ratings","overview"]){
         if(kind==="overview"&&!b.include_overview)continue;
         const line=document.createElement("p");const d=b.last_dispatch?.[kind];
-        line.textContent=(kind==="ratings"?"Рейтинги":"Жалобы и пятёрки")+": "+(d?d.date+" · "+outcomes[d.state]:"пока нет отправок")+(b.missed_previous_day?.[kind]?" · предыдущий день пропущен, нет подтверждённой отправки":"");
+        line.textContent=(kind==="ratings"?"Рейтинги":"Жалобы и пятёрки")+": "+(d?d.date+" · "+outcomes[d.state]:"пока нет отправок")+(b.missed_previous_day?.[kind]?" · пропущен запланированный день"+(b.previous_scheduled_day?" "+b.previous_scheduled_day:"")+", нет попытки отправки":"");
         item.append(line);
       }
       const edit=document.createElement("button");edit.type="button";edit.textContent="Настроить";edit.onclick=()=>{selected=b.schedule_id;fillEditor();};item.append(edit);$("schedules").append(item);

@@ -134,3 +134,30 @@ def test_aggregate_requires_owner_and_independent_flag(monkeypatch):
     assert replace.call_args.args[2]==POINTS
     # No alert target/binding/dispatch read is needed to store counts.
     assert not any("binding" in str(call.args[0]) for call in c.execute.call_args_list)
+
+def test_partial_summary_labels_are_readable_with_bundled_font(monkeypatch):
+    from PIL import ImageDraw, ImageFont
+    # The exact bundled Noto Sans font has no >= glyph; do not draw a tofu
+    # character that makes partial zero look confirmed. Literal "от" is legible.
+    f=ImageFont.truetype(str(d.FONT_DIR/"NotoSans-Bold.ttf"),24)
+    assert bytes(f.getmask("от"))!=bytes(f.getmask("\U0010ffff"))
+    assert d.display_total(0,0,2)=="—"
+    assert d.display_total(0,1,2)=="от 0"
+    assert d.display_total(3,1,2)=="от 3"
+    assert d.display_total(0,2,2)==0
+    captured=[]
+    original=ImageDraw.ImageDraw.text
+    def track(self,xy,text,*args,**kwargs):
+        captured.append(str(text))
+        return original(self,xy,text,*args,**kwargs)
+    monkeypatch.setattr(ImageDraw.ImageDraw,"text",track)
+    from datetime import date
+    days=(date(2026,12,19),date(2026,12,20),date(2026,12,21))
+    data={"days":days,"rows":[("Альфа",((0,3),(0,0),None)),("Бета",(None,(0,0),None))],
+          "totals":((0,3,1,2),(0,0,2,2),(0,0,0,2)),"service":d.ALL_SERVICES}
+    image=d.render_png(data)
+    assert Image.open(BytesIO(image)).format=="PNG"
+    assert "от 0" in captured and "от 3" in captured
+    assert "0" in captured and "—" in captured
+    assert any("«от» — частичный итог" in x for x in captured)
+    assert not any("≥" in x for x in captured)

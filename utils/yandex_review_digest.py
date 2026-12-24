@@ -227,6 +227,13 @@ def overview_png(cur, scoped_points, now, start_date, end_date):
     return render_png(data) if data else None
 
 
+def display_total(value,covered,total):
+    """Use a readable lower bound with bundled fonts (no ≥ glyph)."""
+    if not covered:
+        return "—"
+    return f"от {value}" if covered<total else value
+
+
 def render_png(data):
     """Render text on an original canvas only (never open external images)."""
     from PIL import Image,ImageDraw,ImageFont
@@ -273,8 +280,7 @@ def render_png(data):
     d.text((36,y+32),"Итого по выбранной территории",font=small,fill="#222",anchor="lm")
     partial=[]
     for j,(lo,hi,n,total) in enumerate(data["totals"]):
-        cell(y,j,("≥"+str(lo) if n<total and n else lo) if n else "—",
-                 ("≥"+str(hi) if n<total and n else hi) if n else "—")
+        cell(y,j,display_total(lo,n,total),display_total(hi,n,total))
         if n<total: partial.append(f'{data["days"][j]:%d.%m}: {n}/{total}')
     # Hairline grid: neutral separators, no colored rating cells.
     xend=454+216*len(data["days"])
@@ -293,7 +299,7 @@ def render_png(data):
         d.text((x,y+row_h+13),label,font=legend_font,fill=color)
         x+=int(d.textlength(label,font=legend_font))+22
     if partial:
-        d.text((32,y+row_h+39),"— нет данных; ≥ частичный итог   "+", ".join(partial),font=legend_font,fill="#666")
+        d.text((32,y+row_h+39),"— нет данных; «от» — частичный итог   "+", ".join(partial),font=legend_font,fill="#666")
     else:
         d.text((32,y+row_h+39),"0 — подтверждено полным снимком",font=legend_font,fill="#666")
     buf=BytesIO()

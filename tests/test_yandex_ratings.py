@@ -95,6 +95,12 @@ def test_weekday_catchup_and_period():
     assert r.due(dict(b,enabled_at=now),now) is None # no retroactive enable
     assert r.due(b,now.replace(hour=1)) is None
     assert r.parse_weekdays([4,0,2])==[0,2,4]
+    # Approved Moscow reporting periods: Monday -> Fri-Sun, Wednesday ->
+    # Mon-Tue, Friday -> Wed-Thu; UTC conversion must keep the same local date.
+    for slot,expected in [(datetime(2026,12,21,15,tzinfo=r.MOSCOW),["2026-12-18","2026-12-20"]),
+                          (datetime(2026,12,23,15,tzinfo=r.MOSCOW),["2026-12-21","2026-12-22"]),
+                          (datetime(2026,12,25,15,tzinfo=r.MOSCOW),["2026-12-23","2026-12-24"])]:
+        assert [x.isoformat() for x in r.period_for(b,slot.astimezone(timezone.utc))]==expected
     assert r.parse_periods({"0":[3,1],"2":[2,1],"4":[2,1]},[0,2,4])["0"]==[3,1]
     for values in [[],[1,1],[7],[True]]:
         with pytest.raises(ValueError):r.parse_weekdays(values)

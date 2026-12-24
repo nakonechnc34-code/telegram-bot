@@ -590,7 +590,8 @@ WITH runtime AS (
  ('wokker_yandex_health','status',true,true,true,false),
  ('wokker_yandex_health','attempt',true,true,true,false)
 ), allowed_functions AS (
- SELECT to_regprocedure('wokker_yandex_acl.'||s) AS oid FROM unnest(ARRAY['owner_active(bigint)','owner_session(bigint,text)','active_points(text[],bigint)','territories()','topic_conflict(bigint,integer)']::text[]) s
+ SELECT p.oid FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE n.nspname='wokker_yandex_acl' AND p.proname||'('||replace(oidvectortypes(p.proargtypes),' ','')||')' = ANY(ARRAY['owner_active(bigint)','owner_session(bigint,text)','active_points(text[],bigint)','territories()','topic_conflict(bigint,integer)']::text[])
 ), wanted_schemas(name,owner_name) AS (VALUES
  ('wokker_vendor_reviews','wokker_yandex_storage'),('wokker_yandex_ratings','wokker_yandex_storage'),
  ('wokker_yandex_collector','wokker_yandex_storage'),('wokker_yandex_health','wokker_yandex_storage'),('wokker_yandex_acl','wokker_yandex_verifier')

@@ -82,6 +82,7 @@ from routes.sales import routes as sales_routes, IIKO_CHECK_HISTORY, close_iiko_
 from routes.sales_rating_products import init_catalogue
 from utils import iiko_rating_worker, iiko_sales, iiko_sales_check_history, iiko_sales_worker, sales_telegram_schedule, telegram_group_reminders
 from routes import telegram_group_reminders as telegram_reminder_routes
+from routes import vendor_reviews as vendor_review_routes
 from routes.control import (
     GUEST_WORKSPACE_PATH, portal_guest_document_allowed, routes as control_routes, schedule_worker,
 )
@@ -719,6 +720,7 @@ app.cleanup_ctx.append(roster_warm_context)
 app.on_cleanup.append(close_iiko_check_history)
 app.add_routes(sales_routes)
 app.add_routes(telegram_reminder_routes.routes)
+app.add_routes(vendor_review_routes.routes)
 app.add_routes(control_routes)
 app.add_routes(control_email_routes)
 app.add_routes(schedule_routes)

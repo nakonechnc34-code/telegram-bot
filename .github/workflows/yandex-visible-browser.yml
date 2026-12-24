@@ -1,0 +1,23 @@
+name: Yandex visible browser rendered fixture
+on:
+  pull_request:
+    paths:
+      - 'utils/yandex_ui_browser.py'
+      - 'scripts/yandex_ui_preflight.py'
+      - 'tests/test_yandex_ui_browser.py'
+      - '.github/workflows/yandex-visible-browser.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pytest playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m pytest -q tests/test_yandex_ui_browser.py

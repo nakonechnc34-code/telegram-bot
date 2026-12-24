@@ -82,6 +82,7 @@ from routes.sales import routes as sales_routes, IIKO_CHECK_HISTORY, close_iiko_
 from routes.sales_rating_products import init_catalogue
 from utils import iiko_rating_worker, iiko_sales, iiko_sales_check_history, iiko_sales_worker, sales_telegram_schedule, telegram_group_reminders
 from routes import telegram_group_reminders as telegram_reminder_routes
+from routes import yandex_ratings as yandex_rating_routes
 from routes.control import (
     GUEST_WORKSPACE_PATH, portal_guest_document_allowed, routes as control_routes, schedule_worker,
 )
@@ -719,6 +720,7 @@ app.cleanup_ctx.append(roster_warm_context)
 app.on_cleanup.append(close_iiko_check_history)
 app.add_routes(sales_routes)
 app.add_routes(telegram_reminder_routes.routes)
+app.add_routes(yandex_rating_routes.routes)
 app.add_routes(control_routes)
 app.add_routes(control_email_routes)
 app.add_routes(schedule_routes)
@@ -939,6 +941,8 @@ async def main():
     workers = [control_worker, mail_worker, asyncio.create_task(sales_telegram_schedule.worker(get_pool(app)))]
     if telegram_group_reminders.config():
         workers.append(asyncio.create_task(telegram_group_reminders.worker(get_pool(app))))
+    if yandex_rating_routes.worker_enabled():
+        workers.append(asyncio.create_task(yandex_rating_routes.worker()))
     network_configured = bool(os.getenv(iiko_sales.MAPPINGS_ENV, "").strip())
     enable_iiko = "IIKO_SALES_ENABLE_NETWORK" if network_configured else "IIKO_SALES_ENABLE_PILOT"
     card_sync = os.getenv(iiko_sales.CARD_SYNC_ENV, "").lower() == "true"

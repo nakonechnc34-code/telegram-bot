@@ -9,7 +9,19 @@
     return response.json();
   }
   if(link&&!page) {
-    post("scope",{}).then(value=>{if(value?.allowed===true&&Object.keys(value).length===1){link.classList.add("nav-item");link.style.display="";}}).catch(()=>{});
+    const marker=document.getElementById("nav-admins");
+    if(!marker)return;
+    let tried=false;
+    const reveal=()=>{
+      if(tried||typeof PORTAL_ADMIN==="undefined"||PORTAL_ADMIN!==true||typeof isSuperAdmin!=="function"||!isSuperAdmin())return;
+      tried=true;observer.disconnect();
+      post("scope",{}).then(value=>{
+        if(value?.allowed===true&&Object.keys(value).length===1){link.classList.add("nav-item");link.style.display="";}
+      }).catch(()=>{});
+    };
+    const observer=new MutationObserver(reveal);
+    observer.observe(marker,{attributes:true,attributeFilter:["style"]});
+    reveal();
     return;
   }
   if(!page)return;

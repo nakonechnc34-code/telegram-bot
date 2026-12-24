@@ -134,3 +134,45 @@ def test_aggregate_requires_owner_and_independent_flag(monkeypatch):
     assert replace.call_args.args[2]==POINTS
     # No alert target/binding/dispatch read is needed to store counts.
     assert not any("binding" in str(call.args[0]) for call in c.execute.call_args_list)
+
+@pytest.mark.parametrize("span", (1, 2, 3, 7))
+def test_partial_summary_one_date_status_and_unknown_zero(monkeypatch, span):
+    from PIL import ImageDraw, ImageFont
+    from datetime import date
+    f=ImageFont.truetype(str(d.FONT_DIR/"NotoSans-Regular.ttf"),20)
+    assert bytes(f.getmask("Н"))!=bytes(f.getmask("\U0010ffff"))
+    captured=[]
+    original=ImageDraw.ImageDraw.text
+    def track(self,xy,text,*args,**kwargs):
+        # Record actual rendered coordinates and bounding boxes; all text must
+        # stay within even the narrowest one-day report and inside status row.
+        box=self.textbbox(xy,text,font=kwargs.get("font"),anchor=kwargs.get("anchor"))
+        captured.append((xy,str(text),box))
+        return original(self,xy,text,*args,**kwargs)
+    monkeypatch.setattr(ImageDraw.ImageDraw,"text",track)
+    days=tuple(date(2026,12,18)+timedelta(days=i) for i in range(span))
+    av=((0,3),(0,0),None)+(None,)*4
+    bv=(None,(0,0),None)+(None,)*4
+    totals=((0,3,1,2),(0,0,2,2),(0,0,0,2))+((0,0,0,2),)*4
+    data={"days":days,"rows":[("Альфа",av[:span]),("Бета",bv[:span])],
+          "totals":totals[:span],"service":d.ALL_SERVICES}
+    image=Image.open(BytesIO(d.render_png(data)))
+    assert image.format=="PNG"
+    assert image.width==474+216*span
+    assert all(0<=box[0]<=box[2]<=image.width and 0<=box[1]<=box[3]<=image.height
+               for _,_,box in captured)
+    y=239+2*64
+    labels={(xy,t) for xy,t,_ in captured}
+    assert [t for _,t,_ in captured if t.startswith("Неполно")] == ["Неполно · 1/2"]
+    assert ((509,y+19),"0") in labels and ((617,y+19),"3") in labels
+    assert ((562,y+47),"Неполно · 1/2") in labels
+    assert image.getpixel((460,y+2))==(255,247,230)
+    assert span<2 or (((725,y+32),"0") in labels and ((833,y+32),"0") in labels
+                      and image.getpixel((676,y+2))==(238,240,242))
+    assert span<3 or (((941,y+32),"—") in labels and ((1049,y+32),"—") in labels)
+    assert sum("неполные итоги — минимум" in t for _,t,_ in captured)==1
+    assert not any(t.startswith("от ") or "≥" in t for _,t,_ in captured)
+    status=next(box for _,t,box in captured if t.startswith("Неполно"))
+    count_boxes=[box for xy,t,box in captured if xy in ((509,y+19),(617,y+19))]
+    assert len(count_boxes)==2 and max(box[3] for box in count_boxes)<status[1]
+    assert 454<status[0]<status[2]<670 and status[3]<y+64

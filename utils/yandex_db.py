@@ -91,7 +91,10 @@ SELECT r.rolname AS role,current_database() AS database,
  (current_user=session_user AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolbypassrls
  AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication
  AND r.datdba<>r.oid AND NOT has_database_privilege(r.oid,r.database_oid,'CREATE')
- AND NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
+ AND NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid OR (m.roleid=r.oid AND NOT (m.roleid=r.oid AND m.grantor=10 AND m.admin_option AND NOT m.set_option AND NOT m.inherit_option
+      AND EXISTS(SELECT 1 FROM pg_roles creator WHERE creator.oid=m.member AND creator.rolname='postgres'
+          AND creator.rolcreaterole AND creator.rolbypassrls AND NOT creator.rolsuper)
+      AND EXISTS(SELECT 1 FROM pg_roles bootstrap WHERE bootstrap.oid=m.grantor AND bootstrap.rolsuper))))
  AND NOT EXISTS(SELECT 1 FROM pg_namespace n WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
    AND (n.nspowner=r.oid OR has_schema_privilege(r.oid,n.oid,'CREATE,USAGE WITH GRANT OPTION')))
  AND NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -109,7 +112,10 @@ SELECT r.rolname AS role,current_database() AS database,
  AND (SELECT count(*) FROM wanted_schemas s JOIN pg_namespace n ON n.nspname=s.name
    JOIN pg_roles o ON o.oid=n.nspowner WHERE o.rolname=s.owner_name AND NOT o.rolcanlogin
    AND NOT o.rolsuper AND NOT o.rolbypassrls AND NOT o.rolcreaterole AND NOT o.rolcreatedb AND NOT o.rolreplication
-   AND NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=o.oid)
+   AND NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=o.oid OR (m.roleid=o.oid AND NOT (m.roleid=o.oid AND m.grantor=10 AND m.admin_option AND NOT m.set_option AND NOT m.inherit_option
+      AND EXISTS(SELECT 1 FROM pg_roles creator WHERE creator.oid=m.member AND creator.rolname='postgres'
+          AND creator.rolcreaterole AND creator.rolbypassrls AND NOT creator.rolsuper)
+      AND EXISTS(SELECT 1 FROM pg_roles bootstrap WHERE bootstrap.oid=m.grantor AND bootstrap.rolsuper))))
    AND has_schema_privilege(r.oid,n.oid,'USAGE')
    AND NOT EXISTS(SELECT 1 FROM aclexplode(COALESCE(n.nspacl,acldefault('n',n.nspowner))) x WHERE x.grantee=0)
    AND NOT EXISTS(SELECT 1 FROM pg_roles api WHERE api.rolname IN('anon','authenticated','service_role','authenticator')

@@ -1,0 +1,42 @@
+name: Yandex fresh installation PostgreSQL 17
+on:
+  pull_request:
+    paths:
+      - 'utils/yandex_db.py'
+      - 'docs/sql/wokker-yandex-*.sql'
+      - 'docs/sql/wokker-vendor-*.sql'
+      - 'docs/sql/wokker-review-daily-digest.sql'
+      - 'tests/test_yandex_fresh_install.py'
+      - '.github/workflows/yandex-fresh-install-postgres.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17.11
+        env:
+          POSTGRES_USER: scope_bootstrap
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U scope_bootstrap -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://scope_bootstrap:ci-only@127.0.0.1:5432/postgres
+      YANDEX_PROVISION_TEST_DSN: postgresql://scope_bootstrap:ci-only@127.0.0.1:5432/postgres
+      ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q tests/test_yandex_fresh_install.py

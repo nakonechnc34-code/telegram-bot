@@ -173,14 +173,15 @@ def actor(cur, key, expected):
 
 
 def target_ok(cur, chat, topic):
-    # Prevent any accidental reuse of the rating or reminder theme.
+    # Reviews and ratings may deliberately share a topic for the same owner.
+    # Sales/reminder collisions and a different owner's rating binding still fail closed.
     cur.execute("""SELECT 1 WHERE wokker_yandex_acl.topic_conflict(%s,%s)""",
         (chat,topic))
     if cur.fetchone():
         raise Conflict
     cur.execute("SELECT to_regclass(\'wokker_yandex_ratings.binding\') AS relation")
     if cur.fetchone()["relation"] is not None:
-        cur.execute("SELECT 1 FROM wokker_yandex_ratings.binding WHERE chat_id=%s AND topic_id=%s LIMIT 1",(chat,topic))
+        cur.execute("SELECT 1 FROM wokker_yandex_ratings.binding WHERE chat_id=%s AND topic_id=%s AND owner_id IS DISTINCT FROM %s LIMIT 1",(chat,topic,owner()))
         if cur.fetchone(): raise Conflict
 
 

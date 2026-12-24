@@ -39,3 +39,42 @@ test('Yandex schedules keep exact territory day ranges and save without sending'
   await expect(page.locator('#enable')).toBeDisabled();
   await expect(page.locator('#test')).toBeDisabled();
 });
+
+test('bulk mapping fills all exact keys without saving or approving automatically',async({page})=>{
+  const writes=[];
+  const state={mapping_revision:"synthetic",mapping:{a:{vendor:"Старый адрес А",maps:"123"}},
+    schedules:[],territories:[],points:[{key:"a",name:"Альфа"},{key:"b",name:"Бета"}],
+    sources:{vendor:null,maps:null},preview:"Нет данных",test_available:false,scheduler_enabled:false,overview_available:false};
+  await page.route('**/api/admin/yandex-ratings/**',route=>{
+    const op=new URL(route.request().url()).pathname.split('/').pop();
+    if(op==='read')return route.fulfill({json:state});
+    writes.push({op,body:route.request().postDataJSON()});
+    return route.fulfill({json:state});
+  });
+  await page.goto('/admin-yandex-ratings.html');
+  await expect(page.locator('#status')).toContainText('Настройки доступны');
+  await page.getByText('Заполнить все рестораны из JSON',{exact:true}).click();
+  const valid=[{restaurant_key:"b",vendor:"Новый адрес Б",maps:"456"},{restaurant_key:"a",vendor:"Новый адрес А",maps:"789"}];
+  const fields=page.locator('#points input');
+  for(const rows of [[valid[0]], [valid[0],{...valid[1],maps:"456"}], [valid[0],{...valid[1],restaurant_key:"closed"}]]){
+    await page.locator('#mapping-json').fill(JSON.stringify(rows));
+    await page.locator('#mapping-import').click();
+    await expect(page.locator('#mapping-import-status')).toContainText('Поля не изменены');
+    await expect(fields.nth(0)).toHaveValue("Старый адрес А");
+    await expect(fields.nth(2)).toHaveValue("");
+  }
+  await page.locator('#verified').check();
+  await page.locator('#mapping-json').fill(JSON.stringify(valid));
+  await page.locator('#mapping-import').click();
+  await expect(fields.nth(0)).toHaveValue("Новый адрес А");
+  await expect(fields.nth(1)).toHaveValue("789");
+  await expect(fields.nth(2)).toHaveValue("Новый адрес Б");
+  await expect(fields.nth(3)).toHaveValue("456");
+  await expect(page.locator('#verified')).not.toBeChecked();
+  await expect(page.locator('#save-mapping')).toBeDisabled();
+  expect(writes).toEqual([]);
+  await page.locator('#verified').check();
+  await page.locator('#save-mapping').click();
+  await expect.poll(()=>writes.length).toBe(1);
+  expect(writes[0]).toEqual({op:"save_mapping",body:{mapping_revision:"synthetic",mapping:[valid[1],valid[0]]}});
+});

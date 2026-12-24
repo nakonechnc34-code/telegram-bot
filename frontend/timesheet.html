@@ -474,6 +474,9 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #home-panel .queue .row button{max-width:100%;white-space:normal}
 #home-panel .queue .row button .icon{flex:none}
 @media(max-width:510px){#register-list :is(th,td),#payment-extras .tablebox :is(th,td){padding:9px 7px}}
+
+/* WOKKER UI stage 1: center text in verified action controls; keep local visuals. */
+button.primary:not(:has(*)),button:is(#export,#monthly-accrual-export):not(:has(*)){text-align:center;align-items:center;justify-content:center;}
 </style>
 <script src="/timesheet.js?v=portal-timesheet-1" defer></script>
 </head>

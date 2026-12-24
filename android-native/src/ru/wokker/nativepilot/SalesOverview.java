@@ -73,7 +73,7 @@ final class SalesOverview {
         if(bold)t.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));return t;
     }
     private Button btn(String copy,boolean active,Runnable onClick){
-        Button b=new Button(ui);b.setText(copy);b.setAllCaps(false);b.setTextSize(13);b.setTextColor(active?RED:INK);
+        Button b=new Button(ui);b.setText(copy);b.setAllCaps(false);b.setGravity(Gravity.CENTER);b.setTextSize(13);b.setTextColor(active?RED:INK);
         b.setMinWidth(0);b.setMinimumWidth(0);b.setMinHeight(dp(44));b.setMinimumHeight(dp(44));
         b.setPadding(dp(6),dp(4),dp(6),dp(4));b.setStateListAnimator(null);
         new SalesControls(ui).actionStyle(b,active?TINT:WHITE,0,10);b.setOnClickListener(v->onClick.run());return b;

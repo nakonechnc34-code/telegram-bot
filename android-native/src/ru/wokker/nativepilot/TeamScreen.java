@@ -41,7 +41,7 @@ final class TeamScreen {
         body.addView(heading);
     }
     private void button(String label,Runnable action){
-        Button button=new Button(host);button.setText(label);button.setAllCaps(false);
+        Button button=new Button(host);button.setText(label);button.setAllCaps(false);button.setGravity(android.view.Gravity.CENTER);
         button.setMinimumHeight(dp(48));button.setOnClickListener(v->action.run());
         body.addView(button,new LinearLayout.LayoutParams(-2,-2));
     }

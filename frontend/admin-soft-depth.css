@@ -863,3 +863,6 @@ html:has(.desktop-admin-header:not([hidden])) #app #page-content .desktop-rights
     @keyframes desktop-review-out {to {opacity:0;transform:translateY(4px)}}
     @keyframes desktop-review-backdrop-out {to {background-color:transparent;backdrop-filter:blur(0)}}
 }
+
+/* WOKKER UI stage 1: center text in verified action controls; keep local visuals. */
+button.btn:is(.btn--primary,.btn--outline,.btn--ghost,.btn--outline-danger,.btn--outline-success):not(:has(*)):not(.workspace-platform-trigger){text-align:center;align-items:center;justify-content:center;}

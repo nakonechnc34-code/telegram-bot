@@ -567,3 +567,6 @@ a.tile .sales-preview.pending{background:
 @media(prefers-reduced-motion:reduce) {
   .personal-week-v7,.personal-week-v7 button {transition:none!important;animation:none!important}
 }
+
+/* WOKKER UI stage 1: center text in verified action controls; keep local visuals. */
+#entry button.primary:not(:has(*)),.personal-week-v7 .selector button:not(:has(*)){text-align:center;align-items:center;justify-content:center;}

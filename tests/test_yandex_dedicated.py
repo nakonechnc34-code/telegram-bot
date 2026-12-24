@@ -77,6 +77,26 @@ def test_real_roles_guards_witness_and_drift():
             cur.execute("DELETE FROM wokker_vendor_reviews.daily_snapshot_all")
             cur.execute("SELECT count(*) FROM wokker_vendor_reviews.daily_counts")
             assert cur.fetchone()==(0,)
+        # Real PostgreSQL stores Windows line endings verbatim in dollar-quoted
+        # bodies. Reproduce the five installed bodies, not a mock attestation.
+        source=(ROOT/"docs/sql/wokker-yandex-dedicated.sql").read_text()
+        guards=source.split("-- BEGIN GUARDS",1)[1].split("-- END GUARDS",1)[0].split("\n",1)[1]
+        crlf=guards.replace("CREATE FUNCTION","CREATE OR REPLACE FUNCTION").replace("\n","\r\n")
+        with admin,admin.cursor() as cur:
+            cur.execute(crlf)
+            cur.execute("SELECT p.proname,p.prosrc FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='wokker_yandex_acl'")
+            assert dict(cur.fetchall())==scope._EXPECTED_GUARDS_CRLF
+        with connection() as conn,conn.cursor() as cur:
+            cur.execute("SELECT wokker_yandex_acl.owner_session(11,'owner-session'),wokker_yandex_acl.owner_session(11,'stale'),wokker_yandex_acl.owner_active(22),wokker_yandex_acl.topic_conflict(-100,8)")
+            assert cur.fetchone()==(True,False,False,True)
+            cur.execute("SELECT key FROM wokker_yandex_acl.active_points(NULL,NULL)")
+            assert cur.fetchall()==[("a",)]
+        with admin,admin.cursor() as cur:
+            cur.execute(crlf.replace("u.is_super_admin IS TRUE","u.is_super_admin IS FALSE",1))
+        with pytest.raises(scope.Unavailable), connection():
+            pytest.fail("changed guard accepted")
+        with admin,admin.cursor() as cur:
+            cur.execute(crlf)
         for statement in ("SELECT password_hash FROM public.users","UPDATE public.users SET is_fired=true","SELECT token FROM public.web_sessions","SELECT * FROM wokker_yandex_collector.audit","DELETE FROM wokker_yandex_health.attempt","DELETE FROM wokker_yandex_health.status","UPDATE wokker_vendor_reviews.daily_counts_all SET all_count=0"):
             with pytest.raises(scope.Unavailable), connection() as conn, conn.cursor() as cur:
                 cur.execute(statement)

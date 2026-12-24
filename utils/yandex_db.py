@@ -94,6 +94,17 @@ _EXPECTED_GUARDS={
     "topic_conflict": "\n SELECT EXISTS(SELECT 1 FROM public.sales_telegram_schedules WHERE chat_id=chat AND topic_id=topic)\n     OR EXISTS(SELECT 1 FROM public.telegram_group_reminders WHERE chat_id=chat AND topic_id=topic)\n"
 }
 
+# Supabase SQL Editor on Windows can store the entire approved SQL body with
+# CRLF rather than LF. Accept only the two exact, uniform representations of
+# all five compiled-in bodies. Never strip whitespace, rewrite SQL tokens or
+# accept a mixture of altered line endings.
+_EXPECTED_GUARDS_CRLF={name:body.replace("\n","\r\n") for name,body in _EXPECTED_GUARDS.items()}
+
+
+def _guard_definitions_match(actual):
+    return actual==_EXPECTED_GUARDS or actual==_EXPECTED_GUARDS_CRLF
+
+
 _SIGNATURES=["owner_active(bigint)","owner_session(bigint,text)","active_points(text[],bigint)","territories()","topic_conflict(bigint,integer)"]
 
 _ATTEST="""WITH runtime AS (
@@ -219,7 +230,7 @@ def _attest(cur,config):
         raise Unavailable()
     cur.execute("""SELECT p.proname,p.prosrc FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
                    WHERE n.nspname='wokker_yandex_acl'""")
-    if {r["proname"]:r["prosrc"] for r in cur.fetchall()}!=_EXPECTED_GUARDS:
+    if not _guard_definitions_match({r["proname"]:r["prosrc"] for r in cur.fetchall()}):
         raise Unavailable("guard_definition")
 
 

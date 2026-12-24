@@ -5,7 +5,7 @@ FROM python:3.11-slim AS base
 
 # Установка системных зависимостей
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl fonts-noto-core \
+    curl fonts-noto-core libatomic1 xvfb xauth x11-utils \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -13,6 +13,13 @@ WORKDIR /app
 # Копируем только requirements для кэширования Docker
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+
+# Isolated non-root Chromium for explicitly armed local resource preflight only.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN pip install --no-cache-dir playwright==1.66.1 \
+    && playwright install --with-deps chromium \
+    && chmod -R a+rX /ms-playwright \
+    && groupadd --gid 10001 collector && useradd --uid 10001 --gid 10001 --create-home collector
 
 # Копируем весь проект
 COPY . .

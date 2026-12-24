@@ -1,0 +1,22 @@
+name: Vendor local browser package
+on:
+  pull_request:
+    paths:
+      - 'utils/vendor_local_preflight.py'
+      - 'scripts/vendor_browser_preflight.py'
+      - 'tests/test_vendor_local_preflight.py'
+      - 'Dockerfile'
+      - '.github/workflows/vendor-local-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t wokker-vendor-preflight:ci .
+      - run: docker image inspect wokker-vendor-preflight:ci --format='image_bytes={{.Size}}'
+      - run: docker run --rm --entrypoint python wokker-vendor-preflight:ci -m unittest discover -s tests -p test_vendor_local_preflight.py -v
+      - name: Explicitly disabled by default (no source or credentials)
+        run: docker run --rm --entrypoint python wokker-vendor-preflight:ci -c 'from utils.vendor_local_preflight import run_id; assert run_id() is None'

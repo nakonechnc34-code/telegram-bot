@@ -946,6 +946,9 @@ async def main():
     control_worker = asyncio.create_task(schedule_worker(app))
     mail_worker = asyncio.create_task(email_worker(app))
     workers = [control_worker, mail_worker, asyncio.create_task(sales_telegram_schedule.worker(get_pool(app)))]
+    from utils import vendor_local_preflight
+    if vendor_local_preflight.run_id():
+        workers.append(asyncio.create_task(vendor_local_preflight.run()))
     if telegram_group_reminders.config():
         workers.append(asyncio.create_task(telegram_group_reminders.worker(get_pool(app))))
     if yandex_db.enabled() and yandex_rating_routes.worker_enabled():

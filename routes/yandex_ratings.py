@@ -26,6 +26,9 @@ SOURCES = ("vendor","maps")
 MAX_AGE = timedelta(minutes=90)
 GRACE = timedelta(minutes=15)
 LIMIT = 100
+SCHEDULE_LIMIT = 100
+MAX_PROVIDER_ATTEMPTS = 4
+KINDS=("ratings","overview")
 ACTIVE = """lower(btrim(COALESCE(force_status,'open'))) IN ('','open')
     AND lower(btrim(key)) NOT IN ('','office','офис')
     AND lower(btrim(name)) NOT IN ('','office','офис')"""
@@ -51,6 +54,16 @@ def allow_sends():
 
 def worker_enabled():
     return bool(owner() and allow_sends() and os.getenv("WOKKER_YANDEX_RATINGS_WORKER")=="1")
+
+
+def overview_available():
+    if os.getenv("WOKKER_YANDEX_OVERVIEW_ENABLE")!="1":
+        return False
+    try:
+        from utils import yandex_review_digest
+        return callable(yandex_review_digest.overview_png)
+    except (ImportError,AttributeError):
+        return False
 
 
 def reply(data,status=200):
@@ -115,12 +128,70 @@ def revision(value):
     return value
 
 
-def points(cur):
-    cur.execute("SELECT key,name FROM public.restaurants WHERE "+ACTIVE+" ORDER BY name,key LIMIT %s FOR SHARE",(LIMIT+1,))
+def points(cur,territory_id=None,include_scope=False):
+    sql=("SELECT key,name,territory_manager_id" if include_scope else "SELECT key,name")+" FROM public.restaurants WHERE "+ACTIVE
+    args=[]
+    if territory_id is not None:
+        sql+=" AND territory_manager_id=%s"
+        args.append(territory_id)
+    sql+=" ORDER BY name,key LIMIT %s"
+    cur.execute(sql,(*args,LIMIT+1))
     p=cur.fetchall()
     if len(p)>LIMIT:
         raise Conflict
     return [dict(row) for row in p]
+
+
+def territories(cur):
+    # Same point-assignment semantics as Sales; never infer territory from restaurant name.
+    active_r=ACTIVE.replace("force_status","r.force_status").replace("btrim(key)","btrim(r.key)").replace("btrim(name)","btrim(r.name)")
+    cur.execute("""SELECT u.user_id,u.full_name FROM public.users u WHERE NOT COALESCE(u.is_fired,FALSE)
+        AND lower(btrim(COALESCE(u.position,'')))<>'тайный гость'
+        AND NOT EXISTS (SELECT FROM public.control_guest_identity_history g WHERE g.user_id=u.user_id)
+        AND EXISTS(SELECT 1 FROM public.restaurants r WHERE r.territory_manager_id=u.user_id AND """+active_r+""")
+        ORDER BY u.full_name,u.user_id LIMIT %s""",(LIMIT+1,))
+    data=cur.fetchall()
+    if len(data)>LIMIT:
+        raise Conflict
+    return [{"id":str(x["user_id"]),"name":x["full_name"]} for x in data]
+
+
+def scope_points(cur,territory_id):
+    if territory_id is not None and str(territory_id) not in {x["id"] for x in territories(cur)}:
+        return []
+    return points(cur,territory_id)
+
+
+def parse_territory(value):
+    if value is None:
+        return None
+    if type(value) is not str or not re.fullmatch(r"[1-9][0-9]{0,17}",value):
+        raise ValueError
+    return int(value)
+
+
+def parse_weekdays(values):
+    if type(values) is not list or not 1<=len(values)<=7 or any(type(x) is not int or not 0<=x<=6 for x in values) or len(set(values))!=len(values):
+        raise ValueError
+    return sorted(values)
+
+
+def parse_periods(values,weekdays):
+    if type(values) is not dict or set(values)!={str(d) for d in weekdays}:
+        raise ValueError
+    cleaned={}
+    for day in weekdays:
+        pair=values[str(day)]
+        if type(pair) is not list or len(pair)!=2 or any(type(n) is not int or not 1<=n<=7 for n in pair) or pair[0]<pair[1]:
+            raise ValueError
+        cleaned[str(day)]=pair
+    return cleaned
+
+
+def period_for(b,at):
+    day=at.astimezone(MOSCOW).date()
+    start,end=b["overview_periods"][str(day.weekday())]
+    return day-timedelta(days=start),day-timedelta(days=end)
 
 
 def parse_mapping(rows,active):
@@ -225,28 +296,47 @@ def render(at,rows,markup=True):
     return msg
 
 
-def binding(cur,uid,expected=None):
-    cur.execute("SELECT * FROM wokker_yandex_ratings.binding WHERE singleton FOR UPDATE")
+def setting(cur,uid,lock=False):
+    cur.execute("SELECT * FROM wokker_yandex_ratings.settings WHERE singleton"+(" FOR UPDATE NOWAIT" if lock else ""))
+    v=cur.fetchone()
+    if v and v["owner_id"]!=uid:
+        raise Conflict
+    return v
+
+
+def schedule(cur,uid,schedule_id,expected=None,lock=False):
+    cur.execute("SELECT * FROM wokker_yandex_ratings.binding WHERE schedule_id=%s"+(" FOR UPDATE NOWAIT" if lock else ""), (schedule_id,))
     b=cur.fetchone()
-    if b and (b["owner_id"]!=uid or (expected is not None and str(b["revision"])!=expected)):
+    if not b or b["owner_id"]!=uid or (expected is not None and str(b["revision"])!=expected):
         raise Conflict
     return b
+
+
+def all_schedules(cur,uid):
+    cur.execute("SELECT * FROM wokker_yandex_ratings.binding WHERE owner_id=%s ORDER BY daily_time,schedule_id LIMIT %s",(uid,SCHEDULE_LIMIT+1))
+    data=cur.fetchall()
+    if len(data)>SCHEDULE_LIMIT:
+        raise Conflict
+    return data
 
 
 def due(b,now):
     if not b or not b["enabled_at"] or b["test_state"]!="sent":
         return None
     local=now.astimezone(MOSCOW)
+    if local.weekday() not in b["weekdays"]:
+        return None
     hh,mm=map(int,b["daily_time"].split(":"))
     at=local.replace(hour=hh,minute=mm,second=0,microsecond=0)
     return at if b["enabled_at"]<=at<=local else None
 
 
-def report(cur,b,active,now):
+def report(cur,v,active,now):
     fresh={}
     statuses={s:None for s in SOURCES}
-    if b:
-        cur.execute("SELECT source,observed_at,ratings FROM wokker_yandex_ratings.snapshot WHERE revision=%s",(str(b["revision"]),))
+    if v:
+        cur.execute("""SELECT source,observed_at,ratings FROM wokker_yandex_ratings.snapshot
+            WHERE revision=%s AND report_date=%s""",(str(v["revision"]),now.astimezone(MOSCOW).date()))
         for s in cur.fetchall():
             at=s["observed_at"]
             usable=now-MAX_AGE<=at<=now and at.astimezone(MOSCOW).date()==now.astimezone(MOSCOW).date()
@@ -258,7 +348,7 @@ def report(cur,b,active,now):
         row=dict(name=p["name"],number_of_five_star_reviews=None,next_user_rating=None)
         for src in SOURCES:
             val=fresh.get(src,{}).get(p["key"])
-            source_key=b["mapping"].get(p["key"],{}).get(src) if b else None
+            source_key=v["mapping"].get(p["key"],{}).get(src) if v else None
             row[src]=val["tenths"] if val and source_key and val["source_key"]==source_key else None
             if src=="vendor" and row[src] is not None:
                 row["number_of_five_star_reviews"]=val.get("number_of_five_star_reviews")
@@ -269,41 +359,116 @@ def report(cur,b,active,now):
 
 
 def state(cur,uid):
-    b=binding(cur,uid)
-    active=points(cur)
+    v=setting(cur,uid)
+    with_scope=points(cur,include_scope=True)
+    active=[{"key":p["key"],"name":p["name"]} for p in with_scope]
     now=datetime.now(timezone.utc)
-    rows,statuses=report(cur,b,active,now)
-    cur.execute("SELECT report_date,state FROM wokker_yandex_ratings.dispatch ORDER BY report_date DESC LIMIT 1")
-    last=cur.fetchone()
-    return {"binding":None if not b else {
-        "revision":str(b["revision"]),"topic_link":b["topic_link"],"daily_time":b["daily_time"],
-        "mapping":b["mapping"],"test_state":b["test_state"],"enabled":b["enabled_at"] is not None},
-        "points":active,"sources":statuses,"preview":render(now,rows,False),
-        "last_dispatch":None if not last else {"date":last["report_date"].isoformat(),"state":last["state"]},
-        "test_available":allow_tests(),"send_available":allow_sends(),"scheduler_enabled":worker_enabled(),
-        "collector_connected":False}
+    rows,statuses=report(cur,v,active,now)
+    available=territories(cur)
+    valid_ids={int(t["id"]) for t in available}
+    yesterday=(now.astimezone(MOSCOW)-timedelta(days=1)).replace(hour=23,minute=59,second=59)
+    bases=all_schedules(cur,uid)
+    cur.execute("""SELECT DISTINCT ON (d.schedule_id,d.kind) d.schedule_id,d.kind,d.report_date,d.state
+        FROM wokker_yandex_ratings.dispatch d JOIN wokker_yandex_ratings.binding b USING(schedule_id)
+        WHERE b.owner_id=%s ORDER BY d.schedule_id,d.kind,d.scheduled_at DESC""",(uid,))
+    latest={(str(r["schedule_id"]),r["kind"]):{"date":r["report_date"].isoformat(),"state":r["state"]} for r in cur.fetchall()}
+    cur.execute("""SELECT d.schedule_id,d.kind,d.scheduled_at FROM wokker_yandex_ratings.dispatch d
+        JOIN wokker_yandex_ratings.binding b USING(schedule_id) WHERE b.owner_id=%s AND d.report_date=%s""",(uid,yesterday.date()))
+    prior={(str(r["schedule_id"]),r["kind"],r["scheduled_at"]) for r in cur.fetchall()}
+    schedules=[]
+    for b in bases:
+        sid=str(b["schedule_id"])
+        territory=b["territory_id"]
+        scoped=active if territory is None else [p for p in with_scope if territory in valid_ids and p["territory_manager_id"]==territory]
+        ready=bool(v and scoped and all(all(v["mapping"].get(p["key"],{}).get(src) for src in SOURCES) for p in scoped))
+        at=due(b,yesterday)
+        schedules.append({"schedule_id":sid,"revision":str(b["revision"]),
+            "territory_id":None if territory is None else str(territory),
+            "topic_link":b["topic_link"],"daily_time":b["daily_time"],"weekdays":b["weekdays"],"overview_periods":b["overview_periods"],
+            "test_state":b["test_state"],"enabled":b["enabled_at"] is not None,"scope_count":len(scoped),
+            "mapping_ready":ready,"include_overview":b["include_overview"],
+            "last_dispatch":{kind:latest.get((sid,kind)) for kind in KINDS},
+            "missed_previous_day":{kind:bool(at and (sid,kind,at) not in prior) for kind in KINDS if kind=="ratings" or b["include_overview"]}})
+    return {"mapping_revision":str(v["revision"]) if v else None,"mapping":v["mapping"] if v else {},
+        "schedules":schedules,"territories":available,"points":active,"sources":statuses,
+        "preview":render(now,rows,False),"test_available":allow_tests(),"send_available":allow_sends(),
+        "scheduler_enabled":worker_enabled(),"overview_available":overview_available(),"collector_connected":False}
+
+
+def set_short_lock_timeout(cur):
+    # No administration HTTP call waits for a slow in-flight provider request.
+    cur.execute("SET LOCAL lock_timeout='1500ms'")
 
 
 def action(key,uid,op,body):
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        set_short_lock_timeout(cur)
         actor(cur,key,uid)
-        locks(cur)
+        if op=="access":
+            fields(body,())
+            return {"allowed":True}
         if op=="read":
             fields(body,())
             return state(cur,uid)
         if op=="preview":
-            fields(body,())
-            b=binding(cur,uid)
+            fields(body,("schedule_id","kind"))
+            if body["kind"] not in KINDS:
+                raise ValueError
+            b=schedule(cur,uid,revision(body["schedule_id"])) if body["schedule_id"] is not None else None
             now=datetime.now(timezone.utc)
-            rows,_=report(cur,b,points(cur),now)
+            active=scope_points(cur,b["territory_id"]) if b else points(cur)
+            if body["kind"]=="overview":
+                # Preview only current chosen weekday. Config displays future period dates without manufacturing future data.
+                if b and now.astimezone(MOSCOW).weekday() not in b["weekdays"]:
+                    raise Conflict
+                start,end=period_for(b,now) if b else (now.astimezone(MOSCOW).date()-timedelta(days=3),now.astimezone(MOSCOW).date()-timedelta(days=1))
+                png=overview_payload(cur,active,now,start,end)
+                if png is None:
+                    raise Conflict
+                return png
+            rows,_=report(cur,setting(cur,uid),active,now)
             return card(now.astimezone(MOSCOW),rows)
-        if op=="save":
-            fields(body,("revision","topic_link","daily_time","mapping"))
-            prev=body["revision"]
+        locks(cur)
+        if op=="save_mapping":
+            fields(body,("mapping_revision","mapping"))
+            v=setting(cur,uid,True)
+            prev=body["mapping_revision"]
             if prev is not None:
                 revision(prev)
-            b=binding(cur,uid,prev)
-            if (b is None)!=(prev is None):
+            if (v is None)!=(prev is None) or (v and str(v["revision"])!=prev):
+                raise Conflict
+            mapping=parse_mapping(body["mapping"],points(cur))
+            cur.execute("""INSERT INTO wokker_yandex_ratings.settings(singleton,owner_id,revision,mapping)
+                VALUES(true,%s,%s,%s) ON CONFLICT(singleton) DO UPDATE SET revision=EXCLUDED.revision,mapping=EXCLUDED.mapping""",
+                (uid,str(uuid4()),Json(mapping)))
+            # Changing identity mappings invalidates eligibility until owner reviews and enables again.
+            cur.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NULL WHERE owner_id=%s",(uid,))
+            return state(cur,uid)
+        if op=="snapshot":
+            fields(body,("mapping_revision","snapshot"))
+            v=setting(cur,uid,True)
+            if not v or str(v["revision"])!=revision(body["mapping_revision"]):
+                raise Conflict
+            now=datetime.now(timezone.utc)
+            src,at,ratings=parse_snapshot(body["snapshot"],now,v["mapping"],points(cur))
+            cur.execute("""INSERT INTO wokker_yandex_ratings.snapshot(source,report_date,revision,observed_at,ratings)
+                VALUES(%s,%s,%s,%s,%s) ON CONFLICT(source,report_date) DO UPDATE SET revision=EXCLUDED.revision,
+                observed_at=EXCLUDED.observed_at,ratings=EXCLUDED.ratings
+                WHERE wokker_yandex_ratings.snapshot.observed_at<EXCLUDED.observed_at RETURNING source""",
+                (src,at.astimezone(MOSCOW).date(),str(v["revision"]),at,Json(ratings)))
+            if not cur.fetchone():
+                raise Conflict
+            return state(cur,uid)
+        if op=="save_schedule":
+            fields(body,("schedule_id","revision","topic_link","daily_time","weekdays","territory_id","include_overview","overview_periods"))
+            sid,prev=body["schedule_id"],body["revision"]
+            if (sid is None)!=(prev is None):
+                raise ValueError
+            b=schedule(cur,uid,revision(sid),revision(prev),True) if sid is not None else None
+            if not b and len(all_schedules(cur,uid))>=SCHEDULE_LIMIT:
+                raise Conflict
+            territory_id=parse_territory(body["territory_id"])
+            if not scope_points(cur,territory_id):
                 raise Conflict
             chat,topic=parse_link(body["topic_link"])
             if type(chat) is not int or not -2**63<chat<0:
@@ -311,58 +476,57 @@ def action(key,uid,op,body):
             t=body["daily_time"]
             if type(t) is not str or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]",t):
                 raise ValueError
-            mapping=parse_mapping(body["mapping"],points(cur))
+            weekdays=parse_weekdays(body["weekdays"])
+            periods=parse_periods(body["overview_periods"],weekdays)
+            overview=body["include_overview"]
+            if type(overview) is not bool or (overview and not overview_available()):
+                raise ValueError
             target_ok(cur,chat,topic)
-            cur.execute("DELETE FROM wokker_yandex_ratings.snapshot")
-            cur.execute("""INSERT INTO wokker_yandex_ratings.binding(singleton,revision,owner_id,chat_id,topic_id,topic_link,
-                daily_time,mapping,test_state) VALUES(true,%s,%s,%s,%s,%s,%s,%s,'untested')
-                ON CONFLICT(singleton) DO UPDATE SET revision=EXCLUDED.revision,owner_id=EXCLUDED.owner_id,
+            # Same target/slot is one eligible schedule. Merge weekdays in that existing entry.
+            cur.execute("""SELECT 1 FROM wokker_yandex_ratings.binding WHERE chat_id=%s AND topic_id=%s
+                AND daily_time=%s AND (%s::uuid IS NULL OR schedule_id<>%s::uuid)""",(chat,topic,t,sid,sid))
+            if cur.fetchone():
+                raise Conflict
+            test_state="untested"
+            if b and b["chat_id"]==chat and b["topic_id"]==topic and b["territory_id"]==territory_id and b["test_state"]=="sent":
+                test_state="sent"
+            cur.execute("""INSERT INTO wokker_yandex_ratings.binding(schedule_id,revision,owner_id,territory_id,chat_id,topic_id,
+                topic_link,daily_time,weekdays,overview_periods,include_overview,test_state) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT(schedule_id) DO UPDATE SET revision=EXCLUDED.revision,territory_id=EXCLUDED.territory_id,
                 chat_id=EXCLUDED.chat_id,topic_id=EXCLUDED.topic_id,topic_link=EXCLUDED.topic_link,
-                daily_time=EXCLUDED.daily_time,mapping=EXCLUDED.mapping,test_state='untested',enabled_at=NULL""",
-                (str(uuid4()),uid,chat,topic,body["topic_link"].strip(),t,Json(mapping)))
+                daily_time=EXCLUDED.daily_time,weekdays=EXCLUDED.weekdays,overview_periods=EXCLUDED.overview_periods,include_overview=EXCLUDED.include_overview,test_state=EXCLUDED.test_state,enabled_at=NULL""",
+                (sid or str(uuid4()),str(uuid4()),uid,territory_id,chat,topic,body["topic_link"].strip(),t,weekdays,Json(periods),overview,test_state))
             return state(cur,uid)
-        fields(body,("revision","snapshot") if op=="snapshot" else ("revision",))
-        rev=revision(body["revision"])
-        b=binding(cur,uid,rev)
-        if not b:
-            raise Conflict
+        fields(body,("schedule_id","revision"))
+        sid,rev=revision(body["schedule_id"]),revision(body["revision"])
+        b=schedule(cur,uid,sid,rev,True)
         if op=="disable":
-            cur.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NULL WHERE singleton")
+            cur.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NULL WHERE schedule_id=%s",(sid,))
             return state(cur,uid)
         target_ok(cur,b["chat_id"],b["topic_id"])
         if op=="test":
             if not allow_tests() or b["test_state"]!="untested" or b["enabled_at"]:
                 raise Conflict
-            cur.execute("UPDATE wokker_yandex_ratings.binding SET test_state='attempted' WHERE singleton")
+            cur.execute("UPDATE wokker_yandex_ratings.binding SET test_state='attempted' WHERE schedule_id=%s",(sid,))
             db.commit()
-            return finish_test(key,uid,rev)
+            return finish_test(key,uid,sid,rev)
         if op=="enable":
-            active=points(cur)
-            if not worker_enabled() or b["test_state"]!="sent" or b["enabled_at"] or not active or not all(
-                all(b["mapping"].get(p["key"],{}).get(src) for src in SOURCES) for p in active):
+            v=setting(cur,uid)
+            active=scope_points(cur,b["territory_id"])
+            if not worker_enabled() or (b["include_overview"] and not overview_available()) or b["test_state"]!="sent" or b["enabled_at"] or not v or not active or not all(
+                all(v["mapping"].get(p["key"],{}).get(src) for src in SOURCES) for p in active):
                 raise Conflict
-            cur.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=clock_timestamp() WHERE singleton")
-            return state(cur,uid)
-        if op=="snapshot":
-            now=datetime.now(timezone.utc)
-            src,at,ratings=parse_snapshot(body["snapshot"],now,b["mapping"],points(cur))
-            cur.execute("""INSERT INTO wokker_yandex_ratings.snapshot(source,revision,observed_at,ratings)
-                VALUES(%s,%s,%s,%s) ON CONFLICT(source) DO UPDATE SET revision=EXCLUDED.revision,
-                observed_at=EXCLUDED.observed_at,ratings=EXCLUDED.ratings
-                WHERE wokker_yandex_ratings.snapshot.observed_at<EXCLUDED.observed_at RETURNING source""",
-                (src,rev,at,Json(ratings)))
-            if not cur.fetchone():
-                raise Conflict
+            cur.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=clock_timestamp() WHERE schedule_id=%s",(sid,))
             return state(cur,uid)
         raise ValueError
 
 
-def finish_test(key,uid,rev):
+def finish_test(key,uid,sid,rev):
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        set_short_lock_timeout(cur)
         actor(cur,key,uid)
-        locks(cur)
-        b=binding(cur,uid,rev)
-        if not b or not allow_tests() or b["test_state"]!="attempted" or b["enabled_at"]:
+        b=schedule(cur,uid,sid,rev,True)
+        if not allow_tests() or b["test_state"]!="attempted" or b["enabled_at"]:
             raise Conflict
         target_ok(cur,b["chat_id"],b["topic_id"])
         outcome="unconfirmed"
@@ -374,47 +538,109 @@ def finish_test(key,uid,rev):
                 outcome="sent"
         except Exception:
             pass
-        cur.execute("UPDATE wokker_yandex_ratings.binding SET test_state=%s WHERE singleton",(outcome,))
+        cur.execute("UPDATE wokker_yandex_ratings.binding SET test_state=%s WHERE schedule_id=%s",(outcome,sid))
         return state(cur,uid)
 
 
-def tick(now):
+def ready_report(cur,b,at,now):
+    rows,status=report(cur,setting(cur,b["owner_id"]),scope_points(cur,b["territory_id"]),now)
+    # A temporarily unavailable source must not prevent a confirmed different source forever.
+    if not any(r[s] is not None for r in rows for s in SOURCES):
+        return None
+    if now<at+GRACE and not all(status[s] and status[s]["fresh"] for s in SOURCES):
+        return None
+    return rows
+
+
+def overview_payload(cur,active,now,start,end):
+    if not overview_available() or not active:
+        return None
+    from utils import yandex_review_digest
+    result=yandex_review_digest.overview_png(cur,active,now,start,end)
+    if result is None:
+        return None
+    if type(result) is not bytes or not result.startswith(b"\x89PNG\r\n\x1a\n") or len(result)>5_000_000:
+        raise ValueError
+    return result
+
+
+def ready_payload(cur,b,at,now,kind):
+    if kind=="overview":
+        return overview_payload(cur,scope_points(cur,b["territory_id"]),now,*period_for(b,at)) if b["include_overview"] else None
+    rows=ready_report(cur,b,at,now)
+    return None if rows is None else card(at,rows)
+
+
+def check_due(cur,uid,sid,rev,now,kind,lock=False):
+    owner_current(cur,uid)
+    b=schedule(cur,uid,sid,rev,lock)
+    at=due(b,now)
+    if at is None:
+        raise Conflict
+    target_ok(cur,b["chat_id"],b["topic_id"])
+    cur.execute("""SELECT 1 FROM wokker_yandex_ratings.dispatch
+        WHERE kind=%s AND ((schedule_id=%s AND scheduled_at=%s) OR (chat_id=%s AND topic_id=%s AND scheduled_at=%s))
+        LIMIT 1""",(kind,sid,at,b["chat_id"],b["topic_id"],at))
+    if cur.fetchone():
+        raise Conflict
+    png=ready_payload(cur,b,at,now,kind)
+    return b,at,png
+
+
+def tick(now,retry_after=None):
     uid=owner()
     if not worker_enabled():
         return
+    if retry_after is None:
+        retry_after={}
+    for key,until in tuple(retry_after.items()):
+        if until<=now:
+            del retry_after[key]
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        locks(cur)
+        set_short_lock_timeout(cur)
         owner_current(cur,uid)
-        b=binding(cur,uid)
-        at=due(b,now)
-        if at is None:
-            return
-        day=at.date()
-        cur.execute("SELECT 1 FROM wokker_yandex_ratings.dispatch WHERE report_date=%s",(day,))
-        if cur.fetchone():
-            return
-        target_ok(cur,b["chat_id"],b["topic_id"])
-        rows,status=report(cur,b,points(cur),now)
-        # Grace for the second source. Stale or missing ratings never become zero.
-        if not any(r[s] is not None for r in rows for s in SOURCES):
-            return
-        if now<at+GRACE and not all(status[s] and status[s]["fresh"] for s in SOURCES):
-            return
-        card(at,rows)
-        client=api()
-        private_topic(client,b["chat_id"])
-        rev=str(b["revision"])
-        cur.execute("""INSERT INTO wokker_yandex_ratings.dispatch(report_date,revision,scheduled_at,state)
-            VALUES(%s,%s,%s,'attempted') ON CONFLICT DO NOTHING RETURNING report_date""",(day,rev,at))
-        if not cur.fetchone():
-            return
-    # Commit the global day claim before contacting Telegram; never retry an uncertain call.
-    finish_day(uid,rev,day,client)
+        candidates=[(str(b["schedule_id"]),str(b["revision"]),kind) for b in all_schedules(cur,uid) if due(b,now)
+            for kind in KINDS if kind=="ratings" or (b["include_overview"] and overview_available())]
+    budget=MAX_PROVIDER_ATTEMPTS
+    for sid,rev,kind in candidates:
+        if budget<=0:
+            break
+        if (sid,rev,kind) in retry_after:
+            continue
+        try:
+            with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+                set_short_lock_timeout(cur)
+                b,at,png=check_due(cur,uid,sid,rev,now,kind)
+                if png is None:
+                    continue
+            budget-=1
+            client=api()
+            # Provider checks outside database locks; no external calls on request paths except explicit test.
+            private_topic(client,b["chat_id"])
+            with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+                set_short_lock_timeout(cur)
+                locks(cur)
+                b,at,png=check_due(cur,uid,sid,rev,datetime.now(timezone.utc),kind,True)
+                if png is None:
+                    continue
+                period=period_for(b,at) if kind=="overview" else (None,None)
+                cur.execute("""INSERT INTO wokker_yandex_ratings.dispatch(schedule_id,report_date,revision,scheduled_at,chat_id,topic_id,kind,period_from,period_through,state)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,'attempted') ON CONFLICT DO NOTHING RETURNING report_date""",
+                    (sid,at.date(),rev,at,b["chat_id"],b["topic_id"],kind,*period))
+                if not cur.fetchone():
+                    continue
+            # Durable claim before upload, global target/date slot uniqueness. No retries after uncertain send.
+            finish_day(uid,sid,rev,at,kind,client)
+        except (Conflict,PermissionError):
+            continue
+        except Exception as exc:
+            retry_after[(sid,rev,kind)]=now+timedelta(minutes=5)
+            logger.warning("Yandex ratings preflight/dispatch: %s",type(exc).__name__)
 
 
-def finish_day(uid,rev,day,client):
+def finish_day(uid,sid,rev,at,kind,client):
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        locks(cur)
+        set_short_lock_timeout(cur)
         outcome="skipped"
         receipt=None
         try:
@@ -422,16 +648,21 @@ def finish_day(uid,rev,day,client):
             if not worker_enabled():
                 raise Conflict
             owner_current(cur,uid)
-            b=binding(cur,uid,rev)
-            at=due(b,now)
-            if not at or at.date()!=day:
+            b=schedule(cur,uid,sid,rev,True)
+            if due(b,now)!=at:
                 raise Conflict
             target_ok(cur,b["chat_id"],b["topic_id"])
-            rows,status=report(cur,b,points(cur),now)
-            if not any(r[s] is not None for r in rows for s in SOURCES):
+            period=period_for(b,at) if kind=="overview" else (None,None)
+            cur.execute("""SELECT period_from,period_through FROM wokker_yandex_ratings.dispatch
+                WHERE schedule_id=%s AND scheduled_at=%s AND revision=%s AND kind=%s AND state='attempted'""",(sid,at,rev,kind))
+            claim=cur.fetchone()
+            if not claim or (claim["period_from"],claim["period_through"])!=period:
                 raise Conflict
-            png=card(at,rows)
-            private_topic(client,b["chat_id"])
+            png=ready_payload(cur,b,at,now,kind)
+            if png is None:
+                raise Conflict
+            # The schedule row and owner role are protected while making the one bounded upload.
+            # No shared module-wide advisory lock is held during the provider call.
         except (Conflict,PermissionError):
             pass
         except Exception:
@@ -444,14 +675,16 @@ def finish_day(uid,rev,day,client):
                     outcome="sent"
             except Exception:
                 pass
-        cur.execute("UPDATE wokker_yandex_ratings.dispatch SET state=%s,receipt=%s WHERE report_date=%s AND revision=%s AND state='attempted'",
-                    (outcome,receipt if outcome=="sent" else None,day,rev))
+        cur.execute("""UPDATE wokker_yandex_ratings.dispatch SET state=%s,receipt=%s
+            WHERE schedule_id=%s AND scheduled_at=%s AND revision=%s AND kind=%s AND state='attempted'""",
+                    (outcome,receipt if outcome=="sent" else None,sid,at,rev,kind))
 
 
 async def worker():
+    retry_after={}
     while True:
         try:
-            await _run(tick,datetime.now(timezone.utc))
+            await _run(tick,datetime.now(timezone.utc),retry_after)
         except Exception as exc:
             logger.warning("Yandex ratings schedule: %s",type(exc).__name__)
         await asyncio.sleep(60)
@@ -479,7 +712,7 @@ def unique_pairs(items):
 
 
 
-@routes.post(PREFIX+"/{op:read|save|test|enable|disable|snapshot|preview}")
+@routes.post(PREFIX+"/{op:access|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview}")
 async def handle(request):
     if not owner(): return reply({"error":"unavailable"},404)
     if not is_portal_same_origin(request): return reply({"error":"forbidden"},403)

@@ -1,0 +1,24 @@
+name: Web Core fixed offline fixture
+on:
+  pull_request:
+    paths:
+      - 'web_core_fixture/**'
+      - 'utils/web_core_probe.py'
+      - 'tests/test_web_core_probe.py'
+      - 'Dockerfile'
+      - 'app.py'
+      - '.github/workflows/web-core-fixture.yml'
+permissions:
+  contents: read
+jobs:
+  fixed-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t wokker-web-core-fixture .
+      - name: Gate checks
+        run: docker run --rm --network none --entrypoint python wokker-web-core-fixture -m unittest discover -s tests -p test_web_core_probe.py
+      - name: Nonroot offline fixed probe using bundled Node
+        run: |
+          docker run --rm --network none --read-only --memory=256m --cpus=1 --pids-limit=64 --user=10001:10001 --cap-drop=ALL --security-opt=no-new-privileges --entrypoint python wokker-web-core-fixture -c 'from utils.web_core_probe import node_path; import subprocess; subprocess.run([str(node_path()), "--max-old-space-size=64", "/opt/wokker-web-core/probe.mjs"], check=True, timeout=8, env={"LANG":"C.UTF-8"})'

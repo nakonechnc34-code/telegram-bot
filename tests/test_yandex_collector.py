@@ -158,6 +158,10 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch):
             monkeypatch.setenv(flag,"1")
         monkeypatch.setenv("WOKKER_VENDOR_REVIEW_OWNER_ID","11")
         monkeypatch.setenv("WOKKER_YANDEX_RATINGS_OWNER_ID","11")
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_PROOF_GENERATION",str(uuid4()))
+        monkeypatch.setenv("WOKKER_MAPS_REVIEW_PROOF_GENERATION",str(uuid4()))
+        v.action(session,own,"disable",{"revision":bind})
+        v.action(session,own,"enable",{"revision":bind})
         never=Mock(side_effect=AssertionError("collector must never send"))
         monkeypatch.setattr(v,"api",never)
         monkeypatch.setattr(r,"api",never)
@@ -225,6 +229,18 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch):
         with pytest.raises(a.Reject):a.ingest(vid,vsecret,"vendor_reviews",payload("vendor_reviews"))
         with pytest.raises(v.Conflict):v.action(session,own,"snapshot",{"revision":bind,"source":"vendor","snapshot":payload("vendor_reviews")["snapshot"]})
         with pytest.raises(v.Conflict):v.action(session,own,"dispatch",{"revision":bind,"source":"vendor"})
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED","1")
+        # A flip back to the same generation does not re-arm; a changed generation invalidates old token.
+        with pytest.raises(a.Reject):a.ingest(vid,vsecret,"vendor_reviews",payload("vendor_reviews"))
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_PROOF_GENERATION",str(uuid4()))
+        v.action(session,own,"rearm",{"revision":bind,"source":"vendor"})
+        with pytest.raises(a.Reject):a.ingest(vid,vsecret,"vendor_reviews",payload("vendor_reviews"))
+        new_vid,new_vsecret=mint("vendor_reviews")
+        fresh=payload("vendor_reviews",datetime.now(timezone.utc))
+        assert a.ingest(new_vid,new_vsecret,"vendor_reviews",fresh)[0]["accepted"]
+        with conn,conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM wokker_vendor_reviews.seen WHERE state='pending'")
+            assert cur.fetchone()[0]==0
         # Disabling remains allowed even if target collision appeared.
         with conn,conn.cursor() as cur:
             cur.execute("INSERT INTO public.sales_telegram_schedules VALUES(-1001234567890,8)")

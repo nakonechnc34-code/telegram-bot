@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS wokker_yandex_collector.credential(
  coverage jsonb NOT NULL CHECK(jsonb_typeof(coverage)='array' AND jsonb_array_length(coverage) BETWEEN 1 AND 200),
  mapping_revision uuid NOT NULL,
  binding_revision uuid,
+ source_proof_generation uuid,
  issued_at timestamptz NOT NULL,
  expires_at timestamptz NOT NULL CHECK(expires_at>issued_at AND expires_at<=issued_at+INTERVAL '30 days'),
  revoked_at timestamptz,
@@ -19,6 +20,7 @@ CREATE TABLE IF NOT EXISTS wokker_yandex_collector.credential(
  last_request_digest text CHECK(last_request_digest ~ '^[0-9a-f]{64}$'),
  last_count integer CHECK(last_count BETWEEN 0 AND 2000),
  CHECK ((scope IN ('vendor_reviews','maps_reviews'))=(binding_revision IS NOT NULL)),
+ CHECK ((scope IN ('vendor_reviews','maps_reviews'))=(source_proof_generation IS NOT NULL)),
  CHECK ((last_request_digest IS NULL)=(last_count IS NULL)),
  CHECK ((last_request_digest IS NULL)=(last_accepted_at IS NULL))
 );

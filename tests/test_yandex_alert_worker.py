@@ -81,6 +81,10 @@ def env(monkeypatch):
             monkeypatch.setenv(flag,"1")
         monkeypatch.setenv("WOKKER_VENDOR_REVIEW_OWNER_ID","11")
         monkeypatch.setenv("WOKKER_YANDEX_RATINGS_OWNER_ID","11")
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_PROOF_GENERATION",str(uuid4()))
+        monkeypatch.setenv("WOKKER_MAPS_REVIEW_PROOF_GENERATION",str(uuid4()))
+        v.action(SESSION,OWNER,"disable",{"revision":bind})
+        v.action(SESSION,OWNER,"enable",{"revision":bind})
         client=Mock()
         provider=Mock(return_value=12345)
         group=Mock(return_value={"id":-1001234567890})
@@ -212,4 +216,29 @@ def test_source_evidence_gates_are_independent(env,monkeypatch):
     collect("maps",maps,[1,2])
     claimed=claim();assert claimed and claimed[0]=="maps"
     assert finish(claimed)=="sent"
+    send.assert_called_once()
+
+
+def test_process_restart_requires_explicit_rearm_and_no_old_pending(env,monkeypatch):
+    conn,mint,collect,claim,finish,send,group=env
+    token=mint("vendor")
+    collect("vendor",token,[1])
+    collect("vendor",token,[1,2])
+    claimed=claim();assert claimed
+    # Simulate another process booting after the source's armed timestamp.
+    monkeypatch.setattr(v,"PROOF_PROCESS_START",datetime.now(timezone.utc))
+    assert finish(claimed)=="suppressed"
+    assert claim() is None
+    with pytest.raises(a.Reject):collect("vendor",token,[1,2,3])
+    with conn,conn.cursor() as cur:
+        cur.execute("SELECT revision FROM wokker_vendor_reviews.binding")
+        rev=str(cur.fetchone()[0])
+    state=v.action(SESSION,OWNER,"rearm",{"revision":rev,"source":"vendor"})
+    assert state["binding"]["sources"]["vendor"]["armed"] is True and not state["binding"]["sources"]["vendor"]["baseline_ready"]
+    collect("vendor",token,[1,2,3])
+    assert claim() is None
+    send.assert_not_called()
+    collect("vendor",token,[1,2,3,4])
+    next_claim=claim();assert next_claim
+    assert finish(next_claim)=="sent"
     send.assert_called_once()

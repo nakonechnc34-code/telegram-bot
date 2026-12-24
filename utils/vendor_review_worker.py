@@ -32,7 +32,7 @@ def check_proof(cur,b,source,now):
     if source not in v.SOURCES or not b[source+"_enabled"]:return None
     rev=str(b["revision"])
     ss=v.source_lock(cur,source,rev)
-    if (not ss or not ss["enabled_at"] or not ss["baseline_at"] or not ss["last_checked"]
+    if (not v.source_armed(source,ss) or not ss["baseline_at"] or not ss["last_checked"]
         or ss["last_checked"]<now-timedelta(minutes=10) or ss["last_checked"]>now+timedelta(seconds=30)):
         return None
     scope=source+"_reviews"
@@ -42,7 +42,7 @@ def check_proof(cur,b,source,now):
         return None
     if not current or str(current["revision"])!=rev:return None
     cur.execute("""SELECT p.*,c.owner_id,c.scope,c.coverage,c.mapping_revision,c.binding_revision AS credential_revision,
-        c.issued_at,c.expires_at,c.revoked_at,c.last_accepted_at
+        c.issued_at,c.expires_at,c.revoked_at,c.last_accepted_at,c.source_proof_generation
         FROM wokker_yandex_collector.alert_proof p JOIN wokker_yandex_collector.credential c
         ON c.credential_id=p.credential_id WHERE p.source=%s FOR SHARE OF p,c""",(source,))
     proof=cur.fetchone()
@@ -50,6 +50,7 @@ def check_proof(cur,b,source,now):
         or proof["revoked_at"] is not None or not proof["issued_at"]<=now<proof["expires_at"]
         or proof["coverage"]!=sorted(mapping) or str(proof["mapping_revision"])!=mapping_revision
         or str(proof["credential_revision"])!=rev or str(proof["binding_revision"])!=rev
+        or str(proof["source_proof_generation"])!=str(ss.get("proof_generation"))
         or str(proof["source_epoch"])!=str(ss["epoch"]) or proof["observed_at"]!=ss["last_checked"]
         or not proof["last_accepted_at"] or proof["last_accepted_at"]<proof["observed_at"]-timedelta(seconds=30)):
         return None

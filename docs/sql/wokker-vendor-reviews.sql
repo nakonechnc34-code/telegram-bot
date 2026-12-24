@@ -47,6 +47,7 @@ CREATE INDEX IF NOT EXISTS vendor_review_pending_idx ON wokker_vendor_reviews.se
 CREATE TABLE IF NOT EXISTS wokker_vendor_reviews.source_status(
     source text PRIMARY KEY CHECK (source IN ('vendor','maps')),
     binding_revision uuid NOT NULL, epoch uuid NOT NULL,
+    proof_generation uuid,
     enabled_at timestamptz, baseline_at timestamptz, last_checked timestamptz,
     last_count integer CHECK (last_count BETWEEN 0 AND 500)
 );

@@ -132,3 +132,34 @@ applicable range); no zero fill, no guessed forecast. These parsers do not
 execute or promise a live source monitor. Actual automation, secure local
 stable HMAC storage, source account/terms, private target, DB role and baseline
 are operational prerequisites.
+
+## Mandatory explicit re-arm proof
+
+Both source verification flags require an independently issued canonical UUID
+generation in `WOKKER_VENDOR_REVIEW_PROOF_GENERATION` or
+`WOKKER_MAPS_REVIEW_PROOF_GENERATION`. Boolean 1 alone is OFF in effect.
+Generation binds source status and review-scoped credential. Apply
+`docs/sql/wokker-yandex-review-rearm.sql` manually for existing #575 schema;
+fresh schema includes the nullable proof field. Existing source rows/seen
+history are retained; NULL/mismatching proof cannot send.
+
+After verification/change or process restart, owner explicitly activates or
+uses “Пересоздать базу без старых уведомлений” for each selected source.
+This suppresses pending rows, clears transient order numbers, creates new
+source epoch/cutoff and a new silent first complete baseline. Source activation
+time must be after current process boot and every locally observed proof flag/
+generation transition. Merely flipping a gate back ON (same generation) after
+a restart or observed OFF does not re-arm; changed generation also invalidates
+old collector credential. Owner must issue a new credential for changed generation.
+No historical replay, no delete. Manual settings read and disable remain allowed
+when evidence missing or topic collision.
+
+Process restart is intentionally fail-closed even for unchanged proof: re-arm
+requires explicit owner action, not startup writes. Verify synchronized DB/app
+clocks and a single coordinated deployment/runtime; if multiple replicas exist,
+re-arm after all relevant workers boot with same verified generation and retire
+old configuration. New/older-process divergence cannot be assumed safe. An
+unobserved in-process environment mutation OFF then ON between all checks is
+indistinguishable from unchanged config; do not mutate server environment inside
+a running process, use coordinated restart and re-arm. Until that topology
+is proven, actual activation is blocked.

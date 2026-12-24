@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 from uuid import UUID, uuid4
+from threading import Lock
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 from aiohttp import web
@@ -37,6 +38,9 @@ NEUTRAL_ISSUES={"suggestion"}
 PRAISE_ISSUES={"tasty","service","fast","good_order"}
 CATEGORY_FIELDS=("complaint_enabled","neutral_enabled","praise_enabled")
 SOURCES=("vendor","maps")
+PROOF_PROCESS_START=datetime.now(timezone.utc)
+_PROOF_LOCK=Lock()
+_PROOF_CONTEXT={}
 
 
 def valid_order_number(order):
@@ -92,10 +96,32 @@ def allow_sends():
     return os.getenv("WOKKER_VENDOR_REVIEW_SEND") == "1"
 
 
+def proof_context(source):
+    if source not in SOURCES:return None,PROOF_PROCESS_START
+    flag="WOKKER_VENDOR_REVIEW_IDS_VERIFIED" if source=="vendor" else "WOKKER_MAPS_REVIEW_SHARE_VERIFIED"
+    name="WOKKER_VENDOR_REVIEW_PROOF_GENERATION" if source=="vendor" else "WOKKER_MAPS_REVIEW_PROOF_GENERATION"
+    value=os.getenv(name,"") if os.getenv(flag)=="1" else ""
+    try:
+        generation=value if str(UUID(value))==value else None
+    except (ValueError,TypeError,AttributeError):generation=None
+    with _PROOF_LOCK:
+        previous=_PROOF_CONTEXT.get(source)
+        boundary=PROOF_PROCESS_START if previous is None else previous[1]
+        if previous is not None and previous[0]!=generation:
+            boundary=max(boundary,datetime.now(timezone.utc))
+        _PROOF_CONTEXT[source]=(generation,boundary)
+        return generation,boundary
+
+
 def review_ids_verified(source):
-    if source=="vendor":return os.getenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED")=="1"
-    if source=="maps":return os.getenv("WOKKER_MAPS_REVIEW_SHARE_VERIFIED")=="1"
-    return False
+    return proof_context(source)[0] is not None
+
+
+def source_armed(source,status):
+    generation,boundary=proof_context(source)
+    return bool(generation and status and status.get("enabled_at") is not None
+        and str(status.get("proof_generation"))==generation
+        and status["enabled_at"]>=max(boundary,PROOF_PROCESS_START))
 
 
 def allow_tests():
@@ -218,6 +244,7 @@ def state(cur, uid):
             counts={x["state"]:x["n"] for x in cur.fetchall()}
         sources[source]={"selected":bool(b and b[source+"_enabled"]),
                          "ids_verified":review_ids_verified(source),
+                         "armed":bool(b and status and str(status["binding_revision"])==str(b["revision"]) and source_armed(source,status)),
                          "enabled":bool(status and status["enabled_at"]),
                          "baseline_ready":bool(status and status["baseline_at"]),
                          "last_checked":status["last_checked"].isoformat() if status and status["last_checked"] else None,
@@ -245,12 +272,16 @@ def source_lock(cur,source,revision):
 
 
 def source_start(cur,source,revision):
-    if not review_ids_verified(source):raise Conflict
+    generation,_=proof_context(source)
+    if not generation:raise Conflict
     if source=="maps": registry(cur,require_full=True)
-    cur.execute("""INSERT INTO wokker_vendor_reviews.source_status(source,binding_revision,epoch,enabled_at)
-       VALUES(%s,%s,%s,clock_timestamp()) ON CONFLICT(source) DO UPDATE SET
+    cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL
+        WHERE source=%s AND revision=%s AND state='pending'""",(source,revision))
+    cur.execute("""INSERT INTO wokker_vendor_reviews.source_status(source,binding_revision,epoch,enabled_at,proof_generation)
+       VALUES(%s,%s,%s,clock_timestamp(),%s) ON CONFLICT(source) DO UPDATE SET
        binding_revision=EXCLUDED.binding_revision,epoch=EXCLUDED.epoch,enabled_at=EXCLUDED.enabled_at,
-       baseline_at=NULL,last_checked=NULL,last_count=NULL""",(source,revision,str(uuid4())))
+       proof_generation=EXCLUDED.proof_generation,baseline_at=NULL,last_checked=NULL,last_count=NULL""",
+       (source,revision,str(uuid4()),generation))
 
 
 def source_stop(cur,source,revision):
@@ -275,7 +306,7 @@ def validate_revision(raw):
 
 
 def accept_snapshot(cur, body, now, source, cards, b, ss, rev, epoch):
-    if not review_ids_verified(source):raise Conflict
+    if not source_armed(source,ss):raise Conflict
     observed,rows=parse_snapshot(body["snapshot"],now,source,cards)
     if observed<ss["enabled_at"] or (ss["last_checked"] and observed<=ss["last_checked"]): raise Conflict
     cur.execute("SELECT key FROM public.restaurants WHERE "+ACTIVE+" AND key=ANY(%s::text[]) FOR SHARE",
@@ -353,7 +384,7 @@ def action(key, uid, op, body):
                 enabled_at=NULL,baseline_at=NULL,last_checked=NULL,last_count=NULL""",
                 (str(uuid4()),uid,chat,topic,body["topic_link"].strip(),*categories,interval))
             return state(cur,uid)
-        fields=({"revision","source","snapshot"} if op=="snapshot" else {"revision","source"} if op=="dispatch"
+        fields=({"revision","source","snapshot"} if op=="snapshot" else {"revision","source"} if op in ("dispatch","rearm")
                 else {"revision","source","enabled"} if op=="source" else {"revision","cards"} if op=="cards" else {"revision"})
         if type(body) is not dict or set(body)!=fields: raise ValueError
         rev=validate_revision(body["revision"])
@@ -380,6 +411,14 @@ def action(key, uid, op, body):
             return state(cur,uid)
         if op!="source" or body["enabled"] is not False:
             target_ok(cur,b["chat_id"],b["topic_id"])
+        if op=="rearm":
+            source=body["source"]
+            if (source not in SOURCES or not b[source+"_enabled"] or b["enabled_at"] is None
+                or not allow_sends() or b["test_state"]!="sent" or not b["test_receipt"] or not b["tested_at"]
+                or not review_ids_verified(source)):raise Conflict
+            source_stop(cur,source,rev)
+            source_start(cur,source,rev)
+            return state(cur,uid)
         if op=="source":
             source=body["source"]
             enabled=body["enabled"]
@@ -410,7 +449,7 @@ def action(key, uid, op, body):
         source=body["source"]
         if source not in SOURCES or not review_ids_verified(source) or not b[source+"_enabled"]: raise Conflict
         ss=source_lock(cur,source,rev)
-        if not ss or not ss["enabled_at"]: raise Conflict
+        if not source_armed(source,ss): raise Conflict
         epoch=str(ss["epoch"])
         now=datetime.now(timezone.utc)
         cards=None if source=="vendor" else {c["card_id"]:c["restaurant_key"] for c in registry(cur,require_full=True)}
@@ -466,7 +505,7 @@ def finish(key,uid,rev,h=None,expected_checked=None,source=None,epoch=None):
             if (not allow_sends() or b["test_state"]!="sent" or b["enabled_at"] is None
                     or source not in SOURCES or not review_ids_verified(source) or not b[source+"_enabled"]): raise Conflict
             ss=source_lock(cur,source,rev)
-            if not ss or not ss["enabled_at"] or str(ss["epoch"])!=epoch or ss["last_checked"]!=expected_checked: raise Conflict
+            if not source_armed(source,ss) or str(ss["epoch"])!=epoch or ss["last_checked"]!=expected_checked: raise Conflict
             if source=="maps": registry(cur,require_full=True)
             cur.execute("""SELECT s.*,r.name FROM wokker_vendor_reviews.seen s JOIN public.restaurants r
               ON r.key=s.restaurant_key WHERE s.source=%s AND s.source_hash=%s AND s.revision=%s AND s.source_epoch=%s AND s.state='attempted'
@@ -518,7 +557,7 @@ def unique_pairs(items):
     return result
 
 
-@routes.post(PREFIX+"/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate}")
+@routes.post(PREFIX+"/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm}")
 async def handle(request):
     if not owner(): return reply({"error":"unavailable"},404)
     if not is_portal_same_origin(request): return reply({"error":"forbidden"},403)

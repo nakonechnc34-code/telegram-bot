@@ -157,9 +157,9 @@ def manage(key,uid,op,body):
         for row in cur.fetchall():audit(cur,str(row["credential_id"]),scope,"rotated")
         expires=now+timedelta(days=days)
         cur.execute("""INSERT INTO wokker_yandex_collector.credential
-            (credential_id,owner_id,scope,token_digest,coverage,mapping_revision,binding_revision,issued_at,expires_at)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",(ident,uid,scope,token_digest(ident,secret),Json(sorted(mapping)),
-              rev,str(binding["revision"]) if binding else None,now,expires))
+            (credential_id,owner_id,scope,token_digest,coverage,mapping_revision,binding_revision,source_proof_generation,issued_at,expires_at)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",(ident,uid,scope,token_digest(ident,secret),Json(sorted(mapping)),
+              rev,str(binding["revision"]) if binding else None,v.proof_context(SCOPES[scope][0])[0] if binding else None,now,expires))
         audit(cur,ident,scope,"minted")
         # Only this explicit owner response contains a token, no list/recovery.
         return {"credential_id":ident,"authorization":"WokkerCollector "+ident+"."+secret,
@@ -194,7 +194,7 @@ def checked_snapshot(cur,row,scope,body,now):
     # Target collision checked server-side only; never returned or mutable.
     v.target_ok(cur,binding["chat_id"],binding["topic_id"])
     ss=v.source_lock(cur,source,rev)
-    if not ss or not ss["enabled_at"]:raise Reject
+    if not v.source_armed(source,ss) or str(row.get("source_proof_generation"))!=str(ss.get("proof_generation")):raise Reject
     cards=None if source=="vendor" else {c["card_id"]:c["restaurant_key"] for c in v.registry(cur,require_full=True)}
     return v.accept_snapshot(cur,{"snapshot":snapshot},now,source,cards,binding,ss,rev,str(ss["epoch"]))
 
@@ -223,7 +223,7 @@ def ingest(ident,secret,scope,body):
                 or binding["enabled_at"] is None or not binding[source+"_enabled"]):raise Reject
             v.target_ok(cur,binding["chat_id"],binding["topic_id"])
             ss=v.source_lock(cur,source,str(binding["revision"]))
-            if not ss or not ss["enabled_at"]:raise Reject
+            if not v.source_armed(source,ss) or str(row.get("source_proof_generation"))!=str(ss.get("proof_generation")):raise Reject
         if type(body) is not dict:raise ValueError
         fingerprint=hashlib.sha256(json.dumps(body,sort_keys=True,ensure_ascii=False,separators=(",",":"),allow_nan=False).encode()).hexdigest()
         if row["last_request_digest"] and hmac.compare_digest(fingerprint,row["last_request_digest"]):

@@ -26,6 +26,14 @@ for(const single of [false,true])test('V7: '+(single?'own restaurant plan only':
   await page.locator('[data-module="team-schedule"]').click();
   const panel=page.getByRole('dialog',{name:'Wokker расписание'});
   await expect(panel).toBeVisible();
+  const picker=panel.locator(".v7-picker");
+  const calendarIcon=picker.locator("svg path");
+  await expect(calendarIcon).toBeVisible();
+  await expect(calendarIcon).toHaveCSS("fill","none");
+  await expect(calendarIcon).toHaveCSS("stroke","rgb(177, 29, 53)");
+  await expect(picker.locator(".v7-calendar-chevron")).toHaveCount(0);
+  await expect(picker.getByLabel("Выбрать дату")).toHaveAttribute("type","date");
+  await expect(panel.getByRole("button",{name:"Следующий день"})).toBeVisible();
   if(!single){
     await expect(panel.getByText('Бета')).toBeVisible();
     await expect(panel.getByText(/Не менее 1 подтверждено/)).toBeVisible();
@@ -48,6 +56,11 @@ for(const single of [false,true])test('V7: '+(single?'own restaurant plan only':
   await panel.getByRole('button',{name:'Предыдущий день'}).click();
   await expect(panel.getByText('Сотрудник А')).toBeVisible();
   expect(calls).toHaveLength(single?2:3);
+  const dateInput=picker.getByLabel("Выбрать дату");
+  const initialDate=calls[0].date;
+  await dateInput.fill(initialDate);
+  await expect.poll(()=>calls.at(-1).date).toBe(initialDate);
+  await expect(panel.getByText("Сотрудник А")).toBeVisible();
   await panel.getByRole('button',{name:'Назад',exact:true}).click();
   if(single)await expect(panel).toHaveCount(0);
   else await expect(panel.getByText('Бета')).toBeVisible();

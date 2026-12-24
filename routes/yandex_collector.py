@@ -228,6 +228,18 @@ def ingest(ident,secret,scope,body):
         try:
             count=checked_snapshot(cur,row,scope,body,now)
             if type(count) is not int or not 0<=count<=2000:raise ValueError
+            # Optional worker proof is recorded only with its explicit flag.
+            # Exact observed stamp binds the accepted collector snapshot;
+            # a manual/newer admin snapshot invalidates this equality.
+            if SCOPES[scope][1]=="reviews" and os.getenv("WOKKER_VENDOR_REVIEW_WORKER")=="1":
+                source=SCOPES[scope][0]
+                cur.execute("""INSERT INTO wokker_yandex_collector.alert_proof(source,credential_id,binding_revision,source_epoch,observed_at)
+                    SELECT source,%s,binding_revision,epoch,last_checked FROM wokker_vendor_reviews.source_status
+                     WHERE source=%s AND last_checked IS NOT NULL
+                    ON CONFLICT(source) DO UPDATE SET credential_id=EXCLUDED.credential_id,
+                    binding_revision=EXCLUDED.binding_revision,source_epoch=EXCLUDED.source_epoch,observed_at=EXCLUDED.observed_at""",
+                    (ident,source))
+                if cur.rowcount!=1:raise Reject
         except (ValueError,TypeError,KeyError,AttributeError,RecursionError,v.Conflict,r.Conflict,PermissionError,Reject):
             cur.execute("ROLLBACK TO SAVEPOINT collector_payload")
             cur.execute("RELEASE SAVEPOINT collector_payload")

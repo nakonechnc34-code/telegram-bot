@@ -85,6 +85,7 @@ from routes import telegram_group_reminders as telegram_reminder_routes
 from routes import vendor_reviews as vendor_review_routes
 from routes import yandex_ratings as yandex_rating_routes
 from routes import yandex_collector as yandex_collector_routes
+from utils import vendor_review_worker
 from routes.control import (
     GUEST_WORKSPACE_PATH, portal_guest_document_allowed, routes as control_routes, schedule_worker,
 )
@@ -947,6 +948,8 @@ async def main():
         workers.append(asyncio.create_task(telegram_group_reminders.worker(get_pool(app))))
     if yandex_rating_routes.worker_enabled():
         workers.append(asyncio.create_task(yandex_rating_routes.worker()))
+    if vendor_review_worker.worker_enabled():
+        workers.append(asyncio.create_task(vendor_review_worker.worker()))
     network_configured = bool(os.getenv(iiko_sales.MAPPINGS_ENV, "").strip())
     enable_iiko = "IIKO_SALES_ENABLE_NETWORK" if network_configured else "IIKO_SALES_ENABLE_PILOT"
     card_sync = os.getenv(iiko_sales.CARD_SYNC_ENV, "").lower() == "true"

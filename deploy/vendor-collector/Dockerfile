@@ -1,7 +1,7 @@
 FROM python:3.11-slim-bookworm
 ENV PYTHONUNBUFFERED=1 PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    xvfb xauth x11-utils x11vnc novnc websockify nginx apache2-utils ca-certificates curl \
+    xvfb xauth x11-utils x11vnc novnc websockify nginx apache2-utils ca-certificates curl libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir playwright==1.66.1 \
     && playwright install --with-deps chromium \

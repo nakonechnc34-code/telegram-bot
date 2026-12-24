@@ -1,5 +1,6 @@
 """Low-priority, non-root sandbox test against synthetic local HTML only."""
 import os
+import re
 from pathlib import Path
 import secrets
 import signal
@@ -39,17 +40,21 @@ def firefox_sandbox_ok(rows):
 
 def firefox_sandbox_state(ctx):
     page=ctx.pages[0] if ctx.pages else ctx.new_page()
-    page.goto("about:support",wait_until="domcontentloaded",timeout=12000)
-    page.locator('#sandbox-tbody th[data-l10n-id="effective-content-sandbox-level"]').wait_for(timeout=10000)
+    try:
+        page.goto("about:support",wait_until="commit",timeout=8000)
+    except Exception:return None,24
+    try:
+        page.locator('#sandbox-tbody th[data-l10n-id="effective-content-sandbox-level"]').wait_for(state="attached",timeout=10000)
+    except Exception:return None,25
     rows=page.locator("#sandbox-tbody tr").evaluate_all("""rows => rows.map(r => {
         const h=r.querySelector("th[data-l10n-id]"),d=r.querySelector("td");
         return h && d ? [h.getAttribute("data-l10n-id"),d.textContent.trim()] : null;
     }).filter(Boolean)""")
     out={}
     for k,v in rows:
-        if k in out:return {}
+        if k in out:return None,26
         out[k]=v
-    return out
+    return out,0
 
 def main():
     signal.signal(signal.SIGTERM,interrupt)
@@ -81,10 +86,12 @@ def main():
                     accept_downloads=False,viewport={"width":1280,"height":900},env=env,timeout=15000)
             except Exception as exc:return browser_failure_code(exc)
             try:
-                ctx.route("**/*",lambda route:route.abort())
+                ctx.route(re.compile(r"^(?:https?|wss?|ftp)://",re.I),lambda route:route.abort())
                 try:
-                    if not firefox_sandbox_ok(firefox_sandbox_state(ctx)):return 23
-                except Exception:return 24
+                    state,reason=firefox_sandbox_state(ctx)
+                    if reason:return reason
+                    if not firefox_sandbox_ok(state):return 23
+                except Exception:return 26
                 page=ctx.new_page()
                 page.set_content("<html><body>"+ "".join("<article><h2>Fixture "+str(i)+"</h2><p>Test only</p></article>" for i in range(100))+"</body></html>")
                 if page.locator("article").count()!=100:return 21

@@ -17,7 +17,7 @@ CGROUP=Path("/sys/fs/cgroup")
 FAILURE_REASONS={11:"root_rejected",12:"profile_permissions",13:"display_auth_failed",
                  14:"display_process_failed",15:"display_unready",16:"driver_import_failed",
                  17:"sandbox_rejected",18:"display_connection_failed",19:"browser_dependency_missing",
-                 20:"browser_launch_failed",21:"fixture_failed",22:"other_child_failure",23:"firefox_sandbox_not_verified",24:"firefox_sandbox_diagnostics_missing"}
+                 20:"browser_launch_failed",21:"fixture_failed",22:"other_child_failure",23:"firefox_sandbox_not_verified",24:"firefox_diagnostics_navigation_failed",25:"firefox_diagnostics_table_missing",26:"firefox_diagnostics_read_failed"}
 
 def child_reason(rc):
     return "passed" if rc==0 else FAILURE_REASONS.get(rc,"unknown_child_exit")

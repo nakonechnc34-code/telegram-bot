@@ -47,6 +47,6 @@ class PreflightTests(unittest.TestCase):
         self.assertFalse(firefox_sandbox_ok({**ok,"effective-content-sandbox-level":"unknown"}))
         self.assertFalse(firefox_sandbox_ok({}))
         self.assertEqual(p.child_reason(23),"firefox_sandbox_not_verified")
-        self.assertEqual(p.child_reason(24),"firefox_sandbox_diagnostics_missing")
+        self.assertEqual(p.child_reason(24),"firefox_diagnostics_navigation_failed")
 
 if __name__=="__main__":unittest.main()

@@ -75,7 +75,7 @@ def test_rendered_maps_full_15_card_fixture_contract(browser):
 def test_live_preflight_functions_on_intercepted_synthetic_pages_never_network(browser):
     page=browser.new_page();calls=[]
     def mock(route):
-        calls.append("visible_document");route.fulfill(status=200,content_type="text/html",body=vendor_html(total=62))
+        calls.append("visible_document");route.fulfill(status=200,content_type="text/html; charset=utf-8",body=vendor_html(total=62))
     page.route("https://vendor.yandex.ru/feedback/places",mock)
     page.goto("https://vendor.yandex.ru/feedback/places")
     before=vendor_preflight(page,15)
@@ -93,7 +93,7 @@ def test_visible_maps_share_href_without_navigation(browser):
     href="https://t.me/share/url?"+urlencode({"url":share(CARD),"text":"synthetic"})
     def mock(route):
         calls.append("visible_document")
-        route.fulfill(status=200,content_type="text/html",body=f'<a href="{escape(href,quote=True)}">Telegram</a>')
+        route.fulfill(status=200,content_type="text/html; charset=utf-8",body=f'<a href="{escape(href,quote=True)}">Telegram</a>')
     page.route(url,mock);page.goto(url)
     proof=maps_preflight(page,CARD,KEY)
     assert proof["card_identity_verified"] and not proof["full_coverage_verified"]

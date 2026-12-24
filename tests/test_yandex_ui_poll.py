@@ -78,3 +78,13 @@ def test_health_transition_contains_no_sensitive_details_and_no_repeated_alert()
     assert p.poll(proof(),NOW,lambda:NOW,True)==State.REAUTH
     assert p.poll(proof(),NOW+timedelta(minutes=5),lambda:NOW,True)==State.REAUTH
     assert events==[("maps","re_auth_required")]
+
+def test_all_failed_source_states_hold_same_generation():
+    for value,expected in [(dict(ui_state="rate_limited"),State.ACTIVITY_BLOCKED),
+                           (dict(ui_state="hidden"),State.INCOMPLETE)]:
+        calls=[]
+        def read(*a):calls.append("read");return value
+        p=PollCoordinator("maps",MAPS,KEY,read,lambda *a:None)
+        assert p.poll(proof(),NOW,lambda:NOW,True)==expected
+        assert p.poll(proof(),NOW+timedelta(minutes=5),lambda:NOW,True)==expected
+        assert calls==["read"]

@@ -129,9 +129,10 @@ class PollCoordinator:
             self.vendor_evidence=None
             if isinstance(proof,Proof):self.generation=proof.generation
             return self.state
-        if self.state in (State.STOPPED,State.REAUTH,State.ACTIVITY_BLOCKED) and self.generation==proof.generation:
-            # Explicit new generation/manual re-arm required after user stop
-            # or ambiguous sink response. Ordinary restart constructs a new
+        if self.state in (State.STOPPED,State.REAUTH,State.ACTIVITY_BLOCKED,State.TIMEOUT,
+                          State.INCOMPLETE,State.BLOCKED) and self.generation==proof.generation:
+            # Explicit new generation/manual re-arm required after user stop,
+            # ambiguous response, or failed source proof/completeness. Ordinary restart constructs a new
             # coordinator; server validates unchanged durable proof generation.
             return self.state
         if self.busy or (self.last_attempt is not None and now<self.last_attempt+timedelta(minutes=5)):

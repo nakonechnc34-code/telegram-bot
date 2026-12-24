@@ -79,7 +79,7 @@ attempt guard. It is not integrated into a production HTTP route, dedicated
 DB factory, admin UI, provider source driver or actual Telegram transport. A missing/failed health gateway never resumes source
 alerts or affects last good snapshot. Keep the existing review source
 gate OFF until actual source permission and completeness verified.
-On blocked/reauth, stop source ingestion/dispatch immediately; owner
+On blocked/reauth/timeout/incomplete, stop source ingestion/dispatch immediately; owner
 recovery must revoke/re-arm source proof generation, fresh full
 silent baseline; ordinary app restart with unchanged proof generation
 does not require resubscription. If collector slot/coverage fails,
@@ -170,3 +170,5 @@ OFF pending separate private Admin topic binding/verification.
    authorized real driver supplies source health state. Keep disabled
    until exact CI, verified isolated role+RLS, explicit owner configuration
    and actual private Admin target. Source monitor still not proven.
+
+A health report is admitted only after the actual source has a current #577 reviews-scope credential and binding; it cannot be used to mint credentials or report initial unverified Vendor failures as production events. Initial setup blockers stay in owner UI/interface until review source authorization exists.

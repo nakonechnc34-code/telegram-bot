@@ -96,3 +96,41 @@ def test_variable_date_ranges():
     b["coverage"]=[r for r in b["coverage"] if r["source_date"]!=ds[0].isoformat()]
     b["reviews"]=[];b["expected_count"]=0
     assert len(d.parse_complete_snapshot(b,POINTS,NOW)[2])==4
+
+
+def test_calendar_header_priority_and_actual_weekday():
+    from datetime import date
+    assert d.day_header(date(2026,12,19))[:2]==("Суббота","#2257a4")
+    assert d.day_header(date(2026,12,20))[:2]==("Воскресенье","#2257a4")
+    assert d.day_header(date(2026,12,21))[:2]==("Понедельник","#26303b")
+    assert d.day_header(date(2027,1,2))[:2]==("Суббота","#b52235")
+    assert d.day_header(date(2026,11,4))[:2]==("Среда","#b52235")
+
+
+def test_aggregate_requires_owner_and_independent_flag(monkeypatch):
+    from routes import vendor_reviews as v
+    from contextlib import contextmanager
+    from unittest.mock import Mock,MagicMock
+    c=Mock()
+    c.fetchall.return_value=POINTS
+    db=MagicMock()
+    db.cursor.return_value.__enter__.return_value=c
+    @contextmanager
+    def pool(): yield db
+    actor=Mock(side_effect=PermissionError)
+    replace=Mock(return_value={"accepted":True})
+    monkeypatch.setattr(v,"get_conn",pool)
+    monkeypatch.setattr(v,"actor",actor)
+    monkeypatch.setattr(v,"replace_snapshot",replace)
+    monkeypatch.delenv("WOKKER_VENDOR_REVIEW_AGGREGATE",raising=False)
+    with pytest.raises(PermissionError): v.action("synthetic_session",11,"aggregate",{"snapshot":body()})
+    actor.side_effect=None
+    with pytest.raises(v.Conflict): v.action("synthetic_session",11,"aggregate",{"snapshot":body()})
+    replace.assert_not_called()
+    monkeypatch.setenv("WOKKER_VENDOR_REVIEW_AGGREGATE","1")
+    monkeypatch.delenv("WOKKER_VENDOR_REVIEW_SEND",raising=False)
+    assert v.action("synthetic_session",11,"aggregate",{"snapshot":body()})=={"accepted":True}
+    replace.assert_called_once()
+    assert replace.call_args.args[2]==POINTS
+    # No alert target/binding/dispatch read is needed to store counts.
+    assert not any("binding" in str(call.args[0]) for call in c.execute.call_args_list)

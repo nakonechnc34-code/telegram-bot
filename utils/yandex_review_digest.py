@@ -12,6 +12,17 @@ SERVICE = "yandex_eats"
 MAX_ROWS = 2000
 MAX_POINTS = 200
 FONT_DIR = Path(__file__).resolve().parents[1] / "assets/report-fonts"
+WEEKDAYS=("Понедельник","Вторник","Среда","Четверг","Пятница","Суббота","Воскресенье")
+# TK RF Art.112 federal non-working public holidays. Transfer days are
+# weekends, not statutory holidays; do not infer them from weekdays.
+FEDERAL_HOLIDAYS=frozenset({(1,i) for i in range(1,9)} | {(2,23),(3,8),(5,1),(5,9),(6,12),(11,4)})
+def day_header(day):
+    weekday=WEEKDAYS[day.weekday()]
+    if (day.month,day.day) in FEDERAL_HOLIDAYS:
+        return weekday,"#b52235","#fff1f2"
+    if day.weekday()>=5:
+        return weekday,"#2257a4","#eff5ff"
+    return weekday,"#26303b","#f7f8fa"
 
 
 def days_for(now,start_date=None,end_date=None):
@@ -176,17 +187,21 @@ def render_png(data):
     row_h=64
     count=len(data["rows"])
     if not 1<=count<=60: raise ValueError
-    height=212+row_h*(count+1)+80
+    height=244+row_h*(count+1)+80
     image=Image.new("RGB",(width,height),"white")
     d=ImageDraw.Draw(image)
     d.text((32,24),"Яндекс Еда · отзывы",font=large,fill="#20252a")
-    d.text((32,78),"1–3 ★ — жалобы   ·   5 ★ — хорошие отзывы",font=regular,fill="#565d66")
-    d.text((32,125),"Ресторан",font=bold,fill="#222")
+    d.text((32,78),f'{data["days"][0]:%d.%m.%Y} — {data["days"][-1]:%d.%m.%Y}',font=regular,fill="#565d66")
+    d.rectangle((24,117,454,239),fill="#f7f8fa")
+    d.text((36,178),"Ресторан",font=bold,fill="#222",anchor="lm")
     for j,day in enumerate(data["days"]):
         x=454+j*216
-        d.text((x+100,130),day.strftime("%d.%m.%Y"),font=bold,fill="#222",anchor="mm")
-        for i,(label,color) in enumerate((("1–3","#c32b3f"),("5","#12734b"))):
-            d.text((x+55+i*108,177),label,font=small,fill=color,anchor="mm")
+        weekday,color,bg=day_header(day)
+        d.rectangle((x,117,x+216,193),fill=bg)
+        d.text((x+108,140),day.strftime("%d.%m.%Y"),font=bold,fill=color,anchor="mm")
+        d.text((x+108,172),weekday,font=small,fill=color,anchor="mm")
+        for i,(label,_color) in enumerate((("1–3","#c32b3f"),("5","#12734b"))):
+            d.text((x+55+i*108,215),label,font=small,fill="#47515c",anchor="mm")
     def cell(y,j,low,high):
         x=454+j*216
         for i,(n,color) in enumerate(((low,"#c32b3f"),(high,"#12734b"))):
@@ -197,21 +212,38 @@ def render_png(data):
             name=name[:-1]
         return name+"…" if name!=original else name
     for i,(name,values) in enumerate(data["rows"]):
-        y=207+i*row_h
-        if i%2==0: d.rectangle((24,y,width-24,y+row_h),fill="#f7f8fa")
+        y=239+i*row_h
         d.text((36,y+32),fit_name(name),font=regular,fill="#222",anchor="lm")
         for j,value in enumerate(values):
             cell(y,j,*(value or ("—","—")))
-    y=207+count*row_h
-    d.rectangle((24,y,width-24,y+row_h),fill="#eceff2")
+    y=239+count*row_h
+    d.rectangle((24,y,width-20,y+row_h),fill="#eef0f2")
     d.text((36,y+32),"Итого по выбранной территории",font=small,fill="#222",anchor="lm")
     partial=[]
     for j,(lo,hi,n,total) in enumerate(data["totals"]):
         cell(y,j,("≥"+str(lo) if n<total and n else lo) if n else "—",
                  ("≥"+str(hi) if n<total and n else hi) if n else "—")
         if n<total: partial.append(f'{data["days"][j]:%d.%m}: {n}/{total}')
-    d.text((32,y+row_h+15),"— нет подтверждённых данных; ≥ частичный итог" if partial else "0 — подтверждено полным снимком",font=small,fill="#666")
-    if partial: d.text((32,y+row_h+44),"Покрытие: "+", ".join(partial),font=small,fill="#666")
+    # Hairline grid: neutral separators, no colored rating cells.
+    xend=454+216*len(data["days"])
+    for yy in (117,193,239,*[239+i*row_h for i in range(1,count+2)]):
+        d.line((454 if yy==193 else 24,yy,xend,yy),fill="#d8dde3",width=1)
+    for xx in (24,454,*[454+j*216 for j in range(1,len(data["days"])+1)]):
+        d.line((xx,117,xx,y+row_h),fill="#d8dde3",width=1)
+    for j in range(len(data["days"])):
+        xx=454+j*216+108
+        d.line((xx,193,xx,y+row_h),fill="#e1e4e8",width=1)
+    legend=(( "1–3 — жалобы","#c32b3f"),("5 — хорошие","#12734b"),
+            ("Выходные","#2257a4"),("Праздники","#b52235"))
+    legend_font=ImageFont.truetype(str(FONT_DIR/"NotoSans-Regular.ttf"),18)
+    x=32
+    for label,color in legend:
+        d.text((x,y+row_h+13),label,font=legend_font,fill=color)
+        x+=int(d.textlength(label,font=legend_font))+22
+    if partial:
+        d.text((32,y+row_h+39),"— нет данных; ≥ частичный итог   "+", ".join(partial),font=legend_font,fill="#666")
+    else:
+        d.text((32,y+row_h+39),"0 — подтверждено полным снимком",font=legend_font,fill="#666")
     buf=BytesIO()
     image.save(buf,format="PNG",optimize=False)
     return buf.getvalue()

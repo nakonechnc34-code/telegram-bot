@@ -48,14 +48,16 @@ def env(monkeypatch):
     assert conn.info.dbname=="yandex_worker_test"
     try:
         with conn,conn.cursor() as cur:
-            cur.execute("""CREATE TABLE public.users(user_id bigint PRIMARY KEY,is_super_admin boolean,is_fired boolean,position text);
+            cur.execute("""CREATE TABLE public.users(user_id bigint PRIMARY KEY,is_super_admin boolean,is_fired boolean,position text,full_name text);
             CREATE TABLE public.web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
             CREATE TABLE public.control_guest_identity_history(user_id bigint);
-            CREATE TABLE public.restaurants(key text PRIMARY KEY,name text,force_status text);
+            CREATE TABLE public.restaurants(key text PRIMARY KEY,name text,force_status text,territory_manager_id bigint);
             CREATE TABLE public.sales_telegram_schedules(chat_id bigint,topic_id integer);
             CREATE TABLE public.telegram_group_reminders(chat_id bigint,topic_id integer);
             INSERT INTO public.users VALUES(11,true,false,'Админ');
             INSERT INTO public.web_sessions VALUES('synthetic_owner_session',11,NOW());""")
+            cur.execute("CREATE SCHEMA wokker_yandex_acl")
+            cur.execute((Path(__file__).resolve().parents[1]/"docs/sql/wokker-yandex-dedicated.sql").read_text().split("-- BEGIN GUARDS: disposable PostgreSQL tests execute these definitions only.\n",1)[1].split("-- END GUARDS",1)[0])
             for key in VENDOR:cur.execute("INSERT INTO public.restaurants VALUES(%s,%s,'open')",(key,key))
             for file in ("wokker-vendor-reviews.sql","wokker-review-daily-digest.sql","wokker-yandex-ratings.sql","wokker-yandex-collector.sql","wokker-yandex-alert-worker.sql"):
                 cur.execute((ROOT/"docs/sql"/file).read_text())
@@ -109,7 +111,7 @@ def env(monkeypatch):
         yield conn,mint,collect,claim,finish,provider,group
     finally:
         with conn,conn.cursor() as cur:
-            cur.execute("""DROP SCHEMA IF EXISTS wokker_yandex_collector CASCADE;
+            cur.execute("""DROP SCHEMA IF EXISTS wokker_yandex_acl CASCADE; DROP SCHEMA IF EXISTS wokker_yandex_collector CASCADE;
               DROP SCHEMA IF EXISTS wokker_vendor_reviews CASCADE; DROP SCHEMA IF EXISTS wokker_yandex_ratings CASCADE;
               DROP TABLE IF EXISTS public.users,public.web_sessions,public.control_guest_identity_history,
               public.restaurants,public.sales_telegram_schedules,public.telegram_group_reminders""")

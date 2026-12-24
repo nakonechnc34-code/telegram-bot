@@ -14,7 +14,8 @@ from aiohttp import web
 from psycopg2 import Error as DatabaseError
 from psycopg2.extras import RealDictCursor
 from config import SESSION_TTL_DAYS
-from db import _run, get_conn
+from db import _run
+from utils.yandex_db import get_conn
 from routes.portal_session import _request_db_key, is_mobile_portal_session, is_portal_same_origin
 from utils.sales_telegram_schedule import api, parse_link, send, verify_group
 from utils.yandex_review_digest import replace_snapshot
@@ -121,10 +122,7 @@ def observe_gates_locked(cur):
     if not cur.fetchone()["relation"]:raise Conflict
     uid=owner()
     if uid:
-        cur.execute("""SELECT 1 FROM public.users u WHERE u.user_id=%s AND u.is_super_admin IS TRUE AND u.is_fired IS FALSE
-            AND lower(btrim(COALESCE(u.position,'')))<>'тайный гость'
-            AND NOT EXISTS (SELECT FROM public.control_guest_identity_history g WHERE g.user_id=u.user_id)
-            FOR SHARE OF u""",(uid,))
+        cur.execute("""SELECT 1 WHERE wokker_yandex_acl.owner_active(%s)""",(uid,))
         if not cur.fetchone():uid=None
     changed=set()
     for source in SOURCES:
@@ -169,21 +167,15 @@ def reply(data, status=200):
 
 
 def actor(cur, key, expected):
-    cur.execute("""SELECT 1 FROM public.users u JOIN public.web_sessions s ON s.user_id=u.user_id
-        WHERE u.user_id=%s AND s.token=%s AND u.is_super_admin IS TRUE AND u.is_fired IS FALSE
-        AND lower(btrim(COALESCE(u.position,'')))<>'тайный гость'
-        AND s.last_used_at>NOW()-%s*INTERVAL '1 day'
-        AND NOT EXISTS (SELECT FROM public.control_guest_identity_history g WHERE g.user_id=u.user_id)
-        FOR SHARE OF u,s""", (expected,key,SESSION_TTL_DAYS))
+    cur.execute("""SELECT 1 WHERE wokker_yandex_acl.owner_session(%s,%s)""", (expected,key))
     if not cur.fetchone() or owner()!=expected:
         raise PermissionError
 
 
 def target_ok(cur, chat, topic):
     # Prevent any accidental reuse of the rating or reminder theme.
-    cur.execute("""SELECT 1 FROM public.sales_telegram_schedules WHERE chat_id=%s AND topic_id=%s
-        UNION ALL SELECT 1 FROM public.telegram_group_reminders WHERE chat_id=%s AND topic_id=%s LIMIT 1""",
-        (chat,topic,chat,topic))
+    cur.execute("""SELECT 1 WHERE wokker_yandex_acl.topic_conflict(%s,%s)""",
+        (chat,topic))
     if cur.fetchone():
         raise Conflict
     cur.execute("SELECT to_regclass(\'wokker_yandex_ratings.binding\') AS relation")
@@ -256,7 +248,7 @@ def registry(cur, *, require_full=False):
     cur.execute("SELECT restaurant_key,card_id,card_url FROM wokker_vendor_reviews.map_cards ORDER BY restaurant_key")
     registered=tuple(cur.fetchall())
     if require_full:
-        cur.execute("SELECT key FROM public.restaurants WHERE "+ACTIVE+" FOR SHARE")
+        cur.execute("SELECT key FROM wokker_yandex_acl.active_points(NULL,NULL)")
         active={x["key"] for x in cur.fetchall()}
         if not active or {card["restaurant_key"] for card in registered}!=active: raise Conflict
     return registered
@@ -265,7 +257,7 @@ def registry(cur, *, require_full=False):
 def state(cur, uid):
     cur.execute("SELECT * FROM wokker_vendor_reviews.binding WHERE singleton AND owner_id=%s",(uid,))
     b=cur.fetchone()
-    cur.execute("SELECT key,name FROM public.restaurants WHERE "+ACTIVE+" ORDER BY name,key LIMIT 201")
+    cur.execute("SELECT key,name FROM wokker_yandex_acl.active_points(NULL,NULL) ORDER BY name,key LIMIT 201")
     points=cur.fetchall()
     if len(points)>200: raise Conflict
     cards=registry(cur)
@@ -349,7 +341,7 @@ def accept_snapshot(cur, body, now, source, cards, b, ss, rev, epoch):
     if not source_armed(source,ss):raise Conflict
     observed,rows=parse_snapshot(body["snapshot"],now,source,cards)
     if observed<ss["enabled_at"] or (ss["last_checked"] and observed<=ss["last_checked"]): raise Conflict
-    cur.execute("SELECT key FROM public.restaurants WHERE "+ACTIVE+" AND key=ANY(%s::text[]) FOR SHARE",
+    cur.execute("SELECT key FROM wokker_yandex_acl.active_points(%s::text[],NULL)",
                 (list(set(x[2] for x in rows)),))
     if {r["key"] for r in cur.fetchall()}!={x[2] for x in rows}: raise ValueError
     cutoff=ss["enabled_at"].astimezone(MOSCOW).date()
@@ -401,7 +393,7 @@ def action(key, uid, op, body):
         if op=="aggregate":
             if os.getenv("WOKKER_VENDOR_REVIEW_AGGREGATE")!="1" or type(body) is not dict or set(body)!={"snapshot"}:
                 raise Conflict
-            cur.execute("SELECT key,name FROM public.restaurants WHERE "+ACTIVE+" ORDER BY key FOR SHARE")
+            cur.execute("SELECT key,name FROM wokker_yandex_acl.active_points(NULL,NULL) ORDER BY key")
             points=cur.fetchall()
             return replace_snapshot(cur,body["snapshot"],points,datetime.now(timezone.utc))
         if op=="read":
@@ -451,7 +443,7 @@ def action(key, uid, op, body):
             mapped=[validate_card(c) for c in raw]
             if len({c[0] for c in mapped})!=len(mapped) or len({c[1] for c in mapped})!=len(mapped):
                 raise ValueError
-            cur.execute("SELECT key FROM public.restaurants WHERE "+ACTIVE+" AND key=ANY(%s::text[]) FOR SHARE",
+            cur.execute("SELECT key FROM wokker_yandex_acl.active_points(%s::text[],NULL)",
                         ([c[0] for c in mapped],))
             if {r["key"] for r in cur.fetchall()}!={c[0] for c in mapped}: raise ValueError
             cur.execute("DELETE FROM wokker_vendor_reviews.map_cards")
@@ -563,11 +555,9 @@ def finish(key,uid,rev,h=None,expected_checked=None,source=None,epoch=None):
             ss=source_lock(cur,source,rev)
             if not source_armed(source,ss) or str(ss["epoch"])!=epoch or ss["last_checked"]!=expected_checked: raise Conflict
             if source=="maps": registry(cur,require_full=True)
-            cur.execute("""SELECT s.*,r.name FROM wokker_vendor_reviews.seen s JOIN public.restaurants r
+            cur.execute("""SELECT s.*,r.name FROM wokker_vendor_reviews.seen s JOIN wokker_yandex_acl.active_points(NULL,NULL) r
               ON r.key=s.restaurant_key WHERE s.source=%s AND s.source_hash=%s AND s.revision=%s AND s.source_epoch=%s AND s.state='attempted'
-              AND lower(btrim(COALESCE(r.force_status,'open'))) IN ('','open')
-              AND lower(btrim(r.key)) NOT IN ('','office','офис') AND lower(btrim(r.name)) NOT IN ('','office','офис')
-              FOR SHARE OF r,s""",(source,h,rev,epoch))
+              FOR SHARE OF s""",(source,h,rev,epoch))
             row=cur.fetchone()
             if not row: raise Conflict
             if (not eligible(b,row["rating"]) or row["source_date"]<ss["enabled_at"].astimezone(MOSCOW).date()

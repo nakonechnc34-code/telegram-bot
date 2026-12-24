@@ -114,16 +114,18 @@ def test_owner_binding_complete_baseline_and_no_replay(monkeypatch):
     assert conn.info.dbname=="vendor_review_test"
     try:
         with conn,conn.cursor() as c:
-            c.execute("""CREATE TABLE public.users(user_id bigint PRIMARY KEY,is_super_admin boolean,is_fired boolean,position text);
+            c.execute("""CREATE TABLE public.users(user_id bigint PRIMARY KEY,is_super_admin boolean,is_fired boolean,position text,full_name text);
             CREATE TABLE public.web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
             CREATE TABLE public.control_guest_identity_history(user_id bigint);
-            CREATE TABLE public.restaurants(key text PRIMARY KEY,name text,force_status text);
+            CREATE TABLE public.restaurants(key text PRIMARY KEY,name text,force_status text,territory_manager_id bigint);
             CREATE TABLE public.sales_telegram_schedules(chat_id bigint,topic_id integer);
             CREATE TABLE public.telegram_group_reminders(chat_id bigint,topic_id integer);
             INSERT INTO public.users VALUES (11,true,false,'Админ'),(12,true,false,'Админ');
             INSERT INTO public.web_sessions VALUES ('synthetic_owner_session',11,NOW()),('other_session',12,NOW());
             INSERT INTO public.restaurants VALUES ('alpha','Альфа','open'),('closed','Закрыт','closed');
             INSERT INTO public.sales_telegram_schedules VALUES(-1001234567890,3);""")
+            c.execute("CREATE SCHEMA wokker_yandex_acl")
+            c.execute((Path(__file__).resolve().parents[1]/"docs/sql/wokker-yandex-dedicated.sql").read_text().split("-- BEGIN GUARDS: disposable PostgreSQL tests execute these definitions only.\n",1)[1].split("-- END GUARDS",1)[0])
             c.execute((Path(__file__).resolve().parents[1]/"docs/sql/wokker-vendor-reviews.sql").read_text())
         @contextmanager
         def pool():

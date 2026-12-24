@@ -13,7 +13,8 @@ from aiohttp import web
 from psycopg2 import Error as DatabaseError
 from psycopg2.extras import RealDictCursor, Json
 from config import SESSION_TTL_DAYS
-from db import _run, get_conn
+from db import _run
+from utils.yandex_db import get_conn
 from routes.portal_session import _request_db_key, is_mobile_portal_session, is_portal_same_origin
 from utils.sales_telegram_schedule import api, parse_link, send, verify_group
 from utils.yandex_rating_image import card, send_photo
@@ -72,12 +73,7 @@ def reply(data,status=200):
 
 
 def actor(cur, key, expected):
-    cur.execute("""SELECT 1 FROM public.users u JOIN public.web_sessions s ON s.user_id=u.user_id
-        WHERE u.user_id=%s AND s.token=%s AND u.is_super_admin IS TRUE AND u.is_fired IS FALSE
-        AND lower(btrim(COALESCE(u.position,'')))<>'тайный гость'
-        AND s.last_used_at>NOW()-%s*INTERVAL '1 day'
-        AND NOT EXISTS (SELECT FROM public.control_guest_identity_history g WHERE g.user_id=u.user_id)
-        FOR SHARE OF u,s""", (expected,key,SESSION_TTL_DAYS))
+    cur.execute("""SELECT 1 WHERE wokker_yandex_acl.owner_session(%s,%s)""", (expected,key))
     if not cur.fetchone() or owner()!=expected:
         raise PermissionError
 
@@ -86,10 +82,7 @@ def actor(cur, key, expected):
 def owner_current(cur,uid):
     if owner()!=uid:
         raise PermissionError
-    cur.execute("""SELECT 1 FROM public.users u WHERE u.user_id=%s AND u.is_super_admin IS TRUE AND u.is_fired IS FALSE
-        AND lower(btrim(COALESCE(u.position,'')))<>'тайный гость'
-        AND NOT EXISTS (SELECT FROM public.control_guest_identity_history g WHERE g.user_id=u.user_id)
-        FOR SHARE OF u""",(uid,))
+    cur.execute("""SELECT 1 WHERE wokker_yandex_acl.owner_active(%s)""",(uid,))
     if not cur.fetchone():
         raise PermissionError
 
@@ -101,8 +94,7 @@ def locks(cur):
 
 
 def target_ok(cur,chat,topic):
-    cur.execute("""SELECT 1 FROM public.sales_telegram_schedules WHERE chat_id=%s AND topic_id=%s
-        UNION ALL SELECT 1 FROM public.telegram_group_reminders WHERE chat_id=%s AND topic_id=%s LIMIT 1""",(chat,topic,chat,topic))
+    cur.execute("""SELECT 1 WHERE wokker_yandex_acl.topic_conflict(%s,%s)""",(chat,topic))
     if cur.fetchone():
         raise Conflict
     cur.execute("SELECT to_regclass('wokker_vendor_reviews.binding') AS registry")
@@ -130,13 +122,8 @@ def revision(value):
 
 
 def points(cur,territory_id=None,include_scope=False):
-    sql=("SELECT key,name,territory_manager_id" if include_scope else "SELECT key,name")+" FROM public.restaurants WHERE "+ACTIVE
-    args=[]
-    if territory_id is not None:
-        sql+=" AND territory_manager_id=%s"
-        args.append(territory_id)
-    sql+=" ORDER BY name,key LIMIT %s"
-    cur.execute(sql,(*args,LIMIT+1))
+    sql=("SELECT key,name,territory_manager_id" if include_scope else "SELECT key,name")+" FROM wokker_yandex_acl.active_points(NULL,%s) ORDER BY name,key LIMIT %s"
+    cur.execute(sql,(territory_id,LIMIT+1))
     p=cur.fetchall()
     if len(p)>LIMIT:
         raise Conflict
@@ -145,12 +132,7 @@ def points(cur,territory_id=None,include_scope=False):
 
 def territories(cur):
     # Same point-assignment semantics as Sales; never infer territory from restaurant name.
-    active_r=ACTIVE.replace("force_status","r.force_status").replace("btrim(key)","btrim(r.key)").replace("btrim(name)","btrim(r.name)")
-    cur.execute("""SELECT u.user_id,u.full_name FROM public.users u WHERE NOT COALESCE(u.is_fired,FALSE)
-        AND lower(btrim(COALESCE(u.position,'')))<>'тайный гость'
-        AND NOT EXISTS (SELECT FROM public.control_guest_identity_history g WHERE g.user_id=u.user_id)
-        AND EXISTS(SELECT 1 FROM public.restaurants r WHERE r.territory_manager_id=u.user_id AND """+active_r+""")
-        ORDER BY u.full_name,u.user_id LIMIT %s""",(LIMIT+1,))
+    cur.execute("SELECT user_id,full_name FROM wokker_yandex_acl.territories() ORDER BY full_name,user_id LIMIT %s",(LIMIT+1,))
     data=cur.fetchall()
     if len(data)>LIMIT:
         raise Conflict

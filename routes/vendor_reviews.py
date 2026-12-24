@@ -269,6 +269,9 @@ def action(key, uid, op, body):
     # claim, the row is deliberately not retryable (no idempotency at Telegram).
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
         actor(cur,key,uid)
+        if op=="scope":
+            if body!={}: raise ValueError
+            return {"allowed":True}
         cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440190,))
         cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440191,))
         if op=="aggregate":
@@ -497,7 +500,7 @@ def unique_pairs(items):
     return result
 
 
-@routes.post(PREFIX+"/{op:read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate}")
+@routes.post(PREFIX+"/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate}")
 async def handle(request):
     if not owner(): return reply({"error":"unavailable"},404)
     if not is_portal_same_origin(request): return reply({"error":"forbidden"},403)

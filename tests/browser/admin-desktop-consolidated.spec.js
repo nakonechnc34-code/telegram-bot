@@ -13,7 +13,7 @@ const permissions = Object.entries({control_access:'Вход в Control', contro
   control_manage:'Управление',control_receipts_view:'Чеки',sales_access:'Доступ к Sales',
   academy_access:'Вход в Академию'}).map(([key,label])=>({key,label}));
 const forbidden = new Set(['/api/admin/dashboard/summary','/api/admin/questions','/api/admin/news','/api/admin/standards']);
-async function launch(page,{superadmin=true} = {}) {
+async function launch(page,{superadmin=true,yandexReviews=false,yandexRatings=false} = {}) {
   const calls = [], writes = [], errors = [];
   page.on('pageerror', e=>errors.push(e.message));
   // All responses are synthetic. Network to other sites is blocked, including font requests.
@@ -38,6 +38,8 @@ async function launch(page,{superadmin=true} = {}) {
       return route.fulfill({json:{ok:true}});
     }
     // This regression exercises the default-disabled reconciliation setup.
+    if (url === '/api/admin/vendor-reviews/scope') return route.fulfill({json:{allowed:yandexReviews}});
+    if (url === '/api/admin/yandex-ratings/scope') return route.fulfill({json:{allowed:yandexRatings}});
     if (url === '/api/admin/iiko-identity-review/scope') return route.fulfill({status:404,json:{error:'not_found'}});
     if (url.endsWith('/medbooks') && !superadmin) return route.fulfill({status:403,json:{error:'forbidden'}});
     return route.fulfill({json:{users:[],staff:[],restaurants:[],positions:[],citizenships:[],doctors:[],tests:[],vaccines:[],audit:[]}});
@@ -161,3 +163,41 @@ test('stale desktop permissions do not retry or discard independent medbook gran
   expect(readStored()).toEqual({...newer,control_receipts_view:true});
   expect(errors).toEqual([]);
 });
+
+for (const scenario of [
+  {name:'owner both',superadmin:true,yandexReviews:true,yandexRatings:true,visible:2},
+  {name:'owner only reviews',superadmin:true,yandexReviews:true,yandexRatings:false,visible:1},
+  {name:'owner only ratings',superadmin:true,yandexReviews:false,yandexRatings:true,visible:1},
+  {name:'owner neither',superadmin:true,yandexReviews:false,yandexRatings:false,visible:0},
+  {name:'ordinary role',superadmin:false,yandexReviews:true,yandexRatings:true,visible:0}
+]) {
+  test('actual desktop sidebar preserves gated Yandex navigation: '+scenario.name,async ({page})=>{
+    const {calls,errors}=await launch(page,scenario);
+    const heading=page.locator('#nav #yandex-nav-heading');
+    const reviews=page.locator('#nav #vendor-review-nav');
+    const ratings=page.locator('#nav #yandex-ratings-nav');
+    await expect(heading).toHaveCount(1);
+    await expect(reviews).toHaveAttribute('href','/admin/vendor-reviews');
+    await expect(ratings).toHaveAttribute('href','/admin/yandex-ratings');
+    if(scenario.superadmin) await expect.poll(()=>calls.filter(url=>url==='/api/admin/vendor-reviews/scope'||url==='/api/admin/yandex-ratings/scope').length).toBe(2);
+    else expect(calls.filter(url=>url==='/api/admin/vendor-reviews/scope'||url==='/api/admin/yandex-ratings/scope')).toEqual([]);
+    if(scenario.visible) await expect(heading).toBeVisible();
+    else await expect(heading).toBeHidden();
+    if(scenario.superadmin&&scenario.yandexReviews) await expect(reviews).toBeVisible();
+    else await expect(reviews).toBeHidden();
+    if(scenario.superadmin&&scenario.yandexRatings) await expect(ratings).toBeVisible();
+    else await expect(ratings).toBeHidden();
+    expect(errors).toEqual([]);
+    if(scenario.superadmin&&scenario.yandexReviews) {
+      await page.route('**/admin/vendor-reviews',route=>route.fulfill({contentType:'text/html',body:'<h1>Отзывы и жалобы</h1>'}));
+      await reviews.click();
+      await expect(page).toHaveURL(/\/admin\/vendor-reviews$/);
+      await expect(page.getByRole('heading',{name:'Отзывы и жалобы'})).toBeVisible();
+    } else if(scenario.superadmin&&scenario.yandexRatings) {
+      await page.route('**/admin/yandex-ratings',route=>route.fulfill({contentType:'text/html',body:'<h1>Рейтинги Яндекса</h1>'}));
+      await ratings.click();
+      await expect(page).toHaveURL(/\/admin\/yandex-ratings$/);
+      await expect(page.getByRole('heading',{name:'Рейтинги Яндекса'})).toBeVisible();
+    }
+  });
+}

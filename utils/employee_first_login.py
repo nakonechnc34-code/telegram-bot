@@ -83,5 +83,65 @@ def activate(user, temporary, permanent):
         if cur.fetchone() is None:
             return False
         cur.execute("DELETE FROM wokker_employee_first_login WHERE user_id=%s", (user["user_id"],))
+        complete_campaign_locked(cur, user["user_id"])
+        revoke_password_sessions(cur, user["user_id"])
+    return True
+
+# Separate opt-in campaign for existing credentials. No password hashes in membership.
+def campaign_enabled():
+    return os.getenv("WOKKER_EMPLOYEE_PASSWORD_CAMPAIGN") == "1"
+
+
+_CAMPAIGN_QUERY = """SELECT 1 FROM wokker_employee_password_campaign_members m
+                     JOIN users u ON u.user_id=m.user_id
+                     WHERE m.user_id={param} AND m.completed_at IS NULL
+                       AND NOT u.is_fired AND NOT u.is_super_admin"""
+
+
+def campaign_pending_locked(cur, user_id):
+    """Call while holding the same users row lock as session issuance."""
+    if not campaign_enabled():
+        return False
+    cur.execute(_CAMPAIGN_QUERY.format(param="%s"), (user_id,))
+    return cur.fetchone() is not None
+
+
+async def campaign_pending_async_locked(conn, user_id):
+    if not campaign_enabled():
+        return False
+    return await conn.fetchval(_CAMPAIGN_QUERY.format(param="$1"), user_id) is not None
+
+
+def campaign_required(user):
+    """Only call after authenticating the presented password."""
+    if not campaign_enabled() or not user or user.get("is_fired") or user.get("is_super_admin"):
+        return False
+    with get_conn() as db, db.cursor() as cur:
+        return campaign_pending_locked(cur, user["user_id"])
+
+
+def complete_campaign_locked(cur, user_id):
+    if campaign_enabled():
+        cur.execute("""UPDATE wokker_employee_password_campaign_members
+                       SET completed_at=clock_timestamp()
+                       WHERE user_id=%s AND completed_at IS NULL""", (user_id,))
+
+
+def activate_campaign(user, current, permanent):
+    if not campaign_enabled() or not user or user.get("is_fired") or user.get("is_super_admin"):
+        return False
+    stored = user.get("password_hash")
+    if not stored or not verify_password(current, stored):
+        return False
+    password_hash = hash_password(permanent)
+    with get_conn() as db, db.cursor() as cur:
+        cur.execute("""SELECT 1 FROM users WHERE user_id=%s AND login=%s AND password_hash=%s
+                       AND NOT is_fired AND NOT is_super_admin FOR UPDATE""",
+                    (user["user_id"], user["login"], stored))
+        if cur.fetchone() is None or not campaign_pending_locked(cur, user["user_id"]):
+            return False
+        cur.execute("UPDATE users SET password_hash=%s WHERE user_id=%s",
+                    (password_hash, user["user_id"]))
+        complete_campaign_locked(cur, user["user_id"])
         revoke_password_sessions(cur, user["user_id"])
     return True

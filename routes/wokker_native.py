@@ -31,6 +31,7 @@ from routes import wokker_work_notifications as work_push
 from routes.wokker_native_update import UPDATE_SLOTS, serve_update
 from routes.wokker_native_orders import manager_position, queue_reader, serve_order
 from utils.auth_helpers import _sync_delete_session, _sync_get_session_user, _sync_get_user
+from utils import employee_first_login as first
 from utils.security import _check_rate_limit, _reset_rate_limit, validate_login_data, verify_password
 from utils.wokker_native_token import TTL_SECONDS, from_authorization, issue, session_key
 
@@ -82,7 +83,8 @@ def _sync_issue_native(user_id, expected_login, expected_hash, secret, previous_
                         (user_id,))
             account = cur.fetchone()
             if (not _staff_account(account) or account["password_hash"] != expected_hash
-                    or account["login"] != expected_login or not _pilot_login_allowed(expected_login)):
+                    or account["login"] != expected_login or not _pilot_login_allowed(expected_login)
+                    or first.campaign_pending_locked(cur, user_id)):
                 return None
             cur.execute("INSERT INTO web_sessions (token, user_id, last_used_at) VALUES (%s, %s, NOW())",
                         (key, user_id))
@@ -127,11 +129,17 @@ async def login(request):
         return _json({"error": "too_many_attempts"}, 429)
     account = await _run(_sync_get_user_by_login, validated["login"])
     stored_hash = (account or {}).get("password_hash") or ""
+    if (first.enabled() and stored_hash == first.PENDING_PASSWORD
+            and _staff_account(account) and _pilot_login_allowed(validated["login"])):
+        if await _run(first.matches, account, validated["password"]):
+            return _json({"error": "first_login_required"}, 409)
     if (not account or not await _run(verify_password, validated["password"], stored_hash)
             or not _pilot_login_allowed(validated["login"])):
         return _json({"error": "invalid_credentials"}, 401)
     if not _staff_account(account):
         return _json({"error": "forbidden"}, 403)
+    if first.campaign_enabled() and await _run(first.campaign_required, account):
+        return _json({"error": "first_login_required"}, 409)
     token = await _run(_sync_issue_native, account["user_id"], validated["login"],
                        stored_hash, secret, _request_key(request, secret))
     if token is None:

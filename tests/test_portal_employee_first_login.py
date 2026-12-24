@@ -300,3 +300,163 @@ def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_othe
                     cur.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
         finally:
             conn.close()
+
+
+def test_campaign_http_requires_current_password_and_no_session(monkeypatch):
+    monkeypatch.setenv("WOKKER_EMPLOYEE_PASSWORD_CAMPAIGN", "1")
+    monkeypatch.setenv("WOKKER_EMPLOYEE_FIRST_LOGIN", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+    user = {"user_id": 41, "login": "emp01", "password_hash": hash_password("old pass"),
+            "is_fired": False, "is_super_admin": False, "position": "Повар"}
+    pending = {"value": True}
+    for module in (portal, route):
+        monkeypatch.setattr(module, "_sync_get_user_by_login", lambda login: user if login == "emp01" else None)
+        monkeypatch.setattr(module, "_check_rate_limit", lambda _: True)
+    monkeypatch.setattr(portal, "_reset_rate_limit", lambda _: None)
+    monkeypatch.setattr(setup, "campaign_required", lambda account: pending["value"] and account is user)
+
+    def complete(u, current, permanent):
+        if not pending["value"] or u is not user or not verify_password(current, user["password_hash"]):
+            return False
+        user["password_hash"] = hash_password(permanent)
+        pending["value"] = False
+        return True
+
+    monkeypatch.setattr(setup, "activate_campaign", complete)
+    monkeypatch.setattr(portal, "_sync_rotate_portal_session", lambda *args: "test-session")
+
+    async def scenario():
+        app = web.Application()
+        portal.register_portal_session_routes(app)
+        app.add_routes(route.routes)
+        async with TestClient(TestServer(app)) as client:
+            credentials = {"login": "emp01", "password": "old pass"}
+            assert (await client.post("/api/portal/login", headers=_HEADERS,
+                                      json={**credentials, "password": "wrong"})).status == 401
+            resp = await client.post("/api/portal/login", headers=_HEADERS, json=credentials)
+            assert resp.status == 409 and not resp.cookies
+            assert await resp.json() == {"error": "first_login_required"}
+            payload = {**credentials, "new_password": _PERMANENT}
+            resp = await client.post("/api/portal/first-login", headers={**_HEADERS, "Origin":"https://other.invalid"}, json=payload)
+            assert resp.status == 403
+            resp = await client.post("/api/portal/first-login", headers=_HEADERS, json=payload)
+            assert resp.status == 200 and not resp.cookies
+            assert (await client.post("/api/portal/first-login", headers=_HEADERS, json=payload)).status == 401
+            assert (await client.post("/api/portal/login", headers=_HEADERS, json=credentials)).status == 401
+            assert (await client.post("/api/portal/login", headers=_HEADERS,
+                                      json={**credentials, "password": _PERMANENT})).status == 200
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not os.getenv("PORTAL_TEST_DSN"), reason="isolated PostgreSQL required")
+def test_campaign_enrollment_and_concurrent_completion(monkeypatch):
+    from utils import auth_helpers
+    dsn = os.environ["PORTAL_TEST_DSN"]
+    schema = "campaign_" + uuid.uuid4().hex
+
+    @contextmanager
+    def connect():
+        conn = psycopg2.connect(dsn, options=f"-c search_path={schema}")
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.setattr(setup, "get_conn", connect)
+    monkeypatch.setattr(auth_helpers, "get_conn", connect)
+    monkeypatch.setenv("WOKKER_EMPLOYEE_PASSWORD_CAMPAIGN", "1")
+    old = "old employee password"
+    old_hash = hash_password(old)
+    with connect() as db, db.cursor() as cur:
+        cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        cur.execute("""CREATE TABLE users(user_id bigint PRIMARY KEY, login text UNIQUE, password_hash text,
+                   is_fired boolean DEFAULT false, is_super_admin boolean DEFAULT false);
+                   CREATE TABLE web_sessions(token text PRIMARY KEY, user_id bigint,last_used_at timestamptz DEFAULT now());
+                   CREATE TABLE sales_sessions(token_hash text PRIMARY KEY,user_id bigint);
+                   CREATE TABLE timesheet_sessions(token_hash text PRIMARY KEY,user_id bigint);
+                   CREATE TABLE control_sessions(token_hash text PRIMARY KEY,user_id bigint);""")
+        cur.execute((root / "database/067_employee_password_campaign.sql").read_text())
+    try:
+        with connect() as db, db.cursor() as cur:
+            cur.execute("INSERT INTO users VALUES (1,'emp01',%s,false,false),(2,'adm02',%s,false,true),(3,'emp03',%s,true,false)",
+                        (old_hash, old_hash, old_hash))
+            cur.execute("INSERT INTO web_sessions VALUES('existing',1,now())")
+            for table in ("sales_sessions", "timesheet_sessions", "control_sessions"):
+                cur.execute(sql.SQL("INSERT INTO {} VALUES('existing',1)").format(sql.Identifier(table)))
+            cur.execute((root / "ops/employee_password_campaign/start.sql").read_text())
+        worker = {"user_id":1, "login":"emp01", "password_hash":old_hash, "is_fired":False, "is_super_admin":False}
+        assert setup.campaign_required(worker)
+        assert not setup.campaign_required({**worker, "user_id":2, "is_super_admin":True})
+        assert auth_helpers._sync_create_session(1, old_hash) is None
+        assert auth_helpers._sync_create_session(2, old_hash)
+        with connect() as db, db.cursor() as cur:
+            cur.execute("SELECT user_id,password_hash FROM users ORDER BY user_id")
+            assert cur.fetchall() == [(1,old_hash),(2,old_hash),(3,old_hash)]
+            cur.execute("SELECT count(*) FROM web_sessions WHERE user_id=1")
+            assert cur.fetchone()[0] == 1
+            cur.execute("INSERT INTO users VALUES (4,'emp04',%s,false,false)", (old_hash,))
+            cur.execute((root / "ops/employee_password_campaign/start.sql").read_text())
+            cur.execute("SELECT user_id FROM wokker_employee_password_campaign_members")
+            assert cur.fetchall() == [(1,)]
+        assert not setup.activate_campaign(worker, "wrong", _PERMANENT)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            result = list(pool.map(lambda p: setup.activate_campaign(worker, old, p),
+                                   [_PERMANENT, "second selected password"]))
+        assert sum(result) == 1
+        with connect() as db, db.cursor() as cur:
+            cur.execute("SELECT password_hash FROM users WHERE user_id=1")
+            new_hash = cur.fetchone()[0]
+            assert verify_password([_PERMANENT,"second selected password"][result.index(True)], new_hash)
+            for table in ("web_sessions","sales_sessions","timesheet_sessions","control_sessions"):
+                cur.execute(sql.SQL("SELECT count(*) FROM {} WHERE user_id=1").format(sql.Identifier(table)))
+                assert cur.fetchone()[0] == 0
+            cur.execute((root / "ops/employee_password_campaign/start.sql").read_text())
+        assert not setup.campaign_required(worker)
+        assert not setup.activate_campaign(worker,old,_PERMANENT)
+        assert auth_helpers._sync_create_session(1,new_hash)
+    finally:
+        with connect() as db, db.cursor() as cur:
+            cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+
+def test_campaign_challenges_all_independent_password_entry_points(monkeypatch):
+    from routes import auth, sales, control, timesheet, wokker_native
+    monkeypatch.setenv("WOKKER_EMPLOYEE_PASSWORD_CAMPAIGN", "1")
+    monkeypatch.delenv("WOKKER_EMPLOYEE_FIRST_LOGIN", raising=False)
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+    worker = {"user_id": 41, "login": "emp01", "password_hash": hash_password("old pass"),
+              "position": "HR", "is_admin": True, "is_super_admin": False, "is_fired": False}
+    for module in (auth, portal, sales, control, timesheet, wokker_native):
+        monkeypatch.setattr(module, "_sync_get_user_by_login", lambda login: worker if login == "emp01" else None)
+        monkeypatch.setattr(module, "_check_rate_limit", lambda _: True)
+        monkeypatch.setattr(module, "_reset_rate_limit", lambda _: None)
+    monkeypatch.setattr(auth, "admin_panel_allowed", lambda _: True)
+    monkeypatch.setattr(sales, "_sales_allowed", lambda _: True)
+    monkeypatch.setattr(control, "control_allowed", lambda _: True)
+    monkeypatch.setattr(timesheet, "timesheet_allowed", lambda _: True)
+    monkeypatch.setattr(wokker_native, "_secret", lambda _: b"x"*32)
+    monkeypatch.setattr(wokker_native, "_pilot_login_allowed", lambda _: True)
+    monkeypatch.setattr(setup, "campaign_required", lambda account: account is worker)
+
+    async def scenario():
+        app = web.Application()
+        for path, handler in (
+            ("/staff", auth.handle_auth_login_staff), ("/admin", auth.handle_auth_login_admin),
+            ("/portal", portal.handle_portal_login),
+            ("/sales", sales.sales_login), ("/control", control.login),
+            ("/timesheet", timesheet.timesheet_login), ("/native", wokker_native.login),
+        ):
+            app.router.add_post(path,handler)
+        async with TestClient(TestServer(app)) as client:
+            for path in ("/staff","/admin","/portal","/sales","/control","/timesheet","/native"):
+                bad = await client.post(path, headers=_HEADERS, json={"login":"emp01","password":"wrong"})
+                assert bad.status == 401, path
+                good = await client.post(path, headers=_HEADERS, json={"login":"emp01","password":"old pass"})
+                assert good.status == 409 and not good.cookies, path
+                assert await good.json() == {"error":"first_login_required"}, path
+
+    asyncio.run(scenario())

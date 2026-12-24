@@ -318,6 +318,7 @@ public final class MainActivity extends Activity {
             case 404:return "Нативный доступ пока не включён.";
             case 429:return "Слишком много попыток. Попробуйте позже.";
             case 403:return "Для этой учётной записи вход недоступен.";
+            case 409:return "Необходимо сменить пароль на странице Wokker.";
             case 400:case 401:return "Проверьте рабочий логин и пароль.";
             default:return "Не удалось связаться с Wokker. Попробуйте ещё раз.";
         }
@@ -339,7 +340,16 @@ public final class MainActivity extends Activity {
             if(epoch!=NativeSessionVault.generation()){openingSession=false;busy=false;status="";render();return;}
             if(!acceptTicket(loginTicket(body))){clear("Сессия истекла. Войдите снова.");return;}
             workspace();
-        },e->{openingSession=false;busy=false;status=signInError(e);render();});
+        },e->{openingSession=false;busy=false;status=signInError(e);render();
+            if(code(e)==409)new AlertDialog.Builder(this).setTitle("Смена пароля")
+                .setMessage("Смените пароль в браузере, затем вернитесь в Wokker и войдите с новым паролем.")
+                .setNegativeButton("Позже",null)
+                .setPositiveButton("Открыть", (dialog,which)->{
+                    try{startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse("https://wokkeruser.ru/first-login?mobile=1")));}
+                    catch(android.content.ActivityNotFoundException ex){status="Откройте wokkeruser.ru/first-login в браузере.";render();}
+                }).show();
+        });
     }
     private NativeSessionTicket loginTicket(JSONObject response)throws Exception{
         if(!"Bearer".equals(response.getString("token_type")))throw new IllegalStateException();

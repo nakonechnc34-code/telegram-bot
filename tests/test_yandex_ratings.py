@@ -102,6 +102,16 @@ def test_weekday_catchup_and_period():
         with pytest.raises(ValueError):r.parse_periods(values,[0])
 
 
+def test_previous_due_is_previous_selected_weekday_not_calendar_yesterday():
+    now=datetime(2026,12,21,10,30,tzinfo=r.MOSCOW) # Monday, before its slot
+    b={"daily_time":"12:00","weekdays":[0,2,4],"test_state":"sent",
+        "enabled_at":now-timedelta(days=10)}
+    assert r.previous_due(b,now).isoformat()=="2026-12-18T12:00:00+03:00"
+    assert r.previous_due(b,now+timedelta(days=1)).isoformat()=="2026-12-21T12:00:00+03:00"
+    assert r.previous_due(dict(b,enabled_at=now-timedelta(days=1)),now) is None
+    assert r.previous_due(dict(b,enabled_at=None),now) is None
+
+
 @pytest.mark.skipif(not DSN,reason="requires isolated PostgreSQL")
 def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
     conn=psycopg2.connect(DSN)
@@ -279,6 +289,14 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
         r.tick(datetime.now(timezone.utc),{})
         assert photo_sender.call_count==4
         assert select(act("read",{}),11)["missed_previous_day"]["ratings"]
+        gap=select(save(topic=12,territory="21",days=[(today-3)%7],include=False),12)
+        test_enable(gap)
+        with conn,conn.cursor() as c:c.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NOW()-INTERVAL '4 days' WHERE schedule_id=%s",(gap["schedule_id"],))
+        missed=select(act("read",{}),12)
+        assert missed["missed_previous_day"]["ratings"]
+        assert missed["previous_scheduled_day"]==(datetime.now(r.MOSCOW).date()-timedelta(days=3)).isoformat()
+        r.tick(datetime.now(timezone.utc),{})
+        assert photo_sender.call_count==4 # no replay of earlier scheduled days
         # Changing mapping pauses all schedules; stale revision cannot ingest.
         new=act("save_mapping",{"mapping_revision":mapping_rev,"mapping":MAPPING})
         assert not any(b["enabled"] for b in new["schedules"])

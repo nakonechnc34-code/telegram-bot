@@ -97,6 +97,73 @@ jobs:
           POSTGRES_SERVICE_ID: ${{ job.services.postgres.id }}
         run: bash scripts/rehearse_notification_migrations_ci.sh "$POSTGRES_SERVICE_ID"
 
+  postgres17-cutover-rehearsal:
+    # Production reports PostgreSQL 17.11, but this is an independent local
+    # fixture only. Do not mix it into the Android emulator matrix.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17.11
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: wokker_work_ci
+        ports: ['127.0.0.1:5432:5432']
+        options: --health-cmd "pg_isready -U ci -d wokker_work_ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      ENV: test
+      ADMIN_PASSWORD: ci-only-not-used-for-login
+      WOKKER_WORK_CI_DSN: postgresql://ci:ci@127.0.0.1:5432/wokker_work_ci
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/wokker_work_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pytest
+      - name: PostgreSQL 17.11 role, cutover, backup and restore rehearsal
+        env:
+          POSTGRES_SERVICE_ID: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          [[ "${GITHUB_ACTIONS:-}" == true && "$POSTGRES_SERVICE_ID" =~ ^[0-9a-f]{12,64}$ ]]
+          test "$(docker exec "$POSTGRES_SERVICE_ID" psql -X -U ci -d wokker_work_ci -Atc 'SHOW server_version_num')" = 170011
+          # Use the service's matching client, not the runner's default pg_dump.
+          # Only the disposable fixture's known loopback DSNs and dump path are accepted.
+          bin="$(mktemp -d "$RUNNER_TEMP/wk-pg17-client.XXXXXX")"
+          trap 'rm -rf "$bin"' EXIT
+          cat >"$bin/pg_dump" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [[ $# == 4 && "$1" == --format=custom && "$2" == --file &&
+             "$3" == "$RUNNER_TEMP"/wk-pg17-rehearsal/*/prior.dump &&
+             "$4" =~ ^postgresql://ci:ci@127\.0\.0\.1:5432/wk_before_[0-9a-f]{32}$ ]]
+          docker exec "$POSTGRES_SERVICE_ID" pg_dump --format=custom "$4" >"$3"
+          SH
+          cat >"$bin/pg_restore" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [[ $# == 4 && "$1" == --exit-on-error && "$2" == --dbname &&
+             "$3" =~ ^postgresql://ci:ci@127\.0\.0\.1:5432/wk_after_[0-9a-f]{32}$ &&
+             "$4" == "$RUNNER_TEMP"/wk-pg17-rehearsal/*/prior.dump ]]
+          docker exec -i "$POSTGRES_SERVICE_ID" pg_restore --exit-on-error --dbname "$3" <"$4"
+          SH
+          chmod 700 "$bin/pg_dump" "$bin/pg_restore"
+          export PATH="$bin:$PATH"
+          python -m pytest -q -rs --basetemp "$RUNNER_TEMP/wk-pg17-rehearsal" \
+            --junitxml "$RUNNER_TEMP/wk-pg17-result.xml" \
+            tests/test_wokker_work_notifications_rehearsal.py tests/test_wokker_work_notifications_unified.py
+          # Never treat a skipped fixture as a successful PostgreSQL 17 rehearsal.
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          root = ET.parse(os.path.join(os.environ["RUNNER_TEMP"], "wk-pg17-result.xml"))
+          cases = root.findall(".//testcase")
+          assert any(c.get("name") == "test_rehearsal" for c in cases)
+          assert len(cases) > 30 and all(c.find("skipped") is None for c in cases)
+          PY
+
   android-notification-tap:
     permissions:
       contents: read

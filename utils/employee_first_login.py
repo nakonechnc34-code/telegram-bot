@@ -2,6 +2,8 @@
 import os
 import secrets
 
+from psycopg2 import OperationalError
+
 from db import get_conn
 from utils.security import hash_password, verify_password
 
@@ -92,10 +94,27 @@ def campaign_enabled():
     return os.getenv("WOKKER_EMPLOYEE_PASSWORD_CAMPAIGN") == "1"
 
 
-_CAMPAIGN_QUERY = """SELECT 1 FROM wokker_employee_password_campaign_members m
-                     JOIN users u ON u.user_id=m.user_id
-                     WHERE m.user_id={param} AND m.completed_at IS NULL
-                       AND NOT u.is_fired AND NOT u.is_super_admin"""
+# The installed campaign tables have ENABLE RLS and no policies. A role
+# that sees a filtered table (even with SELECT granted) could otherwise
+# mistake an enrolled account for an account outside the campaign. Do not
+# infer "not enrolled" unless the runtime can read the entire table.
+_CAMPAIGN_QUERY = """SELECT CASE WHEN u.is_fired OR u.is_super_admin THEN false
+                       WHEN row_security_active('wokker_employee_password_campaign_members'::regclass)
+                         THEN NULL
+                       ELSE EXISTS (
+                         SELECT 1 FROM wokker_employee_password_campaign_members m
+                         WHERE m.user_id=u.user_id AND m.completed_at IS NULL
+                       ) END
+                     FROM users u WHERE u.user_id={param}"""
+
+
+def _campaign_visibility_checked(value):
+    # NULL means the current role may see only a subset of campaign members.
+    # Fail closed for a pending check and for activation; no session or new
+    # password may be issued based on an incomplete campaign query.
+    if value is None:
+        raise OperationalError("Password campaign membership visibility unavailable")
+    return value is True
 
 
 def campaign_pending_locked(cur, user_id):
@@ -103,13 +122,15 @@ def campaign_pending_locked(cur, user_id):
     if not campaign_enabled():
         return False
     cur.execute(_CAMPAIGN_QUERY.format(param="%s"), (user_id,))
-    return cur.fetchone() is not None
+    row = cur.fetchone()
+    return _campaign_visibility_checked(row[0] if row is not None else None)
 
 
 async def campaign_pending_async_locked(conn, user_id):
     if not campaign_enabled():
         return False
-    return await conn.fetchval(_CAMPAIGN_QUERY.format(param="$1"), user_id) is not None
+    result = await conn.fetchval(_CAMPAIGN_QUERY.format(param="$1"), user_id)
+    return _campaign_visibility_checked(result)
 
 
 def campaign_required(user):

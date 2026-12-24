@@ -136,6 +136,8 @@ def test_owner_binding_complete_baseline_and_no_replay(monkeypatch):
         monkeypatch.setenv("WOKKER_VENDOR_REVIEW_OWNER_ID","11")
         monkeypatch.setenv("WOKKER_VENDOR_REVIEW_TEST","1")
         monkeypatch.setenv("WOKKER_VENDOR_REVIEW_SEND","1")
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED","1")
+        monkeypatch.setenv("WOKKER_MAPS_REVIEW_SHARE_VERIFIED","1")
         transport=Mock()
         monkeypatch.setattr(v,"api",lambda:transport)
         preflight=Mock()
@@ -165,6 +167,10 @@ def test_owner_binding_complete_baseline_and_no_replay(monkeypatch):
             assert receipt==100 and when is not None
         assert sender.call_count==1 and sender.call_args.args[2]==8
         with pytest.raises(v.Conflict): act("test",rev)
+        monkeypatch.delenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED",raising=False)
+        with pytest.raises(v.Conflict):act("enable",rev)
+        assert not act("read",{})["binding"]["enabled"]
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED","1")
         assert act("enable",rev)["binding"]["enabled"]
         assert act("snapshot",dict(rev,snapshot=snapshot([row("a"),row("b",5)])))["binding"]["sources"]["vendor"]["baseline_ready"]
         assert sender.call_count==1
@@ -172,6 +178,12 @@ def test_owner_binding_complete_baseline_and_no_replay(monkeypatch):
         # Existing IDs edited to low rating are not reinterpreted as new.
         next_rows=[row("a"),row("b",1),dict(row("c",2),visible_order_number="261224-0123456",order_number_confirmed=True),row("e",4),row("f",5)]
         assert act("snapshot",dict(rev,snapshot=snapshot(next_rows)))["binding"]["sources"]["vendor"]["counts"]["pending"]==3
+        monkeypatch.delenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED",raising=False)
+        with pytest.raises(v.Conflict):act("snapshot",dict(rev,snapshot=snapshot(next_rows)))
+        with pytest.raises(v.Conflict):act("dispatch",rev)
+        with pytest.raises(v.Conflict):v.finish(KEY,OWNER,rev["revision"],"c"*64,source="vendor")
+        assert sender.call_count==1
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED","1")
         assert act("dispatch",rev)["binding"]["sources"]["vendor"]["counts"]["sent"]==1
         assert act("dispatch",rev)["binding"]["sources"]["vendor"]["counts"]["sent"]==2
         assert act("dispatch",rev)["binding"]["sources"]["vendor"]["counts"]["sent"]==3

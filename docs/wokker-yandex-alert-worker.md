@@ -53,3 +53,12 @@ Tests: isolated PostgreSQL + dummy Telegram transport. Concurrent claims,
 restart after durable claim, history/baseline, two sources, revocation,
 owner/source/target changes, manual snapshot invalidating proof, private target,
 uncertain send/no duplicate. No provider credentials or real communication.
+
+Source evidence gates `WOKKER_VENDOR_REVIEW_IDS_VERIFIED` and
+`WOKKER_MAPS_REVIEW_SHARE_VERIFIED` are independent and OFF by default.
+They also gate manual alert activation/ingest/dispatch/final send, while
+allowing disabling and preserving independent ratings/count-only digest.
+Current Maps evidence: two observed individual Share IDs on one confirmed
+card; all 15 still require real verification. Vendor review ID not confirmed,
+so Vendor alerts blocked. Revoking source evidence flag prevents queued
+automatic and manual attempts; no historical recovery.

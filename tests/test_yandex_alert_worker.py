@@ -77,7 +77,7 @@ def env(monkeypatch):
                 with db:yield db
             finally:db.close()
         for module in (a,w,v):monkeypatch.setattr(module,"get_conn",pool)
-        for flag in ("WOKKER_YANDEX_COLLECTOR_ENABLED","WOKKER_VENDOR_REVIEW_ADMIN","WOKKER_VENDOR_REVIEW_SEND","WOKKER_VENDOR_REVIEW_WORKER","WOKKER_YANDEX_RATINGS_ADMIN"):
+        for flag in ("WOKKER_YANDEX_COLLECTOR_ENABLED","WOKKER_VENDOR_REVIEW_ADMIN","WOKKER_VENDOR_REVIEW_SEND","WOKKER_VENDOR_REVIEW_WORKER","WOKKER_YANDEX_RATINGS_ADMIN","WOKKER_VENDOR_REVIEW_IDS_VERIFIED","WOKKER_MAPS_REVIEW_SHARE_VERIFIED"):
             monkeypatch.setenv(flag,"1")
         monkeypatch.setenv("WOKKER_VENDOR_REVIEW_OWNER_ID","11")
         monkeypatch.setenv("WOKKER_YANDEX_RATINGS_OWNER_ID","11")
@@ -198,3 +198,18 @@ def test_two_sources_private_target_and_source_specific_baseline(env):
     assert finish(next_claim)=="sent"
     send.assert_called_once()
     assert claim() is None
+
+
+def test_source_evidence_gates_are_independent(env,monkeypatch):
+    conn,mint,collect,claim,finish,send,group=env
+    vendor=mint("vendor");maps=mint("maps")
+    collect("vendor",vendor,[1])
+    collect("maps",maps,[1])
+    collect("vendor",vendor,[1,2])
+    claimed=claim();assert claimed and claimed[0]=="vendor"
+    monkeypatch.delenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED",raising=False)
+    assert finish(claimed)=="suppressed"
+    collect("maps",maps,[1,2])
+    claimed=claim();assert claimed and claimed[0]=="maps"
+    assert finish(claimed)=="sent"
+    send.assert_called_once()

@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import re
 from zoneinfo import ZoneInfo
+from urllib.parse import urlsplit,parse_qsl
 
 MOSCOW=ZoneInfo("Europe/Moscow")
 SCOPES={"vendor_reviews":("vendor","reviews"),"maps_reviews":("maps","reviews"),
@@ -187,3 +188,157 @@ def build_payload(scope,mapping,observation,now,hash_key=None):
             "expected_count":len(rows),"observed_at":stamp,"from_date":lo.isoformat(),"through_date":hi.isoformat(),
             "coverage":day_coverage,"reviews":rows}
     return {"coverage":coverage,"snapshot":snap}
+
+
+# Observed public UI share contract, not an official API specification.
+# Unknown shape is rejected until independently confirmed.
+_TRACKING=frozenset({"utm_source","utm_medium","utm_campaign","utm_content","utm_term"})
+
+def maps_public_review_id(visible_share_href,org_id):
+    """Parse only the user-visible share link; no network or Telegram open.
+    Exact org ID derived from trusted mapping, not from link itself.
+    """
+    if type(org_id) is not str or not re.fullmatch(r"[1-9][0-9]{0,19}",org_id):
+        raise ValueError("unverified_org")
+    if type(visible_share_href) is not str or not 1<=len(visible_share_href)<=2000 or not visible_share_href.isprintable():
+        raise ValueError("unverified_share")
+    url=urlsplit(visible_share_href)
+    if url.scheme=="https" and url.netloc=="t.me" and url.path=="/share/url" and not url.fragment:
+        pairs=parse_qsl(url.query,keep_blank_values=True,strict_parsing=True,max_num_fields=4)
+        if len(pairs)!=len({k for k,_ in pairs}) or set(k for k,_ in pairs)-{"url","text"}:
+            raise ValueError("unverified_share")
+        values=dict(pairs)
+        if "url" not in values:raise ValueError("unverified_share")
+        url=urlsplit(values["url"])
+    if url.scheme!="https" or url.netloc!="yandex.com" or url.path!="/maps/org/"+org_id+"/reviews" or url.fragment:
+        raise ValueError("unverified_share")
+    pairs=parse_qsl(url.query,keep_blank_values=True,strict_parsing=True,max_num_fields=8)
+    if len(pairs)!=len({k for k,_ in pairs}) or set(k for k,_ in pairs)-(_TRACKING|{"reviews[publicId]"}):
+        raise ValueError("unverified_share")
+    review_id=dict(pairs).get("reviews[publicId]")
+    if type(review_id) is not str or not re.fullmatch(r"[a-z0-9]{26}",review_id):
+        raise ValueError("unverified_review_id")
+    return review_id
+
+
+def visible_observation_time(value,now):
+    if (not isinstance(now,datetime) or now.tzinfo is None or type(value) is not str or len(value)>40):
+        raise ValueError("unknown_date")
+    at=datetime.fromisoformat(value.replace("Z","+00:00"))
+    if (at.tzinfo is None or at.astimezone(MOSCOW).date()!=now.astimezone(MOSCOW).date()
+        or not now-timedelta(minutes=10)<=at<=now+timedelta(seconds=30)):
+        raise ValueError("stale_point")
+    return at
+
+
+def visible_maps_payload(mapping,observation,now,hash_key):
+    """Trusted collector preflight: every captured review's exact public Share
+    href, per-card actual observation time, complete coverage/pagination.
+    Raw links/IDs never appear in returned payload. No source fetch.
+    """
+    if not isinstance(now,datetime) or now.tzinfo is None:raise ValueError("unknown_date")
+    keys=manifest_keys(mapping)
+    exact(observation,"source","interface","complete","observed_at","from_date","through_date",
+          "all_ratings","service","service_filter_confirmed","points")
+    if observation["source"]!="maps" or observation["interface"]!="authorized_visible_ui" or observation["service"]!="maps":
+        raise ValueError("source_unverified")
+    completed=visible_observation_time(observation["observed_at"],now)
+    if type(observation["points"]) is not list or len(observation["points"])!=len(keys):raise ValueError("incomplete_coverage")
+    stamps=[];points=[]
+    for p in observation["points"]:
+        exact(p,"restaurant_key","source_key","complete","pagination_complete","expected_count","rows","days","observed_at")
+        k=p["restaurant_key"]
+        if type(k) is not str or k not in keys or p["source_key"]!=mapping[k] or type(p["rows"]) is not list:
+            raise ValueError("unverified_org")
+        at=visible_observation_time(p["observed_at"],now)
+        if at>completed:raise ValueError("stale_card")
+        stamps.append(at)
+        rows=[]
+        for row in p["rows"]:
+            exact(row,"visible_share_href","source_date","rating","issue")
+            ident=maps_public_review_id(row["visible_share_href"],mapping[k])
+            rows.append({"stable_id":ident,"stable_id_kind":"visible_review_id","stable_id_confirmed":True,
+                "source_date":row["source_date"],"rating":row["rating"],"issue":row["issue"]})
+        points.append({**{f:p[f] for f in p if f not in ("rows","observed_at")},"rows":rows})
+    # Earliest card observation, never artificially fresh completion timestamp.
+    at=min(stamps)
+    obs={**observation,"observed_at":at.isoformat(),"points":points}
+    return build_payload("maps_reviews",mapping,obs,now,hash_key)
+
+
+def visible_vendor_count_payload(mapping,observation,now):
+    """No fabricated review IDs: exact visible independent counts per
+    restaurant/day/rating, in the explicit Yandex Eats service filter.
+    All five counts, including zero, must be independently confirmed.
+    """
+    keys=manifest_keys(mapping)
+    exact(observation,"source","interface","complete","observed_at","from_date","through_date",
+          "all_ratings","service","service_filter_confirmed","visible_service_filter","points")
+    if (observation["source"]!="vendor" or observation["interface"]!="authorized_visible_ui"
+        or observation["complete"] is not True or observation["all_ratings"] is not True
+        or observation["service"]!="yandex_eats" or observation["service_filter_confirmed"] is not True
+        or observation["visible_service_filter"]!="eda"):
+        raise ValueError("service_unverified")
+    if not isinstance(now,datetime) or now.tzinfo is None:raise ValueError("unknown_date")
+    today=now.astimezone(MOSCOW).date()
+    completed=visible_observation_time(observation["observed_at"],now)
+    lo=source_date(observation["from_date"],today-timedelta(days=31),today-timedelta(days=1))
+    hi=source_date(observation["through_date"],lo,today-timedelta(days=1))
+    if (hi-lo).days>=7:raise ValueError("unknown_date")
+    points=observation["points"]
+    if type(points) is not list or len(points)!=len(keys):raise ValueError("incomplete_coverage")
+    scope=[];coverage=[];stamps=[];seen=set()
+    expected_days={(lo+timedelta(days=i)).isoformat() for i in range((hi-lo).days+1)}
+    for p in points:
+        exact(p,"restaurant_key","source_key","complete","observed_at","days")
+        k=p["restaurant_key"]
+        if type(k) is not str or k not in keys or k in seen or p["source_key"]!=mapping[k] or p["complete"] is not True:
+            raise ValueError("incomplete_coverage")
+        seen.add(k)
+        at=visible_observation_time(p["observed_at"],now)
+        if at>completed:raise ValueError("stale_point")
+        stamps.append(at)
+        if type(p["days"]) is not list or len(p["days"])!=len(expected_days):raise ValueError("incomplete_coverage")
+        got=set();count=0
+        for day in p["days"]:
+            exact(day,"source_date","complete","count_observed","expected_count","ratings")
+            dt=day["source_date"]
+            if type(dt) is not str or dt not in expected_days or dt in got or day["complete"] is not True or day["count_observed"] is not True:
+                raise ValueError("incomplete_coverage")
+            got.add(dt)
+            ratings=day["ratings"]
+            if type(ratings) is not dict or set(ratings)!={"1","2","3","4","5"} or any(type(n) is not int or not 0<=n<=MAX_ROWS for n in ratings.values()):
+                raise ValueError("invalid_counts")
+            n=day["expected_count"]
+            if type(n) is not int or sum(ratings.values())!=n or n>MAX_ROWS:raise ValueError("invalid_counts")
+            count+=n
+            coverage.append({"restaurant_key":k,"source_date":dt,"complete":True,"count_observed":True,"expected_count":n,"ratings":ratings})
+        scope.append({"restaurant_key":k,"source_key":mapping[k],"complete":True,"expected_count":count})
+    total=sum(x["expected_count"] for x in scope)
+    if total>MAX_ROWS:raise ValueError("snapshot_limit")
+    return {"coverage":scope,"snapshot":{"service":"yandex_eats","service_filter_confirmed":True,"complete":True,
+        "all_ratings":True,"expected_count":total,"observed_at":min(stamps).isoformat(),
+        "from_date":lo.isoformat(),"through_date":hi.isoformat(),"coverage":coverage}}
+
+
+def validate_count_coverage(coverage,mapping,day_counts):
+    """Check all point counts against exact per-day count payload, no dummy review IDs."""
+    keys=manifest_keys(mapping)
+    if type(day_counts) is not list or type(coverage) is not list:raise ValueError("incomplete_coverage")
+    observed=Counter()
+    for row in day_counts:
+        if type(row) is not dict or type(row.get("restaurant_key")) is not str or row["restaurant_key"] not in keys:
+            raise ValueError("invalid_point")
+        n=row.get("expected_count")
+        if type(n) is not int or not 0<=n<=MAX_ROWS:raise ValueError("invalid_counts")
+        observed[row["restaurant_key"]]+=n
+    declared={}
+    for c in coverage:
+        exact(c,"restaurant_key","source_key","complete","expected_count")
+        k=c["restaurant_key"];n=c["expected_count"]
+        if type(k) is not str or k not in keys or k in declared or c["source_key"]!=mapping[k] or c["complete"] is not True or type(n) is not int or not 0<=n<=MAX_ROWS:
+            raise ValueError("incomplete_coverage")
+        declared[k]=n
+    if set(declared)!=keys or any(declared[k]!=observed[k] for k in keys) or sum(declared.values())>MAX_ROWS:
+        raise ValueError("incomplete_coverage")
+    return sum(declared.values())

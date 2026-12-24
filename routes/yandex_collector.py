@@ -18,7 +18,7 @@ from psycopg2.extras import RealDictCursor,Json
 from db import get_conn,_run
 from routes import vendor_reviews as v,yandex_ratings as r
 from routes.portal_session import is_portal_same_origin,PORTAL_HOST
-from utils.yandex_collector_contract import SCOPES,exact,validate_coverage
+from utils.yandex_collector_contract import SCOPES,exact,validate_coverage,validate_count_coverage
 from utils.yandex_review_digest import replace_snapshot
 
 routes=web.RouteTableDef()
@@ -89,6 +89,10 @@ def scope_context(cur,uid,scope):
     if scope not in SCOPES or owner()!=uid:raise Reject
     r.owner_current(cur,uid)
     source,kind=SCOPES[scope]
+    if kind=="reviews":
+        # Separate operator evidence gates: ratings/digest may run without
+        # pretending individual review IDs have been proven.
+        if not v.review_ids_verified(source):raise Reject
     cur.execute("SELECT key,name FROM public.restaurants WHERE "+v.ACTIVE+" ORDER BY key FOR SHARE")
     active=cur.fetchall()
     if not active or len(active)>200:raise Reject
@@ -171,8 +175,11 @@ def checked_snapshot(cur,row,scope,body,now):
     active,mapping,rev,binding=scope_context(cur,uid,scope)
     if sorted(mapping)!=row["coverage"] or str(row["mapping_revision"])!=rev:raise Reject
     source,kind=SCOPES[scope]
-    rows=snapshot.get("rows" if kind=="ratings" else "reviews")
-    n=validate_coverage(body["coverage"],mapping,rows)
+    if kind=="digest" and "reviews" not in snapshot:
+        validate_count_coverage(body["coverage"],mapping,snapshot.get("coverage"))
+    else:
+        rows=snapshot.get("rows" if kind=="ratings" else "reviews")
+        validate_coverage(body["coverage"],mapping,rows)
     if kind=="ratings":
         if snapshot.get("source")!=source:raise Reject
         return r.accept_snapshot(cur,uid,{"mapping_revision":rev,"snapshot":snapshot},now)

@@ -153,7 +153,8 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch):
                 with db:yield db
             finally:db.close()
         monkeypatch.setattr(a,"get_conn",pool)
-        for flag in ("WOKKER_YANDEX_COLLECTOR_ENABLED","WOKKER_VENDOR_REVIEW_ADMIN","WOKKER_VENDOR_REVIEW_SEND","WOKKER_VENDOR_REVIEW_AGGREGATE","WOKKER_YANDEX_RATINGS_ADMIN"):
+        monkeypatch.setattr(v,"get_conn",pool)
+        for flag in ("WOKKER_YANDEX_COLLECTOR_ENABLED","WOKKER_VENDOR_REVIEW_ADMIN","WOKKER_VENDOR_REVIEW_SEND","WOKKER_VENDOR_REVIEW_AGGREGATE","WOKKER_YANDEX_RATINGS_ADMIN","WOKKER_VENDOR_REVIEW_IDS_VERIFIED","WOKKER_MAPS_REVIEW_SHARE_VERIFIED"):
             monkeypatch.setenv(flag,"1")
         monkeypatch.setenv("WOKKER_VENDOR_REVIEW_OWNER_ID","11")
         monkeypatch.setenv("WOKKER_YANDEX_RATINGS_OWNER_ID","11")
@@ -207,6 +208,30 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch):
         with conn,conn.cursor() as cur:
             cur.execute("UPDATE wokker_yandex_collector.credential SET issued_at=NOW()-INTERVAL '2 days',expires_at=NOW()-INTERVAL '1 day' WHERE credential_id=%s",(expired_id,))
         with pytest.raises(a.Reject):a.ingest(expired_id,expired_secret,"vendor_ratings",payload("vendor_ratings"))
+        digest_id,digest_secret=minted["vendor_digest"]
+        with conn,conn.cursor() as cur:
+            cur.execute("UPDATE wokker_yandex_collector.credential SET last_attempted_at=NOW()-INTERVAL '30 seconds' WHERE credential_id=%s",(digest_id,))
+        stamp=datetime.now(timezone.utc)
+        count_obs=visible_vendor_count_observation(stamp)
+        for point in count_obs["points"]:point["observed_at"]=stamp.isoformat()
+        counts=c.visible_vendor_count_payload(VENDOR,count_obs,stamp)
+        assert a.ingest(digest_id,digest_secret,"vendor_digest",counts)[0]["count"]==60
+        with conn,conn.cursor() as cur:
+            cur.execute("SELECT COALESCE(SUM(all_count),0) FROM wokker_vendor_reviews.daily_counts")
+            assert cur.fetchone()[0]==60
+        monkeypatch.delenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED",raising=False)
+        with pytest.raises(a.Reject):mint("vendor_reviews")
+        vid,vsecret=minted["vendor_reviews"]
+        with pytest.raises(a.Reject):a.ingest(vid,vsecret,"vendor_reviews",payload("vendor_reviews"))
+        with pytest.raises(v.Conflict):v.action(session,own,"snapshot",{"revision":bind,"source":"vendor","snapshot":payload("vendor_reviews")["snapshot"]})
+        with pytest.raises(v.Conflict):v.action(session,own,"dispatch",{"revision":bind,"source":"vendor"})
+        # Disabling remains allowed even if target collision appeared.
+        with conn,conn.cursor() as cur:
+            cur.execute("INSERT INTO public.sales_telegram_schedules VALUES(-1001234567890,8)")
+        stopped=v.action(session,own,"source",{"revision":bind,"source":"vendor","enabled":False})
+        assert stopped["binding"]["sources"]["vendor"]["selected"] is False
+        monkeypatch.delenv("WOKKER_MAPS_REVIEW_SHARE_VERIFIED",raising=False)
+        with pytest.raises(a.Reject):mint("maps_reviews")
         next_id,next_secret=mint("vendor_ratings")
         with conn,conn.cursor() as cur:cur.execute("INSERT INTO public.restaurants VALUES('new','new','open')")
         with pytest.raises(a.Reject):a.ingest(next_id,next_secret,"vendor_ratings",payload("vendor_ratings"))
@@ -235,3 +260,90 @@ def test_forwarded_tls_requires_exact_verified_peer(monkeypatch):
     assert a.transport_secure(req)
     req.host="other.invalid"
     assert not a.transport_secure(req)
+
+
+def maps_share(card,review,tracking="share"):
+    from urllib.parse import urlencode
+    return "https://yandex.com/maps/org/"+card+"/reviews?"+urlencode({"reviews[publicId]":review,"utm_source":tracking})
+
+
+def visible_maps_observation(now=NOW):
+    obs=observation("maps_reviews",now)
+    for i,p in enumerate(obs["points"]):
+        p["observed_at"]=(now-timedelta(seconds=i)).isoformat()
+        p["rows"]=[{"visible_share_href":maps_share(p["source_key"],("a"*24)+f"{i:02}"),
+            "source_date":r["source_date"],"rating":r["rating"],"issue":r["issue"]} for r in p["rows"]]
+    return obs
+
+
+def visible_vendor_count_observation(now=NOW):
+    obs=observation("vendor_digest",now)
+    obs["visible_service_filter"]="eda"
+    points=[]
+    for i,p in enumerate(obs["points"]):
+        days=[]
+        for j,day in enumerate(p["days"]):
+            ratings={k:0 for k in ("1","2","3","4","5")}
+            if j==0:
+                ratings["1"]=1;ratings["4"]=1;ratings["5"]=2
+            days.append(dict(day,count_observed=True,expected_count=sum(ratings.values()),ratings=ratings))
+        points.append({"restaurant_key":p["restaurant_key"],"source_key":p["source_key"],"complete":True,
+            "observed_at":(now-timedelta(seconds=i)).isoformat(),"days":days})
+    obs["points"]=points
+    return obs
+
+
+def test_observed_maps_share_shape_and_no_raw_ids_in_payload():
+    from urllib.parse import urlencode
+    card=next(iter(MAPS.values()))
+    review="a"*26
+    url=maps_share(card,review)
+    assert c.maps_public_review_id(url,card)==review
+    assert c.maps_public_review_id(maps_share(card,review,"different"),card)==review
+    outer="https://t.me/share/url?"+urlencode({"url":url,"text":"not retained"})
+    assert c.maps_public_review_id(outer,card)==review
+    for bad in (maps_share("999",review),maps_share(card,"A"*26),maps_share(card,"a"*25),
+        url.replace("yandex.com","evil.invalid"),url.replace("/reviews","/profile"),
+        url+"&reviews%5BpublicId%5D="+"b"*26,url+"&author=unknown",
+        url.replace("https://","http://"),url+"#fragment"):
+        with pytest.raises(ValueError):c.maps_public_review_id(bad,card)
+    obs=visible_maps_observation()
+    p=c.visible_maps_payload(MAPS,obs,NOW,KEY)
+    assert p["snapshot"]["expected_count"]==15 and len(p["snapshot"]["cards"])==15
+    assert p["snapshot"]["observed_at"]==(NOW-timedelta(seconds=14)).isoformat()
+    assert "visible_share_href" not in repr(p) and "yandex.com" not in repr(p) and "a"*24 not in repr(p)
+    obs["points"][0]["rows"][0]["visible_share_href"]=maps_share("999","a"*26)
+    with pytest.raises(ValueError):c.visible_maps_payload(MAPS,obs,NOW,KEY)
+    obs=visible_maps_observation()
+    obs["points"][0]["observed_at"]=(NOW-timedelta(minutes=11)).isoformat()
+    with pytest.raises(ValueError):c.visible_maps_payload(MAPS,obs,NOW,KEY)
+    obs=visible_maps_observation()
+    obs["points"][0]["rows"].append(copy.deepcopy(obs["points"][0]["rows"][0]))
+    obs["points"][0]["expected_count"]=2
+    with pytest.raises(ValueError):c.visible_maps_payload(MAPS,obs,NOW,KEY)
+
+
+def test_vendor_count_only_complete_all_five_and_no_fabricated_ids():
+    from utils import yandex_review_digest as d
+    obs=visible_vendor_count_observation()
+    p=c.visible_vendor_count_payload(VENDOR,obs,NOW)
+    assert "reviews" not in p["snapshot"] and "source_hash" not in repr(p) and p["snapshot"]["expected_count"]==60
+    assert c.validate_count_coverage(p["coverage"],VENDOR,p["snapshot"]["coverage"])==60
+    points=[{"key":k,"name":k} for k in VENDOR]
+    _,_,counts=d.parse_complete_snapshot(p["snapshot"],points,NOW)
+    assert sum(x[0] for x in counts.values())==15 and sum(x[1] for x in counts.values())==30
+    for edit in (
+        lambda o:o.update(visible_service_filter="all"),
+        lambda o:o["points"].pop(),
+        lambda o:o["points"][0]["days"].pop(),
+        lambda o:o["points"][0]["days"][0].update(count_observed=False),
+        lambda o:o["points"][0]["days"][0]["ratings"].pop("4"),
+        lambda o:o["points"][0]["days"][0].update(expected_count=999),
+        lambda o:o["points"][0]["days"][0]["ratings"].update({"1":True}),
+    ):
+        obs=visible_vendor_count_observation();edit(obs)
+        with pytest.raises(ValueError):c.visible_vendor_count_payload(VENDOR,obs,NOW)
+    bad=copy.deepcopy(p["snapshot"]);bad["coverage"][0]["ratings"]["4"]=999
+    with pytest.raises(ValueError):d.parse_complete_snapshot(bad,points,NOW)
+    bad=copy.deepcopy(p["snapshot"]);bad["coverage"].pop()
+    with pytest.raises(ValueError):d.parse_complete_snapshot(bad,points,NOW)

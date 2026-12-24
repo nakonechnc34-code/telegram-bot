@@ -92,6 +92,12 @@ def allow_sends():
     return os.getenv("WOKKER_VENDOR_REVIEW_SEND") == "1"
 
 
+def review_ids_verified(source):
+    if source=="vendor":return os.getenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED")=="1"
+    if source=="maps":return os.getenv("WOKKER_MAPS_REVIEW_SHARE_VERIFIED")=="1"
+    return False
+
+
 def allow_tests():
     return os.getenv("WOKKER_VENDOR_REVIEW_TEST") == "1"
 
@@ -211,6 +217,7 @@ def state(cur, uid):
                         (source,str(b["revision"]),str(status["epoch"])))
             counts={x["state"]:x["n"] for x in cur.fetchall()}
         sources[source]={"selected":bool(b and b[source+"_enabled"]),
+                         "ids_verified":review_ids_verified(source),
                          "enabled":bool(status and status["enabled_at"]),
                          "baseline_ready":bool(status and status["baseline_at"]),
                          "last_checked":status["last_checked"].isoformat() if status and status["last_checked"] else None,
@@ -224,6 +231,7 @@ def state(cur, uid):
         "points":[dict(p) for p in points],
         "cards":[dict(c) for c in cards],
         "maps_registry_complete":bool(points and {p["key"] for p in points}=={c["restaurant_key"] for c in cards}),
+        "source_ids_verified":{source:review_ids_verified(source) for source in SOURCES},
         "send_available":allow_sends(),"test_available":allow_tests(),
         "source":"manual_complete_snapshots","scheduler_running":False,
         "aggregate_available":os.getenv("WOKKER_VENDOR_REVIEW_AGGREGATE")=="1"}
@@ -237,6 +245,7 @@ def source_lock(cur,source,revision):
 
 
 def source_start(cur,source,revision):
+    if not review_ids_verified(source):raise Conflict
     if source=="maps": registry(cur,require_full=True)
     cur.execute("""INSERT INTO wokker_vendor_reviews.source_status(source,binding_revision,epoch,enabled_at)
        VALUES(%s,%s,%s,clock_timestamp()) ON CONFLICT(source) DO UPDATE SET
@@ -266,6 +275,7 @@ def validate_revision(raw):
 
 
 def accept_snapshot(cur, body, now, source, cards, b, ss, rev, epoch):
+    if not review_ids_verified(source):raise Conflict
     observed,rows=parse_snapshot(body["snapshot"],now,source,cards)
     if observed<ss["enabled_at"] or (ss["last_checked"] and observed<=ss["last_checked"]): raise Conflict
     cur.execute("SELECT key FROM public.restaurants WHERE "+ACTIVE+" AND key=ANY(%s::text[]) FOR SHARE",
@@ -368,11 +378,13 @@ def action(key, uid, op, body):
             for row in mapped:
                 cur.execute("INSERT INTO wokker_vendor_reviews.map_cards(restaurant_key,card_id,card_url) VALUES(%s,%s,%s)",row)
             return state(cur,uid)
-        target_ok(cur,b["chat_id"],b["topic_id"])
+        if op!="source" or body["enabled"] is not False:
+            target_ok(cur,b["chat_id"],b["topic_id"])
         if op=="source":
             source=body["source"]
             enabled=body["enabled"]
             if source not in SOURCES or type(enabled) is not bool: raise ValueError
+            if enabled and not review_ids_verified(source):raise Conflict
             if enabled and source=="maps": registry(cur,require_full=True)
             selected=b[source+"_enabled"]
             if selected==enabled: return state(cur,uid)
@@ -396,7 +408,7 @@ def action(key, uid, op, body):
             return finish(key,uid,rev)
         if not allow_sends() or b["test_state"]!="sent" or b["enabled_at"] is None: raise Conflict
         source=body["source"]
-        if source not in SOURCES or not b[source+"_enabled"]: raise Conflict
+        if source not in SOURCES or not review_ids_verified(source) or not b[source+"_enabled"]: raise Conflict
         ss=source_lock(cur,source,rev)
         if not ss or not ss["enabled_at"]: raise Conflict
         epoch=str(ss["epoch"])
@@ -452,7 +464,7 @@ def finish(key,uid,rev,h=None,expected_checked=None,source=None,epoch=None):
             message="WOKKER · Проверка темы отзывов. Тестовые данные; рабочие отзывы не отправлены."
         else:
             if (not allow_sends() or b["test_state"]!="sent" or b["enabled_at"] is None
-                    or source not in SOURCES or not b[source+"_enabled"]): raise Conflict
+                    or source not in SOURCES or not review_ids_verified(source) or not b[source+"_enabled"]): raise Conflict
             ss=source_lock(cur,source,rev)
             if not ss or not ss["enabled_at"] or str(ss["epoch"])!=epoch or ss["last_checked"]!=expected_checked: raise Conflict
             if source=="maps": registry(cur,require_full=True)

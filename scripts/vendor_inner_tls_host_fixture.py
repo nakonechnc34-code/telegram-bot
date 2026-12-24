@@ -4,6 +4,7 @@ Never prints or transmits certificate private keys, except to its own TLS contex
 """
 import argparse
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -50,6 +51,10 @@ def key_pem(pair):
     return pair[1].private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()).decode("ascii")
 
 
+def encoded(pem):
+    return base64.b64encode(pem.encode("ascii")).decode("ascii")
+
+
 def pin(pair):
     return hashlib.sha256(pair[0].public_bytes(serialization.Encoding.DER)).hexdigest()
 
@@ -63,10 +68,10 @@ def generate_values(now=None):
     client=pair("WOKKER synthetic client",now,client_ca)
     fmt=lambda date:date.strftime("%Y-%m-%dT%H:%M:%SZ")
     server_values={"ENABLED":"1","RUN_ID":str(uuid4()),"NOT_BEFORE":fmt(now),
-        "UNTIL":fmt(now+timedelta(minutes=10)),"SERVER_CERT_PEM":cert_pem(server),
-        "SERVER_KEY_PEM":key_pem(server),"CLIENT_CA_PEM":cert_pem(client_ca),"CLIENT_PIN":pin(client)}
-    client_values={"CLIENT_CERT_PEM":cert_pem(client),"CLIENT_KEY_PEM":key_pem(client),
-        "SERVER_CA_PEM":cert_pem(server_ca),"SERVER_PIN":pin(server)}
+        "UNTIL":fmt(now+timedelta(minutes=10)),"SERVER_CERT_PEM_B64":encoded(cert_pem(server)),
+        "SERVER_KEY_PEM_B64":encoded(key_pem(server)),"CLIENT_CA_PEM_B64":encoded(cert_pem(client_ca)),"CLIENT_PIN":pin(client)}
+    client_values={"CLIENT_CERT_PEM_B64":encoded(cert_pem(client)),"CLIENT_KEY_PEM_B64":encoded(key_pem(client)),
+        "SERVER_CA_PEM_B64":encoded(cert_pem(server_ca)),"SERVER_PIN":pin(server)}
     return ({p.PREFIX+k:v for k,v in server_values.items()},
             {p.PREFIX+k:v for k,v in client_values.items()})
 
@@ -93,7 +98,7 @@ def read_private(path):
         raise p.Reject("settings")
     # Read only the exact synthetic settings file, not the environment.
     values=json.loads(path.read_text(encoding="ascii"))
-    expected={p.PREFIX+k for k in ("CLIENT_CERT_PEM","CLIENT_KEY_PEM","SERVER_CA_PEM","SERVER_PIN")}
+    expected={p.PREFIX+k for k in ("CLIENT_CERT_PEM_B64","CLIENT_KEY_PEM_B64","SERVER_CA_PEM_B64","SERVER_PIN")}
     if type(values) is not dict or set(values)!=expected:
         raise p.Reject("settings")
     return values

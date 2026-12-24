@@ -3,6 +3,8 @@ No observation data, provider calls, DB, Telegram, general-purpose tunnel,
 or changes to existing observation authorization.
 """
 import asyncio
+import base64
+import binascii
 import hashlib
 import hmac
 import logging
@@ -183,11 +185,28 @@ def armed_gate(env=None, now=None):
 
 
 def pem(env,key,marker):
-    value=env.get(PREFIX+key)
-    if (not isinstance(value,str) or not 1<=len(value)<=16384
-            or not value.startswith("-----BEGIN "+marker)):
+    value=env.get(PREFIX+key+"_B64")
+    # Amvera environment settings are single-line canonical base64; decoded
+    # PEM has a separate strict cap and exactly one expected block. No value
+    # is included in exceptions, response, or log output.
+    if not isinstance(value,str) or not 1<=len(value)<=21848:
         raise Reject("config")
-    return value
+    try:
+        raw=base64.b64decode(value,validate=True)
+        if not 1<=len(raw)<=16384 or base64.b64encode(raw).decode("ascii")!=value:
+            raise Reject("config")
+        text=raw.decode("ascii")
+        lines=text.splitlines()
+        if (len(lines)<3 or lines[0]!="-----BEGIN "+marker+"-----"
+                or lines[-1]!="-----END "+marker+"-----"
+                or any(not re.fullmatch(r"[A-Za-z0-9+/=]+",line) for line in lines[1:-1])):
+            raise Reject("config")
+        der=base64.b64decode("".join(lines[1:-1]),validate=True)
+        if not der or base64.b64encode(der).decode("ascii")!="".join(lines[1:-1]):
+            raise Reject("config")
+        return text
+    except (ValueError,TypeError,UnicodeError,binascii.Error):
+        raise Reject("config") from None
 
 
 def fingerprint_value(env,key):
@@ -215,6 +234,8 @@ def context_server(env=None):
     ctx.minimum_version=ctx.maximum_version=ssl.TLSVersion.TLSv1_3
     ctx.options |= ssl.OP_NO_TICKET
     ctx.num_tickets=0
+    # Refuse unknown or absent SNI inside the authenticated TLS channel.
+    ctx.set_servername_callback(lambda _ssl, name, _ctx: None if name==HOST else ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME)
     ctx.verify_mode=ssl.CERT_REQUIRED
     ctx.load_verify_locations(cadata=pem(env,"CLIENT_CA_PEM","CERTIFICATE"))
     cert_chain(ctx,pem(env,"SERVER_CERT_PEM","CERTIFICATE"),pem(env,"SERVER_KEY_PEM","PRIVATE KEY"))

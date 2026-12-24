@@ -1,5 +1,6 @@
 """Only loopback synthetic API/WebSocket. No production service or credentials."""
 import asyncio
+import base64
 import ssl
 import tempfile
 import unittest
@@ -28,10 +29,21 @@ class GateTests(unittest.TestCase):
             generate(child)
             settings=read_private(child/"client-settings.private.json")
             self.assertEqual(len(settings),4)
-            self.assertIn(p.PREFIX+"CLIENT_KEY_PEM",settings)
-            self.assertNotIn(p.PREFIX+"SERVER_KEY_PEM",settings)
+            self.assertIn(p.PREFIX+"CLIENT_KEY_PEM_B64",settings)
+            self.assertNotIn(p.PREFIX+"SERVER_KEY_PEM_B64",settings)
             self.assertEqual((child/"server-settings.private.json").stat().st_mode&0o777,0o600)
             self.assertEqual((child/"client-settings.private.json").stat().st_mode&0o777,0o600)
+
+    def test_canonical_bounded_pem_no_echo(self):
+        env,_=generate_values()
+        good=env[p.PREFIX+"SERVER_KEY_PEM_B64"]
+        self.assertIn("-----BEGIN PRIVATE KEY-----",p.pem(env,"SERVER_KEY_PEM","PRIVATE KEY"))
+        for value in (good+"\n",good+"=", "!"*4, "A"*21849,
+                      base64.b64encode(b"x"*16385).decode(),
+                      base64.b64encode(b"-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----").decode(),
+                      base64.b64encode(b"-----BEGIN PRIVATE KEY-----\nabc!\n-----END PRIVATE KEY-----").decode()):
+            with self.assertRaisesRegex(p.Reject,"^config$"):
+                p.pem(dict(env,**{p.PREFIX+"SERVER_KEY_PEM_B64":value}),"SERVER_KEY_PEM","PRIVATE KEY")
 
     def test_atomic_private_marker(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -114,7 +126,7 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
     async def test_wrong_client_certificate_and_hostname_never_claim(self):
         _,other=generate_values(self.now)
         # Trust the real server, but offer a different unrelated client CA.
-        wrong=dict(other,**{p.PREFIX+"SERVER_CA_PEM":self.client[p.PREFIX+"SERVER_CA_PEM"],
+        wrong=dict(other,**{p.PREFIX+"SERVER_CA_PEM_B64":self.client[p.PREFIX+"SERVER_CA_PEM_B64"],
                           p.PREFIX+"SERVER_PIN":self.client[p.PREFIX+"SERVER_PIN"]})
         with self.assertRaises(p.Reject):
             await self.transaction(wrong)
@@ -134,7 +146,7 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_client_certificate_and_forged_forwarded_tls(self):
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.minimum_version=ctx.maximum_version=ssl.TLSVersion.TLSv1_3
-        ctx.load_verify_locations(cadata=self.client[p.PREFIX+"SERVER_CA_PEM"])
+        ctx.load_verify_locations(cadata=p.pem(self.client,"SERVER_CA_PEM","CERTIFICATE"))
         async with self.session.ws_connect(self.url,protocols=(p.SUBPROTOCOL,),headers={"Host":p.HOST,"X-Forwarded-Proto":"https"},max_msg_size=p.FRAME,compress=0) as ws:
             channel=p.InnerTLS(ws,ctx,server=False,hostname=p.HOST)
             with self.assertRaises(p.Reject):
@@ -170,8 +182,10 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.markers.exists())
 
     async def test_bad_config_does_not_open_websocket(self):
-        self.env[p.PREFIX+"SERVER_KEY_PEM"]="not a key"
-        with self.assertRaises(WSServerHandshakeError) as error:
-            await self.connect()
-        self.assertEqual(error.exception.status,404)
-        self.assertFalse(self.markers.exists())
+        for value in ("not a key","A"*21849,base64.b64encode(b"-----BEGIN PRIVATE KEY-----\nYWJj\n-----END PRIVATE KEY-----").decode()):
+            self.handler.last_attempt=-1e30
+            self.env[p.PREFIX+"SERVER_KEY_PEM_B64"]=value
+            with self.assertRaises(WSServerHandshakeError) as error:
+                await self.connect()
+            self.assertEqual(error.exception.status,404)
+            self.assertFalse(self.markers.exists())

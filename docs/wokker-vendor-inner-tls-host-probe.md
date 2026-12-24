@@ -41,7 +41,7 @@ a TLS-terminating proxy; this route only tests that same transport on the host.
    keys are never persisted.
 3. Separately approve provisioning exactly the entries from
    `server-settings.private.json` through the platform's protected secret
-   settings; never paste values in chat, logs, URLs, source code, or expose
+   settings; PEM entries are canonical single-line base64 values (not encryption) with strict decoded size/block validation. Do not manually wrap or edit them; never paste values in chat, logs, URLs, source code, or expose
    them to other services. Keep the separate client file local. Server
    certificate keys are loaded from private temporary files removed immediately
    after use. Validate actual application health after the authorized restart.

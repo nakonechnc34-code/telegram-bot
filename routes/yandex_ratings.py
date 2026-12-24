@@ -314,6 +314,18 @@ def due(b,now):
     return at if b["enabled_at"]<=at<=local else None
 
 
+def previous_due(b,now):
+    # The preceding *selected* Moscow weekday can be several days back.
+    # Do not backfill a prior day or report dates before activation.
+    local=now.astimezone(MOSCOW)
+    for days in range(1,8):
+        end_of_day=(local-timedelta(days=days)).replace(hour=23,minute=59,second=59,microsecond=999999)
+        at=due(b,end_of_day)
+        if at is not None:
+            return at
+    return None
+
+
 def report(cur,v,active,now):
     fresh={}
     statuses={s:None for s in SOURCES}
@@ -349,14 +361,14 @@ def state(cur,uid):
     rows,statuses=report(cur,v,active,now)
     available=territories(cur)
     valid_ids={int(t["id"]) for t in available}
-    yesterday=(now.astimezone(MOSCOW)-timedelta(days=1)).replace(hour=23,minute=59,second=59)
+    today=now.astimezone(MOSCOW).date()
     bases=all_schedules(cur,uid)
     cur.execute("""SELECT DISTINCT ON (d.schedule_id,d.kind) d.schedule_id,d.kind,d.report_date,d.state
         FROM wokker_yandex_ratings.dispatch d JOIN wokker_yandex_ratings.binding b USING(schedule_id)
         WHERE b.owner_id=%s ORDER BY d.schedule_id,d.kind,d.scheduled_at DESC""",(uid,))
     latest={(str(r["schedule_id"]),r["kind"]):{"date":r["report_date"].isoformat(),"state":r["state"]} for r in cur.fetchall()}
     cur.execute("""SELECT d.schedule_id,d.kind,d.scheduled_at FROM wokker_yandex_ratings.dispatch d
-        JOIN wokker_yandex_ratings.binding b USING(schedule_id) WHERE b.owner_id=%s AND d.report_date=%s""",(uid,yesterday.date()))
+        JOIN wokker_yandex_ratings.binding b USING(schedule_id) WHERE b.owner_id=%s AND d.report_date>=%s AND d.report_date<%s""",(uid,today-timedelta(days=7),today))
     prior={(str(r["schedule_id"]),r["kind"],r["scheduled_at"]) for r in cur.fetchall()}
     schedules=[]
     for b in bases:
@@ -364,13 +376,14 @@ def state(cur,uid):
         territory=b["territory_id"]
         scoped=active if territory is None else [p for p in with_scope if territory in valid_ids and p["territory_manager_id"]==territory]
         ready=bool(v and scoped and all(all(v["mapping"].get(p["key"],{}).get(src) for src in SOURCES) for p in scoped))
-        at=due(b,yesterday)
+        at=previous_due(b,now)
         schedules.append({"schedule_id":sid,"revision":str(b["revision"]),
             "territory_id":None if territory is None else str(territory),
             "topic_link":b["topic_link"],"daily_time":b["daily_time"],"weekdays":b["weekdays"],"overview_periods":b["overview_periods"],
             "test_state":b["test_state"],"enabled":b["enabled_at"] is not None,"scope_count":len(scoped),
             "mapping_ready":ready,"include_overview":b["include_overview"],
             "last_dispatch":{kind:latest.get((sid,kind)) for kind in KINDS},
+            "previous_scheduled_day":at.date().isoformat() if at else None,
             "missed_previous_day":{kind:bool(at and (sid,kind,at) not in prior) for kind in KINDS if kind=="ratings" or b["include_overview"]}})
     return {"mapping_revision":str(v["revision"]) if v else None,"mapping":v["mapping"] if v else {},
         "schedules":schedules,"territories":available,"points":active,"sources":statuses,

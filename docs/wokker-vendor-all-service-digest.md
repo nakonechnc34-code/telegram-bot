@@ -31,6 +31,10 @@ independent initial all-ratings total; cumulative visible rating
 selections 5, 4+5, 3+4+5, 2+3+4+5, 1+2+3+4+5, then reset all and verify
 same independently counted total. Validate monotonic counts, integer,
 no cap >=200, complete point/day coverage, Moscow dates and freshness.
+The V2 server independently rejects any point/day total at or above 200,
+even if bypassing the local adapter with otherwise consistent count evidence.
+The same read-side guard suppresses previously stored capped rows. The total
+across distinct points/days may exceed 200 within the existing request bound.
 Differences produce per-rating counts; do not sum overlapping filtered
 totals. If source data changes between passes, mismatch fails closed;
 matching totals alone do not prove stable individual data. Actual

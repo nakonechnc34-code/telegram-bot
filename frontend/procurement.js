@@ -533,14 +533,14 @@ async function queuePanel(seq,datesView=false){
   day.value=criteria.date||(datesView?model.today:"");
   if(datesView&&!criteria.date)criteria.date=day.value;
   const filterrow=el("div",undefined,"tu-filter-row"), extra=el("div",undefined,"tu-filter-extra");extra.hidden=true;
-  const toggle=button("Фильтры",()=>{extra.hidden=!extra.hidden;toggle.setAttribute("aria-expanded",String(!extra.hidden));});
+  const toggle=button("Фильтры",()=>{extra.hidden=!extra.hidden;toggle.setAttribute("aria-expanded",String(!extra.hidden));},"outline tu-filter-toggle");
   toggle.setAttribute("aria-expanded","false");
-  const apply=el("button","Найти","outline");apply.type="submit";
+  const apply=el("button","Найти","outline tu-filter-apply");apply.type="submit";
   const reset=button("Сбросить",()=>{
     for(const n of [search,supplier,template,restaurant,from,to])n.value="";
     if(datesView)day.value=model.today;else{queueStatus=state="all";}
     filter.requestSubmit();
-  });
+  },"outline tu-filter-reset");
   const statusholder=el("div",undefined,"tu-tabs");
   if(datesView)filterrow.append(field("Дата поставки",day));
   const storeField=field("Ресторан",restaurant);storeField.className="tu-restaurant-field";
@@ -1086,7 +1086,7 @@ function territoryMatrix(s,pick,args){
       }),"primary");
     footer.append(commit);
   },"primary");
-  const send=button("Отправить поставщику",()=>mutate(send,()=>api("mark_sent",args),
+  const send=button("Отметить отправку",()=>mutate(send,()=>api("mark_sent",args),
     "Заказ отмечен как отправленный. WOKKER не отправляет письмо."));
   const sendHelp=el("small","Отправь Excel по почте вручную. Кнопка только отмечает отправку в WOKKER.","muted tu-send-help");
   sendHelp.id="manual-dispatch-help";
@@ -1094,9 +1094,6 @@ function territoryMatrix(s,pick,args){
   send.setAttribute("aria-describedby",sendHelp.id);
   const excel=button("Скачать Excel",()=>mutate(excel,()=>exportFile("export",args),"Excel скачан. Статус не изменился.",false));
   actions.append(saveTop,excel,send,approve);
-  const originalSendText=send.textContent;
-  const brandSend=el("span","Отметить отправку","tu-branch-desktop-only");
-  send.replaceChildren(el("span",originalSendText,"tu-branch-mobile-only"),brandSend);
   function renderApprovalState(){
     sendHelp.hidden=!s.finalized||s.sent||s.shared||!editable;
     send.classList.toggle("tu-action-desktop-hidden",!s.finalized||s.sent||s.shared);

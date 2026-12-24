@@ -66,3 +66,25 @@ review. Console output is counts. The optional offline `--anchors` CSV is
 exact lookup including inactive and other-site users. Never mark absent just
 because the selected roster doesn't contain the number. That input changes
 review counts only; neither this tool nor web preview creates an account.
+
+### Offline aggregate remainder report (no written map)
+
+For the same supplied CSVs, use `--report-only` **instead of** `--out`.
+It runs the exact matching rules and prints only counts; even a report with
+zero matches creates no map. The six disjoint WOKKER row categories sum to
+`wokker_export_rows`:
+
+- `matched_employees`;
+- `wokker_outside_or_missing` (outside selected points or no number);
+- `wokker_ambiguous_rows` (existing duplicate/ambiguous group checks);
+- `wokker_unmatched_code_not_in_export` (no such number in supplied iiko CSV);
+- `wokker_unmatched_unique_other_organization` (one globally unique active
+  source row in a different mapped organization, not a match);
+- `wokker_unmatched_unproven` (all other unmatched evidence, e.g. inactive,
+  unknown status, duplicate number or outside the verified location list).
+
+These are counts of the provided WOKKER export rows, not all employees,
+attendance records, or evidence of live source coverage. The legacy
+`unmatched_attendance_groups_excluded` counts both sides' groups; do not use
+it as a missing-employee total. No source request, approval, onboarding,
+write, transfer between restaurants or automatic validity extension occurs.

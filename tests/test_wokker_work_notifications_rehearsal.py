@@ -245,6 +245,28 @@ def test_rehearsal(query, restored, monkeypatch):
     activate = (SQL / "wokker-notification-staff-activate.sql").read_text()
     with pytest.raises(InsufficientPrivilege):
         q("UPDATE wokker_work.rollout SET staff=true",role=PORTAL)
+    # A legacy news delivery has no unified target. The operator must not
+    # open staff windows with any ready/leased/sending legacy row remaining.
+    # Preserve the old activation and the durable delivery row on refusal.
+    legacy_event, = q("SELECT id FROM wokker_notification_outbox WHERE occurrence='news:1'", role="ci")[0]
+    assert q("SELECT state FROM wokker_notification_deliveries WHERE outbox_id=%s AND user_id=78421",
+             (legacy_event,), "ci") == [("uncertain",)]
+    assert not q("SELECT 1 FROM wokker_work.targets WHERE event_id=%s", (legacy_event,))
+    old_activation = q("SELECT generation,starts_at,ends_at FROM wokker_ios_news_queue.activation", role="ci")
+    for state in ("ready", "leased", "sending"):
+        q("""UPDATE wokker_notification_deliveries SET state=%s,
+                 lease_until=CASE WHEN %s IN ('leased','sending') THEN now()+interval '5 seconds' ELSE NULL END
+             WHERE outbox_id=%s AND user_id=78421""", (state,state,legacy_event), "ci")
+        with pytest.raises(RaiseException, match="Pause, close old windows, drain attempts"):
+            q("""SELECT set_config('wokker_work.start_at',(clock_timestamp()+interval '60 seconds')::text,false);
+                 SELECT set_config('wokker_work.first_day',%s,false);""" + activate,(str(day),),"ci")
+        assert q("SELECT paused FROM wokker_work.installation") == [(True,)]
+        assert not q("SELECT 1 FROM wokker_work.rollout")
+        assert q("SELECT generation,starts_at,ends_at FROM wokker_ios_news_queue.activation", role="ci") == old_activation
+        assert q("SELECT state FROM wokker_notification_deliveries WHERE outbox_id=%s AND user_id=78421",
+                 (legacy_event,), "ci") == [(state,)]
+    q("UPDATE wokker_notification_deliveries SET state='uncertain',lease_until=NULL WHERE outbox_id=%s AND user_id=78421",
+      (legacy_event,), "ci")
     q("""SELECT set_config('wokker_work.start_at',(clock_timestamp()+interval '300 ms')::text,false);
          SELECT set_config('wokker_work.first_day',%s,false);""" + activate,(str(day),),"ci")
     q("SELECT pg_sleep(greatest(0,extract(epoch FROM max(starts_at)-clock_timestamp()))) FROM wokker_work.rollout")

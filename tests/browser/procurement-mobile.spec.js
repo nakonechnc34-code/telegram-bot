@@ -8,12 +8,14 @@ const vendors=[{id:1,name:'Лима'},{id:2,name:'Лидер'},{id:3,name:'Тр�
 const mockHistory={date:today,supplier:1,supplier_name:'Лима',restaurant:'tsdm',restaurant_name:'ЦДМ',status:'sent',positions:1,batch:'active'};
 const catalog=[{sku:'A-104',name:'Томаты',unit:'кг'},{sku:'A-203',name:'Салат айсберг',unit:'шт.'}];
 
-async function app(page, {restaurants=points.slice(0,1),territory=[],holdChoices,holdSubmit,history=[mockHistory],matrix=null}={}){
+async function app(page, {restaurants=points.slice(0,1),territory=[],holdChoices,holdSubmit,history=[mockHistory],matrix=null,beforeStage2=false}={}){
  const html=fs.readFileSync(path.join(frontend,'procurement.html'),'utf8').replace('<head>','<head><meta name="wokker-portal" content="orders">')
    .replace('<section id="login" class="card entry">','<section id="login" class="card entry" hidden>');
  await page.route(url=>url.pathname==='/orders',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}));
  for(const [suffix,filename,type] of [['css','procurement.css','text/css'],['js','procurement.js','application/javascript']]){
-   await page.route(url=>url.pathname==='/orders.'+suffix,r=>r.fulfill({path:path.join(frontend,filename),contentType:type}));
+   await page.route(url=>url.pathname==='/orders.'+suffix,r=>r.fulfill(beforeStage2&&suffix==='css'?{
+     body:fs.readFileSync(path.join(frontend,filename),'utf8').split('/* WOKKER UI stage 2 preview:')[0],contentType:type
+   }:{path:path.join(frontend,filename),contentType:type}));
  }
  const calls=[],submitted=[];
  await page.route('**/api/**',async r=>{
@@ -277,4 +279,97 @@ test('desktop Orders keep the original form and input while typing and after app
  expect(await node.evaluate(el=>el.isConnected)).toBe(true);
  expect(calls.slice(callCount).map(call=>call.action)).toEqual(['finalize']);
  expect(navigations).toBe(0);
+});
+
+// The two previously rejected action groups only. Uses the real page/stylesheet
+// and mocked API fixture; never a live order, supplier or production request.
+async function assertActionLabels(scope, viewport){
+  const controls=await scope.locator('button:visible').evaluateAll(buttons=>buttons.map(b=>{
+    const rect=b.getBoundingClientRect(), computed=getComputedStyle(b);
+    const range=document.createRange();range.selectNodeContents(b);
+    const lines=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);
+    const union=range.getBoundingClientRect();
+    return {name:b.textContent.trim(),alignment:computed.textAlign,height:rect.height,
+      dx:Math.max(...lines.map(r=>Math.abs((r.left+r.right-rect.left-rect.right)/2))),
+      dy:Math.abs((union.top+union.bottom-rect.top-rect.bottom)/2),
+      contained:lines.length>0&&lines.every(r=>r.left>=rect.left-1&&r.right<=rect.right+1&&r.top>=rect.top-1&&r.bottom<=rect.bottom+1)};
+  }));
+  expect(controls.length).toBeGreaterThan(0);
+  for(const c of controls){
+    expect(c.alignment,c.name).toBe('center');
+    expect(c.contained,c.name).toBe(true);
+    expect(c.dx,c.name).toBeLessThanOrEqual(4);
+    expect(c.dy,c.name).toBeLessThanOrEqual(7);
+    if(viewport<=680)expect(c.height,c.name).toBeGreaterThanOrEqual(44);
+  }
+}
+
+for(const width of [1440,390,320])test('territory order action review '+width+'px',async({browser},info)=>{
+  test.setTimeout(40000);
+  const restaurant=points[0];
+  const output=info.outputPath('visual');
+  fs.mkdirSync(output,{recursive:true});
+  let baselineWidth=width;
+  for(const beforeStage2 of [true,false]){
+    // Same exact application JS and data, before/after stylesheet only.
+    const page=await browser.newPage({viewport:{width,height:900},reducedMotion:'reduce'});
+    try{
+      const {calls}=await app(page,{restaurants:[],territory:[restaurant],beforeStage2,matrix:{
+        catalog,orders:[{...restaurant,quantities:{'A-104':'10'}}],missing:[],unmapped:[],
+        editable:true,has_batch:true,revision:3,finalized:false,shared:false,sent:false
+      }});
+      const filter=page.getByRole('form',{name:'Фильтры заказов'});
+      await expect(filter).toBeVisible();
+      const find=filter.getByRole('button',{name:'Найти',exact:true});
+      await expect(find).toBeEnabled();
+      const queue=page.getByRole('button',{name:/Открыть бланк: Лима/});
+      await expect(queue).toBeVisible();
+      if(width>=992)await expect(page.getByRole('complementary',{name:'Выбранный бланк'})).toContainText('ЦДМ');
+      const toggle=filter.getByRole('button',{name:'Фильтры',exact:true});
+      const countBeforeToggle=calls.length;
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded','true');
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded','false');
+      expect(calls.length).toBe(countBeforeToggle);
+      const variant=beforeStage2?'before-styles':'proposal';
+      const scrollWidth=await page.evaluate(()=>document.documentElement.scrollWidth);
+      if(beforeStage2)baselineWidth=Math.max(width,scrollWidth);
+      else expect(scrollWidth).toBeLessThanOrEqual(baselineWidth);
+      if(!beforeStage2){
+        await assertActionLabels(filter.locator('.tu-filter-row'),width);
+        expect(await find.evaluate(b=>getComputedStyle(b).backgroundColor)).not.toBe('rgb(255, 255, 255)');
+        await find.focus();
+        await page.keyboard.press('Shift+Tab');
+        await expect(toggle).toBeFocused();
+        expect(await toggle.evaluate(b=>getComputedStyle(b).outlineStyle)).toBe('solid');
+        await toggle.evaluate(b=>b.blur());
+      }
+      await page.screenshot({path:path.join(output,'orders-'+width+'-filters-'+variant+'.png')});
+      if(width>=992)await queue.dblclick();else await queue.click();
+      const approve=page.getByRole('button',{name:'Согласовать',exact:true});
+      await expect(approve).toBeEnabled();
+      const amount=page.getByLabel('Томаты — ЦДМ',{exact:true});
+      await expect(amount).toHaveValue('10');
+      const actions=page.locator('.tu-matrix-head .tu-actions');
+      if(!beforeStage2)await assertActionLabels(actions,width);
+      await page.screenshot({path:path.join(output,'orders-'+width+'-actions-'+variant+'.png')});
+      if(!beforeStage2){
+        // CSS changes cannot create an additional business request; a click on
+        // approve still performs only a synthetic explicit finalize.
+        const count=calls.length;
+        await approve.click();
+        await page.getByRole('dialog',{name:'Согласовать бланк?'}).getByRole('button',{name:'Согласовать',exact:true}).click();
+        await expect(page.locator('.tu-context .state-chip')).toHaveText('К отправке');
+        expect(calls.slice(count).map(c=>c.action)).toEqual(['finalize']);
+        const mark=page.getByRole('button',{name:'Отметить отправку',exact:true});
+        await expect(mark).toBeEnabled();
+        await expect(mark).toHaveAccessibleDescription(/Кнопка только отмечает отправку/);
+        await expect(page.getByRole('button',{name:'Отправить поставщику',exact:true})).toHaveCount(0);
+        await expect(amount).toHaveValue('10');
+        await assertActionLabels(actions,width);
+        await page.screenshot({path:path.join(output,'orders-'+width+'-dispatch-proposal.png')});
+      }
+    }finally{await page.close();}
+  }
 });

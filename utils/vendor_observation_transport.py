@@ -10,7 +10,7 @@ from psycopg2.extras import RealDictCursor
 from routes import vendor_reviews as v,yandex_ratings as r
 from utils.yandex_db import get_conn
 from utils.yandex_ui_poll import vendor_all_order_window
-from utils.vendor_observation_outbox import render
+from utils.vendor_observation_outbox import render, clean_comment
 from utils.yandex_collector_contract import stable_hash
 
 class Reject(Exception): pass
@@ -126,19 +126,52 @@ def ingest(header,observation,now=None):
 def _check_fresh(feed,now):
     if not now-timedelta(minutes=10)<=feed["observed_at"]<=now+timedelta(seconds=30):raise Reject
 
-def dispatch(header,now=None):
+
+def next_pending(header,now=None):
+    """Read only the next currently eligible order in the configured territory."""
     cfg=config();authenticate(header,cfg)
     if os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")!="1":raise Reject
+    now=now or datetime.now(timezone.utc)
+    with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        uid,b,mapping,names,allowed=locked_context(cur,cfg)
+        feed=_feed(cur);check_feed(feed,uid,cfg,expected_scope(mapping,cfg[4]));_check_fresh(feed,now)
+        cur.execute("""SELECT observation_hash,restaurant_key,order_number,rating FROM wokker_vendor_reviews.order_observation_seen
+            WHERE state='pending' AND visible AND restaurant_key=ANY(%s::text[])
+            AND display_day=%s AND first_seen>=%s ORDER BY first_seen,observation_hash LIMIT 200""",
+            (sorted(allowed),feed["display_day"],now-timedelta(hours=24)))
+        row=next((x for x in cur.fetchall() if v.eligible(b,x["rating"])),None)
+        if not row:return {"state":"empty"}
+        return {"state":"ready","observation_id":row["observation_hash"],"restaurant_key":row["restaurant_key"],
+            "order_number":row["order_number"],"rating":row["rating"],"observed_at":feed["observed_at"].isoformat()}
+
+def dispatch_input(body):
+    if (type(body) is not dict or set(body)!={"observation_id","restaurant_key","order_number","rating","observed_at","comment"}
+        or type(body["observation_id"]) is not str or not HASH_RE.fullmatch(body["observation_id"])
+        or type(body["restaurant_key"]) is not str or not 1<=len(body["restaurant_key"])<=100
+        or not v.valid_order_number(body["order_number"]) or type(body["rating"]) is not int or not 1<=body["rating"]<=5
+        or type(body["observed_at"]) is not str or not 1<=len(body["observed_at"])<=40):
+        raise ValueError
+    stamp=datetime.fromisoformat(body["observed_at"].replace("Z","+00:00"))
+    if stamp.tzinfo is None:raise ValueError
+    return stamp,clean_comment(body["comment"])
+
+def dispatch(header,body,now=None):
+    cfg=config();authenticate(header,cfg)
+    if os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")!="1":raise Reject
+    stamp,comment=dispatch_input(body)
     clock_override=now
     now=now or datetime.now(timezone.utc)
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         uid,b,mapping,names,allowed=locked_context(cur,cfg)
         feed=_feed(cur);check_feed(feed,uid,cfg,expected_scope(mapping,cfg[4]));_check_fresh(feed,now)
+        if stamp!=feed["observed_at"]:raise Reject
         cur.execute("""SELECT * FROM wokker_vendor_reviews.order_observation_seen
-            WHERE state='pending' AND visible ORDER BY first_seen,observation_hash LIMIT 1 FOR UPDATE""")
+            WHERE observation_hash=%s AND state='pending' AND visible FOR UPDATE""",(body["observation_id"],))
         row=cur.fetchone()
-        if not row:return {"state":"empty"}
+        if not row:raise Reject
         ident=row["observation_hash"]
+        if (row["restaurant_key"]!=body["restaurant_key"] or row["order_number"]!=body["order_number"]
+            or row["rating"]!=body["rating"]):raise Reject
         if (row["restaurant_key"] not in allowed or not v.eligible(b,row["rating"]) or
             row["display_day"]!=feed["display_day"] or row["first_seen"]<now-timedelta(hours=24)):
             cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state='suppressed',order_number=NULL WHERE observation_hash=%s""",(ident,))
@@ -160,7 +193,7 @@ def dispatch(header,now=None):
         try:
             client=v.api()
             v.verify_group(client,b["chat_id"])
-            receipt=v.send(client,b["chat_id"],b["topic_id"],render(row,names[row["restaurant_key"]]))
+            receipt=v.send(client,b["chat_id"],b["topic_id"],render(row,names[row["restaurant_key"]],comment))
             state="sent" if type(receipt) is int and receipt>0 else "unconfirmed"
         except Exception:
             receipt=None;state="unconfirmed"

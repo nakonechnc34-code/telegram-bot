@@ -2,7 +2,7 @@ from datetime import datetime,timedelta,timezone
 from pathlib import Path
 import tempfile,unittest,os
 from utils.vendor_visible_robot import pack_observation
-from utils.vendor_observation_outbox import ObservationOutbox,ObservationError
+from utils.vendor_observation_outbox import ObservationOutbox,ObservationError,clean_comment,render
 from utils import yandex_collector_contract as c
 from scripts.vendor_visible_robot import local_outbox_key
 
@@ -16,6 +16,18 @@ def row(n,rating=5,day="Сегодня"):
 def obs(rows,t):
     hi=t.astimezone(c.MOSCOW).date()
     return pack_observation(M,rows,len(rows),t,hi-timedelta(days=1),hi)
+
+class CommentTests(unittest.TestCase):
+    def test_guest_comment_is_optional_escaped_and_bounded(self):
+        r={"rating":2,"order_number":"261224-0000001"}
+        self.assertNotIn("Комментарий гостя",render(r,"Альфа"))
+        raw="Суп <острый> & холодный. Телефон +7 (999) 123-45-67, test@example.com"
+        cleaned=clean_comment(raw)
+        self.assertNotIn("999",cleaned);self.assertNotIn("example.com",cleaned)
+        self.assertIn("Суп &lt;острый&gt; &amp; холодный",render(r,"Альфа",cleaned))
+        self.assertIsNone(clean_comment("  "))
+        self.assertLessEqual(len(clean_comment("а"*2000)),1201)
+        with self.assertRaises(ValueError):clean_comment({"text":"bad"})
 
 class OutboxTests(unittest.TestCase):
     def setUp(self):

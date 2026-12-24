@@ -68,3 +68,20 @@ immediately-before-send transaction resolve current restaurant assignments.
 This change applies to the order-observation transport; the separate, disabled
 verified-review-ID/Maps paths are not enabled or configured by this change.
 No new migration, topic, provider credentials or source polling is required.
+
+## Visible guest comments
+The snapshot and durable queue do not contain guest text. With sending enabled,
+POST /next using the same scoped credential returns at most one current eligible
+pending order in the configured territory (or empty). The collector reads the
+exact rendered card for that order, verifies restaurant, stars, display day and
+the accepted snapshot timestamp, and posts /dispatch with that observation ID,
+restaurant, order number, rating, timestamp, and comment (null only for an
+explicitly verified no-comment card). An unexpected card layout stops delivery.
+The server repeats all territory, freshness and identity checks, HTML-escapes
+text, masks likely phone/email/links and limits the comment to 1200 characters.
+No comment storage, migration, provider login, reply or duplicate resend is
+added. The old empty dispatch request is rejected: an updated collector is
+required. Do not retry an uncertain provider response, and do not read text for
+other territories just to construct comments. A new review uses one fresh
+snapshot and the same visible card; historical ratings already sent are not
+resent.

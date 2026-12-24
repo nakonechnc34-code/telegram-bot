@@ -368,7 +368,7 @@ def observation_tls_rejected(request,cfg,obs):
 
 # Independent order-observation credential and endpoint. No access to other
 # collector scopes, raw Telegram targets, or feedback-ID proof.
-@routes.post("/api/internal/vendor-order-observation/{op:snapshot|dispatch}")
+@routes.post("/api/internal/vendor-order-observation/{op:snapshot|next|dispatch}")
 async def handle_vendor_observation(request):
     from utils import vendor_observation_transport as obs
     try:
@@ -386,11 +386,13 @@ async def handle_vendor_observation(request):
         header=request.headers.get("Authorization","")
         obs.authenticate(header,cfg)
         operation=request.match_info["op"]
-        body=await input_json(request,MAX_BYTES if operation=="snapshot" else 128)
+        body=await input_json(request,MAX_BYTES if operation=="snapshot" else 36000 if operation=="dispatch" else 128)
         if operation=="snapshot":
             return reply(await _run(obs.ingest,header,body))
-        exact(body)
-        return reply(await _run(obs.dispatch,header))
+        if operation=="next":
+            exact(body)
+            return reply(await _run(obs.next_pending,header))
+        return reply(await _run(obs.dispatch,header,body))
     except (obs.Reject,PermissionError,v.Conflict,r.Conflict):
         return reply({"error":"forbidden_or_not_ready"},403)
     except (ValueError,TypeError,KeyError,AttributeError,RecursionError):

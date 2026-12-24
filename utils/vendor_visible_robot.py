@@ -111,6 +111,51 @@ CARD_SCAN = """els => els.map(a=>{
             day:headings[0].innerText.trim(),rating};
 })"""
 
+
+# The comment is a separate, rendered sibling of the order/stars header.
+# Verified against both real with-comment and no-comment Vendor cards.
+# Never capture reasons, restaurant replies, customer metadata or hidden text.
+COMMENT_SCAN = """a => {
+    const c=a.closest('._cardContent_NOLDK');
+    if(!c||!a.getClientRects().length)return {ok:false};
+    const wraps=Array.from(c.children).filter(x=>x.classList.contains('_gap-l__ui_174_eard_T--A'));
+    if(wraps.length!==1)return {ok:false};
+    const groups=Array.from(wraps[0].children).filter(g=>g.contains(a)&&g.querySelectorAll('._star_xVuUm').length===5);
+    if(groups.length!==1)return {ok:false};
+    const extras=Array.from(groups[0].children).filter(x=>!x.contains(a));
+    if(extras.some(x=>!x.classList.contains('_gap-s__ui_174_eard_dSQ-')&&!x.classList.contains('_gap-m__ui_174_eard_H2x9')))return {ok:false};
+    const blocks=extras.filter(x=>x.classList.contains('_gap-s__ui_174_eard_dSQ-'));
+    if(blocks.length>1)return {ok:false};
+    if(!blocks.length)return {ok:true,comment:null};
+    const block=blocks[0], outer=block.children[0], leaf=outer?.children[0];
+    if(block.children.length!==1||outer?.tagName!=='SPAN'||!outer.classList.contains('_body2__ui_174_eard_9i4Y')||
+        outer.children.length!==1||leaf?.tagName!=='SPAN'||leaf.children.length||!leaf.getClientRects().length)return {ok:false};
+    const text=leaf.textContent.trim();
+    if(!text||text.length>8000)return {ok:false};
+    return {ok:true,comment:text};
+}"""
+
+def read_pending_comment(page,mapping,observation,candidate):
+    """Read exactly one already confirmed in-territory pending card, not all comments."""
+    from utils.vendor_observation_client import dispatch_body
+    _check_blockers(page);_check_filters(page)
+    if _total(page)!=observation["visible_total"]:raise RobotError("list_changed_during_read")
+    # Checks server candidate against the same snapshot before reading any text.
+    dispatch_body(candidate,observation,None)
+    order="Заказ № "+candidate["order_number"]
+    card=_one(page.get_by_role("link",name=order,exact=True),"pending_card_unavailable")
+    rows=card.evaluate_all(CARD_SCAN)
+    if rows!=[{"order":order,"address":mapping[candidate["restaurant_key"]],"day":"Сегодня","rating":candidate["rating"]}]:
+        raise RobotError("pending_card_changed")
+    result=card.evaluate(COMMENT_SCAN)
+    if type(result) is not dict or set(result)!={"ok","comment"} or result["ok"] is not True:
+        raise RobotError("comment_layout_changed")
+    body=dispatch_body(candidate,observation,result["comment"])
+    _check_blockers(page);_check_filters(page)
+    if _total(page)!=observation["visible_total"]:raise RobotError("list_changed_during_read")
+    return body
+
+
 def _cards(page, total):
     rows=page.locator('a._orderLinkLabel_edelo')
     more=page.get_by_role("button",name="Посмотреть ещё",exact=True)

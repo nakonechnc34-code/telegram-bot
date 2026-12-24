@@ -13,7 +13,7 @@ import secrets
 import sys
 import tempfile
 import time
-from utils.vendor_visible_robot import LocalRobot, RobotError, visible_read, POLL_SECONDS
+from utils.vendor_visible_robot import LocalRobot, RobotError, visible_read, read_pending_comment, POLL_SECONDS
 from utils.vendor_observation_outbox import ObservationOutbox
 from utils.vendor_observation_client import ObservationTransport,TransportError
 
@@ -92,7 +92,11 @@ def main(argv=None):
                         if a.server_dispatch:
                             outcomes={}
                             for _ in range(10):
-                                state=transport.post("dispatch",{})["state"]
+                                candidate=transport.post("next",{})
+                                if candidate["state"]=="empty":
+                                    outcomes["empty"]=1;break
+                                body=read_pending_comment(page,mapping,observation,candidate)
+                                state=transport.post("dispatch",body)["state"]
                                 outcomes[state]=outcomes.get(state,0)+1
                                 if state in ("empty","unconfirmed"):break
                             result["dispatch"]=outcomes

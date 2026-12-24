@@ -1,7 +1,7 @@
 """Synthetic rendered browser fixtures: no network or production data."""
 import json,re,unittest,os
 from datetime import datetime,timezone,timedelta
-from utils.vendor_visible_robot import LocalRobot,RobotError,visible_read,pack_observation
+from utils.vendor_visible_robot import LocalRobot,RobotError,visible_read,pack_observation,read_pending_comment
 from utils.yandex_ui_poll import vendor_all_order_window
 from utils import yandex_collector_contract as c
 
@@ -10,13 +10,14 @@ MAPPING={"point_a":"Адрес А, Российская Федерация","poi
 KEY=b"x"*32
 URL="https://vendor.yandex.ru/feedback/places?from=2026-12-23&period=day&service=all&to=2026-12-24"
 
-def card(order,address,rating):
+def card(order,address,rating,comment=None):
     stars="".join('<span class="_star_xVuUm'+(' _defaultStar_YAlYa' if i>=rating else '')+'"><svg><path d="M11.9999 16L6.12209 1" /></svg></span>' for i in range(5))
-    return '<div><div class="_cardContent_NOLDK"><a class="_orderLinkLabel_edelo"><h6>Заказ № '+order+'</h6></a><span>Воккер・'+address+'</span>'+stars+'</div></div>'
+    text='<div class="_gap-s__ui_174_eard_dSQ-"><span class="_body2__ui_174_eard_9i4Y"><span>'+comment+'</span></span></div>' if comment else ''
+    return '<div><div class="_cardContent_NOLDK"><div class="_gap-l__ui_174_eard_T--A"><div><div><a href="#" class="_orderLinkLabel_edelo"><h6>Заказ № '+order+'</h6></a><span>Воккер・'+address+'</span>'+stars+'</div>'+text+'</div><div>Ответить</div></div></div></div>'
 
 def fixture(incomplete=False,wrong_point=False):
     a,b=MAPPING.values()
-    cards=card("261224-1000001",a,5)+card("261224-1000002",b,2)
+    cards=card("261224-1000001",a,5,"Понравился вок")+card("261224-1000002",b,2)
     extra=card("261223-1000003",a,4)
     scope='<div class="_item__ui_fixture">Выбрать все доступные 3 ресторанов<label><input type="checkbox"></label></div>'
     for addr,checked in [(a,True),(b,not wrong_point),("Закрытая точка",wrong_point)]:
@@ -62,6 +63,17 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(result["visible_total"],3)
         self.assertEqual(sorted(r["rating"] for r in result["rows"]),[2,4,5])
         self.assertEqual({r["restaurant_key"] for r in result["rows"]},set(MAPPING))
+    def test_targeted_comment_and_explicit_empty(self):
+        result=self.read(fixture())
+        def candidate(key,order,rating):
+            return {"state":"ready","observation_id":"a"*64,"restaurant_key":key,"order_number":order,
+                "rating":rating,"observed_at":result["observed_at"]}
+        a=candidate("point_a","261224-1000001",5)
+        b=candidate("point_b","261224-1000002",2)
+        self.assertEqual(read_pending_comment(self.page,MAPPING,result,a)["comment"],"Понравился вок")
+        self.assertIsNone(read_pending_comment(self.page,MAPPING,result,b)["comment"])
+        changed=self.read(fixture().replace("_body2__ui_174_eard_9i4Y","unknownBody"))
+        with self.assertRaises(RobotError):read_pending_comment(self.page,MAPPING,changed,a)
     def test_partial_and_changed_scope(self):
         for html in (fixture(incomplete=True),fixture(wrong_point=True),fixture().replace("_defaultStar_YAlYa","unknownStar")):
             with self.assertRaises(RobotError):self.read(html)

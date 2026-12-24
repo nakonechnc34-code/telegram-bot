@@ -7,6 +7,7 @@ owner-bound destination before each transport call. No automatic retries.
 import html
 import re
 import sqlite3
+import unicodedata
 from datetime import datetime,timedelta
 from . import yandex_collector_contract as c
 from .yandex_ui_poll import vendor_all_order_window
@@ -139,7 +140,20 @@ class ObservationOutbox:
                         (state,receipt if state=="sent" else None,row["id"]))
         return state
 
-def render(row,name):
+def clean_comment(value):
+    """Bound and redact likely contact details; never persist the guest text."""
+    if value is None:return None
+    if type(value) is not str or len(value)>8000:raise ValueError("invalid_comment")
+    value="".join(ch if ch in "\n\t" or not unicodedata.category(ch).startswith("C") else " " for ch in value)
+    value=re.sub(r"(?i)\b[\w.+-]+@[\w.-]+\.[a-zа-я]{2,}\b","[контакт скрыт]",value)
+    value=re.sub(r"(?i)(?:https?://|www\.)\S+","[ссылка скрыта]",value)
+    value=re.sub(r"(?<!\w)@[A-Za-z0-9_]{3,}","[контакт скрыт]",value)
+    value=re.sub(r"(?<!\d)(?:\+?\d[\s().-]*){10,15}(?!\d)","[номер скрыт]",value)
+    value=value.strip()
+    if not value:return None
+    return value if len(value)<=1200 else value[:1200].rstrip()+"…"
+
+def render(row,name,comment=None):
     rating=row["rating"]
     heading="🔴 Жалоба" if rating<=3 else ("🟡 Отзыв" if rating==4 else "🟢 Хороший отзыв")
     message=(f"<b>{heading}</b> · оценка по заказу\n<b>{html.escape(name)}</b>\n"
@@ -147,4 +161,6 @@ def render(row,name):
     order=row["order_number"]
     if isinstance(order,str) and re.fullmatch(r"[0-9]{6}-[0-9]{7}",order):
         message+="\nЗаказ № "+order
+    if comment:
+        message+="\n\n<b>Комментарий гостя:</b>\n"+html.escape(comment)
     return message

@@ -225,7 +225,8 @@ def state(cur, uid):
         "cards":[dict(c) for c in cards],
         "maps_registry_complete":bool(points and {p["key"] for p in points}=={c["restaurant_key"] for c in cards}),
         "send_available":allow_sends(),"test_available":allow_tests(),
-        "source":"manual_complete_snapshots","scheduler_running":False}
+        "source":"manual_complete_snapshots","scheduler_running":False,
+        "aggregate_available":os.getenv("WOKKER_VENDOR_REVIEW_AGGREGATE")=="1"}
 
 
 def source_lock(cur,source,revision):

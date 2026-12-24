@@ -61,6 +61,7 @@ def test_card_colors_complete_and_transport():
     img=Image.open(BytesIO(image))
     assert img.width==1080 and img.height>350
     from PIL import ImageColor
+    assert img.getpixel((815,63))==ImageColor.getrgb("#eaf5ee")
     assert img.getpixel((347,246))==ImageColor.getrgb(g.DARK_RED)
     assert img.getpixel((576,246))==ImageColor.getrgb(g.YELLOW)
     assert img.getpixel((347,324))==ImageColor.getrgb(g.BEIGE)

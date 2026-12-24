@@ -1,0 +1,33 @@
+name: Vendor kernel capability only
+on:
+  pull_request:
+    paths:
+      - 'scripts/vendor_kernel_probe.py'
+      - 'utils/vendor_kernel_probe.py'
+      - 'tests/test_vendor_kernel_probe.py'
+      - '.github/workflows/vendor-kernel-probe.yml'
+permissions:
+  contents: read
+jobs:
+  capability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s tests -p test_vendor_kernel_probe.py -v
+      - name: Synthetic non-root clone only; no network or credentials
+        run: |
+          docker pull python:3.11-slim
+          set +e
+          docker run --rm --network none --user 10001:10001 --cap-drop ALL \
+            --security-opt no-new-privileges --read-only \
+            -v "${{ github.workspace }}/scripts/vendor_kernel_probe.py:/probe.py:ro" \
+            --entrypoint python python:3.11-slim -I -B /probe.py
+          rc=$?
+          set -e
+          echo "kernel_userns_synthetic_exit=$rc"
+          case "$rc" in
+            0) echo "User namespace creation proven on CI only; full browser sandbox not tested" ;;
+            12|13|14|15) echo "Capability unavailable or unverified: no positive evidence" ;;
+            *) exit "$rc" ;;
+          esac

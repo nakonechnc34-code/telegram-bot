@@ -227,13 +227,6 @@ def overview_png(cur, scoped_points, now, start_date, end_date):
     return render_png(data) if data else None
 
 
-def display_total(value,covered,total):
-    """Use a readable lower bound with bundled fonts (no ≥ glyph)."""
-    if not covered:
-        return "—"
-    return f"от {value}" if covered<total else value
-
-
 def render_png(data):
     """Render text on an original canvas only (never open external images)."""
     from PIL import Image,ImageDraw,ImageFont
@@ -278,10 +271,19 @@ def render_png(data):
     y=239+count*row_h
     d.rectangle((24,y,width-20,y+row_h),fill="#eef0f2")
     d.text((36,y+32),"Итого по выбранной территории",font=small,fill="#222",anchor="lm")
-    partial=[]
+    partial=False
     for j,(lo,hi,n,total) in enumerate(data["totals"]):
-        cell(y,j,display_total(lo,n,total),display_total(hi,n,total))
-        if n<total: partial.append(f'{data["days"][j]:%d.%m}: {n}/{total}')
+        if 0<n<total:
+            # One marker per date, not per number: both shown counts are
+            # confirmed lower bounds, never a full result for the territory.
+            x=454+j*216
+            d.rectangle((x+1,y+1,x+215,y+row_h-1),fill="#fff7e6")
+            for i,(value,color) in enumerate(((lo,"#c32b3f"),(hi,"#12734b"))):
+                d.text((x+55+i*108,y+19),str(value),font=bold,fill=color,anchor="mm")
+            d.text((x+108,y+47),f"Неполно · {n}/{total}",font=small,fill="#805516",anchor="mm")
+        else:
+            cell(y,j,lo if n else "—",hi if n else "—")
+        if n<total: partial=True
     # Hairline grid: neutral separators, no colored rating cells.
     xend=454+216*len(data["days"])
     for yy in (117,193,239,*[239+i*row_h for i in range(1,count+2)]):
@@ -290,7 +292,7 @@ def render_png(data):
         d.line((xx,117,xx,y+row_h),fill="#d8dde3",width=1)
     for j in range(len(data["days"])):
         xx=454+j*216+108
-        d.line((xx,193,xx,y+row_h),fill="#e1e4e8",width=1)
+        d.line((xx,193,xx,y if 0<data["totals"][j][2]<data["totals"][j][3] else y+row_h),fill="#e1e4e8",width=1)
     legend=(( "1–3 — жалобы","#c32b3f"),("5 — хорошие","#12734b"),
             ("Выходные","#2257a4"),("Праздники","#b52235"))
     legend_font=ImageFont.truetype(str(FONT_DIR/"NotoSans-Regular.ttf"),18)
@@ -299,7 +301,7 @@ def render_png(data):
         d.text((x,y+row_h+13),label,font=legend_font,fill=color)
         x+=int(d.textlength(label,font=legend_font))+22
     if partial:
-        d.text((32,y+row_h+39),"— нет данных; «от» — частичный итог   "+", ".join(partial),font=legend_font,fill="#666")
+        d.text((32,y+row_h+39),"— нет данных; неполные итоги — минимум, не полный результат",font=legend_font,fill="#666")
     else:
         d.text((32,y+row_h+39),"0 — подтверждено полным снимком",font=legend_font,fill="#666")
     buf=BytesIO()

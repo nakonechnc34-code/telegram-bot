@@ -1,0 +1,20 @@
+name: Vendor inner TLS WebSocket proof
+on:
+  pull_request:
+    paths:
+      - 'tests/test_vendor_inner_tls_ws_proof.py'
+      - '.github/workflows/vendor-inner-tls-ws-proof.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+      - name: Local two-layer TLS WebSocket fixture only
+        run: python -m unittest discover -s tests -p test_vendor_inner_tls_ws_proof.py -v

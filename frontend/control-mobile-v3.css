@@ -597,3 +597,11 @@ body[data-portal-control-readonly] .card.readonly-report-hero{
 }
 body[data-portal-control-readonly] .readonly-report-hero h2,
 body[data-portal-control-readonly] .readonly-report-hero .score{color:#fff}
+
+/* CONTROL catalog: keep checklist names readable at enlarged mobile text sizes.
+   The whole existing row remains one button; only its layout may wrap. */
+@media (max-width:350px){
+  body[data-portal-control-context] .self-start-template{flex-wrap:wrap;column-gap:8px;row-gap:2px}
+  body[data-portal-control-context] .self-start-template .self-start-copy{flex:1 1 11rem;overflow-wrap:break-word}
+  body[data-portal-control-context] .self-start-template .self-start-arrow{margin-inline-start:auto;text-align:center}
+}

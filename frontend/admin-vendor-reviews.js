@@ -19,23 +19,34 @@
     current=value;
     const b=value.binding;
     if(fill&&b) {$("topic").value=b.topic_link;$("complaint").checked=b.complaint_enabled;$("neutral").checked=b.neutral_enabled;$("praise").checked=b.praise_enabled;$("interval").value=String(b.interval_minutes)}
+    for(const source of ["vendor","maps"]){$(source+"-toggle").checked=!!b?.sources[source]?.selected;}
+    $("maps-state").textContent=value.maps_registry_complete?"Реестр соответствует всем активным ресторанам. Полный первый снимок нужен для подключения.":"Нет подтверждённого полного реестра.";
+    if(fill)$("cards").value=JSON.stringify(value.cards.map(card=>({...card,verified:true})),null,2);
     $("state").textContent=b?
       ("Тест: "+({sent:"подтверждён",untested:"не выполнен",attempted:"не подтверждён",unconfirmed:"не подтверждён"}[b.test_state]||"неизвестно")+
-       ". Доставка: "+(b.enabled?"включена, "+(b.baseline_ready?"база сравнения готова":"ждём первый полный снимок"):"выключена")+
-       ". Последняя проверка: "+(b.last_checked?new Date(b.last_checked).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК, "+b.last_count+" отзывов":"нет данных")):"Не настроено.";
-    $("result").textContent=b?JSON.stringify(b.counts,null,2):"";
+       ". Доставка: "+(b.enabled?"включена":"выключена")+"."):
+       "Не настроено.";
+    $("result").textContent=b?["vendor","maps"].map(source=>{
+      const s=b.sources[source];
+      return (source==="vendor"?"Яндекс Еда":"Яндекс Карты")+": "+(s.enabled?(s.baseline_ready?"сравнение готово":"ждём baseline"):"выключено")+
+        ". Последняя проверка: "+(s.last_checked?new Date(s.last_checked).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК, "+s.last_count+" отзывов":"нет данных")+
+        "\n"+JSON.stringify(s.counts,null,2)
+    }).join("\n\n"):"";
     $("points").textContent=value.points.map(p=>p.key+" — "+p.name).join("\n");
     $("status").textContent="Настройки доступны. Автоматический сбор здесь не запущен.";
     buttons();
   }
   function buttons(){
-    const b=current&&current.binding, pending=b&&b.counts.pending>0;
+    const b=current&&current.binding, source=$("snapshot-source").value, selected=b?.sources[source], pending=selected?.counts.pending>0;
+    $("vendor-toggle").disabled=busy||!b;
+    $("maps-toggle").disabled=busy||!b||(!b.sources.maps.selected&&!current?.maps_registry_complete);
+    $("save-cards").disabled=busy||!b||b.sources.maps.enabled;
     $("save").disabled=busy||!current;
     $("test").disabled=busy||!b||!current.test_available||b.test_state!=="untested"||b.enabled;
     $("enable").disabled=busy||!b||!current.send_available||b.test_state!=="sent"||b.enabled;
     $("disable").disabled=busy||!b||!b.enabled;
-    $("ingest").disabled=busy||!b||!b.enabled||!current.send_available;
-    $("dispatch").disabled=busy||!b||!b.enabled||!current.send_available||!pending;
+    $("ingest").disabled=busy||!selected||!selected.enabled||!current.send_available;
+    $("dispatch").disabled=busy||!selected||!selected.enabled||!current.send_available||!pending;
     $("refresh").disabled=busy;
   }
   async function run(name,data,fill=true){
@@ -51,7 +62,10 @@
   $("enable").onclick=()=>run("enable",revision());
   $("disable").onclick=()=>run("disable",revision());
   $("refresh").onclick=()=>run("read",{});
-  $("dispatch").onclick=()=>run("dispatch",revision(),false);
-  $("ingest").onclick=()=>{try{const snapshot=JSON.parse($("snapshot").value);void run("snapshot",{...revision(),snapshot},false)}catch{$("status").textContent="Некорректный JSON"}};
+  $("dispatch").onclick=()=>run("dispatch",{...revision(),source:$("snapshot-source").value},false);
+  $("snapshot-source").onchange=buttons;
+  for(const source of ["vendor","maps"])$(source+"-toggle").onchange=()=>run("source",{...revision(),source,enabled:$(source+"-toggle").checked},false);
+  $("save-cards").onclick=()=>{try{void run("cards",{...revision(),cards:JSON.parse($("cards").value)})}catch{$("status").textContent="Некорректный реестр JSON"}};
+  $("ingest").onclick=()=>{try{const snapshot=JSON.parse($("snapshot").value);void run("snapshot",{...revision(),source:$("snapshot-source").value,snapshot},false)}catch{$("status").textContent="Некорректный JSON"}};
   void run("read",{});
 })();

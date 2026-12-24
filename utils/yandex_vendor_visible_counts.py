@@ -8,6 +8,7 @@ must fail closed; this is never an alert payload.
 """
 from datetime import timedelta
 from . import yandex_collector_contract as c
+from .yandex_review_digest import VENDOR_VISIBLE_POINT_DAY_CAP
 
 
 def visible_cumulative_day(raw,expected_day,lo,hi):
@@ -23,7 +24,7 @@ def visible_cumulative_day(raw,expected_day,lo,hi):
     total=raw["initial_all_total"];repeat=raw["repeat_all_total"]
     # Documented list limit 200 comments. Do not equate exact cap to a
     # complete count, nor invent rating counts from all ratings aggregate.
-    if type(total) is not int or type(repeat) is not int or total!=repeat or not 0<=total<200:
+    if type(total) is not int or type(repeat) is not int or total!=repeat or not 0<=total<VENDOR_VISIBLE_POINT_DAY_CAP:
         raise ValueError("unverified_total")
     cumulative=raw["cumulative"]
     keys=("5","4,5","3,4,5","2,3,4,5","1,2,3,4,5")

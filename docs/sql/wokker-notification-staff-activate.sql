@@ -16,6 +16,9 @@ BEGIN
        OR NOT isfinite(first_day)
        OR EXISTS (SELECT FROM wokker_work.rollout)
        OR EXISTS (SELECT FROM wokker_work.targets WHERE state IN ('pending','sending'))
+       -- Existing legacy deliveries do not have a wokker_work target. Preserve
+       -- their durable claim/receipt and refuse cutover while one is unresolved.
+       OR EXISTS (SELECT FROM public.wokker_notification_deliveries WHERE state IN ('ready','leased','sending'))
        OR NOT EXISTS (SELECT FROM wokker_push_policy.position_matrix WHERE singleton)
        OR EXISTS (SELECT FROM wokker_push_schedule.settings WHERE first_publication_day<>first_day)
     THEN RAISE EXCEPTION 'Pause, close old windows, drain attempts and check the publication date'; END IF;

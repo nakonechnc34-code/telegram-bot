@@ -78,3 +78,25 @@ test('bulk mapping fills all exact keys without saving or approving automaticall
   await expect.poll(()=>writes.length).toBe(1);
   expect(writes[0]).toEqual({op:"save_mapping",body:{mapping_revision:"synthetic",mapping:[valid[1],valid[0]]}});
 });
+
+test('missed reports show the prior planned day without initiating a replay',async({page})=>{
+  const writes=[];
+  const state={mapping_revision:"synthetic",mapping:{a:{vendor:"Улица А,1",maps:"123"}},
+    schedules:[{schedule_id:"00000000-0000-4000-8000-000000000001",revision:"00000000-0000-4000-8000-000000000002",
+      territory_id:"21",daily_time:"15:00",topic_link:"https://t.me/c/1234567890/8/100",weekdays:[0,2,4],
+      overview_periods:{"0":[3,1],"2":[2,1],"4":[2,1]},include_overview:true,test_state:"sent",enabled:true,
+      scope_count:1,mapping_ready:true,last_dispatch:{ratings:{date:"2026-12-16",state:"sent"},overview:{date:"2026-12-18",state:"sent"}},
+      previous_scheduled_day:"2026-12-18",missed_previous_day:{ratings:true,overview:false}}],
+    territories:[{id:"21",name:"Территория А"}],points:[{key:"a",name:"Альфа"}],
+    sources:{vendor:null,maps:null},preview:"Нет данных",test_available:false,send_available:false,
+    scheduler_enabled:false,overview_available:true,collector_connected:false};
+  await page.route('**/api/admin/yandex-ratings/**',route=>{
+    const op=new URL(route.request().url()).pathname.split('/').pop();
+    if(op==='read')return route.fulfill({json:state});
+    writes.push(op);return route.fulfill({status:403,json:{error:"not_allowed"}});
+  });
+  await page.goto('/admin-yandex-ratings.html');
+  await expect(page.locator('#schedules')).toContainText('пропущен запланированный день 2026-12-18, нет попытки отправки');
+  await expect(page.locator('#schedules p').filter({hasText:'Жалобы и пятёрки'})).not.toContainText('пропущен');
+  expect(writes).toEqual([]);
+});

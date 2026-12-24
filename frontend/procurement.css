@@ -775,3 +775,75 @@ html:has(meta[name="wokker-portal"][content="orders"]) .mobile-shift-shell .top 
 
 /* WOKKER UI stage 1: center text in verified action controls; keep local visuals. */
 button:is(.primary,.outline):not(:has(*)){text-align:center;align-items:center;justify-content:center;}
+
+/* WOKKER UI stage 2 preview: territorial Orders action groups only. */
+.tu-filter-row>button,.tu-matrix-head>.tu-actions>button,.tu-matrix-head>.tu-back,
+.tu-banner-tools>button {
+  text-align:center;
+  border-radius:.55rem;
+  padding-inline:.72rem;
+  line-height:1.28;
+  white-space:normal;
+}
+.tu-filter-row>button.tu-filter-apply {
+  color:white;
+  border-color:var(--orders-red,#cf203e);
+  background:var(--orders-red,#cf203e);
+}
+.tu-filter-row>button.tu-filter-apply:not(:disabled):hover {
+  background:#b71b32;
+  border-color:#b71b32;
+}
+.tu-filter-row>button.tu-filter-toggle,
+.tu-matrix-head>.tu-actions>button.outline,.tu-banner-tools>button.outline {
+  background:#fff;
+  border-color:#dfe3e9;
+}
+.tu-filter-row>button.tu-filter-toggle[aria-expanded=true] {
+  background:#f4f6fa;
+  border-color:#cdd5e0;
+}
+.tu-filter-row>button.tu-filter-reset {
+  color:#536074;
+  background:transparent;
+  border-color:transparent;
+}
+.tu-filter-row>button.tu-filter-reset:not(:disabled):hover,
+.tu-matrix-head>.tu-actions>button.outline:not(:disabled):hover,
+.tu-banner-tools>button.outline:not(:disabled):hover {
+  background:#f4f6fa;
+}
+.tu-filter-row>button:focus-visible,
+.tu-matrix-head>.tu-actions>button:focus-visible,
+.tu-matrix-head>.tu-back:focus-visible,.tu-banner-tools>button:focus-visible {
+  outline:2px solid #cf203e;
+  outline-offset:2px;
+}
+.tu-banner-tools>button.tu-cancel-order {
+  color:#a51e32;
+}
+@media(min-width:62rem) {
+  .desktop-orders-work .tu-filter-row>button,
+  .desktop-orders-work .tu-matrix-head>.tu-actions>button,
+  .desktop-orders-work .tu-banner-tools>button {
+    min-height:2.42rem;
+    padding-inline:.72rem;
+  }
+}
+@media(max-width:680px) {
+  .tu-filter-row>button,.tu-matrix-head>.tu-actions>button,
+  .tu-matrix-head>.tu-back,.tu-banner-tools>button {
+    min-height:44px;
+    max-width:100%;
+  }
+  .tu-filter-row>button {
+    flex:1 1 5.3rem;
+  }
+  .tu-matrix-head>.tu-actions {
+    width:100%;
+  }
+  .tu-matrix-head>.tu-actions>button:not([hidden]) {
+    flex:1 1 7rem;
+    min-width:0;
+  }
+}

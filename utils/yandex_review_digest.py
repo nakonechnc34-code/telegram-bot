@@ -5,10 +5,22 @@ from datetime import date, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 import re
+import os
 from zoneinfo import ZoneInfo
 
 MOSCOW = ZoneInfo("Europe/Moscow")
 SERVICE = "yandex_eats"
+ALL_SERVICES = "vendor_all"
+ALL_FLAG = "WOKKER_VENDOR_ALL_SERVICE_DIGEST"
+
+def selected_service():
+    return ALL_SERVICES if os.getenv(ALL_FLAG)=="1" else SERVICE
+
+def _tables(service):
+    if service==SERVICE:return "wokker_vendor_reviews.daily_snapshot","wokker_vendor_reviews.daily_counts"
+    if service==ALL_SERVICES:return "wokker_vendor_reviews.daily_snapshot_all","wokker_vendor_reviews.daily_counts_all"
+    raise ValueError("unverified_service")
+
 MAX_ROWS = 2000
 MAX_POINTS = 200
 FONT_DIR = Path(__file__).resolve().parents[1] / "assets/report-fonts"
@@ -67,10 +79,17 @@ def parse_complete_snapshot(body, points, now):
     """
     fields={"service","service_filter_confirmed","complete","all_ratings",
             "expected_count","observed_at","from_date","through_date","coverage"}
-    if (type(body) is not dict or set(body) not in (fields,fields|{"reviews"}) or body["service"]!=SERVICE
-            or body["service_filter_confirmed"] is not True or body["complete"] is not True
-            or body["all_ratings"] is not True):
-        raise ValueError
+    if type(body) is not dict:raise ValueError
+    service=body.get("service")
+    if service==SERVICE:
+        if set(body) not in (fields,fields|{"reviews"}):raise ValueError
+    elif service==ALL_SERVICES:
+        if (set(body)!=fields|{"service_scope_version","visible_service_filter","visible_service_options"}
+            or type(body["service_scope_version"]) is not int or body["service_scope_version"]!=2
+            or body["visible_service_filter"]!="Все сервисы" or body["visible_service_options"]!=["Еда","Деливери"]):raise ValueError
+    else:raise ValueError
+    if (body["service_filter_confirmed"] is not True or body["complete"] is not True
+            or body["all_ratings"] is not True):raise ValueError
     if type(body["from_date"]) is not str or type(body["through_date"]) is not str: raise ValueError
     today, days = days_for(now,date.fromisoformat(body["from_date"]),date.fromisoformat(body["through_date"]))
     keys = point_map(points)
@@ -144,21 +163,23 @@ def replace_snapshot(cur, body, points, now):
     """Caller owns same transaction, owner authorization and advisory lock.
     Only counts retained, never source hashes or individual review records.
     """
+    if type(body) is not dict or body.get("service")!=selected_service():raise ValueError("unverified_service")
+    snapshot_table,counts_table=_tables(body["service"])
     today,observed,counts=parse_complete_snapshot(body,points,now)
     start,end=date.fromisoformat(body["from_date"]),date.fromisoformat(body["through_date"])
-    cur.execute("""SELECT observed_at FROM wokker_vendor_reviews.daily_snapshot
+    cur.execute(f"""SELECT observed_at FROM {snapshot_table}
                    WHERE report_date=%s AND start_date=%s AND end_date=%s FOR UPDATE""",(today,start,end))
     previous=cur.fetchone()
     if previous and observed<=previous["observed_at"]: raise ValueError
-    cur.execute("""INSERT INTO wokker_vendor_reviews.daily_snapshot(report_date,start_date,end_date,observed_at)
+    cur.execute(f"""INSERT INTO {snapshot_table}(report_date,start_date,end_date,observed_at)
         VALUES(%s,%s,%s,%s) ON CONFLICT(report_date,start_date,end_date) DO UPDATE SET observed_at=EXCLUDED.observed_at""",
         (today,start,end,observed))
-    cur.execute("DELETE FROM wokker_vendor_reviews.daily_counts WHERE report_date=%s AND start_date=%s AND end_date=%s",(today,start,end))
+    cur.execute(f"DELETE FROM {counts_table} WHERE report_date=%s AND start_date=%s AND end_date=%s",(today,start,end))
     for (key,day),(low,high,total) in counts.items():
-        cur.execute("""INSERT INTO wokker_vendor_reviews.daily_counts
+        cur.execute(f"""INSERT INTO {counts_table}
             (report_date,start_date,end_date,restaurant_key,source_date,low_count,high_count,all_count)
             VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",(today,start,end,key,day,low,high,total))
-    cur.execute("DELETE FROM wokker_vendor_reviews.daily_snapshot WHERE report_date<%s",
+    cur.execute(f"DELETE FROM {snapshot_table} WHERE report_date<%s",
                 (today-timedelta(days=31),))
     return {"accepted":True,"report_date":today.isoformat(),"restaurant_days":len(counts),
             "observed_at":observed.isoformat(),"total_reviews":sum(c[2] for c in counts.values())}
@@ -169,13 +190,14 @@ def read_overview(cur, scoped_points, now, start_date, end_date):
     A same-day complete snapshot for at least one scoped point is required.
     """
     today,days=days_for(now,start_date,end_date)
+    service=selected_service();snapshot_table,counts_table=_tables(service)
     keys=point_map(scoped_points)
-    cur.execute("""SELECT observed_at FROM wokker_vendor_reviews.daily_snapshot
+    cur.execute(f"""SELECT observed_at FROM {snapshot_table}
                    WHERE report_date=%s AND start_date=%s AND end_date=%s""",(today,start_date,end_date))
     evidence=cur.fetchone()
     if not evidence or evidence["observed_at"].astimezone(MOSCOW).date()!=today: return None
-    cur.execute("""SELECT restaurant_key,source_date,low_count,high_count,all_count
-        FROM wokker_vendor_reviews.daily_counts
+    cur.execute(f"""SELECT restaurant_key,source_date,low_count,high_count,all_count
+        FROM {counts_table}
         WHERE report_date=%s AND start_date=%s AND end_date=%s AND restaurant_key=ANY(%s::text[])""",(today,start_date,end_date,list(keys)))
     entries={}
     for r in cur.fetchall():
@@ -189,7 +211,7 @@ def read_overview(cur, scoped_points, now, start_date, end_date):
     for day in days:
         values=[entries[k,day] for k in keys if (k,day) in entries]
         totals.append((sum(x[0] for x in values),sum(x[1] for x in values),len(values),len(keys)))
-    return {"days":days,"rows":rows,"totals":tuple(totals),"observed_at":evidence["observed_at"]}
+    return {"days":days,"rows":rows,"totals":tuple(totals),"observed_at":evidence["observed_at"],"service":service}
 
 
 def overview_png(cur, scoped_points, now, start_date, end_date):
@@ -211,7 +233,8 @@ def render_png(data):
     height=244+row_h*(count+1)+80
     image=Image.new("RGB",(width,height),"white")
     d=ImageDraw.Draw(image)
-    d.text((32,24),"Яндекс Еда · отзывы",font=large,fill="#20252a")
+    title="Яндекс Еда и Деливери · отзывы" if data.get("service")==ALL_SERVICES else "Яндекс Еда · отзывы"
+    d.text((32,24),title,font=large,fill="#20252a")
     d.text((32,78),f'{data["days"][0]:%d.%m.%Y} — {data["days"][-1]:%d.%m.%Y}',font=regular,fill="#565d66")
     d.rectangle((24,117,454,239),fill="#f7f8fa")
     d.text((36,178),"Ресторан",font=bold,fill="#222",anchor="lm")

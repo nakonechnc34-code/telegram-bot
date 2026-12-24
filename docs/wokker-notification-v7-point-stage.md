@@ -1,0 +1,9 @@
+# Staged V7 notification point contract — not activated
+
+This isolated stage adds an internal, read-only projection of a verified schedule notification target. It is not called by either dispatch path or any public API, and it does not change subscription, sender, SQL, database roles or existing v16/v18 behavior. **Do not set `WOKKER_NOTIFICATION_V7_POINT_PROJECTION`** in production. Even enabling the flag does not connect any route.
+
+Future contract: `personal_schedule_point_v7`, bound to an exact supported client/device generation, never a permission grant. Payload after current consent and target authorization: `target`, `capability`, `day`, `week`, `restaurant`, `cancelled_at_point`, `point_shifts` entries with restaurant, position, start and end. For cancellation, the ranges describe the cancelled publication at that point, not the current day or other restaurants. The UI must label that point specifically, then open the full own published week on the requested date. It must not say that the whole day is empty. Preserve v16/v18 legacy home-only and the exact existing cancellation allowlist.
+
+The read-only stage requires current session, current home and position, active destination, valid published point/revision/explicit assignment provenance, active role and exact date window. Cancellation checks the immediately preceding published revision and permanently rejects an older cancellation if the employee later reappeared at that point.
+
+Remaining release blockers: separate binding of client capability to a future Android binary and iPhone PWA generation; matching SQL capture/live/authorization and event cutoffs using the same closed conditions, per-point notifications and at-most-once fan-out; explicit FCM/Web Push transport compatibility; UI tests for point-specific cancellation and selected-day navigation; actual DB role/backup and provider checks. None are enabled by this PR. No APK version, OTA or signature changes.

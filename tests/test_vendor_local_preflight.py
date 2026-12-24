@@ -25,4 +25,14 @@ class PreflightTests(unittest.TestCase):
             root=Path(d)/"private"
             self.assertTrue(p.mark_once("test",root))
             self.assertFalse(p.mark_once("test",root))
+    def test_fixed_child_diagnostics(self):
+        from scripts.vendor_browser_preflight import browser_failure_code
+        self.assertEqual(p.child_reason(0),"passed")
+        self.assertEqual(p.child_reason(17),"sandbox_rejected")
+        self.assertEqual(p.child_reason(-9),"unknown_child_exit")
+        self.assertEqual(browser_failure_code(RuntimeError("No usable sandbox!")) ,17)
+        self.assertEqual(browser_failure_code(RuntimeError("Cannot open display")),18)
+        self.assertEqual(browser_failure_code(RuntimeError("error while loading shared libraries")),19)
+        self.assertEqual(browser_failure_code(RuntimeError("unknown confidential detail")),20)
+
 if __name__=="__main__":unittest.main()

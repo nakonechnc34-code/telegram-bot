@@ -14,6 +14,13 @@ UID=10001
 GID=10001
 ROOT=Path(__file__).resolve().parents[1]
 CGROUP=Path("/sys/fs/cgroup")
+FAILURE_REASONS={11:"root_rejected",12:"profile_permissions",13:"display_auth_failed",
+                 14:"display_process_failed",15:"display_unready",16:"driver_import_failed",
+                 17:"sandbox_rejected",18:"display_connection_failed",19:"browser_dependency_missing",
+                 20:"browser_launch_failed",21:"fixture_failed",22:"other_child_failure"}
+
+def child_reason(rc):
+    return "passed" if rc==0 else FAILURE_REASONS.get(rc,"unknown_child_exit")
 
 
 def run_id(env=os.environ):
@@ -97,7 +104,7 @@ async def run():
                     if sample[1]>=cap:
                         reason="memory_guard";break
                     if p.returncode is not None:
-                        reason="passed" if p.returncode==0 else "sandbox_or_fixture_failed";break
+                        reason=child_reason(p.returncode);break
                     await asyncio.sleep(.25)
             finally:await stop_process(p)
             LOG.info("Vendor local preflight: %s limit_mib=%d baseline_mib=%d peak_mib=%d",reason,limit//MIB,used//MIB,peak//MIB)

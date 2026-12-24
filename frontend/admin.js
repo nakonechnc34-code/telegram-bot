@@ -431,7 +431,10 @@ function setupDesktopAdmin() {
     directories.className = 'sd-nav-heading';
     directories.textContent = 'Справочники';
     nav.setAttribute('aria-label','Разделы админ-панели');
-    nav.replaceChildren(pages.users, pages.medbooks, pages.admins, directories, pages.restaurants, pages.positions, pages.citizenships, pages.audit);
+    // Keep owner-only capability-probed links mounted while rebuilding the desktop rail.
+    // They remain hidden until their existing same-origin scope checks succeed.
+    const yandexNav=['yandex-nav-heading','vendor-review-nav','yandex-ratings-nav'].map(id=>$(id)).filter(Boolean);
+    nav.replaceChildren(pages.users, pages.medbooks, pages.admins, ...yandexNav, directories, pages.restaurants, pages.positions, pages.citizenships, pages.audit);
     pages.citizenships.lastChild.textContent = 'Гражданство';
     pages.audit.classList.add('desktop-nav-secondary');
     const header = $('desktop-admin-header');

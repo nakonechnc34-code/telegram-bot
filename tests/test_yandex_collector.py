@@ -162,6 +162,74 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch):
         monkeypatch.setenv("WOKKER_YANDEX_RATINGS_OWNER_ID","11")
         monkeypatch.setenv("WOKKER_VENDOR_REVIEW_PROOF_GENERATION",str(uuid4()))
         monkeypatch.setenv("WOKKER_MAPS_REVIEW_PROOF_GENERATION",str(uuid4()))
+        # Real PostgreSQL: same shared topic's selected territory controls the
+        # separate live order-observation transport, not its collection scope.
+        from utils import vendor_observation_transport as obs
+        from utils.vendor_visible_robot import pack_observation
+        import hashlib
+        with conn,conn.cursor() as cur:
+            ddl=(ROOT/"docs/sql/wokker-vendor-observation-transport.sql").read_text()
+            cur.execute(ddl[ddl.index("CREATE TABLE wokker_vendor_reviews.order_observation_feed"):ddl.index("ALTER TABLE wokker_vendor_reviews.order_observation_feed")])
+            cur.execute("UPDATE public.restaurants SET territory_manager_id=11 WHERE key IN ('point0','point2')")
+            cur.execute("UPDATE public.restaurants SET territory_manager_id=12 WHERE key='point1'")
+        t=now.astimezone(v.MOSCOW).replace(hour=12,minute=0,second=0,microsecond=0).astimezone(timezone.utc)
+        d=t.astimezone(v.MOSCOW).date()
+        prefix=d.strftime("%y%m%d")
+        def raw_observation(n,point,rating=5):
+            return {"order":f"Заказ № {prefix}-{n:07d}","address":VENDOR[point],"day":"Сегодня","rating":rating}
+        def full(rows,offset):
+            stamp=t+timedelta(seconds=offset)
+            return pack_observation(VENDOR,rows,len(rows),stamp,d-timedelta(days=1),d),stamp
+        first=[raw_observation(1,"point0")]
+        second=first+[raw_observation(2,"point0",2),raw_observation(3,"point1",5)]
+        with monkeypatch.context() as m:
+            m.setattr(obs,"get_conn",pool)
+            m.delenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED")
+            for flag in ("WOKKER_VENDOR_OBSERVATION_ENABLED","WOKKER_VENDOR_OBSERVATION_SOURCE_ALLOWED","WOKKER_VENDOR_OBSERVATION_SEND"):
+                m.setenv(flag,"1")
+            token="A"*43
+            header="WokkerVendorObservation "+token
+            for key,value in {"GENERATION":str(uuid4()),"BINDING":bind,"MAPPING":rev,
+                "TOKEN_SHA256":hashlib.sha256(token.encode()).hexdigest(),"HMAC_KEY":"72"*32}.items():
+                m.setenv("WOKKER_VENDOR_OBSERVATION_"+key,value)
+            client=Mock()
+            sender=Mock(return_value=101)
+            m.setattr(v,"api",lambda:client)
+            m.setattr(v,"verify_group",Mock())
+            m.setattr(v,"send",sender)
+            with pytest.raises(obs.Reject):obs.ingest(header,*full(first,0))
+            with conn,conn.cursor() as cur:
+                cur.execute("""INSERT INTO wokker_yandex_ratings.binding(schedule_id,revision,owner_id,territory_id,
+                    chat_id,topic_id,topic_link,daily_time,weekdays,overview_periods,test_state)
+                    VALUES(%s,%s,11,11,-1001234567890,8,'synthetic','15:00',ARRAY[0],'{}','sent')""",
+                    (str(uuid4()),str(uuid4())))
+            scope=v.action(session,own,"read",{})["observation_delivery_territory"]
+            assert scope["ready"] and scope["territory_id"]=="11"
+            assert {p["key"] for p in scope["points"]}=={"point0","point2"}
+            assert obs.ingest(header,*full(first,0))=={"baseline":True,"visible":1,"queued":0}
+            assert obs.ingest(header,*full(second,30))=={"baseline":False,"visible":3,"queued":1}
+            assert obs.dispatch(header,t+timedelta(seconds=31))=={"state":"sent"}
+            assert obs.dispatch(header,t+timedelta(seconds=32))=={"state":"empty"}
+            assert sender.call_count==1 and "point0" in sender.call_args.args[3]
+            assert "point1" not in sender.call_args.args[3]
+            third=second+[raw_observation(4,"point0")]
+            assert obs.ingest(header,*full(third,60))["queued"]==1
+            with conn,conn.cursor() as cur:
+                cur.execute("UPDATE public.restaurants SET territory_manager_id=12 WHERE key='point0'")
+            assert obs.dispatch(header,t+timedelta(seconds=61))=={"state":"suppressed"}
+            assert sender.call_count==1
+            # Conflicting scope on a single destination must not broaden sends.
+            with conn,conn.cursor() as cur:
+                cur.execute("""INSERT INTO wokker_yandex_ratings.binding(schedule_id,revision,owner_id,territory_id,
+                    chat_id,topic_id,topic_link,daily_time,weekdays,overview_periods,test_state)
+                    VALUES(%s,%s,11,12,-1001234567890,8,'synthetic','16:00',ARRAY[0],'{}','untested')""",
+                    (str(uuid4()),str(uuid4())))
+            assert not v.action(session,own,"read",{})["observation_delivery_territory"]["ready"]
+            with pytest.raises(obs.Reject):obs.dispatch(header,t+timedelta(seconds=62))
+            assert sender.call_count==1
+        with conn,conn.cursor() as cur:
+            cur.execute("DELETE FROM wokker_yandex_ratings.binding")
+            cur.execute("UPDATE public.restaurants SET territory_manager_id=NULL")
         v.action(session,own,"disable",{"revision":bind})
         v.action(session,own,"enable",{"revision":bind})
         never=Mock(side_effect=AssertionError("collector must never send"))

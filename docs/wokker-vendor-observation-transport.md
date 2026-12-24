@@ -52,3 +52,19 @@ Vendor/Maps и не подменяет их доказательства. Исп
 выключить оба флага enabled/send и остановить клиент, сохранить состояние.
 Не откатывать старые релизы после добавления таблиц без совместимой
 проверки схемы (старый строгий allowlist не знает о новых таблицах).
+
+## Territory-specific Telegram delivery
+
+The order-observation snapshot remains a complete all-active-restaurant baseline.
+For dispatch, the owner must save a concrete territory in the rating schedule
+for the exact same Telegram chat and topic. All schedules for this owner and
+topic must agree on one non-null territory. The Reviews settings display the
+resolved territory and its active restaurant names and link to that setting.
+A missing, invalid, empty or conflicting territory fails closed. Collection
+mapping and deduplication are not re-created when the territory changes.
+New observations outside the current territory are baseline-only and pending
+observations outside the scope are suppressed. Both the claim and the
+immediately-before-send transaction resolve current restaurant assignments.
+This change applies to the order-observation transport; the separate, disabled
+verified-review-ID/Maps paths are not enabled or configured by this change.
+No new migration, topic, provider credentials or source polling is required.

@@ -255,6 +255,36 @@ def registry(cur, *, require_full=False):
     return registered
 
 
+
+def observation_delivery_territory(cur, binding):
+    """Reuse the explicitly saved rating territory for the same owner/topic.
+    No unscoped fallback; conflicting schedules make review delivery not ready.
+    The full collection registry remains independent of the delivery scope.
+    """
+    unavailable={"ready":False,"territory_id":None,"name":None,"points":[]}
+    if not binding:
+        return unavailable
+    cur.execute("SELECT to_regclass('wokker_yandex_ratings.binding') AS relation")
+    if not cur.fetchone()["relation"]:
+        return unavailable
+    cur.execute("""SELECT territory_id FROM wokker_yandex_ratings.binding
+        WHERE owner_id=%s AND chat_id=%s AND topic_id=%s FOR SHARE""",
+        (binding["owner_id"],binding["chat_id"],binding["topic_id"]))
+    chosen={x["territory_id"] for x in cur.fetchall()}
+    if len(chosen)!=1 or None in chosen:
+        return unavailable
+    territory=chosen.pop()
+    cur.execute("SELECT user_id,full_name FROM wokker_yandex_acl.territories() WHERE user_id=%s",(territory,))
+    manager=cur.fetchone()
+    if not manager:
+        return unavailable
+    cur.execute("SELECT key,name FROM wokker_yandex_acl.active_points(NULL,%s) ORDER BY key",(territory,))
+    points=[dict(x) for x in cur.fetchall()]
+    if not points or len(points)>200:
+        return unavailable
+    return {"ready":True,"territory_id":str(territory),"name":manager["full_name"],"points":points}
+
+
 def state(cur, uid):
     cur.execute("SELECT * FROM wokker_vendor_reviews.binding WHERE singleton AND owner_id=%s",(uid,))
     b=cur.fetchone()
@@ -285,6 +315,7 @@ def state(cur, uid):
         "tested_at":b["tested_at"].isoformat() if b["tested_at"] else None,
         "enabled":b["enabled_at"] is not None, "sources":sources},
         "points":[dict(p) for p in points],
+        "observation_delivery_territory":observation_delivery_territory(cur,b),
         "cards":[dict(c) for c in cards],
         "maps_registry_complete":bool(points and {p["key"] for p in points}=={c["restaurant_key"] for c in cards}),
         "source_ids_verified":{source:review_ids_verified(source) for source in SOURCES},

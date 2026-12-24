@@ -41,3 +41,20 @@ test('reviews nav does not probe non-superadmin',async ({page})=>{
   expect(calls).toBe(0);
   await expect(page.locator('#vendor-review-nav')).toBeHidden();
 });
+
+test('review settings show the exact shared delivery territory and its editor',async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  let territory={ready:true,territory_id:'11',name:'Территория А',points:[{key:'alpha',name:'Альфа'},{key:'beta',name:'Бета'}]};
+  await page.route('**/vendor-territory-test.html',route=>route.fulfill({
+    contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
+  }));
+  await page.route('**/api/admin/vendor-reviews/read',route=>route.fulfill({json:{
+    binding:null,points:[],cards:[],observation_delivery_territory:territory,source_ids_verified:{}
+  }}));
+  await page.goto('/vendor-territory-test.html');
+  await expect(page.locator('#delivery-territory')).toHaveText('Территория А · Ресторанов: 2 — Альфа, Бета');
+  await expect(page.getByRole('link',{name:'Настроить территорию в рейтингах'})).toHaveAttribute('href','/admin/yandex-ratings');
+  territory={ready:false,territory_id:null,name:null,points:[]};
+  await page.locator('#refresh').click();
+  await expect(page.locator('#delivery-territory')).toContainText('Новые оценки Vendor не отправляются');
+});

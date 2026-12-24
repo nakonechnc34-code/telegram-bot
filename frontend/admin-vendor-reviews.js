@@ -31,6 +31,10 @@
     current=value;
     $("aggregate-panel").hidden=value.aggregate_available!==true;
     const b=value.binding;
+    const delivery=value.observation_delivery_territory;
+    $("delivery-territory").textContent=delivery?.ready===true?
+      (delivery.name+" · Ресторанов: "+delivery.points.length+" — "+delivery.points.map(p=>p.name).join(", ")):
+      "Территория не выбрана или настройки темы различаются. Новые оценки Vendor не отправляются.";
     if(fill&&b) {$("topic").value=b.topic_link;$("complaint").checked=b.complaint_enabled;$("neutral").checked=b.neutral_enabled;$("praise").checked=b.praise_enabled;$("interval").value=String(b.interval_minutes)}
     for(const source of ["vendor","maps"]){$(source+"-toggle").checked=!!b?.sources[source]?.selected;}
     $("id-state").textContent="Подтверждённые ID отзывов: Яндекс Еда — "+(value.source_ids_verified?.vendor===true?"да":"нет")+"; Яндекс Карты — "+(value.source_ids_verified?.maps===true?"да":"нет")+". Неподтверждённый источник нельзя включить.";

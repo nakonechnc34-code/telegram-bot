@@ -59,7 +59,11 @@ def locked_context(cur,cfg):
     mapping={k:setting["mapping"].get(k,{}).get("vendor") for k in names}
     if any(type(x) is not str or not x for x in mapping.values()) or len(set(mapping.values()))!=len(mapping):
         raise Reject
-    return uid,b,mapping,names
+    delivery=v.observation_delivery_territory(cur,b)
+    if not delivery["ready"]:raise Reject
+    allowed={p["key"] for p in delivery["points"]}
+    if not allowed or not allowed.issubset(names):raise Reject
+    return uid,b,mapping,names,allowed
 
 def expected_scope(mapping,key):
     return stable_hash(key,"vendor","visible-order-all-scope",hashlib.sha256(json.dumps(mapping,sort_keys=True,ensure_ascii=True).encode()).hexdigest())
@@ -76,7 +80,7 @@ def ingest(header,observation,now=None):
     cfg=config();authenticate(header,cfg)
     now=now or datetime.now(timezone.utc)
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        uid,b,mapping,names=locked_context(cur,cfg)
+        uid,b,mapping,names,allowed=locked_context(cur,cfg)
         snapshot=vendor_all_order_window(mapping,observation,now,cfg[4])
         rows=snapshot["order_observations"]
         if any(x[2] is None for x in rows.values()):raise Reject
@@ -100,7 +104,7 @@ def ingest(header,observation,now=None):
         # No history deletion or retry; only the full visible snapshot refreshes visibility.
         cur.execute("UPDATE wokker_vendor_reviews.order_observation_seen SET visible=false WHERE visible")
         for ident,(restaurant,group,rating) in rows.items():
-            state="pending" if not baseline and group==day and v.eligible(b,rating) else "baseline"
+            state="pending" if not baseline and group==day and restaurant in allowed and v.eligible(b,rating) else "baseline"
             cur.execute("""INSERT INTO wokker_vendor_reviews.order_observation_seen
                 (observation_hash,restaurant_key,display_day,rating,first_seen,visible,state,order_number)
                 VALUES(%s,%s,%s,%s,%s,true,%s,%s) ON CONFLICT(observation_hash) DO NOTHING""",
@@ -114,7 +118,7 @@ def ingest(header,observation,now=None):
                     restaurant_key=%s,display_day=%s,rating=%s,visible=true WHERE observation_hash=%s""",
                     (restaurant,group,rating,restaurant,group,rating,restaurant,group,rating,ident))
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state='suppressed',order_number=NULL
-                       WHERE state='pending' AND NOT visible""")
+                       WHERE state='pending' AND (NOT visible OR NOT (restaurant_key=ANY(%s::text[])))""",(sorted(allowed),))
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_feed SET display_day=%s,observed_at=%s WHERE singleton""",(day,at))
         if config()!=cfg:raise Reject
         return {"baseline":baseline,"visible":len(rows),"queued":queued}
@@ -128,14 +132,14 @@ def dispatch(header,now=None):
     clock_override=now
     now=now or datetime.now(timezone.utc)
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        uid,b,mapping,names=locked_context(cur,cfg)
+        uid,b,mapping,names,allowed=locked_context(cur,cfg)
         feed=_feed(cur);check_feed(feed,uid,cfg,expected_scope(mapping,cfg[4]));_check_fresh(feed,now)
         cur.execute("""SELECT * FROM wokker_vendor_reviews.order_observation_seen
             WHERE state='pending' AND visible ORDER BY first_seen,observation_hash LIMIT 1 FOR UPDATE""")
         row=cur.fetchone()
         if not row:return {"state":"empty"}
         ident=row["observation_hash"]
-        if (row["restaurant_key"] not in names or not v.eligible(b,row["rating"]) or
+        if (row["restaurant_key"] not in allowed or not v.eligible(b,row["rating"]) or
             row["display_day"]!=feed["display_day"] or row["first_seen"]<now-timedelta(hours=24)):
             cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state='suppressed',order_number=NULL WHERE observation_hash=%s""",(ident,))
             return {"state":"suppressed"}
@@ -144,14 +148,14 @@ def dispatch(header,now=None):
     # A stopped process leaves attempted permanently, never retried.
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         actual=clock_override or datetime.now(timezone.utc)
-        uid,b,mapping,names=locked_context(cur,cfg)
+        uid,b,mapping,names,allowed=locked_context(cur,cfg)
         current=_feed(cur);check_feed(current,uid,cfg,expected_scope(mapping,cfg[4]));_check_fresh(current,actual)
         cur.execute("SELECT * FROM wokker_vendor_reviews.order_observation_seen WHERE observation_hash=%s FOR UPDATE",(ident,))
         saved=cur.fetchone()
         if (config()!=cfg or os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")!="1" or current["observed_at"]!=feed["observed_at"]
             or not saved or saved["state"]!="attempted" or not saved["visible"] or saved["rating"]!=row["rating"]
             or saved["restaurant_key"]!=row["restaurant_key"] or saved["display_day"]!=row["display_day"]
-            or row["restaurant_key"] not in names or not v.eligible(b,row["rating"])):
+            or row["restaurant_key"] not in allowed or not v.eligible(b,row["rating"])):
             raise Reject
         try:
             client=v.api()

@@ -275,7 +275,8 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await expect(review.getByText('Одобрен',{exact:true})).toBeVisible();
   await expect(review.getByText('Ещё не отправлен поставщику')).toBeVisible();
   await page.setViewportSize({width:390,height:844});
-  const send=page.getByRole('button',{name:'Отправить поставщику',exact:true});
+  const send=page.getByRole('button',{name:'Отметить отправку',exact:true});
+  await expect(page.getByRole('button',{name:'Отправить поставщику',exact:true})).toHaveCount(0);
   await expect(send).toHaveAccessibleDescription(/Кнопка только отмечает отправку/);
   const markUrl='**/api/portal/orders/mark_sent';
   await page.route(markUrl,r=>r.abort(),{times:1});

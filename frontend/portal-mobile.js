@@ -897,7 +897,7 @@ function showTeamV7(resume=null,single=false) {
   prev.setAttribute("aria-label","Предыдущий день");
   next.setAttribute("aria-label","Следующий день");
   const datePicker=weekNode("label","","v7-picker");
-  datePicker.append(icon("schedule"),label,weekNode("span","⌄","v7-calendar-chevron"),calendar);
+  datePicker.append(icon("schedule"),label,calendar);
   dateRow.append(prev,datePicker,next);
   const point=weekNode("div","","v7-point");
   const pointButton=weekButton("Все рестораны",()=>open(null)); pointButton.disabled=single;point.append(pointButton);

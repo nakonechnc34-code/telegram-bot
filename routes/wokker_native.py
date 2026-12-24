@@ -478,7 +478,7 @@ async def _update_push(request):
     except (ValueError, UnicodeError, RecursionError):
         return _json({"error": "invalid_json"}, 400)
     payload = release_push.registration(body)
-    if payload is None or (not legacy_pilot and (len(payload) != 3 or payload[2] is not True)):
+    if payload is None or (not legacy_pilot and (len(payload) not in (3,4) or payload[2] is not True)):
         return _json({"error": "invalid_registration"}, 400)
     # _request_key above authenticates and validates the exact bearer structure.
     issued = int(request.headers["Authorization"].split(".")[1])
@@ -509,12 +509,16 @@ async def _work_push_status(request):
     if not allowed:
         return _json({"error": "forbidden"}, 403)
     notice_id = None
+    capability = None
     if request.method == "POST":
         if request.content_type != "application/json" or not 0 < (request.content_length or 0) <= 100:
             return _json({"error": "invalid_notice"}, 400)
         try:
             body = await request.json()
-            raw = body.get("notice") if isinstance(body, dict) and set(body) == {"notice"} else None
+            raw = body.get("notice") if isinstance(body, dict) and set(body) in ({"notice"},{"notice","capability"}) else None
+            capability = body.get("capability") if isinstance(body,dict) else None
+            if capability is not None and capability != "personal_schedule_point_v7":
+                return _json({"error":"invalid_notice"},400)
             if not isinstance(raw,str) or not re.fullmatch(r"[1-9][0-9]{0,18}",raw) or int(raw) > 9223372036854775807:
                 return _json({"error": "invalid_notice"}, 400)
             notice_id = int(raw)
@@ -522,7 +526,8 @@ async def _work_push_status(request):
             return _json({"error": "invalid_notice"}, 400)
     try:
         if staff_delivery:
-            notice = await _run(work_push.read_staff_delivery, key, account["user_id"], notice_id)
+            notice = await _run(work_push.read_staff_delivery, key, account["user_id"], notice_id,
+                                *((capability,) if capability else ()))
         elif manual_access:
             notice = await _run(manual_news_pilot.read_notice, manual_scope, key, account["user_id"], notice_id)
         else:

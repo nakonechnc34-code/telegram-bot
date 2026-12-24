@@ -12,7 +12,8 @@ from psycopg2.extras import RealDictCursor
 
 from config import SESSION_TTL_DAYS
 from db import _run, get_conn
-from utils.wokker_notification_contract import AUDIENCE, STAFF_TRANSACTION, staff_audience
+from utils.wokker_notification_contract import (AUDIENCE, STAFF_TRANSACTION, staff_audience,
+    V7_POINT_CAPABILITY, v7_point_transaction, v7_point_enabled)
 from utils.portal_staff_orders_policy import role_for
 from utils.portal_policy import ENTRY_ACTION, Scope, action_scope
 from routes.portal_session import (
@@ -122,7 +123,7 @@ def schedule_enrollment():
             and os.getenv("WOKKER_IOS_SCHEDULE_ENROLLMENT") == "1")
 
 
-def sync_save(session_key, endpoint=None, keys=None, schedule=False):
+def sync_save(session_key, endpoint=None, keys=None, schedule=False, point_v7=False):
     """Lock account then session in the same order as account security writes."""
     table = "wokker_work.schedule_subscriptions" if schedule else "wokker_ios_news.subscriptions"
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -202,6 +203,15 @@ def sync_save(session_key, endpoint=None, keys=None, schedule=False):
                 "consented_at = clock_timestamp()",
                 (session_key, endpoint, keys["p256dh"], keys["auth"]),
             )
+            if schedule:
+                cur.execute("""SELECT 1 FROM pg_attribute WHERE attrelid='wokker_work.schedule_subscriptions'::regclass
+                               AND attname='point_v7' AND NOT attisdropped""")
+                if cur.fetchone():
+                    cur.execute("UPDATE wokker_work.schedule_subscriptions SET point_v7=%s WHERE session_key=%s",
+                                (point_v7 is True and v7_point_enabled(os.environ),session_key))
+                elif point_v7:
+                    conn.rollback()
+                    return False
     return True
 
 
@@ -226,7 +236,13 @@ async def subscription(request):
         if len(raw) > _MAX_JSON:
             return _json({"error": "too_large"}, status=413)
     try:
-        endpoint, keys = _parse(json.loads(raw))
+        body = json.loads(raw)
+        point_v7 = False
+        if isinstance(body,dict) and 'capability' in body:
+            if request.path != SCHEDULE_PATH or body.pop('capability') != V7_POINT_CAPABILITY:
+                raise ValueError('invalid capability')
+            point_v7 = v7_point_enabled(os.environ)
+        endpoint, keys = _parse(body)
     except (ValueError, RecursionError):
         return _json({"error": "invalid_subscription"}, status=400)
     # Revocation must remain possible when new enrollment is paused.
@@ -234,7 +250,7 @@ async def subscription(request):
     if endpoint is not None and (public_key() is None or (schedule and not schedule_enrollment())):
         return _json({"error": "unavailable"}, status=404)
     try:
-        accepted = await _run(sync_save, session_key, endpoint, keys, schedule)
+        accepted = await _run(sync_save, session_key, endpoint, keys, schedule, *((True,) if point_v7 else ()))
     except (errors.UniqueViolation, PilotDeviceAlreadyBound):
         return _json({"error": "subscription_conflict"}, status=409)
     except DatabaseError:
@@ -244,7 +260,7 @@ async def subscription(request):
     return web.Response(status=204, headers={"Cache-Control": "no-store"})
 
 
-def _open_work(session_key, handle):
+def _open_work(session_key, handle, capability=None):
     from routes import mobile_week
     from utils.wokker_notification_news_runtime import _POSITION_LOCK
     from utils.wokker_notification_contract import Kind, event_enabled, cancellations_enabled
@@ -259,6 +275,21 @@ def _open_work(session_key, handle):
         cancellations = cancellations_enabled(os.environ)
         if cancellations:
             cur.execute("SET LOCAL wokker_work.allow_cancellation = 'on'")
+        if staff and capability == V7_POINT_CAPABILITY and v7_point_enabled(os.environ):
+            cur.execute(v7_point_transaction(os.environ))
+            cur.execute("""SELECT t.restaurant_key AS destination,t.work_date,t.revision,t.cancelled_from,
+                                  u.user_id,u.login,u.position,u.restaurant_key,u.is_super_admin,
+                                  u.office_employee,u.is_fired
+                           FROM wokker_work.v7_ios_open(%s::uuid,%s) t
+                           JOIN public.users u ON t.uid=u.user_id""", (handle,session_key))
+            point = cur.fetchone()
+            if point:
+                if not _matches_audience(point) or not _staff_account(point) or not schedule_enrollment() \
+                        or not event_enabled(Kind.SCHEDULE_PUBLISHED):
+                    return None
+                return mobile_week.read_v7_notice_projection(cur,point,session_key,point["work_date"],
+                    point["destination"],point["revision"],capability=capability,
+                    cancelled_from=point["cancelled_from"])
         cur.execute("""SELECT t.kind,t.work_date,t.revision,u.user_id,u.login,u.position,u.restaurant_key,
                               u.is_super_admin,u.office_employee,u.is_fired
                        FROM wokker_work.ios_open(%s::uuid,%s,%s) t
@@ -298,10 +329,12 @@ async def open_work(request):
         if request.content_type != "application/json" or not 1 <= (request.content_length or 0) <= 128:
             raise ValueError()
         body = await request.json()
-        if (not isinstance(body, dict) or set(body) != {"handle"} or not isinstance(body["handle"], str)
+        if (not isinstance(body, dict) or set(body) not in ({"handle"},{"handle","capability"}) or not isinstance(body["handle"], str)
                 or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", body["handle"])):
             raise ValueError()
-        result = await _run(_open_work, session_key, body["handle"])
+        if "capability" in body and body["capability"] != V7_POINT_CAPABILITY:
+            raise ValueError("invalid capability")
+        result = await _run(_open_work, session_key, body["handle"], *((body["capability"],) if "capability" in body else ()))
     except (ValueError, RecursionError):
         return _json({"error": "invalid_request"}, status=400)
     except DatabaseError:

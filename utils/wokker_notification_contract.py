@@ -22,6 +22,32 @@ def staff_audience(env):
             and env.get("WOKKER_WORK_PUSH_ENABLED") != "1")
 
 
+V7_POINT_CAPABILITY = "personal_schedule_point_v7"
+V7_POINT_TRANSACTION = "SET LOCAL wokker_work.v7_points = 'on'"
+
+
+def v7_point_enabled(env):
+    raw = env.get("WOKKER_NOTIFICATION_V7_ANDROID_VERSION", "")
+    return (staff_audience(env) and env.get("WOKKER_NOTIFICATION_V7_POINT_PROJECTION") == "1"
+            and env.get("WOKKER_SCHEDULE_CROSS_ASSIGNMENTS_ENABLED") == "1"
+            and isinstance(raw, str) and bool(re.fullmatch(r"[1-9][0-9]{0,9}",raw))
+            and 18 < int(raw) <= 2100000000)
+
+
+def v7_point_transaction(env):
+    if not v7_point_enabled(env):
+        raise ValueError("V7 point mode unavailable")
+    # Integer input is pinned and validated above; no user-controlled SQL.
+    return V7_POINT_TRANSACTION + "; SET LOCAL wokker_work.v7_version = '" + env["WOKKER_NOTIFICATION_V7_ANDROID_VERSION"] + "'"
+
+
+def v7_android_registration(env, version, capability):
+    raw = env.get("WOKKER_NOTIFICATION_V7_ANDROID_VERSION", "")
+    return (v7_point_enabled(env) and capability == V7_POINT_CAPABILITY
+            and isinstance(raw, str) and bool(re.fullmatch(r"[1-9][0-9]{0,9}", raw))
+            and type(version) is int and 18 < version <= 2100000000 and str(version) == raw)
+
+
 def valid_target(unified, pilot_uid, staff):
     if staff is True:
         return unified is True and pilot_uid is None
@@ -163,6 +189,8 @@ async def enqueue_async_if_enabled(conn, event):
         return None
     if staff_audience(os.environ) and event.kind in (Kind.SCHEDULE_PUBLISHED, Kind.NEWS_PUBLISHED):
         await conn.execute(STAFF_TRANSACTION)
+    if event.kind == Kind.SCHEDULE_PUBLISHED and v7_point_enabled(os.environ):
+        await conn.execute(v7_point_transaction(os.environ))
     if event.kind == Kind.SCHEDULE_PUBLISHED and cancellations_enabled(os.environ):
         await conn.execute("SET LOCAL wokker_work.capture_cancellation = 'on'")
     return await conn.fetchval(
@@ -177,6 +205,8 @@ def enqueue(cur, event: Event):
     """Call in the already-open transaction that commits the domain event."""
     if staff_audience(os.environ) and event.kind in (Kind.SCHEDULE_PUBLISHED, Kind.NEWS_PUBLISHED):
         cur.execute(STAFF_TRANSACTION)
+    if event.kind == Kind.SCHEDULE_PUBLISHED and v7_point_enabled(os.environ):
+        cur.execute(v7_point_transaction(os.environ))
     if event.kind == Kind.SCHEDULE_PUBLISHED and cancellations_enabled(os.environ):
         cur.execute("SET LOCAL wokker_work.capture_cancellation = 'on'")
     cur.execute(

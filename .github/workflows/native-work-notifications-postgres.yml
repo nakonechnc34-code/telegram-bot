@@ -101,7 +101,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -129,7 +129,7 @@ jobs:
         env:
           NATIVE_CI_NOTIFICATION_V16_SOURCE: ${{ github.workspace }}/notification-reference/android-native
         run: |
-          for code in 16 18; do
+          for code in 16 18 1900001000; do
             NATIVE_CI_NOTIFICATION_VERSION="$code" bash android-native/emulator-smoke.sh
           done
 

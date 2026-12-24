@@ -9,7 +9,7 @@ from aiohttp import web
 from utils.schedule_access import publication_start
 from utils.wokker_notification_batch import drain_staff
 from utils.wokker_notification_contract import (
-    AUDIENCE, IOS_PILOT, STAFF_TRANSACTION, cancellations_enabled, staff_audience,
+    AUDIENCE, IOS_PILOT, STAFF_TRANSACTION, v7_point_transaction, v7_point_enabled, cancellations_enabled, staff_audience,
 )
 from utils.wokker_notification_db_preflight import _verified_tls
 from utils.wokker_notification_schedule_startup import _target
@@ -53,6 +53,8 @@ async def run_ios_cycle(pool, topic, env, *, transport_factory=None):
     async with pool.acquire(timeout=3) as conn, conn.transaction(isolation="read_committed"):
         if staff:
             await conn.execute(STAFF_TRANSACTION, timeout=3)
+            if topic == 'schedule' and v7_point_enabled(env):
+                await conn.execute(v7_point_transaction(env), timeout=3)
         if (topic == "schedule" and cancellations_enabled(env)
                 and env.get("WOKKER_IOS_SCHEDULE_CANCELLATION_SENDER") == "1"):
             await conn.execute("SET LOCAL wokker_work.allow_cancellation = 'on'", timeout=3)

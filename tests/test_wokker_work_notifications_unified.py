@@ -1212,3 +1212,153 @@ def test_staff_fanout_across_worker_restarts(db,monkeypatch):
         sent.extend(android)
     assert sorted(sent)==expected and staff_run(db)==([],[])
     assert db.query("SELECT count(*) FROM wokker_work.targets WHERE state='accepted'")==[(len(expected),)]
+
+
+def test_v7_point_projection_staged_and_fail_closed(db, monkeypatch):
+    from psycopg2.extras import RealDictCursor
+    from routes import mobile_week
+    cap = mobile_week.V7_NOTICE_CAPABILITY
+    monkeypatch.setenv("WOKKER_SCHEDULE_CROSS_ASSIGNMENTS_ENABLED", "1")
+    monkeypatch.delenv("WOKKER_NOTIFICATION_V7_POINT_PROJECTION", raising=False)
+
+    def publication(point, revision, items):
+        with db.connect() as conn, conn.cursor() as cur:
+            data = json.dumps(items)
+            cur.execute("""INSERT INTO schedule_days VALUES (%s,%s,%s,%s::jsonb)
+                ON CONFLICT(restaurant_key,work_date) DO UPDATE SET revision=EXCLUDED.revision,shifts=EXCLUDED.shifts;
+                INSERT INTO schedule_day_publications VALUES (%s,%s,%s,%s::jsonb)""",
+                        (point, db.day, revision, data)*2)
+
+    def project(revision, *, capability=cap, point="b", session="android-1",
+                uid=1, cancelled_from=None):
+        with db.connect() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT * FROM users WHERE user_id=%s", (uid,))
+            account = cur.fetchone()
+            return mobile_week.read_v7_notice_projection(cur, account, session, db.day,
+                    point, revision, capability=capability, cancelled_from=cancelled_from)
+
+    visit = dict(employee_id=1, role_id=2, start=750, end=840, assignment_home="a")
+    other = dict(employee_id=3, role_id=1, start=600, end=690)
+    home = dict(employee_id=1, role_id=1, start=540, end=630)
+    publication("a", 1, [home])
+    publication("b", 1, [visit, other])
+    assert project(1) is None  # disabled by default, no public API
+    monkeypatch.setenv("WOKKER_NOTIFICATION_V7_POINT_PROJECTION", "1")
+    result = project(1)
+    assert result["point_shifts"] == [{"restaurant":"Point B","position":"Горячий цех","start":750,"end":840}]
+    assert result["restaurant"] == "Point B" and result["cancelled_at_point"] is False
+    assert project(1, capability=None) is None and project(1, capability="legacy") is None
+    assert project(1, session="android-3") is None
+    assert project(1, uid=2, session="android-2") is None
+    assert project(1, point="unknown") is None
+    # Gate applies even to a valid explicit assignment.
+    monkeypatch.setenv("WOKKER_SCHEDULE_CROSS_ASSIGNMENTS_ENABLED", "0")
+    assert project(1) is None
+    monkeypatch.setenv("WOKKER_SCHEDULE_CROSS_ASSIGNMENTS_ENABLED", "1")
+    db.query("UPDATE restaurants SET force_status='closed' WHERE key='b'")
+    assert project(1) is None
+    db.query("UPDATE restaurants SET force_status='open' WHERE key='b'")
+    db.query("UPDATE positions SET is_archived=true WHERE id=2")
+    assert project(1) is None
+    db.query("UPDATE positions SET is_archived=false WHERE id=2")
+    db.query("UPDATE users SET restaurant_key='b' WHERE user_id=1")
+    assert project(1) is None
+    db.query("UPDATE users SET restaurant_key='a' WHERE user_id=1")
+    publication("b", 2, [other])
+    assert project(1) is None
+    cancel = project(2, cancelled_from=1)
+    assert cancel["cancelled_at_point"] is True and cancel["restaurant"] == "Point B"
+    assert cancel["point_shifts"] == result["point_shifts"]  # cancelled ranges, not whole day
+    assert project(1, point="a")["point_shifts"][0]["restaurant"] == "Point A"
+    assert project(2, cancelled_from=1) == cancel
+    assert not db.query("SELECT 1 FROM wokker_work.targets")  # no enqueue/delivery side effects
+    publication("b", 3, [visit, other])
+    publication("b", 4, [other])
+    assert project(2, cancelled_from=1) is None  # restoration invalidates the first cancellation
+    assert project(4, cancelled_from=1) is None  # not immediate predecessor
+    assert project(4, cancelled_from=3)["cancelled_at_point"] is True
+    publication("b", 5, [{**visit, "assignment_home":"b"}, other])
+    assert project(5) is None
+    publication("b", 6, [{k:v for k,v in visit.items() if k != "assignment_home"}, other])
+    assert project(6) is None
+    db.query("DELETE FROM web_sessions WHERE token='android-1'")
+    assert project(4,cancelled_from=3) is None
+
+
+def test_v7_point_capture_delivery_open_and_legacy_isolation(db,monkeypatch):
+    from routes.mobile_week import V7_NOTICE_CAPABILITY
+    from utils.wokker_notification_contract import v7_android_registration
+    staff_env(db,monkeypatch)
+    db.env.update(WOKKER_NOTIFICATION_V7_POINT_PROJECTION="1",
+                  WOKKER_SCHEDULE_CROSS_ASSIGNMENTS_ENABLED="1",
+                  WOKKER_NOTIFICATION_V7_ANDROID_VERSION="19")
+    for key,value in db.env.items():
+        monkeypatch.setenv(key,value)
+    assert not v7_android_registration(db.env,16,V7_NOTICE_CAPABILITY)
+    assert not v7_android_registration(db.env,18,V7_NOTICE_CAPABILITY)
+    assert v7_android_registration(db.env,19,V7_NOTICE_CAPABILITY)
+    assert not v7_android_registration(db.env,20,V7_NOTICE_CAPABILITY)
+    db.query("""UPDATE wokker_native_push_devices SET installed=19,point_v7=true WHERE session_key='android-1';
+                UPDATE wokker_native_push_devices SET installed=18 WHERE session_key='android-2';""")
+    keys={"p256dh":db.public,"auth":base64.urlsafe_b64encode(b"a"*16).decode().rstrip("=")}
+    assert ios.sync_save("apple","https://web.push.apple.com/synthetic-apple",keys,True,True)
+    assert staff_apple(db,"not-pilot")
+    home=dict(employee_id=1,role_id=1,start=540,end=630)
+    visit=dict(employee_id=1,role_id=2,start=750,end=840,assignment_home="a")
+    legacy_visit=dict(employee_id=2,role_id=2,start=850,end=940,assignment_home="a")
+    def publish(point,revision,items):
+        with db.connect() as conn, conn.cursor() as cur:
+            data=json.dumps(items)
+            cur.execute("""INSERT INTO schedule_days VALUES (%s,%s,%s,%s::jsonb)
+                ON CONFLICT(restaurant_key,work_date) DO UPDATE SET revision=EXCLUDED.revision,shifts=EXCLUDED.shifts;
+                INSERT INTO schedule_day_publications VALUES (%s,%s,%s,%s::jsonb)""",
+                        (point,db.day,revision,data)*2)
+            return enqueue_if_enabled(cur,Event(Kind.SCHEDULE_PUBLISHED,
+                         f"pub:{restaurant_ref(point)}:{db.day}:{revision}",point))
+    publish("a",1,[home])
+    publish("b",1,[visit,legacy_visit])
+    activate_staff(db)
+    # Environment alone does not permit a V7 point target.
+    publish("b",2,[{**visit,"end":850},legacy_visit])
+    assert staff_run(db)==([],[])
+    db.query("UPDATE wokker_work.installation SET v7_points=true,v7_android_version=19")
+    event=publish("b",3,[visit,legacy_visit])
+    assert db.query("SELECT channel,uid,point_v7 FROM wokker_work.targets WHERE event_id=%s ORDER BY channel",(event,))==[
+        ("android",1,True),("ios",1,True)]
+    assert staff_run(db)==([1],["apple"])
+    assert staff_run(db)==([],[])
+    handle=db.query("SELECT handle::text FROM wokker_work.targets WHERE event_id=%s AND channel='ios'",(event,))[0][0]
+    assert not native.read_staff_delivery("android-1",1,event)
+    assert not ios._open_work("apple",handle)
+    assert not native.read_staff_delivery("android-2",2,event,V7_NOTICE_CAPABILITY)
+    assert not ios._open_work("not-pilot",handle,V7_NOTICE_CAPABILITY)
+    result=native.read_staff_delivery("android-1",1,event,V7_NOTICE_CAPABILITY)
+    assert result["point_shifts"]==[{"restaurant":"Point B","position":"Горячий цех","start":750,"end":840}]
+    assert ios._open_work("apple",handle,V7_NOTICE_CAPABILITY)["restaurant"]=="Point B"
+    monkeypatch.setenv("WOKKER_NOTIFICATION_V7_ANDROID_VERSION","20")
+    assert not native.read_staff_delivery("android-1",1,event,V7_NOTICE_CAPABILITY)
+    assert not ios._open_work("apple",handle,V7_NOTICE_CAPABILITY)
+    monkeypatch.setenv("WOKKER_NOTIFICATION_V7_ANDROID_VERSION","19")
+    cancelled=publish("b",4,[legacy_visit])
+    assert staff_run(db)==([1],["apple"])
+    assert staff_run(db)==([],[])
+    point_result=native.read_staff_delivery("android-1",1,cancelled,V7_NOTICE_CAPABILITY)
+    assert point_result["cancelled_at_point"] is True and point_result["restaurant"]=="Point B"
+    assert db.query("SELECT shifts FROM schedule_day_publications WHERE restaurant_key='a' AND revision=1")[0][0]==[home]
+    publish("b",5,[visit,legacy_visit])
+    assert not native.read_staff_delivery("android-1",1,cancelled,V7_NOTICE_CAPABILITY)
+    db.query("UPDATE wokker_native_push_devices SET installed=18 WHERE session_key='android-1'")
+    assert not native.read_staff_delivery("android-1",1,event,V7_NOTICE_CAPABILITY)
+    assert ios.sync_save("apple",None,None,True)
+    assert not ios._open_work("apple",handle,V7_NOTICE_CAPABILITY)
+
+
+def test_v7_native_registration_contract_default_off(monkeypatch):
+    from routes.wokker_native_push import registration
+    token="synthetic-fcm-token-1234567890"
+    cap="personal_schedule_point_v7"
+    monkeypatch.delenv("WOKKER_NOTIFICATION_V7_POINT_PROJECTION",raising=False)
+    assert registration({"token":token,"versionCode":18,"workConsent":True})==(token,18,True)
+    assert registration({"token":token,"versionCode":19,"workConsent":True,"pointCapability":cap})==(token,19,True,False)
+    assert registration({"token":token,"versionCode":19,"workConsent":False,"pointCapability":cap}) is None
+    assert registration({"token":token,"versionCode":19,"workConsent":True,"pointCapability":"invalid"}) is None

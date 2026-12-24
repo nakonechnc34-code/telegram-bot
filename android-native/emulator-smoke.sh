@@ -56,6 +56,7 @@ if [[ -n "$notice_version" ]]; then
   case "$notice_version" in
     16) client_dir="${NATIVE_CI_NOTIFICATION_V16_SOURCE:?}"; notice_name=1.0.5 ;;
     18) notice_name=1.0.7 ;;
+    1900001000) notice_name=99.0.0-ci ;;
     *) exit 1 ;;
   esac
 fi

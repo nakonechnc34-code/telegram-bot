@@ -267,6 +267,9 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
                     connected["ios_news_push"] = {"public_key": key}
                     if schedule_enrollment() and mobile_week.candidate(user):
                         connected["ios_news_push"]["schedule"] = True
+                        from utils.wokker_notification_contract import V7_POINT_CAPABILITY, v7_point_enabled
+                        if v7_point_enabled(os.environ):
+                            connected["ios_news_push"]["point_capability"] = V7_POINT_CAPABILITY
             if primary and session_key and "staff" in connected and schedule_roster.candidate(user):
                 connected["team_schedule"] = schedule_roster.API_PATH
                 connected["team_schedule_today"] = True

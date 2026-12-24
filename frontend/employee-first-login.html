@@ -16,16 +16,16 @@
     a{color:#a7241c}h1{line-height:1.15}p{margin:.75rem 0}
     @media(max-width:480px){main{margin:2rem .75rem;padding:1.25rem}}
   </style>
-  <script src="/employee-first-login.js" defer></script>
+  <script src="/employee-first-login.js?v=password-campaign-1" defer></script>
 </head>
 <body>
 <main>
   <p>Wokker · Корпоративная система</p>
   <h1>Создайте свой пароль</h1>
-  <p>Введите логин и временный пароль, которые вам выдали. Логин не изменится.</p>
+  <p>Введите логин и действующий или выданный временный пароль. Логин не изменится.</p>
   <form id="first-login" method="post" action="/api/portal/first-login">
     <label>Логин<input id="login" required maxlength="5" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
-    <label>Временный пароль<input id="temporary" required maxlength="24" type="password" autocomplete="off"></label>
+    <label>Действующий или временный пароль<input id="temporary" required maxlength="1024" type="password" autocomplete="current-password"></label>
     <label>Новый пароль, от 12 символов<input id="permanent" required minlength="12" maxlength="128" type="password" autocomplete="new-password"></label>
     <label>Повторите новый пароль<input id="confirm" required minlength="12" maxlength="128" type="password" autocomplete="new-password"></label>
     <button id="submit" type="submit">Сохранить пароль</button>

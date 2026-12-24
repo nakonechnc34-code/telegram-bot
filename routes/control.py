@@ -14,6 +14,7 @@ import re
 import unicodedata
 import db
 from middleware.rate_limit import get_client_ip
+from utils import employee_first_login as first
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from routes.auth import _sync_get_user_by_login
 from utils.auth_helpers import _is_tu, _sync_get_tu_rests, _is_hr_or_super, operations_admin
@@ -231,7 +232,8 @@ async def issue_portal_guest_session(request, user):
             current = await conn.fetchrow("SELECT * FROM users WHERE user_id=$1 FOR UPDATE", user["user_id"])
             if (not current or not is_mystery_guest(current) or not control_allowed(dict(current))
                     or current["password_hash"] != user.get("password_hash")
-                    or current["login"] != user.get("login")):
+                    or current["login"] != user.get("login")
+                    or await first.campaign_pending_async_locked(conn, user["user_id"])):
                 return None
             await conn.execute(
                 "INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'mobile')",
@@ -316,8 +318,13 @@ async def login(request):
     if not _check_rate_limit(ip):
         return web.json_response({"error": "Слишком много попыток"}, status=429, headers=NO_STORE)
     user = await db._run(_sync_get_user_by_login, data["login"])
+    if (first.enabled() and user and user.get("password_hash") == first.PENDING_PASSWORD
+            and await db._run(first.matches, user, data["password"])):
+        return web.json_response({"error":"first_login_required"},status=409,headers=NO_STORE)
     if not user or not verify_password(data["password"], user.get("password_hash") or "") or not control_allowed(user):
         return web.json_response({"error": "Неверные данные или доступ не назначен"}, status=401, headers=NO_STORE)
+    if first.campaign_enabled() and await db._run(first.campaign_required, user):
+        return web.json_response({"error":"first_login_required"},status=409,headers=NO_STORE)
     token = secrets.token_urlsafe(48)
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction():
@@ -325,6 +332,8 @@ async def login(request):
             current = await conn.fetchrow("SELECT * FROM users WHERE user_id=$1 FOR UPDATE", user["user_id"])
             if not current or not control_allowed(dict(current)) or current["password_hash"] != user.get("password_hash") or current["login"] != user.get("login"):
                 return web.json_response({"error": "Данные учётной записи изменились. Войдите повторно."}, status=401, headers=NO_STORE)
+            if await first.campaign_pending_async_locked(conn, user["user_id"]):
+                return web.json_response({"error":"first_login_required"},status=409,headers=NO_STORE)
             kind = "mobile" if is_mystery_guest(dict(current)) or (is_auditor(dict(current)) and not _is_hr_or_super(dict(current)) and not task_manager(dict(current))) or getattr(request, "path", "") == "/api/control/mobile/login" else "desktop"
             await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,$3)",
                                hashlib.sha256(token.encode()).hexdigest(), user["user_id"], kind)

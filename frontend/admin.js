@@ -333,7 +333,8 @@ async function doLogin() {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ login, password }),
         });
-        if (res.status === 401) { errEl.textContent = 'Неверный логин или пароль'; return; }
+        if (res.status === 409 && (await res.json()).error === 'first_login_required') { location.assign('https://wokkeruser.ru/first-login'); return; }
+    if (res.status === 401) { errEl.textContent = 'Неверный логин или пароль'; return; }
         if (res.status === 403) { errEl.textContent = 'Аккаунт уволен или нет прав администратора'; return; }
         if (!res.ok) { errEl.textContent = 'Ошибка сервера'; return; }
         const data = await res.json();

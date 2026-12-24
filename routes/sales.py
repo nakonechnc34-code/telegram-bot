@@ -27,6 +27,7 @@ from asyncpg.exceptions import UndefinedTableError, LockNotAvailableError, Deadl
 
 import db
 from middleware.rate_limit import get_client_ip
+from utils import employee_first_login as first
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from routes import sales_daily_report, sales_rating_board, sales_rating_goals, sales_rating_products
 from routes import sales_telegram_demo, sales_telegram_schedule
@@ -189,20 +190,38 @@ async def sales_login(request: web.Request) -> web.Response:
     if not _check_rate_limit(ip):
         return web.json_response({"error": "Слишком много попыток. Повторите позже"}, status=429)
     user = await db._run(_sync_get_user_by_login, data["login"])
+    if (first.enabled() and user and user.get("password_hash") == first.PENDING_PASSWORD
+            and await db._run(first.matches, user, data["password"])):
+        return web.json_response({"error":"first_login_required"},status=409,headers={"Cache-Control":"no-store"})
     if not user or not verify_password(data["password"], user.get("password_hash") or ""):
         return web.json_response({"error": "Неверный логин или пароль"}, status=401)
     if not _sales_allowed(user):
         return web.json_response({"error": "Доступ к Sales не назначен в админ-панели"}, status=403)
+    if first.campaign_enabled() and await db._run(first.campaign_required, user):
+        return web.json_response({"error":"first_login_required"},status=409,headers={"Cache-Control":"no-store"})
     _reset_rate_limit(ip)
     token = secrets.token_urlsafe(48)
     pool = db.get_pool(request.app)
-    async with pool.acquire() as conn:
-        issued = await conn.fetchval(
+    async def issue_sales_session(conn):
+        return await conn.fetchval(
             """INSERT INTO sales_sessions(token_hash, user_id)
                SELECT $1,u.user_id FROM users u
                WHERE u.user_id=$2 AND u.password_hash=$3 AND NOT u.is_fired
                FOR UPDATE OF u RETURNING user_id""",
             hashlib.sha256(token.encode("utf-8")).hexdigest(), user["user_id"], user["password_hash"])
+    async with pool.acquire() as conn:
+        if first.campaign_enabled():
+            async with conn.transaction():
+                locked = await conn.fetchval(
+                    "SELECT user_id FROM users WHERE user_id=$1 AND password_hash=$2 AND NOT is_fired FOR UPDATE",
+                    user["user_id"], user["password_hash"])
+                if locked is None:
+                    return web.json_response({"error":"Неверный логин или пароль"},status=401,headers={"Cache-Control":"no-store"})
+                if await first.campaign_pending_async_locked(conn, user["user_id"]):
+                    return web.json_response({"error":"first_login_required"},status=409,headers={"Cache-Control":"no-store"})
+                issued = await issue_sales_session(conn)
+        else:
+            issued = await issue_sales_session(conn)
     if issued is None:
         return web.json_response({"error": "Неверный логин или пароль"}, status=401)
     return web.json_response({"success": True, "token": token, "full_name": user.get("full_name") or ""}, headers={"Cache-Control": "no-store"})

@@ -193,7 +193,7 @@ def delivery_guard(cur,claim,verify_owner,verify_admin_private,enabled=False):
     _lock(cur)
     if verify_owner(cur,claim.owner_id) is not True:return False
     b=_binding(cur,claim.owner_id,claim.revision)
-    if (not _target(b) or b["chat_id"]!=claim.chat_id or b["topic_id"]!=claim.topic_id
+    if (not _target(b) or str(b["health_epoch"])!=claim.health_epoch or b["chat_id"]!=claim.chat_id or b["topic_id"]!=claim.topic_id
         or verify_admin_private(claim.chat_id,claim.topic_id) is not True
         or not _credential(cur,claim.owner_id,claim.source,claim.revision,claim.generation,claim.credential_id)):return False
     cur.execute("""SELECT 1 FROM wokker_yandex_health.attempt a JOIN wokker_yandex_health.status s ON s.source=a.source
@@ -201,5 +201,5 @@ def delivery_guard(cur,claim,verify_owner,verify_admin_private,enabled=False):
         AND a.owner_id=%s AND a.revision=%s AND a.generation=%s AND a.credential_id=%s AND a.health_epoch=%s
         AND s.state=a.state AND s.owner_id=a.owner_id AND s.revision=a.revision AND s.generation=a.generation
         AND a.attempted_at>clock_timestamp()-interval '2 minutes' FOR UPDATE OF a""",
-        (claim.attempt_id,claim.source,claim.state,claim.owner_id,claim.revision,claim.generation,claim.credential_id))
+        (claim.attempt_id,claim.source,claim.state,claim.owner_id,claim.revision,claim.generation,claim.credential_id,claim.health_epoch))
     return cur.fetchone() is not None

@@ -208,16 +208,30 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch):
             assert {p["key"] for p in scope["points"]}=={"point0","point2"}
             assert obs.ingest(header,*full(first,0))=={"baseline":True,"visible":1,"queued":0}
             assert obs.ingest(header,*full(second,30))=={"baseline":False,"visible":3,"queued":1}
-            assert obs.dispatch(header,t+timedelta(seconds=31))=={"state":"sent"}
-            assert obs.dispatch(header,t+timedelta(seconds=32))=={"state":"empty"}
+            pending=obs.next_pending(header,t+timedelta(seconds=31))
+            assert pending["state"]=="ready" and pending["restaurant_key"]=="point0"
+            send_body={k:v for k,v in pending.items() if k!="state"}|{"comment":"Том ям холодный <проверить>"}
+            with pytest.raises(obs.Reject):obs.dispatch(header,dict(send_body,restaurant_key="point1"),t+timedelta(seconds=31))
+            assert obs.dispatch(header,send_body,t+timedelta(seconds=31))=={"state":"sent"}
+            assert obs.next_pending(header,t+timedelta(seconds=32))=={"state":"empty"}
+            with pytest.raises(obs.Reject):obs.dispatch(header,send_body,t+timedelta(seconds=32))
             assert sender.call_count==1 and "point0" in sender.call_args.args[3]
             assert "point1" not in sender.call_args.args[3]
+            assert "Том ям холодный &lt;проверить&gt;" in sender.call_args.args[3]
             third=second+[raw_observation(4,"point0")]
             assert obs.ingest(header,*full(third,60))["queued"]==1
+            pending2=obs.next_pending(header,t+timedelta(seconds=60))
+            body2={k:v for k,v in pending2.items() if k!="state"}|{"comment":None}
             with conn,conn.cursor() as cur:
                 cur.execute("UPDATE public.restaurants SET territory_manager_id=12 WHERE key='point0'")
-            assert obs.dispatch(header,t+timedelta(seconds=61))=={"state":"suppressed"}
+            assert obs.dispatch(header,body2,t+timedelta(seconds=61))=={"state":"suppressed"}
             assert sender.call_count==1
+            fourth=third+[raw_observation(5,"point2",5)]
+            assert obs.ingest(header,*full(fourth,90))["queued"]==1
+            pending3=obs.next_pending(header,t+timedelta(seconds=91))
+            body3={k:v for k,v in pending3.items() if k!="state"}|{"comment":None}
+            assert obs.dispatch(header,body3,t+timedelta(seconds=91))=={"state":"sent"}
+            assert sender.call_count==2 and "Комментарий гостя" not in sender.call_args.args[3]
             # Conflicting scope on a single destination must not broaden sends.
             with conn,conn.cursor() as cur:
                 cur.execute("""INSERT INTO wokker_yandex_ratings.binding(schedule_id,revision,owner_id,territory_id,
@@ -225,8 +239,8 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch):
                     VALUES(%s,%s,11,12,-1001234567890,8,'synthetic','16:00',ARRAY[0],'{}','untested')""",
                     (str(uuid4()),str(uuid4())))
             assert not v.action(session,own,"read",{})["observation_delivery_territory"]["ready"]
-            with pytest.raises(obs.Reject):obs.dispatch(header,t+timedelta(seconds=62))
-            assert sender.call_count==1
+            with pytest.raises(obs.Reject):obs.next_pending(header,t+timedelta(seconds=92))
+            assert sender.call_count==2
         with conn,conn.cursor() as cur:
             cur.execute("DELETE FROM wokker_yandex_ratings.binding")
             cur.execute("UPDATE public.restaurants SET territory_manager_id=NULL")

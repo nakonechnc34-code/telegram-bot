@@ -1,7 +1,7 @@
 import json
 import unittest
 from unittest.mock import patch
-from utils.vendor_observation_client import ObservationTransport,TransportError,NoRedirect,BASE
+from utils.vendor_observation_client import ObservationTransport,TransportError,NoRedirect,BASE,dispatch_body
 
 class Response:
     status=200
@@ -34,6 +34,15 @@ class ClientTests(unittest.TestCase):
         with patch("utils.vendor_observation_client.build_opener",return_value=Invalid()):
             with self.assertRaises(TransportError):ObservationTransport("A"*43).post("dispatch",{})
         with self.assertRaises(TransportError):NoRedirect().redirect_request()
+    def test_pending_comment_is_bound_to_exact_snapshot(self):
+        candidate={"state":"ready","observation_id":"a"*64,"restaurant_key":"a",
+            "order_number":"261224-0000001","rating":2,"observed_at":"2026-12-24T11:00:00+00:00"}
+        observation={"complete":True,"observed_at":"2026-12-24T11:00:00Z","through_date":"2026-12-24","rows":[
+            {"restaurant_key":"a","visible_order_number":"261224-0000001","rating":2,"display_group_day":"2026-12-24"}]}
+        self.assertEqual(dispatch_body(candidate,observation,"Суп холодный")["comment"],"Суп холодный")
+        self.assertIsNone(dispatch_body(candidate,observation,None)["comment"])
+        with self.assertRaises(TransportError):dispatch_body(dict(candidate,rating=5),observation,"wrong")
+        with self.assertRaises(TransportError):dispatch_body(dict(candidate,observed_at="2026-12-24T10:00:00Z"),observation,"wrong")
     def test_requires_specific_token(self):
         with self.assertRaises(TransportError):ObservationTransport("not a token")
 if __name__=="__main__":unittest.main()

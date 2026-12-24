@@ -4,12 +4,12 @@
   const url="/api/admin/vendor-reviews/";
   async function post(name,data) {
     const response=await fetch(url+name,{method:"POST",credentials:"same-origin",cache:"no-store",
-      headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+      headers:{"Content-Type":"application/json","X-Wokker-Portal":"admin"},body:JSON.stringify(data)});
     if(!response.ok)throw Error("HTTP "+response.status);
     return response.json();
   }
   if(link&&!page) {
-    post("read",{}).then(()=>{link.style.display="";}).catch(()=>{});
+    post("scope",{}).then(value=>{if(value?.allowed===true&&Object.keys(value).length===1){link.classList.add("nav-item");link.style.display="";}}).catch(()=>{});
     return;
   }
   if(!page)return;

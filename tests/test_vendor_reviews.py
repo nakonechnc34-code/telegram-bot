@@ -78,6 +78,9 @@ def test_owner_binding_complete_baseline_and_no_replay(monkeypatch):
             return act("save",dict({"revision":revision,"topic_link":link,"complaint_enabled":True,
                 "neutral_enabled":True,"praise_enabled":True,"interval_minutes":15},**extra))
         with pytest.raises(PermissionError): v.action("other_session",OWNER,"read",{})
+        with pytest.raises(PermissionError): v.action("other_session",OWNER,"scope",{})
+        assert act("scope",{})=={"allowed":True}
+        with pytest.raises(ValueError): act("scope",{"extra":True})
         with pytest.raises(v.Conflict): save("https://t.me/c/1234567890/3/100")
         initial=save()["binding"]
         rev={"revision":initial["revision"]}

@@ -78,3 +78,30 @@ single-process routing path or add shared sequencing before a distributed rollou
 The server filters unlinked or ineligible employees *before* requesting iiko and
 again before showing results. An unavailable or stale response never indicates
 nonattendance. A validated empty result is explicitly limited to matched employees.
+
+
+## Read-only review of the configured map and saved attendance
+
+Only the already authorized **actual superadmin** can use the optional mobile
+schedule panel «Диагностика iiko → Проверить сохранённые явки». The explicit
+`cache_coverage` request is limited and read-only; it does not refresh, replay
+or contact iiko, change the selected map, or renew it. The displayed inclusive
+Moscow-date window is taken from the server configuration after validating the
+entire map structure (not the operator's previous exported file). A valid
+structural window may already be expired. Its presence does not attest
+credentials, iiko permissions, correct current assignments, or attendance.
+With the network feature disabled or an invalid/unconfigured map it is not
+reported. If cache coverage is unavailable but the configured window can be
+validated, only that window is shown; the counts remain unmeasured.
+
+For each gated point/date the diagnostics distinguish current/stale/no
+snapshot, mapped/eligible and active home cards outside the base map, source
+counts, projection count and known exact-generation projection remainder.
+A missing point, invalid map, conflicting formats, outside-window or invalid
+credential configuration has a finite reason (no values, person or source
+identifiers exposed). An unknown reason is never treated as absence.
+
+The cache report is not a new personnel reconciliation or direct source
+verification. Use a fresh authorized narrow export and the existing
+`scripts/wokker_iiko_map.py --report-only` for exact unmatched-card reasons,
+and do not extend the map period just to clear the expiry warning.

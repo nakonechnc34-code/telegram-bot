@@ -40,7 +40,7 @@ def test_real_roles_guards_witness_and_drift():
             INSERT INTO public.web_sessions VALUES ('owner-session',11,NOW()),('stale',11,NOW()-interval '31 days'),('guest',22,NOW());
             INSERT INTO public.restaurants VALUES ('a','Point A','open',21),('closed','Closed','closed',21),('office','Office','open',21);
             INSERT INTO public.sales_telegram_schedules VALUES(-100,8);""")
-            for filename in ("wokker-vendor-reviews.sql","wokker-review-daily-digest.sql","wokker-yandex-ratings.sql","wokker-yandex-collector.sql","wokker-yandex-alert-worker.sql","wokker-yandex-dedicated.sql"):
+            for filename in ("wokker-vendor-reviews.sql","wokker-review-daily-digest.sql","wokker-yandex-ratings.sql","wokker-yandex-collector.sql","wokker-yandex-alert-worker.sql","wokker-yandex-source-health.sql","wokker-vendor-all-service-digest.sql","wokker-yandex-dedicated.sql"):
                 cur.execute((ROOT/"docs/sql"/filename).read_text())
         env={"WOKKER_YANDEX_SCOPED_DB_ENABLED":"1",scope.ROLE_KEY:ROLES[0],scope.MODE_KEY:"direct",scope.CA_KEY:"/synthetic-ca",scope.URL_KEY:f"postgresql://{ROLES[0]}:{password}@db.aaaaaaaaaaaaaaaaaaaa.supabase.co:5432/yandex_scope_test?sslmode=verify-full"}
         @contextmanager
@@ -65,7 +65,19 @@ def test_real_roles_guards_witness_and_drift():
         with connection() as conn, conn.cursor() as cur:
             cur.execute("SELECT source FROM wokker_vendor_reviews.source_proof_gate")
             assert cur.fetchall()==[("vendor",)]
-        for statement in ("SELECT password_hash FROM public.users","UPDATE public.users SET is_fired=true","SELECT token FROM public.web_sessions","SELECT * FROM wokker_yandex_collector.audit"):
+            cur.execute("INSERT INTO wokker_yandex_health.settings(revision,epoch,enabled) VALUES('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002',false)")
+            cur.execute("INSERT INTO wokker_yandex_health.status(source,state,owner_id,revision,generation,changed_at) VALUES('vendor','stopped',11,'00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002',NOW())")
+            cur.execute("""INSERT INTO wokker_yandex_health.attempt(attempt_id,source,state,owner_id,revision,generation,credential_id,health_epoch,outcome) VALUES('00000000-0000-4000-8000-000000000003','vendor','source_unverified',11,'00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000004','00000000-0000-4000-8000-000000000002','suppressed')""")
+            cur.execute("UPDATE wokker_yandex_health.attempt SET outcome='unconfirmed' WHERE source='vendor'")
+            cur.execute("INSERT INTO wokker_vendor_reviews.daily_snapshot_all(report_date,start_date,end_date,observed_at) VALUES((NOW() AT TIME ZONE 'Europe/Moscow')::date,(NOW() AT TIME ZONE 'Europe/Moscow')::date-1,(NOW() AT TIME ZONE 'Europe/Moscow')::date-1,NOW())")
+            cur.execute("INSERT INTO wokker_vendor_reviews.daily_counts_all(report_date,start_date,end_date,restaurant_key,source_date,low_count,high_count,all_count) SELECT report_date,start_date,end_date,'a',start_date,1,1,3 FROM wokker_vendor_reviews.daily_snapshot_all")
+            cur.execute("SELECT all_count FROM wokker_vendor_reviews.daily_counts_all")
+            assert cur.fetchone()==(3,)
+            cur.execute("DELETE FROM wokker_vendor_reviews.daily_counts_all")
+            cur.execute("DELETE FROM wokker_vendor_reviews.daily_snapshot_all")
+            cur.execute("SELECT count(*) FROM wokker_vendor_reviews.daily_counts")
+            assert cur.fetchone()==(0,)
+        for statement in ("SELECT password_hash FROM public.users","UPDATE public.users SET is_fired=true","SELECT token FROM public.web_sessions","SELECT * FROM wokker_yandex_collector.audit","DELETE FROM wokker_yandex_health.attempt","DELETE FROM wokker_yandex_health.status","UPDATE wokker_vendor_reviews.daily_counts_all SET all_count=0"):
             with pytest.raises(scope.Unavailable), connection() as conn, conn.cursor() as cur:
                 cur.execute(statement)
         with admin,admin.cursor() as cur:

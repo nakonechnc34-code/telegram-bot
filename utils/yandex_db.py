@@ -75,12 +75,17 @@ _ATTEST="""WITH runtime AS (
  ('wokker_yandex_ratings','dispatch',true,true,true,false),
  ('wokker_yandex_collector','credential',true,true,true,false),
  ('wokker_yandex_collector','audit',false,true,false,false),
- ('wokker_yandex_collector','alert_proof',true,true,true,false)
+ ('wokker_yandex_collector','alert_proof',true,true,true,false),
+ ('wokker_vendor_reviews','daily_snapshot_all',true,true,true,true),
+ ('wokker_vendor_reviews','daily_counts_all',true,true,false,true),
+ ('wokker_yandex_health','settings',true,true,true,false),
+ ('wokker_yandex_health','status',true,true,true,false),
+ ('wokker_yandex_health','attempt',true,true,true,false)
 ), allowed_functions AS (
  SELECT to_regprocedure('wokker_yandex_acl.'||s) AS oid FROM unnest(%s::text[]) s
 ), wanted_schemas(name,owner_name) AS (VALUES
  ('wokker_vendor_reviews','wokker_yandex_storage'),('wokker_yandex_ratings','wokker_yandex_storage'),
- ('wokker_yandex_collector','wokker_yandex_storage'),('wokker_yandex_acl','wokker_yandex_verifier')
+ ('wokker_yandex_collector','wokker_yandex_storage'),('wokker_yandex_health','wokker_yandex_storage'),('wokker_yandex_acl','wokker_yandex_verifier')
 )
 SELECT r.rolname AS role,current_database() AS database,
  (current_user=session_user AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolbypassrls
@@ -108,7 +113,7 @@ SELECT r.rolname AS role,current_database() AS database,
    AND has_schema_privilege(r.oid,n.oid,'USAGE')
    AND NOT EXISTS(SELECT 1 FROM aclexplode(COALESCE(n.nspacl,acldefault('n',n.nspowner))) x WHERE x.grantee=0)
    AND NOT EXISTS(SELECT 1 FROM pg_roles api WHERE api.rolname IN('anon','authenticated','service_role','authenticator')
-          AND has_schema_privilege(api.oid,n.oid,'USAGE')))=4
+          AND has_schema_privilege(api.oid,n.oid,'USAGE')))=5
  AND (SELECT count(*) FROM expected e JOIN pg_namespace n ON n.nspname=e.schema_name
    JOIN pg_class c ON c.relnamespace=n.oid AND c.relname=e.table_name
    WHERE c.relkind IN ('r','p') AND c.relowner=n.nspowner
@@ -130,7 +135,7 @@ SELECT r.rolname AS role,current_database() AS database,
    AND NOT EXISTS(SELECT 1 FROM pg_attribute a,LATERAL aclexplode(a.attacl) x WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped AND x.grantee=0)
    AND NOT EXISTS(SELECT 1 FROM pg_roles api WHERE api.rolname IN('anon','authenticated','service_role','authenticator')
      AND (has_table_privilege(api.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR
-          has_any_column_privilege(api.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))))=14
+          has_any_column_privilege(api.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))))=19
  AND EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
    WHERE n.nspname='wokker_yandex_collector' AND c.relname='audit_id_seq' AND c.relkind='S'
    AND c.relowner=n.nspowner AND has_sequence_privilege(r.oid,c.oid,'USAGE')

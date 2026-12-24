@@ -1,0 +1,41 @@
+name: Yandex all-services count PostgreSQL fixture
+on:
+  pull_request:
+    paths:
+      - 'utils/yandex_vendor_visible_counts.py'
+      - 'utils/yandex_review_digest.py'
+      - 'routes/yandex_collector.py'
+      - 'frontend/admin-vendor-reviews.html'
+      - 'tests/test_yandex_vendor_visible_counts.py'
+      - 'docs/sql/wokker-vendor-all-service-digest.sql'
+      - '.github/workflows/yandex-vendor-union.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  union:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: wokker_union_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d wokker_union_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      WOKKER_VENDOR_UNION_TEST: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pytest psycopg2-binary Pillow
+      - run: python -m pytest -q tests/test_yandex_vendor_visible_counts.py

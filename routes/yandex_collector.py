@@ -20,7 +20,7 @@ from utils.yandex_db import get_conn
 from routes import vendor_reviews as v,yandex_ratings as r
 from routes.portal_session import is_portal_same_origin,PORTAL_HOST
 from utils.yandex_collector_contract import SCOPES,exact,validate_coverage,validate_count_coverage
-from utils.yandex_review_digest import replace_snapshot
+from utils.yandex_review_digest import replace_snapshot, selected_service
 
 routes=web.RouteTableDef()
 PREFIX="/api/admin/yandex-collectors"
@@ -190,7 +190,7 @@ def checked_snapshot(cur,row,scope,body,now):
         if snapshot.get("source")!=source:raise Reject
         return r.accept_snapshot(cur,uid,{"mapping_revision":rev,"snapshot":snapshot},now)
     if kind=="digest":
-        if os.getenv("WOKKER_VENDOR_REVIEW_AGGREGATE")!="1" or snapshot.get("service")!="yandex_eats":raise Reject
+        if os.getenv("WOKKER_VENDOR_REVIEW_AGGREGATE")!="1" or snapshot.get("service")!=selected_service():raise Reject
         result=replace_snapshot(cur,snapshot,active,now)
         return result["total_reviews"]
     if not binding or str(row["binding_revision"])!=str(binding["revision"]):raise Reject

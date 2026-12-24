@@ -12,9 +12,10 @@ BEGIN
  THEN RAISE EXCEPTION 'Vendor observation: wrong operator or database'; END IF;
  IF NOT EXISTS(SELECT 1 FROM pg_namespace n JOIN pg_roles r ON r.oid=n.nspowner
    WHERE n.nspname='wokker_vendor_reviews' AND r.rolname='wokker_yandex_storage' AND NOT r.rolcanlogin AND NOT r.rolsuper)
-   OR to_regclass('wokker_vendor_reviews.binding') IS NULL
-   OR to_regclass('wokker_vendor_reviews.order_observation_feed') IS NOT NULL
-   OR to_regclass('wokker_vendor_reviews.order_observation_seen') IS NOT NULL
+   OR NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+       WHERE n.nspname='wokker_vendor_reviews' AND c.relname='binding' AND c.relkind='r' AND c.relowner=n.nspowner)
+   OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+       WHERE n.nspname='wokker_vendor_reviews' AND c.relname IN ('order_observation_feed','order_observation_seen'))
  THEN RAISE EXCEPTION 'Vendor observation: unexpected schema'; END IF;
 END $$;
 GRANT wokker_yandex_storage TO postgres WITH SET TRUE, INHERIT TRUE GRANTED BY postgres;

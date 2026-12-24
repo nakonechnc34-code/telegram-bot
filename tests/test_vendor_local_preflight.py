@@ -88,6 +88,26 @@ class PreflightTests(unittest.TestCase):
         del missing["CapPrm"]
         self.assertEqual(reason(threads=[child,missing]),28)
 
+    def test_pinned_firefox_exec_and_forkserver_process_titles(self):
+        from scripts.vendor_browser_preflight import is_firefox_content, is_pinned_executable
+        path=Path("/ms-playwright/firefox-1589/firefox/firefox")
+        args=[str(path).encode(),b"-contentproc",b"-isForBrowser",b"123",b"tab"]
+        direct=b"\0".join(args)+b"\0"
+        forked=b" ".join(args)+b"\0"
+        self.assertTrue(is_firefox_content(direct,path))
+        self.assertTrue(is_firefox_content(forked,path))
+        self.assertTrue(is_firefox_content(forked+b"\0.\0",path))
+        self.assertFalse(is_firefox_content(forked.replace(b"123 tab",b"123 utility"),path))
+        self.assertFalse(is_firefox_content(forked.replace(b"123 tab",b"123 tab utility"),path))
+        self.assertFalse(is_firefox_content(forked.replace(b"123 tab",b"abc tab"),path))
+        self.assertFalse(is_firefox_content(forked.replace(b"firefox-1589",b"firefox-1234"),path))
+        self.assertFalse(is_firefox_content(forked.replace(b"-contentproc",b"-parent"),path))
+        self.assertFalse(is_firefox_content(forked[:-3],path))
+        self.assertFalse(is_firefox_content(b"",path))
+        self.assertTrue(is_pinned_executable(str(path.resolve()),path))
+        self.assertFalse(is_pinned_executable(str(path.resolve())+" (deleted)",path))
+        self.assertFalse(is_pinned_executable("/usr/bin/firefox",path))
+
     def test_firefox_fixed_diagnostic_classes(self):
         expected={29:"firefox_content_process_not_found",
                   30:"firefox_user_namespace_not_isolated",
@@ -96,7 +116,7 @@ class PreflightTests(unittest.TestCase):
                   33:"firefox_chroot_not_verified",
                   34:"firefox_thread_filter_not_verified",
                   35:"firefox_content_credentials_not_verified",
-                  36:"firefox_build_revision_not_verified"}
+                  36:"firefox_build_revision_not_verified",37:"firefox_content_executable_not_verified"}
         for rc,label in expected.items():self.assertEqual(p.child_reason(rc),label)
 
 if __name__=="__main__":unittest.main()

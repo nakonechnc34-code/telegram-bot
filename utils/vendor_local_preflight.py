@@ -21,7 +21,7 @@ FAILURE_REASONS={11:"root_rejected",12:"profile_permissions",13:"display_auth_fa
                  29:"firefox_content_process_not_found",30:"firefox_user_namespace_not_isolated",
                  31:"firefox_network_namespace_not_isolated",32:"firefox_ipc_namespace_not_isolated",
                  33:"firefox_chroot_not_verified",34:"firefox_thread_filter_not_verified",
-                 35:"firefox_content_credentials_not_verified",36:"firefox_build_revision_not_verified"}
+                 35:"firefox_content_credentials_not_verified",36:"firefox_build_revision_not_verified",37:"firefox_content_executable_not_verified"}
 
 def child_reason(rc):
     return "passed" if rc==0 else FAILURE_REASONS.get(rc,"unknown_child_exit")

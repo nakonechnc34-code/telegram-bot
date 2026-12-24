@@ -35,7 +35,7 @@ jobs:
             echo "firefox_synthetic_exit=$rc"
             if [ "$rc" = 0 ]; then
               echo "Firefox sandbox and fixture verified in CI"
-            elif [ "$rc" = 17 ] || [ "$rc" = 23 ] || [ "$rc" = 27 ] || [ "$rc" = 28 ] || [ "$rc" = 29 ] || [ "$rc" = 30 ] || [ "$rc" = 31 ] || [ "$rc" = 32 ] || [ "$rc" = 33 ] || [ "$rc" = 34 ] || [ "$rc" = 35 ]; then
+            elif [ "$rc" = 17 ] || [ "$rc" = 23 ] || [ "$rc" = 27 ] || [ "$rc" = 28 ] || [ "$rc" = 29 ] || [ "$rc" = 30 ] || [ "$rc" = 31 ] || [ "$rc" = 32 ] || [ "$rc" = 33 ] || [ "$rc" = 34 ] || [ "$rc" = 35 ] || [ "$rc" = 37 ]; then
               echo "CI container sandbox unavailable or unverified: refused external use as expected"
             else
               exit "$rc"

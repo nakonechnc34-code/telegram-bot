@@ -123,7 +123,26 @@ def content_isolation_reason(parent,child,uid,gid,parent_ns,child_ns,root,cwd,th
         if reason:return reason
     return 0
 
-def verify_content_kernel():
+def is_firefox_content(raw,executable):
+    """Recognize exact argv and pinned Linux forkserver process titles."""
+    if not isinstance(raw,bytes) or not raw or len(raw)>16384:return False
+    tokens=[x for x in raw.split(b"\0") if x]
+    # Pinned ForkServer::ForkedChildProcessInit calls SetProcessTitle,
+    # writing the space-separated argv into a single string. A "." after
+    # a nul is a documented setproctitle compatibility sentinel.
+    if len(tokens)==2 and tokens[-1]==b".":tokens=tokens[:1]
+    if len(tokens)==1:tokens=tokens[0].split(b" ")
+    if len(tokens)<4:return False
+    expected=os.fsencode(str(executable))
+    sibling=os.fsencode(str(Path(executable).with_name("firefox-bin")))
+    return (tokens[0] in (expected,sibling) and tokens[1]==b"-contentproc"
+            and bool(re.fullmatch(rb"[0-9]+",tokens[-2])) and tokens[-1]==b"tab")
+
+def is_pinned_executable(path,executable):
+    expected=Path(executable)
+    return path in (str(expected.resolve()),str(expected.with_name("firefox-bin").resolve()))
+
+def verify_content_kernel(executable):
     """Only our synthetic descendant renderers; never output PIDs or paths."""
     parent=proc_status(Path("/proc/self/status"))
     parent_ns={k:os.readlink(f"/proc/self/ns/{k}") for k in NAMESPACES}
@@ -137,9 +156,10 @@ def verify_content_kernel():
             try:child=proc_status(proc/"status")
             except (FileNotFoundError,ProcessLookupError):continue
             if int(child["PPid"]) not in tree|{os.getpid()}:return 28
-            args=(proc/"cmdline").read_bytes().split(bytes([0]))
-            if b"-contentproc" not in args or b"tab" not in args:continue
+            args=(proc/"cmdline").read_bytes()
+            if not is_firefox_content(args,executable):continue
             candidates+=1
+            if not is_pinned_executable(os.readlink(proc/"exe"),executable):return 37
             reason=thread_reason(parent,child,os.getuid(),os.getgid())
             if reason:return reason
             child_ns={k:os.readlink(proc/"ns"/k) for k in NAMESPACES}
@@ -155,11 +175,15 @@ def verify_content_kernel():
             if tasks!=sorted((proc/"task").iterdir()):return 28
             if any(int(th["Tgid"])!=pid for th in threads):return 28
             # Refuse if process identity changed while sampling.
-            if (proc/"cmdline").read_bytes().split(bytes([0]))!=args:return 28
+            if ((proc/"cmdline").read_bytes()!=args or
+                    not is_pinned_executable(os.readlink(proc/"exe"),executable)):return 28
             reason=content_isolation_reason(parent,child,os.getuid(),os.getgid(),
                                             parent_ns,child_ns,root,cwd,threads)
             if reason:return reason
         except (OSError,ValueError,KeyError,TypeError):return 28
+    # A new descendant may contain an unseen renderer; require a stable
+    # snapshot, and fail closed instead of sampling an unrelated process.
+    if descendant_pids(os.getpid())-tree:return 28
     return 0 if candidates else 29
 
 def main():
@@ -211,7 +235,7 @@ def main():
                 if page.locator("article").count()!=100:return 21
                 diag.close()
                 try:
-                    reason=verify_content_kernel()
+                    reason=verify_content_kernel(Path(pw.firefox.executable_path))
                     if reason:return reason
                 except (OSError,ValueError):return 28
             except Exception:return 21

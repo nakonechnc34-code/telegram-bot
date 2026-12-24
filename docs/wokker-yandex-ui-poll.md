@@ -73,9 +73,10 @@ per source/owner/destination, verify explicit health-alert opt-in and
 current private confirmed Admin topic, then atomically claim precisely
 one notification per transition (no poll-by-poll spam, no uncertain
 delivery retry). Ordinary restart must preserve transition history.
-This draft's callback demonstrates only the local transition behavior;
-durable state/target binding and actual delivery are NOT implemented
-or tested here. A missing/failed health gateway never resumes source
+The standalone health transaction/claim module plus isolated PostgreSQL
+fixture adds durable state, opt-in epoch, target proof rechecks and terminal
+attempt guard. It is not integrated into a production HTTP route, dedicated
+DB factory, admin UI, provider source driver or actual Telegram transport. A missing/failed health gateway never resumes source
 alerts or affects last good snapshot. Keep the existing review source
 gate OFF until actual source permission and completeness verified.
 On blocked/reauth, stop source ingestion/dispatch immediately; owner
@@ -124,3 +125,48 @@ was captured; this is not a guaranteed 5-minute guest-to-Telegram SLA.
 - Terms: https://yandex.ru/legal/rules/ru/ §§5.2.10,6.2;
   https://yandex.ru/legal/maps_termsofuse/ru/;
   https://yandex.ru/legal/clients_termsofuse/ru/.
+
+## Standalone durable health contract (OFF)
+
+`utils/yandex_source_health.py` and `docs/sql/wokker-yandex-source-health.sql`
+add three small private RLS relations. Apply only isolated, never startup
+DDL. Current dedicated runtime exact allowlist (#577 successor in separate
+branch) must be updated and tested for these three relations before any
+integration. No shared/elevated DATABASE_URL fallback. No grants in this
+candidate. Existing owner/collector credential validation required BEFORE
+calling contract, never trust caller boolean/proof fields. Current owner
+and admin-only topic verifier must be provided by trusted server control
+plane; a private group alone is not proof of an Admin-only audience.
+If existing review topic is not verified as Admin-only, keep health sends
+OFF pending separate private Admin topic binding/verification.
+
+1. Explicit owner-only `configure` validates current tested binding,
+   private Admin-only audience, sets separate health opt-in and rotates
+   health config epoch. Saving/reenabling never sends old messages.
+2. On trusted scoped source health observation `record` obtains existing
+   shared topic/review locks and dedicated health lock, verifies source
+   credential and owner, saves fixed status only, and stops only the
+   matching source epoch; suppress old pending, preserve last good
+   telemetry/history and all other source/ratings. Ready/baseline status
+   after failure requires actual explicit new re-arm and accepted baseline.
+   Status transitions are durable across ordinary restart; identical
+   repeats never claim, minimum 15 minutes between error attempt claims
+   per source even if the state flaps or configuration changes.
+3. If enabled and current test/target match, atomically insert attempted
+   and return ephemeral live claim. Commit before any provider interaction.
+   No persistent delivery queue; old attempts never reconstructed.
+4. `recheck` atomically transitions attempted -> sending after owner,
+   source credential, unchanged opt-in epoch/current target and private
+   Admin-only audience checks; commit before touching transport.
+   `delivery_guard` repeats SAME checks under ordered locks; only same
+   live claimant has permission to call the approved bounded transport
+   once while transaction holds locks. `finish` records sent/unconfirmed/
+   suppressed only. Crash, timeout, lost response or DB commit conflict
+   may omit alert, never replay. No send if target or opt-in changed.
+5. The module has NO transport implementation, real message, token,
+   endpoint, role expansion or source login. Integration must bind exact
+   authenticated scope, current owner and dedicated verified connection;
+   no proof attestation from untrusted client. Only trusted, provider-
+   authorized real driver supplies source health state. Keep disabled
+   until exact CI, verified isolated role+RLS, explicit owner configuration
+   and actual private Admin target. Source monitor still not proven.

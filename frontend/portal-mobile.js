@@ -654,6 +654,10 @@ function rosterCoverageReport() {
     mapping_unavailable:"Карта недоступна на эту дату", unmeasured:"Не измерено"
   };
   const n = v => Number.isSafeInteger(v) && v >= 0 ? String(v) : "—";
+  const mapStates={current:"в действующем периоде",expired:"срок истёк",not_yet_valid:"период ещё не наступил"};
+  const mapReasons={map_missing:"Карта не настроена.",map_window_invalid:"Дата вне проверенного периода карты.",
+    credentials_invalid:"Настройка доступа не прошла проверку.",point_unmapped:"В карте нет этой точки.",
+    map_conflict:"Настройки карты конфликтуют.",map_invalid:"Карта не прошла проверку структуры.",unknown:"Причина не подтверждена."};
   button.addEventListener("click", async () => {
     button.disabled = true;
     result.textContent = "Проверяю сохранённые данные…";
@@ -664,10 +668,24 @@ function rosterCoverageReport() {
       if (body.state === "busy") {
         result.textContent = "Проверка уже запрошена. Повторите через 30 секунд."; return;
       }
+      let mapWindowNode=null;
+      const window=body.mapping_window;
+      if (window !== undefined) {
+        const iso=value=>typeof value==="string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+        if (!window || !iso(window.valid_from) || !iso(window.valid_until) ||
+            window.valid_from>window.valid_until || !Object.hasOwn(mapStates,window.state)) throw Error();
+        mapWindowNode=weekNode("p","Базовая карта: "+window.valid_from+" — "+window.valid_until+
+          " включительно · "+mapStates[window.state]+". Это срок карты, не факт получения явок.");
+      }
+      if (body.state === "unavailable" && mapWindowNode) {
+        result.replaceChildren(mapWindowNode,weekNode("p","Охват сейчас не измерен."));
+        return;
+      }
       if (body.state !== "measured" || !Number.isInteger(body.gate_points) || body.gate_points < 0 ||
           body.gate_points > 15 || !Array.isArray(body.days) || body.days.length !== 2) throw Error();
       const nodes = [weekNode("p","Точек в проверке: " + body.gate_points),
         weekNode("small","Без нового запроса в iiko. Прочерк означает, что измерения нет, а не невыход.")];
+      if (mapWindowNode) nodes.push(mapWindowNode);
       if (body.mapping_basis === "base_only") nodes.push(weekNode("p",
         "Важно: отчёт только по базовой карте. Дополнительные проверенные привязки и их снимки здесь не учтены."));
       for (const [i,day] of body.days.entries()) {
@@ -683,6 +701,8 @@ function rosterCoverageReport() {
             ? "Нет снимка для базовой карты" : states[p.state];
           item.append(weekNode("summary",p.restaurant+": "+stateLabel),
             weekNode("p","В карте: "+n(p.mapped)+" · допущено: "+n(p.eligible)+" · активных без карты: "+n(p.unmapped_active_cards)));
+          if (Object.hasOwn(mapReasons,p.mapping_reason) && ["mapping_unavailable","unmapped_restaurant"].includes(p.state))
+            item.append(weekNode("p",mapReasons[p.mapping_reason]));
           const stale = ["stale_positive","stale_empty_unusable"].includes(p.state);
           let rows=p.upstream_rows, distinct=p.upstream_distinct, projected=p.projected;
           if (stale) {

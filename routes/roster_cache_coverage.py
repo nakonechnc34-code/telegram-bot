@@ -13,7 +13,7 @@ from db import _run, get_conn
 from functools import partial
 from routes import schedule_roster as roster
 from routes.roster_coverage_eligibility import eligible_points
-from utils.iiko_roster_network import load_network_point
+from utils.iiko_roster_network import load_network_point, map_window_metadata
 from utils.iiko_roster_sync_store import FRESH, RETENTION, _source_counts, scope_from_point
 from routes.mobile_week import _norm
 from utils.iiko_data_quality import reconcile_counts
@@ -132,6 +132,19 @@ def _unmapped_cards(cur, points):
     return counts
 
 
+def _map_reason(reasons):
+    # Return only fixed, intentionally coarse diagnostic values; never an
+    # environment name, secret, identifier, or arbitrary rejection string.
+    reason = reasons[-1] if reasons else ""
+    if reason in ("map_missing","map_window_invalid","credentials_invalid","point_unmapped"):
+        return reason
+    if reason.startswith("map_conflict_"):
+        return "map_conflict"
+    if reason in ("map_encoding_invalid","map_schema_invalid") or reason.startswith("map_value_type_invalid_"):
+        return "map_invalid"
+    return "unknown"
+
+
 def _day_report(cur, entries, day, now, settings, tick):
     env,start,cross,_=settings
     output={}
@@ -149,6 +162,7 @@ def _day_report(cur, entries, day, now, settings, tick):
         point=load_network_point(key,now,environ=env,attendance_date=day,diagnostic=reasons.append)
         if point is None or point.valid_through is None:
             row["state"]="unmapped_restaurant" if "point_unmapped" in reasons else "mapping_unavailable"
+            row["mapping_reason"]=_map_reason(reasons)
         else:
             points[key]=point
             row["mapped"]=len(point.employees)
@@ -185,10 +199,16 @@ def _mapping_basis(env):
     return {"mapping_basis":"base_only"} if env.get(_LINK_READ_FLAG)=="1" else {}
 
 
+def _unavailable_with_window(env, now=None):
+    window=map_window_metadata(now if now is not None else _at(),env)
+    return {"state":"unavailable",**({"mapping_window":window} if window is not None else {})}
+
+
 def _measure(settings):
     global _not_before
     if not _guard.acquire(blocking=False):
         return {"state":"busy"}
+    env={}
     try:
         tick=time.monotonic()
         if tick<_not_before:
@@ -196,7 +216,7 @@ def _measure(settings):
         _not_before=tick+30
         env,start,cross,enabled=settings
         if not enabled or start is None or any(env.get(k)!="1" for k in _FLAGS):
-            return {"state":"unavailable"}
+            return _unavailable_with_window(env)
         group=str(UUID(env["WOKKER_IIKO_ROSTER_OPERATION_SCOPE"]))
         with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -208,9 +228,10 @@ def _measure(settings):
                 WHERE b.scope=%s ORDER BY p.point_key LIMIT 16""",(group,))
             rows=cur.fetchall()
             if not rows or len(rows)>15:
-                return {"state":"unavailable"}
+                return _unavailable_with_window(env)
             now=rows[0]["measured_at"]
             today=now.astimezone(_MSK).date()
+            window=map_window_metadata(now,env)
             # This is the actual gate inventory; do not imply all configured sites
             # were measured when a gate is missing. Inactive sites have no counts.
             entries=[(r["point_key"],r["name"] or r["point_key"], bool(r["name"]))
@@ -219,16 +240,17 @@ def _measure(settings):
             for day in (today,today-timedelta(days=1)):
                 report=_day_report(cur,entries,day,now,settings,tick)
                 if report is None:
-                    return {"state":"unavailable"}
+                    return _unavailable_with_window(env,now)
                 reports.append(report)
             if (_settings()!=settings or not roster.enabled() or _at().astimezone(_MSK).date()!=today
                     or time.monotonic()-tick>4):
                 return {"state":"unavailable"}
             return {"state":"measured","as_of":now.isoformat(timespec="seconds"),
                     "gate_points":len(entries),"days":reports,
+                    **({"mapping_window":window} if window is not None else {}),
                     **_mapping_basis(env)}
     except (DatabaseError,KeyError,ValueError,TypeError,OverflowError):
-        return {"state":"unavailable"}
+        return _unavailable_with_window(env)
     finally:
         _guard.release()
 

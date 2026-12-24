@@ -24,6 +24,33 @@ def browser_failure_code(exc):
         return 19
     return 20
 
+# Read Firefox's own about:support diagnostics. Do not treat successful
+# startup alone as evidence of sandboxing; fail closed on missing values.
+SANDBOX_FLAGS=("has-seccomp-bpf","has-seccomp-tsync","has-user-namespaces",
+               "can-sandbox-content","can-sandbox-media")
+def firefox_sandbox_ok(rows):
+    if not isinstance(rows,dict):return False
+    if any(rows.get(k)!="true" for k in SANDBOX_FLAGS):return False
+    try:
+        configured=int(rows["content-sandbox-level"])
+        effective=int(rows["effective-content-sandbox-level"])
+    except (KeyError,ValueError,TypeError):return False
+    return configured>=4 and effective>=configured
+
+def firefox_sandbox_state(ctx):
+    page=ctx.pages[0] if ctx.pages else ctx.new_page()
+    page.goto("about:support",wait_until="domcontentloaded",timeout=12000)
+    page.locator('#sandbox-tbody th[data-l10n-id="effective-content-sandbox-level"]').wait_for(timeout=10000)
+    rows=page.locator("#sandbox-tbody tr").evaluate_all("""rows => rows.map(r => {
+        const h=r.querySelector("th[data-l10n-id]"),d=r.querySelector("td");
+        return h && d ? [h.getAttribute("data-l10n-id"),d.textContent.trim()] : null;
+    }).filter(Boolean)""")
+    out={}
+    for k,v in rows:
+        if k in out:return {}
+        out[k]=v
+    return out
+
 def main():
     signal.signal(signal.SIGTERM,interrupt)
     if os.getuid()==0:return 11
@@ -50,12 +77,15 @@ def main():
         except ImportError:return 16
         with sync_playwright() as pw:
             try:
-                ctx=pw.chromium.launch_persistent_context(str(path/"synthetic-profile"),headless=False,
-                    chromium_sandbox=True,accept_downloads=False,viewport={"width":1280,"height":900},env=env)
+                ctx=pw.firefox.launch_persistent_context(str(path/"synthetic-profile"),headless=False,
+                    accept_downloads=False,viewport={"width":1280,"height":900},env=env,timeout=15000)
             except Exception as exc:return browser_failure_code(exc)
             try:
                 ctx.route("**/*",lambda route:route.abort())
-                page=ctx.pages[0] if ctx.pages else ctx.new_page()
+                try:
+                    if not firefox_sandbox_ok(firefox_sandbox_state(ctx)):return 23
+                except Exception:return 24
+                page=ctx.new_page()
                 page.set_content("<html><body>"+ "".join("<article><h2>Fixture "+str(i)+"</h2><p>Test only</p></article>" for i in range(100))+"</body></html>")
                 if page.locator("article").count()!=100:return 21
                 page.wait_for_timeout(2000)

@@ -1,0 +1,302 @@
+import json
+import os
+from contextlib import contextmanager
+from datetime import datetime,timedelta,timezone
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import Mock,MagicMock
+from PIL import Image
+import psycopg2
+import pytest
+from routes import yandex_ratings as r
+from utils import yandex_rating_image as g
+from utils import yandex_review_digest as digest
+
+DSN=os.getenv("YANDEX_RATING_TEST_DSN")
+KEY="synthetic_owner"
+OWNER=11
+LINK="https://t.me/c/1234567890/8/100"
+ACTIVE=[{"key":"a","name":"Альфа"},{"key":"b","name":"Бета"}]
+MAPPING=[{"restaurant_key":"a","vendor":"Улица А, 1","maps":"1234"},{"restaurant_key":"b","vendor":"Улица Б, 2","maps":"5678"}]
+M=r.parse_mapping(MAPPING,ACTIVE)
+
+
+def snapshot(source,now=None,**overrides):
+    now=now or datetime.now(timezone.utc)
+    return dict({"source":source,"complete":True,"observed_at":now.isoformat(),
+        "expected_count":2,"rows":[{"restaurant_key":k,"source_key":M[k][source],"rating":value} for k,value in [("a","4,7"),("b",None)]]},**overrides)
+
+
+def test_input_exact_source_and_freshness():
+    now=datetime.now(timezone.utc)
+    assert r.normalized_rating("4,5")==45
+    assert r.normalized_rating("4.8")==48
+    assert r.normalized_rating("5")==50
+    for v in [True,4.7,"04.7","4.75","5.1","0","4.7 ","—","4,7 звезды"]:
+        with pytest.raises(ValueError):
+            r.normalized_rating(v)
+    for values in [MAPPING+[MAPPING[0]], [dict(MAPPING[0],maps="https://maps.invalid")], [MAPPING[0],dict(MAPPING[1],maps="1234")]]:
+        with pytest.raises(ValueError):
+            r.parse_mapping(values,ACTIVE)
+    assert r.parse_snapshot(snapshot("vendor",now),now,M,ACTIVE)[2]["b"]["tenths"] is None
+    vendor=snapshot("vendor",now)
+    vendor["rows"][0].update(number_of_five_star_reviews=5,current_user_rating="4,5",next_user_rating="4,6",needed_confirmed=True)
+    assert r.parse_snapshot(vendor,now,M,ACTIVE)[2]["a"]["number_of_five_star_reviews"]==5
+    vendor["rows"][0]["needed_confirmed"]=False
+    with pytest.raises(ValueError):r.parse_snapshot(vendor,now,M,ACTIVE)
+    invalid=[snapshot("vendor",now,complete=False),snapshot("maps",now,expected_count=1),
+        snapshot("maps",now,rows=[{"restaurant_key":"a","source_key":"wrong","rating":"4.8"}]),
+        snapshot("maps",now,observed_at=(now-timedelta(hours=1)).isoformat())]
+    for s in invalid:
+        with pytest.raises(ValueError):
+            r.parse_snapshot(s,now,M,ACTIVE)
+
+
+def test_card_colors_complete_and_transport():
+    now=datetime.now(r.MOSCOW)
+    assert [g.rating_style(n)[0] for n in (44,45,46,47,48,50)]==[g.DARK_RED,g.YELLOW,g.BEIGE,g.LIGHT_GREEN,g.DARK_GREEN,g.DARK_GREEN]
+    rows=[{"name":"Альфа","vendor":44,"maps":45,"number_of_five_star_reviews":6,"next_user_rating":45},{"name":"Бета <тест>","vendor":46,"maps":47},
+        {"name":"Гамма","vendor":48,"maps":None}]
+    image=g.card(now,rows)
+    assert image.startswith(b"\x89PNG\r\n\x1a\n")
+    img=Image.open(BytesIO(image))
+    assert img.width==1080 and img.height>350
+    from PIL import ImageColor
+    assert img.getpixel((815,63))==ImageColor.getrgb("#eaf5ee")
+    assert img.getpixel((347,246))==ImageColor.getrgb(g.DARK_RED)
+    assert img.getpixel((576,246))==ImageColor.getrgb(g.YELLOW)
+    assert img.getpixel((347,324))==ImageColor.getrgb(g.BEIGE)
+    assert img.getpixel((576,324))==ImageColor.getrgb(g.LIGHT_GREEN)
+    assert img.getpixel((347,402))==ImageColor.getrgb(g.DARK_GREEN)
+    assert ImageColor.getrgb("#d6a11b") not in {color for _,color in img.getcolors(1080*img.height)}
+    assert "—" in r.render(now,rows,False) and "&lt;тест&gt;" in r.render(now,rows)
+    client=Mock(token="123:synthetic")
+    response=MagicMock()
+    payload={"ok":True,"result":{"message_id":44,"chat":{"id":-1001234567890,"type":"supergroup"},"message_thread_id":8,"photo":[{}]}}
+    response.__enter__.return_value.read.return_value=json.dumps(payload).encode()
+    client.opener.open.return_value=response
+    assert g.send_photo(client,-1001234567890,8,image)==44
+    req=client.opener.open.call_args.args[0]
+    assert req.full_url=="https://api.telegram.org/bot123:synthetic/sendPhoto"
+    assert b'message_thread_id' in req.data and b'filename="ratings.png"' in req.data
+    payload["result"]["message_thread_id"]=9
+    response.__enter__.return_value.read.return_value=json.dumps(payload).encode()
+    with pytest.raises(Exception): g.send_photo(client,-1001234567890,8,image)
+
+
+def test_weekday_catchup_and_period():
+    now=datetime(2026,12,23,14,30,tzinfo=r.MOSCOW) # Wednesday
+    b={"daily_time":"12:00","weekdays":[0,2,4],"test_state":"sent",
+        "enabled_at":now-timedelta(days=1),"overview_periods":{"0":[3,1],"2":[2,1],"4":[2,1]}}
+    at=r.due(b,now)
+    assert at.hour==12 and at.weekday()==2
+    assert [x.isoformat() for x in r.period_for(b,at)]==["2026-12-21","2026-12-22"]
+    assert r.due(b,now+timedelta(days=1)) is None # not Thursday
+    assert r.due(dict(b,enabled_at=now),now) is None # no retroactive enable
+    assert r.due(b,now.replace(hour=1)) is None
+    assert r.parse_weekdays([4,0,2])==[0,2,4]
+    assert r.parse_periods({"0":[3,1],"2":[2,1],"4":[2,1]},[0,2,4])["0"]==[3,1]
+    for values in [[],[1,1],[7],[True]]:
+        with pytest.raises(ValueError):r.parse_weekdays(values)
+    for values in [{"0":[0,1]},{"0":[1,2]},{"0":[8,1]},{"0":[3,1],"2":[2,1]}]:
+        with pytest.raises(ValueError):r.parse_periods(values,[0])
+
+
+@pytest.mark.skipif(not DSN,reason="requires isolated PostgreSQL")
+def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
+    conn=psycopg2.connect(DSN)
+    assert conn.info.dbname=="yandex_rating_test"
+    try:
+        with conn,conn.cursor() as c:
+            c.execute("""CREATE TABLE public.users(user_id bigint PRIMARY KEY,is_super_admin boolean,is_fired boolean,position text,full_name text);
+            CREATE TABLE public.web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
+            CREATE TABLE public.control_guest_identity_history(user_id bigint);
+            CREATE TABLE public.restaurants(key text PRIMARY KEY,name text,force_status text,territory_manager_id bigint);
+            CREATE TABLE public.sales_telegram_schedules(chat_id bigint,topic_id integer);
+            CREATE TABLE public.telegram_group_reminders(chat_id bigint,topic_id integer);
+            INSERT INTO public.users VALUES (11,true,false,'Админ','Владелец'),(12,true,false,'Админ','Другой'),
+                (21,false,false,'ТУ','Территория А'),(22,false,false,'ТУ','Территория Б');
+            INSERT INTO public.web_sessions VALUES ('synthetic_owner',11,NOW()),('other_session',12,NOW());
+            INSERT INTO public.restaurants VALUES ('a','Альфа','open',21),('b','Бета','open',22),('closed','Закрыт','closed',21),('office','Офис','open',22);
+            INSERT INTO public.sales_telegram_schedules VALUES(-1001234567890,3);""")
+            root=Path(__file__).resolve().parents[1]
+            c.execute((root/"docs/sql/wokker-vendor-reviews.sql").read_text())
+            c.execute((root/"docs/sql/wokker-review-daily-digest.sql").read_text())
+            c.execute("""INSERT INTO wokker_vendor_reviews.binding(singleton,revision,owner_id,chat_id,topic_id,topic_link,interval_minutes,test_state)
+                VALUES(true,'00000000-0000-4000-8000-000000000003',11,-1001234567890,6,'https://t.me/c/1234567890/6/100',15,'untested')""")
+            sql=(Path(__file__).resolve().parents[1]/"docs/sql/wokker-yandex-ratings.sql").read_text()
+            c.execute(sql)
+            c.execute(sql) # repeat installation is non-destructive
+        @contextmanager
+        def pool():
+            db=psycopg2.connect(DSN)
+            try:
+                with db: yield db
+            finally: db.close()
+        monkeypatch.setattr(r,"get_conn",pool)
+        for k,v in {"ADMIN":"1","OWNER_ID":"11","TEST":"1","SEND":"1","WORKER":"1"}.items():
+            monkeypatch.setenv("WOKKER_YANDEX_RATINGS_"+k,v)
+        transport=Mock()
+        monkeypatch.setattr(r,"api",lambda:transport)
+        monkeypatch.setattr(r,"private_topic",Mock())
+        monkeypatch.setenv("WOKKER_YANDEX_OVERVIEW_ENABLE","1")
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_ADMIN","1")
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_OWNER_ID","11")
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_AGGREGATE","1")
+        assert r.overview_available()
+        test_sender=Mock(return_value=100)
+        photo_sender=Mock(return_value=101)
+        monkeypatch.setattr(r,"send",test_sender)
+        monkeypatch.setattr(r,"send_photo",photo_sender)
+        seen_cards=[]
+        def checked_card(at,rows):
+            seen_cards.append([p["name"] for p in rows])
+            return g.card(at,rows)
+        monkeypatch.setattr(r,"card",checked_card)
+        overview_calls=[]
+        actual_overview=r.overview_payload
+        def overview(cur,active,now,start,end):
+            overview_calls.append(([p["key"] for p in active],start,end))
+            return actual_overview(cur,active,now,start,end)
+        monkeypatch.setattr(r,"overview_payload",overview)
+        def act(op,payload): return r.action(KEY,OWNER,op,payload)
+        def save(topic=8,territory="21",days=None,include=True,ref=None):
+            selected=list(range(7)) if days is None else days
+            prev=ref or {"schedule_id":None,"revision":None}
+            return act("save_schedule",{**prev,"topic_link":f"https://t.me/c/1234567890/{topic}/100","territory_id":territory,
+                "daily_time":"00:00","weekdays":selected,"overview_periods":{str(d):[2 if d in (2,4) else 3,1] for d in selected},"include_overview":include})
+        def ref(b):return {"schedule_id":b["schedule_id"],"revision":b["revision"]}
+        def select(state,topic):
+            return next(s for s in state["schedules"] if s["topic_link"].endswith(f"/{topic}/100"))
+        def test_enable(b):
+            assert select(act("test",ref(b)),int(b["topic_link"].split("/")[-2]))["test_state"]=="sent"
+            assert select(act("enable",ref(b)),int(b["topic_link"].split("/")[-2]))["enabled"]
+        with pytest.raises(PermissionError):r.action("other_session",OWNER,"read",{})
+        for topic in (3,6):
+            with pytest.raises(r.Conflict):save(topic)
+        state=act("save_mapping",{"mapping_revision":None,"mapping":MAPPING})
+        mapping_rev=state["mapping_revision"]
+        assert {t["id"] for t in state["territories"]}=={"21","22"} and len(state["points"])==2
+        first=select(save(),8)
+        second=select(save(topic=9,territory="22",include=False),9)
+        assert not first["enabled"] and first["scope_count"]==1 and second["scope_count"]==1
+        with pytest.raises(r.Conflict):save(topic=8,territory="22")
+        with pytest.raises(r.Conflict):save(topic=11,territory="999")
+        with pytest.raises(r.Conflict):act("enable",ref(first))
+        test_enable(first)
+        test_enable(second)
+        with pytest.raises(r.Conflict):act("test",ref(first))
+        data=snapshot("vendor")
+        assert act("snapshot",{"mapping_revision":mapping_rev,"snapshot":data})["sources"]["vendor"]["fresh"]
+        with pytest.raises(r.Conflict):act("snapshot",{"mapping_revision":mapping_rev,"snapshot":data})
+        other=snapshot("maps")
+        other["rows"][1]["rating"]="4,8"
+        assert act("snapshot",{"mapping_revision":mapping_rev,"snapshot":other})["sources"]["maps"]["fresh"]
+        assert act("preview",{"schedule_id":first["schedule_id"],"kind":"ratings"}).startswith(b"\x89PNG")
+        assert seen_cards[-1]==["Альфа"]
+        assert photo_sender.call_count==0
+        # Simulate previously enabled schedules recovered after a restart on the current Moscow day.
+        with conn,conn.cursor() as c:
+            c.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NOW()-INTERVAL '2 days'")
+        # Real complete aggregate snapshot consumed from separate schema, not mock or individual-alert history.
+        from psycopg2.extras import RealDictCursor
+        now=datetime.now(timezone.utc)
+        local=now.astimezone(r.MOSCOW)
+        start=local.date()-timedelta(days=2 if local.weekday() in (2,4) else 3)
+        end=local.date()-timedelta(days=1)
+        dates=digest.days_for(now,start,end)[1]
+        coverage=[{"restaurant_key":p["key"],"source_date":day.isoformat(),"complete":True,
+            "expected_count":3 if p["key"]=="a" and day==dates[0] else 0} for p in ACTIVE for day in dates]
+        review_rows=[{"source_hash":str(i)*64,"source_date":dates[0].isoformat(),"restaurant_key":"a","rating":rating}
+            for i,rating in enumerate((2,4,5),1)]
+        aggregate=dict(service="yandex_eats",service_filter_confirmed=True,complete=True,all_ratings=True,
+            expected_count=3,observed_at=now.isoformat(),from_date=start.isoformat(),through_date=end.isoformat(),coverage=coverage,reviews=review_rows)
+        with conn,conn.cursor(cursor_factory=RealDictCursor) as c:
+            digest.replace_snapshot(c,aggregate,ACTIVE,now)
+            assert digest.read_overview(c,[ACTIVE[0]],now,start,end)["totals"][0]==(1,1,1,1)
+            assert digest.read_overview(c,[ACTIVE[1]],now,start,end)["totals"][0]==(0,0,1,1)
+        seen_cards.clear()
+        r.tick(datetime.now(timezone.utc),{})
+        assert photo_sender.call_count==3 # ratings A, overview A, ratings B
+        assert seen_cards and all(x in (["Альфа"],["Бета"]) for x in seen_cards)
+        assert overview_calls and all(x[0]==["a"] for x in overview_calls)
+        last=select(act("read",{}),8)["last_dispatch"]
+        assert last["ratings"]["state"]=="sent" and last["overview"]["state"]=="sent"
+        r.tick(datetime.now(timezone.utc),{}) # new process retry state
+        assert photo_sender.call_count==3
+        with conn,conn.cursor() as c:
+            c.execute("SELECT kind,report_date,period_from,period_through FROM wokker_yandex_ratings.dispatch WHERE schedule_id=%s ORDER BY kind",(first["schedule_id"],))
+            claims=c.fetchall()
+        assert len(claims)==2 and claims[0][0]=="overview" and claims[0][2]<claims[0][1] and claims[0][3]<claims[0][1]
+        assert claims[1][0]=="ratings" and claims[1][2:] == (None,None)
+        assert not select(act("disable",ref(first)),8)["enabled"]
+        revised=select(save(ref=ref(first)),8)
+        assert revised["schedule_id"]==first["schedule_id"] and revised["test_state"]=="sent" and not revised["enabled"]
+        act("enable",ref(revised))
+        with conn,conn.cursor() as c:c.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NOW()-INTERVAL '2 days' WHERE schedule_id=%s",(first["schedule_id"],))
+        r.tick(datetime.now(timezone.utc),{})
+        assert photo_sender.call_count==3 # same schedule/time/day/kind survives revision
+        # A separate schedule has no ready source after stale snapshots, then recovers once.
+        third=select(save(topic=10,territory="22",include=False),10)
+        test_enable(third)
+        with conn,conn.cursor() as c:
+            c.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NOW()-INTERVAL '2 days' WHERE schedule_id=%s",(third["schedule_id"],))
+            c.execute("""UPDATE wokker_yandex_ratings.snapshot SET observed_at=NOW()-INTERVAL '3 hours',
+                report_date=((NOW()-INTERVAL '3 hours') AT TIME ZONE 'Europe/Moscow')::date""")
+        r.tick(datetime.now(timezone.utc),{})
+        assert photo_sender.call_count==3
+        act("snapshot",{"mapping_revision":mapping_rev,"snapshot":snapshot("vendor")})
+        act("snapshot",{"mapping_revision":mapping_rev,"snapshot":other|{"observed_at":datetime.now(timezone.utc).isoformat()}})
+        photo_sender.side_effect=TimeoutError()
+        r.tick(datetime.now(timezone.utc),{})
+        assert photo_sender.call_count==4
+        r.tick(datetime.now(timezone.utc),{})
+        assert photo_sender.call_count==4
+        assert select(act("read",{}),10)["last_dispatch"]["ratings"]["state"]=="unconfirmed"
+        # Weekday omitted: no send; snapshot period follows immutable chosen slot.
+        today=datetime.now(r.MOSCOW).weekday()
+        fourth=select(save(topic=11,territory="21",days=[(today-1)%7],include=False),11)
+        test_enable(fourth)
+        with conn,conn.cursor() as c:c.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NOW()-INTERVAL '2 days' WHERE schedule_id=%s",(fourth["schedule_id"],))
+        r.tick(datetime.now(timezone.utc),{})
+        assert photo_sender.call_count==4
+        assert select(act("read",{}),11)["missed_previous_day"]["ratings"]
+        # Changing mapping pauses all schedules; stale revision cannot ingest.
+        new=act("save_mapping",{"mapping_revision":mapping_rev,"mapping":MAPPING})
+        assert not any(b["enabled"] for b in new["schedules"])
+        with pytest.raises(r.Conflict):act("snapshot",{"mapping_revision":mapping_rev,"snapshot":snapshot("vendor")})
+        with conn,conn.cursor() as c:c.execute("UPDATE public.users SET is_super_admin=false WHERE user_id=11")
+        with pytest.raises(PermissionError):act("read",{})
+        with pytest.raises(PermissionError):r.tick(datetime.now(timezone.utc),{})
+    finally:
+        conn.close()
+
+
+def test_http_owner_only_and_preview(monkeypatch):
+    import asyncio
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient,TestServer
+    async def scenario():
+        monkeypatch.setenv("WOKKER_YANDEX_RATINGS_OWNER_ID","11")
+        monkeypatch.delenv("WOKKER_YANDEX_RATINGS_ADMIN",raising=False)
+        app=web.Application()
+        app.add_routes(r.routes)
+        fake_action=Mock(return_value={"allowed":True})
+        monkeypatch.setattr(r,"action",fake_action)
+        monkeypatch.setattr(r,"_request_db_key",lambda request:"synthetic" if request.headers.get("X-Test-Session")=="yes" else None)
+        monkeypatch.setattr(r,"is_mobile_portal_session",lambda request:request.headers.get("X-Test-Mobile")=="yes")
+        headers={"Host":"wokkeruser.ru","Origin":"https://wokkeruser.ru","X-Test-Session":"yes"}
+        async with TestClient(TestServer(app)) as client:
+            url=r.PREFIX+"/read"
+            assert (await client.post(url,headers=headers,json={})).status==404
+            monkeypatch.setenv("WOKKER_YANDEX_RATINGS_ADMIN","1")
+            assert (await client.post(url,headers=dict(headers,Origin="https://other.invalid"),json={})).status==403
+            assert (await client.post(url,headers={**headers,"X-Test-Mobile":"yes"},json={})).status==403
+            assert (await client.post(url,headers={**headers,"X-Test-Session":"no"},json={})).status==403
+            fake_action.assert_not_called()
+            response=await client.post(url,headers=headers,json={})
+            assert response.status==200 and response.headers["Cache-Control"]=="no-store"
+            fake_action.return_value=b"\x89PNG"
+            response=await client.post(r.PREFIX+"/preview",headers=headers,json={})
+            assert response.status==200 and response.content_type=="image/png"
+    asyncio.run(scenario())

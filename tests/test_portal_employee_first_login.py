@@ -218,6 +218,26 @@ def test_employee_card_advertises_only_existing_password_capabilities(
     asyncio.run(scenario())
 
 
+def _read_campaign_preflight(cur):
+    """Run the actual operator SQL, collecting only its aggregate result sets."""
+    root = Path(__file__).resolve().parents[1]
+    sql_text = (root / "ops/employee_password_campaign/preflight.sql").read_text()
+    statements = "\n".join(line for line in sql_text.splitlines()
+                           if not line.lstrip().startswith("--")).split(";")
+    reports = []
+    try:
+        for statement in statements:
+            if statement.strip():
+                cur.execute(statement)
+                if cur.description:
+                    reports.append(cur.fetchall())
+        return reports
+    finally:
+        # A filtered or inaccessible table aborts the transaction, never
+        # leaking that connection's transaction settings into the next test.
+        cur.execute("ROLLBACK")
+
+
 @pytest.mark.skipif(not os.getenv("PORTAL_TEST_DSN"), reason="isolated PostgreSQL required")
 def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_other_role(monkeypatch):
     """Rehearse both migrations and guard against invisible campaign membership."""
@@ -270,18 +290,44 @@ def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_othe
             assert cur.fetchone() == (True, False, owner, False, True, True, True, True)
 
             cur.execute("INSERT INTO users(user_id,is_super_admin) VALUES(11,false),(12,true)")
+            before = _read_campaign_preflight(cur)
+            assert before[0] == [(owner, False, False)]
+            assert len(before[1]) == 3
+            # installed, owner, RLS enabled, not forced, no effective RLS,
+            # PUBLIC revoked, no policies, required write/read privileges.
+            assert all(row[1:] == (True, True, True, False, False, True, 0,
+                                    True, True, True, True) for row in before[1])
+            assert before[2:] == [[(False, True)], [(1, 1, 0)],
+                                  [(False, 0, 0, 0, 0, 0, 0)], [(1,)], [(0,)]]
             cur.execute((root / "ops/employee_password_campaign/start.sql").read_text())
+            started = _read_campaign_preflight(cur)
+            assert started[2:] == [[(False, True)], [(1, 1, 0)],
+                                   [(True, 1, 1, 0, 0, 0, 0)], [(0,)], [(0,)]]
+            # Deliberately corrupt a synthetic cohort, verify a non-zero
+            # admin count is reported without exposing any employee identifiers.
+            cur.execute("INSERT INTO wokker_employee_password_campaign_members(user_id) VALUES(12)")
+            assert _read_campaign_preflight(cur)[4] == [(True, 2, 2, 0, 1, 0, 0)]
+            cur.execute("DELETE FROM wokker_employee_password_campaign_members WHERE user_id=12")
+            cur.execute("ALTER TABLE users ENABLE ROW LEVEL SECURITY")
+            cur.execute("ALTER TABLE users FORCE ROW LEVEL SECURITY")
+            try:
+                with pytest.raises(psycopg2.errors.InsufficientPrivilege, match="row-level security"):
+                    _read_campaign_preflight(cur)
+            finally:
+                cur.execute("ALTER TABLE users NO FORCE ROW LEVEL SECURITY")
+                cur.execute("ALTER TABLE users DISABLE ROW LEVEL SECURITY")
             assert setup.campaign_pending_locked(cur, 11)
             assert not setup.campaign_pending_locked(cur, 12)
             temporary = setup.issue()
             setup.install(cur, 11, "emp11", temporary)
             cur.execute("SELECT temporary_hash FROM wokker_employee_first_login WHERE user_id=11")
             assert verify_password(temporary, cur.fetchone()[0])
+            assert _read_campaign_preflight(cur)[6] == [(1,)]
 
             # A separate ordinary role with table SELECT still cannot see rows,
             # since the existing migration deliberately has no RLS policies.
             cur.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(sql.Identifier(schema), sql.Identifier(reader)))
-            cur.execute(sql.SQL("GRANT SELECT ON wokker_employee_first_login, users, wokker_employee_password_campaign_members TO {}").format(sql.Identifier(reader)))
+            cur.execute(sql.SQL("GRANT SELECT ON wokker_employee_first_login, users, wokker_employee_password_campaign, wokker_employee_password_campaign_members TO {}").format(sql.Identifier(reader)))
             cur.execute("RESET ROLE")
             cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(reader)))
             cur.execute("SELECT current_user,row_security_active('wokker_employee_first_login'::regclass)")
@@ -290,6 +336,8 @@ def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_othe
             assert cur.fetchone()[0] == 0
             cur.execute("SELECT count(*) FROM wokker_employee_password_campaign_members")
             assert cur.fetchone()[0] == 0
+            with pytest.raises(psycopg2.errors.InsufficientPrivilege, match="row-level security"):
+                _read_campaign_preflight(cur)
             # A filtered SELECT must not turn a pending account into "not enrolled".
             with pytest.raises(psycopg2.OperationalError, match="membership visibility unavailable"):
                 setup.campaign_pending_locked(cur, 11)

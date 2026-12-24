@@ -4,9 +4,11 @@ No primary DB fallback. The primary cursor is read-only and used solely for
 a random transaction advisory-lock witness, never Yandex data or authorization.
 """
 import hmac
+import logging
 import os
 from contextlib import contextmanager
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
+from time import monotonic
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from db import get_conn as primary_conn
@@ -19,10 +21,46 @@ CA_KEY="WOKKER_YANDEX_DB_CA_FILE"
 ROLE_KEY="WOKKER_YANDEX_DB_ROLE"
 _ROLE="wokker_yandex_runtime"
 _slots=BoundedSemaphore(2)
+_diagnostic_lock=Lock()
+_diagnostic_last={}
+_DIAGNOSTIC_PHASES=frozenset({"configuration","capacity","primary_witness","connect","dedicated_witness","role_attestation","guard_definition","operation","configuration_drift"})
+
+
+def _report_failure(phase, exc=None):
+    """Emit only fixed classifications, never DSNs, SQL, IDs or exception text."""
+    if phase not in _DIAGNOSTIC_PHASES:
+        return
+    reason="unavailable"
+    if exc is not None:
+        code=getattr(exc,"pgcode",None)
+        if code in ("28P01","28000"):
+            reason="authentication"
+        elif code in ("57014","55P03"):
+            reason="timeout_or_lock"
+        elif code=="42501":
+            reason="permission"
+        elif phase=="connect":
+            message=str(exc).lower()
+            if "password authentication failed" in message or "tenant or user not found" in message:
+                reason="authentication"
+            elif "certificate verify failed" in message or "ssl error" in message or "root certificate file" in message:
+                reason="tls"
+            elif "timeout expired" in message or "connection timed out" in message:
+                reason="timeout_or_lock"
+            elif "could not connect" in message or "connection refused" in message or "could not translate host name" in message:
+                reason="network"
+    key=(phase,reason)
+    now=monotonic()
+    with _diagnostic_lock:
+        if now-_diagnostic_last.get(key,float("-inf"))<60:
+            return
+        _diagnostic_last[key]=now
+    logging.getLogger(__name__).warning("Yandex DB unavailable phase=%s reason=%s",phase,reason)
 
 
 class Unavailable(psycopg2.OperationalError):
-    def __init__(self):
+    def __init__(self,phase=None):
+        self.phase=phase
         super().__init__("Yandex dedicated connection unavailable")
 
 
@@ -182,15 +220,22 @@ def _attest(cur,config):
     cur.execute("""SELECT p.proname,p.prosrc FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
                    WHERE n.nspname='wokker_yandex_acl'""")
     if {r["proname"]:r["prosrc"] for r in cur.fetchall()}!=_EXPECTED_GUARDS:
-        raise Unavailable()
+        raise Unavailable("guard_definition")
 
 
 @contextmanager
 def get_conn(*,environ=None,opener=None,primary_factory=None):
-    config=configuration(environ)
+    try:
+        config=configuration(environ)
+    except Unavailable as exc:
+        if enabled(environ):
+            _report_failure("configuration",exc)
+        raise
     if not _slots.acquire(blocking=False):
+        _report_failure("capacity")
         raise Unavailable()
     connection=None
+    phase="primary_witness"
     try:
         # The primary transaction is kept/read-only solely to prove the actual
         # DB matches; neither core records nor any Yandex rows are accessed here.
@@ -202,10 +247,12 @@ def get_conn(*,environ=None,opener=None,primary_factory=None):
             lock=witness._primary_witness(origin,config,require_readonly=True)
             if lock is None:
                 raise Unavailable()
+            phase="connect"
             fn=psycopg2.connect if opener is None else opener
             connection=fn(host=config.host,port=config.port,dbname=config.dbname,user=config.username,
                           password=config.password,sslmode="verify-full",sslrootcert=config.ca_file,
                           connect_timeout=3,application_name="wokker-yandex",options="")
+            phase="dedicated_witness"
             connection.set_session(readonly=False,isolation_level="READ COMMITTED",autocommit=False)
             with connection:
                 with connection.cursor(cursor_factory=RealDictCursor) as cur:
@@ -214,12 +261,16 @@ def get_conn(*,environ=None,opener=None,primary_factory=None):
                     cur.execute("SET LOCAL lock_timeout='500ms'")
                     if not witness._dedicated_witness(cur,lock):
                         raise Unavailable()
+                    phase="role_attestation"
                     _attest(cur,config)
+                phase="operation"
                 yield connection
+                phase="configuration_drift"
                 latest=configuration(environ)
                 if not hmac.compare_digest(latest.fingerprint(),config.fingerprint()):
                     raise Unavailable()
-    except (psycopg2.Error,OSError,witness.DedicatedUnavailable):
+    except (psycopg2.Error,OSError,witness.DedicatedUnavailable) as exc:
+        _report_failure(exc.phase if isinstance(exc,Unavailable) and exc.phase else phase,exc)
         raise Unavailable() from None
     finally:
         if connection is not None:

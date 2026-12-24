@@ -611,6 +611,20 @@ SELECT r.rolname AS role,current_database() AS database,
    AND (c.relowner=r.oid OR (
     NOT EXISTS(SELECT 1 FROM expected e WHERE e.schema_name=n.nspname AND e.table_name=c.relname)
     AND NOT (n.nspname='wokker_yandex_collector' AND c.relname='audit_id_seq' AND c.relkind='S')
+    -- The managed Supabase pg_stat_statements extension grants PUBLIC SELECT
+    -- on exactly these views in an inaccessible schema. No effective access:
+    -- require actual extension membership, prohibit schema USAGE/CREATE and
+    -- every non-SELECT or grant-option privilege. Never exempt arbitrary ACLs.
+    AND NOT (n.nspname='extensions' AND c.relkind='v'
+      AND c.relname IN ('pg_stat_statements','pg_stat_statements_info')
+      AND EXISTS(SELECT 1 FROM pg_depend dep JOIN pg_extension ext ON ext.oid=dep.refobjid
+       WHERE dep.classid='pg_class'::regclass AND dep.objid=c.oid AND dep.objsubid=0
+       AND dep.refclassid='pg_extension'::regclass AND dep.refobjsubid=0 AND dep.deptype='e'
+       AND ext.extname='pg_stat_statements' AND ext.extnamespace=n.oid)
+      AND NOT has_schema_privilege(r.oid,n.oid,'USAGE,CREATE,USAGE WITH GRANT OPTION,CREATE WITH GRANT OPTION')
+      AND has_table_privilege(r.oid,c.oid,'SELECT')
+      AND NOT has_table_privilege(r.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,SELECT WITH GRANT OPTION')
+      AND NOT has_any_column_privilege(r.oid,c.oid,'INSERT,UPDATE,REFERENCES,SELECT WITH GRANT OPTION'))
     AND CASE WHEN c.relkind='S' THEN has_sequence_privilege(r.oid,c.oid,'SELECT,USAGE,UPDATE')
       ELSE (has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
         OR has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')) END)))

@@ -52,6 +52,10 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift():
             cur.execute("CREATE ROLE unrelated_role NOLOGIN")
             cur.execute("ALTER DATABASE postgres OWNER TO postgres")
             cur.execute("ALTER SCHEMA public OWNER TO postgres")
+            cur.execute("CREATE SCHEMA extensions")
+            cur.execute("REVOKE ALL ON SCHEMA extensions FROM PUBLIC")
+            cur.execute("CREATE EXTENSION pg_stat_statements WITH SCHEMA extensions")
+            cur.execute("GRANT SELECT ON extensions.pg_stat_statements,extensions.pg_stat_statements_info TO PUBLIC")
         operator=connect_as("postgres",operator_secret)
         operator.autocommit=True
         with operator.cursor() as cur:
@@ -85,6 +89,27 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift():
             cur.execute("ROLLBACK")
             cur.execute("REVOKE SELECT ON public.users FROM PUBLIC")
         clean()
+        # A detached lookalike is not extension-owned, even in a hidden schema.
+        with admin.cursor() as cur:
+            cur.execute("ALTER EXTENSION pg_stat_statements DROP VIEW extensions.pg_stat_statements")
+        with operator.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="dedicated privileges not verified"):
+                cur.execute(bundle)
+            cur.execute("ROLLBACK")
+        clean()
+        with admin.cursor() as cur:
+            cur.execute("ALTER EXTENSION pg_stat_statements ADD VIEW extensions.pg_stat_statements")
+        # A different inaccessible PUBLIC view must also remain a blocker.
+        with admin.cursor() as cur:
+            cur.execute("CREATE VIEW extensions.unrelated_view AS SELECT 1 AS synthetic")
+            cur.execute("GRANT SELECT ON extensions.unrelated_view TO PUBLIC")
+        with operator.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="dedicated privileges not verified"):
+                cur.execute(bundle)
+            cur.execute("ROLLBACK")
+        clean()
+        with admin.cursor() as cur:
+            cur.execute("DROP VIEW extensions.unrelated_view")
         # Exact byte-for-byte bundle now succeeds.
         with operator.cursor() as cur:
             cur.execute(bundle)
@@ -108,6 +133,27 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift():
                     assert cur.fetchone()["ok"] is True
             finally:
                 runtime.close()
+        attest()
+        # Real restricted login has the dormant view ACL but cannot access schema.
+        runtime=connect_as(ROLES[0],runtime_secret)
+        try:
+            for view in ("pg_stat_statements","pg_stat_statements_info"):
+                with runtime,runtime.cursor() as cur:
+                    cur.execute("SELECT has_schema_privilege(current_user,'extensions','USAGE')")
+                    assert cur.fetchone()==(False,)
+                with pytest.raises(psycopg2.errors.InsufficientPrivilege,match="permission denied for schema extensions"),runtime,runtime.cursor() as cur:
+                    cur.execute(sql.SQL("SELECT * FROM extensions.{} LIMIT 1").format(sql.Identifier(view)))
+        finally:
+            runtime.close()
+        with admin.cursor() as cur:
+            cur.execute("GRANT USAGE ON SCHEMA extensions TO wokker_yandex_runtime")
+        with pytest.raises(scope.Unavailable):attest()
+        with admin.cursor() as cur:
+            cur.execute("REVOKE USAGE ON SCHEMA extensions FROM wokker_yandex_runtime")
+            cur.execute("GRANT SELECT ON extensions.pg_stat_statements TO wokker_yandex_runtime WITH GRANT OPTION")
+        with pytest.raises(scope.Unavailable):attest()
+        with admin.cursor() as cur:
+            cur.execute("REVOKE SELECT ON extensions.pg_stat_statements FROM wokker_yandex_runtime")
         attest()
         with admin.cursor() as cur:
             cur.execute("GRANT wokker_yandex_runtime TO unrelated_role WITH ADMIN TRUE,SET FALSE,INHERIT FALSE")

@@ -14,10 +14,10 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Isolated non-root Chromium for explicitly armed local resource preflight only.
+# Isolated non-root Firefox for explicitly armed local resource preflight only.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN pip install --no-cache-dir playwright==1.66.1 \
-    && playwright install --with-deps chromium \
+    && playwright install --with-deps firefox \
     && chmod -R a+rX /ms-playwright \
     && groupadd --gid 10001 collector && useradd --uid 10001 --gid 10001 --create-home collector
 

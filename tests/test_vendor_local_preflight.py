@@ -35,4 +35,34 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(browser_failure_code(RuntimeError("error while loading shared libraries")),19)
         self.assertEqual(browser_failure_code(RuntimeError("unknown confidential detail")),20)
 
+    def test_firefox_requires_full_sandbox(self):
+        from scripts.vendor_browser_preflight import firefox_sandbox_ok, SANDBOX_FLAGS
+        ok={k:"true" for k in SANDBOX_FLAGS}
+        ok.update({"content-sandbox-level":"6","effective-content-sandbox-level":"6"})
+        self.assertTrue(firefox_sandbox_ok(ok))
+        for flag in SANDBOX_FLAGS:
+            self.assertFalse(firefox_sandbox_ok({**ok,flag:"false"}))
+        self.assertFalse(firefox_sandbox_ok({**ok,"effective-content-sandbox-level":"3"}))
+        self.assertFalse(firefox_sandbox_ok({**ok,"content-sandbox-level":"0"}))
+        self.assertFalse(firefox_sandbox_ok({**ok,"effective-content-sandbox-level":"unknown"}))
+        self.assertFalse(firefox_sandbox_ok({}))
+        self.assertEqual(p.child_reason(23),"firefox_sandbox_not_verified")
+        self.assertEqual(p.child_reason(24),"firefox_diagnostics_navigation_failed")
+
+    def test_kernel_isolation_requires_additional_filter_and_distinct_namespaces(self):
+        from scripts.vendor_browser_preflight import real_content_isolated
+        par={"Seccomp_filters":"1"}
+        child={"Uid":"10001 10001 10001 10001","CapEff":"0000000000000000",
+               "NoNewPrivs":"1","Seccomp":"2","Seccomp_filters":"2"}
+        ns={"user":"user:[1]","mnt":"mnt:[2]"}
+        childns={"user":"user:[3]","mnt":"mnt:[4]"}
+        self.assertTrue(real_content_isolated(par,child,10001,ns,childns))
+        self.assertFalse(real_content_isolated(par,{**child,"Seccomp_filters":"1"},10001,ns,childns))
+        self.assertFalse(real_content_isolated(par,{**child,"NoNewPrivs":"0"},10001,ns,childns))
+        self.assertFalse(real_content_isolated(par,{**child,"CapEff":"1"},10001,ns,childns))
+        self.assertFalse(real_content_isolated(par,{**child,"Uid":"0 0 0 0"},10001,ns,childns))
+        self.assertFalse(real_content_isolated(par,child,10001,ns,{**childns,"user":ns["user"]}))
+        self.assertFalse(real_content_isolated(par,child,10001,ns,{**childns,"mnt":ns["mnt"]}))
+        self.assertFalse(real_content_isolated(par,child,10001,ns,{}))
+
 if __name__=="__main__":unittest.main()

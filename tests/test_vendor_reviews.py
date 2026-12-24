@@ -84,6 +84,10 @@ def test_owner_binding_complete_baseline_and_no_replay(monkeypatch):
         sender.assert_not_called()
         with pytest.raises(v.Conflict): act("enable",rev)
         assert act("test",rev)["binding"]["test_state"]=="sent"
+        with conn,conn.cursor() as c:
+            c.execute("SELECT test_receipt,tested_at FROM wokker_vendor_reviews.binding")
+            receipt,when=c.fetchone()
+            assert receipt==100 and when is not None
         assert sender.call_count==1 and sender.call_args.args[2]==8
         with pytest.raises(v.Conflict): act("test",rev)
         assert act("enable",rev)["binding"]["enabled"]
@@ -91,19 +95,22 @@ def test_owner_binding_complete_baseline_and_no_replay(monkeypatch):
         assert sender.call_count==1
         assert act("dispatch",rev)["binding"]["counts"]=={"baseline":2}
         # Existing IDs edited to low rating are not reinterpreted as new.
-        next_rows=[row("a"),row("b",1),dict(row("c",2),visible_order_number="123456",order_number_confirmed=True),row("e",4),row("f",5)]
+        next_rows=[row("a"),row("b",1),dict(row("c",2),visible_order_number="261224-0123456",order_number_confirmed=True),row("e",4),row("f",5)]
         assert act("snapshot",dict(rev,snapshot=snapshot(next_rows)))["binding"]["counts"]["pending"]==3
         assert act("dispatch",rev)["binding"]["counts"]["sent"]==1
         assert act("dispatch",rev)["binding"]["counts"]["sent"]==2
         assert act("dispatch",rev)["binding"]["counts"]["sent"]==3
         messages=[c.args[3] for c in sender.call_args_list[1:]]
-        assert any("🔴 Жалоба" in m and "Не доложили салат" in m and "Заказ № 123456" in m and "⭐⭐ 2/5" in m for m in messages)
+        assert any("🔴 Жалоба" in m and "Не доложили салат" in m and "Заказ № 261224-0123456" in m and "⭐⭐ 2/5" in m for m in messages)
         assert all("Обнаружено:" not in m and "Дата отзыва:" in m for m in messages)
         assert any("🟡 Отзыв" in m and "4/5" in m for m in messages)
         assert any("🟢 Хороший отзыв" in m and "5/5" in m for m in messages)
         act("snapshot",dict(rev,snapshot=snapshot(next_rows)))
         act("dispatch",rev)
         assert sender.call_count==4
+        with conn,conn.cursor() as c:
+            c.execute("SELECT count(*) FROM wokker_vendor_reviews.seen WHERE visible_order_number IS NOT NULL")
+            assert c.fetchone()[0]==0
         # Unknown/inactive restaurant causes entire snapshot rejection.
         with pytest.raises(ValueError):
             act("snapshot",dict(rev,snapshot=snapshot(next_rows+[dict(row("d"),restaurant_key="closed")])))
@@ -178,5 +185,10 @@ def test_categories_and_empty_comment():
     assert "Подробности в Vendor" in v.render(dict(base,rating=5,issue="details"))
     assert not v.eligible({"complaint_enabled":True,"neutral_enabled":False,"praise_enabled":True},4)
 
-    assert 'Заказ № 123456' in v.render(dict(base,rating=5,issue='details',visible_order_number='123456'))
+    assert 'Заказ № 261224-0123456' in v.render(dict(base,rating=5,issue='details',visible_order_number='261224-0123456'))
     assert 'Заказ №' not in v.render(dict(base,rating=5,issue='details',visible_order_number='opaque-long-123'))
+
+def test_verified_vendor_number_format():
+    assert v.valid_order_number("261224-0123456") and v.valid_order_number("240229-0000001")
+    for value in ("261231-123456", "260229-1234567","261332-1234567","12345678901","opaque"):
+        assert not v.valid_order_number(value)

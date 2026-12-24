@@ -36,6 +36,15 @@ PRAISE_ISSUES={"tasty","service","fast","good_order"}
 CATEGORY_FIELDS=("complaint_enabled","neutral_enabled","praise_enabled")
 
 
+def valid_order_number(order):
+    if type(order) is not str or not re.fullmatch(r"[0-9]{6}-[0-9]{7}",order): return False
+    try:
+        date(2000+int(order[:2]),int(order[2:4]),int(order[4:6]))
+    except ValueError:
+        return False
+    return True
+
+
 def category(rating):
     return "complaint" if rating<=3 else "neutral" if rating==4 else "praise"
 
@@ -116,8 +125,7 @@ def parse_snapshot(data, now):
         if type(row) is not dict or set(row) not in (fields,fields|{"visible_order_number","order_number_confirmed"}):
             raise ValueError
         order=row.get("visible_order_number")
-        if "visible_order_number" in row and (row["order_number_confirmed"] is not True or type(order) is not str
-                 or not re.fullmatch(r"[0-9]{1,8}",order)):
+        if "visible_order_number" in row and (row["order_number_confirmed"] is not True or not valid_order_number(order)):
             raise ValueError
         h,k,rate,issue=row["source_hash"],row["restaurant_key"],row["rating"],row["issue"]
         if (type(h) is not str or not re.fullmatch(r"[0-9a-f]{64}",h) or h in hashes
@@ -147,7 +155,7 @@ def state(cur, uid):
     return {"binding": None if not b else {
         "revision":str(b["revision"]), "topic_link":b["topic_link"],
         **{field:b[field] for field in CATEGORY_FIELDS},
-        "interval_minutes":b["interval_minutes"],"test_state":b["test_state"],
+        "interval_minutes":b["interval_minutes"],"test_state":b["test_state"],"tested_at":b["tested_at"].isoformat() if b["tested_at"] else None,
         "enabled":b["enabled_at"] is not None, "baseline_ready":b["baseline_at"] is not None,
         "last_checked":b["last_checked"].isoformat() if b["last_checked"] else None,
         "last_count":b["last_count"], "counts":counts},
@@ -200,7 +208,7 @@ def action(key, uid, op, body):
                 ON CONFLICT(singleton) DO UPDATE SET revision=EXCLUDED.revision,owner_id=EXCLUDED.owner_id,
                 chat_id=EXCLUDED.chat_id,topic_id=EXCLUDED.topic_id,topic_link=EXCLUDED.topic_link,
                 complaint_enabled=EXCLUDED.complaint_enabled,neutral_enabled=EXCLUDED.neutral_enabled,
-                praise_enabled=EXCLUDED.praise_enabled,interval_minutes=EXCLUDED.interval_minutes,test_state='untested',
+                praise_enabled=EXCLUDED.praise_enabled,interval_minutes=EXCLUDED.interval_minutes,test_state='untested',test_receipt=NULL,tested_at=NULL,
                 enabled_at=NULL,baseline_at=NULL,last_checked=NULL,last_count=NULL""",
                 (str(uuid4()),uid,chat,topic,body["topic_link"].strip(),*categories,interval))
             return state(cur,uid)
@@ -215,7 +223,7 @@ def action(key, uid, op, body):
             return state(cur,uid)
         target_ok(cur,b["chat_id"],b["topic_id"])
         if op=="enable":
-            if not allow_sends() or b["test_state"]!="sent" or b["enabled_at"] is not None: raise Conflict
+            if not allow_sends() or b["test_state"]!="sent" or not b["test_receipt"] or not b["tested_at"] or b["enabled_at"] is not None: raise Conflict
             cur.execute("UPDATE wokker_vendor_reviews.binding SET enabled_at=clock_timestamp(),baseline_at=NULL,last_checked=NULL,last_count=NULL WHERE singleton")
             return state(cur,uid)
         if op=="test":
@@ -287,7 +295,7 @@ def render(row):
             +"\nИсточник: Яндекс Еда"
             +"\nДата отзыва: "+row["source_date"].strftime("%d.%m.%Y"))
     order=row.get("visible_order_number")
-    if type(order) is str and re.fullmatch(r"[0-9]{1,8}",order):
+    if valid_order_number(order):
         result+="\nЗаказ № "+order
     return result+"\n"+ISSUES[row["issue"]]
 
@@ -325,7 +333,9 @@ def finish(key,uid,rev,h=None,expected_checked=None):
         except Exception:
             outcome="unconfirmed"
         if h is None:
-            cur.execute("UPDATE wokker_vendor_reviews.binding SET test_state=%s WHERE singleton AND revision=%s",(outcome,rev))
+            cur.execute("""UPDATE wokker_vendor_reviews.binding SET test_state=%s,test_receipt=%s,
+               tested_at=clock_timestamp() WHERE singleton AND revision=%s""",
+               (outcome,receipt if outcome=="sent" else None,rev))
         else:
             cur.execute("UPDATE wokker_vendor_reviews.seen SET state=%s,receipt=%s,visible_order_number=NULL WHERE source_hash=%s",
                         (outcome,receipt if outcome=="sent" else None,h))

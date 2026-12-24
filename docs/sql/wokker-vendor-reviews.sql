@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS wokker_vendor_reviews.binding (
     CHECK (complaint_enabled OR neutral_enabled OR praise_enabled),
     interval_minutes integer NOT NULL CHECK (interval_minutes IN (15,30,60)),
     test_state text NOT NULL CHECK (test_state IN ('untested','attempted','sent','unconfirmed')),
+    test_receipt bigint CHECK (test_receipt IS NULL OR test_receipt>0),
+    tested_at timestamptz,
+    CHECK ((test_state='sent')=(test_receipt IS NOT NULL AND tested_at IS NOT NULL)),
     enabled_at timestamptz,
     baseline_at timestamptz,
     last_checked timestamptz,
@@ -31,15 +34,7 @@ CREATE TABLE IF NOT EXISTS wokker_vendor_reviews.seen (
     rating smallint NOT NULL CHECK (rating BETWEEN 1 AND 5),
     issue text NOT NULL CHECK (issue IN ('details','no_comment','missing_item','missing_salad','wrong_order','quality','cold','late','packaging','other','suggestion','tasty','service','fast','good_order')),
     state text NOT NULL CHECK (state IN ('baseline','not_eligible','pending','attempted','sent','unconfirmed','suppressed')),
-    visible_order_number text CHECK (visible_order_number IS NULL OR (state IN ('pending','attempted') AND visible_order_number ~ '^[0-9]{1,8}
-    receipt bigint
-);
-CREATE INDEX IF NOT EXISTS vendor_review_pending_idx ON wokker_vendor_reviews.seen(revision,state,first_seen);
-ALTER TABLE wokker_vendor_reviews.binding ENABLE ROW LEVEL SECURITY;
-ALTER TABLE wokker_vendor_reviews.seen ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON ALL TABLES IN SCHEMA wokker_vendor_reviews FROM PUBLIC;
-COMMIT;
-)),
+    visible_order_number text CHECK (visible_order_number IS NULL OR (state IN ('pending','attempted') AND visible_order_number ~ '^[0-9]{6}-[0-9]{7}$')),
     attempted_at timestamptz,
     receipt bigint
 );

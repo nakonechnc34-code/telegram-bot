@@ -1,0 +1,365 @@
+from datetime import datetime,timezone,timedelta
+from pathlib import Path
+from contextlib import contextmanager
+import asyncio
+import copy
+import os
+from unittest.mock import Mock
+from uuid import uuid4
+
+import pytest
+import psycopg2
+from psycopg2.extras import Json,RealDictCursor
+from aiohttp import web
+from aiohttp.test_utils import TestClient,TestServer
+from utils import yandex_collector_contract as c
+from routes import yandex_collector as a
+from routes import vendor_reviews as v,yandex_ratings as r
+
+ROOT=Path(__file__).resolve().parents[1]
+DSN=os.getenv("YANDEX_COLLECTOR_TEST_DSN")
+KEY=b"k"*32
+VENDOR={f"point{i}":f"Synthetic restaurant address {i}" for i in range(15)}
+MAPS={k:str(1234567000+i) for i,k in enumerate(VENDOR)}
+NOW=datetime.now(timezone.utc)
+
+
+def observation(scope,now=NOW):
+    source,kind=c.SCOPES[scope]
+    today=now.astimezone(c.MOSCOW).date()
+    lo=today if kind=="ratings" else today-timedelta(days=2 if kind=="reviews" else 3)
+    hi=today if kind!="digest" else today-timedelta(days=1)
+    mapping=VENDOR if source=="vendor" else MAPS
+    points=[]
+    for i,(k,source_key) in enumerate(mapping.items()):
+        if kind=="ratings":
+            row={"status":"visible","rating":"4.2"}
+            if scope=="vendor_ratings":
+                row.update(number_of_five_star_reviews=3,next_user_rating="4.3",current_user_rating="4.2",needed_confirmed=True)
+        else:
+            row={"stable_id":f"synthetic-review-{i}","stable_id_kind":"visible_review_id","stable_id_confirmed":True,
+                "source_date":lo.isoformat(),"rating":5}
+            if kind=="reviews":row["issue"]="tasty"
+        days=[] if kind!="digest" else [
+            {"source_date":(lo+timedelta(days=j)).isoformat(),"complete":True,"expected_count":int(j==0)} for j in range(3)]
+        points.append({"restaurant_key":k,"source_key":source_key,"complete":True,"pagination_complete":True,
+            "expected_count":1,"rows":[row],"days":days})
+    return {"source":source,"interface":"authorized_visible_ui","complete":True,"observed_at":now.isoformat(),
+        "from_date":lo.isoformat(),"through_date":hi.isoformat(),"all_ratings":True,
+        "service":"yandex_eats" if source=="vendor" else "maps","service_filter_confirmed":True,"points":points}
+
+
+def payload(scope,now=NOW):
+    return c.build_payload(scope,VENDOR if scope.startswith("vendor") else MAPS,observation(scope,now),now,KEY)
+
+
+def test_all_five_scope_fixtures_15_points_and_no_raw():
+    for scope in c.SCOPES:
+        p=payload(scope)
+        assert len(p["coverage"])==15
+        assert p["snapshot"]["expected_count"]==15
+        assert "stable_id" not in repr(p) and "synthetic-review" not in repr(p)
+    assert payload("vendor_reviews")==payload("vendor_reviews")
+    assert payload("vendor_reviews")["snapshot"]["reviews"][0]["source_hash"]!=payload("maps_reviews")["snapshot"]["reviews"][0]["source_hash"]
+    assert c.build_payload("vendor_reviews",VENDOR,observation("vendor_reviews"),NOW,b"z"*32)!=payload("vendor_reviews")
+    assert payload("vendor_ratings")["snapshot"]["rows"][0]["number_of_five_star_reviews"]==3
+
+
+def test_reject_incomplete_unknown_dates_and_ids_and_service():
+    for edit in (
+        lambda o:o["points"].pop(),
+        lambda o:o["points"][0].update(pagination_complete=False),
+        lambda o:o["points"][0].update(source_key="wrong address"),
+        lambda o:o["points"][0].update(expected_count=2),
+        lambda o:o["points"][0]["rows"][0].update(stable_id_confirmed=False),
+        lambda o:o["points"][0]["rows"][0].update(stable_id_kind="profile_id"),
+        lambda o:o["points"][0]["rows"][0].update(source_date="2020-01-01"),
+        lambda o:o["points"][0]["rows"][0].update(customer="forbidden"),
+        lambda o:o["points"][0]["rows"][0].update(rating=0),
+    ):
+        obs=observation("vendor_reviews");edit(obs)
+        with pytest.raises(ValueError):c.build_payload("vendor_reviews",VENDOR,obs,NOW,KEY)
+    d=observation("vendor_digest");d["service_filter_confirmed"]=False
+    with pytest.raises(ValueError):c.build_payload("vendor_digest",VENDOR,d,NOW,KEY)
+    d=observation("vendor_digest");d["points"][0]["days"].pop()
+    with pytest.raises(ValueError):c.build_payload("vendor_digest",VENDOR,d,NOW,KEY)
+    o=observation("vendor_ratings");o["points"][0]["rows"][0]["needed_confirmed"]=False
+    with pytest.raises(ValueError):c.build_payload("vendor_ratings",VENDOR,o,NOW,KEY)
+    o=observation("maps_ratings");o["points"][0]["rows"][0]["rating"]="0"
+    with pytest.raises(ValueError):c.build_payload("maps_ratings",MAPS,o,NOW,KEY)
+
+
+def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
+    async def scenario():
+        app=web.Application()
+        app.add_routes(a.routes)
+        fake=Mock(return_value=({"accepted":True,"count":15,"replayed":False},200))
+        monkeypatch.setattr(a,"owner",lambda:11)
+        monkeypatch.setattr(a,"ingest",fake)
+        monkeypatch.setattr(a,"transport_secure",lambda req:req.headers.get("X-Test-TLS")=="yes")
+        token=str(uuid4())+"."+"A"*43
+        headers={"X-Test-TLS":"yes","Authorization":"WokkerCollector "+token}
+        async with TestClient(TestServer(app)) as client:
+            base=a.INGEST+"/vendor_ratings"
+            assert (await client.post(base,json={},headers={"Authorization":"WokkerCollector "+token})).status==403
+            assert (await client.post(base,json={},headers={"X-Test-TLS":"yes","Authorization":"Bearer "+token})).status==403
+            assert (await client.post(base+"?token=x",json={},headers=headers)).status==403
+            assert (await client.post(base,json={},headers={**headers,"Cookie":"x=y"})).status==403
+            assert (await client.post(base,json={},headers={**headers,"Origin":"https://other.invalid"})).status==403
+            assert (await client.post(a.INGEST+"/dispatch",json={},headers=headers)).status==404
+            # Collector credential never grants owner management.
+            assert (await client.post(a.PREFIX+"/mint",json={},headers=headers)).status==403
+            fake.assert_not_called()
+            res=await client.post(base,json={},headers=headers)
+            assert res.status==200 and res.headers["Cache-Control"]=="no-store"
+            assert await res.json()=={"accepted":True,"count":15,"replayed":False}
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
+def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch):
+    conn=psycopg2.connect(DSN)
+    assert conn.info.dbname=="yandex_collector_test"
+    now=datetime.now(timezone.utc)
+    own=11;session="owner_synthetic_session"
+    try:
+        with conn,conn.cursor() as cur:
+            cur.execute("""CREATE TABLE public.users(user_id bigint PRIMARY KEY,is_super_admin boolean,is_fired boolean,position text);
+            CREATE TABLE public.web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
+            CREATE TABLE public.control_guest_identity_history(user_id bigint);
+            CREATE TABLE public.restaurants(key text PRIMARY KEY,name text,force_status text);
+            CREATE TABLE public.sales_telegram_schedules(chat_id bigint,topic_id integer);
+            CREATE TABLE public.telegram_group_reminders(chat_id bigint,topic_id integer);
+            INSERT INTO public.users VALUES(11,true,false,'Админ'),(12,true,false,'Админ');
+            INSERT INTO public.web_sessions VALUES('owner_synthetic_session',11,NOW()),('other_session',12,NOW());""")
+            for key in VENDOR:cur.execute("INSERT INTO public.restaurants VALUES(%s,%s,'open')",(key,key))
+            for file in ("wokker-vendor-reviews.sql","wokker-review-daily-digest.sql","wokker-yandex-ratings.sql","wokker-yandex-collector.sql"):
+                cur.execute((ROOT/"docs/sql"/file).read_text())
+            rev=str(uuid4());bind=str(uuid4())
+            mapping={k:{"vendor":VENDOR[k],"maps":MAPS[k]} for k in VENDOR}
+            cur.execute("INSERT INTO wokker_yandex_ratings.settings VALUES(true,%s,%s,%s)",(own,rev,Json(mapping)))
+            cur.execute("""INSERT INTO wokker_vendor_reviews.binding(singleton,revision,owner_id,chat_id,topic_id,
+              topic_link,interval_minutes,vendor_enabled,maps_enabled,test_state,test_receipt,tested_at,enabled_at)
+              VALUES(true,%s,%s,-1001234567890,8,'synthetic',15,true,true,'sent',1,NOW(),NOW()-INTERVAL '1 hour')""",(bind,own))
+            for source in ("vendor","maps"):
+                cur.execute("INSERT INTO wokker_vendor_reviews.source_status(source,binding_revision,epoch,enabled_at) VALUES(%s,%s,%s,NOW()-INTERVAL '1 hour')",
+                    (source,bind,str(uuid4())))
+            for k,card in MAPS.items():
+                cur.execute("INSERT INTO wokker_vendor_reviews.map_cards VALUES(%s,%s,%s)",(k,card,"https://yandex.com/maps/org/synthetic/"+card+"/reviews/"))
+        @contextmanager
+        def pool():
+            db=psycopg2.connect(DSN)
+            try:
+                with db:yield db
+            finally:db.close()
+        monkeypatch.setattr(a,"get_conn",pool)
+        monkeypatch.setattr(v,"get_conn",pool)
+        for flag in ("WOKKER_YANDEX_COLLECTOR_ENABLED","WOKKER_VENDOR_REVIEW_ADMIN","WOKKER_VENDOR_REVIEW_SEND","WOKKER_VENDOR_REVIEW_AGGREGATE","WOKKER_YANDEX_RATINGS_ADMIN","WOKKER_VENDOR_REVIEW_IDS_VERIFIED","WOKKER_MAPS_REVIEW_SHARE_VERIFIED"):
+            monkeypatch.setenv(flag,"1")
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_OWNER_ID","11")
+        monkeypatch.setenv("WOKKER_YANDEX_RATINGS_OWNER_ID","11")
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_PROOF_GENERATION",str(uuid4()))
+        monkeypatch.setenv("WOKKER_MAPS_REVIEW_PROOF_GENERATION",str(uuid4()))
+        v.action(session,own,"disable",{"revision":bind})
+        v.action(session,own,"enable",{"revision":bind})
+        never=Mock(side_effect=AssertionError("collector must never send"))
+        monkeypatch.setattr(v,"api",never)
+        monkeypatch.setattr(r,"api",never)
+        with pytest.raises(PermissionError):a.manage("other_session",own,"mint",{"scope":"vendor_ratings","ttl_days":1})
+        def mint(scope):
+            item=a.manage(session,own,"mint",{"scope":scope,"ttl_days":1})
+            assert item["restaurant_count"]==15
+            prefix,token=item["authorization"].split(" ")
+            assert prefix=="WokkerCollector"
+            return token.split(".")
+        minted={}
+        for scope in c.SCOPES:
+            ident,secret=mint(scope);minted[scope]=(ident,secret)
+            p=payload(scope,datetime.now(timezone.utc))
+            result,status=a.ingest(ident,secret,scope,p)
+            assert status==200 and result=={"accepted":True,"count":15,"replayed":False}
+            result,status=a.ingest(ident,secret,scope,p)
+            assert status==200 and result["replayed"] is True
+        listed=a.manage(session,own,"list",{})
+        assert len(listed["credentials"])==5 and "token_digest" not in repr(listed) and "authorization" not in repr(listed)
+        ident,secret=minted["vendor_ratings"]
+        with pytest.raises(a.Reject):a.ingest(ident,"B"*43,"vendor_ratings",payload("vendor_ratings"))
+        with pytest.raises(a.Reject):a.ingest(ident,secret,"maps_ratings",payload("maps_ratings"))
+        with conn,conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM wokker_vendor_reviews.seen WHERE state='baseline'")
+            assert cur.fetchone()[0]==30
+            cur.execute("SELECT COUNT(*) FROM wokker_vendor_reviews.seen WHERE state='pending'")
+            assert cur.fetchone()[0]==0
+            cur.execute("SELECT COUNT(*) FROM wokker_yandex_ratings.snapshot")
+            assert cur.fetchone()[0]==2
+            cur.execute("SELECT COALESCE(SUM(all_count),0) FROM wokker_vendor_reviews.daily_counts")
+            assert cur.fetchone()[0]==15
+            cur.execute("UPDATE wokker_yandex_collector.credential SET last_attempted_at=NOW()-INTERVAL '30 seconds' WHERE credential_id=%s",(ident,))
+            cur.execute("SELECT token_digest FROM wokker_yandex_collector.credential WHERE credential_id=%s",(ident,))
+            assert cur.fetchone()[0]!=secret
+        invalid=payload("vendor_ratings",datetime.now(timezone.utc))
+        invalid["coverage"].pop()
+        assert a.ingest(ident,secret,"vendor_ratings",invalid)[1]==409
+        with pytest.raises(a.RateLimit):a.ingest(ident,secret,"vendor_ratings",invalid)
+        with conn,conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM wokker_yandex_ratings.snapshot")
+            assert cur.fetchone()[0]==2
+        newer_id,newer_secret=mint("vendor_ratings")
+        with pytest.raises(a.Reject):a.ingest(ident,secret,"vendor_ratings",payload("vendor_ratings"))
+        assert a.manage(session,own,"revoke",{"credential_id":newer_id})=={"revoked":True}
+        with pytest.raises(a.Reject):a.ingest(newer_id,newer_secret,"vendor_ratings",payload("vendor_ratings"))
+        expired_id,expired_secret=mint("vendor_ratings")
+        with conn,conn.cursor() as cur:
+            cur.execute("UPDATE wokker_yandex_collector.credential SET issued_at=NOW()-INTERVAL '2 days',expires_at=NOW()-INTERVAL '1 day' WHERE credential_id=%s",(expired_id,))
+        with pytest.raises(a.Reject):a.ingest(expired_id,expired_secret,"vendor_ratings",payload("vendor_ratings"))
+        digest_id,digest_secret=minted["vendor_digest"]
+        with conn,conn.cursor() as cur:
+            cur.execute("UPDATE wokker_yandex_collector.credential SET last_attempted_at=NOW()-INTERVAL '30 seconds' WHERE credential_id=%s",(digest_id,))
+        stamp=datetime.now(timezone.utc)
+        count_obs=visible_vendor_count_observation(stamp)
+        for point in count_obs["points"]:point["observed_at"]=stamp.isoformat()
+        counts=c.visible_vendor_count_payload(VENDOR,count_obs,stamp)
+        assert a.ingest(digest_id,digest_secret,"vendor_digest",counts)[0]["count"]==60
+        with conn,conn.cursor() as cur:
+            cur.execute("SELECT COALESCE(SUM(all_count),0) FROM wokker_vendor_reviews.daily_counts")
+            assert cur.fetchone()[0]==60
+        monkeypatch.delenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED",raising=False)
+        with pytest.raises(a.Reject):mint("vendor_reviews")
+        vid,vsecret=minted["vendor_reviews"]
+        with pytest.raises(a.Reject):a.ingest(vid,vsecret,"vendor_reviews",payload("vendor_reviews"))
+        with pytest.raises(v.Conflict):v.action(session,own,"snapshot",{"revision":bind,"source":"vendor","snapshot":payload("vendor_reviews")["snapshot"]})
+        with pytest.raises(v.Conflict):v.action(session,own,"dispatch",{"revision":bind,"source":"vendor"})
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED","1")
+        # A flip back to the same generation does not re-arm; a changed generation invalidates old token.
+        with pytest.raises(a.Reject):a.ingest(vid,vsecret,"vendor_reviews",payload("vendor_reviews"))
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_PROOF_GENERATION",str(uuid4()))
+        v.action(session,own,"rearm",{"revision":bind,"source":"vendor"})
+        with pytest.raises(a.Reject):a.ingest(vid,vsecret,"vendor_reviews",payload("vendor_reviews"))
+        new_vid,new_vsecret=mint("vendor_reviews")
+        fresh=payload("vendor_reviews",datetime.now(timezone.utc))
+        assert a.ingest(new_vid,new_vsecret,"vendor_reviews",fresh)[0]["accepted"]
+        with conn,conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM wokker_vendor_reviews.seen WHERE state='pending'")
+            assert cur.fetchone()[0]==0
+        # Disabling remains allowed even if target collision appeared.
+        with conn,conn.cursor() as cur:
+            cur.execute("INSERT INTO public.sales_telegram_schedules VALUES(-1001234567890,8)")
+        stopped=v.action(session,own,"source",{"revision":bind,"source":"vendor","enabled":False})
+        assert stopped["binding"]["sources"]["vendor"]["selected"] is False
+        monkeypatch.delenv("WOKKER_MAPS_REVIEW_SHARE_VERIFIED",raising=False)
+        with pytest.raises(a.Reject):mint("maps_reviews")
+        next_id,next_secret=mint("vendor_ratings")
+        with conn,conn.cursor() as cur:cur.execute("INSERT INTO public.restaurants VALUES('new','new','open')")
+        with pytest.raises(a.Reject):a.ingest(next_id,next_secret,"vendor_ratings",payload("vendor_ratings"))
+        with conn,conn.cursor() as cur:
+            cur.execute("DELETE FROM public.restaurants WHERE key='new'")
+            cur.execute("UPDATE public.users SET is_fired=true WHERE user_id=11")
+        with pytest.raises(PermissionError):a.ingest(next_id,next_secret,"vendor_ratings",payload("vendor_ratings"))
+        never.assert_not_called()
+    finally:
+        conn.close()
+
+
+def test_forwarded_tls_requires_exact_verified_peer(monkeypatch):
+    from types import SimpleNamespace
+    from multidict import CIMultiDict
+    transport=Mock()
+    transport.get_extra_info.return_value=("192.0.2.10",443)
+    req=SimpleNamespace(host=a.PORTAL_HOST,secure=False,transport=transport,headers=CIMultiDict({"X-Forwarded-Proto":"https"}))
+    monkeypatch.delenv("WOKKER_COLLECTOR_TLS_PROXY_IPS",raising=False)
+    assert not a.transport_secure(req)
+    monkeypatch.setenv("WOKKER_COLLECTOR_TLS_PROXY_IPS","192.0.2.10")
+    assert a.transport_secure(req)
+    req.headers.add("X-Forwarded-Proto","https")
+    assert not a.transport_secure(req)
+    req.secure=True
+    assert a.transport_secure(req)
+    req.host="other.invalid"
+    assert not a.transport_secure(req)
+
+
+def maps_share(card,review,tracking="share"):
+    from urllib.parse import urlencode
+    return "https://yandex.com/maps/org/"+card+"/reviews?"+urlencode({"reviews[publicId]":review,"utm_source":tracking})
+
+
+def visible_maps_observation(now=NOW):
+    obs=observation("maps_reviews",now)
+    for i,p in enumerate(obs["points"]):
+        p["observed_at"]=(now-timedelta(seconds=i)).isoformat()
+        p["rows"]=[{"visible_share_href":maps_share(p["source_key"],("a"*24)+f"{i:02}"),
+            "source_date":r["source_date"],"rating":r["rating"],"issue":r["issue"]} for r in p["rows"]]
+    return obs
+
+
+def visible_vendor_count_observation(now=NOW):
+    obs=observation("vendor_digest",now)
+    obs["visible_service_filter"]="eda"
+    points=[]
+    for i,p in enumerate(obs["points"]):
+        days=[]
+        for j,day in enumerate(p["days"]):
+            ratings={k:0 for k in ("1","2","3","4","5")}
+            if j==0:
+                ratings["1"]=1;ratings["4"]=1;ratings["5"]=2
+            days.append(dict(day,count_observed=True,expected_count=sum(ratings.values()),ratings=ratings))
+        points.append({"restaurant_key":p["restaurant_key"],"source_key":p["source_key"],"complete":True,
+            "observed_at":(now-timedelta(seconds=i)).isoformat(),"days":days})
+    obs["points"]=points
+    return obs
+
+
+def test_observed_maps_share_shape_and_no_raw_ids_in_payload():
+    from urllib.parse import urlencode
+    card=next(iter(MAPS.values()))
+    review="a"*26
+    url=maps_share(card,review)
+    assert c.maps_public_review_id(url,card)==review
+    assert c.maps_public_review_id(maps_share(card,review,"different"),card)==review
+    outer="https://t.me/share/url?"+urlencode({"url":url,"text":"not retained"})
+    assert c.maps_public_review_id(outer,card)==review
+    for bad in (maps_share("999",review),maps_share(card,"A"*26),maps_share(card,"a"*25),
+        url.replace("yandex.com","evil.invalid"),url.replace("/reviews","/profile"),
+        url+"&reviews%5BpublicId%5D="+"b"*26,url+"&author=unknown",
+        url.replace("https://","http://"),url+"#fragment"):
+        with pytest.raises(ValueError):c.maps_public_review_id(bad,card)
+    obs=visible_maps_observation()
+    p=c.visible_maps_payload(MAPS,obs,NOW,KEY)
+    assert p["snapshot"]["expected_count"]==15 and len(p["snapshot"]["cards"])==15
+    assert p["snapshot"]["observed_at"]==(NOW-timedelta(seconds=14)).isoformat()
+    assert "visible_share_href" not in repr(p) and "yandex.com" not in repr(p) and "a"*24 not in repr(p)
+    obs["points"][0]["rows"][0]["visible_share_href"]=maps_share("999","a"*26)
+    with pytest.raises(ValueError):c.visible_maps_payload(MAPS,obs,NOW,KEY)
+    obs=visible_maps_observation()
+    obs["points"][0]["observed_at"]=(NOW-timedelta(minutes=11)).isoformat()
+    with pytest.raises(ValueError):c.visible_maps_payload(MAPS,obs,NOW,KEY)
+    obs=visible_maps_observation()
+    obs["points"][0]["rows"].append(copy.deepcopy(obs["points"][0]["rows"][0]))
+    obs["points"][0]["expected_count"]=2
+    with pytest.raises(ValueError):c.visible_maps_payload(MAPS,obs,NOW,KEY)
+
+
+def test_vendor_count_only_complete_all_five_and_no_fabricated_ids():
+    from utils import yandex_review_digest as d
+    obs=visible_vendor_count_observation()
+    p=c.visible_vendor_count_payload(VENDOR,obs,NOW)
+    assert "reviews" not in p["snapshot"] and "source_hash" not in repr(p) and p["snapshot"]["expected_count"]==60
+    assert c.validate_count_coverage(p["coverage"],VENDOR,p["snapshot"]["coverage"])==60
+    points=[{"key":k,"name":k} for k in VENDOR]
+    _,_,counts=d.parse_complete_snapshot(p["snapshot"],points,NOW)
+    assert sum(x[0] for x in counts.values())==15 and sum(x[1] for x in counts.values())==30
+    for edit in (
+        lambda o:o.update(visible_service_filter="all"),
+        lambda o:o["points"].pop(),
+        lambda o:o["points"][0]["days"].pop(),
+        lambda o:o["points"][0]["days"][0].update(count_observed=False),
+        lambda o:o["points"][0]["days"][0]["ratings"].pop("4"),
+        lambda o:o["points"][0]["days"][0].update(expected_count=999),
+        lambda o:o["points"][0]["days"][0]["ratings"].update({"1":True}),
+    ):
+        obs=visible_vendor_count_observation();edit(obs)
+        with pytest.raises(ValueError):c.visible_vendor_count_payload(VENDOR,obs,NOW)
+    bad=copy.deepcopy(p["snapshot"]);bad["coverage"][0]["ratings"]["4"]=999
+    with pytest.raises(ValueError):d.parse_complete_snapshot(bad,points,NOW)
+    bad=copy.deepcopy(p["snapshot"]);bad["coverage"].pop()
+    with pytest.raises(ValueError):d.parse_complete_snapshot(bad,points,NOW)

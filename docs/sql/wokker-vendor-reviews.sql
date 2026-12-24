@@ -47,8 +47,16 @@ CREATE INDEX IF NOT EXISTS vendor_review_pending_idx ON wokker_vendor_reviews.se
 CREATE TABLE IF NOT EXISTS wokker_vendor_reviews.source_status(
     source text PRIMARY KEY CHECK (source IN ('vendor','maps')),
     binding_revision uuid NOT NULL, epoch uuid NOT NULL,
+    proof_generation uuid,
     enabled_at timestamptz, baseline_at timestamptz, last_checked timestamptz,
     last_count integer CHECK (last_count BETWEEN 0 AND 500)
+);
+CREATE TABLE IF NOT EXISTS wokker_vendor_reviews.source_proof_gate(
+ source text PRIMARY KEY CHECK(source IN ('vendor','maps')),
+ observed_generation uuid,
+ owner_id bigint CHECK(owner_id>0),
+ observed_at timestamptz NOT NULL,
+ CHECK ((observed_generation IS NULL)=(owner_id IS NULL))
 );
 CREATE TABLE IF NOT EXISTS wokker_vendor_reviews.map_cards(
     restaurant_key text PRIMARY KEY, card_id text NOT NULL UNIQUE CHECK(card_id~'^[1-9][0-9]{0,18}$'),
@@ -58,5 +66,6 @@ ALTER TABLE wokker_vendor_reviews.binding ENABLE ROW LEVEL SECURITY;
 ALTER TABLE wokker_vendor_reviews.seen ENABLE ROW LEVEL SECURITY;
 ALTER TABLE wokker_vendor_reviews.source_status ENABLE ROW LEVEL SECURITY;
 ALTER TABLE wokker_vendor_reviews.map_cards ENABLE ROW LEVEL SECURITY;
+ALTER TABLE wokker_vendor_reviews.source_proof_gate ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON ALL TABLES IN SCHEMA wokker_vendor_reviews FROM PUBLIC;
 COMMIT;

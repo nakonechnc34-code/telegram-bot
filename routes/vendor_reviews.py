@@ -92,6 +92,74 @@ def allow_sends():
     return os.getenv("WOKKER_VENDOR_REVIEW_SEND") == "1"
 
 
+def proof_context(source):
+    if source not in SOURCES:return None,None
+    flag="WOKKER_VENDOR_REVIEW_IDS_VERIFIED" if source=="vendor" else "WOKKER_MAPS_REVIEW_SHARE_VERIFIED"
+    name="WOKKER_VENDOR_REVIEW_PROOF_GENERATION" if source=="vendor" else "WOKKER_MAPS_REVIEW_PROOF_GENERATION"
+    value=os.getenv(name,"") if os.getenv(flag)=="1" else ""
+    try:generation=value if str(UUID(value))==value else None
+    except (ValueError,TypeError,AttributeError):generation=None
+    return generation,None
+
+
+def review_ids_verified(source):
+    return proof_context(source)[0] is not None
+
+
+def source_armed(source,status):
+    generation,_=proof_context(source)
+    return bool(generation and status and status.get("enabled_at") is not None
+        and str(status.get("proof_generation"))==generation)
+
+
+def observe_gates_locked(cur):
+    """Caller holds shared topic and review locks. Durably invalidate only
+    actual observed proof/owner transitions, not an ordinary process restart.
+    No source data deleted. Missing schema fails closed.
+    """
+    cur.execute("SELECT to_regclass('wokker_vendor_reviews.source_proof_gate') AS relation")
+    if not cur.fetchone()["relation"]:raise Conflict
+    uid=owner()
+    if uid:
+        cur.execute("""SELECT 1 FROM public.users u WHERE u.user_id=%s AND u.is_super_admin IS TRUE AND u.is_fired IS FALSE
+            AND lower(btrim(COALESCE(u.position,'')))<>'тайный гость'
+            AND NOT EXISTS (SELECT FROM public.control_guest_identity_history g WHERE g.user_id=u.user_id)
+            FOR SHARE OF u""",(uid,))
+        if not cur.fetchone():uid=None
+    changed=set()
+    for source in SOURCES:
+        generation=proof_context(source)[0] if uid else None
+        effective_owner=uid if generation else None
+        cur.execute("""SELECT observed_generation,owner_id FROM wokker_vendor_reviews.source_proof_gate
+            WHERE source=%s FOR UPDATE""",(source,))
+        old=cur.fetchone()
+        old_gen=str(old["observed_generation"]) if old and old["observed_generation"] else None
+        if old is not None and old_gen==generation and old["owner_id"]==effective_owner:continue
+        cur.execute("""INSERT INTO wokker_vendor_reviews.source_proof_gate(source,observed_generation,owner_id,observed_at)
+            VALUES(%s,%s,%s,clock_timestamp()) ON CONFLICT(source) DO UPDATE SET
+            observed_generation=EXCLUDED.observed_generation,owner_id=EXCLUDED.owner_id,observed_at=EXCLUDED.observed_at""",
+            (source,generation,effective_owner))
+        cur.execute("""UPDATE wokker_vendor_reviews.source_status SET proof_generation=NULL,baseline_at=NULL,last_checked=NULL,last_count=NULL
+            WHERE source=%s""",(source,))
+        cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL
+            WHERE source=%s AND state='pending'""",(source,))
+        changed.add(source)
+    return changed
+
+
+def observe_proof_gates():
+    # Boot: no DDL; if manual schema isn't installed, nothing is mutated.
+    with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SET LOCAL lock_timeout='2s'")
+        cur.execute("SET LOCAL statement_timeout='5s'")
+        cur.execute("SELECT to_regclass('wokker_vendor_reviews.source_proof_gate') AS relation")
+        if not cur.fetchone()["relation"]:return False
+        cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440190,))
+        cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440191,))
+        observe_gates_locked(cur)
+        return True
+
+
 def allow_tests():
     return os.getenv("WOKKER_VENDOR_REVIEW_TEST") == "1"
 
@@ -211,6 +279,8 @@ def state(cur, uid):
                         (source,str(b["revision"]),str(status["epoch"])))
             counts={x["state"]:x["n"] for x in cur.fetchall()}
         sources[source]={"selected":bool(b and b[source+"_enabled"]),
+                         "ids_verified":review_ids_verified(source),
+                         "armed":bool(b and status and str(status["binding_revision"])==str(b["revision"]) and source_armed(source,status)),
                          "enabled":bool(status and status["enabled_at"]),
                          "baseline_ready":bool(status and status["baseline_at"]),
                          "last_checked":status["last_checked"].isoformat() if status and status["last_checked"] else None,
@@ -224,6 +294,7 @@ def state(cur, uid):
         "points":[dict(p) for p in points],
         "cards":[dict(c) for c in cards],
         "maps_registry_complete":bool(points and {p["key"] for p in points}=={c["restaurant_key"] for c in cards}),
+        "source_ids_verified":{source:review_ids_verified(source) for source in SOURCES},
         "send_available":allow_sends(),"test_available":allow_tests(),
         "source":"manual_complete_snapshots","scheduler_running":False,
         "aggregate_available":os.getenv("WOKKER_VENDOR_REVIEW_AGGREGATE")=="1"}
@@ -237,11 +308,20 @@ def source_lock(cur,source,revision):
 
 
 def source_start(cur,source,revision):
+    generation,_=proof_context(source)
+    if not generation:raise Conflict
+    cur.execute("""SELECT observed_generation,owner_id FROM wokker_vendor_reviews.source_proof_gate
+        WHERE source=%s FOR SHARE""",(source,))
+    observed=cur.fetchone()
+    if not observed or str(observed["observed_generation"])!=generation or observed["owner_id"]!=owner():raise Conflict
     if source=="maps": registry(cur,require_full=True)
-    cur.execute("""INSERT INTO wokker_vendor_reviews.source_status(source,binding_revision,epoch,enabled_at)
-       VALUES(%s,%s,%s,clock_timestamp()) ON CONFLICT(source) DO UPDATE SET
+    cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL
+        WHERE source=%s AND revision=%s AND state='pending'""",(source,revision))
+    cur.execute("""INSERT INTO wokker_vendor_reviews.source_status(source,binding_revision,epoch,enabled_at,proof_generation)
+       VALUES(%s,%s,%s,clock_timestamp(),%s) ON CONFLICT(source) DO UPDATE SET
        binding_revision=EXCLUDED.binding_revision,epoch=EXCLUDED.epoch,enabled_at=EXCLUDED.enabled_at,
-       baseline_at=NULL,last_checked=NULL,last_count=NULL""",(source,revision,str(uuid4())))
+       proof_generation=EXCLUDED.proof_generation,baseline_at=NULL,last_checked=NULL,last_count=NULL""",
+       (source,revision,str(uuid4()),generation))
 
 
 def source_stop(cur,source,revision):
@@ -265,6 +345,40 @@ def validate_revision(raw):
     return raw
 
 
+def accept_snapshot(cur, body, now, source, cards, b, ss, rev, epoch):
+    if not source_armed(source,ss):raise Conflict
+    observed,rows=parse_snapshot(body["snapshot"],now,source,cards)
+    if observed<ss["enabled_at"] or (ss["last_checked"] and observed<=ss["last_checked"]): raise Conflict
+    cur.execute("SELECT key FROM public.restaurants WHERE "+ACTIVE+" AND key=ANY(%s::text[]) FOR SHARE",
+                (list(set(x[2] for x in rows)),))
+    if {r["key"] for r in cur.fetchall()}!={x[2] for x in rows}: raise ValueError
+    cutoff=ss["enabled_at"].astimezone(MOSCOW).date()
+    baseline=ss["baseline_at"] is None
+    for h,day,k,rate,issue,order in rows:
+        status="baseline" if baseline else "pending" if day>=cutoff and eligible(b,rate) else "not_eligible"
+        cur.execute("""INSERT INTO wokker_vendor_reviews.seen(source,source_hash,revision,source_epoch,first_seen,
+        source_date,restaurant_key,rating,issue,state,visible_order_number)
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(source,source_hash) DO NOTHING""",
+        (source,h,rev,epoch,observed,day,k,rate,issue,status,order if status=="pending" else None))
+    eligible_hashes=[x[0] for x in rows if x[1]>=cutoff and eligible(b,x[3])]
+    cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL
+       WHERE source=%s AND revision=%s AND source_epoch=%s AND state='pending'
+        AND NOT(source_hash=ANY(%s::text[]))""",(source,rev,epoch,eligible_hashes))
+    for h,day,k,rate,issue,order in rows:
+        cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL
+           WHERE source=%s AND source_hash=%s AND revision=%s AND source_epoch=%s AND state='pending'
+           AND (source_date,restaurant_key,rating,issue) IS DISTINCT FROM (%s,%s,%s,%s)""",
+           (source,h,rev,epoch,day,k,rate,issue))
+        cur.execute("""UPDATE wokker_vendor_reviews.seen SET visible_order_number=NULL
+           WHERE source=%s AND source_hash=%s AND revision=%s AND source_epoch=%s AND state='pending'
+           AND visible_order_number IS DISTINCT FROM %s""",(source,h,rev,epoch,order))
+    cur.execute("""UPDATE wokker_vendor_reviews.seen SET visible_order_number=NULL
+        WHERE state='attempted' AND attempted_at<clock_timestamp()-INTERVAL '24 hours'""")
+    cur.execute("""UPDATE wokker_vendor_reviews.source_status SET baseline_at=COALESCE(baseline_at,clock_timestamp()),
+               last_checked=%s,last_count=%s WHERE source=%s AND epoch=%s""",(observed,len(rows),source,epoch))
+    return len(rows)
+
+
 def action(key, uid, op, body):
     # A claim is committed before the provider call. If interrupted after
     # claim, the row is deliberately not retryable (no idempotency at Telegram).
@@ -275,6 +389,15 @@ def action(key, uid, op, body):
             return {"allowed":True}
         cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440190,))
         cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440191,))
+        observe_required=op in ("enable","rearm","snapshot","dispatch") or (op=="source" and type(body) is dict and body.get("enabled") is True)
+        changed=observe_gates_locked(cur) if observe_required else set()
+        if changed:
+            # Persist revocation even when the subsequent request is rejected.
+            db.commit()
+            if op in ("snapshot","dispatch") and type(body) is dict and body.get("source") in changed:raise Conflict
+            actor(cur,key,uid)
+            cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440190,))
+            cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440191,))
         if op=="aggregate":
             if os.getenv("WOKKER_VENDOR_REVIEW_AGGREGATE")!="1" or type(body) is not dict or set(body)!={"snapshot"}:
                 raise Conflict
@@ -310,7 +433,7 @@ def action(key, uid, op, body):
                 enabled_at=NULL,baseline_at=NULL,last_checked=NULL,last_count=NULL""",
                 (str(uuid4()),uid,chat,topic,body["topic_link"].strip(),*categories,interval))
             return state(cur,uid)
-        fields=({"revision","source","snapshot"} if op=="snapshot" else {"revision","source"} if op=="dispatch"
+        fields=({"revision","source","snapshot"} if op=="snapshot" else {"revision","source"} if op in ("dispatch","rearm")
                 else {"revision","source","enabled"} if op=="source" else {"revision","cards"} if op=="cards" else {"revision"})
         if type(body) is not dict or set(body)!=fields: raise ValueError
         rev=validate_revision(body["revision"])
@@ -335,11 +458,21 @@ def action(key, uid, op, body):
             for row in mapped:
                 cur.execute("INSERT INTO wokker_vendor_reviews.map_cards(restaurant_key,card_id,card_url) VALUES(%s,%s,%s)",row)
             return state(cur,uid)
-        target_ok(cur,b["chat_id"],b["topic_id"])
+        if op!="source" or body["enabled"] is not False:
+            target_ok(cur,b["chat_id"],b["topic_id"])
+        if op=="rearm":
+            source=body["source"]
+            if (source not in SOURCES or not b[source+"_enabled"] or b["enabled_at"] is None
+                or not allow_sends() or b["test_state"]!="sent" or not b["test_receipt"] or not b["tested_at"]
+                or not review_ids_verified(source)):raise Conflict
+            source_stop(cur,source,rev)
+            source_start(cur,source,rev)
+            return state(cur,uid)
         if op=="source":
             source=body["source"]
             enabled=body["enabled"]
             if source not in SOURCES or type(enabled) is not bool: raise ValueError
+            if enabled and not review_ids_verified(source):raise Conflict
             if enabled and source=="maps": registry(cur,require_full=True)
             selected=b[source+"_enabled"]
             if selected==enabled: return state(cur,uid)
@@ -363,42 +496,14 @@ def action(key, uid, op, body):
             return finish(key,uid,rev)
         if not allow_sends() or b["test_state"]!="sent" or b["enabled_at"] is None: raise Conflict
         source=body["source"]
-        if source not in SOURCES or not b[source+"_enabled"]: raise Conflict
+        if source not in SOURCES or not review_ids_verified(source) or not b[source+"_enabled"]: raise Conflict
         ss=source_lock(cur,source,rev)
-        if not ss or not ss["enabled_at"]: raise Conflict
+        if not source_armed(source,ss): raise Conflict
         epoch=str(ss["epoch"])
         now=datetime.now(timezone.utc)
         cards=None if source=="vendor" else {c["card_id"]:c["restaurant_key"] for c in registry(cur,require_full=True)}
         if op=="snapshot":
-            observed,rows=parse_snapshot(body["snapshot"],now,source,cards)
-            if observed<ss["enabled_at"] or (ss["last_checked"] and observed<=ss["last_checked"]): raise Conflict
-            cur.execute("SELECT key FROM public.restaurants WHERE "+ACTIVE+" AND key=ANY(%s::text[]) FOR SHARE",
-                        (list(set(x[2] for x in rows)),))
-            if {r["key"] for r in cur.fetchall()}!={x[2] for x in rows}: raise ValueError
-            cutoff=ss["enabled_at"].astimezone(MOSCOW).date()
-            baseline=ss["baseline_at"] is None
-            for h,day,k,rate,issue,order in rows:
-                status="baseline" if baseline else "pending" if day>=cutoff and eligible(b,rate) else "not_eligible"
-                cur.execute("""INSERT INTO wokker_vendor_reviews.seen(source,source_hash,revision,source_epoch,first_seen,
-                source_date,restaurant_key,rating,issue,state,visible_order_number)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(source,source_hash) DO NOTHING""",
-                (source,h,rev,epoch,observed,day,k,rate,issue,status,order if status=="pending" else None))
-            eligible_hashes=[x[0] for x in rows if x[1]>=cutoff and eligible(b,x[3])]
-            cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL
-               WHERE source=%s AND revision=%s AND source_epoch=%s AND state='pending'
-                AND NOT(source_hash=ANY(%s::text[]))""",(source,rev,epoch,eligible_hashes))
-            for h,day,k,rate,issue,order in rows:
-                cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL
-                   WHERE source=%s AND source_hash=%s AND revision=%s AND source_epoch=%s AND state='pending'
-                   AND (source_date,restaurant_key,rating,issue) IS DISTINCT FROM (%s,%s,%s,%s)""",
-                   (source,h,rev,epoch,day,k,rate,issue))
-                cur.execute("""UPDATE wokker_vendor_reviews.seen SET visible_order_number=NULL
-                   WHERE source=%s AND source_hash=%s AND revision=%s AND source_epoch=%s AND state='pending'
-                   AND visible_order_number IS DISTINCT FROM %s""",(source,h,rev,epoch,order))
-            cur.execute("""UPDATE wokker_vendor_reviews.seen SET visible_order_number=NULL
-                WHERE state='attempted' AND attempted_at<clock_timestamp()-INTERVAL '24 hours'""")
-            cur.execute("""UPDATE wokker_vendor_reviews.source_status SET baseline_at=COALESCE(baseline_at,clock_timestamp()),
-                       last_checked=%s,last_count=%s WHERE source=%s AND epoch=%s""",(observed,len(rows),source,epoch))
+            accept_snapshot(cur,body,now,source,cards,b,ss,rev,epoch)
             return state(cur,uid)
         if op=="dispatch":
             if not ss["baseline_at"] or not ss["last_checked"] or ss["last_checked"]<now-timedelta(minutes=10):
@@ -439,6 +544,13 @@ def finish(key,uid,rev,h=None,expected_checked=None,source=None,epoch=None):
         cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440190,))
         cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440191,))
         actor(cur,key,uid)
+        changed=observe_gates_locked(cur) if h is not None else set()
+        if changed:
+            db.commit()
+            if source in changed:raise Conflict
+            cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440190,))
+            cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440191,))
+            actor(cur,key,uid)
         b=lock_binding(cur,uid,rev)
         target_ok(cur,b["chat_id"],b["topic_id"])
         receipt=None
@@ -447,9 +559,9 @@ def finish(key,uid,rev,h=None,expected_checked=None,source=None,epoch=None):
             message="WOKKER · Проверка темы отзывов. Тестовые данные; рабочие отзывы не отправлены."
         else:
             if (not allow_sends() or b["test_state"]!="sent" or b["enabled_at"] is None
-                    or source not in SOURCES or not b[source+"_enabled"]): raise Conflict
+                    or source not in SOURCES or not review_ids_verified(source) or not b[source+"_enabled"]): raise Conflict
             ss=source_lock(cur,source,rev)
-            if not ss or not ss["enabled_at"] or str(ss["epoch"])!=epoch or ss["last_checked"]!=expected_checked: raise Conflict
+            if not source_armed(source,ss) or str(ss["epoch"])!=epoch or ss["last_checked"]!=expected_checked: raise Conflict
             if source=="maps": registry(cur,require_full=True)
             cur.execute("""SELECT s.*,r.name FROM wokker_vendor_reviews.seen s JOIN public.restaurants r
               ON r.key=s.restaurant_key WHERE s.source=%s AND s.source_hash=%s AND s.revision=%s AND s.source_epoch=%s AND s.state='attempted'
@@ -501,7 +613,7 @@ def unique_pairs(items):
     return result
 
 
-@routes.post(PREFIX+"/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate}")
+@routes.post(PREFIX+"/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm}")
 async def handle(request):
     if not owner(): return reply({"error":"unavailable"},404)
     if not is_portal_same_origin(request): return reply({"error":"forbidden"},403)

@@ -401,6 +401,22 @@ def set_short_lock_timeout(cur):
     cur.execute("SET LOCAL lock_timeout='1500ms'")
 
 
+def accept_snapshot(cur,uid,body,now):
+    fields(body,("mapping_revision","snapshot"))
+    v=setting(cur,uid,True)
+    if not v or str(v["revision"])!=revision(body["mapping_revision"]):
+        raise Conflict
+    src,at,ratings=parse_snapshot(body["snapshot"],now,v["mapping"],points(cur))
+    cur.execute("""INSERT INTO wokker_yandex_ratings.snapshot(source,report_date,revision,observed_at,ratings)
+        VALUES(%s,%s,%s,%s,%s) ON CONFLICT(source,report_date) DO UPDATE SET revision=EXCLUDED.revision,
+        observed_at=EXCLUDED.observed_at,ratings=EXCLUDED.ratings
+        WHERE wokker_yandex_ratings.snapshot.observed_at<EXCLUDED.observed_at RETURNING source""",
+        (src,at.astimezone(MOSCOW).date(),str(v["revision"]),at,Json(ratings)))
+    if not cur.fetchone():
+        raise Conflict
+    return len(ratings)
+
+
 def action(key,uid,op,body):
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         set_short_lock_timeout(cur)
@@ -446,19 +462,7 @@ def action(key,uid,op,body):
             cur.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NULL WHERE owner_id=%s",(uid,))
             return state(cur,uid)
         if op=="snapshot":
-            fields(body,("mapping_revision","snapshot"))
-            v=setting(cur,uid,True)
-            if not v or str(v["revision"])!=revision(body["mapping_revision"]):
-                raise Conflict
-            now=datetime.now(timezone.utc)
-            src,at,ratings=parse_snapshot(body["snapshot"],now,v["mapping"],points(cur))
-            cur.execute("""INSERT INTO wokker_yandex_ratings.snapshot(source,report_date,revision,observed_at,ratings)
-                VALUES(%s,%s,%s,%s,%s) ON CONFLICT(source,report_date) DO UPDATE SET revision=EXCLUDED.revision,
-                observed_at=EXCLUDED.observed_at,ratings=EXCLUDED.ratings
-                WHERE wokker_yandex_ratings.snapshot.observed_at<EXCLUDED.observed_at RETURNING source""",
-                (src,at.astimezone(MOSCOW).date(),str(v["revision"]),at,Json(ratings)))
-            if not cur.fetchone():
-                raise Conflict
+            accept_snapshot(cur,uid,body,datetime.now(timezone.utc))
             return state(cur,uid)
         if op=="save_schedule":
             fields(body,("schedule_id","revision","topic_link","daily_time","weekdays","territory_id","include_overview","overview_periods"))

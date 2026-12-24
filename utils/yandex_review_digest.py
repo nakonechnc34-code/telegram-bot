@@ -66,8 +66,8 @@ def parse_complete_snapshot(body, points, now):
     pagination/counts. Reject any incomplete/unknown scope, not zeros.
     """
     fields={"service","service_filter_confirmed","complete","all_ratings",
-            "expected_count","observed_at","from_date","through_date","coverage","reviews"}
-    if (type(body) is not dict or set(body)!=fields or body["service"]!=SERVICE
+            "expected_count","observed_at","from_date","through_date","coverage"}
+    if (type(body) is not dict or set(body) not in (fields,fields|{"reviews"}) or body["service"]!=SERVICE
             or body["service_filter_confirmed"] is not True or body["complete"] is not True
             or body["all_ratings"] is not True):
         raise ValueError
@@ -82,7 +82,28 @@ def parse_complete_snapshot(body, points, now):
     if (observed.tzinfo is None or observed.astimezone(MOSCOW).date()!=today
             or not now-timedelta(minutes=10)<=observed<=now+timedelta(seconds=30)):
         raise ValueError
-    coverage, reviews=body["coverage"],body["reviews"]
+    coverage=body["coverage"]
+    if "reviews" not in body:
+        # Count-only source mode: exact independent visible counts for all
+        # five ratings and entire point/day coverage. No fabricated IDs.
+        expected=body["expected_count"]
+        if type(coverage) is not list or type(expected) is not int or not 0<=expected<=MAX_ROWS:
+            raise ValueError
+        counted={}
+        required={(key,day) for key in keys for day in days}
+        for c in coverage:
+            if (type(c) is not dict or set(c)!={"restaurant_key","source_date","complete","count_observed","expected_count","ratings"}
+                or c["complete"] is not True or c["count_observed"] is not True):
+                raise ValueError
+            key=c["restaurant_key"];day=confirmed_day(c["source_date"],days);cnt=c["expected_count"];ratings=c["ratings"]
+            if (type(key) is not str or key not in keys or (key,day) in counted
+                or type(cnt) is not int or not 0<=cnt<=MAX_ROWS or type(ratings) is not dict or set(ratings)!={"1","2","3","4","5"}
+                or any(type(n) is not int or not 0<=n<=MAX_ROWS for n in ratings.values()) or sum(ratings.values())!=cnt):
+                raise ValueError
+            counted[key,day]=[sum(ratings[k] for k in ("1","2","3")),ratings["5"],cnt]
+        if set(counted)!=required or sum(c[2] for c in counted.values())!=expected:raise ValueError
+        return today,observed,counted
+    reviews=body["reviews"]
     if type(coverage) is not list or type(reviews) is not list or len(reviews)>MAX_ROWS:
         raise ValueError
     expected=body["expected_count"]

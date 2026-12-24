@@ -33,6 +33,7 @@
     const b=value.binding;
     if(fill&&b) {$("topic").value=b.topic_link;$("complaint").checked=b.complaint_enabled;$("neutral").checked=b.neutral_enabled;$("praise").checked=b.praise_enabled;$("interval").value=String(b.interval_minutes)}
     for(const source of ["vendor","maps"]){$(source+"-toggle").checked=!!b?.sources[source]?.selected;}
+    $("id-state").textContent="Подтверждённые ID отзывов: Яндекс Еда — "+(value.source_ids_verified?.vendor===true?"да":"нет")+"; Яндекс Карты — "+(value.source_ids_verified?.maps===true?"да":"нет")+". Неподтверждённый источник нельзя включить.";
     $("maps-state").textContent=value.maps_registry_complete?"Реестр соответствует всем активным ресторанам. Полный первый снимок нужен для подключения.":"Нет подтверждённого полного реестра.";
     if(fill)$("cards").value=JSON.stringify(value.cards.map(card=>({...card,verified:true})),null,2);
     $("state").textContent=b?
@@ -41,7 +42,7 @@
        "Не настроено.";
     $("result").textContent=b?["vendor","maps"].map(source=>{
       const s=b.sources[source];
-      return (source==="vendor"?"Яндекс Еда":"Яндекс Карты")+": "+(s.enabled?(s.baseline_ready?"сравнение готово":"ждём baseline"):"выключено")+
+      return (source==="vendor"?"Яндекс Еда":"Яндекс Карты")+": "+(s.enabled?(s.armed!==true?"требуется новая база после проверки источника":s.baseline_ready?"сравнение готово":"ждём полную базу"):"выключено")+
         ". Последняя проверка: "+(s.last_checked?new Date(s.last_checked).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК, "+s.last_count+" отзывов":"нет данных")+
         "\n"+JSON.stringify(s.counts,null,2)
     }).join("\n\n"):"";
@@ -51,15 +52,17 @@
   }
   function buttons(){
     const b=current&&current.binding, source=$("snapshot-source").value, selected=b?.sources[source], pending=selected?.counts.pending>0;
-    $("vendor-toggle").disabled=busy||!b;
-    $("maps-toggle").disabled=busy||!b||(!b.sources.maps.selected&&!current?.maps_registry_complete);
+    $("vendor-toggle").disabled=busy||!b||(!b.sources.vendor.selected&&current?.source_ids_verified?.vendor!==true);
+    $("maps-toggle").disabled=busy||!b||(!b.sources.maps.selected&&(!current?.maps_registry_complete||current?.source_ids_verified?.maps!==true));
     $("save-cards").disabled=busy||!b||b.sources.maps.enabled;
     $("save").disabled=busy||!current;
     $("test").disabled=busy||!b||!current.test_available||b.test_state!=="untested"||b.enabled;
-    $("enable").disabled=busy||!b||!current.send_available||b.test_state!=="sent"||b.enabled;
+    const chosen=b?["vendor","maps"].filter(s=>b.sources[s].selected):[];
+    $("enable").disabled=busy||!b||!current.send_available||b.test_state!=="sent"||b.enabled||!chosen.length||chosen.some(s=>current?.source_ids_verified?.[s]!==true);
     $("disable").disabled=busy||!b||!b.enabled;
-    $("ingest").disabled=busy||!selected||!selected.enabled||!current.send_available;
-    $("dispatch").disabled=busy||!selected||!selected.enabled||!current.send_available||!pending;
+    $("ingest").disabled=busy||!selected||!selected.enabled||selected.armed!==true||!current.send_available||current?.source_ids_verified?.[source]!==true;
+    $("dispatch").disabled=busy||!selected||!selected.enabled||selected.armed!==true||!current.send_available||!pending||current?.source_ids_verified?.[source]!==true;
+    $("rearm-source").disabled=busy||!b||!b.enabled||!selected?.selected||!current.send_available||current?.source_ids_verified?.[source]!==true||!$("rearm-confirm").checked;
     $("refresh").disabled=busy;
     $("aggregate-ingest").disabled=busy||current?.aggregate_available!==true;
   }
@@ -77,7 +80,9 @@
   $("disable").onclick=()=>run("disable",revision());
   $("refresh").onclick=()=>run("read",{});
   $("dispatch").onclick=()=>run("dispatch",{...revision(),source:$("snapshot-source").value},false);
-  $("snapshot-source").onchange=buttons;
+  $("snapshot-source").onchange=()=>{$("rearm-confirm").checked=false;buttons();};
+  $("rearm-confirm").onchange=buttons;
+  $("rearm-source").onclick=()=>{if(!$("rearm-confirm").checked)return;void run("rearm",{...revision(),source:$("snapshot-source").value},false);$("rearm-confirm").checked=false;};
   for(const source of ["vendor","maps"])$(source+"-toggle").onchange=()=>run("source",{...revision(),source,enabled:$(source+"-toggle").checked},false);
   $("save-cards").onclick=()=>{try{void run("cards",{...revision(),cards:JSON.parse($("cards").value)})}catch{$("status").textContent="Некорректный реестр JSON"}};
   $("ingest").onclick=()=>{try{const snapshot=JSON.parse($("snapshot").value);void run("snapshot",{...revision(),source:$("snapshot-source").value,snapshot},false)}catch{$("status").textContent="Некорректный JSON"}};

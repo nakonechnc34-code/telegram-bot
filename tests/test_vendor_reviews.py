@@ -136,6 +136,10 @@ def test_owner_binding_complete_baseline_and_no_replay(monkeypatch):
         monkeypatch.setenv("WOKKER_VENDOR_REVIEW_OWNER_ID","11")
         monkeypatch.setenv("WOKKER_VENDOR_REVIEW_TEST","1")
         monkeypatch.setenv("WOKKER_VENDOR_REVIEW_SEND","1")
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED","1")
+        monkeypatch.setenv("WOKKER_MAPS_REVIEW_SHARE_VERIFIED","1")
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_PROOF_GENERATION","aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        monkeypatch.setenv("WOKKER_MAPS_REVIEW_PROOF_GENERATION","bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
         transport=Mock()
         monkeypatch.setattr(v,"api",lambda:transport)
         preflight=Mock()
@@ -165,6 +169,10 @@ def test_owner_binding_complete_baseline_and_no_replay(monkeypatch):
             assert receipt==100 and when is not None
         assert sender.call_count==1 and sender.call_args.args[2]==8
         with pytest.raises(v.Conflict): act("test",rev)
+        monkeypatch.delenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED",raising=False)
+        with pytest.raises(v.Conflict):act("enable",rev)
+        assert not act("read",{})["binding"]["enabled"]
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED","1")
         assert act("enable",rev)["binding"]["enabled"]
         assert act("snapshot",dict(rev,snapshot=snapshot([row("a"),row("b",5)])))["binding"]["sources"]["vendor"]["baseline_ready"]
         assert sender.call_count==1
@@ -225,6 +233,21 @@ def test_owner_binding_complete_baseline_and_no_replay(monkeypatch):
         assert act("snapshot",dict(maps_rev,snapshot=maps_snapshot(fresh)))["binding"]["sources"]["maps"]["counts"]["pending"]==1
         assert act("dispatch",maps_rev)["binding"]["sources"]["maps"]["counts"]["sent"]==1
         assert "Источник: Яндекс Карты" in sender.call_args.args[3] and "Заказ №" not in sender.call_args.args[3]
+        fresh2=fresh+[row("e",5)]
+        assert act("snapshot",dict(maps_rev,snapshot=maps_snapshot(fresh2)))["binding"]["sources"]["maps"]["counts"]["pending"]==1
+        sent_before=sender.call_count
+        monkeypatch.delenv("WOKKER_MAPS_REVIEW_SHARE_VERIFIED",raising=False)
+        with pytest.raises(v.Conflict):act("snapshot",dict(maps_rev,snapshot=maps_snapshot(fresh2)))
+        with pytest.raises(v.Conflict):act("dispatch",maps_rev)
+        with pytest.raises(v.Conflict):v.finish(KEY,OWNER,newrev["revision"],"e"*64,source="maps")
+        monkeypatch.setenv("WOKKER_MAPS_REVIEW_SHARE_VERIFIED","1")
+        assert act("read",{})["binding"]["sources"]["maps"]["armed"] is False
+        with pytest.raises(v.Conflict):act("dispatch",maps_rev)
+        rearmed=act("rearm",maps_rev)["binding"]["sources"]["maps"]
+        assert rearmed["armed"] is True and not rearmed["baseline_ready"]
+        act("snapshot",dict(maps_rev,snapshot=maps_snapshot(fresh2)))
+        act("dispatch",maps_rev)
+        assert sender.call_count==sent_before
         act("source",dict(maps_rev,enabled=False))
         act("source",dict(maps_rev,enabled=True))
         act("snapshot",dict(maps_rev,snapshot=maps_snapshot(fresh)))
@@ -305,3 +328,11 @@ def test_vendor_number_and_maps_card_coverage():
     now=datetime.now(timezone.utc)
     assert "Заказ №" not in v.render(dict(name="Альфа",rating=5,issue="no_comment",source="maps",
         source_date=now.date(),first_seen=now,visible_order_number="261224-1234567"))
+
+
+def test_proof_boolean_without_generation_fails_closed(monkeypatch):
+    monkeypatch.setenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED","1")
+    monkeypatch.delenv("WOKKER_VENDOR_REVIEW_PROOF_GENERATION",raising=False)
+    assert not v.review_ids_verified("vendor")
+    monkeypatch.setenv("WOKKER_VENDOR_REVIEW_PROOF_GENERATION","not-a-generation")
+    assert not v.review_ids_verified("vendor")

@@ -1606,11 +1606,15 @@ test('fast roster diagnostics use the server grant and measured stale source onl
     const q=r.request().postDataJSON();calls.push(q);
     if(q.cache_coverage===true){
       expect(q).toEqual({cache_coverage:true});
+      if(reportAllowed==="windowOnly")return r.fulfill({json:{state:"unavailable",
+        mapping_window:{valid_from:"2026-12-20",valid_until:"2026-12-24",state:"expired"}}});
       if(!reportAllowed)return r.fulfill({status:403,json:{error:"forbidden"}});
       const header={restaurant:"Тестовая точка",mapped:3,unmapped_active_cards:1,eligible:3};
-      return r.fulfill({json:{state:"measured",mapping_basis:"base_only",gate_points:1,days:[
-        {date:today,points:[{...header,state:"stale_positive",observed_at:today+"T08:54:00Z",upstream_rows:4,upstream_distinct:3,projected:2,reconciliation:"partial",projection_gap:1}]},
-        {date:"2026-12-24",points:[{...header,state:"stale_empty_unusable",observed_at:today+"T08:53:00+00:00",upstream_rows:0,upstream_distinct:0,projected:null}]}
+      const missing={restaurant:"Точка без карты",state:"unmapped_restaurant",mapping_reason:"point_unmapped"};
+      return r.fulfill({json:{state:"measured",mapping_basis:"base_only",gate_points:2,
+        mapping_window:{valid_from:"2026-12-20",valid_until:"2026-12-27",state:"current"},days:[
+        {date:today,points:[{...header,state:"stale_positive",observed_at:today+"T08:54:00Z",upstream_rows:4,upstream_distinct:3,projected:2,reconciliation:"partial",projection_gap:1},missing]},
+        {date:"2026-12-24",points:[{...header,state:"stale_empty_unusable",observed_at:today+"T08:53:00+00:00",upstream_rows:0,upstream_distinct:0,projected:null},missing]}
       ]}});
     }
     const key=q.restaurant||"a",restaurant=points.find(p=>p.key===key).name;
@@ -1636,6 +1640,10 @@ test('fast roster diagnostics use the server grant and measured stale source onl
   expect(calls).toEqual([{open_today:true}]);
   await button.click();
   await expect(diagnostics.getByText("Важно: отчёт только по базовой карте. Дополнительные проверенные привязки и их снимки здесь не учтены.",{exact:true})).toBeVisible();
+  await expect(diagnostics.getByText("Базовая карта: 2026-12-20 — 2026-12-27 включительно · в действующем периоде. Это срок карты, не факт получения явок.",{exact:true})).toBeVisible();
+  const missingToday=diagnostics.getByText("Точка без карты: Ресторан не сопоставлен",{exact:true}).first();
+  await missingToday.click();
+  await expect(missingToday.locator("..").getByText("В карте нет этой точки.",{exact:true})).toBeVisible();
   await diagnostics.getByText("Тестовая точка: Сохранённые отметки старше 5 минут",{exact:true}).click();
   await expect(diagnostics.getByText("Ответ iiko на 11:54 МСК (время сохранённого снимка), не текущие данные.",{exact:true})).toBeVisible();
   await expect(diagnostics.getByText("Строк iiko: 4 · сотрудников iiko: 3 · в снимке: 2",{exact:true})).toBeVisible();
@@ -1649,9 +1657,15 @@ test('fast roster diagnostics use the server grant and measured stale source onl
   expect(calls).toEqual([{open_today:true},{cache_coverage:true},{restaurant:"b",week:"current",snapshot_day_only:true}]);
   await summary.click();
   await expect(button).toBeVisible();
+  reportAllowed="windowOnly";
+  await button.click();
+  await expect(diagnostics.getByText("Базовая карта: 2026-12-20 — 2026-12-24 включительно · срок истёк. Это срок карты, не факт получения явок.",{exact:true})).toBeVisible();
+  await expect(diagnostics.getByText("Охват сейчас не измерен.",{exact:true})).toBeVisible();
+  await expect(diagnostics.getByText("Строк iiko:",{exact:false})).toHaveCount(0);
   reportAllowed=false;
   await button.click();
   await expect(diagnostics.getByText("Охват сейчас не измерен.",{exact:true})).toBeVisible();
+  await expect(diagnostics.getByText("Базовая карта:",{exact:false})).toHaveCount(0);
   await expect(diagnostics.getByText("Строк iiko:",{exact:false})).toHaveCount(0);
   granted=false;
   await selector.selectOption("a");
@@ -1659,7 +1673,7 @@ test('fast roster diagnostics use the server grant and measured stale source onl
   await expect(summary).toHaveCount(0);
   await expect(dialog.getByRole("button",{name:"Проверить сохранённые явки"})).toHaveCount(0);
   expect(calls).toEqual([{open_today:true},{cache_coverage:true},{restaurant:"b",week:"current",snapshot_day_only:true},
-    {cache_coverage:true},{restaurant:"a",week:"current",snapshot_day_only:true}]);
+    {cache_coverage:true},{cache_coverage:true},{restaurant:"a",week:"current",snapshot_day_only:true}]);
 });
 
 test('current-day attendance refresh shows the authorized plan first and discards late/denied/foreign facts',async({page})=>{

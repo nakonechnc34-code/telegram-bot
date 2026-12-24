@@ -135,10 +135,38 @@ def query(restored):
     return run
 
 
+def _preflight(q, name, role="ci"):
+    script = (SQL / f"wokker-notification-staff-{name}.sql").read_text().strip()
+    assert script.endswith("ROLLBACK;")
+    with q.actor(role) as c:
+        try:
+            c.execute(script.removesuffix("ROLLBACK;"))
+            return c.fetchall()
+        finally:
+            c.execute("ROLLBACK")
+
+
 def test_rehearsal(query, restored, monkeypatch):
     q = query
+    # Catalogue inventory also works before the new schema exists.
+    inventory = _preflight(q, "inventory")[0][0]
+    assert inventory["relations"]["public.wokker_notification_deliveries"]["present"]
+    assert not inventory["relations"]["wokker_work.installation"]["present"]
+    assert inventory["roles"][NEWS]["login"] and not inventory["roles"][NEWS]["superuser"]
+    assert not inventory["roles"][PORTAL]["login"]
+    assert _preflight(q, "legacy-news-drain") == [(False, False, False)]
+    with pytest.raises(InsufficientPrivilege):
+        _preflight(q, "legacy-news-drain", PORTAL)
     q(INSTALL)
     q(WEB)
+    inventory = _preflight(q, "inventory")[0][0]
+    assert inventory["relations"]["wokker_work.targets"]["force_rls"]
+    assert inventory["columns"]["wokker_work.rollout.staff"]
+    windows = _preflight(q, "window-preflight")[0][0]
+    assert windows["windows"] == 0 and not windows["targets_unresolved"]
+    assert windows["installation"]["no_android_pilot"]
+    with pytest.raises(InsufficientPrivilege):
+        _preflight(q, "window-preflight", PORTAL)
     q(INSTALL)
     q(WEB)
     assert q("SELECT current_user,rolsuper,rolbypassrls,rolcanlogin FROM pg_roles WHERE rolname=current_user") == [
@@ -166,14 +194,19 @@ def test_rehearsal(query, restored, monkeypatch):
                 q("SELECT binding,consented_at FROM wokker_work.schedule_subscriptions"))
     snapshot = consents()
     publish(q, day, 1)
+    # No delivery is created until legacy take_news claims a recipient.
+    assert _preflight(q, "legacy-news-drain") == [(True, False, True)]
+    assert _preflight(q, "legacy-news-drain") == [(True, False, True)]
     assert q("SELECT count(*) FROM wokker_work.targets") == [(0,)]
     for worker in (NEWS, SCHEDULE, LEGACY):
         assert len(take_old(q, worker, 1)) == 1
         assert not take_old(q, worker, 1)
+    assert _preflight(q, "legacy-news-drain") == [(True, True, False)]
     # A previous request may have reached the provider. Keep the durable fence.
     with pytest.raises(RaiseException, match="selection unavailable"):
         q("SELECT wokker_work.select_android_pilot(78421,'fixture')")
     finish_android(q, "uncertain")
+    assert _preflight(q, "legacy-news-drain") == [(True, False, False)]
     q("SELECT wokker_work.select_android_pilot(78421,'fixture')")
     q("""INSERT INTO wokker_work.rollout(channel,kind,pilot_login,ends_at)
          SELECT ch,k,CASE WHEN ch='ios' THEN 'fixture' END,clock_timestamp()+interval '1 hour'
@@ -271,6 +304,10 @@ def test_rehearsal(query, restored, monkeypatch):
          SELECT set_config('wokker_work.first_day',%s,false);""" + activate,(str(day),),"ci")
     q("SELECT pg_sleep(greatest(0,extract(epoch FROM max(starts_at)-clock_timestamp()))) FROM wokker_work.rollout")
     assert q("SELECT count(*) FROM wokker_work.windows()", role=PORTAL) == [(4,)]
+    windows = _preflight(q, "window-preflight")[0][0]
+    assert windows["windows"] == windows["open_windows"] == 4
+    assert not windows["installation"]["paused"]
+    assert windows["publication_day"] == str(day)
     assert not q("SELECT 1 FROM wokker_work.targets WHERE state='pending'")
     q(INSTALL)
     assert consents() == snapshot

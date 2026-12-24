@@ -18,6 +18,11 @@ on:
       - 'utils/portal_policy.py'
       - 'database/056_portal_grants.sql'
       - 'tests/test_portal_*.py'
+      - 'ops/employee_password_campaign/*.sql'
+      - 'database/065_employee_first_login.sql'
+      - 'database/067_employee_password_campaign.sql'
+      - 'utils/employee_first_login.py'
+      - 'routes/employee_first_login.py'
       - 'tests/browser/sales-workspace.*'
       - 'tests/browser/sales_workspace_server.py'
       - '.github/workflows/portal-postgres.yml'
@@ -53,6 +58,49 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt
       - run: python -m pytest -q tests/test_portal_*.py tests/test_control_portal_desktop.py
+
+  postgres17-password-campaign:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17.11
+        env:
+          POSTGRES_USER: portal
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: portal_test
+        ports: ['127.0.0.1:5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U portal -d portal_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://portal:ci-only@127.0.0.1:5432/portal_test
+      PORTAL_TEST_DSN: postgresql://portal:ci-only@127.0.0.1:5432/portal_test
+      ADMIN_PASSWORD: ci-only-not-used-for-login
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+      - name: Exact PG17.11 first login preflight, enrollment and independent login paths
+        env:
+          POSTGRES_SERVICE_ID: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          test "$(docker exec "$POSTGRES_SERVICE_ID" psql -X -U portal -d portal_test -Atc 'SHOW server_version_num')" = 170011
+          python -m pytest -q -rs tests/test_portal_employee_first_login.py --junitxml="$RUNNER_TEMP/first-login-pg17.xml"
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          root = ET.parse(os.path.join(os.environ["RUNNER_TEMP"], "first-login-pg17.xml"))
+          cases = root.findall(".//testcase")
+          assert any(c.get("name") == "test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_other_role" for c in cases)
+          assert any(c.get("name") == "test_campaign_enrollment_and_concurrent_completion" for c in cases)
+          assert all(c.find("skipped") is None for c in cases)
+          PY
 
   desktop-sales-reload:
     runs-on: ubuntu-24.04

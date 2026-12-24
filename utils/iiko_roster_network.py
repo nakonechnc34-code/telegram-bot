@@ -132,8 +132,12 @@ def _map_text(env, source):
     return decoded.decode("utf-8", errors="strict") if decoded else None
 
 
-def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = None, *, diagnostic=None, attendance_date=None):
-    """No connection, no name matching; one explicit point of an approved map."""
+def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = None, *, diagnostic=None, attendance_date=None, _report_window=None):
+    """No connection, no name matching; one explicit point of an approved map.
+
+    The private metadata callback is only for the explicit cache report: no
+    point can be returned with this invocation, even if credentials are valid.
+    """
     def reject(code):
         if diagnostic is not None:
             diagnostic(code)
@@ -165,7 +169,10 @@ def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = 
             if raw is None:
                 return reject(reason)
         reason = "map_schema_invalid"
-        selected = _key(restaurant_key)
+        metadata_only = _report_window is not None
+        if metadata_only and restaurant_key is not None:
+            return reject(reason)
+        selected = None if metadata_only else _key(restaurant_key)
         scope = json.loads(raw, object_pairs_hook=_unique_pairs)
         if (type(scope) is not dict or set(scope) != {"version", "source", "valid_from", "valid_until", "restaurants"}
                 or type(scope["version"]) is not int or scope["version"] != 1
@@ -174,8 +181,9 @@ def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = 
         first, last = _local_date(scope["valid_from"]), _local_date(scope["valid_until"])
         today = now.astimezone(_MOSCOW).date()
         day = today if attendance_date is None else attendance_date
-        if (type(day) is not date or not 0 <= (today-day).days <= 7
-                or not first <= day <= today <= last or (last - first).days >= _MAX_WINDOW):
+        if (metadata_only and not 0 <= (last-first).days < _MAX_WINDOW
+                or not metadata_only and (type(day) is not date or not 0 <= (today-day).days <= 7
+                or not first <= day <= today <= last or (last - first).days >= _MAX_WINDOW)):
             return reject("map_window_invalid")
         restaurants = scope["restaurants"]
         if type(restaurants) is not list or not 1 <= len(restaurants) <= _MAX_RESTAURANTS:
@@ -211,6 +219,11 @@ def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = 
                 local_employees.append((user_id, remote))
             if site == selected:
                 found = (site, organization, work_types, tuple(sorted(local_employees)), day)
+        if metadata_only:
+            # Only dates of a structurally valid map; no point, secrets, or
+            # claim that the source is available. The map can already be expired.
+            _report_window(first,last)
+            return None
         secrets = tuple(env.get(_PREFIX + field_name) for field_name in ("APP_ID", "CLIENT_SECRET", "API_KEY"))
         if found is None:
             return reject("point_unmapped")
@@ -221,6 +234,22 @@ def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = 
         return NetworkPoint(*found, *secrets, valid_through=last)
     except (TypeError, ValueError, RecursionError, OverflowError, zlib.error):
         return reject(reason)
+
+
+def map_window_metadata(now, environ: Mapping[str, str] | None = None):
+    """Report only validated inclusive dates, never provider or credential state.
+
+    Does not relax the normal reader's current-day validity, enable a disabled
+    network, construct a NetworkPoint or invoke an upstream call.
+    """
+    dates = []
+    load_network_point(None, now, environ, _report_window=lambda first,last: dates.append((first,last)))
+    if len(dates) != 1:
+        return None
+    first,last = dates[0]
+    today = now.astimezone(_MOSCOW).date()
+    state = "not_yet_valid" if today < first else "expired" if today > last else "current"
+    return {"valid_from":first.isoformat(),"valid_until":last.isoformat(),"state":state}
 
 
 @dataclass(frozen=True, repr=False)

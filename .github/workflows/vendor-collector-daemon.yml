@@ -1,0 +1,30 @@
+name: Vendor independent collector
+on:
+  pull_request:
+    paths:
+      - 'deploy/vendor-collector/**'
+      - '.github/workflows/vendor-collector-daemon.yml'
+      - 'utils/vendor_observation_client.py'
+      - 'utils/vendor_visible_robot.py'
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: PYTHONPATH=deploy/vendor-collector:. python -m unittest discover -s deploy/vendor-collector/tests -v
+      - run: docker build -f deploy/vendor-collector/Dockerfile -t wokker-vendor-collector:ci .
+      - name: Disabled container smoke (no source, credentials or provider calls)
+        run: |
+          docker run -d --name collector-ci -p 127.0.0.1:18080:8080 wokker-vendor-collector:ci
+          trap 'docker rm -f collector-ci >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:18080/healthz && break || sleep 1; done
+          test "$(curl -fsS http://127.0.0.1:18080/healthz)" = ok
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/vnc.html)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/websockify)" = 404
+          docker logs collector-ci | grep -Fx collector_supervisor=disabled

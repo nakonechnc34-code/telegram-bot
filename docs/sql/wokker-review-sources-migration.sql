@@ -29,8 +29,9 @@ ALTER TABLE wokker_vendor_reviews.seen ADD COLUMN source text NOT NULL DEFAULT '
 UPDATE wokker_vendor_reviews.seen SET visible_order_number=NULL;
 ALTER TABLE wokker_vendor_reviews.seen DROP CONSTRAINT seen_pkey,
  ADD PRIMARY KEY(source,source_hash);
-ALTER TABLE wokker_vendor_reviews.seen DROP CONSTRAINT seen_visible_order_number_check,
- ADD CONSTRAINT source_order_number CHECK (visible_order_number IS NULL OR
+-- Retain the old exact #569 YYMMDD-seven constraint (auto-generated name
+-- depends on its multiple columns); the new guard additionally forbids Maps.
+ALTER TABLE wokker_vendor_reviews.seen ADD CONSTRAINT source_order_number CHECK (visible_order_number IS NULL OR
  (source='vendor' AND state IN ('pending','attempted') AND visible_order_number~'^[0-9]{6}-[0-9]{7}$'));
 CREATE TABLE wokker_vendor_reviews.source_status(
  source text PRIMARY KEY CHECK(source IN ('vendor','maps')),

@@ -97,7 +97,6 @@ SELECT r.rolname AS role,current_database() AS database,
     AND CASE WHEN c.relkind='S' THEN has_sequence_privilege(r.oid,c.oid,'SELECT,USAGE,UPDATE')
       ELSE (has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
         OR has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')) END)))
- )
  AND NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
    WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
    AND (p.proowner=r.oid OR (p.prosecdef AND p.oid NOT IN(SELECT oid FROM allowed_functions WHERE oid IS NOT NULL)

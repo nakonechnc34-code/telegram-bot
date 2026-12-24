@@ -83,7 +83,7 @@ class AuthorizationTests(IsolatedAsyncioTestCase):
         permission=[True,False]
         async def run(fn,*args):
             if fn is coverage._measure:
-                return {"state":"measured"}
+                return {"state":"measured","mapping_window":{"valid_from":"2026-12-20","valid_until":"2026-12-25","state":"current"}}
             return permission.pop(0)
         with patch.object(coverage,"_run",side_effect=run), patch.object(coverage,"_settings",return_value=()):
             self.assertIsNone(await coverage.report({"is_super_admin":True},"session"))
@@ -97,3 +97,33 @@ class MappingBasisTests(TestCase):
         self.assertEqual(coverage._mapping_basis({}), {})
         self.assertEqual(coverage._mapping_basis({coverage._LINK_READ_FLAG:'0'}), {})
         self.assertEqual(coverage._mapping_basis({coverage._LINK_READ_FLAG:'1'}), {'mapping_basis':'base_only'})
+
+
+class MapReadOnlyCoverageTests(TestCase):
+    def test_map_only_does_not_open_database_when_coverage_disabled(self):
+        metadata={"valid_from":"2026-12-20","valid_until":"2026-12-25","state":"current"}
+        with patch.object(coverage,"_not_before",0), patch.object(coverage,"map_window_metadata",return_value=metadata), \
+                patch.object(coverage,"get_conn",side_effect=AssertionError("no database for metadata")):
+            res=coverage._measure(({},None,False,False))
+        self.assertEqual(res,{"state":"unavailable","mapping_window":metadata})
+
+    def test_point_reason_categories_allowlist(self):
+        for reason,expected in (("map_missing","map_missing"),("map_window_invalid","map_window_invalid"),
+                                ("point_unmapped","point_unmapped"),("credentials_invalid","credentials_invalid"),
+                                ("map_conflict_raw_b64","map_conflict"),("map_schema_invalid","map_invalid"),
+                                ("map_value_type_invalid_raw","map_invalid"),("arbitrary_value","unknown")):
+            self.assertEqual(coverage._map_reason(["map_blank_raw",reason]),expected)
+        self.assertEqual(coverage._map_reason([]),"unknown")
+
+    def test_expired_map_point_reason_does_not_invent_zero(self):
+        now=datetime(2026,12,25,10,tzinfo=timezone.utc)
+        def rejected(*args,diagnostic,**kwargs):
+            diagnostic("map_window_invalid")
+            return None
+        with patch.object(coverage,"load_network_point",side_effect=rejected), \
+                patch.object(coverage,"eligible_points",return_value={}):
+            result=coverage._day_report(None,[("alpha","Точка",True)],now.date(),now,({},None,False,True),coverage.time.monotonic())
+        point=result["points"][0]
+        self.assertEqual(point["state"],"mapping_unavailable")
+        self.assertEqual(point["mapping_reason"],"map_window_invalid")
+        self.assertIsNone(point["eligible"]);self.assertIsNone(point["projected"])

@@ -17,6 +17,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Копируем весь проект
 COPY . .
 
+# Public Supabase root, scoped to the dedicated DB connection only.
+# Pinned provider bytes; never add to or overwrite the system CA store.
+RUN echo '700723581420dd1ac98fd7e9ac529f0ef210eadcaf87fc868a3ad7d114c2f3b7  /app/certs/supabase-prod-ca-2021.crt' | sha256sum --check --strict - \
+    && chmod 0444 /app/certs/supabase-prod-ca-2021.crt
+
 # Создаём папку для загрузок
 RUN mkdir -p /app/uploads
 

@@ -41,3 +41,27 @@ jobs:
               exit "$rc"
             fi
           '
+      - name: Reference container sandbox (synthetic only, official pinned seccomp profile)
+        run: |
+          profile="$RUNNER_TEMP/playwright-seccomp.json"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+            https://raw.githubusercontent.com/microsoft/playwright/v1.66.1/utils/docker/seccomp_profile.json \
+            --output "$profile"
+          printf '%s  %s\n' cc3e61cabda6bbc1e53e54d27ba4d55a9d3be829b6dd1a596f4a7b31b1cc7849 "$profile" | sha256sum --check
+          docker run --rm --network none --user 10001:10001 --cap-drop=ALL \
+            --security-opt no-new-privileges --security-opt "seccomp=$profile" \
+            --entrypoint sh wokker-vendor-preflight:ci -c '
+              d=$(mktemp -d)
+              export HOME="$d" PREFLIGHT_DIR="$d" LANG=C.UTF-8
+              set +e
+              python /app/scripts/vendor_browser_preflight.py
+              rc=$?
+              rm -rf "$d"
+              echo "firefox_reference_synthetic_exit=$rc"
+              if [ "$rc" = 0 ]; then
+                echo "Reference synthetic Firefox sandbox verified; not evidence about Amvera"
+              else
+                echo "Reference container failed sandbox verification; no positive evidence"
+                exit "$rc"
+              fi
+            '

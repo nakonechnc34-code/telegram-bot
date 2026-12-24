@@ -125,7 +125,7 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
             c.execute((root/"docs/sql/wokker-vendor-reviews.sql").read_text())
             c.execute((root/"docs/sql/wokker-review-daily-digest.sql").read_text())
             c.execute("""INSERT INTO wokker_vendor_reviews.binding(singleton,revision,owner_id,chat_id,topic_id,topic_link,interval_minutes,test_state)
-                VALUES(true,'00000000-0000-4000-8000-000000000003',11,-1001234567890,6,'https://t.me/c/1234567890/6/100',15,'untested')""")
+                VALUES(true,'00000000-0000-4000-8000-000000000003',11,-1001234567890,8,'https://t.me/c/1234567890/8/100',15,'untested')""")
             sql=(Path(__file__).resolve().parents[1]/"docs/sql/wokker-yandex-ratings.sql").read_text()
             c.execute(sql)
             c.execute(sql) # repeat installation is non-destructive
@@ -174,12 +174,28 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
             assert select(act("test",ref(b)),int(b["topic_link"].split("/")[-2]))["test_state"]=="sent"
             assert select(act("enable",ref(b)),int(b["topic_link"].split("/")[-2]))["enabled"]
         with pytest.raises(PermissionError):r.action("other_session",OWNER,"read",{})
-        for topic in (3,6):
+        with conn,conn.cursor() as c:
+            c.execute("INSERT INTO public.telegram_group_reminders VALUES(-1001234567890,4)")
+            c.execute("UPDATE wokker_vendor_reviews.binding SET owner_id=12")
+        for topic in (3,4,8):
             with pytest.raises(r.Conflict):save(topic)
+        with conn,conn.cursor() as c:c.execute("UPDATE wokker_vendor_reviews.binding SET owner_id=11")
         state=act("save_mapping",{"mapping_revision":None,"mapping":MAPPING})
         mapping_rev=state["mapping_revision"]
         assert {t["id"] for t in state["territories"]}=={"21","22"} and len(state["points"])==2
         first=select(save(),8)
+        # Both modules accept the same owner's existing topic, but the reverse
+        # direction still denies a different owner or reserved topic.
+        from routes import vendor_reviews as v
+        from psycopg2.extras import RealDictCursor
+        with conn,conn.cursor(cursor_factory=RealDictCursor) as c:
+            v.target_ok(c,-1001234567890,8)
+            for topic in (3,4):
+                with pytest.raises(v.Conflict):v.target_ok(c,-1001234567890,topic)
+            c.execute("UPDATE wokker_yandex_ratings.binding SET owner_id=12 WHERE schedule_id=%s",(first["schedule_id"],))
+            with pytest.raises(v.Conflict):v.target_ok(c,-1001234567890,8)
+            c.execute("UPDATE wokker_yandex_ratings.binding SET owner_id=11 WHERE schedule_id=%s",(first["schedule_id"],))
+        test_sender.assert_not_called()
         second=select(save(topic=9,territory="22",include=False),9)
         assert not first["enabled"] and first["scope_count"]==1 and second["scope_count"]==1
         with pytest.raises(r.Conflict):save(topic=8,territory="22")

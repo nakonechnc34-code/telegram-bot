@@ -99,7 +99,7 @@ def target_ok(cur,chat,topic):
         raise Conflict
     cur.execute("SELECT to_regclass('wokker_vendor_reviews.binding') AS registry")
     if cur.fetchone()["registry"]:
-        cur.execute("SELECT 1 FROM wokker_vendor_reviews.binding WHERE chat_id=%s AND topic_id=%s",(chat,topic))
+        cur.execute("SELECT 1 FROM wokker_vendor_reviews.binding WHERE chat_id=%s AND topic_id=%s AND owner_id IS DISTINCT FROM %s",(chat,topic,owner()))
         if cur.fetchone():
             raise Conflict
 
@@ -520,7 +520,7 @@ def finish_test(key,uid,sid,rev):
         try:
             client=api()
             private_topic(client,b["chat_id"])
-            receipt=send(client,b["chat_id"],b["topic_id"],"WOKKER · Проверка отдельной темы рейтингов. Рабочие данные не отправлены.")
+            receipt=send(client,b["chat_id"],b["topic_id"],"WOKKER · Проверка темы рейтингов. Рабочие данные не отправлены.")
             if type(receipt) is int and receipt>0:
                 outcome="sent"
         except Exception:

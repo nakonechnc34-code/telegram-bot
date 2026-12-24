@@ -50,6 +50,7 @@
       inputs.push(item);section.append(fields);wrapper.append(section);
     }
     $("verified").checked=false;
+    $("mapping-json").value="";$("mapping-import-status").textContent="";
   }
   function periodDefault(day){return [day===2||day===4?2:3,1];}
   function moscowDay(){
@@ -133,6 +134,7 @@
     const b=selectedSchedule();
     $("new").disabled=busy||!current;
     $("save-mapping").disabled=busy||!current||!$("verified").checked;
+    $("mapping-import").disabled=busy||!current||!inputs.length;
     $("save-schedule").disabled=busy||!current;
     $("test").disabled=busy||!b||!current.test_available||b.test_state!=="untested"||b.enabled;
     $("enable").disabled=busy||!b||!b.mapping_ready||!current?.scheduler_enabled||(b.include_overview&&!current.overview_available)||b.test_state!=="sent"||b.enabled;
@@ -155,6 +157,23 @@
   }
   const scheduleRef=()=>({schedule_id:selected,revision:selectedSchedule()?.revision||null});
   $("verified").onchange=buttons;
+  $("mapping-import").onclick=()=>{
+    const status=$("mapping-import-status");
+    if(busy||!current||!inputs.length)return;
+    try{
+      const rows=JSON.parse($("mapping-json").value);
+      if(!Array.isArray(rows)||rows.length!==inputs.length)throw Error();
+      const byKey=new Map(),addresses=new Set(),cards=new Set(),keys=new Set(inputs.map(p=>p.restaurant_key));
+      for(const row of rows){
+        if(!row||typeof row!=="object"||Array.isArray(row)||Object.keys(row).sort().join(",")!=="maps,restaurant_key,vendor"||!keys.has(row.restaurant_key)||byKey.has(row.restaurant_key))throw Error();
+        const {vendor,maps}=row;
+        if(typeof vendor!=="string"||vendor.length<5||vendor.length>180||vendor!==vendor.trim()||/[@<>\x00-\x1f\x7f]|https?:/i.test(vendor)||typeof maps!=="string"||!(/^[1-9][0-9]{0,19}$/).test(maps)||addresses.has(vendor)||cards.has(maps))throw Error();
+        byKey.set(row.restaurant_key,row);addresses.add(vendor);cards.add(maps);
+      }
+      for(const p of inputs){const row=byKey.get(p.restaurant_key);p.vendor.value=row.vendor;p.maps.value=row.maps;}
+      $("verified").checked=false;buttons();status.textContent="Заполнено: "+rows.length+" ресторанов. Проверьте соответствия и сохраните.";
+    }catch{status.textContent="Некорректный или неполный реестр. Поля не изменены.";}
+  };
   $("overview").onchange=refreshPeriods;
   for(const d of days())d.onchange=refreshPeriods;
   $("new").onclick=()=>{selected=null;fillEditor();};

@@ -1,0 +1,38 @@
+name: Yandex health transition PostgreSQL fixture
+on:
+  pull_request:
+    paths:
+      - 'utils/yandex_source_health.py'
+      - 'tests/test_yandex_source_health.py'
+      - 'docs/sql/wokker-yandex-source-health.sql'
+      - '.github/workflows/yandex-source-health.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: wokker_health_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d wokker_health_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      WOKKER_YANDEX_HEALTH_TEST: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pytest psycopg2-binary
+      - run: python -m pytest -q tests/test_yandex_source_health.py

@@ -25,6 +25,7 @@ class Fixture(BaseHTTPRequestHandler):
     session_ttl = 43200
     workspace_mode = 200
     work_notice_allowed = True
+    work_shift_cancelled = False
     work_notice_calls = 0
     daily_case = 'normal'
     workspace_calls = 0
@@ -71,8 +72,17 @@ class Fixture(BaseHTTPRequestHandler):
             return
         if command == 'updates/push/work/open':
             server.work_notice_calls += 1
+            if os.getenv("NATIVE_CI_NOTIFICATION_VERSION")=="1900001000":
+                expected={'notice':'5','capability':'personal_schedule_point_v7'}
+                self.send(200, {'notice': {'target':'personal_schedule','notice':'5','day':'2026-12-23',
+                    'week':'current','capability':'personal_schedule_point_v7','restaurant':'Вторая точка',
+                    'cancelled_at_point':server.work_shift_cancelled,
+                    'point_shifts':[{'restaurant':'Вторая точка','position':'Горячий цех','start':900,'end':1020}]}
+                    if server.work_notice_allowed and payload==expected else None})
+                return
+            shifts = [] if server.work_shift_cancelled else [[540,1020]]
             self.send(200, {'notice': {'target':'personal_schedule','notice':'5','day':'2026-12-20',
-                'shifts':[[540,1020]]} if server.work_notice_allowed and payload == {'notice':'5'} else None})
+                'shifts':shifts} if server.work_notice_allowed and payload == {'notice':'5'} else None})
             return
         if command == 'workspace':
             server.workspace_calls += 1
@@ -81,6 +91,10 @@ class Fixture(BaseHTTPRequestHandler):
                 return
             if server.workspace_mode in (401,403,503):
                 self.send(server.workspace_mode, {'error': 'fixture_access_denied'})
+                return
+            if os.getenv('NATIVE_CI_NOTIFICATION_VERSION')=='1900001000':
+                self.send(200,{'name':'Демо','role':'employee','modules':['personal_week'],
+                    'home':{'tiles':['schedule'],'preview_tiles':[],'directory':True,'news':False,'position':'Холодный цех'}})
                 return
             if server.schedule_v7_role:
                 role=server.schedule_v7_role
@@ -108,6 +122,11 @@ class Fixture(BaseHTTPRequestHandler):
                 'modules': ['sales','orders'] if server.orders_enabled else ['sales'], 'home': {
                 'tiles': ['orders','control','schedule','standards','team','admin'], 'preview_tiles':['time','academy'],
                 'directory': True, 'news': True, 'position': 'HR'}})
+        elif command=='personal-week/current' and os.getenv('NATIVE_CI_NOTIFICATION_VERSION')=='1900001000':
+            self.send(200,{'restaurant':'Домашняя точка','position':'Холодный цех','today':'2026-12-21',
+                'days':[{'date':f'2026-12-{21+i}','shifts':[[600,840]] if i==2 else [],
+                    'assignments':[{'restaurant':'Вторая точка','position':'Горячий цех','start':900,'end':1020}]
+                        if i==2 and not server.work_shift_cancelled else []} for i in range(7)]})
         elif command=='team-schedule-v7' and server.schedule_v7_role:
             role=server.schedule_v7_role
             assert set(payload) in ({'date','plan_only'}, {'date','plan_only','restaurant'}, {'date'}, {'date','restaurant'}), payload
@@ -383,6 +402,10 @@ class Fixture(BaseHTTPRequestHandler):
                 raise AssertionError(command)
             self.send(200, {'ok': True})
             return
+        if path == '/__fixture_cancel_shift':
+            type(self).work_shift_cancelled = True
+            self.send(200, {'ok': True})
+            return
         if path == '/__fixture_work_notice_revoke':
             type(self).work_notice_allowed = False
             self.send(200, {'calls': type(self).work_notice_calls})
@@ -481,7 +504,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.send(401, {'error': 'invalid_credentials'})
 
 def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_design=False, orders_only=False,
-           vitrine_only=False, roster_v16=False, schedule_v7=False, schedule_v7_real=False):
+           vitrine_only=False, roster_v16=False, schedule_v7=False, schedule_v7_real=False, notification_version=None):
     viewport = 360 if tu_design or roster_v16 else (390 if normal_dock else 320)
     def shell(*args):
         return sp.check_output([adb, 'shell', *args], timeout=30)
@@ -858,13 +881,81 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
                 marker.write('stale')
         print('PASS: native territorial design from staff sign-in; cards, filters and Back; directory/map and dial affordances; team and updater')
         return
-    if direct_update:
+    def check_work_notice(before):
+        def work_event():
+            shell('am','broadcast','-n','ru.wokker.nativepilot/.SyntheticPush',
+                  '-a','ru.wokker.nativepilot.CI_WORK')
+            shell('cmd','statusbar','expand-notifications')
+            tap('Есть рабочее уведомление')
+        if notification_version=='1900001000':
+            work_event()
+            lookup('Изменение смены в ресторане',wait_seconds=20)
+            lookup('2026-12-23\nВторая точка\n15:00 — 17:00, Горячий цех')
+            tap('Открыть расписание')
+            lookup('Wokker расписание',wait_seconds=20)
+            lookup('Домашняя точка')
+            lookup('Вторая точка')
+            tap('Назад')
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_cancel_shift', timeout=5) as reply:
+                assert json.load(reply)['ok']
+            work_event()
+            lookup('Отмена смены в ресторане',wait_seconds=20)
+            lookup('2026-12-23\nВторая точка\n15:00 — 17:00, Горячий цех')
+            tap('Открыть расписание')
+            lookup('Домашняя точка')
+            assert not any(n.get('text')=='Вторая точка' for n in nodes())
+            tap('Назад')
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_work_notice_revoke', timeout=5) as reply:
+                attempted = json.load(reply)['calls']
+            work_event()
+            deadline=time.monotonic()+15
+            while time.monotonic()<deadline:
+                with urlopen(f'http://127.0.0.1:{PORT}/__fixture_work_notice_state', timeout=5) as reply:
+                    if json.load(reply)['calls']>attempted: break
+                time.sleep(.3)
+            else: raise AssertionError('Revoked V7 tap was not rechecked')
+            assert not any(n.get('text')=='Отмена смены в ресторане' for n in nodes())
+            assert login_calls()==before
+            return
+        work_event()
+        lookup('Моё расписание',wait_seconds=20)
+        lookup('2026-12-20\n09:00 — 17:00')
+        tap('Закрыть')
+        with urlopen(f'http://127.0.0.1:{PORT}/__fixture_cancel_shift', timeout=5) as reply:
+            assert json.load(reply)['ok']
+        work_event()
+        lookup('Моё расписание',wait_seconds=20)
+        lookup('2026-12-20\nУ тебя нет смен в этой публикации.')
+        tap('Закрыть')
+        print('PASS: personal cancellation opens an empty day')
+        with urlopen(f'http://127.0.0.1:{PORT}/__fixture_work_notice_revoke', timeout=5) as reply:
+            attempted = json.load(reply)['calls']
+        work_event()
+        lookup('Разделы',wait_seconds=20)
+        deadline=time.monotonic()+15
+        while time.monotonic()<deadline:
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_work_notice_state', timeout=5) as reply:
+                if json.load(reply)['calls']>attempted: break
+            time.sleep(.3)
+        else:
+            raise AssertionError('Tap did not recheck the newly revoked work notice')
+        assert not any(n.get('text')=='Моё расписание' for n in nodes())
+        assert login_calls() == before
+
+    if direct_update or notification_version:
         assert not real
         def login_calls():
             with urlopen(f'http://127.0.0.1:{PORT}/__fixture_session_state', timeout=5) as reply:
                 return json.load(reply)['login_calls']
         def app_version():
             return re.search(rb'versionCode=(\d+) ', shell('dumpsys','package','ru.wokker.nativepilot')).group(1)
+        if notification_version:
+            assert notification_version in ('16','18','1900001000')
+            assert app_version() == notification_version.encode()
+            sign_in('fixture12')
+            check_work_notice(login_calls())
+            print("PASS: synthetic personal notification, cancellation and revoked tap, versionCode",notification_version)
+            return
         def mode(value):
             with open(os.environ['WOKKER_TEST_UPDATE_MODE'], 'w', encoding='ascii') as marker:
                 marker.write(value)
@@ -889,28 +980,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         lookup('Доступно обновление',wait_seconds=20)
         tap('Не сейчас')
         assert app_version() == b'1' and login_calls() == before
-        def work_event():
-            shell('am','broadcast','-n','ru.wokker.nativepilot/.SyntheticPush',
-                  '-a','ru.wokker.nativepilot.CI_WORK')
-            shell('cmd','statusbar','expand-notifications')
-            tap('Есть рабочее уведомление')
-        work_event()
-        lookup('Моё расписание',wait_seconds=20)
-        lookup('2026-12-20\n09:00 — 17:00')
-        tap('Закрыть')
-        with urlopen(f'http://127.0.0.1:{PORT}/__fixture_work_notice_revoke', timeout=5) as reply:
-            attempted = json.load(reply)['calls']
-        work_event()
-        lookup('Разделы',wait_seconds=20)
-        deadline=time.monotonic()+15
-        while time.monotonic()<deadline:
-            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_work_notice_state', timeout=5) as reply:
-                if json.load(reply)['calls']>attempted: break
-            time.sleep(.3)
-        else:
-            raise AssertionError('Tap did not recheck the newly revoked work notice')
-        assert not any(n.get('text')=='Моё расписание' for n in nodes())
-        assert login_calls() == before
+        check_work_notice(before)
         mode('stale')
         tap('Профиль')
         check()
@@ -1944,7 +2014,8 @@ if __name__ == '__main__':
         ThreadingHTTPServer(('127.0.0.1', PORT), Fixture).serve_forever()
     else:
         mode=sys.argv[1]
-        run_ui(sys.argv[2], normal_dock=mode in ('dock','entry390','direct-update','tu-design','orders-shift','schedule-v7-390'),
+        run_ui(sys.argv[2], normal_dock=mode in ('dock','entry390','direct-update','work-16','work-18','work-1900001000','tu-design','orders-shift','schedule-v7-390'),
+               notification_version=mode[5:] if mode in ('work-16','work-18','work-1900001000') else None,
                entry_only=mode in ('entry320','entry390'), direct_update=mode=='direct-update',
                tu_design=mode=='tu-design', orders_only=mode=='orders-shift', vitrine_only=mode=='vitrine',
                roster_v16=mode=='roster-v16',schedule_v7=mode in ('schedule-v7-320','schedule-v7-390'),schedule_v7_real=mode=='schedule-v7-real')

@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from db import get_conn
+from utils.wokker_notification_contract import V7_POINT_CAPABILITY, v7_android_registration
 from routes.wokker_native_update import _PIN, _read_verified
 
 TOKEN = re.compile(r"[A-Za-z0-9_:\-]{20,4096}")
@@ -13,7 +14,8 @@ RELEASE_HINT = "android_release"
 
 
 def registration(body):
-    if not isinstance(body, dict) or set(body) not in ({"token", "versionCode"}, {"token", "versionCode", "workConsent"}):
+    if not isinstance(body, dict) or set(body) not in ({"token", "versionCode"}, {"token", "versionCode", "workConsent"},
+            {"token", "versionCode", "workConsent", "pointCapability"}):
         return None
     token, version = body["token"], body["versionCode"]
     if not isinstance(token, str) or not TOKEN.fullmatch(token):
@@ -23,11 +25,17 @@ def registration(body):
     if 'workConsent' in body:
         if type(body['workConsent']) is not bool:
             return None
+        if "pointCapability" in body:
+            if body["pointCapability"] != V7_POINT_CAPABILITY or not body["workConsent"]:
+                return None
+            # The future binary advertises compatibility; permission remains
+            # the existing enrollment, role, consent and authenticated session.
+            return token, version, True, v7_android_registration(os.environ, version, body["pointCapability"])
         return token, version, body['workConsent']
     return token, version
 
 
-def register(key, uid, expires, token, installed, work_consent=False):
+def register(key, uid, expires, token, installed, work_consent=False, point_v7=False):
     digest = hashlib.sha256(token.encode("ascii")).hexdigest()
     with get_conn() as conn, conn.cursor() as cur:
         # Serialize enrollment with a manual single-owner receipt targeting read.
@@ -59,6 +67,14 @@ def register(key, uid, expires, token, installed, work_consent=False):
             (key, digest, token, installed, expires, work_consent),
         )
         if cur.fetchone() is None:
+            conn.rollback()
+            return False
+        cur.execute("""SELECT 1 FROM pg_attribute WHERE attrelid='public.wokker_native_push_devices'::regclass
+                       AND attname='point_v7' AND NOT attisdropped""")
+        if cur.fetchone():
+            cur.execute("UPDATE wokker_native_push_devices SET point_v7=%s WHERE token_digest=%s AND session_key=%s",
+                        (point_v7 is True,digest,key))
+        elif point_v7:
             conn.rollback()
             return False
         return True

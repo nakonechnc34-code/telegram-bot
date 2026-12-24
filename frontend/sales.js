@@ -105,6 +105,7 @@
                 body:JSON.stringify({login,password})
             });
             const result = await response.json();
+            if (response.status === 409 && result.error === 'first_login_required') { location.assign('https://wokkeruser.ru/first-login'); return; }
             if (!response.ok || !result.success) throw new Error(result.error || 'Ошибка входа');
             sessionStorage.setItem('wokker_sales_token', result.token);
             document.getElementById('sales-login-password').value = '';

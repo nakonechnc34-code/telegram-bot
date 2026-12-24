@@ -97,7 +97,8 @@ def _sync_rotate_portal_session(user_id, password_hash, previous_key, secret, *,
                 (user_id,),
             )
             account = cur.fetchone()
-            if not _staff_account(account) or account["password_hash"] != password_hash:
+            if (not _staff_account(account) or account["password_hash"] != password_hash
+                    or first.campaign_pending_locked(cur, user_id)):
                 return None
             cur.execute(
                 "INSERT INTO web_sessions (token, user_id, last_used_at) "
@@ -175,6 +176,8 @@ async def handle_portal_login(request):
         return _json({"error": "invalid_credentials"}, status=401)
     if not user or not await _run(verify_password, data["password"], stored_hash):
         return _json({"error": "invalid_credentials"}, status=401)
+    if first.campaign_enabled() and await _run(first.campaign_required, user):
+        return _json({"error": "first_login_required"}, status=409)
     if not _staff_account(user):
         from routes.control import issue_portal_guest_session, set_resume_cookie
         from routes.portal_pilot import primary_enabled

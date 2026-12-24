@@ -772,3 +772,6 @@ dialog[data-ui=shift] .ops-dialog-footer .primary{width:auto;flex:1}
 html:has(meta[name="wokker-portal"][content="orders"]) .mobile-shift-shell .top .brand .brand-initial{display:none}
 .mobile-shift-shell>header{background:#f4f6fa;border-bottom:0}
 .mobile-shift-form .shift-quantity input:focus-visible{outline:2px solid #ad1432;outline-offset:1px}
+
+/* WOKKER UI stage 1: center text in verified action controls; keep local visuals. */
+button:is(.primary,.outline):not(:has(*)){text-align:center;align-items:center;justify-content:center;}

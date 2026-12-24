@@ -19,3 +19,6 @@ td{border-top:1px solid var(--line)}
 #details-rows li{display:flex;align-items:flex-start;justify-content:space-between;gap:8px 18px;flex-wrap:wrap;background:white;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
 #details-rows p{margin:3px 0 0;font-size:.92em;overflow-wrap:anywhere}
 #details-rows strong{overflow-wrap:anywhere}
+
+/* WOKKER UI stage 1: center text in verified action controls; keep local visuals. */
+#filters button.primary:not(:has(*)){text-align:center;align-items:center;justify-content:center;}

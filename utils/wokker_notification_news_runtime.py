@@ -4,6 +4,7 @@ import os
 import re
 
 from utils.wokker_notification_db_audit import audit_notification_role
+from utils.wokker_notification_contract import STAFF_TRANSACTION, valid_target
 from utils.wokker_notification_delivery import ProviderOutcome
 
 
@@ -87,14 +88,22 @@ async def admit_news_runtime(pool, sources, database, *, position_policy=False):
         return not position_policy or await conn.fetchval(_POSITION_CONTRACT, _OWNER, timeout=3) is True
 
 
-async def run_news_cycle(pool, *, sender, enabled=False, position_policy=False):
+async def run_news_cycle(pool, *, sender, enabled=False, position_policy=False, unified=False, pilot_uid=None, staff=False):
     """Отправлять только после COMMIT; не повторять неясный результат."""
-    if enabled is not True:
+    if (enabled is not True or not valid_target(unified, pilot_uid, staff)
+            or (unified and position_policy is not True)):
         return None
     async with pool.acquire(timeout=3) as conn, conn.transaction(isolation="read_committed"):
+        if staff:
+            await conn.execute(STAFF_TRANSACTION, timeout=3)
         statement = ("SELECT * FROM wokker_push_runtime.take_news_with_position_policy()" if position_policy
                      else "SELECT * FROM wokker_push_runtime.take_news()")
-        row = await conn.fetchrow(statement, timeout=3)
+        if unified:
+            statement = "SELECT * FROM wokker_work.android_news($1)"
+        args = (pilot_uid,) if unified else ()
+        row = await conn.fetchrow(statement, *args, timeout=3)
+        if unified and not staff and row is not None and row["user_id"] != pilot_uid:
+            raise RuntimeError("Unexpected Android recipient")
     if row is None:
         return None
     fence = tuple(row[name] for name in ("outbox_id", "user_id", "generation"))

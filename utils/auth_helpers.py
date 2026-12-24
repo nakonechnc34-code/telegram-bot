@@ -5,6 +5,7 @@ from aiohttp import web
 from psycopg2.extras import RealDictCursor
 from db import get_conn, _run
 from config import SESSION_TTL_DAYS
+from utils import employee_first_login as first
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ def _sync_create_session(user_id, expected_password_hash):
         with conn.cursor() as cur:
             cur.execute("SELECT 1 FROM users WHERE user_id=%s AND password_hash=%s AND NOT is_fired FOR UPDATE",
                         (user_id, expected_password_hash))
-            if cur.fetchone() is None:
+            if cur.fetchone() is None or first.campaign_pending_locked(cur, user_id):
                 return None
             cur.execute("INSERT INTO web_sessions (token, user_id, last_used_at) VALUES (%s,%s,NOW())", (token, user_id))
     return token

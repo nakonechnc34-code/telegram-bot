@@ -31,6 +31,7 @@ final class PersonalWeek {
     private final Runnable retry;
     private List<Day> days;
     private LocalDate today, first;
+    private final LocalDate requestedDay;
     private int nearest=-1, expanded=-1;
 
     private static final class Shift {
@@ -52,6 +53,10 @@ final class PersonalWeek {
     }
 
     PersonalWeek(Activity host, boolean next, Runnable back, Consumer<Boolean> load) {
+        this(host,next,back,load,null);
+    }
+    PersonalWeek(Activity host, boolean next, Runnable back, Consumer<Boolean> load,LocalDate requestedDay) {
+        this.requestedDay=requestedDay;
         style = new WorkspaceStyle(host);
         retry = () -> load.accept(next);
         root = new ScrollView(host);
@@ -146,7 +151,14 @@ final class PersonalWeek {
             parsed.add(new Day(date,homeShifts!=null || !shifts.isEmpty(),shifts));
         }
         days=parsed;first=startDate;today=serverToday;nearest=closest;expanded=nearest;
+        if(requestedDay!=null){
+            for(int i=0;i<parsed.size();i++)if(parsed.get(i).date.equals(requestedDay)){expanded=i;break;}
+        }
         draw();
+        if(requestedDay!=null&&expanded>=0&&parsed.get(expanded).date.equals(requestedDay)){
+            View card=content.getChildAt(expanded+1);
+            if(card!=null)root.post(()->{root.scrollTo(0,card.getTop());card.announceForAccessibility(requestedDay.toString());});
+        }
     }
 
     private void draw(){

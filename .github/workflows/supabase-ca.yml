@@ -1,0 +1,34 @@
+name: Supabase public CA and pooler TLS
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/supabase-ca.yml'
+      - 'Dockerfile'
+      - 'certs/supabase-prod-ca-2021.crt'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ca:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch provider public certificate and verify no-credential TLS
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 --fail --show-error --silent --max-time 30 'https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt' -o /tmp/supabase-ca.crt
+          openssl x509 -in /tmp/supabase-ca.crt -noout -subject -issuer -dates -fingerprint -sha256
+          sha256sum /tmp/supabase-ca.crt
+          openssl x509 -in /tmp/supabase-ca.crt -outform DER | sha256sum
+          openssl verify -CAfile /tmp/supabase-ca.crt /tmp/supabase-ca.crt
+          echo '700723581420dd1ac98fd7e9ac529f0ef210eadcaf87fc868a3ad7d114c2f3b7  /tmp/supabase-ca.crt' | sha256sum --check --strict -
+          cmp /tmp/supabase-ca.crt certs/supabase-prod-ca-2021.crt
+          test "$(openssl x509 -in certs/supabase-prod-ca-2021.crt -outform DER | sha256sum | cut -d ' ' -f1)" = '807025ad50d4ed219d2c9c7d299c004f824eb00cf7f65afef607d07b72e6cafa'
+          openssl x509 -in certs/supabase-prod-ca-2021.crt -checkend 0 -noout
+          timeout 20 openssl s_client -starttls postgres -connect aws-0-eu-west-1.pooler.supabase.com:5432 -servername aws-0-eu-west-1.pooler.supabase.com -verify_hostname aws-0-eu-west-1.pooler.supabase.com -CAfile certs/supabase-prod-ca-2021.crt -verify_return_error -brief </dev/null
+      - name: Build exact Docker image and verify scoped CA path
+        run: |
+          docker build --tag wokker-ca-test .
+          docker run --rm --entrypoint /bin/sh wokker-ca-test -c "test -r /app/certs/supabase-prod-ca-2021.crt && echo '700723581420dd1ac98fd7e9ac529f0ef210eadcaf87fc868a3ad7d114c2f3b7  /app/certs/supabase-prod-ca-2021.crt' | sha256sum --check --strict -"

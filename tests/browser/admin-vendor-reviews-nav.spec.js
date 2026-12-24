@@ -9,7 +9,7 @@ for(const scenario of [
     let calls=0;
     await page.route('**/vendor-nav-test.html',route=>route.fulfill({
       contentType:'text/html',
-      body:'<a id="vendor-review-nav" href="/admin/vendor-reviews" style="display:none;">Отзывы и жалобы</a><script src="/admin-vendor-reviews.js"></script>',
+      body:'<script>const PORTAL_ADMIN=true; function isSuperAdmin(){return true}</script><button id="nav-admins"></button><a id="vendor-review-nav" href="/admin/vendor-reviews" style="display:none;">Отзывы и жалобы</a><script src="/admin-vendor-reviews.js"></script>',
     }));
     await page.route('**/api/admin/vendor-reviews/scope',route=>{
       calls++;
@@ -29,3 +29,15 @@ for(const scenario of [
     }
   });
 }
+
+test('reviews nav does not probe non-superadmin',async ({page})=>{
+  let calls=0;
+  await page.route('**/vendor-nav-test.html',route=>route.fulfill({contentType:'text/html',
+    body:'<script>const PORTAL_ADMIN=true; function isSuperAdmin(){return false}</script><button id="nav-admins"></button><a id="vendor-review-nav" style="display:none;"></a><script src="/admin-vendor-reviews.js"></script>'}));
+  await page.route('**/api/admin/vendor-reviews/scope',route=>{calls++;return route.fulfill({json:{allowed:true}})});
+  await page.goto('/vendor-nav-test.html');
+  await page.locator('#nav-admins').evaluate(element=>{element.style.display='none'});
+  await page.waitForTimeout(100);
+  expect(calls).toBe(0);
+  await expect(page.locator('#vendor-review-nav')).toBeHidden();
+});

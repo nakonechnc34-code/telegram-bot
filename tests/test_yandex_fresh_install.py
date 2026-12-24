@@ -1,0 +1,128 @@
+"""Disposable PostgreSQL 17 only; prove production-shaped operator and rollback."""
+import os
+import secrets
+from pathlib import Path
+from types import SimpleNamespace
+import psycopg2
+from psycopg2 import sql
+from psycopg2.extensions import parse_dsn
+from psycopg2.extras import RealDictCursor
+import pytest
+from utils import yandex_db as scope
+
+ROOT=Path(__file__).resolve().parents[1]
+SQL=ROOT/"docs/sql/wokker-yandex-fresh-install.sql"
+NAMES=("wokker-vendor-reviews.sql","wokker-review-daily-digest.sql","wokker-yandex-ratings.sql","wokker-yandex-collector.sql","wokker-yandex-alert-worker.sql","wokker-yandex-source-health.sql","wokker-vendor-all-service-digest.sql","wokker-yandex-dedicated.sql")
+ROLES=("wokker_yandex_runtime","wokker_yandex_storage","wokker_yandex_verifier")
+SCHEMAS=("wokker_vendor_reviews","wokker_yandex_ratings","wokker_yandex_collector","wokker_yandex_health","wokker_yandex_acl")
+DSN=os.getenv("YANDEX_PROVISION_TEST_DSN")
+
+def test_bundle_exact_component_bytes_and_single_transaction():
+    bundle=SQL.read_text()
+    assert [line for line in bundle.splitlines() if line.strip() in ("BEGIN;","COMMIT;")]==["BEGIN;","COMMIT;"]
+    for name in NAMES:
+        exact=(ROOT/"docs/sql"/name).read_text()
+        body="\n".join(line for line in exact.split("\n") if line.strip() not in ("BEGIN;","COMMIT;")).rstrip()
+        assert bundle.split(f"-- BEGIN COMPONENT {name}\n",1)[1].split(f"\n-- END COMPONENT {name}",1)[0]==body
+    assert "PASSWORD NULL" in bundle and "PASSWORD '" not in bundle
+
+@pytest.mark.skipif(not DSN,reason="dedicated loopback PG17 only")
+def test_pg17_non_super_operator_atomic_install_and_role_drift():
+    parsed=parse_dsn(DSN)
+    assert parsed.get("host")=="127.0.0.1" and parsed.get("dbname")=="postgres" and parsed.get("user")=="scope_bootstrap"
+    admin=psycopg2.connect(DSN)
+    assert 170000<=admin.server_version<180000
+    admin.autocommit=True
+    operator_secret=secrets.token_urlsafe(24)
+    runtime_secret=secrets.token_urlsafe(24)
+    operator=None
+    def connect_as(user,password):
+        return psycopg2.connect(host="127.0.0.1",port=5432,dbname="postgres",user=user,password=password,connect_timeout=3)
+    def clean():
+        with admin.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM pg_roles WHERE rolname=ANY(%s)",(list(ROLES),))
+            assert cur.fetchone()==(0,)
+            cur.execute("SELECT COUNT(*) FROM pg_namespace WHERE nspname=ANY(%s)",(list(SCHEMAS),))
+            assert cur.fetchone()==(0,)
+            cur.execute("SELECT user_id,password_hash FROM public.users")
+            assert cur.fetchall()==[(11,"synthetic")]
+    try:
+        with admin.cursor() as cur:
+            cur.execute(sql.SQL("CREATE ROLE postgres LOGIN CREATEROLE BYPASSRLS PASSWORD {}").format(sql.Literal(operator_secret)))
+            cur.execute("CREATE ROLE unrelated_role NOLOGIN")
+            cur.execute("ALTER DATABASE postgres OWNER TO postgres")
+            cur.execute("ALTER SCHEMA public OWNER TO postgres")
+        operator=connect_as("postgres",operator_secret)
+        operator.autocommit=True
+        with operator.cursor() as cur:
+            cur.execute("""CREATE TABLE public.users(user_id bigint PRIMARY KEY,is_super_admin boolean,is_fired boolean,position text,full_name text,password_hash text);
+            CREATE TABLE public.web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
+            CREATE TABLE public.control_guest_identity_history(user_id bigint);
+            CREATE TABLE public.restaurants(key text PRIMARY KEY,name text,force_status text,territory_manager_id bigint);
+            CREATE TABLE public.sales_telegram_schedules(chat_id bigint,topic_id integer);
+            CREATE TABLE public.telegram_group_reminders(chat_id bigint,topic_id integer);
+            INSERT INTO public.users VALUES(11,true,false,'Админ','Synthetic owner','synthetic');
+            INSERT INTO public.web_sessions VALUES('synthetic-session',11,NOW());
+            INSERT INTO public.restaurants VALUES('a','Point A','open',NULL);""")
+        bundle=SQL.read_text()
+        # Wrong operator fails before any role/schema changes.
+        with admin.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="wrong operator"):
+                cur.execute(bundle)
+            cur.execute("ROLLBACK")
+        clean()
+        # Force failure after all grants/schema/attestation, before commit.
+        with operator.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="division by zero"):
+                cur.execute(bundle.rsplit("COMMIT;",1)[0]+"SELECT 1/0;\nCOMMIT;")
+            cur.execute("ROLLBACK")
+        clean()
+        # Existing PUBLIC grant is detected, not repaired or broadened.
+        with operator.cursor() as cur:
+            cur.execute("GRANT SELECT ON public.users TO PUBLIC")
+            with pytest.raises(psycopg2.Error,match="dedicated privileges not verified"):
+                cur.execute(bundle)
+            cur.execute("ROLLBACK")
+            cur.execute("REVOKE SELECT ON public.users FROM PUBLIC")
+        clean()
+        # Exact byte-for-byte bundle now succeeds.
+        with operator.cursor() as cur:
+            cur.execute(bundle)
+            with pytest.raises(psycopg2.Error,match="not a fresh installation"):
+                cur.execute(bundle)
+            cur.execute("ROLLBACK")
+        with admin.cursor() as cur:
+            cur.execute("SELECT rolname,rolpassword IS NULL FROM pg_authid WHERE rolname=ANY(%s) ORDER BY rolname",(list(ROLES),))
+            assert cur.fetchall()==[(name,True) for name in sorted(ROLES)]
+            cur.execute("""SELECT r.rolname,a.rolname,m.grantor,m.admin_option,m.set_option,m.inherit_option
+            FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid JOIN pg_roles a ON a.oid=m.member
+            WHERE r.rolname=ANY(%s) ORDER BY r.rolname""",(list(ROLES),))
+            assert cur.fetchall()==[(name,"postgres",10,True,False,False) for name in sorted(ROLES)]
+            cur.execute(sql.SQL("ALTER ROLE wokker_yandex_runtime PASSWORD {}").format(sql.Literal(runtime_secret)))
+        def attest():
+            runtime=connect_as(ROLES[0],runtime_secret)
+            try:
+                with runtime,runtime.cursor(cursor_factory=RealDictCursor) as cur:
+                    scope._attest(cur,SimpleNamespace(role=ROLES[0],dbname="postgres"))
+                    cur.execute("SELECT wokker_yandex_acl.owner_session(11,'synthetic-session') AS ok")
+                    assert cur.fetchone()["ok"] is True
+            finally:
+                runtime.close()
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("GRANT wokker_yandex_runtime TO unrelated_role WITH ADMIN TRUE,SET FALSE,INHERIT FALSE")
+        with pytest.raises(scope.Unavailable):attest()
+        with admin.cursor() as cur:
+            cur.execute("REVOKE wokker_yandex_runtime FROM unrelated_role")
+            cur.execute("GRANT unrelated_role TO wokker_yandex_runtime WITH SET FALSE,INHERIT FALSE")
+        with pytest.raises(scope.Unavailable):attest()
+        with admin.cursor() as cur:
+            cur.execute("REVOKE unrelated_role FROM wokker_yandex_runtime")
+            cur.execute("GRANT wokker_yandex_runtime TO postgres WITH SET TRUE")
+        with pytest.raises(scope.Unavailable):attest()
+        with admin.cursor() as cur:
+            cur.execute("GRANT wokker_yandex_runtime TO postgres WITH SET FALSE,INHERIT FALSE,ADMIN TRUE")
+        attest()
+    finally:
+        if operator is not None:operator.close()
+        admin.close()

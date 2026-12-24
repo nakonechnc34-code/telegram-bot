@@ -9,7 +9,10 @@ BEGIN
     SELECT * INTO r FROM pg_roles WHERE rolname=n;
     IF NOT FOUND OR r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication
        OR r.rolcanlogin<>(n='wokker_yandex_runtime')
-       OR EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid OR (n='wokker_yandex_runtime' AND m.roleid=r.oid))
+       OR EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid OR (n='wokker_yandex_runtime' AND m.roleid=r.oid AND NOT (m.roleid=r.oid AND m.grantor=10 AND m.admin_option AND NOT m.set_option AND NOT m.inherit_option
+      AND EXISTS(SELECT 1 FROM pg_roles creator WHERE creator.oid=m.member AND creator.rolname='postgres'
+          AND creator.rolcreaterole AND creator.rolbypassrls AND NOT creator.rolsuper)
+      AND EXISTS(SELECT 1 FROM pg_roles bootstrap WHERE bootstrap.oid=m.grantor AND bootstrap.rolsuper))))
     THEN RAISE EXCEPTION 'Yandex dedicated role not verified'; END IF;
   END LOOP;
   IF to_regnamespace('wokker_yandex_acl') IS NOT NULL THEN

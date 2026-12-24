@@ -148,6 +148,11 @@ def manage(key,uid,op,body):
         exact(body,"scope","ttl_days")
         scope,days=body["scope"],body["ttl_days"]
         if scope not in SCOPES or type(days) is not int or not 1<=days<=30:raise ValueError
+        if SCOPES[scope][1]=="reviews" and v.observe_gates_locked(cur):
+            db.commit()
+            v.actor(cur,key,uid)
+            r.owner_current(cur,uid)
+            limits(cur)
         active,mapping,rev,binding=scope_context(cur,uid,scope)
         now=datetime.now(timezone.utc)
         ident=str(uuid4());secret=secrets.token_urlsafe(32)
@@ -199,19 +204,33 @@ def checked_snapshot(cur,row,scope,body,now):
     return v.accept_snapshot(cur,{"snapshot":snapshot},now,source,cards,binding,ss,rev,str(ss["epoch"]))
 
 
+def authenticate_row(cur,ident,secret,scope,uid,now):
+    cur.execute("""SELECT * FROM wokker_yandex_collector.credential WHERE credential_id=%s FOR UPDATE""",(ident,))
+    row=cur.fetchone()
+    digest=token_digest(ident,secret)
+    expected=row["token_digest"] if row else "0"*64
+    valid=hmac.compare_digest(digest,expected)
+    if (not valid or not row or row["owner_id"]!=uid or row["scope"]!=scope or row["revoked_at"] is not None
+        or not row["issued_at"]<=now<row["expires_at"]):raise Reject
+    return row
+
+
 def ingest(ident,secret,scope,body):
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         uid=owner()
         if not uid or scope not in SCOPES:raise Reject
         limits(cur)
-        cur.execute("""SELECT * FROM wokker_yandex_collector.credential WHERE credential_id=%s FOR UPDATE""",(ident,))
-        row=cur.fetchone()
-        digest=token_digest(ident,secret)
-        expected=row["token_digest"] if row else "0"*64
-        valid=hmac.compare_digest(digest,expected)
         now=datetime.now(timezone.utc)
-        if (not valid or not row or row["owner_id"]!=uid or row["scope"]!=scope or row["revoked_at"] is not None
-            or not row["issued_at"]<=now<row["expires_at"]):raise Reject
+        row=authenticate_row(cur,ident,secret,scope,uid,now)
+        if SCOPES[scope][1]=="reviews":
+            changed=v.observe_gates_locked(cur)
+            if changed:
+                db.commit()
+                if SCOPES[scope][0] in changed:raise Reject
+                limits(cur)
+                now=datetime.now(timezone.utc)
+                if owner()!=uid:raise Reject
+                row=authenticate_row(cur,ident,secret,scope,uid,now)
         # Current owner and current configuration checked even on replay.
         active,mapping,rev,binding=scope_context(cur,uid,scope)
         if sorted(mapping)!=row["coverage"] or str(row["mapping_revision"])!=rev or (

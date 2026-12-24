@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 from uuid import UUID, uuid4
-from threading import Lock
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 from aiohttp import web
@@ -38,9 +37,6 @@ NEUTRAL_ISSUES={"suggestion"}
 PRAISE_ISSUES={"tasty","service","fast","good_order"}
 CATEGORY_FIELDS=("complaint_enabled","neutral_enabled","praise_enabled")
 SOURCES=("vendor","maps")
-PROOF_PROCESS_START=datetime.now(timezone.utc)
-_PROOF_LOCK=Lock()
-_PROOF_CONTEXT={}
 
 
 def valid_order_number(order):
@@ -97,20 +93,13 @@ def allow_sends():
 
 
 def proof_context(source):
-    if source not in SOURCES:return None,PROOF_PROCESS_START
+    if source not in SOURCES:return None,None
     flag="WOKKER_VENDOR_REVIEW_IDS_VERIFIED" if source=="vendor" else "WOKKER_MAPS_REVIEW_SHARE_VERIFIED"
     name="WOKKER_VENDOR_REVIEW_PROOF_GENERATION" if source=="vendor" else "WOKKER_MAPS_REVIEW_PROOF_GENERATION"
     value=os.getenv(name,"") if os.getenv(flag)=="1" else ""
-    try:
-        generation=value if str(UUID(value))==value else None
+    try:generation=value if str(UUID(value))==value else None
     except (ValueError,TypeError,AttributeError):generation=None
-    with _PROOF_LOCK:
-        previous=_PROOF_CONTEXT.get(source)
-        boundary=PROOF_PROCESS_START if previous is None else previous[1]
-        if previous is not None and previous[0]!=generation:
-            boundary=max(boundary,datetime.now(timezone.utc))
-        _PROOF_CONTEXT[source]=(generation,boundary)
-        return generation,boundary
+    return generation,None
 
 
 def review_ids_verified(source):
@@ -118,10 +107,57 @@ def review_ids_verified(source):
 
 
 def source_armed(source,status):
-    generation,boundary=proof_context(source)
+    generation,_=proof_context(source)
     return bool(generation and status and status.get("enabled_at") is not None
-        and str(status.get("proof_generation"))==generation
-        and status["enabled_at"]>=max(boundary,PROOF_PROCESS_START))
+        and str(status.get("proof_generation"))==generation)
+
+
+def observe_gates_locked(cur):
+    """Caller holds shared topic and review locks. Durably invalidate only
+    actual observed proof/owner transitions, not an ordinary process restart.
+    No source data deleted. Missing schema fails closed.
+    """
+    cur.execute("SELECT to_regclass('wokker_vendor_reviews.source_proof_gate') AS relation")
+    if not cur.fetchone()["relation"]:raise Conflict
+    uid=owner()
+    if uid:
+        cur.execute("""SELECT 1 FROM public.users u WHERE u.user_id=%s AND u.is_super_admin IS TRUE AND u.is_fired IS FALSE
+            AND lower(btrim(COALESCE(u.position,'')))<>'тайный гость'
+            AND NOT EXISTS (SELECT FROM public.control_guest_identity_history g WHERE g.user_id=u.user_id)
+            FOR SHARE OF u""",(uid,))
+        if not cur.fetchone():uid=None
+    changed=set()
+    for source in SOURCES:
+        generation=proof_context(source)[0] if uid else None
+        effective_owner=uid if generation else None
+        cur.execute("""SELECT observed_generation,owner_id FROM wokker_vendor_reviews.source_proof_gate
+            WHERE source=%s FOR UPDATE""",(source,))
+        old=cur.fetchone()
+        old_gen=str(old["observed_generation"]) if old and old["observed_generation"] else None
+        if old is not None and old_gen==generation and old["owner_id"]==effective_owner:continue
+        cur.execute("""INSERT INTO wokker_vendor_reviews.source_proof_gate(source,observed_generation,owner_id,observed_at)
+            VALUES(%s,%s,%s,clock_timestamp()) ON CONFLICT(source) DO UPDATE SET
+            observed_generation=EXCLUDED.observed_generation,owner_id=EXCLUDED.owner_id,observed_at=EXCLUDED.observed_at""",
+            (source,generation,effective_owner))
+        cur.execute("""UPDATE wokker_vendor_reviews.source_status SET proof_generation=NULL,baseline_at=NULL,last_checked=NULL,last_count=NULL
+            WHERE source=%s""",(source,))
+        cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL
+            WHERE source=%s AND state='pending'""",(source,))
+        changed.add(source)
+    return changed
+
+
+def observe_proof_gates():
+    # Boot: no DDL; if manual schema isn't installed, nothing is mutated.
+    with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SET LOCAL lock_timeout='2s'")
+        cur.execute("SET LOCAL statement_timeout='5s'")
+        cur.execute("SELECT to_regclass('wokker_vendor_reviews.source_proof_gate') AS relation")
+        if not cur.fetchone()["relation"]:return False
+        cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440190,))
+        cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440191,))
+        observe_gates_locked(cur)
+        return True
 
 
 def allow_tests():
@@ -274,6 +310,10 @@ def source_lock(cur,source,revision):
 def source_start(cur,source,revision):
     generation,_=proof_context(source)
     if not generation:raise Conflict
+    cur.execute("""SELECT observed_generation,owner_id FROM wokker_vendor_reviews.source_proof_gate
+        WHERE source=%s FOR SHARE""",(source,))
+    observed=cur.fetchone()
+    if not observed or str(observed["observed_generation"])!=generation or observed["owner_id"]!=owner():raise Conflict
     if source=="maps": registry(cur,require_full=True)
     cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL
         WHERE source=%s AND revision=%s AND state='pending'""",(source,revision))
@@ -349,6 +389,15 @@ def action(key, uid, op, body):
             return {"allowed":True}
         cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440190,))
         cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440191,))
+        observe_required=op in ("enable","rearm","snapshot","dispatch") or (op=="source" and type(body) is dict and body.get("enabled") is True)
+        changed=observe_gates_locked(cur) if observe_required else set()
+        if changed:
+            # Persist revocation even when the subsequent request is rejected.
+            db.commit()
+            if op in ("snapshot","dispatch") and type(body) is dict and body.get("source") in changed:raise Conflict
+            actor(cur,key,uid)
+            cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440190,))
+            cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440191,))
         if op=="aggregate":
             if os.getenv("WOKKER_VENDOR_REVIEW_AGGREGATE")!="1" or type(body) is not dict or set(body)!={"snapshot"}:
                 raise Conflict
@@ -495,6 +544,13 @@ def finish(key,uid,rev,h=None,expected_checked=None,source=None,epoch=None):
         cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440190,))
         cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440191,))
         actor(cur,key,uid)
+        changed=observe_gates_locked(cur) if h is not None else set()
+        if changed:
+            db.commit()
+            if source in changed:raise Conflict
+            cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440190,))
+            cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440191,))
+            actor(cur,key,uid)
         b=lock_binding(cur,uid,rev)
         target_ok(cur,b["chat_id"],b["topic_id"])
         receipt=None

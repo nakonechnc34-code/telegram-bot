@@ -72,7 +72,7 @@ test('unverified alert source cannot enable or dispatch but can be deselected in
 });
 
 
-test('restart proof requires explicit re-arm before any review ingest or dispatch',async({page})=>{
+test('observed proof change requires explicit re-arm before any review ingest or dispatch',async({page})=>{
   const calls=[];let armed=false;
   function state(){return {binding:{revision:"11111111-1111-4111-8111-111111111111",topic_link:"https://t.me/c/1234567890/8/100",
     complaint_enabled:true,neutral_enabled:true,praise_enabled:true,interval_minutes:15,test_state:"sent",enabled:true,

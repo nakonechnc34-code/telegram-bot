@@ -948,6 +948,12 @@ async def main():
         workers.append(asyncio.create_task(telegram_group_reminders.worker(get_pool(app))))
     if yandex_rating_routes.worker_enabled():
         workers.append(asyncio.create_task(yandex_rating_routes.worker()))
+    # Observe proof config even when alert worker is OFF. Missing manually
+    # installed schema is a no-op; identical config preserves source baseline.
+    try:
+        await asyncio.to_thread(vendor_review_routes.observe_proof_gates)
+    except Exception:
+        logging.warning("Yandex review proof observation unavailable")
     if vendor_review_worker.worker_enabled():
         workers.append(asyncio.create_task(vendor_review_worker.worker()))
     network_configured = bool(os.getenv(iiko_sales.MAPPINGS_ENV, "").strip())

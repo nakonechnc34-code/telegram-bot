@@ -68,6 +68,10 @@ def claim(now):
     if not worker_enabled():return None
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         a.limits(cur)
+        if v.observe_gates_locked(cur):
+            # Persist proof revocations; another cycle may process unaffected source.
+            db.commit()
+            return None
         b=base_binding(cur)
         if not b:return None
         rev=str(b["revision"])
@@ -120,6 +124,14 @@ def finish(claimed,now):
     source,h,rev,epoch,stamp,credential=claimed
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         a.limits(cur)
+        changed=v.observe_gates_locked(cur)
+        if changed:
+            if source in changed:
+                outcome=suppress(cur,claimed)
+                db.commit()
+                return outcome
+            db.commit()
+            a.limits(cur)
         try:
             b=base_binding(cur)
             if not b or str(b["revision"])!=rev:return suppress(cur,claimed)

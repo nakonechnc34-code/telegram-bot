@@ -167,17 +167,27 @@ def test_revoke_disable_owner_target_and_manual_snapshot_proof(env):
     claimed=claim();assert claimed
     with conn,conn.cursor() as cur:cur.execute("UPDATE public.users SET is_fired=true WHERE user_id=11")
     assert finish(claimed)=="suppressed"
-    with conn,conn.cursor() as cur:cur.execute("UPDATE public.users SET is_fired=false WHERE user_id=11")
+    with conn,conn.cursor() as cur:
+        cur.execute("UPDATE public.users SET is_fired=false WHERE user_id=11")
+        cur.execute("SELECT revision FROM wokker_vendor_reviews.binding")
+        rev=str(cur.fetchone()[0])
+    # Observed role revocation persisted; restoration requires explicit new baseline.
+    with pytest.raises(a.Reject):collect("vendor",token,[1,2,3,4])
+    v.action(SESSION,OWNER,"rearm",{"revision":rev,"source":"vendor"})
     collect("vendor",token,[1,2,3,4])
-    claimed=claim();assert claimed
-    with conn,conn.cursor() as cur:cur.execute("UPDATE wokker_vendor_reviews.binding SET vendor_enabled=false")
-    assert finish(claimed)=="suppressed"
-    with conn,conn.cursor() as cur:cur.execute("UPDATE wokker_vendor_reviews.binding SET vendor_enabled=true")
+    assert claim() is None
     collect("vendor",token,[1,2,3,4,5])
+    claimed=claim();assert claimed
+    v.action(SESSION,OWNER,"source",{"revision":rev,"source":"vendor","enabled":False})
+    assert finish(claimed)=="suppressed"
+    v.action(SESSION,OWNER,"source",{"revision":rev,"source":"vendor","enabled":True})
+    collect("vendor",token,[1,2,3,4,5,6])
+    assert claim() is None
+    collect("vendor",token,[1,2,3,4,5,6,7])
     # Manual owner update of source status means collector proof is no longer exact.
     with conn,conn.cursor() as cur:cur.execute("UPDATE wokker_vendor_reviews.source_status SET last_checked=last_checked+INTERVAL '1 microsecond' WHERE source='vendor'")
     assert claim() is None
-    collect("vendor",token,[1,2,3,4,5,6])
+    collect("vendor",token,[1,2,3,4,5,6,7,8])
     claimed=claim();assert claimed
     with conn,conn.cursor() as cur:
         cur.execute("UPDATE wokker_vendor_reviews.binding SET revision=%s,enabled_at=NULL",(str(uuid4()),))
@@ -219,22 +229,46 @@ def test_source_evidence_gates_are_independent(env,monkeypatch):
     send.assert_called_once()
 
 
-def test_process_restart_requires_explicit_rearm_and_no_old_pending(env,monkeypatch):
+def test_ordinary_restart_same_generation_preserves_fresh_pending(env):
     conn,mint,collect,claim,finish,send,group=env
     token=mint("vendor")
     collect("vendor",token,[1])
     collect("vendor",token,[1,2])
+    with conn,conn.cursor() as cur:
+        cur.execute("SELECT epoch,baseline_at,proof_generation FROM wokker_vendor_reviews.source_status WHERE source='vendor'")
+        before=cur.fetchone()
+    # Boot observer sees same persisted generation/owner: no epoch reset.
+    assert v.observe_proof_gates() is True
+    with conn,conn.cursor() as cur:
+        cur.execute("SELECT epoch,baseline_at,proof_generation FROM wokker_vendor_reviews.source_status WHERE source='vendor'")
+        assert cur.fetchone()==before
     claimed=claim();assert claimed
-    # Simulate another process booting after the source's armed timestamp.
-    monkeypatch.setattr(v,"PROOF_PROCESS_START",datetime.now(timezone.utc))
-    assert finish(claimed)=="suppressed"
+    assert finish(claimed)=="sent"
+    assert v.observe_proof_gates() is True
+    assert claim() is None
+    assert finish(claimed)=="not_current"
+    send.assert_called_once()
+
+
+def test_observed_off_on_boot_requires_explicit_new_baseline(env,monkeypatch):
+    conn,mint,collect,claim,finish,send,group=env
+    token=mint("vendor")
+    collect("vendor",token,[1])
+    collect("vendor",token,[1,2])
+    monkeypatch.delenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED",raising=False)
+    assert v.observe_proof_gates() is True
+    monkeypatch.setenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED","1")
+    assert v.observe_proof_gates() is True
     assert claim() is None
     with pytest.raises(a.Reject):collect("vendor",token,[1,2,3])
     with conn,conn.cursor() as cur:
-        cur.execute("SELECT revision FROM wokker_vendor_reviews.binding")
-        rev=str(cur.fetchone()[0])
+        cur.execute("SELECT revision FROM wokker_vendor_reviews.binding");rev=str(cur.fetchone()[0])
+        cur.execute("SELECT observed_generation FROM wokker_vendor_reviews.source_proof_gate WHERE source='vendor'")
+        assert cur.fetchone()[0] is not None
+        cur.execute("SELECT COUNT(*) FROM wokker_vendor_reviews.seen WHERE state='suppressed'")
+        assert cur.fetchone()[0]==1
     state=v.action(SESSION,OWNER,"rearm",{"revision":rev,"source":"vendor"})
-    assert state["binding"]["sources"]["vendor"]["armed"] is True and not state["binding"]["sources"]["vendor"]["baseline_ready"]
+    assert state["binding"]["sources"]["vendor"]["armed"] and not state["binding"]["sources"]["vendor"]["baseline_ready"]
     collect("vendor",token,[1,2,3])
     assert claim() is None
     send.assert_not_called()

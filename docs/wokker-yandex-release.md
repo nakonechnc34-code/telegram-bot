@@ -23,8 +23,10 @@
 проверка и отдельное согласование рабочей БД. Не запускать DDL на старте.
 Флаги collector/worker и обе source evidence verification + UUID generation
 выключены по умолчанию. Boolean flip не re-arm; explicit owner source
-activation/re-arm требуется после process restart и gate transition, создаёт
-новую silent baseline/epoch, старые pending подавляются. Проверить deployment
+activation/re-arm требуется после observed gate/generation/owner transition,
+создаёт новую silent baseline/epoch, старые pending подавляются. Обычный
+перезапуск с неизменной generation/owner сохраняет baseline и свежие
+допустимые pending; attempted/unconfirmed не повторяются. Проверить deployment
 topology, clocks, stable IDs, actual authorized UI collection and exact
 private topic before activation. Vendor alerts remain blocked (review ID not
 verified); Maps individual Share shape observed only on one card, validate

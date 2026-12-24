@@ -63,13 +63,13 @@ card; all 15 still require real verification. Vendor review ID not confirmed,
 so Vendor alerts blocked. Revoking source evidence flag prevents queued
 automatic and manual attempts; no historical recovery.
 
-Mandatory proof generation and runtime re-arm: source activation time must be
-after current process boot and observed verification-gate transitions.
-Source status stores exact UUID generation, scoped credential is bound to
-it; worker proof must match credential, source epoch and current generation.
-Explicit owner re-arm suppresses pending, resets source epoch and silent
-baseline. Restart after config flip or unchanged process restart cannot resume
-queued alerts. No startup DDL/automatic re-arm. Multi-replica deployment must
-be coordinated and old config stopped before live activation. An unobservable
-in-process env mutation cannot be inferred; use coordinated restart. See
-collector docs and manual re-arm SQL.
+Mandatory persisted proof generation and re-arm: boot compares current
+source/owner generation with private observed state. Same generation and
+owner preserve epoch/baseline/fresh eligible pending across ordinary restart.
+Observed OFF/ON, generation change, owner config/role revocation atomically
+invalidate proof and suppress pending, even when next request is rejected.
+Explicit owner re-arm creates silent new source epoch; changed generation
+also requires new scoped credential. No automatic re-arm or historic
+delivery. Rotate generation for every reactivation if an OFF transition
+could have gone unobserved, coordinate replicas. Stale snapshots must be
+refreshed; attempted/unconfirmed never retry. See collector docs.

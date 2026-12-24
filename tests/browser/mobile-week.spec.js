@@ -73,7 +73,10 @@ for (const [width, fontScale] of [[390,100],[320,150]]) {
     await page.evaluate(scale => { document.documentElement.style.fontSize=scale+'%'; },fontScale);
     await page.getByRole('button',{name:'Моё расписание',exact:true}).click();
     const panel=page.getByRole('dialog',{name:'Моё расписание'});
-    await expect(panel.getByRole('heading',{name:'Wokker расписание'})).toBeVisible();
+    const heading=panel.getByRole('heading',{name:'Wokker расписание'});
+    await expect(heading).toBeVisible();
+    await expect(heading).toHaveCSS('font-weight','700');
+    await expect(heading).toHaveCSS('letter-spacing', /^(normal|0px)$/);
     await expect(panel.getByRole('listitem')).toHaveCount(7);
     const nearest=panel.locator('.personal-selected');
     await expect(nearest.getByText('Ближайшая смена',{exact:true})).toBeVisible();

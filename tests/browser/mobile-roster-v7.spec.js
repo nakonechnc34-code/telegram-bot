@@ -26,6 +26,10 @@ for(const single of [false,true])test('V7: '+(single?'own restaurant plan only':
   await page.locator('[data-module="team-schedule"]').click();
   const panel=page.getByRole('dialog',{name:'Wokker расписание'});
   await expect(panel).toBeVisible();
+  const heading=panel.getByRole("heading",{name:"Wokker расписание"});
+  await expect(heading).toBeVisible();
+  await expect(heading).toHaveCSS("font-weight","700");
+  await expect(heading).toHaveCSS('letter-spacing', /^(normal|0px)$/);
   const picker=panel.locator(".v7-picker");
   const calendarIcon=picker.locator("svg path");
   await expect(calendarIcon).toBeVisible();

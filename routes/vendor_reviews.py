@@ -240,11 +240,11 @@ def action(key, uid, op, body):
             h=row["source_hash"]
             cur.execute("UPDATE wokker_vendor_reviews.seen SET state='attempted',attempted_at=clock_timestamp() WHERE source_hash=%s",(h,))
             db.commit()
-            return finish(key,uid,rev,h)
+            return finish(key,uid,rev,h,b["last_checked"])
         raise ValueError
 
 
-def finish(key,uid,rev,h=None):
+def finish(key,uid,rev,h=None,expected_checked=None):
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440191,))
         actor(cur,key,uid)
@@ -255,7 +255,8 @@ def finish(key,uid,rev,h=None):
             if not allow_tests() or b["test_state"]!="attempted" or b["enabled_at"] is not None: raise Conflict
             message="WOKKER · Проверка темы отзывов. Тестовые данные; рабочие отзывы не отправлены."
         else:
-            if not allow_sends() or b["test_state"]!="sent" or b["enabled_at"] is None: raise Conflict
+            if (not allow_sends() or b["test_state"]!="sent" or b["enabled_at"] is None
+                    or b["last_checked"]!=expected_checked): raise Conflict
             cur.execute("""SELECT s.*,r.name FROM wokker_vendor_reviews.seen s JOIN public.restaurants r
               ON r.key=s.restaurant_key WHERE s.source_hash=%s AND s.revision=%s AND s.state='attempted'
               AND lower(btrim(COALESCE(r.force_status,'open'))) IN ('','open')

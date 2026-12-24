@@ -116,3 +116,32 @@ def test_owner_binding_complete_baseline_and_no_replay(monkeypatch):
         with pytest.raises(PermissionError): act("read",{})
     finally:
         conn.close()
+
+def test_http_owner_route_fails_closed(monkeypatch):
+    import asyncio
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient,TestServer
+    async def scenario():
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_OWNER_ID","11")
+        monkeypatch.delenv("WOKKER_VENDOR_REVIEW_ADMIN",raising=False)
+        app=web.Application()
+        app.add_routes(v.routes)
+        fake_action=Mock(return_value={"allowed":True})
+        monkeypatch.setattr(v,"action",fake_action)
+        monkeypatch.setattr(v,"_request_db_key",lambda request:"synthetic" if request.headers.get("X-Test-Session")=="yes" else None)
+        monkeypatch.setattr(v,"is_mobile_portal_session",lambda request:request.headers.get("X-Test-Mobile")=="yes")
+        headers={"Host":"wokkeruser.ru","Origin":"https://wokkeruser.ru","X-Test-Session":"yes"}
+        async with TestClient(TestServer(app)) as client:
+            url=v.PREFIX+"/read"
+            assert (await client.post(url,headers=headers,json={})).status==404
+            monkeypatch.setenv("WOKKER_VENDOR_REVIEW_ADMIN","1")
+            assert (await client.post(url,headers=dict(headers,Origin="https://other.invalid"),json={})).status==403
+            assert (await client.post(url,headers={**headers,"X-Test-Mobile":"yes"},json={})).status==403
+            assert (await client.post(url,headers={**headers,"X-Test-Session":"no"},json={})).status==403
+            assert (await client.post(url,headers=headers,data="{}",)).status==400
+            fake_action.assert_not_called()
+            response=await client.post(url,headers=headers,json={})
+            assert response.status==200 and response.headers["Cache-Control"]=="no-store"
+            fake_action.assert_called_once_with("synthetic",11,"read",{})
+            assert (await client.post(url,headers=headers,data='{"x":1,"x":2}',skip_auto_headers={"Content-Type"},)).status==400
+    asyncio.run(scenario())

@@ -219,9 +219,12 @@ def test_employee_card_advertises_only_existing_password_capabilities(
 
 
 @pytest.mark.skipif(not os.getenv("PORTAL_TEST_DSN"), reason="isolated PostgreSQL required")
-def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_other_role():
-    """Rehearse the existing migration under an ordinary effective DB role."""
+def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_other_role(monkeypatch):
+    """Rehearse both migrations and guard against invisible campaign membership."""
     from psycopg2.extensions import parse_dsn, TRANSACTION_STATUS_IDLE
+    import asyncpg
+
+    monkeypatch.setenv("WOKKER_EMPLOYEE_PASSWORD_CAMPAIGN", "1")
 
     dsn = os.environ["PORTAL_TEST_DSN"]
     spec = parse_dsn(dsn)
@@ -251,8 +254,12 @@ def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_othe
             cur.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
             cur.execute("SELECT current_user, rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user")
             assert cur.fetchone() == (owner, False)
-            cur.execute("CREATE TABLE users(user_id bigint PRIMARY KEY)")
-            cur.execute((Path(__file__).resolve().parents[1] / "database/065_employee_first_login.sql").read_text())
+            cur.execute("""CREATE TABLE users(user_id bigint PRIMARY KEY,
+                           is_fired boolean NOT NULL DEFAULT false,
+                           is_super_admin boolean NOT NULL DEFAULT false)""")
+            root = Path(__file__).resolve().parents[1]
+            for migration in ("065_employee_first_login.sql", "067_employee_password_campaign.sql"):
+                cur.execute((root / "database" / migration).read_text())
             cur.execute("""SELECT c.relrowsecurity,c.relforcerowsecurity,pg_get_userbyid(c.relowner),
                            row_security_active(c.oid),
                            has_table_privilege(c.oid,'SELECT'),
@@ -262,7 +269,10 @@ def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_othe
                        FROM pg_class c WHERE c.oid=to_regclass('wokker_employee_first_login')""")
             assert cur.fetchone() == (True, False, owner, False, True, True, True, True)
 
-            cur.execute("INSERT INTO users(user_id) VALUES(11)")
+            cur.execute("INSERT INTO users(user_id,is_super_admin) VALUES(11,false),(12,true)")
+            cur.execute((root / "ops/employee_password_campaign/start.sql").read_text())
+            assert setup.campaign_pending_locked(cur, 11)
+            assert not setup.campaign_pending_locked(cur, 12)
             temporary = setup.issue()
             setup.install(cur, 11, "emp11", temporary)
             cur.execute("SELECT temporary_hash FROM wokker_employee_first_login WHERE user_id=11")
@@ -271,14 +281,38 @@ def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_othe
             # A separate ordinary role with table SELECT still cannot see rows,
             # since the existing migration deliberately has no RLS policies.
             cur.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(sql.Identifier(schema), sql.Identifier(reader)))
-            cur.execute(sql.SQL("GRANT SELECT ON wokker_employee_first_login TO {}").format(sql.Identifier(reader)))
+            cur.execute(sql.SQL("GRANT SELECT ON wokker_employee_first_login, users, wokker_employee_password_campaign_members TO {}").format(sql.Identifier(reader)))
             cur.execute("RESET ROLE")
             cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(reader)))
             cur.execute("SELECT current_user,row_security_active('wokker_employee_first_login'::regclass)")
             assert cur.fetchone() == (reader, True)
             cur.execute("SELECT count(*) FROM wokker_employee_first_login")
             assert cur.fetchone()[0] == 0
+            cur.execute("SELECT count(*) FROM wokker_employee_password_campaign_members")
+            assert cur.fetchone()[0] == 0
+            # A filtered SELECT must not turn a pending account into "not enrolled".
+            with pytest.raises(psycopg2.OperationalError, match="membership visibility unavailable"):
+                setup.campaign_pending_locked(cur, 11)
+            assert not setup.campaign_pending_locked(cur, 12)
 
+            async def async_check():
+                # Roles and schema use UUID-derived names; the connection is the
+                # same isolated provisioning fixture, not a production DSN.
+                ac = await asyncpg.connect(dsn)
+                try:
+                    await ac.execute(f'SET search_path TO "{schema}"')
+                    await ac.execute(f'SET ROLE "{owner}"')
+                    assert await setup.campaign_pending_async_locked(ac, 11)
+                    assert not await setup.campaign_pending_async_locked(ac, 12)
+                    await ac.execute("RESET ROLE")
+                    await ac.execute(f'SET ROLE "{reader}"')
+                    with pytest.raises(psycopg2.OperationalError, match="membership visibility unavailable"):
+                        await setup.campaign_pending_async_locked(ac, 11)
+                    assert not await setup.campaign_pending_async_locked(ac, 12)
+                finally:
+                    await ac.close()
+
+            asyncio.run(async_check())
             cur.execute("RESET ROLE")
             cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(owner)))
             cur.execute("DELETE FROM wokker_employee_first_login WHERE user_id=11")

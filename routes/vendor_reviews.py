@@ -112,7 +112,12 @@ def parse_snapshot(data, now):
     hashes=set()
     parsed=[]
     for row in rows:
-        if type(row) is not dict or set(row)!={"source_hash","source_date","restaurant_key","rating","issue"}:
+        fields={"source_hash","source_date","restaurant_key","rating","issue"}
+        if type(row) is not dict or set(row) not in (fields,fields|{"visible_order_number","order_number_confirmed"}):
+            raise ValueError
+        order=row.get("visible_order_number")
+        if "visible_order_number" in row and (row["order_number_confirmed"] is not True or type(order) is not str
+                 or not re.fullmatch(r"[0-9]{1,8}",order)):
             raise ValueError
         h,k,rate,issue=row["source_hash"],row["restaurant_key"],row["rating"],row["issue"]
         if (type(h) is not str or not re.fullmatch(r"[0-9a-f]{64}",h) or h in hashes
@@ -124,7 +129,7 @@ def parse_snapshot(data, now):
         if day.isoformat()!=row["source_date"] or not today-timedelta(days=2)<=day<=today:
             raise ValueError
         hashes.add(h)
-        parsed.append((h,day,k,rate,issue))
+        parsed.append((h,day,k,rate,issue,order))
     return observed,parsed
 
 
@@ -188,7 +193,7 @@ def action(key, uid, op, body):
             if any(type(x) is not bool for x in categories) or not any(categories) or type(interval) is not int or interval not in (15,30,60):
                 raise ValueError
             target_ok(cur,chat,topic)
-            cur.execute("UPDATE wokker_vendor_reviews.seen SET state='suppressed' WHERE state='pending'")
+            cur.execute("UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL WHERE state='pending'")
             cur.execute("""INSERT INTO wokker_vendor_reviews.binding(singleton,revision,owner_id,chat_id,topic_id,
                 topic_link,complaint_enabled,neutral_enabled,praise_enabled,interval_minutes,test_state)
                 VALUES(true,%s,%s,%s,%s,%s,%s,%s,%s,%s,'untested')
@@ -206,7 +211,7 @@ def action(key, uid, op, body):
         if not b: raise Conflict
         if op=="disable":
             cur.execute("UPDATE wokker_vendor_reviews.binding SET enabled_at=NULL,baseline_at=NULL,last_checked=NULL,last_count=NULL WHERE singleton")
-            cur.execute("UPDATE wokker_vendor_reviews.seen SET state='suppressed' WHERE revision=%s AND state='pending'",(rev,))
+            cur.execute("UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL WHERE revision=%s AND state='pending'",(rev,))
             return state(cur,uid)
         target_ok(cur,b["chat_id"],b["topic_id"])
         if op=="enable":
@@ -228,30 +233,37 @@ def action(key, uid, op, body):
             if {r["key"] for r in cur.fetchall()}!={x[2] for x in rows}: raise ValueError
             cutoff=b["enabled_at"].astimezone(MOSCOW).date()
             baseline=b["baseline_at"] is None
-            for h,day,k,rate,issue in rows:
+            for h,day,k,rate,issue,order in rows:
                 status="baseline" if baseline else "pending" if day>=cutoff and eligible(b,rate) else "not_eligible"
-                cur.execute("""INSERT INTO wokker_vendor_reviews.seen(source_hash,revision,first_seen,source_date,restaurant_key,rating,issue,state)
-                  VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(source_hash) DO NOTHING""",
-                  (h,rev,observed,day,k,rate,issue,status))
+                cur.execute("""INSERT INTO wokker_vendor_reviews.seen(source_hash,revision,first_seen,source_date,restaurant_key,rating,issue,state,visible_order_number)
+                  VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(source_hash) DO NOTHING""",
+                  (h,rev,observed,day,k,rate,issue,status,order if status=="pending" else None))
             # If a pending review vanished or was edited to a non-eligible
             # rating, suppress it rather than sending stale content. Never
             # revive an existing ID on edits/reappearance.
             eligible_hashes=[x[0] for x in rows if x[1]>=cutoff and eligible(b,x[3])]
-            cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed'
+            cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL
                 WHERE revision=%s AND state='pending' AND NOT(source_hash=ANY(%s::text[]))""",(rev,eligible_hashes))
             # Suppress changed content/rating, don't guess identity or resend.
-            for h,day,k,rate,issue in rows:
-                cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed'
+            for h,day,k,rate,issue,order in rows:
+                cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL
                    WHERE source_hash=%s AND revision=%s AND state='pending'
                    AND (source_date,restaurant_key,rating,issue) IS DISTINCT FROM (%s,%s,%s,%s)""",
                    (h,rev,day,k,rate,issue))
+                # An optional order number may disappear/change in the new view.
+                # Never resend nor retain a number whose visible proof changed.
+                cur.execute("""UPDATE wokker_vendor_reviews.seen SET visible_order_number=NULL
+                    WHERE source_hash=%s AND revision=%s AND state=\'pending\'
+                    AND visible_order_number IS DISTINCT FROM %s""",(h,rev,order))
+            cur.execute("""UPDATE wokker_vendor_reviews.seen SET visible_order_number=NULL
+                WHERE state=\'attempted\' AND attempted_at<clock_timestamp()-INTERVAL \'24 hours\'""")
             cur.execute("""UPDATE wokker_vendor_reviews.binding SET baseline_at=COALESCE(baseline_at,clock_timestamp()),
                        last_checked=%s,last_count=%s WHERE singleton""",(observed,len(rows)))
             return state(cur,uid)
         if op=="dispatch":
             if not b["baseline_at"] or not b["last_checked"] or b["last_checked"]<now-timedelta(minutes=10):
                 raise Conflict
-            cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed' WHERE revision=%s
+            cur.execute("""UPDATE wokker_vendor_reviews.seen SET state='suppressed',visible_order_number=NULL WHERE revision=%s
                 AND state='pending' AND first_seen<clock_timestamp()-INTERVAL '24 hours'""",(rev,))
             cur.execute("""SELECT count(*) AS n FROM wokker_vendor_reviews.seen
                          WHERE attempted_at>clock_timestamp()-INTERVAL '1 hour'""")
@@ -269,13 +281,15 @@ def action(key, uid, op, body):
 
 def render(row):
     rating=row["rating"]
-    heading={"complaint":"🔴 WOKKER | Жалоба","neutral":"🟡 WOKKER | Отзыв","praise":"🟢 WOKKER | Хороший отзыв"}[category(rating)]
-    return ("<b>"+heading+"</b>\nИсточник: Яндекс Vendor"
-            +"\nРесторан: "+html.escape(row["name"])
-            +"\nОценка: "+"⭐"*rating+" "+str(rating)+"/5"
-            +"\nДата отзыва: "+row["source_date"].strftime("%d.%m.%Y")
-            +"\nОбнаружено: "+row["first_seen"].astimezone(MOSCOW).strftime("%d.%m.%Y %H:%M")+" МСК"
-            +"\n"+ISSUES[row["issue"]])
+    heading={"complaint":"🔴 Жалоба","neutral":"🟡 Отзыв","praise":"🟢 Хороший отзыв"}[category(rating)]
+    result=("<b>"+heading+"</b>\n<b>"+html.escape(row["name"])+"</b>"
+            +"\n"+"⭐"*rating+" "+str(rating)+"/5"
+            +"\nИсточник: Яндекс Еда"
+            +"\nДата отзыва: "+row["source_date"].strftime("%d.%m.%Y"))
+    order=row.get("visible_order_number")
+    if type(order) is str and re.fullmatch(r"[0-9]{1,8}",order):
+        result+="\nЗаказ № "+order
+    return result+"\n"+ISSUES[row["issue"]]
 
 
 def finish(key,uid,rev,h=None,expected_checked=None):
@@ -313,7 +327,7 @@ def finish(key,uid,rev,h=None,expected_checked=None):
         if h is None:
             cur.execute("UPDATE wokker_vendor_reviews.binding SET test_state=%s WHERE singleton AND revision=%s",(outcome,rev))
         else:
-            cur.execute("UPDATE wokker_vendor_reviews.seen SET state=%s,receipt=%s WHERE source_hash=%s",
+            cur.execute("UPDATE wokker_vendor_reviews.seen SET state=%s,receipt=%s,visible_order_number=NULL WHERE source_hash=%s",
                         (outcome,receipt if outcome=="sent" else None,h))
         return state(cur,uid)
 

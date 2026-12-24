@@ -31,6 +31,15 @@ CREATE TABLE IF NOT EXISTS wokker_vendor_reviews.seen (
     rating smallint NOT NULL CHECK (rating BETWEEN 1 AND 5),
     issue text NOT NULL CHECK (issue IN ('details','no_comment','missing_item','missing_salad','wrong_order','quality','cold','late','packaging','other','suggestion','tasty','service','fast','good_order')),
     state text NOT NULL CHECK (state IN ('baseline','not_eligible','pending','attempted','sent','unconfirmed','suppressed')),
+    visible_order_number text CHECK (visible_order_number IS NULL OR (state IN ('pending','attempted') AND visible_order_number ~ '^[0-9]{1,8}
+    receipt bigint
+);
+CREATE INDEX IF NOT EXISTS vendor_review_pending_idx ON wokker_vendor_reviews.seen(revision,state,first_seen);
+ALTER TABLE wokker_vendor_reviews.binding ENABLE ROW LEVEL SECURITY;
+ALTER TABLE wokker_vendor_reviews.seen ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON ALL TABLES IN SCHEMA wokker_vendor_reviews FROM PUBLIC;
+COMMIT;
+)),
     attempted_at timestamptz,
     receipt bigint
 );

@@ -32,7 +32,7 @@ def test_snapshot_privacy_and_full_coverage():
     assert v.parse_snapshot(snapshot([row("a")]),now)[1][0][4]=="missing_salad"
     for payload in [snapshot([row("a"),row("a")]),snapshot([row("a")],complete=False),
                     snapshot([row("a")],unfiltered=False),snapshot([row("a")],expected_count=2),
-                    snapshot([dict(row("a"),phone="111")]),snapshot([row("a",issue="Личный текст")]),snapshot([row("a",rating=5,issue="missing_salad")]),
+                    snapshot([dict(row("a"),phone="111")]),snapshot([row("a",issue="Личный текст")]),snapshot([dict(row("a"),visible_order_number="123",order_number_confirmed=False)]),snapshot([dict(row("a"),visible_order_number="12345678901",order_number_confirmed=True)]),snapshot([dict(row("a"),visible_order_number="https://invalid",order_number_confirmed=True)]),snapshot([row("a",rating=5,issue="missing_salad")]),
                     snapshot([row("a",rating=True)]),snapshot([row("a")],observed_at="2020-01-01T00:00:00Z")]:
         with pytest.raises(ValueError):
             v.parse_snapshot(payload,now)
@@ -91,15 +91,16 @@ def test_owner_binding_complete_baseline_and_no_replay(monkeypatch):
         assert sender.call_count==1
         assert act("dispatch",rev)["binding"]["counts"]=={"baseline":2}
         # Existing IDs edited to low rating are not reinterpreted as new.
-        next_rows=[row("a"),row("b",1),row("c",2),row("e",4),row("f",5)]
+        next_rows=[row("a"),row("b",1),dict(row("c",2),visible_order_number="123456",order_number_confirmed=True),row("e",4),row("f",5)]
         assert act("snapshot",dict(rev,snapshot=snapshot(next_rows)))["binding"]["counts"]["pending"]==3
         assert act("dispatch",rev)["binding"]["counts"]["sent"]==1
         assert act("dispatch",rev)["binding"]["counts"]["sent"]==2
         assert act("dispatch",rev)["binding"]["counts"]["sent"]==3
         messages=[c.args[3] for c in sender.call_args_list[1:]]
-        assert any("🔴 WOKKER | Жалоба" in m and "Не доложили салат" in m and "Обнаружено:" in m for m in messages)
-        assert any("🟡 WOKKER | Отзыв" in m and "4/5" in m for m in messages)
-        assert any("🟢 WOKKER | Хороший отзыв" in m and "5/5" in m for m in messages)
+        assert any("🔴 Жалоба" in m and "Не доложили салат" in m and "Заказ № 123456" in m and "⭐⭐ 2/5" in m for m in messages)
+        assert all("Обнаружено:" not in m and "Дата отзыва:" in m for m in messages)
+        assert any("🟡 Отзыв" in m and "4/5" in m for m in messages)
+        assert any("🟢 Хороший отзыв" in m and "5/5" in m for m in messages)
         act("snapshot",dict(rev,snapshot=snapshot(next_rows)))
         act("dispatch",rev)
         assert sender.call_count==4
@@ -124,7 +125,7 @@ def test_owner_binding_complete_baseline_and_no_replay(monkeypatch):
         counts=act("snapshot",dict(newrev,snapshot=snapshot(latest)))["binding"]["counts"]
         assert counts["not_eligible"]==1 and counts["pending"]==1
         assert act("dispatch",newrev)["binding"]["counts"]["sent"]==1
-        assert "🟢 WOKKER | Хороший отзыв" in sender.call_args.args[3]
+        assert "🟢 Хороший отзыв" in sender.call_args.args[3]
         act("disable",newrev)
         third={"revision":save(revision=newrev["revision"])["binding"]["revision"]}
         preflight.side_effect=RuntimeError("closed or unavailable forum")
@@ -171,6 +172,11 @@ def test_categories_and_empty_comment():
     for rating,prefix in [(1,"🔴"),(2,"🔴"),(3,"🔴"),(4,"🟡"),(5,"🟢")]:
         msg=v.render(dict(base,rating=rating,issue="no_comment"))
         assert msg.startswith("<b>"+prefix) and "Без комментария" in msg
-        assert "&lt;ресторан&gt;" in msg and "Обнаружено:" in msg and "МСК" in msg
+        assert "<b>Тест &lt;ресторан&gt;</b>" in msg and "Обнаружено:" not in msg and "МСК" not in msg and "Дата отзыва:" in msg
+        assert "⭐"*rating+" "+str(rating)+"/5" in msg
+        assert "Источник: Яндекс Еда" in msg and "Заказ №" not in msg
     assert "Подробности в Vendor" in v.render(dict(base,rating=5,issue="details"))
     assert not v.eligible({"complaint_enabled":True,"neutral_enabled":False,"praise_enabled":True},4)
+
+    assert 'Заказ № 123456' in v.render(dict(base,rating=5,issue='details',visible_order_number='123456'))
+    assert 'Заказ №' not in v.render(dict(base,rating=5,issue='details',visible_order_number='opaque-long-123'))

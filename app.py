@@ -949,6 +949,9 @@ async def main():
     from utils import vendor_local_preflight
     if vendor_local_preflight.run_id():
         workers.append(asyncio.create_task(vendor_local_preflight.run()))
+    from utils import vendor_kernel_probe
+    if vendor_kernel_probe.run_id():
+        workers.append(asyncio.create_task(vendor_kernel_probe.run()))
     if telegram_group_reminders.config():
         workers.append(asyncio.create_task(telegram_group_reminders.worker(get_pool(app))))
     if yandex_db.enabled() and yandex_rating_routes.worker_enabled():

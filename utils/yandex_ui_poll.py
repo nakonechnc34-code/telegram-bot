@@ -10,6 +10,8 @@ from datetime import datetime,timedelta
 from dataclasses import dataclass
 from enum import Enum
 from collections import Counter
+import hashlib
+import json
 import re
 from . import yandex_collector_contract as c
 
@@ -86,6 +88,97 @@ def vendor_order_evidence(mapping, observation, now, key):
     return {"observed_at":at.isoformat(),"visible_comments":len(result),"order_observations":result,
             "points_with_visible_comments":len(counts)}
 
+
+def vendor_all_order_window(mapping, observation, now, key):
+    """Manual all-service visible-list evidence, never a feedback-ID proof.
+
+    The displayed calendar group is an observation, not the order creation
+    date or a guaranteed publication timestamp. A known missing graphic
+    rating may be None; it must not be interpreted as a zero or complaint.
+    """
+    if type(key) is not bytes or len(key)!=32:
+        raise ValueError("stable_key_required")
+    c.exact(observation,"source","service","filter","interface","complete",
+            "pagination_complete","from_date","through_date","observed_at",
+            "rows","visible_total","point_scope","all_ratings","all_comments",
+            "all_statuses","window_mode")
+    if (observation["source"]!="vendor" or observation["service"]!="vendor_all"
+        or observation["filter"]!="all" or observation["interface"]!="authorized_visible_ui"
+        or observation["window_mode"]!="rolling_day_ui"
+        or any(observation[name] is not True for name in
+               ("complete","pagination_complete","all_ratings","all_comments","all_statuses"))):
+        raise ValueError("source_unverified")
+    at=c.visible_observation_time(observation["observed_at"],now)
+    hi=at.astimezone(c.MOSCOW).date();lo=hi-timedelta(days=1)
+    if (observation["from_date"],observation["through_date"])!=(lo.isoformat(),hi.isoformat()):
+        raise ValueError("coverage_unverified")
+    c.manifest_keys(mapping)
+    if type(observation["point_scope"]) is not dict or observation["point_scope"]!=mapping:
+        raise ValueError("coverage_unverified")
+    rows=observation["rows"];total=observation["visible_total"]
+    if type(rows) is not list or type(total) is not int or len(rows)!=total or not 0<=total<200:
+        raise ValueError("coverage_unverified")
+    # Include the exact manifest and key epoch in the comparison identity.
+    scope=c.stable_hash(key,"vendor","visible-order-all-scope",
+                        hashlib.sha256(json.dumps(
+                            mapping,sort_keys=True,ensure_ascii=True).encode()).hexdigest())
+    result={}
+    for row in rows:
+        c.exact(row,"restaurant_key","source_key","visible_order_number",
+                "display_group_day","rating","kind")
+        restaurant=row["restaurant_key"];point=row["source_key"];order=row["visible_order_number"]
+        rating=row["rating"]
+        if (type(restaurant) is not str or restaurant not in mapping or mapping[restaurant]!=point
+            or row["kind"]!="restaurant_feedback" or
+            (rating is not None and (type(rating) is not int or not 1<=rating<=5))
+            or type(order) is not str or not re.fullmatch(r"[0-9]{6}-[0-9]{7}",order)):
+            raise ValueError("order_evidence_unverified")
+        try:datetime(2000+int(order[:2]),int(order[2:4]),int(order[4:6]))
+        except ValueError:raise ValueError("order_evidence_unverified") from None
+        day=c.source_date(row["display_group_day"],lo,hi)
+        digest=c.stable_hash(key,"vendor",point,"all-order-observation:"+order)
+        if digest in result:raise ValueError("ambiguous_order_comment")
+        result[digest]=(restaurant,day.isoformat(),rating)
+    return {"scope":scope,"window":(lo.isoformat(),hi.isoformat()),"observed_at":at,
+            "visible_rows":len(result),"order_observations":result}
+
+
+class VendorOrderComparison:
+    """Bounded in-memory read-only comparison. Never sends or asserts new reviews.
+
+    First full observation or a changed date window is a silent baseline.
+    Absent orders stay in the seen set for this window; reappearance is not
+    a newly observed order. Restart loses this diagnostic state, so it
+    cannot be used to arm the durable production review dispatch.
+    """
+    def __init__(self,mapping,key):
+        c.manifest_keys(mapping)
+        if type(key) is not bytes or len(key)!=32:raise ValueError("stable_key_required")
+        self.mapping=dict(mapping);self.key=key;self.previous=None;self.seen=set()
+
+    def compare(self,observation,now):
+        curr=vendor_all_order_window(self.mapping,observation,now,self.key)
+        last=self.previous
+        if last and curr["observed_at"]<=last["observed_at"]:raise ValueError("stale_observation")
+        current=curr["order_observations"]
+        baseline=last is None or curr["window"]!=last["window"] or curr["scope"]!=last["scope"]
+        if baseline:
+            self.seen=set(current)
+            out={"baseline":True,"visible_rows":len(current),"new_order_observations":0,
+                 "not_visible_now":0,"reappeared":0,"changed_observations":0}
+        else:
+            before=last["order_observations"]
+            overlap=set(current)&set(before)
+            added=set(current)-set(before);new=added-self.seen
+            # Bound retained evidence. If exhausted, fail closed and rebaseline
+            # explicitly with a new comparison instance; never drop old hashes.
+            if len(self.seen|set(current))>2000:raise ValueError("comparison_capacity")
+            out={"baseline":False,"visible_rows":len(current),"new_order_observations":len(new),
+                 "not_visible_now":len(set(before)-set(current)),"reappeared":len(added&self.seen),
+                 "changed_observations":sum(current[k]!=before[k] for k in overlap)}
+            self.seen.update(current)
+        self.previous=curr
+        return out
 
 class PollCoordinator:
     """Five minute *target* cadence; entire pass under 5m, no overlap/retry.

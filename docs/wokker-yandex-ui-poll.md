@@ -172,3 +172,7 @@ OFF pending separate private Admin topic binding/verification.
    and actual private Admin target. Source monitor still not proven.
 
 A health report is admitted only after the actual source has a current #577 reviews-scope credential and binding; it cannot be used to mint credentials or report initial unverified Vendor failures as production events. Initial setup blockers stay in owner UI/interface until review source authorization exists.
+
+## All-services visible order comparison (diagnostic only)
+
+The 24 Dec supervised checks of all 14 active branches and all services showed 74 rows (14 today, 60 yesterday), followed by 73 (14 today, 59 yesterday); 9 sampled order references recurred. This is a rolling UI window, not a count of new events. The all-services comparison accepts only complete pagination, exact manifest, all filters, observed calendar groups and total below 200. It compares HMAC order associations, distinguishes new observations, disappearance, reappearance and edits, and silently baselines a new date window. Ratings may remain unknown when the graphic is not independently read. It never uses an order as a feedback ID, sends a message, or treats disappeared rows as deleted feedback. Comparison state is bounded and process-local; only diagnostics, not durable delivery. Source permission and stable real feedback identity remain unverified. No automation or production activation.

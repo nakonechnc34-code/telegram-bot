@@ -36,7 +36,7 @@ final class SalesFiltersDialog {
         row.addView(v,new LinearLayout.LayoutParams(0,h<0?h:dp(h),1));
     }
     private Button btn(String label,int size,Runnable click){
-        Button b=new Button(ui);b.setAllCaps(false);b.setTextSize(size);b.setTextColor(INK);
+        Button b=new Button(ui);b.setAllCaps(false);b.setGravity(Gravity.CENTER);b.setTextSize(size);b.setTextColor(INK);
         b.setMinWidth(0);b.setMinimumWidth(0);b.setMinHeight(0);b.setMinimumHeight(0);b.setPadding(dp(2),dp(2),dp(2),dp(2));
         b.setText(label);b.setOnClickListener(v->click.run());return b;
     }

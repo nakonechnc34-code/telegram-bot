@@ -828,7 +828,7 @@ public final class MainActivity extends Activity {
         LinearLayout box=col();box.setBackground(shape(fill,14));box.setPadding(dp(13),dp(10),dp(13),dp(10));return box;
     }
     private Button btn(String label,boolean on,Runnable action){
-        Button b=new Button(this);b.setAllCaps(false);b.setMinHeight(dp(44));b.setMinimumHeight(dp(44));
+        Button b=new Button(this);b.setAllCaps(false);b.setGravity(Gravity.CENTER);b.setMinHeight(dp(44));b.setMinimumHeight(dp(44));
         b.setMinWidth(0);b.setMinimumWidth(0);b.setTextSize(13);b.setText(label);b.setTextColor(on?RED:INK);
         b.setStateListAnimator(null);new SalesControls(this).actionStyle(b,on?TINT:WHITE,LINE,11);
         b.setPadding(dp(4),dp(5),dp(4),dp(5));b.setOnClickListener(v->action.run());return b;

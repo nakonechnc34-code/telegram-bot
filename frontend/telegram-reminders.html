@@ -9,6 +9,9 @@ main{width:min(100%,36rem);margin:auto;padding:20px 16px 40px}h1{font-size:30px;
 button,input,textarea{font:inherit}button{min-height:44px;border:0;border-radius:10px;padding:8px 14px;background:var(--surface);color:var(--ink);cursor:pointer}button.primary{background:var(--accent);color:var(--on-accent)}button:disabled{opacity:.55}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--accent)}
 label{display:block;margin:10px 0}input:not([type=checkbox]),textarea{display:block;width:100%;margin-top:4px;padding:8px;border:1px solid #8889;border-radius:8px;background:var(--surface);color:var(--ink)}textarea{min-height:116px;resize:vertical}fieldset{margin:8px 0;padding:4px 8px;border:1px solid #8889;border-radius:8px}fieldset label{display:inline-flex;align-items:center;margin:3px 6px;min-height:36px}
 .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.detail{font-size:14px;opacity:.82}.example{white-space:pre-wrap;overflow-wrap:anywhere;max-height:250px;overflow:auto}[hidden]{display:none!important}
+
+/* WOKKER UI stage 1: center text in verified action controls; keep local visuals. */
+button:not(:has(*)):not([aria-label]){text-align:center;vertical-align:middle;white-space:normal;overflow-wrap:anywhere;}
 </style>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script defer src="/telegram/reminders/app.js"></script>

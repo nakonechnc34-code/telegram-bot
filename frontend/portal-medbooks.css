@@ -67,3 +67,6 @@ html:has(.medbooks-mobile){background:#fff}
 .medbooks-mobile .medbook-privacy{background:#f6f5f6;border-radius:10px;padding:10px 12px;font-size:12px}
 .medbooks-mobile #contents .medbook-privacy p{margin:2px 0 0}
 @media (max-width:340px){.medbooks-mobile .medbook-state{max-width:94px}}
+
+/* WOKKER UI stage 1: center text in verified action controls; keep local visuals. */
+#contents .medbook-filters button.staff-action:not(:has(*)),#contents .medbook-entry button.staff-action:not(:has(*)){text-align:center;align-items:center;justify-content:center;}

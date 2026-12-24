@@ -17,6 +17,7 @@ from config import SESSION_TTL_DAYS
 from db import _run, get_conn
 from routes.portal_session import _request_db_key, is_mobile_portal_session, is_portal_same_origin
 from utils.sales_telegram_schedule import api, parse_link, send, verify_group
+from utils.yandex_review_digest import replace_snapshot
 
 routes = web.RouteTableDef()
 ROOT = Path(__file__).resolve().parents[1] / "frontend"
@@ -270,6 +271,12 @@ def action(key, uid, op, body):
         actor(cur,key,uid)
         cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440190,))
         cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440191,))
+        if op=="aggregate":
+            if os.getenv("WOKKER_VENDOR_REVIEW_AGGREGATE")!="1" or type(body) is not dict or set(body)!={"snapshot"}:
+                raise Conflict
+            cur.execute("SELECT key,name FROM public.restaurants WHERE "+ACTIVE+" ORDER BY key FOR SHARE")
+            points=cur.fetchall()
+            return replace_snapshot(cur,body["snapshot"],points,datetime.now(timezone.utc))
         if op=="read":
             if body!={}: raise ValueError
             return state(cur,uid)
@@ -490,7 +497,7 @@ def unique_pairs(items):
     return result
 
 
-@routes.post(PREFIX+"/{op:read|save|test|enable|disable|snapshot|dispatch|source|cards}")
+@routes.post(PREFIX+"/{op:read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate}")
 async def handle(request):
     if not owner(): return reply({"error":"unavailable"},404)
     if not is_portal_same_origin(request): return reply({"error":"forbidden"},403)
@@ -500,7 +507,7 @@ async def handle(request):
         raw=bytearray()
         async for part in request.content.iter_chunked(4096):
             raw.extend(part)
-            if len(raw)>150000: raise ValueError
+            if len(raw)>(500000 if request.match_info["op"]=="aggregate" else 150000): raise ValueError
         body=json.loads(raw,object_pairs_hook=unique_pairs)
         return reply(await _run(action,key,uid,request.match_info["op"],body))
     except PermissionError:

@@ -402,8 +402,8 @@ a.tile .sales-preview.pending{background:
 
 /* V7 mobile schedule only; no global layout or home changes. */
 .personal-week.roster-v7{background:#f7f5f6;color:#242126;padding:16px 14px;box-sizing:border-box}
-.roster-v7 header{display:flex;gap:12px;align-items:center;flex-wrap:nowrap;margin-bottom:16px}
-.roster-v7 header h2{font-size:1.28rem;font-weight:780;letter-spacing:-.035em;color:#221f24}
+.roster-v7 header{display:flex;gap:18px;align-items:center;flex-wrap:nowrap;margin-bottom:16px}
+.roster-v7 header h2{font-size:1.2rem;font-weight:700;letter-spacing:0;line-height:1.3;color:#221f24;min-width:0;overflow-wrap:anywhere}
 .roster-v7 header button,.roster-v7 .v7-date button{width:44px;height:44px;min-width:44px;border-radius:12px;padding:0;color:#28242a;font-size:1.7rem;background:#fff;box-shadow:0 1px 5px #31202812}
 .roster-v7 .v7-date{display:flex;align-items:center;gap:8px;margin-bottom:10px}
 .roster-v7 .v7-date button:disabled{opacity:.35}
@@ -463,7 +463,7 @@ a.tile .sales-preview.pending{background:
   display:grid;grid-template-columns:44px minmax(0,1fr);gap:18px;align-items:center;
 }
 .personal-week-v7 header h2 {
-  font-size:1.125rem;line-height:1.3;letter-spacing:-.02em;overflow-wrap:anywhere;
+  font-size:1.2rem;font-weight:700;line-height:1.3;letter-spacing:0;color:#221f24;min-width:0;overflow-wrap:anywhere;
 }
 .personal-week-v7 button.personal-back {
   display:grid;place-items:center;min-height:44px;width:44px;padding:0;

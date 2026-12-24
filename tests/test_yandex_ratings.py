@@ -53,13 +53,20 @@ def test_input_exact_source_and_freshness():
 
 def test_card_colors_complete_and_transport():
     now=datetime.now(r.MOSCOW)
-    assert [g.star_style(n)[0] for n in (44,45,46,47,48,50)]==[g.DARK_RED,g.YELLOW,g.WHITE,g.LIGHT_GREEN,g.DARK_GREEN,g.DARK_GREEN]
-    rows=[{"name":"Альфа","vendor":44,"maps":45},{"name":"Бета <тест>","vendor":46,"maps":47},
+    assert [g.rating_style(n)[0] for n in (44,45,46,47,48,50)]==[g.DARK_RED,g.YELLOW,g.BEIGE,g.LIGHT_GREEN,g.DARK_GREEN,g.DARK_GREEN]
+    rows=[{"name":"Альфа","vendor":44,"maps":45,"number_of_five_star_reviews":6,"next_user_rating":45},{"name":"Бета <тест>","vendor":46,"maps":47},
         {"name":"Гамма","vendor":48,"maps":None}]
     image=g.card(now,rows)
     assert image.startswith(b"\x89PNG\r\n\x1a\n")
     img=Image.open(BytesIO(image))
-    assert img.width==1280 and img.height>350
+    assert img.width==1080 and img.height>350
+    from PIL import ImageColor
+    assert img.getpixel((347,246))==ImageColor.getrgb(g.DARK_RED)
+    assert img.getpixel((576,246))==ImageColor.getrgb(g.YELLOW)
+    assert img.getpixel((347,324))==ImageColor.getrgb(g.BEIGE)
+    assert img.getpixel((576,324))==ImageColor.getrgb(g.LIGHT_GREEN)
+    assert img.getpixel((347,402))==ImageColor.getrgb(g.DARK_GREEN)
+    assert ImageColor.getrgb("#d6a11b") not in {color for _,color in img.getcolors(1080*img.height)}
     assert "—" in r.render(now,rows,False) and "&lt;тест&gt;" in r.render(now,rows)
     client=Mock(token="123:synthetic")
     response=MagicMock()

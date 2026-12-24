@@ -1,7 +1,6 @@
 """Deterministic one-image daily digest; opens only trusted repository fonts."""
 from io import BytesIO
 from pathlib import Path
-import math
 import json
 from urllib import request, error
 from uuid import uuid4
@@ -10,28 +9,28 @@ from scripts.sales_telegram_demo import DemoError
 
 ROOT=Path(__file__).resolve().parents[1]
 FONT_DIR=ROOT/"assets"/"report-fonts"
-WIDTH=1280
-MARGIN=44
-DARK_RED="#9e2338"
-YELLOW="#f0c63a"
-WHITE="#ffffff"
-WHITE_OUTLINE="#a0a5ae"
-LIGHT_GREEN="#83c983"
-DARK_GREEN="#21763e"
+WIDTH=1080
+MARGIN=54
+DARK_RED="#a31f2d"
+YELLOW="#f9d744"
+BEIGE="#f7ebce"
+LIGHT_GREEN="#c0dfb1"
+DARK_GREEN="#226b47"
+MONTHS=("января","февраля","марта","апреля","мая","июня","июля","августа","сентября","октября","ноября","декабря")
 
 
-def star_style(value):
+def rating_style(value):
     if type(value) is not int or not 10<=value<=50:
         raise ValueError("invalid verified rating")
     if value<45:
-        return DARK_RED,DARK_RED
+        return DARK_RED,"#ffffff"
     if value==45:
-        return YELLOW,YELLOW
+        return YELLOW,"#715608"
     if value==46:
-        return WHITE,WHITE_OUTLINE
+        return BEIGE,"#805b28"
     if value==47:
-        return LIGHT_GREEN,LIGHT_GREEN
-    return DARK_GREEN,DARK_GREEN
+        return LIGHT_GREEN,"#28613c"
+    return DARK_GREEN,"#ffffff"
 
 
 def font(size,bold=False):
@@ -69,67 +68,65 @@ def wrap(draw,value,f,max_width):
     return lines or [""]
 
 
-def draw_star(draw,cx,cy,fill,outline):
-    points=[]
-    for n in range(10):
-        radius=23 if n%2==0 else 10
-        angle=math.radians(-90+n*36)
-        points.append((round(cx+radius*math.cos(angle)),round(cy+radius*math.sin(angle))))
-    draw.polygon(points,fill=fill,outline=outline,width=3)
-
-
 def card(at,rows):
     """Fixed trusted fonts and primitives; no image files from source/customer data."""
     if len(rows)>100 or not rows:
         raise ValueError("invalid active restaurant count")
-    namefont=font(29)
-    titlefont=font(47,True)
-    datefont=font(28)
-    headerfont=font(27,True)
-    ratefont=font(35,True)
-    auxiliary=font(22)
+    namefont=font(28)
+    titlefont=font(40,True)
+    datefont=font(25)
+    headerfont=font(22,True)
+    ratefont=font(36,True)
+    countfont=font(31,True)
+    auxiliary=font(20)
+    bannerfont=font(26,True)
     dummy=ImageDraw.Draw(Image.new("RGB",(1,1)))
-    labels=[wrap(dummy,r["name"],namefont,414) for r in rows]
-    heights=[max(65,len(lines)*40+24) for lines in labels]
+    labels=[wrap(dummy,r["name"],namefont,255) for r in rows]
+    heights=[max(78,len(lines)*38+24) for lines in labels]
     foot=any(r[s] is None for r in rows for s in ("vendor","maps")) or any(r.get("number_of_five_star_reviews") is None for r in rows)
-    total=226+sum(heights)+(104 if foot else 62)
+    total=207+sum(heights)+(180 if foot else 150)
     # Telegram sendPhoto width+height bound 10000 and limit 10MB.
     if WIDTH+total>9800:
         raise ValueError("digest too tall")
-    img=Image.new("RGB",(WIDTH,total),"#ffffff")
+    img=Image.new("RGB",(WIDTH,total),"#f2f2f3")
     draw=ImageDraw.Draw(img)
-    draw.text((MARGIN,28),"Рейтинги ресторанов",font=titlefont,fill="#21242a")
-    draw.text((MARGIN,96),at.strftime("%d.%m.%Y"),font=datefont,fill="#677080")
-    draw.rounded_rectangle((MARGIN,149,WIDTH-MARGIN,216),radius=10,fill="#f3f5f7")
-    draw.text((MARGIN+12,164),"Ресторан",font=headerfont,fill="#333943")
-    draw.text((584,164),"Яндекс Еда",font=headerfont,fill="#333943",anchor="mt")
-    draw.text((840,164),"Яндекс Карты",font=headerfont,fill="#333943",anchor="mt")
-    draw.text((1102,157),"До следующей",font=font(23,True),fill="#333943",anchor="mt")
-    draw.text((1102,187),"оценки",font=font(23,True),fill="#333943",anchor="mt")
-    y=226
+    draw.rounded_rectangle((24,24,WIDTH-24,total-24),radius=28,fill="#ffffff")
+    draw.text((MARGIN,41),"Рейтинг ресторанов",font=titlefont,fill="#20242c")
+    draw.text((MARGIN,95),f"{at.day} {MONTHS[at.month-1]} {at.year}",font=datefont,fill="#68727e")
+    draw.line((MARGIN,145,WIDTH-MARGIN,145),fill="#e1e5e9",width=2)
+    draw.text((MARGIN+2,170),"Ресторан",font=headerfont,fill="#4e5e6a")
+    draw.text((417,173),"Яндекс.Доставка",font=headerfont,fill="#4e5e6a",anchor="mt")
+    draw.text((646,173),"Яндекс.Карты",font=headerfont,fill="#4e5e6a",anchor="mt")
+    draw.text((890,162),"Пятёрок",font=headerfont,fill="#4e5e6a",anchor="mt")
+    draw.text((890,188),"для роста",font=headerfont,fill="#4e5e6a",anchor="mt")
+    y=207
     for r,lines,height in zip(rows,labels,heights):
         centre=y+height//2
-        text_y=centre-(len(lines)*40)//2
+        text_y=centre-(len(lines)-1)*19
         for line in lines:
-            draw.text((MARGIN+12,text_y),line,font=namefont,fill="#252930")
-            text_y+=40
-        for source,cx in (("vendor",584),("maps",840)):
+            draw.text((MARGIN+4,text_y),line,font=namefont,fill="#252930",anchor="lm")
+            text_y+=38
+        for source,cx in (("vendor",417),("maps",646)):
             n=r[source]
             if n is None:
                 draw.text((cx,centre),"—",font=ratefont,fill="#9096a0",anchor="mm")
             else:
-                style=star_style(n)
-                draw_star(draw,cx-44,centre,*style)
-                draw.text((cx-8,centre),f"{n//10},{n%10}",font=ratefont,fill="#252930",anchor="lm")
+                fill,ink=rating_style(n)
+                draw.rounded_rectangle((cx-81,centre-27,cx+81,centre+27),radius=10,fill=fill)
+                draw.text((cx,centre),f"{n//10},{n%10}",font=ratefont,fill=ink,anchor="mm")
         needed=r.get("number_of_five_star_reviews")
         next_user=r.get("next_user_rating")
-        needed_text=f"{needed} × 5 → {next_user//10},{next_user%10}" if needed is not None and next_user is not None else "—"
-        draw.text((1102,centre),needed_text,font=font(25,True),fill="#252930" if needed_text!="—" else "#9096a0",anchor="mm")
-        draw.line((MARGIN,y+height,WIDTH-MARGIN,y+height),fill="#e8eaef",width=2)
+        if needed is None or next_user is None:
+            draw.text((890,centre),"—",font=ratefont,fill="#9096a0",anchor="mm")
+        else:
+            draw.text((890,centre),str(needed),font=countfont,fill="#252930",anchor="mm")
+        draw.line((MARGIN,y+height,WIDTH-MARGIN,y+height),fill="#e6eaee",width=1)
         y+=height
-    draw.text((MARGIN,y+13),"До следующей оценки: число пятёрок и прогноз рейтинга пользователей Яндекс Еды",font=auxiliary,fill="#677080")
+    draw.rounded_rectangle((MARGIN,y+12,WIDTH-MARGIN,y+78),radius=14,fill="#eaf5ee")
+    draw.text((MARGIN+24,y+44),"План выполнен при рейтинге от 4,8",font=bannerfont,fill="#216b48",anchor="lm")
+    draw.text((MARGIN,y+95),"Пятёрки — прогноз оценки пользователей Яндекс Еды.",font=auxiliary,fill="#68727e")
     if foot:
-        draw.text((MARGIN,y+45),"— нет актуальных подтверждённых данных",font=auxiliary,fill="#677080")
+        draw.text((MARGIN,y+125),"— нет актуальных подтверждённых данных",font=auxiliary,fill="#68727e")
     out=BytesIO()
     img.save(out,format="PNG")
     content=out.getvalue()

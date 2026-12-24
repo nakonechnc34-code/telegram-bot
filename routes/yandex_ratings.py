@@ -211,12 +211,12 @@ def rating_label(n):
 def render(at,rows,markup=True):
     def bold(value):
         return "<b>"+html.escape(value)+"</b>" if markup else value
-    lines=[bold("⭐ Рейтинги ресторанов"),at.astimezone(MOSCOW).strftime("%d.%m.%Y")]
+    lines=[bold("Рейтинг ресторанов"),at.astimezone(MOSCOW).strftime("%d.%m.%Y")]
     for r in rows:
-        lines.extend(("",bold(r["name"]),f"Яндекс Еда: {rating_label(r['vendor'])} · Яндекс Карты: {rating_label(r['maps'])}"))
+        lines.extend(("",bold(r["name"]),f"Яндекс.Доставка: {rating_label(r['vendor'])} · Яндекс.Карты: {rating_label(r['maps'])}"))
         needed=r.get("number_of_five_star_reviews")
         next_user=r.get("next_user_rating")
-        lines.append("До следующей оценки: "+(f"{needed} × 5 → {rating_label(next_user)}" if needed is not None and next_user is not None else "—"))
+        lines.append("Пятёрок для роста: "+(str(needed) if needed is not None and next_user is not None else "—"))
     if any(r[s] is None for r in rows for s in SOURCES):
         lines.extend(("","— нет актуальных подтверждённых данных."))
     msg="\n".join(lines)

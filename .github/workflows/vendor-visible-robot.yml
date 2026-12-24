@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'utils/vendor_visible_robot.py'
+      - 'utils/vendor_observation_outbox.py'
+      - 'tests/test_vendor_observation_outbox.py'
       - 'scripts/vendor_visible_robot.py'
       - 'tests/test_vendor_visible_robot.py'
       - 'utils/yandex_ui_poll.py'
@@ -24,3 +26,6 @@ jobs:
         env:
           WOKKER_VENDOR_BROWSER_FIXTURE: '1'
         run: python -m unittest discover -s tests -p test_vendor_visible_robot.py -v
+
+      - name: Durable observation outbox tests
+        run: python -m unittest discover -s tests -p test_vendor_observation_outbox.py -v

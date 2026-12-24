@@ -1,5 +1,5 @@
 """Private weekly schedule for the two mobile clients, never the planning editor."""
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import os
 from zoneinfo import ZoneInfo
 
@@ -102,8 +102,7 @@ def _today():
     return datetime.now(ZoneInfo("Europe/Moscow")).date()
 
 
-def read_published_day_notice(cur, account, session_key, day, revision):
-    """Return only the current personal assignment for a published day notice."""
+def _notice_role(cur, account, session_key, day):
     start = publication_start()
     if not start or not candidate(account) or not session_key:
         return None
@@ -111,7 +110,7 @@ def read_published_day_notice(cur, account, session_key, day, revision):
     monday = today - timedelta(days=today.weekday())
     if not max(start, today) <= day <= monday + timedelta(days=13):
         return None
-    point, uid = account["restaurant_key"], account["user_id"]
+    point = account["restaurant_key"]
     current = _active_point(cur, account, session_key)
     if current is None:
         return None
@@ -124,6 +123,40 @@ def read_published_day_notice(cur, account, session_key, day, revision):
                    WHERE restaurant_key=%s AND work_date=%s FOR SHARE""", (point, day))
     if not cur.fetchone():
         return None
+    return role_id
+
+
+def read_confirmed_cancellation(cur, account, session_key, day, revision):
+    """Only after unified live() verified the delivered target and its consent.
+
+    A gap between published revisions may contain drafts. Recheck the
+    immediate published predecessor and every publication since removal.
+    """
+    role_id = _notice_role(cur, account, session_key, day)
+    if role_id is None:
+        return False
+    cur.execute("""WITH publications AS (
+                     SELECT revision,shifts FROM schedule_day_publications
+                     WHERE restaurant_key=%s AND work_date=%s
+                   ), prior AS (
+                     SELECT shifts FROM publications WHERE revision<%s ORDER BY revision DESC LIMIT 1
+                   )
+                   SELECT 1 WHERE EXISTS (SELECT FROM publications WHERE revision=%s)
+                     AND EXISTS (SELECT FROM prior, jsonb_array_elements(shifts) x
+                         WHERE x->'employee_id'=to_jsonb(%s::bigint) AND x->'role_id'=to_jsonb(%s::int))
+                     AND NOT EXISTS (SELECT FROM publications p, jsonb_array_elements(p.shifts) x
+                         WHERE p.revision>=%s AND x->'employee_id'=to_jsonb(%s::bigint))""",
+                (account["restaurant_key"], day, revision, revision, account["user_id"], role_id,
+                 revision, account["user_id"]))
+    return cur.fetchone() is not None
+
+
+def read_published_day_notice(cur, account, session_key, day, revision):
+    """Return only the current personal assignment for a published day notice."""
+    role_id = _notice_role(cur, account, session_key, day)
+    if role_id is None:
+        return None
+    point, uid = account["restaurant_key"], account["user_id"]
     cur.execute("""WITH latest AS (
                       SELECT revision, shifts FROM schedule_day_publications
                       WHERE restaurant_key=%s AND work_date=%s
@@ -141,6 +174,107 @@ def read_published_day_notice(cur, account, session_key, day, revision):
             return None
         shifts.append([begin, end])
     return sorted(shifts)[:16] or None
+
+
+# Staged V7 notification projection. It is intentionally not wired to dispatch
+# or to a public API: only a later, separately tested capability-aware delivery
+# engine may call this reader after proving the target and its consent.
+V7_NOTICE_CAPABILITY = "personal_schedule_point_v7"
+
+
+def read_v7_notice_projection(cur, account, session_key, day, destination, revision,
+                              *, capability, cancelled_from=None):
+    """Project one authenticated point event, never infer an entire day is empty.
+
+    destination/revision/cancelled_from must come from the verified delivery
+    record, not from client fields. A capability is compatibility only, not ACL.
+    Legacy v16/v18 never call this reader.
+    """
+    if (os.getenv("WOKKER_NOTIFICATION_V7_POINT_PROJECTION") != "1"
+            or capability != V7_NOTICE_CAPABILITY or not cross_assignments_enabled()
+            or not personal_candidate(account) or not session_key
+            or type(day) is not date or not isinstance(destination, str) or not destination.strip()
+            or type(revision) is not int or not 1 <= revision < 2**31
+            or (cancelled_from is not None and
+                (type(cancelled_from) is not int or not 1 <= cancelled_from < revision))):
+        return None
+    today = _today()
+    monday = today - timedelta(days=today.weekday())
+    if not max(publication_start(), today) <= day <= monday + timedelta(days=13):
+        return None
+    current = _active_point(cur, account, session_key)
+    if current is None:
+        return None
+    home_role = _unique_role(cur, current["position"])
+    if home_role is None:
+        return None
+    cur.execute("""SELECT name, force_status FROM restaurants WHERE key=%s FOR SHARE""",
+                (destination,))
+    point = cur.fetchone()
+    if (not point or _norm(point["force_status"]) not in ("", "open")
+            or {_norm(destination), _norm(point["name"])} & {"", "office", "офис"}):
+        return None
+    cur.execute("""SELECT 1 FROM schedule_days
+                   WHERE restaurant_key=%s AND work_date=%s FOR SHARE""", (destination, day))
+    if not cur.fetchone():
+        return None
+    cur.execute("""SELECT id,name FROM positions WHERE NOT is_archived ORDER BY id FOR SHARE""")
+    roles = {row["id"]: row["name"] for row in cur.fetchall()}
+    cur.execute("""SELECT revision,shifts FROM schedule_day_publications
+                   WHERE restaurant_key=%s AND work_date=%s AND revision >= %s
+                   ORDER BY revision DESC FOR SHARE""",
+                (destination, day, cancelled_from if cancelled_from is not None else revision))
+    publications = cur.fetchall()
+    if not publications:
+        return None
+
+    def own(rows):
+        if not isinstance(rows, list):
+            return None
+        shifts = []
+        for item in rows:
+            if not isinstance(item, dict):
+                return None
+            if type(item.get("employee_id")) is not int or item["employee_id"] != account["user_id"]:
+                continue
+            role_id, begin, end = item.get("role_id"), item.get("start"), item.get("end")
+            position = roles.get(role_id) if type(role_id) is int else None
+            if (_norm(position) in ("", "тайный гость", "специалист по стандартам")
+                    or not (type(begin) is int and type(end) is int and 0 <= begin < end <= 1440)
+                    or ("assignment_home" in item and item["assignment_home"] != account["restaurant_key"])
+                    or ("assignment_home" not in item and
+                        (destination != account["restaurant_key"] or role_id != home_role))):
+                return None
+            shifts.append({"restaurant": point["name"], "position": position,
+                           "start": begin, "end": end})
+        return sorted(shifts, key=lambda x: (x["start"], x["end"], x["position"]))
+
+    if cancelled_from is None:
+        if publications[0]["revision"] != revision:
+            return None
+        shifts = own(publications[0]["shifts"])
+        if not shifts or len(shifts)>16:
+            return None
+        cancelled = False
+    else:
+        by_revision = {row["revision"]: row["shifts"] for row in publications}
+        if revision not in by_revision or cancelled_from not in by_revision:
+            return None
+        previous = max((value for value in by_revision if value < revision), default=None)
+        if previous != cancelled_from:
+            return None
+        shifts = own(by_revision[cancelled_from])
+        if not shifts or len(shifts)>16:
+            return None
+        # A later reappearance invalidates the historical cancellation even if
+        # removed again. Unknown/invalid data also fails closed.
+        for value, rows in by_revision.items():
+            if value >= revision and own(rows) != []:
+                return None
+        cancelled = True
+    return {"target": "personal_schedule", "capability": V7_NOTICE_CAPABILITY,
+            "day": day.isoformat(), "week": "next" if day >= monday + timedelta(days=7) else "current",
+            "restaurant": point["name"], "cancelled_at_point": cancelled, "point_shifts": shifts}
 
 
 def read_week(account, session_key, week, include_position=False):

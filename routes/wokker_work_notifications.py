@@ -7,7 +7,7 @@ import re
 from psycopg2.extras import RealDictCursor
 
 from db import get_conn
-from routes.mobile_week import read_published_day_notice
+from routes.mobile_week import read_confirmed_cancellation, read_published_day_notice, read_v7_notice_projection
 from routes.portal_access import role_for
 from routes.mobile_medbooks import capability as medbook_capability
 from utils.auth_helpers import _sync_user_has_perm
@@ -20,6 +20,8 @@ from utils.schedule_access import publication_start
 from utils.wokker_notification_news_runtime import _POSITION_LOCK, position_policy_enabled
 from utils.wokker_notification_contract import (
     DESTINATION, Event, Kind, LiveAccess, claim_recipient, eligible, event_enabled, restaurant_ref,
+    STAFF_TRANSACTION, v7_point_transaction, V7_POINT_CAPABILITY, v7_point_enabled,
+    android_mode_valid, android_pilot_uid, cancellations_enabled, staff_audience,
 )
 
 WORK_HINT = "work_event"
@@ -33,7 +35,9 @@ _MAX_BIGINT = 9223372036854775807
 
 
 def enabled():
-    return os.getenv("WOKKER_WORK_PUSH_ENABLED") == "1" and bool(pilots())
+    # The legacy reader trusts a recipient claim without a current delivery.
+    return (android_mode_valid(os.environ) and os.getenv("WOKKER_NOTIFICATION_UNIFIED") != "1"
+            and os.getenv("WOKKER_WORK_PUSH_ENABLED") == "1" and bool(pilots()))
 
 
 def pilots():
@@ -158,15 +162,26 @@ def read_current(session_key, uid, notice_id=None):
     return read_latest(session_key, uid, notice_id, details=True if notice_id is not None else "identity")
 
 
-def read_staff_delivery(session_key, uid, notice_id=None):
+def read_staff_delivery(session_key, uid, notice_id=None, capability=None):
     """Read an actual in-flight/accepted delivery, with no pilot fallback."""
     if not staff_delivery_enabled():
         return None
     from config import SESSION_TTL_DAYS
 
+    unified = os.getenv('WOKKER_NOTIFICATION_UNIFIED') == '1'
+    staff = staff_audience(os.environ)
+    if not android_mode_valid(os.environ) or (unified and not staff and uid != android_pilot_uid(os.environ)):
+        return None
     scoped_news = position_policy_enabled()
+    cancellations = unified and cancellations_enabled(os.environ)
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
-        if scoped_news:
+        if staff:
+            cur.execute(STAFF_TRANSACTION)
+            if v7_point_enabled(os.environ):
+                cur.execute(v7_point_transaction(os.environ))
+        if cancellations:
+            cur.execute("SET LOCAL wokker_work.allow_cancellation = 'on'")
+        if scoped_news or unified:
             # Separate statement takes policy lock before any account lock and snapshot of rights.
             cur.execute("SELECT pg_catalog.pg_advisory_xact_lock_shared(%s,%s)", _POSITION_LOCK)
         cur.execute("""SELECT u.* FROM web_sessions s
@@ -192,6 +207,30 @@ def read_staff_delivery(session_key, uid, notice_id=None):
             event = _event(row)
             if not event or event.kind not in work_acl.KINDS:
                 continue
+            if staff and event.kind not in (Kind.NEWS_PUBLISHED, Kind.SCHEDULE_PUBLISHED):
+                continue
+            if (event.kind == Kind.SCHEDULE_PUBLISHED and event_enabled(event.kind) and staff and v7_point_enabled(os.environ)
+                    and (notice_id is None or capability == V7_POINT_CAPABILITY)):
+                cur.execute("SELECT * FROM wokker_work.v7_android_open(%s,%s,%s)",
+                            (row["id"],uid,session_key))
+                point = cur.fetchone()
+                if point:
+                    projection = read_v7_notice_projection(cur,account,session_key,point["work_date"],
+                        point["restaurant_key"],point["revision"],capability=V7_POINT_CAPABILITY,
+                        cancelled_from=point["cancelled_from"])
+                    if not staff_delivery_enabled() or not v7_point_enabled(os.environ):
+                        return None
+                    if projection:
+                        return {"notice":str(row["id"]), **(projection if notice_id is not None else {})}
+                    continue
+            if unified and event.kind in (Kind.NEWS_PUBLISHED, Kind.SCHEDULE_PUBLISHED):
+                if event.kind == Kind.NEWS_PUBLISHED and not scoped_news:
+                    continue
+                cur.execute("SELECT wokker_work.android_open(%s,%s,%s) AS allowed",
+                            (row["id"], uid, session_key))
+                match = cur.fetchone()
+                if not match or match["allowed"] is not True:
+                    continue
             if scoped_news and event.kind == Kind.NEWS_PUBLISHED:
                 cur.execute("SELECT wokker_push_policy.news_position_allowed(%s,%s) AS allowed",
                             (account.get("position"),row["created_at"]))
@@ -199,8 +238,7 @@ def read_staff_delivery(session_key, uid, notice_id=None):
                 if not policy or policy["allowed"] is not True:
                     continue
             if event.kind == Kind.SCHEDULE_PUBLISHED:
-                # The generic draft ACL is intentionally not enough to read a
-                # staff notice: require the actual current personal assignment.
+                # An empty day is only visible for a verified unified delivery.
                 match = _SCHEDULE.fullmatch(event.occurrence)
                 point = account.get("restaurant_key")
                 if (not event_enabled(event.kind) or not match or point != event.restaurant_key
@@ -215,7 +253,10 @@ def read_staff_delivery(session_key, uid, notice_id=None):
                 if not staff_delivery_enabled():
                     return None
                 if not shifts:
-                    continue
+                    if not cancellations or not read_confirmed_cancellation(
+                            cur, account, session_key, day, int(match[3])):
+                        continue
+                    shifts = []
                 notice = {"notice": str(row["id"])}
                 if notice_id is not None:
                     notice.update(target=DESTINATION[event.kind], day=day.isoformat(), shifts=shifts)

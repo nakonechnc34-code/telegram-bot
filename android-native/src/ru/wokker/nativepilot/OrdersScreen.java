@@ -269,7 +269,7 @@ final class OrdersScreen {
         if(outline!=0)bg.setStroke(dp(1),outline);return bg;
     }
     private Button button(String label,Runnable onClick,boolean primary){
-        Button b=new Button(ui);b.setAllCaps(false);b.setText(label);b.setTextSize(15);
+        Button b=new Button(ui);b.setAllCaps(false);b.setText(label);b.setTextSize(15);b.setGravity(Gravity.CENTER);
         b.setMinHeight(dp(48));b.setTextColor(primary?WHITE:ownerView?RED:WorkspaceStyle.INK);
         if(!ownerView)b.setTypeface(style.bold);
         b.setBackground(new android.graphics.drawable.RippleDrawable(

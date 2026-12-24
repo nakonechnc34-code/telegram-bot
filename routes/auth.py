@@ -2,6 +2,7 @@ from aiohttp import web
 from middleware.rate_limit import get_client_ip
 from psycopg2.extras import RealDictCursor
 from db import get_conn, _run
+from utils import employee_first_login as first
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from utils.auth_helpers import (
     _extract_token, _sync_create_session, _sync_delete_session, admin_panel_allowed, _is_hr_position, operations_delegate
@@ -36,6 +37,9 @@ async def handle_auth_login_staff(request):
         return web.json_response({"error": "too_many_attempts"}, status=429)
 
     user = await _run(_sync_get_user_by_login, login)
+    if (first.enabled() and user and user.get("password_hash") == first.PENDING_PASSWORD
+            and await _run(first.matches, user, password)):
+        return web.json_response({"error":"first_login_required"},status=409,headers={"Cache-Control":"no-store"})
     if not user or not verify_password(password, user.get("password_hash") or ""):
         return web.json_response({"error": "invalid_credentials"}, status=401)
 
@@ -44,6 +48,8 @@ async def handle_auth_login_staff(request):
     if user.get("is_fired") or (user.get("position") or "").strip().casefold()=="тайный гость":
         return web.json_response({"error": "fired"}, status=403)
 
+    if first.campaign_enabled() and await _run(first.campaign_required, user):
+        return web.json_response({"error": "first_login_required"}, status=409, headers={"Cache-Control": "no-store"})
     token = await _run(_sync_create_session, user["user_id"], user["password_hash"])
     if token is None:
         return web.json_response({"error": "invalid_credentials"}, status=401)
@@ -80,6 +86,9 @@ async def handle_auth_login_admin(request):
         return web.json_response({"error": "too_many_attempts"}, status=429)
 
     user = await _run(_sync_get_user_by_login, login)
+    if (first.enabled() and user and user.get("password_hash") == first.PENDING_PASSWORD
+            and await _run(first.matches, user, password)):
+        return web.json_response({"error":"first_login_required"},status=409,headers={"Cache-Control":"no-store"})
     if not user or not verify_password(password, user.get("password_hash") or ""):
         return web.json_response({"error": "invalid_credentials"}, status=401)
 
@@ -91,6 +100,8 @@ async def handle_auth_login_admin(request):
     if not admin_panel_allowed(user):
         return web.json_response({"error": "not_admin"}, status=403)
 
+    if first.campaign_enabled() and await _run(first.campaign_required, user):
+        return web.json_response({"error": "first_login_required"}, status=409, headers={"Cache-Control": "no-store"})
     token = await _run(_sync_create_session, user["user_id"], user["password_hash"])
     if token is None:
         return web.json_response({"error": "invalid_credentials"}, status=401)

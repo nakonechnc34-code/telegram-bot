@@ -134,3 +134,6 @@ label{display:flex;flex-direction:column;gap:4px;margin:9px 0;font-size:12px}
 #portal-home:not([hidden]){margin-inline-start:auto;margin-inline-end:8px;white-space:nowrap}
 
 .employee-search-status{margin:0 0 7px;color:var(--muted);font-size:12px}
+
+/* WOKKER UI stage 1: center text in verified action controls; keep local visuals. */
+button:is(#save,#publish,#delete-shift,#add,#add-break):not(:has(*)){text-align:center;align-items:center;justify-content:center;}

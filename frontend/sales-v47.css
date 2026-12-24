@@ -927,3 +927,6 @@ body {
 .sales-manual-note:empty{display:none}
 .sales-manual-actions{display:flex;flex-wrap:wrap;gap:10px}
 @media(max-width:600px){.sales-manual-form{grid-template-columns:minmax(0,1fr)}}
+
+/* WOKKER UI stage 1: center text in verified action controls; keep local visuals. */
+button.btn:is(.btn-primary,.btn-secondary):not(:has(*)){text-align:center;align-items:center;justify-content:center;}

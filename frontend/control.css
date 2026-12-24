@@ -183,3 +183,6 @@ main:has(> #analyticsPanel:not([hidden])) > .desktop-heading{display:none}
 .analytics-details summary{cursor:pointer;font-weight:650;line-height:2}
 @media(max-width:850px){.analytics-split{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:520px){.analytics-workspace .analytics-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}.analytics-workspace .analytics-filters label{min-width:0}.analytics-switcher [role=tab]{padding:6px 9px}.analytics-surface{padding:10px}}
+
+/* WOKKER UI stage 1: center text in verified action controls; keep local visuals. */
+button:is(#overviewRefresh,#saveTemplate,#desktopReadAll,#overviewTasks,#overviewRestaurants):not(:has(*)){text-align:center;align-items:center;justify-content:center;}

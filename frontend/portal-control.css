@@ -9,3 +9,6 @@
 #checks p,#sections p{margin:3px 0 0}
 #report{margin-top:16px}
 @media(max-width:450px){#checks button{width:100%}}
+
+/* WOKKER UI stage 1: center text in verified action controls; keep local visuals. */
+button:is(#more,#close,.primary):not(:has(*)){text-align:center;align-items:center;justify-content:center;}

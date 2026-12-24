@@ -61,7 +61,7 @@ final class LoginScreen {
         login.setNextFocusDownId(password.getId());
 
         Button enter=new Button(context);
-        enter.setAllCaps(false);
+        enter.setGravity(Gravity.CENTER);enter.setAllCaps(false);
         enter.setText("Войти");
         enter.setTextColor(Color.WHITE);
         enter.setTextSize(15);

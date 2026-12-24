@@ -3,6 +3,21 @@ on:
   pull_request:
     paths:
       - 'routes/wokker_work_notifications.py'
+      - 'routes/notification_positions.py'
+      - 'routes/portal_ios_news.py'
+      - 'frontend/sw.js'
+      - 'utils/ios_news_*.py'
+      - 'utils/schedule_access.py'
+      - 'tests/test_portal_ios_news.py'
+      - 'tests/test_ios_news_transport.py'
+      - 'tests/postgres/test_ios_news_delivery.py'
+      - 'tests/node/ios-news-push-worker.test.cjs'
+      - 'docs/sql/wokker-ios-news-*.sql'
+      - 'utils/wokker_notification_*runtime.py'
+      - 'utils/wokker_notification_batch.py'
+      - 'docs/sql/wokker-notification-staff*.sql'
+      - 'utils/wokker_notification_schedule_startup.py'
+      - 'docs/sql/wokker-notification-unified*.sql'
       - 'routes/wokker_native_push.py'
       - 'routes/wokker_native.py'
       - 'utils/wokker_notification_contract.py'
@@ -30,6 +45,30 @@ jobs:
           POSTGRES_DB: wokker_work_ci
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U ci -d wokker_work_ci" --health-interval 5s --health-timeout 5s --health-retries 10
+      shift-sender:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: ci-test-only
+          POSTGRES_DB: schedule_sender_test
+        ports: ['127.0.0.1:55472:5432']
+        options: --health-cmd "pg_isready -U test -d schedule_sender_test" --health-interval 5s --health-timeout 5s --health-retries 10
+      iphone-subscription:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: ci-test-only
+          POSTGRES_DB: ios_news_synthetic_test
+        ports: ['127.0.0.1:55479:5432']
+        options: --health-cmd "pg_isready -U test -d ios_news_synthetic_test" --health-interval 5s --health-timeout 5s --health-retries 10
+      iphone-claims:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: ci-test-only
+          POSTGRES_DB: ios_news_claim_test
+        ports: ['127.0.0.1:55491:5432']
+        options: --health-cmd "pg_isready -U test -d ios_news_claim_test" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       ENV: test
       ADMIN_PASSWORD: ci-only-not-used-for-login
@@ -41,9 +80,110 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt pytest
-      - run: python -m pytest tests/test_wokker_work_notifications*.py tests/test_wokker_notification_contract.py -q
+      - name: Android and iPhone contracts on disposable databases
+        env:
+          PGPASSWORD: ci-test-only
+          WOKKER_SCHEDULE_SENDER_TEST_DSN: postgresql://test@127.0.0.1:55472/schedule_sender_test
+          WOKKER_IOS_NEWS_LOCAL_TEST: '1'
+          WOKKER_IOS_NEWS_CLAIM_LOCAL: '1'
+        run: |
+          python -m pytest -q -rs tests/test_wokker_work_notifications*.py \
+            tests/test_wokker_notification_contract.py tests/test_portal_ios_news.py \
+            tests/test_ios_news_transport.py tests/postgres/test_ios_news_delivery.py
+      - run: node --test tests/node/ios-news-push-worker.test.cjs
 
       - name: Rehearse notification migrations and restore
         env:
           POSTGRES_SERVICE_ID: ${{ job.services.postgres.id }}
         run: bash scripts/rehearse_notification_migrations_ci.sh "$POSTGRES_SERVICE_ID"
+
+  android-notification-tap:
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 8b776bd333858048763df8489772de1bfd7c933e
+          path: notification-reference
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android 35 test image
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          "$sdkmanager" "emulator" "system-images;android-35;default;x86_64"
+      - name: Synthetic work tap, personal schedule and revoked notice
+        env:
+          NATIVE_CI_DIRECT_UPDATE: '1'
+        run: |
+          bash android-native/test.sh
+          bash android-native/emulator-smoke.sh
+      - name: Synthetic work taps on native 1.0.5 (16) and 1.0.7 (18)
+        env:
+          NATIVE_CI_NOTIFICATION_V16_SOURCE: ${{ github.workspace }}/notification-reference/android-native
+        run: |
+          for code in 16 18 1900001000; do
+            NATIVE_CI_NOTIFICATION_VERSION="$code" bash android-native/emulator-smoke.sh
+          done
+
+  android-api:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        client: [current-320dp, roster-v16-360dp]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: native_ci
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: wokker_native_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U native_ci -d wokker_native_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ENV: test
+      DATABASE_URL: postgresql://native_ci:ci-only@127.0.0.1:5432/wokker_native_test
+      ADMIN_PASSWORD: ci-only-not-used-for-login
+      NATIVE_CI_POSTGRES: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        if: matrix.client == 'roster-v16-360dp'
+        with:
+          # Reference source from #521. The signed release APK stays private.
+          ref: 8b776bd333858048763df8489772de1bfd7c933e
+          path: android-v16-reference
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+      - name: Install Android emulator and SDK image
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          test -x "$sdkmanager"
+          "$sdkmanager" "emulator" "system-images;android-35;default;x86_64"
+      - name: Run native Android against actual Wokker API and PostgreSQL
+        env:
+          NATIVE_CI_ROSTER_CLIENT: ${{ matrix.client == 'roster-v16-360dp' && format('{0}/android-v16-reference/android-native', github.workspace) || '' }}
+        run: bash android-native/emulator-smoke.sh

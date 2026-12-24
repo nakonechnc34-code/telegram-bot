@@ -941,6 +941,7 @@ byId('login-form').addEventListener('submit',async event=>{
     try{
         const response=await fetch('/api/timesheet/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(event.currentTarget)))});
         const result=await response.json();
+        if(response.status===409&&result.error==='first_login_required'){location.assign('https://wokkeruser.ru/first-login');return;}
         if(!response.ok)throw new Error(result.error||'Ошибка входа');
         sessionRevision++;
         token=result.token;sessionStorage.setItem('wokker_timesheet_token',token);

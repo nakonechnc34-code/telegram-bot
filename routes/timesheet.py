@@ -19,6 +19,7 @@ from utils.common import safe_int, safe_float
 import secrets
 import hashlib
 from middleware.rate_limit import get_client_ip
+from utils import employee_first_login as first
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from routes.auth import _sync_get_user_by_login
 from routes.portal_access import role_for
@@ -117,7 +118,7 @@ def _sync_timesheet_create(user_id, token, expected_password_hash):
         with conn.cursor() as cur:
             cur.execute("SELECT 1 FROM users WHERE user_id=%s AND password_hash=%s AND NOT is_fired FOR UPDATE",
                         (user_id, expected_password_hash))
-            if cur.fetchone() is None:
+            if cur.fetchone() is None or first.campaign_pending_locked(cur, user_id):
                 return False
             cur.execute("INSERT INTO timesheet_sessions(token_hash,user_id) VALUES(%s,%s)", (_session_hash(token),user_id))
             return True
@@ -140,10 +141,15 @@ async def timesheet_login(request):
     if not _check_rate_limit(ip):
         return web.json_response({"error":"Слишком много попыток"}, status=429)
     user = await _run(_sync_get_user_by_login, data["login"])
+    if (first.enabled() and user and user.get("password_hash") == first.PENDING_PASSWORD
+            and await _run(first.matches, user, data["password"])):
+        return web.json_response({"error":"first_login_required"},status=409,headers={"Cache-Control":"no-store"})
     if not user or not verify_password(data["password"], user.get("password_hash") or ""):
         return web.json_response({"error":"Неверный логин или пароль"}, status=401)
     if not timesheet_allowed(user):
         return web.json_response({"error":"Нет доступа к Табелю"}, status=403)
+    if first.campaign_enabled() and await _run(first.campaign_required, user):
+        return web.json_response({"error":"first_login_required"},status=409,headers={"Cache-Control":"no-store"})
     _reset_rate_limit(ip)
     token = secrets.token_urlsafe(48)
     if not await _run(_sync_timesheet_create,user["user_id"],token,user["password_hash"]):

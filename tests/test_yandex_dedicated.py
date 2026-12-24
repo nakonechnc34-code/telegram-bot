@@ -1,0 +1,82 @@
+import os
+import secrets
+from contextlib import contextmanager
+from pathlib import Path
+import psycopg2
+from psycopg2 import sql
+from psycopg2.extensions import parse_dsn
+import pytest
+from utils import yandex_db as scope
+
+DSN=os.getenv("YANDEX_DEDICATED_TEST_DSN")
+ROOT=Path(__file__).resolve().parents[1]
+ROLES=("wokker_yandex_runtime","wokker_yandex_storage","wokker_yandex_verifier")
+
+def test_off_and_invalid_config_never_open():
+    def forbidden(*args,**kwargs):
+        pytest.fail("disabled connection touched DB")
+    for env in ({}, {"WOKKER_YANDEX_SCOPED_DB_ENABLED":"1"}, {scope.ROLE_KEY:"postgres", "WOKKER_YANDEX_SCOPED_DB_ENABLED":"1"}):
+        with pytest.raises(scope.Unavailable), scope.get_conn(environ=env,opener=forbidden,primary_factory=forbidden):
+            pass
+
+@pytest.mark.skipif(not DSN,reason="dedicated loopback PostgreSQL only")
+def test_real_roles_guards_witness_and_drift():
+    parsed=parse_dsn(DSN)
+    assert parsed.get("host")=="127.0.0.1" and parsed.get("dbname")=="yandex_scope_test"
+    admin=psycopg2.connect(DSN)
+    password=secrets.token_urlsafe(32)
+    try:
+        with admin, admin.cursor() as cur:
+            for role in ROLES:
+                cur.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION").format(sql.Identifier(role)))
+            cur.execute(sql.SQL("ALTER ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(ROLES[0]),sql.Literal(password)))
+            cur.execute("""CREATE TABLE public.users(user_id bigint PRIMARY KEY,is_super_admin boolean,is_fired boolean,position text,full_name text,password_hash text);
+            CREATE TABLE public.web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
+            CREATE TABLE public.control_guest_identity_history(user_id bigint);
+            CREATE TABLE public.restaurants(key text PRIMARY KEY,name text,force_status text,territory_manager_id bigint);
+            CREATE TABLE public.sales_telegram_schedules(chat_id bigint,topic_id integer);
+            CREATE TABLE public.telegram_group_reminders(chat_id bigint,topic_id integer);
+            INSERT INTO public.users VALUES (11,true,false,'Админ','Synthetic owner','fake'),(21,false,false,'ТУ','Synthetic manager','fake'),(22,true,false,'Тайный гость','Synthetic guest','fake');
+            INSERT INTO public.web_sessions VALUES ('owner-session',11,NOW()),('stale',11,NOW()-interval '31 days'),('guest',22,NOW());
+            INSERT INTO public.restaurants VALUES ('a','Point A','open',21),('closed','Closed','closed',21),('office','Office','open',21);
+            INSERT INTO public.sales_telegram_schedules VALUES(-100,8);""")
+            for filename in ("wokker-vendor-reviews.sql","wokker-review-daily-digest.sql","wokker-yandex-ratings.sql","wokker-yandex-collector.sql","wokker-yandex-alert-worker.sql","wokker-yandex-dedicated.sql"):
+                cur.execute((ROOT/"docs/sql"/filename).read_text())
+        env={"WOKKER_YANDEX_SCOPED_DB_ENABLED":"1",scope.ROLE_KEY:ROLES[0],scope.MODE_KEY:"direct",scope.CA_KEY:"/synthetic-ca",scope.URL_KEY:f"postgresql://{ROLES[0]}:{password}@db.aaaaaaaaaaaaaaaaaaaa.supabase.co:5432/yandex_scope_test?sslmode=verify-full"}
+        @contextmanager
+        def primary():
+            with psycopg2.connect(DSN) as conn:
+                try:yield conn
+                finally:pass
+            conn.close()
+        def opener(**kwargs):
+            assert kwargs["sslmode"]=="verify-full" and kwargs["user"]==ROLES[0] and kwargs["host"]=="db.aaaaaaaaaaaaaaaaaaaa.supabase.co"
+            return psycopg2.connect(host="127.0.0.1",port=5432,dbname="yandex_scope_test",user=ROLES[0],password=password,connect_timeout=3)
+        def connection():
+            return scope.get_conn(environ=env,opener=opener,primary_factory=primary)
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT wokker_yandex_acl.owner_session(11,'owner-session'),wokker_yandex_acl.owner_session(11,'stale'),wokker_yandex_acl.owner_active(22),wokker_yandex_acl.topic_conflict(-100,8)")
+            assert cur.fetchone()==(True,False,False,True)
+            cur.execute("SELECT key FROM wokker_yandex_acl.active_points(NULL,NULL)")
+            assert cur.fetchall()==[("a",)]
+            cur.execute("SELECT user_id FROM wokker_yandex_acl.territories()")
+            assert cur.fetchall()==[(21,)]
+            cur.execute("INSERT INTO wokker_vendor_reviews.source_proof_gate(source,observed_at) VALUES('vendor',NOW())")
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT source FROM wokker_vendor_reviews.source_proof_gate")
+            assert cur.fetchall()==[("vendor",)]
+        for statement in ("SELECT password_hash FROM public.users","UPDATE public.users SET is_fired=true","SELECT token FROM public.web_sessions","SELECT * FROM wokker_yandex_collector.audit"):
+            with pytest.raises(scope.Unavailable), connection() as conn, conn.cursor() as cur:
+                cur.execute(statement)
+        with admin,admin.cursor() as cur:
+            cur.execute("GRANT SELECT ON public.users TO wokker_yandex_runtime")
+        with pytest.raises(scope.Unavailable), connection():
+            pytest.fail("role drift accepted")
+        with admin,admin.cursor() as cur:
+            cur.execute("REVOKE SELECT ON public.users FROM wokker_yandex_runtime")
+            cur.execute("UPDATE public.users SET is_fired=true WHERE user_id=11")
+        with connection() as conn,conn.cursor() as cur:
+            cur.execute("SELECT wokker_yandex_acl.owner_session(11,'owner-session')")
+            assert cur.fetchone()==(False,)
+    finally:
+        admin.close()

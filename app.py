@@ -85,7 +85,7 @@ from routes import telegram_group_reminders as telegram_reminder_routes
 from routes import vendor_reviews as vendor_review_routes
 from routes import yandex_ratings as yandex_rating_routes
 from routes import yandex_collector as yandex_collector_routes
-from utils import vendor_review_worker
+from utils import vendor_review_worker, yandex_db
 from routes.control import (
     GUEST_WORKSPACE_PATH, portal_guest_document_allowed, routes as control_routes, schedule_worker,
 )
@@ -946,15 +946,16 @@ async def main():
     workers = [control_worker, mail_worker, asyncio.create_task(sales_telegram_schedule.worker(get_pool(app)))]
     if telegram_group_reminders.config():
         workers.append(asyncio.create_task(telegram_group_reminders.worker(get_pool(app))))
-    if yandex_rating_routes.worker_enabled():
+    if yandex_db.enabled() and yandex_rating_routes.worker_enabled():
         workers.append(asyncio.create_task(yandex_rating_routes.worker()))
     # Observe proof config even when alert worker is OFF. Missing manually
     # installed schema is a no-op; identical config preserves source baseline.
-    try:
-        await asyncio.to_thread(vendor_review_routes.observe_proof_gates)
-    except Exception:
-        logging.warning("Yandex review proof observation unavailable")
-    if vendor_review_worker.worker_enabled():
+    if yandex_db.enabled():
+        try:
+            await asyncio.to_thread(vendor_review_routes.observe_proof_gates)
+        except Exception:
+            logging.warning("Yandex review proof observation unavailable")
+    if yandex_db.enabled() and vendor_review_worker.worker_enabled():
         workers.append(asyncio.create_task(vendor_review_worker.worker()))
     network_configured = bool(os.getenv(iiko_sales.MAPPINGS_ENV, "").strip())
     enable_iiko = "IIKO_SALES_ENABLE_NETWORK" if network_configured else "IIKO_SALES_ENABLE_PILOT"

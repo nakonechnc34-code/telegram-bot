@@ -6,7 +6,8 @@ from datetime import datetime,timedelta,timezone
 import logging
 import os
 from psycopg2.extras import RealDictCursor
-from db import get_conn,_run
+from db import _run
+from utils.yandex_db import get_conn
 from routes import vendor_reviews as v,yandex_collector as a,yandex_ratings as r
 
 LOG=logging.getLogger(__name__)
@@ -89,10 +90,8 @@ def claim(now):
                 WHERE source=%s AND revision=%s AND source_epoch=%s AND state='pending'
                   AND (source_date<%s OR first_seen<%s OR first_seen<%s OR first_seen<=%s)""",
                 (source,rev,epoch,ss["enabled_at"].astimezone(v.MOSCOW).date(),ss["enabled_at"],ss["baseline_at"],now-timedelta(hours=24)))
-            cur.execute("""SELECT s.*,r.name FROM wokker_vendor_reviews.seen s JOIN public.restaurants r ON r.key=s.restaurant_key
+            cur.execute("""SELECT s.*,r.name FROM wokker_vendor_reviews.seen s JOIN wokker_yandex_acl.active_points(NULL,NULL) r ON r.key=s.restaurant_key
                 WHERE s.source=%s AND s.revision=%s AND s.source_epoch=%s AND s.state='pending'
-                  AND lower(btrim(COALESCE(r.force_status,'open'))) IN ('','open')
-                  AND lower(btrim(r.key)) NOT IN ('','office','офис') AND lower(btrim(r.name)) NOT IN ('','office','офис')
                 ORDER BY s.first_seen,s.source_hash LIMIT 1 FOR UPDATE OF s""",(source,rev,epoch))
             row=cur.fetchone()
             if row and valid_row(row,b,ss,now):
@@ -140,10 +139,8 @@ def finish(claimed,now):
             ss,proof=evidence
             if (str(ss["epoch"])!=epoch or ss["last_checked"]!=stamp or str(proof["credential_id"])!=credential):
                 return suppress(cur,claimed)
-            cur.execute("""SELECT s.*,r.name FROM wokker_vendor_reviews.seen s JOIN public.restaurants r ON r.key=s.restaurant_key
+            cur.execute("""SELECT s.*,r.name FROM wokker_vendor_reviews.seen s JOIN wokker_yandex_acl.active_points(NULL,NULL) r ON r.key=s.restaurant_key
                 WHERE s.source=%s AND s.source_hash=%s AND s.revision=%s AND s.source_epoch=%s AND s.state='attempted'
-                  AND lower(btrim(COALESCE(r.force_status,'open'))) IN ('','open')
-                  AND lower(btrim(r.key)) NOT IN ('','office','офис') AND lower(btrim(r.name)) NOT IN ('','office','офис')
                 FOR UPDATE OF s""",(source,h,rev,epoch))
             row=cur.fetchone()
             if not row or not valid_row(row,b,ss,now):return suppress(cur,claimed)

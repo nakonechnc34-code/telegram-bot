@@ -119,6 +119,8 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
             INSERT INTO public.web_sessions VALUES ('synthetic_owner',11,NOW()),('other_session',12,NOW());
             INSERT INTO public.restaurants VALUES ('a','Альфа','open',21),('b','Бета','open',22),('closed','Закрыт','closed',21),('office','Офис','open',22);
             INSERT INTO public.sales_telegram_schedules VALUES(-1001234567890,3);""")
+            c.execute("CREATE SCHEMA wokker_yandex_acl")
+            c.execute((Path(__file__).resolve().parents[1]/"docs/sql/wokker-yandex-dedicated.sql").read_text().split("-- BEGIN GUARDS: disposable PostgreSQL tests execute these definitions only.\n",1)[1].split("-- END GUARDS",1)[0])
             root=Path(__file__).resolve().parents[1]
             c.execute((root/"docs/sql/wokker-vendor-reviews.sql").read_text())
             c.execute((root/"docs/sql/wokker-review-daily-digest.sql").read_text())

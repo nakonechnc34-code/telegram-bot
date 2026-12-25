@@ -189,3 +189,5 @@ A one-shot synthetic check for an explicitly authorized outbound Amvera→VPS HT
 ### Vendor: явно разрешённая первая baseline через VPS (OFF)
 
 [Операторский запуск](docs/vendor-reverse-snapshot-supervised.md): один полный supervised снимок, новый mTLS, временный listener и startup worker. Он может установить только пустую тихую baseline либо подтвердить её точный replay; `SEND=0`, без pending/Telegram. Код не активируется по умолчанию; настоящее наблюдение/разрешение источника и выпуск проверяются отдельно.
+
+Владелец может без изменения настроек и дополнительного перезапуска открыть «Отзывы и жалобы» → «Проверить готовность транспорта»: отдельные агрегаты существующего order feed/старого потока, совпадение pins и структурные варианты baseline/продолжения. Monotonic ingestion существующего feed пока не включён; reset запрещён.

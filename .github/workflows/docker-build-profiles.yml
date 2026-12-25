@@ -212,7 +212,9 @@ jobs:
           volume=$(docker volume create)
           trap 'docker volume rm "$volume" >/dev/null' EXIT
           for first in 1 0; do
-            docker run --rm --network none -v "$volume:/data" -e FIRST="$first" --entrypoint python -i wokker-profile-lean:ci - <<'PY'
+            docker run --rm --network none -v "$volume:/data" -e FIRST="$first" \
+              -e DATABASE_URL=postgresql://ci:ci-only@127.0.0.1:9/fixture_only -e ADMIN_PASSWORD=ci-only-placeholder \
+              --entrypoint python -i wokker-profile-lean:ci - <<'PY'
           import asyncio,os
           from unittest.mock import patch, AsyncMock
           from utils import vendor_reverse_snapshot_worker as p

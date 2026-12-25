@@ -22,6 +22,12 @@ def config(env=None):
     e=os.environ if env is None else env
     if any(e.get(k)!="1" for k in ("WOKKER_VENDOR_OBSERVATION_ENABLED","WOKKER_VENDOR_OBSERVATION_SOURCE_ALLOWED")):
         raise Reject
+    return _configured_pins(e)
+
+
+def _configured_pins(e):
+    # Pure configuration inspection. Only the authenticated read-only
+    # diagnostic may use this without the independent source permission flags.
     try:
         g,b,m=(e[k] for k in ("WOKKER_VENDOR_OBSERVATION_GENERATION","WOKKER_VENDOR_OBSERVATION_BINDING","WOKKER_VENDOR_OBSERVATION_MAPPING"))
         if any(str(UUID(x))!=x for x in (g,b,m)):raise Reject
@@ -90,6 +96,103 @@ def preflight(header):
         return {"state":"ready"}
 
 
+def _legacy_counts(cur,uid):
+    cur.execute("""SELECT count(*) AS seen,
+         count(*) FILTER(WHERE s.state='pending') AS pending,
+         count(*) FILTER(WHERE s.state IN('attempted','unconfirmed')) AS uncertain,
+         count(*) FILTER(WHERE s.state='sent') AS sent
+         FROM wokker_vendor_reviews.seen s
+         JOIN wokker_vendor_reviews.binding b ON b.singleton AND b.owner_id=%s AND s.revision=b.revision
+         WHERE s.source='vendor'""",(uid,))
+    return cur.fetchone()
+
+
+def readiness_locked(cur, uid, now=None):
+    """Owner-only aggregate diagnostic; caller must attest the session.
+
+    No queue mutation, source/provider fetch, Telegram call, secret or raw
+    identifier in the result. Inspect configuration even while the worker
+    and source permission remain OFF; do not imply authority to enable them.
+    """
+    now=now or datetime.now(timezone.utc)
+    if not uid or v.owner()!=uid:raise PermissionError
+    cur.execute("SET LOCAL lock_timeout='2s'")
+    cur.execute("SET LOCAL statement_timeout='10s'")
+    for lock in (572440190,572440191,572440192,572440193):
+        cur.execute("SELECT pg_advisory_xact_lock(%s)",(lock,))
+    allowed=all(os.getenv(k)=="1" for k in ("WOKKER_VENDOR_OBSERVATION_ENABLED","WOKKER_VENDOR_OBSERVATION_SOURCE_ALLOWED"))
+    send_off=os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")=="0"
+    out={"schema_ready":False,"feed_present":None,"context_ready":False,
+         "pins_match":None,"source_flags_enabled":allowed,"send_off":send_off,"runtime_flags_ready":False,
+         "seen":None,"pending":None,"uncertain":None,"sent":None,
+         "legacy_seen":None,"legacy_pending":None,"legacy_uncertain":None,"legacy_sent":None,
+         "feed_current_day":None,"feed_fresh":None,
+         "baseline_candidate":False,"baseline_replay_candidate":False,
+         "monotonic_candidate":False,"rollover_review_required":False}
+    # The legacy review queue uses a different identity contract. Count
+    # only the current owner's binding so old claims are not confused with
+    # an empty order-observation feed. Do not fetch any row identities.
+    legacy=_legacy_counts(cur,uid)
+    for name in ("seen","pending","uncertain","sent"):
+        out["legacy_"+name]=legacy[name]
+    cur.execute("""SELECT to_regclass('wokker_vendor_reviews.order_observation_feed') AS feed,
+                          to_regclass('wokker_vendor_reviews.order_observation_seen') AS seen""")
+    tables=cur.fetchone()
+    if not tables["feed"] or not tables["seen"]:return out
+    out["schema_ready"]=True
+    cur.execute("""SELECT owner_id,generation,binding_revision,mapping_revision,
+                           scope,display_day,observed_at
+                    FROM wokker_vendor_reviews.order_observation_feed WHERE singleton""")
+    feed=cur.fetchone()
+    out["feed_present"]=bool(feed)
+    if feed and feed["owner_id"]!=uid:
+        out["pins_match"]=False
+        return out
+    cur.execute("""SELECT count(*) AS seen,
+         count(*) FILTER(WHERE state='pending') AS pending,
+         count(*) FILTER(WHERE state IN('attempted','unconfirmed')) AS uncertain,
+         count(*) FILTER(WHERE state='sent') AS sent,
+         count(*) FILTER(WHERE state<>'baseline') AS nonbaseline
+         FROM wokker_vendor_reviews.order_observation_seen""")
+    counts=cur.fetchone()
+    for name in ("seen","pending","uncertain","sent"):
+        out[name]=counts[name]
+    if feed:
+        today=now.astimezone(v.MOSCOW).date()
+        out["feed_current_day"]=feed["display_day"]==today
+        out["feed_fresh"]=now-timedelta(minutes=10)<=feed["observed_at"]<=now+timedelta(seconds=30)
+    try:
+        cfg=_configured_pins(os.environ)
+        current_uid,_,mapping,_,_=locked_context(cur,cfg)
+        if current_uid!=uid or cfg!=_configured_pins(os.environ):raise Reject
+        out["context_ready"]=True
+        if feed:
+            out["pins_match"]=False
+            try:check_feed(feed,uid,cfg,expected_scope(mapping,cfg[4]))
+            except Reject:pass
+            else:out["pins_match"]=True
+    except (Reject,v.Conflict,r.Conflict,PermissionError):
+        return out
+    out["source_flags_enabled"]=all(os.getenv(k)=="1" for k in ("WOKKER_VENDOR_OBSERVATION_ENABLED","WOKKER_VENDOR_OBSERVATION_SOURCE_ALLOWED"))
+    out["send_off"]=os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")=="0"
+    out["runtime_flags_ready"]=allowed and send_off and out["source_flags_enabled"] and out["send_off"]
+    if not feed:
+        out["baseline_candidate"]=counts["seen"]==0 and legacy["pending"]==legacy["uncertain"]==0
+        return out
+    if out["pins_match"] is not True:
+        return out
+    out["baseline_replay_candidate"]=(counts["nonbaseline"]==0 and out["feed_current_day"] and out["feed_fresh"]
+                                      and legacy["pending"]==legacy["uncertain"]==0)
+    # This is only structural readiness. A future complete fresh snapshot,
+    # explicit approval and an independent drift-safe intake review remain
+    # mandatory; the current startup worker still accepts baseline only.
+    out["monotonic_candidate"]=(out["feed_current_day"]
+        and feed["observed_at"]<=now+timedelta(seconds=30)
+        and counts["pending"]==counts["uncertain"]==legacy["pending"]==legacy["uncertain"]==0)
+    out["rollover_review_required"]=(not out["feed_current_day"])
+    return out
+
+
 def ingest(header,observation,now=None):
     return _ingest(header,observation,now)
 
@@ -130,6 +233,8 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None):
         at=snapshot["observed_at"];day=snapshot["window"][1];scope=snapshot["scope"]
         feed=_feed(cur)
         if baseline_authorize is not None:
+            legacy=_legacy_counts(cur,uid)
+            if legacy["pending"] or legacy["uncertain"]:raise Reject
             # Refuse an orphaned queue, or any previous notification state.
             cur.execute("SELECT 1 FROM wokker_vendor_reviews.order_observation_seen" +
                         (" WHERE state<>'baseline'" if feed else "") + " LIMIT 1")

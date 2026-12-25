@@ -206,6 +206,37 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
             scope=v.action(session,own,"read",{})["observation_delivery_territory"]
             assert scope["ready"] and scope["territory_id"]=="11"
             assert {p["key"] for p in scope["points"]}=={"point0","point2"}
+            def readiness():
+                return v.action(session,own,"read",{"observation_readiness":True})["observation_readiness"]
+            with pytest.raises(PermissionError):v.action("other_session",own,"read",{"observation_readiness":True})
+            with pytest.raises(ValueError):v.action(session,own,"read",{"observation_readiness":1})
+            m.setenv("WOKKER_VENDOR_OBSERVATION_SEND","0")
+            empty=readiness()
+            assert empty["schema_ready"] and empty["context_ready"] and empty["runtime_flags_ready"]
+            assert empty["feed_present"] is False and empty["seen"]==empty["pending"]==empty["uncertain"]==0
+            assert empty["baseline_candidate"] and not empty["monotonic_candidate"]
+            # Structural diagnostic works with source permission OFF without
+            # altering any flags or pretending the worker may run.
+            m.delenv("WOKKER_VENDOR_OBSERVATION_SOURCE_ALLOWED")
+            off=readiness()
+            assert off["baseline_candidate"] and not off["source_flags_enabled"] and not off["runtime_flags_ready"]
+            m.setenv("WOKKER_VENDOR_OBSERVATION_SOURCE_ALLOWED","1")
+            # Legacy observation identities are separate; historical claims
+            # must be visible only as counts and never touched by diagnostics.
+            with conn,conn.cursor() as cur:
+                cur.execute("SELECT epoch FROM wokker_vendor_reviews.source_status WHERE source='vendor'")
+                epoch=cur.fetchone()[0]
+                cur.execute("""INSERT INTO wokker_vendor_reviews.seen(source,source_hash,revision,source_epoch,first_seen,
+                    source_date,restaurant_key,rating,issue,state,receipt)
+                    VALUES('vendor',%s,%s,%s,NOW(),%s,'point0',5,'tasty','sent',101)""",
+                    ("f"*64,bind,epoch,d))
+            historical=readiness()
+            assert historical["legacy_seen"]==historical["legacy_sent"]==1 and historical["seen"]==0
+            assert historical["baseline_candidate"]
+            # The actual diagnostic output is a fixed set of scalar counts/
+            # booleans; never render any owner ID, scope hash or order.
+            assert all(value is None or type(value) in (bool,int) for value in historical.values())
+            assert "f"*64 not in repr(historical) and bind not in repr(historical)
             # Loopback mTLS -> actual existing PostgreSQL ingest transaction
             # -> immutable transfer ACK. Test provider access stays mocked;
             # this path must not use the send flag or notification API.
@@ -270,6 +301,25 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
             with pytest.raises(obs.Reject):obs.ingest(header,*full(first,0))
             same,stamp=full(first,0)
             assert obs.ingest_pull_baseline(header,same,pins,lambda:True,stamp)=={"state":"accepted"}
+            with pool() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+                actual=obs.readiness_locked(cur,own,stamp)
+            assert actual["feed_present"] and actual["pins_match"] and actual["seen"]==1
+            assert actual["baseline_replay_candidate"] and actual["monotonic_candidate"] and not actual["baseline_candidate"]
+            m.setenv("WOKKER_VENDOR_OBSERVATION_HMAC_KEY","73"*32)
+            wrong=readiness()
+            assert wrong["context_ready"] and wrong["pins_match"] is False and not wrong["monotonic_candidate"]
+            m.setenv("WOKKER_VENDOR_OBSERVATION_HMAC_KEY","72"*32)
+            with conn,conn.cursor() as cur:
+                cur.execute("UPDATE wokker_vendor_reviews.order_observation_feed SET owner_id=12 WHERE singleton")
+            mismatch=readiness()
+            assert mismatch["feed_present"] and mismatch["pins_match"] is False and mismatch["seen"] is None
+            with conn,conn.cursor() as cur:
+                cur.execute("UPDATE wokker_vendor_reviews.order_observation_feed SET owner_id=11 WHERE singleton")
+                cur.execute("SELECT receipt,state FROM wokker_vendor_reviews.seen WHERE source='vendor' AND source_hash=%s",("f"*64,))
+                assert cur.fetchone()==(101,'sent')
+                # Remove only this disposable test fixture row before the
+                # existing legacy-receiver tests that assert exact counts.
+                cur.execute("DELETE FROM wokker_vendor_reviews.seen WHERE source='vendor' AND source_hash=%s",("f"*64,))
             m.setenv("WOKKER_VENDOR_OBSERVATION_SEND","1")
             with pytest.raises(obs.Reject):obs.ingest_pull_baseline(header,same,pins,lambda:True,stamp)
             m.setenv("WOKKER_VENDOR_OBSERVATION_SEND","0")
@@ -291,6 +341,9 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 # DB committed even though transport failed before ACK. Only
                 # permitted current-day new-order observation is pending.
                 assert state_counts()=={"baseline":3,"pending":1}
+            with pool() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+                waiting=obs.readiness_locked(cur,own,stamp)
+            assert waiting["pending"]==1 and not waiting["monotonic_candidate"] and not waiting["baseline_candidate"]
             # Both source and client objects restart; exact visible normalized
             # snapshot replays as accepted without another queue insert.
             restarted=Source(fresh.path,fresh.body)

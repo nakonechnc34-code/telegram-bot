@@ -292,6 +292,14 @@ def test_http_owner_route_fails_closed(monkeypatch):
             response=await client.post(url,headers=headers,json={})
             assert response.status==200 and response.headers["Cache-Control"]=="no-store"
             fake_action.assert_called_once_with("synthetic",11,"read",{})
+            fake_action.reset_mock()
+            payload={"observation_readiness":True}
+            for denied in (dict(headers,Origin="https://other.invalid"),{**headers,"X-Test-Mobile":"yes"},{**headers,"X-Test-Session":"no"}):
+                assert (await client.post(url,headers=denied,json=payload)).status==403
+            fake_action.assert_not_called()
+            response=await client.post(url,headers=headers,json=payload)
+            assert response.status==200 and response.headers["Cache-Control"]=="no-store"
+            fake_action.assert_called_once_with("synthetic",11,"read",payload)
             assert (await client.post(url,headers=headers,data='{"x":1,"x":2}',skip_auto_headers={"Content-Type"},)).status==400
     asyncio.run(scenario())
 

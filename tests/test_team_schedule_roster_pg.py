@@ -318,6 +318,20 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                 v7web=schedule_roster.API_PATH+"-v7"
                 web_scope=await api(1,{"date":day},200,path=v7web)
                 assert [p["key"] for p in web_scope["restaurants"]]==["alpha"]
+                coverage_key="attendance_cache_coverage_allowed"
+                assert coverage_key not in web_scope
+                assert coverage_key not in await api(3,{"date":day},200,path=v7web)
+                assert coverage_key not in await api(4,{"date":day,"restaurant":"alpha"},200,path=v7web)
+                with conn,conn.cursor() as cur:
+                    cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=4")
+                try:
+                    assert (await api(4,{"date":day},200,path=v7web))[coverage_key] is True
+                    assert (await api(4,{"date":day,"restaurant":"alpha","plan_only":True},200,path=v7web))[coverage_key] is True
+                    assert coverage_key not in await android(4,{"date":day},200,path=v7path)
+                finally:
+                    with conn,conn.cursor() as cur:
+                        cur.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=4")
+                assert coverage_key not in await api(4,{"date":day},200,path=v7web)
                 await api(1,{"date":day},403,path=v7web,origin="https://elsewhere.invalid")
                 for key in ("beta","closed","office"):
                     await android(1,{"date":day,"restaurant":key},403,path=v7path)

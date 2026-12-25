@@ -944,7 +944,8 @@ function showTeamV7(resume=null,single=false) {
   dateRow.append(prev,datePicker,next);
   const point=weekNode("div","","v7-point");
   const pointButton=weekButton("Все рестораны",()=>open(null)); pointButton.disabled=single;point.append(pointButton);
-  dialog.append(top,dateRow,point,area);
+  const diagnosticArea=weekNode("section","");
+  dialog.append(top,dateRow,point,area,diagnosticArea);
   let restaurant=resume?.restaurant||null, day=resume?.date||moscowDay(), serial=0, axisStart=480, factAvailable=false;
   let explicit=resume ? resume.explicit===true : true, today=moscowDay(), expiryTimer;
   dialog.addEventListener("close",()=>clearTimeout(expiryTimer),{once:true});
@@ -1061,6 +1062,7 @@ function showTeamV7(resume=null,single=false) {
     clearTimeout(expiryTimer);
     const my=++serial, live=()=>dialog===weekDialog&&!document.hidden&&my===serial;
     updateDate();pointButton.textContent=restaurant?"Ресторан":"Все рестораны";
+    diagnosticArea.replaceChildren();
     area.replaceChildren(weekNode("p","Загружаем расписание…"));
     try {
       const response=await request(teamV7Api,{date:day,...(restaurant&&!single?{restaurant}:{}),...(!explicit||single?{plan_only:true}:{})});
@@ -1071,6 +1073,12 @@ function showTeamV7(resume=null,single=false) {
       const data=await response.json();if(!live()||data.date!==day)return;
       today=data.today;updateDate();
       if(data.scope==="own"&&single){restaurant=data.restaurant_key;detail(data);}else if(restaurant)detail(data);else territory(data);
+      // V7 only exposes this action when this response carries the locked
+      // server-side superadmin grant. No automatic report request.
+      if(!single&&data.attendance_cache_coverage_allowed===true) {
+        const diagnostic=rosterDiagnostic(data);
+        if(diagnostic){diagnostic.classList.add("v7-card");diagnosticArea.append(diagnostic);}
+      }
       const times=(data.restaurants||[data.summary]).map(p=>Date.parse(p?.observed_at)).filter(Number.isFinite);
       if(times.length){const expires=Math.min(...times)+300000-Date.now();expiryTimer=setTimeout(()=>{if(live()){
         area.replaceChildren(weekNode("p","Снимок явок устарел"),weekButton("Обновить расписание",fetchView));

@@ -849,3 +849,61 @@ def test_observation_preflight_receiver_ready_only_no_send_or_queue(monkeypatch)
             fake.assert_called_once_with(header)
             denied.assert_not_called()
     asyncio.run(scenario())
+
+
+def synthetic_vendor_rating_observation():
+    now=datetime(2026,12,26,10,0,tzinfo=c.MOSCOW)
+    mapping={k:VENDOR[k] for k in list(VENDOR)[:14]}
+    points=[{"restaurant_key":k,"source_key":source,"complete":True,
+             "rating_observed_at":(now-timedelta(seconds=45)).isoformat(),
+             "forecast_observed_at":(now-timedelta(seconds=15)).isoformat(),
+             "rating":"4,6","current_user_rating":"4.6","next_user_rating":"4.7",
+             "number_of_five_star_reviews":i+1,"needed_confirmed":True}
+            for i,(k,source) in enumerate(mapping.items())]
+    obs={"source":"vendor","interface":"authorized_visible_ui","complete":True,"observed_at":now.isoformat(),
+         "expected_count":14,"visible_service_filter":"all","service_filter_confirmed":True,
+         "observed_services":["eda","delivery"],"points":points}
+    return now,mapping,obs
+
+
+def test_vendor_rating_visible_forecast_uses_existing_ingest_contract():
+    now,mapping,obs=synthetic_vendor_rating_observation()
+    p=c.visible_vendor_rating_payload(mapping,obs,now)
+    assert c.validate_coverage(p["coverage"],mapping,p["snapshot"]["rows"])==14
+    assert p["snapshot"]["source"]=="vendor" and p["snapshot"]["expected_count"]==14
+    assert "maps" not in repr(p) and "forecast_observed_at" not in repr(p)
+    assert datetime.fromisoformat(p["snapshot"]["observed_at"])==now-timedelta(seconds=45)
+    source,stamp,ratings=r.parse_snapshot(p["snapshot"],now,{k:{"vendor":v} for k,v in mapping.items()},
+                                          [{"key":k,"name":k} for k in mapping])
+    assert source=="vendor" and stamp==now-timedelta(seconds=45) and len(ratings)==14
+    assert all(v["tenths"]==46 and v["current_user_rating"]==46 and v["next_user_rating"]==47 for v in ratings.values())
+    assert sorted(v["number_of_five_star_reviews"] for v in ratings.values())==list(range(1,15))
+
+
+def test_vendor_rating_visible_forecast_rejects_missing_stale_or_invented():
+    now,mapping,fixture=synthetic_vendor_rating_observation()
+    for edit in (
+        lambda o:o.update(visible_service_filter="eda"),
+        lambda o:o.update(observed_services=["delivery"]),
+        lambda o:o.update(observed_services=["eda","eda"]),
+        lambda o:o.update(service_filter_confirmed=False),
+        lambda o:o.update(expected_count=13),
+        lambda o:o["points"].pop(),
+        lambda o:o["points"].__setitem__(1,copy.deepcopy(o["points"][0])),
+        lambda o:o["points"][0].update(source_key="Unknown address"),
+        lambda o:o["points"][0].update(complete=False),
+        lambda o:o["points"][0].update(rating_observed_at=(now-timedelta(minutes=11)).isoformat()),
+        lambda o:o["points"][0].update(forecast_observed_at=(now-timedelta(minutes=11)).isoformat()),
+        lambda o:o["points"][0].update(forecast_observed_at=(now+timedelta(seconds=5)).isoformat()),
+        lambda o:o["points"][0].update(rating=None),
+        lambda o:o["points"][0].update(rating="4.65"),
+        lambda o:o["points"][0].update(needed_confirmed=False),
+        lambda o:o["points"][0].update(number_of_five_star_reviews=True),
+        lambda o:o["points"][0].update(number_of_five_star_reviews=0),
+        lambda o:o["points"][0].pop("number_of_five_star_reviews"),
+        lambda o:o["points"][0].update(next_user_rating="4.6"),
+        lambda o:o["points"][0].update(unverified_maps_rating="5.0"),
+    ):
+        obs=copy.deepcopy(fixture);edit(obs)
+        with pytest.raises(ValueError):
+            c.visible_vendor_rating_payload(mapping,obs,now)

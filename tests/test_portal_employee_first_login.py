@@ -278,6 +278,18 @@ def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_othe
                            is_fired boolean NOT NULL DEFAULT false,
                            is_super_admin boolean NOT NULL DEFAULT false)""")
             root = Path(__file__).resolve().parents[1]
+            async def missing_runtime_schema():
+                from utils import employee_password_preflight as runtime
+                ac = await asyncpg.connect(dsn)
+                try:
+                    await ac.execute(f'SET search_path TO "{schema}"')
+                    await ac.execute(f'SET ROLE "{owner}"')
+                    assert await runtime.inspect_connection(ac) == {"status": "missing_schema", "installed": 0}
+                    assert not ac.is_in_transaction()
+                finally:
+                    await ac.close()
+
+            asyncio.run(missing_runtime_schema())
             for migration in ("065_employee_first_login.sql", "067_employee_password_campaign.sql"):
                 cur.execute((root / "database" / migration).read_text())
             cur.execute("""SELECT c.relrowsecurity,c.relforcerowsecurity,pg_get_userbyid(c.relowner),
@@ -299,6 +311,26 @@ def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_othe
                                     True, True, True, True) for row in before[1])
             assert before[2:] == [[(False, True)], [(1, 1, 0)],
                                   [(False, 0, 0, 0, 0, 0, 0)], [(1,)], [(0,)]]
+            async def runtime_before():
+                from utils import employee_password_preflight as runtime
+                ac = await asyncpg.connect(dsn)
+                try:
+                    await ac.execute(f'SET search_path TO "{schema}"')
+                    await ac.execute(f'SET ROLE "{owner}"')
+                    result = await runtime.inspect_connection(ac)
+                    assert result["status"] == "database_preflight_ready"
+                    assert result["eligible"] == result["eligible_not_enrolled"] == 1
+                    assert result["excluded_superadmins"] == 1
+                    assert result["enrolled"] == result["open_individual_first_logins"] == 0
+                    assert "runtime_role" not in result
+                    assert not ac.is_in_transaction()
+                    assert await ac.fetchval("SELECT count(*) FROM wokker_employee_password_campaign") == 0
+                    await ac.execute("RESET ROLE")
+                    assert await runtime.inspect_connection(ac) == {"status": "blocked_role"}
+                finally:
+                    await ac.close()
+
+            asyncio.run(runtime_before())
             cur.execute((root / "ops/employee_password_campaign/start.sql").read_text())
             started = _read_campaign_preflight(cur)
             assert started[2:] == [[(False, True)], [(1, 1, 0)],
@@ -350,10 +382,18 @@ def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_othe
                 try:
                     await ac.execute(f'SET search_path TO "{schema}"')
                     await ac.execute(f'SET ROLE "{owner}"')
+                    from utils import employee_password_preflight as runtime
+                    report = await runtime.inspect_connection(ac)
+                    assert report["status"] == "blocked_cohort"
+                    assert report["already_started"] is True
+                    assert report["open_individual_first_logins"] == 1
+                    assert not ac.is_in_transaction()
                     assert await setup.campaign_pending_async_locked(ac, 11)
                     assert not await setup.campaign_pending_async_locked(ac, 12)
                     await ac.execute("RESET ROLE")
                     await ac.execute(f'SET ROLE "{reader}"')
+                    assert await runtime.inspect_connection(ac) == {"status": "blocked_table_security"}
+                    assert not ac.is_in_transaction()
                     with pytest.raises(psycopg2.OperationalError, match="membership visibility unavailable"):
                         await setup.campaign_pending_async_locked(ac, 11)
                     assert not await setup.campaign_pending_async_locked(ac, 12)
@@ -542,3 +582,46 @@ def test_campaign_challenges_all_independent_password_entry_points(monkeypatch):
                 assert await good.json() == {"error":"first_login_required"}, path
 
     asyncio.run(scenario())
+
+
+def test_runtime_employee_preflight_is_default_off_and_once(monkeypatch, tmp_path, caplog):
+    from utils import employee_password_preflight as runtime
+
+    class Pool:
+        calls = 0
+
+        @contextmanager
+        def sync_unused(self):
+            raise AssertionError("not a sync pool")
+
+        def acquire(self, timeout):
+            assert timeout == 3
+            self.calls += 1
+            class Lease:
+                async def __aenter__(self):
+                    return object()
+                async def __aexit__(self, *exc):
+                    pass
+            return Lease()
+
+    async def report(_conn):
+        return {"status": "blocked_role"}
+
+    monkeypatch.setattr(runtime, "inspect_connection", report)
+    monkeypatch.setattr(runtime, "MARKERS", tmp_path / "markers")
+    monkeypatch.delenv(runtime.ENABLE, raising=False)
+    monkeypatch.delenv(runtime.RUN_ID, raising=False)
+    pool = Pool()
+    asyncio.run(runtime.run(pool))
+    assert pool.calls == 0
+    monkeypatch.setenv(runtime.ENABLE, "1")
+    monkeypatch.setenv(runtime.RUN_ID, "../invalid")
+    asyncio.run(runtime.run(pool))
+    assert pool.calls == 0
+    monkeypatch.setenv(runtime.RUN_ID, str(uuid.uuid4()))
+    with caplog.at_level("INFO"):
+        asyncio.run(runtime.run(pool))
+        asyncio.run(runtime.run(pool))
+    assert pool.calls == 1
+    assert "blocked_role" in caplog.text
+    assert "already_attempted_or_invalid_marker" in caplog.text

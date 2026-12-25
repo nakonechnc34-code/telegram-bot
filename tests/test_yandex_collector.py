@@ -401,14 +401,14 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
             # same owner route, real mTLS GET, and mocked Telegram only.
             from utils import vendor_reverse_snapshot_review as review
             from utils import vendor_reverse_snapshot_worker as worker
-            fifth=fourth+[raw_observation(6,"point2",2),raw_observation(7,"point2")]
+            fifth=fourth+[raw_observation(10,"point2",2),raw_observation(11,"point2")]
             assert obs.ingest(header,*full(fifth,120))["queued"]==2
             old_counts=state_counts()
             assert old_counts["pending"]==2 and old_counts["sent"]==2
             roll_at=t.astimezone(v.MOSCOW).replace(hour=0,minute=1)+timedelta(days=1)
             roll_at=roll_at.astimezone(timezone.utc)
             new_day=roll_at.astimezone(v.MOSCOW).date()
-            rolled=[dict(x,day="Вчера") for x in fifth]+[
+            rolled=[dict(x,day="Вчера") for x in fifth if x["day"]=="Сегодня"]+[
                 {"order":f"Заказ № {new_day.strftime('%y%m%d')}-0000008","address":VENDOR["point2"],"day":"Сегодня","rating":5},
                 dict(raw_observation(9,"point2"),day="Вчера")]
             proof=pack_observation(VENDOR,rolled,len(rolled),roll_at,d,new_day)

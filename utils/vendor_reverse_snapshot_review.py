@@ -235,6 +235,7 @@ def action(key,uid,operation,digest=None):
     # locking for preview, claim and commit.
     obs.v.verify_identity(key,uid)
     if operation not in ("preview","recover","commit"):raise ValueError
+    if operation!="preview" and (type(digest) is not str or not wire.HASH.fullmatch(digest)):raise ValueError
     try:
         return asyncio.run(_remote(key,uid,operation,digest))
     except (obs.Reject,wire.PullError,ValueError,OSError):

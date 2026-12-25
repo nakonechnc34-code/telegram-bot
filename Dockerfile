@@ -3,7 +3,7 @@ FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc201
 WORKDIR /opt/wokker-web-core
 COPY web_core_fixture/package.json web_core_fixture/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
-COPY web_core_fixture/probe.mjs ./
+COPY web_core_fixture/probe.mjs web_core_fixture/flow.mjs web_core_fixture/flow.py ./
 
 # =====================
 # Stage 1: Build (не обязателен, просто установка зависимостей)

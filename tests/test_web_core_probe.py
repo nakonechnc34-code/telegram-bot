@@ -8,3 +8,8 @@ class WebCoreGateTests(unittest.TestCase):
         ident="00000000-0000-4000-8000-000000000001"
         self.assertEqual(probe.run_id({probe.ENABLE:"1",probe.RUN_ID:ident}),ident)
         self.assertIsNone(probe.run_id({probe.ENABLE:"1",probe.RUN_ID:ident+" "}))
+    def test_flow_gate_is_independent(self):
+        ident="00000000-0000-4000-8000-000000000001"
+        self.assertIsNone(probe.flow_run_id({probe.ENABLE:"1",probe.RUN_ID:ident}))
+        self.assertEqual(probe.flow_run_id({probe.FLOW_ENABLE:"1",probe.FLOW_RUN_ID:ident}),ident)
+        self.assertIsNone(probe.flow_run_id({probe.FLOW_ENABLE:"1",probe.FLOW_RUN_ID:"invalid"}))

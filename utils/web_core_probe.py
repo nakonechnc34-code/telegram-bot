@@ -66,3 +66,47 @@ async def run():
         LOG.info("Web Core probe: %s limit_mib=%d baseline_mib=%d peak_mib=%d",reason,limit//MIB,used//MIB,peak//MIB)
     except asyncio.CancelledError:raise
     except Exception:LOG.warning("Web Core probe: unavailable")
+
+# A distinct one-shot, no changes to the previously consumed generation.
+FLOW_ENABLE = "WOKKER_WEB_CORE_FLOW_ENABLED"
+FLOW_RUN_ID = "WOKKER_WEB_CORE_FLOW_RUN_ID"
+FLOW_MARKERS = Path("/data/wokker-web-core-flow")
+def flow_run_id(env=None):
+    if env is None:env=os.environ
+    if env.get(FLOW_ENABLE)!="1":return None
+    raw=env.get(FLOW_RUN_ID,"")
+    try:return raw if str(UUID(raw))==raw else None
+    except (ValueError,TypeError,AttributeError):return None
+
+async def run_flow():
+    import sys
+    ident=flow_run_id()
+    if not ident:return
+    try:
+        await asyncio.sleep(10)
+        before=read_memory()
+        if not before or limit_for_browser(*before) is None:
+            LOG.warning("Web Core flow: insufficient_or_unknown_memory")
+            return
+        if not mark_once(ident,FLOW_MARKERS):
+            LOG.info("Web Core flow: already_attempted_or_invalid_marker")
+            return
+        limit,used=before
+        cap=limit_for_browser(limit,used);peak=used;reason="timeout"
+        p=await asyncio.create_subprocess_exec(
+            sys.executable,"-I","-B",str(FIXTURE/"flow.py"),str(node_path()),
+            cwd=str(FIXTURE),env={"LANG":"C.UTF-8","PATH":"/usr/bin:/bin"},
+            user=10001,group=10001,extra_groups=[],start_new_session=True,close_fds=True,
+            stdin=asyncio.subprocess.DEVNULL,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
+        try:
+            for _ in range(80):
+                current=read_memory()
+                if current is None or current[0]!=limit:reason="memory_unknown";break
+                peak=max(peak,current[1])
+                if current[1]>=cap:reason="memory_guard";break
+                if p.returncode is not None:reason="passed" if p.returncode==0 else "fixture_failed";break
+                await asyncio.sleep(.25)
+        finally:await stop_process(p)
+        LOG.info("Web Core flow: %s limit_mib=%d baseline_mib=%d peak_mib=%d",reason,limit//MIB,used//MIB,peak//MIB)
+    except asyncio.CancelledError:raise
+    except Exception:LOG.warning("Web Core flow: unavailable")

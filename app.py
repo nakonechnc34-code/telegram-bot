@@ -955,6 +955,8 @@ async def main():
     from utils import web_core_probe
     if web_core_probe.run_id():
         workers.append(asyncio.create_task(web_core_probe.run()))
+    if web_core_probe.flow_run_id():
+        workers.append(asyncio.create_task(web_core_probe.run_flow()))
     if telegram_group_reminders.config():
         workers.append(asyncio.create_task(telegram_group_reminders.worker(get_pool(app))))
     if yandex_db.enabled() and yandex_rating_routes.worker_enabled():

@@ -76,6 +76,20 @@ def check_feed(feed,uid,cfg,scope=None):
     if not feed or feed["owner_id"]!=uid or str(feed["generation"])!=cfg[0] or str(feed["binding_revision"])!=cfg[1] or str(feed["mapping_revision"])!=cfg[2] or (scope is not None and feed["scope"]!=scope):
         raise Reject
 
+def preflight(header):
+    """Authenticate and check current pinned context; no queue or provider access.
+
+    Deliberately independent of WOKKER_VENDOR_OBSERVATION_SEND: operators
+    can prove the protected receiver before enabling delivery. The usual
+    configuration, owner, binding, mapping and territory gates all remain.
+    """
+    cfg=config();authenticate(header,cfg)
+    with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        locked_context(cur,cfg)
+        if config()!=cfg:raise Reject
+        return {"state":"ready"}
+
+
 def ingest(header,observation,now=None):
     cfg=config();authenticate(header,cfg)
     now=now or datetime.now(timezone.utc)

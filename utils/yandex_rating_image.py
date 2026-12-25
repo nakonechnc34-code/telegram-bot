@@ -68,7 +68,7 @@ def wrap(draw,value,f,max_width):
     return lines or [""]
 
 
-def card(at,rows,*,correction=False):
+def card(at,rows,*,correction=False,observed_day=None):
     """Fixed trusted fonts and primitives; no image files from source/customer data."""
     if len(rows)>100 or not rows:
         raise ValueError("invalid active restaurant count")
@@ -91,7 +91,16 @@ def card(at,rows,*,correction=False):
     img=Image.new("RGB",(WIDTH,total),"#ffffff")
     draw=ImageDraw.Draw(img)
     draw.text((MARGIN+2,29),"Уточнённая сводка" if correction else "Рейтинг ресторанов",font=titlefont,fill="#20242c")
-    draw.text((MARGIN+2,84),f"{at.day} {MONTHS[at.month-1]} {at.year}",font=datefont,fill="#68727e")
+    report_day=f"{at.day} {MONTHS[at.month-1]} {at.year}"
+    if observed_day is not None and observed_day!=at.date():
+        if not correction or observed_day<=at.date():
+            raise ValueError("invalid correction observation day")
+        date_label=f"На {observed_day.day} {MONTHS[observed_day.month-1]} {observed_day.year} · к отчёту {report_day}"
+    else:
+        date_label=report_day
+    if draw.textlength(date_label,font=datefont)>WIDTH-2*MARGIN:
+        raise ValueError("correction date label too wide")
+    draw.text((MARGIN+2,84),date_label,font=datefont,fill="#68727e")
     draw.rounded_rectangle((808,38,1036,89),radius=15,fill="#eaf5ee")
     # The bundled Cyrillic font has no ≥ glyph. Draw the comparison mark as a vector to avoid tofu.
     plan_color="#216b48"

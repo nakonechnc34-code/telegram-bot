@@ -419,6 +419,8 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 authorize=lambda:True
                 def before():
                     return review.preview(header,session,own,batch,authorize,roll_at)
+                def attestation(decision,state="absent",comment=None):
+                    return {"decision_digest":decision["decision_digest"],"candidate":decision["candidate"],"state":state,"comment":comment}
                 on=before()
                 assert on["pending_recoverable"]==2 and not on["recover_ready"] and not on["rollover_ready"]
                 assert on["unseen_current_potentially_eligible"]==1 and on["unseen_previous"]==1 and on["new_to_send"]==0
@@ -426,6 +428,10 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 cut.setenv("WOKKER_VENDOR_OBSERVATION_SEND","0")
                 decision=before()
                 assert decision["recover_ready"] and decision["pending_recoverable"]==2 and not decision["rollover_ready"]
+                assert set(decision["candidate"])=={"restaurant_key","order_number","rating","display_day"}
+                for invalid in (None,attestation(decision,"unknown"),attestation(decision,"visible",""),attestation(decision,"absent","unexpected"),dict(attestation(decision),candidate=dict(decision["candidate"],rating=1)),dict(attestation(decision),decision_digest="0"*64)):
+                    with pytest.raises(obs.Reject):review.recover_one(header,session,own,batch,decision["decision_digest"],authorize,roll_at,comment_proof=invalid)
+                assert state_counts()==old_counts and sender.call_count==2
                 assert on["decision_digest"]!=decision["decision_digest"]
                 with pytest.raises(obs.Reject):review.commit(header,session,own,batch,decision["decision_digest"],authorize,roll_at)
                 with pytest.raises(obs.Reject):obs.ingest(header,proof,roll_at)
@@ -456,9 +462,14 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                     assert response==decision and server.acks==0
                     with pytest.raises(PermissionError):v.action("other_session",own,"read",{"rollover_preview":True})
                     for count in (1,0):
-                        assert v.action(session,own,"dispatch",{"rollover_decision":response["decision_digest"],"confirm":"recover_one_pending"})=={"state":"sent"}
-                        assert state_counts().get("pending",0)==count
                         with pytest.raises(v.Conflict):v.action(session,own,"dispatch",{"rollover_decision":response["decision_digest"],"confirm":"recover_one_pending"})
+                        body={"rollover_decision":response["decision_digest"],"confirm":"recover_one_pending_visible_comment",
+                              "comment_proof":attestation(response,"visible","Синтетический комментарий <тест>") if count==1 else attestation(response)}
+                        assert v.action(session,own,"dispatch",body)=={"state":"sent"}
+                        if count==1:assert "Синтетический комментарий &lt;тест&gt;" in repr(sender.call_args)
+                        else:assert "Комментарий гостя" not in repr(sender.call_args)
+                        assert state_counts().get("pending",0)==count
+                        with pytest.raises(v.Conflict):v.action(session,own,"dispatch",body)
                         response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
                     assert sender.call_count==4 and response["rollover_ready"] and server.acks==0
                     assert response["sent_preserved"]==4 and response["new_silent_baseline"]==2
@@ -500,7 +511,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 with pytest.raises(obs.Reject):review.recover_one(header,session,own,next_batch,permitted["decision_digest"],lambda:False,tomorrow)
                 assert state_counts()["pending"]==1 and sender.call_count==4
                 cut.setattr(sender,"return_value",None)
-                assert review.recover_one(header,session,own,next_batch,permitted["decision_digest"],lambda:True,tomorrow)=={"state":"unconfirmed"}
+                assert review.recover_one(header,session,own,next_batch,permitted["decision_digest"],lambda:True,tomorrow,comment_proof=attestation(permitted))=={"state":"unconfirmed"}
                 uncertain=review.preview(header,session,own,next_batch,lambda:True,tomorrow)
                 assert uncertain["uncertain"]==1 and uncertain["pending_total"]==0 and not uncertain["recover_ready"] and not uncertain["rollover_ready"]
                 for digest in (permitted["decision_digest"],uncertain["decision_digest"]):

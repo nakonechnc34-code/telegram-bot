@@ -1,0 +1,241 @@
+"""Owner-confirmed review of an existing Vendor feed, not a periodic sender.
+
+The only source is the temporary mTLS snapshot already implemented in #640.
+A rollover cannot silently lose a pending claim or invent publication times.
+"""
+import asyncio
+from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import json
+import os
+
+from psycopg2.extras import RealDictCursor
+from utils import vendor_observation_transport as obs
+from utils import vendor_reverse_snapshot as wire
+from utils import vendor_reverse_snapshot_worker as worker
+from utils import vendor_reverse_tls_probe as tls
+from utils.yandex_ui_poll import vendor_all_order_window
+from utils.yandex_collector_contract import stable_hash
+
+PREFIX=worker.PREFIX
+MAX_WITNESSES=1000
+
+
+def _witness(row):
+    return (row["restaurant_key"],row["display_day"].isoformat(),row["rating"])
+
+
+def _recovery_enabled():
+    return os.getenv(PREFIX+"RECOVERY_ALLOWED")=="1"
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,claimed=None):
+    """Read-only aggregate decision and private exact witness; no provider call.
+
+    During claim revalidation, reconstruct precisely the pre-claim state, then
+    compare the original digest. Never retry a durable attempted record.
+    """
+    obs.check_feed(feed,uid,cfg,snapshot["scope"])
+    rows=snapshot["order_observations"]
+    if any(x[2] is None for x in rows.values()):raise obs.Reject
+    at=snapshot["observed_at"];day=snapshot["window"][1]
+    old=feed["display_day"].isoformat()
+    exact=at==feed["observed_at"] and old==day
+    rollover=old<day and at>=feed["observed_at"]+timedelta(seconds=15)
+    if not (exact or rollover):raise obs.Reject
+    orders={stable_hash(cfg[4],"vendor",x["source_key"],"all-order-observation:"+x["visible_order_number"]):
+            x["visible_order_number"] for x in observation["rows"]}
+    cur.execute("""SELECT observation_hash,restaurant_key,display_day,rating,first_seen,
+                         visible,state,order_number,receipt
+                    FROM wokker_vendor_reviews.order_observation_seen
+                   WHERE visible OR observation_hash=ANY(%s::text[])
+                      OR state IN('pending','attempted','unconfirmed')
+                   ORDER BY observation_hash LIMIT %s""",(sorted(rows),MAX_WITNESSES))
+    saved={x["observation_hash"]:dict(x) for x in cur.fetchall()}
+    if len(saved)>=MAX_WITNESSES:raise obs.Reject
+    cur.execute("""SELECT state,count(*) AS n FROM wokker_vendor_reviews.order_observation_seen GROUP BY state""")
+    counts={x["state"]:x["n"] for x in cur.fetchall()}
+    if claimed is not None:
+        ident=claimed["observation_hash"]
+        current=saved.get(ident)
+        expected=dict(claimed,state="attempted",order_number=None)
+        if current!=expected:raise obs.Reject
+        saved[ident]=dict(claimed)
+        counts["attempted"]-=1
+        if not counts["attempted"]:del counts["attempted"]
+        counts["pending"]=counts.get("pending",0)+1
+    if sum(counts.values())+len(rows)>200000:raise obs.Reject
+    legacy=obs._legacy_counts(cur,uid)
+    visible={i:_witness(x) for i,x in saved.items() if x["visible"]}
+    if exact and visible!=rows:raise obs.Reject
+    fresh=set(rows)-saved.keys()
+    current_new=sum(rows[i][1]==day for i in fresh)
+    current_eligible=sum(rows[i][1]==day and rows[i][0] in allowed and obs.v.eligible(b,rows[i][2]) for i in fresh)
+    pending=[x for x in saved.values() if x["state"]=="pending"]
+    if len(pending)!=counts.get("pending",0):raise obs.Reject
+    uncertain=counts.get("attempted",0)+counts.get("unconfirmed",0)
+    # Classes are exclusive. No old pending order is inferred from dates,
+    # counts or a changed rating; the saved order must exactly match UI proof.
+    groups=dict(pending_recoverable=0,pending_missing=0,pending_changed=0,
+                pending_expired=0,pending_outside_scope=0,pending_not_previous_day=0)
+    candidates=[]
+    for row in pending:
+        i=row["observation_hash"]
+        if i not in rows:label="pending_missing"
+        elif (_witness(row)!=rows[i] or row["order_number"]!=orders[i]
+              or not obs.v.valid_order_number(row["order_number"])):label="pending_changed"
+        elif not now-timedelta(hours=24)<=row["first_seen"]<=feed["observed_at"]:label="pending_expired"
+        elif row["restaurant_key"] not in allowed or not obs.v.eligible(b,row["rating"]):label="pending_outside_scope"
+        elif (not rollover or row["display_day"].isoformat()!=old or rows[i][1]==day
+              or not row["visible"]):label="pending_not_previous_day"
+        else:
+            label="pending_recoverable"
+            candidates.append(row)
+        groups[label]+=1
+    selected=min(candidates,key=lambda x:(x["first_seen"],x["observation_hash"])) if candidates else None
+    send_off=os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")=="0"
+    cutover=obs._review_cutover()
+    legacy_clear=legacy["pending"]==legacy["uncertain"]==0
+    out={"day_transition":rollover,"exact_replay":exact,
+         "previous_day":old,"snapshot_day":day,
+         "visible":len(rows),"already_seen":len(rows)-len(fresh),
+         "changed":sum(_witness(saved[i])!=rows[i] for i in saved.keys()&rows.keys()),
+         "not_visible_now":len(visible.keys()-rows.keys()),
+         "unseen_current":current_new,"unseen_previous":len(fresh)-current_new,
+         "unseen_current_potentially_eligible":current_eligible,
+         "new_silent_baseline":len(fresh) if rollover else 0,
+         "new_to_send":0,"seen_total":sum(counts.values()),"sent_preserved":counts.get("sent",0),
+         "pending_total":len(pending),"uncertain":uncertain,"legacy_pending":legacy["pending"],
+         "legacy_uncertain":legacy["uncertain"],"send_off":send_off,
+         "recover_ready":bool(selected and cutover and _recovery_enabled() and not uncertain and legacy_clear),
+         "rollover_ready":bool(cutover and not pending and not uncertain and legacy_clear),
+         **groups}
+    # Hash only rows the decision or ensuing mutation can touch, plus exact
+    # state totals. Historical non-visible non-pending rows have no mutation.
+    # HMAC also binds current scope, destination, policy and the exact wire.
+    # Never disclose the selected pending identity or any raw identifier.
+    evidence={"scope":snapshot["scope"],"wire":hashlib.sha256(wire.envelope(cfg[:3],observation)).hexdigest(),
+              "owner":uid,"binding":[str(feed[x]) for x in ("generation","binding_revision","mapping_revision","display_day","observed_at")],
+              "target":[b["chat_id"],b["topic_id"],*[b[k] for k in obs.v.CATEGORY_FIELDS]],
+              "allowed":sorted(allowed),"counts":counts,"legacy":dict(legacy),
+              "saved":[dict(x,first_seen=x["first_seen"].isoformat(),display_day=x["display_day"].isoformat()) for x in saved.values()],
+              "selected":selected["observation_hash"] if selected else None,
+              "aggregate":out,"recovery_allowed":_recovery_enabled()}
+    raw=json.dumps(evidence,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
+    out["decision_digest"]=hmac.new(cfg[4],b"vendor-rollover-v1\x00"+raw,hashlib.sha256).hexdigest()
+    return out,selected
+
+
+def _context(cur,header,key,uid,snapshot,now,authorize):
+    obs.v.actor(cur,key,uid)
+    cfg=obs.config();obs.authenticate(header,cfg)
+    if cfg[:3]!=snapshot.pins or not authorize():raise obs.Reject
+    current,b,mapping,names,allowed=obs.locked_context(cur,cfg)
+    obs.v.actor(cur,key,uid)
+    if current!=uid or not authorize() or obs.config()!=cfg:raise obs.Reject
+    proof=vendor_all_order_window(mapping,snapshot.observation,now,cfg[4])
+    feed=obs._feed(cur)
+    return cfg,b,mapping,names,allowed,proof,feed
+
+
+def preview(header,key,uid,snapshot,authorize,now=None):
+    now=now or _now()
+    with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        cfg,b,mapping,names,allowed,proof,feed=_context(cur,header,key,uid,snapshot,now,authorize)
+        result,_=plan_locked(cur,cfg,uid,b,mapping,allowed,proof,feed,snapshot.observation,now)
+        obs.v.actor(cur,key,uid)
+        if not authorize() or obs.config()!=cfg:raise obs.Reject
+        return result
+
+
+def _digest(expected,actual):
+    if type(expected) is not str or not wire.HASH.fullmatch(expected) or not hmac.compare_digest(expected,actual):
+        raise obs.Reject
+
+
+def commit(header,key,uid,snapshot,expected,authorize,now=None):
+    def authorized(cur):
+        obs.v.actor(cur,key,uid)
+        return authorize() is True
+    def prepare(cur,cfg,current,b,mapping,allowed,proof,feed,raw,stamp):
+        if current!=uid:raise obs.Reject
+        result,_=plan_locked(cur,cfg,uid,b,mapping,allowed,proof,feed,raw,stamp)
+        _digest(expected,result["decision_digest"])
+        return result["rollover_ready"]
+    return obs.ingest_reviewed_rollover(header,snapshot.observation,snapshot.pins,prepare,authorized,now or _now())
+
+
+def recover_one(header,key,uid,snapshot,expected,authorize,now=None):
+    """One explicit recovery from an existing durable pending claim, not replay.
+
+    No source ACK, no feed mutation and never a new message claim. If the
+    second phase fails, the durable attempted claim remains non-retryable.
+    """
+    clock_override=now
+    now=now or _now()
+    with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        cfg,b,mapping,names,allowed,proof,feed=_context(cur,header,key,uid,snapshot,now,authorize)
+        result,row=plan_locked(cur,cfg,uid,b,mapping,allowed,proof,feed,snapshot.observation,now)
+        _digest(expected,result["decision_digest"])
+        if not result["recover_ready"] or not row or not authorize():raise obs.Reject
+        obs.v.actor(cur,key,uid)
+        if obs.config()!=cfg or not obs._review_cutover() or not _recovery_enabled():raise obs.Reject
+        cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state='attempted',order_number=NULL
+                        WHERE observation_hash=%s AND state='pending'""",(row["observation_hash"],))
+        if cur.rowcount!=1 or not authorize():raise obs.Reject
+    with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        actual=clock_override or _now()
+        current,b,mapping,names,allowed,proof,feed=_context(cur,header,key,uid,snapshot,actual,authorize)
+        if current!=cfg:raise obs.Reject
+        result,selected=plan_locked(cur,cfg,uid,b,mapping,allowed,proof,feed,snapshot.observation,actual,claimed=row)
+        _digest(expected,result["decision_digest"])
+        obs.v.actor(cur,key,uid)
+        if (not result["recover_ready"] or selected!=row or not authorize()
+            or obs.config()!=cfg or not obs._review_cutover() or not _recovery_enabled()):raise obs.Reject
+        # The installed sender's exact claim/delivery code; no fabricated
+        # comment, no separate queue or destination.
+        return obs.deliver_claimed(cur,b,names,row,None)
+
+
+async def _remote(key,uid,operation,digest=None):
+    initial=worker.config(review=True)
+    if initial is None:raise obs.Reject
+    # Separate mode never auto-starts. Sender may remain ON for preview;
+    # every write/recovery needs a separately agreed paused cutover.
+    if operation!="preview" and not obs._review_cutover():raise obs.Reject
+    authorized=lambda:worker.config(review=True)==initial
+    env={tls.PREFIX+k:os.environ[PREFIX+k] for k in ("SERVER_CA_PEM","CLIENT_CERT_PEM","CLIENT_KEY_PEM")}
+    context=tls.client_context(env)
+    header="WokkerVendorObservation "+os.environ[PREFIX+"TOKEN"]
+    if not authorized():raise obs.Reject
+    raw=await worker._exchange(initial.address,worker.PORT,context,"GET",wire.GET_PATH)
+    if raw==wire.EMPTY_BODY:raise obs.Reject
+    snapshot=wire.parse(raw,initial.pins)
+    if not authorized():raise obs.Reject
+    if operation=="preview":
+        return await asyncio.to_thread(preview,header,key,uid,snapshot,authorized)
+    if operation=="recover":
+        return await asyncio.to_thread(recover_one,header,key,uid,snapshot,digest,authorized)
+    result=await asyncio.to_thread(commit,header,key,uid,snapshot,digest,authorized)
+    if result!={"state":"accepted"} or not authorized():raise obs.Reject
+    # ACK only committed rollover or an explicitly confirmed exact replay.
+    response=await worker._exchange(initial.address,worker.PORT,context,"POST",wire.ACK_PATH,
+                                     wire.encode({"sha256":snapshot.digest}),max_body=128)
+    if response!=wire.ACK_BODY:raise wire.PullError("ack_unconfirmed")
+    return {"state":"baseline_acknowledged"}
+
+
+def action(key,uid,operation,digest=None):
+    # Authenticate before allocating a network connection; re-attest after
+    # locking for preview, claim and commit.
+    obs.v.verify_identity(key,uid)
+    if operation not in ("preview","recover","commit"):raise ValueError
+    try:
+        return asyncio.run(_remote(key,uid,operation,digest))
+    except (obs.Reject,wire.PullError,ValueError,OSError):
+        raise obs.v.Conflict from None

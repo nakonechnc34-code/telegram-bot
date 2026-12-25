@@ -396,6 +396,85 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
             body3={k:v for k,v in pending3.items() if k!="state"}|{"comment":None}
             assert obs.dispatch(header,body3,t+timedelta(seconds=91))=={"state":"sent"}
             assert sender.call_count==2 and "Комментарий гостя" not in sender.call_args.args[3]
+            # Existing feed rollover: two durable pending orders, existing sent
+            # claims, exactly verified visible old-day observations. Real PG,
+            # same owner route, real mTLS GET, and mocked Telegram only.
+            from utils import vendor_reverse_snapshot_review as review
+            from utils import vendor_reverse_snapshot_worker as worker
+            fifth=fourth+[raw_observation(6,"point2",2),raw_observation(7,"point2")]
+            assert obs.ingest(header,*full(fifth,120))["queued"]==2
+            old_counts=state_counts()
+            assert old_counts["pending"]==2 and old_counts["sent"]==2
+            roll_at=t.astimezone(v.MOSCOW).replace(hour=0,minute=1)+timedelta(days=1)
+            roll_at=roll_at.astimezone(timezone.utc)
+            new_day=roll_at.astimezone(v.MOSCOW).date()
+            rolled=[dict(x,day="Вчера") for x in fifth]+[
+                {"order":f"Заказ № {new_day.strftime('%y%m%d')}-0000008","address":VENDOR["point2"],"day":"Сегодня","rating":5},
+                dict(raw_observation(9,"point2"),day="Вчера")]
+            proof=pack_observation(VENDOR,rolled,len(rolled),roll_at,d,new_day)
+            batch=wire.parse(wire.envelope(pins,proof),pins)
+            with m.context() as cut:
+                cut.setenv(worker.PREFIX+"REVIEW_ENABLED","1")
+                cut.setenv(worker.PREFIX+"RECOVERY_ALLOWED","1")
+                authorize=lambda:True
+                def before():
+                    return review.preview(header,session,own,batch,authorize,roll_at)
+                on=before()
+                assert on["pending_recoverable"]==2 and not on["recover_ready"] and not on["rollover_ready"]
+                assert on["unseen_current_potentially_eligible"]==1 and on["unseen_previous"]==1 and on["new_to_send"]==0
+                assert state_counts()==old_counts and sender.call_count==2
+                cut.setenv("WOKKER_VENDOR_OBSERVATION_SEND","0")
+                decision=before()
+                assert decision["recover_ready"] and decision["pending_recoverable"]==2 and not decision["rollover_ready"]
+                assert on["decision_digest"]!=decision["decision_digest"]
+                with pytest.raises(obs.Reject):review.commit(header,session,own,batch,decision["decision_digest"],authorize,roll_at)
+                with pytest.raises(obs.Reject):obs.ingest(header,proof,roll_at)
+                with pytest.raises(PermissionError):review.preview(header,"other_session",own,batch,authorize,roll_at)
+                with pytest.raises(obs.Reject):review.recover_one(header,session,own,batch,"0"*64,authorize,roll_at)
+                with pytest.raises(ValueError):review.preview(header,session,own,batch,authorize,roll_at+timedelta(minutes=11))
+                changed=copy.deepcopy(proof);changed["rows"][5]["rating"]=4
+                missing=copy.deepcopy(proof);missing["rows"].pop(5);missing["visible_total"]-=1
+                for changed_proof,field in ((changed,"pending_changed"),(missing,"pending_missing")):
+                    other=wire.parse(wire.envelope(pins,changed_proof),pins)
+                    blocked=review.preview(header,session,own,other,authorize,roll_at)
+                    assert blocked[field]==1 and blocked["pending_recoverable"]==1
+                    with pytest.raises(obs.Reject):review.recover_one(header,session,own,other,decision["decision_digest"],authorize,roll_at)
+                assert state_counts()==old_counts and sender.call_count==2
+                # Actual owner action dispatch and read entry points, not a
+                # test-only ingress. Exact receiver config preserved except
+                # loopback fixture endpoint/certs and deterministic clock.
+                source=Source(tmp_path/"rollover.sqlite",wire.envelope(pins,proof))
+                for name in ("SERVER_CA_PEM","CLIENT_CERT_PEM","CLIENT_KEY_PEM","TOKEN"):
+                    cut.setenv(worker.PREFIX+name,token if name=="TOKEN" else "test")
+                cut.setattr(review,"_now",lambda:roll_at)
+                wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",roll_at+timedelta(minutes=5),pins,b"test")
+                cut.setattr(worker,"config",lambda *a,**kw:wire_cfg)
+                cut.setattr(review.tls,"client_context",lambda env:client_context(pki))
+                with serve(pki,source) as server:
+                    cut.setattr(worker,"PORT",server.server_port)
+                    response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
+                    assert response==decision and server.acks==0
+                    with pytest.raises(PermissionError):v.action("other_session",own,"read",{"rollover_preview":True})
+                    for count in (1,0):
+                        assert v.action(session,own,"dispatch",{"rollover_decision":response["decision_digest"],"confirm":"recover_one_pending"})=={"state":"sent"}
+                        assert state_counts().get("pending",0)==count
+                        with pytest.raises(v.Conflict):v.action(session,own,"dispatch",{"rollover_decision":response["decision_digest"],"confirm":"recover_one_pending"})
+                        response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
+                    assert sender.call_count==4 and response["rollover_ready"] and server.acks==0
+                    assert response["sent_preserved"]==4 and response["new_silent_baseline"]==2
+                    server.drop_before_ack=True
+                    with pytest.raises(v.Conflict):v.action(session,own,"snapshot",{"rollover_decision":response["decision_digest"],"confirm":"transfer_silent_baseline"})
+                    assert state_counts().get("sent")==4 and state_counts().get("pending",0)==0 and not source.acknowledged()
+                with serve(pki,Source(source.path,source.body)) as restarted:
+                    cut.setattr(worker,"PORT",restarted.server_port)
+                    replay=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
+                    assert replay["exact_replay"] and replay["rollover_ready"]
+                    assert v.action(session,own,"snapshot",{"rollover_decision":replay["decision_digest"],"confirm":"transfer_silent_baseline"})=={"state":"baseline_acknowledged"}
+                    assert source.acknowledged()
+                assert sender.call_count==4 and state_counts().get("sent")==4
+            # No additional sender call after cutover, old feed identity is
+            # preserved and old snapshot remains stale.
+            with pytest.raises(obs.Reject):obs.ingest(header,*full(fifth,120))
             # Conflicting scope on a single destination must not broaden sends.
             with conn,conn.cursor() as cur:
                 cur.execute("""INSERT INTO wokker_yandex_ratings.binding(schedule_id,revision,owner_id,territory_id,
@@ -404,7 +483,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                     (str(uuid4()),str(uuid4())))
             assert not v.action(session,own,"read",{})["observation_delivery_territory"]["ready"]
             with pytest.raises(obs.Reject):obs.next_pending(header,t+timedelta(seconds=92))
-            assert sender.call_count==2
+            assert sender.call_count==4
         with conn,conn.cursor() as cur:
             cur.execute("DELETE FROM wokker_yandex_ratings.binding")
             cur.execute("UPDATE public.restaurants SET territory_manager_id=NULL")

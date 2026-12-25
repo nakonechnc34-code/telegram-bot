@@ -68,7 +68,7 @@ def wrap(draw,value,f,max_width):
     return lines or [""]
 
 
-def card(at,rows):
+def card(at,rows,*,correction=False):
     """Fixed trusted fonts and primitives; no image files from source/customer data."""
     if len(rows)>100 or not rows:
         raise ValueError("invalid active restaurant count")
@@ -90,7 +90,7 @@ def card(at,rows):
         raise ValueError("digest too tall")
     img=Image.new("RGB",(WIDTH,total),"#ffffff")
     draw=ImageDraw.Draw(img)
-    draw.text((MARGIN+2,29),"Рейтинг ресторанов",font=titlefont,fill="#20242c")
+    draw.text((MARGIN+2,29),"Уточнённая сводка" if correction else "Рейтинг ресторанов",font=titlefont,fill="#20242c")
     draw.text((MARGIN+2,84),f"{at.day} {MONTHS[at.month-1]} {at.year}",font=datefont,fill="#68727e")
     draw.rounded_rectangle((808,38,1036,89),radius=15,fill="#eaf5ee")
     # The bundled Cyrillic font has no ≥ glyph. Draw the comparison mark as a vector to avoid tofu.

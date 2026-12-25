@@ -388,7 +388,8 @@ def state(cur,uid):
     return {"mapping_revision":str(v["revision"]) if v else None,"mapping":v["mapping"] if v else {},
         "schedules":schedules,"territories":available,"points":active,"sources":statuses,
         "preview":render(now,rows,False),"test_available":allow_tests(),"send_available":allow_sends(),
-        "scheduler_enabled":worker_enabled(),"overview_available":overview_available(),"collector_connected":False}
+        "scheduler_enabled":worker_enabled(),"overview_available":overview_available(),"collector_connected":False,
+        "correction_available":os.getenv("WOKKER_YANDEX_RATINGS_CORRECTION")=="1"}
 
 
 def set_short_lock_timeout(cur):
@@ -712,7 +713,7 @@ def unique_pairs(items):
 
 
 
-@routes.post(PREFIX+"/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview}")
+@routes.post(PREFIX+"/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview|correction_preview|correct_ratings}")
 async def handle(request):
     if not owner(): return reply({"error":"unavailable"},404)
     if not is_portal_same_origin(request): return reply({"error":"forbidden"},403)
@@ -724,7 +725,15 @@ async def handle(request):
             raw.extend(part)
             if len(raw)>150000: raise ValueError
         body=json.loads(raw,object_pairs_hook=unique_pairs)
-        result=await _run(action,key,uid,request.match_info["op"],body)
+        op=request.match_info["op"]
+        if op in ("correction_preview","correct_ratings"):
+            if (request.query or request.headers.getall("Authorization",[]) or request.headers.getall("X-Token",[])
+                or request.headers.getall("X-Wokker-Portal",[])!=["admin"]):
+                raise PermissionError
+            from utils import yandex_rating_correction
+            result=await _run(yandex_rating_correction.action,key,uid,op,body)
+        else:
+            result=await _run(action,key,uid,op,body)
         if request.match_info["op"]=="preview":
             return web.Response(body=result,content_type="image/png",headers={"Cache-Control":"no-store"})
         return reply(result)

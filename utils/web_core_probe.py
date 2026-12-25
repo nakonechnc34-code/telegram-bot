@@ -9,6 +9,7 @@ from utils.vendor_local_preflight import mark_once, read_memory, limit_for_brows
 
 LOG = logging.getLogger(__name__)
 FIXTURE = Path("/opt/wokker-web-core")
+FIXED_NODE = Path("/opt/wokker-node/node")
 MARKERS = Path("/data/wokker-web-core-probe")
 ENABLE = "WOKKER_WEB_CORE_PROBE_ENABLED"
 RUN_ID = "WOKKER_WEB_CORE_PROBE_RUN_ID"
@@ -26,10 +27,23 @@ def run_id(env=None):
 
 def node_path():
     info=importlib.util.find_spec("playwright")
-    if info is None or not info.origin:raise RuntimeError("bundled_node_unavailable")
-    p=Path(info.origin).resolve().parent/"driver"/"node"
-    if not p.is_file():raise RuntimeError("bundled_node_unavailable")
-    return p
+    if info is not None:
+        # Preserve the full diagnostic image's existing bundled runtime.
+        if not info.origin:raise RuntimeError("bundled_node_unavailable")
+        p=Path(info.origin).resolve().parent/"driver"/"node"
+        if not p.is_file():raise RuntimeError("bundled_node_unavailable")
+        return p
+    # Lean image copies only this fixed Node binary from the existing pinned
+    # fixture stage. Never resolve a PATH/env-provided interpreter.
+    try:
+        p=FIXED_NODE
+        if (p.is_symlink() or p.parent.is_symlink() or not p.is_file()
+            or p.stat().st_uid!=0 or p.stat().st_mode & 0o022
+            or p.parent.stat().st_uid!=0 or p.parent.stat().st_mode & 0o022
+            or not os.access(p,os.X_OK)):
+            raise RuntimeError("fixed_node_unavailable")
+        return p
+    except OSError:raise RuntimeError("fixed_node_unavailable") from None
 
 async def run():
     ident=run_id()

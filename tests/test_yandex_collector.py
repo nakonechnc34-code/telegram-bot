@@ -499,3 +499,67 @@ def test_observation_tls_diagnostic_only_authenticated_private_peer(monkeypatch,
             assert response.status==403 and await response.json()=={"error":"forbidden"}
         fake.assert_not_called()
     asyncio.run(scenario())
+
+
+def test_observation_preflight_receiver_ready_only_no_send_or_queue(monkeypatch):
+    import hashlib
+    from contextlib import contextmanager
+    from utils import vendor_observation_transport as obs
+    token="Z"*43
+    header="WokkerVendorObservation "+token
+    cfg=("g","b","m",hashlib.sha256(token.encode()).hexdigest(),b"k"*32)
+    monkeypatch.setattr(obs,"config",lambda:cfg)
+    monkeypatch.delenv("WOKKER_VENDOR_OBSERVATION_SEND",raising=False)
+    cur=Mock()
+    from unittest.mock import MagicMock
+    db=MagicMock()
+    db.cursor.return_value.__enter__.return_value=cur
+    @contextmanager
+    def conn():
+        yield db
+    monkeypatch.setattr(obs,"get_conn",conn)
+    context=Mock()
+    monkeypatch.setattr(obs,"locked_context",context)
+    denied=Mock(side_effect=AssertionError("preflight must not access feed, queue or provider"))
+    monkeypatch.setattr(obs,"_feed",denied)
+    monkeypatch.setattr(obs.v,"api",denied)
+    assert obs.preflight(header)=={"state":"ready"}
+    context.assert_called_once_with(cur,cfg)
+    denied.assert_not_called();cur.execute.assert_not_called()
+    with pytest.raises(obs.Reject):obs.preflight("WokkerVendorObservation "+"X"*43)
+    context.side_effect=PermissionError
+    with pytest.raises(PermissionError):obs.preflight(header)
+    denied.assert_not_called()
+    context.side_effect=None
+
+    async def scenario():
+        app=web.Application()
+        app.add_routes(a.routes)
+        fake=Mock(return_value={"state":"ready"})
+        monkeypatch.setattr(obs,"preflight",fake)
+        monkeypatch.setattr(obs,"ingest",denied)
+        monkeypatch.setattr(obs,"next_pending",denied)
+        monkeypatch.setattr(obs,"dispatch",denied)
+        monkeypatch.setattr(a,"observation_tls_rejected",Mock())
+        async with TestClient(TestServer(app)) as client:
+            url="/api/internal/vendor-order-observation/preflight"
+            headers={"Authorization":header}
+            monkeypatch.setattr(a,"transport_secure",lambda req:False)
+            reply=await client.post(url,json={},headers=headers)
+            assert reply.status==403 and await reply.json()=={"error":"forbidden"}
+            monkeypatch.setattr(a,"transport_secure",lambda req:True)
+            for extra in ({"Cookie":"x"},{"Origin":"https://other.invalid"},{"X-Token":"x"}):
+                reply=await client.post(url,json={},headers=headers|extra)
+                assert reply.status==403
+            reply=await client.post(url+"?x=1",json={},headers=headers)
+            assert reply.status==403
+            reply=await client.post(url,json={},headers={"Authorization":"WokkerVendorObservation "+"X"*43})
+            assert reply.status==403
+            reply=await client.post(url,json={"payload":1},headers=headers)
+            assert reply.status==400
+            fake.assert_not_called()
+            reply=await client.post(url,json={},headers=headers)
+            assert reply.status==200 and await reply.json()=={"state":"ready"}
+            fake.assert_called_once_with(header)
+            denied.assert_not_called()
+    asyncio.run(scenario())

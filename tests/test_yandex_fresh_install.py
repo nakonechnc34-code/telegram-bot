@@ -148,6 +148,22 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
         with operator.cursor() as cur:
             cur.execute(migration)
         attest()
+        correction_migration=(ROOT/"docs/sql/wokker-yandex-rating-corrections.sql").read_text()
+        with admin.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="wrong operator"):
+                cur.execute(correction_migration)
+            cur.execute("ROLLBACK")
+        with operator.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="division by zero"):
+                cur.execute(correction_migration.rsplit("COMMIT;",1)[0]+"SELECT 1/0;\nCOMMIT;")
+            cur.execute("ROLLBACK")
+            cur.execute("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='wokker_yandex_ratings' AND c.relname='correction'")
+            assert cur.fetchone()==(0,)
+            cur.execute(correction_migration)
+            with pytest.raises(psycopg2.Error,match="unexpected schema"):
+                cur.execute(correction_migration)
+            cur.execute("ROLLBACK")
+        attest()
         from contextlib import contextmanager
         from datetime import datetime,timedelta,timezone
         from zoneinfo import ZoneInfo
@@ -177,11 +193,18 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
                     yield runtime
             finally:runtime.close()
         monkeypatch.setattr(obs,"get_conn",isolated_connection)
+        # Delivery now requires an explicit matching ratings territory.
+        with operator.cursor() as cur:
+            cur.execute("INSERT INTO public.users VALUES(21,false,false,'ТУ','Synthetic manager','synthetic')")
+            cur.execute("UPDATE public.restaurants SET territory_manager_id=21 WHERE key='a'")
         with isolated_connection() as conn,conn.cursor() as cur:
             cur.execute("""INSERT INTO wokker_vendor_reviews.binding
                 (revision,owner_id,chat_id,topic_id,topic_link,interval_minutes,test_state,test_receipt,tested_at)
                  VALUES(%s,11,-100123,8,'synthetic',15,'sent',1,NOW())""",(binding,))
             cur.execute("""INSERT INTO wokker_yandex_ratings.settings(owner_id,revision,mapping) VALUES(11,%s,'{"a":{"vendor":"Point A address"}}')""",(mapping_rev,))
+            cur.execute("""INSERT INTO wokker_yandex_ratings.binding(schedule_id,revision,owner_id,territory_id,chat_id,topic_id,topic_link,
+                daily_time,weekdays,overview_periods,include_overview,test_state)
+                VALUES(%s,%s,11,21,-100123,8,'synthetic','15:30',ARRAY[0,1,2,3,4,5,6],'{}',false,'sent')""",(str(uuid4()),str(uuid4())))
         calls=[]
         monkeypatch.setattr(reviews,"api",lambda:object())
         monkeypatch.setattr(reviews,"verify_group",lambda client,chat:None)
@@ -203,29 +226,34 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
         first=snapshot(now,[(1,5)])
         with pytest.raises(obs.Reject):obs.ingest("wrong",first,now)
         assert obs.ingest(header,first,now)=={"baseline":True,"visible":1,"queued":0}
-        assert obs.dispatch(header,now)=={"state":"empty"}
+        assert obs.next_pending(header,now)=={"state":"empty"}
+        def dispatch_current(at):
+            candidate=obs.next_pending(header,at)
+            if candidate["state"]=="empty":return candidate
+            payload={k:v for k,v in candidate.items() if k!="state"}
+            return obs.dispatch(header,{**payload,"comment":None},at)
         later=now+timedelta(minutes=5)
         second=snapshot(later,[(1,5),(2,2)])
         assert obs.ingest(header,second,later)=={"baseline":False,"visible":2,"queued":1}
         monkeypatch.setenv("WOKKER_VENDOR_OBSERVATION_SEND","0")
-        with pytest.raises(obs.Reject):obs.dispatch(header,later)
+        with pytest.raises(obs.Reject):dispatch_current(later)
         monkeypatch.setenv("WOKKER_VENDOR_OBSERVATION_SEND","1")
-        assert obs.dispatch(header,later)=={"state":"sent"}
-        assert obs.dispatch(header,later)=={"state":"empty"}
+        assert dispatch_current(later)=={"state":"sent"}
+        assert dispatch_current(later)=={"state":"empty"}
         assert len(calls)==1 and "261224-0000002" in calls[0] and "оценка по заказу" in calls[0]
         with pytest.raises(obs.Reject):obs.ingest(header,second,later)
         later+=timedelta(minutes=5)
         assert obs.ingest(header,snapshot(later,[(1,5),(2,2),(3,4)]),later)["queued"]==1
         def uncertain(*args):raise TimeoutError
         monkeypatch.setattr(reviews,"send",uncertain)
-        assert obs.dispatch(header,later)=={"state":"unconfirmed"}
-        assert obs.dispatch(header,later)=={"state":"empty"}
+        assert dispatch_current(later)=={"state":"unconfirmed"}
+        assert dispatch_current(later)=={"state":"empty"}
         with isolated_connection() as conn,conn.cursor() as cur:
             cur.execute("SELECT state,order_number FROM wokker_vendor_reviews.order_observation_seen ORDER BY state")
             assert cur.fetchall()==[("baseline",None),("sent",None),("unconfirmed",None)]
         # Revoking owner or changing pinned configuration must stop both endpoints.
         monkeypatch.setenv("WOKKER_VENDOR_OBSERVATION_MAPPING",str(uuid4()))
-        with pytest.raises(obs.Reject):obs.dispatch(header,later)
+        with pytest.raises(obs.Reject):dispatch_current(later)
         monkeypatch.setenv("WOKKER_VENDOR_OBSERVATION_MAPPING",mapping_rev)
         monkeypatch.setenv("WOKKER_VENDOR_OBSERVATION_SOURCE_ALLOWED","0")
         with pytest.raises(obs.Reject):obs.ingest(header,snapshot(later,[(1,5)]),later)

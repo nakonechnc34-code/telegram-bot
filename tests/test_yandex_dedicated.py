@@ -62,6 +62,33 @@ def test_real_roles_guards_witness_and_drift():
             cur.execute("SELECT user_id FROM wokker_yandex_acl.territories()")
             assert cur.fetchall()==[(21,)]
             cur.execute("INSERT INTO wokker_vendor_reviews.source_proof_gate(source,observed_at) VALUES('vendor',NOW())")
+        # Optional correction migration must attest exactly the new relation
+        # and permit only terminal state/receipt updates, never delete or re-key.
+        with admin, admin.cursor() as cur:
+            migration=(ROOT/"docs/sql/wokker-yandex-rating-corrections.sql").read_text()
+            table=migration.split("-- BEGIN TABLE: isolated fixture only",1)[1].split("-- END TABLE",1)[0]
+            policy=migration.split("-- BEGIN POLICY: isolated fixture only",1)[1].split("-- END POLICY",1)[0]
+            cur.execute(table)
+            cur.execute("ALTER TABLE wokker_yandex_ratings.correction OWNER TO wokker_yandex_storage")
+            cur.execute(policy)
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute("""SELECT has_table_privilege(current_user,'wokker_yandex_ratings.correction','SELECT'),
+                has_table_privilege(current_user,'wokker_yandex_ratings.correction','INSERT'),
+                has_table_privilege(current_user,'wokker_yandex_ratings.correction','UPDATE'),
+                has_table_privilege(current_user,'wokker_yandex_ratings.correction','DELETE'),
+                has_column_privilege(current_user,'wokker_yandex_ratings.correction','state','UPDATE'),
+                has_column_privilege(current_user,'wokker_yandex_ratings.correction','receipt','UPDATE'),
+                has_column_privilege(current_user,'wokker_yandex_ratings.correction','content_hash','UPDATE')""")
+            assert cur.fetchone()==(True,True,False,False,True,True,False)
+        with admin, admin.cursor() as cur:
+            cur.execute("GRANT UPDATE(content_hash) ON wokker_yandex_ratings.correction TO wokker_yandex_runtime")
+        with pytest.raises(scope.Unavailable), connection():
+            pass
+        with admin, admin.cursor() as cur:
+            cur.execute("REVOKE UPDATE(content_hash) ON wokker_yandex_ratings.correction FROM wokker_yandex_runtime")
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM wokker_yandex_ratings.correction")
+            assert cur.fetchone()==(0,)
         with connection() as conn, conn.cursor() as cur:
             cur.execute("SELECT source FROM wokker_vendor_reviews.source_proof_gate")
             assert cur.fetchall()==[("vendor",)]

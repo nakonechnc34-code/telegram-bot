@@ -27,6 +27,7 @@
   if(!page)return;
   const $=id=>document.getElementById(id);
   let current=null,busy=false;
+  const readinessButton=$("observation-readiness"),readinessResult=$("observation-readiness-result");
   function paint(value,fill=true) {
     current=value;
     $("aggregate-panel").hidden=value.aggregate_available!==true;
@@ -68,6 +69,7 @@
     $("dispatch").disabled=busy||!selected||!selected.enabled||selected.armed!==true||!current.send_available||!pending||current?.source_ids_verified?.[source]!==true;
     $("rearm-source").disabled=busy||!b||!b.enabled||!selected?.selected||!current.send_available||current?.source_ids_verified?.[source]!==true||!$("rearm-confirm").checked;
     $("refresh").disabled=busy;
+    if(readinessButton)readinessButton.disabled=busy;
     $("aggregate-ingest").disabled=busy||current?.aggregate_available!==true;
   }
   async function run(name,data,fill=true){
@@ -83,6 +85,30 @@
   $("enable").onclick=()=>run("enable",revision());
   $("disable").onclick=()=>run("disable",revision());
   $("refresh").onclick=()=>run("read",{});
+  if(readinessButton&&readinessResult)readinessButton.onclick=async()=>{
+    if(busy)return;
+    const target=readinessResult;
+    busy=true;buttons();target.textContent="Проверяем…";
+    try{
+      const data=await post("read",{observation_readiness:true});
+      const v=data?.observation_readiness;
+      if(!v||typeof v.schema_ready!=="boolean")throw Error("unexpected");
+      const yn=x=>x===true?"да":x===false?"нет":"не определено";
+      const n=x=>Number.isSafeInteger(x)&&x>=0?String(x):"—";
+      target.textContent=[
+        "Таблицы готовы: "+yn(v.schema_ready)+". База уже есть: "+yn(v.feed_present)+".",
+        "Владелец, тема и реестр: "+yn(v.context_ready)+". Совпадение базы: "+yn(v.pins_match)+".",
+        "Флаги источника включены: "+yn(v.source_flags_enabled)+". Отправка оценок выключена: "+yn(v.send_off)+".",
+        "Заказные оценки: "+n(v.seen)+" · ждут "+n(v.pending)+" · неопределённые "+n(v.uncertain)+" · отправлены "+n(v.sent),
+        "Старый поток текущей привязки: "+n(v.legacy_seen)+" · ждут "+n(v.legacy_pending)+" · неопределённые "+n(v.legacy_uncertain)+" · отправлены "+n(v.legacy_sent),
+        "Текущий день базы: "+yn(v.feed_current_day)+". Свежая: "+yn(v.feed_fresh)+".",
+        "Первая тихая база: "+yn(v.baseline_candidate)+". Точный повтор базы: "+yn(v.baseline_replay_candidate)+".",
+        "Продолжение существующей базы: "+yn(v.monotonic_candidate)+". Смена дня требует решения: "+yn(v.rollover_review_required)+".",
+        "Это оценка конфигурации, не разрешение на запуск. Существующая очередь не изменялась."
+      ].join("\n");
+    }catch{target.textContent="Диагностика недоступна. Ни данные, ни настройки не изменялись."}
+    finally{busy=false;buttons()}
+  };
   $("dispatch").onclick=()=>run("dispatch",{...revision(),source:$("snapshot-source").value},false);
   $("snapshot-source").onchange=()=>{$("rearm-confirm").checked=false;buttons();};
   $("rearm-confirm").onchange=buttons;

@@ -429,6 +429,13 @@ def action(key, uid, op, body):
             points=cur.fetchall()
             return replace_snapshot(cur,body["snapshot"],points,datetime.now(timezone.utc))
         if op=="read":
+            if (type(body) is dict and set(body)=={"observation_readiness"}
+                    and body["observation_readiness"] is True):
+                from utils.vendor_observation_transport import readiness_locked
+                value=readiness_locked(cur,uid)
+                # Re-attest desktop owner after the locked aggregate inspect.
+                actor(cur,key,uid)
+                return {"observation_readiness":value}
             if body!={}: raise ValueError
             return state(cur,uid)
         if op=="save":

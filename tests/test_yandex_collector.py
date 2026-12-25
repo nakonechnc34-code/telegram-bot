@@ -117,7 +117,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch):
+def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
     now=datetime.now(timezone.utc)
@@ -206,8 +206,172 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch):
             scope=v.action(session,own,"read",{})["observation_delivery_territory"]
             assert scope["ready"] and scope["territory_id"]=="11"
             assert {p["key"] for p in scope["points"]}=={"point0","point2"}
-            assert obs.ingest(header,*full(first,0))=={"baseline":True,"visible":1,"queued":0}
-            assert obs.ingest(header,*full(second,30))=={"baseline":False,"visible":3,"queued":1}
+            def readiness():
+                return v.action(session,own,"read",{"observation_readiness":True})["observation_readiness"]
+            with pytest.raises(PermissionError):v.action("other_session",own,"read",{"observation_readiness":True})
+            with pytest.raises(ValueError):v.action(session,own,"read",{"observation_readiness":1})
+            m.setenv("WOKKER_VENDOR_OBSERVATION_SEND","0")
+            empty=readiness()
+            assert empty["schema_ready"] and empty["context_ready"] and empty["runtime_flags_ready"]
+            assert empty["feed_present"] is False and empty["seen"]==empty["pending"]==empty["uncertain"]==0
+            assert empty["baseline_candidate"] and not empty["monotonic_candidate"]
+            # Structural diagnostic works with source permission OFF without
+            # altering any flags or pretending the worker may run.
+            m.delenv("WOKKER_VENDOR_OBSERVATION_SOURCE_ALLOWED")
+            off=readiness()
+            assert off["baseline_candidate"] and not off["source_flags_enabled"] and not off["runtime_flags_ready"]
+            m.setenv("WOKKER_VENDOR_OBSERVATION_SOURCE_ALLOWED","1")
+            # Legacy observation identities are separate; historical claims
+            # must be visible only as counts and never touched by diagnostics.
+            with conn,conn.cursor() as cur:
+                cur.execute("SELECT epoch FROM wokker_vendor_reviews.source_status WHERE source='vendor'")
+                epoch=cur.fetchone()[0]
+                cur.execute("""INSERT INTO wokker_vendor_reviews.seen(source,source_hash,revision,source_epoch,first_seen,
+                    source_date,restaurant_key,rating,issue,state,receipt)
+                    VALUES('vendor',%s,%s,%s,NOW(),%s,'point0',5,'tasty','sent',101)""",
+                    ("f"*64,bind,epoch,d))
+            historical=readiness()
+            assert historical["legacy_seen"]==historical["legacy_sent"]==1 and historical["seen"]==0
+            assert historical["baseline_candidate"]
+            # The actual diagnostic output is a fixed set of scalar counts/
+            # booleans; never render any owner ID, scope hash or order.
+            assert all(value is None or type(value) in (bool,int) for value in historical.values())
+            assert "f"*64 not in repr(historical) and bind not in repr(historical)
+            # Loopback mTLS -> actual existing PostgreSQL ingest transaction
+            # -> immutable transfer ACK. Test provider access stays mocked;
+            # this path must not use the send flag or notification API.
+            from tests.vendor_reverse_snapshot_fixture import certificates,client_context,serve,Source
+            from utils import vendor_reverse_snapshot as wire
+            pki=certificates(tmp_path/"reverse-pki")
+            pins=obs.config()[:3]
+            m.setenv("WOKKER_VENDOR_OBSERVATION_SEND","0")
+
+            def state_counts():
+                with pool() as db,db.cursor() as cur:
+                    cur.execute("SELECT state,count(*) FROM wokker_vendor_reviews.order_observation_seen GROUP BY state")
+                    return dict(cur.fetchall())
+
+            def batch(label,rows,offset):
+                observation,stamp=full(rows,offset)
+                raw=wire.envelope(pins,observation)
+                source=Source(tmp_path/(label+".sqlite"),raw)
+                if label=="baseline":
+                    return source,stamp,lambda data,p:obs.ingest_pull_baseline(header,data,p,lambda:True,stamp)
+                return source,stamp,lambda data,p:obs.ingest_pull(header,data,p,stamp)
+
+            @contextmanager
+            def rollback_pool():
+                # Real transaction writes are forced to roll back on context
+                # exit, i.e. after ingest prepared an accepted result.
+                db=psycopg2.connect(DSN)
+                try:
+                    with db:
+                        yield db
+                        raise RuntimeError("forced fixture commit failure")
+                finally:db.close()
+
+            base,stamp,accept=batch("baseline",first,0)
+            with serve(pki,base) as server:
+                client=wire.FixtureClient(server.server_port,client_context(pki))
+                # A failed DB commit leaves neither feed/seen rows nor ACK.
+                with m.context() as failed:
+                    failed.setattr(obs,"get_conn",rollback_pool)
+                    with pytest.raises(wire.PullError,match="ingest_unconfirmed"):
+                        wire.pull_once(client,pins,accept)
+                assert state_counts()=={} and not base.acknowledged()
+                # Consent/config can drift during ingest. Even a prepared
+                # baseline then rolls back before the receiver returns ACK.
+                drift=Mock(side_effect=[True,False])
+                with pytest.raises(wire.PullError,match="ingest_unconfirmed"):
+                    wire.pull_once(client,pins,lambda data,p:obs.ingest_pull_baseline(header,data,p,drift,stamp))
+                assert state_counts()=={} and not base.acknowledged()
+                with pool() as db,db.cursor() as cur:
+                    cur.execute("SELECT COUNT(*) FROM wokker_vendor_reviews.order_observation_feed")
+                    assert cur.fetchone()[0]==0
+                # A lost response AFTER the source's durable ACK must not
+                # reopen the baseline after source/client restart.
+                server.drop_after_ack=True
+                with pytest.raises(wire.PullError):
+                    wire.pull_once(client,pins,accept)
+                assert base.acknowledged() and state_counts()=={"baseline":1}
+            with serve(pki,Source(base.path,base.body)) as server:
+                client=wire.FixtureClient(server.server_port,client_context(pki))
+                assert wire.pull_once(client,pins,accept)=={"state":"empty"}
+            # Existing ingress API must still reject equal timestamps.
+            with pytest.raises(obs.Reject):obs.ingest(header,*full(first,0))
+            same,stamp=full(first,0)
+            assert obs.ingest_pull_baseline(header,same,pins,lambda:True,stamp)=={"state":"accepted"}
+            with pool() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+                actual=obs.readiness_locked(cur,own,stamp)
+            assert actual["feed_present"] and actual["pins_match"] and actual["seen"]==1
+            assert actual["baseline_replay_candidate"] and actual["monotonic_candidate"] and not actual["baseline_candidate"]
+            m.setenv("WOKKER_VENDOR_OBSERVATION_HMAC_KEY","73"*32)
+            wrong=readiness()
+            assert wrong["context_ready"] and wrong["pins_match"] is False and not wrong["monotonic_candidate"]
+            m.setenv("WOKKER_VENDOR_OBSERVATION_HMAC_KEY","72"*32)
+            with conn,conn.cursor() as cur:
+                cur.execute("UPDATE wokker_vendor_reviews.order_observation_feed SET owner_id=12 WHERE singleton")
+            mismatch=readiness()
+            assert mismatch["feed_present"] and mismatch["pins_match"] is False and mismatch["seen"] is None
+            with conn,conn.cursor() as cur:
+                cur.execute("UPDATE wokker_vendor_reviews.order_observation_feed SET owner_id=11 WHERE singleton")
+                cur.execute("SELECT receipt,state FROM wokker_vendor_reviews.seen WHERE source='vendor' AND source_hash=%s",("f"*64,))
+                assert cur.fetchone()==(101,'sent')
+                # Remove only this disposable test fixture row before the
+                # existing legacy-receiver tests that assert exact counts.
+                cur.execute("DELETE FROM wokker_vendor_reviews.seen WHERE source='vendor' AND source_hash=%s",("f"*64,))
+            m.setenv("WOKKER_VENDOR_OBSERVATION_SEND","1")
+            with pytest.raises(obs.Reject):obs.ingest_pull_baseline(header,same,pins,lambda:True,stamp)
+            m.setenv("WOKKER_VENDOR_OBSERVATION_SEND","0")
+
+            # An unseen yesterday-group row is history, not a notification.
+            second=second+[dict(raw_observation(6,"point2",1),day="Вчера")]
+            fresh,stamp,accept=batch("new",second,30)
+            newer,stamp=full(second,30)
+            # The shipped startup worker may only establish the first
+            # baseline (or ACK its exact replay). It cannot arm a queue.
+            with pytest.raises(obs.Reject):obs.ingest_pull_baseline(header,newer,pins,lambda:True,stamp)
+            assert state_counts()=={"baseline":1}
+            with serve(pki,fresh) as server:
+                server.drop_before_ack=True
+                client=wire.FixtureClient(server.server_port,client_context(pki))
+                with pytest.raises(wire.PullError):
+                    wire.pull_once(client,pins,accept)
+                assert not fresh.acknowledged()
+                # DB committed even though transport failed before ACK. Only
+                # permitted current-day new-order observation is pending.
+                assert state_counts()=={"baseline":3,"pending":1}
+            with pool() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+                waiting=obs.readiness_locked(cur,own,stamp)
+            assert waiting["pending"]==1 and not waiting["monotonic_candidate"] and not waiting["baseline_candidate"]
+            # Both source and client objects restart; exact visible normalized
+            # snapshot replays as accepted without another queue insert.
+            restarted=Source(fresh.path,fresh.body)
+            with serve(pki,restarted) as server:
+                client=wire.FixtureClient(server.server_port,client_context(pki))
+                assert wire.pull_once(client,pins,accept)=={"state":"accepted"}
+                assert restarted.acknowledged() and state_counts()=={"baseline":3,"pending":1}
+            with serve(pki,Source(fresh.path,fresh.body)) as server:
+                client=wire.FixtureClient(server.server_port,client_context(pki))
+                assert wire.pull_once(client,pins,accept)=={"state":"empty"}
+
+            # Exact current replay requires same pins, complete scope and
+            # normalized rows; old history or owner drift cannot ACK.
+            current,stamp=full(second,30)
+            changed=copy.deepcopy(current);changed["rows"][0]["rating"]=4
+            with pytest.raises(obs.Reject):obs.ingest_pull(header,changed,pins,stamp)
+            incomplete=copy.deepcopy(current);incomplete["complete"]=False
+            with pytest.raises(ValueError):obs.ingest_pull(header,incomplete,pins,stamp)
+            wrong_scope=copy.deepcopy(current);wrong_scope["point_scope"].pop("point0")
+            with pytest.raises(ValueError):obs.ingest_pull(header,wrong_scope,pins,stamp)
+            with pytest.raises(obs.Reject):obs.ingest_pull(header,current,(str(uuid4()),*pins[1:]),stamp)
+            earlier,old_stamp=full(first,0)
+            with pytest.raises(obs.Reject):obs.ingest_pull(header,earlier,pins,old_stamp)
+            m.setenv("WOKKER_VENDOR_REVIEW_OWNER_ID","12")
+            with pytest.raises(obs.Reject):obs.ingest_pull(header,current,pins,stamp)
+            m.setenv("WOKKER_VENDOR_REVIEW_OWNER_ID","11")
+            assert state_counts()=={"baseline":3,"pending":1} and sender.call_count==0
+            m.setenv("WOKKER_VENDOR_OBSERVATION_SEND","1")
             pending=obs.next_pending(header,t+timedelta(seconds=31))
             assert pending["state"]=="ready" and pending["restaurant_key"]=="point0"
             send_body={k:v for k,v in pending.items() if k!="state"}|{"comment":"Том ям холодный <проверить>"}

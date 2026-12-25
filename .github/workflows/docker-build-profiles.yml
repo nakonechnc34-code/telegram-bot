@@ -7,6 +7,7 @@ on:
       - 'amvera.yaml'
       - 'utils/vendor_local_preflight.py'
       - 'utils/vendor_reverse_tls_probe.py'
+      - 'utils/vendor_reverse_snapshot_worker.py'
       - 'scripts/vendor_reverse_tls_listener.py'
       - 'tests/test_vendor_reverse_tls_probe.py'
       - 'tests/test_vendor_local_preflight.py'
@@ -173,8 +174,8 @@ jobs:
           docker exec profile-lean sh -c 'test ! -e /data/wokker-vendor-preflight/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.started'
           docker exec profile-lean curl -fsS http://localhost:8080/api/health | python -c 'import json,sys; assert json.load(sys.stdin)["database"]=="ok"'
           for profile in lean full; do
-            docker exec "profile-$profile" sh -c 'test ! -e /data/wokker-vendor-reverse-tls-probe'
-            if docker logs "profile-$profile" 2>&1 | grep -q 'Vendor reverse TLS probe:'; then
+            docker exec "profile-$profile" sh -c 'test ! -e /data/wokker-vendor-reverse-tls-probe && test ! -e /data/wokker-vendor-reverse-snapshot'
+            if docker logs "profile-$profile" 2>&1 | grep -Eq 'Vendor reverse TLS probe:|Vendor reverse snapshot:'; then
               echo "unexpected default reverse probe" >&2; exit 1
             fi
           done
@@ -197,6 +198,37 @@ jobs:
               with patch.object(p,"config",return_value=(ident,"8.8.8.8","fixture")), patch.object(p.asyncio,"sleep",new_callable=AsyncMock), patch.object(p,"client_context",return_value=object()) as secret, patch.object(p,"_exchange",new_callable=AsyncMock,return_value=True) as exchange:
                   await p.run()
                   assert secret.call_count==first and exchange.await_count==first
+                  marker=p.MARKERS/(ident+".started")
+                  assert p.MARKERS.stat().st_mode & 0o777 == 0o700
+                  assert marker.stat().st_mode & 0o777 == 0o600
+          asyncio.run(main())
+          print("synthetic execution count:",first)
+          PY
+          done
+      - name: Supervised reverse snapshot marker and default OFF (actual lean container)
+        shell: bash
+        run: |
+          set -euo pipefail
+          volume=$(docker volume create)
+          trap 'docker volume rm "$volume" >/dev/null' EXIT
+          for first in 1 0; do
+            docker run --rm --network none -v "$volume:/data" -e FIRST="$first" \
+              -e DATABASE_URL=postgresql://ci:ci-only@127.0.0.1:9/fixture_only -e ADMIN_PASSWORD=ci-only-placeholder \
+              --entrypoint python -i wokker-profile-lean:ci - <<'PY'
+          import asyncio,os
+          from unittest.mock import patch, AsyncMock
+          from utils import vendor_reverse_snapshot_worker as p
+          from datetime import datetime,timezone,timedelta
+          ident="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+          first=int(os.environ["FIRST"])
+          cfg=p.Config(ident,"8.8.8.8",datetime.now(timezone.utc)+timedelta(minutes=5),("fixture",)*3,b"fixture")
+          async def main():
+              assert p.config({}) is None
+              assert p.MARKERS.exists() == (not first)
+              env={p.PREFIX+k:"synthetic" for k in ("SERVER_CA_PEM","CLIENT_CERT_PEM","CLIENT_KEY_PEM","TOKEN")}
+              with patch.dict(os.environ,env), patch.object(p,"config",return_value=cfg), patch.object(p.asyncio,"sleep",new_callable=AsyncMock), patch.object(p.tls,"client_context",return_value=object()) as secret, patch.object(p,"_pull",new_callable=AsyncMock,return_value="baseline_acknowledged") as transfer:
+                  await p.run()
+                  assert secret.call_count==first and transfer.await_count==first
                   marker=p.MARKERS/(ident+".started")
                   assert p.MARKERS.stat().st_mode & 0o777 == 0o700
                   assert marker.stat().st_mode & 0o777 == 0o600

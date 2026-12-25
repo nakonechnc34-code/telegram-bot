@@ -207,10 +207,11 @@
     if(busy||!selectedSchedule())return;
     resetCorrection();busy=true;buttons();
     try{
-      const data=await post("correction_preview",scheduleRef());
-      $("correction-status").textContent="Ресторанов: "+data.restaurants+" · Доставка: "+data.vendor+" · Карты: "+data.maps+" · Подтверждённые пятёрки для роста: "+data.five_star_counts+". "+(data.available?"Можно отправить уточнение.":"Эта версия уже обработана.");
-      if(data.available===true)correction={...scheduleRef(),version:data.version};
-    }catch(e){$("correction-status").textContent="Уточнение недоступно ("+e.message+"). Проверьте текущий день, расписание и снимки.";}
+      const target={...scheduleRef(),report_date:selectedSchedule().last_dispatch.ratings.date};
+      const data=await post("correction_preview",target);
+      $("correction-status").textContent="К отчёту "+data.report_date+" · данные на "+data.observed_date+". Ресторанов: "+data.restaurants+" · Доставка: "+data.vendor+" · Карты: "+data.maps+" · Подтверждённые пятёрки для роста: "+data.five_star_counts+". "+(data.available?"Можно отправить уточнение.":"Эта версия уже обработана.");
+      if(data.available===true)correction={...target,version:data.version};
+    }catch(e){$("correction-status").textContent="Уточнение недоступно ("+e.message+"). Проверьте дату отправленной карточки, расписание и свежие снимки.";}
     finally{busy=false;buttons();}
   };
   $("send-correction").onclick=async()=>{

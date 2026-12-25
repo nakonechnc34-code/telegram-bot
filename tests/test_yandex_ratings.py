@@ -286,7 +286,7 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
             assert correction.action(KEY,OWNER,"correct_ratings",payload)=={"state":"sent"}
             correction_sender.assert_called_once()
             assert correction_sender.call_args.args[1:3]==(-1001234567890,8)
-            assert correction_sender.call_args.args[3].startswith(b"\\x89PNG")
+            assert correction_sender.call_args.args[3].startswith(b"\x89PNG")
             with pytest.raises(r.Conflict):correction.action(KEY,OWNER,"correct_ratings",payload)
             assert correction.action(KEY,OWNER,"correction_preview",ref(first))["state"]=="sent"
             # Same visible content with a newer observation timestamp does not re-arm.

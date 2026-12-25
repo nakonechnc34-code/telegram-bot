@@ -411,11 +411,15 @@ def action(key, uid, op, body):
         if op=="read" and body=={"rollover_preview":True} and body["rollover_preview"] is True:
             from utils.vendor_reverse_snapshot_review import action as review_action
             return {"rollover_preview":review_action(key,uid,"preview")}
-        if op in ("snapshot","dispatch") and set(body)=={"rollover_decision","confirm"}:
-            expected="transfer_silent_baseline" if op=="snapshot" else "recover_one_pending"
-            if body["confirm"]!=expected:raise ValueError
+        if op=="snapshot" and set(body)=={"rollover_decision","confirm"}:
+            if body["confirm"]!="transfer_silent_baseline":raise ValueError
             from utils.vendor_reverse_snapshot_review import action as review_action
-            return review_action(key,uid,"commit" if op=="snapshot" else "recover",body["rollover_decision"])
+            return review_action(key,uid,"commit",body["rollover_decision"])
+        if op=="dispatch" and "rollover_decision" in body:
+            if (set(body)!={"rollover_decision","confirm","comment_proof"}
+                or body["confirm"]!="recover_one_pending_visible_comment"):raise Conflict
+            from utils.vendor_reverse_snapshot_review import action as review_action
+            return review_action(key,uid,"recover",body["rollover_decision"],body["comment_proof"])
     # A claim is committed before the provider call. If interrupted after
     # claim, the row is deliberately not retryable (no idempotency at Telegram).
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:

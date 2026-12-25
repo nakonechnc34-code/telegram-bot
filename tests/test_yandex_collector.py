@@ -226,15 +226,38 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 source=Source(tmp_path/(label+".sqlite"),raw)
                 return source,stamp,lambda data,p:obs.ingest_pull(header,data,p,stamp)
 
+            @contextmanager
+            def rollback_pool():
+                # Real transaction writes are forced to roll back on context
+                # exit, i.e. after ingest prepared an accepted result.
+                db=psycopg2.connect(DSN)
+                try:
+                    with db:
+                        yield db
+                        raise RuntimeError("forced fixture commit failure")
+                finally:db.close()
+
             base,stamp,accept=batch("baseline",first,0)
             with serve(pki,base) as server:
                 client=wire.FixtureClient(server.server_port,client_context(pki))
-                # Failure before commit leaves neither DB rows nor ACK.
-                with pytest.raises(wire.PullError,match="ingest_unconfirmed"):
-                    wire.pull_once(client,pins,Mock(side_effect=RuntimeError("fixture")))
+                # A failed DB commit leaves neither feed/seen rows nor ACK.
+                with m.context() as failed:
+                    failed.setattr(obs,"get_conn",rollback_pool)
+                    with pytest.raises(wire.PullError,match="ingest_unconfirmed"):
+                        wire.pull_once(client,pins,accept)
                 assert state_counts()=={} and not base.acknowledged()
-                assert wire.pull_once(client,pins,accept)=={"state":"accepted"}
+                with pool() as db,db.cursor() as cur:
+                    cur.execute("SELECT COUNT(*) FROM wokker_vendor_reviews.order_observation_feed")
+                    assert cur.fetchone()[0]==0
+                # A lost response AFTER the source's durable ACK must not
+                # reopen the baseline after source/client restart.
+                server.drop_after_ack=True
+                with pytest.raises(wire.PullError):
+                    wire.pull_once(client,pins,accept)
                 assert base.acknowledged() and state_counts()=={"baseline":1}
+            with serve(pki,Source(base.path,base.body)) as server:
+                client=wire.FixtureClient(server.server_port,client_context(pki))
+                assert wire.pull_once(client,pins,accept)=={"state":"empty"}
             # Existing ingress API must still reject equal timestamps.
             with pytest.raises(obs.Reject):obs.ingest(header,*full(first,0))
 

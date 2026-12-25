@@ -91,7 +91,24 @@ def preflight(header):
 
 
 def ingest(header,observation,now=None):
+    return _ingest(header,observation,now)
+
+
+def ingest_pull(header,observation,pins,now=None):
+    """Internal pull adapter. Only an exact current replay earns another ACK.
+
+    No public route, startup worker or source authorization is added here.
+    Caller must independently establish the dedicated authenticated TLS peer.
+    The ordinary push API remains strict on equal timestamps.
+    """
+    if type(pins) is not tuple or len(pins)!=3:
+        raise Reject
+    return _ingest(header,observation,now,pins)
+
+
+def _ingest(header,observation,now,pull_pins=None):
     cfg=config();authenticate(header,cfg)
+    if pull_pins is not None and pull_pins!=cfg[:3]:raise Reject
     now=now or datetime.now(timezone.utc)
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         uid,b,mapping,names,allowed=locked_context(cur,cfg)
@@ -102,6 +119,18 @@ def ingest(header,observation,now=None):
         feed=_feed(cur)
         if feed:
             check_feed(feed,uid,cfg,scope)
+            if pull_pins is not None and at==feed["observed_at"]:
+                # An ACK can be lost after the DB commit. Compare the entire
+                # current normalized visible set under the same feed/ACL locks.
+                # Dispatch only changes state/receipt, not these witness fields.
+                if feed["display_day"].isoformat()!=day:raise Reject
+                cur.execute("""SELECT observation_hash,restaurant_key,display_day,rating
+                  FROM wokker_vendor_reviews.order_observation_seen WHERE visible LIMIT 200""")
+                visible=cur.fetchall()
+                if len(visible)>=200:raise Reject
+                current={x["observation_hash"]:(x["restaurant_key"],x["display_day"].isoformat(),x["rating"]) for x in visible}
+                if current!=rows or config()!=cfg:raise Reject
+                return {"state":"accepted"}
             if at<=feed["observed_at"] or at<feed["observed_at"]+timedelta(seconds=15):raise Reject
         baseline=not feed or feed["display_day"].isoformat()!=day
         if not feed:
@@ -135,7 +164,7 @@ def ingest(header,observation,now=None):
                        WHERE state='pending' AND (NOT visible OR NOT (restaurant_key=ANY(%s::text[])))""",(sorted(allowed),))
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_feed SET display_day=%s,observed_at=%s WHERE singleton""",(day,at))
         if config()!=cfg:raise Reject
-        return {"baseline":baseline,"visible":len(rows),"queued":queued}
+        return {"state":"accepted"} if pull_pins is not None else {"baseline":baseline,"visible":len(rows),"queued":queued}
 
 def _check_fresh(feed,now):
     if not now-timedelta(minutes=10)<=feed["observed_at"]<=now+timedelta(seconds=30):raise Reject

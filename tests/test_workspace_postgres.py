@@ -333,19 +333,23 @@ def test_mobile_workplaces_remain_in_one_territory_without_new_access(workspace_
         cur.execute("""ALTER TABLE restaurants ADD COLUMN force_status text DEFAULT 'open';
             INSERT INTO restaurants(key,name,territory_manager_id,force_status) VALUES
                 ('same','Другая точка',42,'open'),('temp','Не работает',42,'temporarily_closed'),
-                ('hq','Офис',42,'open'),('unset','Без территории',NULL,'open')""")
+                ('hq','Офис',42,'open'),('unset','Без территории',NULL,'open');
+            INSERT INTO users(user_id,full_name,position,is_admin,permissions) VALUES
+                (42,'TU fixture','Территориальный управляющий',TRUE,'{"admin_access":true,"users_edit":true}'),
+                (43,'Other TU fixture','Территориальный управляющий',TRUE,'{"admin_access":true,"users_edit":true}')""")
         cur.execute((Path(__file__).parents[1]/"database/058_mobile_staff_assignment.sql").read_text())
     actor={"user_id":42,"position":"Территориальный управляющий","is_admin":True,"is_super_admin":False}
     assert users._sync_update_user(4, {"additional_restaurant_keys":["same"]}, actor) is None
     data = read(workspace_db,"SELECT position,restaurant_key,additional_restaurant_keys,permissions,office_employee FROM users WHERE user_id=4")
     assert data == [("Cook","a",["same"],{},False)]
-    for keys in (["b"],["temp"],["hq"],["unset"],["missing"]):
-        assert users._sync_update_user(4, {"additional_restaurant_keys":keys},actor) == "mobile_restaurants_require_same_territory"
+    for keys in (["b"],["hq"],["unset"],["missing"]):
+        assert users._sync_update_user(4, {"additional_restaurant_keys":keys},actor) == "forbidden"
+    assert users._sync_update_user(4, {"additional_restaurant_keys":["temp"]},actor) == "mobile_restaurants_require_same_territory"
     for keys in (["a"],["same","same"],"same",[123],[" same"]):
         assert users._sync_update_user(4, {"additional_restaurant_keys":keys},actor) == "invalid_mobile_restaurants"
-    assert users._sync_update_user(4, {"restaurant_key":"b"},actor)=="mobile_restaurants_require_same_territory"
+    assert users._sync_update_user(4, {"restaurant_key":"b"},actor)=="forbidden"
     assert users._sync_update_user(4, {"additional_restaurant_keys":["same"]},{**actor,"user_id":43}) == "forbidden"
-    assert users._sync_update_user(4, {"additional_restaurant_keys":["b"]},{**actor,"user_id":43})=="mobile_restaurants_require_same_territory"
+    assert users._sync_update_user(4, {"additional_restaurant_keys":["b"]},{**actor,"user_id":43})=="forbidden"
     assert users._sync_update_user(4, {"office_employee":True}) is None
     assert read(workspace_db,"SELECT restaurant_key,additional_restaurant_keys,office_employee FROM users WHERE user_id=4")==[("",[],True)]
     assert len(read(workspace_db,"SELECT * FROM admin_audit WHERE action='user_mobile_restaurants'"))==1
@@ -360,6 +364,8 @@ def test_create_mobile_employee_validates_and_persists_workplaces(workspace_db, 
             INSERT INTO restaurants(key,name,territory_manager_id,force_status) VALUES
                 ('same','Другая точка',42,'open'),('third','Третья точка',42,'open'),
                 ('closed','Закрытая точка',42,'temporarily_closed');
+            INSERT INTO users(user_id,full_name,position,is_admin,permissions) VALUES
+                (42,'TU fixture','Территориальный управляющий',TRUE,'{"admin_access":true,"users_create":true}');
             CREATE SEQUENCE user_id_seq START 10;
             ALTER TABLE users ALTER COLUMN user_id SET DEFAULT nextval('user_id_seq');
             ALTER TABLE users ADD COLUMN password_hash text, ADD COLUMN personnel_number text,
@@ -388,7 +394,7 @@ def test_create_mobile_employee_validates_and_persists_workplaces(workspace_db, 
     response = asyncio.run(users.handle_admin_user_create(req({**payload,"full_name":"Повар Территориальный Тестовый"})))
     assert response.status == 200
     assert json.loads(response.text)["user"]["additional_restaurant_keys"] == ["same","third"]
-    assert read(workspace_db,"SELECT restaurant_key, additional_restaurant_keys, position FROM users WHERE user_id>=10 ORDER BY user_id") == [
+    assert read(workspace_db,"SELECT restaurant_key, additional_restaurant_keys, position FROM users WHERE user_id>=10 AND user_id<42 ORDER BY user_id") == [
         ("a",["same","third"],"Повар"),("a",["same","third"],"Повар")]
     assert len(read(workspace_db,"SELECT * FROM admin_audit WHERE action='user_create'")) == 2
 

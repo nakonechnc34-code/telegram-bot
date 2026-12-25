@@ -236,13 +236,14 @@ def _lock_tu_actor(cur, actor, perm):
     return territory_admin_allowed(current) and _sync_user_has_perm(current, perm)
 
 
-def _lock_tu_restaurants(cur, actor, primary, extra):
+def _lock_tu_restaurants(cur, actor, primary, extra, require_open=False):
     if not primary or not isinstance(extra, list) or any(not isinstance(k, str) for k in extra):
         return False
     requested = sorted(set([primary, *extra]))
     cur.execute("""SELECT key FROM restaurants WHERE key=ANY(%s) AND territory_manager_id=%s
-        AND lower(btrim(key))<>'office' AND lower(btrim(name))<>'офис' ORDER BY key FOR SHARE""",
-        (requested, actor["user_id"]))
+        AND lower(btrim(key))<>'office' AND lower(btrim(name))<>'офис'
+        AND (NOT %s OR COALESCE(force_status,'open') NOT IN ('closed','temporarily_closed','temporary_closed'))
+        ORDER BY key FOR SHARE""", (requested, actor["user_id"], require_open))
     return {row[0] for row in cur.fetchall()} == set(requested)
 
 
@@ -263,7 +264,7 @@ def _sync_create_user(data, existing_logins, admin_id=None, actor=None, temporar
         # same transaction as the INSERT, whose result needs a named cursor.
         with conn.cursor() as validation_cursor:
             if _is_tu(actor) and (not _lock_tu_actor(validation_cursor, actor, "users_create")
-                                  or not _lock_tu_restaurants(validation_cursor, actor, restaurant_key, extra)):
+                                  or not _lock_tu_restaurants(validation_cursor, actor, restaurant_key, extra, require_open=True)):
                 return None, "forbidden"
             error = _mobile_assignment_error(validation_cursor,restaurant_key,extra,data.get("office_employee"),data.get("position"),actor)
             if error:
@@ -526,9 +527,13 @@ def _sync_update_user(uid, updates, actor=None):
                 scoped = cur.fetchone()
                 if (not scoped or scoped[2] or scoped[3] or scoped[5]
                         or is_operations_position(scoped[4]) or _private_guest_position(scoped[4])
-                        or not _lock_tu_restaurants(cur,actor,scoped[0],scoped[1])
-                        or not _lock_tu_restaurants(cur,actor,updates.get("restaurant_key",scoped[0]),
-                                                    updates.get("additional_restaurant_keys",scoped[1]))):
+                        or not _lock_tu_restaurants(cur,actor,scoped[0],scoped[1])):
+                    return "forbidden"
+                try:
+                    next_extra = _additional_restaurants(updates.get("additional_restaurant_keys",scoped[1]))
+                except ValueError as exc:
+                    return str(exc)
+                if not _lock_tu_restaurants(cur,actor,updates.get("restaurant_key",scoped[0]),next_extra):
                     return "forbidden"
             if actor is not None:
                 cur.execute("""SELECT position, COALESCE(is_admin,FALSE), COALESCE(is_super_admin,FALSE)

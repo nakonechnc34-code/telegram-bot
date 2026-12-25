@@ -233,6 +233,10 @@ def test_territory_admin_real_postgres(monkeypatch):
                 assert (await client.post("/api/admin/user/get",headers=portal,json={"user_id":101})).status==403
                 assert (await client.post("/api/admin/user/update",headers=bearer,json={"user_id":104,"updates":{"phone":"no"}})).status==403
                 with connect() as db, db.cursor() as cur:
+                    cur.execute("""UPDATE users SET permissions='{"admin_access":true}' WHERE user_id=10""")
+                assert (await client.post("/api/admin/users",headers=portal,json={})).status==200
+                assert (await client.post("/api/admin/user/create",headers=bearer,json=create)).status==403
+                with connect() as db, db.cursor() as cur:
                     cur.execute("UPDATE users SET permissions='{}' WHERE user_id=10")
                 for headers in (portal,bearer):
                     assert (await client.post("/api/admin/me",headers=headers,json={})).status==403

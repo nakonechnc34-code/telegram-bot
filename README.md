@@ -184,3 +184,8 @@ A one-shot synthetic check for an explicitly authorized outbound Amvera→VPS HT
 ### Vendor: синтетический pull снимка и устойчивый ACK (без запуска)
 
 [Локальный mTLS fixture и границы следующего этапа](docs/vendor-reverse-snapshot-fixture.md) проверяют протокол GET → транзакция существующего order-observation ingest → ACK хеша снимка. Не создаётся вторая бизнес-очередь, внешнего endpoint/worker нет, реальный сбор и Telegram не подключаются. Новый транспорт не запущен.
+
+
+### Vendor: явно разрешённая первая baseline через VPS (OFF)
+
+[Операторский запуск](docs/vendor-reverse-snapshot-supervised.md): один полный supervised снимок, новый mTLS, временный listener и startup worker. Он может установить только пустую тихую baseline либо подтвердить её точный replay; `SEND=0`, без pending/Telegram. Код не активируется по умолчанию; настоящее наблюдение/разрешение источника и выпуск проверяются отдельно.

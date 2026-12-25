@@ -60,7 +60,7 @@ def _total(page):
 def _scope(page,mapping,report=None):
     # The chosen-point chip and visible selector were verified in the live UI.
     if len(mapping)<2: raise RobotError("scope_unverified")
-    chip=page.get_by_text(re.compile(r"^\+[0-9]{1,3}$")) if report is not None else page.get_by_text("+"+str(len(mapping)-1),exact=True)
+    chip=page.get_by_text("+"+str(len(mapping)-1),exact=True)
     _one(chip,"point_chip_unverified").click()
     label=_one(page.get_by_text(re.compile(r"^Выбрано ресторанов\s+\d+\s*/\s*\d+$")),"point_count_unverified")
     counts=re.fullmatch(r"Выбрано ресторанов\s+(\d+)\s*/\s*(\d+)",label.inner_text().strip())

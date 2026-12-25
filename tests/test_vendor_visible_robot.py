@@ -1,7 +1,7 @@
 """Synthetic rendered browser fixtures: no network or production data."""
 import json,re,unittest,os
 from datetime import datetime,timezone,timedelta
-from utils.vendor_visible_robot import LocalRobot,RobotError,visible_read,pack_observation,read_pending_comment
+from utils.vendor_visible_robot import LocalRobot,RobotError,visible_read,pack_observation,read_pending_comment,_scope
 from utils.yandex_ui_poll import vendor_all_order_window
 from utils import yandex_collector_contract as c
 
@@ -74,6 +74,27 @@ class BrowserTests(unittest.TestCase):
         self.assertIsNone(read_pending_comment(self.page,MAPPING,result,b)["comment"])
         changed=self.read(fixture().replace("_body2__ui_174_eard_9i4Y","unknownBody"))
         with self.assertRaises(RobotError):read_pending_comment(self.page,MAPPING,changed,a)
+    def test_supervised_scope_exact_chip_with_unrelated_chip_and_duplicate(self):
+        mapping={f"point_{i}":f"Адрес {i}" for i in range(14)}
+        selector="".join(f'<div class="_item__ui_fixture">Воккер {address}<input type="checkbox" checked></div>'
+                         for address in mapping.values())
+        selector+='<div class="_item__ui_fixture">Воккер Закрытый адрес<input type="checkbox"></div>'
+        exact='<button onclick="document.querySelector(\'#scope\').hidden=false">+13</button>'
+        other='<button onclick="document.querySelector(\'#wrong\').hidden=false">+3</button><div id="wrong" hidden>Wrong</div>'
+        modal='<div id="scope" hidden>'+selector+'<div>Выбрано ресторанов 14 / 15</div><button onclick="document.querySelector(\'#scope\').hidden=true">Применить</button></div>'
+        self.page.set_content(exact+other+modal)
+        reports=[]
+        _scope(self.page,mapping,reports.append)
+        self.assertEqual(len(reports),1)
+        self.assertTrue(reports[0]["verified"])
+        self.assertEqual(reports[0]["selected"],14)
+        self.assertFalse(self.page.locator("#wrong").is_visible())
+        self.page.set_content(exact+exact+other+modal)
+        reports.clear()
+        with self.assertRaisesRegex(RobotError,"point_chip_unverified"):_scope(self.page,mapping,reports.append)
+        self.assertEqual(reports,[])
+        self.assertFalse(self.page.locator("#scope").is_visible())
+
     def test_partial_and_changed_scope(self):
         for html in (fixture(incomplete=True),fixture(wrong_point=True),fixture().replace("_defaultStar_YAlYa","unknownStar")):
             with self.assertRaises(RobotError):self.read(html)

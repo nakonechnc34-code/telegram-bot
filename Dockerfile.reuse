@@ -1,0 +1,11 @@
+# Experimental overlay; no default registry, no implicit/tag-only fallback.
+ARG WOKKER_BASE_IMAGE
+FROM ${WOKKER_BASE_IMAGE}
+ARG WOKKER_BASE_IMAGE
+WORKDIR /app
+COPY . .
+COPY web_core_fixture/probe.mjs web_core_fixture/flow.mjs web_core_fixture/flow.py /opt/wokker-web-core/
+RUN python scripts/wokker_base_inputs.py verify "$WOKKER_BASE_IMAGE" \
+    && echo '700723581420dd1ac98fd7e9ac529f0ef210eadcaf87fc868a3ad7d114c2f3b7  /app/certs/supabase-prod-ca-2021.crt' | sha256sum --check --strict - \
+    && chmod 0444 /app/certs/supabase-prod-ca-2021.crt \
+    && mkdir -p /app/uploads

@@ -1,0 +1,162 @@
+name: Immutable dependency image isolated experiment
+on:
+  pull_request:
+    paths:
+      - 'Dockerfile.dependencies'
+      - 'Dockerfile.reuse'
+      - 'Dockerfile.lean'
+      - 'scripts/wokker_base_inputs.py'
+      - 'tests/test_wokker_base_inputs.py'
+      - 'requirements.txt'
+      - 'web_core_fixture/**'
+      - '.github/workflows/dependency-image-experiment.yml'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate recipe and build input fingerprint
+        run: |
+          python -m unittest discover -s tests -p test_wokker_base_inputs.py -v
+      - name: Cold regular lean build
+        shell: bash
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          docker build --pull --no-cache -f Dockerfile.lean -t wokker-ordinary:ci .
+          echo "ordinary_cold_seconds=$(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker image inspect wokker-ordinary:ci --format='ordinary_bytes={{.Size}}' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Create dependency-only base from a minimal allowlisted context
+        shell: bash
+        run: |
+          set -euo pipefail
+          input_sha=$(python scripts/wokker_base_inputs.py fingerprint)
+          docker pull python:3.11-slim
+          python_pin=$(docker image inspect python:3.11-slim --format='{{index .RepoDigests 0}}')
+          python scripts/wokker_base_inputs.py check-digest "$python_pin"
+          echo "python_base=$python_pin"
+          ctx=$(mktemp -d)
+          trap 'rm -rf "$ctx"' EXIT
+          mkdir "$ctx/web_core_fixture"
+          cp Dockerfile.dependencies requirements.txt "$ctx/"
+          cp web_core_fixture/package.json web_core_fixture/package-lock.json "$ctx/web_core_fixture/"
+          start=$(date +%s)
+          docker build --pull --no-cache -f "$ctx/Dockerfile.dependencies"             --build-arg "WOKKER_PYTHON_BASE=$python_pin" --build-arg "WOKKER_INPUT_SHA=$input_sha"             -t wokker-deps:ci "$ctx"
+          echo "base_cold_seconds=$(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker image inspect wokker-deps:ci --format='base_bytes={{.Size}}' | tee -a "$GITHUB_STEP_SUMMARY"
+          docker run --rm --network none --read-only --entrypoint sh wokker-deps:ci -c             'test ! -e /app/app.py && test ! -e /app/config.py && test ! -e /app/.env &&
+             test ! -d /app/frontend && test ! -d /app/routes && test ! -d /app/database &&
+             test ! -e /opt/wokker-web-core/probe.mjs && test ! -e /opt/wokker-web-core/flow.py &&
+             test -d /opt/wokker-web-core/node_modules && test "$(id -u collector)" = 10001'
+      - name: Pin dependency base through an ephemeral loopback-only registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull registry:2
+          registry_pin=$(docker image inspect registry:2 --format='{{index .RepoDigests 0}}')
+          docker run -d --name wokker-ci-registry -p 127.0.0.1:5000:5000 "$registry_pin"
+          for i in {1..30}; do
+            if curl -fsS http://127.0.0.1:5000/v2/ >/dev/null; then break; fi
+            sleep 1
+          done
+          # Push ONLY the already checked dependency image, never the app image.
+          docker tag wokker-deps:ci localhost:5000/wokker-ci-deps:experiment
+          docker push localhost:5000/wokker-ci-deps:experiment
+          image=$(docker image inspect localhost:5000/wokker-ci-deps:experiment --format='{{index .RepoDigests 0}}')
+          python scripts/wokker_base_inputs.py check-digest "$image"
+          echo "WOKKER_CI_BASE=$image" >> "$GITHUB_ENV"
+          echo "base_manifest_pin=$image" | tee -a "$GITHUB_STEP_SUMMARY"
+          start=$(date +%s)
+          docker pull "$image"
+          echo "loopback_pull_seconds=$(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Overlay base digest with no RUN network, cold and code-only change
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$WOKKER_CI_BASE"
+          python scripts/wokker_base_inputs.py check-digest "$image"
+          start=$(date +%s)
+          docker build --network none --no-cache -f Dockerfile.reuse             --build-arg "WOKKER_BASE_IMAGE=$image" -t wokker-reuse:ci .
+          echo "overlay_cold_seconds=$(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker image inspect wokker-reuse:ci --format='overlay_bytes={{.Size}}' | tee -a "$GITHUB_STEP_SUMMARY"
+          cp app.py /tmp/wokker-app-ci-original
+          trap 'cp /tmp/wokker-app-ci-original app.py' EXIT
+          printf '\n# isolated CI code-only version\n' >> app.py
+          start=$(date +%s)
+          docker build --network none -f Dockerfile.reuse             --build-arg "WOKKER_BASE_IMAGE=$image" -t wokker-reuse-new:ci .
+          echo "overlay_code_change_seconds=$(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
+          expected=$(sha256sum app.py | cut -d' ' -f1)
+          docker run --rm --network none --entrypoint sha256sum wokker-reuse-new:ci /app/app.py | grep "^$expected "
+      - name: Reject stale input and an unknown immutable digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp requirements.txt /tmp/wokker-req-ci-original
+          trap 'cp /tmp/wokker-req-ci-original requirements.txt' EXIT
+          printf '\n# changed dependency input\n' >> requirements.txt
+          if docker build --network none --no-cache -f Dockerfile.reuse --build-arg "WOKKER_BASE_IMAGE=$WOKKER_CI_BASE" . >/tmp/stale-base.log 2>&1; then
+            echo "stale dependency image accepted" >&2; exit 1
+          fi
+          grep 'dependency inputs changed; rebuild the dependency image' /tmp/stale-base.log
+          cp /tmp/wokker-req-ci-original requirements.txt
+          bad="localhost:5000/wokker-ci-deps@sha256:$(printf '%064d' 0)"
+          if docker build --network none --no-cache -f Dockerfile.reuse --build-arg "WOKKER_BASE_IMAGE=$bad" . >/tmp/bad-base.log 2>&1; then
+            echo "unknown manifest digest accepted" >&2; exit 1
+          fi
+      - name: Runtime parity, offline fixtures and kernel capability
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --entrypoint sh wokker-reuse:ci -c             'python -m pip check && test "$(stat -c %a /app/certs/supabase-prod-ca-2021.crt)" = 444 &&
+             test -d /app/uploads && test "$(id -u collector)" = 10001 &&
+             command -v curl && dpkg-query -W fonts-noto-core &&
+             python -c "from utils.web_core_probe import node_path; assert node_path().is_file()" &&
+             python -c "from utils.vendor_local_preflight import browser_profile_present; assert not browser_profile_present()"'
+          for image in wokker-ordinary:ci wokker-reuse:ci; do
+            docker run --rm --network none --entrypoint sh "$image" -c               'find /app /opt/wokker-web-core -type f -print0 | sort -z | xargs -0 sha256sum' > "/tmp/${image%:ci}.sha"
+          done
+          cmp /tmp/wokker-ordinary.sha /tmp/wokker-reuse.sha
+          # New image: exactly the same application, with the harmless code-only change.
+          docker run --rm --network none --read-only --memory=256m --cpus=1 --pids-limit=64             --user 10001:10001 --cap-drop=ALL --security-opt=no-new-privileges --entrypoint python wokker-reuse-new:ci -c             'from utils.web_core_probe import node_path; import subprocess; subprocess.run([str(node_path()), "--max-old-space-size=64", "/opt/wokker-web-core/probe.mjs"], check=True, timeout=8, env={"LANG":"C.UTF-8"})'
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777             --memory=256m --cpus=1 --pids-limit=64 --user 10001:10001 --cap-drop=ALL             --security-opt=no-new-privileges --entrypoint python wokker-reuse-new:ci -c             'from utils.web_core_probe import node_path; import subprocess,sys; subprocess.run([sys.executable, "-I", "-B", "/opt/wokker-web-core/flow.py", str(node_path())], check=True, timeout=20, env={"LANG":"C.UTF-8","PATH":"/usr/bin:/bin"})'
+          set +e
+          timeout 15 docker run --rm --network none --read-only --user 10001:10001 --cap-drop=ALL --security-opt=no-new-privileges             --entrypoint python wokker-reuse-new:ci -I -B /app/scripts/vendor_kernel_probe.py
+          rc=$?
+          set -e
+          echo "kernel_exit=$rc"
+          case "$rc" in 0|12|13|14|15) ;; *) exit "$rc";; esac
+      - name: New code overlay startup with isolated PostgreSQL and disabled external services
+        shell: bash
+        run: |
+          set -euo pipefail
+          cleanup() {
+            docker rm -f reuse-app reuse-db >/dev/null 2>&1 || true
+            docker network rm reuse-ci >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker pull postgres:16
+          docker network create --internal reuse-ci
+          docker run -d --name reuse-db --network reuse-ci -e POSTGRES_PASSWORD=ci-only -e POSTGRES_USER=ci -e POSTGRES_DB=reuse_ci postgres:16
+          for i in {1..60}; do
+            if docker exec reuse-db pg_isready -h 127.0.0.1 -U ci -d reuse_ci >/dev/null; then break; fi
+            sleep 1
+          done
+          docker run -d --name reuse-app --network reuse-ci --tmpfs /data             -e DATABASE_URL=postgresql://ci:ci-only@reuse-db:5432/reuse_ci             -e ADMIN_LOGIN=cip01 -e ADMIN_PASSWORD=ci-only-placeholder             -e WOKKER_VENDOR_LOCAL_PREFLIGHT_ENABLED=1 -e WOKKER_VENDOR_LOCAL_PREFLIGHT_RUN_ID=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee             wokker-reuse-new:ci
+          for i in {1..120}; do
+            if docker exec reuse-app curl -fsS http://localhost:8080/api/health > /tmp/reuse-health.json; then break; fi
+            sleep 1
+          done
+          python -c 'import json; d=json.load(open("/tmp/reuse-health.json")); assert d["status"]=="healthy" and d["database"]=="ok"'
+          docker exec reuse-app sh -c 'code=$(curl -s -X POST -o /dev/null -w "%{http_code}" http://localhost:8080/api/admin/me); case "$code" in 401|403) exit 0;; *) exit 1;; esac'
+          for i in {1..30}; do
+            if docker logs reuse-app 2>&1 | grep -q 'browser_profile_required; run not reserved'; then break; fi
+            sleep 1
+          done
+          docker logs reuse-app 2>&1 | grep 'browser_profile_required; run not reserved'
+          docker exec reuse-app sh -c 'test ! -e /data/wokker-vendor-preflight/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.started'
+      - name: Remove ephemeral registry
+        if: always()
+        run: docker rm -f wokker-ci-registry || true

@@ -69,3 +69,20 @@ https://docs.amvera.ru/applications/run.html
 ## Однократный startup probe (только после отдельного согласования выпуска)
 
 Если exec внутри Amvera недоступен, допускается включение диагностического worker в текущем приложении вместо покупки второго проекта. По умолчанию OFF. Конфигурация: `WOKKER_VENDOR_REVERSE_TLS_PROBE_ENABLED=1`, `WOKKER_VENDOR_REVERSE_TLS_PROBE_RUN_ID=<новый UUID>`, `WOKKER_VENDOR_REVERSE_TLS_PROBE_IP=<публичный IPv4 VPS>`, `WOKKER_VENDOR_REVERSE_TLS_PROBE_UNTIL=<RFC3339 UTC не более 15 мин в будущем>`. Отдельные TLS credentials: `WOKKER_VENDOR_REVERSE_TLS_PROBE_SERVER_CA_PEM`, `WOKKER_VENDOR_REVERSE_TLS_PROBE_CLIENT_CERT_PEM`, `WOKKER_VENDOR_REVERSE_TLS_PROBE_CLIENT_KEY_PEM`. Ключ генерируется и передаётся только в закрытом авторизованном канале Amvera, публичные CA/сертификаты можно передать администратору VPS. Входящий TLS guard WOKKER и сервисные секреты не изменяются. Worker ждёт 10 сек, резервирует уникальный persistent marker (переотправка после рестарта исключена), делает одну HTTPS попытку с общим таймаутом 12 сек и выводит только fixed outcome. Никаких произвольных URL/заголовков/HTTP API. После теста выключить и удалить dedicated env credentials; не удалять marker ради повторной попытки. Создать новый UUID только после проверки причины и очередного явного разрешения.
+
+## Ключевой обмен без передачи приватных ключей на iPhone
+
+1. На VPS root создаёт отдельный каталог `/root/wokker-reverse-probe-pki` (0700).
+   Локально создаёт только одноразовый серверный ключ и CSR с известным
+   публичным IPv4. Серверный ключ остаётся на VPS. Передать оператору только CSR
+   (публичный файл). Не использовать ключи браузера/WOKKER.
+2. Оператор в отдельной защищённой среде создаёт две одноразовые CA, выпускает
+   serverAuth сертификат с IP SAN на проверенный VPS и clientAuth для
+   единственного клиента; ключ клиента напрямую в выделенный Amvera secret.
+   Передать на VPS только server.crt, client-ca.crt и DER SHA-256 fingerprint
+   client leaf (все публичные). Server-ca.crt и client.crt идут в выделенные
+   поля Amvera; CA private keys не передаются. Проверить сроки и identity.
+3. Только по отдельному согласованию открыть TCP 8443 (без автоматических
+   изменений firewall), запустить transient service, выполнить один approved
+   startup probe, затем остановить service/закрыть порт и удалить одноразовые
+   credentials. В случае ошибки не повторять тот же UUID и не отключать TLS.

@@ -80,6 +80,30 @@ class TLSTest(unittest.IsolatedAsyncioTestCase):
     async def test_verified_response(self):
         self.assertTrue(await self.exchange(self.ctx()))
 
+    async def test_fixture_body_exact(self):
+        with patch.object(listener,"BODY",b'{"state":"wrong","fixture":"wokker-reverse-tls-v1"}'):
+            self.assertFalse(await self.exchange(self.ctx()))
+
+    async def test_redirect_not_followed(self):
+        def redirect(handler):
+            handler.send_response(302)
+            handler.send_header("Location","https://127.0.0.1:8443/other")
+            handler.end_headers()
+        with patch.object(listener.Handler,"do_GET",redirect):
+            self.assertFalse(await self.exchange(self.ctx()))
+
+    async def test_temporary_private_files_cleanup(self):
+        paths=[]
+        original=tempfile.TemporaryDirectory
+        def remember(*a,**kw):
+            instance=original(*a,**kw)
+            paths.append(Path(instance.name))
+            return instance
+        with patch.object(probe.tempfile,"TemporaryDirectory",side_effect=remember):
+            self.ctx()
+        self.assertEqual(len(paths),1)
+        self.assertFalse(paths[0].exists())
+
     async def test_untrusted_ca(self):
         with self.assertRaises((OSError,asyncio.IncompleteReadError)):
             await self.exchange(self.ctx(ca="bad-ca"))

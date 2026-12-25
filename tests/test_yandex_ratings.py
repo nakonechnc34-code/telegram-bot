@@ -387,3 +387,81 @@ def test_http_owner_only_and_preview(monkeypatch):
             response=await client.post(r.PREFIX+"/preview",headers=headers,json={})
             assert response.status==200 and response.content_type=="image/png"
     asyncio.run(scenario())
+
+
+def test_prior_correction_slot_requires_explicit_recent_date():
+    from utils import yandex_rating_correction as c
+    now=datetime(2026,12,26,9,0,tzinfo=r.MOSCOW)
+    binding={"enabled_at":now-timedelta(days=5),"test_state":"sent",
+             "weekdays":[0,2,4],"daily_time":"15:30"}
+    yesterday=now.date()-timedelta(days=1)
+    assert c.correction_slot(binding,now) is None
+    assert c.correction_slot(binding,now,yesterday)==datetime(2026,12,25,15,30,tzinfo=r.MOSCOW)
+    assert c.correction_slot(binding,now,yesterday-timedelta(days=1)) is None
+    assert c.correction_slot(binding,now,yesterday+timedelta(days=2)) is None
+    assert c.correction_slot(binding,now.replace(hour=15,minute=30),yesterday) is None
+    assert c.correction_slot({**binding,"enabled_at":now},now,yesterday) is None
+    assert c.correction_slot({**binding,"weekdays":[0,2]},now,yesterday) is None
+
+
+def test_prior_correction_context_requires_full_current_sources_and_exact_original(monkeypatch):
+    from utils import yandex_rating_correction as c
+    now=datetime(2026,12,26,9,0,tzinfo=r.MOSCOW)
+    yesterday=now.date()-timedelta(days=1)
+    sid="00000000-0000-0000-0000-000000000001"
+    rev="00000000-0000-0000-0000-000000000002"
+    binding={"schedule_id":sid,"revision":rev,"territory_id":1,
+             "enabled_at":now-timedelta(days=5),"test_state":"sent",
+             "weekdays":[0,2,4],"daily_time":"15:30","chat_id":-1001234567890,"topic_id":8}
+    current=[{"name":"Альфа","vendor":47,"maps":48,"number_of_five_star_reviews":3,"next_user_rating":48}]
+    statuses={"vendor":{"fresh":True},"maps":{"fresh":True}}
+    cur=Mock()
+    cur.fetchone.return_value={"receipt":123}
+    monkeypatch.setattr(c,"enabled",lambda:True)
+    actor=Mock()
+    owner=Mock()
+    target=Mock()
+    schedule=Mock(return_value=binding)
+    monkeypatch.setattr(r,"actor",actor)
+    monkeypatch.setattr(r,"owner_current",owner)
+    monkeypatch.setattr(r,"schedule",schedule)
+    monkeypatch.setattr(r,"target_ok",target)
+    monkeypatch.setattr(r,"setting",lambda *a:{"mapping":{"a":M["a"]},"revision":rev})
+    monkeypatch.setattr(r,"scope_points",lambda *a:[ACTIVE[0]])
+    monkeypatch.setattr(r,"report",lambda *a:(current,statuses))
+    b,at,rows,version,day=c.context(cur,KEY,OWNER,sid,rev,now,yesterday)
+    assert b is binding and rows is current and at.date()==yesterday and day==now.date()
+    actor.assert_called_once_with(cur,KEY,OWNER)
+    owner.assert_called_once_with(cur,OWNER)
+    schedule.assert_called_once_with(cur,OWNER,sid,rev,True)
+    target.assert_called_once_with(cur,binding["chat_id"],binding["topic_id"])
+    sql,parameters=cur.execute.call_args.args
+    assert "state='sent'" in sql and "kind='ratings'" in sql
+    assert parameters==(sid,yesterday,at,rev,binding["chat_id"],binding["topic_id"])
+    assert c.preview_token(version,at,day)!=c.preview_token(version,at,yesterday)
+    assert c.preview_token(version,at,day)!=c.preview_token(version,at+timedelta(days=1),day)
+    for source in r.SOURCES:
+        statuses[source]["fresh"]=False
+        with pytest.raises(r.Conflict):c.context(cur,KEY,OWNER,sid,rev,now,yesterday)
+        statuses[source]["fresh"]=True
+    for field in ("vendor","maps","number_of_five_star_reviews","next_user_rating"):
+        original=current[0][field]
+        current[0][field]=None
+        with pytest.raises(r.Conflict):c.context(cur,KEY,OWNER,sid,rev,now,yesterday)
+        current[0][field]=original
+    cur.fetchone.return_value=None
+    with pytest.raises(r.Conflict):c.context(cur,KEY,OWNER,sid,rev,now,yesterday)
+
+
+def test_prior_correction_card_labels_current_date_and_original_report(monkeypatch):
+    from PIL import ImageDraw
+    original=ImageDraw.ImageDraw.text
+    labels=[]
+    def record(self,xy,text,*args,**kwargs):
+        labels.append(text)
+        return original(self,xy,text,*args,**kwargs)
+    monkeypatch.setattr(ImageDraw.ImageDraw,"text",record)
+    now=datetime(2026,12,26,9,0,tzinfo=r.MOSCOW)
+    rows=[{"name":"Альфа","vendor":47,"maps":48,"number_of_five_star_reviews":3,"next_user_rating":48}]
+    assert g.card(now-timedelta(days=1),rows,correction=True,observed_day=now.date()).startswith(b"\x89PNG")
+    assert "На 26 декабря 2026 · к отчёту 25 декабря 2026" in labels

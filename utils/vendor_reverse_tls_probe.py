@@ -50,7 +50,9 @@ def client_context(env):
     if any(type(x) is not str or not 1 <= len(x) <= 16384 for x in fields):
         raise ValueError("invalid_fixture")
     ca, cert, key = fields
-    ctx = ssl.create_default_context(cadata=ca)
+    # A dedicated trust store only; avoid inherited SSLKEYLOGFILE/default CAs.
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.load_verify_locations(cadata=ca)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     with tempfile.TemporaryDirectory(prefix="wokker-vendor-reverse-tls-") as directory:
         for name, value in (("cert.pem", cert), ("key.pem", key)):

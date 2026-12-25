@@ -73,7 +73,8 @@
     const confirm=$("rollover-confirm"),preview=$("rollover-preview");
     if(preview&&confirm){
       preview.disabled=busy;confirm.disabled=busy||!rollover;
-      $("rollover-recover").disabled=busy||!confirm.checked||rollover?.recover_ready!==true;
+      const state=$("rollover-comment-state").value,comment=$("rollover-comment").value;
+      $("rollover-recover").disabled=busy||!confirm.checked||rollover?.recover_ready!==true||!rollover?.candidate||!(state==="absent"||(state==="visible"&&comment.trim()&&comment.length<=8000));
       $("rollover-commit").disabled=busy||!confirm.checked||rollover?.rollover_ready!==true;
     }
     $("aggregate-ingest").disabled=busy||current?.aggregate_available!==true;
@@ -117,7 +118,10 @@
   };
   if($("rollover-preview")){
     const result=$("rollover-result"),confirm=$("rollover-confirm");
-    const reset=()=>{rollover=null;confirm.checked=false;buttons();};
+    const state=$("rollover-comment-state"),comment=$("rollover-comment"),detail=$("rollover-candidate");
+    const reset=()=>{rollover=null;confirm.checked=false;state.value="unknown";comment.value="";detail.textContent="";buttons();};
+    state.onchange=()=>{confirm.checked=false;if(state.value!=="visible")comment.value="";buttons();};
+    comment.oninput=()=>{confirm.checked=false;buttons();};
     confirm.onchange=buttons;
     $("rollover-preview").onclick=async()=>{
       if(busy)return;
@@ -127,6 +131,7 @@
         if(!data||typeof data.rollover_ready!=="boolean"||!/^[a-f0-9]{64}$/.test(data.decision_digest))throw Error("unexpected");
         const n=x=>Number.isSafeInteger(x)&&x>=0?String(x):"—";
         rollover=data;
+        if(data.candidate)detail.textContent=(data.candidate_name||data.candidate.restaurant_key)+" · заказ № "+data.candidate.order_number+" · "+data.candidate.rating+"/5 · группа "+data.candidate.display_day;
         result.textContent=[
           "База: "+data.previous_day+" → "+data.snapshot_day,
           "Видимых оценок "+n(data.visible)+" · были учтены "+n(data.already_seen)+" · изменены "+n(data.changed)+" · не видны "+n(data.not_visible_now),
@@ -134,7 +139,7 @@
           "Дата публикации не доказана. Новая тихая база "+n(data.new_silent_baseline)+"; новых сообщений "+n(data.new_to_send)+".",
           "Отправленные сохранены: "+n(data.sent_preserved)+". Неопределённые: "+n(data.uncertain)+".",
           "Ожидающие "+n(data.pending_total)+": точно совпали "+n(data.pending_recoverable)+" · исчезли "+n(data.pending_missing)+" · изменены "+n(data.pending_changed)+" · просрочены "+n(data.pending_expired)+" · вне территории/категории "+n(data.pending_outside_scope)+" · не подтверждён прежний день "+n(data.pending_not_previous_day),
-          "Отправка остановлена: "+(data.send_off?"да":"нет")+". Восстановить одну: "+(data.recover_ready?"можно":"нельзя")+". Принять тихую базу: "+(data.rollover_ready?"можно":"нельзя")+".",
+          "Отправка остановлена: "+(data.send_off?"да":"нет")+". Восстановить одну: "+(data.recover_ready?"после сверки комментария":"нельзя")+". Принять тихую базу: "+(data.rollover_ready?"можно":"нельзя")+".",
           "Для любого действия требуется эта свежая сверка и явное подтверждение."
         ].join("\n");
       }catch{result.textContent="Сверка недоступна. Данные не изменялись. Проверьте временное разрешение и свежесть снимка."}
@@ -143,9 +148,14 @@
     async function reviewed(op,action,allowed){
       if(busy||!confirm.checked||rollover?.[allowed]!==true)return;
       const decision=rollover.decision_digest;
+      const body={rollover_decision:decision,confirm:action};
+      if(op==="dispatch"){
+        if(!rollover.candidate||!(state.value==="absent"||(state.value==="visible"&&comment.value.trim())))return;
+        body.comment_proof={decision_digest:decision,candidate:rollover.candidate,state:state.value,comment:state.value==="visible"?comment.value:null};
+      }
       reset();busy=true;buttons();result.textContent="Выполняется подтверждённое действие…";
       try{
-        const data=await post(op,{rollover_decision:decision,confirm:action});
+        const data=await post(op,body);
         result.textContent=data?.state==="baseline_acknowledged"?
           "Тихая база принята и подтверждена. История не отправлялась.":
           data?.state==="sent"?"Одна прежняя оценка отправлена. Для следующего действия снова выполните сверку.":
@@ -153,7 +163,7 @@
       }catch{result.textContent="Результат не подтверждён. Не повторяйте действие без новой сверки: запись или попытка отправки могла сохраниться."}
       finally{busy=false;buttons()}
     }
-    $("rollover-recover").onclick=()=>reviewed("dispatch","recover_one_pending","recover_ready");
+    $("rollover-recover").onclick=()=>reviewed("dispatch","recover_one_pending_visible_comment","recover_ready");
     $("rollover-commit").onclick=()=>reviewed("snapshot","transfer_silent_baseline","rollover_ready");
   }
   $("dispatch").onclick=()=>run("dispatch",{...revision(),source:$("snapshot-source").value},false);

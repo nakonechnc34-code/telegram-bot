@@ -36,7 +36,7 @@ def require_operator(args):
             or not re.fullmatch(r":[0-9]+(?:\.[0-9]+)?",os.getenv("DISPLAY",""))
             or not args.permit_rendered_read):
         raise RobotError("noninteractive")
-    if input("Вы уполномочены компанией и подтвердили, что такой видимый ручной режим разрешён поставщиком? Введите ДА: ").strip()!="ДА":
+    if input("Вы уполномочены компанией и подтвердили, что такой видимый ручной режим разрешён поставщиком? Введите ДА или YES: ").strip() not in ("ДА","YES"):
         raise RobotError("permission_required")
 
 def load_mapping(path):
@@ -63,7 +63,7 @@ def rolling_url(now):
 def approve_summary(value):
     print(json.dumps(value,ensure_ascii=False,sort_keys=True),flush=True)
     if not value["verified"]:raise RobotError("point_scope_changed")
-    if input("Подтверждаете одну проверку этих дат, ресторанов и обоих сервисов? Введите ДА: ").strip()!="ДА":
+    if input("Подтверждаете одну проверку этих дат, ресторанов и обоих сервисов? Введите ДА или YES: ").strip() not in ("ДА","YES"):
         raise RobotError("operator_stopped")
 
 def browser_read(profile,mapping,rolling=False):
@@ -92,7 +92,7 @@ def browser_read(profile,mapping,rolling=False):
                     supervised_summary(page,mapping,clock,approve_summary)
                 else:
                     print("В открытом обычном Chrome проверьте ресторанный раздел: За день, Все сервисы (Еда и Деливери), все оценки, комментарии, статусы и только действующие точки. Не вводите пароль из терминала.")
-                    if input("Готово к одному видимому чтению? Введите ДА: ").strip()!="ДА":raise RobotError("operator_stopped")
+                    if input("Готово к одному видимому чтению? Введите ДА или YES: ").strip() not in ("ДА","YES"):raise RobotError("operator_stopped")
                 if len(ctx.pages)!=1 or ctx.pages[0]!=page:raise RobotError("browser_unavailable")
                 return visible_read(page,mapping,clock)
             finally:ctx.close()

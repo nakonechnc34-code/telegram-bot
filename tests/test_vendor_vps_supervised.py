@@ -161,6 +161,8 @@ def test_terminal_summary_requires_verified_scope_and_explicit_confirmation(monk
     with pytest.raises(RobotError,match="operator_stopped"):runner.approve_summary({"verified":True})
     monkeypatch.setattr("builtins.input",lambda _: "ДА")
     runner.approve_summary({"verified":True})
+    monkeypatch.setattr("builtins.input",lambda _: "YES")
+    runner.approve_summary({"verified":True})
 
 def test_scope_summary_counts_mismatch_never_applies_or_toggles(monkeypatch):
     from utils import vendor_visible_robot as robot

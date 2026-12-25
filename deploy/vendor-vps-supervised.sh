@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Manual operator invocation only. A transient systemd unit is never enabled.
 set -euo pipefail
-if [[ $EUID -ne 0 || $# -ne 5 || ! -t 0 || ! -t 1 ]]; then
-  echo "Usage (root, interactive only): $0 /absolute/profile /absolute/state /absolute/manifest :DISPLAY /absolute/Xauthority" >&2
+if [[ $EUID -ne 0 || ( $# -ne 5 && $# -ne 6 ) || ! -t 0 || ! -t 1 ]]; then
+  echo "Usage (root, interactive only): $0 /absolute/profile /absolute/state /absolute/manifest :DISPLAY /absolute/Xauthority [--rolling-url]" >&2
   exit 2
 fi
 profile=$1; state=$2; manifest=$3; display=$4; xauthority=$5
+extra=()
+if [[ $# -eq 6 ]]; then
+  [[ "$6" == "--rolling-url" ]] || { echo "STOP: unknown mode" >&2; exit 2; }
+  extra=(--rolling-url)
+fi
 for path in "$profile" "$state" "$manifest" "$xauthority"; do
   [[ "$path" =~ ^/[A-Za-z0-9._/-]+$ && -e "$path" && "$(realpath -- "$path")" == "$path" ]] || {
     echo "STOP: canonical local paths required" >&2; exit 2;
@@ -32,4 +37,4 @@ exec systemd-run --pty --wait --collect --unit=wokker-vendor-supervised \
   --setenv="DISPLAY=$display" --setenv="XAUTHORITY=$xauthority" \
   --setenv="HOME=$home" --setenv="XDG_CACHE_HOME=$profile/cache" --setenv="XDG_CONFIG_HOME=$profile/config" \
   --setenv=PYTHONDONTWRITEBYTECODE=1 \
-  "$app/.venv/bin/python" -m scripts.vendor_vps_supervised --profile-dir "$profile" --state-dir "$state" --manifest "$manifest" --permit-rendered-read
+  "$app/.venv/bin/python" -m scripts.vendor_vps_supervised --profile-dir "$profile" --state-dir "$state" --manifest "$manifest" --permit-rendered-read "${extra[@]}"

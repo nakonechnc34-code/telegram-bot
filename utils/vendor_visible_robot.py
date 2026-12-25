@@ -57,13 +57,15 @@ def _total(page):
     if not match or not 0<=int(match[1])<200:raise RobotError("visible_comment_cap")
     return int(match[1])
 
-def _scope(page,mapping):
+def _scope(page,mapping,report=None):
     # The chosen-point chip and visible selector were verified in the live UI.
     if len(mapping)<2: raise RobotError("scope_unverified")
-    _one(page.get_by_text("+"+str(len(mapping)-1),exact=True),"point_chip_unverified").click()
+    chip=page.get_by_text(re.compile(r"^\+[0-9]{1,3}$")) if report is not None else page.get_by_text("+"+str(len(mapping)-1),exact=True)
+    _one(chip,"point_chip_unverified").click()
     label=_one(page.get_by_text(re.compile(r"^Выбрано ресторанов\s+\d+\s*/\s*\d+$")),"point_count_unverified")
     counts=re.fullmatch(r"Выбрано ресторанов\s+(\d+)\s*/\s*(\d+)",label.inner_text().strip())
-    if not counts or int(counts[1])!=len(mapping): raise RobotError("point_scope_changed")
+    if not counts or not 1<=int(counts[1])<=int(counts[2])<=200:raise RobotError("point_scope_changed")
+    if report is None and int(counts[1])!=len(mapping): raise RobotError("point_scope_changed")
     # Read only visibly rendered list items; input checkbox opacity is zero
     # because the UI uses a styled label, so require a visible parent item.
     rows=page.locator('input[type="checkbox"]').evaluate_all("""els => els.map(e=>{
@@ -79,10 +81,30 @@ def _scope(page,mapping):
         if row["checked"]:chosen.append(t[len("Воккер"):].strip())
     norm=lambda x:re.sub(r"\s+"," ",x).strip()
     expected=[norm(v) for v in mapping.values()]
-    if all_rows!=int(counts[2]) or sorted(chosen)!=sorted(expected) or len(set(chosen))!=len(chosen):
-        raise RobotError("point_scope_changed")
+    valid=(all_rows==int(counts[2]) and len(chosen)==int(counts[1]) and sorted(chosen)==sorted(expected) and len(set(chosen))==len(chosen))
+    if report is not None:
+        report({"verified":valid,"expected":len(expected),"selected":int(counts[1]),"available":int(counts[2]),
+                "missing_expected":len(set(expected)-set(chosen)),"extra_selected":len(set(chosen)-set(expected)),
+                "duplicate_selected":len(chosen)-len(set(chosen)),"rendered_selector_rows":all_rows})
+    if not valid:raise RobotError("point_scope_changed")
     # Apply unchanged view filters; no checkboxes toggled or account edits.
     _one(page.get_by_role("button",name="Применить",exact=True),"point_apply_missing").click()
+
+
+def supervised_summary(page,mapping,clock,approve):
+    """Inspect only visible date/filter/selector counts; no checkbox changes.
+
+    Approval is required before applying the unchanged selector. A mismatch
+    is reported as counts only and always stops, regardless of approval.
+    """
+    now=clock();lo,hi=_origin(page,now)
+    _check_blockers(page);_check_filters(page);total=_total(page)
+    def report(scope):
+        approve({"from":lo.isoformat(),"through":hi.isoformat(),"service":"vendor_all",
+                 "visible_total":total,**scope})
+    _scope(page,mapping,report)
+    _check_blockers(page);_check_filters(page)
+    if _origin(page,clock())!=(lo,hi) or _total(page)!=total:raise RobotError("list_changed_during_read")
 
 CARD_SCAN = """els => els.map(a=>{
     if(!a.getClientRects().length)return null;

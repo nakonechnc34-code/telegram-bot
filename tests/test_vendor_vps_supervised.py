@@ -146,3 +146,40 @@ def test_runner_success_prints_only_aggregate_and_systemd_wrapper_is_one_shot(tm
     assert "--uid=wokker-browser" in text and "Restart=no" in text and "--pty" in text
     assert "NoNewPrivileges=yes" in text and "RuntimeMaxSec=15min" in text
     assert "--server-submit" not in text and "--watch" not in text
+
+
+def test_rolling_url_is_moscow_yesterday_today():
+    at=datetime(2026,12,24,22,30,tzinfo=timezone.utc)
+    assert runner.rolling_url(at)=="https://vendor.yandex.ru/feedback/places?from=2026-12-24&period=day&service=all&to=2026-12-25"
+
+def test_terminal_summary_requires_verified_scope_and_explicit_confirmation(monkeypatch,capsys):
+    bad={"verified":False,"missing_expected":1,"extra_selected":1}
+    monkeypatch.setattr("builtins.input",Mock(side_effect=AssertionError("mismatch must not prompt to override")))
+    with pytest.raises(RobotError,match="point_scope_changed"):runner.approve_summary(bad)
+    assert "missing_expected" in capsys.readouterr().out
+    monkeypatch.setattr("builtins.input",lambda _: "НЕТ")
+    with pytest.raises(RobotError,match="operator_stopped"):runner.approve_summary({"verified":True})
+    monkeypatch.setattr("builtins.input",lambda _: "ДА")
+    runner.approve_summary({"verified":True})
+
+def test_scope_summary_counts_mismatch_never_applies_or_toggles(monkeypatch):
+    from utils import vendor_visible_robot as robot
+    from unittest.mock import Mock
+    page=Mock()
+    chip=Mock(); label=Mock(); apply=Mock()
+    label.inner_text.return_value="Выбрано ресторанов 2 / 3"
+    monkeypatch.setattr(robot,"_one",lambda loc,code:{"point_chip_unverified":chip,"point_count_unverified":label,"point_apply_missing":apply}[code])
+    selector=page.locator.return_value
+    selector.evaluate_all.return_value=[{"text":"Воккер Адрес А","checked":True},{"text":"Воккер Адрес Б","checked":False},
+        {"text":"Воккер Неизвестный адрес","checked":True}]
+    report=Mock()
+    with pytest.raises(RobotError,match="point_scope_changed"):robot._scope(page,MAPPING,report)
+    report.assert_called_once_with({"verified":False,"expected":2,"selected":2,"available":3,
+        "missing_expected":1,"extra_selected":1,"duplicate_selected":0,"rendered_selector_rows":3})
+    chip.click.assert_called_once();apply.click.assert_not_called()
+    selector.evaluate_all.return_value=[{"text":"Воккер Адрес А","checked":True},{"text":"Воккер Адрес Б","checked":True},
+        {"text":"Воккер Неизвестный адрес","checked":False}]
+    report.reset_mock()
+    robot._scope(page,MAPPING,report)
+    assert report.call_args.args[0]["verified"] is True
+    apply.click.assert_called_once()

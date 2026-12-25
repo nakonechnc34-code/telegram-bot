@@ -321,6 +321,60 @@ def visible_vendor_count_payload(mapping,observation,now):
         "from_date":lo.isoformat(),"through_date":hi.isoformat(),"coverage":coverage}}
 
 
+
+
+def visible_vendor_rating_payload(mapping,observation,now):
+    """Prepare a complete Vendor rating + visible growth forecast for existing ingest.
+
+    The caller must independently verify each restaurant and both Eda/Delivery
+    service coverage on the authorized visible UI. This adapter does no collection;
+    synthetic fixture success is not source compatibility or permission proof.
+    No guessed count, inferred forecast, or fabricated Maps data are accepted.
+    """
+    keys=manifest_keys(mapping)
+    exact(observation,"source","interface","complete","observed_at","expected_count",
+          "visible_service_filter","service_filter_confirmed","observed_services","points")
+    services=observation["observed_services"]
+    if (observation["source"]!="vendor" or observation["interface"]!="authorized_visible_ui"
+        or observation["complete"] is not True or observation["visible_service_filter"]!="all"
+        or observation["service_filter_confirmed"] is not True
+        or type(services) is not list or len(services)!=2
+        or any(type(v) is not str for v in services) or set(services)!={"eda","delivery"}):
+        raise ValueError("service_unverified")
+    complete=visible_observation_time(observation["observed_at"],now)
+    points=observation["points"]
+    if (type(observation["expected_count"]) is not int or observation["expected_count"]!=len(keys)
+        or type(points) is not list or len(points)!=len(keys)):
+        raise ValueError("incomplete_coverage")
+    normalized=[]
+    seen=set()
+    timestamps=[]
+    for point in points:
+        exact(point,"restaurant_key","source_key","complete","rating_observed_at","forecast_observed_at",
+              "rating","current_user_rating","next_user_rating","number_of_five_star_reviews","needed_confirmed")
+        k=point["restaurant_key"]
+        if (type(k) is not str or k not in keys or k in seen or point["source_key"]!=mapping[k]
+            or point["complete"] is not True):
+            raise ValueError("incomplete_coverage")
+        seen.add(k)
+        for field in ("rating_observed_at","forecast_observed_at"):
+            at=visible_observation_time(point[field],now)
+            if at>complete:
+                raise ValueError("stale_point")
+            timestamps.append(at)
+        row={"status":"visible","rating":point["rating"],"current_user_rating":point["current_user_rating"],
+             "next_user_rating":point["next_user_rating"],"number_of_five_star_reviews":point["number_of_five_star_reviews"],
+             "needed_confirmed":point["needed_confirmed"]}
+        normalized.append({"restaurant_key":k,"source_key":mapping[k],"complete":True,
+                           "pagination_complete":True,"expected_count":1,"rows":[row],"days":[]})
+    today=now.astimezone(MOSCOW).date().isoformat()
+    # Oldest detail/list timestamp governs freshness of the whole complete snapshot.
+    return build_payload("vendor_ratings",mapping,{"source":"vendor","interface":"authorized_visible_ui",
+                         "complete":True,"observed_at":min(timestamps).isoformat(),"from_date":today,"through_date":today,
+                         "all_ratings":True,"service":"all_delivery","service_filter_confirmed":True,
+                         "points":normalized},now)
+
+
 def validate_count_coverage(coverage,mapping,day_counts):
     """Check all point counts against exact per-day count payload, no dummy review IDs."""
     keys=manifest_keys(mapping)

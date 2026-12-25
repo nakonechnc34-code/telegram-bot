@@ -148,6 +148,22 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
         with operator.cursor() as cur:
             cur.execute(migration)
         attest()
+        correction_migration=(ROOT/"docs/sql/wokker-yandex-rating-corrections.sql").read_text()
+        with admin.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="wrong operator"):
+                cur.execute(correction_migration)
+            cur.execute("ROLLBACK")
+        with operator.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="division by zero"):
+                cur.execute(correction_migration.rsplit("COMMIT;",1)[0]+"SELECT 1/0;\nCOMMIT;")
+            cur.execute("ROLLBACK")
+            cur.execute("SELECT to_regclass('wokker_yandex_ratings.correction')")
+            assert cur.fetchone()==(None,)
+            cur.execute(correction_migration)
+            with pytest.raises(psycopg2.Error,match="unexpected schema"):
+                cur.execute(correction_migration)
+            cur.execute("ROLLBACK")
+        attest()
         from contextlib import contextmanager
         from datetime import datetime,timedelta,timezone
         from zoneinfo import ZoneInfo

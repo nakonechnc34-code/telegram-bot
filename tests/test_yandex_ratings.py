@@ -268,7 +268,7 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
         from utils import yandex_rating_correction as correction
         with conn,conn.cursor() as c:
             ddl=(root/"docs/sql/wokker-yandex-rating-corrections.sql").read_text().split("-- BEGIN TABLE: isolated fixture only",1)[1].split("-- END TABLE",1)[0]
-            c.execute(ddl);c.execute(ddl)
+            c.execute(ddl)
         with pytest.raises(r.Conflict):correction.action(KEY,OWNER,"correction_preview",ref(first))
         monkeypatch.setenv("WOKKER_YANDEX_RATINGS_CORRECTION","1")
         with pytest.raises(PermissionError):correction.action("other_session",OWNER,"correction_preview",ref(first))

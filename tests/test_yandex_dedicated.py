@@ -66,7 +66,11 @@ def test_real_roles_guards_witness_and_drift():
         # and permit only terminal state/receipt updates, never delete or re-key.
         with admin, admin.cursor() as cur:
             migration=(ROOT/"docs/sql/wokker-yandex-rating-corrections.sql").read_text()
-            cur.execute(migration);cur.execute(migration)
+            table=migration.split("-- BEGIN TABLE: isolated fixture only",1)[1].split("-- END TABLE",1)[0]
+            policy=migration.split("-- BEGIN POLICY: isolated fixture only",1)[1].split("-- END POLICY",1)[0]
+            cur.execute(table)
+            cur.execute("ALTER TABLE wokker_yandex_ratings.correction OWNER TO wokker_yandex_storage")
+            cur.execute(policy)
         with connection() as conn, conn.cursor() as cur:
             cur.execute("""SELECT has_table_privilege(current_user,'wokker_yandex_ratings.correction','SELECT'),
                 has_table_privilege(current_user,'wokker_yandex_ratings.correction','INSERT'),

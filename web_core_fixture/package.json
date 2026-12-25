@@ -1,0 +1,9 @@
+{
+  "name": "wokker-web-core-fixture",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "quickjs-emscripten": "0.32.0"
+  }
+}

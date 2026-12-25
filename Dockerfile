@@ -1,3 +1,10 @@
+# Web Core fixture dependencies (no runtime npm or new Node installation).
+FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS web_core_fixture
+WORKDIR /opt/wokker-web-core
+COPY web_core_fixture/package.json web_core_fixture/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+COPY web_core_fixture/probe.mjs ./
+
 # =====================
 # Stage 1: Build (не обязателен, просто установка зависимостей)
 # =====================
@@ -21,6 +28,8 @@ RUN pip install --no-cache-dir playwright==1.66.1 \
     && chmod -R a+rX /ms-playwright \
     && groupadd --gid 10001 collector && useradd --uid 10001 --gid 10001 --create-home collector
 
+# Existing Playwright bundled Node runs only the fixed offline fixture.
+COPY --from=web_core_fixture /opt/wokker-web-core /opt/wokker-web-core
 # Копируем весь проект
 COPY . .
 

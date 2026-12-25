@@ -952,6 +952,9 @@ async def main():
     from utils import vendor_kernel_probe
     if vendor_kernel_probe.run_id():
         workers.append(asyncio.create_task(vendor_kernel_probe.run()))
+    from utils import vendor_reverse_tls_probe
+    if vendor_reverse_tls_probe.run_id():
+        workers.append(asyncio.create_task(vendor_reverse_tls_probe.run()))
     from utils import web_core_probe
     if web_core_probe.run_id():
         workers.append(asyncio.create_task(web_core_probe.run()))

@@ -111,3 +111,77 @@ def test_real_listener_async_worker_roundtrip_restart_and_no_ack_after_drift(tmp
     assert (state/"receipt").read_text()==hashlib.sha256(body).hexdigest()
     assert run(source.Slot(body,pins,mapping,state,now+timedelta(minutes=5),now),accept,lambda:True)=="empty"
     assert accept.call_count==2
+
+
+def _acl(uid,permission,*,group=0,other=0,extra=()):
+    import struct
+    undefined=0xffffffff
+    entries=[(1,permission,undefined),(2,permission,uid),*extra,
+             (4,group,undefined),(16,permission,undefined),(32,other,undefined)]
+    return struct.pack("<I",2)+b"".join(struct.pack("<HHI",*x) for x in entries)
+
+
+@pytest.mark.parametrize("directory,permission,mode",[(True,5,0o550),(False,4,0o440)])
+def test_systemd_root_named_uid_acl_exact_and_no_group(directory,permission,mode,monkeypatch):
+    import stat
+    from types import SimpleNamespace
+    uid=997
+    metadata=SimpleNamespace(st_mode=(stat.S_IFDIR if directory else stat.S_IFREG)|mode,st_uid=0,st_gid=0)
+    monkeypatch.setattr(source,"os",SimpleNamespace(fstat=lambda fd:metadata,getxattr=lambda fd,name:_acl(uid,permission)))
+    assert source._credential_acl(123,uid,directory) is metadata
+    for raw in (_acl(uid+1,permission),_acl(uid,permission,group=permission),
+                _acl(uid,permission,other=permission),
+                _acl(uid,permission,extra=((2,permission,uid+1),)),
+                _acl(uid,permission,extra=((8,permission,123),)),
+                b"",_acl(uid,permission)[:-1]):
+        monkeypatch.setattr(source.os,"getxattr",lambda fd,name,raw=raw:raw)
+        with pytest.raises(wire.PullError):source._credential_acl(123,uid,directory)
+    monkeypatch.setattr(source.os,"getxattr",Mock(side_effect=OSError("no ACL")))
+    with pytest.raises(OSError):source._credential_acl(123,uid,directory)
+    monkeypatch.setattr(source.os,"getxattr",lambda fd,name:_acl(uid,permission))
+    for changes in ({"st_uid":uid+1},{"st_gid":1},{"st_mode":metadata.st_mode|0o001},
+                    {"st_mode":metadata.st_mode|0o020},{"st_mode":stat.S_IFLNK|mode}):
+        with patch.object(source.os,"fstat",return_value=SimpleNamespace(**(vars(metadata)|changes))):
+            with pytest.raises(wire.PullError):source._credential_acl(123,uid,directory)
+
+
+def test_systemd_owned_private_fallback_requires_readonly_mount(monkeypatch):
+    import os,stat
+    from types import SimpleNamespace
+    meta=SimpleNamespace(st_mode=stat.S_IFREG|0o400,st_uid=997,st_gid=987)
+    monkeypatch.setattr(source,"os",SimpleNamespace(fstat=lambda fd:meta,ST_RDONLY=os.ST_RDONLY,
+        fstatvfs=lambda fd:SimpleNamespace(f_flag=os.ST_RDONLY)))
+    assert source._credential_acl(123,997,False) is meta
+    monkeypatch.setattr(source.os,"fstatvfs",lambda fd:SimpleNamespace(f_flag=0))
+    with pytest.raises(wire.PullError):source._credential_acl(123,997,False)
+
+
+def test_systemd_reader_exact_context_and_names(monkeypatch,tmp_path):
+    from types import SimpleNamespace
+    uid=997
+    fake_env={}
+    monkeypatch.setattr(source,"os",SimpleNamespace(geteuid=lambda:uid,getegid=lambda:987,environ=fake_env))
+    monkeypatch.setattr(source,"pwd",SimpleNamespace(getpwnam=lambda n:SimpleNamespace(pw_uid=uid,pw_gid=987)))
+    paths={n:source.CREDENTIAL_DIRECTORY/n for n in source.CREDENTIAL_NAMES}
+    fake_env["CREDENTIALS_DIRECTORY"]=str(source.CREDENTIAL_DIRECTORY)
+    assert source.SystemdCredentials(paths).uid==uid
+    for wrong in (dict(paths,fingerprint=tmp_path/"fingerprint"),
+                  dict(paths,fingerprint=source.CREDENTIAL_DIRECTORY/"../fingerprint"),
+                  dict(paths,extra=source.CREDENTIAL_DIRECTORY/"extra")):
+        with pytest.raises(wire.PullError):source.SystemdCredentials(wrong)
+    fake_env["CREDENTIALS_DIRECTORY"]=str(tmp_path)
+    with pytest.raises(wire.PullError):source.SystemdCredentials(paths)
+    fake_env["CREDENTIALS_DIRECTORY"]=str(source.CREDENTIAL_DIRECTORY)
+    monkeypatch.setattr(source.os,"geteuid",lambda:0)
+    with pytest.raises(wire.PullError):source.SystemdCredentials(paths)
+
+
+def test_generic_private_reader_still_rejects_group_and_symlink(tmp_path):
+    p=tmp_path/"receipt";p.write_bytes(b"fixture")
+    p.chmod(0o600)
+    assert source.private_read(p,16)==b"fixture"
+    p.chmod(0o440)
+    with pytest.raises(wire.PullError):source.private_read(p,16)
+    p.chmod(0o600)
+    link=tmp_path/"link";link.symlink_to(p)
+    with pytest.raises(OSError):source.private_read(link,16)

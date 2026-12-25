@@ -43,6 +43,34 @@ class ClientTests(unittest.TestCase):
         self.assertIsNone(dispatch_body(candidate,observation,None)["comment"])
         with self.assertRaises(TransportError):dispatch_body(dict(candidate,rating=5),observation,"wrong")
         with self.assertRaises(TransportError):dispatch_body(dict(candidate,observed_at="2026-12-24T10:00:00Z"),observation,"wrong")
+    def test_preflight_exact_empty_payload_and_fixed_error_categories(self):
+        from io import BytesIO
+        from urllib.error import HTTPError
+        class Fake:
+            def open(self,request,timeout):
+                assert request.full_url==BASE+"/preflight"
+                assert request.data==b"{}"
+                return Response({"state":"ready"})
+        with patch("utils.vendor_observation_client.build_opener",return_value=Fake()):
+            client=ObservationTransport("A"*43)
+            self.assertEqual(client.post("preflight",{}),{"state":"ready"})
+            with self.assertRaisesRegex(TransportError,"invalid_preflight"):client.post("preflight",{"secret":"not sent"})
+        cases=[(403,{"error":"forbidden"},"preflight_tls_or_host_unverified"),
+               (403,{"error":"forbidden_or_not_ready"},"preflight_credential_or_context_unverified"),
+               (404,{"error":"unavailable"},"preflight_disabled_or_unavailable"),
+               (403,{"error":"private text"},"server_unavailable_or_unconfirmed")]
+        for status,data,code in cases:
+            class Refused:
+                def open(self,request,timeout):
+                    raise HTTPError(request.full_url,status,"private",{},BytesIO(json.dumps(data).encode()))
+            with patch("utils.vendor_observation_client.build_opener",return_value=Refused()):
+                with self.assertRaisesRegex(TransportError,"^"+code+"$"):
+                    ObservationTransport("A"*43).post("preflight",{})
+        class Invalid:
+            def open(self,*args,**kwargs):return Response({"state":"ready","message":"unexpected"})
+        with patch("utils.vendor_observation_client.build_opener",return_value=Invalid()):
+            with self.assertRaises(TransportError):ObservationTransport("A"*43).post("preflight",{})
+
     def test_requires_specific_token(self):
         with self.assertRaises(TransportError):ObservationTransport("not a token")
 if __name__=="__main__":unittest.main()

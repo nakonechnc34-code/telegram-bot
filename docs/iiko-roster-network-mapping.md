@@ -105,3 +105,26 @@ The cache report is not a new personnel reconciliation or direct source
 verification. Use a fresh authorized narrow export and the existing
 `scripts/wokker_iiko_map.py --report-only` for exact unmatched-card reasons,
 and do not extend the map period just to clear the expiry warning.
+
+## Renewal with a verified new export
+
+The existing report is a cache-only observation, not an identity export. Do not
+extend a previously verified map merely by editing its end date. Before the
+inclusive expiry, obtain the three current authorized, narrowly scoped exports
+from the same reviewed data sources; exclude inactive locations, but keep
+independently verified unique personnel-number evidence. Run the existing
+`wokker_iiko_map.py --report-only` first and review unmatched/ambiguous counts
+and any cross-organization conflicts. Do not infer identity from a name or from
+an attendance row. If source evidence is missing, keep the current expiry.
+After explicit review, build a **new private file** with no more than 90 days
+of verified validity and compare changes with the previous approved map locally.
+Never paste IDs, keys or maps into chat. Only replace the protected server value
+with separately approved deployment. The verified validity endpoint is part
+of the cache scope revision, so old snapshots do not establish coverage for
+a new generation; missing fresh data is expected until the authorized normal
+collector obtains it. Do not widen/request extra upstream work merely to make
+the numbers look complete. This is separate from changing the operation gate.
+
+The diagnostic counts active gated points only. Inactive or missing gated
+points are counted separately without their names; the gate itself is unchanged.
+Fresh snapshot counts describe measured cache age, not complete staff coverage.

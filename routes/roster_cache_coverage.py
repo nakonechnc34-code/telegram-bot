@@ -204,6 +204,14 @@ def _unavailable_with_window(env, now=None):
     return {"state":"unavailable",**({"mapping_window":window} if window is not None else {})}
 
 
+def _active_gate_entries(rows):
+    # Keep the actual gate inventory measurable but never include a closed,
+    # missing or otherwise inactive restaurant in today's attendance coverage.
+    gates=[r for r in rows if r["point_key"] is not None]
+    active=[(r["point_key"],r["name"],True) for r in gates if r["name"]]
+    return active,len(gates)-len(active)
+
+
 def _measure(settings):
     global _not_before
     if not _guard.acquire(blocking=False):
@@ -232,10 +240,9 @@ def _measure(settings):
             now=rows[0]["measured_at"]
             today=now.astimezone(_MSK).date()
             window=map_window_metadata(now,env)
-            # This is the actual gate inventory; do not imply all configured sites
-            # were measured when a gate is missing. Inactive sites have no counts.
-            entries=[(r["point_key"],r["name"] or r["point_key"], bool(r["name"]))
-                     for r in rows if r["point_key"] is not None]
+            # The existing join enforces active restaurant membership. Report
+            # excluded gates as a count, not as false "unmeasured" restaurants.
+            entries,excluded=_active_gate_entries(rows)
             reports=[]
             for day in (today,today-timedelta(days=1)):
                 report=_day_report(cur,entries,day,now,settings,tick)
@@ -246,7 +253,7 @@ def _measure(settings):
                     or time.monotonic()-tick>4):
                 return {"state":"unavailable"}
             return {"state":"measured","as_of":now.isoformat(timespec="seconds"),
-                    "gate_points":len(entries),"days":reports,
+                    "gate_points":len(entries),"excluded_inactive_points":excluded,"days":reports,
                     **({"mapping_window":window} if window is not None else {}),
                     **_mapping_basis(env)}
     except (DatabaseError,KeyError,ValueError,TypeError,OverflowError):

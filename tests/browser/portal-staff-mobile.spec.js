@@ -349,10 +349,10 @@ for (const source of ['upstream','local_cache','shared_cache','waiting',null]) t
     const check=items.getByRole('button',{name:'Проверить сохранённые явки'});
     await expect(check).toBeVisible(); expect(calls).toBe(0);
     await check.click();
-    await items.getByText('Тестовая точка: Свежий пустой снимок',{exact:true}).click();
+    await items.getByText('Тестовая точка: Свежий пустой снимок · базовая карта неполная',{exact:true}).click();
     await expect(items.getByText('Строк iiko: 0 · сотрудников iiko: 0 · в снимке: 0',{exact:true})).toBeVisible();
     await items.getByText('Вчера · 2026-12-24',{exact:true}).click();
-    await items.getByText('Тестовая точка: Нет снимка для текущей карты',{exact:true}).click();
+    await items.getByText('Тестовая точка: Нет снимка для текущей карты · базовая карта неполная',{exact:true}).click();
     await expect(items.getByText('Строк iiko: — · сотрудников iiko: — · в снимке: —',{exact:true})).toBeVisible();
     expect(calls).toBe(1);
   }
@@ -1611,7 +1611,7 @@ test('fast roster diagnostics use the server grant and measured stale source onl
       if(!reportAllowed)return r.fulfill({status:403,json:{error:"forbidden"}});
       const header={restaurant:"Тестовая точка",mapped:3,unmapped_active_cards:1,eligible:3};
       const missing={restaurant:"Точка без карты",state:"unmapped_restaurant",mapping_reason:"point_unmapped"};
-      return r.fulfill({json:{state:"measured",mapping_basis:"base_only",gate_points:2,
+      return r.fulfill({json:{state:"measured",mapping_basis:"base_only",gate_points:2,excluded_inactive_points:1,
         mapping_window:{valid_from:"2026-12-20",valid_until:"2026-12-27",state:"current"},days:[
         {date:today,points:[{...header,state:"stale_positive",observed_at:today+"T08:54:00Z",upstream_rows:4,upstream_distinct:3,projected:2,reconciliation:"partial",projection_gap:1},missing]},
         {date:"2026-12-24",points:[{...header,state:"stale_empty_unusable",observed_at:today+"T08:53:00+00:00",upstream_rows:0,upstream_distinct:0,projected:null},missing]}
@@ -1641,15 +1641,19 @@ test('fast roster diagnostics use the server grant and measured stale source onl
   await button.click();
   await expect(diagnostics.getByText("Важно: отчёт только по базовой карте. Дополнительные проверенные привязки и их снимки здесь не учтены.",{exact:true})).toBeVisible();
   await expect(diagnostics.getByText("Базовая карта: 2026-12-20 — 2026-12-27 включительно · в действующем периоде. Это срок карты, не факт получения явок.",{exact:true})).toBeVisible();
+  await expect(diagnostics.getByText("Активных точек в проверке: 2",{exact:true})).toBeVisible();
+  await expect(diagnostics.getByText("Неактивных точек исключено: 1",{exact:true})).toBeVisible();
+  await expect(diagnostics.getByText("До конца проверенного периода карты: 2 дн. Требуется новая сверка.",{exact:true})).toBeVisible();
+  await expect(diagnostics.getByText("Свежие снимки: 0 · устаревшие: 1 · без свежего или сохранённого снимка: 1",{exact:true}).first()).toBeVisible();
   const missingToday=diagnostics.getByText("Точка без карты: Ресторан не сопоставлен",{exact:true}).first();
   await missingToday.click();
   await expect(missingToday.locator("..").getByText("В карте нет этой точки.",{exact:true})).toBeVisible();
-  await diagnostics.getByText("Тестовая точка: Сохранённые отметки старше 5 минут",{exact:true}).click();
+  await diagnostics.getByText("Тестовая точка: Сохранённые отметки старше 5 минут · базовая карта неполная",{exact:true}).click();
   await expect(diagnostics.getByText("Ответ iiko на 11:54 МСК (время сохранённого снимка), не текущие данные.",{exact:true})).toBeVisible();
   await expect(diagnostics.getByText("Строк iiko: 4 · сотрудников iiko: 3 · в снимке: 2",{exact:true})).toBeVisible();
   await expect(diagnostics.getByText("Расхождение при обработке: число сотрудников, не вошедших в снимок из ответа iiko, — 1. Это не отсутствие на смене.",{exact:true})).toBeVisible();
   await diagnostics.getByText("Вчера · 2026-12-24",{exact:true}).click();
-  await diagnostics.getByText("Тестовая точка: Пустой снимок устарел",{exact:true}).click();
+  await diagnostics.getByText("Тестовая точка: Пустой снимок устарел · базовая карта неполная",{exact:true}).click();
   await expect(diagnostics.getByText("Ответ iiko на 11:53 МСК (время сохранённого снимка), не текущие данные.",{exact:true})).toBeVisible();
   await expect(diagnostics.getByText("Строк iiko: 0 · сотрудников iiko: 0 · в снимке: —",{exact:true})).toBeVisible();
   await selector.selectOption("b");

@@ -3,7 +3,7 @@
 No daemon, timer, service tokens, WOKKER transport, page screenshots, or sends.
 """
 import argparse
-from datetime import datetime,timezone
+from datetime import datetime,timezone,timedelta
 import json
 import os
 from pathlib import Path
@@ -11,10 +11,10 @@ try:import pwd
 except ImportError:pwd=None
 import re
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit,urlencode
 
-from utils.vendor_visible_robot import RobotError,visible_read
-from utils.yandex_collector_contract import manifest_keys
+from utils.vendor_visible_robot import RobotError,visible_read,supervised_summary,TOTAL
+from utils.yandex_collector_contract import manifest_keys,MOSCOW
 from utils.vendor_vps_diagnostic import DurableDiagnostic,private,local_lock,health_write,SAFE_ERRORS
 
 URL="https://vendor.yandex.ru/feedback/places"
@@ -36,7 +36,7 @@ def require_operator(args):
             or not re.fullmatch(r":[0-9]+(?:\.[0-9]+)?",os.getenv("DISPLAY",""))
             or not args.permit_rendered_read):
         raise RobotError("noninteractive")
-    if input("Вы уполномочены компанией и подтвердили, что такой видимый ручной режим разрешён поставщиком? Введите ДА: ").strip()!="ДА":
+    if input("Вы уполномочены компанией и подтвердили, что такой видимый ручной режим разрешён поставщиком? Введите ДА или YES: ").strip() not in ("ДА","YES"):
         raise RobotError("permission_required")
 
 def load_mapping(path):
@@ -56,7 +56,17 @@ def load_mapping(path):
         return mapping
     except Exception:raise RobotError("manifest_invalid") from None
 
-def browser_read(profile,mapping):
+def rolling_url(now):
+    today=now.astimezone(MOSCOW).date()
+    return URL+"?"+urlencode({"from":(today-timedelta(days=1)).isoformat(),"period":"day","service":"all","to":today.isoformat()})
+
+def approve_summary(value):
+    print(json.dumps(value,ensure_ascii=False,sort_keys=True),flush=True)
+    if not value["verified"]:raise RobotError("point_scope_changed")
+    if input("Подтверждаете одну проверку этих дат, ресторанов и обоих сервисов? Введите ДА или YES: ").strip() not in ("ДА","YES"):
+        raise RobotError("operator_stopped")
+
+def browser_read(profile,mapping,rolling=False):
     # No --no-sandbox, headless, ignore TLS errors, profile copying or network interception.
     from playwright.sync_api import sync_playwright
     try:
@@ -72,13 +82,17 @@ def browser_read(profile,mapping):
                 finally:diag.close()
                 if len(ctx.pages)>1:raise RobotError("browser_unavailable")
                 page=ctx.pages[0] if ctx.pages else ctx.new_page()
-                response=page.goto(URL,wait_until="domcontentloaded",timeout=30000)
+                response=page.goto(rolling_url(clock()) if rolling else URL,wait_until="domcontentloaded",timeout=30000)
                 if response is None or response.status!=200:raise RobotError("source_unavailable")
                 u=urlsplit(page.url)
                 if u.scheme!="https" or u.hostname!="vendor.yandex.ru" or u.port not in (443,None):
                     raise RobotError("login_or_origin_changed")
-                print("В открытом обычном Chrome проверьте ресторанный раздел: За день, Все сервисы (Еда и Деливери), все оценки, комментарии, статусы и только действующие точки. Не вводите пароль из терминала.")
-                if input("Готово к одному видимому чтению? Введите ДА: ").strip()!="ДА":raise RobotError("operator_stopped")
+                if rolling:
+                    page.get_by_role("heading",name=TOTAL).wait_for(state="visible",timeout=30000)
+                    supervised_summary(page,mapping,clock,approve_summary)
+                else:
+                    print("В открытом обычном Chrome проверьте ресторанный раздел: За день, Все сервисы (Еда и Деливери), все оценки, комментарии, статусы и только действующие точки. Не вводите пароль из терминала.")
+                    if input("Готово к одному видимому чтению? Введите ДА или YES: ").strip() not in ("ДА","YES"):raise RobotError("operator_stopped")
                 if len(ctx.pages)!=1 or ctx.pages[0]!=page:raise RobotError("browser_unavailable")
                 return visible_read(page,mapping,clock)
             finally:ctx.close()
@@ -91,6 +105,7 @@ def main(argv=None):
     parser.add_argument("--state-dir",type=Path,required=True)
     parser.add_argument("--manifest",type=Path,required=True)
     parser.add_argument("--permit-rendered-read",action="store_true")
+    parser.add_argument("--rolling-url",action="store_true",help="Open previously observed ordinary rolling visible URL; require terminal scope confirmation")
     args=parser.parse_args(argv)
     old_umask=os.umask(0o077)
     state=None;lock=None;durable=None
@@ -104,7 +119,7 @@ def main(argv=None):
             raise RobotError("profile_invalid")
         mapping=load_mapping(args.manifest)
         durable=DurableDiagnostic(state,mapping)
-        observation=browser_read(profile,mapping)
+        observation=browser_read(profile,mapping,True) if args.rolling_url else browser_read(profile,mapping)
         result=durable.accept(observation,clock())
         health=health_write(state,"passed",clock(),result)
         print(json.dumps(health,ensure_ascii=False,sort_keys=True),flush=True)

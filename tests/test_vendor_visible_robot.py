@@ -1,7 +1,7 @@
 """Synthetic rendered browser fixtures: no network or production data."""
 import json,re,unittest,os
 from datetime import datetime,timezone,timedelta
-from utils.vendor_visible_robot import LocalRobot,RobotError,visible_read,pack_observation,read_pending_comment
+from utils.vendor_visible_robot import LocalRobot,RobotError,visible_read,pack_observation,read_pending_comment,_scope
 from utils.yandex_ui_poll import vendor_all_order_window
 from utils import yandex_collector_contract as c
 
@@ -74,6 +74,74 @@ class BrowserTests(unittest.TestCase):
         self.assertIsNone(read_pending_comment(self.page,MAPPING,result,b)["comment"])
         changed=self.read(fixture().replace("_body2__ui_174_eard_9i4Y","unknownBody"))
         with self.assertRaises(RobotError):read_pending_comment(self.page,MAPPING,changed,a)
+    def test_supervised_scope_exact_chip_with_unrelated_chip_and_duplicate(self):
+        mapping={f"point_{i}":f"Адрес {i}" for i in range(14)}
+        selector="".join(f'<div class="_item__ui_fixture">Воккер {address}<input type="checkbox" checked></div>'
+                         for address in mapping.values())
+        selector+='<div class="_item__ui_fixture">Воккер Закрытый адрес<input type="checkbox"></div>'
+        exact='<button onclick="document.querySelector(\'#scope\').hidden=false">+13</button>'
+        other='<button onclick="document.querySelector(\'#wrong\').hidden=false">+3</button><div id="wrong" hidden>Wrong</div>'
+        modal='<div id="scope" hidden>'+selector+'<div>Выбрано ресторанов 14 / 15</div><button onclick="document.querySelector(\'#scope\').hidden=true">Применить</button></div>'
+        self.page.set_content(exact+other+modal)
+        reports=[]
+        _scope(self.page,mapping,reports.append)
+        self.assertEqual(len(reports),1)
+        self.assertTrue(reports[0]["verified"])
+        self.assertEqual(reports[0]["selected"],14)
+        self.assertFalse(self.page.locator("#wrong").is_visible())
+        self.page.set_content(exact+exact+other+modal)
+        reports.clear()
+        with self.assertRaisesRegex(RobotError,"point_chip_unverified"):_scope(self.page,mapping,reports.append)
+        self.assertEqual(reports,[])
+        self.assertFalse(self.page.locator("#scope").is_visible())
+
+    def test_supervised_scope_waits_for_delayed_count_rows_and_close(self):
+        mapping={f"point_{i}":f"Адрес {i}" for i in range(14)}
+        selector='<div class="_item__ui_fixture">Выбрать все доступные 15 ресторанов<input type="checkbox"></div>'
+        selector+="".join(f'<div class="_item__ui_fixture">Воккер {address}<input type="checkbox" checked></div>'
+                          for address in mapping.values())
+        selector+='<div class="_item__ui_fixture">Воккер Закрытый адрес<input type="checkbox"></div>'
+        html="""<button onclick="setTimeout(()=>{document.querySelector('#scope').hidden=false;setTimeout(()=>document.querySelector('#rows').hidden=false,350)},350)">+13</button>
+        <button>+3</button><div id="scope" hidden>
+        <div>Выбрано ресторанов 14 / 15</div><div id="rows" hidden>"""+selector+"""</div>
+        <button onclick="setTimeout(()=>document.querySelector('#scope').hidden=true,350)">Применить</button></div>"""
+        self.page.set_content(html)
+        reports=[]
+        _scope(self.page,mapping,reports.append)
+        self.assertEqual(len(reports),1)
+        self.assertTrue(reports[0]["verified"])
+        self.assertEqual(reports[0]["selected"],14)
+        self.assertEqual(reports[0]["available"],15)
+        self.assertEqual(reports[0]["rendered_selector_rows"],15)
+        self.assertFalse(self.page.locator("#scope").is_visible())
+        self.page.locator("#scope").evaluate("e => {e.hidden=false;}")
+        self.assertEqual(self.page.locator('input[type="checkbox"]:checked').count(),14)
+
+    def test_supervised_scope_split_visible_count_matches_real_modal(self):
+        mapping={f"point_{i}":f"Адрес {i}" for i in range(14)}
+        selector='<div class="_item__ui_fixture">Выбрать все доступные 15 ресторанов<input type="checkbox"></div>'
+        selector+="".join(f'<div class="_item__ui_fixture">Воккер {address}<input type="checkbox" checked></div>'
+                          for address in mapping.values())
+        selector+='<div class="_item__ui_fixture">Воккер Закрытый адрес<input type="checkbox"></div>'
+        html="""<button onclick="document.querySelector('#scope').hidden=false">+13</button><button>+3</button>
+        <div id="scope" hidden><div id="label"><span>Выбрано ресторанов</span><span style="display:block">14 / 15</span></div>"""+selector+"""
+        <button onclick="document.querySelector('#scope').hidden=true">Применить</button></div>"""
+        self.page.set_content(html)
+        self.page.get_by_text("+13",exact=True).click()
+        exact=self.page.get_by_text(re.compile(r"^Выбрано ресторанов\s+\d+\s*/\s*\d+$"))
+        loose=self.page.get_by_text(re.compile(r"Выбрано\s+ресторанов"))
+        self.assertEqual(exact.count(),0)
+        self.assertEqual(loose.count(),1)
+        self.assertEqual(" ".join(self.page.locator("#label").inner_text().split()),"Выбрано ресторанов 14 / 15")
+        self.page.locator("#scope").evaluate("e => {e.hidden=true;}")
+        reports=[]
+        _scope(self.page,mapping,reports.append)
+        self.assertEqual(len(reports),1)
+        self.assertTrue(reports[0]["verified"])
+        self.assertEqual(reports[0]["selected"],14)
+        self.assertEqual(reports[0]["available"],15)
+        self.assertFalse(self.page.locator("#scope").is_visible())
+
     def test_partial_and_changed_scope(self):
         for html in (fixture(incomplete=True),fixture(wrong_point=True),fixture().replace("_defaultStar_YAlYa","unknownStar")):
             with self.assertRaises(RobotError):self.read(html)

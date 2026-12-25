@@ -678,3 +678,4 @@ table.t tr:hover td { background: #f8fafc; }
 
 /* A separately authorized territorial administrator never sees network sections. */
 #nav.territory-limited > :not([data-page="users"], [data-page="restaurants"]) { display:none !important; }
+#app:has(#nav.territory-limited) #change-password-btn { display:none !important; }

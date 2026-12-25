@@ -278,6 +278,18 @@ def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_othe
                            is_fired boolean NOT NULL DEFAULT false,
                            is_super_admin boolean NOT NULL DEFAULT false)""")
             root = Path(__file__).resolve().parents[1]
+            async def missing_runtime_schema():
+                from utils import employee_password_preflight as runtime
+                ac = await asyncpg.connect(dsn)
+                try:
+                    await ac.execute(f'SET search_path TO "{schema}"')
+                    await ac.execute(f'SET ROLE "{owner}"')
+                    assert await runtime.inspect_connection(ac) == {"status": "missing_schema", "installed": 0}
+                    assert not ac.is_in_transaction()
+                finally:
+                    await ac.close()
+
+            asyncio.run(missing_runtime_schema())
             for migration in ("065_employee_first_login.sql", "067_employee_password_campaign.sql"):
                 cur.execute((root / "database" / migration).read_text())
             cur.execute("""SELECT c.relrowsecurity,c.relforcerowsecurity,pg_get_userbyid(c.relowner),

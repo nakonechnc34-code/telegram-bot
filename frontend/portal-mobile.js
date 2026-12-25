@@ -683,9 +683,17 @@ function rosterCoverageReport() {
       }
       if (body.state !== "measured" || !Number.isInteger(body.gate_points) || body.gate_points < 0 ||
           body.gate_points > 15 || !Array.isArray(body.days) || body.days.length !== 2) throw Error();
-      const nodes = [weekNode("p","Точек в проверке: " + body.gate_points),
+      const excluded=body.excluded_inactive_points;
+      if(excluded!==undefined&&(!Number.isInteger(excluded)||excluded<0||body.gate_points+excluded>15))throw Error();
+      const nodes = [weekNode("p",(excluded===undefined?"Точек в проверке: ":"Активных точек в проверке: ") + body.gate_points),
         weekNode("small","Без нового запроса в iiko. Прочерк означает, что измерения нет, а не невыход.")];
+      if(excluded>0)nodes.push(weekNode("p","Неактивных точек исключено: "+excluded));
       if (mapWindowNode) nodes.push(mapWindowNode);
+      if(window?.state==="current"&&/^\d{4}-\d{2}-\d{2}$/.test(body.days[0]?.date)) {
+        const left=(Date.parse(window.valid_until+"T00:00:00Z")-Date.parse(body.days[0].date+"T00:00:00Z"))/86400000;
+        if(Number.isInteger(left)&&left>=0&&left<=3)
+          nodes.push(weekNode("p","До конца проверенного периода карты: "+left+" дн. Требуется новая сверка."));
+      }
       if (body.mapping_basis === "base_only") nodes.push(weekNode("p",
         "Важно: отчёт только по базовой карте. Дополнительные проверенные привязки и их снимки здесь не учтены."));
       for (const [i,day] of body.days.entries()) {
@@ -694,11 +702,17 @@ function rosterCoverageReport() {
         const section = weekNode("details","");
         section.open = i === 0;
         section.append(weekNode("summary",(i===0?"Сегодня":"Вчера") + " · " + day.date));
+        const fresh=day.points.filter(p=>["fresh_positive","fresh_empty"].includes(p?.state)).length;
+        const staleCount=day.points.filter(p=>["stale_positive","stale_empty_unusable"].includes(p?.state)).length;
+        section.append(weekNode("p","Свежие снимки: "+fresh+" · устаревшие: "+staleCount+
+          " · без свежего или сохранённого снимка: "+(day.points.length-fresh-staleCount)));
         for (const p of day.points) {
           if (typeof p.restaurant !== "string" || !Object.hasOwn(states,p.state)) throw Error();
           const item = weekNode("details","");
-          const stateLabel = body.mapping_basis === "base_only" && p.state === "no_snapshot"
+          const snapshotLabel = body.mapping_basis === "base_only" && p.state === "no_snapshot"
             ? "Нет снимка для базовой карты" : states[p.state];
+          const stateLabel=snapshotLabel+(Number.isSafeInteger(p.unmapped_active_cards)&&p.unmapped_active_cards>0
+            ?" · базовая карта неполная":"");
           item.append(weekNode("summary",p.restaurant+": "+stateLabel),
             weekNode("p","В карте: "+n(p.mapped)+" · допущено: "+n(p.eligible)+" · активных без карты: "+n(p.unmapped_active_cards)));
           if (Object.hasOwn(mapReasons,p.mapping_reason) && ["mapping_unavailable","unmapped_restaurant"].includes(p.state))

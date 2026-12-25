@@ -1,7 +1,7 @@
 """Coverage statuses: synthetic only, never connect to iiko or production."""
 from datetime import datetime, timedelta, timezone
 from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import patch, AsyncMock
+from unittest.mock import patch, AsyncMock, MagicMock
 from routes import roster_cache_coverage as coverage
 
 
@@ -127,3 +127,46 @@ class MapReadOnlyCoverageTests(TestCase):
         self.assertEqual(point["state"],"mapping_unavailable")
         self.assertEqual(point["mapping_reason"],"map_window_invalid")
         self.assertIsNone(point["eligible"]);self.assertIsNone(point["projected"])
+
+
+class ActiveGateInventoryTests(TestCase):
+    def test_inactive_and_empty_gate_excluded_without_names(self):
+        rows=[{"point_key":"alpha","name":"Active A"},
+              {"point_key":"closed","name":None},
+              {"point_key":"orphan","name":None},
+              {"point_key":"beta","name":"Active B"},
+              {"point_key":None,"name":None}]
+        entries,excluded=coverage._active_gate_entries(rows)
+        self.assertEqual(entries,[("alpha","Active A",True),("beta","Active B",True)])
+        self.assertEqual(excluded,2)
+        self.assertEqual(coverage._active_gate_entries([rows[-1]]),([],0))
+
+    def test_measure_reports_active_count_and_excludes_inactive_gate_names(self):
+        now=datetime(2026,12,25,12,tzinfo=timezone.utc)
+        env=dict.fromkeys(coverage._FLAGS,"1")
+        env["WOKKER_IIKO_ROSTER_OPERATION_SCOPE"]="00000000-0000-4000-8000-000000000001"
+        settings=(env,now.date(),False,True)
+        db=MagicMock()
+        cur=db.__enter__.return_value.cursor.return_value.__enter__.return_value
+        cur.fetchall.return_value=[{"point_key":"alpha","name":"Active A","measured_at":now},
+                                    {"point_key":"closed_secret_key","name":None,"measured_at":now}]
+        wanted=[]
+        def missing(key,*args,diagnostic,**kwargs):
+            wanted.append(key)
+            diagnostic("point_unmapped")
+            return None
+        with patch.object(coverage,"_not_before",0), patch.object(coverage,"get_conn",return_value=db), \
+                patch.object(coverage,"_settings",return_value=settings), \
+                patch.object(coverage.roster,"enabled",return_value=True), patch.object(coverage,"_at",return_value=now), \
+                patch.object(coverage,"map_window_metadata",return_value=None), \
+                patch.object(coverage,"load_network_point",side_effect=missing), \
+                patch.object(coverage,"eligible_points",return_value={}):
+            result=coverage._measure(settings)
+        self.assertEqual(result["state"],"measured")
+        self.assertEqual((result["gate_points"],result["excluded_inactive_points"]),(1,1))
+        self.assertEqual(wanted,["alpha","alpha"])
+        for day in result["days"]:
+            self.assertEqual(len(day["points"]),1)
+            self.assertEqual(day["points"][0]["restaurant"],"Active A")
+            self.assertEqual(day["points"][0]["state"],"unmapped_restaurant")
+        self.assertNotIn("closed_secret_key",repr(result))

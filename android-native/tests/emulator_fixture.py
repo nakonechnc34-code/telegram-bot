@@ -2,6 +2,7 @@
 import base64
 import datetime
 import secrets
+import statistics
 import json
 import os
 import re
@@ -43,6 +44,9 @@ class Fixture(BaseHTTPRequestHandler):
     rating_status = 200
     directory_answers = 0
     directory_gate = Event()
+    priority_gate = Event()
+    priority_test = False
+    priority_overviews = priority_directories = priority_ratings = 0
     directory_mode = 'full'
     slow_directory = False
     orders_enabled = False
@@ -234,6 +238,8 @@ class Fixture(BaseHTTPRequestHandler):
         elif command == 'home/news':
             self.send(200, {'item':{'title':'Синтетическая новость', 'published_at': '2026-12-13T10:00:00+00:00'}})
         elif command == 'sales/restaurants':
+            if server.priority_test:
+                server.priority_directories += 1
             if type(self).perf:
                 mode = type(self).directory_mode
                 type(self).directories += 1
@@ -249,6 +255,11 @@ class Fixture(BaseHTTPRequestHandler):
                 time.sleep(8)
             self.send(200, {'restaurants': PEERS})
         elif command == 'sales/overview':
+            if server.priority_test and not (payload or {}).get('mobile_refresh'):
+                server.priority_overviews += 1
+                if not server.priority_gate.wait(15):
+                    self.send(503, {'error': 'priority_gate_timed_out'})
+                    return
             if server.layout_role and (payload or {}).get('period')=='1d' and not (payload or {}).get('mobile_refresh'):
                 server.layout_reads += 1
                 if not server.layout_gate.wait(15):
@@ -323,6 +334,8 @@ class Fixture(BaseHTTPRequestHandler):
                                              'pace': {'as_of': '13:20', 'history_days': 3, 'actual': 200, 'plan_to_now': 400,
                                                       'hourly_plan': [0]*12 + [200, 200] + [0]*10}} for point in points]}})
         elif command == 'sales/rating':
+            if server.priority_test:
+                server.priority_ratings += 1
             if type(self).rating_status != 200:
                 self.send(type(self).rating_status, {'error': 'rating_denied'})
                 return
@@ -417,6 +430,22 @@ class Fixture(BaseHTTPRequestHandler):
             self.send(200, {'workspace_calls': type(self).workspace_calls, 'login_calls': type(self).login_calls,
                             'enabled': type(self).enabled})
             return
+        if path.startswith('/__fixture_sales_priority_'):
+            server = type(self)
+            command = path.removeprefix('/__fixture_sales_priority_')
+            if command == 'hold':
+                server.priority_test = True
+                server.priority_overviews = server.priority_directories = server.priority_ratings = 0
+                server.priority_gate.clear()
+            elif command in ('release', 'off'):
+                server.priority_gate.set()
+                if command == 'off':
+                    server.priority_test = False
+            else:
+                assert command == 'state', command
+            self.send(200, {'overviews': server.priority_overviews,
+                            'directories': server.priority_directories, 'ratings': server.priority_ratings})
+            return
         if path.startswith('/__fixture_perf_on_'):
             server = type(self)
             server.perf = True
@@ -504,7 +533,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.send(401, {'error': 'invalid_credentials'})
 
 def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_design=False, orders_only=False,
-           vitrine_only=False, roster_v16=False, schedule_v7=False, schedule_v7_real=False, notification_version=None):
+           vitrine_only=False, roster_v16=False, schedule_v7=False, schedule_v7_real=False, notification_version=None,
+           sales_priority=None):
     viewport = 360 if tu_design or roster_v16 else (390 if normal_dock else 320)
     def shell(*args):
         return sp.check_output([adb, 'shell', *args], timeout=30)
@@ -806,6 +836,49 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
                 return
             time.sleep(.5)
         raise AssertionError(('Missing sales amount', wanted))
+
+    if sales_priority:
+        assert not real and sales_priority in ('baseline', 'candidate')
+        def priority(command):
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_sales_priority_{command}', timeout=3) as response:
+                return json.load(response)
+
+        full = {'overviews':1, 'directories':1, 'ratings':1}
+        # Same held response, same synthetic totals and fresh process on both builds.
+        # This is an ADB/UI release-to-visible timing, not a physical-phone p95.
+        measurements = []
+        for trial in range(3):
+            shell('am','force-stop','ru.wokker.nativepilot')
+            shell('pm','clear','ru.wokker.nativepilot')
+            shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+            priority('hold')
+            try:
+                sign_in('fixture12')
+                tap('Sales'); lookup('Загружаем данные…', wait_seconds=6)
+                before = full if sales_priority=='baseline' else {'overviews':1, 'directories':0, 'ratings':0}
+                deadline = time.monotonic() + (3 if sales_priority=='baseline' else 0)
+                while time.monotonic() < deadline and priority('state') != before:
+                    time.sleep(.15)
+                assert priority('state') == before, (sales_priority, trial, priority('state'))
+                started = time.monotonic()
+                priority('release')
+                amount(63000)
+                elapsed = time.monotonic() - started
+                measurements.append(elapsed)
+                deadline = time.monotonic() + 6
+                while time.monotonic() < deadline and priority('state') != full:
+                    time.sleep(.15)
+                assert priority('state') == full, (sales_priority, trial, priority('state'))
+                tap('Рейтинг'); lookup('Цель на ресторан')
+                assert priority('state') == full, 'First Rating must join or reuse authorized warm read'
+                print(f'SALES_START {sales_priority} trial={trial+1} requests_before={sum(before.values())} '
+                      f'overview=63000 release_to_visible_ms={elapsed*1000:.0f}', flush=True)
+            finally:
+                priority('off')
+            shell('input','keyevent','4'); home_visible(); sign_out()
+        print(f'SALES_START {sales_priority} median_release_to_visible_ms={statistics.median(measurements)*1000:.0f} '
+              f'fixture_only=true requests_before={3 if sales_priority=="baseline" else 1}', flush=True)
+        return
 
     def snapshot(name):
         folder = os.getenv('NATIVE_CI_VISUAL_DIR')
@@ -1424,6 +1497,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             shell('input','keyevent','4'); home_visible(); sign_out()
             print('PASS: native Today KPI', case)
         daily('normal')
+
         assert fixture('on_full') == {'ok': True}
         sign_in('fixture12')
         # Only the one default Rating and restaurant-directory read start on the authorized portal.
@@ -2014,8 +2088,9 @@ if __name__ == '__main__':
         ThreadingHTTPServer(('127.0.0.1', PORT), Fixture).serve_forever()
     else:
         mode=sys.argv[1]
-        run_ui(sys.argv[2], normal_dock=mode in ('dock','entry390','direct-update','work-16','work-18','work-1900001000','tu-design','orders-shift','schedule-v7-390'),
+        run_ui(sys.argv[2], normal_dock=mode in ('dock','entry390','direct-update','work-16','work-18','work-1900001000','tu-design','orders-shift','schedule-v7-390','sales-priority-baseline','sales-priority-candidate'),
                notification_version=mode[5:] if mode in ('work-16','work-18','work-1900001000') else None,
                entry_only=mode in ('entry320','entry390'), direct_update=mode=='direct-update',
                tu_design=mode=='tu-design', orders_only=mode=='orders-shift', vitrine_only=mode=='vitrine',
-               roster_v16=mode=='roster-v16',schedule_v7=mode in ('schedule-v7-320','schedule-v7-390'),schedule_v7_real=mode=='schedule-v7-real')
+               roster_v16=mode=='roster-v16',schedule_v7=mode in ('schedule-v7-320','schedule-v7-390'),schedule_v7_real=mode=='schedule-v7-real',
+               sales_priority=mode.removeprefix('sales-priority-') if mode.startswith('sales-priority-') else None)

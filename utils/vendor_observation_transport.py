@@ -36,7 +36,7 @@ def authenticate(header,cfg):
     digest=hashlib.sha256(match.group(1).encode()).hexdigest() if match else "0"*64
     if not match or not hmac.compare_digest(digest,cfg[3]):raise Reject
 
-def locked_context(cur,cfg):
+def locked_context(cur,cfg,manual=None):
     # Same lock order as reviews/ratings. The configured owner and destination
     # are live checks, not claims supplied by the collector.
     cur.execute("SET LOCAL lock_timeout='2s'")
@@ -46,6 +46,11 @@ def locked_context(cur,cfg):
     uid=v.owner()
     if not uid or uid!=r.owner() or v.review_ids_verified("vendor"):raise Reject
     r.owner_current(cur,uid)
+    if manual is not None:
+        key,expected=manual
+        if os.getenv("WOKKER_VENDOR_OBSERVATION_MANUAL_ADMIN")!="1" or expected!=uid:
+            raise Reject
+        v.actor(cur,key,expected)
     b=v.lock_binding(cur,uid,cfg[1])
     if not b or b["test_state"]!="sent" or not b["test_receipt"] or not b["vendor_enabled"]:
         raise Reject
@@ -65,6 +70,17 @@ def locked_context(cur,cfg):
     if not allowed or not allowed.issubset(names):raise Reject
     return uid,b,mapping,names,allowed
 
+def _context(cur,cfg,manual):
+    return locked_context(cur,cfg) if manual is None else locked_context(cur,cfg,manual)
+
+
+def _recheck_manual(cur,manual):
+    if manual is not None:
+        if os.getenv("WOKKER_VENDOR_OBSERVATION_MANUAL_ADMIN")!="1":
+            raise Reject
+        v.actor(cur,*manual)
+
+
 def expected_scope(mapping,key):
     return stable_hash(key,"vendor","visible-order-all-scope",hashlib.sha256(json.dumps(mapping,sort_keys=True,ensure_ascii=True).encode()).hexdigest())
 
@@ -78,9 +94,13 @@ def check_feed(feed,uid,cfg,scope=None):
 
 def ingest(header,observation,now=None):
     cfg=config();authenticate(header,cfg)
+    return _ingest(cfg,observation,now)
+
+
+def _ingest(cfg,observation,now=None,manual=None):
     now=now or datetime.now(timezone.utc)
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        uid,b,mapping,names,allowed=locked_context(cur,cfg)
+        uid,b,mapping,names,allowed=_context(cur,cfg,manual)
         snapshot=vendor_all_order_window(mapping,observation,now,cfg[4])
         rows=snapshot["order_observations"]
         if any(x[2] is None for x in rows.values()):raise Reject
@@ -121,6 +141,7 @@ def ingest(header,observation,now=None):
                        WHERE state='pending' AND (NOT visible OR NOT (restaurant_key=ANY(%s::text[])))""",(sorted(allowed),))
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_feed SET display_day=%s,observed_at=%s WHERE singleton""",(day,at))
         if config()!=cfg:raise Reject
+        _recheck_manual(cur,manual)
         return {"baseline":baseline,"visible":len(rows),"queued":queued}
 
 def _check_fresh(feed,now):
@@ -130,16 +151,21 @@ def _check_fresh(feed,now):
 def next_pending(header,now=None):
     """Read only the next currently eligible order in the configured territory."""
     cfg=config();authenticate(header,cfg)
+    return _next_pending(cfg,now)
+
+
+def _next_pending(cfg,now=None,manual=None):
     if os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")!="1":raise Reject
     now=now or datetime.now(timezone.utc)
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        uid,b,mapping,names,allowed=locked_context(cur,cfg)
+        uid,b,mapping,names,allowed=_context(cur,cfg,manual)
         feed=_feed(cur);check_feed(feed,uid,cfg,expected_scope(mapping,cfg[4]));_check_fresh(feed,now)
         cur.execute("""SELECT observation_hash,restaurant_key,order_number,rating FROM wokker_vendor_reviews.order_observation_seen
             WHERE state='pending' AND visible AND restaurant_key=ANY(%s::text[])
             AND display_day=%s AND first_seen>=%s ORDER BY first_seen,observation_hash LIMIT 200""",
             (sorted(allowed),feed["display_day"],now-timedelta(hours=24)))
         row=next((x for x in cur.fetchall() if v.eligible(b,x["rating"])),None)
+        _recheck_manual(cur,manual)
         if not row:return {"state":"empty"}
         return {"state":"ready","observation_id":row["observation_hash"],"restaurant_key":row["restaurant_key"],
             "order_number":row["order_number"],"rating":row["rating"],"observed_at":feed["observed_at"].isoformat()}
@@ -157,12 +183,16 @@ def dispatch_input(body):
 
 def dispatch(header,body,now=None):
     cfg=config();authenticate(header,cfg)
+    return _dispatch(cfg,body,now)
+
+
+def _dispatch(cfg,body,now=None,manual=None):
     if os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")!="1":raise Reject
     stamp,comment=dispatch_input(body)
     clock_override=now
     now=now or datetime.now(timezone.utc)
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        uid,b,mapping,names,allowed=locked_context(cur,cfg)
+        uid,b,mapping,names,allowed=_context(cur,cfg,manual)
         feed=_feed(cur);check_feed(feed,uid,cfg,expected_scope(mapping,cfg[4]));_check_fresh(feed,now)
         if stamp!=feed["observed_at"]:raise Reject
         cur.execute("""SELECT * FROM wokker_vendor_reviews.order_observation_seen
@@ -176,12 +206,13 @@ def dispatch(header,body,now=None):
             row["display_day"]!=feed["display_day"] or row["first_seen"]<now-timedelta(hours=24)):
             cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state='suppressed',order_number=NULL WHERE observation_hash=%s""",(ident,))
             return {"state":"suppressed"}
+        _recheck_manual(cur,manual)
         # Committed on context exit BEFORE the provider call.
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state='attempted',order_number=NULL WHERE observation_hash=%s""",(ident,))
     # A stopped process leaves attempted permanently, never retried.
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         actual=clock_override or datetime.now(timezone.utc)
-        uid,b,mapping,names,allowed=locked_context(cur,cfg)
+        uid,b,mapping,names,allowed=_context(cur,cfg,manual)
         current=_feed(cur);check_feed(current,uid,cfg,expected_scope(mapping,cfg[4]));_check_fresh(current,actual)
         cur.execute("SELECT * FROM wokker_vendor_reviews.order_observation_seen WHERE observation_hash=%s FOR UPDATE",(ident,))
         saved=cur.fetchone()
@@ -190,6 +221,7 @@ def dispatch(header,body,now=None):
             or saved["restaurant_key"]!=row["restaurant_key"] or saved["display_day"]!=row["display_day"]
             or row["restaurant_key"] not in allowed or not v.eligible(b,row["rating"])):
             raise Reject
+        _recheck_manual(cur,manual)
         try:
             client=v.api()
             v.verify_group(client,b["chat_id"])
@@ -200,3 +232,19 @@ def dispatch(header,body,now=None):
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state=%s,receipt=%s
                         WHERE observation_hash=%s AND state='attempted'""",(state,receipt if state=="sent" else None,ident))
         return {"state":state}
+
+
+def manual_action(key,uid,operation,body):
+    """Desktop owner operations; no token, no new queue or source proof."""
+    if os.getenv("WOKKER_VENDOR_OBSERVATION_MANUAL_ADMIN")!="1" or not key or uid!=v.owner():
+        raise Reject
+    cfg=config()
+    manual=(key,uid)
+    if operation=="observation-snapshot":
+        return _ingest(cfg,body,manual=manual)
+    if operation=="observation-next":
+        if body!={}:raise ValueError
+        return _next_pending(cfg,manual=manual)
+    if operation=="observation-dispatch":
+        return _dispatch(cfg,body,manual=manual)
+    raise ValueError

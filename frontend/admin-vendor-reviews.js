@@ -26,10 +26,11 @@
   }
   if(!page)return;
   const $=id=>document.getElementById(id);
-  let current=null,busy=false;
+  let current=null,busy=false,observation=null;
   function paint(value,fill=true) {
     current=value;
     $("aggregate-panel").hidden=value.aggregate_available!==true;
+    $("observation-panel").hidden=value.observation_manual_available!==true;
     const b=value.binding;
     const delivery=value.observation_delivery_territory;
     $("delivery-territory").textContent=delivery?.ready===true?
@@ -69,6 +70,10 @@
     $("rearm-source").disabled=busy||!b||!b.enabled||!selected?.selected||!current.send_available||current?.source_ids_verified?.[source]!==true||!$("rearm-confirm").checked;
     $("refresh").disabled=busy;
     $("aggregate-ingest").disabled=busy||current?.aggregate_available!==true;
+    const manual=current?.observation_manual_available===true;
+    $("observation-ingest").disabled=busy||!manual;
+    $("observation-next").disabled=busy||!manual;
+    $("observation-dispatch").disabled=busy||!manual||!observation||!$("observation-confirm").checked;
   }
   async function run(name,data,fill=true){
     if(busy)return;
@@ -103,5 +108,31 @@
       $("aggregate-status").textContent="Снимок не принят. Проверьте полноту, фильтр, даты и доступ; нули не сохранены.";
     }finally{busy=false;buttons()}
   };
+  function clearObservation(){
+    observation=null;$("observation-item").textContent="";
+    $("observation-comment").value="";$("observation-confirm").checked=false;
+  }
+  async function observationRun(name,payload){
+    if(busy||current?.observation_manual_available!==true)return;
+    clearObservation();busy=true;buttons();
+    try{
+      const data=await post("observation-"+name,payload);
+      if(name==="snapshot"){
+        $("observation-json").value="";
+        $("observation-status").textContent="Принято: "+data.visible+". Новых в очереди: "+data.queued+(data.baseline?". База без отправки истории.":".");
+      }else if(name==="next"&&data.state==="ready"){
+        const {observation_id,restaurant_key,order_number,rating,observed_at}=data;
+        observation={observation_id,restaurant_key,order_number,rating,observed_at};
+        $("observation-item").textContent=restaurant_key+" · "+order_number+" · "+rating+"/5";
+        $("observation-status").textContent="Сверьте карточку Vendor и комментарий перед отправкой.";
+      }else if(data.state==="empty")$("observation-status").textContent="Новых оценок в очереди нет.";
+      else $("observation-status").textContent="Статус: "+({sent:"отправлено",unconfirmed:"не подтверждено; не повторять",suppressed:"подавлено"}[data.state]||"неизвестно; обновите снимок");
+    }catch(e){$("observation-status").textContent="Операция недоступна ("+e.message+"). Не повторяйте отправку вслепую."}
+    finally{busy=false;buttons()}
+  }
+  $("observation-confirm").onchange=buttons;
+  $("observation-ingest").onclick=()=>{try{void observationRun("snapshot",JSON.parse($("observation-json").value))}catch{$("observation-status").textContent="Некорректный JSON"}};
+  $("observation-next").onclick=()=>void observationRun("next",{});
+  $("observation-dispatch").onclick=()=>{if(observation&&$("observation-confirm").checked)void observationRun("dispatch",{...observation,comment:$("observation-comment").value||null})};
   void run("read",{});
 })();

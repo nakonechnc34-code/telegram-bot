@@ -321,7 +321,8 @@ def state(cur, uid):
         "source_ids_verified":{source:review_ids_verified(source) for source in SOURCES},
         "send_available":allow_sends(),"test_available":allow_tests(),
         "source":"manual_complete_snapshots","scheduler_running":False,
-        "aggregate_available":os.getenv("WOKKER_VENDOR_REVIEW_AGGREGATE")=="1"}
+        "aggregate_available":os.getenv("WOKKER_VENDOR_REVIEW_AGGREGATE")=="1",
+        "observation_manual_available":os.getenv("WOKKER_VENDOR_OBSERVATION_MANUAL_ADMIN")=="1"}
 
 
 def source_lock(cur,source,revision):
@@ -635,7 +636,7 @@ def unique_pairs(items):
     return result
 
 
-@routes.post(PREFIX+"/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm}")
+@routes.post(PREFIX+"/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm|observation-snapshot|observation-next|observation-dispatch}")
 async def handle(request):
     if not owner(): return reply({"error":"unavailable"},404)
     if not is_portal_same_origin(request): return reply({"error":"forbidden"},403)
@@ -647,7 +648,15 @@ async def handle(request):
             raw.extend(part)
             if len(raw)>(500000 if request.match_info["op"]=="aggregate" else 150000): raise ValueError
         body=json.loads(raw,object_pairs_hook=unique_pairs)
-        return reply(await _run(action,key,uid,request.match_info["op"],body))
+        operation=request.match_info["op"]
+        if operation.startswith("observation-"):
+            if (request.query or request.headers.getall("Authorization",[]) or request.headers.getall("X-Token",[])
+                or request.headers.getall("X-Wokker-Portal",[])!=["admin"]):
+                raise PermissionError
+            from utils import vendor_observation_transport as obs
+            try:return reply(await _run(obs.manual_action,key,uid,operation,body))
+            except obs.Reject:raise Conflict from None
+        return reply(await _run(action,key,uid,operation,body))
     except PermissionError:
         return reply({"error":"forbidden"},403)
     except (ValueError,TypeError,KeyError,AttributeError,RecursionError):

@@ -100,7 +100,7 @@ docker build -t wokker-bot .
 docker run --rm -p 127.0.0.1:8080:8080 --env-file .env wokker-bot
 ```
 
-Для кандидата Amvera используется `docker build -f Dockerfile.lean -t wokker-lean .`; обычный `Dockerfile` сохраняет полный образ для диагностики и отката. Образы имеют общий проверяемый префикс. Lean сохраняет Web Core, но новый локальный браузерный preflight требует full. [Условия выпуска и откат](docs/amvera-build-profiles.md).
+Для кандидата Amvera используется `docker build -f Dockerfile.lean -t wokker-lean .`; обычный `Dockerfile` сохраняет полный образ для диагностики и отката. Lean отличается от префикса полного образа только проверяемой заменой Python Playwright wheel на фиксированный Node из уже закреплённого fixture build-stage; приложение, CA, шрифты и offline Web Core сценарии сохраняются. Полный Dockerfile не изменён; локальный браузерный preflight требует full. [Условия выпуска и откат](docs/amvera-build-profiles.md).
 
 ### Основные параметры
 

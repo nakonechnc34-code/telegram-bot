@@ -21,24 +21,51 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Check Amvera file and byte-identical Dockerfile prefix
+      - name: Check only documented lean differences and audit browser imports
         run: |
           python - <<'PY'
+          import ast
           from pathlib import Path
           full=Path('Dockerfile').read_bytes()
           prefix=full.split(b'# Browser packages are isolated',1)[0]
-          assert Path('Dockerfile.lean').read_bytes()==prefix
-          assert prefix.count(b'FROM ') == 3
-          assert b'FROM runtime_dependencies AS application\n' in prefix
+          expected=prefix.replace(
+              b'# Shared application runtime. Keep fonts, curl, public TLS trust and the\n# pinned Playwright wheel (its bundled Node is used by offline Web Core).',
+              b'# Lean application runtime. Full Firefox diagnostics keeps its own Playwright.\n# The offline fixture uses Node from the already pinned fixture image.')
+          expected=expected.replace(b'curl fonts-noto-core libatomic1 ',b'curl fonts-noto-core libatomic1 libstdc++6 ')
+          expected=expected.replace(b'RUN pip install --no-cache-dir playwright==1.66.1 '+bytes([92])+b'\n    && groupadd',b'RUN groupadd')
+          expected=expected.replace(b'# Explicit lean target; Dockerfile.lean is this exact prefix for Amvera.',
+              b'# Explicit lean production profile: no browser packages or Python driver.')
+          expected=expected.replace(b'COPY --from=web_core_fixture /opt/wokker-web-core /opt/wokker-web-core\n',
+              b'COPY --from=web_core_fixture /opt/wokker-web-core /opt/wokker-web-core\nCOPY --from=web_core_fixture /usr/local/bin/node /opt/wokker-node/node\nRUN chmod 0555 /opt/wokker-node /opt/wokker-node/node\n')
+          lean=Path('Dockerfile.lean').read_bytes()
+          assert lean==expected and b'pip install --no-cache-dir playwright' not in lean
+          assert b'playwright==1.66.1' in full and b'playwright install --with-deps firefox' in full
           assert b'dockerfile: Dockerfile.lean\n' in Path('amvera.yaml').read_bytes()
+          # Scan the actual checkout, including all runtime modules and
+          # optional scripts. No unreviewed Playwright import is tolerated.
+          allowed={'scripts/vendor_browser_preflight.py','scripts/vendor_visible_robot.py','utils/web_core_probe.py'}
+          matches=set()
+          for f in Path('.').rglob('*.py'):
+              if any(x in ('.git','.venv','tests','node_modules') for x in f.parts):continue
+              tree=ast.parse(f.read_bytes(),filename=str(f))
+              for n in ast.walk(tree):
+                  direct=isinstance(n,ast.Import) and any(x.name.split('.')[0]=='playwright' for x in n.names)
+                  direct=direct or (isinstance(n,ast.ImportFrom) and (n.module or '').split('.')[0]=='playwright')
+                  dynamic=isinstance(n,ast.Call) and bool(n.args) and isinstance(n.args[0],ast.Constant) and isinstance(n.args[0].value,str) and n.args[0].value.split('.')[0]=='playwright'
+                  if direct or dynamic:matches.add(f.as_posix())
+          print('Playwright import/probe sites:',sorted(matches))
+          assert matches==allowed,(matches-allowed,allowed-matches)
+          Path('/tmp/Dockerfile.legacy-lean').write_bytes(prefix)
           PY
       - name: Cold build and image size (same runner, public dependencies only)
         shell: bash
         run: |
           set -euo pipefail
-          for profile in lean full; do
+          for profile in legacy-lean lean full; do
             start=$(date +%s)
-            if [[ "$profile" = lean ]]; then
+            if [[ "$profile" = legacy-lean ]]; then
+              docker build --pull --no-cache -f /tmp/Dockerfile.legacy-lean -t wokker-profile-legacy-lean:ci .
+            elif [[ "$profile" = lean ]]; then
               docker build --pull --no-cache -f Dockerfile.lean -t wokker-profile-lean:ci .
             else
               # No explicit target: prove the default is still full.
@@ -62,6 +89,16 @@ jobs:
           cmp /tmp/profile-lean.sha /tmp/profile-full.sha
           docker run --rm --network none --entrypoint python wokker-profile-lean:ci -c             'from utils.vendor_local_preflight import browser_profile_present; assert not browser_profile_present()'
           docker run --rm --network none --entrypoint python wokker-profile-full:ci -c             'from utils.vendor_local_preflight import browser_profile_present; assert browser_profile_present()'
+          # Prove the only runtime wheel omission and fixed interpreter identity.
+          docker run --rm --network none --entrypoint python wokker-profile-lean:ci -c 'import importlib.util; from utils.web_core_probe import node_path; assert importlib.util.find_spec("playwright") is None; assert str(node_path())=="/opt/wokker-node/node"'
+          docker run --rm --network none --entrypoint python wokker-profile-full:ci -c 'import importlib.util; from utils.web_core_probe import node_path; assert importlib.util.find_spec("playwright") is not None; assert str(node_path()).endswith("/playwright/driver/node")'
+          docker run --rm --network none --entrypoint python wokker-profile-legacy-lean:ci -c 'import importlib.util; assert importlib.util.find_spec("playwright") is not None'
+          pin='node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202'
+          expected=$(docker run --rm --network none --entrypoint sha256sum "$pin" /usr/local/bin/node | cut -d' ' -f1)
+          actual=$(docker run --rm --network none --entrypoint sha256sum wokker-profile-lean:ci /opt/wokker-node/node | cut -d' ' -f1)
+          test "$actual" = "$expected"
+          docker run --rm --network none --user 10001:10001 --entrypoint /opt/wokker-node/node wokker-profile-lean:ci --version | grep -Fx v24.24.0
+
       - name: Offline fixed and recovery Web Core in both profiles
         shell: bash
         run: |

@@ -58,6 +58,7 @@ public final class MainActivity extends Activity {
     private String warmingHomeOverview;
     private int homeOverviewWait=-1;
     private boolean homeOverviewFailed;
+    private boolean secondarySalesWarmPending,secondaryRatingWarmPending;
     private int ratingWaitRevision=-1;
     private long lastRatingWarmAt=-60_000;
     private final ThreadPoolExecutor ratingWarmReads=new ThreadPoolExecutor(
@@ -302,6 +303,7 @@ public final class MainActivity extends Activity {
         ++readsScope;reports.clear();directories.clear();reportReads.getQueue().clear();directoryReads.getQueue().clear();ratingWarmReads.getQueue().clear();homeOverviewReads.getQueue().clear();
         currentReportKey=null;warmingRatingKey=null;ratingWaitRevision=-1;directoryLoading=false;directoryRequestedTab=-1;restaurantNames.clear();
         warmingHomeOverview=null;homeOverviewWait=-1;homeOverviewFailed=false;
+        secondarySalesWarmPending=false;secondaryRatingWarmPending=false;
     }
     private String reportCacheKey(NativeHttp.Route route, LocalDate today,JSONObject input){
         return SalesReadCache.key(route.name(),today.toString(),input.toString());
@@ -438,12 +440,15 @@ public final class MainActivity extends Activity {
         boolean updateTap=ReleasePush.consumeTap();String workTap=ReleasePush.consumeWorkTap();
         if(updateTap||workTap!=null){sales=false;homeTab=0;}
         if(!grant){sales=false;selected.clear();restaurantNames.clear();}
-        else {warmDirectory();if(!sales)warmRating();}
+        secondarySalesWarmPending=grant;secondaryRatingWarmPending=grant&&!sales;
         if(sales)loadReport();else{
+            // Start the full overview before optional Sales reads. The same result
+            // populates the home card and the first Sales screen (one request).
             if(homeTab==0)warmHomeOverview();
             render();
             if(WokkerHome.has(homePermit,"news"))loadHomeRead(NativeHttp.Route.HOME_NEWS);
             if(homeTab==1)loadHomeDirectory();
+            warmSecondarySalesReads(true);
         }
         if(managerScheduleResume!=null){
             ManagerScheduleV7.Selection saved=managerScheduleResume;managerScheduleResume=null;
@@ -595,7 +600,10 @@ public final class MainActivity extends Activity {
         if(result!=null&&current)storeReport(signature,result,now);
         homeOverviewFailed=error!=null;
         if(!sales){
-            if(!suspended&&homeTab==0&&ordersScreen==null&&medbooks==null&&teamScreen==null&&controlScreen==null)render();
+            if(!suspended&&homeTab==0&&ordersScreen==null&&medbooks==null&&teamScreen==null&&controlScreen==null){
+                render();
+                if(result!=null&&current)warmSecondarySalesReads(true);
+            }
             return;
         }
         if(waiting!=revision||tab!=0||!signature.equals(currentReportKey))return;
@@ -608,7 +616,17 @@ public final class MainActivity extends Activity {
                 return;
             }
             report=result;latestReportAt=now;busy=false;status="";renderKeepingPosition();
+            warmSecondarySalesReads(true);
         });
+    }
+    // No directory/rating speculation may compete with the first overview.
+    // Explicit filters and the rating tab still load immediately on user action.
+    private void warmSecondarySalesReads(boolean rating){
+        if(!secondarySalesWarmPending||!alive()||suspended||!grant||busy||warmingHomeOverview!=null)return;
+        secondarySalesWarmPending=false;
+        if(directories.get("restaurants",SystemClock.elapsedRealtime())==null)warmDirectory();
+        if(rating&&secondaryRatingWarmPending)warmRating();
+        secondaryRatingWarmPending=false;
     }
     private void warmRating(){
         if(!alive()||suspended||!grant||token==null||warmingRatingKey!=null||ratingWarmReads.getActiveCount()!=0)return;
@@ -659,6 +677,7 @@ public final class MainActivity extends Activity {
         if(!active()||!grant)return;
         if(tab==3){++revision;currentReportKey=null;report=null;busy=false;status="";render();return;}
         NativeHttp.Route endpoint=tab==0?NativeHttp.Route.OVERVIEW:tab==1?NativeHttp.Route.PLANS:NativeHttp.Route.RATING;
+        if(endpoint==NativeHttp.Route.RATING)secondaryRatingWarmPending=false;
         JSONObject input;String key=token;LocalDate today=LocalDate.now(PilotFilters.MSK);
         try{input=new JSONObject(PilotFilters.payload(endpoint,periods[tab],today,new TreeSet<>(selected),kitchen,category));}
         catch(IllegalArgumentException e){report=null;currentReportKey=null;reportFailure(e);return;}
@@ -673,6 +692,7 @@ public final class MainActivity extends Activity {
         if(cached!=null&&now-cached.at<REFRESH_MAX_AGE_MS){
             // A previous tab's delayed reply must not replace this exact cached report.
             ++revision;pendingReply=null;
+            warmSecondarySalesReads(tab==0);
             return;
         }
         if(endpoint==NativeHttp.Route.OVERVIEW&&signature.equals(warmingHomeOverview)){
@@ -694,6 +714,7 @@ public final class MainActivity extends Activity {
             latestReportAt=SystemClock.elapsedRealtime();storeReport(signature,report,latestReportAt);
             busy=false;status="";
             if(cached==null){render();if(keepPosition)restoreSalesPosition(offset);}else renderKeepingPosition();
+            warmSecondarySalesReads(tab==0);
         },error->{
             refreshRevision=-1;
             if(cached==null||code(error)==401||code(error)==403){reportFailure(error);return;}

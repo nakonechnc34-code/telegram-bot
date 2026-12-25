@@ -43,6 +43,9 @@ class Fixture(BaseHTTPRequestHandler):
     rating_status = 200
     directory_answers = 0
     directory_gate = Event()
+    priority_gate = Event()
+    priority_test = False
+    priority_overviews = priority_directories = priority_ratings = 0
     directory_mode = 'full'
     slow_directory = False
     orders_enabled = False
@@ -234,6 +237,8 @@ class Fixture(BaseHTTPRequestHandler):
         elif command == 'home/news':
             self.send(200, {'item':{'title':'Синтетическая новость', 'published_at': '2026-12-13T10:00:00+00:00'}})
         elif command == 'sales/restaurants':
+            if server.priority_test:
+                server.priority_directories += 1
             if type(self).perf:
                 mode = type(self).directory_mode
                 type(self).directories += 1
@@ -249,6 +254,11 @@ class Fixture(BaseHTTPRequestHandler):
                 time.sleep(8)
             self.send(200, {'restaurants': PEERS})
         elif command == 'sales/overview':
+            if server.priority_test and not (payload or {}).get('mobile_refresh'):
+                server.priority_overviews += 1
+                if not server.priority_gate.wait(15):
+                    self.send(503, {'error': 'priority_gate_timed_out'})
+                    return
             if server.layout_role and (payload or {}).get('period')=='1d' and not (payload or {}).get('mobile_refresh'):
                 server.layout_reads += 1
                 if not server.layout_gate.wait(15):
@@ -323,6 +333,8 @@ class Fixture(BaseHTTPRequestHandler):
                                              'pace': {'as_of': '13:20', 'history_days': 3, 'actual': 200, 'plan_to_now': 400,
                                                       'hourly_plan': [0]*12 + [200, 200] + [0]*10}} for point in points]}})
         elif command == 'sales/rating':
+            if server.priority_test:
+                server.priority_ratings += 1
             if type(self).rating_status != 200:
                 self.send(type(self).rating_status, {'error': 'rating_denied'})
                 return
@@ -416,6 +428,22 @@ class Fixture(BaseHTTPRequestHandler):
         if path == '/__fixture_session_state':
             self.send(200, {'workspace_calls': type(self).workspace_calls, 'login_calls': type(self).login_calls,
                             'enabled': type(self).enabled})
+            return
+        if path.startswith('/__fixture_sales_priority_'):
+            server = type(self)
+            command = path.removeprefix('/__fixture_sales_priority_')
+            if command == 'hold':
+                server.priority_test = True
+                server.priority_overviews = server.priority_directories = server.priority_ratings = 0
+                server.priority_gate.clear()
+            elif command in ('release', 'off'):
+                server.priority_gate.set()
+                if command == 'off':
+                    server.priority_test = False
+            else:
+                assert command == 'state', command
+            self.send(200, {'overviews': server.priority_overviews,
+                            'directories': server.priority_directories, 'ratings': server.priority_ratings})
             return
         if path.startswith('/__fixture_perf_on_'):
             server = type(self)
@@ -1424,6 +1452,41 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             shell('input','keyevent','4'); home_visible(); sign_out()
             print('PASS: native Today KPI', case)
         daily('normal')
+
+        # First Sales open under a delayed real entry-point reply. The client
+        # must issue one primary report, and not launch speculative directory
+        # or Rating until the full overview is available. The gate models a
+        # slow shared server without pretending this is a physical-phone p95.
+        def priority(command):
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_sales_priority_{command}', timeout=3) as response:
+                return json.load(response)
+
+        # Isolate the cold session from the intentional 30/60-second warm
+        # throttles left by the preceding scenarios.
+        shell('am','force-stop','ru.wokker.nativepilot')
+        shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+        priority('hold')
+        try:
+            sign_in('fixture12')
+            tap('Sales'); lookup('Загружаем данные…', wait_seconds=6)
+            assert priority('state') == {'overviews':1, 'directories':0, 'ratings':0}, priority('state')
+            start = time.monotonic()
+            priority('release')
+            amount(63000)
+            elapsed = time.monotonic() - start
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline and priority('state') != {'overviews':1, 'directories':1, 'ratings':1}:
+                time.sleep(.15)
+            assert priority('state') == {'overviews':1, 'directories':1, 'ratings':1}, priority('state')
+            tap('Рейтинг'); lookup('Цель на ресторан')
+            assert priority('state')['ratings'] == 1, 'First Rating must join or reuse authorized warm read'
+            print(f'PASS: first Sales overview prioritized; one request while held; ready after release {elapsed:.2f}s (ADB/UI included)')
+        finally:
+            priority('off')
+        shell('input','keyevent','4'); home_visible(); sign_out()
+        shell('am','force-stop','ru.wokker.nativepilot')
+        shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+
         assert fixture('on_full') == {'ok': True}
         sign_in('fixture12')
         # Only the one default Rating and restaurant-directory read start on the authorized portal.

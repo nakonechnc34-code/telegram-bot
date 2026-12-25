@@ -91,6 +91,40 @@ jobs:
           NATIVE_CI_ROSTER_CLIENT: ${{ matrix.client == 'roster-v16' && format('{0}/android-v16-reference/android-native', github.workspace) || '' }}
         run: bash android-native/emulator-smoke.sh
 
+  android-sales-startup-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        if: github.event.pull_request.head.ref == 'astra/android-sales-first-overview-priority-20261225'
+        with:
+          # Exact Android source of published v19; no real APK or credentials.
+          ref: 1994e7840b9bb8b5340a83198a17b4086ac21666
+          path: android-sales-v19-reference
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android emulator and SDK image
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          test -x "$sdkmanager"
+          "$sdkmanager" "emulator" "system-images;android-35;default;x86_64"
+      - name: Measure v19 baseline (three isolated synthetic cold sessions)
+        if: github.event.pull_request.head.ref == 'astra/android-sales-first-overview-priority-20261225'
+        env:
+          NATIVE_CI_SALES_PRIORITY_ONLY: baseline
+          NATIVE_CI_SALES_BASELINE_SOURCE: ${{ github.workspace }}/android-sales-v19-reference/android-native
+        run: bash android-native/emulator-smoke.sh
+      - name: Measure candidate and assert foreground request priority
+        env:
+          NATIVE_CI_SALES_PRIORITY_ONLY: candidate
+        run: bash android-native/emulator-smoke.sh
+
   android-sales-overview-ui:
     runs-on: ubuntu-24.04
     # The full chart and motion tour can run past 38 minutes on hosted emulators.

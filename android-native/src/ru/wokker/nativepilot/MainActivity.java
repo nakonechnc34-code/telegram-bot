@@ -448,7 +448,7 @@ public final class MainActivity extends Activity {
             render();
             if(WokkerHome.has(homePermit,"news"))loadHomeRead(NativeHttp.Route.HOME_NEWS);
             if(homeTab==1)loadHomeDirectory();
-            warmSecondarySalesReads(true);
+            if(homeTab==0)warmSecondarySalesReads(true);
         }
         if(managerScheduleResume!=null){
             ManagerScheduleV7.Selection saved=managerScheduleResume;managerScheduleResume=null;
@@ -1067,7 +1067,10 @@ public final class MainActivity extends Activity {
     private void selectHomeTab(int selectedTab){
         if(!active()||homeTab==selectedTab||busy)return;
         if(selectedTab==1&&!WokkerHome.has(homePermit,"directory"))return;
-        homeTab=selectedTab;render();
+        homeTab=selectedTab;
+        if(homeTab==0&&secondarySalesWarmPending)warmHomeOverview();
+        render();
+        if(homeTab==0)warmSecondarySalesReads(true);
         if(homeTab==1&&homeRestaurants==null&&!homeDirectoryLoading)loadHomeDirectory();
         if(homeContent!=null&&SalesControls.motionEnabled()){
             homeContent.setAlpha(.84f);homeContent.setTranslationY(dp(5));

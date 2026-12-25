@@ -17,6 +17,7 @@ from utils import vendor_reverse_snapshot_worker as worker
 from utils import vendor_reverse_tls_probe as tls
 from utils.yandex_ui_poll import vendor_all_order_window
 from utils.yandex_collector_contract import stable_hash
+from utils.vendor_observation_outbox import clean_comment
 
 PREFIX=worker.PREFIX
 MAX_WITNESSES=1000
@@ -128,7 +129,35 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
               "aggregate":out,"recovery_allowed":_recovery_enabled()}
     raw=json.dumps(evidence,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
     out["decision_digest"]=hmac.new(cfg[4],b"vendor-rollover-v1\x00"+raw,hashlib.sha256).hexdigest()
+    # Only the current owner, after live scope/identity checks, sees a single
+    # exact pending candidate; no historical orders or other territories.
+    if out["recover_ready"]:
+        out["candidate"]=_candidate(selected)
     return out,selected
+
+
+def _candidate(row):
+    return {"restaurant_key":row["restaurant_key"],"order_number":row["order_number"],
+            "rating":row["rating"],"display_day":row["display_day"].isoformat()}
+
+
+def _attested_comment(proof,expected,row):
+    """Explicit owner attestation from visible Vendor UI, not automated evidence.
+
+    Unknown or missing is never equivalent to confirmed absence. Do not retain
+    guest text; the existing renderer receives only the sanitized value.
+    """
+    if (type(proof) is not dict or set(proof)!={"decision_digest","candidate","state","comment"}
+        or proof["decision_digest"]!=expected or type(proof["candidate"]) is not dict
+        or wire.encode(proof["candidate"])!=wire.encode(_candidate(row))):
+        raise obs.Reject
+    state=proof["state"];raw=proof["comment"]
+    if state=="absent" and raw is None:return None
+    if state!="visible" or type(raw) is not str:raise obs.Reject
+    try:comment=clean_comment(raw)
+    except ValueError:raise obs.Reject from None
+    if comment is None:raise obs.Reject
+    return comment
 
 
 def _context(cur,header,key,uid,snapshot,now,authorize):
@@ -150,6 +179,8 @@ def preview(header,key,uid,snapshot,authorize,now=None):
         result,_=plan_locked(cur,cfg,uid,b,mapping,allowed,proof,feed,snapshot.observation,now)
         obs.v.actor(cur,key,uid)
         if not authorize() or obs.config()!=cfg:raise obs.Reject
+        if result.get("candidate"):
+            result["candidate_name"]=names[result["candidate"]["restaurant_key"]]
         return result
 
 
@@ -170,7 +201,7 @@ def commit(header,key,uid,snapshot,expected,authorize,now=None):
     return obs.ingest_reviewed_rollover(header,snapshot.observation,snapshot.pins,prepare,authorized,now or _now())
 
 
-def recover_one(header,key,uid,snapshot,expected,authorize,now=None):
+def recover_one(header,key,uid,snapshot,expected,authorize,now=None,comment_proof=None):
     """One explicit recovery from an existing durable pending claim, not replay.
 
     No source ACK, no feed mutation and never a new message claim. If the
@@ -183,6 +214,7 @@ def recover_one(header,key,uid,snapshot,expected,authorize,now=None):
         result,row=plan_locked(cur,cfg,uid,b,mapping,allowed,proof,feed,snapshot.observation,now)
         _digest(expected,result["decision_digest"])
         if not result["recover_ready"] or not row or not authorize():raise obs.Reject
+        comment=_attested_comment(comment_proof,expected,row)
         obs.v.actor(cur,key,uid)
         if obs.config()!=cfg or not obs._review_cutover() or not _recovery_enabled():raise obs.Reject
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state='attempted',order_number=NULL
@@ -199,10 +231,11 @@ def recover_one(header,key,uid,snapshot,expected,authorize,now=None):
             or obs.config()!=cfg or not obs._review_cutover() or not _recovery_enabled()):raise obs.Reject
         # The installed sender's exact claim/delivery code; no fabricated
         # comment, no separate queue or destination.
-        return obs.deliver_claimed(cur,b,names,row,None)
+        if _attested_comment(comment_proof,expected,selected)!=comment:raise obs.Reject
+        return obs.deliver_claimed(cur,b,names,row,comment)
 
 
-async def _remote(key,uid,operation,digest=None):
+async def _remote(key,uid,operation,digest=None,comment_proof=None):
     initial=worker.config(review=True)
     if initial is None:raise obs.Reject
     # Separate mode never auto-starts. Sender may remain ON for preview;
@@ -220,7 +253,7 @@ async def _remote(key,uid,operation,digest=None):
     if operation=="preview":
         return await asyncio.to_thread(preview,header,key,uid,snapshot,authorized)
     if operation=="recover":
-        return await asyncio.to_thread(recover_one,header,key,uid,snapshot,digest,authorized)
+        return await asyncio.to_thread(recover_one,header,key,uid,snapshot,digest,authorized,comment_proof=comment_proof)
     result=await asyncio.to_thread(commit,header,key,uid,snapshot,digest,authorized)
     if result!={"state":"accepted"} or not authorized():raise obs.Reject
     # ACK only committed rollover or an explicitly confirmed exact replay.
@@ -230,13 +263,13 @@ async def _remote(key,uid,operation,digest=None):
     return {"state":"baseline_acknowledged"}
 
 
-def action(key,uid,operation,digest=None):
+def action(key,uid,operation,digest=None,comment_proof=None):
     # Authenticate before allocating a network connection; re-attest after
     # locking for preview, claim and commit.
     obs.v.verify_identity(key,uid)
     if operation not in ("preview","recover","commit"):raise ValueError
     if operation!="preview" and (type(digest) is not str or not wire.HASH.fullmatch(digest)):raise ValueError
     try:
-        return asyncio.run(_remote(key,uid,operation,digest))
+        return asyncio.run(_remote(key,uid,operation,digest,comment_proof))
     except (obs.Reject,wire.PullError,ValueError,OSError):
         raise obs.v.Conflict from None

@@ -157,8 +157,8 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
             with pytest.raises(psycopg2.Error,match="division by zero"):
                 cur.execute(correction_migration.rsplit("COMMIT;",1)[0]+"SELECT 1/0;\nCOMMIT;")
             cur.execute("ROLLBACK")
-            cur.execute("SELECT to_regclass('wokker_yandex_ratings.correction')")
-            assert cur.fetchone()==(None,)
+            cur.execute("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='wokker_yandex_ratings' AND c.relname='correction'")
+            assert cur.fetchone()==(0,)
             cur.execute(correction_migration)
             with pytest.raises(psycopg2.Error,match="unexpected schema"):
                 cur.execute(correction_migration)

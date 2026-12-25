@@ -13,7 +13,8 @@ DO $guard$ BEGIN
    WHERE n.nspname='wokker_yandex_ratings' AND r.rolname='wokker_yandex_storage' AND NOT r.rolcanlogin AND NOT r.rolsuper)
    OR NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
        WHERE n.nspname='wokker_yandex_ratings' AND c.relname='dispatch' AND c.relkind='r' AND c.relowner=n.nspowner)
-   OR to_regclass('wokker_yandex_ratings.correction') IS NOT NULL
+   OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+       WHERE n.nspname='wokker_yandex_ratings' AND c.relname='correction')
  THEN RAISE EXCEPTION 'Ratings correction: unexpected schema'; END IF;
 END $guard$;
 GRANT wokker_yandex_storage TO postgres WITH SET TRUE, INHERIT TRUE GRANTED BY postgres;

@@ -64,8 +64,11 @@ jobs:
           done
           # Push ONLY the already checked dependency image, never the app image.
           docker tag wokker-deps:ci localhost:5000/wokker-ci-deps:experiment
-          docker push localhost:5000/wokker-ci-deps:experiment
-          image=$(docker image inspect localhost:5000/wokker-ci-deps:experiment --format='{{index .RepoDigests 0}}')
+          docker push localhost:5000/wokker-ci-deps:experiment | tee /tmp/wokker-ci-push.log
+          digest=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' /tmp/wokker-ci-push.log | tail -1)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          # RepoDigests may contain stale aliases: bind the returned digest to the exact loopback repository.
+          image="localhost:5000/wokker-ci-deps@$digest"
           python scripts/wokker_base_inputs.py check-digest "$image"
           echo "WOKKER_CI_BASE=$image" >> "$GITHUB_ENV"
           echo "base_manifest_pin=$image" | tee -a "$GITHUB_STEP_SUMMARY"

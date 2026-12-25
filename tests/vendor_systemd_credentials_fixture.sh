@@ -9,7 +9,9 @@ test ! -e "$app"
 useradd --system --no-create-home --shell /usr/sbin/nologin wokker-transport
 useradd --system --no-create-home --shell /usr/sbin/nologin wokker-browser
 install -d -m755 "$app" "$app/scripts" "$app/utils" "$app/deploy" "$app/.venv/bin" "$app/acl-fixture"
-ln -s /usr/bin/python3 "$app/.venv/bin/python"
+python_path=$(readlink -f "$(command -v python3)")
+[[ -x "$python_path" ]] || { echo FIXTURE_PYTHON_MISSING; exit 2; }
+ln -s "$python_path" "$app/.venv/bin/python"
 for f in scripts/vendor_reverse_snapshot_listener.py scripts/vendor_reverse_tls_listener.py utils/vendor_reverse_snapshot.py utils/yandex_ui_poll.py utils/yandex_collector_contract.py deploy/vendor-reverse-snapshot-listener.sh; do
   install -m644 "$f" "$app/$f"
 done
@@ -52,6 +54,12 @@ raw={"source":"vendor","service":"vendor_all","filter":"all","interface":"author
 PY
 chmod 600 "$orig"/{snapshot,manifest,ca,cert,key,fingerprint,vars}
 read -r generation binding mapping until receipt < "$orig/vars"
+# Make the disposable fixture match root-installed package invariants.
+# GitHub runner sudo may preserve a group, or toolchain-created modes.
+chown -R root:root "$app"
+find "$app" -xdev \( -type f -o -type d \) -exec chmod go-w {} +
+printf "FIXTURE_EXECUTABLE=%s ROOT_UID=%s\\n" "$(test -x "$app/.venv/bin/python" && echo yes || echo no)" "$(stat -c %u "$app")"
+find "$app" -xdev \( -type f -o -type d \) \( ! -user root -o -perm /022 \) -printf "FIXTURE_UNSAFE %m %u %p\\n"
 set +e
 result=$(bash "$app/deploy/vendor-reverse-snapshot-listener.sh" --verify-credentials-only \
   --permit-supervised-transfer 10.1.2.3 8.8.8.8 "$generation" "$binding" "$mapping" "$until" \
@@ -90,7 +98,7 @@ dirpath=root/"allow-dir";dirpath.mkdir()
 acl(dirpath,5)
 (root/"link").symlink_to(root/"allow")
 PY
-runuser -u wokker-transport -- /usr/bin/python3 - <<'PY'
+runuser -u wokker-transport -- "$app/.venv/bin/python" -B - <<'PY'
 from pathlib import Path
 import os
 from scripts.vendor_reverse_snapshot_listener import _credential_acl

@@ -106,8 +106,8 @@ async def run(pool):
         result = await asyncio.wait_for(query(), timeout=12)
         # Fixed report keys and values only. Never log DSN, role name, IDs,
         # SQL error detail, password or member rows.
-        LOG.info("Employee password preflight: %s", json.dumps(result, sort_keys=True))
+        LOG.info("Employee password preflight: run_id=%s %s", ident, json.dumps(result, sort_keys=True))
     except asyncio.CancelledError:
         raise
     except Exception:
-        LOG.warning("Employee password preflight: unavailable")
+        LOG.warning("Employee password preflight: run_id=%s unavailable", ident)

@@ -444,12 +444,12 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 # test-only ingress. Exact receiver config preserved except
                 # loopback fixture endpoint/certs and deterministic clock.
                 source=Source(tmp_path/"rollover.sqlite",wire.envelope(pins,proof))
-                for name in ("SERVER_CA_PEM","CLIENT_CERT_PEM","CLIENT_KEY_PEM","TOKEN"):
-                    cut.setenv(worker.PREFIX+name,token if name=="TOKEN" else "test")
+                for name,file in {"SERVER_CA_PEM":"server-ca.crt","CLIENT_CERT_PEM":"client.crt","CLIENT_KEY_PEM":"client.key"}.items():
+                    cut.setenv(worker.PREFIX+name,(pki/file).read_text())
+                cut.setenv(worker.PREFIX+"TOKEN",token)
                 cut.setattr(review,"_now",lambda:roll_at)
                 wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",roll_at+timedelta(minutes=5),pins,b"test")
                 cut.setattr(worker,"config",lambda *a,**kw:wire_cfg)
-                cut.setattr(review.tls,"client_context",lambda env:client_context(pki))
                 with serve(pki,source) as server:
                     cut.setattr(worker,"PORT",server.server_port)
                     response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]

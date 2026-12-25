@@ -106,9 +106,21 @@ def ingest_pull(header,observation,pins,now=None):
     return _ingest(header,observation,now,pins)
 
 
-def _ingest(header,observation,now,pull_pins=None):
+def ingest_pull_baseline(header,observation,pins,authorize,now=None):
+    """First supervised transfer only; no existing feed writes or pending rows."""
+    if type(pins) is not tuple or len(pins)!=3 or not callable(authorize):
+        raise Reject
+    return _ingest(header,observation,now,pins,authorize)
+
+
+def _baseline_authorized(authorize):
+    return authorize is None or (os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")=="0" and authorize() is True)
+
+
+def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None):
     cfg=config();authenticate(header,cfg)
     if pull_pins is not None and pull_pins!=cfg[:3]:raise Reject
+    if not _baseline_authorized(baseline_authorize):raise Reject
     now=now or datetime.now(timezone.utc)
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         uid,b,mapping,names,allowed=locked_context(cur,cfg)
@@ -117,6 +129,11 @@ def _ingest(header,observation,now,pull_pins=None):
         if any(x[2] is None for x in rows.values()):raise Reject
         at=snapshot["observed_at"];day=snapshot["window"][1];scope=snapshot["scope"]
         feed=_feed(cur)
+        if baseline_authorize is not None:
+            # Refuse an orphaned queue, or any previous notification state.
+            cur.execute("SELECT 1 FROM wokker_vendor_reviews.order_observation_seen" +
+                        (" WHERE state<>'baseline'" if feed else "") + " LIMIT 1")
+            if cur.fetchone():raise Reject
         if feed:
             check_feed(feed,uid,cfg,scope)
             if pull_pins is not None and at==feed["observed_at"]:
@@ -124,14 +141,16 @@ def _ingest(header,observation,now,pull_pins=None):
                 # current normalized visible set under the same feed/ACL locks.
                 # Dispatch only changes state/receipt, not these witness fields.
                 if feed["display_day"].isoformat()!=day:raise Reject
-                cur.execute("""SELECT observation_hash,restaurant_key,display_day,rating
+                cur.execute("""SELECT observation_hash,restaurant_key,display_day,rating,state
                   FROM wokker_vendor_reviews.order_observation_seen WHERE visible LIMIT 200""")
                 visible=cur.fetchall()
                 if len(visible)>=200:raise Reject
                 current={x["observation_hash"]:(x["restaurant_key"],x["display_day"].isoformat(),x["rating"]) for x in visible}
-                if current!=rows or config()!=cfg:raise Reject
+                if (current!=rows or config()!=cfg or not _baseline_authorized(baseline_authorize)
+                    or (baseline_authorize is not None and any(x["state"]!="baseline" for x in visible))):raise Reject
                 return {"state":"accepted"}
-            if at<=feed["observed_at"] or at<feed["observed_at"]+timedelta(seconds=15):raise Reject
+            if (baseline_authorize is not None or at<=feed["observed_at"]
+                or at<feed["observed_at"]+timedelta(seconds=15)):raise Reject
         baseline=not feed or feed["display_day"].isoformat()!=day
         if not feed:
             cur.execute("""INSERT INTO wokker_vendor_reviews.order_observation_feed
@@ -163,7 +182,7 @@ def _ingest(header,observation,now,pull_pins=None):
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state='suppressed',order_number=NULL
                        WHERE state='pending' AND (NOT visible OR NOT (restaurant_key=ANY(%s::text[])))""",(sorted(allowed),))
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_feed SET display_day=%s,observed_at=%s WHERE singleton""",(day,at))
-        if config()!=cfg:raise Reject
+        if config()!=cfg or not _baseline_authorized(baseline_authorize):raise Reject
         return {"state":"accepted"} if pull_pins is not None else {"baseline":baseline,"visible":len(rows),"queued":queued}
 
 def _check_fresh(feed,now):

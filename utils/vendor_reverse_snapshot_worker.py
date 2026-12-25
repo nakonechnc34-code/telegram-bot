@@ -35,11 +35,13 @@ class Config:
     secret_digest: bytes=field(repr=False)
 
 
-def config(env=None, now=None):
+def config(env=None, now=None, *, review=False):
     e=os.environ if env is None else env
     now=datetime.now(timezone.utc) if now is None else now
-    if (e.get(PREFIX+"ENABLED")!="1" or e.get("WOKKER_VENDOR_OBSERVATION_SEND")!="0"
-            or e.get(tls.PREFIX+"ENABLED")=="1"):
+    enabled=e.get(PREFIX+"ENABLED")=="1"
+    reviewing=e.get(PREFIX+"REVIEW_ENABLED")=="1"
+    if (e.get(tls.PREFIX+"ENABLED")=="1" or (review and (enabled or not reviewing))
+            or (not review and (not enabled or reviewing or e.get("WOKKER_VENDOR_OBSERVATION_SEND")!="0"))):
         return None
     from utils import vendor_observation_transport as obs
     try:

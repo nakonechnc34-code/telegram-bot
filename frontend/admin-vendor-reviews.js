@@ -26,7 +26,7 @@
   }
   if(!page)return;
   const $=id=>document.getElementById(id);
-  let current=null,busy=false;
+  let current=null,busy=false,rollover=null;
   const readinessButton=$("observation-readiness"),readinessResult=$("observation-readiness-result");
   function paint(value,fill=true) {
     current=value;
@@ -70,6 +70,12 @@
     $("rearm-source").disabled=busy||!b||!b.enabled||!selected?.selected||!current.send_available||current?.source_ids_verified?.[source]!==true||!$("rearm-confirm").checked;
     $("refresh").disabled=busy;
     if(readinessButton)readinessButton.disabled=busy;
+    const confirm=$("rollover-confirm"),preview=$("rollover-preview");
+    if(preview&&confirm){
+      preview.disabled=busy;confirm.disabled=busy||!rollover;
+      $("rollover-recover").disabled=busy||!confirm.checked||rollover?.recover_ready!==true;
+      $("rollover-commit").disabled=busy||!confirm.checked||rollover?.rollover_ready!==true;
+    }
     $("aggregate-ingest").disabled=busy||current?.aggregate_available!==true;
   }
   async function run(name,data,fill=true){
@@ -109,6 +115,47 @@
     }catch{target.textContent="Диагностика недоступна. Ни данные, ни настройки не изменялись."}
     finally{busy=false;buttons()}
   };
+  if($("rollover-preview")){
+    const result=$("rollover-result"),confirm=$("rollover-confirm");
+    const reset=()=>{rollover=null;confirm.checked=false;buttons();};
+    confirm.onchange=buttons;
+    $("rollover-preview").onclick=async()=>{
+      if(busy)return;
+      reset();busy=true;buttons();result.textContent="Сверяем…";
+      try{
+        const data=(await post("read",{rollover_preview:true}))?.rollover_preview;
+        if(!data||typeof data.rollover_ready!=="boolean"||!/^[a-f0-9]{64}$/.test(data.decision_digest))throw Error("unexpected");
+        const n=x=>Number.isSafeInteger(x)&&x>=0?String(x):"—";
+        rollover=data;
+        result.textContent=[
+          "База: "+data.previous_day+" → "+data.snapshot_day,
+          "Видимых оценок "+n(data.visible)+" · были учтены "+n(data.already_seen)+" · изменены "+n(data.changed)+" · не видны "+n(data.not_visible_now),
+          "Не встречались ранее: сегодня "+n(data.unseen_current)+" (подходят по фильтру "+n(data.unseen_current_potentially_eligible)+"), предыдущий день "+n(data.unseen_previous),
+          "Дата публикации не доказана. Новая тихая база "+n(data.new_silent_baseline)+"; новых сообщений "+n(data.new_to_send)+".",
+          "Отправленные сохранены: "+n(data.sent_preserved)+". Неопределённые: "+n(data.uncertain)+".",
+          "Ожидающие "+n(data.pending_total)+": точно совпали "+n(data.pending_recoverable)+" · исчезли "+n(data.pending_missing)+" · изменены "+n(data.pending_changed)+" · просрочены "+n(data.pending_expired)+" · вне территории/категории "+n(data.pending_outside_scope)+" · не подтверждён прежний день "+n(data.pending_not_previous_day),
+          "Отправка остановлена: "+(data.send_off?"да":"нет")+". Восстановить одну: "+(data.recover_ready?"можно":"нельзя")+". Принять тихую базу: "+(data.rollover_ready?"можно":"нельзя")+".",
+          "Для любого действия требуется эта свежая сверка и явное подтверждение."
+        ].join("\n");
+      }catch{result.textContent="Сверка недоступна. Данные не изменялись. Проверьте временное разрешение и свежесть снимка."}
+      finally{busy=false;buttons()}
+    };
+    async function reviewed(op,action,allowed){
+      if(busy||!confirm.checked||rollover?.[allowed]!==true)return;
+      const decision=rollover.decision_digest;
+      reset();busy=true;buttons();result.textContent="Выполняется подтверждённое действие…";
+      try{
+        const data=await post(op,{rollover_decision:decision,confirm:action});
+        result.textContent=data?.state==="baseline_acknowledged"?
+          "Тихая база принята и подтверждена. История не отправлялась.":
+          data?.state==="sent"?"Одна прежняя оценка отправлена. Для следующего действия снова выполните сверку.":
+          "Результат не подтверждён. Не повторять отправку; сначала выполнить сверку.";
+      }catch{result.textContent="Результат не подтверждён. Не повторяйте действие без новой сверки: запись или попытка отправки могла сохраниться."}
+      finally{busy=false;buttons()}
+    }
+    $("rollover-recover").onclick=()=>reviewed("dispatch","recover_one_pending","recover_ready");
+    $("rollover-commit").onclick=()=>reviewed("snapshot","transfer_silent_baseline","rollover_ready");
+  }
   $("dispatch").onclick=()=>run("dispatch",{...revision(),source:$("snapshot-source").value},false);
   $("snapshot-source").onchange=()=>{$("rearm-confirm").checked=false;buttons();};
   $("rearm-confirm").onchange=buttons;

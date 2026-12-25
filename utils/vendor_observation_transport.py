@@ -216,14 +216,30 @@ def ingest_pull_baseline(header,observation,pins,authorize,now=None):
     return _ingest(header,observation,now,pins,authorize)
 
 
+def _review_cutover():
+    return (os.getenv("WOKKER_VENDOR_REVERSE_SNAPSHOT_REVIEW_ENABLED")=="1"
+            and os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")=="0")
+
+
 def _baseline_authorized(authorize):
     return authorize is None or (os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")=="0" and authorize() is True)
 
 
-def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None):
+def ingest_reviewed_rollover(header,observation,pins,prepare,authorize,now=None):
+    """Owner-confirmed only: prepare verifies exact read-only decision under locks."""
+    if type(pins) is not tuple or len(pins)!=3 or not callable(prepare) or not callable(authorize):
+        raise Reject
+    return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize))
+
+
+def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollover_review=None):
     cfg=config();authenticate(header,cfg)
     if pull_pins is not None and pull_pins!=cfg[:3]:raise Reject
     if not _baseline_authorized(baseline_authorize):raise Reject
+    # During the explicitly armed, paused cutover, a legacy push must not
+    # silently suppress existing pending records or replace the approved snapshot.
+    if rollover_review is None and _review_cutover():raise Reject
+    if rollover_review is not None and not _review_cutover():raise Reject
     now=now or datetime.now(timezone.utc)
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         uid,b,mapping,names,allowed=locked_context(cur,cfg)
@@ -232,6 +248,18 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None):
         if any(x[2] is None for x in rows.values()):raise Reject
         at=snapshot["observed_at"];day=snapshot["window"][1];scope=snapshot["scope"]
         feed=_feed(cur)
+        if rollover_review is not None:
+            prepare,authorize=rollover_review
+            check_feed(feed,uid,cfg,scope)
+            old_day=feed["display_day"].isoformat()
+            if not ((old_day<day and at>=feed["observed_at"]+timedelta(seconds=15))
+                    or (old_day==day and at==feed["observed_at"])):raise Reject
+            legacy=_legacy_counts(cur,uid)
+            cur.execute("SELECT 1 FROM wokker_vendor_reviews.order_observation_seen WHERE state IN('pending','attempted','unconfirmed') LIMIT 1")
+            if (cur.fetchone() or legacy["pending"] or legacy["uncertain"]
+                or not _review_cutover() or authorize(cur) is not True
+                or prepare(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now) is not True):raise Reject
+        elif _review_cutover():raise Reject
         if baseline_authorize is not None:
             legacy=_legacy_counts(cur,uid)
             if legacy["pending"] or legacy["uncertain"]:raise Reject
@@ -252,7 +280,9 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None):
                 if len(visible)>=200:raise Reject
                 current={x["observation_hash"]:(x["restaurant_key"],x["display_day"].isoformat(),x["rating"]) for x in visible}
                 if (current!=rows or config()!=cfg or not _baseline_authorized(baseline_authorize)
-                    or (baseline_authorize is not None and any(x["state"]!="baseline" for x in visible))):raise Reject
+                    or (baseline_authorize is not None and any(x["state"]!="baseline" for x in visible))
+                    or (rollover_review is None and _review_cutover())
+                    or (rollover_review is not None and (not _review_cutover() or authorize(cur) is not True))):raise Reject
                 return {"state":"accepted"}
             if (baseline_authorize is not None or at<=feed["observed_at"]
                 or at<feed["observed_at"]+timedelta(seconds=15)):raise Reject
@@ -287,7 +317,9 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None):
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state='suppressed',order_number=NULL
                        WHERE state='pending' AND (NOT visible OR NOT (restaurant_key=ANY(%s::text[])))""",(sorted(allowed),))
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_feed SET display_day=%s,observed_at=%s WHERE singleton""",(day,at))
-        if config()!=cfg or not _baseline_authorized(baseline_authorize):raise Reject
+        if (config()!=cfg or not _baseline_authorized(baseline_authorize)
+            or (rollover_review is None and _review_cutover())
+            or (rollover_review is not None and (not _review_cutover() or authorize(cur) is not True))):raise Reject
         return {"state":"accepted"} if pull_pins is not None else {"baseline":baseline,"visible":len(rows),"queued":queued}
 
 def _check_fresh(feed,now):
@@ -357,13 +389,19 @@ def dispatch(header,body,now=None):
             or saved["restaurant_key"]!=row["restaurant_key"] or saved["display_day"]!=row["display_day"]
             or row["restaurant_key"] not in allowed or not v.eligible(b,row["rating"])):
             raise Reject
-        try:
-            client=v.api()
-            v.verify_group(client,b["chat_id"])
-            receipt=v.send(client,b["chat_id"],b["topic_id"],render(row,names[row["restaurant_key"]],comment))
-            state="sent" if type(receipt) is int and receipt>0 else "unconfirmed"
-        except Exception:
-            receipt=None;state="unconfirmed"
-        cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state=%s,receipt=%s
-                        WHERE observation_hash=%s AND state='attempted'""",(state,receipt if state=="sent" else None,ident))
-        return {"state":state}
+        return deliver_claimed(cur,b,names,row,comment)
+
+
+def deliver_claimed(cur,b,names,row,comment):
+    """Caller already committed the irreversible claim and revalidated every gate."""
+    ident=row["observation_hash"]
+    try:
+        client=v.api()
+        v.verify_group(client,b["chat_id"])
+        receipt=v.send(client,b["chat_id"],b["topic_id"],render(row,names[row["restaurant_key"]],comment))
+        state="sent" if type(receipt) is int and receipt>0 else "unconfirmed"
+    except Exception:
+        receipt=None;state="unconfirmed"
+    cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state=%s,receipt=%s
+                    WHERE observation_hash=%s AND state='attempted'""",(state,receipt if state=="sent" else None,ident))
+    return {"state":state}

@@ -404,6 +404,18 @@ def accept_snapshot(cur, body, now, source, cards, b, ss, rev, epoch):
 
 
 def action(key, uid, op, body):
+    # Owner-only, same-origin actions. Do not fetch a peer while holding DB
+    # locks. The review module independently verifies the session before TLS
+    # and under the existing locks; this branch is strictly opt-in.
+    if type(body) is dict:
+        if op=="read" and body=={"rollover_preview":True} and body["rollover_preview"] is True:
+            from utils.vendor_reverse_snapshot_review import action as review_action
+            return {"rollover_preview":review_action(key,uid,"preview")}
+        if op in ("snapshot","dispatch") and set(body)=={"rollover_decision","confirm"}:
+            expected="transfer_silent_baseline" if op=="snapshot" else "recover_one_pending"
+            if body["confirm"]!=expected:raise ValueError
+            from utils.vendor_reverse_snapshot_review import action as review_action
+            return review_action(key,uid,"commit" if op=="snapshot" else "recover",body["rollover_decision"])
     # A claim is committed before the provider call. If interrupted after
     # claim, the row is deliberately not retryable (no idempotency at Telegram).
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:

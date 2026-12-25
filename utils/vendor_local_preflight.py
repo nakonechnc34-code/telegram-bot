@@ -17,7 +17,11 @@ CGROUP=Path("/sys/fs/cgroup")
 FAILURE_REASONS={11:"root_rejected",12:"profile_permissions",13:"display_auth_failed",
                  14:"display_process_failed",15:"display_unready",16:"driver_import_failed",
                  17:"sandbox_rejected",18:"display_connection_failed",19:"browser_dependency_missing",
-                 20:"browser_launch_failed",21:"fixture_failed",22:"other_child_failure",23:"firefox_sandbox_not_verified",24:"firefox_diagnostics_navigation_failed",25:"firefox_diagnostics_table_missing",26:"firefox_diagnostics_read_failed",27:"firefox_kernel_isolation_not_verified",28:"firefox_kernel_diagnostics_missing"}
+                 20:"browser_launch_failed",21:"fixture_failed",22:"other_child_failure",23:"firefox_sandbox_not_verified",24:"firefox_diagnostics_navigation_failed",25:"firefox_diagnostics_table_missing",26:"firefox_diagnostics_read_failed",27:"firefox_kernel_isolation_not_verified",28:"firefox_kernel_diagnostics_missing",
+                 29:"firefox_content_process_not_found",30:"firefox_user_namespace_not_isolated",
+                 31:"firefox_network_namespace_not_isolated",32:"firefox_ipc_namespace_not_isolated",
+                 33:"firefox_chroot_not_verified",34:"firefox_thread_filter_not_verified",
+                 35:"firefox_content_credentials_not_verified",36:"firefox_build_revision_not_verified",37:"firefox_content_executable_not_verified"}
 
 def child_reason(rc):
     return "passed" if rc==0 else FAILURE_REASONS.get(rc,"unknown_child_exit")

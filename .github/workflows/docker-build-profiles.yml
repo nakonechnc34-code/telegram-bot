@@ -85,7 +85,7 @@ jobs:
               sleep 1
             done
             python -c "import json; d=json.load(open('/tmp/health-$profile.json')); assert d['status']=='healthy' and d['database']=='ok'"
-            docker exec "profile-$profile" sh -c 'code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/api/admin/me); case "$code" in 401|403) exit 0;; *) exit 1;; esac'
+            docker exec "profile-$profile" sh -c 'code=$(curl -s -X POST -o /dev/null -w "%{http_code}" http://localhost:8080/api/admin/me); case "$code" in 401|403) exit 0;; *) exit 1;; esac'
           done
           for i in {1..30}; do
             if docker logs profile-lean 2>&1 | grep -q 'browser_profile_required; run not reserved'; then break; fi

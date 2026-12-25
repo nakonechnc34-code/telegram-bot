@@ -74,6 +74,11 @@ jobs:
             elapsed=$(( $(date +%s) - start ))
             size=$(docker image inspect "wokker-profile-$profile:ci" --format='{{.Size}}')
             echo "${profile}_cold_seconds=$elapsed ${profile}_image_bytes=$size" | tee -a "$GITHUB_STEP_SUMMARY"
+            # Same gzip format for comparable compressed archive bytes. This
+            # is NOT real registry/network transfer size or Amvera pull time.
+            compression_start=$(date +%s)
+            compressed=$(docker save "wokker-profile-$profile:ci" | gzip -n -1 | wc -c)
+            echo "${profile}_gzip_archive_bytes=$compressed ${profile}_compression_seconds=$(( $(date +%s) - compression_start ))" | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - name: Both profiles have the same application and fixture payload
         shell: bash
@@ -103,7 +108,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker run --rm --network none -v "$PWD/tests:/app/tests:ro" --entrypoint python wokker-profile-lean:ci -m pytest -q \
+          docker run --rm --network none -e DATABASE_URL=postgresql://ci:ci@127.0.0.1:5432/ci_not_connected -e ADMIN_PASSWORD=ci-only-placeholder-not-used-for-login -v "$PWD/tests:/app/tests:ro" --entrypoint python wokker-profile-lean:ci -m pytest -q \
             tests/test_vendor_local_preflight.py tests/test_vendor_kernel_probe.py \
             tests/test_web_core_probe.py tests/test_yandex_collector.py \
             tests/test_vendor_observation_client.py tests/test_vendor_observation_outbox.py

@@ -117,6 +117,31 @@ class BrowserTests(unittest.TestCase):
         self.page.locator("#scope").evaluate("e => {e.hidden=false;}")
         self.assertEqual(self.page.locator('input[type="checkbox"]:checked').count(),14)
 
+    def test_supervised_scope_split_visible_count_matches_real_modal(self):
+        mapping={f"point_{i}":f"Адрес {i}" for i in range(14)}
+        selector='<div class="_item__ui_fixture">Выбрать все доступные 15 ресторанов<input type="checkbox"></div>'
+        selector+="".join(f'<div class="_item__ui_fixture">Воккер {address}<input type="checkbox" checked></div>'
+                          for address in mapping.values())
+        selector+='<div class="_item__ui_fixture">Воккер Закрытый адрес<input type="checkbox"></div>'
+        html="""<button onclick="document.querySelector('#scope').hidden=false">+13</button><button>+3</button>
+        <div id="scope" hidden><div id="label"><span>Выбрано ресторанов</span><span style="display:block">14 / 15</span></div>"""+selector+"""
+        <button onclick="document.querySelector('#scope').hidden=true">Применить</button></div>"""
+        self.page.set_content(html)
+        self.page.get_by_text("+13",exact=True).click()
+        exact=self.page.get_by_text(re.compile(r"^Выбрано ресторанов\s+\d+\s*/\s*\d+$"))
+        loose=self.page.get_by_text(re.compile(r"Выбрано\s+ресторанов"))
+        self.assertEqual(exact.count(),0)
+        self.assertEqual(loose.count(),1)
+        self.assertEqual(" ".join(self.page.locator("#label").inner_text().split()),"Выбрано ресторанов 14 / 15")
+        self.page.locator("#scope").evaluate("e => {e.hidden=true;}")
+        reports=[]
+        _scope(self.page,mapping,reports.append)
+        self.assertEqual(len(reports),1)
+        self.assertTrue(reports[0]["verified"])
+        self.assertEqual(reports[0]["selected"],14)
+        self.assertEqual(reports[0]["available"],15)
+        self.assertFalse(self.page.locator("#scope").is_visible())
+
     def test_partial_and_changed_scope(self):
         for html in (fixture(incomplete=True),fixture(wrong_point=True),fixture().replace("_defaultStar_YAlYa","unknownStar")):
             with self.assertRaises(RobotError):self.read(html)

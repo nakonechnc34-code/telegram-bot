@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Temporary listener only; no firewall changes, no persistent unit/timer.
 set -euo pipefail
+wait_flags=(); verify_flags=()
+if [[ ${1:-} == --verify-credentials-only ]]; then
+  shift; wait_flags=(--wait --pipe); verify_flags=(--verify-credentials-only)
+fi
 if [[ $EUID -ne 0 || $# -ne 14 || $1 != --permit-supervised-transfer ]]; then
-  echo "Usage (root, explicitly approved): $0 --permit-supervised-transfer LOCAL_IPV4 PUBLIC_IPV4 GENERATION BINDING MAPPING UNTIL SNAPSHOT MANIFEST CA CERT KEY FINGERPRINT RECEIPT_UUID" >&2
+  echo "Usage (root, explicitly approved): $0 [--verify-credentials-only] --permit-supervised-transfer LOCAL_IPV4 PUBLIC_IPV4 GENERATION BINDING MAPPING UNTIL SNAPSHOT MANIFEST CA CERT KEY FINGERPRINT RECEIPT_UUID" >&2
   exit 2
 fi
 local_ip=$2; public_ip=$3; generation=$4; binding=$5; mapping=$6; until=$7
@@ -26,7 +30,7 @@ if [[ -n "$(find "$app" -xdev \( -type f -o -type d \) \( ! -user root -o -perm 
 # Use the same receipt UUID only to resolve an uncertain ACK for the exact
 # still-fresh immutable snapshot. The receipt is digest-only and durable.
 state="wokker-vendor-reverse-snapshot-$receipt"
-exec systemd-run --unit=wokker-reverse-snapshot --collect --uid=wokker-transport --gid=wokker-transport \
+exec systemd-run "${wait_flags[@]}" --unit=wokker-reverse-snapshot --collect --uid=wokker-transport --gid=wokker-transport \
  --working-directory="$app" --property=Restart=no --property=RuntimeMaxSec=330 \
  --property=NoNewPrivileges=yes --property=ProtectSystem=strict --property=ProtectHome=yes \
  --property=PrivateTmp=yes --property=PrivateDevices=yes --property=UMask=0077 \
@@ -37,7 +41,7 @@ exec systemd-run --unit=wokker-reverse-snapshot --collect --uid=wokker-transport
  --property="LoadCredential=ca:$ca" --property="LoadCredential=cert:$cert" \
  --property="LoadCredential=key:$key" --property="LoadCredential=fingerprint:$fingerprint" \
  "$app/.venv/bin/python" -B -E -s -m scripts.vendor_reverse_snapshot_listener \
- --permit-supervised-transfer --bind-ip "$local_ip" --public-ip "$public_ip" \
+ --permit-supervised-transfer "${verify_flags[@]}" --bind-ip "$local_ip" --public-ip "$public_ip" \
  --generation "$generation" --binding "$binding" --mapping "$mapping" --until "$until" \
  --snapshot /run/credentials/wokker-reverse-snapshot.service/snapshot \
  --manifest /run/credentials/wokker-reverse-snapshot.service/manifest --state-dir "/var/lib/$state" \

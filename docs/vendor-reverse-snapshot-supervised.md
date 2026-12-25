@@ -1,6 +1,6 @@
 # Vendor: следующая проверка на VPS и Amvera (только первая baseline)
 
-**По умолчанию OFF. Не выполнялась на рабочем окружении.**
+**По умолчанию OFF.** Первое отдельно согласованное supervised наблюдение после №641 на действующем VPS подтвердило 74 строки по 14 активным точкам (оба сервиса). Listener не дошёл до bind: системный `LoadCredential` предоставил root-owned credential с POSIX ACL только для UID выделенной службы, mode 0440/0550, а исходный private reader отверг ACL mask. Порт остался закрыт, фактического переноса/ACK/рассылки не было; временный снимок и ключ очищены. Этот кандидат исправляет только чтение такой изолированной системной credential модели. Повторный рабочий запуск не выполнен.
 
 В №638 реально подтверждён канал Amvera→VPS с mTLS в обеих логах. В
 [синтетическом этапе](vendor-reverse-snapshot-fixture.md) проверена
@@ -105,6 +105,8 @@ feed, seen/pending/uncertain/sent, совпадение pins, готовност
      --permit-supervised-transfer LOCAL_IPV4 PUBLIC_IPV4 GENERATION BINDING MAPPING \
      UNTIL SNAPSHOT MANIFEST CA CERT KEY FINGERPRINT RECEIPT_UUID
    ```
+
+   Новая необязательная предварительная проверка тех же credentials без bind/GET/ACK: перед `--permit-supervised-transfer` добавить `--verify-credentials-only`. Успех — фиксированное `snapshot_credentials=verified`, отказ — фиксированный `failure_phase` без содержимого. Проверяется только точный системный `/run/credentials/wokker-reverse-snapshot.service`, ожидаемые шесть имён, защищённые root-owned родительские директории без symlink, root-owned mode 0550/0440 с точным Linux POSIX ACL (root + единственный UID службы, без group/other), либо private service-owned read-only mount. TLS загружает проверенные file descriptors; pin/cert checks не меняются. Обычный private reader для произвольных файлов и ACK receipt не ослабляется. Использовать только ещё свежий снимок, не продлевать TTL ради диагностики.
 
    Listener bind только конкретный адрес, TCP 8443, не открывает firewall.
    Не используется постоянный unit/timer; максимум 330 секунд systemd,

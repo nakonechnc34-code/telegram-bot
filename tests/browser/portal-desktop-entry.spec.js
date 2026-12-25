@@ -347,3 +347,49 @@ test('team employee opens a centered card with scoped medbook statuses', async (
   await expect(dialog).toHaveCount(0);
   await expect(employee).toBeFocused();
 });
+
+
+test('desktop TU enters limited administration only with a server-advertised grant', async ({page})=>{
+  await page.setViewportSize({width:1360,height:850});
+  let grant=true;
+  const calls=[];
+  await page.route(url=>url.pathname==='/', route=>route.fulfill({
+    path:path.join(frontend,'portal-pilot.html'),headers:{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':csp}
+  }));
+  await page.route('**/api/portal/workspace',route=>route.fulfill({json:{
+    name:'Тестовый ТУ',position:'Территориальный управляющий',workdesk_role:'territory_manager',
+    connected_modules:grant?{staff:'/employer',admin:'/admin'}:{staff:'/employer'}
+  }}));
+  await page.route('**/api/portal/employee/workdesk',route=>route.fulfill({json:{profile:true,can_see_team:false,personal:null,news:[]}}));
+  await page.route(url=>url.pathname==='/admin',async route=>{
+    const shell=(await fs.readFile(path.join(frontend,'admin.html'),'utf8')).replace('<head>','<head><meta name="wokker-portal" content="admin">');
+    await route.fulfill({contentType:'text/html; charset=utf-8',body:shell});
+  });
+  await page.route('**/api/admin/**',route=>{
+    const p=new URL(route.request().url()).pathname;
+    calls.push(p);
+    if(!grant)return route.fulfill({status:403,json:{error:'forbidden'}});
+    if(p==='/api/admin/me')return route.fulfill({json:{profile:{user_id:10,login:'tst10',full_name:'Тестовый ТУ',
+      position:'Территориальный управляющий',territory_admin_limited:true,is_admin:true,
+      permissions:{admin_access:true,users_edit:true,users_create:true,users_fire:true,restaurant_edit:true}}}});
+    if(p==='/api/admin/users')return route.fulfill({json:{users:[{user_id:11,full_name:'Сотрудник своей точки',restaurant_name:'Моя точка',restaurant_key:'own',position:'Сотрудник'}]}});
+    if(p==='/api/admin/restaurants')return route.fulfill({json:{restaurants:[{key:'own',name:'Моя точка'}],tu_candidates:[]}});
+    return route.fulfill({status:403,json:{error:'forbidden'}});
+  });
+  await page.goto('/');
+  const button=page.getByRole('link',{name:'Админ-панель'});
+  await expect(button).toBeVisible();
+  await button.click();
+  await expect(page).toHaveURL(/\/admin$/);
+  await expect(page.getByText('Сотрудник своей точки',{exact:true})).toBeVisible();
+  await expect(page.locator('#nav [data-page]:visible')).toHaveText(['Сотрудники','Рестораны']);
+  await expect(page.getByRole('button',{name:'Уволить'})).toHaveCount(0);
+  await page.locator('#nav [data-page="restaurants"]').click();
+  await expect(page.getByRole('button',{name:'Моя точка'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Изменить'})).toHaveCount(0);
+  expect([...new Set(calls)].sort()).toEqual(['/api/admin/me','/api/admin/restaurants','/api/admin/users']);
+  grant=false;
+  await page.reload();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(button).toHaveCount(0);
+});

@@ -5,7 +5,7 @@ from db import get_conn, _run
 from utils import employee_first_login as first
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from utils.auth_helpers import (
-    _extract_token, _sync_create_session, _sync_delete_session, admin_panel_allowed, _is_hr_position, operations_delegate
+    _extract_token, _sync_create_session, _sync_delete_session, admin_panel_allowed, _is_hr_position, operations_delegate, territory_admin_allowed
 )
 from middleware.auth import require_admin
 from utils.workspace_permissions import workspace_permission_summary
@@ -125,6 +125,7 @@ async def handle_admin_me(request):
             "is_super_admin": bool(user.get("is_super_admin")),
             "is_hr": _is_hr_position(user.get("position")),
             "operations_delegate": operations_delegate(user),
+            "territory_admin_limited": territory_admin_allowed(user),
             "permissions": user.get("permissions") or {},
             "workspace_permissions": workspace_permission_summary(user),
         }

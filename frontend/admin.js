@@ -78,6 +78,7 @@ function getFileUrl(url) {
 
 let _cacheData = {};
 async function cachedApi(path, body, ttl = 30000) {
+    if (isTerritoryAdmin()) return api(path, body);
     const key = path + (body ? JSON.stringify(body) : '');
     const now = Date.now();
     if (_cacheData[key] && now - _cacheData[key].time < ttl) return _cacheData[key].data;
@@ -145,6 +146,9 @@ async function api(path, body) {
         try { j = await res.json(); } catch (e) {}
         if (sessionToken !== getToken()) throw new Error('unauthorized');
         if (j.error === 'fired') { clearToken(); showLogin(); throw new Error('fired'); }
+        if (isTerritoryAdmin() && res.status === 403) {
+            clearToken(); showLogin(); throw new Error('unauthorized');
+        }
         throw new Error(j.error || 'forbidden');
     }
     if (!res.ok) {
@@ -204,8 +208,10 @@ function workspaceAssignedPermission(permissions, key) {
     if(['admin_access','academy_access','sales_access','control_access','control_view_all','control_manage','control_receipts_view'].includes(key))return value===true;
     return value===true||value===1||value==='1'||(typeof value==='string'&&value.toLowerCase()==='true');
 }
+function isTerritoryAdmin() { return ME?.territory_admin_limited === true; }
 function hasPerm(perm) {
     if (!ME) return false;
+    if (isTerritoryAdmin() && !['admin_access','users_create','users_edit'].includes(perm)) return false;
     if (['admin_access','academy_access','academy_edit','sales_access','timesheet_access','control_access','control_view_all','control_manage','control_receipts_view'].includes(perm)) {
         return ['role','direct'].includes(workspacePermissionCell(ME,perm));
     }
@@ -401,13 +407,14 @@ async function checkAdminAndLoad() {
                 } finally { reset(); }
             });
         }
+        $('nav').classList.toggle('territory-limited', isTerritoryAdmin());
         const avatarEl = $('topbar-avatar'); if (avatarEl && ME.full_name) avatarEl.textContent = ME.full_name.charAt(0).toUpperCase();
         showApp();
         if (!PORTAL_ADMIN && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
             navigator.serviceWorker.controller.postMessage({ type: 'SET_TOKEN', token: getToken() });
         }
-        navigate(PORTAL_ADMIN ? 'users' : 'dashboard');
-        if (!PORTAL_ADMIN) refreshCounters();
+        navigate(PORTAL_ADMIN || isTerritoryAdmin() ? 'users' : 'dashboard');
+        if (!PORTAL_ADMIN && !isTerritoryAdmin()) refreshCounters();
     } catch (e) {
         showLogin();
         const errEl = $('login-error'); if (errEl) errEl.textContent = 'Ошибка: ' + e.message;
@@ -452,6 +459,7 @@ function setupDesktopAdmin() {
 }
 
 function navigate(page, options) {
+    if (isTerritoryAdmin() && !['users','restaurants'].includes(page)) return;
     if (!ME || !getToken() || (page === 'admins' && !isSuperAdmin()) || !Object.hasOwn(PAGE_LOADERS, page)) return;
     if (page === 'notificationPositions' && (!PORTAL_ADMIN || !isSuperAdmin())) return;
     if (page === 'iikoIdentityReview' && (!PORTAL_ADMIN || !$('nav-iiko-identity-review'))) return;
@@ -473,7 +481,7 @@ function navigate(page, options) {
     $('page-content').innerHTML = '<div class="loading">Загрузка...</div>';
     const loader = PAGE_LOADERS[page];
     if (loader) {
-        loader(options).then(() => { if (!PORTAL_ADMIN) return refreshCounters(); }).catch(e => {
+        loader(options).then(() => { if (!PORTAL_ADMIN && !isTerritoryAdmin()) return refreshCounters(); }).catch(e => {
             console.error('load:', e);
             if (e.message !== 'unauthorized' && e.message !== 'fired') {
                 $('page-content').innerHTML = '<div class="empty">Ошибка: ' + esc(e.message) + '</div>';
@@ -826,7 +834,7 @@ async function loadUsers(options = {}) {
                     <td><span class="tag ${u.is_fired ? 'tag--amber' : 'tag--green'}">${u.is_fired ? 'Уволен' : 'Активен'}</span></td>
                     <td>
                         <div style="display:flex; gap:8px; white-space:nowrap;">
-                            ${!u.is_fired && hasPerm('users_edit') ? `<button class="btn btn--sm btn--outline" onclick="openEditUser(${u.user_id})">Изменить</button>` : ''}
+                            ${!u.is_fired && hasPerm('users_edit') && (!isTerritoryAdmin() || (!u.is_admin && !u.is_super_admin)) ? `<button class="btn btn--sm btn--outline" onclick="openEditUser(${u.user_id})">Изменить</button>` : ''}
                             ${!u.is_fired && !u.is_super_admin && hasPerm('users_fire') ? `<button class="btn btn--sm btn--outline-danger" onclick="fireUser(${u.user_id},'${esc(u.full_name||'')}')" ${u.is_admin && !isSuperAdmin() ? 'disabled' : ''}>Уволить</button>` : ''}
                         </div>
                     </td>
@@ -855,7 +863,7 @@ function openWorkspaceUserCard(user) {
     if (!user || !getToken() || $('page-content').dataset.page !== 'users') return;
     const token = getToken();
     const isFired = !!user.is_fired;
-    const canEdit = !isFired && hasPerm('users_edit');
+    const canEdit = !isFired && hasPerm('users_edit') && (!isTerritoryAdmin() || (!user.is_admin && !user.is_super_admin));
     const status = isFired ? 'Уволен' : 'Активен';
     const canLinkMedbook = !isFired && ['ok','expiring','invalid'].includes(user.medbook_status);
     const payment = user.payment_type === 'fixed' ? 'Фиксированный оклад' : user.payment_type === 'hourly' ? 'Почасовая' : '—';

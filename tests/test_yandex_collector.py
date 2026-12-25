@@ -475,6 +475,38 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
             # No additional sender call after cutover, old feed identity is
             # preserved and old snapshot remains stale.
             with pytest.raises(obs.Reject):obs.ingest(header,*full(fifth,120))
+            # A second disposable calendar boundary proves an unconfirmed
+            # provider attempt remains terminal; no old/new digest can retry it.
+            stamp=roll_at+timedelta(seconds=30)
+            later=rolled+[{"order":f"Заказ № {new_day.strftime('%y%m%d')}-0000012",
+                           "address":VENDOR["point2"],"day":"Сегодня","rating":5}]
+            new_obs=pack_observation(VENDOR,later,len(later),stamp,d,new_day)
+            assert obs.ingest(header,new_obs,stamp)["queued"]==1
+            tomorrow=roll_at+timedelta(days=1,seconds=-30)
+            tomorrow_day=tomorrow.astimezone(v.MOSCOW).date()
+            now_visible=[dict(x,day="Вчера") for x in later if x["day"]=="Сегодня"]
+            another=pack_observation(VENDOR,now_visible,len(now_visible),tomorrow,new_day,tomorrow_day)
+            next_batch=wire.parse(wire.envelope(pins,another),pins)
+            with m.context() as cut:
+                cut.setenv(worker.PREFIX+"REVIEW_ENABLED","1")
+                cut.setenv("WOKKER_VENDOR_OBSERVATION_SEND","0")
+                cut.delenv(worker.PREFIX+"RECOVERY_ALLOWED",raising=False)
+                no_permission=review.preview(header,session,own,next_batch,lambda:True,tomorrow)
+                assert no_permission["pending_recoverable"]==1 and not no_permission["recover_ready"]
+                with pytest.raises(obs.Reject):review.recover_one(header,session,own,next_batch,no_permission["decision_digest"],lambda:True,tomorrow)
+                cut.setenv(worker.PREFIX+"RECOVERY_ALLOWED","1")
+                permitted=review.preview(header,session,own,next_batch,lambda:True,tomorrow)
+                assert permitted["recover_ready"] and permitted["decision_digest"]!=no_permission["decision_digest"]
+                with pytest.raises(obs.Reject):review.recover_one(header,session,own,next_batch,permitted["decision_digest"],lambda:False,tomorrow)
+                assert state_counts()["pending"]==1 and sender.call_count==4
+                cut.setattr(sender,"return_value",None)
+                assert review.recover_one(header,session,own,next_batch,permitted["decision_digest"],lambda:True,tomorrow)=={"state":"unconfirmed"}
+                uncertain=review.preview(header,session,own,next_batch,lambda:True,tomorrow)
+                assert uncertain["uncertain"]==1 and uncertain["pending_total"]==0 and not uncertain["recover_ready"] and not uncertain["rollover_ready"]
+                for digest in (permitted["decision_digest"],uncertain["decision_digest"]):
+                    with pytest.raises(obs.Reject):review.recover_one(header,session,own,next_batch,digest,lambda:True,tomorrow)
+                    with pytest.raises(obs.Reject):review.commit(header,session,own,next_batch,digest,lambda:True,tomorrow)
+                assert state_counts()["unconfirmed"]==1 and sender.call_count==5
             # Conflicting scope on a single destination must not broaden sends.
             with conn,conn.cursor() as cur:
                 cur.execute("""INSERT INTO wokker_yandex_ratings.binding(schedule_id,revision,owner_id,territory_id,
@@ -483,7 +515,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                     (str(uuid4()),str(uuid4())))
             assert not v.action(session,own,"read",{})["observation_delivery_territory"]["ready"]
             with pytest.raises(obs.Reject):obs.next_pending(header,t+timedelta(seconds=92))
-            assert sender.call_count==4
+            assert sender.call_count==5
         with conn,conn.cursor() as cur:
             cur.execute("DELETE FROM wokker_yandex_ratings.binding")
             cur.execute("UPDATE public.restaurants SET territory_manager_id=NULL")

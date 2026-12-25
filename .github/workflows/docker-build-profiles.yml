@@ -1,0 +1,137 @@
+name: Docker build profiles isolated
+on:
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - 'Dockerfile.lean'
+      - 'amvera.yaml'
+      - 'utils/vendor_local_preflight.py'
+      - 'tests/test_vendor_local_preflight.py'
+      - 'web_core_fixture/**'
+      - 'utils/web_core_probe.py'
+      - 'requirements.txt'
+      - '.dockerignore'
+      - '.github/workflows/docker-build-profiles.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Amvera file and byte-identical Dockerfile prefix
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          full=Path('Dockerfile').read_bytes()
+          prefix=full.split(b'# Browser packages are isolated',1)[0]
+          assert Path('Dockerfile.lean').read_bytes()==prefix
+          assert prefix.count(b'FROM ') == 3
+          assert b'FROM runtime_dependencies AS application\n' in prefix
+          assert b'dockerfile: Dockerfile.lean\n' in Path('amvera.yaml').read_bytes()
+          PY
+      - name: Cold build and image size (same runner, public dependencies only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for profile in lean full; do
+            start=$(date +%s)
+            if [[ "$profile" = lean ]]; then
+              docker build --pull --no-cache -f Dockerfile.lean -t wokker-profile-lean:ci .
+            else
+              # No explicit target: prove the default is still full.
+              docker build --pull --no-cache -t wokker-profile-full:ci .
+            fi
+            elapsed=$(( $(date +%s) - start ))
+            size=$(docker image inspect "wokker-profile-$profile:ci" --format='{{.Size}}')
+            echo "${profile}_cold_seconds=$elapsed ${profile}_image_bytes=$size" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Both profiles have the same application and fixture payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          for profile in lean full; do
+            docker run --rm --network none --entrypoint sh "wokker-profile-$profile:ci" -c               'find /app /opt/wokker-web-core -type f -print0 | sort -z | xargs -0 sha256sum' > "/tmp/profile-$profile.sha"
+            docker run --rm --network none --entrypoint sh "wokker-profile-$profile:ci" -c               'test "$(stat -c %a /app/certs/supabase-prod-ca-2021.crt)" = 444 &&
+               test -d /app/uploads && test "$(id -u collector)" = 10001 &&
+               command -v curl && dpkg-query -W fonts-noto-core &&
+               python -c "from utils.web_core_probe import node_path; assert node_path().is_file()"'
+          done
+          cmp /tmp/profile-lean.sha /tmp/profile-full.sha
+          docker run --rm --network none --entrypoint python wokker-profile-lean:ci -c             'from utils.vendor_local_preflight import browser_profile_present; assert not browser_profile_present()'
+          docker run --rm --network none --entrypoint python wokker-profile-full:ci -c             'from utils.vendor_local_preflight import browser_profile_present; assert browser_profile_present()'
+      - name: Offline fixed and recovery Web Core in both profiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          for profile in lean full; do
+            docker run --rm --network none --read-only --memory=256m --cpus=1 --pids-limit=64               --user 10001:10001 --cap-drop=ALL --security-opt=no-new-privileges               --entrypoint python "wokker-profile-$profile:ci" -c               'from utils.web_core_probe import node_path; import subprocess; subprocess.run([str(node_path()), "--max-old-space-size=64", "/opt/wokker-web-core/probe.mjs"], check=True, timeout=8, env={"LANG":"C.UTF-8"})'
+            docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777               --memory=256m --cpus=1 --pids-limit=64 --user 10001:10001 --cap-drop=ALL               --security-opt=no-new-privileges --entrypoint python "wokker-profile-$profile:ci" -c               'from utils.web_core_probe import node_path; import subprocess,sys; subprocess.run([sys.executable, "-I", "-B", "/opt/wokker-web-core/flow.py", str(node_path())], check=True, timeout=20, env={"LANG":"C.UTF-8","PATH":"/usr/bin:/bin"})'
+          done
+      - name: Kernel diagnostic remains non-root, offline and fail-closed
+        shell: bash
+        run: |
+          set -euo pipefail
+          for profile in lean full; do
+            set +e
+            timeout 15 docker run --rm --network none --read-only --user 10001:10001 --cap-drop=ALL --security-opt=no-new-privileges --entrypoint python "wokker-profile-$profile:ci" -I -B /app/scripts/vendor_kernel_probe.py
+            rc=$?
+            set -e
+            echo "${profile}_kernel_synthetic_exit=$rc"
+            case "$rc" in 0|12|13|14|15) ;; *) exit "$rc";; esac
+          done
+      - name: Application startup and unconsumed browser preflight fail-closed
+        shell: bash
+        run: |
+          set -euo pipefail
+          cleanup() {
+            docker rm -f profile-lean profile-full profile-db >/dev/null 2>&1 || true
+            docker network rm profile-ci >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker pull postgres:16
+          docker network create --internal profile-ci
+          docker run -d --name profile-db --network profile-ci             -e POSTGRES_PASSWORD=ci-only -e POSTGRES_USER=ci -e POSTGRES_DB=profile_ci postgres:16
+          for i in {1..60}; do
+            if docker exec profile-db pg_isready -h 127.0.0.1 -U ci -d profile_ci >/dev/null; then break; fi
+            sleep 1
+          done
+          docker exec profile-db psql -U ci -d profile_ci -v ON_ERROR_STOP=1             -c 'CREATE DATABASE profile_lean' -c 'CREATE DATABASE profile_full'
+          for profile in lean full; do
+            extra=()
+            if [[ "$profile" = lean ]]; then
+              extra=(-e WOKKER_VENDOR_LOCAL_PREFLIGHT_ENABLED=1 -e WOKKER_VENDOR_LOCAL_PREFLIGHT_RUN_ID=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee)
+            fi
+            docker run -d --name "profile-$profile" --network profile-ci --tmpfs /data               -e DATABASE_URL="postgresql://ci:ci-only@profile-db:5432/profile_$profile"               -e ADMIN_LOGIN=cip01 -e ADMIN_PASSWORD=ci-only-placeholder               "${extra[@]}" "wokker-profile-$profile:ci"
+            for i in {1..120}; do
+              if docker exec "profile-$profile" curl -fsS http://localhost:8080/api/health > "/tmp/health-$profile.json"; then break; fi
+              sleep 1
+            done
+            python -c "import json; d=json.load(open('/tmp/health-$profile.json')); assert d['status']=='healthy' and d['database']=='ok'"
+            docker exec "profile-$profile" sh -c 'code=$(curl -s -X POST -o /dev/null -w "%{http_code}" http://localhost:8080/api/admin/me); case "$code" in 401|403) exit 0;; *) exit 1;; esac'
+          done
+          for i in {1..30}; do
+            if docker logs profile-lean 2>&1 | grep -q 'browser_profile_required; run not reserved'; then break; fi
+            sleep 1
+          done
+          docker logs profile-lean 2>&1 | grep 'browser_profile_required; run not reserved'
+          docker exec profile-lean sh -c 'test ! -e /data/wokker-vendor-preflight/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.started'
+          docker exec profile-lean curl -fsS http://localhost:8080/api/health | python -c 'import json,sys; assert json.load(sys.stdin)["database"]=="ok"'
+      - name: Warm builds after a code-context-only change
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp README.md /tmp/wokker-profile-original-readme
+          trap 'cp /tmp/wokker-profile-original-readme README.md' EXIT
+          printf '\n<!-- isolated CI cache probe -->\n' >> README.md
+          for profile in lean full; do
+            start=$(date +%s)
+            if [[ "$profile" = lean ]]; then
+              docker build -f Dockerfile.lean -t wokker-profile-lean-warm:ci .
+            else
+              docker build -t wokker-profile-full-warm:ci .
+            fi
+            echo "${profile}_warm_context_change_seconds=$(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
+          done

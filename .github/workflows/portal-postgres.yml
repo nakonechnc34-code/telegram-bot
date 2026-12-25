@@ -22,6 +22,7 @@ on:
       - 'database/065_employee_first_login.sql'
       - 'database/067_employee_password_campaign.sql'
       - 'utils/employee_first_login.py'
+      - 'utils/employee_password_preflight.py'
       - 'routes/employee_first_login.py'
       - 'tests/browser/sales-workspace.*'
       - 'tests/browser/sales_workspace_server.py'
@@ -99,6 +100,7 @@ jobs:
           cases = root.findall(".//testcase")
           assert any(c.get("name") == "test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_other_role" for c in cases)
           assert any(c.get("name") == "test_campaign_enrollment_and_concurrent_completion" for c in cases)
+          assert any(c.get("name") == "test_runtime_employee_preflight_is_default_off_and_once" for c in cases)
           assert all(c.find("skipped") is None for c in cases)
           PY
 

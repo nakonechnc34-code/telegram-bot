@@ -14,7 +14,7 @@
 | WOKKER CONTROL | Проверки, чек-листы, фото, отчёты, чеки и задания тайного гостя | [Проверки выпуска](docs/control-release-checklist.md), [безопасность](docs/control-v3-security.md) |
 | Заказы | Заявки ресторанов, согласование и взаимодействие с поставщиками | [Заказы](docs/supplier-orders.md) |
 | Медкнижки и Академия | Сроки медосмотров и документов, материалы и обучение | [Мобильные медкнижки](docs/mobile-medbooks-draft/README.md), [Академия и права](docs/admin-platform-access.md) |
-| Мобильный клиент | Нативный Android без WebView; на iPhone — веб-приложение/PWA | [Исходники Android](android-native/), [аудитория OTA](docs/android-update-audience.md) |
+| Мобильный клиент | Нативный Android без WebView; на iPhone — веб-приложение/PWA | [Исходники Android](android-native/), [приоритет первого открытия Sales в клиенте](android-native/sales-parity.md), [аудитория OTA](docs/android-update-audience.md) |
 | Уведомления и отзывы | FCM, Web Push и Telegram, в том числе настройки получателей, событий и расписаний доставки | [Единые уведомления](docs/wokker-notifications-release.md), [Яндекс](docs/wokker-yandex-release.md) |
 
 Некоторые документы описывают исторические этапы или планы выпуска, а не текущее состояние production. При расхождениях ориентируйтесь на актуальный код, точный SHA релиза и проверенное окружение.

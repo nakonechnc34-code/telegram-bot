@@ -50,6 +50,18 @@ fixture_pid=$!
 mkdir "$w/fixture-app"
 client_dir="${NATIVE_CI_ROSTER_CLIENT:-$source_dir}"
 notice_version="${NATIVE_CI_NOTIFICATION_VERSION:-}"
+priority_mode="${NATIVE_CI_SALES_PRIORITY_ONLY:-}"
+if [[ -n "$priority_mode" ]]; then
+  test "${NATIVE_CI_POSTGRES:-0}" != 1
+  test "${NATIVE_CI_DIRECT_UPDATE:-0}" != 1
+  test -z "$notice_version"
+  test -z "${NATIVE_CI_ROSTER_CLIENT:-}"
+  case "$priority_mode" in
+    baseline) client_dir="${NATIVE_CI_SALES_BASELINE_SOURCE:?}" ;;
+    candidate) test -z "${NATIVE_CI_SALES_BASELINE_SOURCE:-}" ;;
+    *) exit 1 ;;
+  esac
+fi
 if [[ -n "$notice_version" ]]; then
   test "${NATIVE_CI_POSTGRES:-0}" != 1
   test "${NATIVE_CI_DIRECT_UPDATE:-0}" != 1
@@ -145,6 +157,12 @@ fi
 "$adb" shell settings get system font_scale
 "$adb" shell input keyevent 82
 "$adb" install -r "$w/signed-fixture.apk"
+if [[ -n "$priority_mode" ]]; then
+  "$adb" shell wm size 390x844
+  "$adb" shell settings put system font_scale 1.0
+  python3 "$source_dir/tests/emulator_fixture.py" "sales-priority-$priority_mode" "$adb"
+  exit 0
+fi
 if [[ -n "$notice_version" ]]; then
   installed="$("$adb" shell dumpsys package ru.wokker.nativepilot)"
   grep -Fq "versionName=$notice_name" <<< "$installed"

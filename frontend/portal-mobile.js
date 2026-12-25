@@ -1071,6 +1071,12 @@ function showTeamV7(resume=null,single=false) {
       const data=await response.json();if(!live()||data.date!==day)return;
       today=data.today;updateDate();
       if(data.scope==="own"&&single){restaurant=data.restaurant_key;detail(data);}else if(restaurant)detail(data);else territory(data);
+      // V7 only exposes this action when this response carries the locked
+      // server-side superadmin grant. No automatic report request.
+      if(!single&&data.attendance_cache_coverage_allowed===true) {
+        const diagnostic=rosterDiagnostic(data);
+        if(diagnostic)area.append(diagnostic);
+      }
       const times=(data.restaurants||[data.summary]).map(p=>Date.parse(p?.observed_at)).filter(Number.isFinite);
       if(times.length){const expires=Math.min(...times)+300000-Date.now();expiryTimer=setTimeout(()=>{if(live()){
         area.replaceChildren(weekNode("p","Снимок явок устарел"),weekButton("Обновить расписание",fetchView));

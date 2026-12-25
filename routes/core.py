@@ -383,7 +383,7 @@ def _sync_restaurants_by_tu(user_id):
             cur.execute(
                 "SELECT r.*, (SELECT pr.window_text FROM procurement_receiving pr WHERE pr.restaurant_key=r.key) AS receiving_window, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id FROM restaurants r "
                 "LEFT JOIN users u ON r.territory_manager_id = u.user_id "
-                "WHERE r.territory_manager_id = %s ORDER BY r.sort, r.name",
+                "WHERE r.territory_manager_id = %s AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис' ORDER BY r.sort, r.name",
                 (user_id,)
             )
             result = [dict(r) for r in cur.fetchall()]
@@ -406,6 +406,14 @@ async def handle_admin_restaurants(request):
         restaurants = await _run(_sync_restaurants_by_tu, admin["user_id"])
     else:
         restaurants = await _run(_sync_restaurants)
+    # The territorial UI needs only these restaurant fields, never integration
+    # credentials or a directory of other managers.
+    if _is_tu(admin):
+        safe_fields = {"key","name","address","phone","hours","org","lat","lon",
+                       "force_status","territory_manager_id","territory_manager_name","receiving_window"}
+        return web.json_response({"restaurants":[{k:v for k,v in row.items() if k in safe_fields}
+                                                  for row in restaurants], "tu_candidates":[]},
+                                 headers={"Cache-Control":"no-store"})
     tu = await _run(_sync_tu_candidates)
     return web.json_response({"restaurants": restaurants, "tu_candidates": tu})
 

@@ -69,9 +69,17 @@ def test_primary_original_routes_and_distinct_legacy_supplier(monkeypatch):
             territory_view = await (await client.get("/api/portal/workspace",headers=headers)).json()
             assert "control" not in territory_view["connected_modules"]
             assert territory_view["control_mobile"] == "/control/mobile"
-            account[0] = {**territory, "permissions":{}}
+            assert "admin" not in territory_view["connected_modules"]
+            account[0] = {**territory, "is_admin":True, "permissions":{"admin_access":True}}
+            granted_view = await (await client.get("/api/portal/workspace",headers=headers)).json()
+            assert granted_view["connected_modules"]["admin"] == "/admin"
+            granted_page = await client.get("/admin",headers=headers)
+            assert '<meta name="wokker-portal" content="admin">' in await granted_page.text()
+            account[0] = {**territory, "is_admin":True, "permissions":{}}
             revoked_view = await (await client.get("/api/portal/workspace",headers=headers)).json()
             assert "control_mobile" not in revoked_view
+            assert "admin" not in revoked_view["connected_modules"]
+            assert '<meta name="wokker-portal" content="admin">' not in await (await client.get("/admin",headers=headers)).text()
             account[0] = {"user_id": 4, "position":"HR", "is_admin":True, "permissions":{}}
             without_control = await (await client.get("/api/portal/workspace",headers=headers)).json()
             assert "control_mobile" not in without_control

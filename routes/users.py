@@ -98,7 +98,19 @@ def _private_guest_position(position):
     return (position or "").strip().casefold() == "тайный гость"
 
 
-def _sync_list_users(search="", fired=False, tu_rests=None, include_guests=False):
+# Current ownership is enforced in the same statement as the employee read;
+# reject malformed or cross-territory mobile assignments instead of leaking keys.
+_TU_USER_SCOPE = """r.territory_manager_id = %s
+    AND NOT COALESCE(u.office_employee,FALSE)
+    AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
+    AND NOT EXISTS (
+        SELECT 1 FROM unnest(COALESCE(u.additional_restaurant_keys, ARRAY[]::text[])) k(key)
+        LEFT JOIN restaurants x ON x.key=k.key
+        WHERE x.territory_manager_id IS DISTINCT FROM r.territory_manager_id
+           OR lower(btrim(x.key))='office' OR lower(btrim(x.name))='офис')"""
+
+
+def _sync_list_users(search="", fired=False, tu_rests=None, include_guests=False, tu_id=None):
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             base = """SELECT u.user_id, u.login, u.full_name, u.personnel_number, u.phone, u.birth_date, u.position, u.restaurant_key, r.name AS restaurant_name,
@@ -121,7 +133,10 @@ def _sync_list_users(search="", fired=False, tu_rests=None, include_guests=False
             params = [bool(fired)]
             if not include_guests:
                 base += " AND lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость'"
-            if tu_rests is not None:
+            if tu_id is not None:
+                base += " AND " + _TU_USER_SCOPE
+                params.append(tu_id)
+            elif tu_rests is not None:
                 if not tu_rests:
                     return []
                 base += " AND u.restaurant_key = ANY(%s)"
@@ -135,7 +150,7 @@ def _sync_list_users(search="", fired=False, tu_rests=None, include_guests=False
             return [dict(r) for r in cur.fetchall()]
 
 
-def _sync_get_user_by_id(user_id):
+def _sync_get_user_by_id(user_id, tu_id=None):
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
@@ -154,8 +169,10 @@ def _sync_get_user_by_id(user_id):
                        u.created_at, u.last_seen_at, u.fired_at, u.fired_by, u.permissions,
                        u.hire_date, u.citizenship_id, c.name AS citizenship_name, u.payment_type
                 FROM users u LEFT JOIN restaurants r ON u.restaurant_key = r.key
-                LEFT JOIN citizenships c ON u.citizenship_id = c.id WHERE u.user_id = %s""",
-                (user_id,)
+                LEFT JOIN citizenships c ON u.citizenship_id = c.id WHERE u.user_id = %s"""
+                + (" AND " + _TU_USER_SCOPE + " AND lower(btrim(COALESCE(u.position,''))) <> 'тайный гость'"
+                   if tu_id is not None else ""),
+                (user_id, tu_id) if tu_id is not None else (user_id,)
             )
             row = cur.fetchone()
             return dict(row) if row else None
@@ -186,13 +203,15 @@ async def handle_admin_users(request):
         body = {}
     search = (body.get("search") or "").strip()
     fired = bool(body.get("fired"))
-    tu_rests = None
-    if _is_tu(user):
-        tu_rests = await _run(_sync_get_tu_rests, user["user_id"])
+    territorial = _is_tu(user)
+    if territorial:
+        users = await _run(_sync_list_users, search, fired, None, False, user["user_id"])
+        for item in users:
+            item.pop("fired_by", None)
+    else:
+        users = await _run(_sync_list_users, search, fired, None, _is_hr_or_super(user))
 
-    users = await _run(_sync_list_users, search, fired, tu_rests, _is_hr_or_super(user))
-
-    can_read_medbooks = _can_read_medbooks(user)
+    can_read_medbooks = not territorial and _can_read_medbooks(user)
     if can_read_medbooks:
         doctors, tests, vaccines = await _run(_sync_get_medbook_refs)
     for u in users:
@@ -203,6 +222,29 @@ async def handle_admin_users(request):
             u["medbook_status"] = compute_medbook_status(mb, doctors, tests, vaccines, u.get("citizenship_id"))
 
     return web.json_response({"users": users})
+
+
+def _lock_tu_actor(cur, actor, perm):
+    """Revalidate the direct grant inside the write transaction."""
+    from utils.auth_helpers import territory_admin_allowed, _sync_user_has_perm
+    cur.execute("""SELECT user_id,position,is_admin,is_super_admin,is_fired,permissions
+        FROM users WHERE user_id=%s FOR SHARE""", (actor["user_id"],))
+    row = cur.fetchone()
+    if not row:
+        return False
+    current = dict(zip(("user_id","position","is_admin","is_super_admin","is_fired","permissions"), row))
+    return territory_admin_allowed(current) and _sync_user_has_perm(current, perm)
+
+
+def _lock_tu_restaurants(cur, actor, primary, extra, require_open=False):
+    if not primary or not isinstance(extra, list) or any(not isinstance(k, str) for k in extra):
+        return False
+    requested = sorted(set([primary, *extra]))
+    cur.execute("""SELECT key FROM restaurants WHERE key=ANY(%s) AND territory_manager_id=%s
+        AND lower(btrim(key))<>'office' AND lower(btrim(name))<>'офис'
+        AND (NOT %s OR COALESCE(force_status,'open') NOT IN ('closed','temporarily_closed','temporary_closed'))
+        ORDER BY key FOR SHARE""", (requested, actor["user_id"], require_open))
+    return {row[0] for row in cur.fetchall()} == set(requested)
 
 
 def _sync_create_user(data, existing_logins, admin_id=None, actor=None, temporary=None):
@@ -221,6 +263,9 @@ def _sync_create_user(data, existing_logins, admin_id=None, actor=None, temporar
         # The shared workplace validator reads tuple rows. Keep its locks in the
         # same transaction as the INSERT, whose result needs a named cursor.
         with conn.cursor() as validation_cursor:
+            if _is_tu(actor) and (not _lock_tu_actor(validation_cursor, actor, "users_create")
+                                  or not _lock_tu_restaurants(validation_cursor, actor, restaurant_key, extra, require_open=True)):
+                return None, "forbidden"
             error = _mobile_assignment_error(validation_cursor,restaurant_key,extra,data.get("office_employee"),data.get("position"),actor)
             if error:
                 return None,error
@@ -341,20 +386,27 @@ async def handle_admin_user_get(request):
     if uid <= 0:
         return web.json_response({"error": "invalid_id"}, status=400)
 
-    if not await _check_admin_can_manage_user(admin, uid):
-        return web.json_response({"error": "forbidden"}, status=403)
-
-    user = await _run(_sync_get_user_by_id, uid)
-    if not user:
-        return web.json_response({"error": "not_found"}, status=404)
+    territorial = _is_tu(admin)
+    if territorial:
+        user = await _run(_sync_get_user_by_id, uid, admin["user_id"])
+        if not user:
+            return denied(403)
+        user.pop("permissions", None)
+        user.pop("fired_by", None)
+    else:
+        if not await _check_admin_can_manage_user(admin, uid):
+            return denied(403)
+        user = await _run(_sync_get_user_by_id, uid)
+        if not user:
+            return web.json_response({"error": "not_found"}, status=404)
     from routes.portal_session import is_portal_same_origin
     from utils.auth_helpers import portal_admin_request
 
-    reset_enabled = (first.enabled() and portal_admin_request(request) and is_portal_same_origin(request)
+    reset_enabled = (not territorial and first.enabled() and portal_admin_request(request) and is_portal_same_origin(request)
                      and require_perm(admin, "users_edit") is None
                      and _can_reset_employee(admin, user))
     return web.json_response({"user": user, "password_reset_enabled": reset_enabled,
-                              "legacy_password_edit_allowed": _legacy_password_edit_allowed(admin, user)},
+                              "legacy_password_edit_allowed": not territorial and _legacy_password_edit_allowed(admin, user)},
                              headers={"Cache-Control": "no-store"})
 
 
@@ -463,6 +515,26 @@ def _sync_update_user(uid, updates, actor=None):
         return "invalid_payment_type"
     with get_conn() as conn:
         with conn.cursor() as cur:
+            if _is_tu(actor):
+                # Passwords, rights, privileged identities and office changes
+                # have global effects and are not part of this territorial surface.
+                if (uid == actor["user_id"] or set(updates) & {"password", "is_admin", "guest_control_access", "office_employee"}
+                        or not _lock_tu_actor(cur, actor, "users_edit")):
+                    return "forbidden"
+                cur.execute("""SELECT restaurant_key,additional_restaurant_keys,
+                    COALESCE(is_admin,FALSE),COALESCE(is_super_admin,FALSE),position,COALESCE(office_employee,FALSE)
+                    FROM users WHERE user_id=%s FOR UPDATE""", (uid,))
+                scoped = cur.fetchone()
+                if (not scoped or scoped[2] or scoped[3] or scoped[5]
+                        or is_operations_position(scoped[4]) or _private_guest_position(scoped[4])
+                        or not _lock_tu_restaurants(cur,actor,scoped[0],scoped[1])):
+                    return "forbidden"
+                try:
+                    next_extra = _additional_restaurants(updates.get("additional_restaurant_keys",scoped[1]))
+                except ValueError as exc:
+                    return str(exc)
+                if not _lock_tu_restaurants(cur,actor,updates.get("restaurant_key",scoped[0]),next_extra):
+                    return "forbidden"
             if actor is not None:
                 cur.execute("""SELECT position, COALESCE(is_admin,FALSE), COALESCE(is_super_admin,FALSE)
                     FROM users WHERE user_id = %s FOR UPDATE""", (uid,))
@@ -631,7 +703,13 @@ async def handle_admin_user_update(request):
         return denied(403)
     if err_code:
         return web.json_response({"error": err_code}, status=400)
-    updated = await _run(_sync_get_user_by_id, uid)
+    updated = (await _run(_sync_get_user_by_id, uid, admin["user_id"]) if _is_tu(admin)
+               else await _run(_sync_get_user_by_id, uid))
+    if _is_tu(admin):
+        if not updated:
+            return denied(403)
+        updated.pop("permissions", None)
+        updated.pop("fired_by", None)
     return web.json_response({"ok": True, "user": updated})
 
 

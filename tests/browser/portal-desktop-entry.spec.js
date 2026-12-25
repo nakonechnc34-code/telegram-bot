@@ -347,3 +347,84 @@ test('team employee opens a centered card with scoped medbook statuses', async (
   await expect(dialog).toHaveCount(0);
   await expect(employee).toBeFocused();
 });
+
+
+
+test('desktop TU enters limited administration only with a server-advertised grant', async ({page})=>{
+  await page.setViewportSize({width:1360,height:850});
+  let grant=true;
+  const calls=[], launches=[];
+  // Playwright routing only handles the initial URL in a redirect chain.
+  // Serve both the form POST and redirected document on a real HTTP fixture.
+  const server=http.createServer(async (req,res)=>{
+    const u=new URL(req.url,'http://fixture');
+    if(u.pathname==='/api/portal/launch' && req.method==='POST'){
+      let body='';
+      for await(const part of req)body+=part;
+      const fields=[...new URLSearchParams(body)];
+      launches.push(fields);
+      const valid=fields.length===1&&fields[0][0]==='destination'&&fields[0][1]==='/admin'
+        && req.headers.origin==='http://127.0.0.1:'+server.address().port;
+      res.writeHead(303,{Location:grant&&valid?'/admin':'/','Cache-Control':'no-store'});
+      return res.end();
+    }
+    if(u.pathname==='/'){
+      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':csp});
+      return res.end(await fs.readFile(path.join(frontend,'portal-pilot.html')));
+    }
+    if(u.pathname==='/admin'){
+      if(!grant){res.writeHead(303,{Location:'/'});return res.end();}
+      const shell=(await fs.readFile(path.join(frontend,'admin.html'),'utf8')).replace('<head>','<head><meta name="wokker-portal" content="admin">');
+      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
+      return res.end(shell);
+    }
+    if(/^\/[a-z\d][a-z\d-]*\.(js|css)$/.test(u.pathname)){
+      try{
+        const data=await fs.readFile(path.join(frontend,u.pathname.slice(1)));
+        res.writeHead(200,{'Content-Type':u.pathname.endsWith('.js')?'application/javascript':'text/css'});
+        return res.end(data);
+      }catch(error){if(error.code!=='ENOENT')throw error;}
+    }
+    res.writeHead(404);res.end();
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  try{
+    const origin='http://127.0.0.1:'+server.address().port;
+    await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.fallback():route.abort());
+    await page.route('**/api/portal/workspace',route=>route.fulfill({json:{
+      name:'Тестовый ТУ',position:'Территориальный управляющий',workdesk_role:'territory_manager',
+      connected_modules:grant?{staff:'/employer',admin:'/admin'}:{staff:'/employer'}
+    }}));
+    await page.route('**/api/portal/employee/workdesk',route=>route.fulfill({json:{profile:true,can_see_team:false,personal:null,news:[]}}));
+    await page.route('**/api/admin/**',route=>{
+      const p=new URL(route.request().url()).pathname;
+      calls.push(p);
+      if(!grant)return route.fulfill({status:403,json:{error:'forbidden'}});
+      if(p==='/api/admin/me')return route.fulfill({json:{profile:{user_id:10,login:'tst10',full_name:'Тестовый ТУ',
+        position:'Территориальный управляющий',territory_admin_limited:true,is_admin:true,
+        permissions:{admin_access:true,users_edit:true,users_create:true,users_fire:true,restaurant_edit:true}}}});
+      if(p==='/api/admin/users')return route.fulfill({json:{users:[{user_id:11,full_name:'Сотрудник своей точки',restaurant_name:'Моя точка',restaurant_key:'own',position:'Сотрудник'}]}});
+      if(p==='/api/admin/restaurants')return route.fulfill({json:{restaurants:[{key:'own',name:'Моя точка'}],tu_candidates:[]}});
+      return route.fulfill({status:403,json:{error:'forbidden'}});
+    });
+    await page.goto(origin+'/');
+    const button=page.getByRole('link',{name:'Админ-панель'});
+    await expect(button).toBeVisible();
+    await button.click();
+    await expect(page).toHaveURL(origin+'/admin');
+    expect(launches).toEqual([[['destination','/admin']]]);
+    await expect(page.getByText('Сотрудник своей точки',{exact:true})).toBeVisible();
+    await expect(page.locator('#nav [data-page]:visible')).toHaveText(['Сотрудники','Рестораны']);
+    await expect(page.getByRole('button',{name:'Уволить'})).toHaveCount(0);
+    await expect(page.locator('#change-password-btn')).toBeHidden();
+    await page.locator('#nav [data-page="restaurants"]').click();
+    await expect(page.getByRole('button',{name:'Моя точка'})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Изменить'})).toHaveCount(0);
+    expect([...new Set(calls)].sort()).toEqual(['/api/admin/me','/api/admin/restaurants','/api/admin/users']);
+    grant=false;
+    await page.locator('#nav [data-page="users"]').click();
+    await expect(page).toHaveURL(origin+'/');
+    await expect(button).toHaveCount(0);
+  }finally{server.closeAllConnections();server.close();}
+});

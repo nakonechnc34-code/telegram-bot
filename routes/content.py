@@ -893,7 +893,7 @@ async def handle_admin_standard_reject(request):
 @routes.post('/api/faq')
 @routes.post('/api/admin/faq')
 async def handle_faq(request):
-    if request.path == "/api/admin/faq" and request.headers.getall("X-Wokker-Portal", []):
+    if request.path == "/api/admin/faq":
         user, err = await get_admin_user(request)
     else:
         user, err = await get_auth_user(request)

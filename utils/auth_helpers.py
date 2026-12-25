@@ -254,6 +254,27 @@ def portal_admin_allowed(user):
     return role in {Role.OWNER, Role.HR} and action_scope(role, "admin.open") == Scope.NETWORK
 
 
+def territory_admin_allowed(user):
+    """The territorial shell only honors a direct platform grant."""
+    if not (_is_tu(user) and admin_panel_allowed(user)):
+        return False
+    from routes.portal_access import role_for
+    from utils.portal_policy import Role, Scope, action_scope
+    role = role_for(user.get("position"), False)
+    return role == Role.TERRITORY and action_scope(role, "admin.open") == Scope.TERRITORY
+
+
+# Keep network-only routes closed even if a legacy bearer is supplied.
+# Only these endpoints have the territorial contract; writes require their
+# separate existing permission and a transaction-time scope check.
+TERRITORY_ADMIN_ENDPOINTS = frozenset({
+    "/api/admin/me", "/api/admin/users", "/api/admin/user/get",
+    "/api/admin/restaurants", "/api/admin/positions", "/api/admin/citizenships",
+    "/api/admin/user/create", "/api/admin/user/first-login-mode",
+    "/api/admin/user/update",
+})
+
+
 def portal_admin_request(request):
     return request.headers.getall("X-Wokker-Portal", []) == ["admin"]
 
@@ -267,12 +288,17 @@ async def get_admin_user(request):
         user = await get_portal_session_user(request)
         if user is None:
             return None, 401
-        if not portal_admin_allowed(user):
-            return None, 403
-        return user, None
+        if portal_admin_allowed(user):
+            return user, None
+        if territory_admin_allowed(user) and request.path in TERRITORY_ADMIN_ENDPOINTS:
+            return user, None
+        return None, 403
     user, err = await get_auth_user(request)
     if err:
         return None, err
     if not admin_panel_allowed(user):
         return None, 403
+    if _is_tu(user) and request.path.startswith("/api/admin/"):
+        if not territory_admin_allowed(user) or request.path not in TERRITORY_ADMIN_ENDPOINTS:
+            return None, 403
     return user, None

@@ -675,3 +675,7 @@ table.t tr:hover td { background: #f8fafc; }
 .work-week-row .form-input { padding: 5px 7px; }
 .work-week-row label { white-space: nowrap; font-size: .86rem; }
 .work-week-copy { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:10px; }
+
+/* A separately authorized territorial administrator never sees network sections. */
+#nav.territory-limited > :not([data-page="users"], [data-page="restaurants"]) { display:none !important; }
+#app:has(#nav.territory-limited) #change-password-btn { display:none !important; }

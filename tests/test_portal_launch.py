@@ -89,6 +89,22 @@ def test_portal_document_launch_lifecycle(monkeypatch):
                 assert session.PORTAL_COOKIE_NAME not in result.cookies
                 assert (await get(path, desktop)).headers["Location"] == "/"
 
+            # The signed module launch rechecks the direct territorial admin grant
+            # on both issuance and consumption, not just on the desktop button.
+            previous = user.copy()
+            user.clear()
+            user.update({"user_id":41, "position":"Территориальный управляющий",
+                         "is_admin":True, "permissions":{}})
+            assert (await open_("/admin")).headers["Location"] == "/"
+            user["permissions"] = {"admin_access":True}
+            granted = await open_("/admin")
+            assert granted.headers["Location"] == "/admin"
+            assert (await get("/admin",desktop,granted.cookies[launch._COOKIE].value)).status == 200
+            granted = await open_("/admin")
+            user["permissions"] = {}
+            assert (await get("/admin",desktop,granted.cookies[launch._COOKIE].value)).headers["Location"] == "/"
+            user.clear(); user.update(previous)
+
             opened = await open_("/schedule")
             ticket = opened.cookies[launch._COOKIE].value
             first = await get("/schedule", desktop, ticket)

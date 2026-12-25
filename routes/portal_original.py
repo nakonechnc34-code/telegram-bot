@@ -25,11 +25,11 @@ _HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 def original_links(user, connected):
     from routes.control import portal_control_desktop_allowed
-    from utils.auth_helpers import portal_admin_allowed
+    from utils.auth_helpers import portal_admin_allowed, territory_admin_allowed
     links = {key: DOCUMENTS[key][0] for key in connected if key in DOCUMENTS}
     if not portal_control_desktop_allowed(user):
         links.pop("control", None)
-    if portal_admin_allowed(user):
+    if portal_admin_allowed(user) or territory_admin_allowed(user):
         links["admin"] = DOCUMENTS["admin"][0]
     return links
 

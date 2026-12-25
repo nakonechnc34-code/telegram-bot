@@ -361,6 +361,11 @@ test('desktop TU enters limited administration only with a server-advertised gra
     connected_modules:grant?{staff:'/employer',admin:'/admin'}:{staff:'/employer'}
   }}));
   await page.route('**/api/portal/employee/workdesk',route=>route.fulfill({json:{profile:true,can_see_team:false,personal:null,news:[]}}));
+  await page.route('**/api/portal/launch', route=>{
+    expect(route.request().method()).toBe('POST');
+    expect([...new URLSearchParams(route.request().postData())]).toEqual([['destination','/admin']]);
+    return route.fulfill({status:303,headers:{Location:grant?'/admin':'/','Cache-Control':'no-store'}});
+  });
   await page.route(url=>url.pathname==='/admin',async route=>{
     const shell=(await fs.readFile(path.join(frontend,'admin.html'),'utf8')).replace('<head>','<head><meta name="wokker-portal" content="admin">');
     await route.fulfill({contentType:'text/html; charset=utf-8',body:shell});
@@ -389,7 +394,7 @@ test('desktop TU enters limited administration only with a server-advertised gra
   await expect(page.getByRole('button',{name:'Изменить'})).toHaveCount(0);
   expect([...new Set(calls)].sort()).toEqual(['/api/admin/me','/api/admin/restaurants','/api/admin/users']);
   grant=false;
-  await page.reload();
+  await page.locator('#nav [data-page="users"]').click();
   await expect(page).toHaveURL(/\/$/);
   await expect(button).toHaveCount(0);
 });

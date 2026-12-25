@@ -263,6 +263,51 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
             claims=c.fetchall()
         assert len(claims)==2 and claims[0][0]=="overview" and claims[0][2]<claims[0][1] and claims[0][3]<claims[0][1]
         assert claims[1][0]=="ratings" and claims[1][2:] == (None,None)
+        # Separate correction claim: explicit owner, original exact sent slot,
+        # current verified data, no overview replay or schedule mutation.
+        from utils import yandex_rating_correction as correction
+        with conn,conn.cursor() as c:
+            ddl=(root/"docs/sql/wokker-yandex-rating-corrections.sql").read_text().split("-- BEGIN TABLE: isolated fixture only",1)[1].split("-- END TABLE",1)[0]
+            c.execute(ddl);c.execute(ddl)
+        with pytest.raises(r.Conflict):correction.action(KEY,OWNER,"correction_preview",ref(first))
+        monkeypatch.setenv("WOKKER_YANDEX_RATINGS_CORRECTION","1")
+        with pytest.raises(PermissionError):correction.action("other_session",OWNER,"correction_preview",ref(first))
+        fresh=snapshot("vendor")
+        fresh["rows"][0].update(number_of_five_star_reviews=3,current_user_rating="4,7",next_user_rating="4,8",needed_confirmed=True)
+        act("snapshot",{"mapping_revision":mapping_rev,"snapshot":fresh})
+        preview=correction.action(KEY,OWNER,"correction_preview",ref(first))
+        assert preview["available"] and preview["restaurants"]==preview["vendor"]==preview["five_star_counts"]==1
+        payload={**ref(first),"version":preview["version"],"confirmed":True}
+        with pytest.raises(ValueError):correction.action(KEY,OWNER,"correct_ratings",{**payload,"confirmed":False})
+        with pytest.raises(r.Conflict):correction.action(KEY,OWNER,"correct_ratings",{**payload,"version":"0"*64})
+        correction_sender=Mock(return_value=222)
+        with monkeypatch.context() as mp:
+            mp.setattr(r,"send_photo",correction_sender)
+            assert correction.action(KEY,OWNER,"correct_ratings",payload)=={"state":"sent"}
+            correction_sender.assert_called_once()
+            assert correction_sender.call_args.args[1:3]==(-1001234567890,8)
+            assert correction_sender.call_args.args[3].startswith(b"\\x89PNG")
+            with pytest.raises(r.Conflict):correction.action(KEY,OWNER,"correct_ratings",payload)
+            assert correction.action(KEY,OWNER,"correction_preview",ref(first))["state"]=="sent"
+            # Same visible content with a newer observation timestamp does not re-arm.
+            fresh["observed_at"]=datetime.now(timezone.utc).isoformat()
+            act("snapshot",{"mapping_revision":mapping_rev,"snapshot":fresh})
+            assert not correction.action(KEY,OWNER,"correction_preview",ref(first))["available"]
+            fresh["rows"][0]["number_of_five_star_reviews"]=2
+            fresh["observed_at"]=datetime.now(timezone.utc).isoformat()
+            act("snapshot",{"mapping_revision":mapping_rev,"snapshot":fresh})
+            next_version=correction.action(KEY,OWNER,"correction_preview",ref(first))
+            assert next_version["available"] and next_version["version"]!=preview["version"]
+            correction_sender.side_effect=TimeoutError()
+            pending={**payload,"version":next_version["version"]}
+            assert correction.action(KEY,OWNER,"correct_ratings",pending)=={"state":"unconfirmed"}
+            with pytest.raises(r.Conflict):correction.action(KEY,OWNER,"correct_ratings",pending)
+            assert correction_sender.call_count==2
+        with conn,conn.cursor() as c:
+            c.execute("SELECT kind,report_date,period_from,period_through FROM wokker_yandex_ratings.dispatch WHERE schedule_id=%s ORDER BY kind",(first["schedule_id"],))
+            assert c.fetchall()==claims
+            c.execute("SELECT state FROM wokker_yandex_ratings.correction ORDER BY state")
+            assert c.fetchall()==[("sent",),("unconfirmed",)]
         assert not select(act("disable",ref(first)),8)["enabled"]
         revised=select(save(ref=ref(first)),8)
         assert revised["schedule_id"]==first["schedule_id"] and revised["test_state"]=="sent" and not revised["enabled"]

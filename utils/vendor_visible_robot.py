@@ -62,10 +62,23 @@ def _scope(page,mapping,report=None):
     if len(mapping)<2: raise RobotError("scope_unverified")
     chip=page.get_by_text("+"+str(len(mapping)-1),exact=True)
     _one(chip,"point_chip_unverified").click()
-    label=_one(page.get_by_text(re.compile(r"^Выбрано ресторанов\s+\d+\s*/\s*\d+$")),"point_count_unverified")
+    labels=page.get_by_text(re.compile(r"^Выбрано ресторанов\s+\d+\s*/\s*\d+$"))
+    try:labels.first.wait_for(state="visible",timeout=10000)
+    except Exception:raise RobotError("point_count_unverified") from None
+    label=_one(labels,"point_count_unverified")
     counts=re.fullmatch(r"Выбрано ресторанов\s+(\d+)\s*/\s*(\d+)",label.inner_text().strip())
     if not counts or not 1<=int(counts[1])<=int(counts[2])<=200:raise RobotError("point_scope_changed")
     if report is None and int(counts[1])!=len(mapping): raise RobotError("point_scope_changed")
+    # The count label may appear before the dropdown rows mount. Wait for the
+    # exact rendered restaurant row count, excluding only the known master row.
+    # This never selects a checkbox and still checks actual addresses below.
+    try:
+        page.wait_for_function(r"""expected => [...document.querySelectorAll('input[type="checkbox"]')].filter(e=>{
+          const item=e.closest('[class*="_item__ui_"]');
+          return item && item.getClientRects().length && getComputedStyle(item).visibility!=='hidden' &&
+            !/^Выбрать все доступные \d+ ресторанов$/.test(item.innerText.replace(/\s+/g,' ').trim());
+        }).length===expected""",arg=int(counts[2]),timeout=10000)
+    except Exception:raise RobotError("point_scope_changed") from None
     # Read only visibly rendered list items; input checkbox opacity is zero
     # because the UI uses a styled label, so require a visible parent item.
     rows=page.locator('input[type="checkbox"]').evaluate_all("""els => els.map(e=>{
@@ -88,7 +101,12 @@ def _scope(page,mapping,report=None):
                 "duplicate_selected":len(chosen)-len(set(chosen)),"rendered_selector_rows":all_rows})
     if not valid:raise RobotError("point_scope_changed")
     # Apply unchanged view filters; no checkboxes toggled or account edits.
-    _one(page.get_by_role("button",name="Применить",exact=True),"point_apply_missing").click()
+    apply=page.get_by_role("button",name="Применить",exact=True)
+    try:apply.first.wait_for(state="visible",timeout=10000)
+    except Exception:raise RobotError("point_apply_missing") from None
+    _one(apply,"point_apply_missing").click()
+    try:labels.first.wait_for(state="hidden",timeout=10000)
+    except Exception:raise RobotError("point_apply_missing") from None
 
 
 def supervised_summary(page,mapping,clock,approve):

@@ -95,6 +95,28 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(reports,[])
         self.assertFalse(self.page.locator("#scope").is_visible())
 
+    def test_supervised_scope_waits_for_delayed_count_rows_and_close(self):
+        mapping={f"point_{i}":f"Адрес {i}" for i in range(14)}
+        selector='<div class="_item__ui_fixture">Выбрать все доступные 15 ресторанов<input type="checkbox"></div>'
+        selector+="".join(f'<div class="_item__ui_fixture">Воккер {address}<input type="checkbox" checked></div>'
+                          for address in mapping.values())
+        selector+='<div class="_item__ui_fixture">Воккер Закрытый адрес<input type="checkbox"></div>'
+        html="""<button onclick="setTimeout(()=>{document.querySelector('#scope').hidden=false;setTimeout(()=>document.querySelector('#rows').hidden=false,350)},350)">+13</button>
+        <button>+3</button><div id="scope" hidden>
+        <div>Выбрано ресторанов 14 / 15</div><div id="rows" hidden>"""+selector+"""</div>
+        <button onclick="setTimeout(()=>document.querySelector('#scope').hidden=true,350)">Применить</button></div>"""
+        self.page.set_content(html)
+        reports=[]
+        _scope(self.page,mapping,reports.append)
+        self.assertEqual(len(reports),1)
+        self.assertTrue(reports[0]["verified"])
+        self.assertEqual(reports[0]["selected"],14)
+        self.assertEqual(reports[0]["available"],15)
+        self.assertEqual(reports[0]["rendered_selector_rows"],15)
+        self.assertFalse(self.page.locator("#scope").is_visible())
+        self.page.locator("#scope").evaluate("e => {e.hidden=false;}")
+        self.assertEqual(self.page.locator('input[type="checkbox"]:checked').count(),14)
+
     def test_partial_and_changed_scope(self):
         for html in (fixture(incomplete=True),fixture(wrong_point=True),fixture().replace("_defaultStar_YAlYa","unknownStar")):
             with self.assertRaises(RobotError):self.read(html)

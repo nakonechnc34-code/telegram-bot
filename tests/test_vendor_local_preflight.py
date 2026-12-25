@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch, AsyncMock
 from utils import vendor_local_preflight as p
 
 class PreflightTests(unittest.TestCase):
@@ -64,5 +65,53 @@ class PreflightTests(unittest.TestCase):
         self.assertFalse(real_content_isolated(par,child,10001,ns,{**childns,"user":ns["user"]}))
         self.assertFalse(real_content_isolated(par,child,10001,ns,{**childns,"mnt":ns["mnt"]}))
         self.assertFalse(real_content_isolated(par,child,10001,ns,{}))
+
+class BrowserProfileTests(unittest.IsolatedAsyncioTestCase):
+    def test_only_executable_browser_and_display_tools_count(self):
+        with TemporaryDirectory() as d:
+            root=Path(d)
+            firefox=root/"firefox-1"/"firefox"/"firefox"
+            firefox.parent.mkdir(parents=True)
+            firefox.write_text("test")
+            with patch.object(p.shutil,"which",return_value="/test/tool"):
+                self.assertFalse(p.browser_profile_present(root))
+                firefox.chmod(0o755)
+                self.assertTrue(p.browser_profile_present(root))
+            with patch.object(p.shutil,"which",return_value=None):
+                self.assertFalse(p.browser_profile_present(root))
+
+    async def test_unavailable_profile_never_reserves_or_launches(self):
+        with patch.object(p,"run_id",return_value="test"), \
+             patch.object(p.asyncio,"sleep",new_callable=AsyncMock), \
+             patch.object(p,"browser_profile_present",return_value=False), \
+             patch.object(p,"consumed_marker",return_value=False), \
+             patch.object(p,"mark_once") as mark, \
+             patch.object(p.asyncio,"create_subprocess_exec",new_callable=AsyncMock) as spawn, \
+             self.assertLogs(p.LOG,level="ERROR") as logs:
+            await p.run()
+            self.assertIn("browser_profile_required",logs.output[0])
+            mark.assert_not_called()
+            spawn.assert_not_awaited()
+
+    async def test_consumed_run_not_repeated_in_lean_profile(self):
+        with TemporaryDirectory() as d:
+            root=Path(d)/"markers"
+            self.assertFalse(p.consumed_marker("test",root))
+            self.assertFalse(root.exists())
+            self.assertTrue(p.mark_once("test",root))
+            self.assertTrue(p.consumed_marker("test",root))
+            before=(root/"test.started").read_bytes()
+            with patch.object(p,"run_id",return_value="test"), \
+                 patch.object(p.asyncio,"sleep",new_callable=AsyncMock), \
+                 patch.object(p,"browser_profile_present",return_value=False), \
+                 patch.object(p,"consumed_marker",return_value=True), \
+                 patch.object(p,"mark_once") as mark, \
+                 patch.object(p.asyncio,"create_subprocess_exec",new_callable=AsyncMock) as spawn, \
+                 self.assertLogs(p.LOG,level="INFO") as logs:
+                await p.run()
+                self.assertIn("already_attempted_or_invalid_marker",logs.output[0])
+                mark.assert_not_called()
+                spawn.assert_not_awaited()
+            self.assertEqual((root/"test.started").read_bytes(),before)
 
 if __name__=="__main__":unittest.main()

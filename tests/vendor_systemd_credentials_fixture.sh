@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Disposable CI VM only: generated synthetic credentials/observations.
 set -euo pipefail
+umask 077
 app=/opt/wokker-vendor
 test "$(id -u)" -eq 0
 test "$(cat /proc/1/comm)" = systemd
@@ -27,7 +28,7 @@ openssl x509 -req -in "$orig/client.csr" -CA "$orig/ca" -CAkey "$orig/ca.key" \
   -CAcreateserial -days 1 -out "$orig/client.crt" >/dev/null 2>&1
 openssl x509 -in "$orig/client.crt" -outform DER | sha256sum | cut -d' ' -f1 > "$orig/fingerprint"
 cd "$app"
-python3 - "$orig" <<'PY'
+python3 -B - "$orig" <<'PY'
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
 import sys
@@ -51,10 +52,14 @@ raw={"source":"vendor","service":"vendor_all","filter":"all","interface":"author
 PY
 chmod 600 "$orig"/{snapshot,manifest,ca,cert,key,fingerprint,vars}
 read -r generation binding mapping until receipt < "$orig/vars"
+set +e
 result=$(bash "$app/deploy/vendor-reverse-snapshot-listener.sh" --verify-credentials-only \
   --permit-supervised-transfer 10.1.2.3 8.8.8.8 "$generation" "$binding" "$mapping" "$until" \
-  "$orig/snapshot" "$orig/manifest" "$orig/ca" "$orig/cert" "$orig/key" "$orig/fingerprint" "$receipt")
+  "$orig/snapshot" "$orig/manifest" "$orig/ca" "$orig/cert" "$orig/key" "$orig/fingerprint" "$receipt" 2>&1)
+status=$?
+set -e
 printf '%s\n' "$result"
+test "$status" -eq 0
 grep -Fxq '{"snapshot_credentials":"verified","vendor_read":false,"telegram_sent":false}' <<< "$result"
 test ! -e "/var/lib/wokker-vendor-reverse-snapshot-$receipt/receipt"
 test -z "$(ss -H -ltn 'sport = :8443')"

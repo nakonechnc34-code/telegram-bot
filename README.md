@@ -175,3 +175,7 @@ bash android-native/build.sh
 ### Vendor: проверка защищённого транспорта без отправки
 
 Отдельная операция `preflight` в существующем token endpoint проверяет текущую защищённую TLS-границу, credential и закреплённые owner/binding/mapping/territory при выключенной отправке. Только пустое JSON-тело, только фиксированный `ready`; не читает очередь или отзывы, не меняет БД и не отправляет Telegram. [Порядок проверки и границы автоматизации](docs/wokker-vendor-observation-preflight.md).
+
+### Vendor reverse TLS diagnostic (optional, OFF)
+
+A one-shot synthetic check for an explicitly authorized outbound Amvera→VPS HTTPS connection. It does not collect Vendor data, publish messages, access the database or weaken the existing inbound transport. See [operator surface and trust boundaries](docs/vendor-reverse-tls-probe.md). A successful check alone is not proof of provider authorization or autonomous delivery.

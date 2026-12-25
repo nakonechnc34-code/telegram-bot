@@ -231,7 +231,12 @@ def read(account, session_key, body, *, native=False):
                 or overlay!=reviewed.enabled()
                 or any(point_for(k,clock)!=points.get(k) for k in keys if wanted and not overlay)):
             return 503,None
-        result={"date":day.isoformat(),"today":today.isoformat(),"scope":"territory" if role is Role.TERRITORY else "network","restaurants":[]}
+        # Reuse the same locked actor/session grant as the legacy web roster.
+        # The explicit report independently repeats the authorization check.
+        coverage_hint={"attendance_cache_coverage_allowed":True} if (not native
+            and account.get("is_super_admin") is True
+            and roster._private_actor(cur,actor,require_superadmin=True)) else {}
+        result={"date":day.isoformat(),"today":today.isoformat(),"scope":"territory" if role is Role.TERRITORY else "network","restaurants":[],**coverage_hint}
         for choice in choices:
             k=choice["key"]
             selected,planned,people=values[k]
@@ -249,6 +254,7 @@ def read(account, session_key, body, *, native=False):
                     detail["attendance"]={"state":"unavailable"}
                 detail["summary"]=summary
                 detail["today"]=today.isoformat()
+                detail.update(coverage_hint)
                 if role is Role.MANAGER:
                     detail["scope"]="own"
                 return 200,detail

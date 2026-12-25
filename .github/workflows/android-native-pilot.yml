@@ -6,6 +6,7 @@ on:
       - 'android-native/**'
       - 'routes/native_roster_day_adapter.py'
       - 'routes/schedule_roster.py'
+      - 'routes/schedule_roster_v7.py'
       - 'routes/wokker_native.py'
       - 'utils/native_roster_day.py'
       - '.github/workflows/android-native-pilot.yml'

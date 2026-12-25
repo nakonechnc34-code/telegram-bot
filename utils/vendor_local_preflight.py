@@ -5,6 +5,7 @@ import logging
 import os
 from pathlib import Path
 import signal
+import shutil
 import tempfile
 from uuid import UUID
 
@@ -14,6 +15,8 @@ UID=10001
 GID=10001
 ROOT=Path(__file__).resolve().parents[1]
 CGROUP=Path("/sys/fs/cgroup")
+BROWSER_ROOT=Path("/ms-playwright")
+MARKERS=Path("/data/wokker-vendor-preflight")
 FAILURE_REASONS={11:"root_rejected",12:"profile_permissions",13:"display_auth_failed",
                  14:"display_process_failed",15:"display_unready",16:"driver_import_failed",
                  17:"sandbox_rejected",18:"display_connection_failed",19:"browser_dependency_missing",
@@ -47,7 +50,21 @@ def limit_for_browser(limit,used):
     return cap if cap-used>=384*MIB else None
 
 
-def mark_once(run,root=Path("/data/wokker-vendor-preflight")):
+def browser_profile_present(root=BROWSER_ROOT):
+    """Check installed executables, not a configurable flag or a browser launch."""
+    return bool(shutil.which("Xvfb") and shutil.which("xauth") and
+                any(path.is_file() and os.access(path, os.X_OK)
+                    for path in root.glob("firefox-*/firefox/firefox")))
+
+
+def consumed_marker(run, root=MARKERS):
+    """Read-only check for the previous one-shot; never reserve a new one."""
+    if root.is_symlink() or not root.is_dir() or root.stat().st_mode & 0o077:
+        return False
+    return os.path.lexists(root / (run + ".started"))
+
+
+def mark_once(run,root=MARKERS):
     if root.is_symlink():return False
     root.mkdir(mode=0o700,parents=False,exist_ok=True)
     if root.is_symlink() or not root.is_dir() or root.stat().st_mode & 0o077:return False
@@ -76,6 +93,12 @@ async def run():
     try:
         # Keep server startup independent; wait until app has warmed.
         await asyncio.sleep(10)
+        if not browser_profile_present():
+            if consumed_marker(ident):
+                LOG.info("Vendor local preflight: already_attempted_or_invalid_marker")
+            else:
+                LOG.error("Vendor local preflight: browser_profile_required; run not reserved")
+            return
         before=read_memory()
         if not before or limit_for_browser(*before) is None:
             LOG.warning("Vendor local preflight: insufficient_or_unknown_memory")

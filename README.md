@@ -97,3 +97,8 @@ python -m pytest tests/ -v
 - Path traversal защита
 - Security headers (CSP, HSTS, X-Frame-Options)
 - Admin audit log
+
+
+## Профили сборки Docker
+
+Обычная сборка `docker build -t wokker-bot .` сохраняет полный образ с диагностическим Firefox. Изолированный облегчённый вариант `docker build --target application -t wokker-bot-lean .` не содержит Firefox и виртуального дисплея; Web Core сохраняет закреплённый Playwright Node. Это кандидат для проверки, а не изменённая конфигурация Amvera. См. [профили и условия отдельного выпуска](docs/amvera-build-profiles.md).

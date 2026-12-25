@@ -28,6 +28,7 @@
   const weekdays=["Пн","Вт","Ср","Чт","Пт","Сб","Вс"];
   const outcomes={sent:"отправлена",attempted:"исход неизвестен",skipped:"пропущена",unconfirmed:"не подтверждена"};
   let current=null,busy=false,inputs=[],imageURL=null,selected=null,periodInputs={};
+  let correction=null;
   const selectedSchedule=()=>current?.schedules.find(s=>s.schedule_id===selected)||null;
   const scopeName=id=>id===null?"Вся сеть":current?.territories.find(t=>t.id===id)?.name||"Территория недоступна";
   const days=()=>Array.from($("days").querySelectorAll("input"));
@@ -102,7 +103,7 @@
     $("overview").checked=b?.include_overview||false;
     buildPeriods(b);
     $("overview-help").textContent=current?.overview_available?"Отправляется отдельной карточкой, без повторов.":"Дополнительный источник пока не подключён.";
-    resetImage();buttons();
+    resetImage();resetCorrection();buttons();
   }
   function renderSchedules(){
     $("schedules").replaceChildren();
@@ -120,6 +121,7 @@
     }
   }
   function paint(value,fill=true){
+    resetCorrection();$("correction-panel").hidden=value.correction_available!==true;
     current=value;
     if(selected&&!selectedSchedule())selected=null;
     if(fill){renderPoints(value);fillEditor();}
@@ -144,6 +146,8 @@
     $("refresh").disabled=busy;
     $("show-image").disabled=busy||!current||!(b?b.scope_count:current.points.length);
     $("show-overview").disabled=busy||!current?.overview_available||!(b?b.scope_count:current.points.length);
+    $("prepare-correction").disabled=busy||!current?.correction_available||!b?.enabled||b.last_dispatch?.ratings?.state!=="sent";
+    $("send-correction").disabled=busy||!current?.correction_available||!correction||!$("confirm-correction").checked;
   }
   async function run(name,data,fill=true){
     if(busy)return;
@@ -197,5 +201,26 @@
   $("show-image").onclick=()=>preview("ratings");
   $("show-overview").onclick=()=>preview("overview");
   $("ingest").onclick=()=>{try{run("snapshot",{mapping_revision:current.mapping_revision,snapshot:JSON.parse($("snapshot").value)},false)}catch{$("status").textContent="Неверный формат JSON.";}};
+  function resetCorrection(){correction=null;$("confirm-correction").checked=false;$("correction-status").textContent="Не проверено.";}
+  $("confirm-correction").onchange=buttons;
+  $("prepare-correction").onclick=async()=>{
+    if(busy||!selectedSchedule())return;
+    resetCorrection();busy=true;buttons();
+    try{
+      const data=await post("correction_preview",scheduleRef());
+      $("correction-status").textContent="Ресторанов: "+data.restaurants+" · Доставка: "+data.vendor+" · Карты: "+data.maps+" · Подтверждённые пятёрки для роста: "+data.five_star_counts+". "+(data.available?"Можно отправить уточнение.":"Эта версия уже обработана.");
+      if(data.available===true)correction={...scheduleRef(),version:data.version};
+    }catch(e){$("correction-status").textContent="Уточнение недоступно ("+e.message+"). Проверьте текущий день, расписание и снимки.";}
+    finally{busy=false;buttons();}
+  };
+  $("send-correction").onclick=async()=>{
+    if(busy||!correction||!$("confirm-correction").checked)return;
+    const payload={...correction,confirmed:true};resetCorrection();busy=true;buttons();
+    try{
+      const data=await post("correct_ratings",payload);
+      $("correction-status").textContent=({sent:"Уточнённая сводка доставлена.",unconfirmed:"Отправка не подтверждена; не повторяйте.",skipped:"Отправка остановлена."}[data.state]||"Статус неизвестен; не повторяйте.");
+    }catch(e){$("correction-status").textContent="Отправка недоступна ("+e.message+"). Не повторяйте вслепую.";}
+    finally{busy=false;buttons();}
+  };
   run("read",{});
 })();

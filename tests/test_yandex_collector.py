@@ -224,6 +224,8 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 observation,stamp=full(rows,offset)
                 raw=wire.envelope(pins,observation)
                 source=Source(tmp_path/(label+".sqlite"),raw)
+                if label=="baseline":
+                    return source,stamp,lambda data,p:obs.ingest_pull_baseline(header,data,p,lambda:True,stamp)
                 return source,stamp,lambda data,p:obs.ingest_pull(header,data,p,stamp)
 
             @contextmanager
@@ -246,6 +248,12 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                     with pytest.raises(wire.PullError,match="ingest_unconfirmed"):
                         wire.pull_once(client,pins,accept)
                 assert state_counts()=={} and not base.acknowledged()
+                # Consent/config can drift during ingest. Even a prepared
+                # baseline then rolls back before the receiver returns ACK.
+                drift=Mock(side_effect=[True,False])
+                with pytest.raises(wire.PullError,match="ingest_unconfirmed"):
+                    wire.pull_once(client,pins,lambda data,p:obs.ingest_pull_baseline(header,data,p,drift,stamp))
+                assert state_counts()=={} and not base.acknowledged()
                 with pool() as db,db.cursor() as cur:
                     cur.execute("SELECT COUNT(*) FROM wokker_vendor_reviews.order_observation_feed")
                     assert cur.fetchone()[0]==0
@@ -260,10 +268,20 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 assert wire.pull_once(client,pins,accept)=={"state":"empty"}
             # Existing ingress API must still reject equal timestamps.
             with pytest.raises(obs.Reject):obs.ingest(header,*full(first,0))
+            same,stamp=full(first,0)
+            assert obs.ingest_pull_baseline(header,same,pins,lambda:True,stamp)=={"state":"accepted"}
+            m.setenv("WOKKER_VENDOR_OBSERVATION_SEND","1")
+            with pytest.raises(obs.Reject):obs.ingest_pull_baseline(header,same,pins,lambda:True,stamp)
+            m.setenv("WOKKER_VENDOR_OBSERVATION_SEND","0")
 
             # An unseen yesterday-group row is history, not a notification.
             second=second+[dict(raw_observation(6,"point2",1),day="Вчера")]
             fresh,stamp,accept=batch("new",second,30)
+            newer,stamp=full(second,30)
+            # The shipped startup worker may only establish the first
+            # baseline (or ACK its exact replay). It cannot arm a queue.
+            with pytest.raises(obs.Reject):obs.ingest_pull_baseline(header,newer,pins,lambda:True,stamp)
+            assert state_counts()=={"baseline":1}
             with serve(pki,fresh) as server:
                 server.drop_before_ack=True
                 client=wire.FixtureClient(server.server_port,client_context(pki))

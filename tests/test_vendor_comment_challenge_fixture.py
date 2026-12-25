@@ -224,3 +224,25 @@ def test_reject_nonfixture_restaurant_and_unbounded_parallel_challenge():
     with pytest.raises(InvalidFixture):fixture.issue(DECISION,SNAPSHOT,SCOPE,CANDIDATE,101)
     fresh=SyntheticCommentChallenge()
     with pytest.raises(InvalidFixture):fresh.issue(DECISION,SNAPSHOT,SCOPE,dict(CANDIDATE,restaurant_key="real"),101)
+
+
+@pytest.mark.parametrize("changes",[
+    {"candidate":dict(CANDIDATE,rating=1)},{"state":"unknown","comment":None},
+    {"state":"visible","comment":"email guest@example.invalid"},
+])
+def test_valid_fixture_signature_is_not_sufficient(changes):
+    fixture,challenge=setup_fixture()
+    original=fixture.respond(challenge,card(),SNAPSHOT,SCOPE,101)
+    payload=dict(original["payload"],**changes)
+    signed=wrapped(fixture._response_key,b"fixture-response",payload)
+    with pytest.raises(InvalidFixture):fixture.consume(challenge,signed,102)
+    with pytest.raises(InvalidFixture):fixture.consume(challenge,original,102)
+
+
+def test_same_candidate_new_snapshot_is_not_same_decision():
+    fixture,challenge=setup_fixture()
+    original=fixture.respond(challenge,card(),SNAPSHOT,SCOPE,101)
+    fixture.consume(challenge,original,102)
+    successor=fixture.issue(DECISION,"d"*64,SCOPE,CANDIDATE,103)
+    assert successor["payload"]["nonce"]!=challenge["payload"]["nonce"]
+    with pytest.raises(InvalidFixture):fixture.consume(successor,original,104)

@@ -127,8 +127,7 @@ def test_systemd_root_named_uid_acl_exact_and_no_group(directory,permission,mode
     from types import SimpleNamespace
     uid=997
     metadata=SimpleNamespace(st_mode=(stat.S_IFDIR if directory else stat.S_IFREG)|mode,st_uid=0,st_gid=0)
-    monkeypatch.setattr(source.os,"fstat",lambda fd:metadata)
-    monkeypatch.setattr(source.os,"getxattr",lambda fd,name:_acl(uid,permission))
+    monkeypatch.setattr(source,"os",SimpleNamespace(fstat=lambda fd:metadata,getxattr=lambda fd,name:_acl(uid,permission)))
     assert source._credential_acl(123,uid,directory) is metadata
     for raw in (_acl(uid+1,permission),_acl(uid,permission,group=permission),
                 _acl(uid,permission,other=permission),
@@ -150,8 +149,8 @@ def test_systemd_owned_private_fallback_requires_readonly_mount(monkeypatch):
     import os,stat
     from types import SimpleNamespace
     meta=SimpleNamespace(st_mode=stat.S_IFREG|0o400,st_uid=997,st_gid=987)
-    monkeypatch.setattr(source.os,"fstat",lambda fd:meta)
-    monkeypatch.setattr(source.os,"fstatvfs",lambda fd:SimpleNamespace(f_flag=os.ST_RDONLY))
+    monkeypatch.setattr(source,"os",SimpleNamespace(fstat=lambda fd:meta,ST_RDONLY=os.ST_RDONLY,
+        fstatvfs=lambda fd:SimpleNamespace(f_flag=os.ST_RDONLY)))
     assert source._credential_acl(123,997,False) is meta
     monkeypatch.setattr(source.os,"fstatvfs",lambda fd:SimpleNamespace(f_flag=0))
     with pytest.raises(wire.PullError):source._credential_acl(123,997,False)
@@ -160,19 +159,19 @@ def test_systemd_owned_private_fallback_requires_readonly_mount(monkeypatch):
 def test_systemd_reader_exact_context_and_names(monkeypatch,tmp_path):
     from types import SimpleNamespace
     uid=997
-    monkeypatch.setattr(source.os,"geteuid",lambda:uid)
-    monkeypatch.setattr(source.os,"getegid",lambda:987)
-    monkeypatch.setattr(source.pwd,"getpwnam",lambda n:SimpleNamespace(pw_uid=uid,pw_gid=987))
+    fake_env={}
+    monkeypatch.setattr(source,"os",SimpleNamespace(geteuid=lambda:uid,getegid=lambda:987,environ=fake_env))
+    monkeypatch.setattr(source,"pwd",SimpleNamespace(getpwnam=lambda n:SimpleNamespace(pw_uid=uid,pw_gid=987)))
     paths={n:source.CREDENTIAL_DIRECTORY/n for n in source.CREDENTIAL_NAMES}
-    monkeypatch.setenv("CREDENTIALS_DIRECTORY",str(source.CREDENTIAL_DIRECTORY))
+    fake_env["CREDENTIALS_DIRECTORY"]=str(source.CREDENTIAL_DIRECTORY)
     assert source.SystemdCredentials(paths).uid==uid
     for wrong in (dict(paths,fingerprint=tmp_path/"fingerprint"),
                   dict(paths,fingerprint=source.CREDENTIAL_DIRECTORY/"../fingerprint"),
                   dict(paths,extra=source.CREDENTIAL_DIRECTORY/"extra")):
         with pytest.raises(wire.PullError):source.SystemdCredentials(wrong)
-    monkeypatch.setenv("CREDENTIALS_DIRECTORY",str(tmp_path))
+    fake_env["CREDENTIALS_DIRECTORY"]=str(tmp_path)
     with pytest.raises(wire.PullError):source.SystemdCredentials(paths)
-    monkeypatch.setenv("CREDENTIALS_DIRECTORY",str(source.CREDENTIAL_DIRECTORY))
+    fake_env["CREDENTIALS_DIRECTORY"]=str(source.CREDENTIAL_DIRECTORY)
     monkeypatch.setattr(source.os,"geteuid",lambda:0)
     with pytest.raises(wire.PullError):source.SystemdCredentials(paths)
 

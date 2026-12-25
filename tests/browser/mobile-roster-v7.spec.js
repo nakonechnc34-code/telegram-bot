@@ -7,6 +7,7 @@ const api='/api/portal/employee/mobile/team-schedule-v7';
 for(const role of ['territory_manager','manager','owner'])test('V7: '+role+' roster and diagnostic grant' ,async({page})=>{
   const single=role==='manager', owner=role==='owner';
   const calls=[],reports=[];
+  let stale=false;
   await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.resolve(__dirname,'../../frontend/portal-mobile.html')}));
   await page.route('**/api/portal/mobile/workspace',r=>r.fulfill({json:{
     workdesk_role:role,connected_modules:{staff:'/employer',team_schedule_v7:api,
@@ -20,7 +21,7 @@ for(const role of ['territory_manager','manager','owner'])test('V7: '+role+' ros
   await page.route('**'+api,r=>{
     const body=r.request().postDataJSON();calls.push(body);
     const summary={key:'alpha',name:'Альфа',planned_count:2,confirmed_count:single?null:1,
-      attendance_state:single?'plan_only':'partial',observed_at:single?null:new Date().toISOString()};
+      attendance_state:single?'plan_only':'partial',observed_at:single?null:new Date(Date.now()-(stale?301000:0)).toISOString()};
     const result={date:body.date,today:new Date().toISOString().slice(0,10),...(owner?{attendance_cache_coverage_allowed:true}:{})};
     if(single||body.restaurant)return r.fulfill({json:{...result,restaurant_key:'alpha',
       ...(single?{scope:'own'}:{}),summary,shifts:[{employee:'Сотрудник А',position:'Повар',start:540,end:1260}],
@@ -85,4 +86,11 @@ for(const role of ['territory_manager','manager','owner'])test('V7: '+role+' ros
   await panel.getByRole('button',{name:'Назад',exact:true}).click();
   if(single)await expect(panel).toHaveCount(0);
   else await expect(panel.getByText('Бета')).toBeVisible();
+  if(owner){
+    stale=true;
+    await panel.getByRole('button',{name:/Альфа/}).click();
+    await expect(panel.getByText('Снимок явок устарел')).toBeVisible();
+    await expect(panel.getByText('Диагностика iiko',{exact:true})).toBeVisible();
+    expect(reports).toEqual([{cache_coverage:true}]);
+  }
 });

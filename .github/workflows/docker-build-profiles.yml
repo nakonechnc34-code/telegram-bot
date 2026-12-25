@@ -99,6 +99,14 @@ jobs:
           test "$actual" = "$expected"
           docker run --rm --network none --user 10001:10001 --entrypoint /opt/wokker-node/node wokker-profile-lean:ci --version | grep -Fx v24.24.0
 
+      - name: Related server and diagnostic regressions inside actual lean image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none -v "$PWD/tests:/app/tests:ro" --entrypoint python wokker-profile-lean:ci -m pytest -q \
+            tests/test_vendor_local_preflight.py tests/test_vendor_kernel_probe.py \
+            tests/test_web_core_probe.py tests/test_yandex_collector.py \
+            tests/test_vendor_observation_client.py tests/test_vendor_observation_outbox.py
       - name: Offline fixed and recovery Web Core in both profiles
         shell: bash
         run: |

@@ -189,24 +189,32 @@ def replace_snapshot(cur, body, points, now):
             "observed_at":observed.isoformat(),"total_reviews":sum(c[2] for c in counts.values())}
 
 
-def read_overview(cur, scoped_points, now, start_date, end_date):
+def read_overview(cur, scoped_points, now, start_date, end_date, *, all_points=None):
     """Scheduler already resolves current authorized/active territory points.
     A same-day complete snapshot for at least one scoped point is required.
     """
     today,days=days_for(now,start_date,end_date)
     service=selected_service();snapshot_table,counts_table=_tables(service)
     keys=point_map(scoped_points)
+    # Opt-in exact network evidence for the selected all-service schedule.
+    # Do not silently substitute the legacy Eats-only table.
+    required=point_map(all_points) if all_points is not None else keys
+    if all_points is not None and (service!=ALL_SERVICES or not set(keys)<=set(required)):
+        return None
+    if all_points is not None:
+        cur.execute("SELECT to_regclass(%s) IS NOT NULL AND to_regclass(%s) IS NOT NULL AS ready",(snapshot_table,counts_table))
+        if not cur.fetchone()["ready"]:return None
     cur.execute(f"""SELECT observed_at FROM {snapshot_table}
                    WHERE report_date=%s AND start_date=%s AND end_date=%s""",(today,start_date,end_date))
     evidence=cur.fetchone()
     if not evidence or evidence["observed_at"].astimezone(MOSCOW).date()!=today: return None
     cur.execute(f"""SELECT restaurant_key,source_date,low_count,high_count,all_count
         FROM {counts_table}
-        WHERE report_date=%s AND start_date=%s AND end_date=%s AND restaurant_key=ANY(%s::text[])""",(today,start_date,end_date,list(keys)))
+        WHERE report_date=%s AND start_date=%s AND end_date=%s AND restaurant_key=ANY(%s::text[])""",(today,start_date,end_date,list(required)))
     entries={}
     for r in cur.fetchall():
         k,day,low,high,total=(r[f] for f in ("restaurant_key","source_date","low_count","high_count","all_count"))
-        if k not in keys or day not in days or any(type(n) is not int or n<0 for n in (low,high,total)) or low+high>total:
+        if k not in required or day not in days or (k,day) in entries or any(type(n) is not int or n<0 for n in (low,high,total)) or low+high>total:
             raise ValueError
         # Older imports before this check may contain a capped total.
         # Do not render it as a confirmed zero or partial/complete count.
@@ -214,6 +222,8 @@ def read_overview(cur, scoped_points, now, start_date, end_date):
             return None
         entries[k,day]=(low,high)
     if not entries: return None
+    if all_points is not None and (evidence["observed_at"]>now or set(entries)!={(k,d) for k in required for d in days}):
+        return None
     rows=[(keys[k],tuple(entries.get((k,day)) for day in days)) for k in keys]
     totals=[]
     for day in days:

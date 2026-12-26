@@ -100,6 +100,14 @@
     $("territory").value=b?.territory_id||"";
     $("territory").disabled=b?.include_maps===false;
     $("rating-source-help").textContent=b?.include_maps===false?"Источники рейтинга: только Яндекс Еда. Карты выключены для этого расписания.":"Источники рейтинга: Яндекс.Доставка и Яндекс.Карты.";
+    const d=b?.vendor_readiness;
+    $("vendor-report-readiness").hidden=!d;
+    $("vendor-report-readiness").textContent=d?"Готовность отчёта: "+(d.scope_ready?"территория и график подтверждены":"проверьте 6 точек, 14 в сети, Пн/Ср/Пт 15:30")+
+      " · "+(d.service_ready?"Еда и Деливери":"оба сервиса не подтверждены")+
+      " · "+(d.period?d.period.join(" — "):"сегодня не день отчёта")+
+      " · "+(d.aggregate_ready?"агрегат полный":"полного агрегата нет")+
+      " · рейтинг "+d.ratings+"/"+d.territory_points+", прогноз "+d.forecasts+"/"+d.territory_points+
+      (d.rating_snapshot_complete?" · снимок сети полный":" · снимок сети не подтверждён"):"";
     $("topic").value=b?.topic_link||"";$("time").value=b?.daily_time||"10:00";
     for(const d of days())d.checked=b?b.weekdays.includes(Number(d.value)):true;
     $("overview").checked=b?.include_overview||false;

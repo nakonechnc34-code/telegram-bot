@@ -108,7 +108,8 @@ test('only selected Vendor schedule omits Maps and keeps Monday three-day period
     overview_periods:{"0":[3,1],"2":[2,1],"4":[2,1]},include_overview:true,test_state:"sent",enabled:true,
     scope_count:6,mapping_ready:true,last_dispatch:{ratings:{date:"2026-12-25",state:"sent"},overview:null}};
   const state={mapping_revision:"synthetic",mapping:{a:{vendor:"Адрес А",maps:"123"}},
-    schedules:[{...base,schedule_id:"00000000-0000-4000-8000-000000000001",territory_id:"21",include_maps:false,topic_link:"https://t.me/c/1234567890/8/100"},
+    schedules:[{...base,schedule_id:"00000000-0000-4000-8000-000000000001",territory_id:"21",include_maps:false,vendor_readiness:{scope_ready:true,service_ready:true,period:["2026-12-25","2026-12-27"],
+        aggregate_ready:false,network_points:14,territory_points:6,ratings:6,forecasts:0,rating_snapshot_complete:true},topic_link:"https://t.me/c/1234567890/8/100"},
       {...base,schedule_id:"00000000-0000-4000-8000-000000000003",territory_id:"22",include_maps:true,topic_link:"https://t.me/c/1234567890/9/100"}],
     territories:[{id:"21",name:"Территория А"},{id:"22",name:"Территория Б"}],points:[{key:"a",name:"Альфа"}],
     sources:{vendor:null,maps:null},preview:"Нет данных",test_available:false,scheduler_enabled:true,overview_available:true,correction_available:true};
@@ -122,6 +123,9 @@ test('only selected Vendor schedule omits Maps and keeps Monday three-day period
   await page.locator('#schedules .schedule').nth(0).getByRole('button',{name:'Настроить'}).click();
   await expect(page.locator('#rating-source-help')).toContainText('Карты выключены для этого расписания');
   await expect(page.locator('#territory')).toBeDisabled();
+  await expect(page.locator('#vendor-report-readiness')).toContainText('полного агрегата нет');
+  await expect(page.locator('#vendor-report-readiness')).toContainText('рейтинг 6/6, прогноз 0/6');
+  await expect(page.locator('#vendor-report-readiness')).toContainText('2026-12-25 — 2026-12-27');
   await expect(page.locator('#time')).toHaveValue('15:30');
   await expect(page.locator('#periods .point-fields').nth(0).locator('input').nth(0)).toHaveValue('3');
   await expect(page.locator('#periods .point-fields').nth(0).locator('input').nth(1)).toHaveValue('1');
@@ -129,6 +133,7 @@ test('only selected Vendor schedule omits Maps and keeps Monday three-day period
   await page.locator('#schedules .schedule').nth(1).getByRole('button',{name:'Настроить'}).click();
   await expect(page.locator('#rating-source-help')).toContainText('Яндекс.Карты');
   await expect(page.locator('#territory')).toBeEnabled();
+  await expect(page.locator('#vendor-report-readiness')).toBeHidden();
   await expect(page.locator('#correction-panel')).toBeVisible();
   expect(writes).toEqual([]);
 });

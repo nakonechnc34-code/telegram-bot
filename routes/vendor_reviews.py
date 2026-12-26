@@ -352,7 +352,10 @@ def state(cur, uid):
         "auto_intake_available":os.getenv("WOKKER_VENDOR_PERIODIC_AUTO_PREPARE")=="1",
         "cutover_recovery_available":os.getenv("WOKKER_VENDOR_CUTOVER_RECOVERY_READ")=="1",
         "cutover_recovery_send_allowed":os.getenv("WOKKER_VENDOR_CUTOVER_RECOVERY_SEND")=="1",
-         "cutover_quarantine_available":os.getenv("WOKKER_VENDOR_CUTOVER_QUARANTINE")=="1"}
+         "cutover_quarantine_available":os.getenv("WOKKER_VENDOR_CUTOVER_QUARANTINE")=="1",
+          "cutover_dispose_available":os.getenv("WOKKER_VENDOR_CUTOVER_DISPOSE")=="1",
+          "rollover_queue_available":os.getenv("WOKKER_VENDOR_ROLLOVER_QUEUE")=="1",
+          "rollover_protect_current":(os.getenv("WOKKER_VENDOR_ROLLOVER_QUEUE")=="1" or os.getenv("WOKKER_VENDOR_PERIODIC_ROLLOVER_CURRENT")=="1")}
 
 
 def source_lock(cur,source,revision):
@@ -439,6 +442,12 @@ def action(key, uid, op, body):
     # locks. The review module independently verifies the session before TLS
     # and under the existing locks; this branch is strictly opt-in.
     if type(body) is dict:
+        if op=="territories" and body.get("operation") in ("recovery_dispose_preview","recovery_dispose_commit"):
+            from utils.vendor_cutover_disposition import action as dispose
+            operation=body["operation"]
+            fields={"operation","receipt"} if operation=="recovery_dispose_preview" else {"operation","receipt","decision_digest","confirm"}
+            if set(body)!=fields or ("confirm" in fields and body["confirm"] is not True):raise ValueError
+            return dispose(key,uid,operation.removeprefix("recovery_"),body["receipt"],body.get("decision_digest"))
         if op=="territories" and body.get("operation") in ("recovery_preview","recovery_authorize","recovery_check","recovery_send","recovery_continue","recovery_quarantine_preview","recovery_quarantine_commit"):
             from utils.vendor_cutover_recovery import action as recovery_action
             operation=body["operation"]
@@ -449,6 +458,12 @@ def action(key, uid, op, body):
                     "recovery_quarantine_commit":{"operation","decision_digest","confirm"}}[operation]
             if set(body)!=fields or ("confirm" in fields and body["confirm"] is not True):raise ValueError
             return recovery_action(key,uid,operation.removeprefix("recovery_"),body.get("receipt"),body.get("decision_digest"))
+        if op=="territories" and body.get("operation") in ("preview_rollover_queue","commit_rollover_queue"):
+            from utils.vendor_rollover_queue import action as queue
+            operation=body["operation"]
+            fields={"operation"} if operation=="preview_rollover_queue" else {"operation","decision_digest","confirm"}
+            if set(body)!=fields or ("confirm" in fields and body["confirm"] is not True):raise ValueError
+            return queue(key,uid,operation,body.get("decision_digest"))
         if op=="territories" and body=={"operation":"preview_activation"}:
             from utils.vendor_reverse_snapshot_review import action as review_action
             return review_action(key,uid,"preview_activation")

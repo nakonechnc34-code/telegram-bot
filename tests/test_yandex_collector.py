@@ -144,7 +144,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-@pytest.mark.parametrize("quarantine_case",[True,False])
+@pytest.mark.parametrize("quarantine_case",["dispose","rollover","auto_rollover",True,False])
 def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
@@ -935,6 +935,46 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         assert authorized_read["manifest_json"].encode("ascii")==wire.encode(manifest)
                         assert sender.call_count==before_calls+3 and slot.acknowledged()==prior_receipt
                         with pytest.raises(v.RecoveryReadConflict,match="recovery_decision_not_ready"):v.action(session,own,"territories",read_op)
+                        if quarantine_case=="dispose":
+                            from utils import vendor_cutover_disposition as disposition
+                            preview_op={"operation":"recovery_dispose_preview","receipt":rec_id}
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",preview_op)
+                            cut.setenv(disposition.FLAG,"1")
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",preview_op)
+                            clock_ref[0]=datetime.combine(quiet_day+timedelta(days=1),datetime.min.time(),v.MOSCOW).astimezone(timezone.utc)+timedelta(seconds=1)
+                            cut.setenv(drain.SEND,"1")
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",preview_op)
+                            cut.setenv(drain.SEND,"0")
+                            with pytest.raises(PermissionError):v.action("other_session",own,"territories",preview_op)
+                            before=history()
+                            calls=sender.call_count
+                            with cut.context() as no_network:
+                                no_network.setattr(worker,"_exchange",Mock(side_effect=AssertionError("no source network")))
+                                preview=v.action(session,own,"territories",preview_op)
+                                assert preview["pending"]==2 and preview["primary"]==preview["secondary"]==1
+                                commit={"operation":"recovery_dispose_commit","receipt":rec_id,"decision_digest":preview["decision_digest"],"confirm":True}
+                                with pytest.raises(ValueError):v.action(session,own,"territories",dict(commit,confirm=False))
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(commit,decision_digest="0"*64))
+                                assert history()==before
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("UPDATE "+disposition.SEEN+" SET visible=false WHERE state='pending'")
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",commit)
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("UPDATE "+disposition.SEEN+" SET visible=true WHERE state='pending'")
+                                assert v.action(session,own,"territories",commit)=={"state":"closed_without_send","closed":2}
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",commit)
+                                worker._exchange.assert_not_called()
+                            after=history()
+                            assert after.keys()==before.keys()
+                            for ident,old in before.items():
+                                assert after[ident]==(old[:4]+("suppressed",old[5],None) if old[4]=="pending" else old)
+                            assert sender.call_count==calls
+                            with conn,conn.cursor() as cur:
+                                cur.execute("SELECT send_started_at,manifest_sha256 FROM "+disposition.RECEIPTS+" WHERE receipt_id=%s",(rec_id,))
+                                assert cur.fetchone()==(None,authorized_read["manifest_sha256"])
+                                cur.execute("SELECT count(*) FROM "+disposition.CLAIMS)
+                                assert cur.fetchone()[0]==0
+                            return
                         # Authorized source fixture re-reads both exact current
                         # rendered order cards on a fresh full snapshot.
                         reread_stamp=cut_stamp+timedelta(seconds=10);clock_ref[0]=reread_stamp
@@ -1180,6 +1220,135 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 assert cur.fetchone()==("superseded_unconfirmed",)
                             assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
                             assert sender.call_count==before_calls+8
+                            if quarantine_case=="rollover":
+                                from utils import vendor_rollover_queue as rollover_queue
+                                cut.setenv(auto.PREFIX+"AUTO_PREPARE","0");cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","0")
+                                cut.setenv(drain.READ,"1");cut.setenv(drain.GAP,"1");cut.setenv(drain.SEND,"0")
+                                prior_ack=server.slot.acknowledged()
+                                newday=quiet_day+timedelta(days=1)
+                                boundary=datetime.combine(newday,datetime.min.time(),v.MOSCOW).astimezone(timezone.utc)
+                                newstamp=boundary+timedelta(seconds=1)
+                                end=min(next_stamp+timedelta(hours=24),newstamp+timedelta(minutes=4))
+                                assert newstamp+timedelta(seconds=30)<end
+                                wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",end,pins,b"test-rollover")
+                                cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",str(uuid4()))
+                                cut.setenv(alert_sender.PREFIX+"ORDER_FROM",next_stamp.isoformat())
+                                cut.setenv(alert_sender.PREFIX+"ORDER_UNTIL",end.isoformat())
+                                old=[dict(x,day="Вчера") for x in next_rows if x["day"]=="Сегодня"]
+                                def new_source(rows,stamp):
+                                    current=pack_observation(VENDOR,rows,len(rows),stamp,quiet_day,newday)
+                                    raw=periodic_publish(source_fd,pins,current,stamp)
+                                    server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),
+                                         lambda stamp:(VENDOR,(pins,end,False,b"fixture")),lambda:clock_ref[0])
+                                    return raw
+                                clock_ref[0]=newstamp
+                                new_source(old,newstamp)
+                                op={"operation":"preview_rollover_queue"}
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                cut.setenv(rollover_queue.FLAG,"1")
+                                zero=v.action(session,own,"territories",op)
+                                assert zero["ready"] is False and zero["pending"]==0
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",{"operation":"commit_rollover_queue","decision_digest":zero["decision_digest"],"confirm":True})
+                                before=history();calls=sender.call_count
+                                clock_ref[0]=newstamp+timedelta(seconds=30)
+                                new_rows=old+[dict(cut_order(303,"point2",1,newday),day="Сегодня"),dict(cut_order(304,"point1",5,newday),day="Сегодня")]
+                                next_raw=new_source(new_rows,clock_ref[0])
+                                with pytest.raises(PermissionError):v.action("other_session",own,"territories",op)
+                                preview=v.action(session,own,"territories",op)
+                                assert preview["ready"] and preview["pending"]==2 and preview["primary"]==preview["secondary"]==1
+                                commit_op={"operation":"commit_rollover_queue","decision_digest":preview["decision_digest"],"confirm":True}
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(commit_op,decision_digest="0"*64))
+                                assert history()==before
+                                assert v.action(session,own,"territories",commit_op)=={"state":"new_day_staged_without_send","pending":2,"primary":1,"secondary":1}
+                                after=history()
+                                assert set(before)<=set(after) and all(after[k]==x for k,x in before.items())
+                                assert state_counts()["pending"]==2 and sender.call_count==calls
+                                assert server.slot.acknowledged()==prior_ack!=hashlib.sha256(next_raw).hexdigest()
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT kind,queued,state FROM "+auto.TABLE+" WHERE snapshot_sha256=%s",(hashlib.sha256(next_raw).hexdigest(),))
+                                    assert cur.fetchone()==("current",2,"prepared")
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",commit_op)
+                                return
+                            if quarantine_case=="auto_rollover":
+                                from utils import vendor_auto_rollover as rollover_auto,vendor_partial_order_proof as partial,vendor_deferred_comment as deferred
+                                with conn,conn.cursor() as cur:
+                                    ddl=(ROOT/"docs/sql/wokker-vendor-deferred-comment.sql").read_text()
+                                    cur.execute(ddl[ddl.index("CREATE TABLE "+deferred.TABLE):ddl.index("ALTER TABLE "+deferred.TABLE)])
+                                cut.setenv(partial.FLAG,"1")
+                                cut.setenv(partial.ROLLOVER_FLAG,"1")
+                                newday=quiet_day+timedelta(days=1)
+                                boundary=datetime.combine(newday,datetime.min.time(),v.MOSCOW).astimezone(timezone.utc)
+                                recent=max(next_stamp+timedelta(seconds=15),boundary-timedelta(minutes=5))
+                                if recent>=boundary:recent=next_stamp
+                                end=boundary+timedelta(minutes=10)
+                                epoch3=str(uuid4());grant3=(epoch3,recent,end,b"fixture")
+                                wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",end,pins,b"test-auto-rollover")
+                                cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",epoch3)
+                                cut.setenv(alert_sender.PREFIX+"ORDER_FROM",recent.isoformat())
+                                cut.setenv(alert_sender.PREFIX+"ORDER_UNTIL",end.isoformat())
+                                def publish_current(rows,fromday,today,stamp,items):
+                                    current=pack_observation(VENDOR,rows,len(rows),stamp,fromday,today)
+                                    raw=periodic_publish(source_fd,pins,current,stamp)
+                                    stage.publish(source_fd,alert_proof.FILE,partial.build(raw,epoch3,items))
+                                    server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),
+                                         lambda stamp:(VENDOR,(pins,end,False,b"fixture")),lambda:clock_ref[0],lambda base,stamp:grant3)
+                                    return current,raw
+                                clock_ref[0]=recent
+                                before=history();calls=sender.call_count
+                                if recent>next_stamp:
+                                    prev,_=publish_current(next_rows,quiet_day-timedelta(days=1),quiet_day,recent,[])
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                else:
+                                    prev=next_obs
+                                assert history()==before and sender.call_count==calls
+                                newstamp=boundary+timedelta(seconds=10);clock_ref[0]=newstamp
+                                old=[dict(x,day="Вчера") for x in next_rows if x["day"]=="Сегодня"]
+                                new_rows=old+[dict(cut_order(303,"point2",1,newday),day="Сегодня"),dict(cut_order(304,"point1",5,newday),day="Сегодня")]
+                                current=pack_observation(VENDOR,new_rows,len(new_rows),newstamp,quiet_day,newday)
+                                markers=partial.rollover(prev,current,VENDOR,grant3,newstamp)
+                                assert len(markers)==2
+                                new_cards={x["visible_order_number"][-7:]:x for x in current["rows"] if alert_proof.key(x) in markers}
+                                verified=partial.evidence(new_cards["0000303"],newstamp,newstamp,"Синтетический комментарий")
+                                unknown=partial.evidence(new_cards["0000304"],newstamp,newstamp,reason="layout_unverified")
+                                _,newraw=publish_current(new_rows,quiet_day,newday,newstamp,[verified])
+                                with pytest.raises(auto.Blocked,match="rollover_requires_owner_review"):
+                                    asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                assert history()==before and sender.call_count==calls
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT count(*) FROM "+auto.TABLE+" WHERE snapshot_sha256=%s",(hashlib.sha256(newraw).hexdigest(),))
+                                    assert cur.fetchone()[0]==0
+                                _,newraw=publish_current(new_rows,quiet_day,newday,newstamp,[verified,unknown])
+                                cut.setenv(partial.ROLLOVER_FLAG,"0")
+                                with pytest.raises(auto.Blocked,match="rollover_requires_owner_review"):
+                                    asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                assert history()==before and sender.call_count==calls
+                                cut.setenv(partial.ROLLOVER_FLAG,"1")
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                assert sender.call_count==calls+1 and state_counts()["pending"]==1
+                                assert sender.call_args.args[1:3]==(-1001234567890,8)
+                                assert "Синтетический комментарий" in sender.call_args.args[3]
+                                after=history();assert all(after[k]==x for k,x in before.items())
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT kind,queued,state FROM "+auto.TABLE+" WHERE snapshot_sha256=%s",(hashlib.sha256(newraw).hexdigest(),))
+                                    assert cur.fetchone()==("current",2,"acknowledged")
+                                    cur.execute("SELECT d.reason,s.state FROM "+deferred.TABLE+" d JOIN "+obs.SCHEMA+".order_observation_seen s USING(observation_hash)")
+                                    assert cur.fetchone()==("layout_unverified","pending")
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
+                                assert sender.call_count==calls+1
+                                newer=newstamp+timedelta(seconds=30);clock_ref[0]=newer
+                                third=dict(cut_order(305,"point2",2,newday),day="Сегодня")
+                                newer_rows=new_rows+[third]
+                                newer_obs=pack_observation(VENDOR,newer_rows,len(newer_rows),newer,quiet_day,newday)
+                                third_card=next(x for x in newer_obs["rows"] if x["visible_order_number"].endswith("0000305"))
+                                resolved=partial.evidence(new_cards["0000304"],newstamp,newer,None)
+                                third_proof=partial.evidence(third_card,newer,newer,None)
+                                publish_current(newer_rows,quiet_day,newday,newer,[resolved,third_proof])
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                assert sender.call_count==calls+3 and not state_counts().get("pending")
+                                assert {x.args[1:3] for x in sender.call_args_list[-2:]}=={(-1001234567890,8),(-1009876543210,9)}
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
+                                assert sender.call_count==calls+3
+                                return
                             # Partial ordinary proof: a current exact card may
                             # lack safe comment evidence, without poisoning a
                             # different independently verified order or receipt.

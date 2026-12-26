@@ -1,0 +1,33 @@
+# Separate non-browser account, pinned certificates. No public raw data path.
+[Unit]
+Description=WOKKER periodic staged snapshot mTLS
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=exec
+User=wokker-transport
+Group=wokker-transport
+SupplementaryGroups=wokker-vendor-stage
+EnvironmentFile=/etc/wokker-vendor-periodic/transport.env
+WorkingDirectory=/opt/wokker-vendor
+ExecStart=/opt/wokker-vendor/.venv/bin/python -B -E -s -m scripts.vendor_periodic_listener --permit-periodic-transfer --bind-ip ${BIND_IP} --public-ip ${PUBLIC_IP}
+Restart=no
+TimeoutStopSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=/var/lib/wokker-browser
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET
+TasksMax=8
+MemoryMax=128M
+StateDirectory=wokker-vendor-periodic-transport
+StateDirectoryMode=0700
+LoadCredential=ca:/etc/wokker-vendor-periodic/pki/client-ca.crt
+LoadCredential=cert:/etc/wokker-vendor-periodic/pki/server.crt
+LoadCredential=key:/etc/wokker-vendor-periodic/pki/server.key
+LoadCredential=fingerprint:/etc/wokker-vendor-periodic/pki/client-fingerprint.txt
+UMask=0077
+# No Install section: manual, separately authorized runtime.

@@ -672,42 +672,56 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 v2stamp=stamp+timedelta(seconds=20)
                 v2rows=rolled+[today_order(21,"point2",2),today_order(22,"point1",5)]
                 snap=pack_observation(VENDOR,v2rows,len(v2rows),v2stamp,d,new_day)
-                source=Source(tmp_path/"second-territory.sqlite",wire.envelope(pins,snap))
+                # Actual periodic listener over mTLS, existing #649 owner controls.
+                from utils import vendor_periodic_receiver as periodic
+                from scripts import vendor_periodic_listener as periodic_listener
+                from tests.test_vendor_periodic import directories as periodic_dirs,publish as periodic_publish,server as periodic_server
+                periodic_root=tmp_path/"v2-periodic";periodic_root.mkdir()
                 for name,file in {"SERVER_CA_PEM":"server-ca.crt","CLIENT_CERT_PEM":"client.crt","CLIENT_KEY_PEM":"client.key"}.items():
-                    cut.setenv(worker.PREFIX+name,(pki/file).read_text())
-                cut.setenv(worker.PREFIX+"TOKEN",token)
+                    cut.setenv(periodic.PREFIX+name,(pki/file).read_text())
+                cut.setenv(periodic.PREFIX+"TOKEN",token)
+                cut.setenv(periodic.PREFIX+"TRANSPORT_ALLOWED","1")
                 cut.setattr(review,"_now",lambda:v2stamp)
                 wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",v2stamp+timedelta(minutes=5),pins,b"test")
-                cut.setattr(worker,"config",lambda *a,**kw:wire_cfg)
-                with serve(pki,source) as server:
-                    cut.setattr(worker,"PORT",server.server_port)
-                    response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
-                    assert response["new_to_send"]==2
-                    stage={"rollover_decision":response["decision_digest"],"confirm":"stage_current_without_send"}
-                    assert v.action(session,own,"snapshot",stage)=={"state":"current_snapshot_staged"}
-                    assert state_counts()["pending"]==2
-                    with pytest.raises(v.Conflict):v.action(session,own,"territories",op2("disable"))
-                    with conn,conn.cursor() as cur:
-                        cur.execute("UPDATE public.restaurants SET territory_manager_id=11 WHERE key='point1'")
-                    with pytest.raises(v.Conflict):v.action(session,own,"read",{"rollover_preview":True})
-                    with conn,conn.cursor() as cur:
-                        cur.execute("UPDATE public.restaurants SET territory_manager_id=12 WHERE key='point1'")
-                    response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
-                    found={}
-                    for _ in range(2):
-                        point=response["candidate"]["restaurant_key"]
-                        expected=(-1001234567890,8) if point=="point2" else (-1009876543210,9)
-                        assert (response["candidate_destination"]["chat_id"],response["candidate_destination"]["topic_id"])==expected
-                        body={"rollover_decision":response["decision_digest"],"confirm":"send_current_one_visible_comment",
-                              "comment_proof":attestation(response,"visible","Отзыв 2 территории")}
-                        assert v.action(session,own,"dispatch",body)=={"state":"sent"}
-                        assert sender.call_args.args[1:3]==expected
-                        found[point]=expected
-                        with pytest.raises(v.Conflict):v.action(session,own,"dispatch",body)
+                cut.setattr(worker,"config",lambda *a,**kw:None)
+                cut.setattr(periodic,"config",lambda *a,**kw:wire_cfg)
+                cut.setattr(periodic.stage,"now",lambda:v2stamp)
+                with periodic_dirs(periodic_root) as (source_fd,receipt_fd):
+                    raw=periodic_publish(source_fd,pins,snap,v2stamp)
+                    slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),
+                            lambda stamp:(VENDOR,(pins,v2stamp+timedelta(hours=1),False,b"fixture")),lambda:v2stamp)
+                    with periodic_server(pki,slot) as server:
+                        cut.setattr(worker,"PORT",server.server_port)
+                        health=v.action(session,own,"read",{"periodic_health":True})["periodic_health"]
+                        assert health["state"]=="healthy" and health["last_success"]==v2stamp.isoformat()
+                        assert "snapshot_sha256" not in health
                         response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
-                    assert set(found)=={"point2","point1"} and response["pending_total"]==0
-                    assert v.action(session,own,"snapshot",{"rollover_decision":response["decision_digest"],"confirm":"transfer_silent_baseline"})=={"state":"baseline_acknowledged"}
-                    assert source.acknowledged() and sender.call_count==before_calls+3
+                        assert response["new_to_send"]==2
+                        stage={"rollover_decision":response["decision_digest"],"confirm":"stage_current_without_send"}
+                        assert v.action(session,own,"snapshot",stage)=={"state":"current_snapshot_staged"}
+                        assert state_counts()["pending"]==2
+                        with pytest.raises(v.Conflict):v.action(session,own,"territories",op2("disable"))
+                        with conn,conn.cursor() as cur:
+                            cur.execute("UPDATE public.restaurants SET territory_manager_id=11 WHERE key='point1'")
+                        with pytest.raises(v.Conflict):v.action(session,own,"read",{"rollover_preview":True})
+                        with conn,conn.cursor() as cur:
+                            cur.execute("UPDATE public.restaurants SET territory_manager_id=12 WHERE key='point1'")
+                        response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
+                        found={}
+                        for _ in range(2):
+                            point=response["candidate"]["restaurant_key"]
+                            expected=(-1001234567890,8) if point=="point2" else (-1009876543210,9)
+                            assert (response["candidate_destination"]["chat_id"],response["candidate_destination"]["topic_id"])==expected
+                            body={"rollover_decision":response["decision_digest"],"confirm":"send_current_one_visible_comment",
+                                  "comment_proof":attestation(response,"visible","Отзыв 2 территории")}
+                            assert v.action(session,own,"dispatch",body)=={"state":"sent"}
+                            assert sender.call_args.args[1:3]==expected
+                            found[point]=expected
+                            with pytest.raises(v.Conflict):v.action(session,own,"dispatch",body)
+                            response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
+                        assert set(found)=={"point2","point1"} and response["pending_total"]==0
+                        assert v.action(session,own,"snapshot",{"rollover_decision":response["decision_digest"],"confirm":"transfer_silent_baseline"})=={"state":"baseline_acknowledged"}
+                        assert slot.acknowledged()==hashlib.sha256(raw).hexdigest() and sender.call_count==before_calls+3
                 assert all(history()[i]==old for i,old in prior.items())
                 with conn,conn.cursor() as cur:
                     cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_route")
@@ -715,6 +729,42 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 assert not v.action(session,own,"territories",op2("disable"))["binding"]["active"]
                 # Keep the existing next scenario's snapshot/time consistent.
                 rolled=v2rows
+            # Durable private-topic health lifecycle, independent of review sends.
+            from utils import vendor_periodic_receiver as periodic, yandex_db
+            from utils import vendor_periodic_stage as stage_health
+            with conn,conn.cursor() as cur:
+                ddl=(ROOT/"docs/sql/wokker-vendor-periodic-health.sql").read_text()
+                cur.execute(ddl[ddl.index("CREATE TABLE wokker_vendor_reviews.order_observation_health_status"):ddl.index("ALTER TABLE wokker_vendor_reviews.order_observation_health_status")])
+            with m.context() as cut:
+                cut.setattr(yandex_db,"get_conn",pool)
+                cut.setenv(periodic.PREFIX+"HEALTH_MONITOR","1")
+                cut.setenv(periodic.PREFIX+"HEALTH_ALERT_ALLOWED","1")
+                cut.setenv(periodic.PREFIX+"HEALTH_ALERT_BINDING",bind)
+                alerts=Mock(return_value=701);cut.setattr(v,"send",alerts)
+                ht=stamp+timedelta(seconds=30)
+                ok=stage_health.health("healthy","healthy",ht,ht,2,"1"*64)
+                stop=stage_health.health("stopped","activity_blocked",ht+timedelta(seconds=1),ht)
+                checked=periodic.record(ok,ht)
+                periodic.alert(ok,checked,ht);alerts.assert_not_called()
+                checked=periodic.record(stop,ht+timedelta(seconds=1))
+                periodic.alert(stop,checked,ht+timedelta(seconds=1))
+                assert alerts.call_count==1 and alerts.call_args.args[1:3]==(-1001234567890,8)
+                assert "ограничил" in alerts.call_args.args[3]
+                checked=periodic.record(stop,ht+timedelta(seconds=2))
+                periodic.alert(stop,checked,ht+timedelta(seconds=2))
+                assert alerts.call_count==1
+                assert periodic.last_verified(session,own)==ht
+                checked=periodic.record(ok,ht+timedelta(seconds=3))
+                periodic.alert(ok,checked,ht+timedelta(seconds=3))
+                alerts.return_value=None
+                checked=periodic.record(stop,ht+timedelta(seconds=4))
+                periodic.alert(stop,checked,ht+timedelta(seconds=4))
+                periodic.alert(stop,checked,ht+timedelta(seconds=4))
+                assert alerts.call_count==2
+                with conn,conn.cursor() as cur:
+                    cur.execute("SELECT state,count(*) FROM wokker_vendor_reviews.order_observation_health_incident GROUP BY state")
+                    assert dict(cur.fetchall())=={"sent":1,"unconfirmed":1}
+            assert sender.call_count==9
             # Rollback rehearsal removes only the additive empty/inactive schema
             # in disposable PostgreSQL; old rows and binding survive.
             with conn,conn.cursor() as cur:

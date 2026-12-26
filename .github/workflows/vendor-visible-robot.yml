@@ -3,6 +3,10 @@ on:
   pull_request:
     paths:
       - 'utils/vendor_visible_robot.py'
+      - 'scripts/vendor_periodic_reader.py'
+      - 'scripts/vendor_periodic_listener.py'
+      - 'utils/vendor_periodic_stage.py'
+      - 'tests/test_vendor_periodic.py'
       - 'utils/vendor_observation_outbox.py'
       - 'utils/vendor_observation_client.py'
       - 'tests/test_vendor_observation_client.py'
@@ -22,12 +26,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install playwright
+      - run: pip install -r requirements.txt playwright==1.66.1
       - run: playwright install --with-deps chromium
       - name: Required browser fixture tests
         env:
           WOKKER_VENDOR_BROWSER_FIXTURE: '1'
         run: python -m unittest discover -s tests -p test_vendor_visible_robot.py -v
+
+      - name: Periodic staging mTLS tests
+        run: python -m pytest -q tests/test_vendor_periodic.py
 
       - name: Durable observation outbox tests
         run: python -m unittest discover -s tests -p 'test_vendor_observation_*.py' -v

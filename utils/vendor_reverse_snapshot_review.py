@@ -231,6 +231,75 @@ def _digest(expected,actual):
         raise obs.Reject
 
 
+
+def activation_plan_locked(cur,cfg,uid,b,mapping,names,allowed,proof,feed,observation,now):
+    """Exact prospective cutover; review only, no route activation or queue writes."""
+    if (not territories.cutover_enabled() or not _current_enabled() or not obs._review_cutover()
+            or os.getenv("WOKKER_VENDOR_PERIODIC_AUTO_PREPARE")=="1"
+            or os.getenv("WOKKER_VENDOR_PERIODIC_AUTO_DISPATCH")=="1"):
+        raise obs.Reject
+    if territories.routing(cur,b,allowed) is not None:raise obs.Reject
+    plan=territories.prospective(cur,b,allowed,names)
+    # Ordinary proof binds exact wire, durable prior witness/counts and primary
+    # context. Prospective destination and counts get a distinct HMAC domain.
+    base,_=plan_locked(cur,cfg,uid,b,mapping,allowed,proof,feed,observation,now)
+    if (not base["current_intake_ready"] or base["changed"] or base["not_visible_now"]
+            or proof["observed_at"]>now):raise obs.Reject
+    rows=proof["order_observations"]
+    cur.execute("SELECT observation_hash FROM wokker_vendor_reviews.order_observation_seen WHERE observation_hash=ANY(%s::text[])",(list(rows),))
+    prior={x["observation_hash"] for x in cur.fetchall()}
+    counts={"primary":0,"secondary":0,"current_outside_filter":0,"previous_day_baseline":0}
+    day=proof["window"][1]
+    for ident,(point,group,rating) in rows.items():
+        if ident in prior:continue
+        if group!=day:counts["previous_day_baseline"]+=1;continue
+        route=territories.choose(plan,b,allowed,point,rating)
+        if route is None:counts["current_outside_filter"]+=1
+        else:counts["primary" if route is plan["primary"] else "secondary"]+=1
+    if (sum(counts.values())!=base["unseen_current"]+base["unseen_previous"]
+            or counts["primary"]!=base["unseen_current_potentially_eligible"]):raise obs.Reject
+    result={"visible":base["visible"],"already_seen":base["already_seen"],
+            "unseen_current":base["unseen_current"],"sent_preserved":base["sent_preserved"],
+            "pending_total":base["pending_total"],"uncertain":base["uncertain"],
+            "snapshot_day":day,"activation_ready":True,**counts}
+    evidence={"prior_decision":base["decision_digest"],"routes":territories.evidence(plan),
+              "result":result,"secondary_test_receipt":plan["secondary"]["binding"]["test_receipt"]}
+    raw=json.dumps(evidence,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
+    result["decision_digest"]=hmac.new(cfg[4],b"vendor-reviewed-territory-cutover-v1\\x00"+raw,hashlib.sha256).hexdigest()
+    return result,plan
+
+
+def preview_activation(header,key,uid,snapshot,authorize,now=None):
+    now=now or _now()
+    with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        cfg,b,mapping,names,allowed,proof,feed=_context(cur,header,key,uid,snapshot,now,authorize)
+        result,_=activation_plan_locked(cur,cfg,uid,b,mapping,names,allowed,proof,feed,snapshot.observation,now)
+        obs.v.actor(cur,key,uid)
+        if not authorize() or obs.config()!=cfg:raise obs.Reject
+        return result
+
+
+def activate_current(header,key,uid,snapshot,expected,authorize,now=None):
+    staged={}
+    def authorized(cur):
+        obs.v.actor(cur,key,uid)
+        return (territories.cutover_enabled() and _current_enabled()
+                and os.getenv("WOKKER_VENDOR_PERIODIC_AUTO_PREPARE")!="1"
+                and os.getenv("WOKKER_VENDOR_PERIODIC_AUTO_DISPATCH")!="1" and authorize() is True)
+    def prepare(cur,cfg,current,b,mapping,allowed,proof,feed,observation,stamp):
+        if current!=uid or not authorized(cur):raise obs.Reject
+        cur.execute("SELECT key,name FROM wokker_yandex_acl.active_points(NULL,NULL) ORDER BY key")
+        names={x["key"]:x["name"] for x in cur.fetchall()}
+        result,plan=activation_plan_locked(cur,cfg,current,b,mapping,names,allowed,proof,feed,observation,stamp)
+        _digest(expected,result["decision_digest"])
+        territories.activate_reviewed(cur,plan,feed,stamp)
+        staged.update(result)
+        return True
+    result=obs.ingest_reviewed_activation(header,snapshot.observation,snapshot.pins,prepare,authorized,now or _now())
+    if result!={"state":"accepted"} or not staged:raise obs.Reject
+    return {"state":"territory_activated_current_staged","primary":staged["primary"],"secondary":staged["secondary"]}
+
+
 def commit(header,key,uid,snapshot,expected,authorize,now=None):
     def authorized(cur):
         obs.v.actor(cur,key,uid)
@@ -330,6 +399,7 @@ async def _remote(key,uid,operation,digest=None,comment_proof=None):
     # Separate mode never auto-starts. Sender may remain ON for preview;
     # every write/recovery needs a separately agreed paused cutover.
     if operation!="preview" and not obs._review_cutover():raise obs.Reject
+    if operation in ("preview_activation","activate_current") and not territories.cutover_enabled():raise obs.Reject
     authorized=lambda:periodic.review_context()==(initial,prefix)
     context=periodic.client_context(prefix)
     header="WokkerVendorObservation "+os.environ[prefix+"TOKEN"]
@@ -340,6 +410,10 @@ async def _remote(key,uid,operation,digest=None,comment_proof=None):
     if not authorized():raise obs.Reject
     if operation=="preview":
         return await asyncio.to_thread(preview,header,key,uid,snapshot,authorized)
+    if operation=="preview_activation":
+        return await asyncio.to_thread(preview_activation,header,key,uid,snapshot,authorized)
+    if operation=="activate_current":
+        return await asyncio.to_thread(activate_current,header,key,uid,snapshot,digest,authorized)
     if operation in ("recover","send_current"):
         return await asyncio.to_thread(recover_one,header,key,uid,snapshot,digest,authorized,
                                        comment_proof=comment_proof,current_day=operation=="send_current")
@@ -362,8 +436,8 @@ def action(key,uid,operation,digest=None,comment_proof=None):
     # Authenticate before allocating a network connection; re-attest after
     # locking for preview, claim and commit.
     obs.v.verify_identity(key,uid)
-    if operation not in ("preview","recover","commit","dispose","stage_current","send_current"):raise ValueError
-    if operation!="preview" and (type(digest) is not str or not wire.HASH.fullmatch(digest)):raise ValueError
+    if operation not in ("preview","recover","commit","dispose","stage_current","send_current","preview_activation","activate_current"):raise ValueError
+    if operation not in ("preview","preview_activation") and (type(digest) is not str or not wire.HASH.fullmatch(digest)):raise ValueError
     try:
         return asyncio.run(_remote(key,uid,operation,digest,comment_proof))
     except (obs.Reject,wire.PullError,ValueError,OSError):

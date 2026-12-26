@@ -19,6 +19,40 @@ def enabled():
     return os.getenv(FLAG)=="1"
 
 
+
+CUTOVER_FLAG="WOKKER_VENDOR_OBSERVATION_TERRITORY_CUTOVER_ALLOWED"
+
+
+def cutover_enabled():
+    return enabled() and os.getenv(CUTOVER_FLAG)=="1"
+
+
+def prospective(cur,b,allowed,names):
+    """Inactive, verified second destination, explicit full disjoint coverage."""
+    if not cutover_enabled():raise v.Conflict
+    second=binding(cur)
+    if not second or second["activated_at"] or second["test_state"]!="sent" or not second["test_receipt"]:
+        raise v.Conflict
+    primary=v.observation_delivery_territory(cur,b)
+    if not primary["ready"] or {p["key"] for p in primary["points"]}!=allowed:raise v.Conflict
+    name,points=validate(cur,b,second,primary)
+    other={p["key"] for p in points}
+    if allowed&other or allowed|other!=set(names):raise v.Conflict
+    return {
+        "primary":{"binding":b,"territory_id":int(primary["territory_id"]),"name":primary["name"],"points":allowed},
+        "secondary":{"binding":second,"territory_id":second["territory_id"],"name":name,"points":other}
+    }
+
+
+def activate_reviewed(cur,plan,feed,now):
+    """Only invoked by the exact snapshot preparation transaction."""
+    if not cutover_enabled():raise v.Conflict
+    second=plan["secondary"]["binding"]
+    cur.execute("UPDATE "+TABLE+" SET activated_at=%s,baseline_observed_at=%s WHERE singleton AND revision=%s AND activated_at IS NULL AND test_state='sent'",
+                (now,feed["observed_at"],str(second["revision"])))
+    if cur.rowcount!=1:raise v.Conflict
+
+
 def schema(cur):
     cur.execute("SELECT to_regclass(%s) AS binding,to_regclass(%s) AS routes",(TABLE,ROUTES))
     rows=cur.fetchone()
@@ -130,6 +164,7 @@ def status(cur,b,second):
     cur.execute("SELECT user_id,full_name FROM wokker_yandex_acl.territories() ORDER BY full_name,user_id")
     ids=[{"id":str(x["user_id"]),"name":x["full_name"]} for x in cur.fetchall() if str(x["user_id"])!=primary["territory_id"]]
     result={"available":True,"territories":ids,"binding":None}
+    if cutover_enabled():result["reviewed_cutover_available"]=True
     if second:
         valid=True
         try:name,points=validate(cur,b,second,primary)
@@ -199,6 +234,7 @@ def action(key,uid,body,now=None):
             return status(cur,b,binding(cur))
         validate(cur,b,second,v.observation_delivery_territory(cur,b))
         if op=="activate":
+            if cutover_enabled():raise v.Conflict
             if second["activated_at"] or second["test_state"]!="sent" or not obs._review_cutover():raise v.Conflict
             cfg=obs.config()
             current,primary,mapping,names,allowed=obs.locked_context(cur,cfg)

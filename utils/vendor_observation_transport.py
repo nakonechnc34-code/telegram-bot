@@ -244,7 +244,15 @@ def ingest_reviewed_current(header,observation,pins,prepare,authorize,now=None):
     return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize),reviewed_current=True)
 
 
-def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollover_review=None,reviewed_current=False):
+def ingest_reviewed_activation(header,observation,pins,prepare,authorize,now=None):
+    """Atomically activate the second binding and stage one exact current snapshot."""
+    if type(pins) is not tuple or len(pins)!=3 or not callable(prepare) or not callable(authorize):
+        raise Reject
+    return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize),
+                   reviewed_current=True,reviewed_activation=True)
+
+
+def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollover_review=None,reviewed_current=False,reviewed_activation=False):
     cfg=config();authenticate(header,cfg)
     if pull_pins is not None and pull_pins!=cfg[:3]:raise Reject
     if not _baseline_authorized(baseline_authorize):raise Reject
@@ -257,6 +265,7 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
         uid,b,mapping,names,allowed=locked_context(cur,cfg)
         plan=territories.routing(cur,b,allowed)
         if plan is not None and rollover_review is None:raise Reject
+        if reviewed_activation and (plan is not None or not territories.cutover_enabled()):raise Reject
         snapshot=vendor_all_order_window(mapping,observation,now,cfg[4])
         rows=snapshot["order_observations"]
         if any(x[2] is None for x in rows.values()):raise Reject
@@ -275,6 +284,11 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
             if (cur.fetchone() or legacy["pending"] or legacy["uncertain"]
                 or not _review_cutover() or authorize(cur) is not True
                 or prepare(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now) is not True):raise Reject
+            if reviewed_activation:
+                # The exact owner-confirmed callback activated the second binding
+                # in this transaction; do not make a historical time claim.
+                plan=territories.routing(cur,b,allowed)
+                if plan is None or not territories.cutover_enabled():raise Reject
         elif _review_cutover():raise Reject
         if baseline_authorize is not None:
             legacy=_legacy_counts(cur,uid)
@@ -317,7 +331,7 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
         # No history deletion or retry; only the full visible snapshot refreshes visibility.
         cur.execute("UPDATE wokker_vendor_reviews.order_observation_seen SET visible=false WHERE visible")
         for ident,(restaurant,group,rating) in rows.items():
-            route=territories.choose(plan,b,allowed,restaurant,rating,at)
+            route=territories.choose(plan,b,allowed,restaurant,rating,None if reviewed_activation else at)
             state="pending" if not baseline and group==day and route is not None else "baseline"
             cur.execute("""INSERT INTO wokker_vendor_reviews.order_observation_seen
                 (observation_hash,restaurant_key,display_day,rating,first_seen,visible,state,order_number)
@@ -336,6 +350,7 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
                        WHERE state='pending' AND (NOT visible OR NOT (restaurant_key=ANY(%s::text[])))""",(sorted(allowed if plan is None else set.union(*(x["points"] for x in plan.values()))),))
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_feed SET display_day=%s,observed_at=%s WHERE singleton""",(day,at))
         if (config()!=cfg or not _baseline_authorized(baseline_authorize)
+            or (reviewed_activation and not territories.cutover_enabled())
             or (rollover_review is None and _review_cutover())
             or (rollover_review is not None and (not _review_cutover() or authorize(cur) is not True))):raise Reject
         return {"state":"accepted"} if pull_pins is not None else {"baseline":baseline,"visible":len(rows),"queued":queued}

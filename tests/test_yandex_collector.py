@@ -429,6 +429,11 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 decision=before()
                 assert decision["recover_ready"] and decision["pending_recoverable"]==2 and not decision["rollover_ready"]
                 assert decision["pending_age_expired"]==0 and not decision["disposition_ready"]
+                cut.setenv(worker.PREFIX+"DISPOSITION_ALLOWED","1")
+                too_young=before()
+                assert not too_young["disposition_ready"]
+                with pytest.raises(obs.Reject):review.dispose_expired(header,session,own,batch,too_young["decision_digest"],authorize,roll_at)
+                cut.delenv(worker.PREFIX+"DISPOSITION_ALLOWED")
                 assert set(decision["candidate"])=={"restaurant_key","order_number","rating","display_day"}
                 for invalid in (None,attestation(decision,"unknown"),attestation(decision,"visible",""),attestation(decision,"absent","unexpected"),dict(attestation(decision),candidate=dict(decision["candidate"],rating=1)),dict(attestation(decision),decision_digest="0"*64)):
                     with pytest.raises(obs.Reject):review.recover_one(header,session,own,batch,decision["decision_digest"],authorize,roll_at,comment_proof=invalid)
@@ -546,6 +551,8 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                     assert refreshed["rollover_ready"] and not refreshed["disposition_ready"] and refreshed["pending_total"]==0
                     assert v.action(session,own,"snapshot",{"rollover_decision":refreshed["decision_digest"],"confirm":"transfer_silent_baseline"})=={"state":"baseline_acknowledged"}
                     assert sender.call_count==4 and source.acknowledged()
+                    finalized=history()
+                    assert all(finalized[ident]==record for ident,record in after.items())
             d=new_day-timedelta(days=1)
             # A second disposable calendar boundary proves an unconfirmed
             # provider attempt remains terminal; no old/new digest can retry it.

@@ -258,3 +258,18 @@ Private owner-approved manifest, exact current visible per-order proof, separate
 Отдельный optional `WOKKER_VENDOR_PERIODIC_RECOVERY_MAILBOX=1` после root provisioning текущей эпохи, двух маршрутов и точного TLS leaf pin. Только уже разрешённая владельцем неизменяемая DB квитанция подписывается действующим клиентским ключом Amvera (domain-separated RSA-PSS), передаётся одной попыткой по существующему pinned mTLS и проверяется повторно выделенным reader. Atomic mailbox с отдельным доступом без root helper; не передаёт ключи или guest text. Просроченный/неподтверждённый или неоднозначный proof не допускает отправки, обычное чтение может продолжиться в той же действующей эпохе. Старый ручной режим отдельно, Telegram SEND/ACK/claim не меняются. Отдельные причины отказа owner-авторизации до создания квитанции видны в интерфейсе; неопределённый ответ БД/сети не означает отсутствие квитанции, не повторяется автоматически. Активная точная квитанция читается после полной проверки списка, до длинной очереди обычных комментариев; при нехватке времени, изменении цели или непроверенном комментарии выдаётся только агрегатный код, защищённое доказательство не публикуется. [Runbook](docs/vendor-periodic-intake.md).
 
 Owner-сверка комментариев показывает фиксированную стадию отказа: снимок, защищённый proof, контекст, квитанция, несовпадение доказательства/очереди. Это только read-only диагностика; отправка, HMAC, mTLS, сроки и маршруты без изменений.
+
+
+Vendor ordinary partial scan: optional ordinary per-card reads stop starting at
+180 seconds into the 5-minute cycle or 150 seconds after capture, whichever
+comes first. Full list/final guard and exact receipt proof are unchanged.
+Late/unread comments remain explicitly unverified, all witness markers remain,
+and the next cycle prioritizes them. This is a conservative reserve, not a
+guaranteed Telegram delivery window; the existing 75-second claim fence remains.
+
+
+Before an ordinary partial cycle in the final five minutes of a Moscow day,
+the reader waits until the real next date without a provider request, retaining
+the previous snapshot and checking health. Permission is revalidated during
+the bounded wait. Normal strict date/filter checks then apply to the fresh
+rolling URL; no wrong-window acceptance or automatic retry.

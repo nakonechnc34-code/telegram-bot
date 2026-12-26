@@ -387,3 +387,20 @@ Disable this flag after use; it never enables a sender. A fresh complete
 snapshot with zero unseen current candidates can use ordinary rollover. If any
 new-day potentially eligible observations already exist, do NOT silently
 accept a baseline: owner review is required before advancing.
+
+
+Ordinary partial collection (no active exact recovery receipt) stops initiating
+new optional comment operations once 180 seconds of the 5-minute cycle or 150
+seconds since capture have elapsed. A single operation/final guard can still
+take longer, so this is not a guaranteed lease; the sender retains its strict
+3m45 capture-age ceiling and >75s grant margin. All remaining witnesses are
+published as explicit scan_budget/unverified only when the complete snapshot
+and final source check succeed. The next cycle prioritizes those witnesses.
+Active exact receipt proof and all fatal guards remain unchanged.
+
+
+Before an ordinary partial cycle in the final five minutes of a Moscow day,
+the reader waits until the real next date without a provider request, retaining
+the previous snapshot and checking health. Permission is revalidated during
+the bounded wait. Normal strict date/filter checks then apply to the fresh
+rolling URL; no wrong-window acceptance or automatic retry.

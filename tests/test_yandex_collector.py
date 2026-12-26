@@ -900,26 +900,161 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             cur.execute("SELECT count(*) FROM "+territorial.ROUTES)
                             assert cur.fetchone()[0]==4
                         with pytest.raises(v.Conflict):v.action(session,own,"territories",commit_op)
-                        response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
-                        got=[]
-                        for _ in range(2):
-                            point=response["candidate"]["restaurant_key"]
-                            target=(-1001234567890,8) if point=="point2" else (-1009876543210,9)
-                            assert (response["candidate_destination"]["chat_id"],response["candidate_destination"]["topic_id"])==target
-                            assert v.action(session,own,"dispatch",{"rollover_decision":response["decision_digest"],
-                                "confirm":"send_current_one_visible_comment","comment_proof":attestation(response)})=={"state":"sent"}
-                            got.append(point)
-                            response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
-                        assert set(got)=={"point1","point2"} and response["pending_total"]==0
-                        assert sender.call_count==before_calls+5
+                        # Explicit one-time recovery of #654 pending; no owner
+                        # self-attestation or manufactured #653 auto receipt.
+                        from utils import vendor_order_alert_sender as alert_sender,vendor_order_alert_proof as alert_proof
+                        from utils import vendor_cutover_recovery as drain,vendor_cutover_recovery_wire as drain_wire
+                        with conn,conn.cursor() as cur:
+                            ddl=(ROOT/"docs/sql/wokker-vendor-order-alert-claims.sql").read_text()
+                            cur.execute(ddl[ddl.index("CREATE TABLE wokker_vendor_reviews.order_observation_alert_claim"):ddl.index("ALTER TABLE wokker_vendor_reviews.order_observation_alert_claim")])
+                            ddl=(ROOT/"docs/sql/wokker-vendor-cutover-recovery.sql").read_text()
+                            cur.execute(ddl[ddl.index("CREATE TABLE wokker_vendor_reviews.order_observation_cutover_recovery"):ddl.index("ALTER TABLE wokker_vendor_reviews.order_observation_cutover_recovery")])
+                        epoch=str(uuid4());permit_end=cut_stamp+timedelta(hours=1)
+                        wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",permit_end,pins,b"test-drain")
+                        cut.setenv(alert_sender.PREFIX+"ORDER_SOURCE_OK","1")
+                        cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",epoch)
+                        cut.setenv(alert_sender.PREFIX+"ORDER_FROM",(cut_stamp-timedelta(seconds=30)).isoformat())
+                        cut.setenv(alert_sender.PREFIX+"ORDER_UNTIL",permit_end.isoformat())
+                        op={"operation":"recovery_preview"}
+                        with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                        cut.setenv(drain.READ,"1")
+                        with conn,conn.cursor() as cur:
+                            cur.execute("UPDATE "+territorial.TABLE+" SET baseline_observed_at=%s WHERE singleton",(cut_stamp,))
+                        with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                        with conn,conn.cursor() as cur:
+                            cur.execute("UPDATE "+territorial.TABLE+" SET baseline_observed_at=%s WHERE singleton",(quiet_stamp,))
+                        with pytest.raises(PermissionError):v.action("other_session",own,"territories",op)
+                        reviewed=v.action(session,own,"territories",op)
+                        assert reviewed["pending"]==2 and reviewed["primary"]==reviewed["secondary"]==1
+                        read_op={"operation":"recovery_authorize","decision_digest":reviewed["decision_digest"],"confirm":True}
+                        with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(read_op,decision_digest="0"*64))
+                        authorized_read=v.action(session,own,"territories",read_op)
+                        manifest=authorized_read["manifest"];rec_id=authorized_read["receipt"]
+                        assert len(manifest["items"])==2 and hashlib.sha256(wire.encode(manifest)).hexdigest()==authorized_read["manifest_sha256"]
+                        assert authorized_read["manifest_json"].encode("ascii")==wire.encode(manifest)
+                        assert sender.call_count==before_calls+3 and slot.acknowledged()==prior_receipt
+                        with pytest.raises(v.Conflict):v.action(session,own,"territories",read_op)
+                        # Authorized source fixture re-reads both exact current
+                        # rendered order cards on a fresh full snapshot.
+                        reread_stamp=cut_stamp+timedelta(seconds=10);clock_ref[0]=reread_stamp
+                        fresh_obs=pack_observation(VENDOR,cut_rows,len(cut_rows),reread_stamp,quiet_day-timedelta(days=1),quiet_day)
+                        reread_raw=wire.envelope(pins,fresh_obs)
+                        grant_proof=(epoch,cut_stamp-timedelta(seconds=30),permit_end,b"fixture-alert")
+                        manifest_config=drain_wire.manifest(wire.encode(manifest),(pins,),grant_proof,reread_stamp)
+                        reread=[]
+                        for card,revision in drain_wire.exact_rows(fresh_obs,manifest_config):
+                            item=alert_proof.evidence(card,"Гость: test@example.net" if card["rating"]==2 else None,reread_stamp)
+                            item["verified_at"]=item.pop("first_seen");item["binding_revision"]=revision;reread.append(item)
+                        recovery_raw=drain_wire.build(reread_raw,manifest_config,reread)
+                        periodic.stage.publish(source_fd,drain_wire.FILE,recovery_raw)
+                        periodic_publish(source_fd,pins,fresh_obs,reread_stamp)
+                        # A restarted proof listener has a new lease; durable old
+                        # ACK is untouched. Recovery never ACKs an un-ingested snapshot.
+                        slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
+                                lambda:clock_ref[0],lambda base,stamp:grant_proof,
+                                lambda base,grant,stamp:manifest_config,serve_alerts=False)
+                        server.slot=slot
+                        check={"operation":"recovery_check","receipt":rec_id}
+                        original_exchange=worker._exchange
+                        async def invalid_recovery(*args,**kwargs):
+                            reply=await original_exchange(*args,**kwargs)
+                            if args[3:5]==("GET",drain_wire.PATH):
+                                bad=wire.decode(reply);bad["proofs"]=bad["proofs"][:1];return wire.encode(bad)
+                            return reply
+                        with cut.context() as malformed:
+                            malformed.setattr(worker,"_exchange",invalid_recovery)
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",check)
+                        assert sender.call_count==before_calls+3 and state_counts()["pending"]==2
+                        approved=v.action(session,own,"territories",check)
+                        assert approved["pending"]==2 and approved["visible"]==approved["absent"]==1
+                        send_op={"operation":"recovery_send","receipt":rec_id,"decision_digest":approved["decision_digest"],"confirm":True}
+                        with pytest.raises(v.Conflict):v.action(session,own,"territories",send_op)
+                        cut.setenv(drain.SEND,"1")
+                        with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(send_op,decision_digest="f"*64))
+                        with pytest.raises(PermissionError):v.action("other_session",own,"territories",send_op)
+                        assert state_counts()["pending"]==2 and sender.call_count==before_calls+3
+                        assert v.action(session,own,"territories",send_op)=={"state":"sent","sent":2}
+                        assert sender.call_count==before_calls+5 and state_counts().get("pending",0)==0
+                        assert {call.args[1:3] for call in sender.call_args_list[-2:]}=={(-1001234567890,8),(-1009876543210,9)}
+                        assert all("test@example.net" not in repr(call) for call in sender.call_args_list[-2:])
+                        with conn,conn.cursor() as cur:
+                            cur.execute("SELECT proof_state,receipt_id FROM "+drain.CLAIMS+" ORDER BY proof_state")
+                            assert [(x[0],str(x[1])) for x in cur.fetchall()]==[("absent",rec_id),("visible",rec_id)]
                         assert slot.acknowledged()==prior_receipt
-                        assert v.action(session,own,"snapshot",{"rollover_decision":response["decision_digest"],"confirm":"transfer_silent_baseline"})=={"state":"baseline_acknowledged"}
-                        assert slot.acknowledged()==hashlib.sha256(cut_raw).hexdigest()
-                        rollover_rows=cut_rows;quiet_stamp=cut_stamp
+                        with pytest.raises(v.Conflict):v.action(session,own,"territories",send_op)
+                        assert sender.call_count==before_calls+5
+                        cut.delenv(drain.READ);cut.delenv(drain.SEND)
+                        cut.delenv(alert_sender.PREFIX+"ORDER_SOURCE_OK")
+                        slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,lambda:clock_ref[0])
+                        server.slot=slot
+                        # Separate order-observation sender: exact source proof,
+                        # one durable claim per order, current two-territory pins.
+                        alert_stamp=cut_stamp+timedelta(seconds=20);clock_ref[0]=alert_stamp
+                        alert_rows=cut_rows+[cut_order(71,"point2",1),cut_order(72,"point1",4)]
+                        alert_obs=pack_observation(VENDOR,alert_rows,len(alert_rows),alert_stamp,quiet_day-timedelta(days=1),quiet_day)
+                        alert_raw=wire.envelope(pins,alert_obs)
+                        epoch=str(uuid4());permit_end=alert_stamp+timedelta(hours=1)
+                        wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",permit_end,pins,b"test-alert")
+                        grant_proof=(epoch,cut_stamp,permit_end,b"fixture-alert")
+                        slot.read_alert_config=lambda base,stamp:grant_proof
+                        new_rows=[x for x in alert_obs["rows"] if x["visible_order_number"].endswith(("0000071","0000072"))]
+                        assert len(new_rows)==2
+                        proof_rows=[alert_proof.evidence(x,"Гость: test@example.net +79991234567" if x["rating"]==1 else None,alert_stamp) for x in new_rows]
+                        proof_raw=alert_proof.build(alert_raw,epoch,proof_rows)
+                        stage_health=periodic.stage
+                        stage_health.publish(source_fd,alert_proof.FILE,proof_raw)
+                        periodic_publish(source_fd,pins,alert_obs,alert_stamp)
+                        cut.setenv(auto.PREFIX+"AUTO_PREPARE","1")
+                        for old,new in auto._SHORT.items():cut.delenv(auto.PREFIX+old,raising=False)
+                        cut.setenv(auto.PREFIX+"PREP_SOURCE_OK","1")
+                        cut.setenv(auto.PREFIX+"PREP_OWNER_ID",str(own))
+                        cut.setenv(auto.PREFIX+"PREP_BINDING",bind)
+                        cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","1")
+                        with pytest.raises(auto.Blocked,match="order_alert_permission_required"):
+                            asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                        cut.setenv(alert_sender.PREFIX+"ORDER_SOURCE_OK","1")
+                        cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",epoch)
+                        cut.setenv(alert_sender.PREFIX+"ORDER_FROM",cut_stamp.isoformat())
+                        cut.setenv(alert_sender.PREFIX+"ORDER_UNTIL",permit_end.isoformat())
+                        # Actual peer returns exact proof; inject a missing proof
+                        # at receiver to show the entire pending set blocks before
+                        # any attempted claim or provider call.
+                        original_exchange=worker._exchange
+                        async def missing_evidence(*args,**kwargs):
+                            reply=await original_exchange(*args,**kwargs)
+                            if args[3:5]==("GET",alert_proof.PATH):
+                                altered=wire.decode(reply);altered["proofs"]=altered["proofs"][:1]
+                                return wire.encode(altered)
+                            return reply
+                        with cut.context() as missing:
+                            missing.setattr(worker,"_exchange",missing_evidence)
+                            with pytest.raises(auto.Blocked,match="order_alert_proof_unverified"):
+                                asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                        assert state_counts()["pending"]==2 and sender.call_count==before_calls+5
+                        with conn,conn.cursor() as cur:
+                            cur.execute("SELECT count(*) FROM "+alert_sender.TABLE)
+                            assert cur.fetchone()[0]==0
+                        assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                        assert sender.call_count==before_calls+7 and state_counts().get("pending",0)==0
+                        calls=sender.call_args_list[-2:]
+                        assert {call.args[1:3] for call in calls}=={(-1001234567890,8),(-1009876543210,9)}
+                        assert all("test@example.net" not in repr(call) and "79991234567" not in repr(call) for call in calls)
+                        assert any("контакт скрыт" in repr(call) for call in calls)
+                        with conn,conn.cursor() as cur:
+                            cur.execute("SELECT proof_state,proof_sha256,snapshot_sha256 FROM "+alert_sender.TABLE+" ORDER BY proof_state")
+                            rows=cur.fetchall()
+                            assert [x[0] for x in rows]==["absent","visible"]
+                            assert all(len(x[1])==64 and x[2]==hashlib.sha256(alert_raw).hexdigest() for x in rows)
+                        assert slot.acknowledged()==hashlib.sha256(alert_raw).hexdigest()
+                        assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
+                        assert sender.call_count==before_calls+7
+                        rollover_rows=alert_rows;quiet_stamp=alert_stamp
+                        cut.delenv(alert_sender.PREFIX+"ORDER_ALERTS")
+                        cut.delenv(auto.PREFIX+"AUTO_PREPARE")
                 assert all(history()[i]==old for i,old in prior.items())
                 with conn,conn.cursor() as cur:
                     cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_route")
-                    assert cur.fetchone()[0]==4
+                    assert cur.fetchone()[0]==6
                 assert not v.action(session,own,"territories",op2("disable"))["binding"]["active"]
                 # Keep the existing next scenario's snapshot/time consistent.
                 rolled=rollover_rows;roll_at=quiet_stamp;new_day=quiet_day;d=quiet_day-timedelta(days=1)
@@ -958,7 +1093,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 with conn,conn.cursor() as cur:
                     cur.execute("SELECT state,count(*) FROM wokker_vendor_reviews.order_observation_health_incident GROUP BY state")
                     assert dict(cur.fetchall())=={"sent":1,"unconfirmed":1}
-            assert sender.call_count==11
+            assert sender.call_count==13
             # Rollback rehearsal removes only the additive empty/inactive schema
             # in disposable PostgreSQL; old rows and binding survive.
             with conn,conn.cursor() as cur:
@@ -989,7 +1124,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 permitted=review.preview(header,session,own,next_batch,lambda:True,tomorrow)
                 assert permitted["recover_ready"] and permitted["decision_digest"]!=no_permission["decision_digest"]
                 with pytest.raises(obs.Reject):review.recover_one(header,session,own,next_batch,permitted["decision_digest"],lambda:False,tomorrow)
-                assert state_counts()["pending"]==1 and sender.call_count==11
+                assert state_counts()["pending"]==1 and sender.call_count==13
                 cut.setattr(sender,"return_value",None)
                 assert review.recover_one(header,session,own,next_batch,permitted["decision_digest"],lambda:True,tomorrow,comment_proof=attestation(permitted))=={"state":"unconfirmed"}
                 uncertain=review.preview(header,session,own,next_batch,lambda:True,tomorrow)
@@ -997,7 +1132,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 for digest in (permitted["decision_digest"],uncertain["decision_digest"]):
                     with pytest.raises(obs.Reject):review.recover_one(header,session,own,next_batch,digest,lambda:True,tomorrow)
                     with pytest.raises(obs.Reject):review.commit(header,session,own,next_batch,digest,lambda:True,tomorrow)
-                assert state_counts()["unconfirmed"]==1 and sender.call_count==12
+                assert state_counts()["unconfirmed"]==1 and sender.call_count==14
             # Conflicting scope on a single destination must not broaden sends.
             with conn,conn.cursor() as cur:
                 cur.execute("""INSERT INTO wokker_yandex_ratings.binding(schedule_id,revision,owner_id,territory_id,
@@ -1006,7 +1141,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                     (str(uuid4()),str(uuid4())))
             assert not v.action(session,own,"read",{})["observation_delivery_territory"]["ready"]
             with pytest.raises(obs.Reject):obs.next_pending(header,t+timedelta(seconds=92))
-            assert sender.call_count==12
+            assert sender.call_count==14
         with conn,conn.cursor() as cur:
             cur.execute("DELETE FROM wokker_yandex_ratings.binding")
             cur.execute("UPDATE public.restaurants SET territory_manager_id=NULL")
@@ -1329,3 +1464,41 @@ def test_observation_preflight_receiver_ready_only_no_send_or_queue(monkeypatch)
             fake.assert_called_once_with(header)
             denied.assert_not_called()
     asyncio.run(scenario())
+
+def test_order_sender_uncertain_or_lost_proof_never_calls_twice(monkeypatch):
+    from unittest.mock import Mock,AsyncMock
+    from types import SimpleNamespace
+    from utils import vendor_order_alert_sender as sender,vendor_periodic_intake as auto,vendor_reverse_snapshot as wire
+    initial=(SimpleNamespace(address="127.0.0.1"),1)
+    monkeypatch.setattr(sender,"authorized",lambda *a:True)
+    monkeypatch.setattr(sender,"validate_proofs",lambda *a:{})
+    claim=Mock(return_value=("fixture-committed-attempt",))
+    deliver=Mock(return_value="unconfirmed")
+    monkeypatch.setattr(sender,"claim_one",claim)
+    monkeypatch.setattr(sender,"deliver",deliver)
+    exchange=AsyncMock(side_effect=[b"proof",b"proof"])
+    monkeypatch.setattr(sender.peer,"_exchange",exchange)
+    with pytest.raises(auto.Blocked,match="delivery_uncertain"):
+        asyncio.run(sender.drain(initial,None,None,b"",None,lambda:NOW))
+    claim.assert_called_once();deliver.assert_called_once()
+    claim.reset_mock();deliver.reset_mock()
+    exchange.side_effect=[b"proof",wire.PullError("fixture_revocation_after_claim")]
+    with pytest.raises(wire.PullError,match="fixture_revocation"):
+        asyncio.run(sender.drain(initial,None,None,b"",None,lambda:NOW))
+    claim.assert_called_once();deliver.assert_not_called()
+
+
+def test_short_prepare_alias_conflict(monkeypatch):
+    from utils import vendor_periodic_intake as auto
+    for old,new in auto._SHORT.items():
+        old=auto.PREFIX+old;new=auto.PREFIX+new
+        monkeypatch.delenv(old,raising=False);monkeypatch.delenv(new,raising=False)
+    for old,new in auto._SHORT.items():
+        oldname=auto.PREFIX+old;newname=auto.PREFIX+new
+        assert len(newname)<=39 and auto.setting(old) is None
+        monkeypatch.setenv(oldname,"x");assert auto.setting(old)=="x"
+        monkeypatch.setenv(newname,"x");assert auto.setting(old)=="x"
+        monkeypatch.setenv(newname,"")
+        with pytest.raises(auto.Blocked,match="configuration_changed"):auto.setting(old)
+        monkeypatch.delenv(oldname);monkeypatch.setenv(newname,"y");assert auto.setting(old)=="y"
+        monkeypatch.delenv(newname)

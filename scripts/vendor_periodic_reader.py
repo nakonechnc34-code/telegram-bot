@@ -14,6 +14,8 @@ import time
 from urllib.parse import urlencode
 
 from utils import vendor_periodic_stage as stage
+from utils import vendor_order_alert_proof as alert_proof
+from utils import vendor_cutover_recovery_wire as recovery
 from utils import vendor_reverse_snapshot as wire
 from utils import vendor_visible_robot as ui
 from utils.yandex_collector_contract import MOSCOW
@@ -50,8 +52,8 @@ def stop_reason(exc):
         if code=="permission_changed":return "permission_changed"
     return "source_incomplete"
 
-def comment_state(page,mapping,observation,row):
-    """Exact rendered current-day card, state only, never retain guest text."""
+def rendered_comment(page,mapping,observation,row):
+    """Exact rendered current-day card, no traversal beyond visible card."""
     ui._check_blockers(page);ui._check_filters(page)
     if ui._total(page)!=observation["visible_total"]:raise stage.Stop("comment_unverified")
     order="Заказ № "+row["visible_order_number"]
@@ -67,7 +69,12 @@ def comment_state(page,mapping,observation,row):
         raise stage.Stop("comment_unverified")
     ui._check_blockers(page);ui._check_filters(page)
     if ui._total(page)!=observation["visible_total"]:raise stage.Stop("comment_unverified")
-    return "absent" if text is None else "visible"
+    return text
+
+
+def comment_state(page,mapping,observation,row):
+    return "absent" if rendered_comment(page,mapping,observation,row) is None else "visible"
+
 
 class Chrome:
     """Normal persistent Chrome profile, headed display, standard sandbox/TLS."""
@@ -114,43 +121,90 @@ class Chrome:
     def comment_state(self,mapping,observation,row):
         try:return comment_state(self.page,mapping,observation,row)
         except Exception:raise stage.Stop("comment_unverified") from None
+    def comment_evidence(self,mapping,observation,row,stamp):
+        try:return alert_proof.evidence(row,rendered_comment(self.page,mapping,observation,row),stamp)
+        except Exception:raise stage.Stop("comment_unverified") from None
 
 def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotonic,sleep=time.sleep,
-               max_cycles=None,previous=None,last=None):
+               max_cycles=None,previous=None,last=None,read_alert_config=None,read_recovery_config=None,capture_alert_proofs=True):
     """Executable loop; an error stops, never auto-retries/challenges or sends."""
     try:
         mapping,config=read_config(clock())
         pins,_,comments_allowed,_=config
+        alert_grant=read_alert_config(config,clock()) if read_alert_config else None
+        if read_recovery_config and not alert_grant:raise stage.Stop("permission_required")
+        recovery_config=read_recovery_config(config,alert_grant,clock()) if read_recovery_config else None
+        prior_proofs={}
         if previous is None:
             try:previous=wire.parse(stage.read_file(fd,"latest.json",wire.MAX_BODY,uid,gid),pins).observation
             except FileNotFoundError:pass
             except Exception:raise stage.Stop("stage_unavailable") from None
-        if previous is not None:last=stage.timestamp(previous["observed_at"])
+        if previous is not None:
+            last=stage.timestamp(previous["observed_at"])
+            if alert_grant and capture_alert_proofs:
+                try:
+                    old_proof=stage.read_file(fd,alert_proof.FILE,wire.MAX_BODY,uid,gid)
+                    prior_proofs=alert_proof.parse(old_proof,previous,wire.envelope(pins,previous),
+                            alert_grant[0],clock(),alert_grant[1],allow_expired=True)
+                except FileNotFoundError:pass
         notify("READY=1")
         cycles=0
         while max_cycles is None or cycles<max_cycles:
             begun=mono();stamp=clock()
             if read_config(stamp)!=(mapping,config):raise stage.Stop("permission_changed")
+            if alert_grant and read_alert_config(config,stamp)!=alert_grant:raise stage.Stop("permission_changed")
+            if recovery_config and read_recovery_config(config,alert_grant,stamp)!=recovery_config:raise stage.Stop("permission_changed")
             stage.publish(fd,"health.json",wire.encode(stage.health("checking","checking",stamp,last)))
             def allowed():
-                try:return read_config(clock())==(mapping,config)
+                try:return (read_config(clock())==(mapping,config) and
+                    (not alert_grant or read_alert_config(config,clock())==alert_grant) and
+                    (not recovery_config or read_recovery_config(config,alert_grant,clock())==recovery_config))
                 except Exception:return False
             observation=browser.read(mapping,clock,allowed)
             checked=clock()
             fresh,baseline=stage.compare(mapping,previous,observation,checked)
             counts=None
+            proofs=alert_proof.carry(previous,observation,prior_proofs,checked) if alert_grant and capture_alert_proofs else []
+            if proofs:
+                current_rows={alert_proof.key(x):x for x in observation["rows"]}
+                for old in proofs:
+                    if not allowed():raise stage.Stop("permission_changed")
+                    check=browser.comment_evidence(mapping,observation,current_rows[alert_proof.key(old)],
+                                                   stage.timestamp(old["first_seen"]))
+                    if check!=old:raise stage.Stop("comment_unverified")
+                    if mono()-begun>=stage.INTERVAL-20:raise stage.Stop("cycle_timeout")
             if comments_allowed:
                 counts={"visible":0,"absent":0}
                 for row in fresh:
                     if not allowed():raise stage.Stop("permission_changed")
-                    state=browser.comment_state(mapping,observation,row)
+                    if alert_grant and capture_alert_proofs and previous and stage.timestamp(previous["observed_at"])>=alert_grant[1]:
+                        item=browser.comment_evidence(mapping,observation,row,stage.timestamp(observation["observed_at"]))
+                        state=item["state"];proofs.append(item)
+                    else:state=browser.comment_state(mapping,observation,row)
                     if state not in counts:raise stage.Stop("comment_unverified")
                     counts[state]+=1
                     if mono()-begun>=stage.INTERVAL-20:raise stage.Stop("cycle_timeout")
-            if read_config(clock())!=(mapping,config):raise stage.Stop("permission_changed")
+            if not allowed():raise stage.Stop("permission_changed")
             if mono()-begun>=stage.INTERVAL-20:raise stage.Stop("cycle_timeout")
             raw=wire.envelope(pins,observation)
+            if recovery_config:
+                reread=[]
+                for card,revision in recovery.exact_rows(observation,recovery_config):
+                    if not allowed():raise stage.Stop("permission_changed")
+                    item=browser.comment_evidence(mapping,observation,card,stage.timestamp(observation["observed_at"]))
+                    item["verified_at"]=item.pop("first_seen")
+                    item["binding_revision"]=revision
+                    reread.append(item)
+                    if mono()-begun>=stage.INTERVAL-20:raise stage.Stop("cycle_timeout")
+                if not allowed():raise stage.Stop("permission_changed")
+                recovery_raw=recovery.build(raw,recovery_config,reread)
+                recovery.parse(recovery_raw,observation,raw,recovery_config,clock())
+                stage.publish(fd,recovery.FILE,recovery_raw)
             # Health and snapshot match exact digest; no other raw payload is retained.
+            if alert_grant and capture_alert_proofs:
+                proof_raw=alert_proof.build(raw,alert_grant[0],proofs)
+                prior_proofs=alert_proof.parse(proof_raw,observation,raw,alert_grant[0],clock(),alert_grant[1])
+                stage.publish(fd,alert_proof.FILE,proof_raw)
             stage.publish(fd,"latest.json",raw)
             last=stage.timestamp(observation["observed_at"])
             stage.publish(fd,"health.json",wire.encode(stage.health("healthy","healthy",clock(),last,
@@ -166,7 +220,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             while mono()<deadline:
                 sleep(max(0,min(15,deadline-mono())))
                 # Revoke while asleep too; no extra Vendor request.
-                if read_config(clock())!=(mapping,config):raise stage.Stop("permission_changed")
+                if not allowed():raise stage.Stop("permission_changed")
                 notify("WATCHDOG=1")
         return 0
     except (Exception,KeyboardInterrupt) as exc:
@@ -203,7 +257,10 @@ def main(argv=None):
         config=lambda stamp:stage.config(gid,stamp)
         config(stage.now()) # permission before browser
         with Chrome(a.profile) as browser:
-            return run_cycles(browser,fd,uid,gid,config,last=last)
+            return run_cycles(browser,fd,uid,gid,config,last=last,
+                    read_alert_config=(lambda base,stamp:alert_proof.config(gid,base,stamp)) if (alert_proof.enabled() or recovery.enabled()) else None,
+                    read_recovery_config=(lambda base,grant,stamp:recovery.config(gid,base,grant,stamp)) if recovery.enabled() else None,
+                    capture_alert_proofs=alert_proof.enabled())
     except (Exception,KeyboardInterrupt) as exc:
         reason="operator_stopped" if isinstance(exc,KeyboardInterrupt) else stop_reason(exc)
         if fd is not None and locked:
@@ -211,6 +268,12 @@ def main(argv=None):
             except Exception:pass
         print("VENDOR_PERIODIC_STOP: "+reason,flush=True);return 2
     finally:
+        if fd is not None and locked and recovery.enabled():
+            try:recovery.discard(fd)
+            except OSError:pass
+        if fd is not None and locked and alert_proof.enabled():
+            try:alert_proof.discard(fd)
+            except OSError:pass
         if lock is not None:os.close(lock)
         if fd is not None:os.close(fd)
         os.umask(old_umask)

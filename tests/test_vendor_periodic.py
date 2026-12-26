@@ -148,3 +148,107 @@ def test_receiver_off_no_network(monkeypatch):
     monkeypatch.delenv(receiver.PREFIX+"TRANSPORT_ALLOWED",raising=False)
     assert asyncio.run(receiver.health())=={"available":False}
     assert receiver.config({}) is None
+
+
+def order_permit(base,epoch,start=T):
+    from utils import vendor_order_alert_proof as proof
+    return {"version":proof.VERSION,"epoch":epoch,"not_before":start.isoformat(),
+            "until":(start+timedelta(hours=1)).isoformat(),"base_grant_sha256":base[3].hex(),
+            "provider_allows_comment_transfer":True,"provider_permission_reference":"CI fixture only"}
+
+
+def test_order_proof_reader_and_actual_mtls_lease_no_raw_contacts(tmp_path):
+    from utils import vendor_order_alert_proof as proof
+    c=Clock();raw=wire.encode(permit(T));cfg=lambda stamp:(M,stage.grant(raw,M,stamp));pins=cfg(T)[1][0]
+    epoch=str(uuid4());grant=order_permit(cfg(T)[1],epoch)
+    current=[wire.encode(grant)]
+    def read_alert(base,stamp):return proof.permission(current[0],base,stamp)
+    class ProofBrowser(Browser):
+        def comment_evidence(self,mapping,snapshot,row,stamp):
+            self.comment_reads+=1
+            return proof.evidence(row,"Хорошо. test@example.net +79991234567 https://example.net" if row["visible_order_number"].endswith("0000002") else None,stamp)
+    b=ProofBrowser();pki=certificates(tmp_path/"pki")
+    with directories(tmp_path) as (source,receipt):
+        assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,max_cycles=3,
+                    read_alert_config=read_alert)==0
+        assert b.comment_reads==3
+        snap=stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())
+        obs=wire.parse(snap,pins).observation
+        protected=stage.read_file(source,proof.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
+        parsed=proof.parse(protected,obs,snap,epoch,c.now(),T)
+        assert sorted(x["state"] for x in parsed.values())==["absent","visible"]
+        assert b"test@example.net" not in protected and b"79991234567" not in protected and b"https://example.net" not in protected
+        assert not any("comment" in row for row in obs["rows"]) and len(parsed)==2
+        slot=listener.Slot(source,receipt,os.geteuid(),os.getegid(),cfg,c.now,read_alert)
+        with server(pki,slot) as peer:
+            call=lambda path,method="GET",body=None,ctx=None:asyncio.run(legacy._exchange("127.0.0.1",peer.server_port,
+                ctx or client_context(pki),method,path,body))
+            with pytest.raises(wire.PullError):call(proof.PATH)
+            assert call(wire.GET_PATH)==snap and call(proof.PATH)==protected
+            with pytest.raises(wire.PullError):call(proof.PATH,ctx=client_context(pki,client="other"))
+            c.sleep(100)
+            later_obs=observation(c.now(),4);later=wire.envelope(pins,later_obs)
+            next_proofs=proof.carry(obs,later_obs,parsed,c.now())
+            next_row=next(x for x in later_obs["rows"] if proof.key(x) not in {proof.key(y) for y in obs["rows"]})
+            next_proofs.append(proof.evidence(next_row,None,c.now()))
+            later_proof=proof.build(later,epoch,next_proofs)
+            stage.publish(source,proof.FILE,later_proof)
+            publish(source,pins,later_obs,c.now())
+            assert call(wire.GET_PATH)==snap and call(proof.PATH)==protected
+            current[0]=wire.encode(dict(grant,provider_allows_comment_transfer=False))
+            with pytest.raises(wire.PullError):call(proof.PATH)
+            assert slot.acknowledged() is None
+            current[0]=wire.encode(grant)
+            assert call(wire.ACK_PATH,"POST",wire.encode({"sha256":sha256(snap).hexdigest()}))==wire.ACK_BODY
+            with pytest.raises(wire.PullError):call(proof.PATH)
+            assert call(wire.GET_PATH)==later and call(proof.PATH)==later_proof
+            c.sleep(201)
+            assert wire.decode(call(stage.HEALTH_PATH))["state"]=="healthy"
+            trimmed=proof.parse(call(proof.PATH),later_obs,later,epoch,c.now(),T)
+            assert len(trimmed)==2 and all(x["state"]=="absent" for x in trimmed.values())
+        # A stopped/expired grant or tampered row cannot reappear as proof.
+        for change in (dict(grant,base_grant_sha256="0"*64),dict(grant,provider_allows_comment_transfer=False)):
+            with pytest.raises(stage.Stop):proof.permission(wire.encode(change),cfg(c.now())[1],c.now())
+        bad=wire.decode(protected);bad["proofs"][0]["comment"]="raw@example.net";bad["proofs"][0]["state"]="visible"
+        with pytest.raises(stage.Stop):proof.parse(wire.encode(bad),obs,snap,epoch,c.now(),T)
+        proof.discard(source)
+        with pytest.raises(FileNotFoundError):stage.read_file(source,proof.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
+
+
+def test_cutover_reread_only_authorized_current_items_actual_mtls(tmp_path):
+    from utils import vendor_order_alert_proof as proof,vendor_cutover_recovery_wire as recovery
+    c=Clock();raw=wire.encode(permit(T));cfg=lambda stamp:(M,stage.grant(raw,M,stamp));base=cfg(T)[1];pins=base[0]
+    epoch=str(uuid4());grant=order_permit(base,epoch)
+    alert_cfg=lambda b,stamp:proof.permission(wire.encode(grant),b,stamp)
+    card=observation(T)["rows"][0]
+    item={k:card[k] for k in ("restaurant_key","visible_order_number","display_group_day","rating")} | {"binding_revision":str(uuid4())}
+    g={"version":recovery.VERSION,"receipt":str(uuid4()),"epoch":epoch,"not_before":T.isoformat(),
+       "until":(T+timedelta(minutes=30)).isoformat(),"feed_observed_at":(T-timedelta(seconds=20)).isoformat(),
+       "pins":list(pins),"route_sha256":"a"*64,"items":[item]}
+    current=[wire.encode(g)]
+    r_cfg=lambda b,a,stamp:recovery.manifest(current[0],b,a,stamp)
+    class RecoverBrowser(Browser):
+        def __init__(self):super().__init__();self.checked=[]
+        def comment_evidence(self,mapping,snapshot,row,stamp):
+            self.checked.append(proof.key(row));return proof.evidence(row,"Проверено test@example.net",stamp)
+    b=RecoverBrowser();pki=certificates(tmp_path/"pki")
+    with directories(tmp_path) as (source,receipt):
+        assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,max_cycles=2,
+            read_alert_config=alert_cfg,read_recovery_config=r_cfg,capture_alert_proofs=False)==0
+        assert b.checked==[proof.key(item),proof.key(item)] and b.comment_reads==1
+        with pytest.raises(FileNotFoundError):stage.read_file(source,proof.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
+        snap=stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())
+        obs=wire.parse(snap,pins).observation
+        raw_proof=stage.read_file(source,recovery.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
+        assert b"test@example.net" not in raw_proof
+        result=recovery.parse(raw_proof,obs,snap,r_cfg(base,alert_cfg(base,c.now()),c.now()),c.now())
+        assert len(result)==1 and result[proof.key(item)]["verified_at"]==c.now().isoformat()
+        slot=listener.Slot(source,receipt,os.geteuid(),os.getegid(),cfg,c.now,alert_cfg,r_cfg,serve_alerts=False)
+        with server(pki,slot) as peer:
+            call=lambda path:asyncio.run(legacy._exchange("127.0.0.1",peer.server_port,client_context(pki),"GET",path))
+            with pytest.raises(wire.PullError):call(recovery.PATH)
+            assert call(wire.GET_PATH)==snap and call(recovery.PATH)==raw_proof
+            with pytest.raises(wire.PullError):call(proof.PATH)
+            current[0]=wire.encode(dict(g,items=[dict(item,rating=1)]))
+            with pytest.raises(wire.PullError):call(recovery.PATH)
+            assert slot.acknowledged() is None

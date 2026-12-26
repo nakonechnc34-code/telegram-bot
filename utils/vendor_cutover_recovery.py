@@ -1,0 +1,338 @@
+"""Owner-approved one-time recovery of exact current #654 pending observations.
+
+Separate origin, no staff/Telegram impersonation, no historic publication claim.
+Source proof authorization and batch send approval are independent. No raw
+guest text or raw order list is persisted in the recovery database receipt.
+"""
+import asyncio
+from datetime import datetime,timedelta,timezone
+from hashlib import sha256
+import hmac
+import json
+import os
+from uuid import UUID,uuid4
+
+from psycopg2.extras import RealDictCursor
+from utils import vendor_periodic_stage as health
+from utils import vendor_reverse_snapshot as wire
+from utils import vendor_reverse_snapshot_worker as peer
+from utils import vendor_periodic_receiver as periodic
+from utils import vendor_periodic_intake as auto
+from utils import vendor_observation_transport as obs
+from utils import vendor_observation_territories as territorial
+from utils import vendor_reverse_snapshot_review as review
+from utils import vendor_cutover_recovery_wire as recovery
+from utils.yandex_collector_contract import stable_hash
+
+READ="WOKKER_VENDOR_CUTOVER_RECOVERY_READ"
+SEND="WOKKER_VENDOR_CUTOVER_RECOVERY_SEND"
+TABLE="wokker_vendor_reviews.order_observation_cutover_recovery"
+CLAIMS="wokker_vendor_reviews.order_observation_cutover_claim"
+ALERT_CLAIMS="wokker_vendor_reviews.order_observation_alert_claim"
+
+
+def enabled():
+    return os.getenv(READ)=="1"
+
+
+def context(stamp,send=False):
+    if (not enabled() or (send and os.getenv(SEND)!="1")
+            or os.getenv(periodic.PREFIX+"ORDER_SOURCE_OK")!="1"
+            or os.getenv(periodic.PREFIX+"AUTO_PREPARE")=="1"
+            or os.getenv(periodic.PREFIX+"ORDER_ALERTS")=="1"
+            or os.getenv(periodic.PREFIX+"AUTO_DISPATCH")=="1"
+            or not obs._review_cutover() or not review._current_enabled() or not territorial.enabled()):
+        raise obs.Reject
+    initial,prefix=periodic.review_context()
+    if initial is None or prefix!=periodic.PREFIX:raise obs.Reject
+    try:
+        epoch=os.environ[prefix+"ORDER_EPOCH"]
+        if str(UUID(epoch))!=epoch:raise ValueError
+        start=health.timestamp(os.environ[prefix+"ORDER_FROM"])
+        end=health.timestamp(os.environ[prefix+"ORDER_UNTIL"])
+        if not start<=stamp<end<=initial.until or end-start>timedelta(days=1):raise ValueError
+        return initial,epoch,start,end
+    except Exception:raise obs.Reject from None
+
+
+def authorized(initial,stamp,send=False):
+    try:return context(stamp,send)==initial
+    except obs.Reject:return False
+
+
+def header():
+    return "WokkerVendorObservation "+os.environ[periodic.PREFIX+"TOKEN"]
+
+
+def _digest(cfg,domain,value):
+    raw=json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
+    return hmac.new(cfg[4],domain+b"\x00"+raw,sha256).hexdigest()
+
+
+def locked(cur,key,uid,snapshot,initial,stamp,send=False,claimed_hash=None):
+    if not authorized(initial,stamp,send):raise obs.Reject
+    cfg,b,mapping,names,allowed,p,feed=review._context(cur,header(),key,uid,snapshot,stamp,
+                    lambda:authorized(initial,stamp,send))
+    obs.check_feed(feed,uid,cfg,p["scope"])
+    plan=territorial.routing(cur,b,allowed)
+    if plan is None:raise obs.Reject
+    routes=auto.route_digest(cur,cfg,b,names,allowed)
+    second=plan["secondary"]["binding"]
+    at=feed["observed_at"]
+    # #651 normal silent activation has baseline==feed. #654 exact cutover
+    # sets the prior DB feed as cutoff and activates at actual server time.
+    if (not second["baseline_observed_at"] or not second["activated_at"]
+            or not second["baseline_observed_at"]<at<=second["activated_at"]
+            or feed["display_day"]!=stamp.astimezone(health.MOSCOW).date()
+            or p["window"][1]!=feed["display_day"].isoformat()
+            or p["observed_at"]<at or at<stamp-timedelta(hours=24)):
+        raise obs.Reject
+    cur.execute("SELECT 1 FROM "+auto.TABLE+" WHERE generation=%s AND binding_revision=%s AND mapping_revision=%s AND observed_at=%s",(*cfg[:3],at))
+    if cur.fetchone():raise obs.Reject
+    cur.execute("SELECT to_regclass(%s) AS receipt,to_regclass(%s) AS claims,to_regclass(%s) AS alert_claims",(TABLE,CLAIMS,ALERT_CLAIMS))
+    if not all(cur.fetchone().values()):raise obs.Reject
+    legacy=obs._legacy_counts(cur,uid)
+    if legacy["pending"] or legacy["uncertain"]:raise obs.Reject
+    cur.execute("SELECT observation_hash,state FROM wokker_vendor_reviews.order_observation_seen WHERE state IN('attempted','unconfirmed') LIMIT 2")
+    attempts=[(x["observation_hash"],x["state"]) for x in cur.fetchall()]
+    if attempts!=([(claimed_hash,"attempted")] if claimed_hash else []):raise obs.Reject
+    return cfg,b,mapping,names,allowed,p,feed,plan,routes
+
+
+def pending(cur,state,snapshot):
+    cfg,b,mapping,names,allowed,p,feed,plan,routes=state
+    cur.execute("SELECT * FROM wokker_vendor_reviews.order_observation_seen WHERE state='pending' ORDER BY first_seen,observation_hash LIMIT 200 FOR UPDATE")
+    rows=cur.fetchall()
+    if len(rows)>=200:raise obs.Reject
+    exact={(x["restaurant_key"],x["visible_order_number"]):x for x in snapshot.observation["rows"]}
+    result=[]
+    for row in rows:
+        item=exact.get((row["restaurant_key"],row["order_number"]))
+        if (row["first_seen"]!=feed["observed_at"] or row["display_day"]!=feed["display_day"] or not row["visible"]
+                or not item or item["rating"]!=row["rating"] or item["display_group_day"]!=row["display_day"].isoformat()):
+            raise obs.Reject
+        route=territorial.pinned(cur,plan,b,allowed,row)
+        if route is None:raise obs.Reject
+        ident=stable_hash(cfg[4],"vendor",item["source_key"],"all-order-observation:"+item["visible_order_number"])
+        if ident!=row["observation_hash"]:raise obs.Reject
+        cur.execute("SELECT 1 FROM "+CLAIMS+" WHERE observation_hash=%s UNION ALL SELECT 1 FROM "+ALERT_CLAIMS+" WHERE observation_hash=%s",(ident,ident))
+        if cur.fetchone():raise obs.Reject
+        result.append((dict(row),{k:item[k] for k in ("restaurant_key","visible_order_number","display_group_day","rating")}
+                       | {"binding_revision":str(route["binding"]["revision"])},territorial.destination(route)))
+    return result
+
+
+def _counts(entries,state):
+    plan=state[7];counts={"primary":0,"secondary":0}
+    for _,item,_ in entries:
+        name="primary" if item["binding_revision"]==str(plan["primary"]["binding"]["revision"]) else "secondary"
+        counts[name]+=1
+    return counts
+
+
+def _decision(cur,key,uid,snapshot,initial,stamp):
+    state=locked(cur,key,uid,snapshot,initial,stamp)
+    cfg,b,mapping,names,allowed,p,feed,plan,routes=state
+    rows=pending(cur,state,snapshot)
+    if not rows:raise obs.Reject
+    # Existing owner proof detects missing/changed visible witnesses and stale
+    # categories; no historical recovery or synthetic session.
+    base,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,snapshot.observation,stamp)
+    if base["changed"] or base["not_visible_now"] or base["pending_current_recoverable"]!=len(rows):raise obs.Reject
+    cur.execute("SELECT 1 FROM "+TABLE+" WHERE owner_id=%s AND feed_observed_at=%s AND until>%s LIMIT 1",(uid,feed["observed_at"],stamp))
+    if cur.fetchone():raise obs.Reject
+    counts=_counts(rows,state)
+    evidence={"source":snapshot.digest,"decision":base["decision_digest"],"route":routes,
+             "epoch":initial[1],"permission_start":initial[2].isoformat(),"permission_end":initial[3].isoformat(),
+             "items":[[r["observation_hash"],item,target] for r,item,target in rows]}
+    return state,rows,counts,_digest(cfg,b"vendor-cutover-recovery-read-v1",evidence)
+
+
+def preview_read(key,uid,snapshot,initial,stamp):
+    with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        _,rows,counts,digest=_decision(cur,key,uid,snapshot,initial,stamp)
+        return {"ready":True,"pending":len(rows),**counts,"decision_digest":digest}
+
+
+def authorize_read(key,uid,snapshot,initial,expected,stamp):
+    with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        state,rows,counts,digest=_decision(cur,key,uid,snapshot,initial,stamp)
+        review._digest(expected,digest)
+        cfg,b,mapping,names,allowed,p,feed,plan,routes=state
+        tomorrow=datetime.combine(feed["display_day"]+timedelta(days=1),datetime.min.time(),health.MOSCOW).astimezone(timezone.utc)
+        until=min(stamp+timedelta(minutes=30),initial[3],tomorrow-timedelta(seconds=1))
+        if until<=stamp+timedelta(minutes=2):raise obs.Reject
+        manifest={"version":recovery.VERSION,"receipt":str(uuid4()),"epoch":initial[1],
+                  "not_before":stamp.isoformat(),"until":until.isoformat(),
+                  "feed_observed_at":feed["observed_at"].astimezone(timezone.utc).isoformat(),"pins":list(cfg[:3]),"route_sha256":routes,
+                  "items":sorted((item for _,item,_ in rows),key=recovery.order.key)}
+        raw=recovery.canonical(manifest);manifest_sha=sha256(raw).hexdigest()
+        cur.execute("INSERT INTO "+TABLE+""" (receipt_id,owner_id,generation,binding_revision,mapping_revision,
+                    second_revision,feed_observed_at,activation_at,route_sha256,manifest_sha256,epoch,authorized_at,until,pending_count)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (manifest["receipt"],uid,*cfg[:3],str(plan["secondary"]["binding"]["revision"]),feed["observed_at"],
+                     plan["secondary"]["binding"]["activated_at"],routes,manifest_sha,initial[1],stamp,until,len(rows)))
+        if not authorized(initial,stamp):raise obs.Reject
+        # Owner-only control plane, private file transfer; never guest text.
+        return {"receipt":manifest["receipt"],"manifest":manifest,"manifest_json":raw.decode("ascii"),"manifest_sha256":manifest_sha,**counts}
+
+
+def _receipt(cur,uid,state,initial,ident,stamp):
+    cfg,b,mapping,names,allowed,p,feed,plan,routes=state
+    cur.execute("SELECT * FROM "+TABLE+" WHERE receipt_id=%s FOR UPDATE",(ident,))
+    r=cur.fetchone()
+    if (not r or r["owner_id"]!=uid or tuple(str(r[x]) for x in ("generation","binding_revision","mapping_revision"))!=cfg[:3]
+            or str(r["second_revision"])!=str(plan["secondary"]["binding"]["revision"])
+            or r["feed_observed_at"]!=feed["observed_at"] or r["activation_at"]!=plan["secondary"]["binding"]["activated_at"]
+            or r["route_sha256"]!=routes or str(r["epoch"])!=initial[1]
+            or not initial[2]<=r["authorized_at"]<=stamp<r["until"]<=initial[3]):raise obs.Reject
+    return r
+
+
+def _proof(state,snapshot,raw_snapshot,raw_proof,r,initial,stamp):
+    # Reconstruct the original immutable manifest from the returned exact items,
+    # including already sent members whose raw order was removed from the queue.
+    try:
+        p=wire.decode(raw_proof)
+        items=[{k:x[k] for k in ("restaurant_key","visible_order_number","display_group_day","rating","binding_revision")}
+               for x in p["proofs"]]
+        manifest={"version":recovery.VERSION,"receipt":str(r["receipt_id"]),"epoch":str(r["epoch"]),
+                  "not_before":r["authorized_at"].astimezone(timezone.utc).isoformat(),"until":r["until"].astimezone(timezone.utc).isoformat(),
+                  "feed_observed_at":r["feed_observed_at"].astimezone(timezone.utc).isoformat(),"pins":[str(r[x]) for x in ("generation","binding_revision","mapping_revision")],
+                  "route_sha256":r["route_sha256"],"items":items}
+        raw_manifest=recovery.canonical(manifest)
+        if len(items)!=r["pending_count"] or sha256(raw_manifest).hexdigest()!=r["manifest_sha256"]:raise ValueError
+        validated=recovery.manifest(raw_manifest,(initial[0].pins,),(initial[1],initial[2],initial[3]),stamp)
+        return recovery.parse(raw_proof,snapshot.observation,raw_snapshot,validated,stamp)
+    except Exception:raise obs.Reject from None
+
+
+def _check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp,send=False):
+    state=locked(cur,key,uid,snapshot,initial,stamp,send)
+    r=_receipt(cur,uid,state,initial,ident,stamp)
+    proofs=_proof(state,snapshot,raw_snapshot,raw_proof,r,initial,stamp)
+    entries=pending(cur,state,snapshot)
+    if any(recovery.order.key(item) not in proofs for _,item,_ in entries):raise obs.Reject
+    # Each manifest member must still be pending or sent by this receipt, not
+    # silently closed, redirected, or sent by a separate path.
+    cfg,b,mapping,names,allowed,p,feed,plan,routes=state
+    prior=0
+    exact={(x["restaurant_key"],x["visible_order_number"]):x for x in snapshot.observation["rows"]}
+    pending_ids={row["observation_hash"] for row,_,_ in entries}
+    for ident_key,item in proofs.items():
+        x=exact[ident_key]
+        h=stable_hash(cfg[4],"vendor",x["source_key"],"all-order-observation:"+x["visible_order_number"])
+        if h in pending_ids:continue
+        cur.execute("SELECT c.binding_revision FROM "+CLAIMS+" c JOIN wokker_vendor_reviews.order_observation_seen s ON s.observation_hash=c.observation_hash WHERE c.observation_hash=%s AND c.receipt_id=%s AND s.state='sent'",(h,str(r["receipt_id"])))
+        old=cur.fetchone()
+        if not old or str(old["binding_revision"])!=item["binding_revision"]:raise obs.Reject
+        prior+=1
+    if len(entries)+prior!=r["pending_count"]:raise obs.Reject
+    counts=_counts(entries,state)
+    evidence={"receipt":str(r["receipt_id"]),"source":snapshot.digest,"proof":sha256(raw_proof).hexdigest(),
+              "pending":[[row["observation_hash"],target] for row,_,target in entries],"routes":routes}
+    digest=_digest(cfg,b"vendor-cutover-recovery-send-v1",evidence)
+    return state,r,proofs,entries,counts,digest
+
+
+def preview_send(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp):
+    with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        _,r,proofs,entries,counts,digest=_check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp)
+        if r["send_started_at"] or not entries:raise obs.Reject
+        visible=sum(proofs[recovery.order.key(item)]["state"]=="visible" for _,item,_ in entries)
+        return {"ready":True,"pending":len(entries),**counts,"visible":visible,"absent":len(entries)-visible,"decision_digest":digest}
+
+
+def start_send(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,expected,stamp):
+    with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        _,r,_,entries,counts,digest=_check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp,True)
+        review._digest(expected,digest)
+        if not entries or r["send_started_at"]:raise obs.Reject
+        cur.execute("UPDATE "+TABLE+" SET send_started_at=%s,send_digest=%s,send_snapshot_sha256=%s,send_proof_sha256=%s WHERE receipt_id=%s AND send_started_at IS NULL",(stamp,digest,snapshot.digest,sha256(raw_proof).hexdigest(),ident))
+        if cur.rowcount!=1 or not authorized(initial,stamp,True):raise obs.Reject
+        return len(entries)
+
+
+def _approved(r,snapshot,raw_proof,stamp):
+    if (r["send_started_at"] is None or r["send_started_at"]>stamp or not r["send_digest"]
+            or r["send_snapshot_sha256"]!=snapshot.digest or r["send_proof_sha256"]!=sha256(raw_proof).hexdigest()):
+        raise obs.Reject
+
+
+def _claim_digest(cfg,r,item,target):
+    return _digest(cfg,b"vendor-cutover-recovery-claim-v1",
+                   {"receipt":str(r["receipt_id"]),"source":r["send_snapshot_sha256"],
+                    "proof":item,"target":target,"manifest":r["manifest_sha256"]})
+
+
+def claim_one(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp):
+    with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        state,r,proofs,entries,_,_=_check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp,True)
+        _approved(r,snapshot,raw_proof,stamp)
+        if not entries:return None
+        row,item,target=entries[0];item=proofs[recovery.order.key(item)]
+        digest=_claim_digest(state[0],r,item,target)
+        cur.execute("INSERT INTO "+CLAIMS+""" (observation_hash,receipt_id,proof_sha256,proof_state,
+                    verified_at,binding_revision,claimed_at) VALUES(%s,%s,%s,%s,%s,%s,%s)""",
+                    (row["observation_hash"],ident,digest,item["state"],health.timestamp(item["verified_at"]),target["binding_revision"],stamp))
+        cur.execute("UPDATE wokker_vendor_reviews.order_observation_seen SET state='attempted',order_number=NULL WHERE observation_hash=%s AND state='pending'",(row["observation_hash"],))
+        if cur.rowcount!=1 or not authorized(initial,stamp,True):raise obs.Reject
+        return row,target,digest
+
+
+def deliver(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,claimed,stamp):
+    row,target,digest=claimed
+    with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        state=locked(cur,key,uid,snapshot,initial,stamp,True,row["observation_hash"])
+        cfg,b,mapping,names,allowed,p,feed,plan,routes=state
+        r=_receipt(cur,uid,state,initial,ident,stamp)
+        _approved(r,snapshot,raw_proof,stamp)
+        proofs=_proof(state,snapshot,raw_snapshot,raw_proof,r,initial,stamp)
+        item=proofs.get((row["restaurant_key"],row["order_number"]))
+        if (not item or not hmac.compare_digest(_claim_digest(cfg,r,item,target),digest)):raise obs.Reject
+        cur.execute("SELECT * FROM "+CLAIMS+" WHERE observation_hash=%s",(row["observation_hash"],))
+        claim=cur.fetchone()
+        if (not claim or str(claim["receipt_id"])!=ident or claim["proof_sha256"]!=digest
+                or str(claim["binding_revision"])!=target["binding_revision"]):raise obs.Reject
+        cur.execute("SELECT * FROM wokker_vendor_reviews.order_observation_seen WHERE observation_hash=%s FOR UPDATE",(row["observation_hash"],))
+        current=cur.fetchone()
+        if not current or dict(current)!=dict(row,state="attempted",order_number=None):raise obs.Reject
+        route=territorial.pinned(cur,plan,b,allowed,row)
+        if route is None or territorial.destination(route)!=target or not authorized(initial,stamp,True):raise obs.Reject
+        return obs.deliver_claimed(cur,route["binding"],names,row,item["comment"])["state"]
+
+
+async def remote(key,uid,operation,ident=None,expected=None,clock=review._now):
+    send=operation=="send"
+    initial=context(clock(),send)
+    ctx=periodic.client_context(periodic.PREFIX)
+    raw=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",wire.GET_PATH)
+    if raw==wire.EMPTY_BODY:raise obs.Reject
+    snapshot=wire.parse(raw,initial[0].pins)
+    if operation=="preview":return await asyncio.to_thread(preview_read,key,uid,snapshot,initial,clock())
+    if operation=="authorize":return await asyncio.to_thread(authorize_read,key,uid,snapshot,initial,expected,clock())
+    raw_proof=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",recovery.PATH)
+    if operation=="check":
+        return await asyncio.to_thread(preview_send,key,uid,snapshot,raw,raw_proof,initial,ident,clock())
+    count=await asyncio.to_thread(start_send,key,uid,snapshot,raw,raw_proof,initial,ident,expected,clock())
+    sent=0
+    for _ in range(count):
+        fresh=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",recovery.PATH)
+        claimed=await asyncio.to_thread(claim_one,key,uid,snapshot,raw,fresh,initial,ident,clock())
+        if not claimed:raise obs.Reject
+        # Irreversible attempt already committed. Any loss here remains
+        # attempted/unknown; the receipt cannot be blindly resumed.
+        fresh=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",recovery.PATH)
+        result=await asyncio.to_thread(deliver,key,uid,snapshot,raw,fresh,initial,ident,claimed,clock())
+        if result!="sent":return {"state":"unconfirmed","sent_before_failure":sent}
+        sent+=1
+    return {"state":"sent","sent":sent}
+
+
+def action(key,uid,operation,ident=None,expected=None):
+    obs.v.verify_identity(key,uid)
+    if operation not in ("preview","authorize","check","send"):raise ValueError
+    if operation in ("check","send") and (type(ident) is not str or str(UUID(ident))!=ident):raise ValueError
+    if operation in ("authorize","send") and (type(expected) is not str or not wire.HASH.fullmatch(expected)):raise ValueError
+    try:return asyncio.run(remote(key,uid,operation,ident,expected,review._now))
+    except (obs.Reject,wire.PullError,ValueError,OSError,auto.Blocked):raise obs.v.Conflict from None

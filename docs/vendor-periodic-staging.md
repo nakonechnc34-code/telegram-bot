@@ -138,3 +138,51 @@ browser fixtures and mock provider. Stable feedback identity and
 publication semantics are not inferred from order number. Do not use
 metadata-only staged comment state as operator attestation or activate
 automatic review delivery.
+
+
+## Optional order-observation proof transfer (OFF, separate authorization)
+
+The normal v1 snapshot and metadata-only comment classification remain
+unchanged when `WOKKER_VENDOR_PERIODIC_ORDER_PROOFS` is absent/0.
+This optional source-side extension does **not** dispatch Telegram messages
+or claim stable review IDs/publication timestamps. It prepares individual
+proofs for a future, explicitly approved one-alert-per-order contract.
+
+Only after actual authorization to read **and transfer** visible guest comments,
+root creates `alerts-grant.json` in the same restricted configuration directory
+(root:stage, 0640, no extra ACL). Exact fields:
+`version="wokker-vendor-order-alert-proof-v1"`, `epoch` canonical UUID,
+`not_before`/ `until` timezone ISO (max 24-hour window, within existing grant),
+`base_grant_sha256` exact SHA256 of existing grant.json bytes,
+`provider_allows_comment_transfer=true`, and
+`provider_permission_reference` real authorization reference.
+Existing grant must allow visible comments. No placeholder authority.
+Set `WOKKER_VENDOR_PERIODIC_ORDER_PROOFS=1` separately in reader and
+transport service environments; restart only following approval. Source package
+must include `utils/vendor_order_alert_proof.py` and
+`utils/vendor_observation_outbox.py` in addition to existing exact modules.
+No change to the protected profile or original transport endpoint.
+
+New proof capture requires a previously verified snapshot at/after the new
+permission start. Existing known rows are not retroactively made new. Each
+genuine newly observed current-day order is matched to the exact rendered card,
+comment block or verified absence; contact-like details/URLs are redacted and
+text bounded before private storage. No raw guest text in journal or v1 wire.
+Proofs are revalidated on subsequent ordinary visible reads while current and
+within 10 minutes; changed/missing/ambiguous cards or permission stop the loop.
+The current private proof file is replaced atomically, access mode 0640 in the
+restricted stage directory. Graceful stop removes it; after crash fail-closed
+health/grant/age guards forbid serving and operator must remove the stale file
+before reauthorization. No uncontrolled history retained. Permission rotation
+requires stopping both services and discarding stale proof file explicitly,
+not resetting latest observation baseline.
+
+The separate GET `/vendor-periodic/order-alert-proof` is available only after
+a successful exact mTLS GET snapshot lease; it binds canonical snapshot SHA,
+epoch, visible order/restaurant/day/rating and first observed current-day time.
+Independent proof GET, wrong client, revoked grant, stale/changed snapshot or
+ACK'ed lease refuse. An old leased proof survives a newer coherent staged
+snapshot only in the same bounded lease; entries beyond the 10-minute TTL
+are monotonically removed before a reply, not allowed to poison healthy source
+status or returned as stale text. Source private spool is pruned at next read. Receiver must validate exact proof
+and route before any irreversible action. No sender enabled by this release.

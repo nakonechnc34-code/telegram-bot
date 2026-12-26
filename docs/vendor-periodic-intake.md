@@ -29,9 +29,9 @@ feedback ID; «Сегодня/Вчера» не доказательство м�
    fallback. Existing role permissions remain unchanged.
 3. Explicit opt-in on WOKKER (only after separate authorization):
    `WOKKER_VENDOR_PERIODIC_AUTO_PREPARE=1`,
-   `WOKKER_VENDOR_PERIODIC_AUTO_PREPARE_SOURCE_ALLOWED=1`,
-   `WOKKER_VENDOR_PERIODIC_AUTO_PREPARE_OWNER_ID=<exact configured owner>`,
-   `WOKKER_VENDOR_PERIODIC_AUTO_PREPARE_BINDING=<exact primary revision>`.
+   `WOKKER_VENDOR_PERIODIC_PREP_SOURCE_OK=1`,
+   `WOKKER_VENDOR_PERIODIC_PREP_OWNER_ID=<exact configured owner>`,
+   `WOKKER_VENDOR_PERIODIC_PREP_BINDING=<exact primary revision>`.
    Existing `WOKKER_VENDOR_PERIODIC_TRANSPORT_ALLOWED=1`, periodic PKI,
    token/source permission and #649 REVIEW_ENABLED/CURRENT_ALLOWED remain
    required; previous one-shot transport/probe disabled,
@@ -95,3 +95,96 @@ The current observation envelope does not carry this proof. No automatic
 review dispatch adapter or bypass is present. First actual new review
 should be verified in Vendor and received via the existing #649 path;
 never count synthetic fixtures as production success.
+
+
+## Explicit automatic order alerts (OFF, separate authorization)
+
+Not automatic review delivery: one at-most-once attempt per newly observed
+order/restaurant. No stable feedback identifiers, publication timestamp or
+multiple separate reviews per order are claimed. Scope is the two independently
+verified frozen territorial routes. Before any activation, approve actual
+source comment transfer and the recipients, complete the source proof rollout
+and [its separate grant](vendor-periodic-staging.md), verify a real authorized
+visible-text and explicit-absence case, and separately approve migration
+`docs/sql/wokker-vendor-order-alert-claims.sql` (code first OFF; no startup
+DDL). Only runtime SELECT/INSERT; immutable digest witness, no raw guest text,
+no API access, no delete/update.
+
+Keep `WOKKER_VENDOR_PERIODIC_AUTO_DISPATCH=0` and stable review proof flags OFF.
+Existing auto intake gates and routes remain. After previous pending/uncertain
+were resolved or explicitly closed under reviewed workflow, set
+`WOKKER_VENDOR_PERIODIC_ORDER_ALERTS=1`,
+`WOKKER_VENDOR_PERIODIC_ORDER_SOURCE_OK=1`,
+`WOKKER_VENDOR_PERIODIC_ORDER_EPOCH=<root proof grant UUID>`,
+`WOKKER_VENDOR_PERIODIC_ORDER_FROM=<same grant start>`,
+`WOKKER_VENDOR_PERIODIC_ORDER_UNTIL=<same or shorter expiry, <=24h and
+within validated transport window>`. Separately authorize actual sending, not
+just reading/queue/transport. No use of legacy SEND=1. Restart only after
+approval and inspect exact owner status. If the source stops, loses auth, proof
+changes/missing, scope/permission/route changes or receipt is not exact, stop
+sending and inspect; no implicit absent comment.
+
+The worker only claims pending observations belonging to its **own** fresh
+current auto receipt (not prior manually staged #654 or old history), validates
+complete per-order evidence and immutable route before any attempt, commits
+proof digest + attempted atomically, obtains fresh exact mTLS proof again, then
+revalidates owner, route, evidence and claim before the existing Telegram sender.
+Provider uncertainty or proof loss after durable claim remains terminal
+attempted/unconfirmed, no automatic retry. Only exact drained receipt is ACKed.
+If the five-minute lease is lost after a pending intake and a new snapshot no
+longer matches that receipt, fail closed for operator review. Redacted bounded
+guest text travels only over the authorized proof lease and into the configured
+notification; no text in database, logs, receipts, or status. Health alert
+remains independent opt-in. Actual production provider/Telegram validation is
+not established by the synthetic tests. Stop the new flags and source proof
+grant on permission expiry/revocation; retain immutable claim/history.
+
+Legacy AUTO_PREPARE_SOURCE_ALLOWED/AUTO_PREPARE_OWNER_ID/AUTO_PREPARE_BINDING remain accepted only when the equivalent short PREP_* setting is absent or exactly equal. Explicit disagreement (including an empty value) blocks intake and order alerts.
+
+
+## Explicit one-time recovery of current #654 pending (OFF)
+
+Separate from ordinary auto receipts or older pending. Apply the separately
+approved `docs/sql/wokker-vendor-cutover-recovery.sql` after #657 claim schema
+(code first OFF), rehearse rollback. Requires exact #654 origin: current
+accepted feed after the previous baseline and no later than actual second
+territory activation, full two verified frozen routes, current exact source
+snapshot, all pending first seen in that feed, no changed/missing/uncertain or
+legacy pending or #653 receipt. No new historical inference.
+
+Keep AUTO_PREPARE, ORDER_ALERTS, AUTO_DISPATCH, legacy observation SEND and
+health alert OFF during recovery. Existing current/review/V2 and exact permitted
+periodic mTLS required. Configure actual separate transfer authorization and
+short ORDER_SOURCE_OK/EPOCH/FROM/UNTIL only after approved permission, enable
+`WOKKER_VENDOR_CUTOVER_RECOVERY_READ=1`. UI owner previews exact counts and
+explicitly authorizes reading once. Receipt stores no guest text or raw order
+list. Copy the generated private canonical manifest to
+`/etc/wokker-vendor-periodic/cutover-recovery-manifest.json` root:stage 0640,
+no extra ACL, using protected operator transfer (never chat); copy the exact canonical byte string from the private textarea without adding a newline, verify SHA256 against the owner receipt. It is bounded to
+30 minutes, same current date and within the separate proof grant epoch/expiry.
+Source must include `utils/vendor_cutover_recovery_wire.py`, use
+`WOKKER_VENDOR_PERIODIC_CUTOVER_PROOF=1` in reader/transport environments,
+with `ORDER_PROOFS` OFF if only one-time rereading approved. Stop/restart the
+two services separately after approved root setup, preserving latest baseline.
+Only manifest cards are reread for transfer: exact rendered current order,
+restaurant/day/rating, text or explicit absence, sanitized contact patterns.
+No raw text in journal or DB. The dedicated proof is bound to the exact leased
+snapshot and manifest digest, and removed on graceful stop; expiry/permission
+loss fails closed. Never reconstruct missing cards.
+
+Owner checks proof for the complete batch and sees counts by territory and
+comment state. Independently approve actual batch notification, enable
+`WOKKER_VENDOR_CUTOVER_RECOVERY_SEND=1`, then explicit confirmation once.
+Send-start receipt and exact proof/snapshot digest are immutable for this
+attempt; each pending row gets a separate durable claim in same transaction as
+attempted before an independent fresh proof, owner and immutable route check.
+No duplicate/uncertain retry; if request or provider response lost, do not
+press send again. No ACK of this recovery snapshot because it was not ingested.
+Any remaining pending can receive a new explicitly approved receipt only after
+old expiry and no pending-claim uncertainty, current day, still exact origin;
+never revive sent, baseline, suppressed, changed or old-day records. Stop
+both recovery flags and source proof mode on completion/expiry; remove stale
+private manifest/proof, retain immutable DB history. Then independently enable
+normal new-order preparation/alerts if approved. No auto feedback identity
+claim or publication inference. Production permission, actual guest text and
+Telegram not tested by fixture.

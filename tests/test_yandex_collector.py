@@ -1277,6 +1277,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
                                 assert sender.call_count==calls+1 and state_counts()["pending"]==1
                                 assert sender.call_args.args[1:3]==(-1001234567890,8)
+                                assert "Синтетический комментарий" in sender.call_args.args[3]
                                 after=history();assert all(after[k]==x for k,x in before.items())
                                 with conn,conn.cursor() as cur:
                                     cur.execute("SELECT kind,queued,state FROM "+auto.TABLE+" WHERE snapshot_sha256=%s",(hashlib.sha256(newraw).hexdigest(),))

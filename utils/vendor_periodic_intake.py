@@ -277,7 +277,7 @@ async def cycle(clock=health.now):
             except wire.PullError:pass # not proved; next commit may supersede unconfirmed
         if not authorized(initial):raise Blocked("configuration_changed")
         from utils import vendor_auto_rollover as rollover
-        staged=await rollover.maybe_stage(initial,ctx,snapshot,raw,permit,clock()) if rollover.enabled() else False
+        staged=await rollover.maybe_stage(initial,ctx,snapshot,raw,permit,clock) if rollover.enabled() else False
         if not staged:
             kind,expected=await asyncio.to_thread(inspect,initial,snapshot,clock())
             if kind!="exact":

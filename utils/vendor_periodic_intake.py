@@ -53,6 +53,9 @@ def status_pins():
 def config():
     if os.getenv(PREFIX+"AUTO_PREPARE")!="1":return None
     if os.getenv(PREFIX+"AUTO_DISPATCH")=="1":raise Blocked("review_identity_and_comment_contract_unverified")
+    from utils import vendor_partial_order_proof as partial
+    if partial.rollover_enabled() and (not partial.enabled() or os.getenv(PREFIX+"ORDER_ALERTS")!="1"):
+        raise Blocked("order_alert_permission_required")
     if setting("AUTO_PREPARE_SOURCE_ALLOWED")!="1":raise Blocked("source_permission_required")
     initial,prefix=periodic.review_context()
     if initial is None or prefix!=PREFIX:raise Blocked("periodic_transport_not_ready")
@@ -273,9 +276,12 @@ async def cycle(clock=health.now):
             try:await confirm_ack(initial,ctx,prior,clock)
             except wire.PullError:pass # not proved; next commit may supersede unconfirmed
         if not authorized(initial):raise Blocked("configuration_changed")
-        kind,expected=await asyncio.to_thread(inspect,initial,snapshot,clock())
-        if kind!="exact":
-            await asyncio.to_thread(prepare,initial,snapshot,kind,expected,clock())
+        from utils import vendor_auto_rollover as rollover
+        staged=await rollover.maybe_stage(initial,ctx,snapshot,raw,permit,clock()) if rollover.enabled() else False
+        if not staged:
+            kind,expected=await asyncio.to_thread(inspect,initial,snapshot,clock())
+            if kind!="exact":
+                await asyncio.to_thread(prepare,initial,snapshot,kind,expected,clock())
         if permit and await asyncio.to_thread(order_alerts.resume,initial,snapshot,permit,clock()):
             await order_alerts.drain(initial,ctx,snapshot,raw,permit,clock)
         # New pending order observations stay leased/unacknowledged; manual

@@ -1,5 +1,6 @@
 """Explicit per-order ordinary proof v2; never equate unverified with absence."""
 import os
+from datetime import timedelta
 from hashlib import sha256
 from utils import vendor_order_alert_proof as v1
 from utils import vendor_periodic_stage as stage
@@ -120,5 +121,35 @@ def advance(previous,current,prior,grant,stamp,fresh):
         for row in fresh:
             if key(row) in items:raise stage.Stop("observation_changed")
             items[key(row)]=marker(row,first)
+    if len(items)>=200:raise stage.Stop("source_incomplete")
+    return items
+
+
+ROLLOVER_FLAG="WOKKER_VENDOR_PERIODIC_ROLLOVER_CURRENT"
+
+
+def rollover_enabled():return os.getenv(ROLLOVER_FLAG)=="1"
+
+
+def rollover(previous,current,mapping,grant,stamp):
+    """Exact adjacent-date first observations within one continuous grant.
+
+    Return None on missing continuity, never synthetic proof. Current full source
+    validation remains independent. The receiving DB independently compares its
+    own prior visible witnesses and refuses any absent exact proof.
+    """
+    if previous is None:return None
+    old_at=stage.timestamp(previous["observed_at"]);at=stage.timestamp(current["observed_at"])
+    old_day=old_at.astimezone(stage.MOSCOW).date();day=at.astimezone(stage.MOSCOW).date()
+    if (day!=old_day+timedelta(days=1) or not grant[1]<=old_at<at<=stamp<grant[2]
+            or at-old_at>timedelta(minutes=15)):return None
+    stage.proof(mapping,previous,old_at);stage.proof(mapping,current,stamp)
+    old={key(x):witness(x) for x in previous["rows"]}
+    new={key(x):witness(x) for x in current["rows"]}
+    if any(new.get(key(x))!=witness(x) for x in previous["rows"] if x["display_group_day"]==old_day.isoformat()):
+        return None
+    if any(new[k]!=old[k] for k in old.keys()&new.keys()):return None
+    items={key(x):marker(x,at) for x in current["rows"]
+           if x["display_group_day"]==day.isoformat() and key(x) not in old}
     if len(items)>=200:raise stage.Stop("source_incomplete")
     return items

@@ -144,7 +144,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-@pytest.mark.parametrize("quarantine_case",[False,True])
+@pytest.mark.parametrize("quarantine_case",[True,False])
 def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
@@ -1355,6 +1355,13 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
         with pytest.raises(PermissionError):a.ingest(next_id,next_secret,"vendor_ratings",payload("vendor_ratings"))
         never.assert_not_called()
     finally:
+        if quarantine_case:
+            # Exact disposable collector DB, reset only the explicit fixture objects
+            # before the unchanged comprehensive case runs against the same DSN.
+            conn.rollback()
+            with conn,conn.cursor() as cur:
+                cur.execute("DROP SCHEMA IF EXISTS wokker_yandex_collector,wokker_yandex_ratings,wokker_vendor_reviews,wokker_yandex_acl CASCADE")
+                cur.execute("DROP TABLE IF EXISTS public.users,public.web_sessions,public.control_guest_identity_history,public.restaurants,public.sales_telegram_schedules,public.telegram_group_reminders CASCADE")
         conn.close()
 
 

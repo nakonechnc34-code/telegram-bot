@@ -42,6 +42,14 @@ class ReadRejected(obs.Reject):
         super().__init__(reason)
 
 
+class CheckRejected(obs.Reject):
+    """Fixed owner-only read-only proof check failure, never a send decision."""
+    def __init__(self,reason):
+        if reason not in obs.v.RECOVERY_CHECK_REASONS:raise ValueError
+        self.reason=reason
+        super().__init__(reason)
+
+
 def enabled():
     return os.getenv(READ)=="1"
 
@@ -250,12 +258,20 @@ def _proof(state,snapshot,raw_snapshot,raw_proof,r,initial,stamp):
     except Exception:raise obs.Reject from None
 
 
-def _check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp,send=False):
-    state=locked(cur,key,uid,snapshot,initial,stamp,send)
-    r=_receipt(cur,uid,state,initial,ident,stamp)
-    proofs=_proof(state,snapshot,raw_snapshot,raw_proof,r,initial,stamp)
-    entries=pending(cur,state,snapshot)
-    if any(recovery.order.key(item) not in proofs for _,item,_ in entries):raise obs.Reject
+def _check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp,send=False,diagnose=False):
+    def checked(call,reason):
+        try:return call()
+        except (obs.Reject,ValueError):
+            if diagnose:raise CheckRejected(reason) from None
+            raise
+    def pending_rejected():
+        if diagnose:raise CheckRejected("recovery_check_pending_mismatch")
+        raise obs.Reject
+    state=checked(lambda:locked(cur,key,uid,snapshot,initial,stamp,send),"recovery_check_context_not_ready")
+    r=checked(lambda:_receipt(cur,uid,state,initial,ident,stamp),"recovery_check_receipt_mismatch")
+    proofs=checked(lambda:_proof(state,snapshot,raw_snapshot,raw_proof,r,initial,stamp),"recovery_check_proof_mismatch")
+    entries=checked(lambda:pending(cur,state,snapshot),"recovery_check_pending_mismatch")
+    if any(recovery.order.key(item) not in proofs for _,item,_ in entries):pending_rejected()
     # Each manifest member must still be pending or sent by this receipt, not
     # silently closed, redirected, or sent by a separate path.
     cfg,b,mapping,names,allowed,p,feed,plan,routes,origin=state
@@ -268,9 +284,9 @@ def _check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp,send=
         if h in pending_ids:continue
         cur.execute("SELECT c.binding_revision FROM "+CLAIMS+" c JOIN wokker_vendor_reviews.order_observation_seen s ON s.observation_hash=c.observation_hash WHERE c.observation_hash=%s AND c.receipt_id=%s AND s.state='sent'",(h,str(r["receipt_id"])))
         old=cur.fetchone()
-        if not old or str(old["binding_revision"])!=item["binding_revision"]:raise obs.Reject
+        if not old or str(old["binding_revision"])!=item["binding_revision"]:pending_rejected()
         prior+=1
-    if len(entries)+prior!=r["pending_count"]:raise obs.Reject
+    if len(entries)+prior!=r["pending_count"]:pending_rejected()
     counts=_counts(entries,state)
     evidence={"receipt":str(r["receipt_id"]),"source":snapshot.digest,"proof":sha256(raw_proof).hexdigest(),
               "pending":[[row["observation_hash"],target] for row,_,target in entries],"routes":routes}
@@ -280,8 +296,8 @@ def _check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp,send=
 
 def preview_send(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp):
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        state,r,proofs,entries,counts,digest=_check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp)
-        if r["send_started_at"] or not entries:raise obs.Reject
+        state,r,proofs,entries,counts,digest=_check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp,diagnose=True)
+        if r["send_started_at"] or not entries:raise CheckRejected("recovery_check_already_started_or_empty")
         visible=sum(proofs[recovery.order.key(item)]["state"]=="visible" for _,item,_ in entries)
         result={"ready":True,"pending":len(entries),**counts,"visible":visible,"absent":len(entries)-visible,"decision_digest":digest}
         if state[9]:result["origin"]="auto_current"
@@ -370,12 +386,13 @@ def deliver(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,claimed,stamp)
 
 async def remote(key,uid,operation,ident=None,expected=None,clock=review._now):
     send=operation in ("send","continue")
-    read_authorize=operation=="authorize"
+    read_authorize=operation=="authorize";read_check=operation=="check"
     if read_authorize and mailbox.enabled() and os.getenv(SEND)=="1":
         raise ReadRejected("recovery_authorization_unconfigured")
     try:initial=context(clock(),send)
     except obs.Reject:
         if read_authorize:raise ReadRejected("recovery_authorization_unconfigured") from None
+        if read_check:raise CheckRejected("recovery_check_context_not_ready") from None
         raise
     try:
         ctx=periodic.client_context(periodic.PREFIX)
@@ -384,6 +401,7 @@ async def remote(key,uid,operation,ident=None,expected=None,clock=review._now):
         snapshot=wire.parse(raw,initial[0].pins)
     except (obs.Reject,wire.PullError,ValueError,OSError,auto.Blocked):
         if read_authorize:raise ReadRejected("recovery_source_not_ready") from None
+        if read_check:raise CheckRejected("recovery_check_snapshot_unavailable") from None
         raise
     if operation=="preview":return await asyncio.to_thread(preview_read,key,uid,snapshot,initial,clock())
     if operation=="authorize":
@@ -408,7 +426,10 @@ async def remote(key,uid,operation,ident=None,expected=None,clock=review._now):
         # Automatic transfer keeps the raw order manifest out of the admin
         # response (manual OFF path above keeps its existing private export).
         return {k:v for k,v in result.items() if k not in ("manifest","manifest_json")} | {"until":result["manifest"]["until"]}
-    raw_proof=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",recovery.PATH)
+    try:raw_proof=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",recovery.PATH)
+    except (obs.Reject,wire.PullError,ValueError,OSError,auto.Blocked):
+        if read_check:raise CheckRejected("recovery_check_proof_unavailable") from None
+        raise
     if operation=="check":
         return await asyncio.to_thread(preview_send,key,uid,snapshot,raw,raw_proof,initial,ident,clock())
     if quarantine.enabled():
@@ -450,5 +471,10 @@ def action(key,uid,operation,ident=None,expected=None):
         if operation=="authorize":
             obs.v.verify_identity(key,uid)
             raise obs.v.RecoveryReadConflict(exc.reason) from None
+        raise obs.v.Conflict from None
+    except CheckRejected as exc:
+        if operation=="check":
+            obs.v.verify_identity(key,uid)
+            raise obs.v.RecoveryCheckConflict(exc.reason) from None
         raise obs.v.Conflict from None
     except (obs.Reject,wire.PullError,ValueError,OSError,auto.Blocked):raise obs.v.Conflict from None

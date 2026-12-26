@@ -7,7 +7,7 @@
       headers:{"Content-Type":"application/json","X-Wokker-Portal":"admin"},body:JSON.stringify(data)});
     if(!response.ok){
       const error=Error("HTTP "+response.status);
-      if(response.status===409){try{const body=await response.json();if(body?.receipt_created_by_attempt===false)error.recoveryReason=body.error;}catch{}}
+      if(response.status===409){try{const body=await response.json();if(body?.receipt_created_by_attempt===false)error.recoveryReason=body.error;if(body?.check_completed===false)error.checkReason=body.error;}catch{}}
       throw error;
     }
     return response.json();
@@ -146,10 +146,20 @@
       recovery_decision_not_ready:"Текущая сверка больше не подтверждает точный список",
       recovery_decision_changed:"Снимок или условия сверки изменились",
       recovery_window_too_short:"Недостаточно времени до окончания разрешения"};
+    const checkReasons={recovery_check_context_not_ready:"Контекст территории или действующее разрешение не подтверждены",
+      recovery_check_snapshot_unavailable:"Свежий снимок источника сейчас недоступен",
+      recovery_check_proof_unavailable:"Защищённое доказательство комментариев недоступно для текущего снимка",
+      recovery_check_receipt_mismatch:"Квитанция не совпадает с текущей сверкой или её срок истёк",
+      recovery_check_proof_mismatch:"Доказательство не совпадает с точной квитанцией и снимком",
+      recovery_check_pending_mismatch:"Список ожидающих больше не совпадает с квитанцией",
+      recovery_check_already_started_or_empty:"Отправка уже начата или ожидающих нет"};
     const load=async(op,body,done)=>{if(busy)return;busy=true;buttons();notice.textContent="Проверяем…";try{done(await post("territories",{operation:op,...body}));}catch(e){
       if(op==="recovery_authorize"){
         const reason=typeof e.recoveryReason==="string"&&Object.hasOwn(readReasons,e.recoveryReason)?readReasons[e.recoveryReason]:null;
         notice.textContent=reason?reason+". Эта попытка не создала квитанцию. Обновите статус и выполните свежую сверку.":"Создание квитанции не подтверждено. Проверьте её наличие и обновите статус; не повторяйте подтверждение вслепую.";
+      }else if(op==="recovery_check"){
+        const reason=typeof e.checkReason==="string"&&Object.hasOwn(checkReasons,e.checkReason)?checkReasons[e.checkReason]:null;
+        notice.textContent=reason?reason+". Сверка не завершена; эта проверка не отправляла сообщения. Обновите статус.":"Сверка комментариев не подтверждена. Эта проверка не отправляла сообщения; обновите статус.";
       }else notice.textContent="Действие не подтверждено. Не повторяйте отправку вслепую; обновите статус.";
     }finally{busy=false;buttons();}};
     const summary=r=>(r.origin==="auto_current"?"Текущий пропуск между подготовкой и передачей. ":"")+"Ожидающие: "+r.pending+" · первая территория: "+r.primary+" · вторая: "+r.secondary;

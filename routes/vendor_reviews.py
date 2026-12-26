@@ -86,6 +86,19 @@ RECOVERY_READ_REASONS=frozenset({"recovery_authorization_unconfigured","recovery
     "recovery_decision_not_ready","recovery_decision_changed","recovery_window_too_short"})
 
 
+RECOVERY_CHECK_REASONS=frozenset({"recovery_check_context_not_ready","recovery_check_snapshot_unavailable",
+    "recovery_check_proof_unavailable","recovery_check_receipt_mismatch","recovery_check_proof_mismatch",
+    "recovery_check_pending_mismatch","recovery_check_already_started_or_empty"})
+
+
+class RecoveryCheckConflict(Conflict):
+    """Only owner-authenticated read-only recovery proof check."""
+    def __init__(self,reason):
+        if reason not in RECOVERY_CHECK_REASONS:raise ValueError
+        self.reason=reason
+        super().__init__(reason)
+
+
 class RecoveryReadConflict(Conflict):
     """Only exact owner-authenticated recovery authorization before receipt INSERT."""
     def __init__(self,reason):
@@ -731,6 +744,8 @@ async def handle(request):
         return reply({"error":"invalid_input"},400)
     except RecoveryReadConflict as exc:
         return reply({"error":exc.reason,"receipt_created_by_attempt":False},409)
+    except RecoveryCheckConflict as exc:
+        return reply({"error":exc.reason,"check_completed":False},409)
     except Conflict:
         return reply({"error":"conflict_or_not_ready"},409)
     except DatabaseError:

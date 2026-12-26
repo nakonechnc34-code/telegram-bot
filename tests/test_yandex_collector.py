@@ -144,7 +144,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-@pytest.mark.parametrize("quarantine_case",["dispose",True,False])
+@pytest.mark.parametrize("quarantine_case",["dispose","rollover",True,False])
 def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
@@ -1220,6 +1220,55 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 assert cur.fetchone()==("superseded_unconfirmed",)
                             assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
                             assert sender.call_count==before_calls+8
+                            if quarantine_case=="rollover":
+                                from utils import vendor_rollover_queue as rollover_queue
+                                cut.setenv(auto.PREFIX+"AUTO_PREPARE","0");cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","0")
+                                cut.setenv(drain.READ,"1");cut.setenv(drain.GAP,"1");cut.setenv(drain.SEND,"0")
+                                prior_ack=server.slot.acknowledged()
+                                newday=quiet_day+timedelta(days=1)
+                                boundary=datetime.combine(newday,datetime.min.time(),v.MOSCOW).astimezone(timezone.utc)
+                                newstamp=boundary+timedelta(seconds=1)
+                                end=min(next_stamp+timedelta(hours=24),newstamp+timedelta(minutes=4))
+                                assert newstamp+timedelta(seconds=30)<end
+                                wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",end,pins,b"test-rollover")
+                                cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",str(uuid4()))
+                                cut.setenv(alert_sender.PREFIX+"ORDER_FROM",next_stamp.isoformat())
+                                cut.setenv(alert_sender.PREFIX+"ORDER_UNTIL",end.isoformat())
+                                old=[dict(x,day="Вчера") for x in next_rows if x["day"]=="Сегодня"]
+                                def new_source(rows,stamp):
+                                    current=pack_observation(VENDOR,rows,len(rows),stamp,quiet_day,newday)
+                                    raw=periodic_publish(source_fd,pins,current,stamp)
+                                    server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),
+                                         lambda stamp:(VENDOR,(pins,end,False,b"fixture")),lambda:clock_ref[0])
+                                    return raw
+                                clock_ref[0]=newstamp
+                                new_source(old,newstamp)
+                                op={"operation":"preview_rollover_queue"}
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                cut.setenv(rollover_queue.FLAG,"1")
+                                zero=v.action(session,own,"territories",op)
+                                assert zero["ready"] is False and zero["pending"]==0
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",{"operation":"commit_rollover_queue","decision_digest":zero["decision_digest"],"confirm":True})
+                                before=history();calls=sender.call_count
+                                clock_ref[0]=newstamp+timedelta(seconds=30)
+                                new_rows=old+[dict(cut_order(303,"point2",1,newday),day="Сегодня"),dict(cut_order(304,"point1",5,newday),day="Сегодня")]
+                                next_raw=new_source(new_rows,clock_ref[0])
+                                with pytest.raises(PermissionError):v.action("other_session",own,"territories",op)
+                                preview=v.action(session,own,"territories",op)
+                                assert preview["ready"] and preview["pending"]==2 and preview["primary"]==preview["secondary"]==1
+                                commit_op={"operation":"commit_rollover_queue","decision_digest":preview["decision_digest"],"confirm":True}
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(commit_op,decision_digest="0"*64))
+                                assert history()==before
+                                assert v.action(session,own,"territories",commit_op)=={"state":"new_day_staged_without_send","pending":2,"primary":1,"secondary":1}
+                                after=history()
+                                assert set(before)<=set(after) and all(after[k]==x for k,x in before.items())
+                                assert state_counts()["pending"]==2 and sender.call_count==calls
+                                assert server.slot.acknowledged()==prior_ack!=hashlib.sha256(next_raw).hexdigest()
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT kind,queued,state FROM "+auto.TABLE+" WHERE snapshot_sha256=%s",(hashlib.sha256(next_raw).hexdigest(),))
+                                    assert cur.fetchone()==("current",2,"prepared")
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",commit_op)
+                                return
                             # Partial ordinary proof: a current exact card may
                             # lack safe comment evidence, without poisoning a
                             # different independently verified order or receipt.

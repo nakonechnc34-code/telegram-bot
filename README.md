@@ -258,3 +258,14 @@ Private owner-approved manifest, exact current visible per-order proof, separate
 Отдельный optional `WOKKER_VENDOR_PERIODIC_RECOVERY_MAILBOX=1` после root provisioning текущей эпохи, двух маршрутов и точного TLS leaf pin. Только уже разрешённая владельцем неизменяемая DB квитанция подписывается действующим клиентским ключом Amvera (domain-separated RSA-PSS), передаётся одной попыткой по существующему pinned mTLS и проверяется повторно выделенным reader. Atomic mailbox с отдельным доступом без root helper; не передаёт ключи или guest text. Просроченный/неподтверждённый или неоднозначный proof не допускает отправки, обычное чтение может продолжиться в той же действующей эпохе. Старый ручной режим отдельно, Telegram SEND/ACK/claim не меняются. Отдельные причины отказа owner-авторизации до создания квитанции видны в интерфейсе; неопределённый ответ БД/сети не означает отсутствие квитанции, не повторяется автоматически. Активная точная квитанция читается после полной проверки списка, до длинной очереди обычных комментариев; при нехватке времени, изменении цели или непроверенном комментарии выдаётся только агрегатный код, защищённое доказательство не публикуется. [Runbook](docs/vendor-periodic-intake.md).
 
 Owner-сверка комментариев показывает фиксированную стадию отказа: снимок, защищённый proof, контекст, квитанция, несовпадение доказательства/очереди. Это только read-only диагностика; отправка, HMAC, mTLS, сроки и маршруты без изменений.
+
+
+`WOKKER_VENDOR_ROLLOVER_QUEUE=1` (OFF by default) adds explicit owner-reviewed
+staging for first adjacent Moscow day, if a complete fresh snapshot contains
+unseen current-day orders. It requires the existing current-gap and quarantine
+permissions, same active epoch, exact two-territory route, stable prior-day
+overlap and clear unresolved queue. It preserves current unseen eligible
+observations as exact prepared pending, not historical publication times and
+not a delivery. With this mode the ordinary quiet commit is rejected if such
+candidates exist. Missing or unknown comment proof still requires the separate
+existing exact current-gap workflow; automatic sender flags are unchanged.

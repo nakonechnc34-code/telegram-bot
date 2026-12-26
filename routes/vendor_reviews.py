@@ -353,7 +353,8 @@ def state(cur, uid):
         "cutover_recovery_available":os.getenv("WOKKER_VENDOR_CUTOVER_RECOVERY_READ")=="1",
         "cutover_recovery_send_allowed":os.getenv("WOKKER_VENDOR_CUTOVER_RECOVERY_SEND")=="1",
          "cutover_quarantine_available":os.getenv("WOKKER_VENDOR_CUTOVER_QUARANTINE")=="1",
-          "cutover_dispose_available":os.getenv("WOKKER_VENDOR_CUTOVER_DISPOSE")=="1"}
+          "cutover_dispose_available":os.getenv("WOKKER_VENDOR_CUTOVER_DISPOSE")=="1",
+          "rollover_queue_available":os.getenv("WOKKER_VENDOR_ROLLOVER_QUEUE")=="1"}
 
 
 def source_lock(cur,source,revision):
@@ -456,6 +457,12 @@ def action(key, uid, op, body):
                     "recovery_quarantine_commit":{"operation","decision_digest","confirm"}}[operation]
             if set(body)!=fields or ("confirm" in fields and body["confirm"] is not True):raise ValueError
             return recovery_action(key,uid,operation.removeprefix("recovery_"),body.get("receipt"),body.get("decision_digest"))
+        if op=="territories" and body.get("operation") in ("preview_rollover_queue","commit_rollover_queue"):
+            from utils.vendor_rollover_queue import action as queue
+            operation=body["operation"]
+            fields={"operation"} if operation=="preview_rollover_queue" else {"operation","decision_digest","confirm"}
+            if set(body)!=fields or ("confirm" in fields and body["confirm"] is not True):raise ValueError
+            return queue(key,uid,operation,body.get("decision_digest"))
         if op=="territories" and body=={"operation":"preview_activation"}:
             from utils.vendor_reverse_snapshot_review import action as review_action
             return review_action(key,uid,"preview_activation")

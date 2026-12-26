@@ -17,6 +17,7 @@ from utils import vendor_periodic_stage as stage
 from utils import vendor_order_alert_proof as alert_proof
 from utils import vendor_partial_order_proof as partial
 from utils import vendor_cutover_recovery_wire as recovery
+from utils import vendor_recovery_mailbox as mailbox
 from utils import vendor_reverse_snapshot as wire
 from utils import vendor_visible_robot as ui
 from utils.yandex_collector_contract import MOSCOW
@@ -193,14 +194,46 @@ def wait_until_next(begun,mono,sleep,allowed):
         if not allowed():raise stage.Stop("permission_changed")
         notify("WATCHDOG=1")
 
+def mailbox_proof(browser,mapping,observation,raw,receipt,current,allowed,clock,mono,begun):
+    """Receipt-only proof; never weaken ordinary full-list validation."""
+    def available():
+        if not allowed():raise stage.Stop("permission_changed")
+        return current()==receipt
+    if not available() or mono()-begun>=stage.INTERVAL-40:return None
+    try:rows=recovery.exact_rows(observation,receipt)
+    except stage.Stop as exc:
+        if str(exc)=="comment_unverified":return None
+        raise
+    reread=[]
+    for card,revision in rows:
+        if not available() or mono()-begun>=stage.INTERVAL-40:return None
+        try:item=browser.comment_evidence(mapping,observation,card,stage.timestamp(observation["observed_at"]))
+        except CommentUnverified:return None
+        item["verified_at"]=item.pop("first_seen");item["binding_revision"]=revision
+        reread.append(item)
+    if not available() or mono()-begun>=stage.INTERVAL-20:return None
+    protected=recovery.build(raw,receipt,reread)
+    # No partial protected record is published. A read may take place just
+    # after authorization on an older snapshot; strict proof parser rejects it.
+    if stage.timestamp(observation["observed_at"])<stage.timestamp(receipt[0]["not_before"]):return None
+    try:recovery.parse(protected,observation,raw,receipt,clock())
+    except stage.Stop:
+        if not available():return None
+        raise
+    if not available():return None
+    return protected
+
 def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotonic,sleep=time.sleep,
-               max_cycles=None,previous=None,last=None,read_alert_config=None,read_recovery_config=None,capture_alert_proofs=True):
+               max_cycles=None,previous=None,last=None,read_alert_config=None,read_recovery_config=None,
+               capture_alert_proofs=True,read_mailbox_config=None):
     """One regular next cycle after a proven increase only; fatal errors stop."""
     try:
         mapping,config=read_config(clock())
         pins,_,comments_allowed,_=config
         alert_grant=read_alert_config(config,clock()) if read_alert_config else None
-        if read_recovery_config and not alert_grant:raise stage.Stop("permission_required")
+        if (read_recovery_config or read_mailbox_config) and not alert_grant:raise stage.Stop("permission_required")
+        if read_mailbox_config and (read_recovery_config or not partial.enabled() or not capture_alert_proofs):
+            raise stage.Stop("permission_required")
         recovery_config=read_recovery_config(config,alert_grant,clock()) if read_recovery_config else None
         prior_proofs={};ledger_items={}
         partial_mode=partial.enabled() and bool(alert_grant) and capture_alert_proofs
@@ -239,6 +272,9 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             if alert_grant and read_alert_config(config,stamp)!=alert_grant:raise stage.Stop("permission_changed")
             if recovery_config and read_recovery_config(config,alert_grant,stamp)!=recovery_config:raise stage.Stop("permission_changed")
             stage.publish(fd,"health.json",wire.encode(stage.health("checking","checking",stamp,last)))
+            def current_mailbox():
+                return read_mailbox_config(mapping,config,alert_grant,clock()) if read_mailbox_config else None
+            receipt=current_mailbox()
             def allowed():
                 try:return (read_config(clock())==(mapping,config) and
                     (not alert_grant or read_alert_config(config,clock())==alert_grant) and
@@ -331,6 +367,14 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     recovery_raw=recovery.build(raw,recovery_config,reread)
                     recovery.parse(recovery_raw,observation,raw,recovery_config,clock())
                     stage.publish(fd,recovery.FILE,recovery_raw)
+                dynamic_proof=None
+                if receipt:
+                    dynamic_proof=mailbox_proof(browser,mapping,observation,raw,receipt,current_mailbox,allowed,clock,mono,begun)
+                    # Any exact re-read may have run after the ordinary guard.
+                    # Re-check all identities/coverage before ordinary publish.
+                    browser.verify_snapshot(mapping,observation,clock,allowed)
+                if read_mailbox_config and dynamic_proof is not None and current_mailbox()!=receipt:
+                    dynamic_proof=None
             except ui.VisibleTotalIncreased:
                 # A partially read or changing page proves nothing new. Only
                 # ordinary partial-mode with a same-day, same-grant baseline
@@ -363,6 +407,12 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                 proof_raw=alert_proof.build(raw,alert_grant[0],proofs)
                 prior_proofs=alert_proof.parse(proof_raw,observation,raw,alert_grant[0],clock(),alert_grant[1])
                 stage.publish(fd,alert_proof.FILE,proof_raw)
+            if read_mailbox_config:
+                # The listener cannot serve this file unless the same active
+                # signed receipt and exact snapshot both still validate.
+                if dynamic_proof is not None:
+                    stage.publish(fd,recovery.FILE,dynamic_proof)
+                else:recovery.discard(fd)
             stage.publish(fd,"latest.json",raw)
             last=stage.timestamp(observation["observed_at"])
             stage.publish(fd,"health.json",wire.encode(stage.health("healthy","healthy",clock(),last,
@@ -387,7 +437,7 @@ def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--profile",required=True,type=Path)
     p.add_argument("--permit-periodic-read",action="store_true")
-    a=p.parse_args(argv);fd=None;lock=None;locked=False;last=None;old_umask=os.umask(0o027)
+    a=p.parse_args(argv);fd=None;lock=None;mailfd=None;locked=False;last=None;old_umask=os.umask(0o027)
     def interrupted(*args):raise KeyboardInterrupt
     signal.signal(signal.SIGTERM,interrupted);signal.signal(signal.SIGINT,interrupted)
     try:
@@ -408,12 +458,20 @@ def main(argv=None):
                 or stage.SPOOL in a.profile.parents or not re.fullmatch(r":[0-9]+(?:\.[0-9]+)?",os.getenv("DISPLAY",""))):
             raise stage.Stop("profile_unverified")
         config=lambda stamp:stage.config(gid,stamp)
-        config(stage.now()) # permission before browser
+        mapping,base=config(stage.now()) # permission before browser
+        box=None
+        if mailbox.enabled():
+            if recovery.enabled() or not alert_proof.enabled() or not partial.enabled():raise stage.Stop("permission_required")
+            mail_uid=pwd.getpwnam("wokker-transport").pw_uid
+            mailfd=stage.open_directory(mailbox.SPOOL,mail_uid,gid,0o2750)
+            box=mailbox.Mailbox(mailfd,mail_uid,gid,lambda m,b,g,t:mailbox.root_policy(gid,m,b,g,t))
+            box.current(mapping,base,alert_proof.config(gid,base,stage.now()),stage.now())
         with Chrome(a.profile) as browser:
             return run_cycles(browser,fd,uid,gid,config,last=last,
                     read_alert_config=(lambda base,stamp:alert_proof.config(gid,base,stamp)) if (alert_proof.enabled() or recovery.enabled()) else None,
                     read_recovery_config=(lambda base,grant,stamp:recovery.config(gid,base,grant,stamp)) if recovery.enabled() else None,
-                    capture_alert_proofs=alert_proof.enabled())
+                    capture_alert_proofs=alert_proof.enabled(),
+                    read_mailbox_config=box.current if box else None)
     except (Exception,KeyboardInterrupt) as exc:
         reason="operator_stopped" if isinstance(exc,KeyboardInterrupt) else stop_reason(exc)
         if fd is not None and locked:
@@ -421,7 +479,7 @@ def main(argv=None):
             except Exception:pass
         print("VENDOR_PERIODIC_STOP: "+reason,flush=True);return 2
     finally:
-        if fd is not None and locked and recovery.enabled():
+        if fd is not None and locked and (recovery.enabled() or mailbox.enabled()):
             try:recovery.discard(fd)
             except OSError:pass
         if fd is not None and locked and alert_proof.enabled():
@@ -436,6 +494,7 @@ def main(argv=None):
                     try:os.unlink(partial.LEDGER,dir_fd=fd);os.fsync(fd)
                     except OSError:pass
         if lock is not None:os.close(lock)
+        if mailfd is not None:os.close(mailfd)
         if fd is not None:os.close(fd)
         os.umask(old_umask)
 

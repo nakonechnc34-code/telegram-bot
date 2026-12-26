@@ -280,3 +280,75 @@ sending. Never automatically suppress deferred records on rollover or disable.
 OFF returns to the strict old guard (pending deferrals block), not automatic
 replay. Actual guest text/provider or Telegram behavior not established by
 fixtures; inspect live aggregate status and source permission separately.
+
+
+## Signed exact recovery mailbox (OFF; optional provisioning)
+
+This is a distinct transport-only opt-in `WOKKER_VENDOR_PERIODIC_RECOVERY_MAILBOX=1`
+in Amvera and both VPS processes. Never combine with the manual
+`WOKKER_VENDOR_PERIODIC_CUTOVER_PROOF=1`. Existing source grants, TLS
+client certificate/pin, role/owner permission, ordinary partial/order proof
+gates and exact receiver read authorization are retained. The mailbox mode
+does not activate recovery SEND, Telegram, ordinary auto prepare or a new
+source.
+
+Before enabling, provision once for the current actual order grant and exact
+two-territory routing (not per receipt):
+- root-owned canonical JSON `/etc/wokker-vendor-periodic/recovery-mailbox-grant.json`
+  0640 root:wokker-vendor-stage, with version `wokker-vendor-recovery-mailbox-v1`,
+  same `epoch`, `pins`, exact `until` from the order grant, SHA256 of both
+  raw root grants (`base_grant_sha256`, `alert_grant_sha256`), existing leaf
+  `client_fingerprint` and exact receiver `route_sha256`, exact
+  `routes` object mapping every privately configured restaurant key to one
+  of the two immutable territory binding UUIDs, `max_items` 1..199 approved
+  by owner, and `provider_allows_signed_recovery_transfer:true`. No raw guest
+  comment or order number goes in this policy. Obtain route/pins from a verified
+  existing owner receipt/scope; never infer or expand them. A change to route,
+  grant, pins or certificate requires new reviewed provisioning.
+- Root creates a **dedicated** empty
+  `/var/lib/wokker-vendor-recovery-mailbox` owner wokker-transport, group
+  wokker-vendor-stage, mode 2750, no symlinks or extra ACLs. Add only this path
+  to the transport service's `ReadWritePaths` drop-in (`ProtectSystem=strict`
+  retained). Reader sees the path read-only via its existing supplementary
+  stage group; do not broaden access to the prior receipt dir, browser profile,
+  credentials or root config. No root helper or extra listener.
+- Exact VPS runtime includes `utils/vendor_recovery_mailbox.py`; preflight
+  the dedicated Python venv's cryptography (RSA-PSS, certificate UTC validity
+  properties) before enabling. Source/transport accounts and systemd sandbox
+  unchanged. Do not copy client private key to VPS; Amvera already owns it.
+
+The existing owner preview and exact explicit read authorization transaction
+must succeed first. Only the server then signs that canonical immutable
+manifest using domain-separated RSA-PSS/SHA-256 and the already configured
+client key; it verifies certificate/key match, never logs the body or key.
+One POST to a fixed path inside the existing leaf-pinned mTLS server, with
+unchanged Host/TLS/length constraints, can stage that receipt. Reader also
+verifies the signature and the root-pinned leaf fingerprint, exact
+epoch/route/pins, every item and its assigned binding, sorted unique identity
+and time bounds. Receipt is immutable until expiry; exact immediate replay
+is idempotent and cannot replace a live receipt. A late transfer (more than
+two minutes since authorization or under six minutes remaining), expired
+receipt, out-of-scope item, wrong signer, changed policy, or malformed file
+is refused. One atomic transport-owned 0640 file; no plaintext credential
+is copied. Transport purges valid expired envelopes during its local loop;
+if abruptly stopped, expired protected order metadata may remain until
+next authorized transport start but cannot be served.
+
+The reader checks the active receipt on each ordinary cycle boundary and
+before each exact comment read. No extra refresh/navigation. It emits only
+the existing full exact recovery proof after all selected cards pass,
+independent of ordinary proof. Missing/changed exact card or ambiguous
+comment never yields partial recovery evidence; ordinary proof can continue
+only with unchanged full-source guards. Source auth, scope, identity,
+permission, layout and repeated instability remain fail-closed. On expiry
+the ordinary reader proceeds without a service restart and discards stale
+recovery proof on its next successful cycle. The listener serves no distinct
+recovery proof before a fresh exact snapshot and active signed receipt; a
+prior ordinary five-minute lease may delay availability until the next
+regular cycle. No ACK/claim/send is triggered by installation or reading.
+The receiver's existing immutable DB receipt/route/proof check and separate
+owner send approval remain mandatory. If one transfer attempt is
+unconfirmed, do not blindly retry or reauthorize until expiry; check that
+exact receipt safely. Existing manual path stays available only when this
+mode is OFF. Real provider behavior and production deployment are not
+established by synthetic mTLS tests.

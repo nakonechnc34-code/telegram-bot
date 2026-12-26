@@ -20,6 +20,7 @@ from utils import vendor_periodic_stage as stage
 from utils import vendor_order_alert_proof as alert_proof
 from utils import vendor_partial_order_proof as partial
 from utils import vendor_cutover_recovery_wire as recovery
+from utils import vendor_recovery_mailbox as mailbox
 from utils import vendor_reverse_snapshot as wire
 from scripts import vendor_reverse_tls_listener as tls
 from scripts.vendor_reverse_snapshot_listener import _credential_acl
@@ -76,11 +77,15 @@ def ordinary_proof(raw,snapshot,raw_snapshot,grant,stamp):
 
 
 class Slot:
-    def __init__(self,source_fd,receipt_fd,uid,group,config,clock=stage.now,read_alert_config=None,read_recovery_config=None,serve_alerts=True):
+    def __init__(self,source_fd,receipt_fd,uid,group,config,clock=stage.now,read_alert_config=None,read_recovery_config=None,
+                 serve_alerts=True,read_mailbox_config=None,install_mailbox=None):
         self.source_fd=source_fd;self.receipt_fd=receipt_fd;self.uid=uid;self.group=group
         self.config=config;self.clock=clock;self.active=None
         self.read_alert_config=read_alert_config;self.active_alert=None
         self.read_recovery_config=read_recovery_config;self.active_recovery=None;self.serve_alerts=serve_alerts
+        self.read_mailbox_config=read_mailbox_config;self.install_mailbox=install_mailbox
+        if read_mailbox_config and (read_recovery_config or not read_alert_config or not serve_alerts):
+            raise stage.Stop("permission_required")
     def health(self):
         now=self.clock()
         try:
@@ -143,6 +148,18 @@ class Slot:
             r_raw=stage.read_file(self.source_fd,recovery.FILE,wire.MAX_BODY,self.uid,self.group)
             recovery.parse(r_raw,snap.observation,raw,r_cfg,now)
             self.active_recovery=(r_raw,r_cfg,grant)
+        if self.read_mailbox_config:
+            self.active_recovery=None
+            grant=self.read_alert_config(cfg,now)
+            m_cfg=self.read_mailbox_config(mapping,cfg,grant,now)
+            if m_cfg:
+                try:
+                    r_raw=stage.read_file(self.source_fd,recovery.FILE,wire.MAX_BODY,self.uid,self.group)
+                    recovery.parse(r_raw,snap.observation,raw,m_cfg,now)
+                except FileNotFoundError:pass # ordinary snapshot still valid
+                except stage.Stop as exc:
+                    if str(exc)!="comment_unverified":raise
+                else:self.active_recovery=(r_raw,m_cfg,grant)
         self.active=(raw,snap.digest,stamp,expires,cfg)
         return raw
 
@@ -162,13 +179,14 @@ class Slot:
         self.active_alert=(proof_raw,grant)
         return proof_raw
     def get_recovery(self):
-        if not self.read_recovery_config or not self.read_alert_config or not self.active_recovery or not self.active:
+        if not (self.read_recovery_config or self.read_mailbox_config) or not self.read_alert_config or not self.active_recovery or not self.active:
             raise stage.Stop("permission_required")
-        now=self.clock();_,cfg=self.config(now)
+        now=self.clock();mapping,cfg=self.config(now)
         raw,digest,stamp,expires,proof=self.active
         r_raw,r_cfg,grant=self.active_recovery
         if (proof!=cfg or self.read_alert_config(cfg,now)!=grant
-                or self.read_recovery_config(cfg,grant,now)!=r_cfg or not self._fresh(stamp,expires,now)
+                or (self.read_recovery_config(cfg,grant,now) if self.read_recovery_config else
+                    self.read_mailbox_config(mapping,cfg,grant,now))!=r_cfg or not self._fresh(stamp,expires,now)
                 or self.health()["state"]!="healthy" or self.acknowledged()==digest):
             raise stage.Stop("permission_changed")
         snap=wire.parse(raw,cfg[0])
@@ -207,6 +225,18 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:self.respond(409,b'{}')
     def do_POST(self):
         lengths=self.headers.get_all("Content-Length")
+        if self.path==mailbox.PATH:
+            if (not self.permitted() or not self.server.slot.install_mailbox
+                    or self.headers.get_all("Content-Type")!=["application/json"]
+                    or lengths is None or len(lengths)!=1 or not re.fullmatch(r"[1-9][0-9]{0,5}",lengths[0])
+                    or int(lengths[0])>wire.MAX_BODY):
+                self.respond(403,b'{}');return
+            try:
+                raw=self.rfile.read(int(lengths[0]))
+                if len(raw)!=int(lengths[0]):raise stage.Stop("permission_required")
+                self.respond(200,self.server.slot.install_mailbox(raw,self.server.fingerprint))
+            except Exception:self.respond(409,b'{}')
+            return
         if (not self.permitted() or self.path!=wire.ACK_PATH or self.headers.get_all("Content-Type")!=["application/json"]
                 or lengths is None or len(lengths)!=1 or not re.fullmatch(r"[1-9][0-9]{0,2}",lengths[0]) or int(lengths[0])>128):
             self.respond(403,b'{}');return
@@ -229,6 +259,7 @@ def main(argv=None):
         group=grp.getgrnam(GROUP).gr_gid;uid=pwd.getpwnam("wokker-browser").pw_uid
         source=stage.open_directory(stage.SPOOL,uid,group,0o2750)
         receipt=stage.open_directory(Path("/var/lib/wokker-vendor-periodic-transport"),os.geteuid(),os.getegid(),0o700)
+        mailfd=None
         try:
             initial=stage.config(group,stage.now())
             def config(stamp):
@@ -237,17 +268,35 @@ def main(argv=None):
                 return value
             with Credentials() as creds:
                 pin=creds.pin();ctx=tls.context(True,creds.path("ca"),creds.path("cert"),creds.path("key"))
+                box=None
+                def mail_context():
+                    now=stage.now();m,b=config(now);g=alert_proof.config(group,b,now)
+                    return m,b,g,now
+                if mailbox.enabled():
+                    if recovery.enabled() or not alert_proof.enabled() or not partial.enabled():raise stage.Stop("permission_required")
+                    mailfd=stage.open_directory(mailbox.SPOOL,os.geteuid(),group,0o2750)
+                    box=mailbox.Mailbox(mailfd,os.geteuid(),group,lambda m,b,g,t:mailbox.root_policy(group,m,b,g,t))
+                    box.current(*mail_context())
+                    # The policy and TLS certificate pin must be the same.
+                    if mailbox.root_policy(group,*mail_context())[0]["client_fingerprint"]!=pin:
+                        raise stage.Stop("permission_required")
                 slot=Slot(source,receipt,uid,group,config,
                           read_alert_config=(lambda base,stamp:alert_proof.config(group,base,stamp)) if (alert_proof.enabled() or recovery.enabled()) else None,
                           read_recovery_config=(lambda base,grant,stamp:recovery.config(group,base,grant,stamp)) if recovery.enabled() else None,
-                          serve_alerts=alert_proof.enabled())
+                          serve_alerts=alert_proof.enabled(),read_mailbox_config=box.current if box else None,
+                          install_mailbox=(lambda raw,peer_pin:box.install(raw,*mail_context(),peer_pin)) if box else None)
                 with tls.Server((str(bind),PORT),ctx,str(public),pin) as server:
                     server.RequestHandlerClass=Handler;server.slot=slot
                     print("VENDOR_PERIODIC_MTLS_READY",flush=True)
+                    cleanup_at=0
                     while True:
                         config(stage.now())
                         server.handle_request()
-        finally:os.close(receipt);os.close(source)
+                        if box and monotonic()>=cleanup_at:
+                            box.purge_expired(*mail_context());cleanup_at=monotonic()+15
+        finally:
+            if mailfd is not None:os.close(mailfd)
+            os.close(receipt);os.close(source)
     except (Exception,KeyboardInterrupt):
         print("VENDOR_PERIODIC_TRANSPORT_STOP",flush=True);return 2
     finally:os.umask(old)

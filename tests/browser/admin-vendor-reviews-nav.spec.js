@@ -277,3 +277,40 @@ test('quarantine keeps unknown and bounded delivery stops at first failure',asyn
   expect(traffic.map(x=>x.operation)).toEqual(["recovery_quarantine_preview","recovery_quarantine_commit","recovery_check","recovery_send","recovery_continue"]);
   expect(traffic.at(-1)).toMatchObject({decision_digest:"b".repeat(64),confirm:true});
 });
+
+test('recovery read diagnostics distinguish preinsert rejection, unknown commit and committed mailbox',async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  let traffic=[],outcome=0;
+  await page.route('**/vendor-recovery-diagnostics.html',route=>route.fulfill({
+    contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
+  }));
+  await page.route('**/api/admin/vendor-reviews/read',route=>route.fulfill({json:{
+    binding:null,points:[],cards:[],source_ids_verified:{},cutover_recovery_available:true,cutover_recovery_send_allowed:false
+  }}));
+  await page.route('**/api/admin/vendor-reviews/territories',route=>{
+    const d=route.request().postDataJSON();traffic.push(d.operation);
+    if(d.operation==="recovery_preview")return route.fulfill({json:{ready:true,pending:14,primary:4,secondary:10,decision_digest:"a".repeat(64)}});
+    if(d.operation!=="recovery_authorize")throw Error("unexpected operation");
+    if(outcome===0)return route.fulfill({status:409,json:{error:"recovery_source_not_ready",receipt_created_by_attempt:false}});
+    if(outcome===1)return route.fulfill({status:409,json:{error:"recovery_decision_changed",receipt_created_by_attempt:false}});
+    if(outcome===2)return route.fulfill({status:503,json:{error:"database_unavailable"}});
+    if(outcome===3)return route.fulfill({status:409,json:{error:"recovery_source_not_ready"}});
+    return route.fulfill({json:{receipt:"00000000-0000-0000-0000-000000000001",until:"2026-12-26T14:00:00Z",manifest_transfer:"unconfirmed"}});
+  });
+  await page.goto('/vendor-recovery-diagnostics.html');
+  await expect(page.locator('#cutover-recovery')).toBeVisible();
+  const messages=["Нет свежего подтверждённого снимка источника","Снимок или условия сверки изменились",
+    "Создание квитанции не подтверждено","Создание квитанции не подтверждено","Квитанция создана; передача не подтверждена"];
+  for(outcome=0;outcome<messages.length;outcome++){
+    await page.locator('#cutover-recovery-preview').click();
+    await expect(page.locator('#cutover-recovery-status')).toContainText('Сообщения не отправлены');
+    await page.locator('#cutover-recovery-read-confirm').check();
+    await page.locator('#cutover-recovery-authorize').click();
+    await expect(page.locator('#cutover-recovery-status')).toContainText(messages[outcome]);
+    await expect(page.locator('#cutover-recovery-authorize')).toBeDisabled();
+    await expect(page.locator('#cutover-recovery-send')).toBeDisabled();
+    if(outcome<4)await expect(page.locator('#cutover-recovery-receipt')).toHaveValue("");
+    else await expect(page.locator('#cutover-recovery-receipt')).toHaveValue("00000000-0000-0000-0000-000000000001");
+  }
+  expect(traffic).toEqual(Array.from({length:5},()=>["recovery_preview","recovery_authorize"]).flat());
+});

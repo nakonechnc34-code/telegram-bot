@@ -34,6 +34,14 @@ ALERT_CLAIMS="wokker_vendor_reviews.order_observation_alert_claim"
 GAP="WOKKER_VENDOR_CURRENT_GAP_RECOVERY"
 
 
+class ReadRejected(obs.Reject):
+    """Fixed owner-only pre-INSERT decision rejection; no receipt in this attempt."""
+    def __init__(self,reason):
+        if reason not in obs.v.RECOVERY_READ_REASONS:raise ValueError
+        self.reason=reason
+        super().__init__(reason)
+
+
 def enabled():
     return os.getenv(READ)=="1"
 
@@ -188,12 +196,14 @@ def preview_read(key,uid,snapshot,initial,stamp):
 
 def authorize_read(key,uid,snapshot,initial,expected,stamp):
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        state,rows,counts,digest=_decision(cur,key,uid,snapshot,initial,stamp)
-        review._digest(expected,digest)
+        try:state,rows,counts,digest=_decision(cur,key,uid,snapshot,initial,stamp)
+        except obs.Reject:raise ReadRejected("recovery_decision_not_ready") from None
+        try:review._digest(expected,digest)
+        except obs.Reject:raise ReadRejected("recovery_decision_changed") from None
         cfg,b,mapping,names,allowed,p,feed,plan,routes,origin=state
         tomorrow=datetime.combine(feed["display_day"]+timedelta(days=1),datetime.min.time(),health.MOSCOW).astimezone(timezone.utc)
         until=min(stamp+timedelta(minutes=30),initial[3],tomorrow-timedelta(seconds=1))
-        if until<=stamp+timedelta(minutes=2):raise obs.Reject
+        if until<=stamp+timedelta(minutes=2):raise ReadRejected("recovery_window_too_short")
         manifest={"version":recovery.VERSION,"receipt":str(uuid4()),"epoch":initial[1],
                   "not_before":stamp.isoformat(),"until":until.isoformat(),
                   "feed_observed_at":feed["observed_at"].astimezone(timezone.utc).isoformat(),"pins":list(cfg[:3]),"route_sha256":routes,
@@ -360,12 +370,21 @@ def deliver(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,claimed,stamp)
 
 async def remote(key,uid,operation,ident=None,expected=None,clock=review._now):
     send=operation in ("send","continue")
-    if operation=="authorize" and mailbox.enabled() and os.getenv(SEND)=="1":raise obs.Reject
-    initial=context(clock(),send)
-    ctx=periodic.client_context(periodic.PREFIX)
-    raw=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",wire.GET_PATH)
-    if raw==wire.EMPTY_BODY:raise obs.Reject
-    snapshot=wire.parse(raw,initial[0].pins)
+    read_authorize=operation=="authorize"
+    if read_authorize and mailbox.enabled() and os.getenv(SEND)=="1":
+        raise ReadRejected("recovery_authorization_unconfigured")
+    try:initial=context(clock(),send)
+    except obs.Reject:
+        if read_authorize:raise ReadRejected("recovery_authorization_unconfigured") from None
+        raise
+    try:
+        ctx=periodic.client_context(periodic.PREFIX)
+        raw=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",wire.GET_PATH)
+        if raw==wire.EMPTY_BODY:raise obs.Reject
+        snapshot=wire.parse(raw,initial[0].pins)
+    except (obs.Reject,wire.PullError,ValueError,OSError,auto.Blocked):
+        if read_authorize:raise ReadRejected("recovery_source_not_ready") from None
+        raise
     if operation=="preview":return await asyncio.to_thread(preview_read,key,uid,snapshot,initial,clock())
     if operation=="authorize":
         result=await asyncio.to_thread(authorize_read,key,uid,snapshot,initial,expected,clock())
@@ -427,4 +446,9 @@ def action(key,uid,operation,ident=None,expected=None):
     if operation in ("check","send","continue") and (type(ident) is not str or str(UUID(ident))!=ident):raise ValueError
     if operation in ("authorize","send","continue") and (type(expected) is not str or not wire.HASH.fullmatch(expected)):raise ValueError
     try:return asyncio.run(remote(key,uid,operation,ident,expected,review._now))
+    except ReadRejected as exc:
+        if operation=="authorize":
+            obs.v.verify_identity(key,uid)
+            raise obs.v.RecoveryReadConflict(exc.reason) from None
+        raise obs.v.Conflict from None
     except (obs.Reject,wire.PullError,ValueError,OSError,auto.Blocked):raise obs.v.Conflict from None

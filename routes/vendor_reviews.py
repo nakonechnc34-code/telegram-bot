@@ -408,6 +408,11 @@ def action(key, uid, op, body):
     # locks. The review module independently verifies the session before TLS
     # and under the existing locks; this branch is strictly opt-in.
     if type(body) is dict:
+        if op=="territories":
+            from utils.vendor_observation_territories import action as territory_action
+            from utils.vendor_observation_transport import Reject
+            try:return territory_action(key,uid,body)
+            except Reject:raise Conflict from None
         if op=="read" and body=={"rollover_preview":True} and body["rollover_preview"] is True:
             from utils.vendor_reverse_snapshot_review import action as review_action
             return {"rollover_preview":review_action(key,uid,"preview")}
@@ -457,6 +462,9 @@ def action(key, uid, op, body):
             if body!={}: raise ValueError
             return state(cur,uid)
         if op=="save":
+            from utils.vendor_observation_territories import binding as second_binding
+            second=second_binding(cur)
+            if second and second["activated_at"] is not None:raise Conflict
             if type(body) is not dict or set(body)!={"revision","topic_link","interval_minutes",*CATEGORY_FIELDS}:
                 raise ValueError
             previous=body["revision"]
@@ -660,7 +668,7 @@ def unique_pairs(items):
     return result
 
 
-@routes.post(PREFIX+"/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm}")
+@routes.post(PREFIX+"/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm|territories}")
 async def handle(request):
     if not owner(): return reply({"error":"unavailable"},404)
     if not is_portal_same_origin(request): return reply({"error":"forbidden"},403)

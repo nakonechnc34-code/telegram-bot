@@ -18,6 +18,7 @@ from utils import vendor_reverse_tls_probe as tls
 from utils.yandex_ui_poll import vendor_all_order_window
 from utils.yandex_collector_contract import stable_hash
 from utils.vendor_observation_outbox import clean_comment
+from utils import vendor_observation_territories as territories
 
 PREFIX=worker.PREFIX
 MAX_WITNESSES=1000
@@ -50,6 +51,7 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
     compare the original digest. Never retry a durable attempted record.
     """
     obs.check_feed(feed,uid,cfg,snapshot["scope"])
+    plan=territories.routing(cur,b,allowed)
     rows=snapshot["order_observations"]
     if any(x[2] is None for x in rows.values()):raise obs.Reject
     at=snapshot["observed_at"];day=snapshot["window"][1]
@@ -85,7 +87,7 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
     if exact and visible!=rows:raise obs.Reject
     fresh=set(rows)-saved.keys()
     current_new=sum(rows[i][1]==day for i in fresh)
-    current_eligible=sum(rows[i][1]==day and rows[i][0] in allowed and obs.v.eligible(b,rows[i][2]) for i in fresh)
+    current_eligible=sum(rows[i][1]==day and territories.choose(plan,b,allowed,rows[i][0],rows[i][2],at) is not None for i in fresh)
     pending=[x for x in saved.values() if x["state"]=="pending"]
     if len(pending)!=counts.get("pending",0):raise obs.Reject
     uncertain=counts.get("attempted",0)+counts.get("unconfirmed",0)
@@ -95,7 +97,7 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
     expired=[x for x in pending if x["first_seen"]<now-timedelta(hours=24)]
     disposable=[x for x in expired if x["first_seen"]<=feed["observed_at"]
                 and x["display_day"].isoformat()==old and x["receipt"] is None
-                and x["visible"] and x["restaurant_key"] in allowed
+                and x["visible"] and territories.pinned(cur,plan,b,allowed,x) is not None
                 and obs.v.valid_order_number(x["order_number"])]
     # Classes are exclusive. No old pending order is inferred from dates,
     # counts or a changed rating; the saved order must exactly match UI proof.
@@ -109,7 +111,7 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
         elif (_witness(row)!=rows[i] or row["order_number"]!=orders[i]
               or not obs.v.valid_order_number(row["order_number"])):label="pending_changed"
         elif not now-timedelta(hours=24)<=row["first_seen"]<=feed["observed_at"]:label="pending_expired"
-        elif row["restaurant_key"] not in allowed or not obs.v.eligible(b,row["rating"]):label="pending_outside_scope"
+        elif territories.pinned(cur,plan,b,allowed,row) is None:label="pending_outside_scope"
         elif (_current_enabled() and (exact or current_step) and row["display_day"].isoformat()==day
               and row["visible"]):
             label="pending_current_recoverable"
@@ -161,12 +163,18 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
               "selected":selected["observation_hash"] if selected else None,
               "aggregate":out,"recovery_allowed":_recovery_enabled(),
               "disposition_allowed":_disposition_enabled(),"current_allowed":_current_enabled()}
+    if plan is not None:
+        evidence["territorial_routes"]=territories.evidence(plan)
+        evidence["selected_route"]=territories.destination(territories.pinned(cur,plan,b,allowed,selected)) if selected else None
     raw=json.dumps(evidence,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
     out["decision_digest"]=hmac.new(cfg[4],b"vendor-rollover-v1\x00"+raw,hashlib.sha256).hexdigest()
     # Only the current owner, after live scope/identity checks, sees a single
     # exact pending candidate; no historical orders or other territories.
     if out["recover_ready"] or out["current_send_ready"]:
         out["candidate"]=_candidate(selected)
+        if plan is not None:
+            chosen=territories.pinned(cur,plan,b,allowed,selected)
+            out["candidate_destination"]={"name":chosen["name"],"chat_id":chosen["binding"]["chat_id"],"topic_id":chosen["binding"]["topic_id"]}
     return out,selected
 
 
@@ -282,7 +290,10 @@ def recover_one(header,key,uid,snapshot,expected,authorize,now=None,comment_proo
         # The installed sender's exact claim/delivery code; no fabricated
         # comment, no separate queue or destination.
         if _attested_comment(comment_proof,expected,selected)!=comment:raise obs.Reject
-        return obs.deliver_claimed(cur,b,names,row,comment)
+        plan=territories.routing(cur,b,allowed)
+        selected_route=territories.pinned(cur,plan,b,allowed,row)
+        if selected_route is None:raise obs.Reject
+        return obs.deliver_claimed(cur,selected_route["binding"],names,row,comment)
 
 
 def dispose_expired(header,key,uid,snapshot,expected,authorize,now=None):

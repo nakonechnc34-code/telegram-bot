@@ -157,7 +157,7 @@ def valid_health(raw,stamp):
         elif any(h[k] is not None for k in ("visible_count","snapshot_sha256","comment_states")):
             raise Stop("heartbeat_invalid")
         comments=h["comment_states"]
-        if comments is not None and (type(comments) is not dict or set(comments)!={"visible","absent"}
+        if comments is not None and (type(comments) is not dict or set(comments) not in ([{"visible","absent"},{"visible","absent","unverified"}] if os.getenv("WOKKER_VENDOR_PERIODIC_PARTIAL_PROOF")=="1" else [{"visible","absent"}])
                 or any(type(x) is not int or not 0<=x<200 for x in comments.values())
                 or sum(comments.values())>h["visible_count"]):
             raise Stop("heartbeat_invalid")

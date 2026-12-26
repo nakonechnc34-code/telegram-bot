@@ -107,9 +107,11 @@ def current_receipt(cur,uid,cfg,feed):
 
 def clear(cur,uid):
     from utils import vendor_cutover_quarantine as quarantine
-    excluded=quarantine.hashes(cur,obs.config(),uid)
+    cfg=obs.config();excluded=quarantine.hashes(cur,cfg,uid)
+    from utils import vendor_deferred_comment as deferred
+    waiting=deferred.hashes(cur,cfg,uid)
     legacy=obs._legacy_counts(cur,uid)
-    cur.execute("SELECT count(*) FILTER(WHERE state='pending') AS pending,count(*) FILTER(WHERE state IN('attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[]))) AS uncertain FROM wokker_vendor_reviews.order_observation_seen",(excluded,))
+    cur.execute("SELECT count(*) FILTER(WHERE state='pending' AND NOT(observation_hash=ANY(%s::text[]))) AS pending,count(*) FILTER(WHERE state IN('attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[]))) AS uncertain FROM wokker_vendor_reviews.order_observation_seen",(waiting,excluded))
     counts=cur.fetchone()
     if legacy["uncertain"] or counts["uncertain"]:raise Blocked("delivery_uncertain")
     if legacy["pending"] or counts["pending"]:raise Blocked("comment_attestation_pending")
@@ -117,7 +119,7 @@ def clear(cur,uid):
 
 def decision(cur,cfg,uid,b,mapping,allowed,feed,snapshot,stamp):
     p=vendor_all_order_window(mapping,snapshot.observation,stamp,cfg[4])
-    result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,snapshot.observation,stamp,reviewed_quarantine=True)
+    result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,snapshot.observation,stamp,reviewed_quarantine=True,reviewed_deferred=True)
     return result
 
 
@@ -171,7 +173,7 @@ def prepare(initial,snapshot,kind,expected,stamp):
         names={x["key"]:x["name"] for x in cur.fetchall()}
         routes=route_digest(cur,cfg,b,names,allowed)
         expected_route=routes
-        result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,raw,now,reviewed_quarantine=True)
+        result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,raw,now,reviewed_quarantine=True,reviewed_deferred=True)
         review._digest(expected,result["decision_digest"])
         if mode(result)!=kind:raise Blocked("source_snapshot_not_ready")
         # A concurrent/previous receipt for the same timestamp must be exact.
@@ -190,7 +192,7 @@ def prepare(initial,snapshot,kind,expected,stamp):
                     (snapshot.digest,uid,*cfg[:3],p["window"][1],p["observed_at"],routes,kind,result["new_to_send"] if kind=="current" else 0,now))
         return True
     ingest=obs.ingest_reviewed_current if kind=="current" else obs.ingest_reviewed_rollover
-    result=ingest(header(),snapshot.observation,snapshot.pins,authorize_snapshot,authorize,stamp,reviewed_quarantine=True)
+    result=ingest(header(),snapshot.observation,snapshot.pins,authorize_snapshot,authorize,stamp,reviewed_quarantine=True,reviewed_deferred=True)
     if result!={"state":"accepted"}:raise Blocked("intake_unconfirmed")
 
 
@@ -336,11 +338,18 @@ def owner_status(key,uid):
         if quarantine.enabled():
             result["quarantined"]=len(quarantine.hashes(cur,cfg,uid))
         unresolved=result["uncertain"]-result.get("quarantined",0)
+        from utils import vendor_deferred_comment as deferred
+        if deferred.enabled():
+            waiting=deferred.hashes(cur,cfg,uid)
+            result["deferred"]=len(waiting)
+            cur.execute("SELECT count(*) AS n FROM wokker_vendor_reviews.order_observation_seen WHERE observation_hash=ANY(%s::text[]) AND display_day<%s",(waiting,health.now().astimezone(obs.v.MOSCOW).date()))
+            result["deferred_expired"]=cur.fetchone()["n"]
+        active_pending=result["pending"]-result.get("deferred",0)
         cur.execute("SELECT max(observed_at) AS prepared,max(acknowledged_at) AS ack FROM "+TABLE+" WHERE owner_id=%s AND generation=%s AND binding_revision=%s AND mapping_revision=%s",(owner,*cfg[:3]))
         last=cur.fetchone()
         result["last_prepared"]=last["prepared"].isoformat() if last["prepared"] else None
         result["last_acknowledged"]=last["ack"].isoformat() if last["ack"] else None
-        result["state"]="delivery_uncertain" if unresolved else "comment_attestation_pending" if result["pending"] else "waiting_for_fresh_snapshot"
-        if not result["pending"] and not unresolved and feed["display_day"]!=health.now().astimezone(obs.v.MOSCOW).date():result["state"]="rollover_check_required"
+        result["state"]="delivery_uncertain" if unresolved else "comment_attestation_pending" if active_pending else "comment_deferred" if result.get("deferred",0) else "waiting_for_fresh_snapshot"
+        if not active_pending and not unresolved and feed["display_day"]!=health.now().astimezone(obs.v.MOSCOW).date():result["state"]="rollover_check_required"
         obs.v.actor(cur,key,uid)
         return result

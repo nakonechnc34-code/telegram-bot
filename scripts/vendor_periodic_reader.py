@@ -57,8 +57,11 @@ class CommentUnverified(stage.Stop):
     """Only an already uniquely identified, still visible current card's text is ambiguous."""
 
 
-def rendered_comment(page,mapping,observation,row,clock=stage.now):
+def rendered_comment(page,mapping,observation,row,clock=None):
     """Exact rendered current-day card, never downgrade origin/card/coverage failures."""
+    # Real Chrome supplies its live clock; the direct isolated helper uses
+    # the explicit observation clock for the same captured UI fixture.
+    clock=clock or (lambda:stage.timestamp(observation["observed_at"]))
     order="Заказ № "+row["visible_order_number"]
     expected=[{"order":order,"address":mapping[row["restaurant_key"]],"day":"Сегодня","rating":row["rating"]}]
     def exact():
@@ -78,7 +81,7 @@ def rendered_comment(page,mapping,observation,row,clock=stage.now):
     return text
 
 
-def comment_state(page,mapping,observation,row,clock=stage.now):
+def comment_state(page,mapping,observation,row,clock=None):
     return "absent" if rendered_comment(page,mapping,observation,row,clock) is None else "visible"
 
 

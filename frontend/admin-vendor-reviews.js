@@ -30,7 +30,7 @@
   }
   if(!page)return;
   const $=id=>document.getElementById(id);
-  let current=null,busy=false,rollover=null,second=null,cutover=null,recoveryRead=null,recoverySend=null,quarantineDecision=null,refreshSecond=()=>{};
+  let current=null,busy=false,rollover=null,second=null,cutover=null,recoveryRead=null,recoverySend=null,quarantineDecision=null,disposeDecision=null,refreshSecond=()=>{};
   const readinessButton=$("observation-readiness"),readinessResult=$("observation-readiness-result");
   function paint(value,fill=true) {
     current=value;
@@ -38,6 +38,7 @@
     if($("periodic-health"))$("periodic-health").hidden=value.periodic_health_available!==true;
     if($("cutover-recovery"))$("cutover-recovery").hidden=value.cutover_recovery_available!==true;
     if($("cutover-quarantine"))$("cutover-quarantine").hidden=value.cutover_quarantine_available!==true;
+    if($("cutover-dispose"))$("cutover-dispose").hidden=value.cutover_dispose_available!==true;
     if($("second-territory")){
       if(value.territories_v2_available===true)refreshSecond();
       else{$("second-territory").hidden=true;second=null;}
@@ -95,6 +96,10 @@
       $("rollover-commit").disabled=busy||!confirm.checked||rollover?.rollover_ready!==true;
     }
     $("aggregate-ingest").disabled=busy||current?.aggregate_available!==true;
+    if($("cutover-dispose")&&!$("cutover-dispose").hidden){
+      $("dispose-preview").disabled=busy||!$("dispose-receipt").value.trim();
+      $("dispose-commit").disabled=busy||!disposeDecision||!$("dispose-confirm").checked;
+    }
     if($("cutover-quarantine")&&!$("cutover-quarantine").hidden){
       $("quarantine-preview").disabled=busy;
       $("quarantine-commit").disabled=busy||!quarantineDecision||!$("quarantine-confirm").checked;
@@ -128,6 +133,15 @@
     try {paint(await post(name,data),fill);if(name==="snapshot")$("snapshot").value=""}
     catch(e){$("status").textContent="Операция недоступна или не подтверждена ("+e.message+"). Не повторяйте отправку вслепую. Обновите статус."}
     finally{busy=false;buttons()}
+  }
+  if($("cutover-dispose")){
+    const notice=$("dispose-status");
+    const reset=()=>{disposeDecision=null;$("dispose-confirm").checked=false;};
+    const load=async(op,body,done)=>{if(busy)return;busy=true;buttons();notice.textContent="Проверяем…";try{done(await post("territories",{operation:op,...body}));}catch{notice.textContent="Закрытие не подтверждено. Проверьте статус; не повторяйте действие вслепую.";}finally{busy=false;buttons();}};
+    $("dispose-receipt").oninput=()=>{reset();buttons();};
+    $("dispose-preview").onclick=()=>{reset();const receipt=$("dispose-receipt").value.trim();load("recovery_dispose_preview",{receipt},r=>{if(r.ready!==true)throw Error();disposeDecision={...r,receipt};notice.textContent="Дата "+r.day+". Ожидающие: "+r.pending+" · первая территория: "+r.primary+" · вторая: "+r.secondary+". Ни одной попытки. История сохраняется.";});};
+    $("dispose-commit").onclick=()=>{if(!disposeDecision||!$("dispose-confirm").checked)return;const {receipt,decision_digest}=disposeDecision;reset();load("recovery_dispose_commit",{receipt,decision_digest,confirm:true},r=>{if(r.state!=="closed_without_send")throw Error();notice.textContent="Закрыто без отправки: "+r.closed+". История сохранена.";});};
+    $("dispose-confirm").onchange=buttons;
   }
   if($("cutover-quarantine")){
     const notice=$("quarantine-status");

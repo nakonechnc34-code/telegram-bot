@@ -345,3 +345,36 @@ test('owner proof check distinguishes transport and exact DB proof conflicts wit
   }
   expect(traffic).toEqual(Array(6).fill("recovery_check"));
 });
+
+
+test('owner explicitly closes the exact prior batch without any send',async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  const traffic=[],receipt="00000000-0000-0000-0000-000000000001";
+  let gate=false;
+  await page.route('**/vendor-dispose.html',route=>route.fulfill({
+    contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
+  }));
+  await page.route('**/api/admin/vendor-reviews/read',route=>route.fulfill({json:{
+    binding:null,points:[],cards:[],source_ids_verified:{},cutover_dispose_available:gate
+  }}));
+  await page.route('**/api/admin/vendor-reviews/territories',route=>{
+    const d=route.request().postDataJSON();traffic.push(d);
+    if(d.operation==="recovery_dispose_preview")return route.fulfill({json:{ready:true,pending:14,primary:4,secondary:10,day:"2026-12-26",decision_digest:"d".repeat(64)}});
+    if(d.operation==="recovery_dispose_commit")return route.fulfill({json:{state:"closed_without_send",closed:14}});
+    throw Error("unexpected");
+  });
+  await page.goto('/vendor-dispose.html');
+  await expect(page.locator('#cutover-dispose')).toBeHidden();
+  gate=true;await page.reload();
+  await expect(page.locator('#cutover-dispose')).toBeVisible();
+  expect(traffic).toHaveLength(0);
+  await page.locator('#dispose-receipt').fill(receipt);
+  await page.locator('#dispose-preview').click();
+  await expect(page.locator('#dispose-status')).toContainText('Ожидающие: 14');
+  await expect(page.locator('#dispose-commit')).toBeDisabled();
+  await page.locator('#dispose-confirm').check();
+  await page.locator('#dispose-commit').click();
+  await expect(page.locator('#dispose-status')).toContainText('Закрыто без отправки: 14');
+  expect(traffic).toEqual([{operation:"recovery_dispose_preview",receipt},{operation:"recovery_dispose_commit",receipt,decision_digest:"d".repeat(64),confirm:true}]);
+  await expect(page.locator('#dispose-commit')).toBeDisabled();
+});

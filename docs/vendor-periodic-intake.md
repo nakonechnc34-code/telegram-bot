@@ -368,3 +368,22 @@ Owner read authorization diagnostics: a fixed `409` reason and `receipt_created_
 Exact receipt scheduling: the already authorized signed receipt's exact targets are re-read immediately after full visible-list validation and comparison, before the ordinary partial witness scan consumes its bounded budget. Only a complete validated same-capture result can be reused for identical ordinary candidates; ordinary first-seen and change checks, full final coverage, current grant/receipt verification and existing time caps remain. The fixed, text-free reader journal `VENDOR_PERIODIC_RECOVERY: <reason> targets=<n> verified=<n>` distinguishes `verified`, `no_active_receipt`, `before_authorization`, `receipt_changed`, `target_changed`, `comment_unverified`, and `scan_budget`. No protected proof is published for incomplete results, and ordinary snapshot/transport/Telegram gates are unchanged. The ordinary partial scan may retain its existing explicit `scan_budget` statuses when unrelated cards exceed the cycle budget.
 
 The owner-only read-only `recovery_check` returns fixed `409` reason enums with `check_completed:false` for context, snapshot GET, protected proof GET, immutable receipt, reconstructed proof, exact pending list or already-started/empty check. It never includes raw order IDs or guest text, never retries, never sends and does not change guards. Generic transport/database failures remain inconclusive and cannot authorize a send.
+
+
+### Explicit abandoned prior-day recovery batch (OFF)
+
+`WOKKER_VENDOR_CUTOVER_DISPOSE=1` is separate from all collection and send
+permissions. With all senders and automatic preparation OFF, use the owner
+panel's **Закрыть прежние ожидающие без отправки** with the exact expired
+receipt UUID, only after Moscow day rollover. Preview verifies the complete
+pending set against the immutable receipt SHA, current owner/pins/routes,
+no claim/attempt, no unresolved unapproved uncertainty, and no active recovery
+receipt. Confirm the exact counts/digest once. Only those pending observations
+become terminal suppressed, with existing witness/history and route/receipt
+records retained; raw pending order numbers are cleared as in existing
+disposition. No source/Telegram network call, no ACK, no feed advance.
+Refresh read-only status after any uncertain result, never repeat blindly.
+Disable this flag after use; it never enables a sender. A fresh complete
+snapshot with zero unseen current candidates can use ordinary rollover. If any
+new-day potentially eligible observations already exist, do NOT silently
+accept a baseline: owner review is required before advancing.

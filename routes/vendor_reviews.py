@@ -352,7 +352,8 @@ def state(cur, uid):
         "auto_intake_available":os.getenv("WOKKER_VENDOR_PERIODIC_AUTO_PREPARE")=="1",
         "cutover_recovery_available":os.getenv("WOKKER_VENDOR_CUTOVER_RECOVERY_READ")=="1",
         "cutover_recovery_send_allowed":os.getenv("WOKKER_VENDOR_CUTOVER_RECOVERY_SEND")=="1",
-         "cutover_quarantine_available":os.getenv("WOKKER_VENDOR_CUTOVER_QUARANTINE")=="1"}
+         "cutover_quarantine_available":os.getenv("WOKKER_VENDOR_CUTOVER_QUARANTINE")=="1",
+          "cutover_dispose_available":os.getenv("WOKKER_VENDOR_CUTOVER_DISPOSE")=="1"}
 
 
 def source_lock(cur,source,revision):
@@ -439,6 +440,12 @@ def action(key, uid, op, body):
     # locks. The review module independently verifies the session before TLS
     # and under the existing locks; this branch is strictly opt-in.
     if type(body) is dict:
+        if op=="territories" and body.get("operation") in ("recovery_dispose_preview","recovery_dispose_commit"):
+            from utils.vendor_cutover_disposition import action as dispose
+            operation=body["operation"]
+            fields={"operation","receipt"} if operation=="recovery_dispose_preview" else {"operation","receipt","decision_digest","confirm"}
+            if set(body)!=fields or ("confirm" in fields and body["confirm"] is not True):raise ValueError
+            return dispose(key,uid,operation.removeprefix("recovery_"),body["receipt"],body.get("decision_digest"))
         if op=="territories" and body.get("operation") in ("recovery_preview","recovery_authorize","recovery_check","recovery_send","recovery_continue","recovery_quarantine_preview","recovery_quarantine_commit"):
             from utils.vendor_cutover_recovery import action as recovery_action
             operation=body["operation"]

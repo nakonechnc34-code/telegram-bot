@@ -144,7 +144,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-@pytest.mark.parametrize("quarantine_case",[True,False])
+@pytest.mark.parametrize("quarantine_case",["dispose",True,False])
 def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
@@ -935,6 +935,46 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         assert authorized_read["manifest_json"].encode("ascii")==wire.encode(manifest)
                         assert sender.call_count==before_calls+3 and slot.acknowledged()==prior_receipt
                         with pytest.raises(v.RecoveryReadConflict,match="recovery_decision_not_ready"):v.action(session,own,"territories",read_op)
+                        if quarantine_case=="dispose":
+                            from utils import vendor_cutover_disposition as disposition
+                            preview_op={"operation":"recovery_dispose_preview","receipt":rec_id}
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",preview_op)
+                            cut.setenv(disposition.FLAG,"1")
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",preview_op)
+                            clock_ref[0]=datetime.combine(quiet_day+timedelta(days=1),datetime.min.time(),v.MOSCOW).astimezone(timezone.utc)+timedelta(seconds=1)
+                            cut.setenv(drain.SEND,"1")
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",preview_op)
+                            cut.setenv(drain.SEND,"0")
+                            with pytest.raises(PermissionError):v.action("other_session",own,"territories",preview_op)
+                            before=history()
+                            calls=sender.call_count
+                            with cut.context() as no_network:
+                                no_network.setattr(worker,"_exchange",Mock(side_effect=AssertionError("no source network")))
+                                preview=v.action(session,own,"territories",preview_op)
+                                assert preview["pending"]==2 and preview["primary"]==preview["secondary"]==1
+                                commit={"operation":"recovery_dispose_commit","receipt":rec_id,"decision_digest":preview["decision_digest"],"confirm":True}
+                                with pytest.raises(ValueError):v.action(session,own,"territories",dict(commit,confirm=False))
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(commit,decision_digest="0"*64))
+                                assert history()==before
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("UPDATE "+disposition.SEEN+" SET visible=false WHERE state='pending'")
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",commit)
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("UPDATE "+disposition.SEEN+" SET visible=true WHERE state='pending'")
+                                assert v.action(session,own,"territories",commit)=={"state":"closed_without_send","closed":2}
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",commit)
+                                worker._exchange.assert_not_called()
+                            after=history()
+                            assert after.keys()==before.keys()
+                            for ident,old in before.items():
+                                assert after[ident]==(old[:4]+("suppressed",old[5],None) if old[4]=="pending" else old)
+                            assert sender.call_count==calls
+                            with conn,conn.cursor() as cur:
+                                cur.execute("SELECT send_started_at,manifest_sha256 FROM "+disposition.RECEIPTS+" WHERE receipt_id=%s",(rec_id,))
+                                assert cur.fetchone()==(None,authorized_read["manifest_sha256"])
+                                cur.execute("SELECT count(*) FROM "+disposition.CLAIMS)
+                                assert cur.fetchone()[0]==0
+                            return
                         # Authorized source fixture re-reads both exact current
                         # rendered order cards on a fresh full snapshot.
                         reread_stamp=cut_stamp+timedelta(seconds=10);clock_ref[0]=reread_stamp

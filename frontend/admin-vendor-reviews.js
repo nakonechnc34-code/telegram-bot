@@ -30,6 +30,7 @@
   const readinessButton=$("observation-readiness"),readinessResult=$("observation-readiness-result");
   function paint(value,fill=true) {
     current=value;
+    if($("auto-intake"))$("auto-intake").hidden=value.auto_intake_available!==true;
     if($("periodic-health"))$("periodic-health").hidden=value.periodic_health_available!==true;
     if($("second-territory")){
       if(value.territories_v2_available===true)refreshSecond();
@@ -105,6 +106,16 @@
     catch(e){$("status").textContent="Операция недоступна или не подтверждена ("+e.message+"). Не повторяйте отправку вслепую. Обновите статус."}
     finally{busy=false;buttons()}
   }
+  if($("auto-intake-refresh"))$("auto-intake-refresh").onclick=async()=>{
+    const result=$("auto-intake-result");result.textContent="Проверяем…";
+    try{
+      const a=(await post("read",{auto_intake_status:true})).auto_intake_status;
+      if(!a||typeof a.enabled!=="boolean")throw Error("unexpected");
+      const labels={off:"Приём выключен",waiting_for_fresh_snapshot:"Ожидаем свежий снимок",comment_attestation_pending:"Нужно подтвердить комментарий",delivery_uncertain:"Есть неподтверждённая попытка",rollover_check_required:"Требуется проверка смены даты",context_not_ready:"Контекст не подтверждён",review_identity_and_comment_contract_unverified:"Идентичность отзыва и комментарий не подтверждены",source_permission_required:"Нет разрешения источника",periodic_transport_not_ready:"Защищённый канал не готов",owner_binding_not_ready:"Привязка не подтверждена",review_mode_not_ready:"Контролируемый режим не готов",territory_coverage_incomplete:"Территории не покрывают точный реестр",auto_receipt_schema_missing:"Таблица подтверждений не установлена",initial_silent_baseline_required:"Требуется исходная тихая база",configuration_changed:"Настройки изменились",prepared_waiting_comment:"Наблюдения подготовлены, ожидают комментария",observation_changed:"Наблюдаемые данные изменились",rollover_requires_owner_review:"Смена даты требует проверки",source_not_healthy:"Источник не подтверждён",source_checking:"Источник проверяется",worker_status_stale:"Нет свежего сигнала обработчика",snapshot_acknowledged:"Снимок подтверждён",ack_unconfirmed:"Подтверждение передачи не получено",exact_receipt_mismatch:"Точный снимок не совпадает",manual_snapshot_wait:"Ожидается новый автоматический снимок",empty:"Нет нового снимка",unavailable_or_unconfirmed:"Канал не подтверждён"};
+      const date=x=>x?new Date(x).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК":"нет";
+      result.textContent=(labels[a.state]||"Требуется проверка")+". Ожидающие: "+(a.pending??"—")+", неопределённые: "+(a.uncertain??"—")+". Последняя проверка: "+date(a.last_attempt)+(a.last_result?" · "+(labels[a.last_result]||"Требуется проверка"):"")+". Последняя подготовка: "+date(a.last_prepared)+". Подтверждённая передача: "+date(a.last_acknowledged)+". Автоматическая отправка отзывов выключена.";
+    }catch{result.textContent="Приём не подтверждён. Данные не изменялись."}
+  };
   if($("periodic-health-refresh"))$("periodic-health-refresh").onclick=async()=>{
     const result=$("periodic-health-result");result.textContent="Проверяем…";
     try{

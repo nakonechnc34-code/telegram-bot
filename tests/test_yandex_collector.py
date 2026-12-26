@@ -631,6 +631,10 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 cur.execute(ddl[ddl.index("CREATE TABLE wokker_vendor_reviews.order_observation_second_binding"):ddl.index("ALTER TABLE wokker_vendor_reviews.order_observation_second_binding")])
                 cur.execute("SELECT revision,chat_id,topic_id FROM wokker_vendor_reviews.binding")
                 old_binding=cur.fetchone()
+                # Both test territories now partition the complete active registry.
+                cur.execute("UPDATE public.restaurants SET territory_manager_id=11 WHERE key NOT IN ('point0','point1','point2')")
+                ddl=(ROOT/"docs/sql/wokker-vendor-periodic-intake.sql").read_text()
+                cur.execute(ddl[ddl.index("CREATE TABLE wokker_vendor_reviews.order_observation_auto_receipt"):ddl.index("ALTER TABLE wokker_vendor_reviews.order_observation_auto_receipt")])
             prior=history()
             with m.context() as cut:
                 assert v.action(session,own,"territories",{"operation":"read"})=={"available":False}
@@ -673,7 +677,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 v2rows=rolled+[today_order(21,"point2",2),today_order(22,"point1",5)]
                 snap=pack_observation(VENDOR,v2rows,len(v2rows),v2stamp,d,new_day)
                 # Actual periodic listener over mTLS, existing #649 owner controls.
-                from utils import vendor_periodic_receiver as periodic
+                from utils import vendor_periodic_receiver as periodic,vendor_periodic_intake as auto
                 from scripts import vendor_periodic_listener as periodic_listener
                 from tests.test_vendor_periodic import directories as periodic_dirs,publish as periodic_publish,server as periodic_server
                 periodic_root=tmp_path/"v2-periodic";periodic_root.mkdir()
@@ -681,25 +685,50 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                     cut.setenv(periodic.PREFIX+name,(pki/file).read_text())
                 cut.setenv(periodic.PREFIX+"TOKEN",token)
                 cut.setenv(periodic.PREFIX+"TRANSPORT_ALLOWED","1")
-                cut.setattr(review,"_now",lambda:v2stamp)
+                clock_ref=[v2stamp]
+                cut.setattr(review,"_now",lambda:clock_ref[0])
                 wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",v2stamp+timedelta(minutes=5),pins,b"test")
                 cut.setattr(worker,"config",lambda *a,**kw:None)
                 cut.setattr(periodic,"config",lambda *a,**kw:wire_cfg)
-                cut.setattr(periodic.stage,"now",lambda:v2stamp)
+                cut.setattr(periodic.stage,"now",lambda:clock_ref[0])
                 with periodic_dirs(periodic_root) as (source_fd,receipt_fd):
                     raw=periodic_publish(source_fd,pins,snap,v2stamp)
                     slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),
-                            lambda stamp:(VENDOR,(pins,v2stamp+timedelta(hours=1),False,b"fixture")),lambda:v2stamp)
+                            lambda stamp:(VENDOR,(pins,v2stamp+timedelta(hours=1),False,b"fixture")),lambda:clock_ref[0])
                     with periodic_server(pki,slot) as server:
                         cut.setattr(worker,"PORT",server.server_port)
                         health=v.action(session,own,"read",{"periodic_health":True})["periodic_health"]
                         assert health["state"]=="healthy" and health["last_success"]==v2stamp.isoformat()
                         assert "snapshot_sha256" not in health
-                        response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
-                        assert response["new_to_send"]==2
-                        stage={"rollover_decision":response["decision_digest"],"confirm":"stage_current_without_send"}
-                        assert v.action(session,own,"snapshot",stage)=={"state":"current_snapshot_staged"}
-                        assert state_counts()["pending"]==2
+                        assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="disabled"
+                        cut.setenv(auto.PREFIX+"AUTO_PREPARE","1")
+                        with pytest.raises(auto.Blocked,match="source_permission_required"):
+                            asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                        cut.setenv(auto.PREFIX+"AUTO_PREPARE_SOURCE_ALLOWED","1")
+                        cut.setenv(auto.PREFIX+"AUTO_PREPARE_BINDING",bind)
+                        cut.setenv(auto.PREFIX+"AUTO_PREPARE_OWNER_ID",str(own))
+                        with cut.context() as unsafe:
+                            unsafe.setenv(auto.PREFIX+"AUTO_DISPATCH","1")
+                            with pytest.raises(auto.Blocked,match="identity_and_comment"):
+                                asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                        assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="prepared_waiting_comment"
+                        assert state_counts()["pending"]==2 and sender.call_count==before_calls+1 and slot.acknowledged() is None
+                        with pytest.raises(auto.Blocked,match="comment_attestation_pending"):
+                            asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                        status=v.action(session,own,"read",{"auto_intake_status":True})["auto_intake_status"]
+                        assert status["pending"]==2 and status["state"]=="comment_attestation_pending" and status["automatic_review_dispatch"] is False
+                        with pytest.raises(PermissionError):v.action("other_session",own,"read",{"auto_intake_status":True})
+                        with conn,conn.cursor() as cur:
+                            cur.execute("SELECT state,queued FROM wokker_vendor_reviews.order_observation_auto_receipt")
+                            assert cur.fetchall()==[("prepared",2)]
+                        # A newer staged snapshot doesn't overwrite the exact review lease.
+                        clock_ref[0]=v2stamp+timedelta(seconds=15)
+                        next_snap=pack_observation(VENDOR,v2rows,len(v2rows),clock_ref[0],d,new_day)
+                        next_raw=periodic_publish(source_fd,pins,next_snap,clock_ref[0])
+                        assert slot.get()==raw
+                        with pytest.raises(auto.Blocked,match="comment_attestation_pending"):
+                            asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                        assert state_counts()["pending"]==2 and slot.acknowledged() is None
                         with pytest.raises(v.Conflict):v.action(session,own,"territories",op2("disable"))
                         with conn,conn.cursor() as cur:
                             cur.execute("UPDATE public.restaurants SET territory_manager_id=11 WHERE key='point1'")
@@ -720,15 +749,68 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             with pytest.raises(v.Conflict):v.action(session,own,"dispatch",body)
                             response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
                         assert set(found)=={"point2","point1"} and response["pending_total"]==0
-                        assert v.action(session,own,"snapshot",{"rollover_decision":response["decision_digest"],"confirm":"transfer_silent_baseline"})=={"state":"baseline_acknowledged"}
-                        assert slot.acknowledged()==hashlib.sha256(raw).hexdigest() and sender.call_count==before_calls+3
+                        # Lose the first ACK response after the real peer commits it.
+                        original_exchange=worker._exchange
+                        async def lose_ack(*args,**kwargs):
+                            reply=await original_exchange(*args,**kwargs)
+                            if args[3:5]==("POST",wire.ACK_PATH):raise wire.PullError("fixture_lost_ack")
+                            return reply
+                        with cut.context() as lost:
+                            lost.setattr(worker,"_exchange",lose_ack)
+                            with pytest.raises(wire.PullError,match="fixture_lost_ack"):
+                                asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                        assert slot.acknowledged()==hashlib.sha256(raw).hexdigest()
+                        with conn,conn.cursor() as cur:
+                            cur.execute("SELECT state FROM wokker_vendor_reviews.order_observation_auto_receipt")
+                            assert cur.fetchone()[0]=="prepared"
+                        # Peer now serves a newer snapshot; recover the exact older ACK,
+                        # accept unchanged data silently, and ACK the new digest too.
+                        assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                        assert slot.acknowledged()==hashlib.sha256(next_raw).hexdigest()
+                        assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
+                        assert sender.call_count==before_calls+3
+                        with conn,conn.cursor() as cur:
+                            cur.execute("SELECT state,queued FROM wokker_vendor_reviews.order_observation_auto_receipt ORDER BY observed_at")
+                            assert cur.fetchall()==[("acknowledged",2),("acknowledged",0)]
+                        status=v.action(session,own,"read",{"auto_intake_status":True})["auto_intake_status"]
+                        assert status["pending"]==status["uncertain"]==0 and status["last_acknowledged"] is not None
+                        # A safe quiet rollover is automatically accepted only if no
+                        # unseen current-day eligible order appears.
+                        quiet_stamp=clock_ref[0]+timedelta(days=1)
+                        quiet_day=quiet_stamp.astimezone(v.MOSCOW).date()
+                        clock_ref[0]=quiet_stamp
+                        rollover_rows=[dict(x,day="Вчера") for x in v2rows if x["day"]=="Сегодня"]
+                        quiet=pack_observation(VENDOR,rollover_rows,len(rollover_rows),quiet_stamp,quiet_day-timedelta(days=1),quiet_day)
+                        quiet_raw=periodic_publish(source_fd,pins,quiet,quiet_stamp)
+                        # Synthetic config lease is explicitly renewed in the same scope.
+                        slot.config=lambda stamp:(VENDOR,(pins,quiet_stamp+timedelta(days=2),False,b"fixture"))
+                        assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                        assert slot.acknowledged()==hashlib.sha256(quiet_raw).hexdigest()
+                        assert sender.call_count==before_calls+3
+                        with conn,conn.cursor() as cur:
+                            cur.execute("SELECT kind,queued,state FROM wokker_vendor_reviews.order_observation_auto_receipt ORDER BY observed_at")
+                            assert cur.fetchall()==[("current",2,"acknowledged"),("current",0,"acknowledged"),("rollover",0,"acknowledged")]
+                        # If the next day contains an unseen eligible order, never
+                        # hide it in an automatic quiet base or claim to know its publication.
+                        ambig_stamp=quiet_stamp+timedelta(days=1);clock_ref[0]=ambig_stamp
+                        ambig_day=ambig_stamp.astimezone(v.MOSCOW).date()
+                        ambiguous=[{"order":f"Заказ № {ambig_day.strftime('%y%m%d')}-0000055","address":VENDOR["point2"],"day":"Сегодня","rating":5}]
+                        ambig=pack_observation(VENDOR,ambiguous,1,ambig_stamp,ambig_day-timedelta(days=1),ambig_day)
+                        periodic_publish(source_fd,pins,ambig,ambig_stamp)
+                        with pytest.raises(auto.Blocked,match="rollover_requires_owner_review"):
+                            asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                        assert slot.acknowledged()==hashlib.sha256(quiet_raw).hexdigest()
+                        with conn,conn.cursor() as cur:
+                            cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_auto_receipt")
+                            assert cur.fetchone()[0]==3
+                        clock_ref[0]=quiet_stamp
                 assert all(history()[i]==old for i,old in prior.items())
                 with conn,conn.cursor() as cur:
                     cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_route")
                     assert cur.fetchone()[0]==2
                 assert not v.action(session,own,"territories",op2("disable"))["binding"]["active"]
                 # Keep the existing next scenario's snapshot/time consistent.
-                rolled=v2rows
+                rolled=rollover_rows;roll_at=quiet_stamp;new_day=quiet_day;d=quiet_day-timedelta(days=1)
             # Durable private-topic health lifecycle, independent of review sends.
             from utils import vendor_periodic_receiver as periodic, yandex_db
             from utils import vendor_periodic_stage as stage_health
@@ -774,7 +856,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
             assert all(history()[i]==old for i,old in prior.items())
             # A second disposable calendar boundary proves an unconfirmed
             # provider attempt remains terminal; no old/new digest can retry it.
-            stamp=roll_at+timedelta(seconds=75)
+            stamp=roll_at+timedelta(seconds=90)
             later=rolled+[{"order":f"Заказ № {new_day.strftime('%y%m%d')}-0000012",
                            "address":VENDOR["point2"],"day":"Сегодня","rating":5}]
             new_obs=pack_observation(VENDOR,later,len(later),stamp,d,new_day)

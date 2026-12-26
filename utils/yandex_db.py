@@ -148,6 +148,8 @@ _ATTEST="""WITH runtime AS (
  ) AS periodic_health_tables(schema_name,table_name,can_read,can_insert,can_update,can_delete)
  WHERE to_regclass('wokker_vendor_reviews.order_observation_health_status') IS NOT NULL
     OR to_regclass('wokker_vendor_reviews.order_observation_health_incident') IS NOT NULL
+ UNION ALL SELECT 'wokker_vendor_reviews','order_observation_auto_receipt',true,true,false,false
+ WHERE to_regclass('wokker_vendor_reviews.order_observation_auto_receipt') IS NOT NULL
  UNION ALL SELECT 'wokker_yandex_ratings','correction',true,true,false,false
  WHERE to_regclass('wokker_yandex_ratings.correction') IS NOT NULL
 ), allowed_functions AS (
@@ -220,6 +222,11 @@ SELECT r.rolname AS role,current_database() AS database,
           AND a.attname IN ('state','receipt') AND has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE'))=2
       AND NOT EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
           AND a.attname NOT IN ('state','receipt') AND has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE'))
+      WHEN e.schema_name='wokker_vendor_reviews' AND e.table_name='order_observation_auto_receipt' THEN
+      (SELECT count(*) FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+          AND a.attname IN ('state','acknowledged_at') AND has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE'))=2
+      AND NOT EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+          AND a.attname NOT IN ('state','acknowledged_at') AND has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE'))
       WHEN e.schema_name='wokker_vendor_reviews' AND e.table_name='order_observation_health_incident' THEN
       (SELECT count(*) FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
           AND a.attname IN ('state','receipt','closed_at') AND has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE'))=3

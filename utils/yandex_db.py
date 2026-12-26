@@ -150,6 +150,8 @@ _ATTEST="""WITH runtime AS (
     OR to_regclass('wokker_vendor_reviews.order_observation_health_incident') IS NOT NULL
  UNION ALL SELECT 'wokker_vendor_reviews','order_observation_auto_receipt',true,true,false,false
  WHERE to_regclass('wokker_vendor_reviews.order_observation_auto_receipt') IS NOT NULL
+ UNION ALL SELECT 'wokker_vendor_reviews','order_observation_alert_claim',true,true,false,false
+ WHERE to_regclass('wokker_vendor_reviews.order_observation_alert_claim') IS NOT NULL
  UNION ALL SELECT 'wokker_yandex_ratings','correction',true,true,false,false
  WHERE to_regclass('wokker_yandex_ratings.correction') IS NOT NULL
 ), allowed_functions AS (

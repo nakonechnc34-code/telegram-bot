@@ -220,3 +220,7 @@ A one-shot synthetic check for an explicitly authorized outbound Amvera→VPS HT
 ### Vendor: optional per-order comment proof transfer (OFF)
 
 Separate root-managed permission for authorized visible guest comment transfer, strict current-day exact order witness, sanitized bounded proof and dedicated pinned mTLS lease. Existing source metadata-only and manual receiver unchanged OFF. No stable feedback ID or publication time claims; no automatic sending. See [source runbook](docs/vendor-periodic-staging.md).
+
+### Vendor: separate automatic order-observation alerts (OFF)
+
+Independent opt-in one-at-most-once notification attempt for an exact new order observation with verified per-order comment/absence and frozen territory. Durable proof digest/attempted claim, no raw DB guest text, no review ID/publication claim, no historic replay, no uncertain retry. Separate approved SQL and real source/Telegram validation required. [Runbook](docs/vendor-periodic-intake.md).

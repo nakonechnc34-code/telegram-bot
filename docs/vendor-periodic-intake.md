@@ -95,3 +95,46 @@ The current observation envelope does not carry this proof. No automatic
 review dispatch adapter or bypass is present. First actual new review
 should be verified in Vendor and received via the existing #649 path;
 never count synthetic fixtures as production success.
+
+
+## Explicit automatic order alerts (OFF, separate authorization)
+
+Not automatic review delivery: one at-most-once attempt per newly observed
+order/restaurant. No stable feedback identifiers, publication timestamp or
+multiple separate reviews per order are claimed. Scope is the two independently
+verified frozen territorial routes. Before any activation, approve actual
+source comment transfer and the recipients, complete the source proof rollout
+and [its separate grant](vendor-periodic-staging.md), verify a real authorized
+visible-text and explicit-absence case, and separately approve migration
+`docs/sql/wokker-vendor-order-alert-claims.sql` (code first OFF; no startup
+DDL). Only runtime SELECT/INSERT; immutable digest witness, no raw guest text,
+no API access, no delete/update.
+
+Keep `WOKKER_VENDOR_PERIODIC_AUTO_DISPATCH=0` and stable review proof flags OFF.
+Existing auto intake gates and routes remain. After previous pending/uncertain
+were resolved or explicitly closed under reviewed workflow, set
+`WOKKER_VENDOR_PERIODIC_AUTO_ORDER_ALERTS=1`,
+`WOKKER_VENDOR_PERIODIC_ORDER_ALERTS_SOURCE_ALLOWED=1`,
+`WOKKER_VENDOR_PERIODIC_ORDER_ALERT_EPOCH=<root proof grant UUID>`,
+`WOKKER_VENDOR_PERIODIC_ORDER_ALERT_NOT_BEFORE=<same grant start>`,
+`WOKKER_VENDOR_PERIODIC_ORDER_ALERT_UNTIL=<same or shorter expiry, <=24h and
+within validated transport window>`. Separately authorize actual sending, not
+just reading/queue/transport. No use of legacy SEND=1. Restart only after
+approval and inspect exact owner status. If the source stops, loses auth, proof
+changes/missing, scope/permission/route changes or receipt is not exact, stop
+sending and inspect; no implicit absent comment.
+
+The worker only claims pending observations belonging to its **own** fresh
+current auto receipt (not prior manually staged #654 or old history), validates
+complete per-order evidence and immutable route before any attempt, commits
+proof digest + attempted atomically, obtains fresh exact mTLS proof again, then
+revalidates owner, route, evidence and claim before the existing Telegram sender.
+Provider uncertainty or proof loss after durable claim remains terminal
+attempted/unconfirmed, no automatic retry. Only exact drained receipt is ACKed.
+If the five-minute lease is lost after a pending intake and a new snapshot no
+longer matches that receipt, fail closed for operator review. Redacted bounded
+guest text travels only over the authorized proof lease and into the configured
+notification; no text in database, logs, receipts, or status. Health alert
+remains independent opt-in. Actual production provider/Telegram validation is
+not established by the synthetic tests. Stop the new flags and source proof
+grant on permission expiry/revocation; retain immutable claim/history.

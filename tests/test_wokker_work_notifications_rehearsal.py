@@ -152,6 +152,8 @@ def test_rehearsal(query, restored, monkeypatch):
     inventory = _preflight(q, "inventory")[0][0]
     assert inventory["relations"]["public.wokker_notification_deliveries"]["present"]
     assert not inventory["relations"]["wokker_work.installation"]["present"]
+    assert not inventory["columns"]["wokker_native_push_devices.binding"]
+    assert sum(inventory["columns"].values()) == 2
     assert inventory["roles"][NEWS]["login"] and not inventory["roles"][NEWS]["superuser"]
     assert not inventory["roles"][PORTAL]["login"]
     assert _preflight(q, "legacy-news-drain") == [(False, False, False)]
@@ -162,6 +164,10 @@ def test_rehearsal(query, restored, monkeypatch):
     inventory = _preflight(q, "inventory")[0][0]
     assert inventory["relations"]["wokker_work.targets"]["force_rls"]
     assert inventory["columns"]["wokker_work.rollout.staff"]
+    assert inventory["columns"]["wokker_native_push_devices.binding"]
+    assert {key for key, present in inventory["columns"].items() if not present} == {
+        "wokker_ios_news_queue.activation.staff"
+    }
     windows = _preflight(q, "window-preflight")[0][0]
     assert windows["windows"] == 0 and not windows["targets_unresolved"]
     assert windows["installation"]["no_android_pilot"]
@@ -306,6 +312,8 @@ def test_rehearsal(query, restored, monkeypatch):
     assert q("SELECT count(*) FROM wokker_work.windows()", role=PORTAL) == [(4,)]
     windows = _preflight(q, "window-preflight")[0][0]
     assert windows["windows"] == windows["open_windows"] == 4
+    columns = _preflight(q, "inventory")[0][0]["columns"]
+    assert len(columns) == 8 and all(columns.values())
     assert not windows["installation"]["paused"]
     assert windows["publication_day"] == str(day)
     assert not q("SELECT 1 FROM wokker_work.targets WHERE state='pending'")

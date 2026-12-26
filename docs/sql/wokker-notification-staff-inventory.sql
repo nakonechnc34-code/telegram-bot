@@ -28,15 +28,15 @@ WITH required_rel(name) AS (VALUES
  ('wokker_push_news_definer'), ('wokker_push_schedule_definer'),
  ('wokker_push_news_sender'), ('wokker_push_schedule_sender'),
  ('wokker_push_ios_sender'), ('wokker_work_portal')
-), required_column(rel,name) AS (VALUES
- ('wokker_ios_news.subscriptions','consent_xid'),
- ('wokker_ios_news_queue.publications','capture_snapshot'),
- ('wokker_native_push_devices','binding'),
- ('wokker_ios_news.subscriptions','binding'),
- ('wokker_work.installation','v7_points'),
- ('wokker_work.installation','v7_android_version'),
- ('wokker_work.rollout','staff'),
- ('wokker_ios_news_queue.activation','staff')
+), required_column(schema_name,rel,name) AS (VALUES
+ ('wokker_ios_news','subscriptions','consent_xid'),
+ ('wokker_ios_news_queue','publications','capture_snapshot'),
+ ('public','wokker_native_push_devices','binding'),
+ ('wokker_ios_news','subscriptions','binding'),
+ ('wokker_work','installation','v7_points'),
+ ('wokker_work','installation','v7_android_version'),
+ ('wokker_work','rollout','staff'),
+ ('wokker_ios_news_queue','activation','staff')
 )
 SELECT jsonb_build_object(
  'server_version_num', current_setting('server_version_num')::integer,
@@ -52,10 +52,12 @@ SELECT jsonb_build_object(
      'membership_count',CASE WHEN a.oid IS NOT NULL THEN
          (SELECT count(*) FROM pg_auth_members m WHERE m.member=a.oid) END))
      FROM required_role r LEFT JOIN pg_roles a ON a.rolname=r.name),
- 'columns', (SELECT jsonb_object_agg(r.rel||'.'||r.name,
+ -- Keep the existing unqualified JSON key for the public device table.
+ 'columns', (SELECT jsonb_object_agg(
+     concat_ws('.',nullif(r.schema_name,'public'),r.rel,r.name),
      EXISTS(SELECT FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
          JOIN pg_namespace n ON n.oid=c.relnamespace
-         WHERE n.nspname=split_part(r.rel,'.',1) AND c.relname=split_part(r.rel,'.',2)
+         WHERE n.nspname=r.schema_name AND c.relname=r.rel
          AND a.attname=r.name AND a.attnum>0 AND NOT a.attisdropped))
      FROM required_column r)
 ) AS notification_inventory;

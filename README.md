@@ -199,3 +199,5 @@ A one-shot synthetic check for an explicitly authorized outbound Amvera→VPS HT
 Подготовка Vendor V2: [две отдельные территории, без повторной истории и изменения рейтингов](docs/vendor-observation-territories.md). Функция OFF, требуется отдельная SQL-миграция, подтверждение второй группы и разрешённые supervised проверки.
 
 Подготовка Vendor: [постоянное разрешённое чтение, mTLS staging и диагностика/alert](docs/vendor-periodic-staging.md). По умолчанию OFF; автоматическая отправка отзывов не включена, разрешение источника и identity/comment contract остаются обязательными.
+
+Подготовка Vendor: [автоматический приём разрешённых staged-снимков и точный ACK](docs/vendor-periodic-intake.md) — OFF, отдельная SQL-миграция/разрешение, автоматическая отправка отзывов не реализована.

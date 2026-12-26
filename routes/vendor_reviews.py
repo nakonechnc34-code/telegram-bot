@@ -323,7 +323,8 @@ def state(cur, uid):
         "source":"manual_complete_snapshots","scheduler_running":False,
         "aggregate_available":os.getenv("WOKKER_VENDOR_REVIEW_AGGREGATE")=="1",
         "territories_v2_available":os.getenv("WOKKER_VENDOR_OBSERVATION_TERRITORIES_V2")=="1",
-        "periodic_health_available":os.getenv("WOKKER_VENDOR_PERIODIC_TRANSPORT_ALLOWED")=="1" or os.getenv("WOKKER_VENDOR_PERIODIC_HEALTH_MONITOR")=="1"}
+        "periodic_health_available":os.getenv("WOKKER_VENDOR_PERIODIC_TRANSPORT_ALLOWED")=="1" or os.getenv("WOKKER_VENDOR_PERIODIC_HEALTH_MONITOR")=="1",
+        "auto_intake_available":os.getenv("WOKKER_VENDOR_PERIODIC_AUTO_PREPARE")=="1"}
 
 
 def source_lock(cur,source,revision):
@@ -415,6 +416,9 @@ def action(key, uid, op, body):
             from utils.vendor_observation_transport import Reject
             try:return territory_action(key,uid,body)
             except Reject:raise Conflict from None
+        if op=="read" and body=={"auto_intake_status":True} and body["auto_intake_status"] is True:
+            from utils.vendor_periodic_intake import owner_status
+            return {"auto_intake_status":owner_status(key,uid)}
         if op=="read" and body=={"periodic_health":True} and body["periodic_health"] is True:
             from utils.vendor_periodic_receiver import owner_health
             return {"periodic_health":owner_health(key,uid)}

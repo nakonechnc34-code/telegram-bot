@@ -125,3 +125,29 @@ test('periodic Vendor owner health distinguishes stopped and last verified',asyn
   await expect(page.locator('#periodic-health-result')).toContainText('Последнее подтверждённое чтение');
   expect(calls).toBe(1);
 });
+
+test('automatic Vendor intake shows pending proof separately from review send',async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  let capability=false,calls=0;
+  await page.route('**/vendor-auto-intake-test.html',route=>route.fulfill({
+    contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
+  }));
+  await page.route('**/api/admin/vendor-reviews/read',route=>{
+    if(route.request().postDataJSON().auto_intake_status===true){
+      calls++;
+      return route.fulfill({json:{auto_intake_status:{enabled:true,automatic_review_dispatch:false,pending:2,uncertain:0,state:"comment_attestation_pending",last_prepared:"2026-12-26T10:15:00Z",last_acknowledged:null}}});
+    }
+    return route.fulfill({json:{binding:null,points:[],cards:[],source_ids_verified:{},auto_intake_available:capability}});
+  });
+  await page.goto('/vendor-auto-intake-test.html');
+  await expect(page.locator('#status')).toContainText('Настройки доступны');
+  await expect(page.locator('#auto-intake')).toBeHidden();
+  expect(calls).toBe(0);
+  capability=true;await page.reload();
+  await expect(page.locator('#auto-intake')).toBeVisible();
+  await page.locator('#auto-intake-refresh').click();
+  await expect(page.locator('#auto-intake-result')).toContainText('Нужно подтвердить комментарий');
+  await expect(page.locator('#auto-intake-result')).toContainText('Ожидающие: 2');
+  await expect(page.locator('#auto-intake-result')).toContainText('Автоматическая отправка отзывов выключена');
+  expect(calls).toBe(1);
+});

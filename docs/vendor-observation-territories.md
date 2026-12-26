@@ -67,9 +67,13 @@
 
 When the DB feed is still today's exact accepted baseline but stale, the old
 silent activation cannot safely account for new secondary reviews. New opt-in
-`WOKKER_VENDOR_OBSERVATION_TERRITORY_CUTOVER_ALLOWED=1` plus existing V2,
+`WOKKER_VENDOR_TERRITORY_CUTOVER_ALLOWED=1` plus existing V2,
 REVIEW_ENABLED/CURRENT_ALLOWED, exact permitted transport and SEND=0. Keep
 AUTO_PREPARE, AUTO_DISPATCH and health alerts OFF through operator cutover.
+The previous long `WOKKER_VENDOR_OBSERVATION_TERRITORY_CUTOVER_ALLOWED`
+is a legacy alias only; leave it unset on new deployments. If both are
+explicitly set, differing values fail closed. Only exact `1` enables;
+clear both variables to disable.
 Owner with tested inactive second group and complete disjoint active registry
 uses **Сверить новые оценки обеих территорий**. No writes on preview. Counts
 for both territories, filtered current and previous-day baseline are shown.

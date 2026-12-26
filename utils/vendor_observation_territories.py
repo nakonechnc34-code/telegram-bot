@@ -20,11 +20,18 @@ def enabled():
 
 
 
-CUTOVER_FLAG="WOKKER_VENDOR_OBSERVATION_TERRITORY_CUTOVER_ALLOWED"
+CUTOVER_FLAG="WOKKER_VENDOR_TERRITORY_CUTOVER_ALLOWED"
+LEGACY_CUTOVER_FLAG="WOKKER_VENDOR_OBSERVATION_TERRITORY_CUTOVER_ALLOWED"
 
 
 def cutover_enabled():
-    return enabled() and os.getenv(CUTOVER_FLAG)=="1"
+    # Prefer the short deployment-friendly name. Existing installations may
+    # use the legacy alias; explicitly conflicting values must fail closed.
+    current=os.getenv(CUTOVER_FLAG)
+    legacy=os.getenv(LEGACY_CUTOVER_FLAG)
+    if current is not None and legacy is not None and current!=legacy:
+        return False
+    return enabled() and (current if current is not None else legacy)=="1"
 
 
 def prospective(cur,b,allowed,names):

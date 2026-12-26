@@ -424,7 +424,7 @@ def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeyp
             with server(pki,slot) as peer:
                 call=lambda path,method="GET",body=None,client="client":asyncio.run(legacy._exchange(
                     "127.0.0.1",peer.server_port,client_context(pki,client=client),method,path,body))
-                phases=set()
+                phases=set();leases={}
                 def sleep(delay):
                     # Hook only the ordinary sleep between four consecutive
                     # reader cycles. No restart and no real source requests.
@@ -454,6 +454,7 @@ def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeyp
                         phases.add("proof")
                         ordinary=call(wire.GET_PATH);observed=wire.parse(ordinary,pins).observation
                         protected=call(recovery.PATH)
+                        leases.update(snapshot=ordinary,proof=protected)
                         result=recovery.parse(protected,observed,ordinary,box.current(*ctx()),c.now())
                         assert len(result)==14 and sum(x["binding_revision"]==rev0 for x in result.values())==4
                         assert sum(x["binding_revision"]==rev1 for x in result.values())==10
@@ -471,8 +472,12 @@ def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeyp
                     if browser.reads==3 and "withheld" not in phases:
                         phases.add("withheld")
                         assert slot.health()["state"]=="healthy"
-                        assert wire.parse(call(wire.GET_PATH),pins).observation["visible_total"]==34
-                        with pytest.raises(wire.PullError):call(recovery.PATH)
+                        # The current capture withheld its new proof; the
+                        # previous fully verified frozen lease may still be
+                        # served only as its original snapshot until expiry.
+                        with pytest.raises(FileNotFoundError):stage.read_file(source,recovery.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
+                        assert call(wire.GET_PATH)==leases["snapshot"]
+                        assert call(recovery.PATH)==leases["proof"]
                     if c.now()>=start+timedelta(minutes=12) and "expired" not in phases:
                         phases.add("expired")
                         assert box.current(*ctx()) is None

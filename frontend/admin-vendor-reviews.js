@@ -26,7 +26,7 @@
   }
   if(!page)return;
   const $=id=>document.getElementById(id);
-  let current=null,busy=false,rollover=null,second=null,refreshSecond=()=>{};
+  let current=null,busy=false,rollover=null,second=null,cutover=null,refreshSecond=()=>{};
   const readinessButton=$("observation-readiness"),readinessResult=$("observation-readiness-result");
   function paint(value,fill=true) {
     current=value;
@@ -93,7 +93,14 @@
       const b=second?.binding,confirmed=$("second-confirm").checked;
       $("second-save").disabled=busy||!confirmed||!!b?.active||["attempted","unconfirmed"].includes(b?.test_state);
       $("second-test").disabled=busy||!confirmed||!b?.valid||b.test_state!=="untested";
-      $("second-activate").disabled=busy||!confirmed||!b?.valid||b.active||b.test_state!=="sent";
+      const reviewed=second?.reviewed_cutover_available===true;
+      $("second-activate").hidden=reviewed;
+      $("second-activate").disabled=reviewed||busy||!confirmed||!b?.valid||b.active||b.test_state!=="sent";
+      $("second-cutover-preview").hidden=!reviewed;
+      $("second-cutover-commit").hidden=!reviewed;
+      $("second-cutover-result").hidden=!reviewed;
+      $("second-cutover-preview").disabled=!reviewed||busy||!b?.valid||b.active||b.test_state!=="sent";
+      $("second-cutover-commit").disabled=!reviewed||busy||!confirmed||!b?.valid||b.active||b.test_state!=="sent"||cutover?.activation_ready!==true;
       $("second-disable").disabled=busy||!confirmed||!b?.active;
       $("second-refresh").disabled=busy;
       for(const field of ["second-select","second-topic","second-complaint","second-neutral","second-praise"])$(field).disabled=busy||!!b?.active;
@@ -130,7 +137,8 @@
   };
   if($("second-territory")){
     function paintSecond(value){
-      second=value;
+      second=value;cutover=null;
+      $("second-cutover-result").textContent="Сначала сверка свежего снимка. Никаких сообщений.";
       $("second-territory").hidden=value?.available!==true;
       if(!value?.available)return;
       const b=value.binding;
@@ -151,6 +159,33 @@
       busy=true;buttons();
       try{paintSecond(await post("territories",body));}
       catch(e){$("second-status").textContent="Действие не подтверждено. "+e.message+". Обновите статус; не повторяйте тест вслепую.";}
+      finally{busy=false;$("second-confirm").checked=false;buttons();}
+    };
+    $("second-cutover-preview").onclick=async()=>{
+      if(busy||second?.reviewed_cutover_available!==true)return;
+      cutover=null;$("second-confirm").checked=false;busy=true;buttons();
+      const p=$("second-cutover-result");p.textContent="Сверяем…";
+      try{
+        const r=await post("territories",{operation:"preview_activation"});
+        if(r?.activation_ready!==true||typeof r.decision_digest!=="string")throw Error("unexpected");
+        cutover=r;p.textContent="Видимых оценок: "+r.visible+" · уже учтено: "+r.already_seen+
+          ". Новые наблюдения сегодня: "+r.unseen_current+". Ожидающие после включения: первая территория — "+r.primary+
+          ", вторая — "+r.secondary+". Вне выбранных категорий: "+r.current_outside_filter+
+          ", предыдущий день (без отправки): "+r.previous_day_baseline+
+          ". Ранее отправленные сохранены: "+r.sent_preserved+". Новые сообщения не отправляются.";
+      }catch{p.textContent="Сверка недоступна: необходим свежий полный снимок без изменений и подтверждённые непересекающиеся территории. Ничего не изменилось."}
+      finally{busy=false;buttons();}
+    };
+    $("second-cutover-commit").onclick=async()=>{
+      if(busy||!$("second-confirm").checked||cutover?.activation_ready!==true)return;
+      const digest=cutover.decision_digest;cutover=null;busy=true;buttons();
+      const p=$("second-cutover-result");
+      try{
+        const r=await post("territories",{operation:"activate_current",decision_digest:digest,confirm:true});
+        if(r?.state!=="territory_activated_current_staged")throw Error("unexpected");
+        await refreshSecond();
+        p.textContent="Вторая территория включена. Ожидающие: первая — "+r.primary+", вторая — "+r.secondary+". Сообщения не отправлены. Проверьте комментарии в защищённой сверке.";
+      }catch{p.textContent="Включение не подтверждено. Обновите статус и выполните свежую сверку; не повторяйте действие вслепую."}
       finally{busy=false;$("second-confirm").checked=false;buttons();}
     };
     $("second-confirm").onchange=buttons;

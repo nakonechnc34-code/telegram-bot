@@ -411,6 +411,12 @@ def action(key, uid, op, body):
     # locks. The review module independently verifies the session before TLS
     # and under the existing locks; this branch is strictly opt-in.
     if type(body) is dict:
+        if op=="territories" and body=={"operation":"preview_activation"}:
+            from utils.vendor_reverse_snapshot_review import action as review_action
+            return review_action(key,uid,"preview_activation")
+        if op=="territories" and set(body)=={"operation","decision_digest","confirm"} and body["operation"]=="activate_current" and body["confirm"] is True:
+            from utils.vendor_reverse_snapshot_review import action as review_action
+            return review_action(key,uid,"activate_current",body["decision_digest"])
         if op=="territories":
             from utils.vendor_observation_territories import action as territory_action
             from utils.vendor_observation_transport import Reject

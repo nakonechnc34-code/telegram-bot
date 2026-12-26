@@ -151,3 +151,50 @@ test('automatic Vendor intake shows pending proof separately from review send',a
   await expect(page.locator('#auto-intake-result')).toContainText('Автоматическая отправка отзывов выключена');
   expect(calls).toBe(1);
 });
+
+test('reviewed second territory cutover requires fresh owner preview and explicit confirm; never sends',async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  let traffic=[],active=false,fail=false;
+  await page.route('**/vendor-reviewed-cutover.html',route=>route.fulfill({
+    contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
+  }));
+  await page.route('**/api/admin/vendor-reviews/read',route=>route.fulfill({json:{
+    binding:null,points:[],cards:[],source_ids_verified:{},territories_v2_available:true
+  }}));
+  await page.route('**/api/admin/vendor-reviews/territories',route=>{
+    const data=route.request().postDataJSON();traffic.push(data);
+    if(data.operation==="preview_activation"){
+      if(fail)return route.fulfill({status:409,json:{error:"conflict"}});
+      return route.fulfill({json:{activation_ready:true,decision_digest:"a".repeat(64),visible:87,already_seen:76,
+        unseen_current:11,primary:3,secondary:6,current_outside_filter:2,previous_day_baseline:0,sent_preserved:6}});
+    }
+    if(data.operation==="activate_current"){
+      active=true;return route.fulfill({json:{state:"territory_activated_current_staged",primary:3,secondary:6}});
+    }
+    return route.fulfill({json:{available:true,reviewed_cutover_available:true,territories:[{id:"12",name:"Территория Б"}],
+      binding:{revision:"separate-revision",territory_id:"12",name:"Территория Б",points:[{name:"Бета"}],valid:true,
+        topic_link:"https://t.me/c/9876543210/9/10",test_state:"sent",active,complaint_enabled:true,neutral_enabled:true,praise_enabled:true}}});
+  });
+  const external=[];await page.route('**/api/admin/vendor-reviews/dispatch',route=>{external.push("send");return route.abort()});
+  await page.goto('/vendor-reviewed-cutover.html');
+  await expect(page.locator('#second-cutover-preview')).toBeVisible();
+  await expect(page.locator('#second-activate')).toBeHidden();
+  await expect(page.locator('#second-cutover-commit')).toBeDisabled();
+  await page.locator('#second-confirm').check();
+  await expect(page.locator('#second-cutover-commit')).toBeDisabled();
+  await page.locator('#second-cutover-preview').click();
+  await expect(page.locator('#second-cutover-result')).toContainText('вторая — 6');
+  await expect(page.locator('#second-confirm')).not.toBeChecked();
+  await expect(page.locator('#second-cutover-commit')).toBeDisabled();
+  fail=true;await page.locator('#second-cutover-preview').click();
+  await expect(page.locator('#second-cutover-result')).toContainText('Сверка недоступна');
+  await page.locator('#second-confirm').check();
+  await expect(page.locator('#second-cutover-commit')).toBeDisabled();
+  fail=false;await page.locator('#second-cutover-preview').click();
+  await expect(page.locator('#second-cutover-result')).toContainText('первая территория — 3');
+  await page.locator('#second-confirm').check();await page.locator('#second-cutover-commit').click();
+  await expect(page.locator('#second-cutover-result')).toContainText('Сообщения не отправлены');
+  await expect(page.locator('#second-status')).toContainText('включена');
+  expect(traffic.filter(x=>x.operation==="activate_current")).toEqual([{operation:"activate_current",decision_digest:"a".repeat(64),confirm:true}]);
+  expect(external).toEqual([]);
+});

@@ -62,3 +62,32 @@
 или правила доступа к нему. Не проверены реальные две группы, их
 состав/права, production DDL, отзывы и реальная доставка; все проверки
 изолированы.
+
+## Explicit current-day cutover preserving today's unseen observations (OFF)
+
+When the DB feed is still today's exact accepted baseline but stale, the old
+silent activation cannot safely account for new secondary reviews. New opt-in
+`WOKKER_VENDOR_OBSERVATION_TERRITORY_CUTOVER_ALLOWED=1` plus existing V2,
+REVIEW_ENABLED/CURRENT_ALLOWED, exact permitted transport and SEND=0. Keep
+AUTO_PREPARE, AUTO_DISPATCH and health alerts OFF through operator cutover.
+Owner with tested inactive second group and complete disjoint active registry
+uses **Сверить новые оценки обеих территорий**. No writes on preview. Counts
+for both territories, filtered current and previous-day baseline are shown.
+If acceptable, check confirmation and **Включить и сохранить новые оценки
+без отправки**. Re-fetch exact leased source; HMAC includes prior exact wire,
+seen evidence and both frozen targets/policies. Any drift, changed/missing
+visible witness, overlap, uncovered point, pending/uncertain, prior-day
+rollover or stale source rejects the whole operation. Only exact newly inserted
+current observations eligible by each route become pending. Previously seen
+or previous-day unseen observations are not resent. Real server activation time
+is preserved; current approved batch has a transaction-local explicit exception
+for prospective routes. All later batches use original strict activation cutoff.
+Existing old silent activation is unavailable while this opt-in is ON.
+
+No new migration, no Telegram provider call or ACK in activation. Receiver
+preview is read-only, save is atomic across existing feed/seen/routes/second
+binding. Comment evidence still required under #649; drain exact pending and
+then explicitly ACK the exact snapshot before enabling auto intake (#653).
+No proof of publication time or stable feedback identity. Do not retry an
+ambiguous activation; refresh owner status. Disable this one-shot flag after
+success, do not disable V2 while active. No production/source access included.

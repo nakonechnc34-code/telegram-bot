@@ -277,14 +277,31 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             if alert_grant and read_alert_config(config,stamp)!=alert_grant:raise stage.Stop("permission_changed")
             if recovery_config and read_recovery_config(config,alert_grant,stamp)!=recovery_config:raise stage.Stop("permission_changed")
             stage.publish(fd,"health.json",wire.encode(stage.health("checking","checking",stamp,last)))
-            def current_mailbox():
-                return read_mailbox_config(mapping,config,alert_grant,clock()) if read_mailbox_config else None
-            receipt=current_mailbox()
             def allowed():
                 try:return (read_config(clock())==(mapping,config) and
                     (not alert_grant or read_alert_config(config,clock())==alert_grant) and
                     (not recovery_config or read_recovery_config(config,alert_grant,clock())==recovery_config))
                 except Exception:return False
+            # A normal bounded capture must not start with a rolling URL that
+            # necessarily expires during its maximum cycle. Do not retry a
+            # wrong URL or relax the real-time scope check. Wait one bounded
+            # interval with checking health, permission checks and no requests.
+            local=stamp.astimezone(stage.MOSCOW)
+            boundary=(local+timedelta(days=1)).replace(hour=0,minute=0,second=0,microsecond=0)
+            remaining=(boundary-local).total_seconds()
+            if partial_mode and not recovery_config and 0<remaining<=stage.INTERVAL:
+                deadline=begun+remaining
+                while mono()<deadline:
+                    if not allowed():raise stage.Stop("permission_changed")
+                    sleep(max(0,min(15,deadline-mono())))
+                    if not allowed():raise stage.Stop("permission_changed")
+                    notify("WATCHDOG=1")
+                if clock().astimezone(stage.MOSCOW)<boundary:raise stage.Stop("cycle_timeout")
+                print("VENDOR_PERIODIC_DEFER: day_boundary",flush=True)
+                continue
+            def current_mailbox():
+                return read_mailbox_config(mapping,config,alert_grant,clock()) if read_mailbox_config else None
+            receipt=current_mailbox()
             try:
                 observation=browser.read(mapping,clock,allowed)
                 checked=clock()
@@ -313,10 +330,19 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                         # starvation behind a large set of old valid witnesses.
                         rank=0 if old is None or old["reason"] in ("scan_budget","proof_budget") else 1 if old["state"]=="unverified" else 2
                         return rank,marker["first_seen"],ident
+                    def scan_budget():
+                        # Ordinary comments are optional per-card evidence; the
+                        # complete source and final guard are NOT optional. Leave
+                        # room for the next mTLS pull and unchanged 75s claim fence.
+                        # Active exact recovery retains its separate proven budget.
+                        if receipt or recovery_config:
+                            return mono()-begun>=stage.INTERVAL-40
+                        return (mono()-begun>=stage.INTERVAL-120
+                                or clock()-at>=timedelta(seconds=150))
                     for ident,marker in sorted(candidate_ledger.items(),key=priority):
                         if not allowed():raise stage.Stop("permission_changed")
                         first=stage.timestamp(marker["first_seen"]);card=current_rows[ident]
-                        if ident not in exact_comments and mono()-begun>=stage.INTERVAL-40:
+                        if ident not in exact_comments and scan_budget():
                             item=partial.evidence(card,first,at,reason="scan_budget")
                         else:
                             try:
@@ -339,7 +365,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                         if not allowed():raise stage.Stop("permission_changed")
                         exact=exact_comments.get(partial.key(row))
                         if exact is not None:state=exact["state"]
-                        elif mono()-begun>=stage.INTERVAL-40:state="unverified"
+                        elif scan_budget():state="unverified"
                         else:
                             try:state=browser.comment_state(mapping,observation,row)
                             except CommentUnverified:state="unverified"

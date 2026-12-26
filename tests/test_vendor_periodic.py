@@ -319,3 +319,47 @@ def test_partial_transport_budget_keeps_explicit_markers_not_lost_rows():
     assert len(parsed)==199 and any(x["state"]=="visible" for x in parsed.values())
     assert any(x["state"]=="unverified" for x in parsed.values())
     assert all(x["comment"] is None and x["reason"]=="proof_budget" for x in parsed.values() if x["state"]=="unverified")
+
+
+@pytest.mark.parametrize("failure,expected,reads",[
+    ("repeat","source_incomplete",3),
+    ("generic","source_incomplete",2),
+    ("blocked","activity_blocked",2),
+    ("revoked","permission_changed",2),
+    ("identity","observation_changed",3),
+])
+def test_one_transient_deferral_does_not_weaken_fatal_guards(tmp_path,monkeypatch,failure,expected,reads):
+    from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    from utils import vendor_visible_robot as ui
+    monkeypatch.setenv(partial.FLAG,"1")
+    c=Clock();raw=wire.encode(permit(T));cfg=lambda stamp:(M,stage.grant(raw,M,stamp))
+    epoch=str(uuid4());grant=order_permit(cfg(T)[1],epoch)
+    read_alert=lambda base,stamp:proof.permission(wire.encode(grant),base,stamp)
+    class ChangingBrowser(Browser):
+        def read(self,mapping,clock,authorize=lambda:True):
+            assert authorize();self.reads+=1
+            if self.reads==2:
+                if failure=="generic":raise stage.Stop("source_incomplete")
+                raise ui.VisibleTotalIncreased()
+            if self.reads==3 and failure=="repeat":raise ui.VisibleTotalIncreased()
+            return observation(clock(),self.reads,2 if self.reads==3 and failure=="identity" else 5)
+        def confirm_transient(self,clock,authorize):
+            assert authorize()
+            if failure=="blocked":raise ui.RobotError("access_or_activity_blocked")
+            if failure=="revoked":raise stage.Stop("permission_changed")
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):assert authorize()
+        def comment_evidence(self,mapping,snapshot,row,stamp):return proof.evidence(row,None,stamp)
+    browser=ChangingBrowser()
+    with directories(tmp_path) as (source,receipt):
+        assert reader.run_cycles(browser,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,
+                                 max_cycles=3,read_alert_config=read_alert)==2
+        assert browser.reads==reads
+        h=stage.valid_health(stage.read_file(source,"health.json",4096,os.geteuid(),os.getegid()),c.now())
+        assert (h["state"],h["reason"],h["last_success"])==("stopped",expected,T.isoformat())
+        snap=stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())
+        obs=wire.parse(snap,cfg(T)[1][0]).observation
+        assert obs["visible_total"]==1
+        assert not partial.parse_ledger(stage.read_file(source,partial.LEDGER,wire.MAX_BODY,os.geteuid(),os.getegid()),
+                                        obs,snap,read_alert(cfg(T)[1],T),c.now())
+        slot=listener.Slot(source,receipt,os.geteuid(),os.getegid(),cfg,c.now,read_alert)
+        with pytest.raises(stage.Stop):slot.get()

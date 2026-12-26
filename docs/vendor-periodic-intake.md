@@ -241,8 +241,21 @@ pre-epoch current gap via #661; never manufacture a ledger for earlier data.
 Only an exactly identified visible current card's ambiguous text, changed text
 or reserved scan-budget deferral may become an explicit unverified v2 marker.
 No raw text is persisted in the metadata witness ledger. Auth/activity/origin,
-filter, list completeness, count and identity drift still stop the entire
-source; a final full rendered-set check precedes publishing. Ordinary v2 source
+filter, incomplete layout, decreasing count and identity drift still stop the
+entire source; a final full rendered-set check precedes publishing. One narrow
+exception is a verified increase in the rendered total during ordinary partial
+reading, after a same-day, same-grant baseline. It abandons the entire candidate,
+retains the last accepted snapshot/proof/metadata ledger byte-for-byte, leaves
+health checking (no transport), and waits until the next regular five-minute
+cycle with the existing grant/watchdog checks. No extra refresh or accelerated
+request. The subsequent complete read validates all prior identities and only
+uses its own observation time. A second consecutive increase, unknown layout,
+decrease, permission/login/access/filter/identity error or any exact recovery
+failure stops. The fixed journal codes VENDOR_PERIODIC_DEFER and
+VENDOR_PERIODIC_DETAIL contain no guest or order data; generic source_incomplete
+does not prove a changing list. This does not retry blocked source access or
+change Telegram/queue semantics; fixtures cannot establish the real cause of
+a previously generic stop. Ordinary v2 source
 markers retain genuine first-observation time, and each cycle rechecks current
 cards with fresh capture time; a changed text is not treated as absence. Exact
 #659/#661 recovery remains strict and independent. On graceful same-grant

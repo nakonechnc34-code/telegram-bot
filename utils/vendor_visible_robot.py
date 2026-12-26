@@ -19,6 +19,16 @@ MAX_PAGES = 10
 class RobotError(ValueError):
     pass
 
+class VisibleTotalIncreased(RobotError):
+    """Two verified visible totals differ by an increase, not a layout failure."""
+    def __init__(self):
+        super().__init__("list_changed_during_read")
+
+def _require_same_total(page, expected):
+    current=_total(page)
+    if current>expected:raise VisibleTotalIncreased()
+    if current!=expected:raise RobotError("list_changed_during_read")
+
 def _one(loc, code):
     found=[loc.nth(i) for i in range(loc.count()) if loc.nth(i).is_visible()]
     if len(found)!=1: raise RobotError(code)
@@ -242,7 +252,7 @@ def _cards(page, total, authorize=lambda:True):
     for _ in range(MAX_PAGES):
         if not authorize():raise RobotError("permission_changed")
         _check_blockers(page)
-        if _total(page)!=total:raise RobotError("list_changed_during_read")
+        _require_same_total(page,total)
         before=rows.count()
         matches=[more.nth(i) for i in range(more.count()) if more.nth(i).is_visible()]
         if not matches:
@@ -253,10 +263,17 @@ def _cards(page, total, authorize=lambda:True):
         # Wait on a rendered order count, not on any provider API.
         try:
             page.locator('a._orderLinkLabel_edelo').nth(before).wait_for(state="visible",timeout=12000)
-        except Exception:raise RobotError("pagination_incomplete") from None
+        except Exception:
+            _check_blockers(page)
+            _require_same_total(page,total)
+            raise RobotError("pagination_incomplete") from None
+        _check_blockers(page)
+        _require_same_total(page,total)
         if rows.count()<=before:raise RobotError("pagination_incomplete")
     else:raise RobotError("pagination_limit")
     raw=rows.evaluate_all(CARD_SCAN)
+    _check_blockers(page)
+    _require_same_total(page,total)
     if len(raw)!=total or any(x is None for x in raw):raise RobotError("card_layout_changed")
     return raw
 
@@ -296,7 +313,7 @@ def visible_read(page,mapping,clock,authorize=lambda:True):
         if not start<=end<start+timedelta(seconds=POLL_SECONDS):raise RobotError("read_timeout")
         if _origin(page,end)!=(lo,hi):raise RobotError("rolling_window_changed")
         _check_filters(page);_check_blockers(page)
-        if _total(page)!=total:raise RobotError("list_changed_during_read")
+        _require_same_total(page,total)
         return pack_observation(mapping,raw,total,end,lo,hi)
     except RobotError:raise
     except Exception:raise RobotError("visible_source_unavailable") from None

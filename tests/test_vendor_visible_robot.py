@@ -150,6 +150,92 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(reports[0]["available"],15)
         self.assertFalse(self.page.locator("#scope").is_visible())
 
+    def test_periodic_visible_total_increase_defers_one_regular_cycle(self):
+        # The real rendered reader, comment scan and final snapshot guard all
+        # run on synthetic HTML. Only the fixture page changes after capture.
+        from scripts import vendor_periodic_reader as reader,vendor_periodic_listener as listener
+        from utils import vendor_periodic_stage as stage,vendor_reverse_snapshot as wire
+        from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+        from unittest.mock import patch
+        from tempfile import TemporaryDirectory
+        from hashlib import sha256
+        from uuid import uuid4
+        from pathlib import Path
+        def html_with(n):
+            doc=fixture().replace("Всего 3 отзыва","Всего "+str(n)+" отзыва")
+            if n==5:doc=doc.replace("5 отзыва","5 отзывов")
+            extra="".join(card(f"261224-100000{i}",MAPPING["point_a"],2,"Тест") for i in range(4,n+1))
+            return doc.replace("</div></section><section><h6>Вчера",extra+"</div></section><section><h6>Вчера")
+        stamps=[];seconds=0;nav_reads=0;before={}
+        def now():return NOW+timedelta(seconds=seconds)
+        pins=tuple(str(uuid4()) for _ in range(3));epoch=str(uuid4())
+        cfg=lambda stamp:(MAPPING,(pins,NOW+timedelta(hours=1),True,b"x"*32))
+        alert=lambda base,stamp:(epoch,NOW,NOW+timedelta(hours=1),b"a"*32)
+        owner=self
+        class Rendered(reader.Chrome):
+            def read(self,mapping,clock,authorize):
+                nonlocal nav_reads
+                nav_reads+=1;stamps.append(clock())
+                owner.html=html_with(2+nav_reads)
+                return super().read(mapping,clock,authorize)
+            def verify_snapshot(self,mapping,snapshot,clock,authorize):
+                if nav_reads==2:
+                    self.page.get_by_role("heading",name=re.compile("^Всего ")).evaluate(
+                        "e => e.textContent='Всего 5 отзывов на рестораны'")
+                return super().verify_snapshot(mapping,snapshot,clock,authorize)
+        app=Rendered(None);app.page=self.page;app.ctx=self.page.context
+        with TemporaryDirectory() as tmp,patch.dict(os.environ,{partial.FLAG:"1"}):
+            source=Path(tmp)/"s";receipt=Path(tmp)/"r";source.mkdir();receipt.mkdir()
+            fd=os.open(source,os.O_RDONLY|os.O_DIRECTORY);rf=os.open(receipt,os.O_RDONLY|os.O_DIRECTORY)
+            self.addCleanup(os.close,fd);self.addCleanup(os.close,rf)
+            files=("latest.json",partial.LEDGER,proof.FILE)
+            def sleep(delay):
+                nonlocal seconds
+                if nav_reads==1 and not before:
+                    before.update({name:(source/name).read_bytes() for name in files})
+                if nav_reads==2:
+                    self.assertEqual({name:(source/name).read_bytes() for name in files},before)
+                    self.assertEqual(wire.decode((source/"health.json").read_bytes())["state"],"checking")
+                    slot=listener.Slot(fd,rf,os.geteuid(),os.getegid(),cfg,now,alert)
+                    self.assertEqual(slot.health()["state"],"checking")
+                    with self.assertRaises(stage.Stop):slot.get()
+                seconds+=delay
+            result=reader.run_cycles(app,fd,os.geteuid(),os.getegid(),cfg,now,lambda:seconds,sleep,
+                                     max_cycles=3,read_alert_config=alert)
+            self.assertEqual(result,0)
+            self.assertEqual(stamps,[NOW,NOW+timedelta(minutes=5),NOW+timedelta(minutes=10)])
+            raw=(source/"latest.json").read_bytes();snapshot=wire.parse(raw,pins).observation
+            self.assertEqual(snapshot["visible_total"],5)
+            parsed=partial.parse((source/proof.FILE).read_bytes(),snapshot,raw,epoch,now(),NOW)
+            self.assertEqual(len(parsed),2)
+            self.assertEqual({row["first_seen"] for row in parsed.values()},{stamps[-1].isoformat()})
+
+    def test_total_increase_is_typed_but_drop_layout_and_refusal_are_not(self):
+        from utils import vendor_visible_robot as ui
+        from scripts.vendor_periodic_reader import Chrome
+        from utils import vendor_periodic_stage as stage
+        snap=self.read(fixture())
+        browser=Chrome(None);browser.ctx=self.page.context;browser.page=self.page;browser.clock=lambda:NOW
+        heading=self.page.get_by_role("heading",name=re.compile("^Всего "))
+        heading.evaluate("e => e.textContent='Всего 4 отзыва на рестораны'")
+        with self.assertRaises(ui.VisibleTotalIncreased):
+            browser.verify_snapshot(MAPPING,snap,lambda:NOW,lambda:True)
+        browser.confirm_transient(lambda:NOW,lambda:True)
+        heading.evaluate("e => e.textContent='Всего 2 отзыва на рестораны'")
+        with self.assertRaises(RobotError) as drop:
+            browser.verify_snapshot(MAPPING,snap,lambda:NOW,lambda:True)
+        self.assertNotIsInstance(drop.exception,ui.VisibleTotalIncreased)
+        heading.evaluate("e => e.textContent='Всего 3 отзыва на рестораны'")
+        self.page.locator('a._orderLinkLabel_edelo').first.evaluate("e => e.remove()")
+        with self.assertRaises(stage.Stop) as layout:
+            browser.verify_snapshot(MAPPING,snap,lambda:NOW,lambda:True)
+        self.assertEqual(str(layout.exception),"source_incomplete")
+        self.page.locator("body").evaluate("e => e.insertAdjacentHTML('beforeend','<div>Доступ ограничен</div>')")
+        with self.assertRaisesRegex(RobotError,"access_or_activity_blocked"):
+            browser.confirm_transient(lambda:NOW,lambda:True)
+        with self.assertRaisesRegex(stage.Stop,"permission_changed"):
+            browser.confirm_transient(lambda:NOW,lambda:False)
+
     def test_partial_and_changed_scope(self):
         for html in (fixture(incomplete=True),fixture(wrong_point=True),fixture().replace("_defaultStar_YAlYa","unknownStar")):
             with self.assertRaises(RobotError):self.read(html)

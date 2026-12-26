@@ -352,3 +352,5 @@ unconfirmed, do not blindly retry or reauthorize until expiry; check that
 exact receipt safely. Existing manual path stays available only when this
 mode is OFF. Real provider behavior and production deployment are not
 established by synthetic mTLS tests.
+
+Owner read authorization diagnostics: a fixed `409` reason and `receipt_created_by_attempt:false` are returned only for the owner-authenticated decision checks known to occur before any receipt INSERT. Generic conflict, database errors, and lost responses do not establish that no receipt was committed. A committed receipt with `manifest_transfer:unconfirmed` remains a receipt; do not retry before checking the state and expiry. No digest, source freshness, signature, routing, proof, send, ACK, or claim guard changes.

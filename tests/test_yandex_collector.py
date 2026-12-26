@@ -928,13 +928,13 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         reviewed=v.action(session,own,"territories",op)
                         assert reviewed["pending"]==2 and reviewed["primary"]==reviewed["secondary"]==1
                         read_op={"operation":"recovery_authorize","decision_digest":reviewed["decision_digest"],"confirm":True}
-                        with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(read_op,decision_digest="0"*64))
+                        with pytest.raises(v.RecoveryReadConflict,match="recovery_decision_changed"):v.action(session,own,"territories",dict(read_op,decision_digest="0"*64))
                         authorized_read=v.action(session,own,"territories",read_op)
                         manifest=authorized_read["manifest"];rec_id=authorized_read["receipt"]
                         assert len(manifest["items"])==2 and hashlib.sha256(wire.encode(manifest)).hexdigest()==authorized_read["manifest_sha256"]
                         assert authorized_read["manifest_json"].encode("ascii")==wire.encode(manifest)
                         assert sender.call_count==before_calls+3 and slot.acknowledged()==prior_receipt
-                        with pytest.raises(v.Conflict):v.action(session,own,"territories",read_op)
+                        with pytest.raises(v.RecoveryReadConflict,match="recovery_decision_not_ready"):v.action(session,own,"territories",read_op)
                         # Authorized source fixture re-reads both exact current
                         # rendered order cards on a fresh full snapshot.
                         reread_stamp=cut_stamp+timedelta(seconds=10);clock_ref[0]=reread_stamp
@@ -1883,3 +1883,76 @@ def test_backend_mailbox_transfer_is_once_after_owner_transaction_and_never_send
     with pytest.raises(drain.obs.Reject):
         asyncio.run(drain.remote("synthetic-session",1,"authorize",expected="b"*64,clock=lambda:stamp))
     assert events==[]
+
+
+def test_owner_recovery_authorize_rejections_are_preinsert_and_fixed(monkeypatch):
+    from unittest.mock import Mock,AsyncMock
+    from types import SimpleNamespace
+    from utils import vendor_cutover_recovery as drain,vendor_recovery_mailbox as mailbox
+    from utils import vendor_reverse_snapshot as wire
+    from routes import vendor_reviews as v
+    initial=(SimpleNamespace(address="127.0.0.1",pins=()),None,None,None)
+    denied=Mock(side_effect=AssertionError("no receipt insert, mailbox or send"))
+    monkeypatch.setattr(drain,"authorize_read",denied)
+    monkeypatch.setattr(mailbox,"sign",denied)
+    monkeypatch.setenv(mailbox.FLAG,"1")
+    monkeypatch.setenv(drain.SEND,"1")
+    monkeypatch.setattr(drain,"context",Mock(side_effect=drain.obs.Reject))
+    with pytest.raises(drain.ReadRejected,match="recovery_authorization_unconfigured"):
+        asyncio.run(drain.remote("fixture",1,"authorize",expected="b"*64))
+    monkeypatch.setenv(drain.SEND,"0")
+    with pytest.raises(drain.ReadRejected,match="recovery_authorization_unconfigured"):
+        asyncio.run(drain.remote("fixture",1,"authorize",expected="b"*64))
+    monkeypatch.setattr(drain,"context",lambda *a:initial)
+    monkeypatch.setattr(drain.periodic,"client_context",lambda prefix:object())
+    exchange=AsyncMock(side_effect=wire.PullError("fixture private diagnostic"))
+    monkeypatch.setattr(drain.peer,"_exchange",exchange)
+    with pytest.raises(drain.ReadRejected,match="^recovery_source_not_ready$"):
+        asyncio.run(drain.remote("fixture",1,"authorize",expected="b"*64))
+    exchange.assert_awaited_once()
+    assert exchange.await_args.args[3:]==("GET",wire.GET_PATH)
+    denied.assert_not_called()
+    with pytest.raises(ValueError):drain.ReadRejected("untrusted detail")
+    with pytest.raises(ValueError):v.RecoveryReadConflict("untrusted detail")
+
+
+def test_recovery_read_reason_owner_route_and_unknown_outcome(monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient,TestServer
+    from unittest.mock import AsyncMock
+    from psycopg2 import DatabaseError
+    from routes import vendor_reviews as v
+    from utils import vendor_cutover_recovery as drain
+    monkeypatch.setattr(v,"owner",lambda:1)
+    monkeypatch.setattr(v,"is_portal_same_origin",lambda req:True)
+    actor=[1]
+    monkeypatch.setattr(v,"request_identity",lambda req:("fixture",actor[0]))
+    def verify(key,uid):
+        if uid!=1:raise PermissionError
+    monkeypatch.setattr(v,"verify_identity",verify)
+    remote=AsyncMock(side_effect=drain.ReadRejected("recovery_decision_changed"))
+    monkeypatch.setattr(drain,"remote",remote)
+    async def scenario():
+        app=web.Application()
+        app.add_routes(v.routes)
+        async with TestClient(TestServer(app)) as client:
+            url=v.PREFIX+"/territories"
+            body={"operation":"recovery_authorize","decision_digest":"b"*64,"confirm":True}
+            actor[0]=2
+            r=await client.post(url,json=body)
+            assert r.status==403 and await r.json()=={"error":"forbidden"}
+            remote.assert_not_awaited()
+            actor[0]=1
+            r=await client.post(url,json=body)
+            assert r.status==409 and await r.json()=={"error":"recovery_decision_changed","receipt_created_by_attempt":False}
+            remote.side_effect=drain.obs.Reject
+            r=await client.post(url,json=body)
+            assert r.status==409 and await r.json()=={"error":"conflict_or_not_ready"}
+            remote.side_effect=DatabaseError
+            r=await client.post(url,json=body)
+            assert r.status==503 and await r.json()=={"error":"database_unavailable"}
+            remote.side_effect=None
+            remote.return_value={"receipt":"synthetic-receipt","until":"2026-12-26T14:00:00Z","manifest_transfer":"unconfirmed"}
+            r=await client.post(url,json=body)
+            assert r.status==200 and await r.json()==remote.return_value
+    asyncio.run(scenario())

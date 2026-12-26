@@ -5,7 +5,11 @@
   async function post(name,data) {
     const response=await fetch(url+name,{method:"POST",credentials:"same-origin",cache:"no-store",
       headers:{"Content-Type":"application/json","X-Wokker-Portal":"admin"},body:JSON.stringify(data)});
-    if(!response.ok)throw Error("HTTP "+response.status);
+    if(!response.ok){
+      const error=Error("HTTP "+response.status);
+      if(response.status===409){try{const body=await response.json();if(body?.receipt_created_by_attempt===false)error.recoveryReason=body.error;}catch{}}
+      throw error;
+    }
     return response.json();
   }
   if(link&&!page) {
@@ -137,10 +141,20 @@
     const notice=$("cutover-recovery-status");
     const resetRead=()=>{recoveryRead=null;$("cutover-recovery-read-confirm").checked=false;};
     const resetSend=()=>{recoverySend=null;$("cutover-recovery-send-confirm").checked=false;};
-    const load=async(op,body,done)=>{if(busy)return;busy=true;buttons();notice.textContent="Проверяем…";try{done(await post("territories",{operation:op,...body}));}catch{notice.textContent="Действие не подтверждено. Не повторяйте отправку вслепую; обновите статус.";}finally{busy=false;buttons();}};
+    const readReasons={recovery_authorization_unconfigured:"Режим разрешения чтения не готов",
+      recovery_source_not_ready:"Нет свежего подтверждённого снимка источника",
+      recovery_decision_not_ready:"Текущая сверка больше не подтверждает точный список",
+      recovery_decision_changed:"Снимок или условия сверки изменились",
+      recovery_window_too_short:"Недостаточно времени до окончания разрешения"};
+    const load=async(op,body,done)=>{if(busy)return;busy=true;buttons();notice.textContent="Проверяем…";try{done(await post("territories",{operation:op,...body}));}catch(e){
+      if(op==="recovery_authorize"){
+        const reason=typeof e.recoveryReason==="string"&&Object.hasOwn(readReasons,e.recoveryReason)?readReasons[e.recoveryReason]:null;
+        notice.textContent=reason?reason+". Эта попытка не создала квитанцию. Обновите статус и выполните свежую сверку.":"Создание квитанции не подтверждено. Проверьте её наличие и обновите статус; не повторяйте подтверждение вслепую.";
+      }else notice.textContent="Действие не подтверждено. Не повторяйте отправку вслепую; обновите статус.";
+    }finally{busy=false;buttons();}};
     const summary=r=>(r.origin==="auto_current"?"Текущий пропуск между подготовкой и передачей. ":"")+"Ожидающие: "+r.pending+" · первая территория: "+r.primary+" · вторая: "+r.secondary;
     $("cutover-recovery-preview").onclick=()=>{resetRead();resetSend();load("recovery_preview",{},r=>{if(r.ready!==true)throw Error();recoveryRead=r;notice.textContent=summary(r)+". Сообщения не отправлены.";});};
-    $("cutover-recovery-authorize").onclick=()=>{if(!recoveryRead||!$("cutover-recovery-read-confirm").checked)return;const d=recoveryRead.decision_digest;resetRead();load("recovery_authorize",{decision_digest:d,confirm:true},r=>{if(!r.receipt)throw Error();$("cutover-recovery-receipt").value=r.receipt;if(r.manifest_transfer){if(typeof r.until!=="string")throw Error();$("cutover-recovery-manifest").value="";$("cutover-recovery-manifest-details").hidden=true;notice.textContent="Чтение разрешено до "+r.until+(r.manifest_transfer==="installed"?". Защищённый перенос выполнен. Дождитесь очередного чтения; отправка не разрешена.":". Передача не подтверждена. Не повторять до истечения; проверка квитанции безопасна.");}else{if(!r.manifest||typeof r.manifest_json!=="string")throw Error();$("cutover-recovery-manifest").value=r.manifest_json;$("cutover-recovery-manifest-details").hidden=false;notice.textContent="Чтение разрешено до "+r.manifest.until+". Передать манифест через закрытый канал.";}});};
+    $("cutover-recovery-authorize").onclick=()=>{if(!recoveryRead||!$("cutover-recovery-read-confirm").checked)return;const d=recoveryRead.decision_digest;resetRead();load("recovery_authorize",{decision_digest:d,confirm:true},r=>{if(!r.receipt)throw Error();$("cutover-recovery-receipt").value=r.receipt;if(r.manifest_transfer){if(typeof r.until!=="string")throw Error();$("cutover-recovery-manifest").value="";$("cutover-recovery-manifest-details").hidden=true;notice.textContent="Чтение разрешено до "+r.until+(r.manifest_transfer==="installed"?". Защищённый перенос выполнен. Дождитесь очередного чтения; отправка не разрешена.":". Квитанция создана; передача не подтверждена. Не повторять до истечения; проверка квитанции безопасна.");}else{if(!r.manifest||typeof r.manifest_json!=="string")throw Error();$("cutover-recovery-manifest").value=r.manifest_json;$("cutover-recovery-manifest-details").hidden=false;notice.textContent="Чтение разрешено до "+r.manifest.until+". Передать манифест через закрытый канал.";}});};
     $("cutover-recovery-receipt").oninput=()=>{resetSend();buttons();};
     $("cutover-recovery-check").onclick=()=>{resetSend();const receipt=$("cutover-recovery-receipt").value.trim();load("recovery_check",{receipt},r=>{if(r.ready!==true)throw Error();recoverySend={...r,receipt};notice.textContent=summary(r)+" · с комментарием: "+r.visible+" · без: "+r.absent+". Данные сверены, сообщений нет.";});};
     $("cutover-recovery-send").onclick=async()=>{if(busy||!recoverySend||!$("cutover-recovery-send-confirm").checked)return;const {receipt,decision_digest,pending}=recoverySend;resetSend();

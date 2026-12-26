@@ -236,6 +236,55 @@ class BrowserTests(unittest.TestCase):
         with self.assertRaisesRegex(stage.Stop,"permission_changed"):
             browser.confirm_transient(lambda:NOW,lambda:False)
 
+    def test_passive_stability_captures_grown_complete_list_without_refresh(self):
+        # The synthetic provider changes its visible list in-place after the
+        # exact restaurant selector was applied. No extra navigation or
+        # selector click may be used to settle the count.
+        import base64
+        extra=base64.b64encode(card("261224-1000004",MAPPING["point_b"],3).encode()).decode()
+        old="document.querySelector('#scope').hidden=true"
+        update=("document.querySelector('#scope').hidden=true;window.applyCalls=(window.applyCalls||0)+1;"
+                "setTimeout(()=>{document.querySelector('h6').textContent='Всего 4 отзыва на рестораны';"
+                "document.querySelector('section div').insertAdjacentHTML('beforeend',decodeURIComponent(escape(atob('"+extra+"'))));"
+                "window.grew=true},700)")
+        self.html=fixture().replace(old,update)
+        requests=[]
+        self.page.on("request",lambda req:requests.append(req.url))
+        self.page.goto(URL)
+        self.assertEqual(self.page.get_by_role("heading",name=re.compile("^Всего ")).inner_text(),"Всего 3 отзыва на рестораны")
+        result=visible_read(self.page,MAPPING,lambda:NOW,settle=True)
+        self.assertTrue(self.page.evaluate("window.grew===true"))
+        self.assertEqual(self.page.evaluate("window.applyCalls"),1)
+        self.assertEqual(result["visible_total"],4)
+        self.assertEqual(len(result["rows"]),4)
+        self.assertEqual(requests.count(URL),1)
+        self.assertFalse(any(url!=URL and not url.endswith("/favicon.ico") for url in requests))
+
+    def test_passive_stability_does_not_defer_drop_or_provider_refusal(self):
+        from utils import vendor_visible_robot as ui
+        old="document.querySelector('#scope').hidden=true"
+        for update,reason in (
+            ("document.querySelector('h6').textContent='Всего 2 отзыва на рестораны'","list_changed_during_read"),
+            ("document.querySelector('body').insertAdjacentHTML('beforeend','<div>Доступ ограничен</div>')","access_or_activity_blocked"),
+        ):
+            self.html=fixture().replace(old,old+";setTimeout(()=>{"+update+"},700)")
+            self.page.goto(URL)
+            with self.assertRaisesRegex(RobotError,reason) as caught:
+                visible_read(self.page,MAPPING,lambda:NOW,settle=True)
+            self.assertNotIsInstance(caught.exception,ui.VisibleTotalIncreased)
+
+    def test_passive_unstable_growth_is_typed_but_never_returns_partial_data(self):
+        from utils import vendor_visible_robot as ui
+        self.read(fixture())
+        # No stable interval: visible total increases every 600ms.
+        # Cards remain incomplete; this is only an explicit deferral.
+        self.page.evaluate("""() => {let n=3;window.t=setInterval(()=>{n++;
+          document.querySelector('h6').textContent='Всего '+n+' отзывов на рестораны'},600)}""")
+        try:
+            with self.assertRaises(ui.VisibleTotalIncreased):
+                ui.passive_stable_total(self.page,lambda:NOW)
+        finally:self.page.evaluate("clearInterval(window.t)")
+
     def test_partial_and_changed_scope(self):
         for html in (fixture(incomplete=True),fixture(wrong_point=True),fixture().replace("_defaultStar_YAlYa","unknownStar")):
             with self.assertRaises(RobotError):self.read(html)

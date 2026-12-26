@@ -299,7 +299,32 @@ def pack_observation(mapping,raw,total,now,lo,hi):
             "observed_at":now.isoformat(),"rows":rows,"visible_total":total,"point_scope":dict(mapping),
             "all_ratings":True,"all_comments":True,"all_statuses":True,"window_mode":"rolling_day_ui"}
 
-def visible_read(page,mapping,clock,authorize=lambda:True):
+def passive_stable_total(page,clock,authorize=lambda:True):
+    """Bounded visible-DOM settling, no navigation, selector click or API."""
+    prior=None;streak=0;grew=False
+    for sample in range(6):
+        if sample:page.wait_for_timeout(1000)
+        if not authorize():raise RobotError("permission_changed")
+        _origin(page,clock());_check_blockers(page);_check_filters(page)
+        total=_total(page);count=page.locator('a._orderLinkLabel_edelo').count()
+        if not 0<=count<=total:raise RobotError("pagination_incomplete")
+        if prior is not None:
+            if total<prior[0]:raise RobotError("list_changed_during_read")
+            if count<prior[1]:raise RobotError("pagination_incomplete")
+            if total>prior[0]:grew=True
+        current=(total,count)
+        streak=streak+1 if current==prior else 1
+        prior=current
+        if streak==3:
+            if not authorize():raise RobotError("permission_changed")
+            return total
+    # Only a valid observed increase is eligible for the ordinary next-cycle
+    # deferral. Incomplete DOM/loading without a proven increase remains fatal.
+    if grew:raise VisibleTotalIncreased()
+    raise RobotError("pagination_incomplete")
+
+
+def visible_read(page,mapping,clock,authorize=lambda:True,*,settle=False):
     """One bounded read of the already authorized rendered page. Exceptions stop."""
     try:
         start=clock();lo,hi=_origin(page,start)
@@ -308,7 +333,8 @@ def visible_read(page,mapping,clock,authorize=lambda:True):
         if not authorize():raise RobotError("permission_changed")
         _scope(page,mapping)
         _check_filters(page)
-        total=_total(page);raw=_cards(page,total,authorize)
+        total=passive_stable_total(page,clock,authorize) if settle else _total(page)
+        raw=_cards(page,total,authorize)
         end=clock()
         if not start<=end<start+timedelta(seconds=POLL_SECONDS):raise RobotError("read_timeout")
         if _origin(page,end)!=(lo,hi):raise RobotError("rolling_window_changed")

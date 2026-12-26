@@ -387,3 +387,19 @@ Disable this flag after use; it never enables a sender. A fresh complete
 snapshot with zero unseen current candidates can use ordinary rollover. If any
 new-day potentially eligible observations already exist, do NOT silently
 accept a baseline: owner review is required before advancing.
+
+
+### First new-day owner-reviewed queue (OFF)
+
+If the ordinary rollover has zero unseen potentially eligible current orders,
+use the existing ordinary baseline/ACK. If there are any, do not accept a
+silent baseline. Optional `WOKKER_VENDOR_ROLLOVER_QUEUE=1` (all auto/senders
+OFF, existing current-gap + quarantine + read permission required) gives a
+separate preview and confirmation for the complete adjacent-date snapshot of
+the same grant, with unchanged previous-day overlap and exact routes. It
+creates one existing-format current prepared receipt and atomically stages only
+the unseen current eligible order observations; old history is retained. It
+cannot establish publication time, and sends nothing/ACKs nothing. As the
+existing reader resets ordinary proof ledger at Moscow rollover, use the
+separate exact current-gap recovery proof before dispatching these observations;
+don't turn on automatic sender blindly while this pending gap remains.

@@ -195,33 +195,38 @@ def wait_until_next(begun,mono,sleep,allowed):
         notify("WATCHDOG=1")
 
 def mailbox_proof(browser,mapping,observation,raw,receipt,current,allowed,clock,mono,begun):
-    """Receipt-only proof; never weaken ordinary full-list validation."""
+    """Exact receipt-only proof; fixed aggregate reason, never partial protected data."""
     def available():
         if not allowed():raise stage.Stop("permission_changed")
         return current()==receipt
-    if not available() or mono()-begun>=stage.INTERVAL-40:return None
+    def withheld(reason,verified=0):
+        return None,reason,verified,{}
+    if not available():return withheld("receipt_changed")
+    if stage.timestamp(observation["observed_at"])<stage.timestamp(receipt[0]["not_before"]):
+        return withheld("before_authorization")
+    if mono()-begun>=stage.INTERVAL-40:return withheld("scan_budget")
     try:rows=recovery.exact_rows(observation,receipt)
     except stage.Stop as exc:
-        if str(exc)=="comment_unverified":return None
+        if str(exc)=="comment_unverified":return withheld("target_changed")
         raise
     reread=[]
     for card,revision in rows:
-        if not available() or mono()-begun>=stage.INTERVAL-40:return None
+        if not available():return withheld("receipt_changed",len(reread))
+        if mono()-begun>=stage.INTERVAL-40:return withheld("scan_budget",len(reread))
         try:item=browser.comment_evidence(mapping,observation,card,stage.timestamp(observation["observed_at"]))
-        except CommentUnverified:return None
+        except CommentUnverified:return withheld("comment_unverified",len(reread))
         item["verified_at"]=item.pop("first_seen");item["binding_revision"]=revision
         reread.append(item)
-    if not available() or mono()-begun>=stage.INTERVAL-20:return None
+    if not available():return withheld("receipt_changed",len(reread))
+    if mono()-begun>=stage.INTERVAL-20:return withheld("scan_budget",len(reread))
     protected=recovery.build(raw,receipt,reread)
-    # No partial protected record is published. A read may take place just
-    # after authorization on an older snapshot; strict proof parser rejects it.
-    if stage.timestamp(observation["observed_at"])<stage.timestamp(receipt[0]["not_before"]):return None
-    try:recovery.parse(protected,observation,raw,receipt,clock())
+    try:exact=recovery.parse(protected,observation,raw,receipt,clock())
     except stage.Stop:
-        if not available():return None
+        if not available():return withheld("receipt_changed",len(reread))
         raise
-    if not available():return None
-    return protected
+    if not available():return withheld("receipt_changed",len(reread))
+    return protected,"verified",len(reread),exact
+
 
 def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotonic,sleep=time.sleep,
                max_cycles=None,previous=None,last=None,read_alert_config=None,read_recovery_config=None,
@@ -284,6 +289,15 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                 observation=browser.read(mapping,clock,allowed)
                 checked=clock()
                 fresh,baseline=stage.compare(mapping,previous,observation,checked)
+                raw=wire.envelope(pins,observation)
+                dynamic_proof=None;dynamic_reason="no_active_receipt";dynamic_verified=0;exact_comments={}
+                if receipt:
+                    # A short owner-authorized recovery lease must not sit behind
+                    # the ordinary partial witness ledger. Full list validation
+                    # already succeeded; the ordinary final guard remains below.
+                    dynamic_proof,dynamic_reason,dynamic_verified,exact_comments=mailbox_proof(
+                        browser,mapping,observation,raw,receipt,current_mailbox,allowed,clock,mono,begun)
+                    browser.verify_snapshot(mapping,observation,clock,allowed)
                 counts=None
                 if partial_mode:
                     candidate_ledger=partial.advance(previous,observation,ledger_items,alert_grant,checked,fresh)
@@ -302,11 +316,15 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     for ident,marker in sorted(candidate_ledger.items(),key=priority):
                         if not allowed():raise stage.Stop("permission_changed")
                         first=stage.timestamp(marker["first_seen"]);card=current_rows[ident]
-                        if mono()-begun>=stage.INTERVAL-40:
+                        if ident not in exact_comments and mono()-begun>=stage.INTERVAL-40:
                             item=partial.evidence(card,first,at,reason="scan_budget")
                         else:
                             try:
-                                read=browser.comment_evidence(mapping,observation,card,first)
+                                # Reuse only a complete exact proof from this same
+                                # visible capture; ordinary first_seen and change
+                                # checks are still applied independently.
+                                read=exact_comments.get(ident)
+                                if read is None:read=browser.comment_evidence(mapping,observation,card,first)
                                 old=prior_proofs.get(ident)
                                 if old and old["state"]!="unverified" and (old["state"],old["comment"])!=(read["state"],read["comment"]):
                                     item=partial.evidence(card,first,at,reason="comment_changed")
@@ -319,7 +337,9 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     for row in fresh:
                         if partial.key(row) in candidate_ledger:continue
                         if not allowed():raise stage.Stop("permission_changed")
-                        if mono()-begun>=stage.INTERVAL-40:state="unverified"
+                        exact=exact_comments.get(partial.key(row))
+                        if exact is not None:state=exact["state"]
+                        elif mono()-begun>=stage.INTERVAL-40:state="unverified"
                         else:
                             try:state=browser.comment_state(mapping,observation,row)
                             except CommentUnverified:state="unverified"
@@ -353,7 +373,6 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                             if mono()-begun>=stage.INTERVAL-20:raise stage.Stop("cycle_timeout")
                 if not allowed():raise stage.Stop("permission_changed")
                 if mono()-begun>=stage.INTERVAL-20:raise stage.Stop("cycle_timeout")
-                raw=wire.envelope(pins,observation)
                 if recovery_config:
                     reread=[]
                     for card,revision in recovery.exact_rows(observation,recovery_config):
@@ -367,14 +386,17 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     recovery_raw=recovery.build(raw,recovery_config,reread)
                     recovery.parse(recovery_raw,observation,raw,recovery_config,clock())
                     stage.publish(fd,recovery.FILE,recovery_raw)
-                dynamic_proof=None
-                if receipt:
-                    dynamic_proof=mailbox_proof(browser,mapping,observation,raw,receipt,current_mailbox,allowed,clock,mono,begun)
-                    # Any exact re-read may have run after the ordinary guard.
-                    # Re-check all identities/coverage before ordinary publish.
-                    browser.verify_snapshot(mapping,observation,clock,allowed)
-                if read_mailbox_config and dynamic_proof is not None and current_mailbox()!=receipt:
-                    dynamic_proof=None
+                if read_mailbox_config and dynamic_proof is not None:
+                    if current_mailbox()!=receipt:
+                        dynamic_proof=None;dynamic_reason="receipt_changed"
+                    else:
+                        # Revalidate after the final ordinary coverage guard and
+                        # all unrelated bounded scans, not just at initial proof.
+                        try:recovery.parse(dynamic_proof,observation,raw,receipt,clock())
+                        except stage.Stop:
+                            if current_mailbox()!=receipt:
+                                dynamic_proof=None;dynamic_reason="receipt_changed"
+                            else:raise
             except ui.VisibleTotalIncreased:
                 # A partially read or changing page proves nothing new. Only
                 # ordinary partial-mode with a same-day, same-grant baseline
@@ -417,6 +439,8 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             last=stage.timestamp(observation["observed_at"])
             stage.publish(fd,"health.json",wire.encode(stage.health("healthy","healthy",clock(),last,
                          observation["visible_total"],sha256(raw).hexdigest(),counts)))
+            if read_mailbox_config:
+                print(f"VENDOR_PERIODIC_RECOVERY: {dynamic_reason} targets={len(receipt[0]['items']) if receipt else 0} verified={dynamic_verified}",flush=True)
             print(wire.encode({"state":"healthy","visible_count":observation["visible_total"],"silent_baseline":baseline,
                               "new_order_observations":len(fresh),"comment_states":counts,"telegram_sent":False}).decode(),flush=True)
             notify("WATCHDOG=1")

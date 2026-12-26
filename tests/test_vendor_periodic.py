@@ -365,7 +365,7 @@ def test_one_transient_deferral_does_not_weaken_fatal_guards(tmp_path,monkeypatc
         with pytest.raises(stage.Stop):slot.get()
 
 
-def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeypatch):
+def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeypatch,capsys):
     from cryptography import x509
     from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
     from utils import vendor_cutover_recovery_wire as recovery,vendor_recovery_mailbox as mailbox
@@ -384,8 +384,8 @@ def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeyp
         "max_items":199,"provider_allows_signed_recovery_transfer":True}
     policy_raw=wire.encode(pol)
     read_policy=lambda m,b,g,t:mailbox.policy(policy_raw,m,b,g,t)
-    def snap(stamp):
-        value=observation(stamp,14)
+    def snap(stamp,n=14):
+        value=observation(stamp,n)
         for i,row in enumerate(value["rows"]):
             point="point0" if i<4 else "point1"
             row.update(restaurant_key=point,source_key=M[point])
@@ -400,10 +400,15 @@ def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeyp
     with pytest.raises(stage.Stop):mailbox.sign(g,cert,(pki/"other.key").read_text())
     class MailBrowser(Browser):
         reads=0
+        second_reads=[]
+        guard_calls=0
         def read(self,mapping,clock,authorize):
-            assert authorize();self.reads+=1;return snap(clock())
-        def verify_snapshot(self,mapping,snapshot,clock,authorize):assert authorize()
+            assert authorize();self.reads+=1;return snap(clock(),14 if self.reads==1 else 34)
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):
+            assert authorize();self.guard_calls+=1
         def comment_evidence(self,mapping,snapshot,row,stamp):
+            if self.reads==2:
+                self.second_reads.append(proof.key(row));c.sleep(14)
             if self.reads==3 and proof.key(row)==proof.key(g["items"][0]):
                 raise reader.CommentUnverified("comment_unverified")
             return proof.evidence(row,"Синтетический текст" if row["rating"]==2 else None,stamp)
@@ -452,11 +457,21 @@ def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeyp
                         result=recovery.parse(protected,observed,ordinary,box.current(*ctx()),c.now())
                         assert len(result)==14 and sum(x["binding_revision"]==rev0 for x in result.values())==4
                         assert sum(x["binding_revision"]==rev1 for x in result.values())==10
+                        assert observed["visible_total"]==34
+                        # The 20 unrelated new observations alone would use the
+                        # old 260s scan budget before an exact 14-item proof.
+                        assert browser.second_reads[:14]==[proof.key(x) for x in g["items"]]
+                        assert len(browser.second_reads)>14 and len(browser.second_reads)<34
+                        assert browser.guard_calls>=3
+                        ordinary_proof=call(proof.PATH)
+                        ordinary_items=partial.parse(ordinary_proof,observed,ordinary,epoch,c.now(),start)
+                        assert len(ordinary_items)==20
+                        assert any(x["reason"]=="scan_budget" for x in ordinary_items.values())
                         assert slot.acknowledged() is None
                     if browser.reads==3 and "withheld" not in phases:
                         phases.add("withheld")
                         assert slot.health()["state"]=="healthy"
-                        assert wire.parse(call(wire.GET_PATH),pins).observation["visible_total"]==14
+                        assert wire.parse(call(wire.GET_PATH),pins).observation["visible_total"]==34
                         with pytest.raises(wire.PullError):call(recovery.PATH)
                     if c.now()>=start+timedelta(minutes=12) and "expired" not in phases:
                         phases.add("expired")
@@ -468,6 +483,10 @@ def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeyp
                 assert reader.run_cycles(browser,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,sleep,
                     max_cycles=4,read_alert_config=read_alert,read_mailbox_config=current)==0
                 assert phases=={"installed","proof","withheld","expired"} and browser.reads==4
+                events=[x for x in capsys.readouterr().out.splitlines() if x.startswith("VENDOR_PERIODIC_RECOVERY:")]
+                assert "VENDOR_PERIODIC_RECOVERY: verified targets=14 verified=14" in events
+                assert "VENDOR_PERIODIC_RECOVERY: comment_unverified targets=14 verified=0" in events
+                assert "VENDOR_PERIODIC_RECOVERY: no_active_receipt targets=0 verified=0" in events
                 assert slot.health()["state"]=="healthy" and slot.acknowledged() is None
                 with pytest.raises(FileNotFoundError):stage.read_file(source,recovery.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
                 with pytest.raises(wire.PullError):call(recovery.PATH)
@@ -478,3 +497,41 @@ def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeyp
                 with pytest.raises(stage.Stop):box.current(*ctx())
     finally:os.close(mfd)
 
+
+
+def test_mailbox_proof_fixed_withheld_reasons_and_no_partial_record():
+    from utils import vendor_order_alert_proof as proof,vendor_cutover_recovery_wire as recovery
+    from unittest.mock import Mock
+    c=Clock();stamp=c.now();obs=observation(stamp,14);pins=tuple(str(uuid4()) for _ in range(3));raw=wire.envelope(pins,obs)
+    g={"version":recovery.VERSION,"receipt":str(uuid4()),"epoch":str(uuid4()),
+       "not_before":stamp.isoformat(),"until":(stamp+timedelta(minutes=30)).isoformat(),
+       "feed_observed_at":stamp.isoformat(),"pins":list(pins),"route_sha256":"a"*64,
+       "items":sorted([{k:row[k] for k in ("restaurant_key","visible_order_number","display_group_day","rating")}
+                        | {"binding_revision":str(uuid4())} for row in obs["rows"]],key=proof.key)}
+    cfg=(g,sha256(recovery.canonical(g)).hexdigest())
+    class Source:
+        read=Mock()
+        def comment_evidence(self,mapping,observation,row,at):
+            self.read(row)
+            return proof.evidence(row,None,at)
+    b=Source();allowed=lambda:True;current=lambda:cfg
+    invoke=lambda content=obs,receipt=cfg,cur=current,begun=0:reader.mailbox_proof(
+        b,M,content,raw,receipt,cur,allowed,c.now,c.mono,begun)
+    empty=lambda reason,verified=0:(None,reason,verified,{})
+    assert invoke(cur=lambda:None)==empty("receipt_changed")
+    assert invoke(begun=-stage.INTERVAL)==empty("scan_budget")
+    assert invoke(content=observation(stamp-timedelta(seconds=1),14))==empty("before_authorization")
+    bad=observation(stamp,14);bad["rows"][0]["rating"]=1
+    assert invoke(content=bad)==empty("target_changed")
+    b.read.assert_not_called()
+    original=b.comment_evidence
+    def comment(mapping,observation,row,at):
+        if b.read.call_count==3:raise reader.CommentUnverified("comment_unverified")
+        return original(mapping,observation,row,at)
+    b.comment_evidence=comment
+    assert invoke()==empty("comment_unverified",3)
+    assert b.read.call_count==3
+    b.comment_evidence=original;b.read.reset_mock()
+    b.comment_evidence=lambda *args: (c.sleep(90),original(*args))[1]
+    assert invoke()==empty("scan_budget",3)
+    assert b.read.call_count==3

@@ -68,6 +68,9 @@ class Fixture(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+        if hasattr(self, 'overview_started'):
+            elapsed = time.monotonic() - self.overview_started
+            print(f'SALES_FIXTURE build_and_write_ms={elapsed*1000:.2f} bytes={len(data)}', flush=True)
 
     def report(self, command, payload=None):
         server = type(self)
@@ -260,6 +263,7 @@ class Fixture(BaseHTTPRequestHandler):
                 if not server.priority_gate.wait(15):
                     self.send(503, {'error': 'priority_gate_timed_out'})
                     return
+                self.overview_started = time.monotonic()
             if server.layout_role and (payload or {}).get('period')=='1d' and not (payload or {}).get('mobile_refresh'):
                 server.layout_reads += 1
                 if not server.layout_gate.wait(15):
@@ -832,8 +836,9 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         wanted = str(value) + '₽'
         for _ in range(5):
             if any(re.sub(r'\s+', '', n.get('text','')) == wanted for n in nodes()):
+                detected = time.monotonic()
                 assert all(n.get('text') != 'Товарооборот сейчас' for n in nodes())
-                return
+                return detected
             time.sleep(.5)
         raise AssertionError(('Missing sales amount', wanted))
 
@@ -846,7 +851,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         full = {'overviews':1, 'directories':1, 'ratings':1}
         # Same held response, same synthetic totals and fresh process on both builds.
         # This is an ADB/UI release-to-visible timing, not a physical-phone p95.
-        measurements = []
+        measurements, first, warm = [], [], []
         for trial in range(3):
             shell('am','force-stop','ru.wokker.nativepilot')
             shell('pm','clear','ru.wokker.nativepilot')
@@ -862,21 +867,34 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
                 assert priority('state') == before, (sales_priority, trial, priority('state'))
                 started = time.monotonic()
                 priority('release')
-                amount(63000)
+                detected = amount(63000)
                 elapsed = time.monotonic() - started
+                first.append(detected - started)
                 measurements.append(elapsed)
                 deadline = time.monotonic() + 6
                 while time.monotonic() < deadline and priority('state') != full:
                     time.sleep(.15)
                 assert priority('state') == full, (sales_priority, trial, priority('state'))
+                shell('input','keyevent','4')
+                home_visible()
+                # Exclude lookup and the helper's fixed sleep from warm timing.
+                a,b,c,d = bounds(lookup('Sales'))
+                reopened = time.monotonic()
+                shell('input','tap',str((a+c)//2),str((b+d)//2))
+                warm.append(amount(63000) - reopened)
+                assert priority('state') == full, 'Warm return duplicated a Sales read'
                 tap('Рейтинг'); lookup('Цель на ресторан')
                 assert priority('state') == full, 'First Rating must join or reuse authorized warm read'
                 print(f'SALES_START {sales_priority} trial={trial+1} requests_before={sum(before.values())} '
-                      f'overview=63000 release_to_visible_ms={elapsed*1000:.0f}', flush=True)
+                      f'overview=63000 release_to_visible_ms={elapsed*1000:.0f} '
+                      f'first_dump_ms={first[-1]*1000:.0f} extra_check_ms={(elapsed-first[-1])*1000:.0f} '
+                      f'warm_tap_to_dump_ms={warm[-1]*1000:.0f}', flush=True)
             finally:
                 priority('off')
             shell('input','keyevent','4'); home_visible(); sign_out()
         print(f'SALES_START {sales_priority} median_release_to_visible_ms={statistics.median(measurements)*1000:.0f} '
+              f'median_first_dump_ms={statistics.median(first)*1000:.0f} '
+              f'median_warm_ms={statistics.median(warm)*1000:.0f} '
               f'fixture_only=true requests_before={3 if sales_priority=="baseline" else 1}', flush=True)
         return
 

@@ -11,7 +11,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
-import java.text.NumberFormat;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
@@ -40,9 +39,9 @@ final class SalesOverview {
         ArrayList<JSONObject> values=new ArrayList<>();org.json.JSONArray all=PilotData.array(o,key);
         for(int i=0;i<all.length();i++){JSONObject row=all.optJSONObject(i);if(row!=null)values.add(row);}return values;
     }
+    private final SalesNumbers numbers = new SalesNumbers();
     private String number(Double value){
-        if(value==null)return "—";
-        NumberFormat f=NumberFormat.getNumberInstance(new Locale("ru"));f.setMaximumFractionDigits(1);return f.format(value);
+        return numbers.format(value);
     }
     private String format(Double val,String type){
         if(val==null)return "—";

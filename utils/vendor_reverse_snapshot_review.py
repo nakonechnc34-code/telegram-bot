@@ -35,6 +35,10 @@ def _disposition_enabled():
     return os.getenv(PREFIX+"DISPOSITION_ALLOWED")=="1"
 
 
+def _current_enabled():
+    return os.getenv(PREFIX+"CURRENT_ALLOWED")=="1"
+
+
 def _now():
     return datetime.now(timezone.utc)
 
@@ -52,7 +56,8 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
     old=feed["display_day"].isoformat()
     exact=at==feed["observed_at"] and old==day
     rollover=old<day and at>=feed["observed_at"]+timedelta(seconds=15)
-    if not (exact or rollover):raise obs.Reject
+    current_step=old==day and at>=feed["observed_at"]+timedelta(seconds=15)
+    if not (exact or rollover or (current_step and _current_enabled())):raise obs.Reject
     orders={stable_hash(cfg[4],"vendor",x["source_key"],"all-order-observation:"+x["visible_order_number"]):
             x["visible_order_number"] for x in observation["rows"]}
     cur.execute("""SELECT observation_hash,restaurant_key,display_day,rating,first_seen,
@@ -95,7 +100,8 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
     # Classes are exclusive. No old pending order is inferred from dates,
     # counts or a changed rating; the saved order must exactly match UI proof.
     groups=dict(pending_recoverable=0,pending_missing=0,pending_changed=0,
-                pending_expired=0,pending_outside_scope=0,pending_not_previous_day=0)
+                pending_expired=0,pending_outside_scope=0,pending_not_previous_day=0,
+                pending_current_recoverable=0)
     candidates=[]
     for row in pending:
         i=row["observation_hash"]
@@ -104,6 +110,10 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
               or not obs.v.valid_order_number(row["order_number"])):label="pending_changed"
         elif not now-timedelta(hours=24)<=row["first_seen"]<=feed["observed_at"]:label="pending_expired"
         elif row["restaurant_key"] not in allowed or not obs.v.eligible(b,row["rating"]):label="pending_outside_scope"
+        elif (_current_enabled() and (exact or current_step) and row["display_day"].isoformat()==day
+              and row["visible"]):
+            label="pending_current_recoverable"
+            candidates.append(row)
         elif (not rollover or row["display_day"].isoformat()!=old or rows[i][1]==day
               or not row["visible"]):label="pending_not_previous_day"
         else:
@@ -114,7 +124,13 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
     send_off=os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")=="0"
     cutover=obs._review_cutover()
     legacy_clear=legacy["pending"]==legacy["uncertain"]==0
+    current_ready=bool(current_step and cutover and _current_enabled()
+                       and not pending and not uncertain and legacy_clear)
+    current_send_ready=bool((exact or current_step) and selected and cutover and _current_enabled()
+                            and not uncertain and legacy_clear)
     out={"day_transition":rollover,"exact_replay":exact,
+         "current_step":current_step,"current_intake_ready":current_ready,
+         "current_send_ready":current_send_ready,
          "previous_day":old,"snapshot_day":day,
          "visible":len(rows),"already_seen":len(rows)-len(fresh),
          "changed":sum(_witness(saved[i])!=rows[i] for i in saved.keys()&rows.keys()),
@@ -122,7 +138,7 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
          "unseen_current":current_new,"unseen_previous":len(fresh)-current_new,
          "unseen_current_potentially_eligible":current_eligible,
          "new_silent_baseline":len(fresh) if rollover else 0,
-         "new_to_send":0,"seen_total":sum(counts.values()),"sent_preserved":counts.get("sent",0),
+         "new_to_send":current_eligible if current_ready else 0,"seen_total":sum(counts.values()),"sent_preserved":counts.get("sent",0),
          "pending_total":len(pending),"pending_age_expired":len(expired),
          "disposition_count":len(disposable),
          "disposition_ready":bool(rollover and cutover and _disposition_enabled()
@@ -130,8 +146,8 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
                                   and not uncertain and legacy_clear),
          "uncertain":uncertain,"legacy_pending":legacy["pending"],
          "legacy_uncertain":legacy["uncertain"],"send_off":send_off,
-         "recover_ready":bool(selected and cutover and _recovery_enabled() and not uncertain and legacy_clear),
-         "rollover_ready":bool(cutover and not pending and not uncertain and legacy_clear),
+         "recover_ready":bool(rollover and selected and cutover and _recovery_enabled() and not uncertain and legacy_clear),
+         "rollover_ready":bool((rollover or exact) and cutover and not pending and not uncertain and legacy_clear),
          **groups}
     # Hash only rows the decision or ensuing mutation can touch, plus exact
     # state totals. Historical non-visible non-pending rows have no mutation.
@@ -144,12 +160,12 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
               "saved":[dict(x,first_seen=x["first_seen"].isoformat(),display_day=x["display_day"].isoformat()) for x in saved.values()],
               "selected":selected["observation_hash"] if selected else None,
               "aggregate":out,"recovery_allowed":_recovery_enabled(),
-              "disposition_allowed":_disposition_enabled()}
+              "disposition_allowed":_disposition_enabled(),"current_allowed":_current_enabled()}
     raw=json.dumps(evidence,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
     out["decision_digest"]=hmac.new(cfg[4],b"vendor-rollover-v1\x00"+raw,hashlib.sha256).hexdigest()
     # Only the current owner, after live scope/identity checks, sees a single
     # exact pending candidate; no historical orders or other territories.
-    if out["recover_ready"]:
+    if out["recover_ready"] or out["current_send_ready"]:
         out["candidate"]=_candidate(selected)
     return out,selected
 
@@ -219,22 +235,38 @@ def commit(header,key,uid,snapshot,expected,authorize,now=None):
     return obs.ingest_reviewed_rollover(header,snapshot.observation,snapshot.pins,prepare,authorized,now or _now())
 
 
-def recover_one(header,key,uid,snapshot,expected,authorize,now=None,comment_proof=None):
+def stage_current(header,key,uid,snapshot,expected,authorize,now=None):
+    def authorized(cur):
+        obs.v.actor(cur,key,uid)
+        return _current_enabled() and authorize() is True
+    def prepare(cur,cfg,current,b,mapping,allowed,proof,feed,raw,stamp):
+        if current!=uid:raise obs.Reject
+        result,_=plan_locked(cur,cfg,uid,b,mapping,allowed,proof,feed,raw,stamp)
+        _digest(expected,result["decision_digest"])
+        return result["current_intake_ready"]
+    result=obs.ingest_reviewed_current(header,snapshot.observation,snapshot.pins,prepare,authorized,now or _now())
+    if result!={"state":"accepted"}:raise obs.Reject
+    return {"state":"current_snapshot_staged"}
+
+
+def recover_one(header,key,uid,snapshot,expected,authorize,now=None,comment_proof=None,*,current_day=False):
     """One explicit recovery from an existing durable pending claim, not replay.
 
     No source ACK, no feed mutation and never a new message claim. If the
     second phase fails, the durable attempted claim remains non-retryable.
     """
+    ready_key="current_send_ready" if current_day else "recover_ready"
+    enabled=_current_enabled if current_day else _recovery_enabled
     clock_override=now
     now=now or _now()
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         cfg,b,mapping,names,allowed,proof,feed=_context(cur,header,key,uid,snapshot,now,authorize)
         result,row=plan_locked(cur,cfg,uid,b,mapping,allowed,proof,feed,snapshot.observation,now)
         _digest(expected,result["decision_digest"])
-        if not result["recover_ready"] or not row or not authorize():raise obs.Reject
+        if not result[ready_key] or not row or not authorize():raise obs.Reject
         comment=_attested_comment(comment_proof,expected,row)
         obs.v.actor(cur,key,uid)
-        if obs.config()!=cfg or not obs._review_cutover() or not _recovery_enabled():raise obs.Reject
+        if obs.config()!=cfg or not obs._review_cutover() or not enabled():raise obs.Reject
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state='attempted',order_number=NULL
                         WHERE observation_hash=%s AND state='pending'""",(row["observation_hash"],))
         if cur.rowcount!=1 or not authorize():raise obs.Reject
@@ -245,8 +277,8 @@ def recover_one(header,key,uid,snapshot,expected,authorize,now=None,comment_proo
         result,selected=plan_locked(cur,cfg,uid,b,mapping,allowed,proof,feed,snapshot.observation,actual,claimed=row)
         _digest(expected,result["decision_digest"])
         obs.v.actor(cur,key,uid)
-        if (not result["recover_ready"] or selected!=row or not authorize()
-            or obs.config()!=cfg or not obs._review_cutover() or not _recovery_enabled()):raise obs.Reject
+        if (not result[ready_key] or selected!=row or not authorize()
+            or obs.config()!=cfg or not obs._review_cutover() or not enabled()):raise obs.Reject
         # The installed sender's exact claim/delivery code; no fabricated
         # comment, no separate queue or destination.
         if _attested_comment(comment_proof,expected,selected)!=comment:raise obs.Reject
@@ -297,8 +329,13 @@ async def _remote(key,uid,operation,digest=None,comment_proof=None):
     if not authorized():raise obs.Reject
     if operation=="preview":
         return await asyncio.to_thread(preview,header,key,uid,snapshot,authorized)
-    if operation=="recover":
-        return await asyncio.to_thread(recover_one,header,key,uid,snapshot,digest,authorized,comment_proof=comment_proof)
+    if operation in ("recover","send_current"):
+        return await asyncio.to_thread(recover_one,header,key,uid,snapshot,digest,authorized,
+                                       comment_proof=comment_proof,current_day=operation=="send_current")
+    if operation=="stage_current":
+        # Keep the immutable source available for the owner's exact comment
+        # attestation. ACK only after pending is zero and exact replay approved.
+        return await asyncio.to_thread(stage_current,header,key,uid,snapshot,digest,authorized)
     if operation=="dispose":
         return await asyncio.to_thread(dispose_expired,header,key,uid,snapshot,digest,authorized)
     result=await asyncio.to_thread(commit,header,key,uid,snapshot,digest,authorized)
@@ -314,7 +351,7 @@ def action(key,uid,operation,digest=None,comment_proof=None):
     # Authenticate before allocating a network connection; re-attest after
     # locking for preview, claim and commit.
     obs.v.verify_identity(key,uid)
-    if operation not in ("preview","recover","commit","dispose"):raise ValueError
+    if operation not in ("preview","recover","commit","dispose","stage_current","send_current"):raise ValueError
     if operation!="preview" and (type(digest) is not str or not wire.HASH.fullmatch(digest)):raise ValueError
     try:
         return asyncio.run(_remote(key,uid,operation,digest,comment_proof))

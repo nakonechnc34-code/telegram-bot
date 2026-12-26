@@ -891,16 +891,19 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
                 while time.monotonic() < deadline and priority('state') != full:
                     time.sleep(.15)
                 assert priority('state') == full, (sales_priority, trial, priority('state'))
-                shell('input','keyevent','4')
-                home_visible()
-                # Exclude lookup and the helper's fixed sleep from warm timing.
-                a,b,c,d = bounds(lookup('Sales'))
+                tap('Рейтинг'); lookup('Цель на ресторан')
+                assert priority('state') == full, 'First Rating must join or reuse authorized warm read'
+                # Within the same authorized workspace the overview is still fresh.
+                a,b,c,d = bounds(lookup('Сводка'))
                 reopened = time.monotonic()
                 shell('input','tap',str((a+c)//2),str((b+d)//2))
                 warm.append(amount(63000) - reopened)
                 assert priority('state') == full, 'Warm return duplicated a Sales read'
-                tap('Рейтинг'); lookup('Цель на ресторан')
-                assert priority('state') == full, 'First Rating must join or reuse authorized warm read'
+                # Back resets scope. The new workspace must fetch its own overview.
+                shell('input','keyevent','4')
+                home_visible()
+                tap('Sales'); amount(63000)
+                assert priority('state')['overviews'] == 2, 'Expected one overview per workspace'
                 print(f'SALES_START {sales_priority} trial={trial+1} requests_before={sum(before.values())} '
                       f'overview=63000 release_to_visible_ms={elapsed*1000:.0f} '
                       f'first_dump_ms={first[-1]*1000:.0f} extra_check_ms={(elapsed-first[-1])*1000:.0f} '

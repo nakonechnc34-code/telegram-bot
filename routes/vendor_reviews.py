@@ -326,7 +326,8 @@ def state(cur, uid):
         "periodic_health_available":os.getenv("WOKKER_VENDOR_PERIODIC_TRANSPORT_ALLOWED")=="1" or os.getenv("WOKKER_VENDOR_PERIODIC_HEALTH_MONITOR")=="1",
         "auto_intake_available":os.getenv("WOKKER_VENDOR_PERIODIC_AUTO_PREPARE")=="1",
         "cutover_recovery_available":os.getenv("WOKKER_VENDOR_CUTOVER_RECOVERY_READ")=="1",
-        "cutover_recovery_send_allowed":os.getenv("WOKKER_VENDOR_CUTOVER_RECOVERY_SEND")=="1"}
+        "cutover_recovery_send_allowed":os.getenv("WOKKER_VENDOR_CUTOVER_RECOVERY_SEND")=="1",
+         "cutover_quarantine_available":os.getenv("WOKKER_VENDOR_CUTOVER_QUARANTINE")=="1"}
 
 
 def source_lock(cur,source,revision):
@@ -413,11 +414,14 @@ def action(key, uid, op, body):
     # locks. The review module independently verifies the session before TLS
     # and under the existing locks; this branch is strictly opt-in.
     if type(body) is dict:
-        if op=="territories" and body.get("operation") in ("recovery_preview","recovery_authorize","recovery_check","recovery_send"):
+        if op=="territories" and body.get("operation") in ("recovery_preview","recovery_authorize","recovery_check","recovery_send","recovery_continue","recovery_quarantine_preview","recovery_quarantine_commit"):
             from utils.vendor_cutover_recovery import action as recovery_action
             operation=body["operation"]
             fields={"recovery_preview":{"operation"},"recovery_authorize":{"operation","decision_digest","confirm"},
-                    "recovery_check":{"operation","receipt"},"recovery_send":{"operation","receipt","decision_digest","confirm"}}[operation]
+                    "recovery_check":{"operation","receipt"},"recovery_send":{"operation","receipt","decision_digest","confirm"},
+                    "recovery_continue":{"operation","receipt","decision_digest","confirm"},
+                    "recovery_quarantine_preview":{"operation"},
+                    "recovery_quarantine_commit":{"operation","decision_digest","confirm"}}[operation]
             if set(body)!=fields or ("confirm" in fields and body["confirm"] is not True):raise ValueError
             return recovery_action(key,uid,operation.removeprefix("recovery_"),body.get("receipt"),body.get("decision_digest"))
         if op=="territories" and body=={"operation":"preview_activation"}:

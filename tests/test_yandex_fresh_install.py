@@ -243,6 +243,25 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
         with admin.cursor() as cur:
             cur.execute("SELECT has_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_cutover_recovery','manifest_sha256','UPDATE'),has_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_cutover_recovery','send_started_at','UPDATE'),has_any_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_cutover_claim','UPDATE'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_cutover_claim','DELETE')")
             assert cur.fetchone()==(False,True,False,False)
+        quarantine_migration=(ROOT/"docs/sql/wokker-vendor-cutover-quarantine.sql").read_text()
+        with admin.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="wrong operator"):
+                cur.execute(quarantine_migration)
+            cur.execute("ROLLBACK")
+        with operator.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="division by zero"):
+                cur.execute(quarantine_migration.rsplit("COMMIT;",1)[0]+"SELECT 1/0; COMMIT;")
+            cur.execute("ROLLBACK")
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('wokker_vendor_reviews.order_observation_cutover_quarantine')")
+            assert cur.fetchone()==(None,)
+        with operator.cursor() as cur:
+            cur.execute(quarantine_migration)
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("SELECT has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_cutover_quarantine','SELECT'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_cutover_quarantine','INSERT'),has_any_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_cutover_quarantine','UPDATE'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_cutover_quarantine','DELETE')")
+            assert cur.fetchone()==(True,True,False,False)
         correction_migration=(ROOT/"docs/sql/wokker-yandex-rating-corrections.sql").read_text()
         with admin.cursor() as cur:
             with pytest.raises(psycopg2.Error,match="wrong operator"):

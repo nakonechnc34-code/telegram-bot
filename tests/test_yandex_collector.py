@@ -144,7 +144,8 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path):
+@pytest.mark.parametrize("quarantine_case",[True,False])
+def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
     now=datetime.now(timezone.utc)
@@ -973,6 +974,122 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(send_op,decision_digest="f"*64))
                         with pytest.raises(PermissionError):v.action("other_session",own,"territories",send_op)
                         assert state_counts()["pending"]==2 and sender.call_count==before_calls+3
+                        if quarantine_case:
+                            from utils import vendor_cutover_quarantine as quarantine
+                            with conn,conn.cursor() as cur:
+                                ddl=(ROOT/"docs/sql/wokker-vendor-cutover-quarantine.sql").read_text()
+                                cur.execute(ddl[ddl.index("CREATE TABLE "+quarantine.TABLE):ddl.index("ALTER TABLE "+quarantine.TABLE)])
+                            cut.setenv(quarantine.FLAG,"1")
+                            clock_ref[0]=reread_stamp+timedelta(minutes=4)
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",send_op)
+                            assert state_counts()["pending"]==2 and sender.call_count==before_calls+3
+                            clock_ref[0]=reread_stamp
+                            # A real mTLS response is lost after the durable claim,
+                            # before a provider invocation. Never infer that from
+                            # the production database alone; test it as one case.
+                            gets=0
+                            async def lost_after_claim(*args,**kwargs):
+                                nonlocal gets
+                                reply=await original_exchange(*args,**kwargs)
+                                if args[3:5]==("GET",drain_wire.PATH):
+                                    gets+=1
+                                    if gets==2:raise wire.PullError("fixture_lost_after_claim")
+                                return reply
+                            with cut.context() as lost:
+                                lost.setattr(worker,"_exchange",lost_after_claim)
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",send_op)
+                            assert state_counts()["attempted"]==state_counts()["pending"]==1
+                            assert sender.call_count==before_calls+3
+                            with conn,conn.cursor() as cur:
+                                cur.execute("SELECT observation_hash FROM "+drain.CLAIMS)
+                                unknown=cur.fetchone()[0]
+                                cur.execute("SELECT count(*) FROM "+drain.CLAIMS)
+                                assert cur.fetchone()[0]==1
+                            quarantine_op={"operation":"recovery_quarantine_preview"}
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",quarantine_op)
+                            cut.setenv(drain.SEND,"0")
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",quarantine_op)
+                            clock_ref[0]=periodic.stage.timestamp(manifest["until"])+timedelta(seconds=1)
+                            with pytest.raises(PermissionError):v.action("other_session",own,"territories",quarantine_op)
+                            q=v.action(session,own,"territories",quarantine_op)
+                            assert q["uncertain"]==1
+                            qcommit={"operation":"recovery_quarantine_commit","decision_digest":q["decision_digest"],"confirm":True}
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(qcommit,decision_digest="0"*64))
+                            assert v.action(session,own,"territories",qcommit)=={"state":"quarantined_no_retry","uncertain":1}
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",qcommit)
+                            assert state_counts()["attempted"]==state_counts()["pending"]==1
+                            # New exact manifest contains only the untouched order;
+                            # no raw uncertain order is reauthorized or delivered.
+                            stamp2=clock_ref[0]
+                            fresh2=pack_observation(VENDOR,cut_rows,len(cut_rows),stamp2,quiet_day-timedelta(days=1),quiet_day)
+                            raw2=periodic_publish(source_fd,pins,fresh2,stamp2)
+                            slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
+                                lambda:clock_ref[0],lambda base,stamp:grant_proof,serve_alerts=False)
+                            server.slot=slot
+                            preview2=v.action(session,own,"territories",op)
+                            assert preview2["pending"]==1
+                            auth2=v.action(session,own,"territories",dict(read_op,decision_digest=preview2["decision_digest"]))
+                            rec2=auth2["receipt"]
+                            manifest2=drain_wire.manifest(auth2["manifest_json"].encode("ascii"),(pins,),grant_proof,stamp2)
+                            proofs2=[]
+                            for card,revision in drain_wire.exact_rows(fresh2,manifest2):
+                                item=alert_proof.evidence(card,None,stamp2)
+                                item["verified_at"]=item.pop("first_seen");item["binding_revision"]=revision;proofs2.append(item)
+                            assert len(proofs2)==1
+                            periodic.stage.publish(source_fd,drain_wire.FILE,drain_wire.build(raw2,manifest2,proofs2))
+                            slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
+                                lambda:clock_ref[0],lambda base,stamp:grant_proof,lambda base,grant,stamp:manifest2,serve_alerts=False)
+                            server.slot=slot
+                            checked2=v.action(session,own,"territories",dict(check,receipt=rec2))
+                            cut.setenv(drain.SEND,"1")
+                            send2=dict(send_op,receipt=rec2,decision_digest=checked2["decision_digest"])
+                            assert v.action(session,own,"territories",send2)=={"state":"continue","sent":1}
+                            continuation=dict(send2,operation="recovery_continue")
+                            assert v.action(session,own,"territories",continuation)=={"state":"sent","sent":0}
+                            assert sender.call_count==before_calls+4 and state_counts()["attempted"]==1 and not state_counts().get("pending")
+                            with conn,conn.cursor() as cur:
+                                cur.execute("SELECT s.state,q.original_state FROM "+drain.CLAIMS+" c JOIN "+quarantine.TABLE+" q USING(observation_hash) JOIN wokker_vendor_reviews.order_observation_seen s USING(observation_hash) WHERE s.observation_hash=%s",(unknown,))
+                                assert cur.fetchone()==("attempted","attempted")
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",send_op)
+                            cut.setenv(drain.SEND,"0");cut.delenv(drain.READ)
+                            # New autonomous order, not one of the cutover batch.
+                            # Only the exact quarantined old claim is nonblocking.
+                            alert_stamp=stamp2+timedelta(seconds=20);clock_ref[0]=alert_stamp
+                            alert_rows=cut_rows+[cut_order(71,"point2",1)]
+                            alert_obs=pack_observation(VENDOR,alert_rows,len(alert_rows),alert_stamp,quiet_day-timedelta(days=1),quiet_day)
+                            alert_raw=wire.envelope(pins,alert_obs)
+                            epoch2=str(uuid4());permit_end2=alert_stamp+timedelta(hours=1)
+                            wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",permit_end2,pins,b"test-alert")
+                            grant_proof=(epoch2,stamp2,permit_end2,b"fixture-alert")
+                            stage=periodic.stage
+                            proof_rows=[alert_proof.evidence(x,None,alert_stamp) for x in alert_obs["rows"] if x["visible_order_number"].endswith("0000071")]
+                            stage.publish(source_fd,alert_proof.FILE,alert_proof.build(alert_raw,epoch2,proof_rows))
+                            periodic_publish(source_fd,pins,alert_obs,alert_stamp)
+                            slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
+                                lambda:clock_ref[0],lambda base,stamp:grant_proof)
+                            server.slot=slot
+                            cut.setenv(auto.PREFIX+"AUTO_PREPARE","1")
+                            for old,new in auto._SHORT.items():cut.delenv(auto.PREFIX+old,raising=False)
+                            cut.setenv(auto.PREFIX+"PREP_SOURCE_OK","1")
+                            cut.setenv(auto.PREFIX+"PREP_OWNER_ID",str(own))
+                            cut.setenv(auto.PREFIX+"PREP_BINDING",bind)
+                            cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","1")
+                            cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",epoch2)
+                            cut.setenv(alert_sender.PREFIX+"ORDER_FROM",stamp2.isoformat())
+                            cut.setenv(alert_sender.PREFIX+"ORDER_UNTIL",permit_end2.isoformat())
+                            cut.setenv(quarantine.FLAG,"0")
+                            with pytest.raises(auto.Blocked,match="delivery_uncertain"):
+                                asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                            cut.setenv(quarantine.FLAG,"1")
+                            assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                            assert sender.call_count==before_calls+5
+                            assert state_counts()["attempted"]==1 and not state_counts().get("pending")
+                            assert slot.acknowledged()==hashlib.sha256(alert_raw).hexdigest()
+                            status=v.action(session,own,"read",{"auto_intake_status":True})["auto_intake_status"]
+                            assert status["uncertain"]==status["quarantined"]==1
+                            assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
+                            assert sender.call_count==before_calls+5
+                            return
                         assert v.action(session,own,"territories",send_op)=={"state":"sent","sent":2}
                         assert sender.call_count==before_calls+5 and state_counts().get("pending",0)==0
                         assert {call.args[1:3] for call in sender.call_args_list[-2:]}=={(-1001234567890,8),(-1009876543210,9)}
@@ -1242,6 +1359,13 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
         with pytest.raises(PermissionError):a.ingest(next_id,next_secret,"vendor_ratings",payload("vendor_ratings"))
         never.assert_not_called()
     finally:
+        if quarantine_case:
+            # Exact disposable collector DB, reset only the explicit fixture objects
+            # before the unchanged comprehensive case runs against the same DSN.
+            conn.rollback()
+            with conn,conn.cursor() as cur:
+                cur.execute("DROP SCHEMA IF EXISTS wokker_yandex_collector,wokker_yandex_ratings,wokker_vendor_reviews,wokker_yandex_acl CASCADE")
+                cur.execute("DROP TABLE IF EXISTS public.users,public.web_sessions,public.control_guest_identity_history,public.restaurants,public.sales_telegram_schedules,public.telegram_group_reminders CASCADE")
         conn.close()
 
 

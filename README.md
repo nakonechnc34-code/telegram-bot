@@ -258,3 +258,42 @@ Private owner-approved manifest, exact current visible per-order proof, separate
 Отдельный optional `WOKKER_VENDOR_PERIODIC_RECOVERY_MAILBOX=1` после root provisioning текущей эпохи, двух маршрутов и точного TLS leaf pin. Только уже разрешённая владельцем неизменяемая DB квитанция подписывается действующим клиентским ключом Amvera (domain-separated RSA-PSS), передаётся одной попыткой по существующему pinned mTLS и проверяется повторно выделенным reader. Atomic mailbox с отдельным доступом без root helper; не передаёт ключи или guest text. Просроченный/неподтверждённый или неоднозначный proof не допускает отправки, обычное чтение может продолжиться в той же действующей эпохе. Старый ручной режим отдельно, Telegram SEND/ACK/claim не меняются. Отдельные причины отказа owner-авторизации до создания квитанции видны в интерфейсе; неопределённый ответ БД/сети не означает отсутствие квитанции, не повторяется автоматически. Активная точная квитанция читается после полной проверки списка, до длинной очереди обычных комментариев; при нехватке времени, изменении цели или непроверенном комментарии выдаётся только агрегатный код, защищённое доказательство не публикуется. [Runbook](docs/vendor-periodic-intake.md).
 
 Owner-сверка комментариев показывает фиксированную стадию отказа: снимок, защищённый proof, контекст, квитанция, несовпадение доказательства/очереди. Это только read-only диагностика; отправка, HMAC, mTLS, сроки и маршруты без изменений.
+
+
+Vendor ordinary partial scan: optional ordinary per-card reads stop starting at
+180 seconds into the 5-minute cycle or 150 seconds after capture, whichever
+comes first. Full list/final guard and exact receipt proof are unchanged.
+Late/unread comments remain explicitly unverified, all witness markers remain,
+and the next cycle prioritizes them. This is a conservative reserve, not a
+guaranteed Telegram delivery window; the existing 75-second claim fence remains.
+
+
+Before an ordinary partial cycle in the final five minutes of a Moscow day,
+the reader waits until the real next date without a provider request, retaining
+the previous snapshot and checking health. Permission is revalidated during
+the bounded wait. Normal strict date/filter checks then apply to the fresh
+rolling URL; no wrong-window acceptance or automatic retry.
+
+
+`WOKKER_VENDOR_ROLLOVER_QUEUE=1` (OFF by default) adds explicit owner-reviewed
+staging for first adjacent Moscow day, if a complete fresh snapshot contains
+unseen current-day orders. It requires the existing current-gap and quarantine
+permissions, same active epoch, exact two-territory route, stable prior-day
+overlap and clear unresolved queue. It preserves current unseen eligible
+observations as exact prepared pending, not historical publication times and
+not a delivery. With this mode the ordinary quiet commit is rejected if such
+candidates exist. Missing or unknown comment proof still requires the separate
+existing exact current-gap workflow; automatic sender flags are unchanged.
+
+
+### Vendor: автоматическая смена даты с точными новыми наблюдениями (OFF)
+
+Отдельный `WOKKER_VENDOR_PERIODIC_ROLLOVER_CURRENT=1` синхронно на reader и WOKKER, только при действующем разрешении на видимое чтение и комментарии, обычных auto prepare/order alerts и partial proof. Соседние московские даты, две полные сверенные выборки одной эпохи ≤15 минут друг от друга и неизменённое покрытие прежнего текущего дня. Только ранее неизвестные текущие наблюдения получают source first-seen witness; это не дата публикации. WOKKER независимо проверяет свою прежнюю точную базу, полный overlap, идентичность, действующие pinned маршруты, pending/uncertain fence и все source proof markers, затем атомарно создаёт обычную prepared receipt. Комментарии проверяет действующий sender; неизвестные остаются unverified/deferred. Без доказательства сохранение прежней базы и ручная проверка обязательны; история не пересылается, старые флаги OFF не меняются.
+
+
+**Совместимый выпуск Vendor:** режим ручного сохранения первого нового дня,
+автоматический режим непрерывной смены даты и резерв времени reader проверяются
+вместе. Новые режимы по умолчанию OFF; тихая база не может поглотить подходящие
+новые наблюдения при включённой защите перехода даты. Старая история и
+подтверждённые запреты повторов сохраняются. Установка reader отдельно от
+Amvera, только под действующей точной grant и после проверки хэшей.

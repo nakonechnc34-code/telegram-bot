@@ -554,9 +554,79 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                     finalized=history()
                     assert all(finalized[ident]==record for ident,record in after.items())
             d=new_day-timedelta(days=1)
+            # Current-day owner-only continuation of the accepted silent base.
+            # Two new territory orders, an excluded territory order and an
+            # unseen yesterday-group order. No real source/provider access.
+            stamp=roll_at+timedelta(seconds=30)
+            def today_order(n,point,rating):
+                return {"order":f"Заказ № {new_day.strftime('%y%m%d')}-{n:07d}",
+                        "address":VENDOR[point],"day":"Сегодня","rating":rating}
+            rolled=rolled+[today_order(13,"point2",2),today_order(14,"point2",5),
+                           today_order(15,"point1",3),
+                           {"order":f"Заказ № {d.strftime('%y%m%d')}-0000016",
+                            "address":VENDOR["point2"],"day":"Вчера","rating":1}]
+            current_obs=pack_observation(VENDOR,rolled,len(rolled),stamp,d,new_day)
+            current_batch=wire.parse(wire.envelope(pins,current_obs),pins)
+            with m.context() as cut:
+                cut.setenv(worker.PREFIX+"REVIEW_ENABLED","1")
+                cut.setenv("WOKKER_VENDOR_OBSERVATION_SEND","0")
+                cut.delenv(worker.PREFIX+"CURRENT_ALLOWED",raising=False)
+                with pytest.raises(obs.Reject):review.preview(header,session,own,current_batch,lambda:True,stamp)
+                cut.setenv(worker.PREFIX+"CURRENT_ALLOWED","1")
+                source=Source(tmp_path/"current-day.sqlite",wire.envelope(pins,current_obs))
+                for name,file in {"SERVER_CA_PEM":"server-ca.crt","CLIENT_CERT_PEM":"client.crt","CLIENT_KEY_PEM":"client.key"}.items():
+                    cut.setenv(worker.PREFIX+name,(pki/file).read_text())
+                cut.setenv(worker.PREFIX+"TOKEN",token)
+                cut.setattr(review,"_now",lambda:stamp)
+                wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",stamp+timedelta(minutes=5),pins,b"test")
+                cut.setattr(worker,"config",lambda *a,**kw:wire_cfg)
+                with serve(pki,source) as server:
+                    cut.setattr(worker,"PORT",server.server_port)
+                    response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
+                    assert response["current_intake_ready"] and response["new_to_send"]==2
+                    assert response["unseen_previous"]==1 and response["unseen_current"]==3
+                    assert not response["rollover_ready"] and not response["current_send_ready"]
+                    assert "candidate" not in response
+                    stage={"rollover_decision":response["decision_digest"],"confirm":"stage_current_without_send"}
+                    counts_before=state_counts()
+                    with pytest.raises(PermissionError):v.action("other_session",own,"snapshot",stage)
+                    with pytest.raises(v.Conflict):v.action(session,own,"snapshot",dict(stage,rollover_decision="0"*64))
+                    cut.setenv("WOKKER_VENDOR_OBSERVATION_SEND","1")
+                    with pytest.raises(v.Conflict):v.action(session,own,"snapshot",stage)
+                    cut.setenv("WOKKER_VENDOR_OBSERVATION_SEND","0")
+                    assert state_counts()==counts_before and sender.call_count==4
+                    assert v.action(session,own,"snapshot",stage)=={"state":"current_snapshot_staged"}
+                    assert not source.acknowledged() and sender.call_count==4
+                    assert state_counts()["pending"]==2
+                    with pytest.raises(v.Conflict):v.action(session,own,"snapshot",stage)
+                    response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
+                    assert response["exact_replay"] and response["current_send_ready"]
+                    assert response["pending_current_recoverable"]==2 and not response["recover_ready"]
+                    assert not response["rollover_ready"]
+                    with pytest.raises(v.Conflict):v.action(session,own,"snapshot",{"rollover_decision":response["decision_digest"],"confirm":"transfer_silent_baseline"})
+                    seen_orders=set()
+                    for remaining in (1,0):
+                        assert response["candidate"]["restaurant_key"]=="point2"
+                        seen_orders.add(response["candidate"]["order_number"])
+                        body={"rollover_decision":response["decision_digest"],"confirm":"send_current_one_visible_comment",
+                              "comment_proof":attestation(response,"visible","Новый <гость>") if remaining else attestation(response)}
+                        with pytest.raises(v.Conflict):v.action(session,own,"dispatch",dict(body,comment_proof=attestation(response,"unknown")))
+                        with pytest.raises(v.Conflict):v.action(session,own,"dispatch",dict(body,confirm="recover_one_pending_visible_comment"))
+                        assert v.action(session,own,"dispatch",body)=={"state":"sent"}
+                        if remaining:assert "Новый &lt;гость&gt;" in repr(sender.call_args)
+                        else:assert "Комментарий гостя" not in repr(sender.call_args)
+                        assert state_counts().get("pending",0)==remaining
+                        with pytest.raises(v.Conflict):v.action(session,own,"dispatch",body)
+                        assert server.acks==0
+                        response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
+                    assert seen_orders=={today_order(n,"point2",5)["order"].removeprefix("Заказ № ") for n in (13,14)}
+                    assert sender.call_count==6 and response["rollover_ready"] and not response["current_send_ready"]
+                    assert response["sent_preserved"]==6
+                    assert v.action(session,own,"snapshot",{"rollover_decision":response["decision_digest"],"confirm":"transfer_silent_baseline"})=={"state":"baseline_acknowledged"}
+                    assert source.acknowledged() and sender.call_count==6
             # A second disposable calendar boundary proves an unconfirmed
             # provider attempt remains terminal; no old/new digest can retry it.
-            stamp=roll_at+timedelta(seconds=30)
+            stamp=roll_at+timedelta(seconds=60)
             later=rolled+[{"order":f"Заказ № {new_day.strftime('%y%m%d')}-0000012",
                            "address":VENDOR["point2"],"day":"Сегодня","rating":5}]
             new_obs=pack_observation(VENDOR,later,len(later),stamp,d,new_day)
@@ -577,7 +647,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 permitted=review.preview(header,session,own,next_batch,lambda:True,tomorrow)
                 assert permitted["recover_ready"] and permitted["decision_digest"]!=no_permission["decision_digest"]
                 with pytest.raises(obs.Reject):review.recover_one(header,session,own,next_batch,permitted["decision_digest"],lambda:False,tomorrow)
-                assert state_counts()["pending"]==1 and sender.call_count==4
+                assert state_counts()["pending"]==1 and sender.call_count==6
                 cut.setattr(sender,"return_value",None)
                 assert review.recover_one(header,session,own,next_batch,permitted["decision_digest"],lambda:True,tomorrow,comment_proof=attestation(permitted))=={"state":"unconfirmed"}
                 uncertain=review.preview(header,session,own,next_batch,lambda:True,tomorrow)
@@ -585,7 +655,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 for digest in (permitted["decision_digest"],uncertain["decision_digest"]):
                     with pytest.raises(obs.Reject):review.recover_one(header,session,own,next_batch,digest,lambda:True,tomorrow)
                     with pytest.raises(obs.Reject):review.commit(header,session,own,next_batch,digest,lambda:True,tomorrow)
-                assert state_counts()["unconfirmed"]==1 and sender.call_count==5
+                assert state_counts()["unconfirmed"]==1 and sender.call_count==7
             # Conflicting scope on a single destination must not broaden sends.
             with conn,conn.cursor() as cur:
                 cur.execute("""INSERT INTO wokker_yandex_ratings.binding(schedule_id,revision,owner_id,territory_id,
@@ -594,7 +664,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                     (str(uuid4()),str(uuid4())))
             assert not v.action(session,own,"read",{})["observation_delivery_territory"]["ready"]
             with pytest.raises(obs.Reject):obs.next_pending(header,t+timedelta(seconds=92))
-            assert sender.call_count==5
+            assert sender.call_count==7
         with conn,conn.cursor() as cur:
             cur.execute("DELETE FROM wokker_yandex_ratings.binding")
             cur.execute("UPDATE public.restaurants SET territory_manager_id=NULL")

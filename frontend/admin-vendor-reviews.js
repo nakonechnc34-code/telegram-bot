@@ -74,7 +74,11 @@
     if(preview&&confirm){
       preview.disabled=busy;confirm.disabled=busy||!rollover;
       const state=$("rollover-comment-state").value,comment=$("rollover-comment").value;
-      $("rollover-recover").disabled=busy||!confirm.checked||rollover?.recover_ready!==true||!rollover?.candidate||!(state==="absent"||(state==="visible"&&comment.trim()&&comment.length<=8000));
+      const checkedComment=confirm.checked&&rollover?.candidate&&(state==="absent"||(state==="visible"&&comment.trim()&&comment.length<=8000));
+      $("rollover-recover").disabled=busy||!checkedComment||rollover?.recover_ready!==true;
+      $("current-send").disabled=busy||!checkedComment||rollover?.current_send_ready!==true;
+      $("current-stage").disabled=busy||!confirm.checked||rollover?.current_intake_ready!==true;
+      $("rollover-commit").textContent=rollover?.exact_replay===true?"Подтвердить точный снимок без повторной отправки":"Принять тихую базу нового дня";
       $("rollover-dispose").disabled=busy||!confirm.checked||rollover?.disposition_ready!==true;
       $("rollover-commit").disabled=busy||!confirm.checked||rollover?.rollover_ready!==true;
     }
@@ -137,7 +141,8 @@
           "База: "+data.previous_day+" → "+data.snapshot_day,
           "Видимых оценок "+n(data.visible)+" · были учтены "+n(data.already_seen)+" · изменены "+n(data.changed)+" · не видны "+n(data.not_visible_now),
           "Не встречались ранее: сегодня "+n(data.unseen_current)+" (подходят по фильтру "+n(data.unseen_current_potentially_eligible)+"), предыдущий день "+n(data.unseen_previous),
-          "Дата публикации не доказана. Новая тихая база "+n(data.new_silent_baseline)+"; новых сообщений "+n(data.new_to_send)+".",
+          "Дата публикации не доказана. Новая тихая база "+n(data.new_silent_baseline)+"; новых подходящих оценок для очереди "+n(data.new_to_send)+".",
+          "Текущий день: зафиксировать новую сверку "+(data.current_intake_ready?"можно":"нельзя")+"; точных текущих ожидающих "+n(data.pending_current_recoverable)+"; отправить одну "+(data.current_send_ready?"после сверки комментария":"нельзя")+".",
           "Отправленные сохранены: "+n(data.sent_preserved)+". Неопределённые: "+n(data.uncertain)+".",
           "Ожидающие "+n(data.pending_total)+": точно совпали "+n(data.pending_recoverable)+" · исчезли "+n(data.pending_missing)+" · изменены "+n(data.pending_changed)+" · просрочены "+n(data.pending_expired)+" · вне территории/категории "+n(data.pending_outside_scope)+" · не подтверждён прежний день "+n(data.pending_not_previous_day),
           "Старше 24 ч (включая исчезнувшие): "+n(data.pending_age_expired)+". Доступно закрытие без отправки: "+(data.disposition_ready?n(data.disposition_count):"нет")+".",
@@ -149,7 +154,7 @@
     };
     async function reviewed(op,action,allowed){
       if(busy||!confirm.checked||rollover?.[allowed]!==true)return;
-      const decision=rollover.decision_digest;
+      const decision=rollover.decision_digest,exact=rollover.exact_replay;
       const body={rollover_decision:decision,confirm:action};
       if(op==="dispatch"){
         if(!rollover.candidate||!(state.value==="absent"||(state.value==="visible"&&comment.value.trim())))return;
@@ -159,14 +164,17 @@
       try{
         const data=await post(op,body);
         result.textContent=data?.state==="baseline_acknowledged"?
-          "Тихая база принята и подтверждена. История не отправлялась.":
+          (exact?"Точный снимок подтверждён. Повторной рассылки не было.":"Тихая база принята и подтверждена. История не отправлялась."): 
+          data?.state==="current_snapshot_staged"?"Свежий снимок зафиксирован. Telegram не отправлялся. Снова выполните сверку для одной текущей оценки.":
           data?.state==="expired_closed_without_send"?"Закрыто без отправки: "+data.closed+". История сохранена. Для тихой базы снова выполните сверку.":
-          data?.state==="sent"?"Одна прежняя оценка отправлена. Для следующего действия снова выполните сверку.":
+          data?.state==="sent"?(action==="send_current_one_visible_comment"?"Одна текущая оценка отправлена. Для следующего действия снова выполните сверку.":"Одна прежняя оценка отправлена. Для следующего действия снова выполните сверку."):
           "Результат не подтверждён. Не повторять отправку; сначала выполнить сверку.";
       }catch{result.textContent="Результат не подтверждён. Не повторяйте действие без новой сверки: запись или попытка отправки могла сохраниться."}
       finally{busy=false;buttons()}
     }
     $("rollover-recover").onclick=()=>reviewed("dispatch","recover_one_pending_visible_comment","recover_ready");
+    $("current-stage").onclick=()=>reviewed("snapshot","stage_current_without_send","current_intake_ready");
+    $("current-send").onclick=()=>reviewed("dispatch","send_current_one_visible_comment","current_send_ready");
     $("rollover-dispose").onclick=()=>reviewed("snapshot","close_expired_without_send","disposition_ready");
     $("rollover-commit").onclick=()=>reviewed("snapshot","transfer_silent_baseline","rollover_ready");
   }

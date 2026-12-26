@@ -232,7 +232,18 @@ def ingest_reviewed_rollover(header,observation,pins,prepare,authorize,now=None)
     return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize))
 
 
-def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollover_review=None):
+def ingest_reviewed_current(header,observation,pins,prepare,authorize,now=None):
+    """Owner-confirmed same-day intake; existing pending or history blocks intake.
+
+    This only stages pending claims; the caller must separately attest and send
+    one exact visible order. No provider or ACK occurs in this transaction.
+    """
+    if type(pins) is not tuple or len(pins)!=3 or not callable(prepare) or not callable(authorize):
+        raise Reject
+    return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize),reviewed_current=True)
+
+
+def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollover_review=None,reviewed_current=False):
     cfg=config();authenticate(header,cfg)
     if pull_pins is not None and pull_pins!=cfg[:3]:raise Reject
     if not _baseline_authorized(baseline_authorize):raise Reject
@@ -252,7 +263,9 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
             prepare,authorize=rollover_review
             check_feed(feed,uid,cfg,scope)
             old_day=feed["display_day"].isoformat()
-            if not ((old_day<day and at>=feed["observed_at"]+timedelta(seconds=15))
+            if reviewed_current:
+                if not (old_day==day and at>=feed["observed_at"]+timedelta(seconds=15)):raise Reject
+            elif not ((old_day<day and at>=feed["observed_at"]+timedelta(seconds=15))
                     or (old_day==day and at==feed["observed_at"])):raise Reject
             legacy=_legacy_counts(cur,uid)
             cur.execute("SELECT 1 FROM wokker_vendor_reviews.order_observation_seen WHERE state IN('pending','attempted','unconfirmed') LIMIT 1")

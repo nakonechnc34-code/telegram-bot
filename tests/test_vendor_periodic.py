@@ -363,3 +363,118 @@ def test_one_transient_deferral_does_not_weaken_fatal_guards(tmp_path,monkeypatc
                                         obs,snap,read_alert(cfg(T)[1],T),c.now())
         slot=listener.Slot(source,receipt,os.geteuid(),os.getegid(),cfg,c.now,read_alert)
         with pytest.raises(stage.Stop):slot.get()
+
+
+def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeypatch):
+    from cryptography import x509
+    from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    from utils import vendor_cutover_recovery_wire as recovery,vendor_recovery_mailbox as mailbox
+    monkeypatch.setenv(partial.FLAG,"1")
+    pki=certificates(tmp_path/"pki")
+    start=x509.load_pem_x509_certificate((pki/"client.crt").read_bytes()).not_valid_before_utc+timedelta(minutes=1)
+    if start.astimezone(stage.MOSCOW).hour>=23:start+=timedelta(hours=1)
+    c=Clock();c.stamp=start
+    raw=wire.encode(permit(start));cfg=lambda stamp:(M,stage.grant(raw,M,stamp));base=cfg(start)[1];pins=base[0]
+    epoch=str(uuid4());grant=order_permit(base,epoch,start)
+    read_alert=lambda b,stamp:proof.permission(wire.encode(grant),b,stamp)
+    rev0,rev1=str(uuid4()),str(uuid4())
+    routes={"point0":rev0,"point1":rev1};pol={"version":mailbox.VERSION,"epoch":epoch,"pins":list(pins),
+        "until":grant["until"],"base_grant_sha256":base[3].hex(),"alert_grant_sha256":read_alert(base,start)[3].hex(),
+        "client_fingerprint":fingerprint(pki),"route_sha256":"a"*64,"routes":routes,
+        "max_items":199,"provider_allows_signed_recovery_transfer":True}
+    policy_raw=wire.encode(pol)
+    read_policy=lambda m,b,g,t:mailbox.policy(policy_raw,m,b,g,t)
+    def snap(stamp):
+        value=observation(stamp,14)
+        for i,row in enumerate(value["rows"]):
+            point="point0" if i<4 else "point1"
+            row.update(restaurant_key=point,source_key=M[point])
+        return value
+    items=[{k:row[k] for k in ("restaurant_key","visible_order_number","display_group_day","rating")}
+           | {"binding_revision":routes[row["restaurant_key"]]} for row in snap(start)["rows"]]
+    g={"version":recovery.VERSION,"receipt":str(uuid4()),"epoch":epoch,"not_before":start.isoformat(),
+       "until":(start+timedelta(minutes=12)).isoformat(),"feed_observed_at":start.isoformat(),"pins":list(pins),
+       "route_sha256":pol["route_sha256"],"items":sorted(items,key=proof.key)}
+    cert=(pki/"client.crt").read_text();key=(pki/"client.key").read_text()
+    signed=mailbox.sign(g,cert,key)
+    with pytest.raises(stage.Stop):mailbox.sign(g,cert,(pki/"other.key").read_text())
+    class MailBrowser(Browser):
+        reads=0
+        def read(self,mapping,clock,authorize):
+            assert authorize();self.reads+=1;return snap(clock())
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):assert authorize()
+        def comment_evidence(self,mapping,snapshot,row,stamp):
+            if self.reads==3 and proof.key(row)==proof.key(g["items"][0]):
+                raise reader.CommentUnverified("comment_unverified")
+            return proof.evidence(row,"Синтетический текст" if row["rating"]==2 else None,stamp)
+    browser=MailBrowser();path=tmp_path/"mail";path.mkdir(mode=0o700)
+    mfd=os.open(path,os.O_RDONLY|os.O_DIRECTORY)
+    try:
+        box=mailbox.Mailbox(mfd,os.geteuid(),os.getegid(),read_policy)
+        ctx=lambda:(M,base,read_alert(base,c.now()),c.now())
+        current=lambda m,b,g,t:box.current(m,b,g,t)
+        with directories(tmp_path) as (source,receipt):
+            slot=listener.Slot(source,receipt,os.geteuid(),os.getegid(),cfg,c.now,read_alert,
+                read_mailbox_config=current,install_mailbox=lambda body,pin:box.install(body,*ctx(),pin))
+            with server(pki,slot) as peer:
+                call=lambda path,method="GET",body=None,client="client":asyncio.run(legacy._exchange(
+                    "127.0.0.1",peer.server_port,client_context(pki,client=client),method,path,body))
+                phases=set()
+                def sleep(delay):
+                    # Hook only the ordinary sleep between four consecutive
+                    # reader cycles. No restart and no real source requests.
+                    if browser.reads==1 and "installed" not in phases:
+                        phases.add("installed")
+                        assert box.current(*ctx()) is None
+                        with pytest.raises(wire.PullError):call(mailbox.PATH,"POST",signed,client="other")
+                        tampered=wire.decode(signed);tampered["manifest"]["items"][0]["rating"]=3
+                        with pytest.raises(wire.PullError):call(mailbox.PATH,"POST",wire.encode(tampered))
+                        for wrong in (dict(g,route_sha256="b"*64),dict(g,epoch=str(uuid4())),
+                                      dict(g,items=g["items"]+[g["items"][0]]),
+                                      dict(g,items=[dict(g["items"][0],binding_revision=rev1)]+g["items"][1:]),
+                                      dict(g,until=(start+timedelta(minutes=5)).isoformat())):
+                            with pytest.raises(wire.PullError):call(mailbox.PATH,"POST",mailbox.sign(wrong,cert,key))
+                        ack=mailbox.receipt_ack(recovery.manifest(recovery.canonical(g),base,ctx()[2],c.now()))
+                        assert call(mailbox.PATH,"POST",signed)==ack
+                        before=(path/mailbox.FILE).stat().st_ino
+                        assert call(mailbox.PATH,"POST",signed)==ack and (path/mailbox.FILE).stat().st_ino==before
+                        other=dict(g,receipt=str(uuid4()))
+                        with pytest.raises(wire.PullError):call(mailbox.PATH,"POST",mailbox.sign(other,cert,key))
+                        assert slot.acknowledged() is None
+                        # Active manifest without exact proof cannot block
+                        # ordinary transport and cannot yield recovery text.
+                        ordinary=call(wire.GET_PATH);assert wire.parse(ordinary,pins).observation["visible_total"]==14
+                        with pytest.raises(wire.PullError):call(recovery.PATH)
+                    if browser.reads==2 and "proof" not in phases:
+                        phases.add("proof")
+                        ordinary=call(wire.GET_PATH);observed=wire.parse(ordinary,pins).observation
+                        protected=call(recovery.PATH)
+                        result=recovery.parse(protected,observed,ordinary,box.current(*ctx()),c.now())
+                        assert len(result)==14 and sum(x["binding_revision"]==rev0 for x in result.values())==4
+                        assert sum(x["binding_revision"]==rev1 for x in result.values())==10
+                        assert slot.acknowledged() is None
+                    if browser.reads==3 and "withheld" not in phases:
+                        phases.add("withheld")
+                        assert slot.health()["state"]=="healthy"
+                        assert wire.parse(call(wire.GET_PATH),pins).observation["visible_total"]==14
+                        with pytest.raises(wire.PullError):call(recovery.PATH)
+                    if c.now()>=start+timedelta(minutes=12) and "expired" not in phases:
+                        phases.add("expired")
+                        assert box.current(*ctx()) is None
+                        with pytest.raises(wire.PullError):call(recovery.PATH)
+                        box.purge_expired(*ctx());assert not (path/mailbox.FILE).exists()
+                        with pytest.raises(wire.PullError):call(mailbox.PATH,"POST",signed)
+                    c.sleep(delay)
+                assert reader.run_cycles(browser,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,sleep,
+                    max_cycles=4,read_alert_config=read_alert,read_mailbox_config=current)==0
+                assert phases=={"installed","proof","withheld","expired"} and browser.reads==4
+                assert slot.health()["state"]=="healthy" and slot.acknowledged() is None
+                with pytest.raises(FileNotFoundError):stage.read_file(source,recovery.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
+                with pytest.raises(wire.PullError):call(recovery.PATH)
+                # Replaced mailbox bytes do not become an authorized policy or
+                # receipt, even if written with the expected UID/mode.
+                replaced=wire.decode(signed);replaced["manifest"]["items"][0]["rating"]=4
+                stage.publish(mfd,mailbox.FILE,wire.encode(replaced))
+                with pytest.raises(stage.Stop):box.current(*ctx())
+    finally:os.close(mfd)
+

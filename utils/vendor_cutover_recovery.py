@@ -23,6 +23,7 @@ from utils import vendor_observation_territories as territorial
 from utils import vendor_reverse_snapshot_review as review
 from utils import vendor_cutover_recovery_wire as recovery
 from utils import vendor_cutover_quarantine as quarantine
+from utils import vendor_recovery_mailbox as mailbox
 from utils.yandex_collector_contract import stable_hash
 
 READ="WOKKER_VENDOR_CUTOVER_RECOVERY_READ"
@@ -359,13 +360,35 @@ def deliver(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,claimed,stamp)
 
 async def remote(key,uid,operation,ident=None,expected=None,clock=review._now):
     send=operation in ("send","continue")
+    if operation=="authorize" and mailbox.enabled() and os.getenv(SEND)=="1":raise obs.Reject
     initial=context(clock(),send)
     ctx=periodic.client_context(periodic.PREFIX)
     raw=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",wire.GET_PATH)
     if raw==wire.EMPTY_BODY:raise obs.Reject
     snapshot=wire.parse(raw,initial[0].pins)
     if operation=="preview":return await asyncio.to_thread(preview_read,key,uid,snapshot,initial,clock())
-    if operation=="authorize":return await asyncio.to_thread(authorize_read,key,uid,snapshot,initial,expected,clock())
+    if operation=="authorize":
+        result=await asyncio.to_thread(authorize_read,key,uid,snapshot,initial,expected,clock())
+        if not mailbox.enabled():return result
+        # The exact owner decision and immutable receipt are already committed.
+        # This is one authenticated transfer attempt, never a send approval,
+        # ACK, data ingest, remote retry or source refresh.
+        result["manifest_transfer"]="unconfirmed"
+        try:
+            if os.getenv(SEND)=="1" or not mailbox.enabled() or not authorized(initial,clock()):raise obs.Reject
+            obs.v.verify_identity(key,uid)
+            body=mailbox.sign(result["manifest"],os.environ[periodic.PREFIX+"CLIENT_CERT_PEM"],
+                              os.environ[periodic.PREFIX+"CLIENT_KEY_PEM"])
+            raw_ack=await peer._exchange(initial[0].address,peer.PORT,ctx,"POST",mailbox.PATH,body,max_body=256)
+            expected_ack=mailbox.receipt_ack((result["manifest"],result["manifest_sha256"]))
+            if (raw_ack!=expected_ack or os.getenv(SEND)=="1"
+                    or not mailbox.enabled() or not authorized(initial,clock())):raise obs.Reject
+            result["manifest_transfer"]="installed"
+        except asyncio.CancelledError:raise
+        except Exception:pass # immutable receipt remains; do not retry an uncertain transfer
+        # Automatic transfer keeps the raw order manifest out of the admin
+        # response (manual OFF path above keeps its existing private export).
+        return {k:v for k,v in result.items() if k not in ("manifest","manifest_json")} | {"until":result["manifest"]["until"]}
     raw_proof=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",recovery.PATH)
     if operation=="check":
         return await asyncio.to_thread(preview_send,key,uid,snapshot,raw,raw_proof,initial,ident,clock())

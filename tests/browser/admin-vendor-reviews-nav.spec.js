@@ -252,7 +252,7 @@ test('quarantine keeps unknown and bounded delivery stops at first failure',asyn
     const d=route.request().postDataJSON();traffic.push(d);
     if(d.operation==="recovery_quarantine_preview")return route.fulfill({json:{ready:true,uncertain:1,decision_digest:"c".repeat(64)}});
     if(d.operation==="recovery_quarantine_commit")return route.fulfill({json:{state:"quarantined_no_retry",uncertain:1}});
-    if(d.operation==="recovery_check")return route.fulfill({json:{ready:true,pending:3,primary:1,secondary:2,visible:1,absent:2,decision_digest:"b".repeat(64)}});
+    if(d.operation==="recovery_check")return route.fulfill({json:{ready:true,origin:"auto_current",pending:3,primary:1,secondary:2,visible:1,absent:2,decision_digest:"b".repeat(64)}});
     if(d.operation==="recovery_send")return route.fulfill({json:{state:"continue",sent:1}});
     if(d.operation==="recovery_continue")return route.fulfill({status:409,json:{error:"conflict"}});
     throw Error("unexpected");
@@ -268,6 +268,7 @@ test('quarantine keeps unknown and bounded delivery stops at first failure',asyn
   await expect(page.locator('#quarantine-status')).toContainText('Доставка не подтверждена');
   await page.locator('#cutover-recovery-receipt').fill("00000000-0000-0000-0000-000000000001");
   await page.locator('#cutover-recovery-check').click();
+  await expect(page.locator('#cutover-recovery-status')).toContainText('Текущий пропуск между подготовкой и передачей');
   await expect(page.locator('#cutover-recovery-status')).toContainText('Данные сверены, сообщений нет');
   await page.locator('#cutover-recovery-send-confirm').check();
   await page.locator('#cutover-recovery-send').click();

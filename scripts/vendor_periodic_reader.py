@@ -219,7 +219,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     # Newly seen and previously budget-skipped cards first,
                     # then ambiguous, then previously verified. No permanent
                     # starvation behind a large set of old valid witnesses.
-                    rank=0 if old is None or old["reason"]=="scan_budget" else 1 if old["state"]=="unverified" else 2
+                    rank=0 if old is None or old["reason"] in ("scan_budget","proof_budget") else 1 if old["state"]=="unverified" else 2
                     return rank,marker["first_seen"],ident
                 for ident,marker in sorted(ledger_items.items(),key=priority):
                     if not allowed():raise stage.Stop("permission_changed")
@@ -291,8 +291,10 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                 stage.publish(fd,recovery.FILE,recovery_raw)
             # Health and snapshot match exact digest; no other raw payload is retained.
             if partial_mode:
-                proof_raw=partial.build(raw,alert_grant[0],proofs)
+                proof_raw=partial.bounded(raw,alert_grant[0],proofs)
                 prior_proofs=partial.parse(proof_raw,observation,raw,alert_grant[0],clock(),alert_grant[1])
+                for item in proofs:counts[item["state"]]-=1
+                for item in prior_proofs.values():counts[item["state"]]+=1
                 stage.publish(fd,partial.LEDGER,partial.ledger(raw,alert_grant[0],list(ledger_items.values())))
                 stage.publish(fd,alert_proof.FILE,proof_raw)
             elif alert_grant and capture_alert_proofs:

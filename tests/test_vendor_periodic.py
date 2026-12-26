@@ -307,3 +307,15 @@ def test_partial_comment_keeps_complete_source_and_rechecks_after_restart(tmp_pa
         h=stage.valid_health(stage.read_file(source,"health.json",4096,os.geteuid(),os.getegid()),c.now())
         assert h["reason"]=="activity_blocked" and h["state"]=="stopped"
         assert stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())==newer
+
+
+def test_partial_transport_budget_keeps_explicit_markers_not_lost_rows():
+    from utils import vendor_partial_order_proof as partial
+    stamp=T;obs=observation(stamp,199);pins=tuple(str(uuid4()) for _ in range(3));raw=wire.envelope(pins,obs);epoch=str(uuid4())
+    items=[partial.evidence(x,stamp,stamp,"Т"*1200) for x in obs["rows"]]
+    bounded=partial.bounded(raw,epoch,items)
+    assert len(bounded)<=wire.MAX_BODY
+    parsed=partial.parse(bounded,obs,raw,epoch,stamp,stamp)
+    assert len(parsed)==199 and any(x["state"]=="visible" for x in parsed.values())
+    assert any(x["state"]=="unverified" for x in parsed.values())
+    assert all(x["comment"] is None and x["reason"]=="proof_budget" for x in parsed.values() if x["state"]=="unverified")

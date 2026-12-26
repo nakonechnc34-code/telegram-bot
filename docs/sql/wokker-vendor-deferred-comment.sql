@@ -33,7 +33,7 @@ CREATE TABLE wokker_vendor_reviews.order_observation_deferred_comment(
  binding_revision uuid NOT NULL,
  proof_sha256 text NOT NULL CHECK(proof_sha256 ~ '^[0-9a-f]{64}$'),
  proof_state text NOT NULL CHECK(proof_state IN ('unverified','visible','absent')),
- reason text NOT NULL CHECK(reason IN ('layout_unverified','comment_changed','scan_budget','lease_margin')),
+ reason text NOT NULL CHECK(reason IN ('layout_unverified','comment_changed','scan_budget','proof_budget','lease_margin')),
  checked_at timestamptz NOT NULL,
  deferred_at timestamptz NOT NULL,
  CHECK(source_first_seen<=checked_at AND checked_at<=deferred_at),

@@ -11,7 +11,7 @@ VERSION="wokker-vendor-order-alert-proof-v2"
 LEDGER_VERSION="wokker-vendor-order-witnesses-v1"
 LEDGER="order-alert-witnesses.json"
 FIELDS=("restaurant_key","visible_order_number","display_group_day","rating")
-REASONS=("layout_unverified","comment_changed","scan_budget")
+REASONS=("layout_unverified","comment_changed","scan_budget","proof_budget")
 key=v1.key
 witness=v1.witness
 
@@ -42,6 +42,21 @@ def _validate_marker(x,index,observed,stamp,not_before):
 def build(raw_snapshot,epoch,proofs):
     return wire.encode({"version":VERSION,"epoch":epoch,"snapshot_sha256":sha256(raw_snapshot).hexdigest(),
                         "proofs":sorted(proofs,key=key)})
+
+def bounded(raw_snapshot,epoch,proofs):
+    """Keep an exact marker for every witness if text exceeds transport cap."""
+    # Absence and explicit unknown are already bounded; reserve a null
+    # marker for every visible text before admitting text in source priority.
+    items={key(x):(x|{"state":"unverified","comment":None,"reason":"proof_budget"} if x["state"]=="visible" else x) for x in proofs}
+    if len(items)!=len(proofs):raise stage.Stop("source_incomplete")
+    remaining=wire.MAX_BODY-len(build(raw_snapshot,epoch,list(items.values())))
+    for item in proofs:
+        ident=key(item)
+        if item["state"]!="visible":continue
+        cost=len(wire.encode(item))-len(wire.encode(items[ident]))
+        if cost<=remaining:
+            items[ident]=item;remaining-=cost
+    return build(raw_snapshot,epoch,list(items.values()))
 
 def parse(raw,snapshot,raw_snapshot,epoch,stamp,not_before,*,allow_expired=False):
     try:

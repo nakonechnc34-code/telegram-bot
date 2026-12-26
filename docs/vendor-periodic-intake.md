@@ -188,3 +188,40 @@ private manifest/proof, retain immutable DB history. Then independently enable
 normal new-order preparation/alerts if approved. No auto feedback identity
 claim or publication inference. Production permission, actual guest text and
 Telegram not tested by fixture.
+
+
+## Explicit current gap after source epoch transition (OFF)
+
+If source-only collection observed today's orders before a transfer epoch, they
+may appear WOKKER-unseen with no ordinary first-observed alert proof. Never
+silently consume those rows as a quiet baseline. After all former cutover
+pending are resolved and exact approved #660 unknown quarantine is retained,
+preview the **fresh current** snapshot. With independently approved source and
+queue preparation, keep ORDER_ALERTS/AUTO_DISPATCH/legacy observation SEND and
+both recovery flags OFF, run only AUTO_PREPARE. A same-day current prepared
+receipt atomically freezes newly eligible pending and both verified routes.
+Stop AUTO_PREPARE before the next phase; no Telegram or ACK while pending.
+
+Apply separately approved `docs/sql/wokker-vendor-current-gap-recovery.sql`
+after the quarantine migration. It adds one nullable immutable FK to the old
+recovery receipt, retains the exact legacy origin constraint condition, and
+requires later feed time for a genuine #653 current origin. No old rows are
+rewritten. Enable `WOKKER_VENDOR_CURRENT_GAP_RECOVERY=1` in addition to
+QUARANTINE and RECOVERY_READ only after exact source grant and both routes are
+confirmed. Ordinary sender remains OFF. Existing receipt must be current-day,
+prepared, after real second territory activation, exact queued count, no ordinary
+auto-alert claim from it, all pending exact, no unknown except individually
+approved no-retry dispositions. UI explicitly labels this origin. Follow the
+same private exact manifest, fresh reread, proof check and separate owner send
+confirmation above; #660 bounds each HTTP attempt. Source proof format and VPS
+bundle unchanged. Do not send history, changed, missing, uncertain or claimed
+records; read time is not publication or first-seen proof.
+
+If another snapshot appeared during recovery, inspect its exact coverage and
+ordinary proofs before enabling live sender. Proof age/epoch limits remain; if
+there is a further gap, use another approved current prepared receipt rather
+than an unverified claim or quiet baseline. Turn off GAP and recovery flags on
+completion; only independent permitted new-order automatic preparation/alerts
+may run. A drained #653 receipt may be ACKed only on exact peer confirmation;
+otherwise it can be superseded-unconfirmed by a later accepted exact snapshot.
+No production source or Telegram behavior established by synthetic fixtures.

@@ -138,7 +138,7 @@
     const resetRead=()=>{recoveryRead=null;$("cutover-recovery-read-confirm").checked=false;};
     const resetSend=()=>{recoverySend=null;$("cutover-recovery-send-confirm").checked=false;};
     const load=async(op,body,done)=>{if(busy)return;busy=true;buttons();notice.textContent="Проверяем…";try{done(await post("territories",{operation:op,...body}));}catch{notice.textContent="Действие не подтверждено. Не повторяйте отправку вслепую; обновите статус.";}finally{busy=false;buttons();}};
-    const summary=r=>"Ожидающие: "+r.pending+" · первая территория: "+r.primary+" · вторая: "+r.secondary;
+    const summary=r=>(r.origin==="auto_current"?"Текущий пропуск между подготовкой и передачей. ":"")+"Ожидающие: "+r.pending+" · первая территория: "+r.primary+" · вторая: "+r.secondary;
     $("cutover-recovery-preview").onclick=()=>{resetRead();resetSend();load("recovery_preview",{},r=>{if(r.ready!==true)throw Error();recoveryRead=r;notice.textContent=summary(r)+". Сообщения не отправлены.";});};
     $("cutover-recovery-authorize").onclick=()=>{if(!recoveryRead||!$("cutover-recovery-read-confirm").checked)return;const d=recoveryRead.decision_digest;resetRead();load("recovery_authorize",{decision_digest:d,confirm:true},r=>{if(!r.receipt||!r.manifest||typeof r.manifest_json!=="string")throw Error();$("cutover-recovery-receipt").value=r.receipt;$("cutover-recovery-manifest").value=r.manifest_json;$("cutover-recovery-manifest-details").hidden=false;notice.textContent="Чтение разрешено до "+r.manifest.until+". Передать манифест через закрытый канал.";});};
     $("cutover-recovery-receipt").oninput=()=>{resetSend();buttons();};

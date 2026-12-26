@@ -30,6 +30,7 @@ SEND="WOKKER_VENDOR_CUTOVER_RECOVERY_SEND"
 TABLE="wokker_vendor_reviews.order_observation_cutover_recovery"
 CLAIMS="wokker_vendor_reviews.order_observation_cutover_claim"
 ALERT_CLAIMS="wokker_vendor_reviews.order_observation_alert_claim"
+GAP="WOKKER_VENDOR_CURRENT_GAP_RECOVERY"
 
 
 def enabled():
@@ -83,13 +84,36 @@ def locked(cur,key,uid,snapshot,initial,stamp,send=False,claimed_hash=None):
     # #651 normal silent activation has baseline==feed. #654 exact cutover
     # sets the prior DB feed as cutoff and activates at actual server time.
     if (not second["baseline_observed_at"] or not second["activated_at"]
-            or not second["baseline_observed_at"]<at<=second["activated_at"]
+            or not second["baseline_observed_at"]<at
             or feed["display_day"]!=stamp.astimezone(health.MOSCOW).date()
             or p["window"][1]!=feed["display_day"].isoformat()
             or p["observed_at"]<at or at<stamp-timedelta(hours=24)):
         raise obs.Reject
-    cur.execute("SELECT 1 FROM "+auto.TABLE+" WHERE generation=%s AND binding_revision=%s AND mapping_revision=%s AND observed_at=%s",(*cfg[:3],at))
-    if cur.fetchone():raise obs.Reject
+    cur.execute("SELECT * FROM "+auto.TABLE+" WHERE generation=%s AND binding_revision=%s AND mapping_revision=%s AND observed_at=%s FOR UPDATE",(*cfg[:3],at))
+    receipt=cur.fetchone()
+    origin=None
+    if at<=second["activated_at"]:
+        if receipt:raise obs.Reject
+    else:
+        if (os.getenv(GAP)!="1" or not quarantine.enabled() or not receipt
+                or receipt["owner_id"]!=uid or receipt["route_sha256"]!=routes
+                or receipt["kind"]!="current" or receipt["state"]!="prepared"
+                or receipt["display_day"]!=feed["display_day"]
+                or not receipt["queued"] or at>stamp
+                or not at-timedelta(seconds=30)<=receipt["prepared_at"]<=stamp):
+            raise obs.Reject
+        origin=receipt["snapshot_sha256"]
+        # Exact atomic #653 receipt owns this later current observation
+        # batch. No already attempted ordinary auto-alert claim may be mixed.
+        cur.execute("SELECT 1 FROM "+ALERT_CLAIMS+" WHERE snapshot_sha256=%s LIMIT 1",(origin,))
+        if cur.fetchone():raise obs.Reject
+        cur.execute("""SELECT count(*) AS total,count(*) FILTER(WHERE s.state IN('pending','sent','attempted','unconfirmed')) AS eligible
+                      FROM wokker_vendor_reviews.order_observation_seen s JOIN """+territorial.ROUTES+""" r USING(observation_hash)
+                      WHERE s.first_seen=%s AND s.display_day=%s""",(at,feed["display_day"]))
+        counts=cur.fetchone()
+        if counts["total"]!=receipt["queued"] or counts["eligible"]!=receipt["queued"]:raise obs.Reject
+        cur.execute("SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass(%s) AND attname='auto_snapshot_sha256' AND NOT attisdropped",(TABLE,))
+        if not cur.fetchone():raise obs.Reject
     cur.execute("SELECT to_regclass(%s) AS receipt,to_regclass(%s) AS claims,to_regclass(%s) AS alert_claims",(TABLE,CLAIMS,ALERT_CLAIMS))
     if not all(cur.fetchone().values()):raise obs.Reject
     legacy=obs._legacy_counts(cur,uid)
@@ -98,11 +122,11 @@ def locked(cur,key,uid,snapshot,initial,stamp,send=False,claimed_hash=None):
     cur.execute("SELECT observation_hash,state FROM wokker_vendor_reviews.order_observation_seen WHERE state IN('attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[])) LIMIT 2",(excluded,))
     attempts=[(x["observation_hash"],x["state"]) for x in cur.fetchall()]
     if attempts!=([(claimed_hash,"attempted")] if claimed_hash else []):raise obs.Reject
-    return cfg,b,mapping,names,allowed,p,feed,plan,routes
+    return cfg,b,mapping,names,allowed,p,feed,plan,routes,origin
 
 
 def pending(cur,state,snapshot):
-    cfg,b,mapping,names,allowed,p,feed,plan,routes=state
+    cfg,b,mapping,names,allowed,p,feed,plan,routes,origin=state
     cur.execute("SELECT * FROM wokker_vendor_reviews.order_observation_seen WHERE state='pending' ORDER BY first_seen,observation_hash LIMIT 200 FOR UPDATE")
     rows=cur.fetchall()
     if len(rows)>=200:raise obs.Reject
@@ -134,7 +158,7 @@ def _counts(entries,state):
 
 def _decision(cur,key,uid,snapshot,initial,stamp):
     state=locked(cur,key,uid,snapshot,initial,stamp)
-    cfg,b,mapping,names,allowed,p,feed,plan,routes=state
+    cfg,b,mapping,names,allowed,p,feed,plan,routes,origin=state
     rows=pending(cur,state,snapshot)
     if not rows:raise obs.Reject
     # Existing owner proof detects missing/changed visible witnesses and stale
@@ -147,20 +171,23 @@ def _decision(cur,key,uid,snapshot,initial,stamp):
     evidence={"source":snapshot.digest,"decision":base["decision_digest"],"route":routes,
              "epoch":initial[1],"permission_start":initial[2].isoformat(),"permission_end":initial[3].isoformat(),
              "items":[[r["observation_hash"],item,target] for r,item,target in rows]}
+    if origin:evidence["auto_origin"]=origin
     return state,rows,counts,_digest(cfg,b"vendor-cutover-recovery-read-v1",evidence)
 
 
 def preview_read(key,uid,snapshot,initial,stamp):
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        _,rows,counts,digest=_decision(cur,key,uid,snapshot,initial,stamp)
-        return {"ready":True,"pending":len(rows),**counts,"decision_digest":digest}
+        state,rows,counts,digest=_decision(cur,key,uid,snapshot,initial,stamp)
+        result={"ready":True,"pending":len(rows),**counts,"decision_digest":digest}
+        if state[9]:result["origin"]="auto_current"
+        return result
 
 
 def authorize_read(key,uid,snapshot,initial,expected,stamp):
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         state,rows,counts,digest=_decision(cur,key,uid,snapshot,initial,stamp)
         review._digest(expected,digest)
-        cfg,b,mapping,names,allowed,p,feed,plan,routes=state
+        cfg,b,mapping,names,allowed,p,feed,plan,routes,origin=state
         tomorrow=datetime.combine(feed["display_day"]+timedelta(days=1),datetime.min.time(),health.MOSCOW).astimezone(timezone.utc)
         until=min(stamp+timedelta(minutes=30),initial[3],tomorrow-timedelta(seconds=1))
         if until<=stamp+timedelta(minutes=2):raise obs.Reject
@@ -169,24 +196,25 @@ def authorize_read(key,uid,snapshot,initial,expected,stamp):
                   "feed_observed_at":feed["observed_at"].astimezone(timezone.utc).isoformat(),"pins":list(cfg[:3]),"route_sha256":routes,
                   "items":sorted((item for _,item,_ in rows),key=recovery.order.key)}
         raw=recovery.canonical(manifest);manifest_sha=sha256(raw).hexdigest()
-        cur.execute("INSERT INTO "+TABLE+""" (receipt_id,owner_id,generation,binding_revision,mapping_revision,
-                    second_revision,feed_observed_at,activation_at,route_sha256,manifest_sha256,epoch,authorized_at,until,pending_count)
-                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                    (manifest["receipt"],uid,*cfg[:3],str(plan["secondary"]["binding"]["revision"]),feed["observed_at"],
-                     plan["secondary"]["binding"]["activated_at"],routes,manifest_sha,initial[1],stamp,until,len(rows)))
+        columns="receipt_id,owner_id,generation,binding_revision,mapping_revision,second_revision,feed_observed_at,activation_at,route_sha256,manifest_sha256,epoch,authorized_at,until,pending_count"
+        values=(manifest["receipt"],uid,*cfg[:3],str(plan["secondary"]["binding"]["revision"]),feed["observed_at"],
+                plan["secondary"]["binding"]["activated_at"],routes,manifest_sha,initial[1],stamp,until,len(rows))
+        if origin:
+            columns+=",auto_snapshot_sha256";values+=(origin,)
+        cur.execute("INSERT INTO "+TABLE+" ("+columns+") VALUES("+",".join(["%s"]*len(values))+")",values)
         if not authorized(initial,stamp):raise obs.Reject
         # Owner-only control plane, private file transfer; never guest text.
         return {"receipt":manifest["receipt"],"manifest":manifest,"manifest_json":raw.decode("ascii"),"manifest_sha256":manifest_sha,**counts}
 
 
 def _receipt(cur,uid,state,initial,ident,stamp):
-    cfg,b,mapping,names,allowed,p,feed,plan,routes=state
+    cfg,b,mapping,names,allowed,p,feed,plan,routes,origin=state
     cur.execute("SELECT * FROM "+TABLE+" WHERE receipt_id=%s FOR UPDATE",(ident,))
     r=cur.fetchone()
     if (not r or r["owner_id"]!=uid or tuple(str(r[x]) for x in ("generation","binding_revision","mapping_revision"))!=cfg[:3]
             or str(r["second_revision"])!=str(plan["secondary"]["binding"]["revision"])
             or r["feed_observed_at"]!=feed["observed_at"] or r["activation_at"]!=plan["secondary"]["binding"]["activated_at"]
-            or r["route_sha256"]!=routes or str(r["epoch"])!=initial[1]
+            or r["route_sha256"]!=routes or r.get("auto_snapshot_sha256")!=origin or str(r["epoch"])!=initial[1]
             or not initial[2]<=r["authorized_at"]<=stamp<r["until"]<=initial[3]):raise obs.Reject
     return r
 
@@ -217,7 +245,7 @@ def _check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp,send=
     if any(recovery.order.key(item) not in proofs for _,item,_ in entries):raise obs.Reject
     # Each manifest member must still be pending or sent by this receipt, not
     # silently closed, redirected, or sent by a separate path.
-    cfg,b,mapping,names,allowed,p,feed,plan,routes=state
+    cfg,b,mapping,names,allowed,p,feed,plan,routes,origin=state
     prior=0
     exact={(x["restaurant_key"],x["visible_order_number"]):x for x in snapshot.observation["rows"]}
     pending_ids={row["observation_hash"] for row,_,_ in entries}
@@ -239,10 +267,12 @@ def _check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp,send=
 
 def preview_send(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp):
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        _,r,proofs,entries,counts,digest=_check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp)
+        state,r,proofs,entries,counts,digest=_check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp)
         if r["send_started_at"] or not entries:raise obs.Reject
         visible=sum(proofs[recovery.order.key(item)]["state"]=="visible" for _,item,_ in entries)
-        return {"ready":True,"pending":len(entries),**counts,"visible":visible,"absent":len(entries)-visible,"decision_digest":digest}
+        result={"ready":True,"pending":len(entries),**counts,"visible":visible,"absent":len(entries)-visible,"decision_digest":digest}
+        if state[9]:result["origin"]="auto_current"
+        return result
 
 
 def _bounded_margin(r,snapshot,initial,stamp):
@@ -281,9 +311,10 @@ def check_continuation(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,exp
 
 
 def _claim_digest(cfg,r,item,target):
-    return _digest(cfg,b"vendor-cutover-recovery-claim-v1",
-                   {"receipt":str(r["receipt_id"]),"source":r["send_snapshot_sha256"],
-                    "proof":item,"target":target,"manifest":r["manifest_sha256"]})
+    evidence={"receipt":str(r["receipt_id"]),"source":r["send_snapshot_sha256"],
+              "proof":item,"target":target,"manifest":r["manifest_sha256"]}
+    if r.get("auto_snapshot_sha256"):evidence["auto_origin"]=r["auto_snapshot_sha256"]
+    return _digest(cfg,b"vendor-cutover-recovery-claim-v1",evidence)
 
 
 def claim_one(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp):
@@ -306,7 +337,7 @@ def deliver(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,claimed,stamp)
     row,target,digest=claimed
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         state=locked(cur,key,uid,snapshot,initial,stamp,True,row["observation_hash"])
-        cfg,b,mapping,names,allowed,p,feed,plan,routes=state
+        cfg,b,mapping,names,allowed,p,feed,plan,routes,origin=state
         r=_receipt(cur,uid,state,initial,ident,stamp)
         _approved(r,snapshot,raw_proof,stamp)
         proofs=_proof(state,snapshot,raw_snapshot,raw_proof,r,initial,stamp)

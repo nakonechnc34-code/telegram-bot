@@ -1089,6 +1089,97 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             assert status["uncertain"]==status["quarantined"]==1
                             assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
                             assert sender.call_count==before_calls+5
+                            # The next source snapshot contains two current orders
+                            # observed before a transfer epoch, so no ordinary
+                            # first-seen proof is available. Prepare only, no send.
+                            cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","0")
+                            gap_stamp=alert_stamp+timedelta(seconds=20);clock_ref[0]=gap_stamp
+                            gap_rows=alert_rows+[cut_order(81,"point2",2),cut_order(82,"point1",5)]
+                            gap_obs=pack_observation(VENDOR,gap_rows,len(gap_rows),gap_stamp,quiet_day-timedelta(days=1),quiet_day)
+                            gap_raw=periodic_publish(source_fd,pins,gap_obs,gap_stamp)
+                            gap_sha=hashlib.sha256(gap_raw).hexdigest()
+                            slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
+                                lambda:clock_ref[0],serve_alerts=False)
+                            server.slot=slot
+                            assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="prepared_waiting_comment"
+                            assert state_counts()["pending"]==2 and sender.call_count==before_calls+5
+                            cut.setenv(auto.PREFIX+"AUTO_PREPARE","0")
+                            cut.setenv(drain.READ,"1")
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                            cut.setenv(drain.GAP,"1")
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                            with conn,conn.cursor() as cur:
+                                cur.execute("SELECT receipt_id,feed_observed_at,activation_at,manifest_sha256,send_started_at FROM "+drain.TABLE+" ORDER BY receipt_id")
+                                before_origin=cur.fetchall()
+                                cur.execute("SELECT observation_hash,original_state FROM "+quarantine.TABLE)
+                                before_unknown=cur.fetchall()
+                                ddl=(ROOT/"docs/sql/wokker-vendor-current-gap-recovery.sql").read_text()
+                                cur.execute(ddl[ddl.index("-- Legacy #654"):ddl.index("RESET ROLE;")])
+                                cur.execute("SELECT receipt_id,feed_observed_at,activation_at,manifest_sha256,send_started_at,auto_snapshot_sha256 FROM "+drain.TABLE+" ORDER BY receipt_id")
+                                assert cur.fetchall()==[x+(None,) for x in before_origin]
+                                cur.execute("SELECT observation_hash,original_state FROM "+quarantine.TABLE)
+                                assert cur.fetchall()==before_unknown
+                            gp=v.action(session,own,"territories",op)
+                            assert gp["origin"]=="auto_current" and gp["pending"]==2 and gp["primary"]==gp["secondary"]==1
+                            # Wrong digest and route/receipt drift never authorize.
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(read_op,decision_digest="0"*64))
+                            ga=v.action(session,own,"territories",dict(read_op,decision_digest=gp["decision_digest"]))
+                            gap_id=ga["receipt"]
+                            with conn,conn.cursor() as cur:
+                                cur.execute("SELECT feed_observed_at,activation_at,auto_snapshot_sha256 FROM "+drain.TABLE+" WHERE receipt_id=%s",(gap_id,))
+                                assert cur.fetchone()==(gap_stamp,cut_stamp,gap_sha)
+                            gap_reread=gap_stamp+timedelta(seconds=10);clock_ref[0]=gap_reread
+                            gap_fresh=pack_observation(VENDOR,gap_rows,len(gap_rows),gap_reread,quiet_day-timedelta(days=1),quiet_day)
+                            gap_fresh_raw=periodic_publish(source_fd,pins,gap_fresh,gap_reread)
+                            gap_manifest=drain_wire.manifest(ga["manifest_json"].encode("ascii"),(pins,),grant_proof,gap_reread)
+                            gap_proofs=[]
+                            for card,revision in drain_wire.exact_rows(gap_fresh,gap_manifest):
+                                item=alert_proof.evidence(card,"Гость: test@example.net" if card["rating"]==2 else None,gap_reread)
+                                item["verified_at"]=item.pop("first_seen");item["binding_revision"]=revision;gap_proofs.append(item)
+                            assert len(gap_proofs)==2
+                            stage.publish(source_fd,drain_wire.FILE,drain_wire.build(gap_fresh_raw,gap_manifest,gap_proofs))
+                            slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
+                                lambda:clock_ref[0],lambda base,stamp:grant_proof,lambda base,grant,stamp:gap_manifest,serve_alerts=False)
+                            server.slot=slot
+                            gc=v.action(session,own,"territories",dict(check,receipt=gap_id))
+                            assert gc["origin"]=="auto_current" and gc["visible"]==gc["absent"]==1
+                            gap_send=dict(send_op,receipt=gap_id,decision_digest=gc["decision_digest"])
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",gap_send)
+                            cut.setenv(drain.SEND,"1")
+                            assert v.action(session,own,"territories",gap_send)=={"state":"continue","sent":1}
+                            assert v.action(session,own,"territories",dict(gap_send,operation="recovery_continue"))=={"state":"continue","sent":1}
+                            assert v.action(session,own,"territories",dict(gap_send,operation="recovery_continue"))=={"state":"sent","sent":0}
+                            assert sender.call_count==before_calls+7 and state_counts()["attempted"]==1 and not state_counts().get("pending")
+                            assert {call.args[1:3] for call in sender.call_args_list[-2:]}=={(-1001234567890,8),(-1009876543210,9)}
+                            assert all("test@example.net" not in repr(call) for call in sender.call_args_list[-2:])
+                            with conn,conn.cursor() as cur:
+                                cur.execute("SELECT state FROM "+auto.TABLE+" WHERE snapshot_sha256=%s",(gap_sha,))
+                                assert cur.fetchone()==("prepared",) # no false ACK transfer
+                                cur.execute("SELECT observation_hash,original_state FROM "+quarantine.TABLE)
+                                assert cur.fetchall()==before_unknown
+                            # Independent newer ordinary proof remains eligible.
+                            # Exact old unacknowledged transport may be superseded,
+                            # but never claimed acknowledged or sent by inference.
+                            cut.setenv(drain.SEND,"0");cut.delenv(drain.READ);cut.delenv(drain.GAP)
+                            next_stamp=gap_reread+timedelta(seconds=20);clock_ref[0]=next_stamp
+                            next_rows=gap_rows+[cut_order(91,"point2",1)]
+                            next_obs=pack_observation(VENDOR,next_rows,len(next_rows),next_stamp,quiet_day-timedelta(days=1),quiet_day)
+                            next_raw=wire.envelope(pins,next_obs)
+                            next_proofs=[alert_proof.evidence(x,None,next_stamp) for x in next_obs["rows"] if x["visible_order_number"].endswith("0000091")]
+                            stage.publish(source_fd,alert_proof.FILE,alert_proof.build(next_raw,epoch2,next_proofs))
+                            periodic_publish(source_fd,pins,next_obs,next_stamp)
+                            slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
+                                lambda:clock_ref[0],lambda base,stamp:grant_proof)
+                            server.slot=slot
+                            cut.setenv(auto.PREFIX+"AUTO_PREPARE","1")
+                            cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","1")
+                            assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                            assert sender.call_count==before_calls+8 and state_counts()["attempted"]==1
+                            with conn,conn.cursor() as cur:
+                                cur.execute("SELECT state FROM "+auto.TABLE+" WHERE snapshot_sha256=%s",(gap_sha,))
+                                assert cur.fetchone()==("superseded_unconfirmed",)
+                            assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
+                            assert sender.call_count==before_calls+8
                             return
                         assert v.action(session,own,"territories",send_op)=={"state":"sent","sent":2}
                         assert sender.call_count==before_calls+5 and state_counts().get("pending",0)==0

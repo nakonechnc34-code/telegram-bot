@@ -322,7 +322,8 @@ def state(cur, uid):
         "send_available":allow_sends(),"test_available":allow_tests(),
         "source":"manual_complete_snapshots","scheduler_running":False,
         "aggregate_available":os.getenv("WOKKER_VENDOR_REVIEW_AGGREGATE")=="1",
-        "territories_v2_available":os.getenv("WOKKER_VENDOR_OBSERVATION_TERRITORIES_V2")=="1"}
+        "territories_v2_available":os.getenv("WOKKER_VENDOR_OBSERVATION_TERRITORIES_V2")=="1",
+        "periodic_health_available":os.getenv("WOKKER_VENDOR_PERIODIC_TRANSPORT_ALLOWED")=="1" or os.getenv("WOKKER_VENDOR_PERIODIC_HEALTH_MONITOR")=="1"}
 
 
 def source_lock(cur,source,revision):
@@ -414,6 +415,9 @@ def action(key, uid, op, body):
             from utils.vendor_observation_transport import Reject
             try:return territory_action(key,uid,body)
             except Reject:raise Conflict from None
+        if op=="read" and body=={"periodic_health":True} and body["periodic_health"] is True:
+            from utils.vendor_periodic_receiver import owner_health
+            return {"periodic_health":owner_health(key,uid)}
         if op=="read" and body=={"rollover_preview":True} and body["rollover_preview"] is True:
             from utils.vendor_reverse_snapshot_review import action as review_action
             return {"rollover_preview":review_action(key,uid,"preview")}

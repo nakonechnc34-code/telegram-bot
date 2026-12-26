@@ -1,0 +1,137 @@
+"""Executable periodic reader + actual loopback mTLS staging; no live source."""
+from contextlib import contextmanager
+from datetime import datetime,timedelta,timezone
+from hashlib import sha256
+import asyncio
+import os
+from pathlib import Path
+import threading
+from uuid import uuid4
+
+import pytest
+from scripts import vendor_periodic_reader as reader,vendor_periodic_listener as listener
+from scripts import vendor_reverse_tls_listener as tls
+from tests.vendor_reverse_snapshot_fixture import certificates,fingerprint,client_context
+from utils import vendor_periodic_stage as stage,vendor_periodic_receiver as receiver
+from utils import vendor_reverse_snapshot as wire,vendor_reverse_snapshot_worker as legacy
+from utils.vendor_visible_robot import pack_observation
+
+M={"point0":"Synthetic point 0","point1":"Synthetic point 1"}
+T=datetime(2026,12,26,10,tzinfo=timezone.utc)
+
+def observation(stamp,n=1,rating=5):
+    day=stamp.astimezone(stage.MOSCOW).date()
+    raw=[{"order":f"Заказ № {day.strftime('%y%m%d')}-{i:07d}","address":M["point"+str(i%2)],
+          "day":"Сегодня","rating":rating if i==1 else 2} for i in range(1,n+1)]
+    return pack_observation(M,raw,len(raw),stamp,day-timedelta(days=1),day)
+
+def permit(stamp):
+    return {"version":stage.VERSION,"purpose":"read_only_stage","provider_permission_reference":"CI fixture, not provider authorization",
+            "provider_allows_periodic_visible_read":True,"provider_allows_visible_comments":True,"until":(stamp+timedelta(days=1)).isoformat(),
+            "point_count":len(M),"manifest_sha256":sha256(wire.encode(M)).hexdigest(),
+            **dict(zip(("generation","binding","mapping"),(str(uuid4()) for _ in range(3))))}
+
+class Clock:
+    def __init__(self):self.stamp=T;self.seconds=0
+    def now(self):return self.stamp
+    def mono(self):return self.seconds
+    def sleep(self,delay):self.seconds+=delay;self.stamp+=timedelta(seconds=delay)
+
+class Browser:
+    def __init__(self,fail=None):self.reads=0;self.comment_reads=0;self.fail=fail
+    def read(self,mapping,clock):
+        self.reads+=1
+        if self.reads==self.fail:raise stage.Stop("activity_blocked")
+        return observation(clock(),self.reads)
+    def comment_state(self,mapping,snapshot,row):
+        self.comment_reads+=1
+        return "absent"
+
+@contextmanager
+def directories(tmp_path):
+    a=tmp_path/"source";b=tmp_path/"receipt"
+    a.mkdir(mode=0o700);b.mkdir(mode=0o700)
+    fds=[os.open(x,os.O_RDONLY|os.O_DIRECTORY) for x in (a,b)]
+    try:yield fds
+    finally:
+        for fd in fds:os.close(fd)
+
+def test_permission_required_and_expired():
+    value=permit(T)
+    for wrong in (dict(value,provider_allows_periodic_visible_read=False),dict(value,point_count=14),
+                  dict(value,manifest_sha256="0"*64),dict(value,until=T.isoformat())):
+        with pytest.raises(stage.Stop):stage.grant(wire.encode(wrong),M,T)
+    assert stage.grant(wire.encode(value),M,T)[2] is True
+
+def test_periodic_executable_loop_failure_retains_last_and_no_comment_history(tmp_path):
+    c=Clock();b=Browser(fail=3);raw=wire.encode(permit(T))
+    cfg=lambda stamp:(M,stage.grant(raw,M,stamp))
+    with directories(tmp_path) as (source,receipt):
+        assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,max_cycles=3)==2
+        assert b.reads==3 and c.seconds==600 and b.comment_reads==1
+        h=stage.valid_health(stage.read_file(source,"health.json",4096,os.geteuid(),os.getegid()),c.now())
+        assert h["state"]=="stopped" and h["reason"]=="activity_blocked" and h["last_success"]==(T+timedelta(minutes=5)).isoformat()
+        snap=wire.parse(stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid()),cfg(T)[1][0])
+        assert snap.observation["visible_total"]==2
+        assert "comment_states" not in snap.observation and not any("comment" in row for row in snap.observation["rows"])
+        slot=listener.Slot(source,receipt,os.geteuid(),os.getegid(),cfg,c.now)
+        assert slot.health()["state"]=="stopped"
+        with pytest.raises(stage.Stop):slot.get()
+
+def test_change_duplicate_and_restart_baseline():
+    one=observation(T)
+    later=observation(T+timedelta(seconds=300),2)
+    assert len(stage.compare(M,one,later,T+timedelta(seconds=300))[0])==1
+    with pytest.raises(stage.Stop,match="observation_changed"):
+        stage.compare(M,one,observation(T+timedelta(seconds=300),1,2),T+timedelta(seconds=300))
+    with pytest.raises(stage.Stop,match="observation_changed"):
+        stage.compare(M,later,observation(T+timedelta(seconds=600),1),T+timedelta(seconds=600))
+    assert stage.compare(M,one,observation(T+timedelta(days=1)),T+timedelta(days=1))==([],True)
+    duplicate=dict(later,rows=later["rows"]+[later["rows"][0]],visible_total=3)
+    with pytest.raises(stage.Stop):stage.compare(M,one,duplicate,T+timedelta(seconds=300))
+
+def publish(source,pins,obs,now):
+    raw=wire.envelope(pins,obs);stamp=stage.timestamp(obs["observed_at"])
+    stage.publish(source,"latest.json",raw)
+    stage.publish(source,"health.json",wire.encode(stage.health("healthy","healthy",now,stamp,obs["visible_total"],sha256(raw).hexdigest())))
+    return raw
+
+@contextmanager
+def server(pki,slot):
+    ctx=tls.context(True,pki/"client-ca.crt",pki/"server.crt",pki/"server.key")
+    with tls.Server(("127.0.0.1",0),ctx,"127.0.0.1",fingerprint(pki)) as s:
+        s.RequestHandlerClass=listener.Handler;s.slot=slot
+        worker=threading.Thread(target=s.serve_forever,daemon=True);worker.start()
+        try:yield s
+        finally:s.shutdown();worker.join(5)
+
+def test_actual_pinned_mtls_frozen_snapshot_ack_and_stale_health(tmp_path):
+    c=Clock();raw=wire.encode(permit(T));cfg=lambda stamp:(M,stage.grant(raw,M,stamp));pins=cfg(T)[1][0]
+    pki=certificates(tmp_path/"pki")
+    with directories(tmp_path) as (source,receipt):
+        first=publish(source,pins,observation(T),T)
+        slot=listener.Slot(source,receipt,os.geteuid(),os.getegid(),cfg,c.now)
+        with server(pki,slot) as peer:
+            call=lambda path,method="GET",body=None,ctx=None:asyncio.run(legacy._exchange("127.0.0.1",peer.server_port,
+                ctx or client_context(pki),method,path,body))
+            assert call(wire.GET_PATH)==first
+            assert wire.decode(call(stage.HEALTH_PATH))["state"]=="healthy"
+            with pytest.raises(wire.PullError):call(wire.GET_PATH,ctx=client_context(pki,client="other"))
+            c.sleep(200)
+            second=publish(source,pins,observation(c.now(),2),c.now())
+            assert call(wire.GET_PATH)==first  # frozen owner review across replacement
+            with pytest.raises(wire.PullError):call(wire.ACK_PATH,"POST",wire.encode({"sha256":"0"*64}))
+            assert call(wire.ACK_PATH,"POST",wire.encode({"sha256":sha256(first).hexdigest()}))==wire.ACK_BODY
+            assert call(wire.GET_PATH)==second
+            assert call(wire.ACK_PATH,"POST",wire.encode({"sha256":sha256(second).hexdigest()}))==wire.ACK_BODY
+            assert call(wire.GET_PATH)==wire.EMPTY_BODY
+            c.sleep(601)
+            assert wire.decode(call(stage.HEALTH_PATH))["reason"]=="heartbeat_stale"
+            with pytest.raises(wire.PullError):call(wire.GET_PATH)
+        # Receipt survived separate listener instance; not an actual send receipt.
+        assert listener.Slot(source,receipt,os.geteuid(),os.getegid(),cfg,c.now).acknowledged()==sha256(second).hexdigest()
+
+def test_receiver_off_no_network(monkeypatch):
+    monkeypatch.delenv(receiver.PREFIX+"TRANSPORT_ALLOWED",raising=False)
+    assert asyncio.run(receiver.health())=={"available":False}
+    assert receiver.config({}) is None

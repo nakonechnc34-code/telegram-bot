@@ -1,0 +1,208 @@
+"""Authorized periodic VPS reader. No unattended login, no send, no hidden API."""
+from datetime import timedelta
+import argparse
+from hashlib import sha256
+import os
+from pathlib import Path
+import pwd
+import grp
+import socket
+import signal
+import re
+import stat
+import time
+from urllib.parse import urlencode
+
+from utils import vendor_periodic_stage as stage
+from utils import vendor_reverse_snapshot as wire
+from utils import vendor_visible_robot as ui
+from utils.yandex_collector_contract import MOSCOW
+
+GROUP="wokker-vendor-stage"
+URL="https://vendor.yandex.ru/feedback/places"
+
+def rolling_url(stamp):
+    day=stamp.astimezone(MOSCOW).date()
+    return URL+"?"+urlencode({"from":(day-timedelta(days=1)).isoformat(),"period":"day","service":"all","to":day.isoformat()})
+
+def sandbox_verified(text):
+    if type(text) is not str or len(text)>20000:raise stage.Stop("sandbox_unverified")
+    for label in ("PID namespaces","Network namespaces","Seccomp-BPF sandbox"):
+        if not re.search(r"(?im)^\s*"+re.escape(label)+r"\s+Yes\s*$",text):raise stage.Stop("sandbox_unverified")
+    if not re.search(r"(?im)^\s*You are adequately sandboxed\.?\s*$",text):raise stage.Stop("sandbox_unverified")
+
+def notify(message):
+    # Optional native systemd watchdog; no network endpoint or new dependency.
+    target=os.getenv("NOTIFY_SOCKET")
+    if not target:return
+    if target.startswith("@"):target="\x00"+target[1:]
+    with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as sock:
+        sock.sendto(message.encode("ascii"),target)
+
+def stop_reason(exc):
+    if isinstance(exc,stage.Stop):return str(exc) if str(exc) in stage.REASONS else "source_incomplete"
+    if isinstance(exc,ui.RobotError):
+        code=str(exc)
+        if code=="login_or_origin_changed":return "auth_or_origin_changed"
+        if code=="access_or_activity_blocked":return "activity_blocked"
+        if code in ("visible_source_unavailable","reload_unavailable"):return "source_unavailable"
+        if code=="read_timeout":return "cycle_timeout"
+    return "source_incomplete"
+
+def comment_state(page,mapping,observation,row):
+    """Exact rendered current-day card, state only, never retain guest text."""
+    ui._check_blockers(page);ui._check_filters(page)
+    if ui._total(page)!=observation["visible_total"]:raise stage.Stop("comment_unverified")
+    order="Заказ № "+row["visible_order_number"]
+    card=ui._one(page.get_by_role("link",name=order,exact=True),"pending_card_unavailable")
+    if card.evaluate_all(ui.CARD_SCAN)!=[{"order":order,"address":mapping[row["restaurant_key"]],
+            "day":"Сегодня","rating":row["rating"]}]:
+        raise stage.Stop("comment_unverified")
+    result=card.evaluate(ui.COMMENT_SCAN)
+    if type(result) is not dict or set(result)!={"ok","comment"} or result["ok"] is not True:
+        raise stage.Stop("comment_unverified")
+    text=result["comment"]
+    if text is not None and (type(text) is not str or not text.strip() or len(text)>8000):
+        raise stage.Stop("comment_unverified")
+    ui._check_blockers(page);ui._check_filters(page)
+    if ui._total(page)!=observation["visible_total"]:raise stage.Stop("comment_unverified")
+    return "absent" if text is None else "visible"
+
+class Chrome:
+    """Normal persistent Chrome profile, headed display, standard sandbox/TLS."""
+    def __init__(self,profile):self.profile=profile;self.pw=None;self.ctx=None
+    def __enter__(self):
+        try:
+            from playwright.sync_api import sync_playwright
+            self.pw=sync_playwright().start()
+            self.ctx=self.pw.chromium.launch_persistent_context(str(self.profile),channel="chrome",headless=False,
+                chromium_sandbox=True,ignore_https_errors=False,accept_downloads=False)
+            self.ctx.set_default_timeout(15000)
+            diag=self.ctx.new_page()
+            try:
+                diag.goto("chrome://sandbox",wait_until="domcontentloaded",timeout=15000)
+                sandbox_verified(diag.locator("body").inner_text(timeout=15000))
+            finally:diag.close()
+            if len(self.ctx.pages)>1:raise stage.Stop("profile_unverified")
+            self.page=self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+            return self
+        except BaseException:
+            self.__exit__(None,None,None)
+            raise
+    def __exit__(self,*args):
+        try:
+            if self.ctx:self.ctx.close()
+        finally:
+            if self.pw:self.pw.stop()
+    def read(self,mapping,clock):
+        if len(self.ctx.pages)!=1 or self.ctx.pages[0]!=self.page:raise stage.Stop("profile_unverified")
+        try:
+            response=self.page.goto(rolling_url(clock()),wait_until="domcontentloaded",timeout=30000)
+            if response is None:raise stage.Stop("source_unavailable")
+            if response.status in (403,429):raise stage.Stop("activity_blocked")
+            if response.status in (401,407):raise stage.Stop("auth_or_origin_changed")
+            if response.status!=200:raise stage.Stop("source_unavailable")
+            ui._origin(self.page,clock());ui._check_blockers(self.page)
+            try:self.page.get_by_role("heading",name=ui.TOTAL).wait_for(state="visible",timeout=30000)
+            except Exception:
+                ui._check_blockers(self.page);ui._origin(self.page,clock());raise stage.Stop("source_incomplete") from None
+            return ui.visible_read(self.page,mapping,clock)
+        except (stage.Stop,ui.RobotError):raise
+        except Exception:raise stage.Stop("source_unavailable") from None
+    def comment_state(self,mapping,observation,row):
+        try:return comment_state(self.page,mapping,observation,row)
+        except Exception:raise stage.Stop("comment_unverified") from None
+
+def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotonic,sleep=time.sleep,
+               max_cycles=None,previous=None,last=None):
+    """Executable loop; an error stops, never auto-retries/challenges or sends."""
+    try:
+        mapping,config=read_config(clock())
+        pins,_,comments_allowed,_=config
+        if previous is None:
+            try:previous=wire.parse(stage.read_file(fd,"latest.json",wire.MAX_BODY,uid,gid),pins).observation
+            except FileNotFoundError:pass
+            except Exception:raise stage.Stop("stage_unavailable") from None
+        if previous is not None:last=stage.timestamp(previous["observed_at"])
+        notify("READY=1")
+        cycles=0
+        while max_cycles is None or cycles<max_cycles:
+            begun=mono();stamp=clock()
+            if read_config(stamp)!=(mapping,config):raise stage.Stop("permission_changed")
+            stage.publish(fd,"health.json",wire.encode(stage.health("checking","checking",stamp,last)))
+            observation=browser.read(mapping,clock)
+            checked=clock()
+            fresh,baseline=stage.compare(mapping,previous,observation,checked)
+            counts=None
+            if comments_allowed:
+                counts={"visible":0,"absent":0}
+                for row in fresh:
+                    state=browser.comment_state(mapping,observation,row)
+                    if state not in counts:raise stage.Stop("comment_unverified")
+                    counts[state]+=1
+                    if mono()-begun>=stage.INTERVAL-20:raise stage.Stop("cycle_timeout")
+            if read_config(clock())!=(mapping,config):raise stage.Stop("permission_changed")
+            if mono()-begun>=stage.INTERVAL-20:raise stage.Stop("cycle_timeout")
+            raw=wire.envelope(pins,observation)
+            # Health and snapshot match exact digest; no other raw payload is retained.
+            stage.publish(fd,"latest.json",raw)
+            last=stage.timestamp(observation["observed_at"])
+            stage.publish(fd,"health.json",wire.encode(stage.health("healthy","healthy",clock(),last,
+                         observation["visible_total"],sha256(raw).hexdigest(),counts)))
+            print(wire.encode({"state":"healthy","visible_count":observation["visible_total"],"silent_baseline":baseline,
+                              "new_order_observations":len(fresh),"comment_states":counts,"telegram_sent":False}).decode(),flush=True)
+            notify("WATCHDOG=1")
+            previous=observation;cycles+=1
+            if max_cycles is not None and cycles>=max_cycles:break
+            remaining=stage.INTERVAL-(mono()-begun)
+            if remaining<=0:raise stage.Stop("cycle_timeout")
+            deadline=mono()+remaining
+            while mono()<deadline:
+                sleep(max(0,min(15,deadline-mono())))
+                # Revoke while asleep too; no extra Vendor request.
+                if read_config(clock())!=(mapping,config):raise stage.Stop("permission_changed")
+                notify("WATCHDOG=1")
+        return 0
+    except (Exception,KeyboardInterrupt) as exc:
+        reason="operator_stopped" if isinstance(exc,KeyboardInterrupt) else stop_reason(exc)
+        try:stage.publish(fd,"health.json",wire.encode(stage.health("stopped",reason,clock(),last)))
+        except Exception:pass
+        print("VENDOR_PERIODIC_STOP: "+reason,flush=True)
+        return 2
+
+def main(argv=None):
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--profile",required=True,type=Path)
+    p.add_argument("--permit-periodic-read",action="store_true")
+    a=p.parse_args(argv);fd=None;lock=None;locked=False;old_umask=os.umask(0o027)
+    def interrupted(*args):raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM,interrupted);signal.signal(signal.SIGINT,interrupted)
+    try:
+        uid=os.geteuid();account=pwd.getpwnam("wokker-browser");gid=grp.getgrnam(GROUP).gr_gid
+        if uid==0 or uid!=account.pw_uid or not a.permit_periodic_read:raise stage.Stop("permission_required")
+        fd=stage.open_directory(stage.SPOOL,uid,gid,0o2750)
+        import fcntl
+        lock=os.open(".reader.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600,dir_fd=fd)
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        locked=True
+        attr=a.profile.lstat()
+        if (a.profile.resolve()!=a.profile or not stat.S_ISDIR(attr.st_mode) or attr.st_uid!=uid
+                or stat.S_IMODE(attr.st_mode)!=0o700 or a.profile==stage.SPOOL or a.profile in stage.SPOOL.parents
+                or stage.SPOOL in a.profile.parents or not re.fullmatch(r":[0-9]+(?:\.[0-9]+)?",os.getenv("DISPLAY",""))):
+            raise stage.Stop("profile_unverified")
+        config=lambda stamp:stage.config(gid,stamp)
+        config(stage.now()) # permission before browser
+        with Chrome(a.profile) as browser:
+            return run_cycles(browser,fd,uid,gid,config)
+    except (Exception,KeyboardInterrupt) as exc:
+        reason="operator_stopped" if isinstance(exc,KeyboardInterrupt) else stop_reason(exc)
+        if fd is not None and locked:
+            try:stage.publish(fd,"health.json",wire.encode(stage.health("stopped",reason,stage.now())))
+            except Exception:pass
+        print("VENDOR_PERIODIC_STOP: "+reason,flush=True);return 2
+    finally:
+        if lock is not None:os.close(lock)
+        if fd is not None:os.close(fd)
+        os.umask(old_umask)
+
+if __name__=="__main__":raise SystemExit(main())

@@ -142,6 +142,12 @@ _ATTEST="""WITH runtime AS (
  ) AS territory_tables(schema_name,table_name,can_read,can_insert,can_update,can_delete)
  WHERE to_regclass('wokker_vendor_reviews.order_observation_second_binding') IS NOT NULL
     OR to_regclass('wokker_vendor_reviews.order_observation_route') IS NOT NULL
+ UNION ALL SELECT * FROM (VALUES
+ ('wokker_vendor_reviews','order_observation_health_status',true,true,true,false),
+ ('wokker_vendor_reviews','order_observation_health_incident',true,true,true,false)
+ ) AS periodic_health_tables(schema_name,table_name,can_read,can_insert,can_update,can_delete)
+ WHERE to_regclass('wokker_vendor_reviews.order_observation_health_status') IS NOT NULL
+    OR to_regclass('wokker_vendor_reviews.order_observation_health_incident') IS NOT NULL
  UNION ALL SELECT 'wokker_yandex_ratings','correction',true,true,false,false
  WHERE to_regclass('wokker_yandex_ratings.correction') IS NOT NULL
 ), allowed_functions AS (

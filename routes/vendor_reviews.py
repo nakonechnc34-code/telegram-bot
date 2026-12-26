@@ -82,6 +82,18 @@ class Conflict(Exception):
     pass
 
 
+RECOVERY_READ_REASONS=frozenset({"recovery_authorization_unconfigured","recovery_source_not_ready",
+    "recovery_decision_not_ready","recovery_decision_changed","recovery_window_too_short"})
+
+
+class RecoveryReadConflict(Conflict):
+    """Only exact owner-authenticated recovery authorization before receipt INSERT."""
+    def __init__(self,reason):
+        if reason not in RECOVERY_READ_REASONS:raise ValueError
+        self.reason=reason
+        super().__init__(reason)
+
+
 def owner():
     raw = os.getenv("WOKKER_VENDOR_REVIEW_OWNER_ID", "")
     if os.getenv("WOKKER_VENDOR_REVIEW_ADMIN") != "1" or not re.fullmatch(r"[1-9][0-9]{0,17}", raw):
@@ -717,6 +729,8 @@ async def handle(request):
         return reply({"error":"forbidden"},403)
     except (ValueError,TypeError,KeyError,AttributeError,RecursionError):
         return reply({"error":"invalid_input"},400)
+    except RecoveryReadConflict as exc:
+        return reply({"error":exc.reason,"receipt_created_by_attempt":False},409)
     except Conflict:
         return reply({"error":"conflict_or_not_ready"},409)
     except DatabaseError:

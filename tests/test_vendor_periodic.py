@@ -322,13 +322,13 @@ def test_partial_transport_budget_keeps_explicit_markers_not_lost_rows():
 
 
 @pytest.mark.parametrize("failure,expected,reads",[
-    ("repeat","source_incomplete",3),
+    ("repeat","source_incomplete",4),
     ("generic","source_incomplete",2),
     ("blocked","activity_blocked",2),
     ("revoked","permission_changed",2),
     ("identity","observation_changed",3),
 ])
-def test_one_transient_deferral_does_not_weaken_fatal_guards(tmp_path,monkeypatch,failure,expected,reads):
+def test_bounded_growth_deferral_does_not_weaken_fatal_guards(tmp_path,monkeypatch,failure,expected,reads):
     from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
     from utils import vendor_visible_robot as ui
     monkeypatch.setenv(partial.FLAG,"1")
@@ -341,7 +341,7 @@ def test_one_transient_deferral_does_not_weaken_fatal_guards(tmp_path,monkeypatc
             if self.reads==2:
                 if failure=="generic":raise stage.Stop("source_incomplete")
                 raise ui.VisibleTotalIncreased()
-            if self.reads==3 and failure=="repeat":raise ui.VisibleTotalIncreased()
+            if self.reads in (3,4) and failure=="repeat":raise ui.VisibleTotalIncreased()
             return observation(clock(),self.reads,2 if self.reads==3 and failure=="identity" else 5)
         def confirm_transient(self,clock,authorize):
             assert authorize()
@@ -352,7 +352,7 @@ def test_one_transient_deferral_does_not_weaken_fatal_guards(tmp_path,monkeypatc
     browser=ChangingBrowser()
     with directories(tmp_path) as (source,receipt):
         assert reader.run_cycles(browser,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,
-                                 max_cycles=3,read_alert_config=read_alert)==2
+                                 max_cycles=4,read_alert_config=read_alert)==2
         assert browser.reads==reads
         h=stage.valid_health(stage.read_file(source,"health.json",4096,os.geteuid(),os.getegid()),c.now())
         assert (h["state"],h["reason"],h["last_success"])==("stopped",expected,T.isoformat())
@@ -365,7 +365,7 @@ def test_one_transient_deferral_does_not_weaken_fatal_guards(tmp_path,monkeypatc
         with pytest.raises(stage.Stop):slot.get()
 
 
-def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeypatch):
+def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeypatch,capsys):
     from cryptography import x509
     from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
     from utils import vendor_cutover_recovery_wire as recovery,vendor_recovery_mailbox as mailbox
@@ -384,8 +384,8 @@ def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeyp
         "max_items":199,"provider_allows_signed_recovery_transfer":True}
     policy_raw=wire.encode(pol)
     read_policy=lambda m,b,g,t:mailbox.policy(policy_raw,m,b,g,t)
-    def snap(stamp):
-        value=observation(stamp,14)
+    def snap(stamp,n=14):
+        value=observation(stamp,n)
         for i,row in enumerate(value["rows"]):
             point="point0" if i<4 else "point1"
             row.update(restaurant_key=point,source_key=M[point])
@@ -400,10 +400,15 @@ def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeyp
     with pytest.raises(stage.Stop):mailbox.sign(g,cert,(pki/"other.key").read_text())
     class MailBrowser(Browser):
         reads=0
+        second_reads=[]
+        guard_calls=0
         def read(self,mapping,clock,authorize):
-            assert authorize();self.reads+=1;return snap(clock())
-        def verify_snapshot(self,mapping,snapshot,clock,authorize):assert authorize()
+            assert authorize();self.reads+=1;return snap(clock(),14 if self.reads==1 else 34)
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):
+            assert authorize();self.guard_calls+=1
         def comment_evidence(self,mapping,snapshot,row,stamp):
+            if self.reads==2:
+                self.second_reads.append(proof.key(row));c.sleep(14)
             if self.reads==3 and proof.key(row)==proof.key(g["items"][0]):
                 raise reader.CommentUnverified("comment_unverified")
             return proof.evidence(row,"Синтетический текст" if row["rating"]==2 else None,stamp)
@@ -419,7 +424,7 @@ def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeyp
             with server(pki,slot) as peer:
                 call=lambda path,method="GET",body=None,client="client":asyncio.run(legacy._exchange(
                     "127.0.0.1",peer.server_port,client_context(pki,client=client),method,path,body))
-                phases=set()
+                phases=set();leases={}
                 def sleep(delay):
                     # Hook only the ordinary sleep between four consecutive
                     # reader cycles. No restart and no real source requests.
@@ -449,15 +454,30 @@ def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeyp
                         phases.add("proof")
                         ordinary=call(wire.GET_PATH);observed=wire.parse(ordinary,pins).observation
                         protected=call(recovery.PATH)
+                        leases.update(snapshot=ordinary,proof=protected)
                         result=recovery.parse(protected,observed,ordinary,box.current(*ctx()),c.now())
                         assert len(result)==14 and sum(x["binding_revision"]==rev0 for x in result.values())==4
                         assert sum(x["binding_revision"]==rev1 for x in result.values())==10
+                        assert observed["visible_total"]==34
+                        # The 20 unrelated new observations alone would use the
+                        # old 260s scan budget before an exact 14-item proof.
+                        assert browser.second_reads[:14]==[proof.key(x) for x in g["items"]]
+                        assert len(browser.second_reads)>14 and len(browser.second_reads)<34
+                        assert browser.guard_calls>=3
+                        ordinary_proof=call(proof.PATH)
+                        ordinary_items=partial.parse(ordinary_proof,observed,ordinary,epoch,c.now(),start)
+                        assert len(ordinary_items)==20
+                        assert any(x["reason"]=="scan_budget" for x in ordinary_items.values())
                         assert slot.acknowledged() is None
                     if browser.reads==3 and "withheld" not in phases:
                         phases.add("withheld")
                         assert slot.health()["state"]=="healthy"
-                        assert wire.parse(call(wire.GET_PATH),pins).observation["visible_total"]==14
-                        with pytest.raises(wire.PullError):call(recovery.PATH)
+                        # The current capture withheld its new proof; the
+                        # previous fully verified frozen lease may still be
+                        # served only as its original snapshot until expiry.
+                        with pytest.raises(FileNotFoundError):stage.read_file(source,recovery.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
+                        assert call(wire.GET_PATH)==leases["snapshot"]
+                        assert call(recovery.PATH)==leases["proof"]
                     if c.now()>=start+timedelta(minutes=12) and "expired" not in phases:
                         phases.add("expired")
                         assert box.current(*ctx()) is None
@@ -468,6 +488,10 @@ def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeyp
                 assert reader.run_cycles(browser,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,sleep,
                     max_cycles=4,read_alert_config=read_alert,read_mailbox_config=current)==0
                 assert phases=={"installed","proof","withheld","expired"} and browser.reads==4
+                events=[x for x in capsys.readouterr().out.splitlines() if x.startswith("VENDOR_PERIODIC_RECOVERY:")]
+                assert "VENDOR_PERIODIC_RECOVERY: verified targets=14 verified=14" in events
+                assert "VENDOR_PERIODIC_RECOVERY: comment_unverified targets=14 verified=0" in events
+                assert "VENDOR_PERIODIC_RECOVERY: no_active_receipt targets=0 verified=0" in events
                 assert slot.health()["state"]=="healthy" and slot.acknowledged() is None
                 with pytest.raises(FileNotFoundError):stage.read_file(source,recovery.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
                 with pytest.raises(wire.PullError):call(recovery.PATH)
@@ -478,3 +502,151 @@ def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeyp
                 with pytest.raises(stage.Stop):box.current(*ctx())
     finally:os.close(mfd)
 
+
+
+def test_mailbox_proof_fixed_withheld_reasons_and_no_partial_record():
+    from utils import vendor_order_alert_proof as proof,vendor_cutover_recovery_wire as recovery
+    from unittest.mock import Mock
+    c=Clock();stamp=c.now();obs=observation(stamp,14);pins=tuple(str(uuid4()) for _ in range(3));raw=wire.envelope(pins,obs)
+    g={"version":recovery.VERSION,"receipt":str(uuid4()),"epoch":str(uuid4()),
+       "not_before":stamp.isoformat(),"until":(stamp+timedelta(minutes=30)).isoformat(),
+       "feed_observed_at":stamp.isoformat(),"pins":list(pins),"route_sha256":"a"*64,
+       "items":sorted([{k:row[k] for k in ("restaurant_key","visible_order_number","display_group_day","rating")}
+                        | {"binding_revision":str(uuid4())} for row in obs["rows"]],key=proof.key)}
+    cfg=(g,sha256(recovery.canonical(g)).hexdigest())
+    class Source:
+        read=Mock()
+        def comment_evidence(self,mapping,observation,row,at):
+            self.read(row)
+            return proof.evidence(row,None,at)
+    b=Source();allowed=lambda:True;current=lambda:cfg
+    invoke=lambda content=obs,receipt=cfg,cur=current,begun=0:reader.mailbox_proof(
+        b,M,content,raw,receipt,cur,allowed,c.now,c.mono,begun)
+    empty=lambda reason,verified=0:(None,reason,verified,{})
+    assert invoke(cur=lambda:None)==empty("receipt_changed")
+    assert invoke(begun=-stage.INTERVAL)==empty("scan_budget")
+    assert invoke(content=observation(stamp-timedelta(seconds=1),14))==empty("before_authorization")
+    bad=observation(stamp,14);bad["rows"][0]["rating"]=1
+    assert invoke(content=bad)==empty("target_changed")
+    b.read.assert_not_called()
+    original=b.comment_evidence
+    def comment(mapping,observation,row,at):
+        if b.read.call_count==3:raise reader.CommentUnverified("comment_unverified")
+        return original(mapping,observation,row,at)
+    b.comment_evidence=comment
+    assert invoke()==empty("comment_unverified",3)
+    assert b.read.call_count==3
+    b.comment_evidence=original;b.read.reset_mock()
+    b.comment_evidence=lambda *args: (c.sleep(90),original(*args))[1]
+    assert invoke()==empty("scan_budget",3)
+    assert b.read.call_count==3
+
+
+def test_mailbox_priority_reuses_complete_same_capture_only_for_ordinary_candidates(tmp_path,monkeypatch):
+    from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    from utils import vendor_cutover_recovery_wire as recovery
+    monkeypatch.setenv(partial.FLAG,"1")
+    c=Clock();raw=wire.encode(permit(T));cfg=lambda stamp:(M,stage.grant(raw,M,stamp));base=cfg(T)[1]
+    epoch=str(uuid4());grant=order_permit(base,epoch,T)
+    read_alert=lambda b,stamp:proof.permission(wire.encode(grant),b,stamp)
+    second=T+timedelta(seconds=stage.INTERVAL)
+    targets=observation(second,14)["rows"]
+    g={"version":recovery.VERSION,"receipt":str(uuid4()),"epoch":epoch,"not_before":second.isoformat(),
+       "until":(second+timedelta(minutes=30)).isoformat(),"feed_observed_at":second.isoformat(),"pins":list(base[0]),
+       "route_sha256":"a"*64,"items":sorted([{k:row[k] for k in ("restaurant_key","visible_order_number","display_group_day","rating")}
+                        | {"binding_revision":str(uuid4())} for row in targets],key=proof.key)}
+    raw_manifest=recovery.canonical(g)
+    class Source(Browser):
+        third_reads=[]
+        guard_calls=0
+        def read(self,mapping,clock,authorize):
+            assert authorize();self.reads+=1;return observation(clock(),(1,14,34)[self.reads-1])
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):
+            assert authorize();self.guard_calls+=1
+        def comment_evidence(self,mapping,snapshot,row,at):
+            if self.reads==3:self.third_reads.append(proof.key(row))
+            return proof.evidence(row,"Тест" if row["rating"]==2 else None,at)
+    b=Source()
+    def current(m,b_cfg,g_cfg,stamp):
+        if b.reads<2:return None
+        return recovery.manifest(raw_manifest,b_cfg,g_cfg,stamp)
+    with directories(tmp_path) as (source,_):
+        assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,
+            max_cycles=3,read_alert_config=read_alert,read_mailbox_config=current)==0
+        uid=os.geteuid();gid=os.getegid()
+        raw_snapshot=stage.read_file(source,"latest.json",wire.MAX_BODY,uid,gid)
+        observed=wire.parse(raw_snapshot,base[0]).observation
+        raw_recovery=stage.read_file(source,recovery.FILE,wire.MAX_BODY,uid,gid)
+        exact=recovery.parse(raw_recovery,observed,raw_snapshot,current(M,base,read_alert(base,c.now()),c.now()),c.now())
+        ordinary=partial.parse(stage.read_file(source,proof.FILE,wire.MAX_BODY,uid,gid),observed,raw_snapshot,epoch,c.now(),T)
+        assert len(exact)==14 and len(ordinary)==33 and observed["visible_total"]==34
+        assert b.third_reads[:14]==[proof.key(x) for x in g["items"]]
+        assert len(b.third_reads)==34 and len(set(b.third_reads))==34
+        assert len(set(exact)&set(ordinary))==13
+        for ident in set(exact)&set(ordinary):
+            assert ordinary[ident]["first_seen"]==second.isoformat()
+            assert ordinary[ident]["checked_at"]==observed["observed_at"]
+            assert ordinary[ident]["state"]==exact[ident]["state"]
+        assert b.guard_calls>=4
+
+
+def test_two_proven_growth_deferrals_preserve_prior_and_never_serve_stale(tmp_path,monkeypatch):
+    from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    from utils import vendor_visible_robot as ui
+    monkeypatch.setenv(partial.FLAG,"1")
+    c=Clock();raw=wire.encode(permit(T));cfg=lambda stamp:(M,stage.grant(raw,M,stamp));base=cfg(T)[1]
+    epoch=str(uuid4());grant=order_permit(base,epoch)
+    read_alert=lambda b,stamp:proof.permission(wire.encode(grant),b,stamp)
+    stamps=[]
+    class ChangingBrowser(Browser):
+        def read(self,mapping,clock,authorize=lambda:True):
+            assert authorize();self.reads+=1;stamps.append(clock())
+            if self.reads in (2,3):raise ui.VisibleTotalIncreased()
+            return observation(clock(),self.reads)
+        def confirm_transient(self,clock,authorize):assert authorize()
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):assert authorize()
+        def comment_evidence(self,mapping,snapshot,row,stamp):return proof.evidence(row,None,stamp)
+    browser=ChangingBrowser()
+    with directories(tmp_path) as (source,receipt):
+        slot=listener.Slot(source,receipt,os.geteuid(),os.getegid(),cfg,c.now,read_alert)
+        files=("latest.json",partial.LEDGER,proof.FILE);before={};stale=[]
+        def read(name):return stage.read_file(source,name,wire.MAX_BODY,os.geteuid(),os.getegid())
+        def sleep(delay):
+            if browser.reads==1 and not before:before.update({name:read(name) for name in files})
+            if browser.reads in (2,3):
+                assert before=={name:read(name) for name in files}
+                h=slot.health()
+                assert h["state"]!="healthy"
+                if h["state"]=="stopped":
+                    assert h["reason"]=="heartbeat_stale";stale.append(True)
+                with pytest.raises(stage.Stop):slot.get()
+            c.sleep(delay)
+        assert reader.run_cycles(browser,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,sleep,
+                                 max_cycles=4,read_alert_config=read_alert)==0
+        assert stamps==[T,T+timedelta(minutes=5),T+timedelta(minutes=10),T+timedelta(minutes=15)] and stale
+        assert slot.health()["state"]=="healthy"
+        current=read("latest.json");obs=wire.parse(current,base[0]).observation
+        assert obs["visible_total"]==4
+        parsed=partial.parse(read(proof.FILE),obs,current,epoch,c.now(),T)
+        assert len(parsed)==3 and {row["first_seen"] for row in parsed.values()}=={stamps[-1].isoformat()}
+        assert slot.acknowledged() is None
+
+def test_static_exact_recovery_never_defers_growth(tmp_path,monkeypatch):
+    from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    from utils import vendor_visible_robot as ui
+    monkeypatch.setenv(partial.FLAG,"1")
+    c=Clock();raw=wire.encode(permit(T));cfg=lambda stamp:(M,stage.grant(raw,M,stamp));base=cfg(T)[1]
+    epoch=str(uuid4());grant=order_permit(base,epoch)
+    read_alert=lambda b,stamp:proof.permission(wire.encode(grant),b,stamp)
+    class Strict(Browser):
+        def read(self,mapping,clock,authorize=lambda:True):
+            assert authorize();self.reads+=1;raise ui.VisibleTotalIncreased()
+        def confirm_transient(self,*args):raise AssertionError("manual exact recovery must not defer")
+    b=Strict()
+    with directories(tmp_path) as (source,receipt):
+        assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,
+            max_cycles=3,read_alert_config=read_alert,read_recovery_config=lambda b,g,t:({"fixture":True},"fixture"),
+            capture_alert_proofs=False)==2
+        assert b.reads==1 and c.seconds==0
+        h=stage.valid_health(stage.read_file(source,"health.json",4096,os.geteuid(),os.getegid()),c.now())
+        assert (h["state"],h["reason"])==("stopped","source_incomplete")

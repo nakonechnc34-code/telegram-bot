@@ -543,13 +543,29 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
     def shell(*args):
         return sp.check_output([adb, 'shell', *args], timeout=30)
 
+    launcher_waited = False
+
     def nodes():
+        nonlocal launcher_waited
         dump = '/sdcard/wokker.xml'
         for _ in range(4):
             shell('rm', '-f', dump)  # Never read an older successful snapshot.
             try:
                 shell('uiautomator', 'dump', dump)
-                return list(ET.fromstring(shell('cat', dump)).iter('node'))
+                tree = list(ET.fromstring(shell('cat', dump)).iter('node'))
+                # A freshly booted API 35 emulator can put a launcher ANR over login.
+                # Never acknowledge an ANR for the app under test.
+                if not launcher_waited and any(n.get('package') == 'android' and
+                        n.get('text') == "Quickstep isn't responding" for n in tree):
+                    wait = next((n for n in tree if n.get('package') == 'android' and
+                                 n.get('resource-id') == 'android:id/aerr_wait' and n.get('text') == 'Wait'), None)
+                    if wait is not None:
+                        launcher_waited = True
+                        print('CI: waiting once for Quickstep', flush=True)
+                        a,b,c,d = bounds(wait)
+                        shell('input','tap',str((a+c)//2),str((b+d)//2))
+                        continue
+                return tree
             except (sp.CalledProcessError, ET.ParseError):
                 time.sleep(.5)  # Android can have no UI root mid-transition.
         raise AssertionError('No fresh UI hierarchy after four attempts')

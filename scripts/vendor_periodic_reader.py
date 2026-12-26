@@ -242,6 +242,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
         recovery_config=read_recovery_config(config,alert_grant,clock()) if read_recovery_config else None
         prior_proofs={};ledger_items={}
         partial_mode=partial.enabled() and bool(alert_grant) and capture_alert_proofs
+        if partial.rollover_enabled() and (not partial_mode or recovery_config):raise stage.Stop("permission_required")
         if previous is None:
             try:previous=wire.parse(stage.read_file(fd,"latest.json",wire.MAX_BODY,uid,gid),pins).observation
             except FileNotFoundError:pass
@@ -301,6 +302,13 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                 counts=None
                 if partial_mode:
                     candidate_ledger=partial.advance(previous,observation,ledger_items,alert_grant,checked,fresh)
+                    if partial.rollover_enabled() and previous is not None and baseline:
+                        first_day=partial.rollover(previous,observation,mapping,alert_grant,checked)
+                        if first_day is not None:
+                            candidate_ledger=first_day
+                            fresh=[x for x in observation["rows"] if partial.key(x) in first_day]
+                            baseline=not bool(first_day)
+                        print("VENDOR_PERIODIC_ROLLOVER: "+("continuity_verified" if first_day is not None else "continuity_unverified"),flush=True)
                     current_rows={alert_proof.key(x):x for x in observation["rows"]}
                     proofs=[];counts={"visible":0,"absent":0,"unverified":0}
                     at=stage.timestamp(observation["observed_at"])

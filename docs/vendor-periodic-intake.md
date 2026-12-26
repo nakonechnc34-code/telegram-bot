@@ -387,3 +387,27 @@ Disable this flag after use; it never enables a sender. A fresh complete
 snapshot with zero unseen current candidates can use ordinary rollover. If any
 new-day potentially eligible observations already exist, do NOT silently
 accept a baseline: owner review is required before advancing.
+
+
+### Opt-in automatic adjacent-day current observations (OFF)
+
+Set `WOKKER_VENDOR_PERIODIC_ROLLOVER_CURRENT=1` separately on the permitted
+reader and WOKKER (only with existing auto prepare, order alerts, partial proof,
+current pins and explicit source/comment grant). It does not activate any
+other flag. A full previous source snapshot and its root-protected same-epoch
+witness metadata must still be valid. The two captures must span adjacent
+Moscow dates, be no more than 15 minutes apart, and preserve the prior current
+day's complete unchanged overlap. The reader emits only exact new current
+identities with actual first-observed timestamp, not publication time.
+WOKKER independently enforces adjacent-day same-grant continuity against its
+durable feed, previous-day overlap and unchanged route/owner/pins, unresolved
+pending/uncertain fence, and requires a matching explicit source proof marker
+for every net-new eligible identity before transactionally staging the normal
+current prepared receipt. Unknown comments remain exact deferred; only
+verified visible/absent comments may enter the existing irreversible claim
+path, with its unchanged >75s safety fence and no retry. If evidence is
+missing, an expired grant, a changed prior-day card, a larger gap or an active
+recovery receipt, do not advance the old feed or infer a new baseline. Use the
+separate reviewed rollover workflow. Zero eligible continues ordinary silent
+rollover. Older historical identities never become pending. All previous
+behaviour remains unchanged while this flag is OFF.

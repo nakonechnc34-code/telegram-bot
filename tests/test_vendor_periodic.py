@@ -650,3 +650,50 @@ def test_static_exact_recovery_never_defers_growth(tmp_path,monkeypatch):
         assert b.reads==1 and c.seconds==0
         h=stage.valid_health(stage.read_file(source,"health.json",4096,os.geteuid(),os.getegid()),c.now())
         assert (h["state"],h["reason"])==("stopped","source_incomplete")
+
+
+def test_opt_in_adjacent_day_source_proves_only_exact_new_current_witnesses(tmp_path,monkeypatch):
+    from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    old_at=datetime(2026,12,26,20,55,tzinfo=timezone.utc)
+    new_at=datetime(2026,12,26,21,0,20,tzinfo=timezone.utc)
+    c=Clock();c.stamp=new_at
+    old=observation(old_at,1);prior=old["rows"][0]
+    old_day=old_at.astimezone(stage.MOSCOW).date();day=new_at.astimezone(stage.MOSCOW).date()
+    raw=[{"order":"Заказ № "+prior["visible_order_number"],"address":prior["source_key"],"day":"Вчера","rating":prior["rating"]},
+         {"order":f"Заказ № {day.strftime('%y%m%d')}-0000002","address":M["point0"],"day":"Сегодня","rating":2}]
+    current=pack_observation(M,raw,2,new_at,old_day,day)
+    config_raw=wire.encode(permit(old_at));cfg=lambda stamp:(M,stage.grant(config_raw,M,stamp));base=cfg(new_at)[1];pins=base[0]
+    epoch=str(uuid4());grant=order_permit(base,epoch,old_at-timedelta(minutes=1))
+    read_alert=lambda cfg,stamp:proof.permission(wire.encode(grant),cfg,stamp)
+    g=read_alert(base,new_at)
+    assert partial.rollover(old,current,M,g,new_at)=={proof.key(current["rows"][1]):partial.marker(current["rows"][1],new_at)}
+    changed=pack_observation(M,[dict(raw[0],rating=3),raw[1]],2,new_at,old_day,day)
+    missing=pack_observation(M,[raw[1]],1,new_at,old_day,day)
+    assert partial.rollover(old,changed,M,g,new_at) is None
+    assert partial.rollover(old,missing,M,g,new_at) is None
+    assert partial.rollover(old,current,M,(g[0],old_at+timedelta(seconds=1),*g[2:]),new_at) is None
+    old_raw=wire.envelope(pins,old)
+    class Boundary(Browser):
+        def read(self,mapping,clock,authorize):
+            assert authorize();return current
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):
+            assert authorize()
+        def comment_evidence(self,mapping,snapshot,row,stamp):
+            self.comment_reads+=1
+            assert row==current["rows"][1] and stamp==new_at
+            return proof.evidence(row,"Синтетический комментарий",stamp)
+    monkeypatch.setenv(partial.FLAG,"1")
+    with directories(tmp_path) as (source,receipt):
+        stage.publish(source,"latest.json",old_raw)
+        stage.publish(source,partial.LEDGER,partial.ledger(old_raw,epoch,[]))
+        b=Boundary()
+        monkeypatch.setenv(partial.ROLLOVER_FLAG,"1")
+        assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,max_cycles=1,read_alert_config=read_alert)==0
+        snap=stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())
+        obs=wire.parse(snap,pins).observation
+        protected=stage.read_file(source,proof.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
+        parsed=partial.parse(protected,obs,snap,epoch,c.now(),g[1])
+        assert len(parsed)==1 and b.comment_reads==1 and obs["visible_total"]==2
+        item=next(iter(parsed.values()))
+        assert item["first_seen"]==new_at.isoformat() and item["state"]=="visible"
+        assert partial.parse_ledger(stage.read_file(source,partial.LEDGER,wire.MAX_BODY,os.geteuid(),os.getegid()),obs,snap,g,c.now())=={proof.key(current["rows"][1]):partial.marker(current["rows"][1],new_at)}

@@ -22,6 +22,7 @@ from utils import vendor_observation_transport as obs
 from utils import vendor_observation_territories as territorial
 from utils import vendor_reverse_snapshot_review as review
 from utils import vendor_cutover_recovery_wire as recovery
+from utils import vendor_cutover_quarantine as quarantine
 from utils.yandex_collector_contract import stable_hash
 
 READ="WOKKER_VENDOR_CUTOVER_RECOVERY_READ"
@@ -93,7 +94,8 @@ def locked(cur,key,uid,snapshot,initial,stamp,send=False,claimed_hash=None):
     if not all(cur.fetchone().values()):raise obs.Reject
     legacy=obs._legacy_counts(cur,uid)
     if legacy["pending"] or legacy["uncertain"]:raise obs.Reject
-    cur.execute("SELECT observation_hash,state FROM wokker_vendor_reviews.order_observation_seen WHERE state IN('attempted','unconfirmed') LIMIT 2")
+    excluded=quarantine.hashes(cur,cfg,uid)
+    cur.execute("SELECT observation_hash,state FROM wokker_vendor_reviews.order_observation_seen WHERE state IN('attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[])) LIMIT 2",(excluded,))
     attempts=[(x["observation_hash"],x["state"]) for x in cur.fetchall()]
     if attempts!=([(claimed_hash,"attempted")] if claimed_hash else []):raise obs.Reject
     return cfg,b,mapping,names,allowed,p,feed,plan,routes
@@ -259,6 +261,14 @@ def _approved(r,snapshot,raw_proof,stamp):
         raise obs.Reject
 
 
+def check_continuation(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,expected,stamp):
+    if not quarantine.enabled():raise obs.Reject
+    with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        _,r,_,_,_,_=_check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp,True)
+        _approved(r,snapshot,raw_proof,stamp)
+        review._digest(expected,r["send_digest"])
+
+
 def _claim_digest(cfg,r,item,target):
     return _digest(cfg,b"vendor-cutover-recovery-claim-v1",
                    {"receipt":str(r["receipt_id"]),"source":r["send_snapshot_sha256"],
@@ -303,7 +313,7 @@ def deliver(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,claimed,stamp)
 
 
 async def remote(key,uid,operation,ident=None,expected=None,clock=review._now):
-    send=operation=="send"
+    send=operation in ("send","continue")
     initial=context(clock(),send)
     ctx=periodic.client_context(periodic.PREFIX)
     raw=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",wire.GET_PATH)
@@ -314,6 +324,17 @@ async def remote(key,uid,operation,ident=None,expected=None,clock=review._now):
     raw_proof=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",recovery.PATH)
     if operation=="check":
         return await asyncio.to_thread(preview_send,key,uid,snapshot,raw,raw_proof,initial,ident,clock())
+    if quarantine.enabled():
+        if operation=="send":
+            await asyncio.to_thread(start_send,key,uid,snapshot,raw,raw_proof,initial,ident,expected,clock())
+        else:
+            # Exact explicit original batch approval, not a new authorization.
+            await asyncio.to_thread(check_continuation,key,uid,snapshot,raw,raw_proof,initial,ident,expected,clock())
+        claimed=await asyncio.to_thread(claim_one,key,uid,snapshot,raw,raw_proof,initial,ident,clock())
+        if not claimed:return {"state":"sent","sent":0}
+        fresh=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",recovery.PATH)
+        result=await asyncio.to_thread(deliver,key,uid,snapshot,raw,fresh,initial,ident,claimed,clock())
+        return {"state":"continue","sent":1} if result=="sent" else {"state":"unconfirmed","sent_before_failure":0}
     count=await asyncio.to_thread(start_send,key,uid,snapshot,raw,raw_proof,initial,ident,expected,clock())
     sent=0
     for _ in range(count):
@@ -331,8 +352,11 @@ async def remote(key,uid,operation,ident=None,expected=None,clock=review._now):
 
 def action(key,uid,operation,ident=None,expected=None):
     obs.v.verify_identity(key,uid)
-    if operation not in ("preview","authorize","check","send"):raise ValueError
-    if operation in ("check","send") and (type(ident) is not str or str(UUID(ident))!=ident):raise ValueError
-    if operation in ("authorize","send") and (type(expected) is not str or not wire.HASH.fullmatch(expected)):raise ValueError
+    if operation in ("quarantine_preview","quarantine_commit"):
+        return quarantine.action(key,uid,operation,expected)
+    if operation not in ("preview","authorize","check","send","continue"):raise ValueError
+    if operation=="continue" and not quarantine.enabled():raise obs.v.Conflict
+    if operation in ("check","send","continue") and (type(ident) is not str or str(UUID(ident))!=ident):raise ValueError
+    if operation in ("authorize","send","continue") and (type(expected) is not str or not wire.HASH.fullmatch(expected)):raise ValueError
     try:return asyncio.run(remote(key,uid,operation,ident,expected,review._now))
     except (obs.Reject,wire.PullError,ValueError,OSError,auto.Blocked):raise obs.v.Conflict from None

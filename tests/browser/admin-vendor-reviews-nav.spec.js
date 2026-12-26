@@ -237,3 +237,42 @@ test('cutover pending recovery separates reading authorization, proof check and 
   expect(traffic.map(x=>x.operation)).toEqual(["recovery_preview","recovery_authorize","recovery_check","recovery_send"]);
   expect(traffic.at(-1)).toMatchObject({decision_digest:"b".repeat(64),confirm:true});
 });
+
+
+test('quarantine keeps unknown and bounded delivery stops at first failure',async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  let traffic=[];
+  await page.route('**/vendor-quarantine.html',route=>route.fulfill({
+    contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
+  }));
+  await page.route('**/api/admin/vendor-reviews/read',route=>route.fulfill({json:{
+    binding:null,points:[],cards:[],source_ids_verified:{},cutover_recovery_available:true,cutover_recovery_send_allowed:true,cutover_quarantine_available:true
+  }}));
+  await page.route('**/api/admin/vendor-reviews/territories',route=>{
+    const d=route.request().postDataJSON();traffic.push(d);
+    if(d.operation==="recovery_quarantine_preview")return route.fulfill({json:{ready:true,uncertain:1,decision_digest:"c".repeat(64)}});
+    if(d.operation==="recovery_quarantine_commit")return route.fulfill({json:{state:"quarantined_no_retry",uncertain:1}});
+    if(d.operation==="recovery_check")return route.fulfill({json:{ready:true,pending:3,primary:1,secondary:2,visible:1,absent:2,decision_digest:"b".repeat(64)}});
+    if(d.operation==="recovery_send")return route.fulfill({json:{state:"continue",sent:1}});
+    if(d.operation==="recovery_continue")return route.fulfill({status:409,json:{error:"conflict"}});
+    throw Error("unexpected");
+  });
+  await page.goto('/vendor-quarantine.html');
+  await expect(page.locator('#cutover-quarantine')).toBeVisible();
+  expect(traffic).toHaveLength(0);
+  await page.locator('#quarantine-preview').click();
+  await expect(page.locator('#quarantine-status')).toContainText('Неопределённых попыток: 1');
+  await expect(page.locator('#quarantine-commit')).toBeDisabled();
+  await page.locator('#quarantine-confirm').check();
+  await page.locator('#quarantine-commit').click();
+  await expect(page.locator('#quarantine-status')).toContainText('Доставка не подтверждена');
+  await page.locator('#cutover-recovery-receipt').fill("00000000-0000-0000-0000-000000000001");
+  await page.locator('#cutover-recovery-check').click();
+  await expect(page.locator('#cutover-recovery-status')).toContainText('Данные сверены, сообщений нет');
+  await page.locator('#cutover-recovery-send-confirm').check();
+  await page.locator('#cutover-recovery-send').click();
+  await expect(page.locator('#cutover-recovery-status')).toContainText('Подтверждено в этой операции: 1');
+  await expect(page.locator('#cutover-recovery-send')).toBeDisabled();
+  expect(traffic.map(x=>x.operation)).toEqual(["recovery_quarantine_preview","recovery_quarantine_commit","recovery_check","recovery_send","recovery_continue"]);
+  expect(traffic.at(-1)).toMatchObject({decision_digest:"b".repeat(64),confirm:true});
+});

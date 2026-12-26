@@ -75,6 +75,7 @@
       preview.disabled=busy;confirm.disabled=busy||!rollover;
       const state=$("rollover-comment-state").value,comment=$("rollover-comment").value;
       $("rollover-recover").disabled=busy||!confirm.checked||rollover?.recover_ready!==true||!rollover?.candidate||!(state==="absent"||(state==="visible"&&comment.trim()&&comment.length<=8000));
+      $("rollover-dispose").disabled=busy||!confirm.checked||rollover?.disposition_ready!==true;
       $("rollover-commit").disabled=busy||!confirm.checked||rollover?.rollover_ready!==true;
     }
     $("aggregate-ingest").disabled=busy||current?.aggregate_available!==true;
@@ -139,6 +140,7 @@
           "Дата публикации не доказана. Новая тихая база "+n(data.new_silent_baseline)+"; новых сообщений "+n(data.new_to_send)+".",
           "Отправленные сохранены: "+n(data.sent_preserved)+". Неопределённые: "+n(data.uncertain)+".",
           "Ожидающие "+n(data.pending_total)+": точно совпали "+n(data.pending_recoverable)+" · исчезли "+n(data.pending_missing)+" · изменены "+n(data.pending_changed)+" · просрочены "+n(data.pending_expired)+" · вне территории/категории "+n(data.pending_outside_scope)+" · не подтверждён прежний день "+n(data.pending_not_previous_day),
+          "Старше 24 ч (включая исчезнувшие): "+n(data.pending_age_expired)+". Доступно закрытие без отправки: "+(data.disposition_ready?n(data.disposition_count):"нет")+".",
           "Отправка остановлена: "+(data.send_off?"да":"нет")+". Восстановить одну: "+(data.recover_ready?"после сверки комментария":"нельзя")+". Принять тихую базу: "+(data.rollover_ready?"можно":"нельзя")+".",
           "Для любого действия требуется эта свежая сверка и явное подтверждение."
         ].join("\n");
@@ -158,12 +160,14 @@
         const data=await post(op,body);
         result.textContent=data?.state==="baseline_acknowledged"?
           "Тихая база принята и подтверждена. История не отправлялась.":
+          data?.state==="expired_closed_without_send"?"Закрыто без отправки: "+data.closed+". История сохранена. Для тихой базы снова выполните сверку.":
           data?.state==="sent"?"Одна прежняя оценка отправлена. Для следующего действия снова выполните сверку.":
           "Результат не подтверждён. Не повторять отправку; сначала выполнить сверку.";
       }catch{result.textContent="Результат не подтверждён. Не повторяйте действие без новой сверки: запись или попытка отправки могла сохраниться."}
       finally{busy=false;buttons()}
     }
     $("rollover-recover").onclick=()=>reviewed("dispatch","recover_one_pending_visible_comment","recover_ready");
+    $("rollover-dispose").onclick=()=>reviewed("snapshot","close_expired_without_send","disposition_ready");
     $("rollover-commit").onclick=()=>reviewed("snapshot","transfer_silent_baseline","rollover_ready");
   }
   $("dispatch").onclick=()=>run("dispatch",{...revision(),source:$("snapshot-source").value},false);

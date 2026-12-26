@@ -144,6 +144,27 @@ def test_ticket_is_consumed_atomically_and_expiry_and_admin_reset_are_respected(
                                  ("timesheet_sessions","token_hash"),("control_sessions","token_hash")):
                 cur.execute(sql.SQL("INSERT INTO {} ({},user_id) VALUES('old',3)").format(
                     sql.Identifier(table),sql.Identifier(field)))
+        with connect() as db, db.cursor() as cur:
+            cur.execute("""CREATE TABLE restaurants(key text PRIMARY KEY, territory_manager_id bigint);
+                INSERT INTO restaurants VALUES ('own',12),('other',99);
+                INSERT INTO users(user_id,login,is_admin,position,permissions)
+                VALUES (11,'adm11',true,'HR','{}'),
+                       (12,'adm12',true,'Территориальный управляющий','{"admin_access":true,"users_edit":true}');
+                UPDATE users SET restaurant_key=CASE WHEN user_id=1 THEN 'own' ELSE 'other' END WHERE user_id IN (1,2);
+                INSERT INTO web_sessions(token,user_id) VALUES ('hr-session',11),('tu-session',12)""")
+        with monkeypatch.context() as flags:
+            flags.setenv("WOKKER_EMPLOYEE_DELEGATED_RESETS", "0")
+            assert users._sync_reset_employee_password(11,1,"hr-session",setup.issue()) is None
+            flags.setenv("WOKKER_EMPLOYEE_DELEGATED_RESETS", "1")
+            for target in (1,2):
+                assert users._sync_reset_employee_password(12,target,"tu-session",setup.issue()) is None
+            for target in (3,10):
+                assert users._sync_reset_employee_password(11,target,"hr-session",setup.issue()) is None
+            previous, current = setup.issue(), setup.issue()
+            for ticket in (previous,current):
+                assert users._sync_reset_employee_password(11,1,"hr-session",ticket) == "emp01"
+            assert not setup.activate(read(1), previous, _PERMANENT)
+            assert setup.activate(read(1), current, _PERMANENT)
         assert users._sync_reset_employee_password(10,10,"verified-operator",setup.issue()) is None
         assert users._sync_reset_employee_password(10,3,"revoked-operator-session",setup.issue()) is None
         replacement = setup.issue()
@@ -486,6 +507,7 @@ def test_campaign_http_requires_current_password_and_no_session(monkeypatch):
 
 @pytest.mark.skipif(not os.getenv("PORTAL_TEST_DSN"), reason="isolated PostgreSQL required")
 def test_campaign_enrollment_and_concurrent_completion(monkeypatch):
+    from routes import wokker_native
     from utils import auth_helpers
     dsn = os.environ["PORTAL_TEST_DSN"]
     schema = "campaign_" + uuid.uuid4().hex
@@ -503,12 +525,22 @@ def test_campaign_enrollment_and_concurrent_completion(monkeypatch):
     monkeypatch.setattr(setup, "get_conn", connect)
     monkeypatch.setattr(auth_helpers, "get_conn", connect)
     monkeypatch.setenv("WOKKER_EMPLOYEE_PASSWORD_CAMPAIGN", "1")
+    monkeypatch.setattr(portal, "get_conn", connect)
+    monkeypatch.setattr(wokker_native, "get_conn", connect)
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS", "emp01")
+
+    def issue_sessions(stored):
+        secret = os.urandom(32)
+        return [wokker_native._sync_issue_native(1, "emp01", stored, secret, None),
+                portal._sync_rotate_portal_session(1, stored, None, secret, mobile=True),
+                portal._sync_rotate_portal_session(1, stored, None, secret)]
+
     old = "old employee password"
     old_hash = hash_password(old)
     with connect() as db, db.cursor() as cur:
         cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         cur.execute("""CREATE TABLE users(user_id bigint PRIMARY KEY, login text UNIQUE, password_hash text,
-                   is_fired boolean DEFAULT false, is_super_admin boolean DEFAULT false);
+                   is_fired boolean DEFAULT false, is_super_admin boolean DEFAULT false, position text DEFAULT 'Сотрудник');
                    CREATE TABLE web_sessions(token text PRIMARY KEY, user_id bigint,last_used_at timestamptz DEFAULT now());
                    CREATE TABLE sales_sessions(token_hash text PRIMARY KEY,user_id bigint);
                    CREATE TABLE timesheet_sessions(token_hash text PRIMARY KEY,user_id bigint);
@@ -525,6 +557,7 @@ def test_campaign_enrollment_and_concurrent_completion(monkeypatch):
         worker = {"user_id":1, "login":"emp01", "password_hash":old_hash, "is_fired":False, "is_super_admin":False}
         assert setup.campaign_required(worker)
         assert not setup.campaign_required({**worker, "user_id":2, "is_super_admin":True})
+        assert issue_sessions(old_hash) == [None, None, None]
         assert auth_helpers._sync_create_session(1, old_hash) is None
         assert auth_helpers._sync_create_session(2, old_hash)
         with connect() as db, db.cursor() as cur:
@@ -551,6 +584,8 @@ def test_campaign_enrollment_and_concurrent_completion(monkeypatch):
             cur.execute((root / "ops/employee_password_campaign/start.sql").read_text())
         assert not setup.campaign_required(worker)
         assert not setup.activate_campaign(worker,old,_PERMANENT)
+        assert issue_sessions(old_hash) == [None, None, None]
+        assert all(issue_sessions(new_hash))
         assert auth_helpers._sync_create_session(1,new_hash)
     finally:
         with connect() as db, db.cursor() as cur:

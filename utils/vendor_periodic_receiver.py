@@ -169,7 +169,10 @@ def alert(status,checked_at,stamp=None):
         cur.execute("INSERT INTO "+INCIDENT+""" (incident_id,owner_id,binding_revision,chat_id,topic_id,reason,opened_at,state)
                    VALUES(%s,%s,%s,%s,%s,%s,%s,'attempted')""",(ident,uid,rev,b["chat_id"],b["topic_id"],status["reason"],stamp))
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        uid,b,rev=_alert_context(cur)
+        uid,b,rev=_monitor_context(cur,True)
+        cur.execute("SELECT state FROM "+STATUS+" WHERE singleton AND owner_id=%s AND binding_revision=%s FOR UPDATE",(uid,rev))
+        live=cur.fetchone()
+        if not live or live["state"]!="stopped":raise v.Conflict
         cur.execute("SELECT * FROM "+INCIDENT+" WHERE incident_id=%s FOR UPDATE",(ident,))
         saved=cur.fetchone()
         if (not saved or saved["state"]!="attempted" or saved["closed_at"] is not None

@@ -236,10 +236,11 @@ def read_pending_comment(page,mapping,observation,candidate):
     return body
 
 
-def _cards(page, total):
+def _cards(page, total, authorize=lambda:True):
     rows=page.locator('a._orderLinkLabel_edelo')
     more=page.get_by_role("button",name="Посмотреть ещё",exact=True)
     for _ in range(MAX_PAGES):
+        if not authorize():raise RobotError("permission_changed")
         _check_blockers(page)
         if _total(page)!=total:raise RobotError("list_changed_during_read")
         before=rows.count()
@@ -281,15 +282,16 @@ def pack_observation(mapping,raw,total,now,lo,hi):
             "observed_at":now.isoformat(),"rows":rows,"visible_total":total,"point_scope":dict(mapping),
             "all_ratings":True,"all_comments":True,"all_statuses":True,"window_mode":"rolling_day_ui"}
 
-def visible_read(page,mapping,clock):
+def visible_read(page,mapping,clock,authorize=lambda:True):
     """One bounded read of the already authorized rendered page. Exceptions stop."""
     try:
         start=clock();lo,hi=_origin(page,start)
         _check_blockers(page);_check_filters(page)
         _total(page)
+        if not authorize():raise RobotError("permission_changed")
         _scope(page,mapping)
         _check_filters(page)
-        total=_total(page);raw=_cards(page,total)
+        total=_total(page);raw=_cards(page,total,authorize)
         end=clock()
         if not start<=end<start+timedelta(seconds=POLL_SECONDS):raise RobotError("read_timeout")
         if _origin(page,end)!=(lo,hi):raise RobotError("rolling_window_changed")

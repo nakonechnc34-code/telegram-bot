@@ -7,6 +7,7 @@ or provider credentials are handled here.
 from datetime import datetime,timedelta,timezone
 from hashlib import sha256
 import os
+import errno
 from pathlib import Path
 import re
 import secrets
@@ -67,7 +68,15 @@ def grant(raw,manifest,stamp):
     except Stop:raise
     except Exception:raise Stop("permission_required") from None
 
+def _no_extra_acl(fd,directory=False):
+    for name in (("system.posix_acl_access","system.posix_acl_default") if directory else ("system.posix_acl_access",)):
+        try:os.getxattr(fd,name)
+        except OSError as exc:
+            if exc.errno not in (errno.ENODATA,errno.ENOTSUP,errno.EOPNOTSUPP):raise Stop("stage_unavailable") from None
+        else:raise Stop("stage_unavailable")
+
 def _read(fd,limit,uid,gid,mode):
+    _no_extra_acl(fd)
     attr=os.fstat(fd)
     if (not stat.S_ISREG(attr.st_mode) or attr.st_uid!=uid or attr.st_gid!=gid
             or stat.S_IMODE(attr.st_mode)!=mode or attr.st_nlink!=1 or not 1<=attr.st_size<=limit):
@@ -87,6 +96,8 @@ def open_directory(path,uid,gid,mode):
     attr=os.fstat(fd)
     if attr.st_uid!=uid or attr.st_gid!=gid or stat.S_IMODE(attr.st_mode)!=mode:
         os.close(fd);raise Stop("stage_unavailable")
+    try:_no_extra_acl(fd,True)
+    except BaseException:os.close(fd);raise
     return fd
 
 def read_file(directory,name,limit,uid,gid,mode=0o640):

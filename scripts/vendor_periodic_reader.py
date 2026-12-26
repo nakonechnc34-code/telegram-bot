@@ -47,6 +47,7 @@ def stop_reason(exc):
         if code=="access_or_activity_blocked":return "activity_blocked"
         if code in ("visible_source_unavailable","reload_unavailable"):return "source_unavailable"
         if code=="read_timeout":return "cycle_timeout"
+        if code=="permission_changed":return "permission_changed"
     return "source_incomplete"
 
 def comment_state(page,mapping,observation,row):
@@ -94,9 +95,10 @@ class Chrome:
             if self.ctx:self.ctx.close()
         finally:
             if self.pw:self.pw.stop()
-    def read(self,mapping,clock):
+    def read(self,mapping,clock,authorize=lambda:True):
         if len(self.ctx.pages)!=1 or self.ctx.pages[0]!=self.page:raise stage.Stop("profile_unverified")
         try:
+            if not authorize():raise stage.Stop("permission_changed")
             response=self.page.goto(rolling_url(clock()),wait_until="domcontentloaded",timeout=30000)
             if response is None:raise stage.Stop("source_unavailable")
             if response.status in (403,429):raise stage.Stop("activity_blocked")
@@ -106,7 +108,7 @@ class Chrome:
             try:self.page.get_by_role("heading",name=ui.TOTAL).wait_for(state="visible",timeout=30000)
             except Exception:
                 ui._check_blockers(self.page);ui._origin(self.page,clock());raise stage.Stop("source_incomplete") from None
-            return ui.visible_read(self.page,mapping,clock)
+            return ui.visible_read(self.page,mapping,clock,authorize)
         except (stage.Stop,ui.RobotError):raise
         except Exception:raise stage.Stop("source_unavailable") from None
     def comment_state(self,mapping,observation,row):
@@ -130,13 +132,17 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             begun=mono();stamp=clock()
             if read_config(stamp)!=(mapping,config):raise stage.Stop("permission_changed")
             stage.publish(fd,"health.json",wire.encode(stage.health("checking","checking",stamp,last)))
-            observation=browser.read(mapping,clock)
+            def allowed():
+                try:return read_config(clock())==(mapping,config)
+                except Exception:return False
+            observation=browser.read(mapping,clock,allowed)
             checked=clock()
             fresh,baseline=stage.compare(mapping,previous,observation,checked)
             counts=None
             if comments_allowed:
                 counts={"visible":0,"absent":0}
                 for row in fresh:
+                    if not allowed():raise stage.Stop("permission_changed")
                     state=browser.comment_state(mapping,observation,row)
                     if state not in counts:raise stage.Stop("comment_unverified")
                     counts[state]+=1
@@ -174,7 +180,7 @@ def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--profile",required=True,type=Path)
     p.add_argument("--permit-periodic-read",action="store_true")
-    a=p.parse_args(argv);fd=None;lock=None;locked=False;old_umask=os.umask(0o027)
+    a=p.parse_args(argv);fd=None;lock=None;locked=False;last=None;old_umask=os.umask(0o027)
     def interrupted(*args):raise KeyboardInterrupt
     signal.signal(signal.SIGTERM,interrupted);signal.signal(signal.SIGINT,interrupted)
     try:
@@ -185,6 +191,10 @@ def main(argv=None):
         lock=os.open(".reader.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600,dir_fd=fd)
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         locked=True
+        try:
+            h=stage.valid_health(stage.read_file(fd,"health.json",4096,uid,gid),stage.now())
+            if h.get("last_success"):last=stage.timestamp(h["last_success"])
+        except Exception:pass
         attr=a.profile.lstat()
         if (a.profile.resolve()!=a.profile or not stat.S_ISDIR(attr.st_mode) or attr.st_uid!=uid
                 or stat.S_IMODE(attr.st_mode)!=0o700 or a.profile==stage.SPOOL or a.profile in stage.SPOOL.parents
@@ -193,11 +203,11 @@ def main(argv=None):
         config=lambda stamp:stage.config(gid,stamp)
         config(stage.now()) # permission before browser
         with Chrome(a.profile) as browser:
-            return run_cycles(browser,fd,uid,gid,config)
+            return run_cycles(browser,fd,uid,gid,config,last=last)
     except (Exception,KeyboardInterrupt) as exc:
         reason="operator_stopped" if isinstance(exc,KeyboardInterrupt) else stop_reason(exc)
         if fd is not None and locked:
-            try:stage.publish(fd,"health.json",wire.encode(stage.health("stopped",reason,stage.now())))
+            try:stage.publish(fd,"health.json",wire.encode(stage.health("stopped",reason,stage.now(),last)))
             except Exception:pass
         print("VENDOR_PERIODIC_STOP: "+reason,flush=True);return 2
     finally:

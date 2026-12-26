@@ -39,7 +39,8 @@ class Clock:
 
 class Browser:
     def __init__(self,fail=None):self.reads=0;self.comment_reads=0;self.fail=fail
-    def read(self,mapping,clock):
+    def read(self,mapping,clock,authorize=lambda:True):
+        assert authorize()
         self.reads+=1
         if self.reads==self.fail:raise stage.Stop("activity_blocked")
         return observation(clock(),self.reads)
@@ -77,6 +78,18 @@ def test_periodic_executable_loop_failure_retains_last_and_no_comment_history(tm
         slot=listener.Slot(source,receipt,os.geteuid(),os.getegid(),cfg,c.now)
         assert slot.health()["state"]=="stopped"
         with pytest.raises(stage.Stop):slot.get()
+
+def test_grant_revocation_stops_before_new_browser_read(tmp_path):
+    c=Clock();b=Browser();raw=wire.encode(permit(T))
+    def cfg(stamp):
+        if c.seconds>=15:raise stage.Stop("permission_changed")
+        return M,stage.grant(raw,M,stamp)
+    with directories(tmp_path) as (source,receipt):
+        assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,max_cycles=3)==2
+        assert b.reads==1 and b.comment_reads==0
+        h=stage.valid_health(stage.read_file(source,"health.json",4096,os.geteuid(),os.getegid()),c.now())
+        assert h["reason"]=="permission_changed" and h["last_success"]==T.isoformat()
+
 
 def test_change_duplicate_and_restart_baseline():
     one=observation(T)

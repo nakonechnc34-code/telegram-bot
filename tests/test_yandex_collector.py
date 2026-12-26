@@ -980,6 +980,10 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 ddl=(ROOT/"docs/sql/wokker-vendor-cutover-quarantine.sql").read_text()
                                 cur.execute(ddl[ddl.index("CREATE TABLE "+quarantine.TABLE):ddl.index("ALTER TABLE "+quarantine.TABLE)])
                             cut.setenv(quarantine.FLAG,"1")
+                            clock_ref[0]=reread_stamp+timedelta(minutes=4)
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",send_op)
+                            assert state_counts()["pending"]==2 and sender.call_count==before_calls+3
+                            clock_ref[0]=reread_stamp
                             # A real mTLS response is lost after the durable claim,
                             # before a provider invocation. Never infer that from
                             # the production database alone; test it as one case.

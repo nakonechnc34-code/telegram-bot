@@ -245,10 +245,21 @@ def preview_send(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp):
         return {"ready":True,"pending":len(entries),**counts,"visible":visible,"absent":len(entries)-visible,"decision_digest":digest}
 
 
+def _bounded_margin(r,snapshot,initial,stamp):
+    if not quarantine.enabled():return
+    # The listener lease lasts at most five minutes and may have started as
+    # early as the capture; reserve at least 75 s for TLS/DB/provider checks.
+    captured=health.timestamp(snapshot.observation["observed_at"])
+    if (captured<stamp-timedelta(minutes=3,seconds=45)
+            or min(r["until"],initial[3],initial[0].until)<=stamp+timedelta(seconds=75)):
+        raise obs.Reject
+
+
 def start_send(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,expected,stamp):
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         _,r,_,entries,counts,digest=_check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp,True)
         review._digest(expected,digest)
+        _bounded_margin(r,snapshot,initial,stamp)
         if not entries or r["send_started_at"]:raise obs.Reject
         cur.execute("UPDATE "+TABLE+" SET send_started_at=%s,send_digest=%s,send_snapshot_sha256=%s,send_proof_sha256=%s WHERE receipt_id=%s AND send_started_at IS NULL",(stamp,digest,snapshot.digest,sha256(raw_proof).hexdigest(),ident))
         if cur.rowcount!=1 or not authorized(initial,stamp,True):raise obs.Reject
@@ -279,6 +290,7 @@ def claim_one(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp):
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         state,r,proofs,entries,_,_=_check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp,True)
         _approved(r,snapshot,raw_proof,stamp)
+        _bounded_margin(r,snapshot,initial,stamp)
         if not entries:return None
         row,item,target=entries[0];item=proofs[recovery.order.key(item)]
         digest=_claim_digest(state[0],r,item,target)

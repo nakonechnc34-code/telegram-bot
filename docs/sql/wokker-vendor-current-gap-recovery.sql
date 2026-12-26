@@ -16,7 +16,7 @@ BEGIN
        WHERE n.nspname='wokker_vendor_reviews' AND c.relname='binding' AND c.relkind='r' AND c.relowner=n.nspowner)
    OR (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
        WHERE n.nspname='wokker_vendor_reviews' AND c.relname IN ('order_observation_feed','order_observation_seen','order_observation_second_binding','order_observation_route','order_observation_auto_receipt','order_observation_alert_claim','order_observation_cutover_recovery','order_observation_cutover_claim','order_observation_cutover_quarantine') AND c.relkind='r' AND c.relowner=n.nspowner)<>9
-   OR EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='wokker_vendor_reviews.order_observation_cutover_recovery'::regclass AND attname='auto_snapshot_sha256' AND NOT attisdropped)
+   OR EXISTS(SELECT 1 FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='wokker_vendor_reviews' AND c.relname='order_observation_cutover_recovery' AND a.attname='auto_snapshot_sha256' AND NOT a.attisdropped)
  THEN RAISE EXCEPTION 'Vendor observation: unexpected schema'; END IF;
 END $$;
 GRANT wokker_yandex_storage TO postgres WITH SET TRUE, INHERIT TRUE GRANTED BY postgres;

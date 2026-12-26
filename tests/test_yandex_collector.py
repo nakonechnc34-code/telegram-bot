@@ -649,7 +649,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 with pytest.raises(ValueError):v.action(session,own,"territories",dict(config2,topic_link="https://t.me/c/1234567890/8/10"))
                 state=v.action(session,own,"territories",config2)
                 b2=state["binding"]
-                assert not b2["active"] and b2["valid"] and [x["key"] for x in b2["points"]]==["point1"]
+                assert not b2["active"] and b2["valid"] and [x["key"] for x in b2["points"]]==["point0","point1"]
                 op2=lambda op:{"operation":op,"revision":b2["revision"],"confirm":True}
                 with pytest.raises(v.Conflict):v.action(session,own,"territories",op2("activate"))
                 before_calls=sender.call_count
@@ -658,11 +658,19 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 with pytest.raises(v.Conflict):v.action(session,own,"territories",op2("test"))
                 assert v.action(session,own,"territories",op2("activate"))["binding"]["active"]
                 assert history()==prior
+                with cut.context() as off:
+                    off.delenv(territorial.FLAG)
+                    with pytest.raises(v.Conflict):
+                        # Activated second route must not silently fall back.
+                        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                            _,primary,_,_,points=obs.locked_context(cur,obs.config())
+                            territorial.routing(cur,primary,points)
+                    conn.rollback()
                 with conn,conn.cursor() as cur:
                     cur.execute("SELECT revision,chat_id,topic_id FROM wokker_vendor_reviews.binding")
                     assert cur.fetchone()==old_binding
                 v2stamp=stamp+timedelta(seconds=20)
-                v2rows=rolled+[today_order(21,"point0",2),today_order(22,"point1",5)]
+                v2rows=rolled+[today_order(21,"point2",2),today_order(22,"point1",5)]
                 snap=pack_observation(VENDOR,v2rows,len(v2rows),v2stamp,d,new_day)
                 source=Source(tmp_path/"second-territory.sqlite",wire.envelope(pins,snap))
                 for name,file in {"SERVER_CA_PEM":"server-ca.crt","CLIENT_CERT_PEM":"client.crt","CLIENT_KEY_PEM":"client.key"}.items():
@@ -688,7 +696,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                     found={}
                     for _ in range(2):
                         point=response["candidate"]["restaurant_key"]
-                        expected=(-1001234567890,8) if point=="point0" else (-1009876543210,9)
+                        expected=(-1001234567890,8) if point=="point2" else (-1009876543210,9)
                         assert (response["candidate_destination"]["chat_id"],response["candidate_destination"]["topic_id"])==expected
                         body={"rollover_decision":response["decision_digest"],"confirm":"send_current_one_visible_comment",
                               "comment_proof":attestation(response,"visible","Отзыв 2 территории")}
@@ -697,7 +705,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         found[point]=expected
                         with pytest.raises(v.Conflict):v.action(session,own,"dispatch",body)
                         response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
-                    assert set(found)=={"point0","point1"} and response["pending_total"]==0
+                    assert set(found)=={"point2","point1"} and response["pending_total"]==0
                     assert v.action(session,own,"snapshot",{"rollover_decision":response["decision_digest"],"confirm":"transfer_silent_baseline"})=={"state":"baseline_acknowledged"}
                     assert source.acknowledged() and sender.call_count==before_calls+3
                 assert all(history()[i]==old for i,old in prior.items())

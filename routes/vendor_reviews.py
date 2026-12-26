@@ -436,6 +436,10 @@ def action(key, uid, op, body):
             return {"allowed":True}
         cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440190,))
         cur.execute("SELECT pg_advisory_xact_lock(%s)",(572440191,))
+        if op in ("rearm","snapshot","dispatch","source") and type(body) is dict and body.get("source")=="vendor":
+            from utils.vendor_observation_territories import binding as second_binding
+            second=second_binding(cur)
+            if second and second["activated_at"] is not None:raise Conflict
         observe_required=op in ("enable","rearm","snapshot","dispatch") or (op=="source" and type(body) is dict and body.get("enabled") is True)
         changed=observe_gates_locked(cur) if observe_required else set()
         if changed:

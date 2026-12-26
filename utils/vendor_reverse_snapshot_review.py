@@ -97,7 +97,7 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
     expired=[x for x in pending if x["first_seen"]<now-timedelta(hours=24)]
     disposable=[x for x in expired if x["first_seen"]<=feed["observed_at"]
                 and x["display_day"].isoformat()==old and x["receipt"] is None
-                and x["visible"] and territories.pinned(cur,plan,b,allowed,x) is not None
+                and x["visible"] and (x["restaurant_key"] in allowed if plan is None else territories.pinned(cur,plan,b,allowed,x) is not None)
                 and obs.v.valid_order_number(x["order_number"])]
     # Classes are exclusive. No old pending order is inferred from dates,
     # counts or a changed rating; the saved order must exactly match UI proof.

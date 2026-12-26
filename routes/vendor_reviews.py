@@ -321,7 +321,8 @@ def state(cur, uid):
         "source_ids_verified":{source:review_ids_verified(source) for source in SOURCES},
         "send_available":allow_sends(),"test_available":allow_tests(),
         "source":"manual_complete_snapshots","scheduler_running":False,
-        "aggregate_available":os.getenv("WOKKER_VENDOR_REVIEW_AGGREGATE")=="1"}
+        "aggregate_available":os.getenv("WOKKER_VENDOR_REVIEW_AGGREGATE")=="1",
+        "territories_v2_available":os.getenv("WOKKER_VENDOR_OBSERVATION_TERRITORIES_V2")=="1"}
 
 
 def source_lock(cur,source,revision):

@@ -66,7 +66,7 @@ test('second Vendor territory has separate confirmed controls and never saves pr
     contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
   }));
   await page.route('**/api/admin/vendor-reviews/read',route=>route.fulfill({json:{
-    binding:null,points:[],cards:[],observation_delivery_territory:{ready:true,name:'Территория А',points:[{name:'Альфа'}]},source_ids_verified:{}
+    binding:null,points:[],cards:[],observation_delivery_territory:{ready:true,name:'Территория А',points:[{name:'Альфа'}]},source_ids_verified:{},territories_v2_available:available
   }}));
   await page.route('**/api/admin/vendor-reviews/territories',route=>{
     const data=route.request().postDataJSON();traffic.push(data);
@@ -78,7 +78,8 @@ test('second Vendor territory has separate confirmed controls and never saves pr
     return route.fulfill({json:{available,territories:[{id:"12",name:"Территория Б"}],binding}});
   });
   await page.goto('/vendor-v2-test.html');
-  await expect.poll(()=>traffic.length).toBe(1);
+  await expect(page.locator('#status')).toContainText("Настройки доступны");
+  expect(traffic.length).toBe(0);
   await expect(page.locator('#second-territory')).toBeHidden();
   available=true;await page.reload();
   await expect(page.locator('#second-territory')).toBeVisible();

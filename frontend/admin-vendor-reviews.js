@@ -26,10 +26,14 @@
   }
   if(!page)return;
   const $=id=>document.getElementById(id);
-  let current=null,busy=false,rollover=null,second=null;
+  let current=null,busy=false,rollover=null,second=null,refreshSecond=()=>{};
   const readinessButton=$("observation-readiness"),readinessResult=$("observation-readiness-result");
   function paint(value,fill=true) {
     current=value;
+    if($("second-territory")){
+      if(value.territories_v2_available===true)refreshSecond();
+      else{$("second-territory").hidden=true;second=null;}
+    }
     $("aggregate-panel").hidden=value.aggregate_available!==true;
     const b=value.binding;
     const delivery=value.observation_delivery_territory;
@@ -114,7 +118,7 @@
       }else{$("second-status").textContent="Не настроено.";}
       $("second-confirm").checked=false;buttons();
     }
-    const refreshSecond=()=>post("territories",{operation:"read"}).then(paintSecond).catch(()=>{});
+    refreshSecond=()=>post("territories",{operation:"read"}).then(paintSecond).catch(()=>{});
     const secondAction=async(operation)=>{
       if(busy||!$("second-confirm").checked)return;
       const body={operation,revision:second?.binding?.revision||null,confirm:true};
@@ -128,7 +132,6 @@
     $("second-confirm").onchange=buttons;
     for(const op of ["save","test","activate","disable"])$("second-"+op).onclick=()=>secondAction(op);
     $("second-refresh").onclick=refreshSecond;
-    refreshSecond();
   }
   const revision=()=>({revision:current?.binding?.revision||null});
   $("save").onclick=()=>run("save",{...revision(),topic_link:$("topic").value,complaint_enabled:$("complaint").checked,neutral_enabled:$("neutral").checked,praise_enabled:$("praise").checked,interval_minutes:Number($("interval").value)});

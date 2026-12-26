@@ -1826,3 +1826,60 @@ def test_short_prepare_alias_conflict(monkeypatch):
         with pytest.raises(auto.Blocked,match="configuration_changed"):auto.setting(old)
         monkeypatch.delenv(oldname);monkeypatch.setenv(newname,"y");assert auto.setting(old)=="y"
         monkeypatch.delenv(newname)
+
+
+def test_backend_mailbox_transfer_is_once_after_owner_transaction_and_never_send(tmp_path,monkeypatch):
+    from hashlib import sha256
+    from tests.vendor_reverse_snapshot_fixture import certificates
+    from utils import vendor_cutover_recovery as drain,vendor_cutover_recovery_wire as recovery
+    from utils import vendor_recovery_mailbox as mailbox,vendor_reverse_snapshot as wire,vendor_reverse_snapshot_worker as legacy
+    from utils.vendor_visible_robot import pack_observation
+    pki=certificates(tmp_path/"pki")
+    stamp=NOW;pins=tuple(str(uuid4()) for _ in range(3));epoch=str(uuid4())
+    today=stamp.astimezone(c.MOSCOW).date()
+    one=pack_observation(VENDOR,[{"order":f"Заказ № {today.strftime('%y%m%d')}-0000001","address":VENDOR["point0"],"day":"Сегодня","rating":5}],
+                         1,stamp,today-timedelta(days=1),today)
+    initial=(legacy.Config(str(uuid4()),"127.0.0.1",stamp+timedelta(hours=1),pins,b"fixture"),epoch,stamp,stamp+timedelta(hours=1))
+    first=one["rows"][0]
+    item={k:first[k] for k in ("restaurant_key","visible_order_number","display_group_day","rating")} | {"binding_revision":str(uuid4())}
+    g={"version":recovery.VERSION,"receipt":str(uuid4()),"epoch":epoch,"not_before":stamp.isoformat(),
+       "until":(stamp+timedelta(minutes=30)).isoformat(),"feed_observed_at":stamp.isoformat(),"pins":list(pins),
+       "route_sha256":"a"*64,"items":[item]}
+    raw=wire.envelope(pins,one);digest=sha256(recovery.canonical(g)).hexdigest()
+    result={"receipt":g["receipt"],"manifest":g,"manifest_json":recovery.canonical(g).decode("ascii"),
+            "manifest_sha256":digest,"primary":1,"secondary":0}
+    monkeypatch.setenv(mailbox.FLAG,"1")
+    monkeypatch.setenv(drain.SEND,"0")
+    monkeypatch.setenv(drain.periodic.PREFIX+"CLIENT_CERT_PEM",(pki/"client.crt").read_text())
+    monkeypatch.setenv(drain.periodic.PREFIX+"CLIENT_KEY_PEM",(pki/"client.key").read_text())
+    monkeypatch.setattr(drain,"context",lambda stamp,send=False:initial)
+    monkeypatch.setattr(drain,"authorized",lambda *a,**kw:True)
+    monkeypatch.setattr(drain.periodic,"client_context",lambda prefix:object())
+    events=[];fail=[False]
+    monkeypatch.setattr(drain.obs.v,"verify_identity",lambda key,uid:events.append("owner"))
+    def authorize_read(key,uid,snapshot,initial,expected,stamp):
+        assert expected=="b"*64 and snapshot.digest==sha256(raw).hexdigest()
+        events.append("exact_transaction_committed")
+        return dict(result)
+    monkeypatch.setattr(drain,"authorize_read",authorize_read)
+    async def exchange(address,port,ctx,method,path,body=None,**kwargs):
+        if (method,path)==("GET",wire.GET_PATH):events.append("GET");return raw
+        assert (method,path)==("POST",mailbox.PATH)
+        assert events==["GET","exact_transaction_committed","owner"]
+        assert wire.decode(body)["manifest"]==g
+        events.append("POST")
+        if fail[0]:raise wire.PullError("transport_unconfirmed")
+        return mailbox.receipt_ack((g,digest))
+    monkeypatch.setattr(drain.peer,"_exchange",exchange)
+    for failed in (False,True):
+        fail[0]=failed;events.clear()
+        outcome=asyncio.run(drain.remote("synthetic-session",1,"authorize",expected="b"*64,clock=lambda:stamp))
+        assert outcome["manifest_transfer"]==("unconfirmed" if failed else "installed")
+        assert outcome["receipt"]==g["receipt"] and outcome["until"]==g["until"]
+        assert "manifest" not in outcome and "manifest_json" not in outcome
+        assert events==["GET","exact_transaction_committed","owner","POST"]
+        assert os.getenv(drain.SEND)=="0"
+    monkeypatch.setenv(drain.SEND,"1");events.clear()
+    with pytest.raises(drain.obs.Reject):
+        asyncio.run(drain.remote("synthetic-session",1,"authorize",expected="b"*64,clock=lambda:stamp))
+    assert events==[]

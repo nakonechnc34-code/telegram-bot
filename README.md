@@ -204,8 +204,10 @@ A one-shot synthetic check for an explicitly authorized outbound Amvera→VPS HT
 
 ### Vendor: подтверждённое включение второй территории без потери новых наблюдений (OFF)
 
-`WOKKER_VENDOR_OBSERVATION_TERRITORY_CUTOVER_ALLOWED=1` — отдельный owner-only
-режим поверх ранее подтверждённых двух территорий. Только свежий защищённый
+`WOKKER_VENDOR_TERRITORY_CUTOVER_ALLOWED=1` — отдельный owner-only
+режим поверх ранее подтверждённых двух территорий. Старое длинное имя
+`WOKKER_VENDOR_OBSERVATION_TERRITORY_CUTOVER_ALLOWED` совместимо, но при
+разных значениях обоих имён режим закрыт. Только свежий защищённый
 полный снимок текущего дня: точная сверка показывает новые потенциально
 подходящие наблюдения отдельно для двух групп, предыдущий день и исключённые
 категории. После явного подтверждения exact HMAC одной транзакцией включает

@@ -53,6 +53,33 @@ def payload(scope,now=NOW):
     return c.build_payload(scope,VENDOR if scope.startswith("vendor") else MAPS,observation(scope,now),now,KEY)
 
 
+@pytest.mark.parametrize("current,legacy,v2,expected",[
+    (None,None,"1",False),
+    ("1",None,"1",True),
+    (None,"1","1",True),
+    ("1","1","1",True),
+    ("0",None,"1",False),
+    (None,"0","1",False),
+    ("0","0","1",False),
+    ("1","0","1",False),
+    ("0","1","1",False),
+    ("1","","1",False),
+    ("","1","1",False),
+    ("true",None,"1",False),
+    (None,"true","1",False),
+    ("1",None,None,False),
+    (None,"1","0",False),
+])
+def test_territory_cutover_flag_alias(monkeypatch,current,legacy,v2,expected):
+    from utils import vendor_observation_territories as territorial
+    for name,value in ((territorial.CUTOVER_FLAG,current),
+                       (territorial.LEGACY_CUTOVER_FLAG,legacy),
+                       (territorial.FLAG,v2)):
+        if value is None:monkeypatch.delenv(name,raising=False)
+        else:monkeypatch.setenv(name,value)
+    assert territorial.cutover_enabled() is expected
+
+
 def test_all_five_scope_fixtures_15_points_and_no_raw():
     for scope in c.SCOPES:
         p=payload(scope)
@@ -822,8 +849,13 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         before_activation=history()
                         prior_receipt=slot.acknowledged()
                         preview_op={"operation":"preview_activation"}
+                        cut.delenv(territorial.CUTOVER_FLAG,raising=False)
+                        cut.delenv(territorial.LEGACY_CUTOVER_FLAG,raising=False)
                         with pytest.raises(v.Conflict):v.action(session,own,"territories",preview_op)
                         cut.setenv(territorial.CUTOVER_FLAG,"1")
+                        cut.setenv(territorial.LEGACY_CUTOVER_FLAG,"0")
+                        with pytest.raises(v.Conflict):v.action(session,own,"territories",preview_op)
+                        cut.delenv(territorial.LEGACY_CUTOVER_FLAG)
                         with pytest.raises(v.Conflict):v.action(session,own,"territories",op2("activate"))
                         with pytest.raises(PermissionError):v.action("other_session",own,"territories",preview_op)
                         activation=v.action(session,own,"territories",preview_op)
@@ -832,6 +864,9 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         assert activation["pending_total"]==activation["uncertain"]==0 and history()==before_activation
                         assert sender.call_count==before_calls+3 and slot.acknowledged()==prior_receipt
                         commit_op={"operation":"activate_current","decision_digest":activation["decision_digest"],"confirm":True}
+                        cut.setenv(territorial.LEGACY_CUTOVER_FLAG,"0")
+                        with pytest.raises(v.Conflict):v.action(session,own,"territories",commit_op)
+                        cut.delenv(territorial.LEGACY_CUTOVER_FLAG)
                         with pytest.raises(PermissionError):v.action("other_session",own,"territories",commit_op)
                         with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(commit_op,decision_digest="0"*64))
                         with conn,conn.cursor() as cur:
@@ -902,6 +937,10 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         stage_health.publish(source_fd,alert_proof.FILE,proof_raw)
                         periodic_publish(source_fd,pins,alert_obs,alert_stamp)
                         cut.setenv(auto.PREFIX+"AUTO_PREPARE","1")
+                        for old,new in auto._SHORT.items():cut.delenv(auto.PREFIX+old,raising=False)
+                        cut.setenv(auto.PREFIX+"PREP_SOURCE_OK","1")
+                        cut.setenv(auto.PREFIX+"PREP_OWNER_ID",str(own))
+                        cut.setenv(auto.PREFIX+"PREP_BINDING",bind)
                         cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","1")
                         with pytest.raises(auto.Blocked,match="order_alert_permission_required"):
                             asyncio.run(auto.cycle(lambda:clock_ref[0]))

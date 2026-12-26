@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | WOKKER Users / портал | Единый вход, рабочий стол, профиль, новости, справочник ресторанов и разрешённые переходы | [Единый портал](docs/unified-portal.md) |
 | Админ-панель | Сотрудники, рестораны, доступы, настройки и журнал операций согласно правам | [Доступы платформ](docs/admin-platform-access.md), [серверная политика](utils/auth_helpers.py) |
-| WOKKER Расписание | Планирование и публикация смен, личный и командный график, назначения на разные точки, явки iiko | [Расписание](docs/wokker-schedule-v1.md), [назначения](docs/wokker-schedule-cross-assignments.md), [мобильное расписание](docs/mobile-roster-v7-rollout.md) |
+| WOKKER Расписание | Планирование и публикация смен, личный и командный график, назначения на разные точки, явки iiko | [Расписание](docs/wokker-schedule-v1.md), [назначения](docs/wokker-schedule-cross-assignments.md), [мобильное расписание](docs/mobile-roster-v7-rollout.md), [охват явок за сегодня и вчера без закрытых точек и офиса](docs/iiko-roster-network-mapping.md) |
 | WOKKER Табель | Учёт времени, согласование, начисления, индивидуальные ставки, экспорт и платёжные реестры | [Порядок выпуска](docs/attendance-release-runbook.md), [реестры](docs/timesheet-payment-registers.md) |
 | WOKKER Sales | Продажи, план-факт, исторические периоды, разбивка по каналам, рейтинг продаж, Excel и iiko | [Интеграция iiko](docs/sales-iiko-network.md), [Telegram-отчёты](docs/sales-telegram-schedule.md) |
 | WOKKER CONTROL | Проверки, чек-листы, фото, отчёты, чеки и задания тайного гостя | [Проверки выпуска](docs/control-release-checklist.md), [безопасность](docs/control-v3-security.md) |

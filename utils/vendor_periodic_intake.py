@@ -26,6 +26,7 @@ PREFIX=periodic.PREFIX
 TABLE="wokker_vendor_reviews.order_observation_auto_receipt"
 LOG=logging.getLogger(__name__)
 MAX_RECEIPTS=200000
+LAST_RUN=None
 
 class Blocked(RuntimeError):pass
 
@@ -131,15 +132,24 @@ def inspect(initial,snapshot,stamp):
 def prepare(initial,snapshot,kind,expected,stamp):
     """Existing ingest transaction inserts receipt and pending rows atomically."""
     if kind not in ("current","rollover"):raise Blocked("source_snapshot_not_ready")
+    expected_route=None
     def authorize(cur):
+        if not authorized(initial):return False
+        obs.r.owner_current(cur,initial[1])
+        if expected_route is not None:
+            cfg=obs.config()
+            owner,b,mapping,names,allowed=obs.locked_context(cur,cfg)
+            if owner!=initial[1] or route_digest(cur,cfg,b,names,allowed)!=expected_route:return False
         return authorized(initial)
     def authorize_snapshot(cur,cfg,uid,b,mapping,allowed,p,feed,raw,now):
+        nonlocal expected_route
         if not authorized(initial) or uid!=initial[1]:raise Blocked("configuration_changed")
         # No human session or attestation is manufactured here. The explicit
         # automatic order-observation preparation gate is separate.
         cur.execute("SELECT key,name FROM wokker_yandex_acl.active_points(NULL,NULL) ORDER BY key")
         names={x["key"]:x["name"] for x in cur.fetchall()}
         routes=route_digest(cur,cfg,b,names,allowed)
+        expected_route=routes
         result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,raw,now)
         review._digest(expected,result["decision_digest"])
         if mode(result)!=kind:raise Blocked("source_snapshot_not_ready")
@@ -194,6 +204,9 @@ def mark_ack(initial,digest,stamp):
 
 
 async def confirm_ack(initial,ctx,digest,clock):
+    # Revalidate the exact drained receipt and live owner again immediately
+    # before the provider-side transfer receipt; never hold DB lock over TLS.
+    if await asyncio.to_thread(ack_ready,initial,digest,clock())!=digest:raise Blocked("exact_receipt_mismatch")
     if not authorized(initial):raise Blocked("configuration_changed")
     reply=await peer._exchange(initial[0].address,peer.PORT,ctx,"POST",wire.ACK_PATH,wire.encode({"sha256":digest}),max_body=128)
     if reply!=wire.ACK_BODY or not authorized(initial):raise Blocked("ack_unconfirmed")
@@ -249,6 +262,7 @@ async def run():
     # Separate startup opt-in. mTLS polls only our protected staging listener,
     # never the provider. On failure no queue mutation or automatic send; a
     # later fresh source snapshot may be rechecked, never retry a claim.
+    global LAST_RUN
     await asyncio.sleep(10)
     while os.getenv(PREFIX+"AUTO_PREPARE")=="1":
         started=asyncio.get_running_loop().time();result=None
@@ -256,8 +270,11 @@ async def run():
             result=await cycle()
             LOG.info("Vendor automatic intake: %s",result)
         except asyncio.CancelledError:raise
-        except Blocked as exc:LOG.warning("Vendor automatic intake: %s",str(exc))
-        except Exception:LOG.warning("Vendor automatic intake: unavailable_or_unconfirmed")
+        except Blocked as exc:
+            result=str(exc);LOG.warning("Vendor automatic intake: %s",result)
+        except Exception:
+            result="unavailable_or_unconfirmed";LOG.warning("Vendor automatic intake: %s",result)
+        LAST_RUN=(os.getenv(PREFIX+"AUTO_PREPARE_OWNER_ID"),os.getenv(PREFIX+"AUTO_PREPARE_BINDING"),health.now(),result)
         await asyncio.sleep(max(1,(30 if result=="source_checking" else health.INTERVAL)-(asyncio.get_running_loop().time()-started)))
 
 
@@ -266,8 +283,12 @@ def owner_status(key,uid):
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         obs.v.actor(cur,key,uid)
         result={"enabled":os.getenv(PREFIX+"AUTO_PREPARE")=="1","automatic_review_dispatch":False,
-                "pending":None,"uncertain":None,"last_prepared":None,"last_acknowledged":None,"state":"off"}
+                "pending":None,"uncertain":None,"last_prepared":None,"last_acknowledged":None,"last_attempt":None,"last_result":None,"state":"off"}
         if not result["enabled"]:return result
+        loop=LAST_RUN
+        if loop and loop[0]==str(uid) and loop[1]==os.getenv(PREFIX+"AUTO_PREPARE_BINDING"):
+            result["last_attempt"]=loop[2].isoformat()
+            result["last_result"]=loop[3] if health.now()-loop[2]<=health.MAX_AGE else "worker_status_stale"
         try:initial=config()
         except Blocked as exc:result["state"]=str(exc);return result
         if initial is None or initial[1]!=uid:return result

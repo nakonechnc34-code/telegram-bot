@@ -77,7 +77,7 @@ feedback ID; «Сегодня/Вчера» не доказательство м�
   receipt only, not Telegram delivery. A manually accepted snapshot with
   no auto receipt is not silently claimed/ACKed by this worker.
 - Admin → Отзывы и жалобы → Автоматический приём снимков Vendor shows
-  pending/uncertain, last preparation / confirmed transfer, blockers.
+  pending/uncertain, last preparation / confirmed transfer, blockers and current-process last attempt/result (if process restarts this transient field is unknown; durable receipt times remain).
   No external send, no DB writes in that status request. #652 heartbeat
   remains independent. To stop auto intake, turn its flag OFF; leave
   receipts and pending history unchanged.

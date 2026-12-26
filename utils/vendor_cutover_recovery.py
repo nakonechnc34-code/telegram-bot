@@ -386,7 +386,9 @@ async def remote(key,uid,operation,ident=None,expected=None,clock=review._now):
             result["manifest_transfer"]="installed"
         except asyncio.CancelledError:raise
         except Exception:pass # immutable receipt remains; do not retry an uncertain transfer
-        return result
+        # Automatic transfer keeps the raw order manifest out of the admin
+        # response (manual OFF path above keeps its existing private export).
+        return {k:v for k,v in result.items() if k not in ("manifest","manifest_json")} | {"until":result["manifest"]["until"]}
     raw_proof=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",recovery.PATH)
     if operation=="check":
         return await asyncio.to_thread(preview_send,key,uid,snapshot,raw,raw_proof,initial,ident,clock())

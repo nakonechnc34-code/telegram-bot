@@ -26,10 +26,14 @@
   }
   if(!page)return;
   const $=id=>document.getElementById(id);
-  let current=null,busy=false,rollover=null;
+  let current=null,busy=false,rollover=null,second=null,refreshSecond=()=>{};
   const readinessButton=$("observation-readiness"),readinessResult=$("observation-readiness-result");
   function paint(value,fill=true) {
     current=value;
+    if($("second-territory")){
+      if(value.territories_v2_available===true)refreshSecond();
+      else{$("second-territory").hidden=true;second=null;}
+    }
     $("aggregate-panel").hidden=value.aggregate_available!==true;
     const b=value.binding;
     const delivery=value.observation_delivery_territory;
@@ -83,6 +87,15 @@
       $("rollover-commit").disabled=busy||!confirm.checked||rollover?.rollover_ready!==true;
     }
     $("aggregate-ingest").disabled=busy||current?.aggregate_available!==true;
+    if($("second-territory")&&!$("second-territory").hidden){
+      const b=second?.binding,confirmed=$("second-confirm").checked;
+      $("second-save").disabled=busy||!confirmed||!!b?.active||["attempted","unconfirmed"].includes(b?.test_state);
+      $("second-test").disabled=busy||!confirmed||!b?.valid||b.test_state!=="untested";
+      $("second-activate").disabled=busy||!confirmed||!b?.valid||b.active||b.test_state!=="sent";
+      $("second-disable").disabled=busy||!confirmed||!b?.active;
+      $("second-refresh").disabled=busy;
+      for(const field of ["second-select","second-topic","second-complaint","second-neutral","second-praise"])$(field).disabled=busy||!!b?.active;
+    }
   }
   async function run(name,data,fill=true){
     if(busy)return;
@@ -90,6 +103,35 @@
     try {paint(await post(name,data),fill);if(name==="snapshot")$("snapshot").value=""}
     catch(e){$("status").textContent="Операция недоступна или не подтверждена ("+e.message+"). Не повторяйте отправку вслепую. Обновите статус."}
     finally{busy=false;buttons()}
+  }
+  if($("second-territory")){
+    function paintSecond(value){
+      second=value;
+      $("second-territory").hidden=value?.available!==true;
+      if(!value?.available)return;
+      const b=value.binding;
+      $("second-select").replaceChildren(...value.territories.map(t=>{const o=document.createElement("option");o.value=t.id;o.textContent=t.name;return o;}));
+      if(b){
+        $("second-select").value=b.territory_id;$("second-topic").value=b.topic_link;
+        for(const c of ["complaint","neutral","praise"])$("second-"+c).checked=b[c+"_enabled"]===true;
+        $("second-status").textContent=(b.name||"Территория требует проверки")+" · "+(b.active?"включена":"остановлена")+" · тест "+b.test_state+" · "+b.points.map(p=>p.name).join(", ");
+      }else{$("second-status").textContent="Не настроено.";}
+      $("second-confirm").checked=false;buttons();
+    }
+    refreshSecond=()=>post("territories",{operation:"read"}).then(paintSecond).catch(()=>{});
+    const secondAction=async(operation)=>{
+      if(busy||!$("second-confirm").checked)return;
+      const body={operation,revision:second?.binding?.revision||null,confirm:true};
+      if(operation==="save")Object.assign(body,{territory_id:$("second-select").value,topic_link:$("second-topic").value,
+        complaint_enabled:$("second-complaint").checked,neutral_enabled:$("second-neutral").checked,praise_enabled:$("second-praise").checked});
+      busy=true;buttons();
+      try{paintSecond(await post("territories",body));}
+      catch(e){$("second-status").textContent="Действие не подтверждено. "+e.message+". Обновите статус; не повторяйте тест вслепую.";}
+      finally{busy=false;$("second-confirm").checked=false;buttons();}
+    };
+    $("second-confirm").onchange=buttons;
+    for(const op of ["save","test","activate","disable"])$("second-"+op).onclick=()=>secondAction(op);
+    $("second-refresh").onclick=refreshSecond;
   }
   const revision=()=>({revision:current?.binding?.revision||null});
   $("save").onclick=()=>run("save",{...revision(),topic_link:$("topic").value,complaint_enabled:$("complaint").checked,neutral_enabled:$("neutral").checked,praise_enabled:$("praise").checked,interval_minutes:Number($("interval").value)});

@@ -58,3 +58,44 @@ test('review settings show the exact shared delivery territory and its editor',a
   await page.locator('#refresh').click();
   await expect(page.locator('#delivery-territory')).toContainText('Новые оценки Vendor не отправляются');
 });
+
+test('second Vendor territory has separate confirmed controls and never saves primary settings',async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  let traffic=[],binding=null,available=false;
+  await page.route('**/vendor-v2-test.html',route=>route.fulfill({
+    contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
+  }));
+  await page.route('**/api/admin/vendor-reviews/read',route=>route.fulfill({json:{
+    binding:null,points:[],cards:[],observation_delivery_territory:{ready:true,name:'Территория А',points:[{name:'Альфа'}]},source_ids_verified:{},territories_v2_available:available
+  }}));
+  await page.route('**/api/admin/vendor-reviews/territories',route=>{
+    const data=route.request().postDataJSON();traffic.push(data);
+    if(data.operation==="save")binding={revision:"separate-revision",territory_id:"12",name:"Территория Б",points:[{name:"Бета"}],valid:true,topic_link:data.topic_link,test_state:"untested",active:false,
+      complaint_enabled:true,neutral_enabled:true,praise_enabled:true};
+    else if(data.operation==="test")binding={...binding,test_state:"sent"};
+    else if(data.operation==="activate")binding={...binding,active:true};
+    else if(data.operation==="disable")binding={...binding,active:false};
+    return route.fulfill({json:{available,territories:[{id:"12",name:"Территория Б"}],binding}});
+  });
+  await page.goto('/vendor-v2-test.html');
+  await expect(page.locator('#status')).toContainText("Настройки доступны");
+  expect(traffic.length).toBe(0);
+  await expect(page.locator('#second-territory')).toBeHidden();
+  available=true;await page.reload();
+  await expect(page.locator('#second-territory')).toBeVisible();
+  await expect(page.locator('#delivery-territory')).toContainText('Территория А');
+  await page.locator('#second-topic').fill("https://t.me/c/9876543210/9/10");
+  await expect(page.locator('#second-save')).toBeDisabled();
+  await page.locator('#second-confirm').check();await page.locator('#second-save').click();
+  await expect(page.locator('#second-status')).toContainText('Территория Б');
+  expect(traffic.at(-1)).toMatchObject({operation:"save",revision:null,territory_id:"12",confirm:true});
+  await expect(page.locator('#second-activate')).toBeDisabled();
+  await page.locator('#second-confirm').check();await page.locator('#second-test').click();
+  await expect(page.locator('#second-status')).toContainText('sent');
+  await page.locator('#second-confirm').check();await page.locator('#second-activate').click();
+  await expect(page.locator('#second-status')).toContainText('включена');
+  await expect(page.locator('#second-topic')).toBeDisabled();
+  await page.locator('#second-confirm').check();await page.locator('#second-disable').click();
+  await expect(page.locator('#second-status')).toContainText('остановлена');
+  await expect(page.locator('#delivery-territory')).toContainText('Территория А');
+});

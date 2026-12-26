@@ -540,3 +540,51 @@ def test_mailbox_proof_fixed_withheld_reasons_and_no_partial_record():
     b.comment_evidence=lambda *args: (c.sleep(90),original(*args))[1]
     assert invoke()==empty("scan_budget",3)
     assert b.read.call_count==3
+
+
+def test_mailbox_priority_reuses_complete_same_capture_only_for_ordinary_candidates(tmp_path,monkeypatch):
+    from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    from utils import vendor_cutover_recovery_wire as recovery
+    monkeypatch.setenv(partial.FLAG,"1")
+    c=Clock();raw=wire.encode(permit(T));cfg=lambda stamp:(M,stage.grant(raw,M,stamp));base=cfg(T)[1]
+    epoch=str(uuid4());grant=order_permit(base,epoch,T)
+    read_alert=lambda b,stamp:proof.permission(wire.encode(grant),b,stamp)
+    second=T+timedelta(seconds=stage.INTERVAL)
+    targets=observation(second,14)["rows"]
+    g={"version":recovery.VERSION,"receipt":str(uuid4()),"epoch":epoch,"not_before":second.isoformat(),
+       "until":(second+timedelta(minutes=30)).isoformat(),"feed_observed_at":second.isoformat(),"pins":list(base[0]),
+       "route_sha256":"a"*64,"items":sorted([{k:row[k] for k in ("restaurant_key","visible_order_number","display_group_day","rating")}
+                        | {"binding_revision":str(uuid4())} for row in targets],key=proof.key)}
+    raw_manifest=recovery.canonical(g)
+    class Source(Browser):
+        third_reads=[]
+        guard_calls=0
+        def read(self,mapping,clock,authorize):
+            assert authorize();self.reads+=1;return observation(clock(),(1,14,34)[self.reads-1])
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):
+            assert authorize();self.guard_calls+=1
+        def comment_evidence(self,mapping,snapshot,row,at):
+            if self.reads==3:self.third_reads.append(proof.key(row))
+            return proof.evidence(row,"Тест" if row["rating"]==2 else None,at)
+    b=Source()
+    def current(m,b_cfg,g_cfg,stamp):
+        if b.reads<2:return None
+        return recovery.manifest(raw_manifest,b_cfg,g_cfg,stamp)
+    with directories(tmp_path) as (source,_):
+        assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,
+            max_cycles=3,read_alert_config=read_alert,read_mailbox_config=current)==0
+        uid=os.geteuid();gid=os.getegid()
+        raw_snapshot=stage.read_file(source,"latest.json",wire.MAX_BODY,uid,gid)
+        observed=wire.parse(raw_snapshot,base[0]).observation
+        raw_recovery=stage.read_file(source,recovery.FILE,wire.MAX_BODY,uid,gid)
+        exact=recovery.parse(raw_recovery,observed,raw_snapshot,current(M,base,read_alert(base,c.now()),c.now()),c.now())
+        ordinary=partial.parse(stage.read_file(source,proof.FILE,wire.MAX_BODY,uid,gid),observed,raw_snapshot,epoch,c.now(),T)
+        assert len(exact)==14 and len(ordinary)==33 and observed["visible_total"]==34
+        assert b.third_reads[:14]==[proof.key(x) for x in g["items"]]
+        assert len(b.third_reads)==34 and len(set(b.third_reads))==34
+        assert len(set(exact)&set(ordinary))==13
+        for ident in set(exact)&set(ordinary):
+            assert ordinary[ident]["first_seen"]==second.isoformat()
+            assert ordinary[ident]["checked_at"]==observed["observed_at"]
+            assert ordinary[ident]["state"]==exact[ident]["state"]
+        assert b.guard_calls>=4

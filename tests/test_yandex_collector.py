@@ -1955,4 +1955,69 @@ def test_recovery_read_reason_owner_route_and_unknown_outcome(monkeypatch):
             remote.return_value={"receipt":"synthetic-receipt","until":"2026-12-26T14:00:00Z","manifest_transfer":"unconfirmed"}
             r=await client.post(url,json=body)
             assert r.status==200 and await r.json()==remote.return_value
+            check={"operation":"recovery_check","receipt":"00000000-0000-0000-0000-000000000001"}
+            remote.side_effect=drain.CheckRejected("recovery_check_proof_mismatch")
+            actor[0]=2;remote.reset_mock()
+            r=await client.post(url,json=check)
+            assert r.status==403 and await r.json()=={"error":"forbidden"}
+            remote.assert_not_awaited()
+            actor[0]=1
+            r=await client.post(url,json=check)
+            assert r.status==409 and await r.json()=={"error":"recovery_check_proof_mismatch","check_completed":False}
+            # No fixed check diagnostic may leak from a different operation.
+            r=await client.post(url,json=body)
+            assert r.status==409 and await r.json()=={"error":"conflict_or_not_ready"}
     asyncio.run(scenario())
+
+
+def test_recovery_check_transport_phase_diagnostics_never_send(monkeypatch):
+    from unittest.mock import AsyncMock,Mock
+    from types import SimpleNamespace
+    from utils import vendor_cutover_recovery as drain,vendor_reverse_snapshot as wire
+    from utils import vendor_cutover_recovery_wire as recovery
+    initial=(SimpleNamespace(address="127.0.0.1",pins=()),None,None,None)
+    denied=Mock(side_effect=AssertionError("no send, claim or authorization"))
+    for name in ("start_send","claim_one","deliver","authorize_read","preview_send"):
+        monkeypatch.setattr(drain,name,denied)
+    monkeypatch.setattr(drain,"context",Mock(side_effect=drain.obs.Reject))
+    with pytest.raises(drain.CheckRejected,match="recovery_check_context_not_ready"):
+        asyncio.run(drain.remote("fixture",1,"check",ident=str(uuid4())))
+    monkeypatch.setattr(drain,"context",lambda *a:initial)
+    monkeypatch.setattr(drain.periodic,"client_context",lambda prefix:object())
+    exchange=AsyncMock(side_effect=wire.PullError("fixture private diagnostic"))
+    monkeypatch.setattr(drain.peer,"_exchange",exchange)
+    with pytest.raises(drain.CheckRejected,match="^recovery_check_snapshot_unavailable$"):
+        asyncio.run(drain.remote("fixture",1,"check",ident=str(uuid4())))
+    assert [x.args[3:5] for x in exchange.await_args_list]==[("GET",wire.GET_PATH)]
+    exchange.reset_mock();exchange.side_effect=[b"synthetic visible snapshot",wire.PullError("private proof error")]
+    monkeypatch.setattr(wire,"parse",lambda *a:object())
+    with pytest.raises(drain.CheckRejected,match="^recovery_check_proof_unavailable$"):
+        asyncio.run(drain.remote("fixture",1,"check",ident=str(uuid4())))
+    assert [x.args[3:5] for x in exchange.await_args_list]==[("GET",wire.GET_PATH),("GET",recovery.PATH)]
+    denied.assert_not_called()
+
+
+@pytest.mark.parametrize("phase,reason",[("locked","context_not_ready"),("_receipt","receipt_mismatch"),
+                                          ("_proof","proof_mismatch"),("pending","pending_mismatch")])
+def test_recovery_check_exact_db_guard_diagnostics_do_not_change_send_path(monkeypatch,phase,reason):
+    from unittest.mock import Mock
+    from utils import vendor_cutover_recovery as drain
+    cur=Mock()
+    functions=("locked","_receipt","_proof","pending")
+    calls=[]
+    for name in functions:
+        def outcome(*args,name=name):
+            calls.append(name)
+            if name==phase:raise drain.obs.Reject("private fixture details")
+            return object()
+        monkeypatch.setattr(drain,name,outcome)
+    args=(cur,"fixture",1,object(),b"",b"",object(),str(uuid4()),NOW)
+    with pytest.raises(drain.CheckRejected,match="^recovery_check_"+reason+"$"):
+        drain._check(*args,diagnose=True)
+    assert calls==list(functions[:functions.index(phase)+1])
+    calls.clear()
+    with pytest.raises(drain.obs.Reject) as original:
+        drain._check(*args,send=True)
+    assert type(original.value) is drain.obs.Reject
+    assert calls==list(functions[:functions.index(phase)+1])
+    cur.execute.assert_not_called()

@@ -314,3 +314,34 @@ test('recovery read diagnostics distinguish preinsert rejection, unknown commit 
   }
   expect(traffic).toEqual(Array.from({length:5},()=>["recovery_preview","recovery_authorize"]).flat());
 });
+
+
+test('owner proof check distinguishes transport and exact DB proof conflicts without send',async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  let traffic=[],outcome=0;
+  await page.route('**/vendor-recovery-proof-diagnostics.html',route=>route.fulfill({
+    contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
+  }));
+  await page.route('**/api/admin/vendor-reviews/read',route=>route.fulfill({json:{
+    binding:null,points:[],cards:[],source_ids_verified:{},cutover_recovery_available:true,cutover_recovery_send_allowed:true
+  }}));
+  const reasons=["recovery_check_snapshot_unavailable","recovery_check_proof_unavailable","recovery_check_receipt_mismatch","recovery_check_proof_mismatch","unknown"];
+  await page.route('**/api/admin/vendor-reviews/territories',route=>{
+    const d=route.request().postDataJSON();traffic.push(d.operation);
+    if(d.operation!=="recovery_check")throw Error("unexpected operation");
+    if(outcome<reasons.length)return route.fulfill({status:409,json:{error:reasons[outcome],check_completed:false}});
+    return route.fulfill({json:{ready:true,pending:14,primary:4,secondary:10,visible:7,absent:7,decision_digest:"b".repeat(64)}});
+  });
+  await page.goto('/vendor-recovery-proof-diagnostics.html');
+  await expect(page.locator('#cutover-recovery')).toBeVisible();
+  await page.locator('#cutover-recovery-receipt').fill("00000000-0000-0000-0000-000000000001");
+  const messages=["Свежий снимок источника сейчас недоступен","Защищённое доказательство комментариев недоступно",
+    "Квитанция не совпадает","Доказательство не совпадает","Сверка комментариев не подтверждена","Данные сверены, сообщений нет"];
+  for(outcome=0;outcome<messages.length;outcome++){
+    await page.locator('#cutover-recovery-check').click();
+    await expect(page.locator('#cutover-recovery-status')).toContainText(messages[outcome]);
+    await expect(page.locator('#cutover-recovery-send')).toBeDisabled();
+    await expect(page.locator('#cutover-recovery-send-confirm')).not.toBeChecked();
+  }
+  expect(traffic).toEqual(Array(6).fill("recovery_check"));
+});

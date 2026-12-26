@@ -202,6 +202,10 @@ def test_order_proof_reader_and_actual_mtls_lease_no_raw_contacts(tmp_path):
             assert call(wire.ACK_PATH,"POST",wire.encode({"sha256":sha256(snap).hexdigest()}))==wire.ACK_BODY
             with pytest.raises(wire.PullError):call(proof.PATH)
             assert call(wire.GET_PATH)==later and call(proof.PATH)==later_proof
+            c.sleep(201)
+            assert wire.decode(call(stage.HEALTH_PATH))["state"]=="healthy"
+            trimmed=proof.parse(call(proof.PATH),later_obs,later,epoch,c.now(),T)
+            assert len(trimmed)==2 and all(x["state"]=="absent" for x in trimmed.values())
         # A stopped/expired grant or tampered row cannot reappear as proof.
         for change in (dict(grant,base_grant_sha256="0"*64),dict(grant,provider_allows_comment_transfer=False)):
             with pytest.raises(stage.Stop):proof.permission(wire.encode(change),cfg(c.now())[1],c.now())

@@ -182,5 +182,7 @@ a successful exact mTLS GET snapshot lease; it binds canonical snapshot SHA,
 epoch, visible order/restaurant/day/rating and first observed current-day time.
 Independent proof GET, wrong client, revoked grant, stale/changed snapshot or
 ACK'ed lease refuse. An old leased proof survives a newer coherent staged
-snapshot only in the same bounded lease. Receiver must validate exact proof
+snapshot only in the same bounded lease; entries beyond the 10-minute TTL
+are monotonically removed before a reply, not allowed to poison healthy source
+status or returned as stale text. Source private spool is pruned at next read. Receiver must validate exact proof
 and route before any irreversible action. No sender enabled by this release.

@@ -84,7 +84,7 @@ class Slot:
             if self.read_alert_config and h["state"]=="healthy":
                 grant=self.read_alert_config(cfg,now)
                 proof_raw=stage.read_file(self.source_fd,alert_proof.FILE,wire.MAX_BODY,self.uid,self.group)
-                alert_proof.parse(proof_raw,snap.observation,raw,grant[0],now,grant[1])
+                alert_proof.parse(proof_raw,snap.observation,raw,grant[0],now,grant[1],allow_expired=True)
             return h
         except stage.Stop as exc:
             code=str(exc) if str(exc) in stage.REASONS else "heartbeat_invalid"
@@ -118,7 +118,8 @@ class Slot:
         if self.read_alert_config:
             grant=self.read_alert_config(cfg,now)
             proof_raw=stage.read_file(self.source_fd,alert_proof.FILE,wire.MAX_BODY,self.uid,self.group)
-            alert_proof.parse(proof_raw,snap.observation,raw,grant[0],now,grant[1])
+            items=alert_proof.parse(proof_raw,snap.observation,raw,grant[0],now,grant[1],allow_expired=True)
+            proof_raw=alert_proof.build(raw,grant[0],[x for x in items.values() if now-stage.timestamp(x["first_seen"])<=alert_proof.TTL])
             self.active_alert=(proof_raw,grant)
         self.active=(raw,snap.digest,stamp,expires,cfg)
         return raw
@@ -134,7 +135,10 @@ class Slot:
                 or self.health()["state"]!="healthy" or self.acknowledged()==digest):
             raise stage.Stop("permission_changed")
         snap=wire.parse(raw,cfg[0])
-        alert_proof.parse(proof_raw,snap.observation,raw,grant[0],now,grant[1])
+        items=alert_proof.parse(proof_raw,snap.observation,raw,grant[0],now,grant[1],allow_expired=True)
+        # A lease never adds or changes evidence; expired rows only disappear.
+        proof_raw=alert_proof.build(raw,grant[0],[x for x in items.values() if now-stage.timestamp(x["first_seen"])<=alert_proof.TTL])
+        self.active_alert=(proof_raw,grant)
         return proof_raw
     def ack(self,digest):
         now=self.clock();_,cfg=self.config(now)

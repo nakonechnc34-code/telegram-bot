@@ -294,7 +294,7 @@ def activate_current(header,key,uid,snapshot,expected,authorize,now=None):
         _digest(expected,result["decision_digest"])
         territories.activate_reviewed(cur,plan,feed,stamp)
         staged.update(result)
-        return True
+        return {k:result[k] for k in ("primary","secondary")}
     result=obs.ingest_reviewed_activation(header,snapshot.observation,snapshot.pins,prepare,authorized,now or _now())
     if result!={"state":"accepted"} or not staged:raise obs.Reject
     return {"state":"territory_activated_current_staged","primary":staged["primary"],"secondary":staged["secondary"]}

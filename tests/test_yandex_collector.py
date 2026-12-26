@@ -846,6 +846,9 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         with cut.context() as failed:
                             failed.setattr(territorial,"bind_claim",fail_after_pin)
                             with pytest.raises(v.Conflict):v.action(session,own,"territories",commit_op)
+                        with cut.context() as missing_pin:
+                            missing_pin.setattr(territorial,"bind_claim",lambda *a:None)
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",commit_op)
                         assert history()==before_activation
                         assert not v.action(session,own,"territories",{"operation":"read"})["binding"]["active"]
                         with conn,conn.cursor() as cur:

@@ -271,6 +271,7 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
         if any(x[2] is None for x in rows.values()):raise Reject
         at=snapshot["observed_at"];day=snapshot["window"][1];scope=snapshot["scope"]
         feed=_feed(cur)
+        activation_expected=None
         if rollover_review is not None:
             prepare,authorize=rollover_review
             check_feed(feed,uid,cfg,scope)
@@ -282,13 +283,17 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
             legacy=_legacy_counts(cur,uid)
             cur.execute("SELECT 1 FROM wokker_vendor_reviews.order_observation_seen WHERE state IN('pending','attempted','unconfirmed') LIMIT 1")
             if (cur.fetchone() or legacy["pending"] or legacy["uncertain"]
-                or not _review_cutover() or authorize(cur) is not True
-                or prepare(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now) is not True):raise Reject
+                or not _review_cutover() or authorize(cur) is not True):raise Reject
+            prepared=prepare(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now)
             if reviewed_activation:
+                if (type(prepared) is not dict or set(prepared)!={"primary","secondary"}
+                    or any(type(n) is not int or n<0 for n in prepared.values())):raise Reject
+                activation_expected=prepared
                 # The exact owner-confirmed callback activated the second binding
                 # in this transaction; do not make a historical time claim.
                 plan=territories.routing(cur,b,allowed)
                 if plan is None or not territories.cutover_enabled():raise Reject
+            elif prepared is not True:raise Reject
         elif _review_cutover():raise Reject
         if baseline_authorize is not None:
             legacy=_legacy_counts(cur,uid)
@@ -348,6 +353,16 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
                     (restaurant,group,rating,restaurant,group,rating,restaurant,group,rating,ident))
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state='suppressed',order_number=NULL
                        WHERE state='pending' AND (NOT visible OR NOT (restaurant_key=ANY(%s::text[])))""",(sorted(allowed if plan is None else set.union(*(x["points"] for x in plan.values()))),))
+        if reviewed_activation:
+            # All prior pending/uncertain rows were absent. Verify the actual
+            # persisted pending claims and immutable destination counts, not
+            # just the prospective plan calculated before writing.
+            cur.execute("""SELECT r.binding_revision,count(*) AS n FROM wokker_vendor_reviews.order_observation_seen s
+                    LEFT JOIN """+territories.ROUTES+""" r ON r.observation_hash=s.observation_hash
+                    WHERE s.state='pending' GROUP BY r.binding_revision""")
+            actual={str(x["binding_revision"]):x["n"] for x in cur.fetchall()}
+            expected={str(plan[k]["binding"]["revision"]):n for k,n in activation_expected.items() if n}
+            if actual!=expected or queued!=sum(activation_expected.values()):raise Reject
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_feed SET display_day=%s,observed_at=%s WHERE singleton""",(day,at))
         if (config()!=cfg or not _baseline_authorized(baseline_authorize)
             or (reviewed_activation and not territories.cutover_enabled())

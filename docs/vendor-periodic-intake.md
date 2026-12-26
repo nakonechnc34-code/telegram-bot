@@ -140,3 +140,51 @@ not established by the synthetic tests. Stop the new flags and source proof
 grant on permission expiry/revocation; retain immutable claim/history.
 
 Legacy AUTO_PREPARE_SOURCE_ALLOWED/AUTO_PREPARE_OWNER_ID/AUTO_PREPARE_BINDING remain accepted only when the equivalent short PREP_* setting is absent or exactly equal. Explicit disagreement (including an empty value) blocks intake and order alerts.
+
+
+## Explicit one-time recovery of current #654 pending (OFF)
+
+Separate from ordinary auto receipts or older pending. Apply the separately
+approved `docs/sql/wokker-vendor-cutover-recovery.sql` after #657 claim schema
+(code first OFF), rehearse rollback. Requires exact #654 origin: current
+accepted feed after the previous baseline and no later than actual second
+territory activation, full two verified frozen routes, current exact source
+snapshot, all pending first seen in that feed, no changed/missing/uncertain or
+legacy pending or #653 receipt. No new historical inference.
+
+Keep AUTO_PREPARE, ORDER_ALERTS, AUTO_DISPATCH, legacy observation SEND and
+health alert OFF during recovery. Existing current/review/V2 and exact permitted
+periodic mTLS required. Configure actual separate transfer authorization and
+short ORDER_SOURCE_OK/EPOCH/FROM/UNTIL only after approved permission, enable
+`WOKKER_VENDOR_CUTOVER_RECOVERY_READ=1`. UI owner previews exact counts and
+explicitly authorizes reading once. Receipt stores no guest text or raw order
+list. Copy the generated private canonical manifest to
+`/etc/wokker-vendor-periodic/cutover-recovery-manifest.json` root:stage 0640,
+no extra ACL, using protected operator transfer (never chat); copy the exact canonical byte string from the private textarea without adding a newline, verify SHA256 against the owner receipt. It is bounded to
+30 minutes, same current date and within the separate proof grant epoch/expiry.
+Source must include `utils/vendor_cutover_recovery_wire.py`, use
+`WOKKER_VENDOR_PERIODIC_CUTOVER_PROOF=1` in reader/transport environments,
+with `ORDER_PROOFS` OFF if only one-time rereading approved. Stop/restart the
+two services separately after approved root setup, preserving latest baseline.
+Only manifest cards are reread for transfer: exact rendered current order,
+restaurant/day/rating, text or explicit absence, sanitized contact patterns.
+No raw text in journal or DB. The dedicated proof is bound to the exact leased
+snapshot and manifest digest, and removed on graceful stop; expiry/permission
+loss fails closed. Never reconstruct missing cards.
+
+Owner checks proof for the complete batch and sees counts by territory and
+comment state. Independently approve actual batch notification, enable
+`WOKKER_VENDOR_CUTOVER_RECOVERY_SEND=1`, then explicit confirmation once.
+Send-start receipt and exact proof/snapshot digest are immutable for this
+attempt; each pending row gets a separate durable claim in same transaction as
+attempted before an independent fresh proof, owner and immutable route check.
+No duplicate/uncertain retry; if request or provider response lost, do not
+press send again. No ACK of this recovery snapshot because it was not ingested.
+Any remaining pending can receive a new explicitly approved receipt only after
+old expiry and no pending-claim uncertainty, current day, still exact origin;
+never revive sent, baseline, suppressed, changed or old-day records. Stop
+both recovery flags and source proof mode on completion/expiry; remove stale
+private manifest/proof, retain immutable DB history. Then independently enable
+normal new-order preparation/alerts if approved. No auto feedback identity
+claim or publication inference. Production permission, actual guest text and
+Telegram not tested by fixture.

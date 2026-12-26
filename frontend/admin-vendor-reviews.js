@@ -26,12 +26,13 @@
   }
   if(!page)return;
   const $=id=>document.getElementById(id);
-  let current=null,busy=false,rollover=null,second=null,cutover=null,refreshSecond=()=>{};
+  let current=null,busy=false,rollover=null,second=null,cutover=null,recoveryRead=null,recoverySend=null,refreshSecond=()=>{};
   const readinessButton=$("observation-readiness"),readinessResult=$("observation-readiness-result");
   function paint(value,fill=true) {
     current=value;
     if($("auto-intake"))$("auto-intake").hidden=value.auto_intake_available!==true;
     if($("periodic-health"))$("periodic-health").hidden=value.periodic_health_available!==true;
+    if($("cutover-recovery"))$("cutover-recovery").hidden=value.cutover_recovery_available!==true;
     if($("second-territory")){
       if(value.territories_v2_available===true)refreshSecond();
       else{$("second-territory").hidden=true;second=null;}
@@ -89,6 +90,12 @@
       $("rollover-commit").disabled=busy||!confirm.checked||rollover?.rollover_ready!==true;
     }
     $("aggregate-ingest").disabled=busy||current?.aggregate_available!==true;
+    if($("cutover-recovery")&&!$("cutover-recovery").hidden){
+      $("cutover-recovery-preview").disabled=busy;
+      $("cutover-recovery-check").disabled=busy||!$("cutover-recovery-receipt").value;
+      $("cutover-recovery-authorize").disabled=busy||recoveryRead?.ready!==true||!$("cutover-recovery-read-confirm").checked;
+      $("cutover-recovery-send").disabled=busy||current?.cutover_recovery_send_allowed!==true||recoverySend?.ready!==true||!$("cutover-recovery-send-confirm").checked;
+    }
     if($("second-territory")&&!$("second-territory").hidden){
       const b=second?.binding,confirmed=$("second-confirm").checked;
       $("second-save").disabled=busy||!confirmed||!!b?.active||["attempted","unconfirmed"].includes(b?.test_state);
@@ -112,6 +119,19 @@
     try {paint(await post(name,data),fill);if(name==="snapshot")$("snapshot").value=""}
     catch(e){$("status").textContent="Операция недоступна или не подтверждена ("+e.message+"). Не повторяйте отправку вслепую. Обновите статус."}
     finally{busy=false;buttons()}
+  }
+  if($("cutover-recovery")){
+    const notice=$("cutover-recovery-status");
+    const resetRead=()=>{recoveryRead=null;$("cutover-recovery-read-confirm").checked=false;};
+    const resetSend=()=>{recoverySend=null;$("cutover-recovery-send-confirm").checked=false;};
+    const load=async(op,body,done)=>{if(busy)return;busy=true;buttons();notice.textContent="Проверяем…";try{done(await post("territories",{operation:op,...body}));}catch{notice.textContent="Действие не подтверждено. Не повторяйте отправку вслепую; обновите статус.";}finally{busy=false;buttons();}};
+    const summary=r=>"Ожидающие: "+r.pending+" · первая территория: "+r.primary+" · вторая: "+r.secondary;
+    $("cutover-recovery-preview").onclick=()=>{resetRead();resetSend();load("recovery_preview",{},r=>{if(r.ready!==true)throw Error();recoveryRead=r;notice.textContent=summary(r)+". Сообщения не отправлены.";});};
+    $("cutover-recovery-authorize").onclick=()=>{if(!recoveryRead||!$("cutover-recovery-read-confirm").checked)return;const d=recoveryRead.decision_digest;resetRead();load("recovery_authorize",{decision_digest:d,confirm:true},r=>{if(!r.receipt||!r.manifest||typeof r.manifest_json!=="string")throw Error();$("cutover-recovery-receipt").value=r.receipt;$("cutover-recovery-manifest").value=r.manifest_json;$("cutover-recovery-manifest-details").hidden=false;notice.textContent="Чтение разрешено до "+r.manifest.until+". Передать манифест через закрытый канал.";});};
+    $("cutover-recovery-receipt").oninput=()=>{resetSend();buttons();};
+    $("cutover-recovery-check").onclick=()=>{resetSend();const receipt=$("cutover-recovery-receipt").value.trim();load("recovery_check",{receipt},r=>{if(r.ready!==true)throw Error();recoverySend={...r,receipt};notice.textContent=summary(r)+" · с комментарием: "+r.visible+" · без: "+r.absent+". Данные сверены, сообщений нет.";});};
+    $("cutover-recovery-send").onclick=()=>{if(!recoverySend||!$("cutover-recovery-send-confirm").checked)return;const {receipt,decision_digest}=recoverySend;resetSend();load("recovery_send",{receipt,decision_digest,confirm:true},r=>{notice.textContent=r.state==="sent"?"Подтверждена отправка: "+r.sent+".":("Есть неопределённая попытка. До неё отправлено: "+(r.sent_before_failure??0)+". Не повторять.");});};
+    $("cutover-recovery-read-confirm").onchange=buttons;$("cutover-recovery-send-confirm").onchange=buttons;
   }
   if($("auto-intake-refresh"))$("auto-intake-refresh").onclick=async()=>{
     const result=$("auto-intake-result");result.textContent="Проверяем…";

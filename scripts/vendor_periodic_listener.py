@@ -18,6 +18,7 @@ from contextlib import ExitStack
 from time import monotonic
 from utils import vendor_periodic_stage as stage
 from utils import vendor_order_alert_proof as alert_proof
+from utils import vendor_cutover_recovery_wire as recovery
 from utils import vendor_reverse_snapshot as wire
 from scripts import vendor_reverse_tls_listener as tls
 from scripts.vendor_reverse_snapshot_listener import _credential_acl
@@ -67,10 +68,11 @@ class Credentials:
         return pin
 
 class Slot:
-    def __init__(self,source_fd,receipt_fd,uid,group,config,clock=stage.now,read_alert_config=None):
+    def __init__(self,source_fd,receipt_fd,uid,group,config,clock=stage.now,read_alert_config=None,read_recovery_config=None,serve_alerts=True):
         self.source_fd=source_fd;self.receipt_fd=receipt_fd;self.uid=uid;self.group=group
         self.config=config;self.clock=clock;self.active=None
         self.read_alert_config=read_alert_config;self.active_alert=None
+        self.read_recovery_config=read_recovery_config;self.active_recovery=None;self.serve_alerts=serve_alerts
     def health(self):
         now=self.clock()
         try:
@@ -81,10 +83,16 @@ class Slot:
                 snap=wire.parse(raw,cfg[0]);stamp=stage.timestamp(snap.observation["observed_at"])
                 if snap.digest!=h["snapshot_sha256"] or stamp.isoformat()!=h["last_success"] or stage.proof(mapping,snap.observation,now)["visible_rows"]!=h["visible_count"]:
                     raise stage.Stop("stage_unavailable")
-            if self.read_alert_config and h["state"]=="healthy":
+            if self.serve_alerts and self.read_alert_config and h["state"]=="healthy":
                 grant=self.read_alert_config(cfg,now)
                 proof_raw=stage.read_file(self.source_fd,alert_proof.FILE,wire.MAX_BODY,self.uid,self.group)
                 alert_proof.parse(proof_raw,snap.observation,raw,grant[0],now,grant[1],allow_expired=True)
+            if self.read_recovery_config and h["state"]=="healthy":
+                if not self.read_alert_config:raise stage.Stop("permission_required")
+                grant=self.read_alert_config(cfg,now)
+                r_cfg=self.read_recovery_config(cfg,grant,now)
+                r_raw=stage.read_file(self.source_fd,recovery.FILE,wire.MAX_BODY,self.uid,self.group)
+                recovery.parse(r_raw,snap.observation,raw,r_cfg,now)
             return h
         except stage.Stop as exc:
             code=str(exc) if str(exc) in stage.REASONS else "heartbeat_invalid"
@@ -106,7 +114,7 @@ class Slot:
             raw,digest,stamp,expires,proof=self.active
             if proof==cfg and self._fresh(stamp,expires,now) and self.acknowledged()!=digest:
                 return raw
-            self.active=None;self.active_alert=None
+            self.active=None;self.active_alert=None;self.active_recovery=None
         raw=stage.read_file(self.source_fd,"latest.json",wire.MAX_BODY,self.uid,self.group)
         snap=wire.parse(raw,cfg[0]);stamp=stage.timestamp(snap.observation["observed_at"])
         if (snap.digest!=h["snapshot_sha256"] or stamp.isoformat()!=h["last_success"]
@@ -115,18 +123,25 @@ class Slot:
         if self.acknowledged()==snap.digest:return wire.EMPTY_BODY
         expires=min(cfg[1],stamp+stage.MAX_AGE,now+timedelta(minutes=5))
         if not self._fresh(stamp,expires,now):raise stage.Stop("heartbeat_stale")
-        if self.read_alert_config:
+        if self.serve_alerts and self.read_alert_config:
             grant=self.read_alert_config(cfg,now)
             proof_raw=stage.read_file(self.source_fd,alert_proof.FILE,wire.MAX_BODY,self.uid,self.group)
             items=alert_proof.parse(proof_raw,snap.observation,raw,grant[0],now,grant[1],allow_expired=True)
             proof_raw=alert_proof.build(raw,grant[0],[x for x in items.values() if now-stage.timestamp(x["first_seen"])<=alert_proof.TTL])
             self.active_alert=(proof_raw,grant)
+        if self.read_recovery_config:
+            if not self.read_alert_config:raise stage.Stop("permission_required")
+            grant=self.read_alert_config(cfg,now)
+            r_cfg=self.read_recovery_config(cfg,grant,now)
+            r_raw=stage.read_file(self.source_fd,recovery.FILE,wire.MAX_BODY,self.uid,self.group)
+            recovery.parse(r_raw,snap.observation,raw,r_cfg,now)
+            self.active_recovery=(r_raw,r_cfg,grant)
         self.active=(raw,snap.digest,stamp,expires,cfg)
         return raw
 
     def get_alerts(self):
         """Only exact previously leased snapshot; no independent guest text query."""
-        if not self.read_alert_config or not self.active or not self.active_alert:
+        if not self.serve_alerts or not self.read_alert_config or not self.active or not self.active_alert:
             raise stage.Stop("permission_required")
         now=self.clock();_,cfg=self.config(now)
         raw,digest,stamp,expires,proof=self.active
@@ -140,6 +155,20 @@ class Slot:
         proof_raw=alert_proof.build(raw,grant[0],[x for x in items.values() if now-stage.timestamp(x["first_seen"])<=alert_proof.TTL])
         self.active_alert=(proof_raw,grant)
         return proof_raw
+    def get_recovery(self):
+        if not self.read_recovery_config or not self.read_alert_config or not self.active_recovery or not self.active:
+            raise stage.Stop("permission_required")
+        now=self.clock();_,cfg=self.config(now)
+        raw,digest,stamp,expires,proof=self.active
+        r_raw,r_cfg,grant=self.active_recovery
+        if (proof!=cfg or self.read_alert_config(cfg,now)!=grant
+                or self.read_recovery_config(cfg,grant,now)!=r_cfg or not self._fresh(stamp,expires,now)
+                or self.health()["state"]!="healthy" or self.acknowledged()==digest):
+            raise stage.Stop("permission_changed")
+        snap=wire.parse(raw,cfg[0])
+        recovery.parse(r_raw,snap.observation,raw,r_cfg,now)
+        return r_raw
+
     def ack(self,digest):
         now=self.clock();_,cfg=self.config(now)
         if self.health()["state"]!="healthy":raise stage.Stop("source_unavailable")
@@ -167,6 +196,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path==stage.HEALTH_PATH:self.respond(200,wire.encode(self.server.slot.health()))
             elif self.path==wire.GET_PATH:self.respond(200,self.server.slot.get())
             elif self.path==alert_proof.PATH:self.respond(200,self.server.slot.get_alerts())
+            elif self.path==recovery.PATH:self.respond(200,self.server.slot.get_recovery())
             else:self.respond(404,b'{}')
         except Exception:self.respond(409,b'{}')
     def do_POST(self):
@@ -202,7 +232,9 @@ def main(argv=None):
             with Credentials() as creds:
                 pin=creds.pin();ctx=tls.context(True,creds.path("ca"),creds.path("cert"),creds.path("key"))
                 slot=Slot(source,receipt,uid,group,config,
-                          read_alert_config=(lambda base,stamp:alert_proof.config(group,base,stamp)) if alert_proof.enabled() else None)
+                          read_alert_config=(lambda base,stamp:alert_proof.config(group,base,stamp)) if (alert_proof.enabled() or recovery.enabled()) else None,
+                          read_recovery_config=(lambda base,grant,stamp:recovery.config(group,base,grant,stamp)) if recovery.enabled() else None,
+                          serve_alerts=alert_proof.enabled())
                 with tls.Server((str(bind),PORT),ctx,str(public),pin) as server:
                     server.RequestHandlerClass=Handler;server.slot=slot
                     print("VENDOR_PERIODIC_MTLS_READY",flush=True)

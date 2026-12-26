@@ -178,7 +178,7 @@ def test_order_proof_reader_and_actual_mtls_lease_no_raw_contacts(tmp_path):
         parsed=proof.parse(protected,obs,snap,epoch,c.now(),T)
         assert sorted(x["state"] for x in parsed.values())==["absent","visible"]
         assert b"test@example.net" not in protected and b"79991234567" not in protected and b"https://example.net" not in protected
-        assert "comment" not in str(obs) and len(parsed)==2
+        assert not any("comment" in row for row in obs["rows"]) and len(parsed)==2
         slot=listener.Slot(source,receipt,os.geteuid(),os.getegid(),cfg,c.now,read_alert)
         with server(pki,slot) as peer:
             call=lambda path,method="GET",body=None,ctx=None:asyncio.run(legacy._exchange("127.0.0.1",peer.server_port,

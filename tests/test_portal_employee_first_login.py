@@ -331,7 +331,20 @@ def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_othe
                     await ac.close()
 
             asyncio.run(runtime_before())
-            cur.execute((root / "ops/employee_password_campaign/start.sql").read_text())
+            start_sql = (root / "ops/employee_password_campaign/start.sql").read_text()
+            # Visibility may change after a successful, separate preflight.
+            # A filtered users scan must not consume the one-shot start marker.
+            cur.execute("ALTER TABLE users ENABLE ROW LEVEL SECURITY")
+            cur.execute("ALTER TABLE users FORCE ROW LEVEL SECURITY")
+            try:
+                with pytest.raises(psycopg2.errors.InsufficientPrivilege, match="row-level security"):
+                    cur.execute(start_sql)
+            finally:
+                cur.execute("ROLLBACK")
+                cur.execute("ALTER TABLE users NO FORCE ROW LEVEL SECURITY")
+                cur.execute("ALTER TABLE users DISABLE ROW LEVEL SECURITY")
+            assert _read_campaign_preflight(cur) == before
+            cur.execute(start_sql)
             started = _read_campaign_preflight(cur)
             assert started[2:] == [[(False, True)], [(1, 1, 0)],
                                    [(True, 1, 1, 0, 0, 0, 0)], [(0,)], [(0,)]]

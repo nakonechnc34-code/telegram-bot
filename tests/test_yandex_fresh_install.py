@@ -224,6 +224,25 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
         with admin.cursor() as cur:
             cur.execute("SELECT has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_claim','SELECT'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_claim','INSERT'),has_any_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_claim','UPDATE'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_claim','DELETE')")
             assert cur.fetchone()==(True,True,False,False)
+        recovery_migration=(ROOT/"docs/sql/wokker-vendor-cutover-recovery.sql").read_text()
+        with admin.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="wrong operator"):
+                cur.execute(recovery_migration)
+            cur.execute("ROLLBACK")
+        with operator.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="division by zero"):
+                cur.execute(recovery_migration.rsplit("COMMIT;",1)[0]+"SELECT 1/0; COMMIT;")
+            cur.execute("ROLLBACK")
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('wokker_vendor_reviews.order_observation_cutover_recovery'),to_regclass('wokker_vendor_reviews.order_observation_cutover_claim')")
+            assert cur.fetchone()==(None,None)
+        with operator.cursor() as cur:
+            cur.execute(recovery_migration)
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("SELECT has_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_cutover_recovery','manifest_sha256','UPDATE'),has_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_cutover_recovery','send_started_at','UPDATE'),has_any_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_cutover_claim','UPDATE'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_cutover_claim','DELETE')")
+            assert cur.fetchone()==(False,True,False,False)
         correction_migration=(ROOT/"docs/sql/wokker-yandex-rating-corrections.sql").read_text()
         with admin.cursor() as cur:
             with pytest.raises(psycopg2.Error,match="wrong operator"):

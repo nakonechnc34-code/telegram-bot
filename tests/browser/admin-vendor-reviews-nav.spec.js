@@ -198,3 +198,42 @@ test('reviewed second territory cutover requires fresh owner preview and explici
   expect(traffic.filter(x=>x.operation==="activate_current")).toEqual([{operation:"activate_current",decision_digest:"a".repeat(64),confirm:true}]);
   expect(external).toEqual([]);
 });
+
+
+test('cutover pending recovery separates reading authorization, proof check and batch send',async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  let traffic=[];
+  await page.route('**/vendor-cutover-recovery.html',route=>route.fulfill({
+    contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
+  }));
+  await page.route('**/api/admin/vendor-reviews/read',route=>route.fulfill({json:{
+    binding:null,points:[],cards:[],source_ids_verified:{},cutover_recovery_available:true,cutover_recovery_send_allowed:true
+  }}));
+  await page.route('**/api/admin/vendor-reviews/territories',route=>{
+    const d=route.request().postDataJSON();traffic.push(d);
+    if(d.operation==="recovery_preview")return route.fulfill({json:{ready:true,pending:2,primary:1,secondary:1,decision_digest:"a".repeat(64)}});
+    if(d.operation==="recovery_authorize")return route.fulfill({json:{receipt:"00000000-0000-0000-0000-000000000001",manifest:{until:"2026-12-26T14:00:00Z"}}});
+    if(d.operation==="recovery_check")return route.fulfill({json:{ready:true,pending:2,primary:1,secondary:1,visible:1,absent:1,decision_digest:"b".repeat(64)}});
+    if(d.operation==="recovery_send")return route.fulfill({json:{state:"sent",sent:2}});
+    throw Error("unexpected");
+  });
+  await page.goto('/vendor-cutover-recovery.html');
+  await expect(page.locator('#cutover-recovery')).toBeVisible();
+  expect(traffic).toHaveLength(0);
+  await expect(page.locator('#cutover-recovery-authorize')).toBeDisabled();
+  await page.locator('#cutover-recovery-preview').click();
+  await expect(page.locator('#cutover-recovery-status')).toContainText('Сообщения не отправлены');
+  await expect(page.locator('#cutover-recovery-authorize')).toBeDisabled();
+  await page.locator('#cutover-recovery-read-confirm').check();
+  await page.locator('#cutover-recovery-authorize').click();
+  await expect(page.locator('#cutover-recovery-status')).toContainText('Чтение разрешено');
+  await expect(page.locator('#cutover-recovery-send')).toBeDisabled();
+  await page.locator('#cutover-recovery-check').click();
+  await expect(page.locator('#cutover-recovery-status')).toContainText('Данные сверены, сообщений нет');
+  await expect(page.locator('#cutover-recovery-send')).toBeDisabled();
+  await page.locator('#cutover-recovery-send-confirm').check();
+  await page.locator('#cutover-recovery-send').click();
+  await expect(page.locator('#cutover-recovery-status')).toHaveText('Подтверждена отправка: 2.');
+  expect(traffic.map(x=>x.operation)).toEqual(["recovery_preview","recovery_authorize","recovery_check","recovery_send"]);
+  expect(traffic.at(-1)).toMatchObject({decision_digest:"b".repeat(64),confirm:true});
+});

@@ -226,3 +226,7 @@ Separate root-managed permission for authorized visible guest comment transfer, 
 ### Vendor: separate automatic order-observation alerts (OFF)
 
 Independent opt-in one-at-most-once notification attempt for an exact new order observation with verified per-order comment/absence and frozen territory. Durable proof digest/attempted claim, no raw DB guest text, no review ID/publication claim, no historic replay, no uncertain retry. Separate approved SQL and real source/Telegram validation required. [Runbook](docs/vendor-periodic-intake.md).
+
+### Vendor: one-time exact current #654 pending recovery (OFF)
+
+Private owner-approved manifest, exact current visible per-order proof, separate batch send approval and immutable attempted claims. Preserves prior sent/history, no blind retry or historical replay, no raw guest comment DB persistence. Separate SQL/transfer permission required; no new observation ingestion or ACK. [Runbook](docs/vendor-periodic-intake.md).

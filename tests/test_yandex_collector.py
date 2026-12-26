@@ -900,27 +900,79 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             cur.execute("SELECT count(*) FROM "+territorial.ROUTES)
                             assert cur.fetchone()[0]==4
                         with pytest.raises(v.Conflict):v.action(session,own,"territories",commit_op)
-                        response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
-                        got=[]
-                        for _ in range(2):
-                            point=response["candidate"]["restaurant_key"]
-                            target=(-1001234567890,8) if point=="point2" else (-1009876543210,9)
-                            assert (response["candidate_destination"]["chat_id"],response["candidate_destination"]["topic_id"])==target
-                            assert v.action(session,own,"dispatch",{"rollover_decision":response["decision_digest"],
-                                "confirm":"send_current_one_visible_comment","comment_proof":attestation(response)})=={"state":"sent"}
-                            got.append(point)
-                            response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
-                        assert set(got)=={"point1","point2"} and response["pending_total"]==0
-                        assert sender.call_count==before_calls+5
-                        assert slot.acknowledged()==prior_receipt
-                        assert v.action(session,own,"snapshot",{"rollover_decision":response["decision_digest"],"confirm":"transfer_silent_baseline"})=={"state":"baseline_acknowledged"}
-                        assert slot.acknowledged()==hashlib.sha256(cut_raw).hexdigest()
-                        # Separate order-observation sender: exact source proof,
-                        # one durable claim per order, current two-territory pins.
+                        # Explicit one-time recovery of #654 pending; no owner
+                        # self-attestation or manufactured #653 auto receipt.
                         from utils import vendor_order_alert_sender as alert_sender,vendor_order_alert_proof as alert_proof
+                        from utils import vendor_cutover_recovery as drain,vendor_cutover_recovery_wire as drain_wire
                         with conn,conn.cursor() as cur:
                             ddl=(ROOT/"docs/sql/wokker-vendor-order-alert-claims.sql").read_text()
                             cur.execute(ddl[ddl.index("CREATE TABLE wokker_vendor_reviews.order_observation_alert_claim"):ddl.index("ALTER TABLE wokker_vendor_reviews.order_observation_alert_claim")])
+                            ddl=(ROOT/"docs/sql/wokker-vendor-cutover-recovery.sql").read_text()
+                            cur.execute(ddl[ddl.index("CREATE TABLE wokker_vendor_reviews.order_observation_cutover_recovery"):ddl.index("ALTER TABLE wokker_vendor_reviews.order_observation_cutover_recovery")])
+                        epoch=str(uuid4());permit_end=cut_stamp+timedelta(hours=1)
+                        wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",permit_end,pins,b"test-drain")
+                        cut.setenv(alert_sender.PREFIX+"ORDER_SOURCE_OK","1")
+                        cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",epoch)
+                        cut.setenv(alert_sender.PREFIX+"ORDER_FROM",(cut_stamp-timedelta(seconds=30)).isoformat())
+                        cut.setenv(alert_sender.PREFIX+"ORDER_UNTIL",permit_end.isoformat())
+                        op={"operation":"recovery_preview"}
+                        with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                        cut.setenv(drain.READ,"1")
+                        with pytest.raises(PermissionError):v.action("other_session",own,"territories",op)
+                        reviewed=v.action(session,own,"territories",op)
+                        assert reviewed["pending"]==2 and reviewed["primary"]==reviewed["secondary"]==1
+                        read_op={"operation":"recovery_authorize","decision_digest":reviewed["decision_digest"],"confirm":True}
+                        with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(read_op,decision_digest="0"*64))
+                        authorized_read=v.action(session,own,"territories",read_op)
+                        manifest=authorized_read["manifest"];rec_id=authorized_read["receipt"]
+                        assert len(manifest["items"])==2 and hashlib.sha256(wire.encode(manifest)).hexdigest()==authorized_read["manifest_sha256"]
+                        assert sender.call_count==before_calls+3 and slot.acknowledged()==prior_receipt
+                        with pytest.raises(v.Conflict):v.action(session,own,"territories",read_op)
+                        # Authorized source fixture re-reads both exact current
+                        # rendered order cards on a fresh full snapshot.
+                        reread_stamp=cut_stamp+timedelta(seconds=10);clock_ref[0]=reread_stamp
+                        fresh_obs=pack_observation(VENDOR,cut_rows,len(cut_rows),reread_stamp,quiet_day-timedelta(days=1),quiet_day)
+                        reread_raw=wire.envelope(pins,fresh_obs)
+                        grant_proof=(epoch,cut_stamp-timedelta(seconds=30),permit_end,b"fixture-alert")
+                        manifest_config=drain_wire.manifest(wire.encode(manifest),(pins,),grant_proof,reread_stamp)
+                        reread=[]
+                        for card,revision in drain_wire.exact_rows(fresh_obs,manifest_config):
+                            item=alert_proof.evidence(card,"Гость: test@example.net" if card["rating"]==2 else None,reread_stamp)
+                            item["verified_at"]=item.pop("first_seen");item["binding_revision"]=revision;reread.append(item)
+                        recovery_raw=drain_wire.build(reread_raw,manifest_config,reread)
+                        periodic.stage.publish(source_fd,drain_wire.FILE,recovery_raw)
+                        periodic_publish(source_fd,pins,fresh_obs,reread_stamp)
+                        # A restarted proof listener has a new lease; durable old
+                        # ACK is untouched. Recovery never ACKs an un-ingested snapshot.
+                        slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
+                                lambda:clock_ref[0],lambda base,stamp:grant_proof,
+                                lambda base,grant,stamp:manifest_config,serve_alerts=False)
+                        server.slot=slot
+                        check={"operation":"recovery_check","receipt":rec_id}
+                        approved=v.action(session,own,"territories",check)
+                        assert approved["pending"]==2 and approved["visible"]==approved["absent"]==1
+                        send_op={"operation":"recovery_send","receipt":rec_id,"decision_digest":approved["decision_digest"],"confirm":True}
+                        with pytest.raises(v.Conflict):v.action(session,own,"territories",send_op)
+                        cut.setenv(drain.SEND,"1")
+                        with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(send_op,decision_digest="f"*64))
+                        with pytest.raises(PermissionError):v.action("other_session",own,"territories",send_op)
+                        assert state_counts()["pending"]==2 and sender.call_count==before_calls+3
+                        assert v.action(session,own,"territories",send_op)=={"state":"sent","sent":2}
+                        assert sender.call_count==before_calls+5 and state_counts().get("pending",0)==0
+                        assert {call.args[1:3] for call in sender.call_args_list[-2:]}=={(-1001234567890,8),(-1009876543210,9)}
+                        assert all("test@example.net" not in repr(call) for call in sender.call_args_list[-2:])
+                        with conn,conn.cursor() as cur:
+                            cur.execute("SELECT proof_state,receipt_id FROM "+drain.CLAIMS+" ORDER BY proof_state")
+                            assert [(x[0],str(x[1])) for x in cur.fetchall()]==[("absent",rec_id),("visible",rec_id)]
+                        assert slot.acknowledged()==prior_receipt
+                        with pytest.raises(v.Conflict):v.action(session,own,"territories",send_op)
+                        assert sender.call_count==before_calls+5
+                        cut.delenv(drain.READ);cut.delenv(drain.SEND)
+                        cut.delenv(alert_sender.PREFIX+"ORDER_SOURCE_OK")
+                        slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,lambda:clock_ref[0])
+                        server.slot=slot
+                        # Separate order-observation sender: exact source proof,
+                        # one durable claim per order, current two-territory pins.
                         alert_stamp=cut_stamp+timedelta(seconds=20);clock_ref[0]=alert_stamp
                         alert_rows=cut_rows+[cut_order(71,"point2",1),cut_order(72,"point1",4)]
                         alert_obs=pack_observation(VENDOR,alert_rows,len(alert_rows),alert_stamp,quiet_day-timedelta(days=1),quiet_day)

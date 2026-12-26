@@ -257,7 +257,8 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(self.page.evaluate("window.applyCalls"),1)
         self.assertEqual(result["visible_total"],4)
         self.assertEqual(len(result["rows"]),4)
-        self.assertEqual(requests.count(URL),1)\n        self.assertFalse(any(url!=URL and not url.endswith("/favicon.ico") for url in requests))
+        self.assertEqual(requests.count(URL),1)
+        self.assertFalse(any(url!=URL and not url.endswith("/favicon.ico") for url in requests))
 
     def test_passive_stability_does_not_defer_drop_or_provider_refusal(self):
         from utils import vendor_visible_robot as ui

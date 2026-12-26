@@ -31,6 +31,10 @@ def _recovery_enabled():
     return os.getenv(PREFIX+"RECOVERY_ALLOWED")=="1"
 
 
+def _disposition_enabled():
+    return os.getenv(PREFIX+"DISPOSITION_ALLOWED")=="1"
+
+
 def _now():
     return datetime.now(timezone.utc)
 
@@ -80,6 +84,14 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
     pending=[x for x in saved.values() if x["state"]=="pending"]
     if len(pending)!=counts.get("pending",0):raise obs.Reject
     uncertain=counts.get("attempted",0)+counts.get("unconfirmed",0)
+    # Independent age metric: the exclusive missing/changed categories do
+    # not establish freshness. Equality remains recoverable under the old
+    # guard; disposition cannot overlap with recovery.
+    expired=[x for x in pending if x["first_seen"]<now-timedelta(hours=24)]
+    disposable=[x for x in expired if x["first_seen"]<=feed["observed_at"]
+                and x["display_day"].isoformat()==old and x["receipt"] is None
+                and x["visible"] and x["restaurant_key"] in allowed
+                and obs.v.valid_order_number(x["order_number"])]
     # Classes are exclusive. No old pending order is inferred from dates,
     # counts or a changed rating; the saved order must exactly match UI proof.
     groups=dict(pending_recoverable=0,pending_missing=0,pending_changed=0,
@@ -111,7 +123,12 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
          "unseen_current_potentially_eligible":current_eligible,
          "new_silent_baseline":len(fresh) if rollover else 0,
          "new_to_send":0,"seen_total":sum(counts.values()),"sent_preserved":counts.get("sent",0),
-         "pending_total":len(pending),"uncertain":uncertain,"legacy_pending":legacy["pending"],
+         "pending_total":len(pending),"pending_age_expired":len(expired),
+         "disposition_count":len(disposable),
+         "disposition_ready":bool(rollover and cutover and _disposition_enabled()
+                                  and pending and len(disposable)==len(pending)
+                                  and not uncertain and legacy_clear),
+         "uncertain":uncertain,"legacy_pending":legacy["pending"],
          "legacy_uncertain":legacy["uncertain"],"send_off":send_off,
          "recover_ready":bool(selected and cutover and _recovery_enabled() and not uncertain and legacy_clear),
          "rollover_ready":bool(cutover and not pending and not uncertain and legacy_clear),
@@ -126,7 +143,8 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
               "allowed":sorted(allowed),"counts":counts,"legacy":dict(legacy),
               "saved":[dict(x,first_seen=x["first_seen"].isoformat(),display_day=x["display_day"].isoformat()) for x in saved.values()],
               "selected":selected["observation_hash"] if selected else None,
-              "aggregate":out,"recovery_allowed":_recovery_enabled()}
+              "aggregate":out,"recovery_allowed":_recovery_enabled(),
+              "disposition_allowed":_disposition_enabled()}
     raw=json.dumps(evidence,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
     out["decision_digest"]=hmac.new(cfg[4],b"vendor-rollover-v1\x00"+raw,hashlib.sha256).hexdigest()
     # Only the current owner, after live scope/identity checks, sees a single
@@ -235,6 +253,33 @@ def recover_one(header,key,uid,snapshot,expected,authorize,now=None,comment_proo
         return obs.deliver_claimed(cur,b,names,row,comment)
 
 
+def dispose_expired(header,key,uid,snapshot,expected,authorize,now=None):
+    """Owner-confirmed terminal suppression of the exact expired batch.
+
+    Existing hash/restaurant/rating/day/first_seen and absent receipt remain
+    intact. Raw order numbers are pending-only and are erased on transition.
+    No delivery, feed update, ACK, new claim, reset or deletion.
+    """
+    now=now or _now()
+    with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        cfg,b,mapping,names,allowed,proof,feed=_context(cur,header,key,uid,snapshot,now,authorize)
+        result,_=plan_locked(cur,cfg,uid,b,mapping,allowed,proof,feed,snapshot.observation,now)
+        _digest(expected,result["decision_digest"])
+        obs.v.actor(cur,key,uid)
+        if (not result["disposition_ready"] or not authorize() or obs.config()!=cfg
+            or not obs._review_cutover() or not _disposition_enabled()):raise obs.Reject
+        # The digest binds the complete current pending set under shared
+        # locks; count/conditions checked again in the mutation itself.
+        cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen
+                       SET state='suppressed',order_number=NULL
+                       WHERE state='pending' AND receipt IS NULL AND visible
+                         AND display_day=%s AND first_seen<%s AND first_seen<=%s""",
+                    (feed["display_day"],now-timedelta(hours=24),feed["observed_at"]))
+        if (cur.rowcount!=result["disposition_count"] or not authorize() or obs.config()!=cfg
+            or not obs._review_cutover() or not _disposition_enabled()):raise obs.Reject
+        return {"state":"expired_closed_without_send","closed":result["disposition_count"]}
+
+
 async def _remote(key,uid,operation,digest=None,comment_proof=None):
     initial=worker.config(review=True)
     if initial is None:raise obs.Reject
@@ -254,6 +299,8 @@ async def _remote(key,uid,operation,digest=None,comment_proof=None):
         return await asyncio.to_thread(preview,header,key,uid,snapshot,authorized)
     if operation=="recover":
         return await asyncio.to_thread(recover_one,header,key,uid,snapshot,digest,authorized,comment_proof=comment_proof)
+    if operation=="dispose":
+        return await asyncio.to_thread(dispose_expired,header,key,uid,snapshot,digest,authorized)
     result=await asyncio.to_thread(commit,header,key,uid,snapshot,digest,authorized)
     if result!={"state":"accepted"} or not authorized():raise obs.Reject
     # ACK only committed rollover or an explicitly confirmed exact replay.
@@ -267,7 +314,7 @@ def action(key,uid,operation,digest=None,comment_proof=None):
     # Authenticate before allocating a network connection; re-attest after
     # locking for preview, claim and commit.
     obs.v.verify_identity(key,uid)
-    if operation not in ("preview","recover","commit"):raise ValueError
+    if operation not in ("preview","recover","commit","dispose"):raise ValueError
     if operation!="preview" and (type(digest) is not str or not wire.HASH.fullmatch(digest)):raise ValueError
     try:
         return asyncio.run(_remote(key,uid,operation,digest,comment_proof))

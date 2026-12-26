@@ -428,6 +428,12 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 cut.setenv("WOKKER_VENDOR_OBSERVATION_SEND","0")
                 decision=before()
                 assert decision["recover_ready"] and decision["pending_recoverable"]==2 and not decision["rollover_ready"]
+                assert decision["pending_age_expired"]==0 and not decision["disposition_ready"]
+                cut.setenv(worker.PREFIX+"DISPOSITION_ALLOWED","1")
+                too_young=before()
+                assert not too_young["disposition_ready"]
+                with pytest.raises(obs.Reject):review.dispose_expired(header,session,own,batch,too_young["decision_digest"],authorize,roll_at)
+                cut.delenv(worker.PREFIX+"DISPOSITION_ALLOWED")
                 assert set(decision["candidate"])=={"restaurant_key","order_number","rating","display_day"}
                 for invalid in (None,attestation(decision,"unknown"),attestation(decision,"visible",""),attestation(decision,"absent","unexpected"),dict(attestation(decision),candidate=dict(decision["candidate"],rating=1)),dict(attestation(decision),decision_digest="0"*64)):
                     with pytest.raises(obs.Reject):review.recover_one(header,session,own,batch,decision["decision_digest"],authorize,roll_at,comment_proof=invalid)
@@ -486,6 +492,68 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
             # No additional sender call after cutover, old feed identity is
             # preserved and old snapshot remains stale.
             with pytest.raises(obs.Reject):obs.ingest(header,*full(fifth,120))
+            # Explicit owner disposition uses a genuinely newer rolling window.
+            # Two expired, no longer visible orders are NOT recovered or sent.
+            stamp=roll_at+timedelta(seconds=30)
+            late=rolled+[
+                {"order":f"Заказ № {new_day.strftime('%y%m%d')}-0000020","address":VENDOR["point2"],"day":"Сегодня","rating":5},
+                {"order":f"Заказ № {new_day.strftime('%y%m%d')}-0000021","address":VENDOR["point2"],"day":"Сегодня","rating":2}]
+            assert obs.ingest(header,pack_observation(VENDOR,late,len(late),stamp,d,new_day),stamp)["queued"]==2
+            def history():
+                with pool() as db,db.cursor() as cur:
+                    cur.execute("""SELECT observation_hash,restaurant_key,display_day,rating,first_seen,state,receipt,order_number
+                        FROM wokker_vendor_reviews.order_observation_seen ORDER BY observation_hash""")
+                    return {x[0]:x[1:] for x in cur.fetchall()}
+            history_before=history()
+            roll_at=roll_at+timedelta(days=2)
+            new_day=roll_at.astimezone(v.MOSCOW).date()
+            rolled=[{"order":f"Заказ № {new_day.strftime('%y%m%d')}-0000008",
+                     "address":VENDOR["point2"],"day":"Сегодня","rating":5}]
+            after_gap=pack_observation(VENDOR,rolled,len(rolled),roll_at,new_day-timedelta(days=1),new_day)
+            expired_batch=wire.parse(wire.envelope(pins,after_gap),pins)
+            with m.context() as cut:
+                cut.setenv(worker.PREFIX+"REVIEW_ENABLED","1")
+                cut.setenv("WOKKER_VENDOR_OBSERVATION_SEND","0")
+                cut.delenv(worker.PREFIX+"DISPOSITION_ALLOWED",raising=False)
+                authorize=lambda:True
+                off=review.preview(header,session,own,expired_batch,authorize,roll_at)
+                assert off["pending_age_expired"]==2 and off["pending_missing"]==2
+                assert not off["disposition_ready"] and not off["rollover_ready"]
+                with pytest.raises(obs.Reject):review.dispose_expired(header,session,own,expired_batch,off["decision_digest"],authorize,roll_at)
+                cut.setenv(worker.PREFIX+"DISPOSITION_ALLOWED","1")
+                source=Source(tmp_path/"disposition.sqlite",wire.envelope(pins,after_gap))
+                for name,file in {"SERVER_CA_PEM":"server-ca.crt","CLIENT_CERT_PEM":"client.crt","CLIENT_KEY_PEM":"client.key"}.items():
+                    cut.setenv(worker.PREFIX+name,(pki/file).read_text())
+                cut.setenv(worker.PREFIX+"TOKEN",token)
+                cut.setattr(review,"_now",lambda:roll_at)
+                wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",roll_at+timedelta(minutes=5),pins,b"test")
+                cut.setattr(worker,"config",lambda *a,**kw:wire_cfg)
+                with serve(pki,source) as server:
+                    cut.setattr(worker,"PORT",server.server_port)
+                    response=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
+                    assert response["disposition_ready"] and response["disposition_count"]==2
+                    assert not response["recover_ready"] and not response["rollover_ready"]
+                    body={"rollover_decision":response["decision_digest"],"confirm":"close_expired_without_send"}
+                    with pytest.raises(PermissionError):v.action("other_session",own,"snapshot",body)
+                    with pytest.raises(v.Conflict):v.action(session,own,"snapshot",dict(body,rollover_decision=off["decision_digest"]))
+                    cut.setenv("WOKKER_VENDOR_OBSERVATION_SEND","1")
+                    with pytest.raises(v.Conflict):v.action(session,own,"snapshot",body)
+                    cut.setenv("WOKKER_VENDOR_OBSERVATION_SEND","0")
+                    assert history()==history_before
+                    assert v.action(session,own,"snapshot",body)=={"state":"expired_closed_without_send","closed":2}
+                    after=history()
+                    assert after.keys()==history_before.keys()
+                    for ident,record in history_before.items():
+                        assert after[ident]==(record[:4]+("suppressed",None,None) if record[4]=="pending" else record)
+                    assert sender.call_count==4 and not source.acknowledged() and server.acks==0
+                    with pytest.raises(v.Conflict):v.action(session,own,"snapshot",body)
+                    refreshed=v.action(session,own,"read",{"rollover_preview":True})["rollover_preview"]
+                    assert refreshed["rollover_ready"] and not refreshed["disposition_ready"] and refreshed["pending_total"]==0
+                    assert v.action(session,own,"snapshot",{"rollover_decision":refreshed["decision_digest"],"confirm":"transfer_silent_baseline"})=={"state":"baseline_acknowledged"}
+                    assert sender.call_count==4 and source.acknowledged()
+                    finalized=history()
+                    assert all(finalized[ident]==record for ident,record in after.items())
+            d=new_day-timedelta(days=1)
             # A second disposable calendar boundary proves an unconfirmed
             # provider attempt remains terminal; no old/new digest can retry it.
             stamp=roll_at+timedelta(seconds=30)
@@ -513,7 +581,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                 cut.setattr(sender,"return_value",None)
                 assert review.recover_one(header,session,own,next_batch,permitted["decision_digest"],lambda:True,tomorrow,comment_proof=attestation(permitted))=={"state":"unconfirmed"}
                 uncertain=review.preview(header,session,own,next_batch,lambda:True,tomorrow)
-                assert uncertain["uncertain"]==1 and uncertain["pending_total"]==0 and not uncertain["recover_ready"] and not uncertain["rollover_ready"]
+                assert uncertain["uncertain"]==1 and uncertain["pending_total"]==0 and not uncertain["recover_ready"] and not uncertain["rollover_ready"] and not uncertain["disposition_ready"]
                 for digest in (permitted["decision_digest"],uncertain["decision_digest"]):
                     with pytest.raises(obs.Reject):review.recover_one(header,session,own,next_batch,digest,lambda:True,tomorrow)
                     with pytest.raises(obs.Reject):review.commit(header,session,own,next_batch,digest,lambda:True,tomorrow)

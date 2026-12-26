@@ -111,7 +111,7 @@ feedback ID; «Сегодня/Вчера» — группа экрана, не �
    separate approval, backup/rehearsal). Two additive tables, no review
    queue change; aggregate status persistence retains last verified even
    if VPS network disappears, and one open incident with immutable
-   primary binding/current recipient. Enable separately
+   primary binding/current recipient (runtime UPDATE permitted only for state, receipt, closed_at). Enable separately
    `WOKKER_VENDOR_PERIODIC_HEALTH_MONITOR=1` for actual 300s WOKKER
    health polling; it never sends review messages. After separately
    approved verified primary Telegram destination, set

@@ -53,7 +53,9 @@ ALTER TABLE wokker_vendor_reviews.order_observation_health_incident FORCE ROW LE
 REVOKE ALL ON TABLE wokker_vendor_reviews.order_observation_health_status,wokker_vendor_reviews.order_observation_health_incident FROM PUBLIC;
 CREATE POLICY scoped_runtime ON wokker_vendor_reviews.order_observation_health_status TO wokker_yandex_runtime USING(true) WITH CHECK(true);
 CREATE POLICY scoped_runtime ON wokker_vendor_reviews.order_observation_health_incident TO wokker_yandex_runtime USING(true) WITH CHECK(true);
-GRANT SELECT,INSERT,UPDATE ON TABLE wokker_vendor_reviews.order_observation_health_status,wokker_vendor_reviews.order_observation_health_incident TO wokker_yandex_runtime;
+GRANT SELECT,INSERT,UPDATE ON TABLE wokker_vendor_reviews.order_observation_health_status TO wokker_yandex_runtime;
+GRANT SELECT,INSERT ON TABLE wokker_vendor_reviews.order_observation_health_incident TO wokker_yandex_runtime;
+GRANT UPDATE(state,receipt,closed_at) ON TABLE wokker_vendor_reviews.order_observation_health_incident TO wokker_yandex_runtime;
 RESET ROLE;
 REVOKE wokker_yandex_storage FROM postgres GRANTED BY postgres;
 COMMIT;

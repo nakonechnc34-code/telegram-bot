@@ -183,6 +183,9 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
         with operator.cursor() as cur:
             cur.execute(health_migration)
         attest()
+        with admin.cursor() as cur:
+            cur.execute("SELECT has_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_health_incident','chat_id','UPDATE'),has_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_health_incident','state','UPDATE'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_health_incident','DELETE')")
+            assert cur.fetchone()==(False,True,False)
         correction_migration=(ROOT/"docs/sql/wokker-yandex-rating-corrections.sql").read_text()
         with admin.cursor() as cur:
             with pytest.raises(psycopg2.Error,match="wrong operator"):

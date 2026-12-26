@@ -59,7 +59,8 @@ def client_context(prefix):
 
 async def health():
     stamp=stage.now()
-    if os.getenv(PREFIX+"TRANSPORT_ALLOWED")!="1":return {"available":False}
+    if os.getenv(PREFIX+"TRANSPORT_ALLOWED")!="1":
+        return stage.health("stopped","permission_required",stamp) if os.getenv(PREFIX+"HEALTH_MONITOR")=="1" else {"available":False}
     initial=config()
     if initial is None:return stage.health("stopped","permission_required",stamp)
     try:
@@ -170,9 +171,9 @@ def alert(status,checked_at,stamp=None):
                    VALUES(%s,%s,%s,%s,%s,%s,%s,'attempted')""",(ident,uid,rev,b["chat_id"],b["topic_id"],status["reason"],stamp))
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         uid,b,rev=_monitor_context(cur,True)
-        cur.execute("SELECT state FROM "+STATUS+" WHERE singleton AND owner_id=%s AND binding_revision=%s FOR UPDATE",(uid,rev))
+        cur.execute("SELECT checked_at,state,reason FROM "+STATUS+" WHERE singleton AND owner_id=%s AND binding_revision=%s FOR UPDATE",(uid,rev))
         live=cur.fetchone()
-        if not live or live["state"]!="stopped":raise v.Conflict
+        if not live or live["state"]!="stopped" or live["checked_at"]!=checked_at or live["reason"]!=status["reason"]:raise v.Conflict
         cur.execute("SELECT * FROM "+INCIDENT+" WHERE incident_id=%s FOR UPDATE",(ident,))
         saved=cur.fetchone()
         if (not saved or saved["state"]!="attempted" or saved["closed_at"] is not None

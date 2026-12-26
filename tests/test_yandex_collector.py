@@ -902,13 +902,13 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         stage_health.publish(source_fd,alert_proof.FILE,proof_raw)
                         periodic_publish(source_fd,pins,alert_obs,alert_stamp)
                         cut.setenv(auto.PREFIX+"AUTO_PREPARE","1")
-                        cut.setenv(alert_sender.PREFIX+"AUTO_ORDER_ALERTS","1")
+                        cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","1")
                         with pytest.raises(auto.Blocked,match="order_alert_permission_required"):
                             asyncio.run(auto.cycle(lambda:clock_ref[0]))
-                        cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS_SOURCE_ALLOWED","1")
-                        cut.setenv(alert_sender.PREFIX+"ORDER_ALERT_EPOCH",epoch)
-                        cut.setenv(alert_sender.PREFIX+"ORDER_ALERT_NOT_BEFORE",cut_stamp.isoformat())
-                        cut.setenv(alert_sender.PREFIX+"ORDER_ALERT_UNTIL",permit_end.isoformat())
+                        cut.setenv(alert_sender.PREFIX+"ORDER_SOURCE_OK","1")
+                        cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",epoch)
+                        cut.setenv(alert_sender.PREFIX+"ORDER_FROM",cut_stamp.isoformat())
+                        cut.setenv(alert_sender.PREFIX+"ORDER_UNTIL",permit_end.isoformat())
                         # Actual peer returns exact proof; inject a missing proof
                         # at receiver to show the entire pending set blocks before
                         # any attempted claim or provider call.
@@ -942,7 +942,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
                         assert sender.call_count==before_calls+7
                         rollover_rows=alert_rows;quiet_stamp=alert_stamp
-                        cut.delenv(alert_sender.PREFIX+"AUTO_ORDER_ALERTS")
+                        cut.delenv(alert_sender.PREFIX+"ORDER_ALERTS")
                         cut.delenv(auto.PREFIX+"AUTO_PREPARE")
                 assert all(history()[i]==old for i,old in prior.items())
                 with conn,conn.cursor() as cur:
@@ -1357,3 +1357,41 @@ def test_observation_preflight_receiver_ready_only_no_send_or_queue(monkeypatch)
             fake.assert_called_once_with(header)
             denied.assert_not_called()
     asyncio.run(scenario())
+
+def test_order_sender_uncertain_or_lost_proof_never_calls_twice(monkeypatch):
+    from unittest.mock import Mock,AsyncMock
+    from types import SimpleNamespace
+    from utils import vendor_order_alert_sender as sender,vendor_periodic_intake as auto,vendor_reverse_snapshot as wire
+    initial=(SimpleNamespace(address="127.0.0.1"),1)
+    monkeypatch.setattr(sender,"authorized",lambda *a:True)
+    monkeypatch.setattr(sender,"validate_proofs",lambda *a:{})
+    claim=Mock(return_value=("fixture-committed-attempt",))
+    deliver=Mock(return_value="unconfirmed")
+    monkeypatch.setattr(sender,"claim_one",claim)
+    monkeypatch.setattr(sender,"deliver",deliver)
+    exchange=AsyncMock(side_effect=[b"proof",b"proof"])
+    monkeypatch.setattr(sender.peer,"_exchange",exchange)
+    with pytest.raises(auto.Blocked,match="delivery_uncertain"):
+        asyncio.run(sender.drain(initial,None,None,b"",None,lambda:NOW))
+    claim.assert_called_once();deliver.assert_called_once()
+    claim.reset_mock();deliver.reset_mock()
+    exchange.side_effect=[b"proof",wire.PullError("fixture_revocation_after_claim")]
+    with pytest.raises(wire.PullError,match="fixture_revocation"):
+        asyncio.run(sender.drain(initial,None,None,b"",None,lambda:NOW))
+    claim.assert_called_once();deliver.assert_not_called()
+
+
+def test_short_prepare_alias_conflict(monkeypatch):
+    from utils import vendor_periodic_intake as auto
+    for old,new in auto._SHORT.items():
+        old=auto.PREFIX+old;new=auto.PREFIX+new
+        monkeypatch.delenv(old,raising=False);monkeypatch.delenv(new,raising=False)
+    for old,new in auto._SHORT.items():
+        oldname=auto.PREFIX+old;newname=auto.PREFIX+new
+        assert len(newname)<=39 and auto.setting(old) is None
+        monkeypatch.setenv(oldname,"x");assert auto.setting(old)=="x"
+        monkeypatch.setenv(newname,"x");assert auto.setting(old)=="x"
+        monkeypatch.setenv(newname,"")
+        with pytest.raises(auto.Blocked,match="configuration_changed"):auto.setting(old)
+        monkeypatch.delenv(oldname);monkeypatch.setenv(newname,"y");assert auto.setting(old)=="y"
+        monkeypatch.delenv(newname)

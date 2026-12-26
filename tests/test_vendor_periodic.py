@@ -209,26 +209,3 @@ def test_order_proof_reader_and_actual_mtls_lease_no_raw_contacts(tmp_path):
         with pytest.raises(stage.Stop):proof.parse(wire.encode(bad),obs,snap,epoch,c.now(),T)
         proof.discard(source)
         with pytest.raises(FileNotFoundError):stage.read_file(source,proof.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
-
-
-def test_order_sender_uncertain_or_lost_proof_never_calls_twice(monkeypatch):
-    from unittest.mock import Mock,AsyncMock
-    from types import SimpleNamespace
-    from utils import vendor_order_alert_sender as sender,vendor_periodic_intake as auto
-    initial=(SimpleNamespace(address="127.0.0.1"),1)
-    monkeypatch.setattr(sender,"authorized",lambda *a:True)
-    monkeypatch.setattr(sender,"validate_proofs",lambda *a:{})
-    claim=Mock(return_value=("fixture-committed-attempt",))
-    deliver=Mock(return_value="unconfirmed")
-    monkeypatch.setattr(sender,"claim_one",claim)
-    monkeypatch.setattr(sender,"deliver",deliver)
-    exchange=AsyncMock(side_effect=[b"proof",b"proof"])
-    monkeypatch.setattr(sender.peer,"_exchange",exchange)
-    with pytest.raises(auto.Blocked,match="delivery_uncertain"):
-        asyncio.run(sender.drain(initial,None,None,b"",None,lambda:T))
-    claim.assert_called_once();deliver.assert_called_once()
-    claim.reset_mock();deliver.reset_mock()
-    exchange.side_effect=[b"proof",wire.PullError("fixture_revocation_after_claim")]
-    with pytest.raises(wire.PullError,match="fixture_revocation"):
-        asyncio.run(sender.drain(initial,None,None,b"",None,lambda:T))
-    claim.assert_called_once();deliver.assert_not_called()

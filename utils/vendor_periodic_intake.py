@@ -31,14 +31,33 @@ LAST_RUN=None
 class Blocked(RuntimeError):pass
 
 
+
+# Amvera rejected a long setting name; accept short canonical names while
+# preserving old deployments. Explicit disagreement (including empty) denies.
+_SHORT={"AUTO_PREPARE_SOURCE_ALLOWED":"PREP_SOURCE_OK",
+        "AUTO_PREPARE_OWNER_ID":"PREP_OWNER_ID",
+        "AUTO_PREPARE_BINDING":"PREP_BINDING"}
+
+
+def setting(name):
+    old=PREFIX+name;new=PREFIX+_SHORT[name]
+    if old in os.environ and new in os.environ and os.environ[old]!=os.environ[new]:
+        raise Blocked("configuration_changed")
+    return os.environ.get(new,os.environ.get(old))
+
+
+def status_pins():
+    try:return setting("AUTO_PREPARE_OWNER_ID"),setting("AUTO_PREPARE_BINDING")
+    except Blocked:return None,None
+
 def config():
     if os.getenv(PREFIX+"AUTO_PREPARE")!="1":return None
     if os.getenv(PREFIX+"AUTO_DISPATCH")=="1":raise Blocked("review_identity_and_comment_contract_unverified")
-    if os.getenv(PREFIX+"AUTO_PREPARE_SOURCE_ALLOWED")!="1":raise Blocked("source_permission_required")
+    if setting("AUTO_PREPARE_SOURCE_ALLOWED")!="1":raise Blocked("source_permission_required")
     initial,prefix=periodic.review_context()
     if initial is None or prefix!=PREFIX:raise Blocked("periodic_transport_not_ready")
-    if (os.getenv(PREFIX+"AUTO_PREPARE_BINDING")!=initial.pins[1]
-            or not obs.v.owner() or os.getenv(PREFIX+"AUTO_PREPARE_OWNER_ID")!=str(obs.v.owner())):
+    if (setting("AUTO_PREPARE_BINDING")!=initial.pins[1]
+            or not obs.v.owner() or setting("AUTO_PREPARE_OWNER_ID")!=str(obs.v.owner())):
         raise Blocked("owner_binding_not_ready")
     if not obs._review_cutover() or not review._current_enabled():
         raise Blocked("review_mode_not_ready")
@@ -283,7 +302,7 @@ async def run():
             result=str(exc);LOG.warning("Vendor automatic intake: %s",result)
         except Exception:
             result="unavailable_or_unconfirmed";LOG.warning("Vendor automatic intake: %s",result)
-        LAST_RUN=(os.getenv(PREFIX+"AUTO_PREPARE_OWNER_ID"),os.getenv(PREFIX+"AUTO_PREPARE_BINDING"),health.now(),result)
+        LAST_RUN=(*status_pins(),health.now(),result)
         await asyncio.sleep(max(1,(30 if result=="source_checking" else health.INTERVAL)-(asyncio.get_running_loop().time()-started)))
 
 
@@ -296,7 +315,7 @@ def owner_status(key,uid):
                 "pending":None,"uncertain":None,"last_prepared":None,"last_acknowledged":None,"last_attempt":None,"last_result":None,"state":"off"}
         if not result["enabled"]:return result
         loop=LAST_RUN
-        if loop and loop[0]==str(uid) and loop[1]==os.getenv(PREFIX+"AUTO_PREPARE_BINDING"):
+        if loop and loop[0]==str(uid) and loop[1]==status_pins()[1]:
             result["last_attempt"]=loop[2].isoformat()
             result["last_result"]=loop[3] if health.now()-loop[2]<=health.MAX_AGE else "worker_status_stale"
         try:initial=config()

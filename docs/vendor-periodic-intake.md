@@ -29,9 +29,9 @@ feedback ID; «Сегодня/Вчера» не доказательство м�
    fallback. Existing role permissions remain unchanged.
 3. Explicit opt-in on WOKKER (only after separate authorization):
    `WOKKER_VENDOR_PERIODIC_AUTO_PREPARE=1`,
-   `WOKKER_VENDOR_PERIODIC_AUTO_PREPARE_SOURCE_ALLOWED=1`,
-   `WOKKER_VENDOR_PERIODIC_AUTO_PREPARE_OWNER_ID=<exact configured owner>`,
-   `WOKKER_VENDOR_PERIODIC_AUTO_PREPARE_BINDING=<exact primary revision>`.
+   `WOKKER_VENDOR_PERIODIC_PREP_SOURCE_OK=1`,
+   `WOKKER_VENDOR_PERIODIC_PREP_OWNER_ID=<exact configured owner>`,
+   `WOKKER_VENDOR_PERIODIC_PREP_BINDING=<exact primary revision>`.
    Existing `WOKKER_VENDOR_PERIODIC_TRANSPORT_ALLOWED=1`, periodic PKI,
    token/source permission and #649 REVIEW_ENABLED/CURRENT_ALLOWED remain
    required; previous one-shot transport/probe disabled,
@@ -113,11 +113,11 @@ no API access, no delete/update.
 Keep `WOKKER_VENDOR_PERIODIC_AUTO_DISPATCH=0` and stable review proof flags OFF.
 Existing auto intake gates and routes remain. After previous pending/uncertain
 were resolved or explicitly closed under reviewed workflow, set
-`WOKKER_VENDOR_PERIODIC_AUTO_ORDER_ALERTS=1`,
-`WOKKER_VENDOR_PERIODIC_ORDER_ALERTS_SOURCE_ALLOWED=1`,
-`WOKKER_VENDOR_PERIODIC_ORDER_ALERT_EPOCH=<root proof grant UUID>`,
-`WOKKER_VENDOR_PERIODIC_ORDER_ALERT_NOT_BEFORE=<same grant start>`,
-`WOKKER_VENDOR_PERIODIC_ORDER_ALERT_UNTIL=<same or shorter expiry, <=24h and
+`WOKKER_VENDOR_PERIODIC_ORDER_ALERTS=1`,
+`WOKKER_VENDOR_PERIODIC_ORDER_SOURCE_OK=1`,
+`WOKKER_VENDOR_PERIODIC_ORDER_EPOCH=<root proof grant UUID>`,
+`WOKKER_VENDOR_PERIODIC_ORDER_FROM=<same grant start>`,
+`WOKKER_VENDOR_PERIODIC_ORDER_UNTIL=<same or shorter expiry, <=24h and
 within validated transport window>`. Separately authorize actual sending, not
 just reading/queue/transport. No use of legacy SEND=1. Restart only after
 approval and inspect exact owner status. If the source stops, loses auth, proof
@@ -138,3 +138,5 @@ notification; no text in database, logs, receipts, or status. Health alert
 remains independent opt-in. Actual production provider/Telegram validation is
 not established by the synthetic tests. Stop the new flags and source proof
 grant on permission expiry/revocation; retain immutable claim/history.
+
+Legacy AUTO_PREPARE_SOURCE_ALLOWED/AUTO_PREPARE_OWNER_ID/AUTO_PREPARE_BINDING remain accepted only when the equivalent short PREP_* setting is absent or exactly equal. Explicit disagreement (including an empty value) blocks intake and order alerts.

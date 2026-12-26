@@ -24,19 +24,19 @@ TABLE="wokker_vendor_reviews.order_observation_alert_claim"
 
 
 def enabled():
-    return os.getenv(PREFIX+"AUTO_ORDER_ALERTS")=="1"
+    return os.getenv(PREFIX+"ORDER_ALERTS")=="1"
 
 
 def config(stamp):
     from utils import vendor_periodic_intake as auto
     try:
-        if (not enabled() or os.getenv(PREFIX+"ORDER_ALERTS_SOURCE_ALLOWED")!="1"
+        if (not enabled() or os.getenv(PREFIX+"ORDER_SOURCE_OK")!="1"
                 or os.getenv(PREFIX+"AUTO_DISPATCH")=="1"):
             raise ValueError
-        epoch=os.environ[PREFIX+"ORDER_ALERT_EPOCH"]
+        epoch=os.environ[PREFIX+"ORDER_EPOCH"]
         if str(UUID(epoch))!=epoch:raise ValueError
-        start=health.timestamp(os.environ[PREFIX+"ORDER_ALERT_NOT_BEFORE"])
-        end=health.timestamp(os.environ[PREFIX+"ORDER_ALERT_UNTIL"])
+        start=health.timestamp(os.environ[PREFIX+"ORDER_FROM"])
+        end=health.timestamp(os.environ[PREFIX+"ORDER_UNTIL"])
         if not start<=stamp<end or end-start>timedelta(days=1):raise ValueError
         return epoch,start,end
     except Exception:raise auto.Blocked("order_alert_permission_required") from None

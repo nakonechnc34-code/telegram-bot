@@ -100,3 +100,35 @@ test('missed reports show the prior planned day without initiating a replay',asy
   await expect(page.locator('#schedules p').filter({hasText:'Жалобы и пятёрки'})).not.toContainText('пропущен');
   expect(writes).toEqual([]);
 });
+
+
+test('only selected Vendor schedule omits Maps and keeps Monday three-day period',async({page})=>{
+  const writes=[];
+  const base={revision:"00000000-0000-4000-8000-000000000002",daily_time:"15:30",weekdays:[0,2,4],
+    overview_periods:{"0":[3,1],"2":[2,1],"4":[2,1]},include_overview:true,test_state:"sent",enabled:true,
+    scope_count:6,mapping_ready:true,last_dispatch:{ratings:{date:"2026-12-25",state:"sent"},overview:null}};
+  const state={mapping_revision:"synthetic",mapping:{a:{vendor:"Адрес А",maps:"123"}},
+    schedules:[{...base,schedule_id:"00000000-0000-4000-8000-000000000001",territory_id:"21",include_maps:false,topic_link:"https://t.me/c/1234567890/8/100"},
+      {...base,schedule_id:"00000000-0000-4000-8000-000000000003",territory_id:"22",include_maps:true,topic_link:"https://t.me/c/1234567890/9/100"}],
+    territories:[{id:"21",name:"Территория А"},{id:"22",name:"Территория Б"}],points:[{key:"a",name:"Альфа"}],
+    sources:{vendor:null,maps:null},preview:"Нет данных",test_available:false,scheduler_enabled:true,overview_available:true,correction_available:true};
+  await page.route('**/api/admin/yandex-ratings/**',route=>{
+    const op=new URL(route.request().url()).pathname.split('/').pop();
+    if(op==='read')return route.fulfill({json:state});
+    writes.push(op);return route.fulfill({status:403,json:{error:"not_allowed"}});
+  });
+  await page.goto('/admin-yandex-ratings.html');
+  await expect(page.locator('#schedules')).toContainText('Рейтинги: только Яндекс Еда');
+  await page.locator('#schedules .schedule').nth(0).getByRole('button',{name:'Настроить'}).click();
+  await expect(page.locator('#rating-source-help')).toContainText('Карты выключены для этого расписания');
+  await expect(page.locator('#territory')).toBeDisabled();
+  await expect(page.locator('#time')).toHaveValue('15:30');
+  await expect(page.locator('#periods .point-fields').nth(0).locator('input').nth(0)).toHaveValue('3');
+  await expect(page.locator('#periods .point-fields').nth(0).locator('input').nth(1)).toHaveValue('1');
+  await expect(page.locator('#correction-panel')).toBeHidden();
+  await page.locator('#schedules .schedule').nth(1).getByRole('button',{name:'Настроить'}).click();
+  await expect(page.locator('#rating-source-help')).toContainText('Яндекс.Карты');
+  await expect(page.locator('#territory')).toBeEnabled();
+  await expect(page.locator('#correction-panel')).toBeVisible();
+  expect(writes).toEqual([]);
+});

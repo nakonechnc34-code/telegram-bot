@@ -167,9 +167,10 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
         monkeypatch.setattr(r,"send",test_sender)
         monkeypatch.setattr(r,"send_photo",photo_sender)
         seen_cards=[]
-        def checked_card(at,rows):
-            seen_cards.append([p["name"] for p in rows])
-            return g.card(at,rows)
+        card_sources=[]
+        def checked_card(at,rows,**kwargs):
+            seen_cards.append([p["name"] for p in rows]);card_sources.append((kwargs.get("include_maps",True),all("maps" not in p for p in rows)))
+            return g.card(at,rows,**kwargs)
         monkeypatch.setattr(r,"card",checked_card)
         overview_calls=[]
         actual_overview=r.overview_payload
@@ -223,6 +224,17 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
         data=snapshot("vendor")
         assert act("snapshot",{"mapping_revision":mapping_rev,"snapshot":data})["sources"]["vendor"]["fresh"]
         with pytest.raises(r.Conflict):act("snapshot",{"mapping_revision":mapping_rev,"snapshot":data})
+        # Same existing schedule, no schema mutation or Maps snapshot required.
+        with monkeypatch.context() as mp:
+            mp.setenv(r.VENDOR_ONLY_SCHEDULE_ID,first["schedule_id"])
+            current=act("read",{})
+            assert select(current,8)["include_maps"] is False and select(current,9)["include_maps"] is True
+            assert act("preview",{"schedule_id":first["schedule_id"],"kind":"ratings"}).startswith(b"\x89PNG")
+            assert card_sources[-1]==(False,True) and seen_cards[-1]==["Альфа"]
+            assert act("preview",{"schedule_id":second["schedule_id"],"kind":"ratings"}).startswith(b"\x89PNG")
+            assert card_sources[-1]==(True,False) and seen_cards[-1]==["Бета"]
+            with pytest.raises(r.Conflict):save(territory="22",ref=ref(first))
+            assert photo_sender.call_count==0
         other=snapshot("maps")
         other["rows"][1]["rating"]="4,8"
         assert act("snapshot",{"mapping_revision":mapping_rev,"snapshot":other})["sources"]["maps"]["fresh"]
@@ -465,3 +477,47 @@ def test_prior_correction_card_labels_current_date_and_original_report(monkeypat
     rows=[{"name":"Альфа","vendor":47,"maps":48,"number_of_five_star_reviews":3,"next_user_rating":48}]
     assert g.card(now-timedelta(days=1),rows,correction=True,observed_day=now.date()).startswith(b"\x89PNG")
     assert "На 26 декабря 2026 · к отчёту 25 декабря 2026" in labels
+
+
+def test_vendor_only_monday_six_points_requires_no_maps_and_keeps_confirmed_forecast(monkeypatch):
+    from PIL import ImageColor
+    from uuid import uuid4
+    at=datetime(2026,12,28,15,30,tzinfo=r.MOSCOW)
+    now=at.astimezone(timezone.utc)
+    sid=str(uuid4());other=str(uuid4())
+    b={"schedule_id":sid,"owner_id":OWNER,"territory_id":21,"include_overview":True,
+       "daily_time":"15:30","weekdays":[0,2,4],"overview_periods":{"0":[3,1],"2":[2,1],"4":[2,1]}}
+    pts=[{"key":str(i),"name":f"Ресторан {i}"} for i in range(6)]
+    mapping={p["key"]:{"vendor":"Адрес "+p["key"]} for p in pts}
+    ratings={p["key"]:{"source_key":mapping[p["key"]]["vendor"],"tenths":47,
+                "number_of_five_star_reviews":i+1,"next_user_rating":48} for i,p in enumerate(pts)}
+    v={"revision":str(uuid4()),"mapping":mapping}
+    cur=Mock()
+    cur.fetchall.return_value=[{"source":"vendor","observed_at":now-timedelta(minutes=20),"ratings":ratings}]
+    monkeypatch.setattr(r,"setting",lambda *a:v)
+    monkeypatch.setattr(r,"scope_points",lambda *a:pts)
+    monkeypatch.delenv(r.VENDOR_ONLY_SCHEDULE_ID,raising=False)
+    assert r.rating_sources(b)==r.SOURCES
+    monkeypatch.setenv(r.VENDOR_ONLY_SCHEDULE_ID,sid)
+    assert r.rating_sources(b)==("vendor",) and r.rating_sources(dict(b,schedule_id=other))==r.SOURCES
+    assert [d.isoformat() for d in r.period_for(b,at)]==["2026-12-25","2026-12-27"]
+    rows=r.ready_report(cur,b,at,now)
+    assert len(rows)==6 and all("maps" not in x for x in rows)
+    assert sorted(x["number_of_five_star_reviews"] for x in rows)==list(range(1,7))
+    assert cur.execute.call_args.args[1][-1]==["vendor"]
+    assert r.ready_report(cur,dict(b,schedule_id=other),at,now) is None
+    png=r.ready_payload(cur,b,at,now,"ratings")
+    assert png==g.card(at,rows,include_maps=False)
+    # Even a supplied Maps value is not rendered in this explicitly selected card.
+    assert png==g.card(at,[dict(x,maps=10) for x in rows],include_maps=False)
+    image=Image.open(BytesIO(png))
+    assert image.width==1080 and image.getpixel((475,244))==ImageColor.getrgb(g.LIGHT_GREEN)
+    ratings["0"]["number_of_five_star_reviews"]=None
+    assert r.ready_report(cur,b,at,now) is None # bounded wait for verified forecasts
+    rows=r.ready_report(cur,b,at,now+timedelta(minutes=16))
+    assert len(rows)==6 and sum(x["number_of_five_star_reviews"] is None for x in rows)==1
+    assert Image.open(BytesIO(g.card(at,rows,include_maps=False))).height>image.height
+    monkeypatch.setenv(r.VENDOR_ONLY_SCHEDULE_ID,"not-a-uuid")
+    with pytest.raises(r.Conflict):r.rating_sources(b)
+    monkeypatch.setenv(r.VENDOR_ONLY_SCHEDULE_ID,sid)
+    with pytest.raises(r.Conflict):r.rating_sources(dict(b,territory_id=None))

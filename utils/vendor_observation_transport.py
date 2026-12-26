@@ -11,6 +11,7 @@ from routes import vendor_reviews as v,yandex_ratings as r
 from utils.yandex_db import get_conn
 from utils.yandex_ui_poll import vendor_all_order_window
 from utils.vendor_observation_outbox import render, clean_comment
+from utils import vendor_observation_territories as territories
 from utils.yandex_collector_contract import stable_hash
 
 class Reject(Exception): pass
@@ -254,6 +255,8 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
     now=now or datetime.now(timezone.utc)
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         uid,b,mapping,names,allowed=locked_context(cur,cfg)
+        plan=territories.routing(cur,b,allowed)
+        if plan is not None and rollover_review is None:raise Reject
         snapshot=vendor_all_order_window(mapping,observation,now,cfg[4])
         rows=snapshot["order_observations"]
         if any(x[2] is None for x in rows.values()):raise Reject
@@ -314,13 +317,15 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
         # No history deletion or retry; only the full visible snapshot refreshes visibility.
         cur.execute("UPDATE wokker_vendor_reviews.order_observation_seen SET visible=false WHERE visible")
         for ident,(restaurant,group,rating) in rows.items():
-            state="pending" if not baseline and group==day and restaurant in allowed and v.eligible(b,rating) else "baseline"
+            route=territories.choose(plan,b,allowed,restaurant,rating,at)
+            state="pending" if not baseline and group==day and route is not None else "baseline"
             cur.execute("""INSERT INTO wokker_vendor_reviews.order_observation_seen
                 (observation_hash,restaurant_key,display_day,rating,first_seen,visible,state,order_number)
                 VALUES(%s,%s,%s,%s,%s,true,%s,%s) ON CONFLICT(observation_hash) DO NOTHING""",
                 (ident,restaurant,group,rating,at,state,orders[ident] if state=="pending" else None))
             if cur.rowcount==1:
                 queued+=state=="pending"
+                if state=="pending" and plan is not None:territories.bind_claim(cur,ident,route)
             else:
                 cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET
                     state=CASE WHEN state='pending' AND (restaurant_key<>%s OR display_day<>%s OR rating<>%s) THEN 'suppressed' ELSE state END,
@@ -328,7 +333,7 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
                     restaurant_key=%s,display_day=%s,rating=%s,visible=true WHERE observation_hash=%s""",
                     (restaurant,group,rating,restaurant,group,rating,restaurant,group,rating,ident))
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state='suppressed',order_number=NULL
-                       WHERE state='pending' AND (NOT visible OR NOT (restaurant_key=ANY(%s::text[])))""",(sorted(allowed),))
+                       WHERE state='pending' AND (NOT visible OR NOT (restaurant_key=ANY(%s::text[])))""",(sorted(allowed if plan is None else set.union(*(x["points"] for x in plan.values()))),))
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_feed SET display_day=%s,observed_at=%s WHERE singleton""",(day,at))
         if (config()!=cfg or not _baseline_authorized(baseline_authorize)
             or (rollover_review is None and _review_cutover())
@@ -346,6 +351,7 @@ def next_pending(header,now=None):
     now=now or datetime.now(timezone.utc)
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         uid,b,mapping,names,allowed=locked_context(cur,cfg)
+        if territories.routing(cur,b,allowed) is not None:raise Reject
         feed=_feed(cur);check_feed(feed,uid,cfg,expected_scope(mapping,cfg[4]));_check_fresh(feed,now)
         cur.execute("""SELECT observation_hash,restaurant_key,order_number,rating FROM wokker_vendor_reviews.order_observation_seen
             WHERE state='pending' AND visible AND restaurant_key=ANY(%s::text[])
@@ -375,6 +381,7 @@ def dispatch(header,body,now=None):
     now=now or datetime.now(timezone.utc)
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         uid,b,mapping,names,allowed=locked_context(cur,cfg)
+        if territories.routing(cur,b,allowed) is not None:raise Reject
         feed=_feed(cur);check_feed(feed,uid,cfg,expected_scope(mapping,cfg[4]));_check_fresh(feed,now)
         if stamp!=feed["observed_at"]:raise Reject
         cur.execute("""SELECT * FROM wokker_vendor_reviews.order_observation_seen
@@ -394,6 +401,7 @@ def dispatch(header,body,now=None):
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         actual=clock_override or datetime.now(timezone.utc)
         uid,b,mapping,names,allowed=locked_context(cur,cfg)
+        if territories.routing(cur,b,allowed) is not None:raise Reject
         current=_feed(cur);check_feed(current,uid,cfg,expected_scope(mapping,cfg[4]));_check_fresh(current,actual)
         cur.execute("SELECT * FROM wokker_vendor_reviews.order_observation_seen WHERE observation_hash=%s FOR UPDATE",(ident,))
         saved=cur.fetchone()

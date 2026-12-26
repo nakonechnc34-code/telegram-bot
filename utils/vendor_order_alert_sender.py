@@ -14,6 +14,8 @@ from uuid import UUID
 from psycopg2.extras import RealDictCursor
 from utils import vendor_periodic_stage as health
 from utils import vendor_order_alert_proof as proof
+from utils import vendor_partial_order_proof as partial
+from utils import vendor_deferred_comment as deferred
 from utils import vendor_reverse_snapshot as wire
 from utils import vendor_reverse_snapshot_worker as peer
 from utils import vendor_observation_transport as obs
@@ -54,7 +56,7 @@ def block(code):
 
 
 def validate_proofs(raw,snapshot,raw_snapshot,permit,stamp):
-    try:return proof.parse(raw,snapshot.observation,raw_snapshot,permit[0],stamp,permit[1])
+    try:return (partial if partial.enabled() else proof).parse(raw,snapshot.observation,raw_snapshot,permit[0],stamp,permit[1])
     except health.Stop:block("order_alert_proof_unverified")
 
 
@@ -68,7 +70,7 @@ def _locked(cur,initial,snapshot,permit,stamp):
             or feed["observed_at"]<permit[1]):block("order_alert_exact_receipt_required")
     receipt=auto.current_receipt(cur,uid,cfg,feed)
     if (not receipt or receipt["snapshot_sha256"]!=snapshot.digest or receipt["route_sha256"]!=routes
-            or receipt["kind"]!="current" or receipt["state"]!="prepared" or not receipt["queued"]):
+            or receipt["kind"]!="current" or receipt["state"]!="prepared" or (not receipt["queued"] and not partial.enabled())):
         block("order_alert_exact_receipt_required")
     cur.execute("SELECT to_regclass(%s) AS relation",(TABLE,))
     if not cur.fetchone()["relation"]:block("order_alert_schema_missing")
@@ -94,7 +96,15 @@ def resume(initial,snapshot,permit,stamp):
                 FROM wokker_vendor_reviews.order_observation_seen""",(excluded,))
         counts=cur.fetchone()
         if counts["uncertain"]:block("delivery_uncertain")
-        if not counts["pending"]:return False
+        waiting=deferred.hashes(cur,cfg,uid)
+        active=counts["pending"]-len(waiting)
+        if active<0:block("order_alert_exact_receipt_required")
+        if not active:
+            if not waiting or feed["observed_at"]!=health.timestamp(snapshot.observation["observed_at"]):return False
+            cur.execute("SELECT 1 FROM wokker_vendor_reviews.order_observation_seen WHERE observation_hash=ANY(%s::text[]) AND display_day=%s AND visible LIMIT 1",(waiting,feed["display_day"]))
+            if not cur.fetchone():return False
+            receipt=auto.current_receipt(cur,uid,cfg,feed)
+            if not receipt or receipt["state"]!="prepared" or receipt["kind"]!="current":return False
         _locked(cur,initial,snapshot,permit,stamp)
         return True
 
@@ -103,11 +113,13 @@ def _digest(cfg,snapshot,item):
     return hmac.new(cfg[4],b"vendor-order-alert-claim-v1\x00"+snapshot.digest.encode()+b"\x00"+wire.encode(item),sha256).hexdigest()
 
 
-def _item(row,proofs,feed):
+def _item(row,proofs,feed,waiting=None):
     item=proofs.get((row["restaurant_key"],row["order_number"]))
     if (not item or item["rating"]!=row["rating"] or item["display_group_day"]!=row["display_day"].isoformat()
-            or row["display_day"]!=feed["display_day"] or row["first_seen"]!=feed["observed_at"]
+            or row["display_day"]!=feed["display_day"] or (waiting is None and row["first_seen"]!=feed["observed_at"])
             or not row["visible"] or not obs.v.valid_order_number(row["order_number"])):
+        block("order_alert_proof_unverified")
+    if waiting is not None and health.timestamp(item["first_seen"])!=waiting["source_first_seen"]:
         block("order_alert_proof_unverified")
     return item
 
@@ -120,18 +132,54 @@ def claim_one(initial,snapshot,proofs,permit,stamp):
         excluded=quarantine.hashes(cur,cfg,uid)
         cur.execute("SELECT 1 FROM wokker_vendor_reviews.order_observation_seen WHERE state IN('attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[])) LIMIT 1",(excluded,))
         if cur.fetchone():block("delivery_uncertain")
-        cur.execute("SELECT * FROM wokker_vendor_reviews.order_observation_seen WHERE state='pending' ORDER BY first_seen,observation_hash LIMIT 200 FOR UPDATE")
+        waiting=deferred.records(cur,cfg,uid)
+        if partial.enabled():
+            # Only current unresolved comments are candidates. Earlier-day
+            # records remain durably pending and visible in status, never replay.
+            cur.execute("""SELECT * FROM wokker_vendor_reviews.order_observation_seen
+                WHERE state='pending' AND (NOT(observation_hash=ANY(%s::text[])) OR (display_day=%s AND visible))
+                ORDER BY first_seen,observation_hash LIMIT 200 FOR UPDATE""",(list(waiting),feed["display_day"]))
+        else:
+            cur.execute("SELECT * FROM wokker_vendor_reviews.order_observation_seen WHERE state='pending' ORDER BY first_seen,observation_hash LIMIT 200 FOR UPDATE")
         pending=cur.fetchall()
         if not pending:return None
-        if len(pending)>receipt["queued"]:block("order_alert_exact_receipt_required")
-        # Validate all pending proof/route pairs before the first irreversible
-        # claim. A missing proof is never interpreted as an absent comment.
-        eligible=[]
+        if len(pending)>=200 or sum(x["observation_hash"] not in waiting for x in pending)>receipt["queued"]:
+            block("order_alert_exact_receipt_required")
+        # Validate all fresh pending before any mutation or provider call.
+        # Missing proof remains a batch blocker (e.g. pre-epoch current gap).
+        # Only explicit unverified v2 evidence may become durable deferred.
+        eligible=[];to_defer=[]
         for row in pending:
-            item=_item(row,proofs,feed)
+            earlier=waiting.get(row["observation_hash"])
+            if earlier is not None:
+                if earlier["route_sha256"]!=routes:block("order_alert_route_unverified")
+                # No prior-epoch or absent proof is ever upgraded by inference.
+                if str(earlier["proof_epoch"])!=permit[0] or (row["restaurant_key"],row["order_number"]) not in proofs:continue
+            item=_item(row,proofs,feed,earlier)
             route=territorial.pinned(cur,plan,b,allowed,row)
             if route is None:block("order_alert_route_unverified")
-            eligible.append((dict(row),item,territorial.destination(route)))
+            target=territorial.destination(route)
+            if earlier and str(earlier["binding_revision"])!=target["binding_revision"]:block("order_alert_route_unverified")
+            if item["state"]=="unverified":
+                if not partial.enabled():block("order_alert_proof_unverified")
+                if earlier is None:to_defer.append((row,item,target,item["reason"]))
+                continue
+            if item["state"] not in ("visible","absent"):block("order_alert_proof_unverified")
+            eligible.append((dict(row),item,target))
+        margin_low=partial.enabled() and (health.timestamp(snapshot.observation["observed_at"])<stamp-timedelta(minutes=3,seconds=45)
+                                    or min(permit[2],initial[0].until)<=stamp+timedelta(seconds=75))
+        if margin_low:
+            # Valid current evidence can still be durably held for a fresh
+            # lease; no claim is attempted and no delivery is implied.
+            to_defer.extend((row,item,target,"lease_margin") for row,item,target in eligible if row["observation_hash"] not in waiting)
+        if not authorized(initial,permit,stamp):block("configuration_changed")
+        for row,item,target,reason in to_defer:
+            cur.execute("INSERT INTO "+deferred.TABLE+""" (observation_hash,origin_snapshot_sha256,proof_epoch,source_first_seen,
+                        route_sha256,binding_revision,proof_sha256,proof_state,reason,checked_at,deferred_at)
+                        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",(row["observation_hash"],snapshot.digest,permit[0],
+                        health.timestamp(item["first_seen"]),routes,target["binding_revision"],_digest(cfg,snapshot,item),
+                        item["state"],reason,health.timestamp(item["checked_at"]),stamp))
+        if not eligible or margin_low:return None
         row,item,target=eligible[0];digest=_digest(cfg,snapshot,item)
         cur.execute("INSERT INTO "+TABLE+""" (observation_hash,snapshot_sha256,proof_epoch,proof_sha256,proof_state,
                     source_observed_at,route_sha256,binding_revision,claimed_at)
@@ -150,7 +198,10 @@ def deliver(initial,snapshot,proofs,permit,claimed,stamp):
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         cfg,uid,b,names,allowed,feed,routes,receipt,plan=_locked(cur,initial,snapshot,permit,stamp)
         if routes!=expected_routes:block("order_alert_route_unverified")
-        item=_item(row,proofs,feed)
+        earlier=deferred.records(cur,cfg,uid,pending=False,ident=row["observation_hash"]).get(row["observation_hash"])
+        if earlier and (earlier["route_sha256"]!=routes or str(earlier["proof_epoch"])!=permit[0] or str(earlier["binding_revision"])!=target["binding_revision"]):block("order_alert_route_unverified")
+        item=_item(row,proofs,feed,earlier)
+        if item["state"] not in ("visible","absent"):block("order_alert_proof_unverified")
         if not hmac.compare_digest(_digest(cfg,snapshot,item),digest):block("order_alert_proof_unverified")
         cur.execute("SELECT * FROM "+TABLE+" WHERE observation_hash=%s",(row["observation_hash"],))
         claim=cur.fetchone()

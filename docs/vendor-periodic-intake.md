@@ -225,3 +225,45 @@ completion; only independent permitted new-order automatic preparation/alerts
 may run. A drained #653 receipt may be ACKed only on exact peer confirmation;
 otherwise it can be superseded-unconfirmed by a later accepted exact snapshot.
 No production source or Telegram behavior established by synthetic fixtures.
+
+
+## Partial ordinary comment evidence (OFF)
+
+A full list and an individual rendered comment are distinct proofs. Apply the
+separately approved `docs/sql/wokker-vendor-deferred-comment.sql` after #661.
+Deploy code OFF first. The reader/listener and WOKKER must agree on the separate
+`WOKKER_VENDOR_PERIODIC_PARTIAL_PROOF=1` gate; include
+`utils/vendor_partial_order_proof.py` in the exact VPS source bundle. All ordinary
+source/transfer, mTLS, owner, receipt and territory flags remain required. Start
+with a fresh actual transfer epoch after the prior latest capture and resolve
+pre-epoch current gap via #661; never manufacture a ledger for earlier data.
+
+Only an exactly identified visible current card's ambiguous text, changed text
+or reserved scan-budget deferral may become an explicit unverified v2 marker.
+No raw text is persisted in the metadata witness ledger. Auth/activity/origin,
+filter, list completeness, count and identity drift still stop the entire
+source; a final full rendered-set check precedes publishing. Ordinary v2 source
+markers retain genuine first-observation time, and each cycle rechecks current
+cards with fresh capture time; a changed text is not treated as absence. Exact
+#659/#661 recovery remains strict and independent. On graceful same-grant
+restart, ordinary proof text is removed but metadata-only ledger retained;
+missing/mismatched same-epoch ledger fails closed. Revocation/expiry discards
+ledger. Never reset a baseline to fix this. Prior-day unresolved rows remain
+explicit in the DB; no historical notification replay.
+
+Before any ordinary claim, every new pending needs explicit exact proof. A
+missing proof (for example pre-epoch current gap) still blocks the batch. An
+explicit unverified proof is durably deferred with immutable own receipt,
+frozen route, epoch and HMAC; no attempt, no text, no claim of absence. A valid
+proof near source/permission lease expiry can also be held for a fresh read.
+Other exact verified rows can independently enter the existing at-most-once
+claim/sender. A transport ACK may be confirmed only when all nondeferred pending
+are drained and remaining deferred are durable; **ACK is transfer, not message
+receipt**. Owner status separates total pending, durable deferred, past-day
+expired and uncertain attempts. Later fresh same-epoch proof can send an exact
+current deferred row once even with zero newly queued observations; route drift,
+missing/expired old proof, other unknown attempts or grant loss never authorize
+sending. Never automatically suppress deferred records on rollover or disable.
+OFF returns to the strict old guard (pending deferrals block), not automatic
+replay. Actual guest text/provider or Telegram behavior not established by
+fixtures; inspect live aggregate status and source permission separately.

@@ -44,7 +44,7 @@ def _now():
     return datetime.now(timezone.utc)
 
 
-def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,claimed=None,*,reviewed_quarantine=False):
+def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,claimed=None,*,reviewed_quarantine=False,reviewed_deferred=False):
     """Read-only aggregate decision and private exact witness; no provider call.
 
     During claim revalidation, reconstruct precisely the pre-claim state, then
@@ -90,6 +90,11 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
     current_eligible=sum(rows[i][1]==day and territories.choose(plan,b,allowed,rows[i][0],rows[i][2],at) is not None for i in fresh)
     pending=[x for x in saved.values() if x["state"]=="pending"]
     if len(pending)!=counts.get("pending",0):raise obs.Reject
+    from utils import vendor_deferred_comment as deferred
+    deferred_ids=set(deferred.hashes(cur,cfg,uid)) if reviewed_deferred else set()
+    if not deferred_ids.issubset({x["observation_hash"] for x in pending}):raise obs.Reject
+    pending=[x for x in pending if x["observation_hash"] not in deferred_ids]
+    deferred_fence=not (reviewed_deferred and deferred.enabled()) and deferred.any_pending(cur)
     uncertain=counts.get("attempted",0)+counts.get("unconfirmed",0)
     if reviewed_quarantine:
         from utils import vendor_cutover_quarantine as quarantine
@@ -130,7 +135,7 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
     selected=min(candidates,key=lambda x:(x["first_seen"],x["observation_hash"])) if candidates else None
     send_off=os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")=="0"
     cutover=obs._review_cutover()
-    legacy_clear=legacy["pending"]==legacy["uncertain"]==0
+    legacy_clear=legacy["pending"]==legacy["uncertain"]==0 and not deferred_fence
     current_ready=bool(current_step and cutover and _current_enabled()
                        and not pending and not uncertain and legacy_clear)
     current_send_ready=bool((exact or current_step) and selected and cutover and _current_enabled()
@@ -156,6 +161,7 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
          "recover_ready":bool(rollover and selected and cutover and _recovery_enabled() and not uncertain and legacy_clear),
          "rollover_ready":bool((rollover or exact) and cutover and not pending and not uncertain and legacy_clear),
          **groups}
+    if reviewed_deferred and deferred.enabled():out["deferred_pending"]=len(deferred_ids)
     # Hash only rows the decision or ensuing mutation can touch, plus exact
     # state totals. Historical non-visible non-pending rows have no mutation.
     # HMAC also binds current scope, destination, policy and the exact wire.

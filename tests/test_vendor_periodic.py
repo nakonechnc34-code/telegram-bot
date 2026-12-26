@@ -252,3 +252,58 @@ def test_cutover_reread_only_authorized_current_items_actual_mtls(tmp_path):
             current[0]=wire.encode(dict(g,items=[dict(item,rating=1)]))
             with pytest.raises(wire.PullError):call(recovery.PATH)
             assert slot.acknowledged() is None
+
+
+def test_partial_comment_keeps_complete_source_and_rechecks_after_restart(tmp_path,monkeypatch):
+    from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    from utils import vendor_visible_robot as ui
+    monkeypatch.setenv(partial.FLAG,"1")
+    c=Clock();raw=wire.encode(permit(T));cfg=lambda stamp:(M,stage.grant(raw,M,stamp));pins=cfg(T)[1][0]
+    epoch=str(uuid4());grant=order_permit(cfg(T)[1],epoch)
+    read_alert=lambda base,stamp:proof.permission(wire.encode(grant),base,stamp)
+    class PartialBrowser(Browser):
+        resolved=False;fatal=False
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):
+            assert authorize() and snapshot["visible_total"]==self.reads
+        def comment_evidence(self,mapping,snapshot,row,stamp):
+            if self.fatal:raise ui.RobotError("access_or_activity_blocked")
+            if row["visible_order_number"].endswith("0000002") and not self.resolved:
+                raise reader.CommentUnverified("comment_unverified")
+            return proof.evidence(row,"Подтверждённый текст test@example.net" if row["visible_order_number"].endswith("0000003") else None,stamp)
+    b=PartialBrowser();pki=certificates(tmp_path/"pki")
+    with directories(tmp_path) as (source,receipt):
+        assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,max_cycles=3,read_alert_config=read_alert)==0
+        snap=stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())
+        obs=wire.parse(snap,pins).observation
+        protected=stage.read_file(source,proof.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
+        parsed=partial.parse(protected,obs,snap,epoch,c.now(),T)
+        assert sorted(x["state"] for x in parsed.values())==["unverified","visible"]
+        unknown=next(x for x in parsed.values() if x["state"]=="unverified")
+        assert unknown["comment"] is None and unknown["reason"]=="layout_unverified"
+        assert b"test@example.net" not in protected and obs["visible_total"]==3
+        h=stage.valid_health(stage.read_file(source,"health.json",4096,os.geteuid(),os.getegid()),c.now())
+        assert h["state"]=="healthy" and h["comment_states"]=={"visible":1,"absent":0,"unverified":1}
+        metadata=stage.read_file(source,partial.LEDGER,wire.MAX_BODY,os.geteuid(),os.getegid())
+        assert b"test@example.net" not in metadata and b'"comment"' not in metadata and len(partial.parse_ledger(metadata,obs,snap,read_alert(cfg(T)[1],c.now()),c.now()))==2
+        slot=listener.Slot(source,receipt,os.geteuid(),os.getegid(),cfg,c.now,read_alert)
+        with server(pki,slot) as peer:
+            call=lambda path,method="GET",body=None:asyncio.run(legacy._exchange("127.0.0.1",peer.server_port,
+                client_context(pki),method,path,body))
+            assert call(wire.GET_PATH)==snap and call(proof.PATH)==protected
+            assert call(wire.ACK_PATH,"POST",wire.encode({"sha256":sha256(snap).hexdigest()}))==wire.ACK_BODY
+        with pytest.raises(stage.Stop):proof.parse(protected,obs,snap,epoch,c.now(),T)
+        bad=wire.decode(protected);next(x for x in bad["proofs"] if x["state"]=="unverified")["comment"]="not allowed"
+        with pytest.raises(stage.Stop):partial.parse(wire.encode(bad),obs,snap,epoch,c.now(),T)
+        # Graceful stop discards text, not the exact same-grant metadata.
+        proof.discard(source);c.sleep(300);b.resolved=True
+        assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,max_cycles=1,read_alert_config=read_alert)==0
+        newer=stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())
+        new_obs=wire.parse(newer,pins).observation
+        new_proof=stage.read_file(source,proof.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
+        recovered=partial.parse(new_proof,new_obs,newer,epoch,c.now(),T)[partial.key(unknown)]
+        assert recovered["state"]=="absent" and recovered["first_seen"]==unknown["first_seen"] and recovered["checked_at"]!=unknown["checked_at"]
+        c.sleep(300);b.fatal=True
+        assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,max_cycles=1,read_alert_config=read_alert)==2
+        h=stage.valid_health(stage.read_file(source,"health.json",4096,os.geteuid(),os.getegid()),c.now())
+        assert h["reason"]=="activity_blocked" and h["state"]=="stopped"
+        assert stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())==newer

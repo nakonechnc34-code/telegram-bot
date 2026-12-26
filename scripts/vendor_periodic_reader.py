@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 
 from utils import vendor_periodic_stage as stage
 from utils import vendor_order_alert_proof as alert_proof
+from utils import vendor_partial_order_proof as partial
 from utils import vendor_cutover_recovery_wire as recovery
 from utils import vendor_reverse_snapshot as wire
 from utils import vendor_visible_robot as ui
@@ -52,28 +53,33 @@ def stop_reason(exc):
         if code=="permission_changed":return "permission_changed"
     return "source_incomplete"
 
-def rendered_comment(page,mapping,observation,row):
-    """Exact rendered current-day card, no traversal beyond visible card."""
-    ui._check_blockers(page);ui._check_filters(page)
-    if ui._total(page)!=observation["visible_total"]:raise stage.Stop("comment_unverified")
+class CommentUnverified(stage.Stop):
+    """Only an already uniquely identified, still visible current card's text is ambiguous."""
+
+
+def rendered_comment(page,mapping,observation,row,clock=stage.now):
+    """Exact rendered current-day card, never downgrade origin/card/coverage failures."""
     order="Заказ № "+row["visible_order_number"]
-    card=ui._one(page.get_by_role("link",name=order,exact=True),"pending_card_unavailable")
-    if card.evaluate_all(ui.CARD_SCAN)!=[{"order":order,"address":mapping[row["restaurant_key"]],
-            "day":"Сегодня","rating":row["rating"]}]:
-        raise stage.Stop("comment_unverified")
+    expected=[{"order":order,"address":mapping[row["restaurant_key"]],"day":"Сегодня","rating":row["rating"]}]
+    def exact():
+        ui._origin(page,clock());ui._check_blockers(page);ui._check_filters(page)
+        if ui._total(page)!=observation["visible_total"]:raise stage.Stop("source_incomplete")
+        card=ui._one(page.get_by_role("link",name=order,exact=True),"pending_card_unavailable")
+        if card.evaluate_all(ui.CARD_SCAN)!=expected:raise stage.Stop("observation_changed")
+        return card
+    card=exact()
     result=card.evaluate(ui.COMMENT_SCAN)
+    exact() # even a malformed/unknown comment must not mask a stale page/card
     if type(result) is not dict or set(result)!={"ok","comment"} or result["ok"] is not True:
-        raise stage.Stop("comment_unverified")
+        raise CommentUnverified("comment_unverified")
     text=result["comment"]
     if text is not None and (type(text) is not str or not text.strip() or len(text)>8000):
-        raise stage.Stop("comment_unverified")
-    ui._check_blockers(page);ui._check_filters(page)
-    if ui._total(page)!=observation["visible_total"]:raise stage.Stop("comment_unverified")
+        raise CommentUnverified("comment_unverified")
     return text
 
 
-def comment_state(page,mapping,observation,row):
-    return "absent" if rendered_comment(page,mapping,observation,row) is None else "visible"
+def comment_state(page,mapping,observation,row,clock=stage.now):
+    return "absent" if rendered_comment(page,mapping,observation,row,clock) is None else "visible"
 
 
 class Chrome:
@@ -105,6 +111,7 @@ class Chrome:
     def read(self,mapping,clock,authorize=lambda:True):
         if len(self.ctx.pages)!=1 or self.ctx.pages[0]!=self.page:raise stage.Stop("profile_unverified")
         try:
+            self.clock=clock
             if not authorize():raise stage.Stop("permission_changed")
             response=self.page.goto(rolling_url(clock()),wait_until="domcontentloaded",timeout=30000)
             if response is None:raise stage.Stop("source_unavailable")
@@ -118,12 +125,29 @@ class Chrome:
             return ui.visible_read(self.page,mapping,clock,authorize)
         except (stage.Stop,ui.RobotError):raise
         except Exception:raise stage.Stop("source_unavailable") from None
+    def verify_snapshot(self,mapping,observation,clock,authorize):
+        if not authorize():raise stage.Stop("permission_changed")
+        ui._origin(self.page,clock());ui._check_blockers(self.page);ui._check_filters(self.page)
+        total=ui._total(self.page)
+        if total!=observation["visible_total"]:raise stage.Stop("source_incomplete")
+        links=self.page.locator("a._orderLinkLabel_edelo")
+        if links.count()!=total:raise stage.Stop("source_incomplete")
+        rendered=links.evaluate_all(ui.CARD_SCAN)
+        if len(rendered)!=total or any(x is None for x in rendered):raise stage.Stop("source_incomplete")
+        expected=[{"order":"Заказ № "+x["visible_order_number"],"address":mapping[x["restaurant_key"]],
+                   "day":"Сегодня" if x["display_group_day"]==observation["through_date"] else "Вчера","rating":x["rating"]} for x in observation["rows"]]
+        if sorted(rendered,key=lambda r:(r["order"],r["address"],r["day"],r["rating"]))!=sorted(expected,key=lambda r:(r["order"],r["address"],r["day"],r["rating"])):raise stage.Stop("observation_changed")
+        ui._origin(self.page,clock());ui._check_blockers(self.page);ui._check_filters(self.page)
+        if ui._total(self.page)!=total:raise stage.Stop("source_incomplete")
     def comment_state(self,mapping,observation,row):
-        try:return comment_state(self.page,mapping,observation,row)
-        except Exception:raise stage.Stop("comment_unverified") from None
+        return comment_state(self.page,mapping,observation,row,self.clock)
     def comment_evidence(self,mapping,observation,row,stamp):
-        try:return alert_proof.evidence(row,rendered_comment(self.page,mapping,observation,row),stamp)
-        except Exception:raise stage.Stop("comment_unverified") from None
+        raw=rendered_comment(self.page,mapping,observation,row,self.clock)
+        try:return alert_proof.evidence(row,raw,stamp)
+        except stage.Stop as exc:
+            if str(exc)=="comment_unverified":raise CommentUnverified("comment_unverified") from None
+            raise
+
 
 def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotonic,sleep=time.sleep,
                max_cycles=None,previous=None,last=None,read_alert_config=None,read_recovery_config=None,capture_alert_proofs=True):
@@ -134,14 +158,30 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
         alert_grant=read_alert_config(config,clock()) if read_alert_config else None
         if read_recovery_config and not alert_grant:raise stage.Stop("permission_required")
         recovery_config=read_recovery_config(config,alert_grant,clock()) if read_recovery_config else None
-        prior_proofs={}
+        prior_proofs={};ledger_items={}
+        partial_mode=partial.enabled() and bool(alert_grant) and capture_alert_proofs
         if previous is None:
             try:previous=wire.parse(stage.read_file(fd,"latest.json",wire.MAX_BODY,uid,gid),pins).observation
             except FileNotFoundError:pass
             except Exception:raise stage.Stop("stage_unavailable") from None
+        if partial_mode and previous is None:
+            try:stage.read_file(fd,partial.LEDGER,wire.MAX_BODY,uid,gid)
+            except FileNotFoundError:pass
+            else:raise stage.Stop("stage_unavailable")
         if previous is not None:
             last=stage.timestamp(previous["observed_at"])
-            if alert_grant and capture_alert_proofs:
+            if partial_mode:
+                previous_raw=wire.envelope(pins,previous)
+                # A new grant starts only from the existing visible baseline;
+                # missing metadata after that grant began cannot be reconstructed.
+                if last>=alert_grant[1]:
+                    try:ledger_items=partial.parse_ledger(stage.read_file(fd,partial.LEDGER,wire.MAX_BODY,uid,gid),
+                                previous,previous_raw,alert_grant,clock())
+                    except FileNotFoundError:raise stage.Stop("stage_unavailable") from None
+                    try:prior_proofs=partial.parse(stage.read_file(fd,alert_proof.FILE,wire.MAX_BODY,uid,gid),
+                                previous,previous_raw,alert_grant[0],clock(),alert_grant[1],allow_expired=True)
+                    except FileNotFoundError:pass # metadata survives lawful graceful stop, no raw text retained
+            elif alert_grant and capture_alert_proofs:
                 try:
                     old_proof=stage.read_file(fd,alert_proof.FILE,wire.MAX_BODY,uid,gid)
                     prior_proofs=alert_proof.parse(old_proof,previous,wire.envelope(pins,previous),
@@ -164,26 +204,72 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             checked=clock()
             fresh,baseline=stage.compare(mapping,previous,observation,checked)
             counts=None
-            proofs=alert_proof.carry(previous,observation,prior_proofs,checked) if alert_grant and capture_alert_proofs else []
-            if proofs:
+            if partial_mode:
+                ledger_items=partial.advance(previous,observation,ledger_items,alert_grant,checked,fresh)
                 current_rows={alert_proof.key(x):x for x in observation["rows"]}
-                for old in proofs:
+                proofs=[];counts={"visible":0,"absent":0,"unverified":0}
+                at=stage.timestamp(observation["observed_at"])
+                # Witness ledger is metadata-only and is kept for the actual
+                # grant/current day. Each proof has a fresh verification time.
+                def priority(pair):
+                    ident,marker=pair;old=prior_proofs.get(ident)
+                    # Newly seen and previously budget-skipped cards first,
+                    # then ambiguous, then previously verified. No permanent
+                    # starvation behind a large set of old valid witnesses.
+                    rank=0 if old is None or old["reason"]=="scan_budget" else 1 if old["state"]=="unverified" else 2
+                    return rank,marker["first_seen"],ident
+                for ident,marker in sorted(ledger_items.items(),key=priority):
                     if not allowed():raise stage.Stop("permission_changed")
-                    check=browser.comment_evidence(mapping,observation,current_rows[alert_proof.key(old)],
-                                                   stage.timestamp(old["first_seen"]))
-                    if check!=old:raise stage.Stop("comment_unverified")
-                    if mono()-begun>=stage.INTERVAL-20:raise stage.Stop("cycle_timeout")
-            if comments_allowed:
-                counts={"visible":0,"absent":0}
+                    first=stage.timestamp(marker["first_seen"]);card=current_rows[ident]
+                    if mono()-begun>=stage.INTERVAL-40:
+                        item=partial.evidence(card,first,at,reason="scan_budget")
+                    else:
+                        try:
+                            read=browser.comment_evidence(mapping,observation,card,first)
+                            old=prior_proofs.get(ident)
+                            if old and old["state"]!="unverified" and (old["state"],old["comment"])!=(read["state"],read["comment"]):
+                                item=partial.evidence(card,first,at,reason="comment_changed")
+                            else:item=partial.evidence(card,first,at,read["comment"])
+                        except CommentUnverified:
+                            item=partial.evidence(card,first,at,reason="layout_unverified")
+                    proofs.append(item);counts[item["state"]]+=1
+                # Observed before the permission start is not upgraded into a
+                # first-seen proof. The separate current gap workflow handles it.
                 for row in fresh:
+                    if partial.key(row) in ledger_items:continue
                     if not allowed():raise stage.Stop("permission_changed")
-                    if alert_grant and capture_alert_proofs and previous and stage.timestamp(previous["observed_at"])>=alert_grant[1]:
-                        item=browser.comment_evidence(mapping,observation,row,stage.timestamp(observation["observed_at"]))
-                        state=item["state"];proofs.append(item)
-                    else:state=browser.comment_state(mapping,observation,row)
+                    if mono()-begun>=stage.INTERVAL-40:state="unverified"
+                    else:
+                        try:state=browser.comment_state(mapping,observation,row)
+                        except CommentUnverified:state="unverified"
                     if state not in counts:raise stage.Stop("comment_unverified")
                     counts[state]+=1
-                    if mono()-begun>=stage.INTERVAL-20:raise stage.Stop("cycle_timeout")
+                # Full visible read was already confirmed. Before publishing
+                # a partial set, recheck page origin, filters, count and coverage.
+                # Real Chrome provides the final read-only guard; test adapter
+                # must implement the same explicit contract.
+                browser.verify_snapshot(mapping,observation,clock,allowed)
+            else:
+                proofs=alert_proof.carry(previous,observation,prior_proofs,checked) if alert_grant and capture_alert_proofs else []
+                if proofs:
+                    current_rows={alert_proof.key(x):x for x in observation["rows"]}
+                    for old in proofs:
+                        if not allowed():raise stage.Stop("permission_changed")
+                        check=browser.comment_evidence(mapping,observation,current_rows[alert_proof.key(old)],
+                                                       stage.timestamp(old["first_seen"]))
+                        if check!=old:raise stage.Stop("comment_unverified")
+                        if mono()-begun>=stage.INTERVAL-20:raise stage.Stop("cycle_timeout")
+                if comments_allowed:
+                    counts={"visible":0,"absent":0}
+                    for row in fresh:
+                        if not allowed():raise stage.Stop("permission_changed")
+                        if alert_grant and capture_alert_proofs and previous and stage.timestamp(previous["observed_at"])>=alert_grant[1]:
+                            item=browser.comment_evidence(mapping,observation,row,stage.timestamp(observation["observed_at"]))
+                            state=item["state"];proofs.append(item)
+                        else:state=browser.comment_state(mapping,observation,row)
+                        if state not in counts:raise stage.Stop("comment_unverified")
+                        counts[state]+=1
+                        if mono()-begun>=stage.INTERVAL-20:raise stage.Stop("cycle_timeout")
             if not allowed():raise stage.Stop("permission_changed")
             if mono()-begun>=stage.INTERVAL-20:raise stage.Stop("cycle_timeout")
             raw=wire.envelope(pins,observation)
@@ -201,7 +287,12 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                 recovery.parse(recovery_raw,observation,raw,recovery_config,clock())
                 stage.publish(fd,recovery.FILE,recovery_raw)
             # Health and snapshot match exact digest; no other raw payload is retained.
-            if alert_grant and capture_alert_proofs:
+            if partial_mode:
+                proof_raw=partial.build(raw,alert_grant[0],proofs)
+                prior_proofs=partial.parse(proof_raw,observation,raw,alert_grant[0],clock(),alert_grant[1])
+                stage.publish(fd,partial.LEDGER,partial.ledger(raw,alert_grant[0],list(ledger_items.values())))
+                stage.publish(fd,alert_proof.FILE,proof_raw)
+            elif alert_grant and capture_alert_proofs:
                 proof_raw=alert_proof.build(raw,alert_grant[0],proofs)
                 prior_proofs=alert_proof.parse(proof_raw,observation,raw,alert_grant[0],clock(),alert_grant[1])
                 stage.publish(fd,alert_proof.FILE,proof_raw)
@@ -274,6 +365,14 @@ def main(argv=None):
         if fd is not None and locked and alert_proof.enabled():
             try:alert_proof.discard(fd)
             except OSError:pass
+            if partial.enabled():
+                # Preserve only metadata during an authorized same-epoch restart.
+                # Revocation/expiry discards it; DB deferrals remain explicit.
+                try:
+                    _,base=stage.config(gid,stage.now());alert_proof.config(gid,base,stage.now())
+                except Exception:
+                    try:os.unlink(partial.LEDGER,dir_fd=fd);os.fsync(fd)
+                    except OSError:pass
         if lock is not None:os.close(lock)
         if fd is not None:os.close(fd)
         os.umask(old_umask)

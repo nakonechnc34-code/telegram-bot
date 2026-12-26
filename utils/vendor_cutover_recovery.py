@@ -116,6 +116,8 @@ def locked(cur,key,uid,snapshot,initial,stamp,send=False,claimed_hash=None):
         if not cur.fetchone():raise obs.Reject
     cur.execute("SELECT to_regclass(%s) AS receipt,to_regclass(%s) AS claims,to_regclass(%s) AS alert_claims",(TABLE,CLAIMS,ALERT_CLAIMS))
     if not all(cur.fetchone().values()):raise obs.Reject
+    from utils import vendor_deferred_comment as deferred
+    if deferred.any_pending(cur):raise obs.Reject
     legacy=obs._legacy_counts(cur,uid)
     if legacy["pending"] or legacy["uncertain"]:raise obs.Reject
     excluded=quarantine.hashes(cur,cfg,uid)

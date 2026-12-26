@@ -160,6 +160,8 @@ _ATTEST="""WITH runtime AS (
     OR to_regclass('wokker_vendor_reviews.order_observation_cutover_claim') IS NOT NULL
  UNION ALL SELECT 'wokker_vendor_reviews','order_observation_cutover_quarantine',true,true,false,false
  WHERE to_regclass('wokker_vendor_reviews.order_observation_cutover_quarantine') IS NOT NULL
+ UNION ALL SELECT 'wokker_vendor_reviews','order_observation_deferred_comment',true,true,false,false
+ WHERE to_regclass('wokker_vendor_reviews.order_observation_deferred_comment') IS NOT NULL
  UNION ALL SELECT 'wokker_yandex_ratings','correction',true,true,false,false
  WHERE to_regclass('wokker_yandex_ratings.correction') IS NOT NULL
 ), allowed_functions AS (

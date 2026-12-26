@@ -284,6 +284,25 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
         with admin.cursor() as cur:
             cur.execute("SELECT has_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_cutover_recovery','auto_snapshot_sha256','SELECT'),has_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_cutover_recovery','auto_snapshot_sha256','INSERT'),has_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_cutover_recovery','auto_snapshot_sha256','UPDATE')")
             assert cur.fetchone()==(True,True,False)
+        deferred_migration=(ROOT/"docs/sql/wokker-vendor-deferred-comment.sql").read_text()
+        with admin.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="wrong operator"):
+                cur.execute(deferred_migration)
+            cur.execute("ROLLBACK")
+        with operator.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="division by zero"):
+                cur.execute(deferred_migration.rsplit("COMMIT;",1)[0]+"SELECT 1/0; COMMIT;")
+            cur.execute("ROLLBACK")
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('wokker_vendor_reviews.order_observation_deferred_comment')")
+            assert cur.fetchone()==(None,)
+        with operator.cursor() as cur:
+            cur.execute(deferred_migration)
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("SELECT has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_deferred_comment','SELECT'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_deferred_comment','INSERT'),has_any_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_deferred_comment','UPDATE'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_deferred_comment','DELETE')")
+            assert cur.fetchone()==(True,True,False,False)
         correction_migration=(ROOT/"docs/sql/wokker-yandex-rating-corrections.sql").read_text()
         with admin.cursor() as cur:
             with pytest.raises(psycopg2.Error,match="wrong operator"):

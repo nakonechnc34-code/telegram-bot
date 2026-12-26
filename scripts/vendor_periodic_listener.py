@@ -18,6 +18,7 @@ from contextlib import ExitStack
 from time import monotonic
 from utils import vendor_periodic_stage as stage
 from utils import vendor_order_alert_proof as alert_proof
+from utils import vendor_partial_order_proof as partial
 from utils import vendor_cutover_recovery_wire as recovery
 from utils import vendor_reverse_snapshot as wire
 from scripts import vendor_reverse_tls_listener as tls
@@ -67,6 +68,13 @@ class Credentials:
         if not wire.HASH.fullmatch(pin):raise stage.Stop("permission_required")
         return pin
 
+def ordinary_proof(raw,snapshot,raw_snapshot,grant,stamp):
+    codec=partial if partial.enabled() else alert_proof
+    items=codec.parse(raw,snapshot,raw_snapshot,grant[0],stamp,grant[1],allow_expired=True)
+    age_field="checked_at" if partial.enabled() else "first_seen"
+    return codec.build(raw_snapshot,grant[0],[x for x in items.values() if stamp-stage.timestamp(x[age_field])<=alert_proof.TTL])
+
+
 class Slot:
     def __init__(self,source_fd,receipt_fd,uid,group,config,clock=stage.now,read_alert_config=None,read_recovery_config=None,serve_alerts=True):
         self.source_fd=source_fd;self.receipt_fd=receipt_fd;self.uid=uid;self.group=group
@@ -86,7 +94,7 @@ class Slot:
             if self.serve_alerts and self.read_alert_config and h["state"]=="healthy":
                 grant=self.read_alert_config(cfg,now)
                 proof_raw=stage.read_file(self.source_fd,alert_proof.FILE,wire.MAX_BODY,self.uid,self.group)
-                alert_proof.parse(proof_raw,snap.observation,raw,grant[0],now,grant[1],allow_expired=True)
+                ordinary_proof(proof_raw,snap.observation,raw,grant,now)
             if self.read_recovery_config and h["state"]=="healthy":
                 if not self.read_alert_config:raise stage.Stop("permission_required")
                 grant=self.read_alert_config(cfg,now)
@@ -126,8 +134,7 @@ class Slot:
         if self.serve_alerts and self.read_alert_config:
             grant=self.read_alert_config(cfg,now)
             proof_raw=stage.read_file(self.source_fd,alert_proof.FILE,wire.MAX_BODY,self.uid,self.group)
-            items=alert_proof.parse(proof_raw,snap.observation,raw,grant[0],now,grant[1],allow_expired=True)
-            proof_raw=alert_proof.build(raw,grant[0],[x for x in items.values() if now-stage.timestamp(x["first_seen"])<=alert_proof.TTL])
+            proof_raw=ordinary_proof(proof_raw,snap.observation,raw,grant,now)
             self.active_alert=(proof_raw,grant)
         if self.read_recovery_config:
             if not self.read_alert_config:raise stage.Stop("permission_required")
@@ -150,9 +157,8 @@ class Slot:
                 or self.health()["state"]!="healthy" or self.acknowledged()==digest):
             raise stage.Stop("permission_changed")
         snap=wire.parse(raw,cfg[0])
-        items=alert_proof.parse(proof_raw,snap.observation,raw,grant[0],now,grant[1],allow_expired=True)
+        proof_raw=ordinary_proof(proof_raw,snap.observation,raw,grant,now)
         # A lease never adds or changes evidence; expired rows only disappear.
-        proof_raw=alert_proof.build(raw,grant[0],[x for x in items.values() if now-stage.timestamp(x["first_seen"])<=alert_proof.TTL])
         self.active_alert=(proof_raw,grant)
         return proof_raw
     def get_recovery(self):

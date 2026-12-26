@@ -1180,6 +1180,82 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 assert cur.fetchone()==("superseded_unconfirmed",)
                             assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
                             assert sender.call_count==before_calls+8
+                            # Partial ordinary proof: a current exact card may
+                            # lack safe comment evidence, without poisoning a
+                            # different independently verified order or receipt.
+                            from utils import vendor_partial_order_proof as partial,vendor_deferred_comment as deferred
+                            with conn,conn.cursor() as cur:
+                                ddl=(ROOT/"docs/sql/wokker-vendor-deferred-comment.sql").read_text()
+                                cur.execute(ddl[ddl.index("CREATE TABLE "+deferred.TABLE):ddl.index("ALTER TABLE "+deferred.TABLE)])
+                            cut.setenv(partial.FLAG,"1")
+                            part_stamp=next_stamp+timedelta(seconds=20);clock_ref[0]=part_stamp
+                            part_rows=next_rows+[cut_order(101,"point2",1),cut_order(102,"point1",5)]
+                            part_obs=pack_observation(VENDOR,part_rows,len(part_rows),part_stamp,quiet_day-timedelta(days=1),quiet_day)
+                            part_raw=wire.envelope(pins,part_obs)
+                            selected={x["visible_order_number"][-7:]:x for x in part_obs["rows"] if x["visible_order_number"].endswith(("0000101","0000102"))}
+                            missing=partial.evidence(selected["0000101"],part_stamp,part_stamp,reason="layout_unverified")
+                            sibling=partial.evidence(selected["0000102"],part_stamp,part_stamp,None)
+                            stage.publish(source_fd,alert_proof.FILE,partial.build(part_raw,epoch2,[missing]))
+                            periodic_publish(source_fd,pins,part_obs,part_stamp)
+                            slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
+                                lambda:clock_ref[0],lambda base,stamp:grant_proof)
+                            server.slot=slot
+                            with pytest.raises(auto.Blocked,match="order_alert_proof_unverified"):
+                                asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                            assert state_counts()["pending"]==2 and sender.call_count==before_calls+8
+                            with conn,conn.cursor() as cur:
+                                cur.execute("SELECT count(*) FROM "+deferred.TABLE)
+                                assert cur.fetchone()[0]==0
+                            # Fresh same raw snapshot, complete explicit v2
+                            # evidence set; no unknown text is converted to null.
+                            stage.publish(source_fd,alert_proof.FILE,partial.build(part_raw,epoch2,[missing,sibling]))
+                            slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
+                                lambda:clock_ref[0],lambda base,stamp:grant_proof)
+                            server.slot=slot
+                            assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                            assert state_counts()["pending"]==1 and sender.call_count==before_calls+9
+                            assert sender.call_args.args[1:3]==(-1009876543210,9)
+                            with conn,conn.cursor() as cur:
+                                cur.execute("SELECT d.observation_hash,d.proof_state,d.reason,s.state,a.state FROM "+deferred.TABLE+" d JOIN wokker_vendor_reviews.order_observation_seen s USING(observation_hash) JOIN "+auto.TABLE+" a ON a.snapshot_sha256=d.origin_snapshot_sha256")
+                                deferred_id,proof_state,reason,seen_state,receipt_state=cur.fetchone()
+                                assert (proof_state,reason,seen_state,receipt_state)==("unverified","layout_unverified","pending","acknowledged")
+                                cur.execute("SELECT count(*) FROM "+alert_sender.TABLE+" WHERE observation_hash=%s",(deferred_id,))
+                                assert cur.fetchone()[0]==0
+                            status=v.action(session,own,"read",{"auto_intake_status":True})["auto_intake_status"]
+                            assert status["pending"]==status["deferred"]==1 and status["state"]=="comment_deferred"
+                            # A new current proof in the other topic must proceed
+                            # while the original unknown is still durable.
+                            part2_stamp=part_stamp+timedelta(seconds=20);clock_ref[0]=part2_stamp
+                            part2_rows=part_rows+[cut_order(103,"point2",2)]
+                            part2_obs=pack_observation(VENDOR,part2_rows,len(part2_rows),part2_stamp,quiet_day-timedelta(days=1),quiet_day)
+                            part2_raw=wire.envelope(pins,part2_obs)
+                            two=[partial.evidence(x,part2_stamp,part2_stamp,"Новый test@example.net") for x in part2_obs["rows"] if x["visible_order_number"].endswith("0000103")]
+                            two.append(partial.evidence(selected["0000101"],part_stamp,part2_stamp,reason="layout_unverified"))
+                            stage.publish(source_fd,alert_proof.FILE,partial.build(part2_raw,epoch2,two))
+                            periodic_publish(source_fd,pins,part2_obs,part2_stamp)
+                            cut.setenv(partial.FLAG,"0")
+                            with pytest.raises(auto.Blocked,match="order_alert_exact_receipt_required|comment_attestation_pending|source_not_healthy"):
+                                asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                            cut.setenv(partial.FLAG,"1")
+                            assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                            assert sender.call_count==before_calls+10 and state_counts()["pending"]==1
+                            assert sender.call_args.args[1:3]==(-1001234567890,8)
+                            # New full exact snapshot, zero newly queued, but a
+                            # genuinely re-read prior deferred card is now valid.
+                            part3_stamp=part2_stamp+timedelta(seconds=20);clock_ref[0]=part3_stamp
+                            part3_obs=pack_observation(VENDOR,part2_rows,len(part2_rows),part3_stamp,quiet_day-timedelta(days=1),quiet_day)
+                            part3_raw=wire.envelope(pins,part3_obs)
+                            fresh_item=partial.evidence(selected["0000101"],part_stamp,part3_stamp,"Подтверждённый текст test@example.net")
+                            stage.publish(source_fd,alert_proof.FILE,partial.build(part3_raw,epoch2,[fresh_item]))
+                            periodic_publish(source_fd,pins,part3_obs,part3_stamp)
+                            assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                            assert sender.call_count==before_calls+11 and not state_counts().get("pending")
+                            assert sender.call_args.args[1:3]==(-1001234567890,8) and "test@example.net" not in repr(sender.call_args)
+                            with conn,conn.cursor() as cur:
+                                cur.execute("SELECT d.proof_state,s.state,count(c.observation_hash) FROM "+deferred.TABLE+" d JOIN wokker_vendor_reviews.order_observation_seen s USING(observation_hash) LEFT JOIN "+alert_sender.TABLE+" c USING(observation_hash) WHERE d.observation_hash=%s GROUP BY d.proof_state,s.state",(deferred_id,))
+                                assert cur.fetchone()==("unverified","sent",1)
+                            assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
+                            assert sender.call_count==before_calls+11
                             return
                         assert v.action(session,own,"territories",send_op)=={"state":"sent","sent":2}
                         assert sender.call_count==before_calls+5 and state_counts().get("pending",0)==0

@@ -226,14 +226,14 @@ def _baseline_authorized(authorize):
     return authorize is None or (os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")=="0" and authorize() is True)
 
 
-def ingest_reviewed_rollover(header,observation,pins,prepare,authorize,now=None,*,reviewed_quarantine=False):
+def ingest_reviewed_rollover(header,observation,pins,prepare,authorize,now=None,*,reviewed_quarantine=False,reviewed_deferred=False):
     """Owner-confirmed only: prepare verifies exact read-only decision under locks."""
     if type(pins) is not tuple or len(pins)!=3 or not callable(prepare) or not callable(authorize):
         raise Reject
-    return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize),reviewed_quarantine=reviewed_quarantine)
+    return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize),reviewed_quarantine=reviewed_quarantine,reviewed_deferred=reviewed_deferred)
 
 
-def ingest_reviewed_current(header,observation,pins,prepare,authorize,now=None,*,reviewed_quarantine=False):
+def ingest_reviewed_current(header,observation,pins,prepare,authorize,now=None,*,reviewed_quarantine=False,reviewed_deferred=False):
     """Owner-confirmed same-day intake; existing pending or history blocks intake.
 
     This only stages pending claims; the caller must separately attest and send
@@ -241,7 +241,7 @@ def ingest_reviewed_current(header,observation,pins,prepare,authorize,now=None,*
     """
     if type(pins) is not tuple or len(pins)!=3 or not callable(prepare) or not callable(authorize):
         raise Reject
-    return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize),reviewed_current=True,reviewed_quarantine=reviewed_quarantine)
+    return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize),reviewed_current=True,reviewed_quarantine=reviewed_quarantine,reviewed_deferred=reviewed_deferred)
 
 
 def ingest_reviewed_activation(header,observation,pins,prepare,authorize,now=None):
@@ -252,7 +252,7 @@ def ingest_reviewed_activation(header,observation,pins,prepare,authorize,now=Non
                    reviewed_current=True,reviewed_activation=True)
 
 
-def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollover_review=None,reviewed_current=False,reviewed_activation=False,reviewed_quarantine=False):
+def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollover_review=None,reviewed_current=False,reviewed_activation=False,reviewed_quarantine=False,reviewed_deferred=False):
     cfg=config();authenticate(header,cfg)
     if pull_pins is not None and pull_pins!=cfg[:3]:raise Reject
     if not _baseline_authorized(baseline_authorize):raise Reject
@@ -272,6 +272,9 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
         at=snapshot["observed_at"];day=snapshot["window"][1];scope=snapshot["scope"]
         feed=_feed(cur)
         activation_expected=None
+        from utils import vendor_deferred_comment as deferred
+        if not (reviewed_deferred and deferred.enabled()) and deferred.any_pending(cur):raise Reject
+        deferred_ids=deferred.hashes(cur,cfg,uid) if reviewed_deferred else []
         if rollover_review is not None:
             prepare,authorize=rollover_review
             check_feed(feed,uid,cfg,scope)
@@ -282,7 +285,7 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
                     or (old_day==day and at==feed["observed_at"])):raise Reject
             legacy=_legacy_counts(cur,uid)
             from utils import vendor_cutover_quarantine as quarantine
-            excluded=quarantine.hashes(cur,cfg,uid) if reviewed_quarantine else []
+            excluded=(quarantine.hashes(cur,cfg,uid) if reviewed_quarantine else [])+deferred_ids
             cur.execute("SELECT 1 FROM wokker_vendor_reviews.order_observation_seen WHERE state IN('pending','attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[])) LIMIT 1",(excluded,))
             if (cur.fetchone() or legacy["pending"] or legacy["uncertain"]
                 or not _review_cutover() or authorize(cur) is not True):raise Reject
@@ -330,7 +333,7 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
                 VALUES(true,%s,%s,%s,%s,%s,%s,%s)""",(uid,cfg[0],cfg[1],cfg[2],scope,day,at))
         if baseline:
             cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen
-                SET state='suppressed',order_number=NULL WHERE state='pending'""")
+                SET state='suppressed',order_number=NULL WHERE state='pending' AND NOT(observation_hash=ANY(%s::text[]))""",(deferred_ids,))
         orders={stable_hash(cfg[4],"vendor",x["source_key"],"all-order-observation:"+x["visible_order_number"]):x["visible_order_number"] for x in observation["rows"]}
         cur.execute("SELECT count(*) AS n FROM wokker_vendor_reviews.order_observation_seen")
         if cur.fetchone()["n"]+len(rows)>200000:raise Reject
@@ -349,12 +352,12 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
                 if state=="pending" and plan is not None:territories.bind_claim(cur,ident,route)
             else:
                 cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET
-                    state=CASE WHEN state='pending' AND (restaurant_key<>%s OR display_day<>%s OR rating<>%s) THEN 'suppressed' ELSE state END,
-                    order_number=CASE WHEN state='pending' AND (restaurant_key<>%s OR display_day<>%s OR rating<>%s) THEN NULL ELSE order_number END,
+                    state=CASE WHEN state='pending' AND NOT(observation_hash=ANY(%s::text[])) AND (restaurant_key<>%s OR display_day<>%s OR rating<>%s) THEN 'suppressed' ELSE state END,
+                    order_number=CASE WHEN state='pending' AND NOT(observation_hash=ANY(%s::text[])) AND (restaurant_key<>%s OR display_day<>%s OR rating<>%s) THEN NULL ELSE order_number END,
                     restaurant_key=%s,display_day=%s,rating=%s,visible=true WHERE observation_hash=%s""",
-                    (restaurant,group,rating,restaurant,group,rating,restaurant,group,rating,ident))
+                    (deferred_ids,restaurant,group,rating,deferred_ids,restaurant,group,rating,restaurant,group,rating,ident))
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state='suppressed',order_number=NULL
-                       WHERE state='pending' AND (NOT visible OR NOT (restaurant_key=ANY(%s::text[])))""",(sorted(allowed if plan is None else set.union(*(x["points"] for x in plan.values()))),))
+                       WHERE state='pending' AND NOT(observation_hash=ANY(%s::text[])) AND (NOT visible OR NOT (restaurant_key=ANY(%s::text[])))""",(deferred_ids,sorted(allowed if plan is None else set.union(*(x["points"] for x in plan.values())))))
         if reviewed_activation:
             # All prior pending/uncertain rows were absent. Verify the actual
             # persisted pending claims and immutable destination counts, not
@@ -383,6 +386,8 @@ def next_pending(header,now=None):
     now=now or datetime.now(timezone.utc)
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         uid,b,mapping,names,allowed=locked_context(cur,cfg)
+        from utils import vendor_deferred_comment as deferred
+        if deferred.any_pending(cur):raise Reject
         if territories.routing(cur,b,allowed) is not None:raise Reject
         feed=_feed(cur);check_feed(feed,uid,cfg,expected_scope(mapping,cfg[4]));_check_fresh(feed,now)
         cur.execute("""SELECT observation_hash,restaurant_key,order_number,rating FROM wokker_vendor_reviews.order_observation_seen
@@ -413,6 +418,8 @@ def dispatch(header,body,now=None):
     now=now or datetime.now(timezone.utc)
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         uid,b,mapping,names,allowed=locked_context(cur,cfg)
+        from utils import vendor_deferred_comment as deferred
+        if deferred.any_pending(cur):raise Reject
         if territories.routing(cur,b,allowed) is not None:raise Reject
         feed=_feed(cur);check_feed(feed,uid,cfg,expected_scope(mapping,cfg[4]));_check_fresh(feed,now)
         if stamp!=feed["observed_at"]:raise Reject

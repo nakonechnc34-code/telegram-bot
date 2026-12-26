@@ -1256,6 +1256,39 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 assert cur.fetchone()==("unverified","sent",1)
                             assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
                             assert sender.call_count==before_calls+11
+                            # Valid evidence near lease margin is not attempted.
+                            # It remains explicit waiting even over Moscow day.
+                            old_stamp=part3_stamp+timedelta(seconds=20);clock_ref[0]=old_stamp
+                            old_rows=part2_rows+[cut_order(104,"point1",4)]
+                            old_obs=pack_observation(VENDOR,old_rows,len(old_rows),old_stamp,quiet_day-timedelta(days=1),quiet_day)
+                            old_raw=wire.envelope(pins,old_obs)
+                            old_item=next(x for x in old_obs["rows"] if x["visible_order_number"].endswith("0000104"))
+                            stage.publish(source_fd,alert_proof.FILE,partial.build(old_raw,epoch2,[partial.evidence(old_item,old_stamp,old_stamp,None)]))
+                            periodic_publish(source_fd,pins,old_obs,old_stamp)
+                            clock_ref[0]=old_stamp+timedelta(minutes=4)
+                            assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                            assert sender.call_count==before_calls+11 and state_counts()["pending"]==1
+                            with conn,conn.cursor() as cur:
+                                cur.execute("SELECT d.observation_hash,d.proof_state,d.reason,s.state FROM "+deferred.TABLE+" d JOIN wokker_vendor_reviews.order_observation_seen s USING(observation_hash) WHERE s.state='pending'")
+                                old_deferred,proof_state,reason,state=cur.fetchone()
+                                assert (proof_state,reason,state)==("absent","lease_margin","pending")
+                            rollover_stamp=old_stamp+timedelta(days=1);clock_ref[0]=rollover_stamp
+                            rollover_day=rollover_stamp.astimezone(v.MOSCOW).date()
+                            older_rows=[dict(x,day="Вчера") for x in old_rows if x["day"]=="Сегодня"]
+                            rollover_obs=pack_observation(VENDOR,older_rows,len(older_rows),rollover_stamp,quiet_day,rollover_day)
+                            wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",rollover_stamp+timedelta(hours=1),pins,b"test-rollover-partial")
+                            cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","0")
+                            rollover_raw=periodic_publish(source_fd,pins,rollover_obs,rollover_stamp)
+                            slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
+                                lambda:clock_ref[0],serve_alerts=False)
+                            server.slot=slot
+                            assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                            assert slot.acknowledged()==hashlib.sha256(rollover_raw).hexdigest()
+                            with conn,conn.cursor() as cur:
+                                cur.execute("SELECT state,receipt,order_number IS NOT NULL FROM wokker_vendor_reviews.order_observation_seen WHERE observation_hash=%s",(old_deferred,))
+                                assert cur.fetchone()==("pending",None,True)
+                            status=v.action(session,own,"read",{"auto_intake_status":True})["auto_intake_status"]
+                            assert status["pending"]==status["deferred"]==status["deferred_expired"]==1 and sender.call_count==before_calls+11
                             return
                         assert v.action(session,own,"territories",send_op)=={"state":"sent","sent":2}
                         assert sender.call_count==before_calls+5 and state_counts().get("pending",0)==0

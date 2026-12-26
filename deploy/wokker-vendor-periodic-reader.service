@@ -1,0 +1,26 @@
+# Install/start only after actual source authorization and reviewed setup.
+[Unit]
+Description=WOKKER authorized Vendor periodic visible snapshot
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=notify
+User=wokker-browser
+Group=wokker-browser
+SupplementaryGroups=wokker-vendor-stage
+EnvironmentFile=/etc/wokker-vendor-periodic/reader.env
+WorkingDirectory=/opt/wokker-vendor
+ExecStart=/opt/wokker-vendor/.venv/bin/python -B -E -s -m scripts.vendor_periodic_reader --permit-periodic-read --profile /var/lib/wokker-browser/vendor-profile
+Restart=no
+WatchdogSec=7min
+TimeoutStartSec=90
+TimeoutStopSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/wokker-browser/vendor-profile /var/lib/wokker-vendor-periodic-stage /tmp
+UMask=0027
+Environment=HOME=/var/lib/wokker-browser
+Environment=XDG_CACHE_HOME=/var/lib/wokker-browser/vendor-profile/cache
+Environment=XDG_CONFIG_HOME=/var/lib/wokker-browser/vendor-profile/config
+# Do not auto-start/enable before separate approval.

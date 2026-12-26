@@ -1,0 +1,140 @@
+# Vendor — постоянное защищённое чтение и staged transport (OFF)
+
+Цель: каждые 300 секунд получать полный обычный видимый экран Vendor,
+не зависеть от ChatGPT. Источник и отправка новых отзывов — разные
+контуры. Разделяем три результата:
+- автоматическое чтение и staged snapshot на VPS каждые 300s — код готов
+  условно, разрешение и фактический запуск ещё не подтверждены;
+- передача staged snapshot по постоянному mTLS — listener работает
+  независимо, WOKKER получает и принимает снимок только через ручной #649;
+- автоматическое принятие в live очередь и отправка отзывов — не включены
+  и не реализованы в этом релизе. Alert — отдельное, opt-in сообщение.
+
+Видимый номер заказа + ресторан — наблюдение, не доказанный стабильный
+feedback ID; «Сегодня/Вчера» — группа экрана, не время публикации.
+До отдельного подтверждения поставщиком разрешённого регулярного чтения
+и стабильного контракта идентичности/комментария не запускать reader.
+Не обходить CAPTCHA, ограничение, логин, платный API или лимиты.
+
+## VPS — два выделенных процесса
+
+1. Установить reviewed checkout этого exact SHA в /opt/wokker-vendor,
+   root-owned и non-writable для service accounts, со всеми зависимостями
+   из существующего pinned Playwright VPS install (#634). Используется
+   уже проверенный обычный Google Chrome, не заменять браузер и не
+   добавлять stealth/no-sandbox. Действующий `wokker-browser` не root,
+   `wokker-transport` без входа; не дать второй группе доступ к профилю.
+2. Отдельно создать Linux group `wokker-vendor-stage`, предоставить её
+   только этим двум служебным пользователям. Root создаёт
+   `/etc/wokker-vendor-periodic` owner root:stage 0750 и
+   `/var/lib/wokker-vendor-periodic-stage` owner wokker-browser:stage
+   **02750**; проверяет отсутствие расширяющих ACL, symlinks и доступов
+   иных пользователей. Профиль `/var/lib/wokker-browser/vendor-profile`
+   owner browser 0700. Не переиспользовать прежний outbox / review state.
+   Не менять/копировать пароль, cookies, профиль или существующую очередь.
+3. Подтвердить разрешение поставщика именно на периодический видимый
+   сбор и, если нужно, чтение видимых комментариев. Root кладёт точный
+   JSON реестра (14 текущих активных ресторанов, закрытая точка исключена,
+   обе службы через «Все сервисы») в `manifest.json`, owner root:stage
+   0640. Root кладёт `grant.json` в той же директории с такими же правами:
+   поля `version="wokker-vendor-periodic-v1"`,
+   `purpose="read_only_stage"`,
+   `provider_permission_reference` = неприватная ссылка/номер **реального**
+   подтверждения, `provider_allows_periodic_visible_read=true`,
+   `provider_allows_visible_comments` = отдельный действительный допуск,
+   `until` ISO timezone (не более 31 дня),
+   `point_count` = точное число активных точек,
+   `manifest_sha256` = SHA256 canonical JSON
+   (`sha256(wire.encode(mapping)).hexdigest()`),
+   `generation,binding,mapping` = существующие exact source/primary
+   binding/registry UUID. Файл фиксирует проверенное разрешение
+   оператора; сам по себе он **не является подтверждением от Яндекса**.
+   Не генерировать фиктивные placeholder/permission, не начинать работу
+   при отсутствии источника или разрешения. Revocation/expiry/drift
+   останавливает работу, без автоматического восстановления.
+4. `reader.env` root-owned в той же директории: точные проверенные
+   `DISPLAY` и `XAUTHORITY` уже защищённого локального X-display
+   (без TCP/X11, ручной вход через прежний SSH/VNC tunnel при необходимости).
+   Не запускать второе Chrome с тем же профилем. Скопировать
+   `deploy/wokker-vendor-periodic-reader.service` в systemd, daemon-reload,
+   отдельно утвердить запуск. `systemctl start wokker-vendor-periodic-reader`
+   только после выполнения 1–3. Нет Install/Restart: ручной запуск после
+   расследования ошибки; работает непрерывно пока действует разрешение.
+   Проверяет chrome://sandbox, обычный rolling URL, неизменные все фильтры,
+   строгий реестр, уникальные видимые заказы и полную пагинацию. Не
+   переключает чекбоксы или логин автоматически. Первое чтение/смена
+   даты — silent baseline; при same-day пропавшей/изменённой записи
+   останавливается, не признаёт её новой. Local staged snapshot
+   обновляется атомарно только после полной валидации. Не хранит историю
+   сырых снимков или текст гостя, только latest и aggregate heartbeat.
+   Состояние комментария считывается только с exact новой текущей
+   видимой карточки (order/address/day/rating, уникальный header и
+   rendered leaf); отсутствие — только при доказанном отсутствии
+   видимого блока, а не при ошибке. Проверены реальные исходные формы
+   with/without comment у #635; текущий живой DOM и автоматическое
+   получение текстов не подтверждены этим выпуском. Публикуются
+   агрегаты visible/absent, текст не переносится и не сохраняется.
+5. Отдельный mTLS listener: защищённая PKI (CA, server certificate/key
+   с точным IP SAN, exact client leaf fingerprint; отдельное согласованное
+   время жизни, не общая TLS CA и не новый публичный доступ). PKI хранить
+   root 0700/0600, не в repo/chat. `transport.env` root-owned содержит
+   точные `BIND_IP` и `PUBLIC_IP`; срок TLS проверяется на каждом handshake, CA/leaf pin обязательны. Для немедленного отзыва остановить listener, удалить/отозвать grant, закрыть сетевой ACL и снять WOKKER разрешение; замена systemd LoadCredential требует перезапуска, старый pinned cert не продлевается автоматически. Сетевой ACL только согласованный
+   клиент, без открытых произвольных портов. Скопировать
+   `deploy/wokker-vendor-periodic-transport.service`, запустить только
+   после диагностики реального маршрута и сертификатов.
+   Он не имеет доступа к browser profile и запускается под
+   wokker-transport, systemd LoadCredential с теми же строгими ACL #642.
+   Exact Host, TLS CA и leaf fingerprint обязательны. GET возвращает
+   текущий полный staged snapshot, фиксирует его на 5 минут (не старше
+   10 минут, тот же Moscow day), ACK — точный digest и durable marker.
+   Следующее чтение не изменяет выданный snapshot. Неверный ACK,
+   отозванный grant, stale/stopped heartbeat, неполное/изменённое содержимое
+   отказывают. Истечение lease допускает новую свежую сверку #649,
+   но не повторную отправку. Receipt подтверждает только transfer, не
+   Telegram. URL health отдаёт только aggregate status.
+6. На Amvera — **новые** `WOKKER_VENDOR_PERIODIC_*` настройки:
+   `TRANSPORT_ALLOWED=1`, `RUN_ID,IP,UNTIL,TOKEN,SERVER_CA_PEM,
+   CLIENT_CERT_PEM,CLIENT_KEY_PEM` (exact existing observation pins/token,
+   validated new dedicated PKI, max31-day expiry). Existing
+   WOKKER_VENDOR_OBSERVATION_* flags and source authorization still
+   mandatory. Старые reverse one-shot startup/probe выключены;
+   `WOKKER_VENDOR_REVERSE_SNAPSHOT_REVIEW_ENABLED=1`,
+   `CURRENT_ALLOWED=1`, `WOKKER_VENDOR_OBSERVATION_SEND=0`;
+   при двух одновременных source contexts отказ. Старый ручной one-shot
+   работает неизменно при periodic OFF. Admin → Отзывы и жалобы →
+   «Постоянный сбор Vendor» показывает last attempt/verified, stopped,
+   stale и причину. #649/#651 получает staged snapshot **только с явного
+   owner review**, exact action, точный комментарий подтверждает человек,
+   durable claim и две территории без повторов. No auto dispatch.
+7. Optional separate health alert migration
+   `docs/sql/wokker-vendor-periodic-health.sql` (PG17, code first OFF,
+   separate approval, backup/rehearsal). Two additive tables, no review
+   queue change; aggregate status persistence retains last verified even
+   if VPS network disappears, and one open incident with immutable
+   primary binding/current recipient (runtime UPDATE permitted only for state, receipt, closed_at). Enable separately
+   `WOKKER_VENDOR_PERIODIC_HEALTH_MONITOR=1` for actual 300s WOKKER
+   health polling; it never sends review messages. After separately
+   approved verified primary Telegram destination, set
+   `HEALTH_ALERT_ALLOWED=1` and `HEALTH_ALERT_BINDING=<exact primary revision>`.
+   Existing owner/topic/territory and test receipt rechecked before
+   committed attempted claim, then again before Telegram. One fixed
+   failure message per continuous incident, no guest data, no repeat
+   after uncertain response, a new incident only after confirmed healthy.
+   Unknown recipient/config fails closed. Do not send live health alert
+   until approved. Migration can rollback transaction before commit;
+   after actual incident records retain them; stop flags rather than drop.
+8. Stop via systemctl stop both services; revoke grant first if source
+   permission withdrawn. WOKKER flags OFF, health monitor can remain
+   until explicit stop. No credentials in journal; no auto login or
+   retry. No overwrite of working baseline, scope, keys or group.
+
+## What remains unproven in production
+
+Real provider authorization for unattended UI, exact current DOM and
+comment identity/completeness, authenticated persistent network/pins,
+separate approved health alert target, production SQL and real Telegram
+review delivery. Tests use actual loopback mutual TLS, isolated PostgreSQL,
+browser fixtures and mock provider. Stable feedback identity and
+publication semantics are not inferred from order number. Do not use
+metadata-only staged comment state as operator attestation or activate
+automatic review delivery.

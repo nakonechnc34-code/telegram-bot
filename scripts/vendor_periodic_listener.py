@@ -1,0 +1,186 @@
+"""Separate authenticated mTLS staged snapshot and heartbeat listener.
+
+No browser profile, DB/Telegram access, unattended send, or arbitrary route.
+The exact snapshot is frozen on GET until ACK or a bounded freshness lease.
+"""
+import argparse
+from datetime import timedelta
+from hashlib import sha256
+import hmac
+from http.server import BaseHTTPRequestHandler
+import ipaddress
+import os
+from pathlib import Path
+import pwd
+import grp
+import re
+from contextlib import ExitStack
+from time import monotonic
+from utils import vendor_periodic_stage as stage
+from utils import vendor_reverse_snapshot as wire
+from scripts import vendor_reverse_tls_listener as tls
+from scripts.vendor_reverse_snapshot_listener import _credential_acl
+from scripts.vendor_periodic_reader import GROUP
+
+PORT=8443
+CRED=Path("/run/credentials/wokker-vendor-periodic-transport.service")
+NAMES=("ca","cert","key","fingerprint")
+
+
+class Credentials:
+    """Same exact systemd credential ACL verifier as #642, new fixed unit."""
+    def __init__(self):
+        account=pwd.getpwnam("wokker-transport")
+        self.uid=os.geteuid()
+        if (self.uid==0 or self.uid!=account.pw_uid or os.getegid()!=account.pw_gid
+                or os.getenv("CREDENTIALS_DIRECTORY")!=str(CRED)):
+            raise stage.Stop("permission_required")
+        self.stack=ExitStack()
+    def __enter__(self):
+        try:
+            flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
+            parent=os.open("/",os.O_PATH|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+            self.stack.callback(os.close,parent)
+            for name in CRED.parts[1:-1]:
+                parent=os.open(name,os.O_PATH|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=parent)
+                self.stack.callback(os.close,parent)
+                a=os.fstat(parent)
+                if a.st_uid!=0 or a.st_mode&0o022:raise stage.Stop("permission_required")
+            fd=os.open(CRED.name,flags,dir_fd=parent)
+            self.stack.callback(os.close,fd);_credential_acl(fd,self.uid,True)
+            self.fds={}
+            for name in NAMES:
+                f=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK,dir_fd=fd)
+                self.stack.callback(os.close,f)
+                a=_credential_acl(f,self.uid,False)
+                if a.st_nlink!=1 or not 1<=a.st_size<=(128 if name=="fingerprint" else 16384):
+                    raise stage.Stop("permission_required")
+                self.fds[name]=f
+            return self
+        except BaseException:self.stack.close();raise
+    def __exit__(self,*args):return self.stack.__exit__(*args)
+    def path(self,name):return Path("/proc/self/fd")/str(self.fds[name])
+    def pin(self):
+        pin=os.read(self.fds["fingerprint"],129).decode("ascii").strip()
+        if not wire.HASH.fullmatch(pin):raise stage.Stop("permission_required")
+        return pin
+
+class Slot:
+    def __init__(self,source_fd,receipt_fd,uid,group,config,clock=stage.now):
+        self.source_fd=source_fd;self.receipt_fd=receipt_fd;self.uid=uid;self.group=group
+        self.config=config;self.clock=clock;self.active=None
+    def health(self):
+        now=self.clock()
+        try:
+            mapping,cfg=self.config(now)
+            h=stage.valid_health(stage.read_file(self.source_fd,"health.json",4096,self.uid,self.group),now)
+            if h["state"]=="healthy":
+                raw=stage.read_file(self.source_fd,"latest.json",wire.MAX_BODY,self.uid,self.group)
+                snap=wire.parse(raw,cfg[0]);stamp=stage.timestamp(snap.observation["observed_at"])
+                if snap.digest!=h["snapshot_sha256"] or stamp.isoformat()!=h["last_success"] or stage.proof(mapping,snap.observation,now)["visible_rows"]!=h["visible_count"]:
+                    raise stage.Stop("stage_unavailable")
+            return h
+        except stage.Stop as exc:
+            code=str(exc) if str(exc) in stage.REASONS else "heartbeat_invalid"
+            return stage.health("stopped",code,now)
+        except Exception:return stage.health("stopped","heartbeat_invalid",now)
+    def acknowledged(self):
+        try:
+            raw=stage.read_file(self.receipt_fd,"receipt",64,os.geteuid(),os.getegid(),0o600)
+            digest=raw.decode("ascii")
+            if not wire.HASH.fullmatch(digest):raise stage.Stop("stage_unavailable")
+            return digest
+        except FileNotFoundError:return None
+    def _fresh(self,stamp,expiry,now):
+        return now<expiry and stamp<=now+timedelta(seconds=30) and now-stamp<=stage.MAX_AGE and stamp.astimezone(stage.MOSCOW).date()==now.astimezone(stage.MOSCOW).date()
+    def get(self):
+        now=self.clock();mapping,cfg=self.config(now);h=self.health()
+        if h["state"]!="healthy":raise stage.Stop("source_unavailable")
+        if self.active:
+            raw,digest,stamp,expires,proof=self.active
+            if proof==cfg and self._fresh(stamp,expires,now) and self.acknowledged()!=digest:
+                return raw
+            self.active=None
+        raw=stage.read_file(self.source_fd,"latest.json",wire.MAX_BODY,self.uid,self.group)
+        snap=wire.parse(raw,cfg[0]);stamp=stage.timestamp(snap.observation["observed_at"])
+        if (snap.digest!=h["snapshot_sha256"] or stamp.isoformat()!=h["last_success"]
+                or stage.proof(mapping,snap.observation,now)["visible_rows"]!=h["visible_count"]):
+            raise stage.Stop("stage_unavailable")
+        if self.acknowledged()==snap.digest:return wire.EMPTY_BODY
+        expires=min(cfg[1],stamp+stage.MAX_AGE,now+timedelta(minutes=5))
+        if not self._fresh(stamp,expires,now):raise stage.Stop("heartbeat_stale")
+        self.active=(raw,snap.digest,stamp,expires,cfg)
+        return raw
+    def ack(self,digest):
+        now=self.clock();_,cfg=self.config(now)
+        if self.health()["state"]!="healthy":raise stage.Stop("source_unavailable")
+        if self.acknowledged()==digest:return
+        if not self.active:raise stage.Stop("stage_unavailable")
+        _,expected,stamp,expires,proof=self.active
+        if cfg!=proof or not self._fresh(stamp,expires,now) or not hmac.compare_digest(expected,digest):
+            raise stage.Stop("stage_unavailable")
+        stage.publish(self.receipt_fd,"receipt",digest.encode("ascii"),0o600)
+        self.active=None
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args):pass
+    def respond(self,status,raw):
+        self.send_response(status);self.send_header("Content-Type","application/json")
+        self.send_header("Content-Length",str(len(raw)));self.send_header("Cache-Control","no-store")
+        self.end_headers();self.wfile.write(raw)
+    def permitted(self):
+        return (self.headers.get_all("Host")==[self.server.public_ip+":"+str(self.server.server_port)]
+                and self.headers.get("Transfer-Encoding") is None)
+    def do_GET(self):
+        if not self.permitted() or self.headers.get_all("Content-Length") not in (None,["0"]):
+            self.respond(403,b'{}');return
+        try:
+            if self.path==stage.HEALTH_PATH:self.respond(200,wire.encode(self.server.slot.health()))
+            elif self.path==wire.GET_PATH:self.respond(200,self.server.slot.get())
+            else:self.respond(404,b'{}')
+        except Exception:self.respond(409,b'{}')
+    def do_POST(self):
+        lengths=self.headers.get_all("Content-Length")
+        if (not self.permitted() or self.path!=wire.ACK_PATH or self.headers.get_all("Content-Type")!=["application/json"]
+                or lengths is None or len(lengths)!=1 or not re.fullmatch(r"[1-9][0-9]{0,2}",lengths[0]) or int(lengths[0])>128):
+            self.respond(403,b'{}');return
+        try:
+            value=wire.decode(self.rfile.read(int(lengths[0])),limit=128)
+            if type(value) is not dict or set(value)!={"sha256"} or type(value["sha256"]) is not str or not wire.HASH.fullmatch(value["sha256"]):
+                raise stage.Stop("stage_unavailable")
+            self.server.slot.ack(value["sha256"]);self.respond(200,wire.ACK_BODY)
+        except Exception:self.respond(409,b'{}')
+
+def main(argv=None):
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--bind-ip",required=True);p.add_argument("--public-ip",required=True)
+    p.add_argument("--permit-periodic-transfer",action="store_true")
+    a=p.parse_args(argv);old=os.umask(0o077)
+    try:
+        if not a.permit_periodic_transfer:raise stage.Stop("permission_required")
+        bind=ipaddress.IPv4Address(a.bind_ip);public=ipaddress.IPv4Address(a.public_ip)
+        if bind.is_unspecified or bind.is_multicast or bind.is_loopback or not public.is_global:raise ValueError
+        group=grp.getgrnam(GROUP).gr_gid;uid=pwd.getpwnam("wokker-browser").pw_uid
+        source=stage.open_directory(stage.SPOOL,uid,group,0o2750)
+        receipt=stage.open_directory(Path("/var/lib/wokker-vendor-periodic-transport"),os.geteuid(),os.getegid(),0o700)
+        try:
+            initial=stage.config(group,stage.now())
+            def config(stamp):
+                value=stage.config(group,stamp)
+                if value!=initial:raise stage.Stop("permission_changed")
+                return value
+            with Credentials() as creds:
+                pin=creds.pin();ctx=tls.context(True,creds.path("ca"),creds.path("cert"),creds.path("key"))
+                slot=Slot(source,receipt,uid,group,config)
+                with tls.Server((str(bind),PORT),ctx,str(public),pin) as server:
+                    server.RequestHandlerClass=Handler;server.slot=slot
+                    print("VENDOR_PERIODIC_MTLS_READY",flush=True)
+                    while True:
+                        config(stage.now())
+                        server.handle_request()
+        finally:os.close(receipt);os.close(source)
+    except (Exception,KeyboardInterrupt):
+        print("VENDOR_PERIODIC_TRANSPORT_STOP",flush=True);return 2
+    finally:os.umask(old)
+
+if __name__=="__main__":raise SystemExit(main())

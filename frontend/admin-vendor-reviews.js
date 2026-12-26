@@ -30,6 +30,7 @@
   const readinessButton=$("observation-readiness"),readinessResult=$("observation-readiness-result");
   function paint(value,fill=true) {
     current=value;
+    if($("periodic-health"))$("periodic-health").hidden=value.periodic_health_available!==true;
     if($("second-territory")){
       if(value.territories_v2_available===true)refreshSecond();
       else{$("second-territory").hidden=true;second=null;}
@@ -104,6 +105,18 @@
     catch(e){$("status").textContent="Операция недоступна или не подтверждена ("+e.message+"). Не повторяйте отправку вслепую. Обновите статус."}
     finally{busy=false;buttons()}
   }
+  if($("periodic-health-refresh"))$("periodic-health-refresh").onclick=async()=>{
+    const result=$("periodic-health-result");result.textContent="Проверяем…";
+    try{
+      const h=(await post("read",{periodic_health:true})).periodic_health;
+      if(h?.available===false){result.textContent="Канал сбора не включён.";return;}
+      if(!h||!["healthy","checking","stopped"].includes(h.state))throw Error("unexpected");
+      const labels={healthy:"Чтение подтверждено",checking:"Проверяется",stopped:"Сбор остановлен"};
+      const reasons={healthy:"полный снимок",checking:"в процессе",permission_required:"нет разрешения",permission_expired:"срок разрешения истёк",permission_changed:"разрешение изменилось",auth_or_origin_changed:"потеря авторизации",activity_blocked:"ограничение доступа",source_unavailable:"источник или канал недоступны",source_incomplete:"неполный снимок",comment_unverified:"комментарий не подтверждён",observation_changed:"данные изменились",cycle_timeout:"истёк лимит проверки",operator_stopped:"остановлен оператором",heartbeat_stale:"нет свежего сигнала",heartbeat_invalid:"сигнал не подтверждён",stage_unavailable:"снимок недоступен"};
+      const date=x=>x?new Date(x).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК":"не подтверждено";
+      result.textContent=labels[h.state]+" · "+(reasons[h.reason]||"требуется проверка")+". Последняя попытка: "+date(h.checked_at)+". Последнее подтверждённое чтение: "+date(h.last_success)+". Автоматическая отправка отзывов не включена.";
+    }catch{result.textContent="Сбор не подтверждён. Проверьте защищённый канал."}
+  };
   if($("second-territory")){
     function paintSecond(value){
       second=value;

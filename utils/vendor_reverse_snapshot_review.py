@@ -324,15 +324,15 @@ def dispose_expired(header,key,uid,snapshot,expected,authorize,now=None):
 
 
 async def _remote(key,uid,operation,digest=None,comment_proof=None):
-    initial=worker.config(review=True)
+    from utils import vendor_periodic_receiver as periodic
+    initial,prefix=periodic.review_context()
     if initial is None:raise obs.Reject
     # Separate mode never auto-starts. Sender may remain ON for preview;
     # every write/recovery needs a separately agreed paused cutover.
     if operation!="preview" and not obs._review_cutover():raise obs.Reject
-    authorized=lambda:worker.config(review=True)==initial
-    env={tls.PREFIX+k:os.environ[PREFIX+k] for k in ("SERVER_CA_PEM","CLIENT_CERT_PEM","CLIENT_KEY_PEM")}
-    context=tls.client_context(env)
-    header="WokkerVendorObservation "+os.environ[PREFIX+"TOKEN"]
+    authorized=lambda:periodic.review_context()==(initial,prefix)
+    context=periodic.client_context(prefix)
+    header="WokkerVendorObservation "+os.environ[prefix+"TOKEN"]
     if not authorized():raise obs.Reject
     raw=await worker._exchange(initial.address,worker.PORT,context,"GET",wire.GET_PATH)
     if raw==wire.EMPTY_BODY:raise obs.Reject

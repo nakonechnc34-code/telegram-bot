@@ -99,3 +99,29 @@ test('second Vendor territory has separate confirmed controls and never saves pr
   await expect(page.locator('#second-status')).toContainText('остановлена');
   await expect(page.locator('#delivery-territory')).toContainText('Территория А');
 });
+
+test('periodic Vendor owner health distinguishes stopped and last verified',async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  let capability=false,calls=0;
+  await page.route('**/vendor-periodic-test.html',route=>route.fulfill({
+    contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
+  }));
+  await page.route('**/api/admin/vendor-reviews/read',route=>{
+    if(route.request().postDataJSON().periodic_health===true){
+      calls++;
+      return route.fulfill({json:{periodic_health:{state:"stopped",reason:"heartbeat_stale",checked_at:"2026-12-26T10:15:00Z",last_success:"2026-12-26T10:00:00Z"}}});
+    }
+    return route.fulfill({json:{binding:null,points:[],cards:[],source_ids_verified:{},periodic_health_available:capability}});
+  });
+  await page.goto('/vendor-periodic-test.html');
+  await expect(page.locator('#status')).toContainText('Настройки доступны');
+  await expect(page.locator('#periodic-health')).toBeHidden();
+  expect(calls).toBe(0);
+  capability=true;await page.reload();
+  await expect(page.locator('#periodic-health')).toBeVisible();
+  await page.locator('#periodic-health-refresh').click();
+  await expect(page.locator('#periodic-health-result')).toContainText('Сбор остановлен');
+  await expect(page.locator('#periodic-health-result')).toContainText('нет свежего сигнала');
+  await expect(page.locator('#periodic-health-result')).toContainText('Последнее подтверждённое чтение');
+  expect(calls).toBe(1);
+});

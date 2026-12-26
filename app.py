@@ -958,6 +958,9 @@ async def main():
     from utils import vendor_reverse_snapshot_worker
     if vendor_reverse_snapshot_worker.run_id():
         workers.append(asyncio.create_task(vendor_reverse_snapshot_worker.run()))
+    from utils import vendor_periodic_receiver
+    if os.getenv(vendor_periodic_receiver.PREFIX+"HEALTH_MONITOR")=="1":
+        workers.append(asyncio.create_task(vendor_periodic_receiver.monitor()))
     from utils import web_core_probe
     if web_core_probe.run_id():
         workers.append(asyncio.create_task(web_core_probe.run()))

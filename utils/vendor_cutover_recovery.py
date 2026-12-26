@@ -174,7 +174,7 @@ def authorize_read(key,uid,snapshot,initial,expected,stamp):
                      plan["secondary"]["binding"]["activated_at"],routes,manifest_sha,initial[1],stamp,until,len(rows)))
         if not authorized(initial,stamp):raise obs.Reject
         # Owner-only control plane, private file transfer; never guest text.
-        return {"receipt":manifest["receipt"],"manifest":manifest,"manifest_sha256":manifest_sha,**counts}
+        return {"receipt":manifest["receipt"],"manifest":manifest,"manifest_json":raw.decode("ascii"),"manifest_sha256":manifest_sha,**counts}
 
 
 def _receipt(cur,uid,state,initial,ident,stamp):

@@ -212,7 +212,7 @@ test('cutover pending recovery separates reading authorization, proof check and 
   await page.route('**/api/admin/vendor-reviews/territories',route=>{
     const d=route.request().postDataJSON();traffic.push(d);
     if(d.operation==="recovery_preview")return route.fulfill({json:{ready:true,pending:2,primary:1,secondary:1,decision_digest:"a".repeat(64)}});
-    if(d.operation==="recovery_authorize")return route.fulfill({json:{receipt:"00000000-0000-0000-0000-000000000001",manifest:{until:"2026-12-26T14:00:00Z"}}});
+    if(d.operation==="recovery_authorize")return route.fulfill({json:{receipt:"00000000-0000-0000-0000-000000000001",manifest:{until:"2026-12-26T14:00:00Z"},manifest_json:"{}"}});
     if(d.operation==="recovery_check")return route.fulfill({json:{ready:true,pending:2,primary:1,secondary:1,visible:1,absent:1,decision_digest:"b".repeat(64)}});
     if(d.operation==="recovery_send")return route.fulfill({json:{state:"sent",sent:2}});
     throw Error("unexpected");

@@ -918,6 +918,11 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         op={"operation":"recovery_preview"}
                         with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
                         cut.setenv(drain.READ,"1")
+                        with conn,conn.cursor() as cur:
+                            cur.execute("UPDATE "+territorial.TABLE+" SET baseline_observed_at=%s WHERE singleton",(cut_stamp,))
+                        with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                        with conn,conn.cursor() as cur:
+                            cur.execute("UPDATE "+territorial.TABLE+" SET baseline_observed_at=%s WHERE singleton",(quiet_stamp,))
                         with pytest.raises(PermissionError):v.action("other_session",own,"territories",op)
                         reviewed=v.action(session,own,"territories",op)
                         assert reviewed["pending"]==2 and reviewed["primary"]==reviewed["secondary"]==1
@@ -926,6 +931,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         authorized_read=v.action(session,own,"territories",read_op)
                         manifest=authorized_read["manifest"];rec_id=authorized_read["receipt"]
                         assert len(manifest["items"])==2 and hashlib.sha256(wire.encode(manifest)).hexdigest()==authorized_read["manifest_sha256"]
+                        assert authorized_read["manifest_json"].encode("ascii")==wire.encode(manifest)
                         assert sender.call_count==before_calls+3 and slot.acknowledged()==prior_receipt
                         with pytest.raises(v.Conflict):v.action(session,own,"territories",read_op)
                         # Authorized source fixture re-reads both exact current
@@ -949,6 +955,16 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 lambda base,grant,stamp:manifest_config,serve_alerts=False)
                         server.slot=slot
                         check={"operation":"recovery_check","receipt":rec_id}
+                        original_exchange=worker._exchange
+                        async def invalid_recovery(*args,**kwargs):
+                            reply=await original_exchange(*args,**kwargs)
+                            if args[3:5]==("GET",drain_wire.PATH):
+                                bad=wire.decode(reply);bad["proofs"]=bad["proofs"][:1];return wire.encode(bad)
+                            return reply
+                        with cut.context() as malformed:
+                            malformed.setattr(worker,"_exchange",invalid_recovery)
+                            with pytest.raises(v.Conflict):v.action(session,own,"territories",check)
+                        assert sender.call_count==before_calls+3 and state_counts()["pending"]==2
                         approved=v.action(session,own,"territories",check)
                         assert approved["pending"]==2 and approved["visible"]==approved["absent"]==1
                         send_op={"operation":"recovery_send","receipt":rec_id,"decision_digest":approved["decision_digest"],"confirm":True}

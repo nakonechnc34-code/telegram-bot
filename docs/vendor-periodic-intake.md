@@ -160,7 +160,7 @@ short ORDER_SOURCE_OK/EPOCH/FROM/UNTIL only after approved permission, enable
 explicitly authorizes reading once. Receipt stores no guest text or raw order
 list. Copy the generated private canonical manifest to
 `/etc/wokker-vendor-periodic/cutover-recovery-manifest.json` root:stage 0640,
-no extra ACL, using protected operator transfer (never chat). It is bounded to
+no extra ACL, using protected operator transfer (never chat); copy the exact canonical byte string from the private textarea without adding a newline, verify SHA256 against the owner receipt. It is bounded to
 30 minutes, same current date and within the separate proof grant epoch/expiry.
 Source must include `utils/vendor_cutover_recovery_wire.py`, use
 `WOKKER_VENDOR_PERIODIC_CUTOVER_PROOF=1` in reader/transport environments,

@@ -47,18 +47,3 @@ GRANT SELECT,INSERT ON TABLE wokker_vendor_reviews.order_observation_deferred_co
 RESET ROLE;
 REVOKE wokker_yandex_storage FROM postgres GRANTED BY postgres;
 COMMIT;
-),
- proof_state text NOT NULL CHECK(proof_state IN ('unverified','visible','absent')),
- reason text NOT NULL CHECK(reason IN ('layout_unverified','comment_changed','scan_budget','lease_margin')),
- checked_at timestamptz NOT NULL,
- deferred_at timestamptz NOT NULL,
- CHECK(source_first_seen<=checked_at AND checked_at<=deferred_at)
-);
-ALTER TABLE wokker_vendor_reviews.order_observation_deferred_comment ENABLE ROW LEVEL SECURITY;
-ALTER TABLE wokker_vendor_reviews.order_observation_deferred_comment FORCE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE wokker_vendor_reviews.order_observation_deferred_comment FROM PUBLIC;
-CREATE POLICY scoped_runtime ON wokker_vendor_reviews.order_observation_deferred_comment TO wokker_yandex_runtime USING(true) WITH CHECK(true);
-GRANT SELECT,INSERT ON TABLE wokker_vendor_reviews.order_observation_deferred_comment TO wokker_yandex_runtime;
-RESET ROLE;
-REVOKE wokker_yandex_storage FROM postgres GRANTED BY postgres;
-COMMIT;

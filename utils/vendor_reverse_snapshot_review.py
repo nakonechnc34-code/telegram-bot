@@ -44,7 +44,7 @@ def _now():
     return datetime.now(timezone.utc)
 
 
-def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,claimed=None):
+def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,claimed=None,*,reviewed_quarantine=False):
     """Read-only aggregate decision and private exact witness; no provider call.
 
     During claim revalidation, reconstruct precisely the pre-claim state, then
@@ -91,6 +91,11 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
     pending=[x for x in saved.values() if x["state"]=="pending"]
     if len(pending)!=counts.get("pending",0):raise obs.Reject
     uncertain=counts.get("attempted",0)+counts.get("unconfirmed",0)
+    if reviewed_quarantine:
+        from utils import vendor_cutover_quarantine as quarantine
+        excluded=quarantine.hashes(cur,cfg,uid)
+        uncertain-=len(excluded)
+        if uncertain<0:raise obs.Reject
     # Independent age metric: the exclusive missing/changed categories do
     # not establish freshness. Equality remains recoverable under the old
     # guard; disposition cannot overlap with recovery.

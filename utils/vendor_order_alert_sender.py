@@ -87,9 +87,11 @@ def resume(initial,snapshot,permit,stamp):
         if not authorized(initial,permit,stamp):block("configuration_changed")
         cur.execute("SELECT to_regclass(%s) AS relation",(TABLE,))
         if not cur.fetchone()["relation"]:block("order_alert_schema_missing")
+        from utils import vendor_cutover_quarantine as quarantine
+        excluded=quarantine.hashes(cur,cfg,uid)
         cur.execute("""SELECT count(*) FILTER(WHERE state='pending') AS pending,
-                count(*) FILTER(WHERE state IN('attempted','unconfirmed')) AS uncertain
-                FROM wokker_vendor_reviews.order_observation_seen""")
+                count(*) FILTER(WHERE state IN('attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[]))) AS uncertain
+                FROM wokker_vendor_reviews.order_observation_seen""",(excluded,))
         counts=cur.fetchone()
         if counts["uncertain"]:block("delivery_uncertain")
         if not counts["pending"]:return False
@@ -114,7 +116,9 @@ def claim_one(initial,snapshot,proofs,permit,stamp):
     """Durably record exact proof digest and irreversible attempted state together."""
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         cfg,uid,b,names,allowed,feed,routes,receipt,plan=_locked(cur,initial,snapshot,permit,stamp)
-        cur.execute("SELECT 1 FROM wokker_vendor_reviews.order_observation_seen WHERE state IN('attempted','unconfirmed') LIMIT 1")
+        from utils import vendor_cutover_quarantine as quarantine
+        excluded=quarantine.hashes(cur,cfg,uid)
+        cur.execute("SELECT 1 FROM wokker_vendor_reviews.order_observation_seen WHERE state IN('attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[])) LIMIT 1",(excluded,))
         if cur.fetchone():block("delivery_uncertain")
         cur.execute("SELECT * FROM wokker_vendor_reviews.order_observation_seen WHERE state='pending' ORDER BY first_seen,observation_hash LIMIT 200 FOR UPDATE")
         pending=cur.fetchall()

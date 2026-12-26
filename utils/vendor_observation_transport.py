@@ -226,14 +226,14 @@ def _baseline_authorized(authorize):
     return authorize is None or (os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")=="0" and authorize() is True)
 
 
-def ingest_reviewed_rollover(header,observation,pins,prepare,authorize,now=None):
+def ingest_reviewed_rollover(header,observation,pins,prepare,authorize,now=None,*,reviewed_quarantine=False):
     """Owner-confirmed only: prepare verifies exact read-only decision under locks."""
     if type(pins) is not tuple or len(pins)!=3 or not callable(prepare) or not callable(authorize):
         raise Reject
-    return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize))
+    return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize),reviewed_quarantine=reviewed_quarantine)
 
 
-def ingest_reviewed_current(header,observation,pins,prepare,authorize,now=None):
+def ingest_reviewed_current(header,observation,pins,prepare,authorize,now=None,*,reviewed_quarantine=False):
     """Owner-confirmed same-day intake; existing pending or history blocks intake.
 
     This only stages pending claims; the caller must separately attest and send
@@ -241,7 +241,7 @@ def ingest_reviewed_current(header,observation,pins,prepare,authorize,now=None):
     """
     if type(pins) is not tuple or len(pins)!=3 or not callable(prepare) or not callable(authorize):
         raise Reject
-    return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize),reviewed_current=True)
+    return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize),reviewed_current=True,reviewed_quarantine=reviewed_quarantine)
 
 
 def ingest_reviewed_activation(header,observation,pins,prepare,authorize,now=None):
@@ -252,7 +252,7 @@ def ingest_reviewed_activation(header,observation,pins,prepare,authorize,now=Non
                    reviewed_current=True,reviewed_activation=True)
 
 
-def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollover_review=None,reviewed_current=False,reviewed_activation=False):
+def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollover_review=None,reviewed_current=False,reviewed_activation=False,reviewed_quarantine=False):
     cfg=config();authenticate(header,cfg)
     if pull_pins is not None and pull_pins!=cfg[:3]:raise Reject
     if not _baseline_authorized(baseline_authorize):raise Reject
@@ -281,7 +281,9 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
             elif not ((old_day<day and at>=feed["observed_at"]+timedelta(seconds=15))
                     or (old_day==day and at==feed["observed_at"])):raise Reject
             legacy=_legacy_counts(cur,uid)
-            cur.execute("SELECT 1 FROM wokker_vendor_reviews.order_observation_seen WHERE state IN('pending','attempted','unconfirmed') LIMIT 1")
+            from utils import vendor_cutover_quarantine as quarantine
+            excluded=quarantine.hashes(cur,cfg,uid) if reviewed_quarantine else []
+            cur.execute("SELECT 1 FROM wokker_vendor_reviews.order_observation_seen WHERE state IN('pending','attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[])) LIMIT 1",(excluded,))
             if (cur.fetchone() or legacy["pending"] or legacy["uncertain"]
                 or not _review_cutover() or authorize(cur) is not True):raise Reject
             prepared=prepare(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now)

@@ -106,8 +106,10 @@ def current_receipt(cur,uid,cfg,feed):
 
 
 def clear(cur,uid):
+    from utils import vendor_cutover_quarantine as quarantine
+    excluded=quarantine.hashes(cur,obs.config(),uid)
     legacy=obs._legacy_counts(cur,uid)
-    cur.execute("SELECT count(*) FILTER(WHERE state='pending') AS pending,count(*) FILTER(WHERE state IN('attempted','unconfirmed')) AS uncertain FROM wokker_vendor_reviews.order_observation_seen")
+    cur.execute("SELECT count(*) FILTER(WHERE state='pending') AS pending,count(*) FILTER(WHERE state IN('attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[]))) AS uncertain FROM wokker_vendor_reviews.order_observation_seen",(excluded,))
     counts=cur.fetchone()
     if legacy["uncertain"] or counts["uncertain"]:raise Blocked("delivery_uncertain")
     if legacy["pending"] or counts["pending"]:raise Blocked("comment_attestation_pending")
@@ -115,7 +117,7 @@ def clear(cur,uid):
 
 def decision(cur,cfg,uid,b,mapping,allowed,feed,snapshot,stamp):
     p=vendor_all_order_window(mapping,snapshot.observation,stamp,cfg[4])
-    result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,snapshot.observation,stamp)
+    result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,snapshot.observation,stamp,reviewed_quarantine=True)
     return result
 
 
@@ -169,7 +171,7 @@ def prepare(initial,snapshot,kind,expected,stamp):
         names={x["key"]:x["name"] for x in cur.fetchall()}
         routes=route_digest(cur,cfg,b,names,allowed)
         expected_route=routes
-        result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,raw,now)
+        result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,raw,now,reviewed_quarantine=True)
         review._digest(expected,result["decision_digest"])
         if mode(result)!=kind:raise Blocked("source_snapshot_not_ready")
         # A concurrent/previous receipt for the same timestamp must be exact.
@@ -188,7 +190,7 @@ def prepare(initial,snapshot,kind,expected,stamp):
                     (snapshot.digest,uid,*cfg[:3],p["window"][1],p["observed_at"],routes,kind,result["new_to_send"] if kind=="current" else 0,now))
         return True
     ingest=obs.ingest_reviewed_current if kind=="current" else obs.ingest_reviewed_rollover
-    result=ingest(header(),snapshot.observation,snapshot.pins,authorize_snapshot,authorize,stamp)
+    result=ingest(header(),snapshot.observation,snapshot.pins,authorize_snapshot,authorize,stamp,reviewed_quarantine=True)
     if result!={"state":"accepted"}:raise Blocked("intake_unconfirmed")
 
 
@@ -330,11 +332,15 @@ def owner_status(key,uid):
         result.update(cur.fetchone())
         legacy=obs._legacy_counts(cur,uid)
         result["pending"]+=legacy["pending"];result["uncertain"]+=legacy["uncertain"]
+        from utils import vendor_cutover_quarantine as quarantine
+        if quarantine.enabled():
+            result["quarantined"]=len(quarantine.hashes(cur,cfg,uid))
+        unresolved=result["uncertain"]-result.get("quarantined",0)
         cur.execute("SELECT max(observed_at) AS prepared,max(acknowledged_at) AS ack FROM "+TABLE+" WHERE owner_id=%s AND generation=%s AND binding_revision=%s AND mapping_revision=%s",(owner,*cfg[:3]))
         last=cur.fetchone()
         result["last_prepared"]=last["prepared"].isoformat() if last["prepared"] else None
         result["last_acknowledged"]=last["ack"].isoformat() if last["ack"] else None
-        result["state"]="delivery_uncertain" if result["uncertain"] else "comment_attestation_pending" if result["pending"] else "waiting_for_fresh_snapshot"
-        if not result["pending"] and not result["uncertain"] and feed["display_day"]!=health.now().astimezone(obs.v.MOSCOW).date():result["state"]="rollover_check_required"
+        result["state"]="delivery_uncertain" if unresolved else "comment_attestation_pending" if result["pending"] else "waiting_for_fresh_snapshot"
+        if not result["pending"] and not unresolved and feed["display_day"]!=health.now().astimezone(obs.v.MOSCOW).date():result["state"]="rollover_check_required"
         obs.v.actor(cur,key,uid)
         return result

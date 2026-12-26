@@ -108,7 +108,7 @@ def comment_state(page,mapping,observation,row,clock=None):
 
 class Chrome:
     """Normal persistent Chrome profile, headed display, standard sandbox/TLS."""
-    def __init__(self,profile):self.profile=profile;self.pw=None;self.ctx=None
+    def __init__(self,profile):self.profile=profile;self.pw=None;self.ctx=None;self.passive_stability=False
     def __enter__(self):
         try:
             from playwright.sync_api import sync_playwright
@@ -146,7 +146,7 @@ class Chrome:
             try:self.page.get_by_role("heading",name=ui.TOTAL).wait_for(state="visible",timeout=30000)
             except Exception:
                 ui._check_blockers(self.page);ui._origin(self.page,clock());raise SourceIncomplete("heading_unavailable") from None
-            return ui.visible_read(self.page,mapping,clock,authorize)
+            return ui.visible_read(self.page,mapping,clock,authorize,settle=self.passive_stability)
         except (stage.Stop,ui.RobotError):raise
         except Exception:raise stage.Stop("source_unavailable") from None
     def verify_snapshot(self,mapping,observation,clock,authorize):
@@ -226,7 +226,7 @@ def mailbox_proof(browser,mapping,observation,raw,receipt,current,allowed,clock,
 def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotonic,sleep=time.sleep,
                max_cycles=None,previous=None,last=None,read_alert_config=None,read_recovery_config=None,
                capture_alert_proofs=True,read_mailbox_config=None):
-    """One regular next cycle after a proven increase only; fatal errors stop."""
+    """At most two regular next cycles after proven growth; fatal errors stop."""
     try:
         mapping,config=read_config(clock())
         pins,_,comments_allowed,_=config
@@ -265,7 +265,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                             alert_grant[0],clock(),alert_grant[1],allow_expired=True)
                 except FileNotFoundError:pass
         notify("READY=1")
-        cycles=0;deferred_increase=False
+        cycles=0;deferred_increases=0
         while max_cycles is None or cycles<max_cycles:
             begun=mono();stamp=clock()
             if read_config(stamp)!=(mapping,config):raise stage.Stop("permission_changed")
@@ -378,19 +378,19 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             except ui.VisibleTotalIncreased:
                 # A partially read or changing page proves nothing new. Only
                 # ordinary partial-mode with a same-day, same-grant baseline
-                # may defer once; exact recovery and repeated changes stop.
+                # may defer at most twice; static exact recovery stays strict.
                 now=clock()
-                if (not partial_mode or recovery_config or deferred_increase or previous is None
+                if (not partial_mode or recovery_config or deferred_increases>=2 or previous is None
                         or last is None or last<alert_grant[1]
                         or last.astimezone(MOSCOW).date()!=now.astimezone(MOSCOW).date()
-                        or now-last>=stage.MAX_AGE):
+                        or now-last>=timedelta(seconds=stage.INTERVAL*3)):
                     raise
                 browser.confirm_transient(clock,allowed)
                 if mono()-begun>=stage.INTERVAL-20:raise stage.Stop("cycle_timeout")
                 # Health remains checking with the old last_success; the
                 # transport cannot serve either snapshot or proof in that state.
                 print("VENDOR_PERIODIC_DEFER: visible_total_increased",flush=True)
-                deferred_increase=True
+                deferred_increases+=1
                 cycles+=1
                 wait_until_next(begun,mono,sleep,allowed)
                 continue
@@ -420,7 +420,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             print(wire.encode({"state":"healthy","visible_count":observation["visible_total"],"silent_baseline":baseline,
                               "new_order_observations":len(fresh),"comment_states":counts,"telegram_sent":False}).decode(),flush=True)
             notify("WATCHDOG=1")
-            previous=observation;cycles+=1;deferred_increase=False
+            previous=observation;cycles+=1;deferred_increases=0
             if max_cycles is not None and cycles>=max_cycles:break
             wait_until_next(begun,mono,sleep,allowed)
         return 0
@@ -467,6 +467,9 @@ def main(argv=None):
             box=mailbox.Mailbox(mailfd,mail_uid,gid,lambda m,b,g,t:mailbox.root_policy(gid,m,b,g,t))
             box.current(mapping,base,alert_proof.config(gid,base,stage.now()),stage.now())
         with Chrome(a.profile) as browser:
+            # Ordinary partial source only; no extra refresh or page action.
+            # Static exact recovery and manual/legacy reads stay unchanged.
+            browser.passive_stability=partial.enabled() and alert_proof.enabled() and not recovery.enabled()
             return run_cycles(browser,fd,uid,gid,config,last=last,
                     read_alert_config=(lambda base,stamp:alert_proof.config(gid,base,stamp)) if (alert_proof.enabled() or recovery.enabled()) else None,
                     read_recovery_config=(lambda base,grant,stamp:recovery.config(gid,base,grant,stamp)) if recovery.enabled() else None,

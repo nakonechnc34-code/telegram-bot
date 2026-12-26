@@ -322,13 +322,13 @@ def test_partial_transport_budget_keeps_explicit_markers_not_lost_rows():
 
 
 @pytest.mark.parametrize("failure,expected,reads",[
-    ("repeat","source_incomplete",3),
+    ("repeat","source_incomplete",4),
     ("generic","source_incomplete",2),
     ("blocked","activity_blocked",2),
     ("revoked","permission_changed",2),
     ("identity","observation_changed",3),
 ])
-def test_one_transient_deferral_does_not_weaken_fatal_guards(tmp_path,monkeypatch,failure,expected,reads):
+def test_bounded_growth_deferral_does_not_weaken_fatal_guards(tmp_path,monkeypatch,failure,expected,reads):
     from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
     from utils import vendor_visible_robot as ui
     monkeypatch.setenv(partial.FLAG,"1")
@@ -341,7 +341,7 @@ def test_one_transient_deferral_does_not_weaken_fatal_guards(tmp_path,monkeypatc
             if self.reads==2:
                 if failure=="generic":raise stage.Stop("source_incomplete")
                 raise ui.VisibleTotalIncreased()
-            if self.reads==3 and failure=="repeat":raise ui.VisibleTotalIncreased()
+            if self.reads in (3,4) and failure=="repeat":raise ui.VisibleTotalIncreased()
             return observation(clock(),self.reads,2 if self.reads==3 and failure=="identity" else 5)
         def confirm_transient(self,clock,authorize):
             assert authorize()
@@ -352,7 +352,7 @@ def test_one_transient_deferral_does_not_weaken_fatal_guards(tmp_path,monkeypatc
     browser=ChangingBrowser()
     with directories(tmp_path) as (source,receipt):
         assert reader.run_cycles(browser,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,
-                                 max_cycles=3,read_alert_config=read_alert)==2
+                                 max_cycles=4,read_alert_config=read_alert)==2
         assert browser.reads==reads
         h=stage.valid_health(stage.read_file(source,"health.json",4096,os.geteuid(),os.getegid()),c.now())
         assert (h["state"],h["reason"],h["last_success"])==("stopped",expected,T.isoformat())
@@ -478,3 +478,65 @@ def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeyp
                 with pytest.raises(stage.Stop):box.current(*ctx())
     finally:os.close(mfd)
 
+
+
+def test_two_proven_growth_deferrals_preserve_prior_and_never_serve_stale(tmp_path,monkeypatch):
+    from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    from utils import vendor_visible_robot as ui
+    monkeypatch.setenv(partial.FLAG,"1")
+    c=Clock();raw=wire.encode(permit(T));cfg=lambda stamp:(M,stage.grant(raw,M,stamp));base=cfg(T)[1]
+    epoch=str(uuid4());grant=order_permit(base,epoch)
+    read_alert=lambda b,stamp:proof.permission(wire.encode(grant),b,stamp)
+    stamps=[]
+    class ChangingBrowser(Browser):
+        def read(self,mapping,clock,authorize=lambda:True):
+            assert authorize();self.reads+=1;stamps.append(clock())
+            if self.reads in (2,3):raise ui.VisibleTotalIncreased()
+            return observation(clock(),self.reads)
+        def confirm_transient(self,clock,authorize):assert authorize()
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):assert authorize()
+        def comment_evidence(self,mapping,snapshot,row,stamp):return proof.evidence(row,None,stamp)
+    browser=ChangingBrowser()
+    with directories(tmp_path) as (source,receipt):
+        slot=listener.Slot(source,receipt,os.geteuid(),os.getegid(),cfg,c.now,read_alert)
+        files=("latest.json",partial.LEDGER,proof.FILE);before={};stale=[]
+        def read(name):return stage.read_file(source,name,wire.MAX_BODY,os.geteuid(),os.getegid())
+        def sleep(delay):
+            if browser.reads==1 and not before:before.update({name:read(name) for name in files})
+            if browser.reads in (2,3):
+                assert before=={name:read(name) for name in files}
+                h=slot.health()
+                assert h["state"]!="healthy"
+                if h["state"]=="stopped":
+                    assert h["reason"]=="heartbeat_stale";stale.append(True)
+                with pytest.raises(stage.Stop):slot.get()
+            c.sleep(delay)
+        assert reader.run_cycles(browser,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,sleep,
+                                 max_cycles=4,read_alert_config=read_alert)==0
+        assert stamps==[T,T+timedelta(minutes=5),T+timedelta(minutes=10),T+timedelta(minutes=15)] and stale
+        assert slot.health()["state"]=="healthy"
+        current=read("latest.json");obs=wire.parse(current,base[0]).observation
+        assert obs["visible_total"]==4
+        parsed=partial.parse(read(proof.FILE),obs,current,epoch,c.now(),T)
+        assert len(parsed)==3 and {row["first_seen"] for row in parsed.values()}=={stamps[-1].isoformat()}
+        assert slot.acknowledged() is None
+
+def test_static_exact_recovery_never_defers_growth(tmp_path,monkeypatch):
+    from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    from utils import vendor_visible_robot as ui
+    monkeypatch.setenv(partial.FLAG,"1")
+    c=Clock();raw=wire.encode(permit(T));cfg=lambda stamp:(M,stage.grant(raw,M,stamp));base=cfg(T)[1]
+    epoch=str(uuid4());grant=order_permit(base,epoch)
+    read_alert=lambda b,stamp:proof.permission(wire.encode(grant),b,stamp)
+    class Strict(Browser):
+        def read(self,mapping,clock,authorize=lambda:True):
+            assert authorize();self.reads+=1;raise ui.VisibleTotalIncreased()
+        def confirm_transient(self,*args):raise AssertionError("manual exact recovery must not defer")
+    b=Strict()
+    with directories(tmp_path) as (source,receipt):
+        assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,
+            max_cycles=3,read_alert_config=read_alert,read_recovery_config=lambda b,g,t:({"fixture":True},"fixture"),
+            capture_alert_proofs=False)==2
+        assert b.reads==1 and c.seconds==0
+        h=stage.valid_health(stage.read_file(source,"health.json",4096,os.geteuid(),os.getegid()),c.now())
+        assert (h["state"],h["reason"])==("stopped","source_incomplete")

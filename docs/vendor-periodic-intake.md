@@ -242,16 +242,26 @@ Only an exactly identified visible current card's ambiguous text, changed text
 or reserved scan-budget deferral may become an explicit unverified v2 marker.
 No raw text is persisted in the metadata witness ledger. Auth/activity/origin,
 filter, incomplete layout, decreasing count and identity drift still stop the
-entire source; a final full rendered-set check precedes publishing. One narrow
-exception is a verified increase in the rendered total during ordinary partial
-reading, after a same-day, same-grant baseline. It abandons the entire candidate,
-retains the last accepted snapshot/proof/metadata ledger byte-for-byte, leaves
-health checking (no transport), and waits until the next regular five-minute
-cycle with the existing grant/watchdog checks. No extra refresh or accelerated
-request. The subsequent complete read validates all prior identities and only
-uses its own observation time. A second consecutive increase, unknown layout,
-decrease, permission/login/access/filter/identity error or any exact recovery
-failure stops. The fixed journal codes VENDOR_PERIODIC_DEFER and
+entire source; a final full rendered-set check precedes publishing. Ordinary
+partial reader waits passively after the already verified selector, sampling the
+same visible total and rendered card count until three consecutive samples
+match (at most six samples, five one-second waits). No provider refresh,
+pagination click, or selector reapply in the passive wait. The full existing
+pagination, card parsing and identity checks then still run. A decreasing
+total/rendered count, unknown structure or any permission/access/filter change
+stops; mere card-count instability without proven total growth is fatal.
+
+A verified increase during ordinary partial reading after a same-day,
+same-grant baseline may abandon the entire candidate and defer at most two
+consecutive regular five-minute cycles, with a separate max 15-minute age from
+the last verified capture at deferral time. The old snapshot/proof/metadata
+ledger remain byte-identical; health checking or stale (no transport) preserves
+the existing ten-minute transport age cap; no accelerated requests, ACKs or
+sends. The next complete read validates all prior identities and uses only its
+own observation time. A third consecutive increase, unknown layout, decrease,
+permission/login/access/filter/identity error or static manual exact recovery
+failure stops. Dynamic signed mailbox receipt remains independently strict
+about every exact comment; no incomplete recovery proof can be served. The fixed journal codes VENDOR_PERIODIC_DEFER and
 VENDOR_PERIODIC_DETAIL contain no guest or order data; generic source_incomplete
 does not prove a changing list. This does not retry blocked source access or
 change Telegram/queue semantics; fixtures cannot establish the real cause of

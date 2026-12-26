@@ -387,3 +387,70 @@ Disable this flag after use; it never enables a sender. A fresh complete
 snapshot with zero unseen current candidates can use ordinary rollover. If any
 new-day potentially eligible observations already exist, do NOT silently
 accept a baseline: owner review is required before advancing.
+
+
+Ordinary partial collection (no active exact recovery receipt) stops initiating
+new optional comment operations once 180 seconds of the 5-minute cycle or 150
+seconds since capture have elapsed. A single operation/final guard can still
+take longer, so this is not a guaranteed lease; the sender retains its strict
+3m45 capture-age ceiling and >75s grant margin. All remaining witnesses are
+published as explicit scan_budget/unverified only when the complete snapshot
+and final source check succeed. The next cycle prioritizes those witnesses.
+Active exact receipt proof and all fatal guards remain unchanged.
+
+
+Before an ordinary partial cycle in the final five minutes of a Moscow day,
+the reader waits until the real next date without a provider request, retaining
+the previous snapshot and checking health. Permission is revalidated during
+the bounded wait. Normal strict date/filter checks then apply to the fresh
+rolling URL; no wrong-window acceptance or automatic retry.
+
+
+### First new-day owner-reviewed queue (OFF)
+
+If the ordinary rollover has zero unseen potentially eligible current orders,
+use the existing ordinary baseline/ACK. If there are any, do not accept a
+silent baseline. Optional `WOKKER_VENDOR_ROLLOVER_QUEUE=1` (all auto/senders
+OFF, existing current-gap + quarantine + read permission required) gives a
+separate preview and confirmation for the complete adjacent-date snapshot of
+the same grant, with unchanged previous-day overlap and exact routes. It
+creates one existing-format current prepared receipt and atomically stages only
+the unseen current eligible order observations; old history is retained. It
+cannot establish publication time, and sends nothing/ACKs nothing. As the
+existing reader resets ordinary proof ledger at Moscow rollover, use the
+separate exact current-gap recovery proof before dispatching these observations;
+don't turn on automatic sender blindly while this pending gap remains.
+
+
+### Opt-in automatic adjacent-day current observations (OFF)
+
+Set `WOKKER_VENDOR_PERIODIC_ROLLOVER_CURRENT=1` separately on the permitted
+reader and WOKKER (only with existing auto prepare, order alerts, partial proof,
+current pins and explicit source/comment grant). It does not activate any
+other flag. A full previous source snapshot and its root-protected same-epoch
+witness metadata must still be valid. The two captures must span adjacent
+Moscow dates, be no more than 15 minutes apart, and preserve the prior current
+day's complete unchanged overlap. The reader emits only exact new current
+identities with actual first-observed timestamp, not publication time.
+WOKKER independently enforces adjacent-day same-grant continuity against its
+durable feed, previous-day overlap and unchanged route/owner/pins, unresolved
+pending/uncertain fence, and requires a matching explicit source proof marker
+for every net-new eligible identity before transactionally staging the normal
+current prepared receipt. Unknown comments remain exact deferred; only
+verified visible/absent comments may enter the existing irreversible claim
+path, with its unchanged >75s safety fence and no retry. If evidence is
+missing, an expired grant, a changed prior-day card, a larger gap or an active
+recovery receipt, do not advance the old feed or infer a new baseline. Use the
+separate reviewed rollover workflow. Zero eligible continues ordinary silent
+rollover. Older historical identities never become pending. All previous
+behaviour remains unchanged while this flag is OFF.
+
+
+Integrated release order: deploy application with new flags OFF; stage exact
+reader-only runtime through the existing root-owned package checks; verify the
+ordinary healthy source and unchanged transport. Separately approve enabling
+the continuous rollover flag on reader and WOKKER if the source/comment grant
+and existing automatic order-alert path are ready. Manual rollover queue
+remains a fallback for a discontinuity; either rollover protection flag blocks
+a silent manual commit of eligible current observations. New flag activation
+does not extend any grant or approve past observation recovery.

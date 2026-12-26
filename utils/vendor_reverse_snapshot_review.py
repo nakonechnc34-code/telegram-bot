@@ -319,6 +319,9 @@ def commit(header,key,uid,snapshot,expected,authorize,now=None):
         if current!=uid:raise obs.Reject
         result,_=plan_locked(cur,cfg,uid,b,mapping,allowed,proof,feed,raw,stamp)
         _digest(expected,result["decision_digest"])
+        if ((os.getenv("WOKKER_VENDOR_ROLLOVER_QUEUE")=="1"
+             or os.getenv("WOKKER_VENDOR_PERIODIC_ROLLOVER_CURRENT")=="1") and result["day_transition"]
+                and result["unseen_current_potentially_eligible"]):raise obs.Reject
         return result["rollover_ready"]
     return obs.ingest_reviewed_rollover(header,snapshot.observation,snapshot.pins,prepare,authorized,now or _now())
 

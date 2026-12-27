@@ -2,6 +2,7 @@ import os
 import asyncio
 import logging
 import gzip
+import re
 import traceback
 import json
 import time
@@ -303,14 +304,50 @@ _GZIP_TYPES = (
 )
 
 
+def _accepts_gzip(request):
+    """Honor explicit exclusions and exact content-coding names (RFC qvalues)."""
+    qualities = {}
+    for value in request.headers.getall("Accept-Encoding", []):
+        for item in value.split(","):
+            coding, *parameters = (part.strip().lower() for part in item.split(";"))
+            if coding not in ("gzip", "*"):
+                continue
+            quality = 1.0
+            if parameters:
+                # A malformed or ambiguous weight must not enable an encoding.
+                weight = parameters[0].partition("=")
+                q = weight[2].strip()
+                if (len(parameters) != 1 or weight[0].strip() != "q"
+                        or weight[1] != "=" or not re.fullmatch(r"(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)", q)):
+                    quality = 0.0
+                else:
+                    quality = float(q)
+            qualities[coding] = min(qualities.get(coding, 1.0), quality)
+    return qualities.get("gzip", qualities.get("*", 0.0)) > 0
+
+
+def _vary_accept_encoding(response):
+    vary = response.headers.getall("Vary", [])
+    tokens = {part.strip().casefold() for value in vary for part in value.split(",")}
+    if "*" not in tokens and "accept-encoding" not in tokens:
+        if vary:
+            response.headers["Vary"] = ", ".join([*vary, "Accept-Encoding"])
+        else:
+            response.headers["Vary"] = "Accept-Encoding"
+
+
 @web.middleware
 async def gzip_middleware(request, handler):
     response = await handler(request)
     body = getattr(response, "body", None)
     if (body is not None and len(body) > 500
-            and "gzip" in request.headers.get("Accept-Encoding", "")
             and not response.headers.get("Content-Encoding")
             and response.content_type in _GZIP_TYPES):
+        # Both the identity and encoded representations vary. Preserve Cookie,
+        # User-Agent and any other selectors declared by the endpoint.
+        _vary_accept_encoding(response)
+        if not _accepts_gzip(request):
+            return response
 
         body_bytes = body.encode('utf-8') if isinstance(body, str) else body
         try:
@@ -320,7 +357,6 @@ async def gzip_middleware(request, handler):
                 response.headers["Content-Encoding"] = "gzip"
                 if "Content-Length" in response.headers:
                     del response.headers["Content-Length"]
-                response.headers["Vary"] = "Accept-Encoding"
         except Exception as e:
             if config.APP_ENV == "production":
                 log_production_compression_failure(request, e)

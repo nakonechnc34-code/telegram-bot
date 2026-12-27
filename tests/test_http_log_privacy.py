@@ -193,7 +193,7 @@ class HttpLogPrivacy(IsolatedAsyncioTestCase):
                             self.assertEqual((res.status, await res.text(), res.headers["X-Fixture"]),
                                              (200, body, "kept"))
                             self.assertIsNone(res.headers.get("Content-Encoding"))
-                            self.assertIsNone(res.headers.get("Vary"))
+                            self.assertEqual(res.headers["Vary"], "Accept-Encoding")
                             self.assertEqual(int(res.headers["Content-Length"]), len(body.encode("utf-8")))
                     messages = "\n".join(records.output)
                     if environment == "production":

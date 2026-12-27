@@ -31,7 +31,7 @@ WITH required_rel(name) AS (VALUES
 ), required_column(rel,name) AS (VALUES
  ('wokker_ios_news.subscriptions','consent_xid'),
  ('wokker_ios_news_queue.publications','capture_snapshot'),
- ('wokker_native_push_devices','binding'),
+ ('public.wokker_native_push_devices','binding'),
  ('wokker_ios_news.subscriptions','binding'),
  ('wokker_work.installation','v7_points'),
  ('wokker_work.installation','v7_android_version'),

@@ -18,6 +18,7 @@ from contextlib import ExitStack
 from time import monotonic
 from utils import vendor_periodic_stage as stage
 from utils import vendor_order_alert_proof as alert_proof
+from utils import vendor_order_standing_grant as standing
 from utils import vendor_partial_order_proof as partial
 from utils import vendor_cutover_recovery_wire as recovery
 from utils import vendor_recovery_mailbox as mailbox
@@ -84,6 +85,11 @@ class Slot:
         self.read_alert_config=read_alert_config;self.active_alert=None
         self.read_recovery_config=read_recovery_config;self.active_recovery=None;self.serve_alerts=serve_alerts
         self.read_mailbox_config=read_mailbox_config;self.install_mailbox=install_mailbox
+        try:
+            self.standing=standing.enabled()
+        except ValueError:raise stage.Stop("permission_required") from None
+        if self.standing and (not read_alert_config or not serve_alerts or read_recovery_config or read_mailbox_config):
+            raise stage.Stop("permission_required")
         if read_mailbox_config and (read_recovery_config or not read_alert_config or not serve_alerts):
             raise stage.Stop("permission_required")
     def health(self):
@@ -126,6 +132,8 @@ class Slot:
         if self.active:
             raw,digest,stamp,expires,proof=self.active
             if proof==cfg and self._fresh(stamp,expires,now) and self.acknowledged()!=digest:
+                if self.standing and (not self.active_alert or self.read_alert_config(cfg,now)!=self.active_alert[1]):
+                    raise stage.Stop("permission_changed")
                 return raw
             self.active=None;self.active_alert=None;self.active_recovery=None
         raw=stage.read_file(self.source_fd,"latest.json",wire.MAX_BODY,self.uid,self.group)
@@ -138,6 +146,11 @@ class Slot:
         if not self._fresh(stamp,expires,now):raise stage.Stop("heartbeat_stale")
         if self.serve_alerts and self.read_alert_config:
             grant=self.read_alert_config(cfg,now)
+            if self.standing:
+                # The existing five-minute technical lease is also bounded
+                # by the immutable standing authority end, not just base TTL.
+                expires=min(expires,grant[2])
+                if not self._fresh(stamp,expires,now):raise stage.Stop("permission_expired")
             proof_raw=stage.read_file(self.source_fd,alert_proof.FILE,wire.MAX_BODY,self.uid,self.group)
             proof_raw=ordinary_proof(proof_raw,snap.observation,raw,grant,now)
             self.active_alert=(proof_raw,grant)
@@ -199,6 +212,8 @@ class Slot:
         if self.acknowledged()==digest:return
         if not self.active:raise stage.Stop("stage_unavailable")
         _,expected,stamp,expires,proof=self.active
+        if self.standing and (not self.active_alert or self.read_alert_config(cfg,now)!=self.active_alert[1]):
+            raise stage.Stop("permission_changed")
         if cfg!=proof or not self._fresh(stamp,expires,now) or not hmac.compare_digest(expected,digest):
             raise stage.Stop("stage_unavailable")
         stage.publish(self.receipt_fd,"receipt",digest.encode("ascii"),0o600)
@@ -262,6 +277,11 @@ def main(argv=None):
         mailfd=None
         try:
             initial=stage.config(group,stage.now())
+            try:standing_mode=standing.enabled()
+            except ValueError:raise stage.Stop("permission_required") from None
+            if standing_mode:
+                if not alert_proof.enabled():raise stage.Stop("permission_required")
+                alert_proof.config(group,initial[1],stage.now())
             def config(stamp):
                 value=stage.config(group,stamp)
                 if value!=initial:raise stage.Stop("permission_changed")

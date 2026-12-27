@@ -57,6 +57,8 @@
 
 Зимнее оформление десктопа и iPhone при включённой теме приходит в HTML с общим CSS. [Кадры и замеры первого отображения](tests/browser/winter-evidence/README.md).
 
+Перед рассмотрением прав legacy News см. [проверку RLS, репетицию недостающих примитивов и границы исправления](docs/news-rls-review.md). Реальная установка DDL и запуск отправителей заблокированы до сверки и восстановления копии; существующие флаги не меняются.
+
 ## Технологии и структура
 
 - Сервер: Python 3.11, aiohttp; PostgreSQL (psycopg2/asyncpg). GitHub Actions проверяет PostgreSQL 16 и, для отдельных контрактов, 17.11.
@@ -267,6 +269,17 @@ Private owner-approved manifest, exact current visible per-order proof, separate
 Owner-сверка комментариев показывает фиксированную стадию отказа: снимок, защищённый proof, контекст, квитанция, несовпадение доказательства/очереди. Это только read-only диагностика; отправка, HMAC, mTLS, сроки и маршруты без изменений.
 
 
+Optional `WOKKER_VENDOR_PERIODIC_ORDER_STANDING=1` (OFF) supports an explicitly
+verified standing order-alert authority for at most 31 days within its real
+base/provider grant; legacy 24-hour authority unchanged. Exact root grant digest
+and exact two-territory route digest derive a new immutable epoch and must match
+`ORDER_SCOPE_SHA`/`ORDER_ROUTE_SHA`/ORDER_EPOCH in Amvera. Changed route stops
+standing intake. Existing five-minute mTLS leases, ten-minute proof TTL, 225s/75s claim
+fences, owner/pins/routes and fail-closed revocation/expiry/provider-error stops
+remain. No automatic extension of provider permission or restart, recovery
+mailbox/one-off recovery modes are incompatible, no historical replay. Separate
+aggregate/rating/forecast source permission still required. [Runbook](docs/vendor-periodic-staging.md).
+
 Vendor ordinary partial scan: optional ordinary per-card reads stop starting at
 180 seconds into the 5-minute cycle or 150 seconds after capture, whichever
 comes first. Full list/final guard and exact receipt proof are unchanged.
@@ -369,6 +382,13 @@ Amvera, только под действующей точной grant и пос�
 Утверждённая карточка сброса пароля в оригинальной админ-панели (№689) и двухполевая обязательная смена пароля после обычного входа (№688, включая №679) объединены в одном кандидате. Сценарий «Обновите пароль»: одноразовое 5-минутное разрешение после успешного ввода действующего/временного пароля, атомарное потребление, новый пароль, отзыв старых сессий и рабочий стол без повторного входа. Мобильный legacy сохраняется. Исправлено чтение именованной колонки pending в RealDictCursor (Android и портал), а операторский старт кампании прекращается при RLS, скрывающей состав сотрудников.
 
 Включение только после отдельно согласованных роли, резервной копии и миграций 065/067/068 (четыре таблицы), проверки обратной совместимости на физических устройствах. Слияние кода не запускает кампанию, не сбрасывает пароли и не создаёт рабочие таблицы. Подробнее: [регламент](docs/wokker-employee-first-login.md).
+
+### Пилот объединённого отчёта iiko Sales (OFF)
+
+Кандидат переносит проверенный подход прежнего №559 на актуальную базу. Для одной явно выбранной карточки (`IIKO_SALES_COMBINED_CHECKS_RESTAURANT_KEY`) первый отчёт NET+checks сверяется с независимым итогом по часам: штатно два OLAP-отчёта вместо трёх; если данные не подтверждены — только NET-only fallback, не более трёх отчётов. 429 или Retry-After прекращает запросы, в том числе в обычном режиме выбранной карточки и при переходе на fallback. Общие чеки, скидки, фильтры, схема данных, права и интервал не изменяются. Существующий guard не ослабляется. Синтетическая проверка не заменяет согласованную read-only сверку одной реальной закрытой даты перед отдельным включением; флаг по умолчанию отсутствует. См. [пилот и условия запуска](docs/sales-iiko-network.md).
+
+Перед реальной активацией — отдельно согласованная read-only закрытая дата:
+[минимальный протокол и критерии matched](docs/sales-iiko-network.md#минимальная-read-only-сверка-одной-закрытой-даты-перед-пилотом-не-запускалась).
 
 
 ### Предзапусковая диагностика обязательной смены паролей (OFF)

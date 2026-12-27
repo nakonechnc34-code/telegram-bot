@@ -326,6 +326,24 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
             cur.execute("SELECT has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_quarantine','SELECT'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_quarantine','INSERT'),has_any_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_quarantine','UPDATE'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_quarantine','DELETE'),relrowsecurity,relforcerowsecurity FROM pg_class WHERE oid='wokker_vendor_reviews.order_observation_alert_quarantine'::regclass")
             assert cur.fetchone()==(True,True,False,False,True,True)
         hold_migration=(ROOT/"docs/sql/wokker-vendor-attempt-hold.sql").read_text()
+        def storage_membership():
+            with admin.cursor() as cur:
+                cur.execute("""SELECT grantor,admin_option,inherit_option,set_option FROM pg_auth_members
+                    WHERE roleid='wokker_yandex_storage'::regrole AND member='postgres'::regrole ORDER BY grantor""")
+                return cur.fetchall()
+        original_membership=storage_membership()
+        assert original_membership==[(10,True,False,False)]
+        # If the operator already has a self-granted membership, never
+        # overwrite/revoke it as though it were created by this migration.
+        with operator.cursor() as cur:
+            cur.execute("GRANT wokker_yandex_storage TO postgres WITH SET TRUE, INHERIT TRUE GRANTED BY postgres")
+            with_self=storage_membership()
+            assert len(with_self)==2 and original_membership[0] in with_self
+            with pytest.raises(psycopg2.Error,match="existing operator storage membership"):cur.execute(hold_migration)
+            cur.execute("ROLLBACK")
+            assert storage_membership()==with_self
+            cur.execute("REVOKE wokker_yandex_storage FROM postgres GRANTED BY postgres")
+        assert storage_membership()==original_membership
         with admin.cursor() as cur:
             with pytest.raises(psycopg2.Error,match="wrong operator"):cur.execute(hold_migration)
             cur.execute("ROLLBACK")
@@ -333,6 +351,7 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
             with pytest.raises(psycopg2.Error,match="division by zero"):
                 cur.execute(hold_migration.rsplit("COMMIT;",1)[0]+"SELECT 1/0; COMMIT;")
             cur.execute("ROLLBACK")
+        assert storage_membership()==original_membership
         attest()
         with admin.cursor() as cur:
             cur.execute("SELECT to_regclass('wokker_vendor_reviews.order_observation_attempt_hold')")
@@ -356,6 +375,7 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
             cur.execute(hold_migration)
             with pytest.raises(psycopg2.Error,match="unexpected schema"):cur.execute(hold_migration)
             cur.execute("ROLLBACK")
+        assert storage_membership()==original_membership
         attest()
         with admin.cursor() as cur:
             cur.execute("""SELECT has_table_privilege('wokker_yandex_runtime',oid,'SELECT'),

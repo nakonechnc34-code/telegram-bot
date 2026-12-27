@@ -34,6 +34,8 @@ def app_for(lab=None):
     if lab is not None:app[LAB_KEY]=lab
     # Actual production Orders handler + actual portal cookie/role verifier.
     portal_orders.register_orders(app,ROOT/"frontend",orders_allowed)
+    from tests.procurement_invoice_http_worker import register as worker_register
+    worker_register(app,lab,PHOTOS)
     async def ready(_):return web.Response(text="fixture-ready")
     app.router.add_get("/_fixture_ready",ready)
     # Test-only entry: the real preseeded HMAC row is used via the real

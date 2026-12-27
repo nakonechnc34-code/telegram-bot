@@ -10,14 +10,14 @@ import subprocess
 import sys
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request, ProxyHandler, HTTPSHandler, build_opener
 
 from aiohttp import web
 import pytest
 
 from routes.telegram_invoice_ocr import PREFIX, install
 from scripts.run_invoice_ocr import classify_webhook, expected_url, serve, singleton, tls_context
-from test_telegram_invoice_ocr import (
+from tests.test_telegram_invoice_ocr import (
     CONFIG, OWNER, BOT, TOKEN, WEBHOOK, WORKER, RESULT, FakeBot, raster,
 )
 
@@ -97,6 +97,7 @@ def test_cross_process_synthetic_webhook_worker(tmp_path):
         assert parent.poll(15)
         port = parent.recv()
         ssl_ctx = ssl.create_default_context(cafile=cert)
+        client = build_opener(ProxyHandler({}), HTTPSHandler(context=ssl_ctx))
         headers = {"Content-Type":"application/json"}
         tg = {**headers, "X-Telegram-Bot-Api-Secret-Token":WEBHOOK}
         worker = {**headers, "Authorization":"Bearer " + WORKER}
@@ -105,7 +106,7 @@ def test_cross_process_synthetic_webhook_worker(tmp_path):
             url = f"https://127.0.0.1:{port}" + PREFIX + path
             req = Request(url, json.dumps(body).encode(), hdr, method="POST")
             try:
-                with urlopen(req, context=ssl_ctx, timeout=3) as response:
+                with client.open(req, timeout=3) as response:
                     return response.status, json.loads(response.read())
             except HTTPError as exc:
                 return exc.code, json.loads(exc.read())

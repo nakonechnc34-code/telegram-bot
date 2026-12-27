@@ -10,6 +10,7 @@ from psycopg2.extras import RealDictCursor
 from db import _run, get_conn
 from routes import iiko_identity_review as admin, schedule_roster as roster
 from routes.mobile_week import _norm
+from routes.roster_coverage_eligibility import is_roster_position
 from routes.portal_pilot import primary_enabled
 from routes.portal_session import (_portal_secret, _request_db_key, is_mobile_portal_session,
                                    is_portal_same_origin)
@@ -64,7 +65,7 @@ def _scope(session,key,uid):
              AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
              AND NULLIF(btrim(u.personnel_number),'') IS NOT NULL"""
         if uid is None:
-            cur.execute(f"""SELECT u.user_id AS staff_id
+            cur.execute(f"""SELECT u.user_id AS staff_id, u.position
                 FROM users u WHERE {eligible} AND char_length(u.full_name)<=250
                 AND NOT (u.user_id=ANY(%s::bigint[]))
                 ORDER BY u.full_name,u.user_id LIMIT %s""",
@@ -75,7 +76,7 @@ def _scope(session,key,uid):
             # role checks only IDs in this already-selected bounded list.
             # The global base+staff uniqueness survives transfers: no point
             # restriction can permit a second provider verification/proposal.
-            local_ids={row["staff_id"] for row in rows}
+            local_ids={row["staff_id"] for row in rows if is_roster_position(row["position"])}
             with restricted.transaction(read_only=True,serializable=False,primary_cur=cur) as private_cur:
                 private_cur.execute(f"""SELECT staff_id FROM {store.TABLE}
                     WHERE base_digest=%s AND staff_id=ANY(%s::bigint[]) LIMIT %s""",
@@ -95,10 +96,10 @@ def _scope(session,key,uid):
                 ORDER BY full_name,user_id""",(key,sorted(remaining)))
             return cur.fetchall()
         if uid in base.local_ids: raise store.ReviewRejected
-        cur.execute(f"""SELECT btrim(u.personnel_number) AS pn FROM users u
+        cur.execute(f"""SELECT btrim(u.personnel_number) AS pn, u.position FROM users u
                         WHERE u.user_id=%s AND {eligible} FOR SHARE""",(uid,key))
         row=cur.fetchone()
-        if not row: raise store.ReviewRejected
+        if not row or not is_roster_position(row["position"]): raise store.ReviewRejected
         number=row["pn"];store.code_fingerprint(secret,number)
         cur.execute("""SELECT user_id FROM users WHERE btrim(personnel_number)=%s
                         AND NOT COALESCE(is_fired,FALSE) LIMIT 2 FOR SHARE""",(number,))

@@ -1,0 +1,70 @@
+name: Android v20 unsigned release candidate
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/android-v20-unsigned.yml'
+      - 'android-native/**'
+permissions:
+  contents: read
+jobs:
+  exact-source-unsigned:
+    if: github.event.pull_request.head.ref == 'release/android-v20-physical-sales-pilot' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Assemble and verify unsigned 1.0.9 (20), without private FCM client config
+        shell: bash
+        env:
+          EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          test -x "$sdkmanager"
+          "$sdkmanager" 'platforms;android-35' 'build-tools;34.0.0'
+          gradle --no-daemon -p android-native/fcm-production assembleRelease -PwokkerAndroidVersionCode=20 -PwokkerAndroidVersionName=1.0.9
+          apk="$(find android-native/fcm-production/build/outputs/apk/release -name '*-unsigned.apk' -print -quit)"
+          test -f "$apk"
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          mkdir -p v20-output
+          "$tools/zipalign" -f 4 "$apk" v20-output/Wokker-1.0.9-20-UNSIGNED-NO-FCM-CONFIG.apk
+          git rev-parse HEAD > v20-output/SOURCE-COMMIT
+          cd v20-output
+          name=Wokker-1.0.9-20-UNSIGNED-NO-FCM-CONFIG.apk
+          "$tools/zipalign" -c 4 "$name"
+          "$tools/aapt" dump badging "$name" > badging.txt
+          grep -Eq "^package: name='ru[.]wokker[.]nativepilot' versionCode='20' versionName='1[.]0[.]9'" badging.txt
+          grep -q "^sdkVersion:'26'" badging.txt
+          grep -q "^targetSdkVersion:'34'" badging.txt
+          "$tools/aapt" dump xmltree "$name" AndroidManifest.xml > manifest.txt
+          grep -q 'ru.wokker.nativepilot.ReleaseNotificationActivity' manifest.txt
+          grep -q 'ru.wokker.nativepilot.WorkNotificationActivity' manifest.txt
+          grep -q 'ru.wokker.nativepilot.FcmReleaseService' manifest.txt
+          grep -q 'ru.wokker.nativepilot.update' manifest.txt
+          grep -q 'https://wokkeruser.ru' manifest.txt
+          grep -q 'android.permission.POST_NOTIFICATIONS' manifest.txt
+          grep -q 'android.permission.REQUEST_INSTALL_PACKAGES' manifest.txt
+          if grep -q 'com.google.firebase.provider.FirebaseInitProvider' manifest.txt; then exit 1; fi
+          if grep -Eq 'android:debuggable.*0xffffffff|android:sharedUserId' manifest.txt; then exit 1; fi
+          unzip -Z1 "$name" > entries.txt
+          if grep -Fxq 'assets/wokker-firebase.json' entries.txt; then exit 1; fi
+          if "$tools/apksigner" verify "$name"; then exit 1; fi
+          unzip -tq "$name"
+          sha256sum "$name" > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wokker-v20-unsigned-no-fcm-config
+          path: v20-output/
+          if-no-files-found: error
+          retention-days: 7

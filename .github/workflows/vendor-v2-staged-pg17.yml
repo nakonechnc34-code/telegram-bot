@@ -4,6 +4,8 @@ on:
     paths:
       - 'labs/vendor_v2_protocol.py'
       - 'labs/vendor_v2_exception_projection.py'
+      - 'labs/vendor_v2_source_contract.py'
+      - 'tests/test_vendor_v2_source_contract.py'
       - 'docs/sql/wokker-vendor-v2-staged-lab.sql'
       - 'tests/test_vendor_v2_staged_pg17.py'
       - '.github/workflows/vendor-v2-staged-pg17.yml'
@@ -36,4 +38,4 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
-      - run: python -m pytest -vv tests/test_vendor_v2_staged_pg17.py
+      - run: python -m pytest -vv tests/test_vendor_v2_staged_pg17.py tests/test_vendor_v2_source_contract.py

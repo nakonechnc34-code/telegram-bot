@@ -29,6 +29,11 @@ def _provider(monkeypatch, scenario):
             return [{"children":[{"type":"DEPARTMENT","name":CARD.name,"code":CARD.code,"iikoUid":RMS}]}]
         assert index==3
         calls.append((payload,options["timeout"]))
+        date_filter=next(f for f in payload["filters"] if f["name"]==iiko.DAY_FIELD)
+        assert date_filter["filterType"]=="DateRange" and date_filter["periodType"]=="CUSTOM"
+        assert date_filter["includeLow"] is True and date_filter["includeHigh"] is False
+        def inside(day):
+            return date_filter["from"] <= day.isoformat() < date_filter["to"]
         grouped="Payment" in payload["groupByRowFields"]
         agg=payload["aggregateFields"]
         if grouped and "Checks" in agg:
@@ -39,7 +44,7 @@ def _provider(monkeypatch, scenario):
                 if scenario=="retry_after": raise access.ProbeHTTPError("503",status=503,retry_after=True)
                 if scenario=="empty": return {"data":[]}
             rows=[{**group(d,h),"Payment":m,iiko.NET_FIELD:amount,"Checks":count}
-                  for d,h,m,amount,count in methods]
+                  for d,h,m,amount,count in methods if inside(d)]
             if scenario=="missing_count" and len(calls)==1:
                 rows[0].pop("Checks")
             if scenario=="missing_day" and len(calls)==1:
@@ -51,14 +56,14 @@ def _provider(monkeypatch, scenario):
             if scenario=="mixed":
                 rows[2]["Checks"]=2
             # A new group appears in the open hour only in the old later report.
-            if scenario=="moving_third" and len(calls)==3:
+            if scenario=="moving_third" and len(calls)==3 and inside(DAY):
                 rows.append({**group(DAY,21),"Payment":"New",iiko.NET_FIELD:15,"Checks":1})
             if scenario=="combined_hourly_mismatch" and len(calls)==1:
                 rows[1][iiko.NET_FIELD] += 5
             return {"data":rows}
         if grouped:
             return {"data":[{**group(d,h),"Payment":m,iiko.NET_FIELD:amount}
-                            for d,h,m,amount,count in methods]}
+                            for d,h,m,amount,count in methods if inside(d)]}
         assert agg==[iiko.NET_FIELD,"Checks","Discounts"]
         if scenario=="hourly_error":
             raise access.ProbeError("hourly unavailable")
@@ -66,9 +71,10 @@ def _provider(monkeypatch, scenario):
             raise access.ProbeHTTPError("429",status=429)
         if scenario in {"hourly_retry_after","fallback_hourly_retry_after"}:
             raise access.ProbeHTTPError("503",status=503,retry_after=True)
-        return {"data":[{**group(PREVIOUS,10),iiko.NET_FIELD:20,"Checks":2,"Discounts":1},
-                        {**group(DAY,10),iiko.NET_FIELD:90,"Checks":3,"Discounts":4},
-                        {**group(DAY,21),iiko.NET_FIELD:30,"Checks":1,"Discounts":2}]}
+        hourly=[{**group(PREVIOUS,10),iiko.NET_FIELD:20,"Checks":2,"Discounts":1},
+                {**group(DAY,10),iiko.NET_FIELD:90,"Checks":3,"Discounts":4},
+                {**group(DAY,21),iiko.NET_FIELD:30,"Checks":1,"Discounts":2}]
+        return {"data":[row for row in hourly if inside(date.fromisoformat(row[iiko.DAY_FIELD]))]}
     monkeypatch.setattr(access,"credentials",lambda **kw:{})
     monkeypatch.setattr(access,"cached_manual_report_columns",lambda values:cols)
     monkeypatch.setattr(access,"iiko_request",request)
@@ -224,3 +230,55 @@ def test_fallback_keeps_last_verified_unchanged_snapshot(monkeypatch):
         assert await worker._store_snapshot(conn,"a",DAY,fallback,save)=="unchanged"
         assert [r["check_count"] for r in conn.rows]==[1,2,1]
     asyncio.run(run())
+
+
+def test_closed_day_read_only_diagnostic_matches_every_payment_and_hour(monkeypatch):
+    calls=_provider(monkeypatch,"valid")
+    # Manual diagnostic must use the existing three-report proof even when
+    # the candidate card has been selected for the distinct worker pilot.
+    monkeypatch.setenv(iiko.COMBINED_CHECKS_CARD_ENV,CARD.restaurant_key)
+    proof=iiko.preview_channel_checks(CARD.name,CARD.code,DAY,opener=object())
+    assert len(calls)==3
+    assert [query["aggregateFields"] for query,_ in calls]==[
+        [iiko.NET_FIELD],[iiko.NET_FIELD,"Checks","Discounts"],[iiko.NET_FIELD,"Checks"],
+    ]
+    for query,_ in calls:
+        date_filter,department_filter=query["filters"]
+        assert date_filter["from"]==DAY.isoformat()
+        assert date_filter["to"]==(DAY+timedelta(days=1)).isoformat()
+        assert department_filter=={"name":iiko.DEPARTMENT_ID,"filterType":"IncludeValues","values":[RMS]}
+        assert query["buildSummary"] is False
+    assert proof["result"]=="matched" and proof["field_count"]==2
+    assert proof["channel_checks"]=="matched" and proof["channel_checks_matched_days"]==1
+    assert proof["channel_checks_by_day"]=={DAY.isoformat():"matched"}
+    assert proof["days"]=={DAY.isoformat():{
+        "revenue_hours":2,"metrics_hours":2,"missing_hours":0,"extra_hours":0,"different_turnover_hours":0,
+    }}
+    assert proof["channel_hours_by_day"]=={DAY.isoformat():{
+        "verified_hours":2,"observed_hours":2,"payment_turnover_mismatch_hours":0,
+        "hourly_check_mismatch_hours":0,"extra_hours":0,"extra_payment_buckets":0,
+    }}
+    assert proof["verified_payment_rows"]==3 and proof["verified_checks"]==4
+
+
+def test_stable_closed_day_candidate_is_exactly_equivalent_to_canonical_worker(monkeypatch):
+    old_calls=_provider(monkeypatch,"valid")
+    canonical=iiko.fetch_card_sales(CARD,DAY,opener=object(),stop_on_throttle=True)
+    new_calls=_provider(monkeypatch,"valid")
+    monkeypatch.setenv(iiko.COMBINED_CHECKS_CARD_ENV,CARD.restaurant_key)
+    candidate=iiko.fetch_card_sales(CARD,DAY,opener=object(),stop_on_throttle=True)
+    assert len(old_calls)==3 and len(new_calls)==2
+    assert new_calls[0][0]==old_calls[2][0]
+    assert new_calls[1][0]==old_calls[1][0]
+    # Compare every persisted-source field, not just the day's total.
+    assert candidate==canonical
+    assert revenue(candidate[DAY])==[(10,"Card",Decimal("-10.00")),
+                                    (10,"Cash",Decimal("100.00")),
+                                    (21,"Cash",Decimal("30.00"))]
+    for hour,expected in [(10,(Decimal("90"),3,Decimal("4"))),(21,(Decimal("30"),1,Decimal("2")))]:
+        rows=[row for row in candidate[DAY] if row["opening_hour"]==hour]
+        assert (sum(row["total_amount"] for row in rows),
+                sum(row["iiko_hour_checks_contribution"] for row in rows),
+                sum(Decimal(row["iiko_hour_discount_contribution"]) for row in rows))==expected
+        assert sum(row["iiko_verified_payment_checks"] for row in rows)==expected[1]
+    assert candidate[PREVIOUS][0]["iiko_verified_payment_checks"]==2

@@ -1,4 +1,9 @@
-"""Immutable disposition of an explicitly unverified order comment; no delivery claim."""
+"""Immutable hold of an unclaimed order; no delivery claim.
+
+Origin receipt identifies the queue creation. An authenticated newer proof
+can independently re-certify an expired lease before a fresh intake; its
+actual checked_at and digest refer to the newer proof, never the older one.
+"""
 from utils import vendor_observation_transport as obs
 from utils import vendor_partial_order_proof as partial
 

@@ -263,6 +263,14 @@ async def cycle(clock=health.now):
         if digest is None:return "empty"
     else:
         snapshot=wire.parse(raw,initial[0].pins)
+        # A lost/unavailable proof can leave a prepared receipt pending when
+        # the source lease expires. Do not retry the old lease forever or
+        # discard its queue. Re-certify every exact unclaimed pending using
+        # the independently fresh, pinned lease before normal current intake.
+        if permit and await asyncio.to_thread(order_alerts.stale_refresh_needed,initial,snapshot,permit,clock()):
+            raw_proof=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",order_alerts.proof.PATH)
+            refreshed=await asyncio.to_thread(order_alerts.defer_stale_refresh,initial,snapshot,raw,raw_proof,permit,clock)
+            LOG.info("Vendor stale pending refreshed: %d",refreshed)
         if permit and await asyncio.to_thread(order_alerts.resume,initial,snapshot,permit,clock()):
             await order_alerts.drain(initial,ctx,snapshot,raw,permit,clock)
             digest=await asyncio.to_thread(ack_ready,initial,snapshot.digest,clock())

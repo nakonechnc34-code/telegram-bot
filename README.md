@@ -289,6 +289,18 @@ approval and verify staging service capacity; not a delivery guarantee.
 is not an ACK repair. `ack_unconfirmed` and other transfer failures retain
 backoff, and owner `last_result`/`last_acknowledged` remain the diagnostics.
 
+Vendor ordinary partial-proof recovery: if an older prepared receipt has
+unclaimed pending entries and its 225-second claim margin has elapsed, a
+strictly newer complete same-day lease can re-certify precisely those entries
+with fresh per-order proofs in the same live epoch and immutable routes. The
+original receipt and first-seen remain unchanged. The durable hold is recorded
+without any Telegram call; ordinary intake then accepts the newer snapshot,
+and the existing claim path rechecks fresh proof. An otherwise valid late lease
+may advance the feed with all claims still deferred; the 225-second send margin
+is unchanged. Missing/changed proof, revoked permission or prior attempts stop it.
+No new schema, source request, historical replay, false ACK, or relaxed TTL.
+Applies only in the existing explicitly permitted partial-proof pipeline.
+
 
 Before an ordinary partial cycle in the final five minutes of a Moscow day,
 the reader waits until the real next date without a provider request, retaining
@@ -351,13 +363,15 @@ Amvera, только под действующей точной grant и пос�
 - Учитываются точное имя кодировки и запрет `gzip;q=0`; сохраняются существующие `Vary` и `Content-Encoding`. Регрессия проверяет исходный сервер и прозрачный прокси, обычные и объединённые сезонные CSS, мобильную HTML-оболочку, JS и синтетический JSON с одним декодированием.
 
 
-### Объединённый кандидат: первый вход и сброс пароля (OFF)
+### Первый вход и сброс пароля: код №693 слит, режимы OFF
 
 Утверждённая карточка сброса пароля в оригинальной админ-панели (№689) и двухполевая обязательная смена пароля после обычного входа (№688, включая №679) объединены в одном кандидате. Сценарий «Обновите пароль»: одноразовое 5-минутное разрешение после успешного ввода действующего/временного пароля, атомарное потребление, новый пароль, отзыв старых сессий и рабочий стол без повторного входа. Мобильный legacy сохраняется. Исправлено чтение именованной колонки pending в RealDictCursor (Android и портал), а операторский старт кампании прекращается при RLS, скрывающей состав сотрудников.
 
 Включение только после отдельно согласованных роли, резервной копии и миграций 065/067/068 (четыре таблицы), проверки обратной совместимости на физических устройствах. Слияние кода не запускает кампанию, не сбрасывает пароли и не создаёт рабочие таблицы. Подробнее: [регламент](docs/wokker-employee-first-login.md).
 
-
 ### Пилот объединённого отчёта iiko Sales (OFF)
 
 Кандидат переносит проверенный подход прежнего №559 на актуальную базу. Для одной явно выбранной карточки (`IIKO_SALES_COMBINED_CHECKS_RESTAURANT_KEY`) первый отчёт NET+checks сверяется с независимым итогом по часам: штатно два OLAP-отчёта вместо трёх; если данные не подтверждены — только NET-only fallback, не более трёх отчётов. 429 или Retry-After прекращает запросы, в том числе в обычном режиме выбранной карточки и при переходе на fallback. Общие чеки, скидки, фильтры, схема данных, права и интервал не изменяются. Существующий guard не ослабляется. Синтетическая проверка не заменяет согласованную read-only сверку одной реальной закрытой даты перед отдельным включением; флаг по умолчанию отсутствует. См. [пилот и условия запуска](docs/sales-iiko-network.md).
+
+Перед реальной активацией — отдельно согласованная read-only закрытая дата:
+[минимальный протокол и критерии matched](docs/sales-iiko-network.md#минимальная-read-only-сверка-одной-закрытой-даты-перед-пилотом-не-запускалась).

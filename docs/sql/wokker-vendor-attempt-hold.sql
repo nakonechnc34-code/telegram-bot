@@ -45,6 +45,19 @@ ALTER TABLE wokker_vendor_reviews.order_observation_attempt_hold FORCE ROW LEVEL
 REVOKE ALL ON TABLE wokker_vendor_reviews.order_observation_attempt_hold FROM PUBLIC;
 CREATE POLICY scoped_runtime ON wokker_vendor_reviews.order_observation_attempt_hold TO wokker_yandex_runtime USING(true) WITH CHECK(true);
 GRANT SELECT,INSERT ON TABLE wokker_vendor_reviews.order_observation_attempt_hold TO wokker_yandex_runtime;
+DO $$
+BEGIN
+ IF EXISTS(SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a
+       WHERE c.oid='wokker_vendor_reviews.order_observation_attempt_hold'::regclass
+         AND a.grantee<>c.relowner
+         AND (a.grantee<>'wokker_yandex_runtime'::regrole OR a.is_grantable
+              OR a.privilege_type NOT IN ('SELECT','INSERT')))
+    OR (SELECT count(*) FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a
+        WHERE c.oid='wokker_vendor_reviews.order_observation_attempt_hold'::regclass
+          AND a.grantee='wokker_yandex_runtime'::regrole AND NOT a.is_grantable
+          AND a.privilege_type IN ('SELECT','INSERT'))<>2
+ THEN RAISE EXCEPTION 'Vendor hold: unexpected ACL'; END IF;
+END $$;
 RESET ROLE;
 REVOKE wokker_yandex_storage FROM postgres GRANTED BY postgres;
 COMMIT;

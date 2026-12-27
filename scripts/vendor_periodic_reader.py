@@ -268,6 +268,10 @@ class Chrome:
         ui._origin(self.page,clock());ui._check_blockers(self.page);ui._check_filters(self.page)
         ui._require_same_total(self.page,total)
         self.verify_date_context(mapping,observation,clock)
+    def verify_calendar_recovery(self,mapping,observation,clock,authorize):
+        self.verify_snapshot(mapping,observation,clock,authorize)
+        verify_group_dates(self.page.locator("a._orderLinkLabel_edelo").evaluate_all(GROUP_DATE_SCAN),observation,mapping)
+        self.verify_snapshot(mapping,observation,clock,authorize)
     def confirm_transient(self,clock,authorize):
         # No navigation, refresh, DOM alteration, or provider request. Before
         # deferring, prove the same current page is still readable and allowed.
@@ -335,6 +339,70 @@ GROUP_RECOVERY_FLAG="WOKKER_VENDOR_PERIODIC_GROUP_RECOVERY"
 GROUP_RECOVERY_WIRE="WOKKER_VENDOR_PERIODIC_GROUP_RECOVERY_WIRE"
 GROUP_RECOVERY_LEDGER="WOKKER_VENDOR_PERIODIC_GROUP_RECOVERY_LEDGER"
 GROUP_RECOVERY_ARCHIVE="group-shift-archive.json"
+
+
+CALENDAR_RECOVERY_FLAG="WOKKER_VENDOR_PERIODIC_CALENDAR_RECOVERY"
+CALENDAR_RECOVERY_ARCHIVE="calendar-context-correction-archive.json"
+CALENDAR_RECOVERY_PREFIX="WOKKER_VENDOR_PERIODIC_CALENDAR_RECOVERY_"
+
+
+def calendar_recovery(mapping,previous,current,grant,stamp,ledger_raw,ledger_items,tomb_raw,tombs,pins):
+    """Exact one-shot calendar adjustment, never infer publication/delivery."""
+    def refuse():raise stage.Stop("observation_changed")
+    if os.getenv(CALENDAR_RECOVERY_FLAG)!="1" or previous is None or not grant:refuse()
+    original=wire.envelope(pins,previous);new_raw=wire.envelope(pins,current)
+    hashes={k:sha256(raw).hexdigest() for k,raw in
+            (("WIRE",original),("LEDGER",ledger_raw),("TOMBSTONES",tomb_raw))}
+    if any(os.getenv(CALENDAR_RECOVERY_PREFIX+k)!=value for k,value in hashes.items()):refuse()
+    old_at=stage.timestamp(previous["observed_at"]);at=stage.timestamp(current["observed_at"])
+    day=at.astimezone(MOSCOW).date();before=(day-timedelta(days=1)).isoformat();today=day.isoformat()
+    if (not relative_day_ambiguous(old_at) or relative_day_ambiguous(at)
+            or previous["through_date"]!=today or current["through_date"]!=today
+            or previous["from_date"]!=before or current["from_date"]!=before
+            or not grant[1]<=old_at<at<=stamp<grant[2]):refuse()
+    stage.proof(mapping,previous,old_at);stage.proof(mapping,current,stamp)
+    if (partial.parse_ledger(ledger_raw,previous,original,grant,stamp)!=ledger_items
+            or missing.encode(original,grant,tombs)!=tomb_raw):refuse()
+    old={partial.key(x):x for x in previous["rows"]};new={partial.key(x):x for x in current["rows"]}
+    shifted=set();withdrawn=set();reappeared=set();items=dict(tombs)
+    for ident,row in old.items():
+        if row["display_group_day"]==today:
+            if new.get(ident)!=dict(row,display_group_day=before):refuse()
+            shifted.add(ident)
+        elif row["display_group_day"]==before:
+            if ident in new:
+                if new[ident]!=row:refuse()
+            else:
+                withdrawn.add(ident)
+                k=missing.identity(grant,row);v=missing.witness(grant,row)
+                if k in items and items[k]!=v:refuse()
+                items[k]=v
+        else:refuse()
+    if not shifted or os.getenv(CALENDAR_RECOVERY_PREFIX+"SHIFT_COUNT")!=str(len(shifted)):refuse()
+    if os.getenv(CALENDAR_RECOVERY_PREFIX+"WITHDRAW_COUNT")!=str(len(withdrawn)):refuse()
+    for ident,row in new.items():
+        k=missing.identity(grant,row)
+        if k in items:
+            if items[k]!=missing.witness(grant,row):refuse()
+            reappeared.add(ident)
+    # Never erase or relabel an already eligible current-day marker.
+    if any(ident not in new or partial.witness(row)!=partial.witness(new[ident])
+           for ident,row in ledger_items.items()):refuse()
+    fresh=[r for ident,r in new.items() if ident not in old and ident not in reappeared]
+    if any(r["display_group_day"]!=today for r in fresh):refuse()
+    markers=dict(ledger_items)
+    markers.update({partial.key(r):partial.marker(r,at) for r in fresh})
+    if len(markers)>=200 or len(items)>missing.LIMIT:refuse()
+    def witness_record(ident):
+        row=old[ident]
+        return {"identity_hmac":missing.identity(grant,row),"old_witness":missing.witness(grant,row),
+                "new_witness":missing.witness(grant,new[ident]) if ident in new else None}
+    archive=wire.encode({"version":"wokker-vendor-calendar-correction-v1","epoch":grant[0],
+                         "prior_sha256":hashes,"new_wire_sha256":sha256(new_raw).hexdigest(),
+                         "prior_observed_at":old_at.isoformat(),"new_observed_at":at.isoformat(),
+                         "shifted":sorted(map(witness_record,shifted),key=lambda x:x["identity_hmac"]),
+                         "withdrawn":sorted(map(witness_record,withdrawn),key=lambda x:x["identity_hmac"])})
+    return fresh,markers,archive,items,reappeared,withdrawn
 
 
 def group_recovery(mapping,previous,current,grant,stamp,ledger_raw,ledger_items,pins):
@@ -535,16 +603,26 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             try:
                 observation=browser.read(mapping,clock,allowed)
                 checked=clock();captured_mono=mono() if early else None
-                group_archive=None;group_markers=None;withdrawn=set();reappeared=set();candidate_tombs=tombs
+                group_archive=None;calendar_archive=None;group_markers=None;withdrawn=set();reappeared=set();candidate_tombs=tombs
                 try:
                     if missing_mode:
                         fresh,baseline,candidate_tombs,reappeared,withdrawn=missing.plan(mapping,previous,observation,alert_grant,checked,tombs)
                     else:fresh,baseline=stage.compare(mapping,previous,observation,checked)
                 except stage.Stop as exc:
-                    if str(exc)!="observation_changed" or missing_mode or not partial_mode or recovery_config or receipt:raise
+                    if str(exc)!="observation_changed" or not partial_mode or recovery_config or receipt:raise
                     ledger_raw=stage.read_file(fd,partial.LEDGER,wire.MAX_BODY,uid,gid)
-                    fresh,group_markers,group_archive=group_recovery(mapping,previous,observation,alert_grant,checked,ledger_raw,ledger_items,pins)
-                    browser.verify_snapshot(mapping,observation,clock,allowed)
+                    if missing_mode:
+                        if os.getenv(CALENDAR_RECOVERY_FLAG)!="1" or not standing.enabled() or read_mailbox_config:raise
+                        tomb_raw=stage.read_file(fd,missing.FILE,wire.MAX_BODY,uid,gid,mode=0o600)
+                        fresh,group_markers,calendar_archive,candidate_tombs,reappeared,withdrawn=calendar_recovery(
+                            mapping,previous,observation,alert_grant,checked,ledger_raw,ledger_items,tomb_raw,tombs,pins)
+                        try:
+                            if stage.read_file(fd,CALENDAR_RECOVERY_ARCHIVE,wire.MAX_BODY,uid,gid,mode=0o600)!=calendar_archive:raise stage.Stop("observation_changed")
+                        except FileNotFoundError:pass
+                        browser.verify_calendar_recovery(mapping,observation,clock,allowed)
+                    else:
+                        fresh,group_markers,group_archive=group_recovery(mapping,previous,observation,alert_grant,checked,ledger_raw,ledger_items,pins)
+                        browser.verify_snapshot(mapping,observation,clock,allowed)
                     baseline=False
                 raw=wire.envelope(pins,observation)
                 dynamic_proof=None;dynamic_reason="no_active_receipt";dynamic_verified=0;exact_comments={}
@@ -632,7 +710,8 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     # Real Chrome provides the final read-only guard; test adapter
                     # must implement the same explicit contract.
                     final_started=mono() if early else None
-                    browser.verify_snapshot(mapping,observation,clock,allowed)
+                    if calendar_archive is not None:browser.verify_calendar_recovery(mapping,observation,clock,allowed)
+                    else:browser.verify_snapshot(mapping,observation,clock,allowed)
                 else:
                     proofs=alert_proof.carry(previous,observation,prior_proofs,checked) if alert_grant and capture_alert_proofs else []
                     if proofs:
@@ -724,6 +803,12 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     except FileNotFoundError:
                         stage.publish(fd,GROUP_RECOVERY_ARCHIVE,group_archive,mode=0o600)
                     print("VENDOR_PERIODIC_RECOVERY: exact_group_shift_archived",flush=True)
+                if calendar_archive is not None:
+                    try:
+                        if stage.read_file(fd,CALENDAR_RECOVERY_ARCHIVE,wire.MAX_BODY,uid,gid,mode=0o600)!=calendar_archive:raise stage.Stop("observation_changed")
+                    except FileNotFoundError:
+                        stage.publish(fd,CALENDAR_RECOVERY_ARCHIVE,calendar_archive,mode=0o600)
+                    print("VENDOR_PERIODIC_RECOVERY: exact_calendar_context_archived",flush=True)
                 if missing_mode:
                     # Snapshot-bound file published before latest: any torn write
                     # stops on restart rather than losing dedup history.

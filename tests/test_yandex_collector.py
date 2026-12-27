@@ -1300,6 +1300,14 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 # The current sender rejects its own paused token before I/O, even
                                 # if the isolation feature is OFF. Older V1 omitted this guard.
                                 with pytest.raises(obs.Reject):old_delivery(*old_args,**old_kwargs)
+                                with cut.context() as disabled:
+                                    disabled.setenv(hold.FLAG,"0")
+                                    with pytest.raises(obs.Reject):old_delivery(*old_args,**old_kwargs)
+                                    # All observation provider paths ultimately call this
+                                    # common entry; its ledger check also stays on while OFF.
+                                    with pool() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+                                        obs.locked_context(cur,obs.config())
+                                        with pytest.raises(obs.Reject):obs.deliver_claimed(cur,{}, {},{"observation_hash":held_ident},None)
                                 assert sender.call_count==before_calls+5
                                 if quarantine_case=="attempt_hold_late":
                                     # Reproduce the old V1 provider authorization exactly, except

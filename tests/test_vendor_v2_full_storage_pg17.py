@@ -14,6 +14,9 @@ import pytest
 
 from labs import vendor_v2_protocol as v2, vendor_v2_source_contract as source
 from labs import vendor_v2_full_storage as storage, vendor_v2_exception_projection as projection
+from labs import vendor_v2_mtls_lab as mtls
+from scripts import vendor_reverse_tls_listener as tls_server
+from tests.vendor_reverse_snapshot_fixture import certificates,client_context,fingerprint
 from utils import vendor_reverse_snapshot as wire,vendor_partial_order_proof as partial
 from utils.vendor_visible_robot import pack_observation
 from utils.yandex_ui_poll import vendor_all_order_window
@@ -24,7 +27,7 @@ SQL=(Path(__file__).resolve().parents[1]/"docs/sql/wokker-vendor-v2-staged-lab.s
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated separate loopback PG17 full-witness fixture")
-def test_full_source_witness_storage_qualification_and_owner_projection(monkeypatch):
+def test_full_source_witness_storage_qualification_and_owner_projection(monkeypatch,tmp_path):
     cfg=parse_dsn(DSN)
     assert cfg["host"]=="127.0.0.1" and cfg["dbname"]=="postgres" and cfg["user"]=="v2_stage_bootstrap"
     admin=psycopg2.connect(DSN);admin.autocommit=True
@@ -46,6 +49,7 @@ def test_full_source_witness_storage_qualification_and_owner_projection(monkeypa
           "old_receipt_commitment":h("original-v1-old-receipt"),
           "occupied":[[legacy_id,witness(r[0])]],"blocked_routes":["a"]}
     seal_sig=v2.signed(seal_key,"vendor-v2-legacy-seal",seal)
+    source_key=b"l"*32;ack_key=b"a"*32
     def contract(observation,items,known,now):
         raw=wire.envelope(PINS,observation);p=partial.build(raw,EPOCH,items)
         return source.build_contract(raw,p,expected_pins=PINS,mapping=MAP,stable_key=KEY,privacy_key=PRIV,sign_key=SIGN,
@@ -55,6 +59,20 @@ def test_full_source_witness_storage_qualification_and_owner_projection(monkeypa
             legacy_witnesses={legacy_id:witness(r[0])},known_v2_witnesses=known,source_authorized=True)
     def store(db,contract,now):
         return storage.ingest_full(db,contract["packet"],contract["signature"],SIGN,seal,seal_sig,seal_key,now)
+    def lease(observation,items):
+        raw=wire.envelope(PINS,observation);p=partial.build(raw,EPOCH,items)
+        return mtls.make_lease(raw,p,source_key=source_key,owner=11,generation=GEN,scope_sha=source_scope,
+            route_map_sha=source_route_sha,pins=PINS,proof_epoch=EPOCH,expires_at=v2.stamp(observation["observed_at"])+timedelta(minutes=5))
+    pki=certificates(tmp_path/"pki")
+    def server_context():return tls_server.context(True,pki/"client-ca.crt",pki/"server.crt",pki/"server.key")
+    client_ctx=client_context(pki);server_pin=fingerprint(pki,"server");client_pin=fingerprint(pki)
+    ack_file=tmp_path/"v2-storage-ack.sqlite"
+    def pull(db,server,now,*,ctx=client_ctx,pin=server_pin,authorized=True):
+        return mtls.pull_store(db,server.server_port,ctx,pin,source_key=source_key,ack_key=ack_key,
+            seal=seal,seal_sig=seal_sig,seal_key=seal_key,expected_pins=PINS,mapping=MAP,stable_key=KEY,
+            privacy_key=PRIV,sign_key=SIGN,owner=11,generation=GEN,expected_scope=source_scope,
+            route_map=ROUTES,expected_route_map_sha=source_route_sha,proof_epoch=EPOCH,grant_from=GRANT,
+            grant_until=UNTIL,boundary=BOUNDARY,now=now,source_authorized=authorized)
     def counts(db):
         with db,db.cursor() as cur:
             cur.execute("SELECT "+",".join("(SELECT count(*) FROM wokker_vendor_v2."+k+")" for k in ("storage_receipt","full_source_receipt","source_witness","source_presence","observation","presence","claim","delivery_result")))
@@ -84,9 +102,9 @@ def test_full_source_witness_storage_qualification_and_owner_projection(monkeypa
                 AND NOT has_table_privilege('wokker_vendor_v2_runtime',c.oid,'DELETE,TRUNCATE,TRIGGER,REFERENCES')""")
             assert cur.fetchone()==(12,)
         runtime=connect("wokker_vendor_v2_runtime",rt_password)
-        p=contract(obs,[partial.evidence(r[2],t(-30),AT,"Синтетический комментарий"),
-                       partial.evidence(r[3],t(-25),AT,reason="scan_budget"),
-                       partial.evidence(r[5],t(-90),AT,None)],{},NOW)
+        items1=[partial.evidence(r[2],t(-30),AT,"Синтетический комментарий"),
+                partial.evidence(r[3],t(-25),AT,reason="scan_budget"),partial.evidence(r[5],t(-90),AT,None)]
+        p=contract(obs,items1,{},NOW)
         assert not p["storage_ack"] and not p["delivery_ready"] and p["unqualified_count"]==3
         with pytest.raises(v2.Reject):store(runtime,p,NOW) # schema installed, no scope/authority seeded
         with operator.cursor() as cur:
@@ -106,8 +124,28 @@ def test_full_source_witness_storage_qualification_and_owner_projection(monkeypa
         with pytest.raises(v2.Reject):
             storage.ingest_full(runtime,p["packet"],"0"*64,SIGN,seal,seal_sig,seal_key,NOW)
         assert counts(runtime)==(0,0,0,0,0,0,0,0)
-        ack=store(runtime,p,NOW)
-        assert ack[0]=="ACK_STORAGE_V2" and store(runtime,p,NOW)==ack
+        lease1=lease(obs,items1);slot=mtls.SourceSlot(ack_file,lease1,source_key,ack_key,lambda:NOW)
+        with mtls.serve(slot,server_context(),client_pin) as server:
+            for opts in ({"ctx":client_context(pki,client="other")},{"pin":"0"*64},{"authorized":False}):
+                with pytest.raises(mtls.TransportRejected):pull(runtime,server,NOW,**opts)
+            assert counts(runtime)==(0,0,0,0,0,0,0,0) and slot.receipts()==[]
+            # Committed DB and source receipt; response lost before client
+            # sees it. A new connection must reuse exactly the old storage SHA.
+            server.drop_after_ack=True
+            with pytest.raises(mtls.TransportRejected):pull(runtime,server,NOW)
+            assert counts(runtime)==(1,1,5,5,2,2,0,0) and len(slot.receipts())==1
+        slot=mtls.SourceSlot(ack_file,lease1,source_key,ack_key,lambda:NOW)
+        with mtls.serve(slot,server_context(),client_pin) as server:
+            ack=pull(runtime,server,NOW)
+            assert ack==("ACK_STORAGE_V2",v2.digest(p["packet"]))
+            assert pull(runtime,server,NOW)==ack and len(slot.receipts())==1
+            # The legacy ACK URL is not accepted by this listener.
+            import http.client
+            conn=http.client.HTTPSConnection("127.0.0.1",server.server_port,context=client_ctx,timeout=4)
+            try:
+                conn.request("POST",wire.ACK_PATH,body=b"{}",headers={"Content-Type":"application/json"})
+                assert conn.getresponse().status==404
+            finally:conn.close()
         assert counts(runtime)==(1,1,5,5,2,2,0,0)
         with runtime,runtime.cursor() as cur:
             cur.execute("SELECT legacy_matches,qualified_count,unqualified_count FROM wokker_vendor_v2.full_source_receipt")
@@ -134,11 +172,14 @@ def test_full_source_witness_storage_qualification_and_owner_projection(monkeypa
         # no guessed first_seen, no change to the original source receipt.
         obs2=observe(t(30));r2=obs2["rows"]
         known={x["review_hash"]:x["witness_sha"] for x in p["packet"]["witnesses"] if x["classification"]!="legacy_match"}
-        p2=contract(obs2,[partial.evidence(r2[2],t(-30),t(30),"Синтетический комментарий"),
-                         partial.evidence(r2[3],t(-25),t(30),reason="scan_budget"),
-                         partial.evidence(r2[4],AT,t(30),None),
-                         partial.evidence(r2[5],t(-90),t(30),None)],known,t(35))
-        ack2=store(runtime,p2,t(35));assert ack2!=ack and ack2[0]=="ACK_STORAGE_V2"
+        items2=[partial.evidence(r2[2],t(-30),t(30),"Синтетический комментарий"),
+                partial.evidence(r2[3],t(-25),t(30),reason="scan_budget"),
+                partial.evidence(r2[4],AT,t(30),None),partial.evidence(r2[5],t(-90),t(30),None)]
+        p2=contract(obs2,items2,known,t(35))
+        slot2=mtls.SourceSlot(ack_file,lease(obs2,items2),source_key,ack_key,lambda:t(35))
+        with mtls.serve(slot2,server_context(),client_pin) as server:
+            ack2=pull(runtime,server,t(35))
+        assert ack2!=ack and ack2==("ACK_STORAGE_V2",v2.digest(p2["packet"])) and len(slot2.receipts())==2
         assert counts(runtime)==(2,2,5,10,3,5,1,1)
         with runtime,runtime.cursor() as cur:
             cur.execute("SELECT first_seen FROM wokker_vendor_v2.observation WHERE review_hash=%s",(ident(r[4]),))
@@ -170,6 +211,27 @@ def test_full_source_witness_storage_qualification_and_owner_projection(monkeypa
         new=contract(obs3,[partial.evidence(r3[-1],t(55),t(60),None)],known,t(65))
         with pytest.raises(v2.Reject):store(runtime,new,t(65))
         assert counts(runtime)==before
+        monkeypatch.setattr(v2,"MAX_RECEIPTS",200000)
+        # Storage remains independent with an unresolved claim. The B lane
+        # keeps its unknown/attempted state and never retries. The new witness
+        # is durable and visible, not sent merely because source storage ACKs.
+        final_items=[partial.evidence(r3[-1],t(55),t(60),None)]
+        slot3=mtls.SourceSlot(ack_file,lease(obs3,final_items),source_key,ack_key,lambda:t(65))
+        with mtls.serve(slot3,server_context(),client_pin) as server:
+            ack3=pull(runtime,server,t(65))
+        assert ack3[0]=="ACK_STORAGE_V2" and len(slot3.receipts())==3
+        assert counts(runtime)==(3,3,6,16,4,6,2,1)
+        with pytest.raises(v2.Reject):claim(runtime,ack3[1],ident(r3[-1]),t(66))
+        owner3=view(runtime,t(65))
+        assert owner3["total"]==5 and sum(x["state"]=="attempted" for x in owner3["rows"])==1
+        assert sum(x["state"]=="unqualified_witness" for x in owner3["rows"])==2 and all(not x["manual_claim_allowed"] for x in owner3["rows"])
+        # Optional CI-only synthetic owner-view fixture, never real data.
+        out=os.getenv("VENDOR_V2_STAGE_PREVIEW_OUT")
+        if out:
+            target=Path(out)
+            assert target.name=="projection-data.js"
+            target.parent.mkdir(parents=True,exist_ok=True)
+            target.write_text("window.V2ProjectionFixture="+json.dumps(owner3,ensure_ascii=True,separators=(",",":"))+";\n")
         with admin.cursor() as cur:
             cur.execute("SELECT * FROM legacy_fixture.history")
             assert cur.fetchall()==[(legacy_id,"unconfirmed","exact-v1-original")]

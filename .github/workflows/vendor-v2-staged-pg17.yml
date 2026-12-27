@@ -6,6 +6,8 @@ on:
       - 'labs/vendor_v2_exception_projection.py'
       - 'labs/vendor_v2_source_contract.py'
       - 'labs/vendor_v2_full_storage.py'
+      - 'labs/vendor_v2_mtls_lab.py'
+      - 'labs/vendor-exception-preview/**'
       - 'tests/test_vendor_v2_full_storage_pg17.py'
       - 'tests/test_vendor_v2_source_contract.py'
       - 'docs/sql/wokker-vendor-v2-staged-lab.sql'
@@ -60,6 +62,7 @@ jobs:
           --health-retries 10
     env:
       VENDOR_V2_STAGE_TEST_DSN: postgresql://v2_stage_bootstrap:ci-only@127.0.0.1:5432/postgres
+      VENDOR_V2_STAGE_PREVIEW_OUT: labs/vendor-exception-preview/projection-data.js
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -67,3 +70,33 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt
       - run: python -m pytest -vv tests/test_vendor_v2_full_storage_pg17.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v2-owner-projection-fixture
+          path: labs/vendor-exception-preview/projection-data.js
+          if-no-files-found: error
+  approved-ui:
+    needs: full-witness
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: v2-owner-projection-fixture
+          path: labs/vendor-exception-preview
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - working-directory: labs/vendor-exception-preview
+        run: npm install --no-audit --no-fund --no-save @playwright/test@1.58.2
+      - working-directory: labs/vendor-exception-preview
+        run: npx playwright install --with-deps chromium
+      - working-directory: labs/vendor-exception-preview
+        run: npx playwright test preview.spec.cjs projection.spec.cjs --workers=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v2-approved-ui-preview-images
+          path: labs/vendor-exception-preview/preview-artifacts/
+          if-no-files-found: error

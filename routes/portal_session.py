@@ -19,6 +19,7 @@ from db import _run, get_conn
 from middleware.rate_limit import get_client_ip
 from routes.auth import _sync_get_user_by_login
 from utils import employee_first_login as first
+from utils import employee_browser_challenge as challenge
 from utils.auth_helpers import (
     _sync_delete_session,
     _sync_get_session_user,
@@ -140,6 +141,26 @@ def _set_cookie(response, value, max_age):
     return response
 
 
+def _set_challenge(response, value, max_age):
+    response.set_cookie(challenge.COOKIE, value, secure=True, httponly=True,
+                        samesite="Strict", path="/", max_age=max_age)
+    return response
+
+
+async def _first_login_response(request, user, data, secret, mobile):
+    if not challenge.enabled() or mobile or is_mobile_portal_session(request) or not _staff_account(user):
+        return _json({"error": "first_login_required"}, status=409)
+    try:
+        cookie = await _run(challenge.issue, user["user_id"], data["login"],
+                            data["password"], secret, _request_db_key(request))
+    except DatabaseError:
+        return _json({"error": "portal_unavailable"}, status=503)
+    if cookie is None:
+        return _json({"error": "invalid_credentials"}, status=401)
+    response = _set_cookie(_json({"error": "first_login_required", "browser_challenge": True}, status=409), "", 0)
+    return _set_challenge(response, cookie, challenge.TTL)
+
+
 @routes.post("/api/portal/mobile/login")
 @routes.post("/api/portal/login")
 async def handle_portal_login(request):
@@ -170,14 +191,14 @@ async def handle_portal_login(request):
     if first.enabled() and stored_hash == first.PENDING_PASSWORD:
         try:
             if await _run(first.matches, user, data["password"]):
-                return _json({"error": "first_login_required"}, status=409)
+                return await _first_login_response(request, user, data, secret, mobile)
         except DatabaseError:
             return _json({"error": "portal_unavailable"}, status=503)
         return _json({"error": "invalid_credentials"}, status=401)
     if not user or not await _run(verify_password, data["password"], stored_hash):
         return _json({"error": "invalid_credentials"}, status=401)
     if first.campaign_enabled() and await _run(first.campaign_required, user):
-        return _json({"error": "first_login_required"}, status=409)
+        return await _first_login_response(request, user, data, secret, mobile)
     if not _staff_account(user):
         from routes.control import issue_portal_guest_session, set_resume_cookie
         from routes.portal_pilot import primary_enabled
@@ -220,7 +241,14 @@ async def handle_portal_logout(request):
     key = _request_db_key(request)
     if key:
         await _run(_sync_delete_session, key)
-    return _set_cookie(_json({"ok": True}), "", 0)
+    response = _set_cookie(_json({"ok": True}), "", 0)
+    if challenge.enabled() and request.cookies.get(challenge.COOKIE):
+        try:
+            await _run(challenge.cancel, request.cookies.get(challenge.COOKIE), _portal_secret())
+        except DatabaseError:
+            return _set_challenge(_set_cookie(_json({"error": "portal_unavailable"}, status=503), "", 0), "", 0)
+        return _set_challenge(response, "", 0)
+    return response
 
 
 def register_portal_session_routes(app):

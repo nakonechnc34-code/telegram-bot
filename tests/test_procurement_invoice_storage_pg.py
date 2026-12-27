@@ -157,6 +157,77 @@ def test_procurement_invoice_storage_rehearsal():
                 p1,cursor=await tx(repo.list_documents,3,"a",limit=2);assert len(p1)==2 and cursor
                 p2,cursor2=await tx(repo.list_documents,3,"a",limit=2,before=cursor)
                 assert len(p2)==2 and cursor2 is None and not ({r["id"] for r in p1}&{r["id"] for r in p2})
+
+                # Cross-product staged proof: actual v0.12 adapter was run with the two
+                # fixed synthetic photos + mocked WinRT. This PG test replays its
+                # status-only receipts through the SAME durable queue, not another queue.
+                import hashlib
+                from unittest.mock import patch
+                from utils.procurement_invoice_snapshot import FIXTURE_DIGESTS
+                proof=json.loads((root/"tests/fixtures/procurement_invoice_ocr_v012.json").read_text())
+                assert hashlib.sha256((root/"utils/procurement_invoice_snapshot.py").read_bytes()).hexdigest()==proof["snapshot_source_sha256"]
+                assert proof["source_ocr_zip_sha256"]=="e0b732645cbd3c16ac699df495664b28db53714ab7d5c2507953cc099703ab0d"
+                assert proof["mode"]=="mock_winrt_explicit_simulated_operator_no_posting"
+                assert proof["rejected_before_ack"]==["bad_photo","edited_form","expired_lease"]
+                assert all(c["ack"]=="needs_review" and c["posting_allowed"] is False for c in proof["cases"].values())
+                assert proof["cases"]["partial"]["comparison_state"]=="partial_candidate"
+                assert proof["cases"]["complete"]["comparison_state"]=="complete_candidate"
+                assert proof["cases"]["duplicate"]["comparison_state"]=="manual_review"
+                assert proof["cases"]["missing_richer_manifest"]["comparison_state"]=="manual_review"
+                assert proof["cases"]["unlinked"]["comparison_state"]=="unlinked_reviewed"
+                independent_catalog=proof["expected_catalog"]
+                independent_qty=proof["expected_quantities"]
+                expected_items=sorted((dict(sku=i["sku"],name=i["name"],unit=i["unit"],
+                                            quantity_token=independent_qty[i["sku"]]) for i in independent_catalog),
+                                      key=lambda i:i["sku"])
+                expected_snapshot={"catalog":independent_catalog,
+                                   "orders":[{"key":"a","quantities":independent_qty}]}
+                proof_day=date(2026,1,15)
+                proof_batch=await pool.fetchval("""INSERT INTO procurement_batches(territory_id,supplier_id,delivery_date,catalog,
+                    revision,final_snapshot,finalized_at,shared_at)
+                    VALUES (1,$1,$2,$3::jsonb,7,$4::jsonb,now(),now()) RETURNING id""",
+                    supplier,proof_day,json.dumps(independent_catalog),json.dumps(expected_snapshot))
+                await pool.execute("""INSERT INTO procurement_orders(batch_id,supplier_id,delivery_date,restaurant_key,
+                    restaurant_name,submitted_by,original) VALUES ($1,$2,$3,'a','Fixture A',3,$4::jsonb)""",
+                    proof_batch,supplier,proof_day,json.dumps(independent_qty))
+                previous_count=await pool.fetchval("SELECT count(*) FROM procurement_invoice_documents")
+                docs=[]
+                with patch.dict(FIXTURE_DIGESTS,dict(zip(("ocr1","ocr2"),proof["photo_sha256"]))):
+                    for case,marker,photo_sha in zip(("partial","complete"),("ocr1","ocr2"),proof["photo_sha256"]):
+                        obj_fixture=store.create(marker); request_fixture=uuid4()
+                        async def upload():
+                            return await tx(repo.attach,3,"a",supplier,request_fixture,obj_fixture,
+                                            batch=str(proof_batch),expected_revision=7,partial=True)
+                        did_fixture,created=await upload();assert created
+                        docs.append(did_fixture)
+                        assert await upload()==(did_fixture,False)
+                        job_fixture=await tx(repo.poll,token)
+                        assert job_fixture["job_id"]==did_fixture and job_fixture["sha256"]==photo_sha
+                        assert job_fixture["order_witness"]["items"]==expected_items
+                        assert job_fixture["order_witness"]["batch"]==str(proof_batch)
+                        assert job_fixture["order_witness"]["supplier"]==supplier
+                        assert job_fixture["order_witness"]["revision"]==7
+                        assert job_fixture["order_witness"]["posted"] is False
+                        assert job_fixture["order_witness"]["physical_receipt_confirmed"] is False
+                        # Receipt proves review state, not accounting, even after the
+                        # synthetic worker classified the second supply complete.
+                        category=proof["cases"][case]["ack"]
+                        lease=job_fixture["lease"]
+                        assert await tx(repo.ack,token,did_fixture,lease,category)
+                        assert await tx(repo.ack,token,did_fixture,lease,category)
+                        assert not await tx(repo.ack,token,did_fixture,lease,"fields_read")
+                        assert await pool.fetchval("SELECT state FROM procurement_invoice_jobs WHERE document_id=$1",did_fixture)=="manual_review"
+                        assert await tx(repo.poll,token) is None
+                        with pytest.raises(Denied):repo.post(did_fixture)
+                        assert await tx(repo.finish_review,3,"a",did_fixture)
+                        with pytest.raises(Conflict):await tx(repo.confirm_deleted,token,did_fixture,obj_fixture)
+                        store.delete(obj_fixture)
+                        assert await tx(repo.confirm_deleted,token,did_fixture,obj_fixture)
+                        assert await upload()==(did_fixture,False)
+                assert len(set(docs))==2
+                assert await pool.fetchval("SELECT count(*) FROM procurement_invoice_documents")==previous_count+2
+                assert await pool.fetchval("SELECT count(*) FROM procurement_invoice_media WHERE document_id=ANY($1::uuid[]) AND state='deleted' AND photo_sha IS NULL AND object_ref IS NULL",docs)==2
+
                 d4,_=await tx(repo.attach,3,"a",supplier,uuid4(),store.create("e"),batch=batch,expected_revision=8)
                 active_job=await tx(repo.poll,token);assert active_job["job_id"]==d4
                 await pool.execute("UPDATE procurement_invoice_grants SET enabled=false WHERE user_id=3 AND restaurant_key='a'")

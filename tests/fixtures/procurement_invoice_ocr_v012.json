@@ -1,0 +1,64 @@
+{
+  "cases": {
+    "complete": {
+      "ack": "needs_review",
+      "comparison_state": "complete_candidate",
+      "posting_allowed": false
+    },
+    "duplicate": {
+      "ack": "needs_review",
+      "comparison_state": "manual_review",
+      "posting_allowed": false
+    },
+    "missing_link": {
+      "ack": "needs_review",
+      "comparison_state": "manual_review",
+      "posting_allowed": false
+    },
+    "missing_richer_manifest": {
+      "ack": "needs_review",
+      "comparison_state": "manual_review",
+      "posting_allowed": false
+    },
+    "partial": {
+      "ack": "needs_review",
+      "comparison_state": "partial_candidate",
+      "posting_allowed": false
+    },
+    "unlinked": {
+      "ack": "needs_review",
+      "comparison_state": "unlinked_reviewed",
+      "posting_allowed": false
+    }
+  },
+  "expected_catalog": [
+    {
+      "name": "Рис ДЕМО",
+      "sku": "DEMO-001",
+      "unit": "кг"
+    },
+    {
+      "name": "Масло ДЕМО",
+      "sku": "DEMO-002",
+      "unit": "л"
+    }
+  ],
+  "expected_quantities": {
+    "DEMO-001": "5",
+    "DEMO-002": "2"
+  },
+  "mode": "mock_winrt_explicit_simulated_operator_no_posting",
+  "photo_sha256": [
+    "0cb464adedfce06e54d06fdcbea62be2a8922ac2d1add9b12889fee5a7dc92ee",
+    "be76cc88d6d4dc6e68e17871c623e1ea37f3c43fc419786cdcf969ab90bab549"
+  ],
+  "rejected_before_ack": [
+    "bad_photo",
+    "edited_form",
+    "expired_lease"
+  ],
+  "snapshot_source_sha256": "1778c2774412efc5473c0a7595739c0b0e0e10137bef40340d86d3147e309ac4",
+  "source_ocr_zip_sha256": "e0b732645cbd3c16ac699df495664b28db53714ab7d5c2507953cc099703ab0d",
+  "source_queue_commit": "33b5cc99faa28f8804d48172c0e6a77f0af1c485",
+  "witness_sha256": "93876335ef7293d697eec8baaf8924c65c423705caa16a31ecc4de74d45c5d55"
+}

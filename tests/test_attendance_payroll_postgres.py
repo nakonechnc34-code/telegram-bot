@@ -155,6 +155,8 @@ def test_excel_import_replace_delete_payroll_postgres(monkeypatch):
     from io import BytesIO
     from pathlib import Path
     from openpyxl import Workbook
+    from openpyxl.drawing.image import Image as SheetImage
+    from PIL import Image
     from routes import timesheet
     dsn = os.getenv("ATTENDANCE_TEST_DSN")
     if not dsn:
@@ -184,9 +186,15 @@ def test_excel_import_replace_delete_payroll_postgres(monkeypatch):
             wb = Workbook()
             wb.active.append(["Табельный номер", "Ресторан", "16.11.2026"])
             wb.active.append(["021", "A", shift])
+            photo = BytesIO()
+            Image.new("RGB", (8, 8), "white").save(photo, format="PNG")
+            wb.active.add_image(SheetImage(photo), "E1")
             buf = BytesIO()
             wb.save(buf)
-            return timesheet._sync_stage_attendance(actor, timesheet._parse_excel_rows(buf.getvalue()))
+            with monkeypatch.context() as patch:
+                patch.setattr(Image, "open", lambda *a, **kw: pytest.fail("embedded image opened"))
+                rows = timesheet._parse_excel_rows(buf.getvalue())
+            return timesheet._sync_stage_attendance(actor, rows)
         def salary():
             return sum(r["total_salary"] for r in timesheet._sync_reports(1, "2026-11-01", "2026-11-30", True))
         assert salary() == 2880

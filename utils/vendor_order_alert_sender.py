@@ -8,9 +8,11 @@ from datetime import timedelta
 from hashlib import sha256
 import asyncio
 import hmac
+import logging
 import os
 from uuid import UUID
 
+from psycopg2 import Error as DatabaseError
 from psycopg2.extras import RealDictCursor
 from utils import vendor_periodic_stage as health
 from utils import vendor_order_alert_proof as proof
@@ -24,6 +26,7 @@ from utils import vendor_observation_territories as territorial
 
 PREFIX="WOKKER_VENDOR_PERIODIC_"
 TABLE="wokker_vendor_reviews.order_observation_alert_claim"
+LOG=logging.getLogger(__name__)
 
 
 def enabled():
@@ -287,30 +290,69 @@ def claim_one(initial,snapshot,proofs,permit,stamp):
         return row,target,digest,routes
 
 
-def deliver(initial,snapshot,proofs,permit,claimed,stamp):
-    """Second independent authorization + exact source proof after committed claim."""
+# One committed claim may recover a known DB row-lock timeout only while
+# provider I/O has provably not started in this live invocation. No token is
+# persisted or revived on restart. A failed rollback is not retryable.
+_PRE_SEND_LOCK_RETRY=object()
+_MAX_PRE_SEND_LOCK_RETRIES=2
+_PRE_SEND_LOCK_BACKOFF=0.25
+
+
+class _PreSendLock(Exception):pass
+
+
+def _authorize_delivery(cur,initial,snapshot,proofs,permit,claimed,stamp):
     row,target,digest,expected_routes=claimed
-    with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        cfg,uid,b,names,allowed,feed,routes,receipt,plan=_locked(cur,initial,snapshot,permit,stamp)
-        if routes!=expected_routes:block("order_alert_route_unverified")
-        earlier=deferred.records(cur,cfg,uid,pending=False,ident=row["observation_hash"]).get(row["observation_hash"])
-        if earlier and (earlier["route_sha256"]!=routes or str(earlier["proof_epoch"])!=permit[0] or str(earlier["binding_revision"])!=target["binding_revision"]):block("order_alert_route_unverified")
-        item=_item(row,proofs,feed,earlier)
-        if item["state"] not in ("visible","absent"):block("order_alert_proof_unverified")
-        if not hmac.compare_digest(_digest(cfg,snapshot,item),digest):block("order_alert_proof_unverified")
-        cur.execute("SELECT * FROM "+TABLE+" WHERE observation_hash=%s",(row["observation_hash"],))
-        claim=cur.fetchone()
-        if (not claim or claim["snapshot_sha256"]!=snapshot.digest or str(claim["proof_epoch"])!=permit[0]
-                or claim["proof_sha256"]!=digest or claim["route_sha256"]!=routes or str(claim["binding_revision"])!=target["binding_revision"]):
-            block("order_alert_proof_unverified")
-        cur.execute("SELECT * FROM wokker_vendor_reviews.order_observation_seen WHERE observation_hash=%s FOR UPDATE",(row["observation_hash"],))
-        actual=cur.fetchone()
-        if not actual or dict(actual)!=dict(row,state="attempted",order_number=None):block("delivery_uncertain")
-        route=territorial.pinned(cur,plan,b,allowed,row)
-        if route is None or territorial.destination(route)!=target or not authorized(initial,permit,stamp):
-            block("order_alert_route_unverified")
-        result=obs.deliver_claimed(cur,route["binding"],names,row,item["comment"])
-        return result["state"]
+    cfg,uid,b,names,allowed,feed,routes,receipt,plan=_locked(cur,initial,snapshot,permit,stamp)
+    if routes!=expected_routes:block("order_alert_route_unverified")
+    earlier=deferred.records(cur,cfg,uid,pending=False,ident=row["observation_hash"]).get(row["observation_hash"])
+    if earlier and (earlier["route_sha256"]!=routes or str(earlier["proof_epoch"])!=permit[0] or str(earlier["binding_revision"])!=target["binding_revision"]):block("order_alert_route_unverified")
+    item=_item(row,proofs,feed,earlier)
+    if item["state"] not in ("visible","absent"):block("order_alert_proof_unverified")
+    if not hmac.compare_digest(_digest(cfg,snapshot,item),digest):block("order_alert_proof_unverified")
+    cur.execute("SELECT * FROM "+TABLE+" WHERE observation_hash=%s",(row["observation_hash"],))
+    claim=cur.fetchone()
+    if (not claim or claim["snapshot_sha256"]!=snapshot.digest or str(claim["proof_epoch"])!=permit[0]
+            or claim["proof_sha256"]!=digest or claim["route_sha256"]!=routes or str(claim["binding_revision"])!=target["binding_revision"]):
+        block("order_alert_proof_unverified")
+    cur.execute("SELECT * FROM wokker_vendor_reviews.order_observation_seen WHERE observation_hash=%s FOR UPDATE",(row["observation_hash"],))
+    actual=cur.fetchone()
+    if not actual or dict(actual)!=dict(row,state="attempted",order_number=None):block("delivery_uncertain")
+    route=territorial.pinned(cur,plan,b,allowed,row)
+    if route is None or territorial.destination(route)!=target or not authorized(initial,permit,stamp):
+        block("order_alert_route_unverified")
+    return route,names,row,item
+
+
+def deliver(initial,snapshot,proofs,permit,claimed,stamp,*,retry_clock=None):
+    """Second independent authorization + exact source proof after committed claim."""
+    provider_started=False
+    try:
+        with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+            try:
+                route,names,row,item=_authorize_delivery(cur,initial,snapshot,proofs,permit,claimed,stamp)
+            except DatabaseError as exc:
+                if exc.pgcode!="55P03":raise
+                # Escape the transaction before translating to the sentinel:
+                # psycopg must roll back the failed SELECT/lock acquisition,
+                # and no provider function has yet been called.
+                raise _PreSendLock from None
+            if retry_clock is not None and not _retry_margin(initial,snapshot,permit,retry_clock()):
+                block("delivery_uncertain")
+            provider_started=True
+            result=obs.deliver_claimed(cur,route["binding"],names,row,item["comment"])
+            return result["state"]
+    except _PreSendLock:
+        if provider_started:raise
+        return _PRE_SEND_LOCK_RETRY
+
+
+def _retry_margin(initial,snapshot,permit,stamp):
+    # Reserve the original sender's 75-second transfer margin. Do not extend
+    # a stale lease or grant, and never retry under a changed permission.
+    return (authorized(initial,permit,stamp)
+            and health.timestamp(snapshot.observation["observed_at"])>=stamp-timedelta(minutes=3,seconds=45)
+            and min(permit[2],initial[0].until)>stamp+timedelta(seconds=75))
 
 
 async def drain(initial,ctx,snapshot,raw_snapshot,permit,clock):
@@ -322,9 +364,24 @@ async def drain(initial,ctx,snapshot,raw_snapshot,permit,clock):
         proofs=validate_proofs(raw,snapshot,raw_snapshot,permit,clock())
         claimed=await asyncio.to_thread(claim_one,initial,snapshot,proofs,permit,clock())
         if claimed is None:return
-        # A revoked grant or lost proof after claim leaves an uncertain attempt;
-        # never retry or manufacture a provider result.
-        raw=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",proof.PATH)
-        fresh=validate_proofs(raw,snapshot,raw_snapshot,permit,clock())
-        if await asyncio.to_thread(deliver,initial,snapshot,fresh,permit,claimed,clock())!="sent":
-            block("delivery_uncertain")
+        # A revoked grant or lost proof after claim leaves an uncertain attempt.
+        # Only a proven pre-provider lock timeout permits bounded local
+        # revalidation of the same claim (never re-claim or restart/replay).
+        retries=0
+        while True:
+            if not authorized(initial,permit,clock()):block("configuration_changed")
+            if retries and not _retry_margin(initial,snapshot,permit,clock()):block("delivery_uncertain")
+            raw=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",proof.PATH)
+            fresh=validate_proofs(raw,snapshot,raw_snapshot,permit,clock())
+            stamp=clock()
+            if retries and not _retry_margin(initial,snapshot,permit,stamp):block("delivery_uncertain")
+            outcome=await asyncio.to_thread(deliver,initial,snapshot,fresh,permit,claimed,stamp,
+                                            **({"retry_clock":clock} if retries else {}))
+            if outcome is not _PRE_SEND_LOCK_RETRY:
+                if outcome!="sent":block("delivery_uncertain")
+                break
+            if retries>=_MAX_PRE_SEND_LOCK_RETRIES or not _retry_margin(initial,snapshot,permit,clock()):
+                block("delivery_uncertain")
+            retries+=1
+            LOG.info("Vendor order alert pre-send lock revalidation: %d",retries)
+            await asyncio.sleep(_PRE_SEND_LOCK_BACKOFF)

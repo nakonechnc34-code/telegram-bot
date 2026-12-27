@@ -15,6 +15,15 @@ _MAX_SLOTS = 1000
 _EXCLUDED = ("", "тайный гость", "специалист по стандартам")
 _NON_RESTAURANT = ("", "office", "офис")
 
+def is_restaurant_entry(key, name):
+    """Apply the same directory normalization after the active SQL join."""
+    return _norm(key) not in _NON_RESTAURANT and _norm(name) not in _NON_RESTAURANT
+
+
+def is_roster_position(position):
+    return _norm(position) not in _EXCLUDED
+
+
 def eligible_points(cur, points, today, start, cross):
     if (type(points) is not dict or len(points) > _MAX_POINTS or type(today) is not date
             or type(start) is not date or type(cross) is not bool):
@@ -40,7 +49,7 @@ def eligible_points(cur, points, today, start, cross):
     cur.execute(f"""SELECT r.key,r.name FROM restaurants r
                     WHERE r.key=ANY(%s) AND {_ACTIVE}""", (list(ids_by_key),))
     active = {r["key"] for r in cur.fetchall()
-              if _norm(r["key"]) not in _NON_RESTAURANT and _norm(r["name"]) not in _NON_RESTAURANT}
+              if is_restaurant_entry(r["key"], r["name"])}
     result = {key: () for key in ids_by_key}
     if not active:
         return result
@@ -57,7 +66,7 @@ def eligible_points(cur, points, today, start, cross):
                  [uid for key in sorted(active) for uid in ids_by_key[key]]))
     eligible = {key: [] for key in active}
     for r in cur.fetchall():
-        if _norm(r["position"]) not in _EXCLUDED:
+        if is_roster_position(r["position"]):
             eligible[r["restaurant_key"]].append(r["user_id"])
     queried = sorted(key for key in active if eligible[key])
     if not queried or start > today:

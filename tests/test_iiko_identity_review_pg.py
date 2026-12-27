@@ -43,7 +43,8 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
                 CREATE TABLE restaurants(key text PRIMARY KEY, name text, force_status text, sort int DEFAULT 0);
                 CREATE TABLE web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
                 CREATE TABLE control_guest_identity_history(user_id bigint PRIMARY KEY);
-                INSERT INTO restaurants(key,name,force_status) VALUES ('alpha','Альфа','open'),('beta','Бета','open'),('closed','Закрыт','closed');
+                INSERT INTO restaurants(key,name,force_status) VALUES ('alpha','Альфа','open'),('beta','Бета','open'),('closed','Закрыт','closed'),
+                  ('admin','\u00a0Офис\u00a0','open'),('blank','\t','open');
                 INSERT INTO users(user_id,position,is_admin,is_super_admin,permissions,personnel_number,restaurant_key) VALUES
                   (1,'HR-специалист',true,false,'{}',NULL,NULL),
                   (2,'Сотрудник',true,true,'{}',NULL,NULL),
@@ -210,8 +211,13 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
                 await post(1,"export",selection,403,headers={**h,"Origin":"https://other.invalid"})
                 for uid_ in (3,4,5,7,8):
                     await post(uid_,"export",selection,401 if uid_==8 else 403)
-                await post(1,"export",{"restaurants":["closed"]},403)
+                for excluded in ("closed", "admin", "blank"):
+                    await post(1,"export",{"restaurants":["alpha",excluded]},403)
                 await post(1,"export",{"restaurants":["alpha","alpha"]},400)
+                assert (await post(1,"export",selection,200))["items"]==[
+                    {"wokker_user_id":"5","restaurant_key":"alpha","personnel_number":"007"}]
+                with conn,conn.cursor() as c:
+                    c.execute("UPDATE users SET position=%s WHERE user_id=7", ("СПЕЦИАЛИСТ\u00a0по стандартам",))
                 assert (await post(1,"export",selection,200))["items"]==[
                     {"wokker_user_id":"5","restaurant_key":"alpha","personnel_number":"007"}]
                 assert (await post(2,"export",{"restaurants":["alpha","beta"]},200))["items"][1]["personnel_number"]=="7"

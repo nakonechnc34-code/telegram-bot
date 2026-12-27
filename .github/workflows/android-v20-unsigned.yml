@@ -62,6 +62,18 @@ jobs:
           if "$tools/apksigner" verify "$name"; then exit 1; fi
           unzip -tq "$name"
           sha256sum "$name" > SHA256SUMS
+          hash="$(cut -d' ' -f1 SHA256SUMS)"
+          [[ "$hash" =~ ^[a-f0-9]{64}$ ]]
+          sed "s/__UNSIGNED_SHA256__/$hash/g" ../android-native/tools/Sign-Wokker-v20.ps1 > Sign-Wokker-v20.ps1
+          if grep -Fq '__UNSIGNED_SHA256__' Sign-Wokker-v20.ps1; then exit 1; fi
+          cp ../android-native/sales-parity.md PHYSICAL-TEST.md
+          sha256sum Sign-Wokker-v20.ps1 > SIGNING-SCRIPT-SHA256
+      - name: Parse PowerShell signing script without executing it
+        shell: pwsh
+        run: |
+          $tokens = $null; $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'v20-output/Sign-Wokker-v20.ps1'), [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) { $errors | Write-Output; exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: wokker-v20-unsigned-no-fcm-config

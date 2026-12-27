@@ -1,0 +1,1 @@
+const {defineConfig}=require('@playwright/test');module.exports=defineConfig({testDir:'.',testMatch:'procurement-invoice-http.e2e.js',timeout:45000,workers:1,use:{browserName:'chromium'},webServer:{command:'cd ../.. && PYTHONPATH=. python tests/browser/procurement_invoice_http_server.py',url:'http://127.0.0.1:8770/_fixture_ready',timeout:120000,reuseExistingServer:false}});

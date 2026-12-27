@@ -332,6 +332,7 @@ def test_admin_identity_export_and_aggregate_preview_read_only(monkeypatch):
                     await post(2,path+"verify",{**q,"employee_id":uid(3)},400)
                     assert (await post(2,path+"staff",{"restaurant":"alpha"},200))=={
                         "items":[{"display_name":"Сотрудник теста","wokker_user_id":"5"}]}
+                    assert await post(2,path+"verify",{**q,"wokker_user_id":"7"},200)=={"status":"conflict"}
                     assert not calls
                     with m.context() as missing:
                         @contextmanager

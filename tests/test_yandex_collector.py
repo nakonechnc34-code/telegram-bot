@@ -1243,6 +1243,8 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 cut.setenv(partial.FLAG,"1")
                                 old=[dict(x,day="Сегодня") for x in next_rows if x["day"]=="Сегодня"][:2]
                                 assert len(old)==2
+                                if quarantine_case=="starting_baseline_group_shift":
+                                    old+= [dict(cut_order(n,"point1" if n%2 else "point2",1+n%5,quiet_day),day="Сегодня") for n in range(1000,1073)]
                                 new_rows=old+[dict(cut_order(901,"point2",1,quiet_day),day="Сегодня"),dict(cut_order(902,"point1",5,quiet_day),day="Сегодня")]
                                 def source(rows,stamp,items=()):
                                     current=pack_observation(VENDOR,rows,len(rows),stamp,quiet_day,newday)
@@ -1253,14 +1255,14 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                     return raw
                                 clock_ref[0]=firststamp
                                 raw=source(new_rows,firststamp);anchor=starting.set_sha(wire.parse(raw,pins))
-                                op={"operation":"preview_start_baseline","expected_count":4,"set_sha256":anchor}
+                                op={"operation":"preview_start_baseline","expected_count":len(new_rows),"set_sha256":anchor}
                                 with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
                                 cut.setenv(starting.FLAG,"1")
                                 with pytest.raises(PermissionError):v.action("other_session",own,"territories",op)
                                 if quarantine_case=="starting_baseline_group_shift":
                                     snap=wire.parse(raw,pins)
                                     appr=starting.set_sha(snap,[x for x in snap.observation["rows"] if not x["visible_order_number"].endswith(("0000901","0000902"))])
-                                    split=dict(op,expected_count=2,set_sha256=appr)
+                                    split=dict(op,expected_count=75,set_sha256=appr)
                                     before_renewal=history()
                                     with conn,conn.cursor() as cur:
                                         cur.execute("SELECT observed_at FROM wokker_vendor_reviews.order_observation_feed WHERE singleton")
@@ -1269,8 +1271,9 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                     cut.setenv(starting.GROWTH_FLAG,"1")
                                     with pytest.raises(v.Conflict):v.action(session,own,"territories",split)
                                     cut.setenv(starting.GROUP_SHIFT_FLAG,"1")
-                                    cut.setenv(starting.PRIOR_COUNT,"4");cut.setenv(starting.PRIOR_SET,anchor)
-                                    shifted=[dict(x,day="Вчера") for x in new_rows]+[dict(cut_order(903,"point2",2,newday),day="Сегодня")]
+                                    cut.setenv(starting.PRIOR_COUNT,"77");cut.setenv(starting.PRIOR_SET,anchor)
+                                    shifted=[dict(x,day="Вчера") for x in new_rows]+[dict(cut_order(903,"point2",2,newday),day="Сегодня"),dict(cut_order(904,"point1",3,newday),day="Сегодня")]
+                                    assert len(shifted)==79
                                     clock_ref[0]=firststamp+timedelta(seconds=30)
                                     source(shifted,clock_ref[0])
                                     with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(split,set_sha256="0"*64))
@@ -1285,26 +1288,27 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                     cut.setenv(alert_sender.PREFIX+"ORDER_FROM",grant_start.isoformat())
                                     assert history()==before_renewal
                                     proof=v.action(session,own,"territories",split)
-                                    assert proof["ready"] and proof["pending_new"]==1 and proof["closed_without_send"]==2
+                                    assert proof["ready"] and proof["pending_new"]==2 and proof["closed_without_send"]==2
                                     assert proof["prior_set_sha256"]==anchor
                                     split_commit=dict(split,operation="commit_start_baseline",decision_digest=proof["decision_digest"],
                                         first_observed_at=proof["first_observed_at"],first_snapshot_sha256=proof["first_snapshot_sha256"],confirm=True)
                                     before=history();calls=sender.call_count
                                     clock_ref[0]=firststamp+timedelta(seconds=45)
-                                    source(shifted+[dict(cut_order(904,"point1",3,newday),day="Сегодня")],clock_ref[0])
+                                    source(shifted+[dict(cut_order(905,"point1",3,newday),day="Сегодня")],clock_ref[0])
                                     with pytest.raises(v.Conflict):v.action(session,own,"territories",split_commit)
                                     assert history()==before
-                                    clock_ref[0]=firststamp+timedelta(seconds=60)
+                                    clock_ref[0]=firststamp+timedelta(seconds=331)
+                                    assert clock_ref[0]<end
                                     approved=source(shifted,clock_ref[0])
                                     result=v.action(session,own,"territories",split_commit)
-                                    assert result["pending_new"]==1 and result["closed_without_send"]==2
+                                    assert result["pending_new"]==2 and result["closed_without_send"]==2
                                     assert sender.call_count==calls
                                     after=history()
                                     assert all(k in after and after[k][4:]==row[4:] for k,row in before.items())
-                                    assert sorted(x[4] for k,x in after.items() if k not in before)==["pending","suppressed","suppressed"]
+                                    assert sorted(x[4] for k,x in after.items() if k not in before)==["baseline"]*73+["pending","pending","suppressed","suppressed"]
                                     with conn,conn.cursor() as cur:
                                         cur.execute("SELECT kind,queued,state FROM "+auto.TABLE+" WHERE snapshot_sha256=%s",(hashlib.sha256(approved).hexdigest(),))
-                                        assert cur.fetchone()==("current",1,"prepared")
+                                        assert cur.fetchone()==("current",2,"prepared")
                                     return
                                 if quarantine_case=="starting_baseline_growth":
                                     # A prior approved exact two-card anchor, then two new cards.

@@ -27,7 +27,7 @@ def test_bundle_exact_component_bytes_and_single_transaction():
     assert "PASSWORD NULL" in bundle and "PASSWORD '" not in bundle
 
 @pytest.mark.skipif(not DSN,reason="dedicated loopback PG17 only")
-def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
+def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch,tmp_path):
     parsed=parse_dsn(DSN)
     assert parsed.get("host")=="127.0.0.1" and parsed.get("dbname")=="postgres" and parsed.get("user")=="scope_bootstrap"
     admin=psycopg2.connect(DSN)
@@ -542,6 +542,131 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
         with pytest.raises(scope.Unavailable):attest()
         with admin.cursor() as cur:
             cur.execute("GRANT wokker_yandex_runtime TO postgres WITH SET FALSE,INHERIT FALSE,ADMIN TRUE")
+        # V2 OFF-compatible independent schema/reader, never grants access
+        # to any V1 row. Exercise real portal owner verifier + READ ONLY role.
+        from labs import vendor_v2_protocol as v2
+        from routes import vendor_exceptions_v2 as v2_routes,portal_session as portal
+        from utils import vendor_v2_reader_db as v2_reader
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient,TestServer
+        import asyncio,json
+        migration_v2=(ROOT/"docs/sql/wokker-vendor-v2-staged-lab.sql").read_text()
+        with operator.cursor() as cur:cur.execute(migration_v2)
+        attest() # existing exact V1 role remains compatible
+        v2_password=secrets.token_urlsafe(24);v2_reader_password=secrets.token_urlsafe(24)
+        with admin.cursor() as cur:
+            cur.execute(sql.SQL("ALTER ROLE wokker_vendor_v2_runtime PASSWORD {}").format(sql.Literal(v2_password)))
+            cur.execute(sql.SQL("ALTER ROLE wokker_vendor_v2_reader PASSWORD {}").format(sql.Literal(v2_reader_password)))
+            cur.execute("SELECT has_schema_privilege('wokker_yandex_runtime','wokker_vendor_v2','USAGE'),has_schema_privilege('wokker_vendor_v2_reader','wokker_vendor_reviews','USAGE')")
+            assert cur.fetchone()==(False,False)
+            cur.execute("SELECT has_table_privilege('wokker_vendor_v2_reader','wokker_vendor_reviews.order_observation_attempt_hold','SELECT,INSERT,UPDATE,DELETE')")
+            assert cur.fetchone()==(False,)
+            cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_attempt_hold")
+            original_hold_count=cur.fetchone()[0]
+        wall=datetime.now(timezone.utc);v2_boundary=wall-timedelta(minutes=1)
+        v2_generation=str(uuid4());route_revision=str(uuid4())
+        v2_target=[{"route_key":"example","revision":route_revision,"chat_id":-100555,"topic_id":9}]
+        v2_scope=v2.digest(["synthetic-scope"]);v2_route_sha=v2.digest(v2_target)
+        seal_key=b"s"*32;selector_key=b"r"*32;source_key=b"p"*32
+        seal={"owner_id":11,"generation":v2_generation,"scope_sha":v2_scope,"route_sha":v2_route_sha,
+              "boundary":v2_boundary.isoformat(),"old_receipt_commitment":v2.digest(["fixture-only"]),
+              "occupied":[],"blocked_routes":[]}
+        seal_signature=v2.signed(seal_key,"vendor-v2-legacy-seal",seal)
+        with operator.cursor() as cur:
+            cur.execute("BEGIN; GRANT wokker_vendor_v2_storage TO postgres WITH SET TRUE, INHERIT TRUE GRANTED BY postgres; SET LOCAL ROLE wokker_vendor_v2_storage")
+            cur.execute("INSERT INTO wokker_vendor_v2.control VALUES(true,%s,%s,%s,%s,%s,%s,%s)",(11,v2_generation,v2_scope,v2_route_sha,v2.digest(seal),v2_boundary,wall+timedelta(hours=1)))
+            cur.execute("INSERT INTO wokker_vendor_v2.route VALUES(%(route_key)s,%(revision)s,%(chat_id)s,%(topic_id)s)",v2_target[0])
+            cur.execute("RESET ROLE; REVOKE wokker_vendor_v2_storage FROM postgres GRANTED BY postgres; COMMIT;")
+        # No source authority seed or actual source; isolated V2 lab packet only.
+        staged={"version":2,"owner_id":11,"generation":v2_generation,"scope_sha":v2_scope,"route_sha":v2_route_sha,
+            "observed_at":wall.isoformat(),"expires_at":(wall+timedelta(minutes=5)).isoformat(),"complete":True,
+            "rows":[{"review_hash":v2.digest(["synthetic-order"]),"route_key":"example","revision":route_revision,
+              "rating":5,"display_day":wall.astimezone(ZoneInfo("Europe/Moscow")).date().isoformat(),
+              "first_seen":(wall-timedelta(seconds=10)).isoformat(),"proof_sha":v2.digest(["fixture-proof"]),"proof_state":"absent","checked_at":wall.isoformat()}]}
+        writer=connect_as("wokker_vendor_v2_runtime",v2_password)
+        try:
+            assert v2.ingest(writer,staged,v2.signed(source_key,"vendor-v2-source-packet",staged),source_key,seal,seal_signature,seal_key,wall)[0]=="ACK_STORAGE_V2"
+        finally:writer.close()
+        read_user=connect_as("wokker_vendor_v2_reader",v2_reader_password)
+        try:
+            with pytest.raises(psycopg2.Error),read_user,read_user.cursor() as cur:
+                cur.execute("INSERT INTO wokker_vendor_v2.claim(review_hash) VALUES(%s)",(v2.digest(["denied"]),))
+            with pytest.raises(psycopg2.Error),read_user,read_user.cursor() as cur:
+                cur.execute("SELECT * FROM wokker_vendor_reviews.order_observation_seen")
+        finally:read_user.close()
+        # Real portal cookie HMAC and actual V1 owner_session SQL.
+        portal_secret="17"*32
+        good_cookie="A"*43;bad_cookie="B"*43;mobile_cookie="m."+"C"*43
+        monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET",portal_secret)
+        with operator.cursor() as cur:
+            for cookie,uid in ((good_cookie,11),(bad_cookie,21),(mobile_cookie,11)):
+                cur.execute("INSERT INTO public.web_sessions(token,user_id,last_used_at) VALUES(%s,%s,NOW())",
+                    (portal._session_db_key(cookie,bytes.fromhex(portal_secret)),uid))
+        monkeypatch.setattr(reviews,"get_conn",isolated_connection) # actual verifier/guard SQL
+        seal_file=tmp_path/"v2-seal.json";seal_file.write_text(json.dumps({"seal":seal,"signature":seal_signature}));seal_file.chmod(0o600)
+        for k,value in {v2_reader.FLAG:"0",v2_reader.DB_FLAG:"1",v2_reader.ROLE_KEY:v2_reader.ROLE,
+                v2_reader.URL_KEY:"postgresql://wokker_vendor_v2_reader:synthetic@db.abcdefghijklmnopqrst.supabase.co:5432/postgres?sslmode=verify-full",
+                v2_reader.MODE_KEY:"direct",v2_reader.CA_KEY:str(tmp_path/"synthetic-ca.pem"),
+                v2_reader.SEAL_FILE:str(seal_file),v2_reader.SEAL_KEY:seal_key.hex(),v2_reader.SELECTOR_KEY:selector_key.hex()}.items():
+            monkeypatch.setenv(k,value)
+        real_connection=v2_reader.connection;opens=[]
+        @contextmanager
+        def local_primary():
+            db=connect_as("postgres",operator_secret)
+            try:
+                with db:yield db
+            finally:db.close()
+        def opener(**kwargs):
+            assert kwargs["sslmode"]=="verify-full" and kwargs["user"]==v2_reader.ROLE and kwargs["host"]=="db.abcdefghijklmnopqrst.supabase.co"
+            assert kwargs["sslrootcert"]==str(tmp_path/"synthetic-ca.pem")
+            opens.append(1)
+            return connect_as(v2_reader.ROLE,v2_reader_password)
+        monkeypatch.setattr(v2_reader,"connection",lambda:real_connection(opener=opener,primary_factory=local_primary))
+        headers={"Host":portal.PORTAL_HOST,"Origin":portal.PORTAL_ORIGIN,"Sec-Fetch-Site":"same-origin",
+                 "Cookie":portal.PORTAL_COOKIE_NAME+"="+good_cookie}
+        body={"route":None,"state":None,"limit":100}
+        async def route_scenario():
+            disabled=web.Application();v2_routes.mount(disabled)
+            async with TestClient(TestServer(disabled)) as client:
+                assert (await client.post(v2_routes.API,json=body,headers=headers)).status==404
+                assert (await client.get(v2_routes.PAGE,headers=headers)).status==404
+            assert not opens
+            monkeypatch.setenv(v2_reader.FLAG,"1")
+            mounted=web.Application();v2_routes.mount(mounted)
+            async with TestClient(TestServer(mounted)) as client:
+                for h in (dict(headers,Origin="https://other.invalid"),dict(headers,Cookie=portal.PORTAL_COOKIE_NAME+"="+bad_cookie),
+                          dict(headers,Cookie=portal.PORTAL_COOKIE_NAME+"="+mobile_cookie)):
+                    assert (await client.post(v2_routes.API,json=body,headers=h)).status==403
+                assert not opens
+                assert (await client.post(v2_routes.API,json={**body,"owner":11},headers=headers)).status==400
+                page=await client.get(v2_routes.PAGE,headers=headers)
+                assert page.status==200 and "Требуют внимания" in await page.text()
+                assert (await client.get(v2_routes.PAGE+".js",headers=headers)).status==200
+                data=await client.post(v2_routes.API,json=body,headers=headers)
+                assert data.status==200,await data.text()
+                payload=await data.json()
+                assert payload["total"]==1 and payload["rows"][0]["state"]=="pending_unclaimed"
+                assert not payload["manual_claim_allowed"] and not payload["short_order_available"]
+                assert payload["rows"][0]["restaurant_key"] is None
+                assert (await client.post(v2_routes.API+"/send",json=body,headers=headers)).status==404
+                with admin.cursor() as cur:
+                    cur.execute("GRANT INSERT ON wokker_vendor_v2.claim TO wokker_vendor_v2_reader")
+                try:assert (await client.post(v2_routes.API,json=body,headers=headers)).status==503
+                finally:
+                    with admin.cursor() as cur:cur.execute("REVOKE INSERT ON wokker_vendor_v2.claim FROM wokker_vendor_v2_reader")
+                assert (await client.post(v2_routes.API,json=body,headers=headers)).status==200
+                monkeypatch.setenv(v2_reader.FLAG,"0")
+                assert (await client.post(v2_routes.API,json=body,headers=headers)).status==404
+                assert (await client.get(v2_routes.PAGE,headers=headers)).status==404
+        asyncio.run(route_scenario())
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("SELECT state,order_number FROM wokker_vendor_reviews.order_observation_seen ORDER BY state")
+            assert cur.fetchall()==[("baseline",None),("sent",None),("unconfirmed",None)]
+            cur.execute("SELECT count(*) FROM wokker_vendor_v2.claim")
+            assert cur.fetchone()==(0,)
+            cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_attempt_hold")
+            assert cur.fetchone()==(original_hold_count,)
         attest()
     finally:
         if operator is not None:operator.close()

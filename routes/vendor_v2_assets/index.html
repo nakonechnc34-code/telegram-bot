@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ВОККЕР · Отзывы — Требуют внимания (только просмотр)</title><link rel="stylesheet" href="/admin/vendor-exceptions-v2.css"><script defer src="/admin/vendor-exceptions-v2.js"></script></head>
+<body>
+<header class="topbar"><div class="brand"><span class="brand-mark">W</span><strong>WOKKER</strong><span class="brand-divider"></span><span class="app-name">Отзывы</span></div><div class="top-right"><span class="demo-badge">ТОЛЬКО ПРОСМОТР</span><span class="avatar" aria-label="Владелец">В</span></div></header>
+<main id="workspace">
+<nav class="breadcrumb" aria-label="Навигация">Отзывы <span>›</span> Требуют внимания</nav>
+<div class="intro"><div><h1>Требуют внимания</h1><p>Отзывы, которые не отправились автоматически или требуют проверки результата доставки.</p></div><span class="read-only"><span class="dot"></span> Данные загружаются…</span></div>
+<section class="stats" aria-label="Сводка"><article><span>Всего в очереди</span><strong id="total-count">—</strong><small>На проверке владельца</small></article><article><span>Не отправлялись</span><strong id="pending-count">—</strong><small>Нет предыдущей попытки</small></article><article><span>Результат неизвестен</span><strong id="unknown-count">—</strong><small>Повтор запрещён</small></article></section>
+<div class="notice"><span aria-hidden="true">ⓘ</span><div><strong>Не смешиваем состояния.</strong> Неизвестный результат не отправляется повторно. Ручная отправка пока недоступна.</div></div>
+<section class="queue" aria-label="Очередь отзывов">
+<div class="queue-head"><div class="tabs" role="group" aria-label="Фильтр по состоянию"><button class="tab active" type="button" data-filter="all" aria-pressed="true">Все <span>—</span></button><button class="tab" type="button" data-filter="pending" aria-pressed="false">Не отправлялись <span>—</span></button><button class="tab" type="button" data-filter="unknown" aria-pressed="false">Неизвестный результат <span>—</span></button><button class="tab" type="button" data-filter="unqualified" aria-pressed="false">Требуют доказательства <span>—</span></button></div><label class="select-label">Территория <select id="route-filter"><option value="all">Все территории</option></select></label><button class="action" id="refresh" type="button">Обновить</button></div>
+<div class="table-wrap">
+<table><thead><tr><th>Ресторан / заказ</th><th>Оценка</th><th>Состояние</th><th>Маршрут</th><th>Время</th><th><span class="sr-only">Действие</span></th></tr></thead><tbody id="rows"></tbody></table>
+<p id="empty" class="empty" hidden>По выбранным условиям нет отзывов.</p>
+</div>
+<footer class="queue-foot"><span id="shown" aria-live="polite">Ожидаем проверку</span><span>Защищённая очередь · только чтение</span></footer>
+</section>
+</main>
+
+<dialog id="detail" aria-labelledby="detail-title">
+<div class="dialog-head"><div><span class="eyebrow">ПРОВЕРКА ОТЗЫВА · ТОЛЬКО ЧТЕНИЕ</span><h2 id="detail-title">Ресторан</h2></div><button id="close" class="icon-button" aria-label="Закрыть" type="button">×</button></div>
+<div id="detail-body"></div>
+<div class="dialog-footer"><button id="back" class="button secondary" type="button">Закрыть</button></div>
+</dialog>
+</body></html>

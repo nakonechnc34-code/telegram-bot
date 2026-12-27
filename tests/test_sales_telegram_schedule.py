@@ -255,3 +255,70 @@ def test_db_failure_stage_preserves_unconfirmed_and_no_retry(monkeypatch, caplog
         assert "private" not in caplog.text
 
     asyncio.run(scenario())
+
+@pytest.mark.parametrize("failure", ["delivery", "finalization"])
+def test_uncertain_slot_does_not_block_independent_next_slot(monkeypatch, caplog, failure):
+    import asyncio
+    from contextlib import asynccontextmanager
+    from datetime import timedelta
+    from unittest.mock import AsyncMock, Mock
+
+    now = datetime(2026, 12, 6, 14, 14, tzinfo=schedule.CLOCK)
+    saved = {}
+    fail_finalize = failure == "finalization"
+
+    class Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            yield self
+
+        @asynccontextmanager
+        async def transaction(self, **kwargs):
+            yield
+
+        async def fetch(self, query):
+            return [{"slots": ["14:00", "16:00"], "enabled_at": now.replace(hour=13),
+                     "chat_id": -10012, "topic_id": 3, "territory_id": 5, "revision": "current"}]
+
+        async def fetchval(self, query, *args):
+            if "SELECT EXISTS" in query:
+                return args in saved
+            if "INSERT INTO" in query:
+                assert args[:3] not in saved
+                saved[args[:3]] = "attempted"
+                return True
+            assert "SELECT enabled" in query
+            return True
+
+        async def execute(self, query, *args):
+            assert "UPDATE sales_telegram_dispatches" in query
+            nonlocal fail_finalize
+            if fail_finalize:
+                fail_finalize = False
+                raise RuntimeError("private database detail")
+            saved[args[:3]] = args[3]
+
+    async def scenario():
+        publish = Mock(side_effect=[TimeoutError(), 123] if failure == "delivery" else [123, 124])
+        monkeypatch.setattr(schedule, "report", AsyncMock(return_value="private synthetic report"))
+        monkeypatch.setattr(schedule, "api", lambda: object())
+        monkeypatch.setattr(schedule, "verify_group", Mock())
+        monkeypatch.setattr(schedule, "send", publish)
+        if failure == "finalization":
+            with pytest.raises(RuntimeError):
+                await schedule.tick(Pool(), now)
+            assert "intended_state=sent send_confirmed=True" in caplog.text
+            assert list(saved.values()) == ["attempted"]
+        else:
+            await schedule.tick(Pool(), now)
+            assert list(saved.values()) == ["unconfirmed"]
+        # A fresh worker/restart may not claim the same slot again.
+        await schedule.tick(Pool(), now + timedelta(minutes=1), {})
+        assert publish.call_count == 1
+        await schedule.tick(Pool(), now + timedelta(hours=2), {})
+        assert list(saved.values()) == ["attempted" if failure == "finalization" else "unconfirmed", "sent"]
+        await schedule.tick(Pool(), now + timedelta(hours=2, minutes=1), {})
+        assert publish.call_count == 2
+        assert "private" not in caplog.text
+
+    asyncio.run(scenario())

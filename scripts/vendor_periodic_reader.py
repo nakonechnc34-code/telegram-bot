@@ -3,6 +3,7 @@ from datetime import timedelta
 import argparse
 from hashlib import sha256
 import hmac
+import math
 import os
 from pathlib import Path
 import pwd
@@ -18,6 +19,7 @@ from utils import vendor_periodic_stage as stage
 from utils import vendor_order_alert_proof as alert_proof
 from utils import vendor_order_standing_grant as standing
 from utils import vendor_partial_order_proof as partial
+from utils import vendor_visibility_tombstones as missing
 from utils import vendor_cutover_recovery_wire as recovery
 from utils import vendor_recovery_mailbox as mailbox
 from utils import vendor_reverse_snapshot as wire
@@ -268,6 +270,70 @@ def group_recovery(mapping,previous,current,grant,stamp,ledger_raw,ledger_items,
     return fresh,{partial.key(r):partial.marker(r,at) for r in fresh},archive
 
 
+
+# Optional source-only scheduling. These are conservative reservations, not
+# transport/claim permission or a guarantee about external operation latency.
+EARLY_PUBLISH_FLAG="WOKKER_VENDOR_PERIODIC_EARLY_PUBLISH"
+EARLY_MAX_COMMENT_CHECKS=16
+EARLY_CLAIM_AGE_SECONDS=225  # same existing sender fence; never modified here
+EARLY_POLL_RESERVE_SECONDS=30  # existing opt-in internal FAST_PULL interval
+EARLY_DELIVERY_RESERVE_SECONDS=60
+EARLY_NEXT_CHECK_RESERVE_SECONDS=30
+EARLY_MIN_FINAL_RESERVE_SECONDS=45
+
+
+def early_publish_enabled():
+    flag=os.getenv(EARLY_PUBLISH_FLAG)
+    if flag not in (None,"","0","1"):raise stage.Stop("permission_required")
+    return flag=="1"
+
+
+class EarlyPublication:
+    """Bounded, process-local scheduling only; no new persistent order data.
+
+    Never skip complete list/final verification or reuse old comment text.
+    Rotate least recently attempted current witnesses; initialize conservatively
+    from the already validated preceding proof when restarting. A skipped
+    marker does NOT become an attempt and cannot reset fairness priority.
+    """
+    def __init__(self,prior):
+        self.last_attempt={k:stage.timestamp(x["checked_at"]) for k,x in prior.items()
+                           if x["state"]!="unverified" or x["reason"]!="scan_budget"}
+        self.final_reserve=EARLY_MIN_FINAL_RESERVE_SECONDS
+        self.checks=0
+
+    def begin(self,candidate_ledger,at,captured_mono):
+        self.last_attempt={k:v for k,v in self.last_attempt.items() if k in candidate_ledger}
+        self.at=at;self.captured_mono=captured_mono;self.checks=0
+
+    def priority(self,pair):
+        ident,marker=pair
+        first=stage.timestamp(marker["first_seen"])
+        last=self.last_attempt.get(ident)
+        return (last is not None,last if last is not None else first,first,ident)
+
+    def budget(self,clock,mono,begun):
+        # Actual elapsed time, not an assumed DOM latency. Both the sender's
+        # snapshot age and time until the next regular source cycle matter.
+        elapsed=max(0,(clock()-self.at).total_seconds(),mono()-self.captured_mono)
+        remaining=min(EARLY_CLAIM_AGE_SECONDS-elapsed,stage.INTERVAL-(mono()-begun))
+        reserved=(EARLY_NEXT_CHECK_RESERVE_SECONDS+self.final_reserve+
+                  EARLY_POLL_RESERVE_SECONDS+EARLY_DELIVERY_RESERVE_SECONDS)
+        return self.checks>=EARLY_MAX_COMMENT_CHECKS or remaining<=reserved
+
+    def attempted(self,ident=None):
+        self.checks+=1
+        if ident is not None:self.last_attempt[ident]=self.at
+
+    def published(self,guard_started,clock,mono):
+        # Adapt the next cycle's reserve to actual final full guard, proof
+        # validation and atomic publication work; never lower the floor.
+        duration=max(0,mono()-guard_started)
+        self.final_reserve=max(EARLY_MIN_FINAL_RESERVE_SECONDS,math.ceil(duration)+10)
+        age=max(0,(clock()-self.at).total_seconds(),mono()-self.captured_mono)
+        print(f"VENDOR_PERIODIC_EARLY_PUBLICATION: checks={self.checks} age_s={math.ceil(age)} final_s={math.ceil(duration)} next_final_reserve_s={self.final_reserve}",flush=True)
+
+
 def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotonic,sleep=time.sleep,
                max_cycles=None,previous=None,last=None,read_alert_config=None,read_recovery_config=None,
                capture_alert_proofs=True,read_mailbox_config=None):
@@ -287,6 +353,13 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
         prior_proofs={};ledger_items={}
         partial_mode=partial.enabled() and bool(alert_grant) and capture_alert_proofs
         if partial.rollover_enabled() and (not partial_mode or recovery_config):raise stage.Stop("permission_required")
+        missing_mode=missing.enabled()
+        if missing_mode and (not standing.enabled() or not partial_mode or recovery_config or read_mailbox_config):
+            raise stage.Stop("permission_required")
+        early_mode=early_publish_enabled()
+        if early_mode and (not standing.enabled() or not partial_mode or recovery_config or read_mailbox_config):
+            raise stage.Stop("permission_required")
+        tombs={}
         if previous is None:
             try:previous=wire.parse(stage.read_file(fd,"latest.json",wire.MAX_BODY,uid,gid),pins).observation
             except FileNotFoundError:pass
@@ -314,6 +387,10 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     prior_proofs=alert_proof.parse(old_proof,previous,wire.envelope(pins,previous),
                             alert_grant[0],clock(),alert_grant[1],allow_expired=True)
                 except FileNotFoundError:pass
+        if missing_mode:
+            if previous is None:raise stage.Stop("stage_unavailable")
+            tombs=missing.load(fd,uid,gid,wire.envelope(pins,previous),alert_grant)
+        early=EarlyPublication(prior_proofs) if early_mode else None
         notify("READY=1")
         cycles=0;deferred_increases=0
         while max_cycles is None or cycles<max_cycles:
@@ -349,11 +426,14 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             receipt=current_mailbox()
             try:
                 observation=browser.read(mapping,clock,allowed)
-                checked=clock()
-                group_archive=None;group_markers=None
-                try:fresh,baseline=stage.compare(mapping,previous,observation,checked)
+                checked=clock();captured_mono=mono() if early else None
+                group_archive=None;group_markers=None;withdrawn=set();reappeared=set();candidate_tombs=tombs
+                try:
+                    if missing_mode:
+                        fresh,baseline,candidate_tombs,reappeared,withdrawn=missing.plan(mapping,previous,observation,alert_grant,checked,tombs)
+                    else:fresh,baseline=stage.compare(mapping,previous,observation,checked)
                 except stage.Stop as exc:
-                    if str(exc)!="observation_changed" or not partial_mode or recovery_config or receipt:raise
+                    if str(exc)!="observation_changed" or missing_mode or not partial_mode or recovery_config or receipt:raise
                     ledger_raw=stage.read_file(fd,partial.LEDGER,wire.MAX_BODY,uid,gid)
                     fresh,group_markers,group_archive=group_recovery(mapping,previous,observation,alert_grant,checked,ledger_raw,ledger_items,pins)
                     browser.verify_snapshot(mapping,observation,clock,allowed)
@@ -369,20 +449,24 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     browser.verify_snapshot(mapping,observation,clock,allowed)
                 counts=None
                 if partial_mode:
-                    candidate_ledger=group_markers if group_markers is not None else partial.advance(previous,observation,ledger_items,alert_grant,checked,fresh)
+                    if reappeared&ledger_items.keys():raise stage.Stop("stage_unavailable")
+                    prior_active={k:v for k,v in ledger_items.items() if k not in withdrawn}
+                    candidate_ledger=group_markers if group_markers is not None else partial.advance(previous,observation,prior_active,alert_grant,checked,fresh)
                     if partial.rollover_enabled() and previous is not None and baseline:
                         first_day=partial.rollover(previous,observation,mapping,alert_grant,checked)
                         if first_day is not None:
-                            candidate_ledger=first_day
-                            fresh=[x for x in observation["rows"] if partial.key(x) in first_day]
-                            baseline=not bool(first_day)
+                            candidate_ledger={k:v for k,v in first_day.items() if k not in reappeared}
+                            fresh=[x for x in observation["rows"] if partial.key(x) in candidate_ledger]
+                            baseline=not bool(candidate_ledger)
                         print("VENDOR_PERIODIC_ROLLOVER: "+("continuity_verified" if first_day is not None else "continuity_unverified"),flush=True)
                     current_rows={alert_proof.key(x):x for x in observation["rows"]}
                     proofs=[];counts={"visible":0,"absent":0,"unverified":0}
                     at=stage.timestamp(observation["observed_at"])
+                    if early:early.begin(candidate_ledger,at,captured_mono)
                     # Witness ledger is metadata-only and is kept for the actual
                     # grant/current day. Each proof has a fresh verification time.
                     def priority(pair):
+                        if early:return early.priority(pair)
                         ident,marker=pair;old=prior_proofs.get(ident)
                         # Newly seen and previously budget-skipped cards first,
                         # then ambiguous, then previously verified. No permanent
@@ -397,7 +481,8 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                         if receipt or recovery_config:
                             return mono()-begun>=stage.INTERVAL-40
                         return (mono()-begun>=stage.INTERVAL-120
-                                or clock()-at>=timedelta(seconds=150))
+                                or clock()-at>=timedelta(seconds=150)
+                                or (early is not None and early.budget(clock,mono,begun)))
                     for ident,marker in sorted(candidate_ledger.items(),key=priority):
                         if not allowed():raise stage.Stop("permission_changed")
                         first=stage.timestamp(marker["first_seen"]);card=current_rows[ident]
@@ -409,7 +494,9 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                                 # visible capture; ordinary first_seen and change
                                 # checks are still applied independently.
                                 read=exact_comments.get(ident)
-                                if read is None:read=browser.comment_evidence(mapping,observation,card,first)
+                                if read is None:
+                                    if early:early.attempted(ident)
+                                    read=browser.comment_evidence(mapping,observation,card,first)
                                 old=prior_proofs.get(ident)
                                 if old and old["state"]!="unverified" and (old["state"],old["comment"])!=(read["state"],read["comment"]):
                                     item=partial.evidence(card,first,at,reason="comment_changed")
@@ -426,7 +513,9 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                         if exact is not None:state=exact["state"]
                         elif scan_budget():state="unverified"
                         else:
-                            try:state=browser.comment_state(mapping,observation,row)
+                            try:
+                                if early:early.attempted()
+                                state=browser.comment_state(mapping,observation,row)
                             except CommentUnverified:state="unverified"
                         if state not in counts:raise stage.Stop("comment_unverified")
                         counts[state]+=1
@@ -434,6 +523,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     # a partial set, recheck page origin, filters, count and coverage.
                     # Real Chrome provides the final read-only guard; test adapter
                     # must implement the same explicit contract.
+                    final_started=mono() if early else None
                     browser.verify_snapshot(mapping,observation,clock,allowed)
                 else:
                     proofs=alert_proof.carry(previous,observation,prior_proofs,checked) if alert_grant and capture_alert_proofs else []
@@ -513,6 +603,13 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     except FileNotFoundError:
                         stage.publish(fd,GROUP_RECOVERY_ARCHIVE,group_archive,mode=0o600)
                     print("VENDOR_PERIODIC_RECOVERY: exact_group_shift_archived",flush=True)
+                if missing_mode:
+                    # Snapshot-bound file published before latest: any torn write
+                    # stops on restart rather than losing dedup history.
+                    stage.publish(fd,missing.FILE,missing.encode(raw,alert_grant,candidate_tombs),mode=0o600)
+                    tombs=candidate_tombs
+                    previous_keys={partial.key(x) for x in previous["rows"]}
+                    print(f"VENDOR_PERIODIC_VISIBILITY: removed={len(withdrawn)} reappeared={len(reappeared-previous_keys)}",flush=True)
                 stage.publish(fd,partial.LEDGER,partial.ledger(raw,alert_grant[0],list(candidate_ledger.values())))
                 ledger_items=candidate_ledger
                 stage.publish(fd,alert_proof.FILE,proof_raw)
@@ -530,6 +627,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             last=stage.timestamp(observation["observed_at"])
             stage.publish(fd,"health.json",wire.encode(stage.health("healthy","healthy",clock(),last,
                          observation["visible_total"],sha256(raw).hexdigest(),counts)))
+            if early:early.published(final_started,clock,mono)
             if read_mailbox_config:
                 print(f"VENDOR_PERIODIC_RECOVERY: {dynamic_reason} targets={len(receipt[0]['items']) if receipt else 0} verified={dynamic_verified}",flush=True)
             print(wire.encode({"state":"healthy","visible_count":observation["visible_total"],"silent_baseline":baseline,

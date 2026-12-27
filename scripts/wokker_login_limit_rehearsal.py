@@ -22,25 +22,37 @@ KEY = "a"*64
 PASSWORD = "synthetic-login-limit-ci-password"
 PATHS = ("/api/auth/login", "/api/admin/login", "/api/sales/login",
          "/api/control/login", "/api/control/mobile/login", "/api/timesheet/login",
-         "/api/wokker/native/v1/login")
+         "/api/wokker/native/v1/login", "/api/portal/first-login",
+         "/api/portal/first-login-challenge")
 
 
-def launch(port, key=KEY):
+def launch(port, key=KEY, shared="1"):
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}
     env.update(DATABASE_URL=DSN, ADMIN_LOGIN="adm01", ADMIN_PASSWORD=PASSWORD,
                PORT=str(port), PYTHONUNBUFFERED="1", RUN_MIGRATIONS="true",
-               WOKKER_LOGIN_SHARED_LIMIT="1", WOKKER_LOGIN_LIMIT_HMAC_KEY=key,
+               WOKKER_LOGIN_SHARED_LIMIT=shared, WOKKER_LOGIN_LIMIT_HMAC_KEY=key,
+               WOKKER_EMPLOYEE_FIRST_LOGIN="1",
+               WOKKER_EMPLOYEE_BROWSER_CHALLENGE="1",
+               WOKKER_PORTAL_SESSION_SECRET="c"*64,
                WOKKER_NATIVE_ANDROID_ENABLED="1",
                WOKKER_NATIVE_ANDROID_PILOT_LOGINS="bad01",
                WOKKER_NATIVE_ANDROID_SESSION_SECRET="b"*64)
     return subprocess.Popen([sys.executable, "app.py"], cwd=ROOT, env=env)
 
 
-def request(port, path, *, login="bad01", password="bad", ip="192.0.2.1"):
-    data = json.dumps({"login":login,"password":password}).encode()
+def request(port, path, *, login="bad01", password="bad", ip="192.0.2.1",
+            origin="https://wokkeruser.ru", invalid_body=False):
+    body={"login":login,"password":password}
+    if path == "/api/portal/first-login":
+        body["new_password"]="synthetic-permanent-credential-2026"
+    elif path == "/api/portal/first-login-challenge":
+        body={"new_password":"synthetic-permanent-credential-2026"}
+    if invalid_body:
+        body={}
+    data = json.dumps(body).encode()
     req = Request(f"http://127.0.0.1:{port}{path}", data=data,
                   headers={"Content-Type":"application/json","Host":"wokkeruser.ru",
-                           "X-Forwarded-For":ip})
+                           "Origin":origin,"X-Forwarded-For":ip})
     try:
         r = urlopen(req, timeout=10)
     except HTTPError as exc:
@@ -85,11 +97,21 @@ def main():
             cur.execute((ROOT/"docs/sql/wokker-login-shared-limit.sql").read_text())
             cur.execute("INSERT INTO public.wokker_login_limit_config(key_fingerprint) VALUES(%s)",
                         (hmac.new(bytes.fromhex(KEY),b"wokker-login-key-v1",hashlib.sha256).hexdigest(),))
-        # Two server processes, same real peer, changing forged forwarded IPs.
+        # Invalid body/cross-origin requests rejected before login quota.
+        for path in PATHS[-2:]:
+            assert request(18080,path,origin="https://invalid.example")[0]==403
+            assert request(18080,path,invalid_body=True)[0] in (400,401)
+        with psycopg2.connect(DSN) as conn, conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM public.wokker_login_attempts")
+            assert cur.fetchone()==(0,)
+        # Both first-login endpoints consume the exact same quota as normal
+        # login routes. No real account or challenge cookie is used.
+        assert request(18080,PATHS[-2])[0]==401
+        assert request(18081,PATHS[-1])[0]==401
         with ThreadPoolExecutor(max_workers=10) as pool:
-            jobs=[pool.submit(request,18080+i%2,PATHS[i%len(PATHS)],ip=f"192.0.2.{i+1}") for i in range(14)]
+            jobs=[pool.submit(request,18080+i%2,PATHS[i%len(PATHS)],ip=f"192.0.2.{i+1}") for i in range(12)]
             statuses=[job.result()[0] for job in jobs]
-        assert statuses.count(401)==5 and statuses.count(429)==9, statuses
+        assert statuses.count(401)==3 and statuses.count(429)==9, statuses
         with psycopg2.connect(DSN) as conn, conn.cursor() as cur:
             cur.execute("SELECT count(*),sum(cardinality(attempt_ids)) FROM public.wokker_login_attempts")
             assert cur.fetchone()==(1,5)
@@ -105,7 +127,8 @@ def main():
         mismatch=launch(18082,key="c"*64)
         try:
             ready(18082,mismatch)
-            assert request(18082,"/api/auth/login")[0]==503
+            for path in PATHS:
+                assert request(18082,path)[0]==503
         finally:
             stop(mismatch)
         assert request(18080,"/api/auth/login")[0]==401
@@ -113,6 +136,20 @@ def main():
     finally:
         stop(old)
         stop(new)
+    # Legacy mode must remain usable with shared schema absent; old behavior
+    # charges first-login attempts across the same process, not per endpoint.
+    with psycopg2.connect(DSN) as conn, conn.cursor() as cur:
+        cur.execute("DROP TABLE public.wokker_login_attempts, public.wokker_login_limit_config")
+    legacy=launch(18080,shared="0")
+    try:
+        ready(18080,legacy)
+        assert [request(18080,PATHS[-2+i%2])[0] for i in range(6)]==[401]*5+[429]
+    finally:
+        stop(legacy)
+    with psycopg2.connect(DSN) as conn, conn.cursor() as cur:
+        cur.execute((ROOT/"docs/sql/wokker-login-shared-limit.sql").read_text())
+        cur.execute("INSERT INTO public.wokker_login_limit_config(key_fingerprint) VALUES(%s)",
+                    (hmac.new(bytes.fromhex(KEY),b"wokker-login-key-v1",hashlib.sha256).hexdigest(),))
     # Exercise exact real reserve/reset while no HTTP workers run.
     os.environ["WOKKER_LOGIN_LIMIT_HMAC_KEY"]=KEY
     from utils import login_shared_limit as limiter

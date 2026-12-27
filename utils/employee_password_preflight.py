@@ -12,7 +12,7 @@ LOG = logging.getLogger(__name__)
 ENABLE = "WOKKER_EMPLOYEE_PREFLIGHT_ENABLED"
 RUN_ID = "WOKKER_EMPLOYEE_PREFLIGHT_RUN_ID"
 MARKERS = Path("/data/wokker-employee-preflight")
-SQL_PATH = Path(__file__).resolve().parents[1] / "ops/employee_password_campaign/preflight.sql"
+SQL_PATH = Path(__file__).resolve().parents[1] / "ops/employee_password_campaign/preflight_four_tables.sql"
 
 
 def run_id(env=None):
@@ -33,59 +33,79 @@ def statements():
     parts = [p.strip() for p in "\n".join(
         line for line in SQL_PATH.read_text().splitlines()
         if not line.lstrip().startswith("--")).split(";") if p.strip()]
-    if (len(parts) != 11 or
+    if (len(parts) != 12 or
             parts[0] != "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" or
             parts[1] != "SET LOCAL statement_timeout = '2s'" or
-            parts[4] != "SET LOCAL row_security = off" or
+            parts[2] != "SET LOCAL lock_timeout = '1s'" or
+            parts[6] != "SET LOCAL row_security = off" or
             parts[-1] != "ROLLBACK" or
-            not all(parts[i].startswith("SELECT ") for i in (2, 3, 5, 6, 7, 8, 9))):
+            not all(parts[i].startswith("SELECT ") for i in (3, 4, 5, 7, 8, 9, 10))):
         raise ValueError("unexpected operator report")
     return parts
 
 
 async def inspect_connection(conn):
     parts = statements()
-    # asyncpg's transaction context guarantees rollback even on cancellation;
-    # begin and rollback delimiters in the report are represented here.
+    # Read-only on actual runtime role; never output schema/role names.
     async with conn.transaction(isolation="repeatable_read", readonly=True):
         await conn.execute(parts[1])
-        await conn.execute("SET LOCAL lock_timeout = '1s'")
-        role = await conn.fetchrow(parts[2], timeout=3)
-        if role is None or role["is_superuser"] is not False or role["bypasses_rls"] is not False:
+        await conn.execute(parts[2])
+        role = await conn.fetchrow(parts[3], timeout=3)
+        if role is None or role["not_superuser"] is not True or role["not_bypassrls"] is not True:
             return {"status": "blocked_role"}
-        rows = await conn.fetch(parts[3], timeout=3)
+        rows = await conn.fetch(parts[4], timeout=3)
         specs = {"wokker_employee_first_login", "wokker_employee_password_campaign",
-                 "wokker_employee_password_campaign_members"}
-        if len(rows) != 3 or {row["name"] for row in rows} != specs:
+                 "wokker_employee_password_campaign_members", "wokker_employee_browser_challenge"}
+        if len(rows) != 4 or {row["name"] for row in rows} != specs:
             return {"status": "unavailable"}
         if not all(row["installed"] is True for row in rows):
             return {"status": "missing_schema", "installed": sum(row["installed"] is True for row in rows)}
-        if not all(tuple(row)[1:] == (True, True, True, False, False, True, 0,
-                                     True, True, True, True) for row in rows):
+        if not all(
+            all(row[key] is True for key in ("in_runtime_schema", "runtime_owns_table", "row_security",
+                 "may_select", "may_insert", "may_update", "may_delete"))
+            and row["forced_row_security"] is False
+            and row["runtime_row_security_active"] is False
+            and all(row[key] == 0 for key in ("public_acl_entries", "non_owner_acl_entries",
+                     "policies", "data_api_roles_with_privileges"))
+            for row in rows
+        ):
             return {"status": "blocked_table_security"}
-        await conn.execute(parts[4], timeout=3)
-        users = await conn.fetchrow(parts[5], timeout=3)
-        if tuple(users) != (False, True):
+        dependencies = await conn.fetch(parts[5], timeout=3)
+        required = {"users", "web_sessions", "sales_sessions", "timesheet_sessions", "control_sessions", "admin_audit"}
+        if len(dependencies) != 6 or {row["name"] for row in dependencies} != required:
+            return {"status": "unavailable"}
+        if any(row["name"] == "users" and row["runtime_row_security_active"] is not False for row in dependencies):
             return {"status": "blocked_user_visibility"}
-        eligible = await conn.fetchrow(parts[6], timeout=3)
-        members = await conn.fetchrow(parts[7], timeout=3)
-        unenrolled = await conn.fetchrow(parts[8], timeout=3)
-        open_logins = await conn.fetchrow(parts[9], timeout=3)
+        if not all(
+            all(row[key] is True for key in ("installed", "in_runtime_schema", "may_select_user_id",
+                 "may_read_account", "may_update_password", "may_insert_required", "may_revoke_required"))
+            and row["runtime_row_security_active"] is False
+            for row in dependencies
+        ):
+            return {"status": "blocked_dependency_security"}
+        await conn.execute(parts[6], timeout=3)
+        eligible = await conn.fetchrow(parts[7], timeout=3)
+        members = await conn.fetchrow(parts[8], timeout=3)
+        unenrolled = await conn.fetchrow(parts[9], timeout=3)
+        invitations = await conn.fetchrow(parts[10], timeout=3)
         report = {"eligible": eligible["eligible"],
                   "excluded_superadmins": eligible["excluded_superadmins"],
                   "unknown_account_flags": eligible["unknown_account_flags"],
+                  "invalid_eligible_logins": eligible["invalid_eligible_logins"],
+                  "eligible_login_collision_groups": eligible["eligible_login_collision_groups"],
                   "already_started": members["already_started"],
                   "enrolled": members["enrolled"], "pending": members["pending"],
-                  "completed": members["completed"],
-                  "enrolled_superadmins": members["enrolled_superadmins"],
+                  "completed": members["completed"], "enrolled_superadmins": members["enrolled_superadmins"],
                   "enrolled_fired": members["enrolled_fired"],
                   "unknown_member_status": members["unknown_member_status"],
                   "eligible_not_enrolled": unenrolled["eligible_not_enrolled"],
-                  "open_individual_first_logins": open_logins["open_individual_first_logins"]}
+                  "open_individual_first_logins": invitations["open_individual_first_logins"],
+                  "challenge_rows": invitations["challenge_rows"], "live_challenges": invitations["live_challenges"]}
         ready = (not report["already_started"] and
-                 all(report[k] == 0 for k in ("unknown_account_flags", "enrolled", "pending",
-                         "completed", "enrolled_superadmins", "enrolled_fired",
-                         "unknown_member_status", "open_individual_first_logins")) and
+                 all(report[k] == 0 for k in ("unknown_account_flags", "invalid_eligible_logins",
+                         "eligible_login_collision_groups", "enrolled", "pending", "completed",
+                         "enrolled_superadmins", "enrolled_fired", "unknown_member_status",
+                         "open_individual_first_logins", "challenge_rows", "live_challenges")) and
                  report["eligible"] == report["eligible_not_enrolled"])
         return {"status": "database_preflight_ready" if ready else "blocked_cohort", **report}
 

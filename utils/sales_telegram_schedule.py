@@ -90,18 +90,18 @@ def verify_group(client, target):
 
 def send(client, chat_id, topic_id, message):
     if type(topic_id) is not int or topic_id <= 1 or type(chat_id) is not int or chat_id >= 0:
-        raise DemoError("Не задана отдельная тема группы.")
+        raise DemoError("Не задана отдельная тема группы.", diagnostic="invalid_target")
     args = {"chat_id": chat_id, "text": message, "parse_mode": "HTML",
             "link_preview_options": {"is_disabled": True}}
     args["message_thread_id"] = topic_id
     sent = client.call("sendMessage", **args)
     if not isinstance(sent, dict) or not sent.get("message_id"):
-        raise DemoError("Telegram не подтвердил отправку.")
+        raise DemoError("Telegram не подтвердил отправку.", diagnostic="missing_confirmation")
     chat = sent.get("chat") or {}
     thread = sent.get("message_thread_id")
     if (chat.get("id") != chat_id or chat.get("type") != "supergroup"
             or thread != topic_id):
-        raise DemoError("Telegram не подтвердил точную тему.")
+        raise DemoError("Telegram не подтвердил точную тему.", diagnostic="unexpected_topic")
     return sent["message_id"]
 
 
@@ -184,6 +184,26 @@ async def report(conn, territory_id, at, now):
     return render(at, summary)
 
 
+_TELEGRAM_DIAGNOSTICS = frozenset({
+    "http_error", "timeout", "network_error", "invalid_json", "api_rejected",
+    "invalid_target", "missing_confirmation", "unexpected_topic",
+})
+
+
+def _delivery_diagnostic(exc):
+    """Fixed labels and bounded HTTP code only; never log exception text/body."""
+    if isinstance(exc, DemoError):
+        code = getattr(exc, "diagnostic", None)
+        reason = code if isinstance(code, str) and code in _TELEGRAM_DIAGNOSTICS else "unclassified"
+        status = getattr(exc, "http_status", None)
+        if reason == "http_error" and type(status) is int and 100 <= status <= 599:
+            return reason, status
+        return reason, "-"
+    if isinstance(exc, TimeoutError):
+        return "timeout", "-"
+    return "unclassified", "-"
+
+
 async def tick(pool, now, retry_after=None):
     if retry_after is None:
         retry_after = {}
@@ -232,6 +252,8 @@ async def tick(pool, now, retry_after=None):
             """, *args)
             if not claimed:
                 continue
+            stage = "schedule_revalidate"
+            send_confirmed = False
             try:
                 async with conn.transaction(isolation="repeatable_read"):
                     active = await conn.fetchval("""
@@ -239,17 +261,26 @@ async def tick(pool, now, retry_after=None):
                         WHERE territory_id=$1 AND revision=$2 FOR UPDATE
                     """, s["territory_id"], s["revision"])
                     if active:
+                        stage = "telegram_send"
                         await asyncio.to_thread(send, client, s["chat_id"], s["topic_id"], message)
+                        send_confirmed = True
+                    stage = "transaction_commit"
                 result = "sent" if active else "skipped"
             except Exception as exc:
                 # An ambiguous network response must not cause another publication.
-                logger.warning("Sales Telegram delivery unconfirmed: slot=%s type=%s",
-                               at.strftime("%H:%M"), type(exc).__name__)
+                reason, http_status = _delivery_diagnostic(exc)
+                logger.warning("Sales Telegram delivery unconfirmed: slot=%s stage=%s reason=%s http_status=%s send_confirmed=%s type=%s",
+                               at.strftime("%H:%M"), stage, reason, http_status, send_confirmed, type(exc).__name__)
                 result = "unconfirmed"
-            await conn.execute("""
-                UPDATE sales_telegram_dispatches SET state=$4
-                WHERE chat_id=$1 AND topic_id=$2 AND scheduled_at=$3
-            """, *args[:3], result)
+            try:
+                await conn.execute("""
+                    UPDATE sales_telegram_dispatches SET state=$4
+                    WHERE chat_id=$1 AND topic_id=$2 AND scheduled_at=$3
+                """, *args[:3], result)
+            except Exception as exc:
+                logger.warning("Sales Telegram finalization unconfirmed: slot=%s intended_state=%s send_confirmed=%s type=%s",
+                               at.strftime("%H:%M"), result, send_confirmed, type(exc).__name__)
+                raise
             logger.info("Sales Telegram dispatch: slot=%s state=%s", at.strftime("%H:%M"), result)
 
 

@@ -18,6 +18,7 @@ LEGACY = "wk_test_old_ios"
 ROLES = (OWNER, PORTAL, PROBE, LEGACY, NEWS, SCHEDULE, IOS,
          "wokker_push_news_definer", "wokker_push_schedule_definer")
 SQL = Path("docs/sql")
+LEGACY_ROLES = (OWNER, PROBE, LEGACY, NEWS, "wokker_push_news_definer")
 STAGES = ("notification-outbox-draft", "notification-delivery-draft", "notification-supervisor-draft",
           "native-push-pilot", "notification-position-policy-draft", "push-news-runtime",
           "push-news-position-policy-stage", "push-schedule-runtime-draft",
@@ -26,6 +27,74 @@ INSTALL = (SQL / "wokker-notification-unified.sql").read_text()
 WEB = (SQL / "wokker-notification-unified-portal.sql").read_text()
 PAUSE = (SQL / "wokker-notification-unified-rollback.sql").read_text()
 REMOVE = (SQL / "wokker-notification-unified-remove-empty.sql").read_text()
+
+
+
+def _read_only_script(cursor, name):
+    script = (SQL / f"wokker-notification-staff-{name}.sql").read_text().strip()
+    assert script.endswith("ROLLBACK;")
+    try:
+        cursor.execute(script.removesuffix("ROLLBACK;"))
+        return cursor.fetchall()
+    finally:
+        cursor.execute("ROLLBACK")
+
+
+def _assert_partial_legacy(cursor):
+    inventory = _read_only_script(cursor, "inventory")[0][0]
+    # Model the exact observed 7/19 relations, 2/6 roles, 0/8 columns.
+    # This proves migration of a synthetic analogue, not production equivalence.
+    assert {name for name, row in inventory["relations"].items() if row["present"]} == {
+        "public.wokker_notification_outbox", "public.wokker_notification_recipient_claims",
+        "public.wokker_notification_deliveries", "public.wokker_native_push_devices",
+        "wokker_push_runtime.news_settings", "wokker_push_policy.position_matrix",
+        "wokker_push_policy.position_denials",
+    }
+    assert {name for name, row in inventory["roles"].items() if row["present"]} == {
+        NEWS, "wokker_push_news_definer",
+    }
+    assert len(inventory["columns"]) == 8 and not any(inventory["columns"].values())
+    assert inventory["legacy_news"]["settings_default_deny"] is False
+    cursor.execute("""SELECT to_regclass('public.wokker_notification_medbook_state') IS NULL,
+                             to_regclass('public.wokker_native_push_receipts') IS NULL""")
+    assert cursor.fetchall() == [(True, True)]
+    assert _read_only_script(cursor, "legacy-news-drain") == [(True, False, False)]
+    cursor.execute("SELECT pg_get_functiondef('wokker_push_runtime.take_news()'::regprocedure)")
+    legacy = cursor.fetchone()[0]
+    cursor.execute("SELECT installed,work_consent FROM public.wokker_native_push_devices")
+    assert cursor.fetchall() == [(16, True)]
+    return legacy
+
+
+def _assert_legacy_rls_default_deny(cursor):
+    # Demonstrate the observed zero-policy RLS failure on the synthetic copy.
+    # Roll back it entirely. Later migration exercises the reviewed reference
+    # fixture, not a reconstruction of actual legacy production ACLs.
+    cursor.execute("BEGIN")
+    try:
+        for rel in ("public.wokker_notification_outbox", "public.wokker_notification_recipient_claims",
+                    "public.wokker_notification_deliveries", "public.wokker_native_push_devices",
+                    "wokker_push_runtime.news_settings", "wokker_push_policy.position_matrix",
+                    "wokker_push_policy.position_denials"):
+            cursor.execute(f"ALTER TABLE {rel} ENABLE ROW LEVEL SECURITY")
+        sql = (SQL / "wokker-notification-staff-inventory.sql").read_text()
+        cursor.execute(sql[sql.index("WITH required_rel"):sql.rindex("ROLLBACK;")])
+        inventory = cursor.fetchone()[0]
+        assert inventory["legacy_news"]["take_news_owner"] == "wokker_push_news_definer"
+        assert inventory["legacy_news"]["take_news_security_definer"]
+        assert inventory["legacy_news"]["settings_default_deny"] is True
+        assert all(row["rls"] and row["policy_count"] == 0
+                   for row in inventory["relations"].values() if row["present"])
+        # Exact guarded settings lookup used before the legacy function scans
+        # any candidates or acquires its advisory lock. Never call take() here.
+        cursor.execute("SELECT activated_at IS NOT NULL FROM wokker_push_runtime.news_settings WHERE singleton")
+        assert cursor.fetchall() == [(True,)]
+        cursor.execute("SET LOCAL ROLE wokker_push_news_definer")
+        cursor.execute("""SELECT activated_at IS NOT NULL FROM wokker_push_runtime.news_settings
+                           WHERE singleton FOR SHARE""")
+        assert cursor.fetchall() == []
+    finally:
+        cursor.execute("ROLLBACK")
 
 
 @pytest.fixture(scope="module")
@@ -39,10 +108,12 @@ def restored(tmp_path_factory):
     with closing(psycopg2.connect(DSN)) as admin, admin.cursor() as c:
         admin.autocommit = True
         try:
-            for role in ROLES:
+            def make_role(role):
                 access = "LOGIN" if role in (NEWS, SCHEDULE, IOS) else "NOLOGIN"
                 c.execute(f"CREATE ROLE {role} {access} NOSUPERUSER NOBYPASSRLS")
                 made.append(role)
+            for role in LEGACY_ROLES:
+                make_role(role)
             for name in (source, copy):
                 c.execute(f"CREATE DATABASE {name}")
                 databases.append(name)
@@ -53,8 +124,13 @@ def restored(tmp_path_factory):
                             "run_migrations(); run_migrations(); close_pool()"], check=True, env=env)
             with closing(psycopg2.connect(uri)) as conn, conn.cursor() as cur:
                 conn.autocommit = True
-                for stage in STAGES:
+                for stage in STAGES[:6]:
                     cur.execute((SQL / f"wokker-{stage}.sql").read_text())
+                # The actual legacy installation lacks these two unrelated tables.
+                # Remove only empty objects from our freshly created disposable fixture.
+                cur.execute("""DROP TABLE public.wokker_notification_medbook_state;
+                               DROP TABLE public.wokker_native_push_receipts;""")
+                assert _read_only_script(cur, "legacy-news-drain") == [(False, False, False)]
                 cur.execute("""
                     INSERT INTO restaurants(key,name) VALUES ('wk-fixture','Synthetic point');
                     INSERT INTO positions(name) VALUES ('Холодный цех');
@@ -64,15 +140,31 @@ def restored(tmp_path_factory):
                     INSERT INTO wokker_native_push_devices(session_key,token_digest,provider_token,installed,
                             expires_at,work_consent)
                         VALUES ('a1',repeat('0',64),'synthetic-device-token-wk',16,now()+interval '1 hour',true);
-                    INSERT INTO wokker_ios_news.subscriptions(session_key,endpoint,p256dh,auth)
-                        VALUES ('i1','https://web.push.apple.com/synthetic',repeat('a',87),repeat('a',22));
+                    INSERT INTO wokker_push_runtime.news_settings VALUES (true,clock_timestamp());
                 """)
+                legacy_function = _assert_partial_legacy(cur)
+                _assert_legacy_rls_default_deny(cur)
+                assert _assert_partial_legacy(cur) == legacy_function
             subprocess.run(["pg_dump", "--format=custom", "--file", str(dump), uri], check=True)
             dest = uri.rsplit("/", 1)[0] + "/" + copy
             subprocess.run(["pg_restore", "--exit-on-error", "--dbname", dest, str(dump)], check=True)
+            with closing(psycopg2.connect(dest)) as conn, conn.cursor() as cur:
+                conn.autocommit = True
+                assert _assert_partial_legacy(cur) == legacy_function
+            for role in ROLES:
+                if role not in LEGACY_ROLES:
+                    make_role(role)
             c.execute(f"GRANT CREATE ON DATABASE {copy} TO {OWNER}")
             with closing(psycopg2.connect(dest)) as conn, conn.cursor() as cur:
                 conn.autocommit = True
+                # Start only with the five missing prerequisites. Never re-run
+                # already-present draft DDL or create unrelated medbook/OTA objects.
+                for stage in STAGES[6:]:
+                    cur.execute((SQL / f"wokker-{stage}.sql").read_text())
+                cur.execute("SELECT pg_get_functiondef('wokker_push_runtime.take_news()'::regprocedure)")
+                assert cur.fetchone()[0] == legacy_function
+                cur.execute("""INSERT INTO wokker_ios_news.subscriptions(session_key,endpoint,p256dh,auth)
+                    VALUES ('i1','https://web.push.apple.com/synthetic',repeat('a',87),repeat('a',22));""")
                 # Existing table owner, distinct from all sender, web and legacy roles.
                 cur.execute("""
                     GRANT USAGE ON SCHEMA wokker_push_runtime,wokker_push_schedule,wokker_push_policy,
@@ -136,14 +228,8 @@ def query(restored):
 
 
 def _preflight(q, name, role="ci"):
-    script = (SQL / f"wokker-notification-staff-{name}.sql").read_text().strip()
-    assert script.endswith("ROLLBACK;")
     with q.actor(role) as c:
-        try:
-            c.execute(script.removesuffix("ROLLBACK;"))
-            return c.fetchall()
-        finally:
-            c.execute("ROLLBACK")
+        return _read_only_script(c, name)
 
 
 def test_rehearsal(query, restored, monkeypatch):
@@ -152,16 +238,28 @@ def test_rehearsal(query, restored, monkeypatch):
     inventory = _preflight(q, "inventory")[0][0]
     assert inventory["relations"]["public.wokker_notification_deliveries"]["present"]
     assert not inventory["relations"]["wokker_work.installation"]["present"]
+    assert not inventory["columns"]["wokker_native_push_devices.binding"]
+    assert sum(inventory["columns"].values()) == 2
+    assert sum(row["present"] for row in inventory["relations"].values()) == 15
+    assert all(row["present"] for row in inventory["roles"].values())
     assert inventory["roles"][NEWS]["login"] and not inventory["roles"][NEWS]["superuser"]
     assert not inventory["roles"][PORTAL]["login"]
-    assert _preflight(q, "legacy-news-drain") == [(False, False, False)]
+    assert _preflight(q, "legacy-news-drain") == [(True, False, False)]
     with pytest.raises(InsufficientPrivilege):
         _preflight(q, "legacy-news-drain", PORTAL)
     q(INSTALL)
     q(WEB)
     inventory = _preflight(q, "inventory")[0][0]
     assert inventory["relations"]["wokker_work.targets"]["force_rls"]
+    assert inventory["relations"]["wokker_work.targets"]["policy_count"] > 0
     assert inventory["columns"]["wokker_work.rollout.staff"]
+    assert inventory["columns"]["wokker_native_push_devices.binding"]
+    assert all(row["present"] for row in inventory["relations"].values())
+    assert q("""SELECT to_regclass('public.wokker_notification_medbook_state') IS NULL,
+                       to_regclass('public.wokker_native_push_receipts') IS NULL""") == [(True, True)]
+    assert {key for key, present in inventory["columns"].items() if not present} == {
+        "wokker_ios_news_queue.activation.staff"
+    }
     windows = _preflight(q, "window-preflight")[0][0]
     assert windows["windows"] == 0 and not windows["targets_unresolved"]
     assert windows["installation"]["no_android_pilot"]
@@ -182,7 +280,7 @@ def test_rehearsal(query, restored, monkeypatch):
         q(INSTALL.replace("interval '2 days'", "interval '3 days'"))
     # Before cutover, the previous workers still operate on their original claims.
     day = q("SELECT (now() AT TIME ZONE 'Europe/Moscow')::date")[0][0]
-    q("""INSERT INTO wokker_push_runtime.news_settings VALUES (true,clock_timestamp());
+    q("""UPDATE wokker_push_runtime.news_settings SET activated_at=clock_timestamp() WHERE singleton;
          INSERT INTO wokker_push_policy.news_rollout VALUES (true,clock_timestamp());
          INSERT INTO wokker_push_schedule.settings VALUES (true,clock_timestamp(),%s);
          INSERT INTO wokker_ios_news_queue.activation(starts_at,ends_at) VALUES (now(),now()+interval '1 hour');
@@ -306,6 +404,8 @@ def test_rehearsal(query, restored, monkeypatch):
     assert q("SELECT count(*) FROM wokker_work.windows()", role=PORTAL) == [(4,)]
     windows = _preflight(q, "window-preflight")[0][0]
     assert windows["windows"] == windows["open_windows"] == 4
+    columns = _preflight(q, "inventory")[0][0]["columns"]
+    assert len(columns) == 8 and all(columns.values())
     assert not windows["installation"]["paused"]
     assert windows["publication_day"] == str(day)
     assert not q("SELECT 1 FROM wokker_work.targets WHERE state='pending'")

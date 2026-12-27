@@ -23,7 +23,7 @@ function p(t){return el("p",t,"muted")}
 function badge(t,blue=false){return el("span",t,blue?"pill blue":"pill")}
 function appendTitle(title,back){const top=el("div","","top");if(back){top.append(b("←",back,"back"))}top.append(el("h1",title));panel.append(top,el("span","МАКЕТ · Учебные данные","demo"))}
 function clear(){panel.replaceChildren()}
-function tile(name,caption,symbol,action,added=false){const button=b("",action,"tile"+(added?" new":""));const icon=el("span",symbol,"glyph");const label=el("div");label.append(el("b",name),el("small",caption));button.append(icon,label);return button}
+function tile(name,caption,symbol,action,added=false){const button=b("",action,"tile"+(added?" new":""));const icon=el("span",symbol,"glyph");icon.setAttribute("aria-hidden","true");const label=el("div");label.append(el("b",name),el("small",caption));button.append(icon,label);return button}
 function home(){clear();const brand=el("div","","brand");brand.append(el("span","☺","smile"));const x=el("div");x.append(el("h1","Wokker"),p("Корпоративная система"));brand.append(x);panel.append(brand,el("span","МАКЕТ · Учебные данные","demo"),el("h2","Рабочие разделы","heading"));
  const grid=el("div","","grid"),stub=()=>{notice="Этот раздел вне учебного макета.";home()};
  grid.append(tile("Заказы","Мои заказы и поставщики","▣",stub),tile("Накладные",orders.filter(o=>!o.uploaded).length+" ожидают фото · "+docs.length+" загружены","▤",()=>{tab="waiting";notice="";section()},true),tile("Моё расписание","Текущая неделя","▦",stub),tile("Академия","Обучение сотрудников","◇",stub));panel.append(grid);

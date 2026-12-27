@@ -440,7 +440,7 @@ test('active automatic rollover protection blocks silent baseline of new current
 });
 
 
-test('starting cutoff binds owner approved exact count and fingerprint and sends nothing',async ({page})=>{
+for(const growth of [0,2])test('starting cutoff binds exact anchor and preserves '+growth+' new cards without sending',async ({page})=>{
   const fs=require('node:fs'),path=require('node:path');
   let matches=false;const traffic=[],anchor="f".repeat(64),at="2026-12-26T21:52:03+00:00";
   await page.route('**/vendor-starting-baseline.html',route=>route.fulfill({
@@ -451,11 +451,11 @@ test('starting cutoff binds owner approved exact count and fingerprint and sends
   }}));
   await page.route('**/api/admin/vendor-reviews/territories',route=>{
     const d=route.request().postDataJSON();traffic.push(d);
-    if(d.operation==="preview_start_baseline")return route.fulfill({json:{ready:matches,anchor_matches:matches,visible:matches?75:76,
+    if(d.operation==="preview_start_baseline")return route.fulfill({json:{ready:matches,anchor_matches:matches,visible:matches?75+growth:76,approved_count:75,approved_set_sha256:anchor,pending_new:matches?growth:0,
       unseen:matches?57:58,already_seen:18,group_only_changed:18,rating_or_restaurant_changed:0,sent_preserved:7,
       suppressed_preserved:14,quarantined_preserved:1,first_observed_at:at,first_snapshot_sha256:"a".repeat(64),
-      set_sha256:matches?anchor:"b".repeat(64),decision_digest:"d".repeat(64)}});
-    if(d.operation==="commit_start_baseline")return route.fulfill({json:{state:"starting_baseline_without_send",visible:75,cutoff_at:"2026-12-26T21:57:04+00:00"}});
+      set_sha256:matches&&!growth?anchor:"b".repeat(64),decision_digest:"d".repeat(64)}});
+    if(d.operation==="commit_start_baseline")return route.fulfill({json:{state:"starting_baseline_without_send",visible:75+growth,pending_new:growth,cutoff_at:"2026-12-26T21:57:04+00:00"}});
     throw Error("unexpected");
   });
   await page.goto('/vendor-starting-baseline.html');
@@ -469,12 +469,12 @@ test('starting cutoff binds owner approved exact count and fingerprint and sends
   await page.locator('#starting-baseline-confirm').check();
   await expect(page.locator('#starting-baseline-commit')).toBeDisabled();
   matches=true;await page.locator('#starting-baseline-preview').click();
-  await expect(page.locator('#starting-baseline-status')).toContainText('Видимых оценок: 75');
+  await expect(page.locator('#starting-baseline-status')).toContainText('Видимых оценок: '+(75+growth));
   await expect(page.locator('#starting-baseline-status')).toContainText('изменена только группа даты: 18');
   await expect(page.locator('#starting-baseline-commit')).toBeDisabled();
   await page.locator('#starting-baseline-confirm').check();
   await page.locator('#starting-baseline-commit').click();
-  await expect(page.locator('#starting-baseline-status')).toContainText('Зафиксировано без отправки: 75');
+  await expect(page.locator('#starting-baseline-status')).toContainText(growth?'Тихая база: 75 · новых в очереди без отправки: 2':'Зафиксировано без отправки: 75');
   expect(traffic).toEqual([{operation:"preview_start_baseline",expected_count:75,set_sha256:anchor},
     {operation:"preview_start_baseline",expected_count:75,set_sha256:anchor},
     {operation:"commit_start_baseline",decision_digest:"d".repeat(64),first_observed_at:at,first_snapshot_sha256:"a".repeat(64),set_sha256:anchor,expected_count:75,confirm:true}]);

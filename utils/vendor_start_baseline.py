@@ -10,6 +10,7 @@ import asyncio
 from datetime import timedelta
 from hashlib import sha256
 import os
+from itertools import combinations
 
 from psycopg2.extras import RealDictCursor
 from utils import vendor_observation_transport as obs
@@ -26,6 +27,8 @@ from utils import vendor_deferred_comment as deferred
 
 FLAG="WOKKER_VENDOR_START_BASELINE"
 MAX_CONFIRM_GAP=timedelta(minutes=6)
+GROWTH_FLAG="WOKKER_VENDOR_START_BASELINE_GROWTH"
+MAX_GROWTH=2
 
 
 def enabled():
@@ -37,10 +40,24 @@ def allowed(initial,stamp):
             and os.getenv(recovery.SEND)!="1" and recovery.authorized(initial,stamp))
 
 
-def set_sha(snapshot):
+def set_sha(snapshot,rows=None):
     x=snapshot.observation
     return sha256(wire.encode({"point_scope":x["point_scope"],"from_date":x["from_date"],
-        "through_date":x["through_date"],"rows":sorted(x["rows"],key=lambda r:(r["restaurant_key"],r["visible_order_number"]))})).hexdigest()
+        "through_date":x["through_date"],"rows":sorted(x["rows"] if rows is None else rows,key=lambda r:(r["restaurant_key"],r["visible_order_number"]))})).hexdigest()
+
+def exact_extras(snapshot,approved_count,approved_set):
+    """Bounded unique exclusion proof, never silent acceptance of added rows."""
+    rows=snapshot.observation["rows"]
+    delta=len(rows)-approved_count
+    if delta==0:return [] if set_sha(snapshot)==approved_set else None
+    if os.getenv(GROWTH_FLAG)!="1" or not 1<=delta<=MAX_GROWTH or len(rows)>100:return None
+    result=None
+    for indices in combinations(range(len(rows)),delta):
+        excluded=set(indices)
+        if set_sha(snapshot,[r for i,r in enumerate(rows) if i not in excluded])==approved_set:
+            if result is not None:return None
+            result=[rows[i] for i in indices]
+    return result
 
 
 def decision(cur,cfg,uid,b,mapping,names,points,p,feed,snapshot,initial,stamp,
@@ -93,10 +110,19 @@ def decision(cur,cfg,uid,b,mapping,names,points,p,feed,snapshot,initial,stamp,
     first_at=at if first_at is None else first_at
     first_wire=snapshot.digest if first_wire is None else first_wire
     fingerprint=set_sha(snapshot)
-    anchor_matches=approved_count==len(rows) and approved_set==fingerprint
-    result={"ready":other==0 and anchor_matches,"anchor_matches":anchor_matches,
+    extras=exact_extras(snapshot,approved_count,approved_set)
+    anchor_matches=extras is not None
+    pending_ids=[]
+    extras_ready=True
+    for row in extras or []:
+        ident=obs.stable_hash(cfg[4],"vendor",row["source_key"],"all-order-observation:"+row["visible_order_number"])
+        if (ident not in rows or ident in saved or rows[ident][1]!=day.isoformat()
+                or territorial.choose(plan,b,points,rows[ident][0],rows[ident][2],at) is None):
+            extras_ready=False
+        else:pending_ids.append(ident)
+    result={"ready":other==0 and anchor_matches and extras_ready,"anchor_matches":anchor_matches,
             "approved_count":approved_count,"approved_set_sha256":approved_set,
-            "visible":len(rows),"already_seen":len(overlap),
+            "visible":len(rows),"pending_new":len(pending_ids),"already_seen":len(overlap),
             "unseen":len(rows)-len(overlap),"group_only_changed":group_only,
             "rating_or_restaurant_changed":other,"no_longer_visible":sum(x["visible"] and k not in rows for k,x in saved.items()),
             "sent_preserved":counts.get("sent",0),"suppressed_preserved":counts.get("suppressed",0),
@@ -108,9 +134,9 @@ def decision(cur,cfg,uid,b,mapping,names,points,p,feed,snapshot,initial,stamp,
               "counts":counts,"legacy":dict(legacy),"quarantine":sorted(excluded),
               "saved":[dict(x,first_seen=x["first_seen"].isoformat(),display_day=x["display_day"].isoformat())
                          for x in saved.values()],
-              "result":result}
+              "pending_ids":sorted(pending_ids),"result":result}
     result["decision_digest"]=recovery._digest(cfg,b"vendor-explicit-start-cutoff-v1",evidence)
-    return routes,result
+    return routes,result,sorted(pending_ids)
 
 
 def preview(key,uid,snapshot,initial,stamp,approved_set,approved_count):
@@ -125,7 +151,7 @@ def commit(key,uid,snapshot,initial,expected,first_at,first_wire,first_set,expec
     at=health.timestamp(snapshot.observation["observed_at"])
     # Exact current cutoff only: no growth beyond the first approved set.
     if (not timedelta(seconds=15)<=at-first_at<=MAX_CONFIRM_GAP or snapshot.digest==first_wire
-            or len(snapshot.observation["rows"])!=expected_count or set_sha(snapshot)!=first_set
+            or exact_extras(snapshot,expected_count,first_set) is None
             or first_at.astimezone(health.MOSCOW).date()!=at.astimezone(health.MOSCOW).date()):raise obs.Reject
     def authorized(cur):
         obs.v.actor(cur,key,uid)
@@ -134,24 +160,24 @@ def commit(key,uid,snapshot,initial,expected,first_at,first_wire,first_set,expec
         if owner!=uid or not authorized(cur):raise obs.Reject
         cur.execute("SELECT key,name FROM wokker_yandex_acl.active_points(NULL,NULL) ORDER BY key")
         names={x["key"]:x["name"] for x in cur.fetchall()}
-        routes,result=decision(cur,cfg,uid,b,mapping,names,points,p,feed,snapshot,initial,now,first_at,first_wire,expected_count,first_set)
+        routes,result,pending_ids=decision(cur,cfg,uid,b,mapping,names,points,p,feed,snapshot,initial,now,first_at,first_wire,expected_count,first_set)
         review._digest(expected,result["decision_digest"])
-        if not result["ready"] or result["visible"]!=expected_count or result["set_sha256"]!=first_set:raise obs.Reject
+        if not result["ready"] or result["visible"]!=expected_count+len(pending_ids):raise obs.Reject
         cur.execute("SELECT count(*) AS n FROM "+auto.TABLE)
         if cur.fetchone()["n"]>=auto.MAX_RECEIPTS:raise obs.Reject
         cur.execute("SELECT 1 FROM "+auto.TABLE+" WHERE snapshot_sha256=%s OR (generation=%s AND binding_revision=%s AND mapping_revision=%s AND observed_at=%s)",(snapshot.digest,*cfg[:3],p["observed_at"]))
         if cur.fetchone():raise obs.Reject
         cur.execute("UPDATE "+auto.TABLE+" SET state='superseded_unconfirmed' WHERE owner_id=%s AND generation=%s AND binding_revision=%s AND mapping_revision=%s AND state='prepared' AND observed_at<%s",
                     (uid,*cfg[:3],p["observed_at"]))
-        cur.execute("INSERT INTO "+auto.TABLE+" (snapshot_sha256,owner_id,generation,binding_revision,mapping_revision,display_day,observed_at,route_sha256,kind,queued,prepared_at,state) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'rollover',0,%s,'prepared')",
-                    (snapshot.digest,uid,*cfg[:3],p["window"][1],p["observed_at"],routes,now))
+        cur.execute("INSERT INTO "+auto.TABLE+" (snapshot_sha256,owner_id,generation,binding_revision,mapping_revision,display_day,observed_at,route_sha256,kind,queued,prepared_at,state) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'prepared')",
+                    (snapshot.digest,uid,*cfg[:3],p["window"][1],p["observed_at"],routes,"current" if pending_ids else "rollover",len(pending_ids),now))
         staged.update(result)
-        return True
-    result=obs.ingest_reviewed_rollover(recovery.header(),snapshot.observation,snapshot.pins,prepare,authorized,stamp,
-                                      reviewed_quarantine=True,reviewed_deferred=True)
+        return {"pending_ids":pending_ids}
+    result=obs.ingest_reviewed_start_cutoff(recovery.header(),snapshot.observation,snapshot.pins,prepare,authorized,stamp)
     if result!={"state":"accepted"} or not staged:raise obs.Reject
     return {"state":"starting_baseline_without_send","visible":staged["visible"],"unseen":staged["unseen"],
-            "group_only_changed":staged["group_only_changed"],"cutoff_at":at.isoformat()}
+            "group_only_changed":staged["group_only_changed"],"cutoff_at":at.isoformat(),
+            **({"pending_new":staged["pending_new"]} if staged["pending_new"] else {})}
 
 
 async def remote(key,uid,operation,expected,first_at,first_wire,first_set,expected_count,clock):

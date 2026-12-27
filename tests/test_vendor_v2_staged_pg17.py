@@ -12,6 +12,7 @@ from psycopg2.extensions import parse_dsn
 import pytest
 
 from labs import vendor_v2_protocol as v2
+from labs import vendor_v2_exception_projection as projection
 
 DSN=os.getenv("VENDOR_V2_STAGE_TEST_DSN")
 ROOT=Path(__file__).resolve().parents[1]
@@ -128,6 +129,24 @@ def test_pg17_separate_receipts_and_immutable_claims(monkeypatch):
         with runtime,runtime.cursor() as cur:
             cur.execute("SELECT legacy_matches,visible_total FROM wokker_vendor_v2.storage_receipt")
             assert cur.fetchone()==(2,4)
+        selector_key=b"r"*32
+        def owner_verify(session):return 11 if session=="synthetic-owner" else 12
+        def view(now=t(11),session="synthetic-owner",verify=owner_verify,**opts):
+            return projection.read_owner_exceptions(runtime,session,verify,selector_key,seal,seal_sig,seal_key,now,**opts)
+        before_projection=counts(runtime)
+        initial_view=view()
+        assert initial_view["staged_read_only"] and not initial_view["manual_claim_allowed"] and not initial_view["restaurant_order_data_available"]
+        assert initial_view["total"]==2 and all(x["state"]=="pending_unclaimed" for x in initial_view["rows"])
+        assert {x["reason"] for x in initial_view["rows"]}=={"legacy_lane_unresolved_or_untransferred","restaurant_order_evidence_missing"}
+        assert all(not x["manual_claim_allowed"] and not x["never_retry"] for x in initial_view["rows"])
+        assert all("review_hash" not in x and "snapshot_sha" not in x and "receipt" not in x and "restaurant" not in x and "order_number" not in x for x in initial_view["rows"])
+        assert view(route="b")["total"]==1 and view(limit=1)["truncated"] is True
+        with pytest.raises(v2.Reject):view(session="other")
+        with pytest.raises(v2.Reject):view(route="outside")
+        with pytest.raises(v2.Reject):view(state="confirmed")
+        changed_actor=iter([11,12])
+        with pytest.raises(v2.Reject):view(verify=lambda _:next(changed_actor))
+        assert counts(runtime)==before_projection
         with pytest.raises(v2.Reject):claim(runtime,ack[1],one,"a")
         for override in ({"provider_healthy":False},{"policy_approved":False},{"independently_verified":False}):
             with pytest.raises(v2.Reject):claim(runtime,ack[1],two,"b",**override)
@@ -178,6 +197,19 @@ def test_pg17_separate_receipts_and_immutable_claims(monkeypatch):
         assert aggregate==[{"route_key":"a","pending":1,"attempted":0,"unconfirmed":0,"confirmed":0,"legacy_lane_block":True},
                            {"route_key":"b","pending":1,"attempted":1,"unconfirmed":0,"confirmed":1,"legacy_lane_block":False},
                            {"route_key":"c","pending":0,"attempted":0,"unconfirmed":1,"confirmed":0,"legacy_lane_block":False}]
+        all_rows=view(now=t(33),include_confirmed=True)
+        assert all_rows["total"]==5 and {x["state"] for x in all_rows["rows"]}=={"pending_unclaimed","attempted","unconfirmed","confirmed"}
+        assert view(now=t(33))["total"]==4 and view(now=t(33),state="unconfirmed")["total"]==1
+        assert view(now=t(33),state="confirmed",include_confirmed=True)["total"]==1
+        assert len({x["review_ref"] for x in all_rows["rows"]})==5
+        for x in all_rows["rows"]:
+            assert not x["manual_claim_allowed"]
+            if x["state"] in ("attempted","unconfirmed","confirmed"):assert x["never_retry"]
+        # Expired source authority does not hide unresolved history; no action.
+        expired=view(now=t(1001),include_confirmed=True)
+        assert expired["source_permission_active"] is False and expired["total"]==5
+        assert all(not x["manual_claim_allowed"] for x in expired["rows"])
+        assert counts(runtime)==(3,5,3,2)
         # Missing current presence, stale/capacity conflict and revocation
         # never create claims or partial receipts.
         with pytest.raises(v2.Reject):ingest(runtime,packet([row(two,"b",checked=30)],at=30),t(30))

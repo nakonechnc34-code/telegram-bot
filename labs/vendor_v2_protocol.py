@@ -81,6 +81,7 @@ def scope(cur, seal, seal_sig, seal_key, now):
     routes=[dict(x) for x in cur.fetchall()]
     if not routes or len(routes)>100 or digest(routes)!=control["route_sha"]:raise Reject
     if type(seal) is not dict or set(seal)!={"owner_id","generation","scope_sha","route_sha","boundary","old_receipt_commitment","occupied","blocked_routes"}:raise Reject
+    if type(seal["occupied"]) is not list or len(seal["occupied"])>MAX_IDENTITIES or type(seal["blocked_routes"]) is not list or len(seal["blocked_routes"])>100:raise Reject
     verify(seal_key,"vendor-v2-legacy-seal",seal,seal_sig)
     if (digest(seal)!=control["legacy_seal_sha"] or seal["owner_id"]!=control["owner_id"]
             or seal["generation"]!=str(control["generation"]) or seal["scope_sha"]!=control["scope_sha"]
@@ -98,6 +99,7 @@ def scope(cur, seal, seal_sig, seal_key, now):
 def ingest(db, packet, packet_sig, source_key, seal, seal_sig, seal_key, now):
     """Storage ACK_V2 after atomic full-snapshot storage; no delivery implication."""
     if type(packet) is not dict or set(packet)!={"version","owner_id","generation","scope_sha","route_sha","observed_at","expires_at","complete","rows"}:raise Reject
+    if type(packet["rows"]) is not list or not 1<=len(packet["rows"])<=MAX_ROWS:raise Reject
     verify(source_key,"vendor-v2-source-packet",packet,packet_sig)
     sha=digest(packet)
     with db,db.cursor(cursor_factory=RealDictCursor) as cur:
@@ -193,7 +195,7 @@ def record_outcome(db, ident, ticket, response, now, seal, seal_sig, seal_key,
         _,routes,occupied,_=scope(cur,seal,seal_sig,seal_key,now)
         cur.execute("SELECT * FROM "+PREFIX+"claim WHERE review_hash=%s",(ident,))
         a=cur.fetchone()
-        if not a or ident in occupied or not hmac.compare_digest(a["ticket_sha"],hashlib.sha256(ticket.encode()).hexdigest()) or now<a["claimed_at"]:
+        if not a or ident in occupied or not hmac.compare_digest(a["ticket_sha"],hashlib.sha256(ticket.encode()).hexdigest()) or not a["claimed_at"]<=now<=a["claimed_at"]+timedelta(seconds=75):
             raise Reject
         cur.execute("SELECT 1 FROM "+PREFIX+"delivery_result WHERE review_hash=%s",(ident,))
         if cur.fetchone():raise Reject

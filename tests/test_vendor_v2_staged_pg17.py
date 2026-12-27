@@ -159,6 +159,9 @@ def test_pg17_separate_receipts_and_immutable_claims(monkeypatch):
         assert state(runtime,three)==(three,None,None)
         with pytest.raises(v2.Reject):
             v2.record_outcome(runtime,three,"not-the-ticket",{"chat_id":-10002,"topic_id":8,"message_id":52},t(22),seal,seal_sig,seal_key,provider_response_verified=True)
+        with pytest.raises(v2.Reject):
+            v2.record_outcome(runtime,three,lost,{"chat_id":-10002,"topic_id":8,"message_id":52},t(97),seal,seal_sig,seal_key,provider_response_verified=True)
+        assert state(runtime,three)==(three,None,None)
         del lost
         new_p=packet([row(three,"b",first=15,checked=30),row(four,"b",first=25,checked=30),row(five,"c",first=25,checked=30)],at=30)
         new_ack=ingest(runtime,new_p,t(30));assert new_ack[0]=="ACK_STORAGE_V2"

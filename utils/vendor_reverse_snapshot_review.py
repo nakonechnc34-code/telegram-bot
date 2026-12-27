@@ -44,7 +44,7 @@ def _now():
     return datetime.now(timezone.utc)
 
 
-def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,claimed=None,*,reviewed_quarantine=False,reviewed_deferred=False):
+def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,claimed=None,*,reviewed_quarantine=False,reviewed_deferred=False,reviewed_hold=False):
     """Read-only aggregate decision and private exact witness; no provider call.
 
     During claim revalidation, reconstruct precisely the pre-claim state, then
@@ -95,10 +95,13 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
     if not deferred_ids.issubset({x["observation_hash"] for x in pending}):raise obs.Reject
     pending=[x for x in pending if x["observation_hash"] not in deferred_ids]
     deferred_fence=not (reviewed_deferred and deferred.enabled()) and deferred.any_pending(cur)
+    from utils import vendor_attempted_hold as hold
+    held=set(hold.hashes(cur,cfg,uid)) if reviewed_hold and reviewed_quarantine else set()
+    if reviewed_hold and not reviewed_quarantine:raise obs.Reject
     uncertain=counts.get("attempted",0)+counts.get("unconfirmed",0)
     if reviewed_quarantine:
         from utils import vendor_cutover_quarantine as quarantine
-        excluded=quarantine.hashes(cur,cfg,uid)
+        excluded=set(quarantine.hashes(cur,cfg,uid))|held
         uncertain-=len(excluded)
         if uncertain<0:raise obs.Reject
     # Independent age metric: the exclusive missing/changed categories do
@@ -167,6 +170,7 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
          "recover_ready":bool(rollover and selected and cutover and _recovery_enabled() and not uncertain and legacy_clear),
          "rollover_ready":bool((rollover or exact) and cutover and not pending and not uncertain and legacy_clear),
          **groups}
+    if reviewed_hold and hold.enabled():out["missing_held"]=len(missing_ids&held)
     if reviewed_deferred and deferred.enabled():out["deferred_pending"]=len(deferred_ids)
     # Hash only rows the decision or ensuing mutation can touch, plus exact
     # state totals. Historical non-visible non-pending rows have no mutation.

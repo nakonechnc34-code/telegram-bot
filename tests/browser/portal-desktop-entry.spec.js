@@ -428,3 +428,61 @@ test('desktop TU enters limited administration only with a server-advertised gra
     await expect(button).toHaveCount(0);
   }finally{server.closeAllConnections();server.close();}
 });
+
+test('desktop password renewal uses only new password twice and opens workspace after one login', async ({page}) => {
+  await page.setViewportSize({width:1440,height:900});
+  let authed=false, pending=false, loginCount=0, submissions=0;
+  await page.route(url=>url.pathname==='/', route=>route.fulfill({
+    path:path.join(frontend,'portal-pilot.html'),
+    headers:{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':csp}
+  }));
+  await page.route('**/first-login/change', route=>route.fulfill({
+    path:path.join(frontend,'employee-first-login-browser.html'),
+    headers:{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self';"}
+  }));
+  await page.route('**/api/portal/workspace',route=>route.fulfill(authed
+    ? {json:{name:'Тестовый сотрудник',position:'Сотрудник',connected_modules:{staff:'/employer',academy:'/academy'}}}
+    : {status:401,json:{error:'unauthorized'}}));
+  await page.route('**/api/portal/login',route=>{
+    loginCount++;
+    expect(route.request().postDataJSON()).toEqual({login:'emp01',password:'only synthetic old password'});
+    pending=true;
+    return route.fulfill({status:409,json:{error:'first_login_required',browser_challenge:true}});
+  });
+  await page.route('**/api/portal/first-login-challenge',route=>{
+    if(route.request().method()==='GET') return route.fulfill(pending ? {json:{ok:true}} : {status:401,json:{}});
+    submissions++;
+    expect(route.request().postDataJSON()).toEqual({new_password:'synthetic new password'});
+    expect(authed).toBe(false);expect(pending).toBe(true);
+    pending=false;authed=true;
+    return route.fulfill({json:{ok:true}});
+  });
+  await page.goto('/');
+  await page.getByPlaceholder('Рабочий логин').fill('emp01');
+  await page.getByPlaceholder('Рабочий пароль').fill('only synthetic old password');
+  await page.getByRole('button',{name:'Войти',exact:true}).click();
+  await expect(page).toHaveURL(/\/first-login\/change$/);
+  await expect(page.getByRole('heading',{name:'Обновите пароль'})).toBeVisible();
+  await expect(page.locator('#first-login input')).toHaveCount(2);
+  await expect(page.locator('#first-login input[type="password"]')).toHaveCount(2);
+  await expect(page.getByText('Пароль обновлён',{exact:true})).toBeHidden();
+  await page.reload();
+  await expect(page.locator('#first-login')).toBeVisible();
+  await page.locator('#permanent').fill('synthetic new password');
+  await page.locator('#confirm').fill('incorrect new password');
+  await page.getByRole('button',{name:'Обновить пароль',exact:true}).click();
+  await expect(page.getByRole('status')).toHaveText('Новые пароли не совпадают.');
+  expect(submissions).toBe(0);
+  await page.locator('#confirm').fill('synthetic new password');
+  await page.getByRole('button',{name:'Обновить пароль',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Пароль обновлён'})).toBeVisible();
+  await expect(page.locator('#first-login')).toBeHidden();
+  await page.getByRole('link',{name:'Продолжить работу'}).click();
+  await expect(page.getByRole('heading',{name:'Здравствуйте, Тестовый сотрудник'})).toBeVisible();
+  expect(loginCount).toBe(1);expect(submissions).toBe(1);
+  expect(await page.evaluate(()=>[localStorage.length,sessionStorage.length])).toEqual([0,0]);
+  await page.goto('/first-login/change');
+  await expect(page.getByRole('status')).toContainText('Время для обновления пароля истекло');
+  await expect(page.getByRole('heading',{name:'Пароль обновлён'})).toBeHidden();
+  await expect(page.locator('#first-login')).toBeHidden();
+});

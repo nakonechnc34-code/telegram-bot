@@ -316,7 +316,9 @@ def _bounded_margin(r,snapshot,initial,stamp):
 
 def start_send(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,expected,stamp):
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        _,r,_,entries,counts,digest=_check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp,True)
+        state,r,_,entries,counts,digest=_check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp,True)
+        from utils import vendor_attempted_fence as fence
+        fence.runtime(cur,state[0],uid)
         review._digest(expected,digest)
         _bounded_margin(r,snapshot,initial,stamp)
         if not entries or r["send_started_at"]:raise obs.Reject
@@ -352,6 +354,8 @@ def claim_one(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp):
         _approved(r,snapshot,raw_proof,stamp)
         _bounded_margin(r,snapshot,initial,stamp)
         if not entries:return None
+        from utils import vendor_attempted_fence as fence
+        fence.runtime(cur,state[0],uid)
         row,item,target=entries[0];item=proofs[recovery.order.key(item)]
         digest=_claim_digest(state[0],r,item,target)
         cur.execute("INSERT INTO "+CLAIMS+""" (observation_hash,receipt_id,proof_sha256,proof_state,

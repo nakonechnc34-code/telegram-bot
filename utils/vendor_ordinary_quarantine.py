@@ -10,6 +10,7 @@ import json
 from datetime import timedelta
 from psycopg2.extras import RealDictCursor
 from utils import vendor_observation_transport as obs
+from utils import vendor_attempted_fence as fence
 
 FLAG="WOKKER_VENDOR_ORDER_ALERT_QUARANTINE"
 TABLE="wokker_vendor_reviews.order_observation_alert_quarantine"
@@ -37,6 +38,12 @@ def hashes(cur,cfg,uid):
     if not enabled():return []
     cur.execute("SELECT to_regclass(%s) AS relation",(TABLE,))
     if not cur.fetchone()["relation"]:raise obs.Reject
+    installed=fence.installed(cur)
+    state_clause=("((s.state='unconfirmed' AND q.original_state='unconfirmed' AND q.fence_generation IS NULL) OR "
+                  "(s.state='attempted' AND q.original_state='attempted' AND EXISTS(SELECT 1 FROM "+fence.TABLE+" f "
+                  " WHERE f.fence_generation=q.fence_generation AND f.owner_id=q.owner_id AND f.observation_generation=a.generation "
+                  " AND f.binding_revision=a.binding_revision AND f.mapping_revision=a.mapping_revision "
+                  " AND c.claimed_at<=f.old_runtime_stopped_at AND f.activated_at<=q.approved_at)))") if installed else "s.state='unconfirmed'"
     cur.execute("""SELECT q.observation_hash FROM """+TABLE+""" q
         JOIN """+CLAIMS+""" c USING(observation_hash)
         JOIN """+RECEIPTS+""" a ON a.snapshot_sha256=c.snapshot_sha256
@@ -49,7 +56,7 @@ def hashes(cur,cfg,uid):
           AND q.binding_revision=c.binding_revision AND q.claimed_at=c.claimed_at
           AND c.route_sha256=a.route_sha256 AND c.binding_revision=r.binding_revision
           AND c.source_observed_at<=a.observed_at AND a.prepared_at<=c.claimed_at
-          AND q.approved_at>=c.claimed_at AND s.state='unconfirmed'
+          AND q.approved_at>=c.claimed_at AND """+state_clause+"""
           AND s.receipt IS NULL AND s.order_number IS NULL
           AND NOT EXISTS(SELECT 1 FROM """+CUTOVER+""" x WHERE x.observation_hash=s.observation_hash)
         ORDER BY q.observation_hash LIMIT 200""",(uid,uid,*cfg[:3]))
@@ -99,7 +106,7 @@ def action(key,uid,operation,expected=None,checked_at=None,clock=None):
             if len(rows)!=1:raise obs.Reject
             row=rows[0];legacy=obs._legacy_counts(cur,uid)
             if legacy["pending"] or legacy["uncertain"]:raise obs.Reject
-            if (row["state"]!="unconfirmed" or row["receipt"] is not None or row["order_number"] is not None
+            if (row["state"] not in ("unconfirmed","attempted") or row["receipt"] is not None or row["order_number"] is not None
                     or row["receipt_owner"]!=uid or tuple(str(row[x]) for x in ("generation","receipt_binding","mapping_revision"))!=cfg[:3]
                     or row["kind"]!="current" or row["receipt_state"] not in ("prepared","acknowledged","superseded_unconfirmed")
                     or row["route_sha256"]!=routes or row["receipt_route"]!=routes
@@ -109,6 +116,11 @@ def action(key,uid,operation,expected=None,checked_at=None,clock=None):
                     or not row["source_observed_at"] or not row["observed_at"] or not row["prepared_at"]
                     or not row["source_observed_at"]<=row["observed_at"]<=row["prepared_at"]<=row["claimed_at"]<=checked):
                 raise obs.Reject
+            generation=None
+            if row["state"]=="attempted":
+                generation=fence.runtime(cur,cfg,uid,required=True,stamp=stamp)
+                if not row["claimed_at"]<=generation["old_runtime_stopped_at"]<=generation["activated_at"]<=checked:
+                    raise obs.Reject
             cur.execute("SELECT 1 FROM "+CUTOVER+" WHERE observation_hash=%s",(row["observation_hash"],))
             if cur.fetchone():raise obs.Reject
             plan=territorial.routing(cur,b,allowed)
@@ -118,18 +130,25 @@ def action(key,uid,operation,expected=None,checked_at=None,clock=None):
                 row["observation_hash"],row["snapshot_sha256"],str(row["proof_epoch"]),row["proof_sha256"],
                 str(row["claim_binding"]),row["claimed_at"].isoformat(),row["proof_state"],
                 row["restaurant_key"],row["rating"],row["state"]]
-            digest=hmac.new(cfg[4],b"vendor-ordinary-no-repeat-v1\x00"+json.dumps(ev,separators=(",",":"),ensure_ascii=True).encode(),hashlib.sha256).hexdigest()
+            if generation is not None:
+                ev.extend([str(generation["fence_generation"]),generation["release_sha256"],
+                           generation["stop_evidence_sha256"],generation["old_runtime_stopped_at"].isoformat(),
+                           generation["activated_at"].isoformat()])
+            digest=hmac.new(cfg[4],(b"vendor-attempted-no-repeat-v1\x00" if generation is not None else b"vendor-ordinary-no-repeat-v1\x00")+json.dumps(ev,separators=(",",":"),ensure_ascii=True).encode(),hashlib.sha256).hexdigest()
             if operation=="preview":
                 return {"ready":True,"uncertain":1,"decision_digest":digest,"checked_at":checked.isoformat(),
                         "restaurant":names[row["restaurant_key"]],"rating":row["rating"],
-                        "claimed_at":row["claimed_at"].isoformat(),"proof_state":row["proof_state"]}
+                        "claimed_at":row["claimed_at"].isoformat(),"proof_state":row["proof_state"],"original_state":row["state"]}
             review._digest(expected,digest)
             if not stopped():raise obs.Reject
-            cur.execute("INSERT INTO "+TABLE+""" (observation_hash,snapshot_sha256,proof_epoch,proof_sha256,route_sha256,
-                        binding_revision,claimed_at,owner_id,approved_at,decision_digest)
-                        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                        (row["observation_hash"],row["snapshot_sha256"],row["proof_epoch"],row["proof_sha256"],
-                         row["route_sha256"],row["claim_binding"],row["claimed_at"],uid,stamp,digest))
+            fields="observation_hash,snapshot_sha256,proof_epoch,proof_sha256,route_sha256,binding_revision,claimed_at,owner_id,approved_at,decision_digest"
+            values=(row["observation_hash"],row["snapshot_sha256"],row["proof_epoch"],row["proof_sha256"],
+                    row["route_sha256"],row["claim_binding"],row["claimed_at"],uid,stamp,digest)
+            if generation is not None:
+                fields+=",original_state,fence_generation"
+                values+=(row["state"],generation["fence_generation"])
+            cur.execute("INSERT INTO "+TABLE+" ("+fields+") VALUES("+",".join(["%s"]*len(values))+")",values)
+            if generation is not None and fence.runtime(cur,cfg,uid,required=True,stamp=clock())!=generation:raise obs.Reject
             obs.v.actor(cur,key,uid)
             if not stopped() or obs.config()!=cfg:raise obs.Reject
             return {"state":"ordinary_quarantined_no_retry","uncertain":1}

@@ -144,7 +144,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","ordinary_quarantine","presend_lock","postsend_lock",True,False])
+@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","ordinary_quarantine","attempted_fence","presend_lock","postsend_lock",True,False])
 def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
@@ -1256,8 +1256,9 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
                             assert sender.call_count==before_calls+5
                             if quarantine_case=="presend_lock":return
-                            if quarantine_case=="ordinary_quarantine":
-                                from utils import vendor_ordinary_quarantine as ordinary
+                            if quarantine_case in ("ordinary_quarantine","attempted_fence"):
+                                from utils import vendor_ordinary_quarantine as ordinary,vendor_attempted_fence as fence
+                                attempted=quarantine_case=="attempted_fence"
                                 # Actual ordinary alert attempt receives an uncertain provider outcome.
                                 uncertain_stamp=alert_stamp+timedelta(seconds=20);clock_ref[0]=uncertain_stamp
                                 uncertain_rows=alert_rows+[cut_order(81,"point1",5)]
@@ -1266,10 +1267,19 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 item=next(x for x in uncertain_obs["rows"] if x["visible_order_number"].endswith("0000081"))
                                 stage.publish(source_fd,alert_proof.FILE,alert_proof.build(uncertain_raw,epoch2,[alert_proof.evidence(item,None,uncertain_stamp)]))
                                 with cut.context() as failed:
-                                    failed.setattr(sender,"return_value",None)
-                                    with pytest.raises(auto.Blocked,match="delivery_uncertain"):
-                                        asyncio.run(auto.cycle(lambda:clock_ref[0]))
-                                assert state_counts()["unconfirmed"]==1 and sender.call_count==before_calls+6
+                                    if attempted:
+                                        original_provider=obs.deliver_claimed
+                                        def abandoned_after_provider(*args,**kwargs):
+                                            original_provider(*args,**kwargs)
+                                            raise RuntimeError("fixture abandoned transaction")
+                                        failed.setattr(obs,"deliver_claimed",abandoned_after_provider)
+                                        with pytest.raises(RuntimeError,match="fixture abandoned transaction"):
+                                            asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                    else:
+                                        failed.setattr(sender,"return_value",None)
+                                        with pytest.raises(auto.Blocked,match="delivery_uncertain"):
+                                            asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                assert state_counts().get("attempted" if attempted else "unconfirmed")== (2 if attempted else 1) and sender.call_count==before_calls+6
                                 with pytest.raises(auto.Blocked,match="delivery_uncertain"):
                                     asyncio.run(auto.cycle(lambda:clock_ref[0]))
                                 assert sender.call_count==before_calls+6
@@ -1285,7 +1295,34 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","0")
                                 with pytest.raises(PermissionError):v.action("other_session",own,"territories",op)
                                 review_before=history()
+                                if attempted:
+                                    # No schema/flag/elapsed-time inference may authorize old attempted.
+                                    with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                    with conn,conn.cursor() as cur:
+                                        ddl=(ROOT/"docs/sql/wokker-vendor-attempted-fence.sql").read_text()
+                                        cur.execute(ddl[ddl.index("CREATE TABLE "+fence.TABLE):ddl.index("ALTER TABLE "+fence.TABLE)])
+                                    with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                    generation=str(uuid4());release="a"*64;attestation="b"*64
+                                    cut.setenv(fence.GEN,generation);cut.setenv(fence.RELEASE,release)
+                                    cut.setattr(fence,"now",lambda:clock_ref[0])
+                                    with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                    # This insert stands for independently attested test-runtime
+                                    # termination, not a production proof. Deliberately stale
+                                    # stop timestamp refuses owner preview.
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("INSERT INTO "+fence.TABLE+" VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                                            (generation,own,*pins,release,attestation,alert_stamp,uncertain_stamp))
+                                    with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                    generation=str(uuid4());cut.setenv(fence.GEN,generation)
+                                    clock_ref[0]=uncertain_stamp+timedelta(seconds=1)
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("INSERT INTO "+fence.TABLE+" VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                                            (generation,own,*pins,release,attestation,clock_ref[0],clock_ref[0]))
+                                    with cut.context() as stale:
+                                        stale.setenv(fence.GEN,str(uuid4()))
+                                        with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
                                 q=v.action(session,own,"territories",op)
+                                assert q["original_state"]==("attempted" if attempted else "unconfirmed")
                                 assert q["ready"] and q["uncertain"]==1 and q["rating"]==5 and q["proof_state"]=="absent"
                                 commit={"operation":"ordinary_quarantine_commit","decision_digest":q["decision_digest"],"checked_at":q["checked_at"],"confirm":True}
                                 with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(commit,decision_digest="0"*64))
@@ -1295,7 +1332,19 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 assert history()==review_before and sender.call_count==before_calls+6
                                 with conn,conn.cursor() as cur:
                                     cur.execute("SELECT s.state,s.receipt,s.order_number FROM "+ordinary.TABLE+" q JOIN wokker_vendor_reviews.order_observation_seen s USING(observation_hash)")
-                                    assert cur.fetchall()==[("unconfirmed",None,None)]
+                                    assert cur.fetchall()==[("attempted" if attempted else "unconfirmed",None,None)]
+                                    if attempted:
+                                        cur.execute("SELECT observation_hash,original_state,fence_generation FROM "+ordinary.TABLE)
+                                        quarantined,original,fg=cur.fetchone()
+                                        assert original=="attempted" and str(fg)==generation
+                                if attempted:
+                                    with pool() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+                                        obs.locked_context(cur,obs.config())
+                                        with pytest.raises(obs.Reject):obs.deliver_claimed(cur,{}, {},{"observation_hash":quarantined},None)
+                                        with cut.context() as stale:
+                                            stale.setenv(fence.GEN,str(uuid4()))
+                                            with pytest.raises(obs.Reject):obs.deliver_claimed(cur,{}, {},{"observation_hash":"f"*64},None)
+                                    assert sender.call_count==before_calls+6
                                 # Later exact eligible source snapshot continues, no replay of unknown.
                                 next_stamp=uncertain_stamp+timedelta(seconds=20);clock_ref[0]=next_stamp
                                 later_rows=uncertain_rows+[cut_order(82,"point2",1)]
@@ -1312,7 +1361,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                     assert slot.acknowledged()==hashlib.sha256(uncertain_raw).hexdigest()
                                     assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
                                 assert slot.acknowledged()==hashlib.sha256(later_raw).hexdigest()
-                                assert sender.call_count==before_calls+7 and state_counts()["unconfirmed"]==1
+                                assert sender.call_count==before_calls+7 and state_counts()["attempted" if attempted else "unconfirmed"]==(2 if attempted else 1)
                                 assert all(history()[i]==old for i,old in review_before.items())
                                 assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
                                 assert sender.call_count==before_calls+7

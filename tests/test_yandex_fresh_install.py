@@ -434,6 +434,63 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
         monkeypatch.setenv("WOKKER_VENDOR_OBSERVATION_MAPPING",mapping_rev)
         monkeypatch.setenv("WOKKER_VENDOR_OBSERVATION_SOURCE_ALLOWED","0")
         with pytest.raises(obs.Reject):obs.ingest(header,snapshot(later,[(1,5)]),later)
+        # Exact PG17 fence DDL: failed rehearsal leaves no relation, and
+        # only trusted operator may establish a generation (runtime read-only).
+        fence_migration=(ROOT/"docs/sql/wokker-vendor-attempted-fence.sql").read_text()
+        with admin.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="wrong operator"):cur.execute(fence_migration)
+            cur.execute("ROLLBACK")
+        with operator.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="division by zero"):
+                cur.execute(fence_migration.rsplit("COMMIT;",1)[0]+"SELECT 1/0; COMMIT;")
+            cur.execute("ROLLBACK")
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('wokker_vendor_reviews.order_observation_send_generation')")
+            assert cur.fetchone()==(None,)
+        with operator.cursor() as cur:
+            cur.execute(fence_migration)
+            with pytest.raises(psycopg2.Error,match="unexpected schema"):cur.execute(fence_migration)
+            cur.execute("ROLLBACK")
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("""SELECT has_table_privilege('wokker_yandex_runtime',oid,'SELECT'),
+                has_table_privilege('wokker_yandex_runtime',oid,'INSERT'),
+                has_any_column_privilege('wokker_yandex_runtime',oid,'UPDATE'),
+                has_table_privilege('wokker_yandex_runtime',oid,'DELETE'),relrowsecurity,relforcerowsecurity
+                FROM pg_class WHERE oid='wokker_vendor_reviews.order_observation_send_generation'::regclass""")
+            assert cur.fetchone()==(True,False,False,False,True,True)
+            cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_send_generation")
+            assert cur.fetchone()==(0,)
+        with isolated_connection() as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+            from utils import vendor_attempted_fence as fence
+            assert fence.installed(cur)
+            with pytest.raises(obs.Reject):fence.runtime(cur,(generation,binding,mapping_rev),11,required=True)
+        # Rehearse the separate trusted operator activation transaction with
+        # synthetic attestation, first aborting and proving no grant/row leak.
+        # This is NOT a production stop witness or activation command.
+        fence_id=str(uuid4());release="a"*64;stop_digest="b"*64
+        def establish_fixture_generation(cur,abort):
+            cur.execute("BEGIN")
+            for lock in (572440190,572440191,572440192,572440193):
+                cur.execute("SELECT pg_advisory_xact_lock(%s)",(lock,))
+            cur.execute("GRANT wokker_yandex_storage TO postgres WITH SET TRUE, INHERIT TRUE GRANTED BY postgres")
+            cur.execute("INSERT INTO "+fence.TABLE+" VALUES(%s,11,%s,%s,%s,%s,%s,transaction_timestamp(),clock_timestamp())",
+                        (fence_id,generation,binding,mapping_rev,release,stop_digest))
+            cur.execute("REVOKE wokker_yandex_storage FROM postgres GRANTED BY postgres")
+            cur.execute("ROLLBACK" if abort else "COMMIT")
+        with operator.cursor() as cur:establish_fixture_generation(cur,True)
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("SELECT count(*) FROM "+fence.TABLE);assert cur.fetchone()==(0,)
+        with operator.cursor() as cur:establish_fixture_generation(cur,False)
+        attest()
+        monkeypatch.setenv(fence.GEN,fence_id);monkeypatch.setenv(fence.RELEASE,release)
+        with isolated_connection() as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+            actual=fence.runtime(cur,(generation,binding,mapping_rev),11,required=True)
+            assert str(actual["fence_generation"])==fence_id and actual["stop_evidence_sha256"]==stop_digest
+            with pytest.raises(obs.Reject):fence.runtime(cur,(generation,binding,str(uuid4())),11,required=True)
+        monkeypatch.delenv(fence.GEN);monkeypatch.delenv(fence.RELEASE)
         # Real restricted login has the dormant view ACL but cannot access schema.
         runtime=connect_as(ROLES[0],runtime_secret)
         try:

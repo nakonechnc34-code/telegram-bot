@@ -74,6 +74,8 @@ def _locked(cur,initial,snapshot,permit,stamp):
     from utils import vendor_periodic_intake as auto
     if not authorized(initial,permit,stamp):block("configuration_changed")
     cfg,uid,b,mapping,names,allowed,feed,routes=auto.locked(cur,initial,stamp)
+    from utils import vendor_attempted_fence as fence
+    fence.runtime(cur,cfg,uid)
     obs._check_fresh(feed,stamp)
     if (feed["observed_at"]!=health.timestamp(snapshot.observation["observed_at"])
             or feed["display_day"]!=stamp.astimezone(health.MOSCOW).date()

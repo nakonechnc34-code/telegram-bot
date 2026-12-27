@@ -923,7 +923,7 @@ def standing_fixture(start=T):
     root=wire.encode(dict(permit(start),until=(start+timedelta(days=7)).isoformat()))
     base=stage.grant(root,M,start)
     authority={"version":standing.VERSION,"scope_id":str(uuid4()),"scope":standing.SCOPE,
-        "technical_lease_seconds":standing.LEASE_SECONDS,
+        "technical_lease_seconds":standing.LEASE_SECONDS,"route_sha256":"a"*64,
         "not_before":start.isoformat(),"until":(start+timedelta(days=5)).isoformat(),
         "base_grant_sha256":base[3].hex(),"provider_allows_comment_transfer":True,
         "provider_allows_standing_comment_transfer":True,
@@ -937,14 +937,17 @@ def test_standing_authority_exact_scope_expiry_and_immutable_epoch():
     raw=wire.encode(authority)
     env={standing.FLAG:"1",standing.PREFIX+"PARTIAL_PROOF":"1"}
     first=proof.permission(raw,base,T,env=env)
-    assert first[0]==standing.effective_epoch(sha256(raw).hexdigest())
+    assert first[0]==standing.effective_epoch(sha256(raw).hexdigest(),authority["route_sha256"])
     assert first[1:3]==(T,T+timedelta(days=5))
     assert proof.permission(raw,stage.grant(root,M,T+timedelta(days=2)),T+timedelta(days=2),env=env)==first
     changed=wire.encode(dict(authority,provider_permission_reference="Different actual reference fixture"))
     assert proof.permission(changed,base,T,env=env)[0]!=first[0]
+    changed_route=wire.encode(dict(authority,route_sha256="b"*64))
+    assert proof.permission(changed_route,base,T,env=env)[0]!=first[0]
     with pytest.raises(stage.Stop):proof.permission(raw,base,T+timedelta(days=5),env=env)
     for wrong in (
         dict(authority,scope="all_sources"),
+        dict(authority,route_sha256="invalid"),
         dict(authority,technical_lease_seconds=3600),
         dict(authority,provider_allows_standing_comment_transfer=False),
         dict(authority,provider_allows_comment_transfer=False),

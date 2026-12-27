@@ -15,6 +15,7 @@ import os
 from psycopg2.extras import RealDictCursor
 from utils import vendor_periodic_receiver as periodic
 from utils import vendor_periodic_stage as health
+from utils import vendor_order_standing_grant as standing
 from utils.vendor_private_poll import poll_interval
 from utils import vendor_reverse_snapshot as wire
 from utils import vendor_reverse_snapshot_worker as peer
@@ -85,7 +86,12 @@ def route_digest(cur,cfg,b,names,allowed):
         raise Blocked("territory_coverage_incomplete")
     import json
     raw=json.dumps(territorial.evidence(plan),sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
-    return hmac.new(cfg[4],b"vendor-auto-route-v1\x00"+raw,sha256).hexdigest()
+    digest=hmac.new(cfg[4],b"vendor-auto-route-v1\x00"+raw,sha256).hexdigest()
+    try:
+        if standing.enabled() and not hmac.compare_digest(digest,standing.expected_route()):
+            raise Blocked("order_alert_route_unverified")
+    except ValueError:raise Blocked("order_alert_permission_required") from None
+    return digest
 
 
 def locked(cur,initial,stamp):

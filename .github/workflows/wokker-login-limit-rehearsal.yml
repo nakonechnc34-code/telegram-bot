@@ -4,6 +4,7 @@ on:
     paths:
       - 'utils/login_shared_limit.py'
       - 'routes/auth.py'
+      - 'routes/employee_first_login.py'
       - 'routes/wokker_native.py'
       - 'routes/sales.py'
       - 'routes/control.py'

@@ -5,6 +5,7 @@ import logging
 import threading
 from aiohttp import web
 import config
+from utils import post_shared_limit
 
 _request_rates = {}
 _rate_lock = threading.Lock()
@@ -57,8 +58,19 @@ async def api_rate_middleware(request, handler):
         limit = config.API_RATE_LIMIT_PER_MINUTE
         window = 60
 
-        if not _check_rate(ip, limit, window):
-            logger.warning(f"Rate limit exceeded for {ip} on {request.path}")
+        selected = post_shared_limit.mode()
+        if selected == "legacy":
+            allowed = _check_rate(ip, limit, window)
+        else:
+            allowed, unavailable = await post_shared_limit.admit(ip, limit)
+            if unavailable:
+                return web.json_response({"error": "temporarily_unavailable"},
+                                         status=503, headers={"Cache-Control": "no-store"})
+        if not allowed:
+            if selected == "legacy":
+                logger.warning(f"Rate limit exceeded for {ip} on {request.path}")
+            else:
+                logger.warning("Shared POST rate limit exceeded")
             return web.json_response(
                 {"error": "too_many_requests"},
                 status=429,

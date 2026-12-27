@@ -347,6 +347,7 @@ def state(cur, uid):
         "send_available":allow_sends(),"test_available":allow_tests(),
         "source":"manual_complete_snapshots","scheduler_running":False,
         "aggregate_available":os.getenv("WOKKER_VENDOR_REVIEW_AGGREGATE")=="1",
+        "exception_view_available":os.getenv("WOKKER_VENDOR_V1_EXCEPTION_ADMIN")=="1",
         "territories_v2_available":os.getenv("WOKKER_VENDOR_OBSERVATION_TERRITORIES_V2")=="1",
         "periodic_health_available":os.getenv("WOKKER_VENDOR_PERIODIC_TRANSPORT_ALLOWED")=="1" or os.getenv("WOKKER_VENDOR_PERIODIC_HEALTH_MONITOR")=="1",
         "auto_intake_available":os.getenv("WOKKER_VENDOR_PERIODIC_AUTO_PREPARE")=="1",

@@ -543,6 +543,55 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
         with admin.cursor() as cur:
             cur.execute("GRANT wokker_yandex_runtime TO postgres WITH SET FALSE,INHERIT FALSE,ADMIN TRUE")
         attest()
+        # Real owner HTTP against the actual attested dedicated runtime.
+        from routes import vendor_exceptions_v1 as ev,portal_session as portal
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient,TestServer
+        import asyncio
+        monkeypatch.setattr(reviews,"get_conn",isolated_connection)
+        portal_secret="17"*32
+        good_cookie="A"*43;bad_cookie="B"*43;mobile_cookie="m."+"C"*43
+        monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET",portal_secret)
+        with operator.cursor() as cur:
+            for cookie,uid in ((good_cookie,11),(bad_cookie,21),(mobile_cookie,11)):
+                cur.execute("INSERT INTO public.web_sessions(token,user_id,last_used_at) VALUES(%s,%s,NOW())",
+                    (portal._session_db_key(cookie,bytes.fromhex(portal_secret)),uid))
+        def state_before():
+            with admin.cursor() as cur:
+                cur.execute("SELECT state,receipt,order_number FROM wokker_vendor_reviews.order_observation_seen ORDER BY state")
+                states=cur.fetchall()
+                cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_attempt_hold")
+                return states,cur.fetchone()[0]
+        before=state_before()
+        headers={"Host":portal.PORTAL_HOST,"Origin":portal.PORTAL_ORIGIN,"Sec-Fetch-Site":"same-origin",
+                 "Cookie":portal.PORTAL_COOKIE_NAME+"="+good_cookie}
+        body={"route":None,"state":None,"limit":100}
+        async def route_scenario():
+            disabled=web.Application();ev.mount(disabled)
+            async with TestClient(TestServer(disabled)) as client:
+                assert (await client.post(ev.API,json=body,headers=headers)).status==404
+            monkeypatch.setenv(ev.FLAG,"1")
+            mounted=web.Application();ev.mount(mounted)
+            async with TestClient(TestServer(mounted)) as client:
+                for h in (dict(headers,Origin="https://other.invalid"),dict(headers,Cookie=portal.PORTAL_COOKIE_NAME+"="+bad_cookie),
+                          dict(headers,Cookie=portal.PORTAL_COOKIE_NAME+"="+mobile_cookie)):
+                    assert (await client.post(ev.API,json=body,headers=h)).status==403
+                page=await client.get(ev.PAGE,headers=headers)
+                assert page.status==200 and "Требуют внимания" in await page.text()
+                result=await client.post(ev.API,json=body,headers=headers)
+                assert result.status==200,await result.text()
+                payload=await result.json()
+                assert payload["total"]==1 and payload["rows"][0]["state"]=="unconfirmed"
+                assert payload["rows"][0]["restaurant_key"]=="Point A" and payload["rows"][0]["never_retry"]
+                assert not payload["manual_claim_allowed"] and not payload["short_order_available"]
+                assert "order_number" not in repr(payload) and "observation_hash" not in repr(payload)
+                assert (await client.post(ev.API+"/send",json=body,headers=headers)).status==404
+                assert (await client.post(ev.API,json={**body,"route":"secondary"},headers=headers)).status==400
+                monkeypatch.setenv(ev.FLAG,"0")
+                assert (await client.post(ev.API,json=body,headers=headers)).status==404
+        asyncio.run(route_scenario())
+        assert state_before()==before
+        attest()
     finally:
         if operator is not None:operator.close()
         admin.close()

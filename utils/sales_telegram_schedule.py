@@ -221,10 +221,15 @@ async def tick(pool, now, retry_after=None):
         if key in retry_after:
             continue
         async with pool.acquire() as conn:
+            # Match both durable uniqueness constraints. A territory may have
+            # changed topic after an earlier claim; that slot is still consumed.
+            # Do not generate/report/verify a destination that cannot be claimed.
             exists = await conn.fetchval("""
                 SELECT EXISTS(SELECT 1 FROM sales_telegram_dispatches
-                              WHERE chat_id=$1 AND topic_id=$2 AND scheduled_at=$3)
-            """, *args[:3])
+                              WHERE scheduled_at=$3 AND (
+                                  (chat_id=$1 AND topic_id=$2) OR territory_id=$4
+                              ))
+            """, *args)
         if exists:
             continue
         try:

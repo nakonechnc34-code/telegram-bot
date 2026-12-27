@@ -42,6 +42,7 @@
     if($("cutover-quarantine"))$("cutover-quarantine").hidden=value.cutover_quarantine_available!==true;
     if($("ordinary-quarantine"))$("ordinary-quarantine").hidden=value.ordinary_quarantine_available!==true;
     if($("attempt-hold"))$("attempt-hold").hidden=value.attempt_hold_available!==true;
+    if($("exception-view-link"))$("exception-view-link").hidden=value.exception_view_available!==true;
     if($("cutover-dispose"))$("cutover-dispose").hidden=value.cutover_dispose_available!==true;
     if($("rollover-queue"))$("rollover-queue").hidden=value.rollover_queue_available!==true;
     if($("starting-baseline"))$("starting-baseline").hidden=value.starting_baseline_available!==true;
@@ -153,7 +154,7 @@
     if(busy)return;
     busy=true;buttons();
     try {paint(await post(name,data),fill);if(name==="snapshot")$("snapshot").value=""}
-    catch(e){$("status").textContent="Операция недоступна или не подтверждена ("+e.message+"). Не повторяйте отправку вслепую. Обновите статус."}
+    catch(e){if($("exception-view-link"))$("exception-view-link").hidden=true;$("status").textContent="Операция недоступна или не подтверждена ("+e.message+"). Не повторяйте отправку вслепую. Обновите статус."}
     finally{busy=false;buttons()}
   }
   if($("cutover-dispose")){

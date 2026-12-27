@@ -161,7 +161,6 @@ def defer_stale_refresh(initial,snapshot,raw_snapshot,raw_proof,permit,clock):
         old=feed["observed_at"];at=p["observed_at"]
         if (not authorized(initial,permit,stamp) or not permit[1]<=old<at<=stamp
                 or old>=stamp-timedelta(minutes=3,seconds=45)
-                or at<stamp-timedelta(minutes=3,seconds=45)
                 or min(permit[2],initial[0].until)<=stamp+timedelta(seconds=75)
                 or feed["display_day"]!=stamp.astimezone(health.MOSCOW).date()
                 or p["window"][1]!=feed["display_day"].isoformat()):
@@ -198,6 +197,9 @@ def defer_stale_refresh(initial,snapshot,raw_snapshot,raw_proof,permit,clock):
             route=territorial.pinned(cur,plan,b,allowed,row)
             if route is None:block("order_alert_route_unverified")
             target=territorial.destination(route)
+            # This hold can safely use a valid transfer lease even if it is
+            # too late to claim. The normal sender will defer again rather
+            # than send from a lease beyond the 225-second margin.
             reason=item["reason"] if item["state"]=="unverified" else "lease_margin"
             records.append((ident,receipt["snapshot_sha256"],permit[0],first,routes,target["binding_revision"],
                             _digest(cfg,snapshot,item),item["state"],reason,checked,stamp))

@@ -295,8 +295,9 @@ strictly newer complete same-day lease can re-certify precisely those entries
 with fresh per-order proofs in the same live epoch and immutable routes. The
 original receipt and first-seen remain unchanged. The durable hold is recorded
 without any Telegram call; ordinary intake then accepts the newer snapshot,
-and the existing claim path rechecks fresh proof. Missing/changed proof, revoked
-permission, prior attempts, or insufficient new lease margin stop the operation.
+and the existing claim path rechecks fresh proof. An otherwise valid late lease
+may advance the feed with all claims still deferred; the 225-second send margin
+is unchanged. Missing/changed proof, revoked permission or prior attempts stop it.
 No new schema, source request, historical replay, false ACK, or relaxed TTL.
 Applies only in the existing explicitly permitted partial-proof pipeline.
 

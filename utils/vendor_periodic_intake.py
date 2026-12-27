@@ -159,22 +159,27 @@ def inspect(initial,snapshot,stamp,permit=None):
         return kind,result["decision_digest"]
 
 
-def prepare(initial,snapshot,kind,expected,stamp,permit=None,raw_proof=None):
+def prepare(initial,snapshot,kind,expected,stamp,permit=None,raw_proof=None,clock=health.now):
     """Existing ingest transaction inserts receipt and pending rows atomically."""
     if kind not in ("current","rollover","group_current"):raise Blocked("source_snapshot_not_ready")
     storage_kind="current" if kind=="group_current" else kind
     expected_route=None
+    from utils import vendor_partial_order_proof as partial,vendor_order_alert_sender as sender
+    group_enabled=partial.group_shift_enabled()
+    def still_group_authorized():
+        return (partial.group_shift_enabled()==group_enabled and
+                (not group_enabled or (permit is not None and sender.authorized(initial,permit,clock()))))
     def authorize(cur):
-        if not authorized(initial):return False
+        if not authorized(initial) or not still_group_authorized():return False
         obs.r.owner_current(cur,initial[1])
         if expected_route is not None:
             cfg=obs.config()
             owner,b,mapping,names,allowed=obs.locked_context(cur,cfg)
             if owner!=initial[1] or route_digest(cur,cfg,b,names,allowed)!=expected_route:return False
-        return authorized(initial)
+        return authorized(initial) and still_group_authorized()
     def authorize_snapshot(cur,cfg,uid,b,mapping,allowed,p,feed,raw,now):
         nonlocal expected_route
-        if not authorized(initial) or uid!=initial[1]:raise Blocked("configuration_changed")
+        if not authorized(initial) or not still_group_authorized() or uid!=initial[1]:raise Blocked("configuration_changed")
         # No human session or attestation is manufactured here. The explicit
         # automatic order-observation preparation gate is separate.
         cur.execute("SELECT key,name FROM wokker_yandex_acl.active_points(NULL,NULL) ORDER BY key")
@@ -297,7 +302,7 @@ async def cycle(clock=health.now):
                 if kind=="group_current":
                     from utils import vendor_order_alert_proof as order_proof
                     proof_raw=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",order_proof.PATH)
-                await asyncio.to_thread(prepare,initial,snapshot,kind,expected,clock(),permit,proof_raw)
+                await asyncio.to_thread(prepare,initial,snapshot,kind,expected,clock(),permit,proof_raw,clock)
         if permit and await asyncio.to_thread(order_alerts.resume,initial,snapshot,permit,clock()):
             await order_alerts.drain(initial,ctx,snapshot,raw,permit,clock)
         # New pending order observations stay leased/unacknowledged; manual

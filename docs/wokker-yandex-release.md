@@ -368,3 +368,58 @@ Existing order-alert collector and 15:30 sender remain untouched.
   attempted/unconfirmed never retry. No unscheduled manual send, no
   duplicate. If provider authorization or visible closed-date/forecast
   semantics remain unavailable, report the exact missing source proof.
+
+
+### Confirmed visible rating-panel layout: operator transcription only
+
+Visible `/places` list presents a heading `15 ресторанов`, selector
+`Все доставки`, sections `Отключены` (one `Отключён`) and `Включены`.
+Expand `Показать все`; verify exactly 14 connected visible rows, matching
+all 14 addresses in the already owner-approved protected mapping. Do not
+change any restaurant, button, setting or service; never click `Отключить`.
+The list number is the overall composite, whose detail basis reads
+`Основан на оценках пользователей и кол-ве отмен на стороне ресторана`.
+The same detail has a distinct `Оценка пользователей X`, `Рейтинг отмен Y`,
+and `Оценка пользователей: X` near the note
+`На основе 200 последних оценок. Чем новее оценка, тем больше она влияет на рейтинг`.
+The visible forecast wording is `Еще N пятёрки, и оценка пользователя вырастет до Z`.
+It concerns the **user-rating component**, not the overall composite. Do
+not mathematically infer or relabel the overall rating following these N fives.
+The detail does not itself show the address: verify the exact connected list
+row → its own visible detail navigation for each of the six selected points.
+If any identity or displayed composite differs, stop. Record actual times.
+
+The label `Все доставки` **does not alone prove both Еда and Деливери**.
+Before marking `service_filter_confirmed:true`, there must be independent
+current evidence that the authorized restaurant rating covers both services.
+If it is unavailable, the rating card remains blocked. Never assert the flag
+just because this parser exists. The closed-date digest similarly needs actual
+review-date semantics; historical day group headings or order prefixes alone
+do not establish publication dates. This change does not add a source reader,
+collect site data, identify a live URL/ID, modify the protected order collector
+or change the automatic sender. It is not proof of actual source completeness.
+
+Optional offline input `--capture-format rating-panel` is a strict operator
+JSON transcription of visible text, tested with **synthetic** fixtures only.
+Required top-level keys: source vendor, interface authorized_visible_ui,
+service_filter_confirmed (independently verified), observed_services list eda
+and delivery, list_heading, list_filter, enabled_heading, disabled_heading,
+expanded_visible true (actual completed expansion), list_observed_at actual,
+excluded_statuses one `Отключён`, rows exactly 14. Each row has
+restaurant_key, source_key (approved exact address), status_text
+`Подключён`, rating_text (numeric list rating). For exactly the six selected
+points add detail: navigation_verified true (actual exact list row),
+observed_at, overall_rating_text, overall_basis_text, user_rating_text,
+cancel_rating_text, user_detail_text, user_basis_text, forecast_text.
+No URLs, order numbers, comments, raw IDs or guest data. No guessed statuses,
+values or timestamps. Example syntax (all numbers and names synthetic) is
+`tests/test_vendor_report_cycle.py::panel_fixture`. Invoke:
+
+```sh
+python scripts/vendor_report_preflight.py ratings --mapping mapping.json \
+  --capture visible-panel.json --capture-format rating-panel --output ratings-snapshot.json
+```
+
+This uses the unchanged existing exact rating preflight and oldest actual
+time; output includes composite values for 14, confirmed user-rating forecast
+only for the six points, no Maps; no network or output on any failure.

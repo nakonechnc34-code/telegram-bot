@@ -144,6 +144,100 @@ def read_worksheet(path):
     return raw.decode("utf-8-sig")
 
 
+# Operator transcription of the observed visible rating panel, not a browser scraper.
+# The list selector «Все доставки» cannot prove Еда+Деливери equivalence.
+# Independent source/owner evidence must be verified before setting this gate.
+PANEL_OVERALL_BASIS="Основан на оценках пользователей и кол-ве отмен на стороне ресторана"
+PANEL_USER_BASIS="На основе 200 последних оценок. Чем новее оценка, тем больше она влияет на рейтинг"
+PANEL_RATING=r"(?:[1-4][.,][0-9]|5[.,]0|[1-5])"
+PANEL_FORECAST=re.compile(r"Еще ([1-9][0-9]{0,5}) (пятёрка|пятёрки|пятёрок), и оценка пользователя вырастет до ("+PANEL_RATING+r")")
+
+
+def panel_rating(value):
+    if type(value) is not str or re.fullmatch(PANEL_RATING,value) is None:
+        raise ValueError("unverified_panel_rating")
+    value=value.replace(",",".")
+    return value if "." in value else value+".0"
+
+
+def panel_label_rating(value,label):
+    if type(value) is not str or not value.startswith(label+" "):
+        raise ValueError("unverified_panel_label")
+    return panel_rating(value[len(label)+1:])
+
+
+def panel_forecast(text):
+    if type(text) is not str or len(text)>160:
+        raise ValueError("forecast_unverified")
+    match=PANEL_FORECAST.fullmatch(text)
+    if not match:
+        raise ValueError("forecast_unverified")
+    n=int(match[1]); last=n%10; teen=11<=n%100<=14
+    word="пятёрок" if teen or last==0 or last>=5 else "пятёрка" if last==1 else "пятёрки"
+    if match[2]!=word:
+        raise ValueError("forecast_unverified")
+    return n,panel_rating(match[3])
+
+
+def panel_capture(mapping,evidence,now):
+    """Strictly convert separately verified operator-visible text to preflight.
+
+    No provider link/ID, order or guest data in input or output. A list rating
+    is the overall composite; the detail's forecast changes USER rating, not
+    the composite. Require exact matched visible list→detail navigation; the
+    detail alone lacks restaurant address. Never derive service semantics from
+    the «Все доставки» selector and never submit disconnected rows.
+    """
+    if c.manifest_keys(mapping)!=NETWORK:raise ValueError("invalid_scope")
+    c.exact(evidence,"source","interface","service_filter_confirmed","observed_services","list_heading",
+        "list_filter","enabled_heading","disabled_heading","expanded_visible","list_observed_at",
+        "excluded_statuses","rows")
+    if (evidence["source"]!="vendor" or evidence["interface"]!="authorized_visible_ui"
+        or evidence["service_filter_confirmed"] is not True
+        or evidence["observed_services"] not in (["eda","delivery"],["delivery","eda"])
+        or evidence["list_heading"]!="15 ресторанов" or evidence["list_filter"]!="Все доставки"
+        or evidence["enabled_heading"]!="Включены" or evidence["disabled_heading"]!="Отключены"
+        or evidence["expanded_visible"] is not True or evidence["excluded_statuses"]!=["Отключён"]
+        or type(evidence["rows"]) is not list or len(evidence["rows"])!=14):
+        raise ValueError("unverified_panel_scope")
+    list_time=worksheet_time(evidence["list_observed_at"],now)
+    stamps=[list_time]; points=[]; seen=set()
+    for row in evidence["rows"]:
+        if type(row) is not dict or type(row.get("restaurant_key")) is not str:
+            raise ValueError("unverified_panel_row")
+        k=row["restaurant_key"]
+        expected={"restaurant_key","source_key","status_text","rating_text"}
+        if k in TERRITORY:expected.add("detail")
+        if set(row)!=expected or k not in mapping or k in seen or row["source_key"]!=mapping[k] or row["status_text"]!="Подключён":
+            raise ValueError("unverified_panel_row")
+        seen.add(k);rating=panel_rating(row["rating_text"])
+        point=dict(restaurant_key=k,source_key=mapping[k],complete=True,
+                   rating_observed_at=list_time.isoformat(),rating=rating)
+        if k in TERRITORY:
+            detail=row["detail"]
+            c.exact(detail,"navigation_verified","observed_at","overall_rating_text","overall_basis_text",
+                "user_rating_text","cancel_rating_text","user_detail_text","user_basis_text","forecast_text")
+            if (detail["navigation_verified"] is not True or detail["overall_basis_text"]!=PANEL_OVERALL_BASIS
+                or detail["user_basis_text"]!=PANEL_USER_BASIS or panel_rating(detail["overall_rating_text"])!=rating):
+                raise ValueError("unverified_panel_detail")
+            current=panel_label_rating(detail["user_rating_text"],"Оценка пользователей")
+            if current!=panel_label_rating(detail["user_detail_text"],"Оценка пользователей:"):
+                raise ValueError("unverified_panel_detail")
+            panel_label_rating(detail["cancel_rating_text"],"Рейтинг отмен")
+            n,next_rating=panel_forecast(detail["forecast_text"])
+            if float(next_rating)<=float(current):raise ValueError("forecast_unverified")
+            stamp=worksheet_time(detail["observed_at"],now)
+            if stamp<list_time:raise ValueError("stale_point")
+            stamps.append(stamp)
+            point.update(forecast_observed_at=stamp.isoformat(),current_user_rating=current,
+                number_of_five_star_reviews=n,next_user_rating=next_rating,needed_confirmed=True)
+        points.append(point)
+    if seen!=NETWORK:raise ValueError("unverified_panel_scope")
+    return dict(source="vendor",interface="authorized_visible_ui",complete=True,service_filter_confirmed=True,
+        observed_at=max(stamps).isoformat(),visible_service_filter="all",observed_services=["eda","delivery"],
+        expected_count=14,points=points)
+
+
 def prepare(kind,mapping,observation,now):
     if c.manifest_keys(mapping)!=NETWORK:raise ValueError("invalid_network_scope")
     if any(v!=v.strip() or len(v)<5 or any(x in v for x in ("@","http:","https:","<",">"))
@@ -169,15 +263,19 @@ def main(argv=None,*,now=None):
     cli.add_argument("kind",choices=("digest","ratings"))
     cli.add_argument("--mapping",required=True,type=Path,help="Owner-confirmed exact 14 vendor source-address mapping")
     cli.add_argument("--capture",required=True,type=Path,help="Authorized visible UI observation evidence, no personal data")
-    cli.add_argument("--capture-format",choices=("json","tsv"),default="json",help="Canonical JSON or explicitly attested operator TSV worksheet; not Vendor export parser")
+    cli.add_argument("--capture-format",choices=("json","tsv","rating-panel"),default="json",help="Canonical JSON, operator TSV, or verified visible rating-panel transcription; not a provider export")
     cli.add_argument("--output",required=True,type=Path,help="New local JSON file; existing files are never overwritten")
     cli.add_argument("--collector-envelope",action="store_true",help="Optional existing scoped collector input instead of owner UI snapshot")
     args=cli.parse_args(argv)
     try:
         stamp=now if now is not None else datetime.now(timezone.utc)
         mapping=read_json(args.mapping)
-        observation=(read_json(args.capture) if args.capture_format=="json" else
-            worksheet_capture(args.kind,read_worksheet(args.capture),stamp))
+        if args.capture_format=="rating-panel":
+            if args.kind!="ratings":raise ValueError("invalid_scope")
+            observation=panel_capture(mapping,read_json(args.capture),stamp)
+        else:
+            observation=(read_json(args.capture) if args.capture_format=="json" else
+                worksheet_capture(args.kind,read_worksheet(args.capture),stamp))
         payload=prepare(args.kind,mapping,observation,stamp)
         # Never output an empty or partially validated file. Never overwrite.
         data=(json.dumps(payload if args.collector_envelope else payload["snapshot"],

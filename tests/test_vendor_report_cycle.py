@@ -265,3 +265,81 @@ def test_receiver_uncertainty_never_retried(tmp_path,failure,monkeypatch):
     assert len(conn.requests)==(0 if failure=="authorization_lost" else 1)
     if failure in ("redirect","server_error"):
         assert not response.read_calls
+
+
+def panel_fixture(now):
+    earlier=now-timedelta(seconds=45)
+    evidence=dict(source="vendor",interface="authorized_visible_ui",service_filter_confirmed=True,
+        observed_services=["eda","delivery"],list_heading="15 ресторанов",list_filter="Все доставки",
+        enabled_heading="Включены",disabled_heading="Отключены",expanded_visible=True,
+        list_observed_at=earlier.isoformat(),excluded_statuses=["Отключён"],rows=[])
+    for k,address in sorted(MAPPING.items()):
+        row=dict(restaurant_key=k,source_key=address,status_text="Подключён",rating_text="4.7")
+        if k in prep.TERRITORY:
+            row["detail"]=dict(navigation_verified=True,observed_at=now.isoformat(),
+                overall_rating_text="4.7",overall_basis_text="Основан на оценках пользователей и кол-ве отмен на стороне ресторана",
+                user_rating_text="Оценка пользователей 4.2",cancel_rating_text="Рейтинг отмен 4.9",
+                user_detail_text="Оценка пользователей: 4.2",
+                user_basis_text="На основе 200 последних оценок. Чем новее оценка, тем больше она влияет на рейтинг",
+                forecast_text="Еще 3 пятёрки, и оценка пользователя вырастет до 4.3")
+        evidence["rows"].append(row)
+    return evidence
+
+
+def test_operator_visible_panel_to_exact_ratings_receipt(tmp_path):
+    import json
+    now=datetime(2026,12,28,14,34,tzinfo=c.MOSCOW)
+    evidence=panel_fixture(now)
+    prepared=prep.prepare("ratings",MAPPING,prep.panel_capture(MAPPING,evidence,now),now)
+    snapshot=prepared["snapshot"]
+    assert snapshot["expected_count"]==14 and len(snapshot["rows"])==14
+    assert c.visible_observation_time(snapshot["observed_at"],now)==now-timedelta(seconds=45)
+    assert all(r["rating"]=="4.7" for r in snapshot["rows"])
+    forecasts=[r for r in snapshot["rows"] if "needed_confirmed" in r]
+    assert len(forecasts)==6
+    assert all(r["current_user_rating"]=="4.2" and r["next_user_rating"]=="4.3"
+               and r["number_of_five_star_reviews"]==3 for r in forecasts)
+    source=tmp_path/"panel.json";source.write_text(json.dumps(evidence,ensure_ascii=False))
+    mapping=tmp_path/"mapping.json";mapping.write_text(json.dumps(MAPPING))
+    result=tmp_path/"out.json"
+    assert prep.main(["ratings","--mapping",str(mapping),"--capture",str(source),"--capture-format","rating-panel",
+                      "--output",str(result),"--collector-envelope"],now=now)==0
+    assert json.loads(result.read_text())==prepared
+    assert prep.main(["digest","--mapping",str(mapping),"--capture",str(source),"--capture-format","rating-panel",
+                      "--output",str(tmp_path/"bad.json")],now=now)==2
+    assert not (tmp_path/"bad.json").exists()
+
+
+@pytest.mark.parametrize("failure",["services","unconfirmed","unexpanded","unknown_heading","extra_enabled",
+    "closed_point","duplicate","detail_missing","detail_navigation","composite_changed","user_mismatch",
+    "wrong_label","wrong_forecast","wrong_plural","decreasing","oldest_stale","future_detail","extra_id"])
+def test_visible_panel_fail_closed(failure):
+    now=datetime(2026,12,28,14,34,tzinfo=c.MOSCOW)
+    evidence=panel_fixture(now)
+    row=next(x for x in evidence["rows"] if "detail" in x)
+    detail=row["detail"]
+    if failure=="services":evidence["observed_services"]=["eda"]
+    elif failure=="unconfirmed":evidence["service_filter_confirmed"]=False
+    elif failure=="unexpanded":evidence["expanded_visible"]=False
+    elif failure=="unknown_heading":evidence["list_heading"]="14 ресторанов"
+    elif failure=="extra_enabled":evidence["rows"].append(row.copy())
+    elif failure=="closed_point":row["status_text"]="Отключён"
+    elif failure=="duplicate":evidence["rows"][-1]=evidence["rows"][0]
+    elif failure=="detail_missing":row.pop("detail")
+    elif failure=="detail_navigation":detail["navigation_verified"]=False
+    elif failure=="composite_changed":detail["overall_rating_text"]="4.6"
+    elif failure=="user_mismatch":detail["user_detail_text"]="Оценка пользователей: 4.3"
+    elif failure=="wrong_label":detail["user_rating_text"]="Рейтинг отмен 4.2"
+    elif failure=="wrong_forecast":detail["forecast_text"]="Еще 3 пятёрки, и рейтинг ресторана вырастет до 4.8"
+    elif failure=="wrong_plural":detail["forecast_text"]="Еще 11 пятёрки, и оценка пользователя вырастет до 4.3"
+    elif failure=="decreasing":detail["forecast_text"]="Еще 3 пятёрки, и оценка пользователя вырастет до 4.1"
+    elif failure=="oldest_stale":evidence["list_observed_at"]=(now-timedelta(minutes=11)).isoformat()
+    elif failure=="future_detail":detail["observed_at"]=(now+timedelta(seconds=1)).isoformat()
+    elif failure=="extra_id":detail["order_number"]="synthetic"
+    with pytest.raises(ValueError):
+        prep.prepare("ratings",MAPPING,prep.panel_capture(MAPPING,evidence,now),now)
+
+
+@pytest.mark.parametrize(("word","count"),[("пятёрка",1),("пятёрки",2),("пятёрок",5),("пятёрок",11),("пятёрка",21),("пятёрки",32)])
+def test_exact_forecast_grammatical_fixture(word,count):
+    assert prep.panel_forecast(f"Еще {count} {word}, и оценка пользователя вырастет до 4,3")== (count,"4.3")

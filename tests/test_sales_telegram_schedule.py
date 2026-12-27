@@ -114,7 +114,7 @@ def test_retry_before_send_but_never_retry_uncertain_delivery(monkeypatch, caplo
 
         async def fetchval(self, query, *args):
             if "SELECT EXISTS" in query:
-                return args in saved
+                return args[:3] in saved
             if "INSERT INTO" in query:
                 assert args[:3] not in saved
                 saved[args[:3]] = "attempted"
@@ -228,7 +228,7 @@ def test_db_failure_stage_preserves_unconfirmed_and_no_retry(monkeypatch, caplog
 
         async def fetchval(self, query, *args):
             if "SELECT EXISTS" in query:
-                return args in saved
+                return args[:3] in saved
             if "INSERT INTO" in query:
                 assert args[:3] not in saved
                 saved[args[:3]] = "attempted"
@@ -282,7 +282,7 @@ def test_uncertain_slot_does_not_block_independent_next_slot(monkeypatch, caplog
 
         async def fetchval(self, query, *args):
             if "SELECT EXISTS" in query:
-                return args in saved
+                return args[:3] in saved
             if "INSERT INTO" in query:
                 assert args[:3] not in saved
                 saved[args[:3]] = "attempted"
@@ -320,5 +320,100 @@ def test_uncertain_slot_does_not_block_independent_next_slot(monkeypatch, caplog
         await schedule.tick(Pool(), now + timedelta(hours=2, minutes=1), {})
         assert publish.call_count == 2
         assert "private" not in caplog.text
+
+    asyncio.run(scenario())
+
+@pytest.mark.parametrize("old_state", ["attempted", "unconfirmed", "sent", "skipped"])
+def test_real_dispatch_keys_skip_preflight_after_topic_changes(monkeypatch, old_state):
+    """Actual 048 SQL in disposable PostgreSQL; every Telegram call is a mock."""
+    import asyncio
+    import os
+    from contextlib import asynccontextmanager
+    from datetime import timedelta
+    from pathlib import Path
+    from urllib.parse import urlsplit
+    from uuid import uuid4
+    from unittest.mock import AsyncMock, Mock, call
+
+    import asyncpg
+
+    dsn = os.getenv("SALES_TEST_DSN")
+    if not dsn:
+        pytest.skip("requires disposable Sales PostgreSQL")
+    parsed = urlsplit(dsn)
+    assert parsed.scheme == "postgresql" and parsed.hostname == "127.0.0.1" and parsed.path == "/sales_test"
+    now = datetime(2026, 12, 6, 14, 14, tzinfo=schedule.CLOCK)
+    slot = now.replace(minute=0)
+    next_slot = slot + timedelta(hours=2)
+    old_chat, moved_chat, independent_chat = -10011, -10012, -10013
+    report = AsyncMock(return_value="private synthetic report")
+    client = object()
+    verify = Mock()
+    publish = Mock(return_value=123)
+    monkeypatch.setattr(schedule, "report", report)
+    monkeypatch.setattr(schedule, "api", lambda: client)
+    monkeypatch.setattr(schedule, "verify_group", verify)
+    monkeypatch.setattr(schedule, "send", publish)
+
+    async def scenario():
+        conn = await asyncpg.connect(dsn)
+        schema = "sales_telegram_schedule_" + uuid4().hex
+
+        class Pool:
+            @asynccontextmanager
+            async def acquire(self):
+                yield conn
+
+        try:
+            await conn.execute(f'CREATE SCHEMA "{schema}"; SET search_path TO "{schema}"')
+            await conn.execute("CREATE TABLE users(user_id bigint PRIMARY KEY); INSERT INTO users VALUES (1),(2),(3)")
+            ddl = (Path(__file__).resolve().parents[1] / "database/048_sales_telegram_schedule.sql").read_text()
+            await conn.execute(ddl)
+            await conn.execute(ddl)
+            for territory, chat in ((1, moved_chat), (2, old_chat), (3, independent_chat)):
+                await conn.execute("""
+                    INSERT INTO sales_telegram_schedules
+                      (territory_id,chat_id,topic_id,chat_title,topic_link,slots,enabled,
+                       revision,test_state,enabled_at,changed_by)
+                    VALUES ($1,$2,3,'synthetic','synthetic',ARRAY['14:00','16:00'],true,$3,
+                            'sent',$4,1)
+                """, territory, chat, uuid4(), slot - timedelta(hours=1))
+            # Territory 1 has moved to a new topic; territory 2 now owns its
+            # old destination. Either unique key alone would reject a claim.
+            await conn.execute("""
+                INSERT INTO sales_telegram_dispatches(chat_id,topic_id,scheduled_at,territory_id,state)
+                VALUES($1,3,$2,1,$3)
+            """, old_chat, slot, old_state)
+            await schedule.tick(Pool(), now, {})
+            await schedule.tick(Pool(), now + timedelta(seconds=15), {})
+            report.assert_awaited_once()
+            assert report.await_args.args[1] == 3
+            verify.assert_called_once_with(client, independent_chat)
+            publish.assert_called_once_with(client, independent_chat, 3, "private synthetic report")
+            rows = await conn.fetch("""
+                SELECT territory_id,state,chat_id FROM sales_telegram_dispatches
+                WHERE scheduled_at=$1 ORDER BY territory_id
+            """, slot)
+            assert [tuple(row) for row in rows] == [(1, old_state, old_chat), (3, "sent", independent_chat)]
+
+            # A different time is not a replay: every currently eligible
+            # territory may send exactly once for this independent slot.
+            await schedule.tick(Pool(), now + timedelta(hours=2), {})
+            await schedule.tick(Pool(), now + timedelta(hours=2, seconds=15), {})
+            assert report.await_count == 4
+            assert verify.call_args_list == [call(client, chat) for chat in
+                                            (independent_chat, moved_chat, old_chat, independent_chat)]
+            assert publish.call_args_list == [call(client, chat, 3, "private synthetic report") for chat in
+                                             (independent_chat, moved_chat, old_chat, independent_chat)]
+            rows = await conn.fetch("""
+                SELECT territory_id,state,chat_id FROM sales_telegram_dispatches
+                WHERE scheduled_at=$1 ORDER BY territory_id
+            """, next_slot)
+            assert [tuple(row) for row in rows] == [(1,"sent",moved_chat),(2,"sent",old_chat),(3,"sent",independent_chat)]
+            assert await conn.fetchval("SELECT count(*) FROM sales_telegram_dispatches") == 5
+        finally:
+            await conn.execute("RESET search_path")
+            await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await conn.close()
 
     asyncio.run(scenario())

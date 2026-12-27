@@ -42,7 +42,9 @@ SELECT jsonb_build_object(
  'server_version_num', current_setting('server_version_num')::integer,
  'relations', (SELECT jsonb_object_agg(r.name,
      jsonb_build_object('present',c.oid IS NOT NULL,
-     'owner',pg_get_userbyid(c.relowner),'rls',c.relrowsecurity,'force_rls',c.relforcerowsecurity))
+     'owner',pg_get_userbyid(c.relowner),'rls',c.relrowsecurity,'force_rls',c.relforcerowsecurity,
+     'policy_count',CASE WHEN c.oid IS NOT NULL THEN
+        (SELECT count(*) FROM pg_policy p WHERE p.polrelid=c.oid) END))
      FROM required_rel r LEFT JOIN pg_namespace n ON n.nspname=split_part(r.name,'.',1)
      LEFT JOIN pg_class c ON c.relnamespace=n.oid AND c.relname=split_part(r.name,'.',2)),
  'roles', (SELECT jsonb_object_agg(r.name,
@@ -52,6 +54,21 @@ SELECT jsonb_build_object(
      'membership_count',CASE WHEN a.oid IS NOT NULL THEN
          (SELECT count(*) FROM pg_auth_members m WHERE m.member=a.oid) END))
      FROM required_role r LEFT JOIN pg_roles a ON a.rolname=r.name),
+ -- This only proves the default-deny case with zero policies. A false result
+ -- cannot establish that the definer is allowed by a policy or by all ACLs.
+ 'legacy_news', (SELECT jsonb_build_object(
+     'take_news_present',p.oid IS NOT NULL,
+     'take_news_owner',pg_get_userbyid(p.proowner),
+     'take_news_security_definer',p.prosecdef,
+     'settings_default_deny',CASE WHEN p.oid IS NOT NULL AND p.prosecdef AND c.oid IS NOT NULL THEN
+        c.relrowsecurity AND NOT (a.rolsuper OR a.rolbypassrls)
+        AND (c.relforcerowsecurity OR NOT pg_has_role(p.proowner,c.relowner,'USAGE'))
+        AND NOT EXISTS(SELECT FROM pg_policy z WHERE z.polrelid=c.oid) END)
+     FROM (SELECT to_regprocedure('wokker_push_runtime.take_news()') AS proc_oid,
+                  to_regclass('wokker_push_runtime.news_settings') AS rel_oid) r
+     LEFT JOIN pg_proc p ON p.oid=r.proc_oid
+     LEFT JOIN pg_class c ON c.oid=r.rel_oid
+     LEFT JOIN pg_roles a ON a.oid=p.proowner),
  -- Keep the existing unqualified JSON key for the public device table.
  'columns', (SELECT jsonb_object_agg(
      concat_ws('.',nullif(r.schema_name,'public'),r.rel,r.name),

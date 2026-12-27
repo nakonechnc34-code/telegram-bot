@@ -1777,3 +1777,40 @@ def test_cache_coverage_two_days_and_exact_ticket(connections):
     expired=read_at(today-timedelta(days=1))
     assert expired["state"]=="expired"
     assert expired["projected"] is expired["upstream_rows"] is expired["upstream_distinct"] is None
+
+
+def test_cache_inventory_excludes_normalized_office_and_closed_points(connections, monkeypatch):
+    """PostgreSQL btrim alone misses tabs and non-breaking spaces."""
+    from routes import roster_cache_coverage as coverage
+
+    a, b = connections
+    scope = str(uuid4())
+    with a, a.cursor() as cur:
+        cur.execute("CREATE TABLE restaurants(key text PRIMARY KEY, name text, force_status text)")
+        cur.execute("INSERT INTO wokker_iiko_budget(scope) VALUES (%s)", (scope,))
+        for key, name, status in [
+            ("alpha", "Активная точка", "open"), ("closed", "Закрытая", "closed"),
+            ("admin", "\u00a0Офис\u00a0", "open"), ("\toffice", "Дирекция", "open"),
+            ("blank", "\t", "open"), ("missing", None, None),
+        ]:
+            if name is not None:
+                cur.execute("INSERT INTO restaurants VALUES (%s,%s,%s)", (key, name, status))
+            cur.execute("INSERT INTO wokker_iiko_point_gate(budget_scope, point_key) VALUES (%s,%s)",
+                        (scope, key))
+
+    env = dict.fromkeys(coverage._FLAGS, "1")
+    env["WOKKER_IIKO_ROSTER_OPERATION_SCOPE"] = scope
+    settings = (env, date(2026, 1, 1), False, True)
+    monkeypatch.setattr(coverage, "_not_before", 0)
+    monkeypatch.setattr(coverage, "get_conn", lambda: b)
+    monkeypatch.setattr(coverage, "_settings", lambda: settings)
+    monkeypatch.setattr(coverage.roster, "enabled", lambda: True)
+    result = coverage._measure(settings)
+    assert result["state"] == "measured"
+    assert (result["gate_points"], result["excluded_inactive_points"]) == (1, 5)
+    today = datetime.fromisoformat(result["as_of"]).astimezone(ZoneInfo("Europe/Moscow")).date()
+    assert [day["date"] for day in result["days"]] == [today.isoformat(), (today - timedelta(days=1)).isoformat()]
+    for day in result["days"]:
+        point, = day["points"]
+        assert point["restaurant"] == "Активная точка"
+        assert point["state"] == "mapping_unavailable" and point["projected"] is None

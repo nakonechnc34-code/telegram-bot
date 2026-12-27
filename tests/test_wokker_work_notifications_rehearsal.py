@@ -54,6 +54,7 @@ def _assert_partial_legacy(cursor):
         NEWS, "wokker_push_news_definer",
     }
     assert len(inventory["columns"]) == 8 and not any(inventory["columns"].values())
+    assert inventory["legacy_news"]["settings_default_deny"] is False
     cursor.execute("""SELECT to_regclass('public.wokker_notification_medbook_state') IS NULL,
                              to_regclass('public.wokker_native_push_receipts') IS NULL""")
     assert cursor.fetchall() == [(True, True)]
@@ -63,6 +64,37 @@ def _assert_partial_legacy(cursor):
     cursor.execute("SELECT installed,work_consent FROM public.wokker_native_push_devices")
     assert cursor.fetchall() == [(16, True)]
     return legacy
+
+
+def _assert_legacy_rls_default_deny(cursor):
+    # Demonstrate the observed zero-policy RLS failure on the synthetic copy.
+    # Roll back it entirely. Later migration exercises the reviewed reference
+    # fixture, not a reconstruction of actual legacy production ACLs.
+    cursor.execute("BEGIN")
+    try:
+        for rel in ("public.wokker_notification_outbox", "public.wokker_notification_recipient_claims",
+                    "public.wokker_notification_deliveries", "public.wokker_native_push_devices",
+                    "wokker_push_runtime.news_settings", "wokker_push_policy.position_matrix",
+                    "wokker_push_policy.position_denials"):
+            cursor.execute(f"ALTER TABLE {rel} ENABLE ROW LEVEL SECURITY")
+        sql = (SQL / "wokker-notification-staff-inventory.sql").read_text()
+        cursor.execute(sql[sql.index("WITH required_rel"):sql.rindex("ROLLBACK;")])
+        inventory = cursor.fetchone()[0]
+        assert inventory["legacy_news"]["take_news_owner"] == "wokker_push_news_definer"
+        assert inventory["legacy_news"]["take_news_security_definer"]
+        assert inventory["legacy_news"]["settings_default_deny"] is True
+        assert all(row["rls"] and row["policy_count"] == 0
+                   for row in inventory["relations"].values() if row["present"])
+        # Exact guarded settings lookup used before the legacy function scans
+        # any candidates or acquires its advisory lock. Never call take() here.
+        cursor.execute("SELECT activated_at IS NOT NULL FROM wokker_push_runtime.news_settings WHERE singleton")
+        assert cursor.fetchall() == [(True,)]
+        cursor.execute("SET LOCAL ROLE wokker_push_news_definer")
+        cursor.execute("""SELECT activated_at IS NOT NULL FROM wokker_push_runtime.news_settings
+                           WHERE singleton FOR SHARE""")
+        assert cursor.fetchall() == []
+    finally:
+        cursor.execute("ROLLBACK")
 
 
 @pytest.fixture(scope="module")
@@ -111,6 +143,8 @@ def restored(tmp_path_factory):
                     INSERT INTO wokker_push_runtime.news_settings VALUES (true,clock_timestamp());
                 """)
                 legacy_function = _assert_partial_legacy(cur)
+                _assert_legacy_rls_default_deny(cur)
+                assert _assert_partial_legacy(cur) == legacy_function
             subprocess.run(["pg_dump", "--format=custom", "--file", str(dump), uri], check=True)
             dest = uri.rsplit("/", 1)[0] + "/" + copy
             subprocess.run(["pg_restore", "--exit-on-error", "--dbname", dest, str(dump)], check=True)
@@ -217,6 +251,7 @@ def test_rehearsal(query, restored, monkeypatch):
     q(WEB)
     inventory = _preflight(q, "inventory")[0][0]
     assert inventory["relations"]["wokker_work.targets"]["force_rls"]
+    assert inventory["relations"]["wokker_work.targets"]["policy_count"] > 0
     assert inventory["columns"]["wokker_work.rollout.staff"]
     assert inventory["columns"]["wokker_native_push_devices.binding"]
     assert all(row["present"] for row in inventory["relations"].values())

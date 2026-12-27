@@ -56,6 +56,8 @@
 
 Зимнее оформление десктопа и iPhone при включённой теме приходит в HTML с общим CSS. [Кадры и замеры первого отображения](tests/browser/winter-evidence/README.md).
 
+Перед рассмотрением прав legacy News см. [проверку RLS и границы исправления](docs/news-rls-review.md). Изменения прав в рабочей базе заблокированы.
+
 ## Технологии и структура
 
 - Сервер: Python 3.11, aiohttp; PostgreSQL (psycopg2/asyncpg). GitHub Actions проверяет PostgreSQL 16 и, для отдельных контрактов, 17.11.

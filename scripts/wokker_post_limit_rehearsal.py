@@ -1,5 +1,6 @@
 """Actual aiohttp app, two processes, isolated PostgreSQL 17 only."""
 from concurrent.futures import ThreadPoolExecutor
+import asyncio
 import hashlib
 import hmac
 import json
@@ -12,11 +13,13 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 import psycopg2
+import asyncpg
 
 DSN = "postgresql://post:ci-only@127.0.0.1:5432/post_limit_test"
 ROOT = Path(__file__).resolve().parents[1]
 assert os.environ.get("DATABASE_URL") == DSN
 assert not (ROOT / ".env").exists()
+sys.path.insert(0,str(ROOT))
 KEY = "a"*64
 PASSWORD = "synthetic-post-limit-ci-password"
 # Actual routes requiring auth plus unknown path. All should count as POST.
@@ -68,6 +71,39 @@ def stop(p):
             p.wait(timeout=10)
 
 
+def role_contract():
+    from utils import post_shared_limit as limiter
+    import db
+    async def verify():
+        os.environ["WOKKER_POST_SHARED_LIMIT"]="1"
+        os.environ["WOKKER_POST_LIMIT_HMAC_KEY"]=KEY
+        async with asyncpg.create_pool(
+            "postgresql://post_quota_runtime:ci-runtime-only@127.0.0.1:5432/post_limit_test",
+            min_size=1,max_size=2,statement_cache_size=0
+        ) as pool:
+            db._async_pool=pool
+            try:
+                result=await limiter.admit("192.0.2.147",5)
+                assert result==(True,False),result
+                async with pool.acquire() as con:
+                    row=await con.fetchrow("SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user")
+                    assert tuple(row)==(False,False)
+                    try:
+                        await con.execute("UPDATE public.wokker_post_limit_config SET requests_per_minute=6")
+                        raise AssertionError("runtime config mutation accepted")
+                    except asyncpg.InsufficientPrivilegeError:
+                        pass
+                    try:
+                        await con.execute("TRUNCATE public.wokker_post_attempts")
+                        raise AssertionError("runtime TRUNCATE accepted")
+                    except asyncpg.InsufficientPrivilegeError:
+                        pass
+            finally:
+                db._async_pool=None
+    asyncio.run(verify())
+    print("PASS: non-superuser/no-BYPASSRLS role can reserve; config mutation and TRUNCATE denied")
+
+
 def main():
     old, new=launch(18080),launch(18081)
     try:
@@ -94,6 +130,14 @@ def main():
             cur.execute("UPDATE public.wokker_post_attempts SET attempted_at=ARRAY(SELECT unnest(attempted_at)-interval '61 sec'),updated_at=updated_at-interval '61 sec'")
         assert request(18081,PATHS[2])[0]==404
         assert request(18080,"/readyz",method="GET")[0]==200
+        # A locked bucket cannot silently fall back to process-local admission.
+        with psycopg2.connect(DSN) as conn, conn.cursor() as cur:
+            cur.execute("SELECT bucket FROM public.wokker_post_attempts FOR UPDATE")
+            started=time.monotonic()
+            assert request(18081,PATHS[2])[0]==503
+            assert time.monotonic()-started < 4
+            cur.execute("SELECT sum(cardinality(attempted_at)) FROM public.wokker_post_attempts")
+            assert cur.fetchone()==(1,)
         # Wrong key and wrong quota can't establish separate counters.
         for key,limit in (("c"*64,"5"),(KEY,"6")):
             mismatch=launch(18082,key=key,limit=limit)
@@ -112,6 +156,17 @@ def main():
         print("PASS: missing schema fails closed; 5/60s shared quota across real POST routes and two server processes, forged IP, expiry, unchanged GET, key/quota mismatch, bounded stale cleanup")
     finally:
         stop(old);stop(new)
+    # Separate actual non-superuser role: exact grant/policies under FORCE-RLS.
+    # This proves the SQL contract without proposing a production role.
+    with psycopg2.connect(DSN) as conn, conn.cursor() as cur:
+        cur.execute("""CREATE ROLE post_quota_runtime LOGIN PASSWORD 'ci-runtime-only'
+            NOSUPERUSER NOINHERIT NOBYPASSRLS NOREPLICATION""")
+        cur.execute("GRANT USAGE ON SCHEMA public TO post_quota_runtime")
+        cur.execute("GRANT SELECT ON public.wokker_post_limit_config TO post_quota_runtime")
+        cur.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON public.wokker_post_attempts TO post_quota_runtime")
+        cur.execute("CREATE POLICY quota_config_read ON public.wokker_post_limit_config FOR SELECT TO post_quota_runtime USING (true)")
+        cur.execute("CREATE POLICY quota_attempts_runtime ON public.wokker_post_attempts FOR ALL TO post_quota_runtime USING (true) WITH CHECK (true)")
+    role_contract()
     # No flag: same existing local quota, no new schema required.
     with psycopg2.connect(DSN) as conn, conn.cursor() as cur:
         cur.execute("DROP TABLE public.wokker_post_attempts, public.wokker_post_limit_config")

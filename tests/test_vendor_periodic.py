@@ -861,7 +861,7 @@ def test_exact_operator_group_recovery_preserves_old_witness_no_stale_comment(tm
 @pytest.mark.parametrize("phase",[226,240,269,299])
 def test_fast_private_pull_breaks_repeated_lease_margin_phase(monkeypatch,phase):
     """Fixed five-minute source cycles, exact 225s claim limit, no extra read."""
-    from utils import vendor_periodic_intake as auto
+    from utils import vendor_private_poll as auto
     for name in ("ORDER_ALERTS","ORDER_SOURCE_OK","PARTIAL_PROOF"):
         monkeypatch.setenv(auto.PREFIX+name,"1")
 
@@ -899,7 +899,7 @@ def test_fast_private_pull_breaks_repeated_lease_margin_phase(monkeypatch,phase)
 
 
 def test_fast_private_pull_is_opt_in_and_refusals_backoff(monkeypatch):
-    from utils import vendor_periodic_intake as auto
+    from utils import vendor_private_poll as auto
     gates=("FAST_PULL","ORDER_ALERTS","ORDER_SOURCE_OK","PARTIAL_PROOF")
     for gate in gates:monkeypatch.setenv(auto.PREFIX+gate,"1")
     assert auto.poll_interval("snapshot_acknowledged")==30

@@ -161,14 +161,15 @@
     const load=async(op,body,done)=>{if(busy)return;busy=true;buttons();notice.textContent="Проверяем…";try{done(await post("territories",{operation:op,...body}));}catch{notice.textContent="Не подтверждено. Убедитесь, что есть следующий свежий неизменный снимок; если список изменился, согласуйте новую точную базу. Не повторяйте действие вслепую.";}finally{busy=false;buttons();}};
     $("starting-baseline-preview").onclick=()=>{reset();const expected_count=Number($("starting-baseline-approved-count").value),set_sha256=$("starting-baseline-approved-set").value.trim();load("preview_start_baseline",{expected_count,set_sha256},r=>{
       if(typeof r.ready!=="boolean"||!Number.isInteger(r.visible)||!/^[a-f0-9]{64}$/.test(r.set_sha256))throw Error();
+      if(r.approved_count!==expected_count||r.approved_set_sha256!==set_sha256||!Number.isInteger(r.pending_new)||r.pending_new<0||r.pending_new>2)throw Error();
       startingBaseline=r;finger.textContent=r.set_sha256;
-      notice.textContent="Видимых оценок: "+r.visible+" · ранее не встречались: "+r.unseen+" · ранее учтены: "+r.already_seen+" · изменена только группа даты: "+r.group_only_changed+" · другая оценка/точка: "+r.rating_or_restaurant_changed+" · сохранены отправленные: "+r.sent_preserved+" · закрытые: "+r.suppressed_preserved+" · без повтора: "+r.quarantined_preserved+". "+(r.ready?"Дождитесь следующего полного неизменного снимка и подтвердите точное количество.":r.anchor_matches===false?"Зафиксировать нельзя: список отличается от согласованной базы. Новые наблюдения не закрыты.":"Зафиксировать нельзя: есть неоднозначное изменение оценки или точки.");
+      notice.textContent="Видимых оценок: "+r.visible+" · новых отдельно в очередь: "+r.pending_new+" · ранее не встречались: "+r.unseen+" · ранее учтены: "+r.already_seen+" · изменена только группа даты: "+r.group_only_changed+" · другая оценка/точка: "+r.rating_or_restaurant_changed+" · сохранены отправленные: "+r.sent_preserved+" · закрытые: "+r.suppressed_preserved+" · без повтора: "+r.quarantined_preserved+". "+(r.ready?"Дождитесь следующего полного неизменного снимка и подтвердите точное количество.":r.anchor_matches===false?"Зафиксировать нельзя: список отличается от согласованной базы. Новые наблюдения не закрыты.":"Зафиксировать нельзя: есть неоднозначное изменение оценки или точки.");
     });};
     $("starting-baseline-commit").onclick=()=>{if(!startingBaseline?.ready||!$("starting-baseline-confirm").checked)return;
-      const {decision_digest,first_observed_at,first_snapshot_sha256,set_sha256,visible}=startingBaseline;reset();
-      load("commit_start_baseline",{decision_digest,first_observed_at,first_snapshot_sha256,set_sha256,expected_count:visible,confirm:true},r=>{
-        if(r.state!=="starting_baseline_without_send"||r.visible!==visible)throw Error();
-        notice.textContent="Зафиксировано без отправки: "+r.visible+". История сохранена. Начало наблюдения: "+new Date(r.cutoff_at).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК.";
+      const {decision_digest,first_observed_at,first_snapshot_sha256,approved_set_sha256,approved_count,visible,pending_new}=startingBaseline;reset();
+      load("commit_start_baseline",{decision_digest,first_observed_at,first_snapshot_sha256,set_sha256:approved_set_sha256,expected_count:approved_count,confirm:true},r=>{
+        if(r.state!=="starting_baseline_without_send"||r.visible!==visible||(r.pending_new??0)!==pending_new)throw Error();
+        notice.textContent=(pending_new?"Тихая база: "+approved_count+" · новых в очереди без отправки: "+pending_new+". ":"Зафиксировано без отправки: "+r.visible+". ")+"История сохранена. Начало наблюдения: "+new Date(r.cutoff_at).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК.";
       });
     };
     for(const id of ["starting-baseline-approved-count","starting-baseline-approved-set"])$(id).oninput=()=>{reset();buttons();};

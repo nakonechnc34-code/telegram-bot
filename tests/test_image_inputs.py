@@ -137,3 +137,82 @@ def test_sales_import_ignores_embedded_image(monkeypatch):
     assert records[0]["total_amount"] == 125.5
     assert records[0]["quantity"] == 2
     assert records[0]["payment_method"] == "Cash"
+
+
+def test_signed_integer_tiff_rejected_before_decoder_and_arithmetic(monkeypatch):
+    """Benign mode-I sample: reject unsupported decoder, don't exercise CVE's crash."""
+    from PIL import ImageMath
+    raw = BytesIO()
+    Image.new("I", (8, 8), 7).save(raw, format="TIFF")
+    Image.init()
+    _, accept = Image.OPEN["TIFF"]
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("signed-integer TIFF decoder or ImageMath invoked")
+
+    monkeypatch.setitem(Image.OPEN, "TIFF", (unexpected, accept))
+    for name in ("eval", "lambda_eval", "unsafe_eval"):
+        if hasattr(ImageMath, name):
+            monkeypatch.setattr(ImageMath, name, unexpected)
+    with pytest.raises(ValueError):
+        sanitize_photo(raw.getvalue())
+    assert prepare_evidence({"photo": raw.getvalue()}) == {}
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG"])
+def test_normal_upload_and_pdf_do_not_use_imagemath(monkeypatch, fmt):
+    from PIL import ImageMath
+    raw = raster(fmt)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("ImageMath is not an allowed operation on uploaded rasters")
+
+    for name in ("eval", "lambda_eval", "unsafe_eval"):
+        if hasattr(ImageMath, name):
+            monkeypatch.setattr(ImageMath, name, unexpected)
+    for thumb in (True, False):
+        assert sanitize_photo(raw, thumbnail=thumb)[0]
+    assert prepare_evidence({"photo": raw})["photo"].getSize() == (8, 8)
+
+
+def test_runtime_modules_do_not_import_or_access_imagemath():
+    """Defense-in-depth guard, not a proof about all transitive libraries.
+
+    Catch ordinary imports, qualified attributes, and literal dynamic imports in
+    the application's runtime source. Do not relax the package vulnerability
+    audit until an actually patched stable version is available.
+    """
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    paths = [root / "app.py"]
+    for folder in ("routes", "utils", "middleware", "services", "workers"):
+        paths.extend(sorted((root / folder).rglob("*.py")))
+    assert len(paths) > 20  # Don't pass accidentally on an empty source tree.
+    hits = []
+    for path in paths:
+        parsed = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+        for node in ast.walk(parsed):
+            forbidden = (
+                isinstance(node, ast.Import)
+                and any(alias.name in ("PIL.ImageMath", "PIL._imagingmath") for alias in node.names)
+            ) or (
+                isinstance(node, ast.ImportFrom)
+                and (node.module in ("PIL.ImageMath", "PIL._imagingmath")
+                     or (node.module == "PIL"
+                         and any(alias.name in ("ImageMath", "_imagingmath") for alias in node.names)))
+            ) or (
+                isinstance(node, ast.Attribute)
+                and node.attr in ("ImageMath", "_imagingmath")
+            ) or (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, (ast.Name, ast.Attribute))
+                and (getattr(node.func, "id", None) in ("__import__", "import_module")
+                     or getattr(node.func, "attr", None) == "import_module")
+                and node.args and isinstance(node.args[0], ast.Constant)
+                and node.args[0].value in ("PIL.ImageMath", "PIL._imagingmath")
+            )
+            if forbidden:
+                hits.append(f"{path.relative_to(root)}:{node.lineno}")
+    assert not hits, "ImageMath is not an allowed application runtime dependency: " + ", ".join(hits)

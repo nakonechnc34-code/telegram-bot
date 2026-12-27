@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'labs/vendor_v2_protocol.py'
+      - 'labs/vendor_v2_exception_projection.py'
       - 'docs/sql/wokker-vendor-v2-staged-lab.sql'
       - 'tests/test_vendor_v2_staged_pg17.py'
       - '.github/workflows/vendor-v2-staged-pg17.yml'

@@ -71,12 +71,12 @@ def lock(cur):
     cur.execute("SELECT pg_advisory_xact_lock(76118217, 2)")
 
 
-def scope(cur, seal, seal_sig, seal_key, now):
+def scope(cur, seal, seal_sig, seal_key, now, *, require_active=True):
     """No usable V2 control row or exact sealed transition => fail closed."""
     lock(cur)
     cur.execute("SELECT * FROM "+PREFIX+"control WHERE singleton")
     control=cur.fetchone()
-    if not control or not control["boundary"]<now<control["until_at"]:raise Reject
+    if not control or not control["boundary"]<now or (require_active and not now<control["until_at"]):raise Reject
     cur.execute("SELECT route_key,revision::text AS revision,chat_id,topic_id FROM "+PREFIX+"route ORDER BY route_key")
     routes=[dict(x) for x in cur.fetchall()]
     if not routes or len(routes)>100 or digest(routes)!=control["route_sha"]:raise Reject

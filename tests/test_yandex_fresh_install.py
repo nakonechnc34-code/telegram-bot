@@ -325,6 +325,42 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
         with admin.cursor() as cur:
             cur.execute("SELECT has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_quarantine','SELECT'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_quarantine','INSERT'),has_any_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_quarantine','UPDATE'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_quarantine','DELETE'),relrowsecurity,relforcerowsecurity FROM pg_class WHERE oid='wokker_vendor_reviews.order_observation_alert_quarantine'::regclass")
             assert cur.fetchone()==(True,True,False,False,True,True)
+        hold_migration=(ROOT/"docs/sql/wokker-vendor-attempt-hold.sql").read_text()
+        with admin.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="wrong operator"):cur.execute(hold_migration)
+            cur.execute("ROLLBACK")
+        with operator.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="division by zero"):
+                cur.execute(hold_migration.rsplit("COMMIT;",1)[0]+"SELECT 1/0; COMMIT;")
+            cur.execute("ROLLBACK")
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('wokker_vendor_reviews.order_observation_attempt_hold')")
+            assert cur.fetchone()==(None,)
+        with operator.cursor() as cur:
+            cur.execute(hold_migration)
+            with pytest.raises(psycopg2.Error,match="unexpected schema"):cur.execute(hold_migration)
+            cur.execute("ROLLBACK")
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("""SELECT has_table_privilege('wokker_yandex_runtime',oid,'SELECT'),
+                has_table_privilege('wokker_yandex_runtime',oid,'INSERT'),
+                has_any_column_privilege('wokker_yandex_runtime',oid,'UPDATE'),
+                has_table_privilege('wokker_yandex_runtime',oid,'DELETE'),relrowsecurity,relforcerowsecurity
+                FROM pg_class WHERE oid='wokker_vendor_reviews.order_observation_attempt_hold'::regclass""")
+            assert cur.fetchone()==(True,True,False,False,True,True)
+            cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_attempt_hold")
+            assert cur.fetchone()==(0,)
+        # Exact old V1 role attestation excludes the new privileged relation:
+        # any new connection from that old version must fail closed. Already
+        # attested connections retain original-token semantics, covered separately.
+        old_attest=scope._ATTEST.replace(
+            " UNION ALL SELECT 'wokker_vendor_reviews','order_observation_attempt_hold',true,true,false,false\n WHERE to_regclass('wokker_vendor_reviews.order_observation_attempt_hold') IS NOT NULL\n","")
+        assert old_attest!=scope._ATTEST
+        with monkeypatch.context() as old:
+            old.setattr(scope,"_ATTEST",old_attest)
+            with pytest.raises(scope.Unavailable):attest()
+        attest()
         correction_migration=(ROOT/"docs/sql/wokker-yandex-rating-corrections.sql").read_text()
         with admin.cursor() as cur:
             with pytest.raises(psycopg2.Error,match="wrong operator"):

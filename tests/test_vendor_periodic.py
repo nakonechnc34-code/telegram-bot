@@ -1273,3 +1273,54 @@ def test_early_publication_keeps_full_final_guard_and_rejects_nonstanding(tmp_pa
         assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,
                                  max_cycles=1,read_alert_config=lambda b,t:grant)==2
         assert b.reads==2
+
+
+@pytest.mark.parametrize("enabled,expected_age,expected_checks,expected_capacity",[
+    (False,160,75,3),(True,42,16,15)])
+def test_early_publication_modeled_multi_record_claim_capacity(tmp_path,monkeypatch,enabled,expected_age,expected_checks,expected_capacity):
+    """Same 5-minute cycle, same 225/75s margins, synthetic 10s delivery."""
+    from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    from utils import vendor_order_standing_grant as standing
+    for name in standing.INCOMPATIBLE:monkeypatch.setenv(name,"0")
+    monkeypatch.setenv(standing.FLAG,"1")
+    monkeypatch.setenv(partial.FLAG,"1")
+    monkeypatch.setenv(reader.EARLY_PUBLISH_FLAG,"1" if enabled else "0")
+    c=Clock();raw=wire.encode(permit(T));cfg=lambda stamp:(M,stage.grant(raw,M,stamp));pins=cfg(T)[1][0]
+    grant=(str(uuid4()),T-timedelta(minutes=1),T+timedelta(hours=1),b"k"*32)
+    old=observation(T,44);old_raw=wire.envelope(pins,old)
+    earlier={partial.key(x) for x in old["rows"]}
+    new_ids={partial.key(x) for x in observation(T+timedelta(minutes=5),81)["rows"]}-earlier
+    assert len(new_ids)==37
+    class Busy(Browser):
+        def read(self,mapping,clock,authorize):
+            assert authorize();self.reads+=1;return observation(clock(),81)
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):
+            assert authorize();c.sleep(10)
+        def comment_evidence(self,mapping,snapshot,row,first):
+            self.comment_reads+=1;c.sleep(2);return proof.evidence(row,None,first)
+    b=Busy()
+    with directories(tmp_path) as (source,receipt):
+        publish(source,pins,old,T)
+        stage.publish(source,partial.LEDGER,partial.ledger(old_raw,grant[0],[partial.marker(x,T) for x in old["rows"]]))
+        stage.publish(source,proof.FILE,partial.build(old_raw,grant[0],[partial.evidence(x,T,T) for x in old["rows"]]))
+        c.sleep(300)
+        assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,
+                                 max_cycles=1,read_alert_config=lambda b,t:grant)==0
+        snap=stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())
+        obs=wire.parse(snap,pins).observation
+        items=partial.parse(stage.read_file(source,proof.FILE,wire.MAX_BODY,os.geteuid(),os.getegid()),obs,snap,grant[0],c.now(),grant[1])
+        at=stage.timestamp(obs["observed_at"]);age=(c.now()-at).total_seconds()
+        assert age==expected_age and b.comment_reads==expected_checks
+        assert b.reads==1 and obs["visible_total"]==81 and len(items)==81
+        # Model only verified newly pending records, not prior delivered
+        # witnesses. Allow a full 30s poll phase and conservative 10s per
+        # complete claim+delivery; stop before either unchanged margin or
+        # the next regular source cycle. These are not live latency estimates.
+        available=sum(items[k]["state"] in ("visible","absent") for k in new_ids)
+        tick=c.now()+timedelta(seconds=30);capacity=0
+        while capacity<available:
+            finish=tick+timedelta(seconds=10)
+            if (tick-at>timedelta(seconds=225) or grant[2]<=tick+timedelta(seconds=75)
+                    or finish-at>timedelta(seconds=225) or finish-at>=timedelta(seconds=300)):break
+            capacity+=1;tick=finish
+        assert capacity==expected_capacity

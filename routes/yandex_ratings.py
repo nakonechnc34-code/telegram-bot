@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1] / "frontend"
 PREFIX = "/api/admin/yandex-ratings"
 MOSCOW = ZoneInfo("Europe/Moscow")
 SOURCES = ("vendor","maps")
+VENDOR_ONLY_SCHEDULE_ID = "WOKKER_YANDEX_RATINGS_VENDOR_ONLY_SCHEDULE_ID"
 MAX_AGE = timedelta(minutes=90)
 GRACE = timedelta(minutes=15)
 LIMIT = 100
@@ -43,6 +44,60 @@ class Conflict(Exception):
 def owner():
     raw=os.getenv("WOKKER_YANDEX_RATINGS_OWNER_ID","")
     return int(raw) if os.getenv("WOKKER_YANDEX_RATINGS_ADMIN")=="1" and re.fullmatch(r"[1-9][0-9]{0,17}",raw) else None
+
+
+def rating_sources(binding=None):
+    """Explicit one-schedule override; no schema or change to other owners/schedules."""
+    raw=os.getenv(VENDOR_ONLY_SCHEDULE_ID)
+    if not raw:return SOURCES
+    try:
+        if str(UUID(raw))!=raw:raise ValueError
+    except (ValueError,TypeError,AttributeError):raise Conflict from None
+    if binding is not None and str(binding["schedule_id"])==raw:
+        # Never broaden the explicit territory-only report into a network report.
+        if binding["territory_id"] is None:raise Conflict
+        return ("vendor",)
+    return SOURCES
+
+
+# Exact selected schedule contract; no effect when the UUID is unset.
+VENDOR_TERRITORY_KEYS=frozenset({"cdm","erevan_plaza","kuzminki_mall","moskva_city","okeaniya","shchelkovskaya"})
+VENDOR_NETWORK_KEYS=VENDOR_TERRITORY_KEYS|frozenset({"belyaevo","mega_himki","mega_teplyy_stan","metropolis","polkovaya","shuka","tsvetnoy","vernadka"})
+VENDOR_PERIODS={"0":[3,1],"2":[2,1],"4":[2,1]}
+
+
+def vendor_schedule_contract(b,active,network,mapping):
+    return bool(b["territory_id"] is not None and b["daily_time"]=="15:30"
+        and b["weekdays"]==[0,2,4] and b["overview_periods"]==VENDOR_PERIODS
+        and b["include_overview"] and len(active)==len(VENDOR_TERRITORY_KEYS)
+        and len(network)==len(VENDOR_NETWORK_KEYS) and {p["key"] for p in active}==VENDOR_TERRITORY_KEYS
+        and {p["key"] for p in network}==VENDOR_NETWORK_KEYS
+        and mapping and all(mapping.get(p["key"],{}).get("vendor") for p in network))
+
+
+def vendor_readiness(cur,b,active,network,v,now):
+    from utils import yandex_review_digest as digest
+    local=now.astimezone(MOSCOW)
+    result={"scope_ready":False,"service_ready":False,"period":None,"aggregate_ready":False,
+            "network_points":len(network),"territory_points":len(active),"ratings":0,"forecasts":0,"rating_snapshot_complete":False}
+    result["scope_ready"]=vendor_schedule_contract(b,active,network,v["mapping"] if v else None)
+    result["service_ready"]=overview_available() and digest.selected_service()==digest.ALL_SERVICES
+    if not result["scope_ready"]:
+        return result
+    rows,status=report(cur,v,active,now,("vendor",),network=network)
+    result["rating_snapshot_complete"]=bool(status["vendor"] and status["vendor"]["fresh"] and status["vendor"]["scope_complete"])
+    result["ratings"]=sum(x["vendor"] is not None for x in rows)
+    result["forecasts"]=sum(x["number_of_five_star_reviews"] is not None and x["next_user_rating"] is not None for x in rows)
+    if local.weekday() in b["weekdays"]:
+        start,end=period_for(b,now)
+        result["period"]=[start.isoformat(),end.isoformat()]
+        if result["service_ready"]:
+            result["aggregate_ready"]=digest.read_overview(cur,active,now,start,end,all_points=network) is not None
+    return result
+
+
+def rating_card(at,rows,sources):
+    return card(at,rows,include_maps=False) if sources==("vendor",) else card(at,rows)
 
 
 def allow_tests():
@@ -326,22 +381,28 @@ def previous_due(b,now):
     return None
 
 
-def report(cur,v,active,now):
+def report(cur,v,active,now,sources=SOURCES,*,network=None):
+    if sources not in (SOURCES,("vendor",)):raise ValueError
     fresh={}
-    statuses={s:None for s in SOURCES}
+    statuses={s:None for s in sources}
     if v:
         cur.execute("""SELECT source,observed_at,ratings FROM wokker_yandex_ratings.snapshot
-            WHERE revision=%s AND report_date=%s""",(str(v["revision"]),now.astimezone(MOSCOW).date()))
+            WHERE revision=%s AND report_date=%s AND source=ANY(%s::text[])""",(str(v["revision"]),now.astimezone(MOSCOW).date(),list(sources)))
         for s in cur.fetchall():
             at=s["observed_at"]
             usable=now-MAX_AGE<=at<=now and at.astimezone(MOSCOW).date()==now.astimezone(MOSCOW).date()
-            statuses[s["source"]]={"observed_at":at.isoformat(),"fresh":usable,"count":len(s["ratings"])}
+            source=s["source"]
+            expected={p["key"]:v["mapping"].get(p["key"],{}).get(source) for p in (network if network is not None else active)}
+            exact=bool(expected and all(expected.values()) and set(s["ratings"])==set(expected)
+                       and all(s["ratings"][k].get("source_key")==a for k,a in expected.items())
+                       and (network is None or all(x.get("tenths") is not None for x in s["ratings"].values())))
+            statuses[source]={"observed_at":at.isoformat(),"fresh":usable,"count":len(s["ratings"]),"scope_complete":exact}
             if usable:
                 fresh[s["source"]]=s["ratings"]
     rows=[]
     for p in active:
         row=dict(name=p["name"],number_of_five_star_reviews=None,next_user_rating=None)
-        for src in SOURCES:
+        for src in sources:
             val=fresh.get(src,{}).get(p["key"])
             source_key=v["mapping"].get(p["key"],{}).get(src) if v else None
             row[src]=val["tenths"] if val and source_key and val["source_key"]==source_key else None
@@ -375,13 +436,15 @@ def state(cur,uid):
         sid=str(b["schedule_id"])
         territory=b["territory_id"]
         scoped=active if territory is None else [p for p in with_scope if territory in valid_ids and p["territory_manager_id"]==territory]
-        ready=bool(v and scoped and all(all(v["mapping"].get(p["key"],{}).get(src) for src in SOURCES) for p in scoped))
+        sources=rating_sources(b)
+        ready=bool(v and scoped and all(all(v["mapping"].get(p["key"],{}).get(src) for src in sources) for p in scoped))
         at=previous_due(b,now)
+        vendor_status=vendor_readiness(cur,b,scoped,active,v,now) if sources==("vendor",) else None
         schedules.append({"schedule_id":sid,"revision":str(b["revision"]),
             "territory_id":None if territory is None else str(territory),
             "topic_link":b["topic_link"],"daily_time":b["daily_time"],"weekdays":b["weekdays"],"overview_periods":b["overview_periods"],
             "test_state":b["test_state"],"enabled":b["enabled_at"] is not None,"scope_count":len(scoped),
-            "mapping_ready":ready,"include_overview":b["include_overview"],
+            "mapping_ready":ready,"include_overview":b["include_overview"],"include_maps":"maps" in sources,"vendor_readiness":vendor_status,
             "last_dispatch":{kind:latest.get((sid,kind)) for kind in KINDS},
             "previous_scheduled_day":at.date().isoformat() if at else None,
             "missed_previous_day":{kind:bool(at and (sid,kind,at) not in prior) for kind in KINDS if kind=="ratings" or b["include_overview"]}})
@@ -429,6 +492,14 @@ def action(key,uid,op,body):
                 raise ValueError
             b=schedule(cur,uid,revision(body["schedule_id"])) if body["schedule_id"] is not None else None
             now=datetime.now(timezone.utc)
+            if rating_sources(b)==("vendor",):
+                local=now.astimezone(MOSCOW)
+                if local.weekday() not in b["weekdays"]:
+                    raise Conflict
+                png=ready_payload(cur,b,local,now,body["kind"])
+                if png is None:
+                    raise Conflict
+                return png
             active=scope_points(cur,b["territory_id"]) if b else points(cur)
             if body["kind"]=="overview":
                 # Preview only current chosen weekday. Config displays future period dates without manufacturing future data.
@@ -439,8 +510,9 @@ def action(key,uid,op,body):
                 if png is None:
                     raise Conflict
                 return png
+            sources=rating_sources(b)
             rows,_=report(cur,setting(cur,uid),active,now)
-            return card(now.astimezone(MOSCOW),rows)
+            return rating_card(now.astimezone(MOSCOW),rows,sources)
         locks(cur)
         if op=="save_mapping":
             fields(body,("mapping_revision","mapping"))
@@ -469,6 +541,9 @@ def action(key,uid,op,body):
             if not b and len(all_schedules(cur,uid))>=SCHEDULE_LIMIT:
                 raise Conflict
             territory_id=parse_territory(body["territory_id"])
+            # Retain exact scoped selection for the explicitly Vendor-only schedule.
+            if b and rating_sources(b)==("vendor",) and territory_id!=b["territory_id"]:
+                raise Conflict
             if not scope_points(cur,territory_id):
                 raise Conflict
             chat,topic=parse_link(body["topic_link"])
@@ -515,7 +590,7 @@ def action(key,uid,op,body):
             v=setting(cur,uid)
             active=scope_points(cur,b["territory_id"])
             if not worker_enabled() or (b["include_overview"] and not overview_available()) or b["test_state"]!="sent" or b["enabled_at"] or not v or not active or not all(
-                all(v["mapping"].get(p["key"],{}).get(src) for src in SOURCES) for p in active):
+                all(v["mapping"].get(p["key"],{}).get(src) for src in rating_sources(b)) for p in active):
                 raise Conflict
             cur.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=clock_timestamp() WHERE schedule_id=%s",(sid,))
             return state(cur,uid)
@@ -544,12 +619,26 @@ def finish_test(key,uid,sid,rev):
 
 
 def ready_report(cur,b,at,now):
-    rows,status=report(cur,setting(cur,b["owner_id"]),scope_points(cur,b["territory_id"]),now)
+    sources=rating_sources(b);v=setting(cur,b["owner_id"]);active=scope_points(cur,b["territory_id"])
+    if sources==("vendor",):
+        network=points(cur)
+        if not vendor_schedule_contract(b,active,network,v["mapping"] if v else None):
+            return None
+        # Verify network and render the territory from the same SQL result.
+        rows,status=report(cur,v,active,now,sources,network=network)
+        snapshot=status["vendor"]
+        if not snapshot or not snapshot["fresh"] or not snapshot["scope_complete"]:
+            return None
+        if not all(row["vendor"] is not None and row["number_of_five_star_reviews"] is not None
+                   and row["next_user_rating"] is not None for row in rows):
+            return None
+        return rows
+    rows,status=report(cur,v,active,now)
     # A temporarily unavailable source must not prevent a confirmed different source forever.
-    if not any(r[s] is not None for r in rows for s in SOURCES):
+    if not any(r[s] is not None for r in rows for s in sources):
         return None
-    if now<at+GRACE and not all(status[s] and status[s]["fresh"] for s in SOURCES):
-        return None
+    if now<at+GRACE:
+        if not all(status[s] and status[s]["fresh"] for s in sources):return None
     return rows
 
 
@@ -565,11 +654,25 @@ def overview_payload(cur,active,now,start,end):
     return result
 
 
+def vendor_overview_payload(cur,b,active,now,start,end):
+    from utils import yandex_review_digest as digest
+    network=points(cur);v=setting(cur,b["owner_id"])
+    if not vendor_schedule_contract(b,active,network,v["mapping"] if v else None) or not overview_available():
+        return None
+    data=digest.read_overview(cur,active,now,start,end,all_points=network)
+    return digest.render_png(data) if data else None
+
+
 def ready_payload(cur,b,at,now,kind):
     if kind=="overview":
-        return overview_payload(cur,scope_points(cur,b["territory_id"]),now,*period_for(b,at)) if b["include_overview"] else None
+        if not b["include_overview"]:
+            return None
+        active=scope_points(cur,b["territory_id"])
+        if rating_sources(b)==("vendor",):
+            return vendor_overview_payload(cur,b,active,now,*period_for(b,at))
+        return overview_payload(cur,active,now,*period_for(b,at))
     rows=ready_report(cur,b,at,now)
-    return None if rows is None else card(at,rows)
+    return None if rows is None else rating_card(at,rows,rating_sources(b))
 
 
 def check_due(cur,uid,sid,rev,now,kind,lock=False):

@@ -353,7 +353,10 @@ def state(cur, uid):
         "cutover_recovery_available":os.getenv("WOKKER_VENDOR_CUTOVER_RECOVERY_READ")=="1",
         "cutover_recovery_send_allowed":os.getenv("WOKKER_VENDOR_CUTOVER_RECOVERY_SEND")=="1",
          "cutover_quarantine_available":os.getenv("WOKKER_VENDOR_CUTOVER_QUARANTINE")=="1",
-          "cutover_dispose_available":os.getenv("WOKKER_VENDOR_CUTOVER_DISPOSE")=="1"}
+          "cutover_dispose_available":os.getenv("WOKKER_VENDOR_CUTOVER_DISPOSE")=="1",
+          "rollover_queue_available":os.getenv("WOKKER_VENDOR_ROLLOVER_QUEUE")=="1",
+          "rollover_protect_current":(os.getenv("WOKKER_VENDOR_ROLLOVER_QUEUE")=="1" or os.getenv("WOKKER_VENDOR_PERIODIC_ROLLOVER_CURRENT")=="1" or os.getenv("WOKKER_VENDOR_START_BASELINE")=="1"),
+          "starting_baseline_available":os.getenv("WOKKER_VENDOR_START_BASELINE")=="1"}
 
 
 def source_lock(cur,source,revision):
@@ -456,6 +459,18 @@ def action(key, uid, op, body):
                     "recovery_quarantine_commit":{"operation","decision_digest","confirm"}}[operation]
             if set(body)!=fields or ("confirm" in fields and body["confirm"] is not True):raise ValueError
             return recovery_action(key,uid,operation.removeprefix("recovery_"),body.get("receipt"),body.get("decision_digest"))
+        if op=="territories" and body.get("operation") in ("preview_start_baseline","commit_start_baseline"):
+            from utils.vendor_start_baseline import action as baseline
+            operation=body["operation"]
+            fields={"operation","set_sha256","expected_count"} if operation=="preview_start_baseline" else {"operation","decision_digest","first_observed_at","first_snapshot_sha256","set_sha256","expected_count","confirm"}
+            if set(body)!=fields or ("confirm" in fields and body["confirm"] is not True):raise ValueError
+            return baseline(key,uid,operation,body.get("decision_digest"),body.get("first_observed_at"),body.get("first_snapshot_sha256"),body.get("set_sha256"),body.get("expected_count"))
+        if op=="territories" and body.get("operation") in ("preview_rollover_queue","commit_rollover_queue"):
+            from utils.vendor_rollover_queue import action as queue
+            operation=body["operation"]
+            fields={"operation"} if operation=="preview_rollover_queue" else {"operation","decision_digest","confirm"}
+            if set(body)!=fields or ("confirm" in fields and body["confirm"] is not True):raise ValueError
+            return queue(key,uid,operation,body.get("decision_digest"))
         if op=="territories" and body=={"operation":"preview_activation"}:
             from utils.vendor_reverse_snapshot_review import action as review_action
             return review_action(key,uid,"preview_activation")

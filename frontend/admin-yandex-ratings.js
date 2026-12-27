@@ -98,6 +98,16 @@
       const opt=document.createElement("option");opt.value=b.territory_id;opt.textContent="Территория недоступна";$("territory").append(opt);
     }
     $("territory").value=b?.territory_id||"";
+    $("territory").disabled=b?.include_maps===false;
+    $("rating-source-help").textContent=b?.include_maps===false?"Источники рейтинга: только Яндекс Еда. Карты выключены для этого расписания.":"Источники рейтинга: Яндекс.Доставка и Яндекс.Карты.";
+    const d=b?.vendor_readiness;
+    $("vendor-report-readiness").hidden=!d;
+    $("vendor-report-readiness").textContent=d?"Готовность отчёта: "+(d.scope_ready?"территория и график подтверждены":"проверьте 6 точек, 14 в сети, Пн/Ср/Пт 15:30")+
+      " · "+(d.service_ready?"Еда и Деливери":"оба сервиса не подтверждены")+
+      " · "+(d.period?d.period.join(" — "):"сегодня не день отчёта")+
+      " · "+(d.aggregate_ready?"агрегат полный":"полного агрегата нет")+
+      " · рейтинг "+d.ratings+"/"+d.territory_points+", прогноз "+d.forecasts+"/"+d.territory_points+
+      (d.rating_snapshot_complete?" · снимок сети полный":" · снимок сети не подтверждён"):"";
     $("topic").value=b?.topic_link||"";$("time").value=b?.daily_time||"10:00";
     for(const d of days())d.checked=b?b.weekdays.includes(Number(d.value)):true;
     $("overview").checked=b?.include_overview||false;
@@ -111,6 +121,7 @@
       const item=document.createElement("div");item.className="schedule";
       const title=document.createElement("strong");title.textContent=scopeName(b.territory_id)+" · "+b.daily_time+" МСК · "+b.weekdays.map(d=>weekdays[d]).join(", ");item.append(title);
       const info=document.createElement("p");info.textContent=(b.enabled?"Включено":"Выключено")+" · "+b.scope_count+" точек · "+(b.mapping_ready?"соответствия готовы":"нужна сверка")+" · тест "+({sent:"подтверждён",untested:"не выполнен",attempted:"не подтверждён",unconfirmed:"не подтверждён"}[b.test_state]);item.append(info);
+      if(b.include_maps===false){const source=document.createElement("p");source.textContent="Рейтинги: только Яндекс Еда";item.append(source);}
       for(const kind of ["ratings","overview"]){
         if(kind==="overview"&&!b.include_overview)continue;
         const line=document.createElement("p");const d=b.last_dispatch?.[kind];
@@ -144,10 +155,13 @@
     $("overview").disabled=busy||(!current?.overview_available&&!b?.include_overview);
     $("ingest").disabled=busy||!current?.mapping_revision;
     $("refresh").disabled=busy;
-    $("show-image").disabled=busy||!current||!(b?b.scope_count:current.points.length);
-    $("show-overview").disabled=busy||!current?.overview_available||!(b?b.scope_count:current.points.length);
-    $("prepare-correction").disabled=busy||!current?.correction_available||!b?.enabled||b.last_dispatch?.ratings?.state!=="sent";
-    $("send-correction").disabled=busy||!current?.correction_available||!correction||!$("confirm-correction").checked;
+    const d=b?.vendor_readiness;
+    const invalid=b?.include_maps===false&&(!d?.scope_ready||!d.period);
+    $("show-image").disabled=invalid||!!d&&(!d.rating_snapshot_complete||d.ratings!==6||d.forecasts!==6)||busy||!current||!(b?b.scope_count:current.points.length);
+    $("show-overview").disabled=invalid||!!d&&!d.aggregate_ready||busy||!current?.overview_available||!(b?b.scope_count:current.points.length);
+    $("correction-panel").hidden=current?.correction_available!==true||b?.include_maps===false;
+    $("prepare-correction").disabled=busy||!current?.correction_available||b?.include_maps===false||!b?.enabled||b.last_dispatch?.ratings?.state!=="sent";
+    $("send-correction").disabled=busy||!current?.correction_available||b?.include_maps===false||!correction||!$("confirm-correction").checked;
   }
   async function run(name,data,fill=true){
     if(busy)return;
@@ -189,7 +203,7 @@
   $("refresh").onclick=()=>run("read",{});
   async function preview(kind){
     if(busy)return;
-    busy=true;buttons();
+    resetImage();busy=true;buttons();
     try{
       const response=await fetch(url+"preview",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-Wokker-Portal":"admin"},body:JSON.stringify({schedule_id:selected,kind})});
       if(!response.ok||!response.headers.get("Content-Type")?.startsWith("image/png"))throw Error("HTTP "+response.status);

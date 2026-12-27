@@ -2,6 +2,10 @@
 
 Единая веб-система для работы сотрудников и руководителей сети: рабочий стол, управление персоналом, расписание, табель, продажи, контроль, заказы, обучение и интеграции. Ресторанные данные доступны в пределах серверных прав сотрудника. Telegram — канал отдельных уведомлений и отчётов, а не основной интерфейс системы.
 
+## Отчёт Яндекс Еды и Деливери
+
+Для выбранного владельцем расписания первой территории `WOKKER_YANDEX_RATINGS_VENDOR_ONLY_SCHEDULE_ID=<UUID>` предусмотрены две карточки по 6 ресторанам без Карт. Пн/Ср/Пт в 15:30 МСК за 3/2/2 закрытых дня. На 28 декабря требуется 42 подтверждённых ячейки за 25–27 декабря по 14 точкам и отдельный свежий снимок рейтингов сети с точным прогнозом для шести точек. Отсутствие данных блокирует соответствующую карточку даже после 15 минут ожидания. [Порядок приёма и проверки](docs/wokker-yandex-release.md). По умолчанию выбор выключен. Проверка не запускает сбор и отправку.
+
 ## Модули
 
 | Раздел | Назначение | Документация |
@@ -15,7 +19,7 @@
 | Заказы | Заявки ресторанов, согласование и взаимодействие с поставщиками | [Заказы](docs/supplier-orders.md) |
 | Медкнижки и Академия | Сроки медосмотров и документов, материалы и обучение | [Мобильные медкнижки](docs/mobile-medbooks-draft/README.md), [Академия и права](docs/admin-platform-access.md) |
 | Мобильный клиент | Нативный Android без WebView; на iPhone — веб-приложение/PWA | [Исходники Android](android-native/), [приоритет первого открытия Sales в клиенте](android-native/sales-parity.md), [аудитория OTA](docs/android-update-audience.md) |
-| Уведомления и отзывы | FCM, Web Push и Telegram, в том числе настройки получателей, событий и расписаний доставки | [Единые уведомления](docs/wokker-notifications-release.md), [проверка схемы push без чтения данных сотрудников](docs/sql/wokker-notification-staff-inventory.sql), [Яндекс](docs/wokker-yandex-release.md) |
+| Уведомления и отзывы | FCM, Web Push и Telegram, в том числе настройки получателей, событий и расписаний доставки | [Единые уведомления](docs/wokker-notifications-release.md), [read-only инвентаризация схемы push](docs/sql/wokker-notification-staff-inventory.sql), [Яндекс](docs/wokker-yandex-release.md) |
 
 Некоторые документы описывают исторические этапы или планы выпуска, а не текущее состояние production. При расхождениях ориентируйтесь на актуальный код, точный SHA релиза и проверенное окружение.
 
@@ -258,3 +262,66 @@ Private owner-approved manifest, exact current visible per-order proof, separate
 Отдельный optional `WOKKER_VENDOR_PERIODIC_RECOVERY_MAILBOX=1` после root provisioning текущей эпохи, двух маршрутов и точного TLS leaf pin. Только уже разрешённая владельцем неизменяемая DB квитанция подписывается действующим клиентским ключом Amvera (domain-separated RSA-PSS), передаётся одной попыткой по существующему pinned mTLS и проверяется повторно выделенным reader. Atomic mailbox с отдельным доступом без root helper; не передаёт ключи или guest text. Просроченный/неподтверждённый или неоднозначный proof не допускает отправки, обычное чтение может продолжиться в той же действующей эпохе. Старый ручной режим отдельно, Telegram SEND/ACK/claim не меняются. Отдельные причины отказа owner-авторизации до создания квитанции видны в интерфейсе; неопределённый ответ БД/сети не означает отсутствие квитанции, не повторяется автоматически. Активная точная квитанция читается после полной проверки списка, до длинной очереди обычных комментариев; при нехватке времени, изменении цели или непроверенном комментарии выдаётся только агрегатный код, защищённое доказательство не публикуется. [Runbook](docs/vendor-periodic-intake.md).
 
 Owner-сверка комментариев показывает фиксированную стадию отказа: снимок, защищённый proof, контекст, квитанция, несовпадение доказательства/очереди. Это только read-only диагностика; отправка, HMAC, mTLS, сроки и маршруты без изменений.
+
+
+Vendor ordinary partial scan: optional ordinary per-card reads stop starting at
+180 seconds into the 5-minute cycle or 150 seconds after capture, whichever
+comes first. Full list/final guard and exact receipt proof are unchanged.
+Late/unread comments remain explicitly unverified, all witness markers remain,
+and the next cycle prioritizes them. This is a conservative reserve, not a
+guaranteed Telegram delivery window; the existing 75-second claim fence remains.
+
+
+Before an ordinary partial cycle in the final five minutes of a Moscow day,
+the reader waits until the real next date without a provider request, retaining
+the previous snapshot and checking health. Permission is revalidated during
+the bounded wait. Normal strict date/filter checks then apply to the fresh
+rolling URL; no wrong-window acceptance or automatic retry.
+
+
+`WOKKER_VENDOR_ROLLOVER_QUEUE=1` (OFF by default) adds explicit owner-reviewed
+staging for first adjacent Moscow day, if a complete fresh snapshot contains
+unseen current-day orders. It requires the existing current-gap and quarantine
+permissions, same active epoch, exact two-territory route, stable prior-day
+overlap and clear unresolved queue. It preserves current unseen eligible
+observations as exact prepared pending, not historical publication times and
+not a delivery. With this mode the ordinary quiet commit is rejected if such
+candidates exist. Missing or unknown comment proof still requires the separate
+existing exact current-gap workflow; automatic sender flags are unchanged.
+
+
+### Vendor: автоматическая смена даты с точными новыми наблюдениями (OFF)
+
+Отдельный `WOKKER_VENDOR_PERIODIC_ROLLOVER_CURRENT=1` синхронно на reader и WOKKER, только при действующем разрешении на видимое чтение и комментарии, обычных auto prepare/order alerts и partial proof. Соседние московские даты, две полные сверенные выборки одной эпохи ≤15 минут друг от друга и неизменённое покрытие прежнего текущего дня. Только ранее неизвестные текущие наблюдения получают source first-seen witness; это не дата публикации. WOKKER независимо проверяет свою прежнюю точную базу, полный overlap, идентичность, действующие pinned маршруты, pending/uncertain fence и все source proof markers, затем атомарно создаёт обычную prepared receipt. Комментарии проверяет действующий sender; неизвестные остаются unverified/deferred. Без доказательства сохранение прежней базы и ручная проверка обязательны; история не пересылается, старые флаги OFF не меняются.
+
+
+**Совместимый выпуск Vendor:** режим ручного сохранения первого нового дня,
+автоматический режим непрерывной смены даты и резерв времени reader проверяются
+вместе. Новые режимы по умолчанию OFF; тихая база не может поглотить подходящие
+новые наблюдения при включённой защите перехода даты. Старая история и
+подтверждённые запреты повторов сохраняются. Установка reader отдельно от
+Amvera, только под действующей точной grant и после проверки хэшей.
+
+
+### Точная стартовая база Vendor · только будущие наблюдения (OFF)
+
+Отдельный `WOKKER_VENDOR_START_BASELINE=1` только для владельца при остановленных
+отправщиках/автоприёме, действующей epoch и закреплённых территориях. Согласованное
+количество и контрольный SHA полного списка должны совпасть с защищённым
+снимком и с отдельным следующим неизменным снимком в пределах шести минут.
+Изменение состава, количества, оценки или точки блокирует фиксацию. Разрешены
+только подтверждённые сдвиги отображаемой группы даты (не публикация).
+История, идентичности, исходные first_seen/оценки, маршруты, квитанции и запреты
+повтора сохраняются. Новые ранее неизвестные идентичности этого согласованного
+списка становятся тихой baseline без отправки и raw order numbers, с точной
+обычной rollover receipt queued=0. Никаких ACK/Telegram/auto flags при фиксации;
+будущие новые подтверждённые наблюдения идут через существующий sender.
+
+
+### Точная стартовая база с ростом (OFF)
+
+`WOKKER_VENDOR_START_BASELINE_GROWTH=1` разрешает только уникально доказанное исключение не более двух дополнительных строк из двух одинаковых свежих полных снимков (до 100 строк). Сам согласованный SHA и количество не меняются. Только новые текущие строки вне согласованной базы, отсутствовавшие в истории, с точным маршрутом, сохраняются в очереди с неизменяемым claim. Нет отправки, нужен отдельный разрешённый точный комментарий; исчезновение или изменение любой строки блокирует операцию. Не восстанавливает остановленный сборщик, не допускает очистки истории или witness-метаданных.
+
+При отдельно подтверждённом оператором сдвиге всей прежней выборки из «Сегодня» в «Вчера» reader может один раз восстановить источник по точным прежним wire/ledger SHA (`WOKKER_VENDOR_PERIODIC_GROUP_RECOVERY=1`, `..._WIRE`, `..._LEDGER`). Все прежние строки должны сохраниться с неизменными рейтингом, номером и рестораном; новый ряд только «Сегодня». Прежние witness сохраняются как epoch-HMAC метаданные, старый комментарий не используется. В WOKKER отдельный `WOKKER_VENDOR_START_BASELINE_GROUP_SHIFT=1` и exact `..._PRIOR_COUNT`, `..._PRIOR_SET_SHA256` доказывают исходную выборку восстановлением метки даты; из неё уникально выделяется одобренная тихая база. Только две отдельно закрытые владельцем добавленные прежние оценки становятся `suppressed` без отправки, новые текущие (до 10) становятся `pending` с обычным маршрутом. Отдельная миграция не нужна. Флаги восстановления только временные; не закрывают другие оценки и не отправляют сами.
+
+При продлении источникового разрешения прежняя зафиксированная в БД контрольная точка может предшествовать новому разрешению только для этого точного сверенного группового перехода с прежним SHA. Контрольная точка должна быть соседнего дня, не старше 24 часов, с прежними owner/pins/scope; оба свежих снимка обязательно получены в пределах текущего разрешения. Обычная база и рост без доказанного группового перехода не пересекают эту границу; никакой задней даты разрешения и никаких изменений VPS/DB-схемы.

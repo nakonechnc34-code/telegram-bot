@@ -451,7 +451,7 @@ for(const growth of [0,2])test('starting cutoff binds exact anchor and preserves
   }}));
   await page.route('**/api/admin/vendor-reviews/territories',route=>{
     const d=route.request().postDataJSON();traffic.push(d);
-    if(d.operation==="preview_start_baseline")return route.fulfill({json:{ready:matches,anchor_matches:matches,visible:matches?75+growth:76,approved_count:75,approved_set_sha256:anchor,pending_new:matches?growth:0,
+    if(d.operation==="preview_start_baseline")return route.fulfill({json:{ready:matches,anchor_matches:matches,visible:matches?75+growth:76,approved_count:75,approved_set_sha256:anchor,pending_new:matches?growth:0,closed_without_send:0,
       unseen:matches?57:58,already_seen:18,group_only_changed:18,rating_or_restaurant_changed:0,sent_preserved:7,
       suppressed_preserved:14,quarantined_preserved:1,first_observed_at:at,first_snapshot_sha256:"a".repeat(64),
       set_sha256:matches&&!growth?anchor:"b".repeat(64),decision_digest:"d".repeat(64)}});

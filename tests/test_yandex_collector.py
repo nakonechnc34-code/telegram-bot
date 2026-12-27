@@ -822,6 +822,10 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         # same schema here, then remove the empty test table again.
                         from utils import vendor_deferred_comment as lifecycle_deferred
                         with conn,conn.cursor() as cur:
+                            ddl=(ROOT/"docs/sql/wokker-vendor-order-alert-claims.sql").read_text()
+                            cur.execute(ddl[ddl.index("CREATE TABLE wokker_vendor_reviews.order_observation_alert_claim"):ddl.index("ALTER TABLE wokker_vendor_reviews.order_observation_alert_claim")])
+                            ddl=(ROOT/"docs/sql/wokker-vendor-cutover-recovery.sql").read_text()
+                            cur.execute(ddl[ddl.index("CREATE TABLE wokker_vendor_reviews.order_observation_cutover_recovery"):ddl.index("ALTER TABLE wokker_vendor_reviews.order_observation_cutover_recovery")])
                             ddl=(ROOT/"docs/sql/wokker-vendor-deferred-comment.sql").read_text()
                             cur.execute(ddl[ddl.index("CREATE TABLE "+lifecycle_deferred.TABLE):ddl.index("ALTER TABLE "+lifecycle_deferred.TABLE)])
                         standing_previous={n:os.environ.get(n) for n in (*standing.INCOMPATIBLE,standing.FLAG,standing.PREFIX+"PARTIAL_PROOF",standing.ROUTE_SHA,missing.FLAG)}
@@ -853,6 +857,10 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             cur.execute("SELECT count(*) FROM "+lifecycle_deferred.TABLE)
                             assert cur.fetchone()[0]==0
                             cur.execute("DROP TABLE "+lifecycle_deferred.TABLE)
+                            for table in ("order_observation_cutover_claim","order_observation_cutover_recovery","order_observation_alert_claim"):
+                                cur.execute("SELECT count(*) FROM wokker_vendor_reviews."+table)
+                                assert cur.fetchone()[0]==0
+                                cur.execute("DROP TABLE wokker_vendor_reviews."+table)
                         # A safe quiet rollover is automatically accepted only if no
                         # unseen current-day eligible order appears.
                         quiet_stamp=clock_ref[0]+timedelta(days=1)

@@ -802,6 +802,46 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             assert cur.fetchall()==[("acknowledged",2),("acknowledged",0)]
                         status=v.action(session,own,"read",{"auto_intake_status":True})["auto_intake_status"]
                         assert status["pending"]==status["uncertain"]==0 and status["last_acknowledged"] is not None
+                        # Complete verified disappearance of one terminal sent row.
+                        # The default stays strict; only the separate gate permits it.
+                        from utils import vendor_visibility_tombstones as missing,vendor_order_standing_grant as standing
+                        durable_before=history()
+                        clock_ref[0]+=timedelta(seconds=15)
+                        removed_rows=v2rows[:-1]
+                        removed=pack_observation(VENDOR,removed_rows,len(removed_rows),clock_ref[0],d,new_day)
+                        removed_raw=periodic_publish(source_fd,pins,removed,clock_ref[0])
+                        with pytest.raises(auto.Blocked,match="observation_changed"):
+                            asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                        assert history()==durable_before
+                        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                            cfg=obs.config();_,binding,_,names,points=obs.locked_context(cur,cfg)
+                            route_sha=auto.route_digest(cur,cfg,binding,names,points)
+                        conn.rollback()
+                        standing_previous={n:os.environ.get(n) for n in (*standing.INCOMPATIBLE,standing.FLAG,standing.PREFIX+"PARTIAL_PROOF",standing.ROUTE_SHA,missing.FLAG)}
+                        for n in standing.INCOMPATIBLE:cut.setenv(n,"0")
+                        cut.setenv(standing.PREFIX+"PARTIAL_PROOF","1")
+                        cut.setenv(standing.ROUTE_SHA,route_sha)
+                        cut.setenv(standing.FLAG,"1")
+                        cut.setenv(missing.FLAG,"1")
+                        assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                        assert slot.acknowledged()==hashlib.sha256(removed_raw).hexdigest()
+                        assert history()==durable_before and sender.call_count==before_calls+3
+                        with conn,conn.cursor() as cur:
+                            cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_seen WHERE visible")
+                            assert cur.fetchone()[0]==len(removed_rows)
+                        # Exact reappearance restores visibility but never queues a repeat.
+                        clock_ref[0]+=timedelta(seconds=15)
+                        restored=pack_observation(VENDOR,v2rows,len(v2rows),clock_ref[0],d,new_day)
+                        restored_raw=periodic_publish(source_fd,pins,restored,clock_ref[0])
+                        assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                        assert slot.acknowledged()==hashlib.sha256(restored_raw).hexdigest()
+                        assert history()==durable_before and sender.call_count==before_calls+3
+                        with conn,conn.cursor() as cur:
+                            cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_seen WHERE visible")
+                            assert cur.fetchone()[0]==len(v2rows)
+                        for n,value in standing_previous.items():
+                            if value is None:cut.delenv(n,raising=False)
+                            else:cut.setenv(n,value)
                         # A safe quiet rollover is automatically accepted only if no
                         # unseen current-day eligible order appears.
                         quiet_stamp=clock_ref[0]+timedelta(days=1)
@@ -817,7 +857,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         assert sender.call_count==before_calls+3
                         with conn,conn.cursor() as cur:
                             cur.execute("SELECT kind,queued,state FROM wokker_vendor_reviews.order_observation_auto_receipt ORDER BY observed_at")
-                            assert cur.fetchall()==[("current",2,"acknowledged"),("current",0,"acknowledged"),("rollover",0,"acknowledged")]
+                            assert cur.fetchall()==[("current",2,"acknowledged"),("current",0,"acknowledged"),("current",0,"acknowledged"),("current",0,"acknowledged"),("rollover",0,"acknowledged")]
                         # If the next day contains an unseen eligible order, never
                         # hide it in an automatic quiet base or claim to know its publication.
                         ambig_stamp=quiet_stamp+timedelta(days=1);clock_ref[0]=ambig_stamp
@@ -830,7 +870,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         assert slot.acknowledged()==hashlib.sha256(quiet_raw).hexdigest()
                         with conn,conn.cursor() as cur:
                             cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_auto_receipt")
-                            assert cur.fetchone()[0]==3
+                            assert cur.fetchone()[0]==5
                         clock_ref[0]=quiet_stamp
                         # Atomic second-territory activation from one real mTLS
                         # snapshot, independent from the prior auto intake.
@@ -2494,3 +2534,21 @@ def test_standing_actual_route_guard_refuses_secondary_change(monkeypatch):
         auto.route_digest(None,cfg,None,names,None)
     monkeypatch.setenv(standing.FLAG,"0")
     assert auto.route_digest(None,cfg,None,names,None)!=exact # legacy path unchanged
+
+
+def test_periodic_terminal_missing_mode_off_and_nonterminal_remain_blocked(monkeypatch):
+    from utils import vendor_periodic_intake as auto,vendor_visibility_tombstones as missing,vendor_order_standing_grant as standing
+    for n in standing.INCOMPATIBLE:monkeypatch.setenv(n,"0")
+    monkeypatch.setenv(standing.PREFIX+"PARTIAL_PROOF","1")
+    monkeypatch.setenv(standing.FLAG,"1")
+    result=dict(uncertain=0,legacy_uncertain=0,pending_total=0,legacy_pending=0,
+                exact_replay=False,day_transition=False,current_step=True,current_intake_ready=True,
+                changed=0,not_visible_now=2,missing_terminal=2)
+    monkeypatch.delenv(missing.FLAG,raising=False)
+    with pytest.raises(auto.Blocked,match="observation_changed"):auto.mode(result)
+    monkeypatch.setenv(missing.FLAG,"1")
+    assert auto.mode(result)=="current"
+    for altered in (dict(result,missing_terminal=1),dict(result,changed=1)):
+        with pytest.raises(auto.Blocked,match="observation_changed"):auto.mode(altered)
+    for altered in (dict(result,pending_total=1),dict(result,uncertain=1)):
+        with pytest.raises(auto.Blocked):auto.mode(altered)

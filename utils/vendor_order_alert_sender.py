@@ -22,6 +22,7 @@ from utils import vendor_deferred_comment as deferred
 from utils import vendor_reverse_snapshot as wire
 from utils import vendor_reverse_snapshot_worker as peer
 from utils import vendor_observation_transport as obs
+from utils import vendor_attempted_hold as hold
 from utils import vendor_observation_territories as territorial
 
 PREFIX="WOKKER_VENDOR_PERIODIC_"
@@ -100,7 +101,7 @@ def resume(initial,snapshot,permit,stamp):
         cur.execute("SELECT to_regclass(%s) AS relation",(TABLE,))
         if not cur.fetchone()["relation"]:block("order_alert_schema_missing")
         from utils import vendor_cutover_quarantine as quarantine
-        excluded=quarantine.hashes(cur,cfg,uid)
+        excluded=hold.automatic_hashes(cur,cfg,uid)
         cur.execute("""SELECT count(*) FILTER(WHERE state='pending') AS pending,
                 count(*) FILTER(WHERE state IN('attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[]))) AS uncertain
                 FROM wokker_vendor_reviews.order_observation_seen""",(excluded,))
@@ -180,13 +181,13 @@ def defer_stale_refresh(initial,snapshot,raw_snapshot,raw_proof,permit,clock):
                 or receipt["kind"]!="current" or receipt["state"]!="prepared" or not receipt["queued"]
                 or receipt["snapshot_sha256"]==snapshot.digest):block("order_alert_exact_receipt_required")
         result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,snapshot.observation,stamp,
-                                    reviewed_quarantine=True,reviewed_deferred=True)
+                                    reviewed_quarantine=True,reviewed_deferred=True,reviewed_hold=True)
         if (not result["current_step"] or result["changed"] or result["not_visible_now"]
                 or result["uncertain"] or result["legacy_uncertain"] or result["legacy_pending"]
                 or not result["pending_total"] or result["pending_current_recoverable"]!=result["pending_total"]):
             block("stale_refresh_exact_witness_required")
         waiting=deferred.records(cur,cfg,uid)
-        excluded=quarantine.hashes(cur,cfg,uid)
+        excluded=hold.automatic_hashes(cur,cfg,uid)
         cur.execute("SELECT 1 FROM "+deferred.SEEN+" WHERE state IN('attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[])) LIMIT 1",(excluded,))
         if cur.fetchone():block("delivery_uncertain")
         cur.execute("SELECT s.* FROM "+deferred.SEEN+" s WHERE s.state='pending' AND NOT(s.observation_hash=ANY(%s::text[])) ORDER BY s.first_seen,s.observation_hash LIMIT 200 FOR UPDATE",(list(waiting),))
@@ -227,7 +228,7 @@ def claim_one(initial,snapshot,proofs,permit,stamp):
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         cfg,uid,b,names,allowed,feed,routes,receipt,plan=_locked(cur,initial,snapshot,permit,stamp)
         from utils import vendor_cutover_quarantine as quarantine
-        excluded=quarantine.hashes(cur,cfg,uid)
+        excluded=hold.automatic_hashes(cur,cfg,uid)
         cur.execute("SELECT 1 FROM wokker_vendor_reviews.order_observation_seen WHERE state IN('attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[])) LIMIT 1",(excluded,))
         if cur.fetchone():block("delivery_uncertain")
         waiting=deferred.records(cur,cfg,uid)
@@ -321,6 +322,7 @@ def _authorize_delivery(cur,initial,snapshot,proofs,permit,claimed,stamp):
     route=territorial.pinned(cur,plan,b,allowed,row)
     if route is None or territorial.destination(route)!=target or not authorized(initial,permit,stamp):
         block("order_alert_route_unverified")
+    hold.guard(cur,row["observation_hash"])
     return route,names,row,item
 
 

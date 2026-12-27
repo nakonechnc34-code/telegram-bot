@@ -24,6 +24,7 @@ from utils import vendor_reverse_snapshot as wire
 from utils import vendor_reverse_snapshot_worker as peer
 from utils import vendor_reverse_snapshot_review as review
 from utils import vendor_observation_transport as obs
+from utils import vendor_attempted_hold as hold
 from utils import vendor_observation_territories as territorial
 from utils.yandex_ui_poll import vendor_all_order_window
 
@@ -151,7 +152,7 @@ def current_receipt(cur,uid,cfg,feed):
 
 def clear(cur,uid):
     from utils import vendor_cutover_quarantine as quarantine
-    cfg=obs.config();excluded=quarantine.hashes(cur,cfg,uid)
+    cfg=obs.config();excluded=hold.automatic_hashes(cur,cfg,uid)
     from utils import vendor_deferred_comment as deferred
     waiting=deferred.hashes(cur,cfg,uid)
     legacy=obs._legacy_counts(cur,uid)
@@ -163,7 +164,7 @@ def clear(cur,uid):
 
 def decision(cur,cfg,uid,b,mapping,allowed,feed,snapshot,stamp):
     p=vendor_all_order_window(mapping,snapshot.observation,stamp,cfg[4])
-    result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,snapshot.observation,stamp,reviewed_quarantine=True,reviewed_deferred=True)
+    result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,snapshot.observation,stamp,reviewed_quarantine=True,reviewed_deferred=True,reviewed_hold=True)
     return result
 
 
@@ -179,7 +180,7 @@ def mode(result):
         if result["rollover_ready"]:return "rollover"
     if result["current_step"] and result["current_intake_ready"]:
         if result["changed"]:raise Blocked("observation_changed")
-        if result["not_visible_now"] and (not missing_mode() or result.get("missing_terminal")!=result["not_visible_now"]):
+        if result["not_visible_now"] and (not missing_mode() or result.get("missing_terminal",0)+result.get("missing_held",0)!=result["not_visible_now"]):
             raise Blocked("observation_changed")
         return "current"
     raise Blocked("source_snapshot_not_ready")
@@ -220,7 +221,7 @@ def prepare(initial,snapshot,kind,expected,stamp):
         names={x["key"]:x["name"] for x in cur.fetchall()}
         routes=route_digest(cur,cfg,b,names,allowed)
         expected_route=routes
-        result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,raw,now,reviewed_quarantine=True,reviewed_deferred=True)
+        result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,raw,now,reviewed_quarantine=True,reviewed_deferred=True,reviewed_hold=True)
         review._digest(expected,result["decision_digest"])
         if mode(result)!=kind:raise Blocked("source_snapshot_not_ready")
         # A concurrent/previous receipt for the same timestamp must be exact.
@@ -239,7 +240,7 @@ def prepare(initial,snapshot,kind,expected,stamp):
                     (snapshot.digest,uid,*cfg[:3],p["window"][1],p["observed_at"],routes,kind,result["new_to_send"] if kind=="current" else 0,now))
         return True
     ingest=obs.ingest_reviewed_current if kind=="current" else obs.ingest_reviewed_rollover
-    result=ingest(header(),snapshot.observation,snapshot.pins,authorize_snapshot,authorize,stamp,reviewed_quarantine=True,reviewed_deferred=True)
+    result=ingest(header(),snapshot.observation,snapshot.pins,authorize_snapshot,authorize,stamp,reviewed_quarantine=True,reviewed_deferred=True,reviewed_hold=True)
     if result!={"state":"accepted"}:raise Blocked("intake_unconfirmed")
 
 
@@ -420,7 +421,8 @@ def owner_status(key,uid):
         from utils import vendor_ordinary_quarantine as ordinary
         if quarantine.enabled() or ordinary.enabled():
             result["quarantined"]=len(quarantine.hashes(cur,cfg,uid))
-        unresolved=result["uncertain"]-result.get("quarantined",0)
+        if hold.enabled():result["held_unknown"]=len(hold.hashes(cur,cfg,uid))
+        unresolved=result["uncertain"]-result.get("quarantined",0)-result.get("held_unknown",0)
         from utils import vendor_deferred_comment as deferred
         if deferred.enabled():
             waiting=deferred.hashes(cur,cfg,uid)

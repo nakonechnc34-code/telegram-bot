@@ -345,13 +345,61 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             try:
                 observation=browser.read(mapping,clock,allowed)
                 checked=clock()
-                group_archive=None;group_markers=None
-                try:fresh,baseline=stage.compare(mapping,previous,observation,checked)
+                group_archive=None;group_markers=None;recurring_archive=None;candidate=None
+                recurring=partial.group_shift_enabled()
+                if recurring:
+                    if not partial_mode or recovery_config or receipt or os.getenv(GROUP_RECOVERY_FLAG)=="1":
+                        raise stage.Stop("permission_required")
+                    try:
+                        candidate_raw=stage.read_file(fd,partial.GROUP_CANDIDATE,wire.MAX_BODY,uid,gid,mode=0o600)
+                        candidate=wire.decode(candidate_raw)
+                        if (wire.encode(candidate)!=candidate_raw or set(candidate)!={"epoch","prior_sha","observation"}
+                                or candidate["epoch"]!=alert_grant[0] or previous is None
+                                or candidate["prior_sha"]!=sha256(wire.envelope(pins,previous)).hexdigest()):
+                            raise stage.Stop("observation_changed")
+                    except FileNotFoundError:pass
+                try:
+                    fresh,baseline=stage.compare(mapping,previous,observation,checked)
+                    if candidate is not None:raise stage.Stop("observation_changed")
                 except stage.Stop as exc:
                     if str(exc)!="observation_changed" or not partial_mode or recovery_config or receipt:raise
                     ledger_raw=stage.read_file(fd,partial.LEDGER,wire.MAX_BODY,uid,gid)
-                    fresh,group_markers,group_archive=group_recovery(mapping,previous,observation,alert_grant,checked,ledger_raw,ledger_items,pins)
-                    browser.verify_snapshot(mapping,observation,clock,allowed)
+                    if recurring:
+                        fresh,moved=partial.group_shift(previous,observation,mapping,alert_grant,checked)
+                        prior_sha=sha256(wire.envelope(pins,previous)).hexdigest()
+                        browser.verify_snapshot(mapping,observation,clock,allowed)
+                        if candidate is None:
+                            # Hold only one no-comment capture, with exact epoch and
+                            # previous wire. Restart cannot forget provisional rows.
+                            stage.publish(fd,partial.GROUP_CANDIDATE,wire.encode({"epoch":alert_grant[0],"prior_sha":prior_sha,
+                                          "observation":observation}),mode=0o600)
+                            if mono()-begun>=stage.INTERVAL-20:raise stage.Stop("cycle_timeout")
+                            print("VENDOR_PERIODIC_DEFER: group_shift_confirmation",flush=True)
+                            cycles+=1
+                            wait_until_next(begun,mono,sleep,allowed)
+                            continue
+                        first=candidate["observation"]
+                        fresh,moved,first_seen=partial.confirm_group_shift(previous,first,observation,mapping,alert_grant,checked)
+                        if type(alert_grant[3]) is not bytes:raise stage.Stop("permission_required")
+                        group_markers={k:x for k,x in ledger_items.items() if k not in moved}
+                        at=stage.timestamp(observation["observed_at"])
+                        for x in fresh:
+                            key=partial.key(x)
+                            if key in group_markers:raise stage.Stop("observation_changed")
+                            group_markers[key]=partial.marker(x,first_seen.get(key,at))
+                        witnesses=[{"marker_hmac":hmac.new(alert_grant[3],wire.encode(x),"sha256").hexdigest(),
+                                   "first_seen":x["first_seen"],"restaurant_key":x["restaurant_key"],
+                                   "display_group_day":x["display_group_day"],"rating":x["rating"]}
+                                   for k,x in sorted(ledger_items.items()) if k in moved]
+                        archive=wire.encode({"epoch":alert_grant[0],"prior_sha":prior_sha,
+                            "prior_ledger_sha":sha256(ledger_raw).hexdigest(),
+                            "first_sha":sha256(wire.envelope(pins,first)).hexdigest(),
+                            "confirmed_sha":sha256(wire.envelope(pins,observation)).hexdigest(),
+                            "moved":len(moved),"witnesses":witnesses})
+                        recurring_archive=("group-shift-"+prior_sha+".json",archive)
+                    else:
+                        fresh,group_markers,group_archive=group_recovery(mapping,previous,observation,alert_grant,checked,ledger_raw,ledger_items,pins)
+                        browser.verify_snapshot(mapping,observation,clock,allowed)
                     baseline=False
                 raw=wire.envelope(pins,observation)
                 dynamic_proof=None;dynamic_reason="no_active_receipt";dynamic_verified=0;exact_comments={}
@@ -508,6 +556,14 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     except FileNotFoundError:
                         stage.publish(fd,GROUP_RECOVERY_ARCHIVE,group_archive,mode=0o600)
                     print("VENDOR_PERIODIC_RECOVERY: exact_group_shift_archived",flush=True)
+                if recurring_archive is not None:
+                    name,archive=recurring_archive
+                    try:
+                        if stage.read_file(fd,name,wire.MAX_BODY,uid,gid,mode=0o600)!=archive:raise stage.Stop("observation_changed")
+                    except FileNotFoundError:
+                        if sum(n.startswith("group-shift-") and n.endswith(".json") and n!=partial.GROUP_CANDIDATE for n in os.listdir(fd))>=128:
+                            raise stage.Stop("stage_unavailable")
+                        stage.publish(fd,name,archive,mode=0o600)
                 stage.publish(fd,partial.LEDGER,partial.ledger(raw,alert_grant[0],list(candidate_ledger.values())))
                 ledger_items=candidate_ledger
                 stage.publish(fd,alert_proof.FILE,proof_raw)
@@ -522,6 +578,10 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     stage.publish(fd,recovery.FILE,dynamic_proof)
                 else:recovery.discard(fd)
             stage.publish(fd,"latest.json",raw)
+            if recurring_archive is not None:
+                # A crash before this point leaves the candidate and fails closed.
+                os.unlink(partial.GROUP_CANDIDATE,dir_fd=fd);os.fsync(fd)
+                print("VENDOR_PERIODIC_RECOVERY: recurring_group_shift_confirmed",flush=True)
             last=stage.timestamp(observation["observed_at"])
             stage.publish(fd,"health.json",wire.encode(stage.health("healthy","healthy",clock(),last,
                          observation["visible_total"],sha256(raw).hexdigest(),counts)))

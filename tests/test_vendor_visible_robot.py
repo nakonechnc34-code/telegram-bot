@@ -52,7 +52,8 @@ class BrowserTests(unittest.TestCase):
         executable=os.getenv('WOKKER_FIXTURE_CHROMIUM')
         self.browser=self.pw.chromium.launch(headless=True,**({'executable_path':executable} if executable else {}))
         self.addCleanup(self.browser.close)
-        self.page=self.browser.new_page()
+        self.page=self.browser.new_page(timezone_id='Europe/Moscow')
+        self.page.clock.set_fixed_time(NOW)
         self.page.route("**/*",lambda route:route.fulfill(status=200,content_type="text/html; charset=utf-8",body=self.html) if route.request.url==URL else route.abort())
     def read(self,html):
         self.html=html
@@ -207,6 +208,7 @@ class BrowserTests(unittest.TestCase):
                 nonlocal nav_reads
                 nav_reads+=1;stamps.append(clock())
                 owner.html=html_with(2+nav_reads)
+                self.page.clock.set_fixed_time(clock())
                 return super().read(mapping,clock,authorize)
             def verify_snapshot(self,mapping,snapshot,clock,authorize):
                 if nav_reads==2:

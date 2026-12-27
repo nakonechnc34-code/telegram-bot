@@ -337,6 +337,21 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
         with admin.cursor() as cur:
             cur.execute("SELECT to_regclass('wokker_vendor_reviews.order_observation_attempt_hold')")
             assert cur.fetchone()==(None,)
+        # Supabase-style hostile default ACL must abort, not silently create
+        # a table accessible to other Data API roles or broader runtime writes.
+        with admin.cursor() as cur:
+            for role in ("anon","authenticated","service_role"):
+                cur.execute("SELECT 1 FROM pg_roles WHERE rolname=%s",(role,))
+                if not cur.fetchone():cur.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(role)))
+            cur.execute("ALTER DEFAULT PRIVILEGES FOR ROLE wokker_yandex_storage IN SCHEMA wokker_vendor_reviews GRANT ALL ON TABLES TO anon,authenticated,service_role,wokker_yandex_runtime")
+        with operator.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="unexpected ACL"):cur.execute(hold_migration)
+            cur.execute("ROLLBACK")
+        with admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('wokker_vendor_reviews.order_observation_attempt_hold')")
+            assert cur.fetchone()==(None,)
+            cur.execute("ALTER DEFAULT PRIVILEGES FOR ROLE wokker_yandex_storage IN SCHEMA wokker_vendor_reviews REVOKE ALL ON TABLES FROM anon,authenticated,service_role,wokker_yandex_runtime")
+        attest()
         with operator.cursor() as cur:
             cur.execute(hold_migration)
             with pytest.raises(psycopg2.Error,match="unexpected schema"):cur.execute(hold_migration)
@@ -349,6 +364,9 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
                 has_table_privilege('wokker_yandex_runtime',oid,'DELETE'),relrowsecurity,relforcerowsecurity
                 FROM pg_class WHERE oid='wokker_vendor_reviews.order_observation_attempt_hold'::regclass""")
             assert cur.fetchone()==(True,True,False,False,True,True)
+            for role in ("anon","authenticated","service_role"):
+                cur.execute("SELECT has_table_privilege(%s,'wokker_vendor_reviews.order_observation_attempt_hold','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')",(role,))
+                assert cur.fetchone()==(False,)
             cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_attempt_hold")
             assert cur.fetchone()==(0,)
         # Exact old V1 role attestation excludes the new privileged relation:

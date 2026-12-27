@@ -208,12 +208,19 @@ def read_overview(cur, scoped_points, now, start_date, end_date, *, all_points=N
                    WHERE report_date=%s AND start_date=%s AND end_date=%s""",(today,start_date,end_date))
     evidence=cur.fetchone()
     if not evidence or evidence["observed_at"].astimezone(MOSCOW).date()!=today: return None
-    cur.execute(f"""SELECT restaurant_key,source_date,low_count,high_count,all_count
+    # For exact network coverage, do not hide unexpected keys with ANY.
+    query=f"""SELECT restaurant_key,source_date,low_count,high_count,all_count
         FROM {counts_table}
-        WHERE report_date=%s AND start_date=%s AND end_date=%s AND restaurant_key=ANY(%s::text[])""",(today,start_date,end_date,list(required)))
+        WHERE report_date=%s AND start_date=%s AND end_date=%s"""
+    if all_points is None:
+        cur.execute(query+" AND restaurant_key=ANY(%s::text[])",(today,start_date,end_date,list(keys)))
+    else:
+        cur.execute(query+" LIMIT %s",(today,start_date,end_date,len(required)*len(days)+1))
     entries={}
     for r in cur.fetchall():
         k,day,low,high,total=(r[f] for f in ("restaurant_key","source_date","low_count","high_count","all_count"))
+        if all_points is not None and k not in required:
+            return None
         if k not in required or day not in days or (k,day) in entries or any(type(n) is not int or n<0 for n in (low,high,total)) or low+high>total:
             raise ValueError
         # Older imports before this check may contain a capped total.

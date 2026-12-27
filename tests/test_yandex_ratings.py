@@ -229,8 +229,9 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
             mp.setenv(r.VENDOR_ONLY_SCHEDULE_ID,first["schedule_id"])
             current=act("read",{})
             assert select(current,8)["include_maps"] is False and select(current,9)["include_maps"] is True
-            assert act("preview",{"schedule_id":first["schedule_id"],"kind":"ratings"}).startswith(b"\x89PNG")
-            assert card_sources[-1]==(False,True) and seen_cards[-1]==["Альфа"]
+            # A selected UUID alone cannot authorize an arbitrary one-point preview.
+            with pytest.raises(r.Conflict):
+                act("preview",{"schedule_id":first["schedule_id"],"kind":"ratings"})
             assert act("preview",{"schedule_id":second["schedule_id"],"kind":"ratings"}).startswith(b"\x89PNG")
             assert card_sources[-1]==(True,False) and seen_cards[-1]==["Бета"]
             with pytest.raises(r.Conflict):save(territory="22",ref=ref(first))
@@ -410,6 +411,22 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
                 assert check["period"]==["2026-12-25","2026-12-27"] and check["ratings"]==check["forecasts"]==6
                 assert r.ready_payload(c,b,monday,monday,"ratings").startswith(b"\x89PNG")
                 assert r.ready_payload(c,b,monday,monday,"overview").startswith(b"\x89PNG")
+                assert seen_cards[-1]==[p["name"] for p in scoped] and card_sources[-1]==(False,True)
+                assert r.ready_payload(c,b,monday,monday+timedelta(minutes=91),"ratings") is None
+                with pytest.raises(r.Conflict):
+                    r.accept_snapshot(c,OWNER,{"mapping_revision":v["revision"],"snapshot":snap},monday)
+                c.execute("UPDATE wokker_yandex_ratings.snapshot SET ratings=ratings #- '{p0,number_of_five_star_reviews}' WHERE source='vendor' AND report_date=%s",(monday.date(),))
+                assert r.vendor_readiness(c,b,scoped,network,v,monday)["forecasts"]==5
+                assert r.ready_payload(c,b,monday,monday+timedelta(minutes=16),"ratings") is None
+                assert r.ready_payload(c,b,monday,monday,"overview") is not None
+                later=monday+timedelta(seconds=1)
+                assert r.accept_snapshot(c,OWNER,{"mapping_revision":v["revision"],"snapshot":dict(snap,observed_at=later.isoformat())},later)==14
+                monday=later
+                c.execute("""INSERT INTO wokker_vendor_reviews.daily_counts_all
+                    (report_date,start_date,end_date,restaurant_key,source_date,low_count,high_count,all_count)
+                    VALUES(%s,%s,%s,'unexpected',%s,0,0,0)""",(monday.date(),start,end,start))
+                assert r.ready_payload(c,b,monday,monday,"overview") is None
+                c.execute("DELETE FROM wokker_vendor_reviews.daily_counts_all WHERE restaurant_key='unexpected'")
                 c.execute("DELETE FROM wokker_vendor_reviews.daily_counts_all WHERE restaurant_key='p13'")
                 assert not r.vendor_readiness(c,b,scoped,network,v,monday)["aggregate_ready"]
                 assert r.ready_payload(c,b,monday,monday,"overview") is None
@@ -570,10 +587,11 @@ def test_vendor_only_monday_six_points_requires_no_maps_and_keeps_confirmed_fore
     image=Image.open(BytesIO(png))
     assert image.width==1080 and image.getpixel((475,244))==ImageColor.getrgb(g.LIGHT_GREEN)
     ratings["0"]["number_of_five_star_reviews"]=None
-    assert r.ready_report(cur,b,at,now) is None # bounded wait for verified forecasts
-    rows=r.ready_report(cur,b,at,now+timedelta(minutes=16))
-    assert len(rows)==6 and sum(x["number_of_five_star_reviews"] is None for x in rows)==1
-    assert Image.open(BytesIO(g.card(at,rows,include_maps=False))).height>image.height
+    assert r.ready_report(cur,b,at,now) is None
+    assert r.ready_payload(cur,b,at,now+timedelta(minutes=16),"ratings") is None
+    ratings["0"]["number_of_five_star_reviews"]=1
+    ratings["13"]["tenths"]=None
+    assert r.ready_payload(cur,b,at,now,"ratings") is None
     monkeypatch.setenv(r.VENDOR_ONLY_SCHEDULE_ID,"not-a-uuid")
     with pytest.raises(r.Conflict):r.rating_sources(b)
     monkeypatch.setenv(r.VENDOR_ONLY_SCHEDULE_ID,sid)

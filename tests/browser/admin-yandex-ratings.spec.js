@@ -126,6 +126,13 @@ test('only selected Vendor schedule omits Maps and keeps Monday three-day period
   await expect(page.locator('#vendor-report-readiness')).toContainText('полного агрегата нет');
   await expect(page.locator('#vendor-report-readiness')).toContainText('рейтинг 6/6, прогноз 0/6');
   await expect(page.locator('#vendor-report-readiness')).toContainText('2026-12-25 — 2026-12-27');
+  await expect(page.locator('#show-image')).toBeDisabled();
+  await expect(page.locator('#show-overview')).toBeDisabled();
+  Object.assign(state.schedules[0].vendor_readiness,{aggregate_ready:true,forecasts:6});
+  await page.locator('#refresh').click();
+  await page.locator('#schedules .schedule').first().getByRole('button',{name:'Настроить'}).click();
+  await expect(page.locator('#show-image')).toBeEnabled();
+  await expect(page.locator('#show-overview')).toBeEnabled();
   await expect(page.locator('#time')).toHaveValue('15:30');
   await expect(page.locator('#periods .point-fields').nth(0).locator('input').nth(0)).toHaveValue('3');
   await expect(page.locator('#periods .point-fields').nth(0).locator('input').nth(1)).toHaveValue('1');

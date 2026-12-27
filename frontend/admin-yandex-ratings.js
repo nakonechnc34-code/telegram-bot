@@ -155,8 +155,10 @@
     $("overview").disabled=busy||(!current?.overview_available&&!b?.include_overview);
     $("ingest").disabled=busy||!current?.mapping_revision;
     $("refresh").disabled=busy;
-    $("show-image").disabled=busy||!current||!(b?b.scope_count:current.points.length);
-    $("show-overview").disabled=busy||!current?.overview_available||!(b?b.scope_count:current.points.length);
+    const d=b?.vendor_readiness;
+    const invalid=b?.include_maps===false&&(!d?.scope_ready||!d.period);
+    $("show-image").disabled=invalid||!!d&&(!d.rating_snapshot_complete||d.ratings!==6||d.forecasts!==6)||busy||!current||!(b?b.scope_count:current.points.length);
+    $("show-overview").disabled=invalid||!!d&&!d.aggregate_ready||busy||!current?.overview_available||!(b?b.scope_count:current.points.length);
     $("correction-panel").hidden=current?.correction_available!==true||b?.include_maps===false;
     $("prepare-correction").disabled=busy||!current?.correction_available||b?.include_maps===false||!b?.enabled||b.last_dispatch?.ratings?.state!=="sent";
     $("send-correction").disabled=busy||!current?.correction_available||b?.include_maps===false||!correction||!$("confirm-correction").checked;
@@ -201,7 +203,7 @@
   $("refresh").onclick=()=>run("read",{});
   async function preview(kind){
     if(busy)return;
-    busy=true;buttons();
+    resetImage();busy=true;buttons();
     try{
       const response=await fetch(url+"preview",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-Wokker-Portal":"admin"},body:JSON.stringify({schedule_id:selected,kind})});
       if(!response.ok||!response.headers.get("Content-Type")?.startsWith("image/png"))throw Error("HTTP "+response.status);

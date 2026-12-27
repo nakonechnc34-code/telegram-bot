@@ -6,7 +6,7 @@
 /* WOKKER UI stage 1: center text in verified action controls; keep local visuals. */
 button:is(#new,#save-schedule,#test,#enable,#disable,#save-mapping,#show-image,#show-overview,#refresh,#ingest):not(:has(*)){text-align:center;vertical-align:middle;white-space:normal;overflow-wrap:anywhere;}
 </style>
-<script defer src="/admin-yandex-ratings.js?v=vendor-schedule-2"></script></head><body><main id="yandex-ratings-page"><a href="/">← На портал</a><h1>Рейтинги Яндекса</h1><p id="status" role="status">Проверяем доступ…</p>
+<script defer src="/admin-yandex-ratings.js?v=vendor-schedule-3"></script></head><body><main id="yandex-ratings-page"><a href="/">← На портал</a><h1>Рейтинги Яндекса</h1><p id="status" role="status">Проверяем доступ…</p>
 <section><h2>Расписания сводок</h2><p>Telegram-темы и территориальный охват. Периодичность — выбранные дни недели и время МСК. После перезапуска только актуальная сводка текущего московского дня.</p><div id="schedules"></div><button id="new" disabled>Добавить расписание</button><h3 id="editor-title">Новое расписание</h3><p id="vendor-report-readiness" role="status" hidden></p><p id="rating-source-help" role="status">Источники рейтинга: Яндекс.Доставка и Яндекс.Карты.</p>
 <label>Территория <select id="territory"></select></label>
 <label>Время отправки (МСК) <input id="time" type="time" required></label>

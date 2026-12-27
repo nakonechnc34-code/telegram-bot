@@ -84,9 +84,8 @@ def vendor_readiness(cur,b,active,network,v,now):
     result["service_ready"]=overview_available() and digest.selected_service()==digest.ALL_SERVICES
     if not result["scope_ready"]:
         return result
-    rows,status=report(cur,v,network,now,("vendor",))
+    rows,status=report(cur,v,active,now,("vendor",),network=network)
     result["rating_snapshot_complete"]=bool(status["vendor"] and status["vendor"]["fresh"] and status["vendor"]["scope_complete"])
-    rows,_=report(cur,v,active,now,("vendor",))
     result["ratings"]=sum(x["vendor"] is not None for x in rows)
     result["forecasts"]=sum(x["number_of_five_star_reviews"] is not None and x["next_user_rating"] is not None for x in rows)
     if local.weekday() in b["weekdays"]:
@@ -382,7 +381,7 @@ def previous_due(b,now):
     return None
 
 
-def report(cur,v,active,now,sources=SOURCES):
+def report(cur,v,active,now,sources=SOURCES,*,network=None):
     if sources not in (SOURCES,("vendor",)):raise ValueError
     fresh={}
     statuses={s:None for s in sources}
@@ -393,9 +392,10 @@ def report(cur,v,active,now,sources=SOURCES):
             at=s["observed_at"]
             usable=now-MAX_AGE<=at<=now and at.astimezone(MOSCOW).date()==now.astimezone(MOSCOW).date()
             source=s["source"]
-            expected={p["key"]:v["mapping"].get(p["key"],{}).get(source) for p in active}
+            expected={p["key"]:v["mapping"].get(p["key"],{}).get(source) for p in (network if network is not None else active)}
             exact=bool(expected and all(expected.values()) and set(s["ratings"])==set(expected)
-                       and all(s["ratings"][k].get("source_key")==a for k,a in expected.items()))
+                       and all(s["ratings"][k].get("source_key")==a for k,a in expected.items())
+                       and (network is None or all(x.get("tenths") is not None for x in s["ratings"].values())))
             statuses[source]={"observed_at":at.isoformat(),"fresh":usable,"count":len(s["ratings"]),"scope_complete":exact}
             if usable:
                 fresh[s["source"]]=s["ratings"]
@@ -492,18 +492,26 @@ def action(key,uid,op,body):
                 raise ValueError
             b=schedule(cur,uid,revision(body["schedule_id"])) if body["schedule_id"] is not None else None
             now=datetime.now(timezone.utc)
+            if rating_sources(b)==("vendor",):
+                local=now.astimezone(MOSCOW)
+                if local.weekday() not in b["weekdays"]:
+                    raise Conflict
+                png=ready_payload(cur,b,local,now,body["kind"])
+                if png is None:
+                    raise Conflict
+                return png
             active=scope_points(cur,b["territory_id"]) if b else points(cur)
             if body["kind"]=="overview":
                 # Preview only current chosen weekday. Config displays future period dates without manufacturing future data.
                 if b and now.astimezone(MOSCOW).weekday() not in b["weekdays"]:
                     raise Conflict
                 start,end=period_for(b,now) if b else (now.astimezone(MOSCOW).date()-timedelta(days=3),now.astimezone(MOSCOW).date()-timedelta(days=1))
-                png=vendor_overview_payload(cur,b,active,now,start,end) if rating_sources(b)==("vendor",) else overview_payload(cur,active,now,start,end)
+                png=overview_payload(cur,active,now,start,end)
                 if png is None:
                     raise Conflict
                 return png
             sources=rating_sources(b)
-            rows,_=report(cur,setting(cur,uid),active,now,sources) if sources!=SOURCES else report(cur,setting(cur,uid),active,now)
+            rows,_=report(cur,setting(cur,uid),active,now)
             return rating_card(now.astimezone(MOSCOW),rows,sources)
         locks(cur)
         if op=="save_mapping":
@@ -613,18 +621,24 @@ def finish_test(key,uid,sid,rev):
 def ready_report(cur,b,at,now):
     sources=rating_sources(b);v=setting(cur,b["owner_id"]);active=scope_points(cur,b["territory_id"])
     if sources==("vendor",):
-        if not active or not v or not all(v["mapping"].get(p["key"],{}).get("vendor") for p in active):
+        network=points(cur)
+        if not vendor_schedule_contract(b,active,network,v["mapping"] if v else None):
             return None
-        rows,status=report(cur,v,active,now,sources)
-    else:
-        rows,status=report(cur,v,active,now)
+        # Verify network and render the territory from the same SQL result.
+        rows,status=report(cur,v,active,now,sources,network=network)
+        snapshot=status["vendor"]
+        if not snapshot or not snapshot["fresh"] or not snapshot["scope_complete"]:
+            return None
+        if not all(row["vendor"] is not None and row["number_of_five_star_reviews"] is not None
+                   and row["next_user_rating"] is not None for row in rows):
+            return None
+        return rows
+    rows,status=report(cur,v,active,now)
     # A temporarily unavailable source must not prevent a confirmed different source forever.
     if not any(r[s] is not None for r in rows for s in sources):
         return None
     if now<at+GRACE:
         if not all(status[s] and status[s]["fresh"] for s in sources):return None
-        if sources==("vendor",) and not all(r["vendor"] is not None and r["number_of_five_star_reviews"] is not None
-                                          and r["next_user_rating"] is not None for r in rows):return None
     return rows
 
 
@@ -650,17 +664,13 @@ def vendor_overview_payload(cur,b,active,now,start,end):
 
 
 def ready_payload(cur,b,at,now,kind):
-    if rating_sources(b)==("vendor",):
-        active=scope_points(cur,b["territory_id"]);network=points(cur);v=setting(cur,b["owner_id"])
-        if not vendor_schedule_contract(b,active,network,v["mapping"] if v else None):
-            return None
-        if kind=="overview":
-            return vendor_overview_payload(cur,b,active,now,*period_for(b,at))
-        rows,status=report(cur,v,network,now,("vendor",))
-        if not status["vendor"] or not status["vendor"]["fresh"] or not status["vendor"]["scope_complete"]:
-            return None
     if kind=="overview":
-        return overview_payload(cur,scope_points(cur,b["territory_id"]),now,*period_for(b,at)) if b["include_overview"] else None
+        if not b["include_overview"]:
+            return None
+        active=scope_points(cur,b["territory_id"])
+        if rating_sources(b)==("vendor",):
+            return vendor_overview_payload(cur,b,active,now,*period_for(b,at))
+        return overview_payload(cur,active,now,*period_for(b,at))
     rows=ready_report(cur,b,at,now)
     return None if rows is None else rating_card(at,rows,rating_sources(b))
 

@@ -12,6 +12,7 @@ from uuid import UUID
 PREFIX="WOKKER_VENDOR_PERIODIC_"
 FLAG=PREFIX+"ORDER_STANDING"
 SCOPE_SHA=PREFIX+"ORDER_SCOPE_SHA"
+ROUTE_SHA=PREFIX+"ORDER_ROUTE_SHA"
 VERSION="wokker-vendor-order-alert-standing-v1"
 SCOPE="periodic_visible_order_alerts"
 LEASE_SECONDS=300
@@ -36,14 +37,22 @@ def window(start,end,stamp,standing):
     return start<=stamp<end and end-start<=(MAX_STANDING if standing else MAX_ORDINARY)
 
 
-def effective_epoch(scope_sha):
+def expected_route(env=None):
+    e=os.environ if env is None else env
+    value=e.get(ROUTE_SHA)
+    if type(value) is not str or not re.fullmatch(r"[0-9a-f]{64}",value):
+        raise ValueError("invalid_standing_route")
+    return value
+
+
+def effective_epoch(scope_sha,route_sha):
     """Domain-separated UUID tied to every byte of the immutable root grant.
 
     Derived identifier is not authority: the actual root file, base grant,
     provider permission, exact mTLS peer and owner/route gates are still needed.
     Any byte change creates a different epoch, not an extension of old proof.
     """
-    if type(scope_sha) is not str or not re.fullmatch(r"[0-9a-f]{64}",scope_sha):
+    if any(type(x) is not str or not re.fullmatch(r"[0-9a-f]{64}",x) for x in (scope_sha,route_sha)):
         raise ValueError("invalid_standing_digest")
-    value=sha256(b"wokker-vendor-order-standing-epoch-v1\x00"+bytes.fromhex(scope_sha)).digest()
+    value=sha256(b"wokker-vendor-order-standing-epoch-v1\x00"+bytes.fromhex(scope_sha)+bytes.fromhex(route_sha)).digest()
     return str(UUID(bytes=value[:16],version=5))

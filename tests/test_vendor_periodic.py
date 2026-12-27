@@ -856,3 +856,70 @@ def test_exact_operator_group_recovery_preserves_old_witness_no_stale_comment(tm
         current_proof=stage.read_file(source,proof.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
         parsed=partial.parse(current_proof,obs,snap,epoch,c.now(),T)
         assert len(parsed)==1 and next(iter(parsed.values()))["comment"]=="New only"
+
+
+@pytest.mark.parametrize("vanish",[False,True])
+def test_recurring_group_shift_two_captures_survive_restart(tmp_path,monkeypatch,vanish):
+    from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    c=Clock();old=observation(T,3);c.sleep(300)
+    config_raw=wire.encode(permit(T));cfg=lambda stamp:(M,stage.grant(config_raw,M,stamp));base=cfg(c.now())[1];pins=base[0]
+    epoch=str(uuid4());permit_raw=wire.encode(order_permit(base,epoch,T))
+    read_alert=lambda cfg,stamp:proof.permission(permit_raw,cfg,stamp)
+    old_raw=wire.envelope(pins,old)
+    ledger=partial.ledger(old_raw,epoch,[partial.marker(x,T) for x in old["rows"]])
+    day=T.astimezone(stage.MOSCOW).date();start=c.now();comments=[]
+    monkeypatch.setenv(partial.FLAG,"1")
+    monkeypatch.setenv(partial.GROUP_SHIFT_FLAG,"1")
+    class Shift(Browser):
+        def read(self,mapping,clock,authorize):
+            assert authorize()
+            rows=[dict(x,display_group_day=(day-timedelta(days=1)).isoformat()) if i==0 else x for i,x in enumerate(old["rows"])]
+            if not (vanish and clock()>start):rows.append(observation(clock(),4)["rows"][-1])
+            candidate=dict(old,rows=rows,visible_total=len(rows),observed_at=clock().isoformat())
+            return candidate
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):assert authorize()
+        def comment_evidence(self,mapping,snapshot,row,stamp):
+            comments.append(row["visible_order_number"]);return proof.evidence(row,"New only",stamp)
+    with directories(tmp_path) as (source,receipt):
+        stage.publish(source,"latest.json",old_raw);stage.publish(source,partial.LEDGER,ledger)
+        assert reader.run_cycles(Shift(),source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,max_cycles=1,read_alert_config=read_alert)==0
+        assert comments==[]
+        assert stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())==old_raw
+        candidate=stage.read_file(source,partial.GROUP_CANDIDATE,wire.MAX_BODY,os.geteuid(),os.getegid(),mode=0o600)
+        assert wire.decode(candidate)["observation"]["observed_at"]==start.isoformat()
+        slot=listener.Slot(source,receipt,os.geteuid(),os.getegid(),cfg,c.now)
+        assert slot.health()["state"]=="checking"
+        with pytest.raises(stage.Stop):slot.get()
+        result=reader.run_cycles(Shift(),source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,max_cycles=1,read_alert_config=read_alert)
+        if vanish:
+            assert result==2 and stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())==old_raw
+            assert stage.read_file(source,partial.GROUP_CANDIDATE,wire.MAX_BODY,os.geteuid(),os.getegid(),mode=0o600)==candidate
+            return
+        assert result==0
+        assert partial.GROUP_CANDIDATE not in os.listdir(source)
+        name="group-shift-"+sha256(old_raw).hexdigest()+".json"
+        archive=stage.read_file(source,name,wire.MAX_BODY,os.geteuid(),os.getegid(),mode=0o600)
+        assert b"visible_order_number" not in archive
+        assert wire.decode(archive)["witnesses"][0]["first_seen"]==T.isoformat()
+        snap=stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())
+        obs=wire.parse(snap,pins).observation
+        raw=stage.read_file(source,proof.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
+        parsed=partial.parse(raw,obs,snap,epoch,c.now(),T)
+        assert len(parsed)==3
+        assert old["rows"][0]["visible_order_number"] not in comments
+        fresh=next(x for x in parsed.values() if x["visible_order_number"].endswith("0000004"))
+        assert fresh["first_seen"]==start.isoformat()
+        assert slot.health()["state"]=="healthy"
+
+
+def test_recurring_group_shift_rejects_non_label_changes_and_expired_scope():
+    from utils import vendor_partial_order_proof as partial
+    old=observation(T,3);now=T+timedelta(minutes=5)
+    raw=[dict(x,display_group_day=old["from_date"]) if i==0 else x for i,x in enumerate(old["rows"])]
+    current=dict(old,rows=raw,observed_at=now.isoformat());grant=(str(uuid4()),T,T+timedelta(hours=1),b"fixture")
+    assert len(partial.group_shift(old,current,M,grant,now)[1])==1
+    for bad in (dict(current,rows=raw[:-1],visible_total=2),
+                dict(current,rows=[dict(raw[0],rating=3),*raw[1:]]),
+                dict(current,rows=[dict(raw[0],restaurant_key="point0"),*raw[1:]])):
+        with pytest.raises(stage.Stop):partial.group_shift(old,bad,M,grant,now)
+    with pytest.raises(stage.Stop):partial.group_shift(old,current,M,(grant[0],T,now,b"fixture"),now)

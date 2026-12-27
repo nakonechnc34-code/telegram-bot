@@ -74,5 +74,5 @@ def test_redesign_is_isolated_from_existing_routing():
     assert "const loader = PAGE_LOADERS[page]" in JS
     assert "loader(options).then(" in JS
     assert "function navigate(page, options)" in JS
-    assert '<link rel="stylesheet" href="/admin-soft-depth.css?v=admin-desktop-20261215">' in HTML
-    assert '<script src="/admin.js?v=admin-desktop-20261225-territory-scope"></script>' in HTML
+    assert '<link rel="stylesheet" href="/admin-soft-depth.css?v=admin-password-reset-ui-20261227">' in HTML
+    assert '<script src="/admin.js?v=admin-password-reset-ui-20261227"></script>' in HTML

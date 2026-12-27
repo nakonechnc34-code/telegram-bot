@@ -153,3 +153,49 @@ def rollover(previous,current,mapping,grant,stamp):
            if x["display_group_day"]==day.isoformat() and key(x) not in old}
     if len(items)>=200:raise stage.Stop("source_incomplete")
     return items
+
+
+GROUP_SHIFT_FLAG="WOKKER_VENDOR_PERIODIC_GROUP_SHIFT"
+GROUP_CANDIDATE="group-shift-candidate.json"
+
+
+def group_shift_enabled():return os.getenv(GROUP_SHIFT_FLAG)=="1"
+
+
+def group_shift(previous,current,mapping,grant,stamp):
+    """Same-day display labels may change once; identity/rating/point may not.
+
+    A provisional result is not notification proof. The reader must confirm
+    it with the next full capture and retain first-observed witness times.
+    """
+    if previous is None or not grant:raise stage.Stop("observation_changed")
+    old_at=stage.timestamp(previous["observed_at"]);at=stage.timestamp(current["observed_at"])
+    day=current["through_date"];prior=current["from_date"]
+    if (previous["through_date"]!=day or previous["from_date"]!=prior
+            or not grant[1]<=old_at<at<=stamp<grant[2]
+            or at-old_at>timedelta(minutes=15)):raise stage.Stop("observation_changed")
+    stage.proof(mapping,previous,old_at);stage.proof(mapping,current,stamp)
+    old={key(x):x for x in previous["rows"]};new={key(x):x for x in current["rows"]}
+    if not old.keys()<=new.keys():raise stage.Stop("observation_changed")
+    moved=set()
+    for ident,row in old.items():
+        candidate=new[ident]
+        if candidate==row:continue
+        if row["display_group_day"]!=day or candidate!=dict(row,display_group_day=prior):
+            raise stage.Stop("observation_changed")
+        moved.add(ident)
+    fresh=[r for ident,r in new.items() if ident not in old]
+    if not moved or any(r["display_group_day"]!=day for r in fresh):
+        raise stage.Stop("observation_changed")
+    return fresh,moved
+
+
+def confirm_group_shift(previous,first,current,mapping,grant,stamp):
+    """No disappearing provisional identity, no newly shifted old row."""
+    fresh_a,moved_a=group_shift(previous,first,mapping,grant,stamp)
+    fresh_b,moved_b=group_shift(previous,current,mapping,grant,stamp)
+    first_at=stage.timestamp(first["observed_at"]);at=stage.timestamp(current["observed_at"])
+    first_index={key(x):x for x in first["rows"]};latest={key(x):x for x in current["rows"]}
+    if (moved_a!=moved_b or not timedelta(seconds=15)<=at-first_at<=timedelta(minutes=10)
+            or any(latest.get(k)!=v for k,v in first_index.items())):raise stage.Stop("observation_changed")
+    return fresh_b,moved_b,{key(x):first_at for x in fresh_a}

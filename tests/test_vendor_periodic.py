@@ -1043,3 +1043,24 @@ def test_standing_reader_stops_without_new_provider_read_or_retry(tmp_path,monke
         assert b.reads==(1 if failure=="permission_changed" else 2)
         h=stage.valid_health(stage.read_file(source,"health.json",4096,os.geteuid(),os.getegid()),c.now())
         assert h["state"]=="stopped" and h["reason"]==failure
+
+
+def test_standing_adjacent_day_retains_exact_previous_witness_only():
+    from utils import vendor_order_standing_grant as standing,vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    root,base,authority=standing_fixture()
+    old_at=T+timedelta(days=2,hours=10,minutes=55)
+    at=old_at+timedelta(minutes=5)
+    env={standing.FLAG:"1",partial.FLAG:"1"}
+    grant=proof.permission(wire.encode(authority),stage.grant(root,M,at),at,env=env)
+    old=observation(old_at,1);prior=old["rows"][0]
+    day=at.astimezone(stage.MOSCOW).date();before=day-timedelta(days=1)
+    raw=[{"order":"Заказ № "+prior["visible_order_number"],"address":prior["source_key"],"day":"Вчера","rating":prior["rating"]},
+         {"order":f"Заказ № {day.strftime('%y%m%d')}-0000002","address":M["point0"],"day":"Сегодня","rating":2}]
+    current=pack_observation(M,raw,2,at,before,day)
+    markers=partial.rollover(old,current,M,grant,at)
+    assert len(markers)==1 and next(iter(markers.values()))["first_seen"]==at.isoformat()
+    raw[0]["rating"]=3
+    changed=pack_observation(M,raw,2,at,before,day)
+    assert partial.rollover(old,changed,M,grant,at) is None
+    absent=pack_observation(M,raw[1:],1,at,before,day)
+    assert partial.rollover(old,absent,M,grant,at) is None

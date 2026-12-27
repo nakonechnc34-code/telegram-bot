@@ -1617,6 +1617,18 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 cur.execute("SELECT d.observation_hash,d.proof_state,d.reason,s.state FROM "+deferred.TABLE+" d JOIN wokker_vendor_reviews.order_observation_seen s USING(observation_hash) WHERE s.state='pending'")
                                 old_deferred,proof_state,reason,state=cur.fetchone()
                                 assert (proof_state,reason,state)==("absent","lease_margin","pending")
+                            # Faster private polling sees the exact ACKed old
+                            # snapshot as empty; it does not attempt delivery or
+                            # turn the retained observation into a new claim.
+                            cut.setenv(auto.PREFIX+"FAST_PULL","1")
+                            for delay in (1,2,3):
+                                clock_ref[0]=old_stamp+timedelta(minutes=4,seconds=delay)
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
+                                assert sender.call_count==before_calls+11
+                            with conn,conn.cursor() as cur:
+                                cur.execute("SELECT count(*) FROM "+alert_sender.TABLE+" WHERE observation_hash=%s",(old_deferred,))
+                                assert cur.fetchone()[0]==0
+
                             rollover_stamp=old_stamp+timedelta(days=1);clock_ref[0]=rollover_stamp
                             rollover_day=rollover_stamp.astimezone(v.MOSCOW).date()
                             older_rows=[dict(x,day="Вчера") for x in old_rows if x["day"]=="Сегодня"]

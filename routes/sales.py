@@ -23,6 +23,7 @@ from functools import wraps
 
 from aiohttp import web
 import openpyxl
+from utils.tabular_excel import load_tabular_workbook
 from asyncpg.exceptions import UndefinedTableError, LockNotAvailableError, DeadlockDetectedError, QueryCanceledError
 
 import db
@@ -1236,7 +1237,7 @@ def _parse_flat(ws) -> list[dict]:
 
 
 def _parse_excel(file_obj: io.BytesIO) -> list[dict]:
-    wb = openpyxl.load_workbook(file_obj, read_only=True, data_only=True)
+    wb = load_tabular_workbook(file_obj, read_only=True)
     ws = wb.active
     try:
         iiko = _parse_iiko_daily(ws)

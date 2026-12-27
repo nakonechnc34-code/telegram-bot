@@ -559,6 +559,9 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             from aiohttp.web import FileField
             from multidict import CIMultiDict, CIMultiDictProxy
             from openpyxl import Workbook
+            from openpyxl.chart import BarChart, Reference
+            from openpyxl.drawing.image import Image as SheetImage
+            from PIL import Image
 
             class UploadRequest(Request):
                 async def post(self):
@@ -573,6 +576,13 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
                               "Сумма со скидкой", "Количество чеков", "Час открытия"])
                 for row in rows:
                     sheet.append(row)
+                photo = BytesIO()
+                Image.new("RGB", (8, 8), "white").save(photo, format="PNG")
+                sheet.add_image(SheetImage(photo), "H1")
+                chart = BarChart()
+                chart.add_data(Reference(sheet, min_col=4, min_row=2, max_row=2))
+                book.create_chartsheet("Chart", index=0).add_chart(chart)
+                book.active = sheet
                 stream = BytesIO()
                 book.save(stream)
                 book.close()
@@ -582,8 +592,12 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
                 field = FileField("file", "iiko.xlsx", BytesIO(payload),
                                   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                                   CIMultiDictProxy(CIMultiDict()))
-                response = await sales.upload_sales_file.__wrapped__(
-                    UploadRequest(form={"file":field, "restaurant_key":key}, admin=user, user=user))
+                with monkeypatch.context() as patch:
+                    patch.setattr(Image, "open", lambda *a, **kw: pytest.fail("embedded image opened"))
+                    patch.setattr("openpyxl.reader.excel.find_images",
+                                  lambda *a: pytest.fail("drawing opened"))
+                    response = await sales.upload_sales_file.__wrapped__(
+                        UploadRequest(form={"file":field, "restaurant_key":key}, admin=user, user=user))
                 assert response.status == status, response.text
                 return json.loads(response.text).get("import_id")
 

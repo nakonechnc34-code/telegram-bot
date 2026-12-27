@@ -37,7 +37,7 @@ def classify(cur,cfg,uid,feed,p,initial,permit,stamp):
         if (old_day+timedelta(days=1)!=stamp.astimezone(health.MOSCOW).date()
                 or not permit[1]<=feed["observed_at"]<at<=stamp<permit[2]
                 or at-feed["observed_at"]>timedelta(minutes=15)
-                or any(saved[i]["display_day"]==old_day for i in visible-rows.keys())):reject()
+                or any(saved[i]["display_day"]!=old_day-timedelta(days=1) for i in visible-rows.keys())):reject()
     elif not visible<=rows.keys():reject()
     excluded=set(quarantine.hashes(cur,cfg,uid))
     for ident in saved.keys()&rows.keys():

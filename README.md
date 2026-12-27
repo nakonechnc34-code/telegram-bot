@@ -289,6 +289,17 @@ approval and verify staging service capacity; not a delivery guarantee.
 is not an ACK repair. `ack_unconfirmed` and other transfer failures retain
 backoff, and owner `last_result`/`last_acknowledged` remain the diagnostics.
 
+Vendor ordinary partial-proof recovery: if an older prepared receipt has
+unclaimed pending entries and its 225-second claim margin has elapsed, a
+strictly newer complete same-day lease can re-certify precisely those entries
+with fresh per-order proofs in the same live epoch and immutable routes. The
+original receipt and first-seen remain unchanged. The durable hold is recorded
+without any Telegram call; ordinary intake then accepts the newer snapshot,
+and the existing claim path rechecks fresh proof. Missing/changed proof, revoked
+permission, prior attempts, or insufficient new lease margin stop the operation.
+No new schema, source request, historical replay, false ACK, or relaxed TTL.
+Applies only in the existing explicitly permitted partial-proof pipeline.
+
 
 Before an ordinary partial cycle in the final five minutes of a Moscow day,
 the reader waits until the real next date without a provider request, retaining

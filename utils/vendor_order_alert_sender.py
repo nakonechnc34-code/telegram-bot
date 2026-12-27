@@ -124,6 +124,92 @@ def _item(row,proofs,feed,waiting=None):
     return item
 
 
+def stale_refresh_needed(initial,snapshot,permit,stamp):
+    """Only a newer same-day lease can rescue an unclaimed old receipt."""
+    from utils import vendor_periodic_intake as auto
+    if not partial.enabled():return False
+    at=health.timestamp(snapshot.observation["observed_at"])
+    with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        cfg,uid,b,mapping,names,allowed,feed,routes=auto.locked(cur,initial,stamp)
+        if not authorized(initial,permit,stamp):block("configuration_changed")
+        old=feed["observed_at"]
+        if (at<=old or old>=stamp-timedelta(minutes=3,seconds=45)
+                or feed["display_day"]!=stamp.astimezone(health.MOSCOW).date()):return False
+        waiting=deferred.hashes(cur,cfg,uid)
+        cur.execute("SELECT 1 FROM "+deferred.SEEN+" WHERE state='pending' AND NOT(observation_hash=ANY(%s::text[])) LIMIT 1",(waiting,))
+        return cur.fetchone() is not None
+
+
+def defer_stale_refresh(initial,snapshot,raw_snapshot,raw_proof,permit,clock):
+    """Re-certify exact unclaimed pending against a fresh lease, never send.
+
+    Origin receipt is the original queue creation; proof digest/checked_at
+    refer to the independently re-read newer lease. The old lease cannot
+    be used for a claim or ACK. Subsequent standard intake must still accept
+    the newer full snapshot and re-fetch proof before any delivery.
+    """
+    from utils import vendor_periodic_intake as auto
+    from utils import vendor_reverse_snapshot_review as review
+    from utils import vendor_cutover_quarantine as quarantine
+    stamp=clock()
+    if not partial.enabled() or not authorized(initial,permit,stamp):block("configuration_changed")
+    if wire.parse(raw_snapshot,initial[0].pins)!=snapshot:block("order_alert_proof_unverified")
+    proofs=validate_proofs(raw_proof,snapshot,raw_snapshot,permit,stamp)
+    with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        cfg,uid,b,mapping,names,allowed,feed,routes=auto.locked(cur,initial,stamp)
+        p=obs.vendor_all_order_window(mapping,snapshot.observation,stamp,cfg[4])
+        old=feed["observed_at"];at=p["observed_at"]
+        if (not authorized(initial,permit,stamp) or not permit[1]<=old<at<=stamp
+                or old>=stamp-timedelta(minutes=3,seconds=45)
+                or at<stamp-timedelta(minutes=3,seconds=45)
+                or min(permit[2],initial[0].until)<=stamp+timedelta(seconds=75)
+                or feed["display_day"]!=stamp.astimezone(health.MOSCOW).date()
+                or p["window"][1]!=feed["display_day"].isoformat()):
+            block("stale_refresh_requires_fresh_lease")
+        receipt=auto.current_receipt(cur,uid,cfg,feed)
+        if (not receipt or receipt["route_sha256"]!=routes or receipt["display_day"]!=feed["display_day"]
+                or receipt["kind"]!="current" or receipt["state"]!="prepared" or not receipt["queued"]
+                or receipt["snapshot_sha256"]==snapshot.digest):block("order_alert_exact_receipt_required")
+        result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,snapshot.observation,stamp,
+                                    reviewed_quarantine=True,reviewed_deferred=True)
+        if (not result["current_step"] or result["changed"] or result["not_visible_now"]
+                or result["uncertain"] or result["legacy_uncertain"] or result["legacy_pending"]
+                or not result["pending_total"] or result["pending_current_recoverable"]!=result["pending_total"]):
+            block("stale_refresh_exact_witness_required")
+        waiting=deferred.records(cur,cfg,uid)
+        excluded=quarantine.hashes(cur,cfg,uid)
+        cur.execute("SELECT 1 FROM "+deferred.SEEN+" WHERE state IN('attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[])) LIMIT 1",(excluded,))
+        if cur.fetchone():block("delivery_uncertain")
+        cur.execute("SELECT s.* FROM "+deferred.SEEN+" s WHERE s.state='pending' AND NOT(s.observation_hash=ANY(%s::text[])) ORDER BY s.first_seen,s.observation_hash LIMIT 200 FOR UPDATE",(list(waiting),))
+        pending=cur.fetchall()
+        if (not 0<len(pending)<200 or len(pending)>receipt["queued"]
+                or len(pending)!=result["pending_total"]):block("order_alert_exact_receipt_required")
+        plan=territorial.routing(cur,b,allowed)
+        if plan is None:block("territory_coverage_incomplete")
+        records=[]
+        for row in pending:
+            ident=row["observation_hash"]
+            if row["first_seen"]!=old or row["receipt"] is not None:block("order_alert_exact_receipt_required")
+            cur.execute("SELECT 1 FROM "+TABLE+" WHERE observation_hash=%s UNION ALL SELECT 1 FROM "+deferred.RECOVERY_CLAIMS+" WHERE observation_hash=%s LIMIT 1",(ident,ident))
+            if cur.fetchone():block("delivery_uncertain")
+            item=_item(row,proofs,feed)
+            first=health.timestamp(item["first_seen"]);checked=health.timestamp(item["checked_at"])
+            if not permit[1]<=first<=old<checked<=at:block("order_alert_proof_unverified")
+            route=territorial.pinned(cur,plan,b,allowed,row)
+            if route is None:block("order_alert_route_unverified")
+            target=territorial.destination(route)
+            reason=item["reason"] if item["state"]=="unverified" else "lease_margin"
+            records.append((ident,receipt["snapshot_sha256"],permit[0],first,routes,target["binding_revision"],
+                            _digest(cfg,snapshot,item),item["state"],reason,checked,stamp))
+        if not authorized(initial,permit,clock()):block("configuration_changed")
+        for record in records:
+            cur.execute("INSERT INTO "+deferred.TABLE+""" (observation_hash,origin_snapshot_sha256,proof_epoch,source_first_seen,
+                        route_sha256,binding_revision,proof_sha256,proof_state,reason,checked_at,deferred_at)
+                        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",record)
+        if not authorized(initial,permit,clock()):block("configuration_changed")
+        return len(records)
+
+
 def claim_one(initial,snapshot,proofs,permit,stamp):
     """Durably record exact proof digest and irreversible attempted state together."""
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:

@@ -2571,3 +2571,65 @@ def test_periodic_terminal_missing_mode_off_and_nonterminal_remain_blocked(monke
         with pytest.raises(auto.Blocked,match="observation_changed"):auto.mode(altered)
     for altered in (dict(result,pending_total=1),dict(result,uncertain=1)):
         with pytest.raises(auto.Blocked):auto.mode(altered)
+
+
+@pytest.mark.parametrize("failure,expected",[
+    ("snapshot_get","snapshot_get"),("inspect","inspect"),("prepare","prepare")])
+def test_periodic_intake_diagnostic_phase_is_fixed_and_preserves_failure(monkeypatch,failure,expected):
+    import asyncio
+    from types import SimpleNamespace
+    from utils import vendor_periodic_intake as auto,vendor_order_alert_sender as sender,vendor_auto_rollover as rollover
+    from utils import vendor_reverse_snapshot as wire
+    from datetime import datetime,timezone
+    initial=(SimpleNamespace(address="127.0.0.1",pins=()),1)
+    stamp=datetime(2026,12,27,18,tzinfo=timezone.utc)
+    monkeypatch.setattr(auto,"config",lambda:initial)
+    monkeypatch.setattr(auto,"authorized",lambda x:True)
+    monkeypatch.setattr(sender,"enabled",lambda:False)
+    monkeypatch.setattr(rollover,"enabled",lambda:False)
+    monkeypatch.setattr(auto.periodic,"client_context",lambda prefix:None)
+    monkeypatch.setattr(auto.health,"valid_health",lambda raw,clock:{"state":"healthy"})
+    monkeypatch.setattr(wire,"parse",lambda raw,pins:SimpleNamespace(digest="fixture"))
+    calls=[]
+    async def exchange(*args,**kw):
+        calls.append(args[4])
+        if failure=="snapshot_get" and args[4]==wire.GET_PATH:raise wire.PullError("fixture sensitive text")
+        return b"fixture"
+    monkeypatch.setattr(auto.peer,"_exchange",exchange)
+    def old_ack(*args,**kw):raise auto.obs.Reject
+    monkeypatch.setattr(auto,"ack_ready",old_ack)
+    def inspect(*args):
+        if failure=="inspect":raise auto.obs.Reject
+        return "current","fixture"
+    def prepare(*args):raise auto.obs.Reject
+    monkeypatch.setattr(auto,"inspect",inspect);monkeypatch.setattr(auto,"prepare",prepare)
+    async def scenario():
+        with pytest.raises(wire.PullError if failure=="snapshot_get" else auto.obs.Reject) as exc:
+            await auto.cycle(lambda:stamp)
+        assert auto.failure_diagnostic(exc.value)==(expected,"pull_error" if failure=="snapshot_get" else "db_rejected")
+    asyncio.run(scenario())
+    assert calls==[auto.health.HEALTH_PATH,wire.GET_PATH] # no ACK or replay after failure
+
+
+def test_periodic_ack_diagnostic_keeps_exact_network_failure_and_no_mark(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from utils import vendor_periodic_intake as auto,vendor_reverse_snapshot as wire
+    from datetime import datetime,timezone
+    initial=(SimpleNamespace(address="127.0.0.1"),1);stamp=datetime(2026,12,27,18,tzinfo=timezone.utc)
+    digest="a"*64;calls=[]
+    monkeypatch.setattr(auto,"authorized",lambda x:True)
+    monkeypatch.setattr(auto,"ack_ready",lambda *a,**kw:digest)
+    def fail_mark(*a):raise AssertionError("must not mark unconfirmed ACK")
+    monkeypatch.setattr(auto,"mark_ack",fail_mark)
+    async def exchange(*a,**kw):
+        calls.append(a[4]);raise wire.PullError("transport_unconfirmed")
+    monkeypatch.setattr(auto.peer,"_exchange",exchange)
+    async def scenario():
+        with pytest.raises(wire.PullError) as exc:await auto.confirm_ack(initial,None,digest,lambda:stamp)
+        assert auto.failure_diagnostic(exc.value)==("ack_post","transport_unconfirmed")
+        assert auto.failure_category(RuntimeError("private order text"))=="unexpected"
+        from psycopg2 import OperationalError
+        assert auto.failure_category(OperationalError("private SQL text"))=="database_error"
+    asyncio.run(scenario())
+    assert calls==[wire.ACK_PATH]

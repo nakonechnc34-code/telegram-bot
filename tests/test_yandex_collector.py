@@ -1375,6 +1375,71 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                     else:assert state=="attempted" and receipt is None
                                 assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
                                 assert sender.call_count==expected_before+2
+                                if quarantine_case=="attempt_hold_stale":
+                                    # A separate old-day pending comment is durably deferred.
+                                    # The next local midnight is >15 minutes from this feed;
+                                    # only an exact owner-reviewed adjacent-day snapshot stages
+                                    # new orders, without dropping or sending the old rows.
+                                    from utils import vendor_partial_order_proof as partial,vendor_deferred_comment as deferred,vendor_rollover_queue as rollover_queue
+                                    with conn,conn.cursor() as cur:
+                                        ddl=(ROOT/"docs/sql/wokker-vendor-deferred-comment.sql").read_text()
+                                        cur.execute(ddl[ddl.index("CREATE TABLE "+deferred.TABLE):ddl.index("ALTER TABLE "+deferred.TABLE)])
+                                    cut.setenv(partial.FLAG,"1")
+                                    deferred_stamp=later_stamp+timedelta(seconds=20);clock_ref[0]=deferred_stamp
+                                    deferred_rows=later_rows+[cut_order(85,"point1",4)]
+                                    deferred_obs=pack_observation(VENDOR,deferred_rows,len(deferred_rows),deferred_stamp,quiet_day-timedelta(days=1),quiet_day)
+                                    deferred_raw=periodic_publish(source_fd,pins,deferred_obs,deferred_stamp)
+                                    dcard=next(x for x in deferred_obs["rows"] if x["visible_order_number"].endswith("0000085"))
+                                    stage.publish(source_fd,alert_proof.FILE,partial.build(deferred_raw,epoch2,[partial.evidence(dcard,deferred_stamp,deferred_stamp,reason="layout_unverified")]))
+                                    server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
+                                        lambda:clock_ref[0],lambda base,stamp:grant_proof)
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                    calls=sender.call_count
+                                    assert calls==expected_before+2 and state_counts()["pending"]==1 and state_counts()["attempted"]==2
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("SELECT d.observation_hash FROM "+deferred.TABLE+" d JOIN "+hold.SEEN+" s USING(observation_hash) WHERE s.state='pending'")
+                                        deferred_ident=cur.fetchone()[0]
+                                    before=history()
+                                    newday=quiet_day+timedelta(days=1)
+                                    boundary=datetime.combine(newday,datetime.min.time(),v.MOSCOW).astimezone(timezone.utc)
+                                    newstamp=boundary+timedelta(seconds=1);clock_ref[0]=newstamp
+                                    assert timedelta(minutes=15)<newstamp-deferred_stamp<timedelta(hours=24)
+                                    end=min(deferred_stamp+timedelta(hours=24),newstamp+timedelta(minutes=4))
+                                    epoch3=str(uuid4());grant3=(epoch3,deferred_stamp,end,b"fixture")
+                                    wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",end,pins,b"test-hold-rollover")
+                                    cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",epoch3)
+                                    cut.setenv(alert_sender.PREFIX+"ORDER_FROM",deferred_stamp.isoformat())
+                                    cut.setenv(alert_sender.PREFIX+"ORDER_UNTIL",end.isoformat())
+                                    cut.setenv(auto.PREFIX+"AUTO_PREPARE","0");cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","0")
+                                    cut.setenv(drain.READ,"1");cut.setenv(drain.GAP,"1");cut.setenv(drain.SEND,"0")
+                                    cut.setenv(rollover_queue.FLAG,"1")
+                                    new_rows=[dict(x,day="Вчера") for x in deferred_rows if x["day"]=="Сегодня"]+[dict(cut_order(303,"point2",1,newday),day="Сегодня")]
+                                    new_obs=pack_observation(VENDOR,new_rows,len(new_rows),newstamp,quiet_day,newday)
+                                    new_raw=periodic_publish(source_fd,pins,new_obs,newstamp)
+                                    server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),
+                                        lambda stamp:(VENDOR,(pins,end,False,b"fixture")),lambda:clock_ref[0])
+                                    preview=v.action(session,own,"territories",{"operation":"preview_rollover_queue"})
+                                    assert preview["ready"] and preview["pending"]==1
+                                    commit_roll={"operation":"commit_rollover_queue","decision_digest":preview["decision_digest"],"confirm":True}
+                                    with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(commit_roll,decision_digest="0"*64))
+                                    result=v.action(session,own,"territories",commit_roll)
+                                    assert result["state"]=="new_day_staged_without_send" and result["pending"]==1
+                                    assert sender.call_count==calls and state_counts()["pending"]==2 and state_counts()["attempted"]==2
+                                    assert all(history()[i]==old for i,old in before.items())
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("SELECT state FROM "+hold.SEEN+" WHERE observation_hash=%s",(deferred_ident,))
+                                        assert cur.fetchone()==("pending",)
+                                        cur.execute("SELECT state,receipt FROM "+hold.SEEN+" WHERE observation_hash=%s",(held_ident,))
+                                        assert cur.fetchone()==("attempted",None)
+                                    card=next(x for x in new_obs["rows"] if x["visible_order_number"].endswith("0000303"))
+                                    stage.publish(source_fd,alert_proof.FILE,partial.build(new_raw,epoch3,[partial.evidence(card,newstamp,newstamp,None)]))
+                                    server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),
+                                        lambda stamp:(VENDOR,(pins,end,False,b"fixture")),lambda:clock_ref[0],lambda base,stamp:grant3)
+                                    cut.setenv(drain.READ,"0");cut.setenv(auto.PREFIX+"AUTO_PREPARE","1");cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","1")
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                    assert sender.call_count==calls+1 and state_counts()["pending"]==1 and state_counts()["attempted"]==2
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
+                                    assert sender.call_count==calls+1
                                 return
                             if quarantine_case=="ordinary_quarantine":
                                 from utils import vendor_ordinary_quarantine as ordinary

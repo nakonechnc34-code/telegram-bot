@@ -50,6 +50,8 @@ def context(cur,key,uid,sid,rev,now,requested_date=None):
     r.actor(cur,key,uid)
     r.owner_current(cur,uid)
     b=r.schedule(cur,uid,sid,rev,True)
+    # A selected Vendor-only schedule has no authorized Maps correction path.
+    if r.rating_sources(b)==("vendor",):raise r.Conflict
     at=correction_slot(b,now,requested_date)
     if at is None:
         raise r.Conflict

@@ -86,6 +86,19 @@ RECOVERY_READ_REASONS=frozenset({"recovery_authorization_unconfigured","recovery
     "recovery_decision_not_ready","recovery_decision_changed","recovery_window_too_short"})
 
 
+RECOVERY_CHECK_REASONS=frozenset({"recovery_check_context_not_ready","recovery_check_snapshot_unavailable",
+    "recovery_check_proof_unavailable","recovery_check_receipt_mismatch","recovery_check_proof_mismatch",
+    "recovery_check_pending_mismatch","recovery_check_already_started_or_empty"})
+
+
+class RecoveryCheckConflict(Conflict):
+    """Only owner-authenticated read-only recovery proof check."""
+    def __init__(self,reason):
+        if reason not in RECOVERY_CHECK_REASONS:raise ValueError
+        self.reason=reason
+        super().__init__(reason)
+
+
 class RecoveryReadConflict(Conflict):
     """Only exact owner-authenticated recovery authorization before receipt INSERT."""
     def __init__(self,reason):
@@ -339,7 +352,11 @@ def state(cur, uid):
         "auto_intake_available":os.getenv("WOKKER_VENDOR_PERIODIC_AUTO_PREPARE")=="1",
         "cutover_recovery_available":os.getenv("WOKKER_VENDOR_CUTOVER_RECOVERY_READ")=="1",
         "cutover_recovery_send_allowed":os.getenv("WOKKER_VENDOR_CUTOVER_RECOVERY_SEND")=="1",
-         "cutover_quarantine_available":os.getenv("WOKKER_VENDOR_CUTOVER_QUARANTINE")=="1"}
+         "cutover_quarantine_available":os.getenv("WOKKER_VENDOR_CUTOVER_QUARANTINE")=="1",
+          "cutover_dispose_available":os.getenv("WOKKER_VENDOR_CUTOVER_DISPOSE")=="1",
+          "rollover_queue_available":os.getenv("WOKKER_VENDOR_ROLLOVER_QUEUE")=="1",
+          "rollover_protect_current":(os.getenv("WOKKER_VENDOR_ROLLOVER_QUEUE")=="1" or os.getenv("WOKKER_VENDOR_PERIODIC_ROLLOVER_CURRENT")=="1" or os.getenv("WOKKER_VENDOR_START_BASELINE")=="1"),
+          "starting_baseline_available":os.getenv("WOKKER_VENDOR_START_BASELINE")=="1"}
 
 
 def source_lock(cur,source,revision):
@@ -426,6 +443,12 @@ def action(key, uid, op, body):
     # locks. The review module independently verifies the session before TLS
     # and under the existing locks; this branch is strictly opt-in.
     if type(body) is dict:
+        if op=="territories" and body.get("operation") in ("recovery_dispose_preview","recovery_dispose_commit"):
+            from utils.vendor_cutover_disposition import action as dispose
+            operation=body["operation"]
+            fields={"operation","receipt"} if operation=="recovery_dispose_preview" else {"operation","receipt","decision_digest","confirm"}
+            if set(body)!=fields or ("confirm" in fields and body["confirm"] is not True):raise ValueError
+            return dispose(key,uid,operation.removeprefix("recovery_"),body["receipt"],body.get("decision_digest"))
         if op=="territories" and body.get("operation") in ("recovery_preview","recovery_authorize","recovery_check","recovery_send","recovery_continue","recovery_quarantine_preview","recovery_quarantine_commit"):
             from utils.vendor_cutover_recovery import action as recovery_action
             operation=body["operation"]
@@ -436,6 +459,18 @@ def action(key, uid, op, body):
                     "recovery_quarantine_commit":{"operation","decision_digest","confirm"}}[operation]
             if set(body)!=fields or ("confirm" in fields and body["confirm"] is not True):raise ValueError
             return recovery_action(key,uid,operation.removeprefix("recovery_"),body.get("receipt"),body.get("decision_digest"))
+        if op=="territories" and body.get("operation") in ("preview_start_baseline","commit_start_baseline"):
+            from utils.vendor_start_baseline import action as baseline
+            operation=body["operation"]
+            fields={"operation","set_sha256","expected_count"} if operation=="preview_start_baseline" else {"operation","decision_digest","first_observed_at","first_snapshot_sha256","set_sha256","expected_count","confirm"}
+            if set(body)!=fields or ("confirm" in fields and body["confirm"] is not True):raise ValueError
+            return baseline(key,uid,operation,body.get("decision_digest"),body.get("first_observed_at"),body.get("first_snapshot_sha256"),body.get("set_sha256"),body.get("expected_count"))
+        if op=="territories" and body.get("operation") in ("preview_rollover_queue","commit_rollover_queue"):
+            from utils.vendor_rollover_queue import action as queue
+            operation=body["operation"]
+            fields={"operation"} if operation=="preview_rollover_queue" else {"operation","decision_digest","confirm"}
+            if set(body)!=fields or ("confirm" in fields and body["confirm"] is not True):raise ValueError
+            return queue(key,uid,operation,body.get("decision_digest"))
         if op=="territories" and body=={"operation":"preview_activation"}:
             from utils.vendor_reverse_snapshot_review import action as review_action
             return review_action(key,uid,"preview_activation")
@@ -731,6 +766,8 @@ async def handle(request):
         return reply({"error":"invalid_input"},400)
     except RecoveryReadConflict as exc:
         return reply({"error":exc.reason,"receipt_created_by_attempt":False},409)
+    except RecoveryCheckConflict as exc:
+        return reply({"error":exc.reason,"check_completed":False},409)
     except Conflict:
         return reply({"error":"conflict_or_not_ready"},409)
     except DatabaseError:

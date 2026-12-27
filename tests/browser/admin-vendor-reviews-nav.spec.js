@@ -314,3 +314,169 @@ test('recovery read diagnostics distinguish preinsert rejection, unknown commit 
   }
   expect(traffic).toEqual(Array.from({length:5},()=>["recovery_preview","recovery_authorize"]).flat());
 });
+
+
+test('owner proof check distinguishes transport and exact DB proof conflicts without send',async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  let traffic=[],outcome=0;
+  await page.route('**/vendor-recovery-proof-diagnostics.html',route=>route.fulfill({
+    contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
+  }));
+  await page.route('**/api/admin/vendor-reviews/read',route=>route.fulfill({json:{
+    binding:null,points:[],cards:[],source_ids_verified:{},cutover_recovery_available:true,cutover_recovery_send_allowed:true
+  }}));
+  const reasons=["recovery_check_snapshot_unavailable","recovery_check_proof_unavailable","recovery_check_receipt_mismatch","recovery_check_proof_mismatch","unknown"];
+  await page.route('**/api/admin/vendor-reviews/territories',route=>{
+    const d=route.request().postDataJSON();traffic.push(d.operation);
+    if(d.operation!=="recovery_check")throw Error("unexpected operation");
+    if(outcome<reasons.length)return route.fulfill({status:409,json:{error:reasons[outcome],check_completed:false}});
+    return route.fulfill({json:{ready:true,pending:14,primary:4,secondary:10,visible:7,absent:7,decision_digest:"b".repeat(64)}});
+  });
+  await page.goto('/vendor-recovery-proof-diagnostics.html');
+  await expect(page.locator('#cutover-recovery')).toBeVisible();
+  await page.locator('#cutover-recovery-receipt').fill("00000000-0000-0000-0000-000000000001");
+  const messages=["Свежий снимок источника сейчас недоступен","Защищённое доказательство комментариев недоступно",
+    "Квитанция не совпадает","Доказательство не совпадает","Сверка комментариев не подтверждена","Данные сверены, сообщений нет"];
+  for(outcome=0;outcome<messages.length;outcome++){
+    await page.locator('#cutover-recovery-check').click();
+    await expect(page.locator('#cutover-recovery-status')).toContainText(messages[outcome]);
+    await expect(page.locator('#cutover-recovery-send')).toBeDisabled();
+    await expect(page.locator('#cutover-recovery-send-confirm')).not.toBeChecked();
+  }
+  expect(traffic).toEqual(Array(6).fill("recovery_check"));
+});
+
+
+test('owner explicitly closes the exact prior batch without any send',async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  const traffic=[],receipt="00000000-0000-0000-0000-000000000001";
+  let gate=false;
+  await page.route('**/vendor-dispose.html',route=>route.fulfill({
+    contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
+  }));
+  await page.route('**/api/admin/vendor-reviews/read',route=>route.fulfill({json:{
+    binding:null,points:[],cards:[],source_ids_verified:{},cutover_dispose_available:gate
+  }}));
+  await page.route('**/api/admin/vendor-reviews/territories',route=>{
+    const d=route.request().postDataJSON();traffic.push(d);
+    if(d.operation==="recovery_dispose_preview")return route.fulfill({json:{ready:true,pending:14,primary:4,secondary:10,day:"2026-12-26",decision_digest:"d".repeat(64)}});
+    if(d.operation==="recovery_dispose_commit")return route.fulfill({json:{state:"closed_without_send",closed:14}});
+    throw Error("unexpected");
+  });
+  await page.goto('/vendor-dispose.html');
+  await expect(page.locator('#cutover-dispose')).toBeHidden();
+  gate=true;await page.reload();
+  await expect(page.locator('#cutover-dispose')).toBeVisible();
+  expect(traffic).toHaveLength(0);
+  await page.locator('#dispose-receipt').fill(receipt);
+  await page.locator('#dispose-preview').click();
+  await expect(page.locator('#dispose-status')).toContainText('Ожидающие: 14');
+  await expect(page.locator('#dispose-commit')).toBeDisabled();
+  await page.locator('#dispose-confirm').check();
+  await page.locator('#dispose-commit').click();
+  await expect(page.locator('#dispose-status')).toContainText('Закрыто без отправки: 14');
+  expect(traffic).toEqual([{operation:"recovery_dispose_preview",receipt},{operation:"recovery_dispose_commit",receipt,decision_digest:"d".repeat(64),confirm:true}]);
+  await expect(page.locator('#dispose-commit')).toBeDisabled();
+});
+
+
+test('new-day queue preserves unseen observations with explicit confirmation, no send',async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  const traffic=[];let count=0;
+  await page.route('**/vendor-rollover-queue.html',route=>route.fulfill({
+    contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
+  }));
+  await page.route('**/api/admin/vendor-reviews/read',route=>route.fulfill({json:{
+    binding:null,points:[],cards:[],source_ids_verified:{},rollover_queue_available:true
+  }}));
+  await page.route('**/api/admin/vendor-reviews/territories',route=>{
+    const d=route.request().postDataJSON();traffic.push(d);
+    if(d.operation==="preview_rollover_queue")return route.fulfill({json:{ready:count>0,pending:count,primary:count?1:0,secondary:count?1:0,day:"2026-12-27",decision_digest:"e".repeat(64)}});
+    if(d.operation==="commit_rollover_queue")return route.fulfill({json:{state:"new_day_staged_without_send",pending:2,primary:1,secondary:1}});
+    throw Error("unexpected");
+  });
+  await page.goto('/vendor-rollover-queue.html');
+  await expect(page.locator('#rollover-queue')).toBeVisible();
+  expect(traffic).toHaveLength(0);
+  await page.locator('#rollover-queue-preview').click();
+  await expect(page.locator('#rollover-queue-status')).toContainText('Новых подходящих наблюдений нет');
+  await page.locator('#rollover-queue-confirm').check();
+  await expect(page.locator('#rollover-queue-commit')).toBeDisabled();
+  count=2;await page.locator('#rollover-queue-preview').click();
+  await expect(page.locator('#rollover-queue-status')).toContainText('Новые наблюдения: 2');
+  await expect(page.locator('#rollover-queue-commit')).toBeDisabled();
+  await page.locator('#rollover-queue-confirm').check();
+  await page.locator('#rollover-queue-commit').click();
+  await expect(page.locator('#rollover-queue-status')).toContainText('Сохранено ожидающими: 2');
+  expect(traffic).toEqual([{operation:"preview_rollover_queue"},{operation:"preview_rollover_queue"},{operation:"commit_rollover_queue",decision_digest:"e".repeat(64),confirm:true}]);
+  await expect(page.locator('#rollover-queue-commit')).toBeDisabled();
+});
+
+
+test('active automatic rollover protection blocks silent baseline of new current orders',async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  let eligible=2;
+  await page.route('**/vendor-continuous-rollover.html',route=>route.fulfill({
+    contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
+  }));
+  await page.route('**/api/admin/vendor-reviews/read',route=>{
+    const d=route.request().postDataJSON();
+    if(d.rollover_preview)return route.fulfill({json:{rollover_preview:{
+      rollover_ready:true,day_transition:true,previous_day:"2026-12-26",snapshot_day:"2026-12-27",
+      unseen_current:eligible,unseen_current_potentially_eligible:eligible,decision_digest:"a".repeat(64)
+    }}});
+    return route.fulfill({json:{binding:null,points:[],cards:[],source_ids_verified:{},
+      rollover_queue_available:false,rollover_protect_current:true}});
+  });
+  await page.goto('/vendor-continuous-rollover.html');
+  await page.locator('#rollover-preview').click();
+  await expect(page.locator('#rollover-result')).toContainText('Принять тихую базу: нельзя');
+  await page.locator('#rollover-confirm').check();
+  await expect(page.locator('#rollover-commit')).toBeDisabled();
+  eligible=0;await page.locator('#rollover-preview').click();
+  await expect(page.locator('#rollover-result')).toContainText('Принять тихую базу: можно');
+  await page.locator('#rollover-confirm').check();
+  await expect(page.locator('#rollover-commit')).toBeEnabled();
+});
+
+
+for(const growth of [0,2])test('starting cutoff binds exact anchor and preserves '+growth+' new cards without sending',async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  let matches=false;const traffic=[],anchor="f".repeat(64),at="2026-12-26T21:52:03+00:00";
+  await page.route('**/vendor-starting-baseline.html',route=>route.fulfill({
+    contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
+  }));
+  await page.route('**/api/admin/vendor-reviews/read',route=>route.fulfill({json:{
+    binding:null,points:[],cards:[],source_ids_verified:{},starting_baseline_available:true,rollover_protect_current:true
+  }}));
+  await page.route('**/api/admin/vendor-reviews/territories',route=>{
+    const d=route.request().postDataJSON();traffic.push(d);
+    if(d.operation==="preview_start_baseline")return route.fulfill({json:{ready:matches,anchor_matches:matches,visible:matches?75+growth:76,approved_count:75,approved_set_sha256:anchor,pending_new:matches?growth:0,closed_without_send:0,
+      unseen:matches?57:58,already_seen:18,group_only_changed:18,rating_or_restaurant_changed:0,sent_preserved:7,
+      suppressed_preserved:14,quarantined_preserved:1,first_observed_at:at,first_snapshot_sha256:"a".repeat(64),
+      set_sha256:matches&&!growth?anchor:"b".repeat(64),decision_digest:"d".repeat(64)}});
+    if(d.operation==="commit_start_baseline")return route.fulfill({json:{state:"starting_baseline_without_send",visible:75+growth,pending_new:growth,cutoff_at:"2026-12-26T21:57:04+00:00"}});
+    throw Error("unexpected");
+  });
+  await page.goto('/vendor-starting-baseline.html');
+  await expect(page.locator('#starting-baseline')).toBeVisible();
+  await expect(page.locator('#starting-baseline-preview')).toBeDisabled();
+  await page.locator('#starting-baseline-approved-count').fill('75');
+  await page.locator('#starting-baseline-approved-set').fill(anchor);
+  await page.locator('#starting-baseline-preview').click();
+  await expect(page.locator('#starting-baseline-status')).toContainText('Видимых оценок: 76');
+  await expect(page.locator('#starting-baseline-status')).toContainText('список отличается от согласованной базы');
+  await page.locator('#starting-baseline-confirm').check();
+  await expect(page.locator('#starting-baseline-commit')).toBeDisabled();
+  matches=true;await page.locator('#starting-baseline-preview').click();
+  await expect(page.locator('#starting-baseline-status')).toContainText('Видимых оценок: '+(75+growth));
+  await expect(page.locator('#starting-baseline-status')).toContainText('изменена только группа даты: 18');
+  await expect(page.locator('#starting-baseline-commit')).toBeDisabled();
+  await page.locator('#starting-baseline-confirm').check();
+  await page.locator('#starting-baseline-commit').click();
+  await expect(page.locator('#starting-baseline-status')).toContainText(growth?'Тихая база: 75 · новых в очереди без отправки: 2':'Зафиксировано без отправки: 75');
+  expect(traffic).toEqual([{operation:"preview_start_baseline",expected_count:75,set_sha256:anchor},
+    {operation:"preview_start_baseline",expected_count:75,set_sha256:anchor},
+    {operation:"commit_start_baseline",decision_digest:"d".repeat(64),first_observed_at:at,first_snapshot_sha256:"a".repeat(64),set_sha256:anchor,expected_count:75,confirm:true}]);
+  await expect(page.locator('#starting-baseline-commit')).toBeDisabled();
+});

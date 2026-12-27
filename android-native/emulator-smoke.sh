@@ -57,7 +57,7 @@ if [[ -n "$priority_mode" ]]; then
   test -z "$notice_version"
   test -z "${NATIVE_CI_ROSTER_CLIENT:-}"
   case "$priority_mode" in
-    baseline) client_dir="${NATIVE_CI_SALES_BASELINE_SOURCE:?}" ;;
+    baseline|reference) client_dir="${NATIVE_CI_SALES_BASELINE_SOURCE:?}" ;;
     candidate) test -z "${NATIVE_CI_SALES_BASELINE_SOURCE:-}" ;;
     *) exit 1 ;;
   esac

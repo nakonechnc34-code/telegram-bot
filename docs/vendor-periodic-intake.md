@@ -366,3 +366,128 @@ established by synthetic mTLS tests.
 Owner read authorization diagnostics: a fixed `409` reason and `receipt_created_by_attempt:false` are returned only for the owner-authenticated decision checks known to occur before any receipt INSERT. Generic conflict, database errors, and lost responses do not establish that no receipt was committed. A committed receipt with `manifest_transfer:unconfirmed` remains a receipt; do not retry before checking the state and expiry. No digest, source freshness, signature, routing, proof, send, ACK, or claim guard changes.
 
 Exact receipt scheduling: the already authorized signed receipt's exact targets are re-read immediately after full visible-list validation and comparison, before the ordinary partial witness scan consumes its bounded budget. Only a complete validated same-capture result can be reused for identical ordinary candidates; ordinary first-seen and change checks, full final coverage, current grant/receipt verification and existing time caps remain. The fixed, text-free reader journal `VENDOR_PERIODIC_RECOVERY: <reason> targets=<n> verified=<n>` distinguishes `verified`, `no_active_receipt`, `before_authorization`, `receipt_changed`, `target_changed`, `comment_unverified`, and `scan_budget`. No protected proof is published for incomplete results, and ordinary snapshot/transport/Telegram gates are unchanged. The ordinary partial scan may retain its existing explicit `scan_budget` statuses when unrelated cards exceed the cycle budget.
+
+The owner-only read-only `recovery_check` returns fixed `409` reason enums with `check_completed:false` for context, snapshot GET, protected proof GET, immutable receipt, reconstructed proof, exact pending list or already-started/empty check. It never includes raw order IDs or guest text, never retries, never sends and does not change guards. Generic transport/database failures remain inconclusive and cannot authorize a send.
+
+
+### Explicit abandoned prior-day recovery batch (OFF)
+
+`WOKKER_VENDOR_CUTOVER_DISPOSE=1` is separate from all collection and send
+permissions. With all senders and automatic preparation OFF, use the owner
+panel's **Закрыть прежние ожидающие без отправки** with the exact expired
+receipt UUID, only after Moscow day rollover. Preview verifies the complete
+pending set against the immutable receipt SHA, current owner/pins/routes,
+no claim/attempt, no unresolved unapproved uncertainty, and no active recovery
+receipt. Confirm the exact counts/digest once. Only those pending observations
+become terminal suppressed, with existing witness/history and route/receipt
+records retained; raw pending order numbers are cleared as in existing
+disposition. No source/Telegram network call, no ACK, no feed advance.
+Refresh read-only status after any uncertain result, never repeat blindly.
+Disable this flag after use; it never enables a sender. A fresh complete
+snapshot with zero unseen current candidates can use ordinary rollover. If any
+new-day potentially eligible observations already exist, do NOT silently
+accept a baseline: owner review is required before advancing.
+
+
+Ordinary partial collection (no active exact recovery receipt) stops initiating
+new optional comment operations once 180 seconds of the 5-minute cycle or 150
+seconds since capture have elapsed. A single operation/final guard can still
+take longer, so this is not a guaranteed lease; the sender retains its strict
+3m45 capture-age ceiling and >75s grant margin. All remaining witnesses are
+published as explicit scan_budget/unverified only when the complete snapshot
+and final source check succeed. The next cycle prioritizes those witnesses.
+Active exact receipt proof and all fatal guards remain unchanged.
+
+
+Before an ordinary partial cycle in the final five minutes of a Moscow day,
+the reader waits until the real next date without a provider request, retaining
+the previous snapshot and checking health. Permission is revalidated during
+the bounded wait. Normal strict date/filter checks then apply to the fresh
+rolling URL; no wrong-window acceptance or automatic retry.
+
+
+### First new-day owner-reviewed queue (OFF)
+
+If the ordinary rollover has zero unseen potentially eligible current orders,
+use the existing ordinary baseline/ACK. If there are any, do not accept a
+silent baseline. Optional `WOKKER_VENDOR_ROLLOVER_QUEUE=1` (all auto/senders
+OFF, existing current-gap + quarantine + read permission required) gives a
+separate preview and confirmation for the complete adjacent-date snapshot of
+the same grant, with unchanged previous-day overlap and exact routes. It
+creates one existing-format current prepared receipt and atomically stages only
+the unseen current eligible order observations; old history is retained. It
+cannot establish publication time, and sends nothing/ACKs nothing. As the
+existing reader resets ordinary proof ledger at Moscow rollover, use the
+separate exact current-gap recovery proof before dispatching these observations;
+don't turn on automatic sender blindly while this pending gap remains.
+
+
+### Opt-in automatic adjacent-day current observations (OFF)
+
+Set `WOKKER_VENDOR_PERIODIC_ROLLOVER_CURRENT=1` separately on the permitted
+reader and WOKKER (only with existing auto prepare, order alerts, partial proof,
+current pins and explicit source/comment grant). It does not activate any
+other flag. A full previous source snapshot and its root-protected same-epoch
+witness metadata must still be valid. The two captures must span adjacent
+Moscow dates, be no more than 15 minutes apart, and preserve the prior current
+day's complete unchanged overlap. The reader emits only exact new current
+identities with actual first-observed timestamp, not publication time.
+WOKKER independently enforces adjacent-day same-grant continuity against its
+durable feed, previous-day overlap and unchanged route/owner/pins, unresolved
+pending/uncertain fence, and requires a matching explicit source proof marker
+for every net-new eligible identity before transactionally staging the normal
+current prepared receipt. Unknown comments remain exact deferred; only
+verified visible/absent comments may enter the existing irreversible claim
+path, with its unchanged >75s safety fence and no retry. If evidence is
+missing, an expired grant, a changed prior-day card, a larger gap or an active
+recovery receipt, do not advance the old feed or infer a new baseline. Use the
+separate reviewed rollover workflow. Zero eligible continues ordinary silent
+rollover. Older historical identities never become pending. All previous
+behaviour remains unchanged while this flag is OFF.
+
+
+Integrated release order: deploy application with new flags OFF; stage exact
+reader-only runtime through the existing root-owned package checks; verify the
+ordinary healthy source and unchanged transport. Separately approve enabling
+the continuous rollover flag on reader and WOKKER if the source/comment grant
+and existing automatic order-alert path are ready. Manual rollover queue
+remains a fallback for a discontinuity; either rollover protection flag blocks
+a silent manual commit of eligible current observations. New flag activation
+does not extend any grant or approve past observation recovery.
+
+
+### Owner-approved exact new starting cutoff (OFF)
+
+Use `WOKKER_VENDOR_START_BASELINE=1` only with existing owner recovery read,
+source/comment epoch and quarantine permission, while legacy/recovery/ordinary
+auto send and preparation are OFF. A current complete healthy protected snapshot
+must match the exact owner-approved count and SHA of the canonical source set
+(no timestamp). Preview classifies overlap changes into display-group-only
+versus rating/restaurant; the latter always blocks. Require zero global
+pending, zero unknown except exact previously approved no-retry quarantine,
+no active recovery receipt, and pinned complete two-territory routing.
+The owner explicitly confirms only that exact starting set. The commit
+must inspect another distinct protected capture 15s–6min later with identical
+set and prior HMAC-bound durable feed/state/route. Any growth, disappearance,
+identity/point/rating change or changed anchor requires new owner review;
+the earlier approved count never permits silent expansion. The exact current
+group-only shifts may be adopted as mutable display evidence, not publication
+dates; old identity hash, state, first_seen, rating, route, delivery receipt,
+claim and quarantine are preserved. Previously unseen members become
+baseline with no raw order number, no provider send, no ACK. A normal prepared
+rollover receipt queued=0 records the exact accepted cutoff and allows the
+existing automatic pipeline to resume only once separately authorized.
+
+
+### Owner-confirmed bounded growth after start cutoff (OFF)
+
+Enable separately `WOKKER_VENDOR_START_BASELINE_GROWTH=1` only together with the existing temporary starting-baseline mode, while all senders are off. The exact previously approved anchor count/SHA remain required. The server proves one unique subset of the full capture by excluding at most two rows (full list cap 100); both complete, distinct captures must have identical normalized full set. Newly added identities must be absent in durable history, current day, and have a unique eligible territory. They are staged as pending with immutable route, not sent or acknowledged by the cutoff. Existing automatic/current recovery must independently verify a fresh comment and exact claim; never retry an uncertain attempt. Any larger growth, missing anchor row, changed rating or point, or failed source proof blocks. This feature does not restart the source or accept stale captures.
+
+
+### Exact group-only source recovery and split start (OFF)
+
+Only with explicit owner confirmation of the original source wire and ledger SHA, enable `WOKKER_VENDOR_PERIODIC_GROUP_RECOVERY=1`, `WOKKER_VENDOR_PERIODIC_GROUP_RECOVERY_WIRE`, `WOKKER_VENDOR_PERIODIC_GROUP_RECOVERY_LEDGER` on the existing reader. Live authorization, complete snapshot, normal origin/blocker checks, same day/date scope and every old identity/rating/point must match; all old rows must move from today to previous day and all added rows must still be today. Any other change rejects. One private metadata-only archive stores epoch-keyed witness HMACs, first seen/group/rating/point and original digests; never order numbers or comments. The old markers cannot be reused as current evidence. Only new current rows enter normal comment scan and active witness ledger. Remove temporary flag and digest settings after proof; no transport change.
+
+For cutoff reconciliation, enable `WOKKER_VENDOR_START_BASELINE_GROUP_SHIFT=1` along with starting baseline and growth flags when the owner explicitly approves exactly the two additions from the prior full capture to close without sending. `WOKKER_VENDOR_START_BASELINE_PRIOR_COUNT` and `WOKKER_VENDOR_START_BASELINE_PRIOR_SET_SHA256` must be the operator-confirmed historical full normalized list; previous-day rows transformed back to their original today label must reproduce it exactly. Unique subset of approved count/SHA separates approved silent baseline from precisely two previously added identities. Both fresh captures must have identical normalized full set. Exactly those two unseen prior-group additions become immutable suppressed history without raw order numbers, no receipt or delivery claim; new unseen current rows (at most ten) get ordinary pending routes. Other additions, changed point/rating, missing rows, ambiguous subset or absent scope fail closed. No old comments sent; automatic delivery remains a separate permitted activation. No schema migration.
+
+If the source grant was renewed after the previous feed was durably recorded, the exact approved group shift alone may refer to that historical DB cutoff. The feed must still match owner/pins/scope, be the adjacent prior day and no more than 24h old. The source observations in both preview and commit must be within the currently active grant. No ordinary baseline, arbitrary growth, mismatched prior SHA, or pre-grant snapshot can bridge the boundary. Do not backdate the permission or patch the database. No source reader change.

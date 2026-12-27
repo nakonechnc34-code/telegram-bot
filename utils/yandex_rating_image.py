@@ -68,7 +68,7 @@ def wrap(draw,value,f,max_width):
     return lines or [""]
 
 
-def card(at,rows,*,correction=False,observed_day=None):
+def card(at,rows,*,correction=False,observed_day=None,include_maps=True):
     """Fixed trusted fonts and primitives; no image files from source/customer data."""
     if len(rows)>100 or not rows:
         raise ValueError("invalid active restaurant count")
@@ -81,9 +81,12 @@ def card(at,rows,*,correction=False,observed_day=None):
     auxiliary=font(20)
     bannerfont=font(24,True)
     dummy=ImageDraw.Draw(Image.new("RGB",(1,1)))
-    labels=[wrap(dummy,r["name"],namefont,255) for r in rows]
-    heights=[max(78,len(lines)*38+24) for lines in labels]
-    foot=any(r[s] is None for r in rows for s in ("vendor","maps")) or any(r.get("number_of_five_star_reviews") is None for r in rows)
+    if type(include_maps) is not bool:raise ValueError("invalid source selection")
+    sources=(("vendor",405),("maps",625)) if include_maps else (("vendor",532),)
+    forecast_x=892 if include_maps else 855
+    labels=[wrap(dummy,r["name"],namefont,255 if include_maps else 355) for r in rows]
+    heights=[max(78 if include_maps else 88,len(lines)*38+24) for lines in labels]
+    foot=any(r[s] is None for r in rows for s,_ in sources) or any(r.get("number_of_five_star_reviews") is None or (not include_maps and r.get("next_user_rating") is None) for r in rows)
     total=200+sum(heights)+(86 if foot else 57)
     # Telegram sendPhoto width+height bound 10000 and limit 10MB.
     if WIDTH+total>9800:
@@ -114,10 +117,13 @@ def card(at,rows,*,correction=False,observed_day=None):
     draw.text((start+left_width+36,63),"4,8",font=bannerfont,fill=plan_color,anchor="lm")
     draw.rounded_rectangle((38,131,1042,200),radius=12,fill="#eef0f2")
     draw.text((52,152),"Ресторан",font=headerfont,fill="#4e5e6a")
-    draw.text((405,155),"Яндекс.Доставка",font=headerfont,fill="#4e5e6a",anchor="mt")
-    draw.text((625,155),"Яндекс.Карты",font=headerfont,fill="#4e5e6a",anchor="mt")
-    draw.text((892,141),"Пятёрок",font=headerfont,fill="#4e5e6a",anchor="mt")
-    draw.text((892,168),"для роста",font=headerfont,fill="#4e5e6a",anchor="mt")
+    if include_maps:
+        draw.text((405,155),"Яндекс.Доставка",font=headerfont,fill="#4e5e6a",anchor="mt")
+        draw.text((625,155),"Яндекс.Карты",font=headerfont,fill="#4e5e6a",anchor="mt")
+    else:
+        draw.text((532,155),"Яндекс Еда",font=headerfont,fill="#4e5e6a",anchor="mt")
+    draw.text((forecast_x,141),"Пятёрок",font=headerfont,fill="#4e5e6a",anchor="mt")
+    draw.text((forecast_x,168),"для роста",font=headerfont,fill="#4e5e6a",anchor="mt")
     y=200
     for r,lines,height in zip(rows,labels,heights):
         centre=y+height//2
@@ -125,7 +131,7 @@ def card(at,rows,*,correction=False,observed_day=None):
         for line in lines:
             draw.text((52,text_y),line,font=namefont,fill="#252930",anchor="lm")
             text_y+=38
-        for source,cx in (("vendor",405),("maps",625)):
+        for source,cx in sources:
             n=r[source]
             if n is None:
                 draw.text((cx,centre),"—",font=ratefont,fill="#9096a0",anchor="mm")
@@ -136,9 +142,14 @@ def card(at,rows,*,correction=False,observed_day=None):
         needed=r.get("number_of_five_star_reviews")
         next_user=r.get("next_user_rating")
         if needed is None or next_user is None:
-            draw.text((892,centre),"—",font=ratefont,fill="#9096a0",anchor="mm")
+            draw.text((forecast_x,centre),"—",font=ratefont,fill="#9096a0",anchor="mm")
+        elif include_maps:
+            draw.text((forecast_x,centre),str(needed),font=countfont,fill="#252930",anchor="mm")
         else:
-            draw.text((892,centre),str(needed),font=countfont,fill="#252930",anchor="mm")
+            if type(next_user) is not int or not 10<=next_user<=50 or type(needed) is not int or needed<1:
+                raise ValueError("invalid verified forecast")
+            draw.text((forecast_x,centre-12),str(needed),font=countfont,fill="#252930",anchor="mm")
+            draw.text((forecast_x,centre+19),f"до {next_user//10},{next_user%10}",font=auxiliary,fill="#68727e",anchor="mm")
         draw.line((MARGIN,y+height,WIDTH-MARGIN,y+height),fill="#e6eaee",width=1)
         y+=height
     draw.text((52,y+16),"Пятёрки — прогноз оценки пользователей Яндекс Еды.",font=auxiliary,fill="#68727e")

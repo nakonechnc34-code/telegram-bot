@@ -33,6 +33,8 @@ def checked(initial,permit,stamp):
 
 def plan(cur,cfg,uid,b,mapping,names,points,feed,routes,p,snapshot,initial,permit,stamp,proofs=None):
     if not checked(initial,permit,stamp):raise auto.Blocked("configuration_changed")
+    from utils import vendor_group_transition as transition
+    transition.classify(cur,cfg,uid,feed,p,initial,permit,stamp)
     result,_=review.plan_locked(cur,cfg,uid,b,mapping,points,p,feed,snapshot.observation,stamp,
                                   reviewed_quarantine=True,reviewed_deferred=True)
     if not result["day_transition"] or not result["unseen_current_potentially_eligible"]:

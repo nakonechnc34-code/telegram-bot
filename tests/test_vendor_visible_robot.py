@@ -58,6 +58,36 @@ class BrowserTests(unittest.TestCase):
         self.html=html
         self.page.goto(URL)
         return visible_read(self.page,MAPPING,lambda:NOW)
+    def test_periodic_relative_group_link_corroboration_rendered_only(self):
+        from scripts import vendor_periodic_reader as reader
+        result=self.read(fixture())
+        links=self.page.locator('a._orderLinkLabel_edelo')
+        # Explicit synthetic visible link dates, not order prefix inference.
+        links.evaluate_all("""els => els.forEach((a,i)=>a.setAttribute('href','/orders?dateFrom='+(['2026-12-24','2026-12-24','2026-12-23'][i])+'&dateTo='+(['2026-12-24','2026-12-24','2026-12-23'][i])))""")
+        actual=links.evaluate_all(reader.GROUP_DATE_SCAN)
+        reader.verify_group_dates(actual,result,MAPPING)
+        # One mismatched anchor, mixed range, missing date, duplicate parameter
+        # and foreign origin are not alternative date assignment.
+        for href in ("/orders?dateFrom=2026-12-23&dateTo=2026-12-23",
+                     "/orders?dateFrom=2026-12-24&dateTo=2026-12-23",
+                     "/orders?dateFrom=2026-12-24",
+                     "/orders?dateFrom=2026-12-24&dateFrom=2026-12-24&dateTo=2026-12-24",
+                     "https://example.invalid/orders?dateFrom=2026-12-24&dateTo=2026-12-24"):
+            links.first.evaluate("(a,href)=>a.setAttribute('href',href)",href)
+            with self.assertRaises(reader.DateContextUnverified):
+                reader.verify_group_dates(links.evaluate_all(reader.GROUP_DATE_SCAN),result,MAPPING)
+
+    def test_periodic_explicit_business_timezone_browser_context(self):
+        from scripts import vendor_periodic_reader as reader
+        ctx=self.browser.new_context(timezone_id="Europe/Moscow")
+        self.addCleanup(ctx.close)
+        page=ctx.new_page()
+        reader.verify_business_clock(page,lambda:datetime.now(timezone.utc))
+        other=self.browser.new_context(timezone_id="UTC")
+        self.addCleanup(other.close)
+        with self.assertRaises(reader.SourceIncomplete):
+            reader.verify_business_clock(other.new_page(),lambda:datetime.now(timezone.utc))
+
     def test_full_visible_list(self):
         result=self.read(fixture())
         self.assertEqual(result["visible_total"],3)

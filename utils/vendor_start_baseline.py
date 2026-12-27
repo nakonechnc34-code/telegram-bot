@@ -92,8 +92,16 @@ def decision(cur,cfg,uid,b,mapping,names,points,p,feed,snapshot,initial,stamp,
     # This is an adjacent-day explicit launch cutoff, not a reconstruction of
     # earlier missed days or a same-day reset of already running delivery.
     if (feed["display_day"]+timedelta(days=1)!=day or p["window"][1]!=day.isoformat()
-            or not initial[2]<=feed["observed_at"]<at<=stamp
+            or not feed["observed_at"]<at<=stamp or not initial[2]<=at<initial[3]
             or stamp-feed["observed_at"]>timedelta(hours=24)):raise obs.Reject
+    # The durable DB feed predates some renewed source grants. Only the exact
+    # separately approved group-shift split can use that historical DB cutoff;
+    # every source observation itself must still fall inside the current grant.
+    # An ordinary baseline, arbitrary growth or mismatched prior anchor cannot
+    # bridge a grant boundary. No permission is extended backwards.
+    split=split_approved(snapshot,approved_count,approved_set)
+    if feed["observed_at"]<initial[2] and (
+            os.getenv(GROUP_SHIFT_FLAG)!="1" or split is None):raise obs.Reject
     plan=territorial.routing(cur,b,points)
     if plan is None:raise obs.Reject
     second=plan["secondary"]["binding"]
@@ -134,7 +142,6 @@ def decision(cur,cfg,uid,b,mapping,names,points,p,feed,snapshot,initial,stamp,
     first_at=at if first_at is None else first_at
     first_wire=snapshot.digest if first_wire is None else first_wire
     fingerprint=set_sha(snapshot)
-    split=split_approved(snapshot,approved_count,approved_set)
     anchor_matches=split is not None
     extras,closed,prior_sha=split or ([],[],None)
     pending_ids=[]

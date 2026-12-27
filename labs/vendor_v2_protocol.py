@@ -104,6 +104,8 @@ def ingest(db, packet, packet_sig, source_key, seal, seal_sig, seal_key, now):
     sha=digest(packet)
     with db,db.cursor(cursor_factory=RealDictCursor) as cur:
         c,routes,occupied,_=scope(cur,seal,seal_sig,seal_key,now)
+        cur.execute("SELECT 1 FROM "+PREFIX+"source_authority WHERE singleton")
+        if cur.fetchone():raise Reject # no synthetic/direct packet path in full-source mode
         at=stamp(packet["observed_at"]);expires=stamp(packet["expires_at"]);rows=packet["rows"]
         if (packet["version"]!=2 or packet["owner_id"]!=c["owner_id"] or packet["generation"]!=str(c["generation"])
                 or packet["scope_sha"]!=c["scope_sha"] or packet["route_sha"]!=c["route_sha"] or packet["complete"] is not True
@@ -163,6 +165,11 @@ def claim(db, storage_sha, ident, route_key, route_proof, now, seal, seal_sig, s
         s=cur.fetchone()
         if (not s or s["snapshot_sha"]!=storage_sha or not s["observed_at"]<=now<=s["observed_at"]+timedelta(seconds=225)
                 or min(s["expires_at"],c["until_at"])<=now+timedelta(seconds=75)):raise Reject
+        cur.execute("SELECT 1 FROM "+PREFIX+"source_authority WHERE singleton")
+        full_mode=cur.fetchone() is not None
+        if full_mode:
+            cur.execute("SELECT 1 FROM "+PREFIX+"full_source_receipt f JOIN "+PREFIX+"source_presence p ON p.snapshot_sha=f.snapshot_sha JOIN "+PREFIX+"source_witness w USING(review_hash) JOIN "+PREFIX+"presence e ON e.snapshot_sha=f.snapshot_sha AND e.review_hash=w.review_hash AND e.proof_sha=p.marker_proof_sha AND e.proof_state=p.marker_state AND e.checked_at=p.marker_checked_at WHERE f.snapshot_sha=%s AND w.review_hash=%s AND p.marker_state IN ('visible','absent')",(storage_sha,ident))
+            if not cur.fetchone():raise Reject
         # A previous unresolved V2 claim blocks its own route, not others.
         cur.execute("SELECT 1 FROM "+PREFIX+"claim c LEFT JOIN "+PREFIX+"delivery_result d USING(review_hash) WHERE c.route_key=%s AND (d.state IS NULL OR d.state='unconfirmed') LIMIT 1",(route_key,))
         if cur.fetchone():raise Reject

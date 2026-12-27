@@ -110,9 +110,11 @@ def finish_proven(cur, scope, permit_id, owner_instance, *, proof):
     """Trusted internal settlement only; no HTTP/operator endpoint is wired.
 
     'joined' means the actual provider execution has terminated, not merely
-    an asyncio timeout; 'not_started' means the caller proved no invocation.
+    an asyncio timeout, and requires complete provider outcome proof;
+    'not_started' means the caller proved no invocation.
     'owner_retired' additionally requires independent proof that the exact
-    owning process and its transport are stopped and separate operator
+    owning process/transport are stopped AND no provider processing remains,
+    plus separate operator
     approval. Never infer that proof from a lease deadline, restart request,
     HTTP timeout, connection loss, or an app health check.
     """

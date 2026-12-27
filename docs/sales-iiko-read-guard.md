@@ -93,3 +93,60 @@ kill-confirmed worker process либо фактически joined thread и п�
 running, unknown/expiry, exact owner proof, consumed token и отсутствие
 public grants. Это доказательство примитива, не работоспособность
 невнедрённого production entry point.
+
+
+## Инвентаризация общего аккаунта (main 3b40201e)
+
+Проверен исходный код на точном SHA; не читали и не выводили реквизиты,
+рабочие записи или данные поставщика. Обязательные потребители:
+
+| Точка входа | HTTP / ограничение | Что ещё необходимо |
+|---|---|---|
+| `app.py:1024–1048` → `utils/iiko_sales_worker.py` | card/legacy worker; outer wait_for/to_thread 58s | permit перед первой авторизацией, не освобождать по отмене await |
+| `app.py:1037` → `utils/iiko_rating_worker.py:132` | rating categories через to_thread | включить rating в общий слот, сохранить собственную периодичность |
+| `routes/sales.py:292,316,343,369,414,484` | ручные metadata, transport (HEAD), saved OLAP, catalogue, rating preview, cash check | одинаковый admission; transport diagnostic тоже обращается к iiko |
+| `routes/sales.py:614,840–892,974–978`, `utils/iiko_sales_resync.py:118–120`, `utils/iiko_sales_check_history.py:205` | resync/gather, карточка/день, attribution, channel checks, metrics, evidence, история | не запускать параллельные внутренние HTTP сверх существующего budget; per-operation proof |
+| `routes/schedule_iiko_network.py:105–190,525–570` | roster warm + foreground/cache-miss/week paths, независимый budget | общий scope поверх существующего бюджета, до provider; cache-only не требует HTTP permit |
+| `routes/schedule_iiko_refresh_day.py:75–99` | reviewed/effective reader; может использовать тот же аккаунт | классификация по реальной transport config, а не только названию feature |
+| `utils/iiko_roster_network.py:330–349`, `utils/iiko_roster_pilot.py:125–155,219–228` | aiohttp async 12s; cancellation закрывает local response, но не доказывает remote processing stopped | cancellation/partial body не освобождает permit |
+| `scripts/check_iiko_sales_access.py:376–421` и `utils/iiko_roster_pilot.py:134–145` | общий `WOKKER_IIKO_ACCOUNT_HOLD_ENABLED`, per-request check/report 429, не mutex | тот же scope; не менять/обходить проверку; сохранить Retry-After |
+| CLI/one-off scripts и отдельные внешние клиенты | не доказано отсутствие активных вызовов общего аккаунта | inventory deployment/cron/authorized connectors и отдельное подтверждение выведения старых клиентов |
+
+Глобальная полнота инвентаризации развернутых потребителей НЕ доказана:
+наличие файлов доказывает только точки входа репозитория, не использование
+того же аккаунта внешними процессами. Нужен отдельный operator inventory,
+никаких новых сетевых запросов для такого доказательства.
+
+Синхронный транспорт `scripts/check_iiko_sales_access.py:170–325,376–435`
+использует TLS validation, socket timeout, pre-send handshake retry и
+ограничение тела, но timeout не доказывает прекращение DNS, remote HTTP
+processing либо отсутствие запроса после отмены. Join доказывает локальное
+завершение, не сам по себе remote completion. Owner retirement требует
+независимого доказательства не только остановки процесса/сокета, но и
+отсутствия продолжения обработки поставщиком; если это не доказуемо, состояние
+остаётся uncertain, а не автоматически освобождается. Не считать kill, restart,
+TCP close или истечение локального срока такой гарантией.
+
+## Изолированный supervised synchronous adapter (по умолчанию OFF)
+
+`utils/sales_iiko_supervised_read.py` не импортируется production entry points.
+Супервизор допускает ровно один callback после подтверждённого commit,
+ограничивает ожидание 58s (включая admission), ждёт реальный thread join,
+требует marker полностью полученного HTTP-ответа от доверенного транспорта
+(включая сохранение существующего 429/Retry-After hold), и только затем
+settles exact permit. Обычная ошибка, неполное тело, отмена, поздний результат,
+потерянное подтверждение commit/settlement остаются uncertain. Поток никогда
+сам не освобождает permit: поздний успешный HTTP не возобновляет автоматические
+попытки. Не подменяет transport, не вызывает iiko, не меняет лимиты. Блокирующий
+DB callback сам должен иметь ограниченную transaction/connection timeout;
+прототип не гарантирует hard wall-clock при зависшей DB, а его отсутствие
+положительного grant не позволяет начать HTTP.
+
+Новое интеграционное покрытие сочетает настоящий синхронный
+`http.client.HTTPConnection` только на ephemeral 127.0.0.1 HTTP fixture
+без секретов и disposable PostgreSQL guard: полной response body + join,
+запрета параллельного admitted worker, timeout/cancel с поздней response,
+truncated body, 429/Retry-After без replay, lost grant/settlement, default OFF.
+Сетевое доказательство относится только к local fixture. Реальный iiko
+transport marker, все provider consumer scopes, bounded DB lifecycle,
+deployment inventory и safe cutover всё ещё отсутствуют. Не включать.

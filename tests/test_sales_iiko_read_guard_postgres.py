@@ -204,3 +204,190 @@ def test_draft_provisions_no_public_api_policy_or_public_grant(isolated_guard):
             WHERE c.oid IN ('wokker_sales_iiko_read_scope'::regclass,'wokker_sales_iiko_read_permit'::regclass)
         """)
         assert cur.fetchall()==[(True,True),(True,True)]
+
+
+# Only a loopback synthetic HTTP server; never use iiko host, credentials,
+# existing restaurant data or external requests.
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
+
+from utils.sales_iiko_supervised_read import CompleteResponse, supervise_read
+
+
+@contextmanager
+def local_response(*, hold=None, truncated=False, status=200):
+    entered,finished=Event(),Event()
+    requests=[]
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            entered.set()
+            try:
+                if hold is not None:
+                    assert hold.wait(3)
+                self.send_response(status)
+                self.send_header("Content-Length","10" if truncated else "2")
+                if status==429:
+                    self.send_header("Retry-After","60")
+                self.end_headers()
+                self.wfile.write(b"{}")
+            except (BrokenPipeError,ConnectionResetError):
+                pass
+            finally:
+                finished.set()
+        def log_message(self,*args):
+            pass
+    server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    loop=Thread(target=lambda:server.serve_forever(poll_interval=0.01),daemon=True)
+    loop.start()
+    try:
+        yield server.server_port,entered,finished,requests
+    finally:
+        if hold is not None:
+            hold.set()
+        server.shutdown()
+        loop.join()
+        server.server_close()
+
+
+def full_local_read(port,*,on_pause=None):
+    connection=HTTPConnection("127.0.0.1",port,timeout=2)
+    try:
+        connection.request("GET","/synthetic")
+        with connection.getresponse() as response:
+            payload=response.read()  # raises IncompleteRead for partial body
+            assert payload==b"{}"
+            if response.status==429:
+                assert response.getheader("Retry-After")=="60" and on_pause is not None
+                on_pause()
+            return CompleteResponse(response.status)
+    finally:
+        connection.close()
+
+
+def callbacks(tx,scope,token,owner):
+    def admit():
+        with tx() as cur:
+            result=grant(cur,scope,"preview",token,owner)[0]
+        return result  # positive grant only after durable commit
+    def finish(proof):
+        with tx() as cur:
+            result=guard.finish_proven(cur,scope,token,owner,proof=proof)
+        return result
+    def uncertain():
+        with tx() as cur:
+            return guard.mark_uncertain(cur,scope,token,owner)
+    return dict(admit=admit,finish=finish,uncertain=uncertain)
+
+
+def test_supervised_join_and_full_http_response_consumes_exact_token(isolated_guard):
+    tx,scope=isolated_guard
+    token,owner=uuid4(),uuid4()
+    with local_response() as (port,entered,finished,requests):
+        def read():
+            with tx() as cur:
+                assert grant(cur,scope,"background")[0]=="busy"
+            return full_local_read(port)
+        result=supervise_read(**callbacks(tx,scope,token,owner),read=read,timeout=3,enabled=True)
+        assert result.status=="complete" and result.value==200
+        assert entered.is_set() and finished.wait(2)
+        assert requests==["/synthetic"]
+        assert supervise_read(**callbacks(tx,scope,token,owner),read=read,
+                              timeout=3,enabled=True).status=="consumed"
+        assert requests==["/synthetic"]
+    with tx() as cur:
+        assert grant(cur,scope,"background")[0]=="granted"
+
+
+@pytest.mark.parametrize("reason",["timeout","cancelled"])
+def test_supervised_late_http_cannot_release_or_retry(isolated_guard,reason):
+    tx,scope=isolated_guard
+    token,owner=uuid4(),uuid4()
+    allow=Event()
+    cancel=Event()
+    with local_response(hold=allow) as (port,entered,finished,requests):
+        if reason=="cancelled":
+            def cancel_after_request():
+                if entered.wait(2):
+                    cancel.set()
+            canceller=Thread(target=cancel_after_request,daemon=True)
+            canceller.start()
+        result=supervise_read(**callbacks(tx,scope,token,owner),read=lambda:full_local_read(port),
+                              timeout=1 if reason=="timeout" else 3,cancelled=cancel,enabled=True)
+        if reason=="cancelled":
+            canceller.join(3)
+        assert result.status=="uncertain" and entered.is_set()
+        with tx() as cur:
+            assert grant(cur,scope,"background")[0]=="uncertain"
+        allow.set()
+        assert finished.wait(2)
+        # Even a late complete response cannot release this durable permit.
+        with tx() as cur:
+            assert grant(cur,scope,"preview")[0]=="uncertain"
+            assert grant(cur,scope,"background")[0]=="uncertain"
+        assert requests==["/synthetic"]
+
+
+def test_supervised_partial_body_is_unknown_even_after_join(isolated_guard):
+    tx,scope=isolated_guard
+    token,owner=uuid4(),uuid4()
+    with local_response(truncated=True) as (port,_,__,requests):
+        result=supervise_read(**callbacks(tx,scope,token,owner),read=lambda:full_local_read(port),
+                              timeout=3,enabled=True)
+        assert result.status=="uncertain" and requests==["/synthetic"]
+    with tx() as cur:
+        assert grant(cur,scope,"background")[0]=="uncertain"
+
+
+def test_supervised_429_respects_existing_pause_without_replay(isolated_guard):
+    tx,scope=isolated_guard
+    token,owner=uuid4(),uuid4()
+    def report_pause():
+        with tx() as cur:
+            cur.execute("UPDATE wokker_iiko_account_hold SET not_before=clock_timestamp()+interval '60 seconds'")
+    with local_response(status=429) as (port,_,__,requests):
+        read=lambda:full_local_read(port,on_pause=report_pause)
+        result=supervise_read(**callbacks(tx,scope,token,owner),read=read,timeout=3,enabled=True)
+        assert result.status=="complete" and result.value==429
+        assert supervise_read(**callbacks(tx,scope,uuid4(),uuid4()),read=read,
+                              timeout=3,enabled=True).status=="paused"
+        assert requests==["/synthetic"]
+
+
+def test_supervised_lost_grant_or_settlement_never_retries(isolated_guard):
+    tx,scope=isolated_guard
+    token,owner=uuid4(),uuid4()
+    calls=callbacks(tx,scope,token,owner)
+    def admit_lost():
+        assert calls["admit"]()=="granted"
+        raise ConnectionError
+    unexpected=[]
+    def never():
+        unexpected.append(True)
+        pytest.fail("unconfirmed admission must never start provider")
+    assert supervise_read(admit=admit_lost,read=never,finish=calls["finish"],
+                          uncertain=calls["uncertain"],timeout=3,enabled=True).status=="uncertain"
+    assert unexpected==[]
+    with tx() as cur:
+        assert grant(cur,scope,"background")[0]=="uncertain"
+    # Separate token after explicit synthetic not-started proof.
+    assert calls["finish"]("not_started")
+    token,owner=uuid4(),uuid4()
+    calls=callbacks(tx,scope,token,owner)
+    def no_settlement(_):
+        raise ConnectionError
+    with local_response() as (port,_,__,requests):
+        assert supervise_read(admit=calls["admit"],read=lambda:full_local_read(port),
+                              finish=no_settlement,uncertain=calls["uncertain"],
+                              timeout=3,enabled=True).status=="uncertain"
+        assert requests==["/synthetic"]
+    with tx() as cur:
+        assert grant(cur,scope,"background")[0]=="uncertain"
+
+
+def test_supervised_default_off_invokes_nothing():
+    def forbidden(*args):
+        pytest.fail("OFF must invoke nothing")
+    assert supervise_read(admit=forbidden,read=forbidden,finish=forbidden,
+                          uncertain=forbidden,timeout=3).status=="disabled"

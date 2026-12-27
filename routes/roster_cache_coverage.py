@@ -12,12 +12,10 @@ from psycopg2.extras import RealDictCursor
 from db import _run, get_conn
 from functools import partial
 from routes import schedule_roster as roster
-from routes.roster_coverage_eligibility import eligible_points
+from routes.roster_coverage_eligibility import eligible_points, is_restaurant_entry, is_roster_position
 from utils.iiko_roster_network import load_network_point, map_window_metadata
 from utils.iiko_roster_sync_store import FRESH, RETENTION, _source_counts, scope_from_point
-from routes.mobile_week import _norm
 from utils.iiko_data_quality import reconcile_counts
-from routes.roster_coverage_eligibility import _EXCLUDED
 
 _MSK=ZoneInfo("Europe/Moscow")
 _guard=threading.Lock()
@@ -127,7 +125,7 @@ def _unmapped_cards(cur, points):
         (json.dumps([{"k":k,"ids":ids} for k,ids in mapped.items()]),))
     counts = dict.fromkeys(points,0)
     for row in cur.fetchall():
-        if _norm(row["position"]) not in _EXCLUDED:
+        if is_roster_position(row["position"]):
             counts[row["k"]]+=row["n"]
     return counts
 
@@ -208,7 +206,9 @@ def _active_gate_entries(rows):
     # Keep the actual gate inventory measurable but never include a closed,
     # missing or otherwise inactive restaurant in today's attendance coverage.
     gates=[r for r in rows if r["point_key"] is not None]
-    active=[(r["point_key"],r["name"],True) for r in gates if r["name"]]
+    # Match the roster directory and eligible_points after SQL btrim.
+    active = [(r["point_key"], r["name"], True) for r in gates
+              if is_restaurant_entry(r["point_key"], r["name"])]
     return active,len(gates)-len(active)
 
 

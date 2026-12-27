@@ -597,3 +597,69 @@ body[data-portal-control-readonly] .card.readonly-report-hero{
 }
 body[data-portal-control-readonly] .readonly-report-hero h2,
 body[data-portal-control-readonly] .readonly-report-hero .score{color:#fff}
+
+/* Unified checklist catalog — approved v3. Layout only; existing actions and access remain unchanged. */
+.self-start-catalog.card,
+body[data-portal-control-context] .self-start-catalog.card{
+ padding:0;gap:0;border:0;border-radius:16px;background:#fff;box-shadow:none;overflow:visible;
+}
+.self-start-catalog .self-start-header,
+body[data-portal-control-context] .self-start-catalog .self-start-header{
+ padding:12px 14px 0;background:transparent;border:0;
+}
+.self-start-catalog .self-start-header h2,
+body[data-portal-control-context] .self-start-catalog .self-start-header h2{
+ font-size:1.25rem;font-weight:780;line-height:1.2;letter-spacing:normal;margin:0;
+}
+.self-start-catalog .self-start-list,
+body[data-portal-control-context] .self-start-catalog .self-start-list{
+ padding:10px 14px 9px;gap:0;
+}
+.self-start-catalog .self-start-list>label{
+ font-size:.875rem;line-height:1.3;font-weight:700;
+}
+.self-start-catalog .self-start-list select,
+body[data-portal-control-context] .self-start-catalog .self-start-list select{
+ margin-top:6px;min-height:48px;font-size:max(16px,.875rem);
+ background:#f4f5f7;border:1px solid #dfe4eb;border-radius:10px;
+}
+.self-start-catalog .self-start-step,
+body[data-portal-control-context] .self-start-catalog .self-start-step{
+ font-size:.925rem;font-weight:730;line-height:1.3;margin:16px 0 2px;
+}
+.self-start-catalog .self-start-templates{gap:0;min-width:0}
+.self-start-catalog .self-start-template,
+body[data-portal-control-context] .self-start-catalog .self-start-template{
+ display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;
+ gap:3px 8px;min-height:58px;padding:8px 0;
+ border:0;border-radius:0;box-shadow:none;background:transparent;
+}
+.self-start-catalog .self-start-template+.self-start-template,
+body[data-portal-control-context] .self-start-catalog .self-start-template+.self-start-template{
+ border-top:1px solid #e6e9ee;
+}
+.self-start-catalog .self-start-copy{display:grid;min-width:0;gap:4px}
+.self-start-catalog .self-start-copy strong,
+body[data-portal-control-context] .self-start-catalog .self-start-copy strong{
+ font-size:1rem;font-weight:740;line-height:1.25;white-space:normal;
+ overflow:visible;overflow-wrap:anywhere;word-break:normal;text-overflow:clip;
+}
+.self-start-catalog .self-start-copy .muted,
+body[data-portal-control-context] .self-start-catalog .self-start-copy .muted{
+ font-size:.8rem;line-height:1.35;font-weight:450;margin:0;
+}
+.self-start-catalog .self-start-template .self-start-arrow,
+body[data-portal-control-context] .self-start-catalog .self-start-template .self-start-arrow{
+ display:grid;place-items:center;min-height:36px;padding:6px 12px;
+ background:#fbe9ed;color:#c70030;border-radius:10px;
+ font-size:.875rem;line-height:1.25;font-weight:730;text-align:center;white-space:nowrap;
+}
+.self-start-catalog .self-start-template:active,
+body[data-portal-control-context] .self-start-catalog .self-start-template:active{background:#fff5f7}
+.self-start-catalog .self-start-template:focus-visible{outline-offset:0;border-radius:4px}
+@media(max-width:350px){
+ .self-start-catalog .self-start-copy{display:contents}
+ .self-start-catalog .self-start-copy strong{grid-column:1/-1}
+ .self-start-catalog .self-start-copy .muted{grid-column:1}
+ .self-start-catalog .self-start-template .self-start-arrow{grid-column:2;grid-row:2}
+}

@@ -15,6 +15,7 @@ import os
 from psycopg2.extras import RealDictCursor
 from utils import vendor_periodic_receiver as periodic
 from utils import vendor_periodic_stage as health
+from utils.vendor_private_poll import poll_interval
 from utils import vendor_reverse_snapshot as wire
 from utils import vendor_reverse_snapshot_worker as peer
 from utils import vendor_reverse_snapshot_review as review
@@ -262,6 +263,14 @@ async def cycle(clock=health.now):
         if digest is None:return "empty"
     else:
         snapshot=wire.parse(raw,initial[0].pins)
+        # A lost/unavailable proof can leave a prepared receipt pending when
+        # the source lease expires. Do not retry the old lease forever or
+        # discard its queue. Re-certify every exact unclaimed pending using
+        # the independently fresh, pinned lease before normal current intake.
+        if permit and await asyncio.to_thread(order_alerts.stale_refresh_needed,initial,snapshot,permit,clock()):
+            raw_proof=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",order_alerts.proof.PATH)
+            refreshed=await asyncio.to_thread(order_alerts.defer_stale_refresh,initial,snapshot,raw,raw_proof,permit,clock)
+            LOG.info("Vendor stale pending refreshed: %d",refreshed)
         if permit and await asyncio.to_thread(order_alerts.resume,initial,snapshot,permit,clock()):
             await order_alerts.drain(initial,ctx,snapshot,raw,permit,clock)
             digest=await asyncio.to_thread(ack_ready,initial,snapshot.digest,clock())
@@ -313,7 +322,7 @@ async def run():
         except Exception:
             result="unavailable_or_unconfirmed";LOG.warning("Vendor automatic intake: %s",result)
         LAST_RUN=(*status_pins(),health.now(),result)
-        await asyncio.sleep(max(1,(30 if result=="source_checking" else health.INTERVAL)-(asyncio.get_running_loop().time()-started)))
+        await asyncio.sleep(max(1,poll_interval(result)-(asyncio.get_running_loop().time()-started)))
 
 
 def owner_status(key,uid):

@@ -5,6 +5,7 @@ import re
 import time
 
 from routes.portal_holiday import WEB_START
+from routes.portal_winter_art import decorate, preload, winter_styles
 
 MARKER = b"<!-- wokker-desktop-holiday -->"
 
@@ -27,7 +28,7 @@ def desktop_holiday_window(now_ms):
     return WEB_START, stop_ms
 
 
-def with_desktop_holiday(document):
+def with_desktop_holiday(document, *, home=False):
     now = time.time_ns() // 1_000_000
     window = desktop_holiday_window(now)
     if window is None:
@@ -38,8 +39,12 @@ def with_desktop_holiday(document):
     markup = (
         '<meta name="wokker-desktop-holiday" '
         f'content="{now},{start},{stop or 0}">\n'
-        '  <link rel="stylesheet" href="/portal-desktop-holiday-v1.css">\n'
         '  <script defer src="/portal-desktop-holiday-v1.js"></script>'
     ).encode("ascii")
-    rendered = document.replace(MARKER, markup, 1)
-    return rendered, rendered != document
+    if MARKER not in document:
+        return document, False
+    if now >= start:
+        document = document.replace(b"<html ", b'<html class="desktop-holiday desktop-holiday-foreground" ', 1)
+        markup += preload(home, False)
+    rendered = decorate(document.replace(MARKER, markup, 1), False)
+    return winter_styles(rendered, False), True

@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | WOKKER Users / портал | Единый вход, рабочий стол, профиль, новости, справочник ресторанов и разрешённые переходы | [Единый портал](docs/unified-portal.md) |
 | Админ-панель | Сотрудники, рестораны, доступы, настройки и журнал операций согласно правам | [Доступы платформ](docs/admin-platform-access.md), [серверная политика](utils/auth_helpers.py) |
-| WOKKER Расписание | Планирование и публикация смен, личный и командный график, назначения на разные точки, явки iiko | [Расписание](docs/wokker-schedule-v1.md), [назначения](docs/wokker-schedule-cross-assignments.md), [мобильное расписание](docs/mobile-roster-v7-rollout.md) |
+| WOKKER Расписание | Планирование и публикация смен, личный и командный график, назначения на разные точки, явки iiko | [Расписание](docs/wokker-schedule-v1.md), [назначения](docs/wokker-schedule-cross-assignments.md), [мобильное расписание](docs/mobile-roster-v7-rollout.md), [охват явок за сегодня и вчера](docs/iiko-roster-network-mapping.md), [сверка активных точек и сотрудников перед истечением карты](docs/iiko-identity-review-export.md) |
 | WOKKER Табель | Учёт времени, согласование, начисления, индивидуальные ставки, экспорт и платёжные реестры | [Порядок выпуска](docs/attendance-release-runbook.md), [реестры](docs/timesheet-payment-registers.md) |
 | WOKKER Sales | Продажи, план-факт, исторические периоды, разбивка по каналам, рейтинг продаж, Excel и iiko | [Интеграция iiko](docs/sales-iiko-network.md), [Telegram-отчёты](docs/sales-telegram-schedule.md) |
 | WOKKER CONTROL | Проверки, чек-листы, фото, отчёты, чеки и задания тайного гостя | [Проверки выпуска](docs/control-release-checklist.md), [безопасность](docs/control-v3-security.md) |
@@ -46,14 +46,16 @@
 | Android | OTA 1.0.8 (versionCode 19) опубликован для всех допущенных пользователей. Это доступность обновления, а не подтверждение, что все его установили. Запуск именно подписанного APK на физическом устройстве отдельно не подтверждён. |
 | Расписание и явки | Нативное расписание и фактические явки подключены; сохранены действующие ролевые ограничения. Сверка полноты данных iiko и защита от ошибок продолжаются. |
 | Sales и Sync Core | Расчёт чеков по каналам и заполнение исторических пропусков остаются в работе; нулевое значение не должно подменять отсутствие данных. [Sync Core](docs/WOKKER_SYNC_CORE.md) и [CLI исторического импорта](scripts/sales_iiko_history.py) описывают защиту снимков и контролируемую сверку. Наличие кода не доказывает полноту истории или снижение задержек в production. |
-| Первый вход | Реализован режим индивидуального временного пароля; выключен. Требуются отдельная подготовка БД и согласованное включение. Существующие пароли автоматически не изменены. Диагностический пакет №624 (первый вход и кэш iiko) включён в объединённый PR №626, слитый в main. Одноразовая диагностика первого входа и кампания остаются выключенными; слияние не подтверждает их запуск. [Инструкция](docs/wokker-employee-first-login.md). |
+| Первый вход | Реализован режим индивидуального временного пароля; выключен. Требуются отдельная подготовка БД и согласованное включение. В карточке сотрудника предусмотрен отдельный сброс по серверному разрешению с подтверждением, прекращением прежних сеансов и одноразовым показом замаскированного временного пароля; неопределённый ответ не повторяется автоматически. Существующие пароли автоматически не изменены. Диагностический пакет №624 (первый вход и кэш iiko) включён в объединённый PR №626, слитый в main. Одноразовая диагностика первого входа и кампания остаются выключенными; слияние не подтверждает их запуск. [Инструкция](docs/wokker-employee-first-login.md). |
 | Единые уведомления | Код массового режима и схемы подготовлены, новый режим выключен; рабочая БД и очереди ещё не готовы к переключению. Нужна отдельная проверка физической доставки FCM/Web Push и актуальных версий клиентов; публикация APK не включает этот режим. [Инструкция](docs/wokker-notifications-release.md). |
 | Яндекс Vendor | Наблюдения из разрешённой видимой страницы, территориальная маршрутизация и доставка отдельных отзывов в Telegram проверялись. На отдельном VPS два supervised чтения подтвердили 123/123 оценки 14 активных точек обоих сервисов. 26.12.2026 в 00:29 МСК одноразовый mTLS Amvera→VPS прошёл с обеих сторон; временные ключи удалены, порт закрыт. Автономный сбор и отправка без оператора ещё не подтверждены. [Сборщик](docs/wokker-vendor-visible-robot.md). |
 | Яндекс Карты и сводки | Подготовлены настройки источников, рейтинги и расписания отчётов; постоянный автоматический сбор Карт требует полномочий на источник. Не считать отчёт, синтетические данные или тестовое сообщение доказательством реального получения новых отзывов. [Порядок подключения](docs/wokker-yandex-release.md). |
 | Web Core | Изолированная экспериментальная QuickJS/Wasm-проверка фиксированных тестовых данных. Успешный запуск лабораторного сценария на Amvera не означает поддержку произвольных сайтов, автономное подключение Vendor или подтверждённую браузерную изоляцию. |
-| Проверки безопасности | [CVE-2026-137940](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9) остаётся открытой. Вызовов уязвимых операций ImageMath в приложении не найдено. На момент проверки [PyPI](https://pypi.org/project/pillow/) предлагает 13.0.0. После публикации исправления проверить релиз, обновить нижнюю границу Pillow и повторить аудит без исключений. |
+| Проверки безопасности | [CVE-2026-137940](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9) остаётся открытой (Pillow ≤13.0.0, исправление заявлено в 13.1.0). На 27.12.2026 [PyPI](https://pypi.org/project/pillow/) и [официальные релизы](https://github.com/python-pillow/Pillow/releases) показывают 13.0.0; исправленная стабильная версия ещё не опубликована. Проверяемые пути обработки фотографий, PDF и XLSX не вызывают ImageMath. Это ограничение поверхности обработки, а не исправление библиотеки. После публикации стабильного исправления проверить совместимость, обновить нижнюю границу Pillow и повторить аудит без исключений. |
 | Внешние изображения | Фото CONTROL и вложения PDF открываются только декодерами JPEG/PNG. Предел на изображение 5 МиБ, 20 млн пикселей и один кадр. Декодирование внутри процесса не обеспечивает изоляции памяти или CPU. Импорт табелей и продаж пропускает рисунки XLSX. При обновлении openpyxl проверить совместимость внутреннего API чтения объединённых ячеек через `python -m pytest tests/test_image_inputs.py tests/test_attendance_preview.py`. |
 | Сборка Amvera | В кандидате ускорения выбран облегчённый Dockerfile, полный диагностический образ сохранён. Выпуск только после отдельного согласования отключения локального Firefox preflight либо достоверной проверки завершения текущего one-shot. [План перехода](docs/amvera-build-profiles.md). |
+
+Зимнее оформление десктопа и iPhone при включённой теме приходит в HTML с общим CSS. [Кадры и замеры первого отображения](tests/browser/winter-evidence/README.md).
 
 ## Технологии и структура
 
@@ -272,6 +274,34 @@ Late/unread comments remain explicitly unverified, all witness markers remain,
 and the next cycle prioritizes them. This is a conservative reserve, not a
 guaranteed Telegram delivery window; the existing 75-second claim fence remains.
 
+Optional `WOKKER_VENDOR_PERIODIC_FAST_PULL=1` (OFF by default) uses a
+30-second poll of the existing private pinned mTLS staging endpoint after
+a successful acknowledgement or empty result, exclusively with the enabled
+order-alert, source and partial-proof flags. The already-existing checking
+interval stays 30 seconds; refusals and errors retain five-minute backoff.
+This breaks a stable receiver/reader phase offset without increasing the
+five-minute Vendor browser refresh rate, increasing permissions, changing
+the exact 225-second freshness / 75-second grant margin, or adding any
+provider retry or Telegram claim. At most ten successful/checking polls
+per five minutes; each complete cycle still uses the existing authorization,
+proof, ACK and deduplication rules. Enable only after independent deployment
+approval and verify staging service capacity; not a delivery guarantee.
+`lease_margin` means insufficient snapshot freshness or grant time; this cadence
+is not an ACK repair. `ack_unconfirmed` and other transfer failures retain
+backoff, and owner `last_result`/`last_acknowledged` remain the diagnostics.
+
+Vendor ordinary partial-proof recovery: if an older prepared receipt has
+unclaimed pending entries and its 225-second claim margin has elapsed, a
+strictly newer complete same-day lease can re-certify precisely those entries
+with fresh per-order proofs in the same live epoch and immutable routes. The
+original receipt and first-seen remain unchanged. The durable hold is recorded
+without any Telegram call; ordinary intake then accepts the newer snapshot,
+and the existing claim path rechecks fresh proof. An otherwise valid late lease
+may advance the feed with all claims still deferred; the 225-second send margin
+is unchanged. Missing/changed proof, revoked permission or prior attempts stop it.
+No new schema, source request, historical replay, false ACK, or relaxed TTL.
+Applies only in the existing explicitly permitted partial-proof pipeline.
+
 
 Before an ordinary partial cycle in the final five minutes of a Moscow day,
 the reader waits until the real next date without a provider request, retaining
@@ -326,3 +356,16 @@ Amvera, только под действующей точной grant и пос�
 При отдельно подтверждённом оператором сдвиге всей прежней выборки из «Сегодня» в «Вчера» reader может один раз восстановить источник по точным прежним wire/ledger SHA (`WOKKER_VENDOR_PERIODIC_GROUP_RECOVERY=1`, `..._WIRE`, `..._LEDGER`). Все прежние строки должны сохраниться с неизменными рейтингом, номером и рестораном; новый ряд только «Сегодня». Прежние witness сохраняются как epoch-HMAC метаданные, старый комментарий не используется. В WOKKER отдельный `WOKKER_VENDOR_START_BASELINE_GROUP_SHIFT=1` и exact `..._PRIOR_COUNT`, `..._PRIOR_SET_SHA256` доказывают исходную выборку восстановлением метки даты; из неё уникально выделяется одобренная тихая база. Только две отдельно закрытые владельцем добавленные прежние оценки становятся `suppressed` без отправки, новые текущие (до 10) становятся `pending` с обычным маршрутом. Отдельная миграция не нужна. Флаги восстановления только временные; не закрывают другие оценки и не отправляют сами.
 
 При продлении источникового разрешения прежняя зафиксированная в БД контрольная точка может предшествовать новому разрешению только для этого точного сверенного группового перехода с прежним SHA. Контрольная точка должна быть соседнего дня, не старше 24 часов, с прежними owner/pins/scope; оба свежих снимка обязательно получены в пределах текущего разрешения. Обычная база и рост без доказанного группового перехода не пересекают эту границу; никакой задней даты разрешения и никаких изменений VPS/DB-схемы.
+
+
+### Исправление двойного HTTP-сжатия мобильной и сезонной оболочки
+- Удалены два вызова `response.enable_compression()` из обработчиков мобильного JS и сезонного CSS. Единственный существующий слой сжатия HTTP-ответов WOKKER — `gzip_middleware`; содержимое JS, CSS, HTML и JSON, API, авторизация и данные не изменены.
+- Причина подтверждена без внешнего прокси на байтах фактического мобильного JS: при одном объявленном `Content-Encoding: gzip` тело 29 832 байта требовало двух последовательных распаковок (29 804 → 107 061 байт), тогда как identity совпадал по SHA-256 с результатом второй распаковки. Это не ошибка JavaScript.
+- Учитываются точное имя кодировки и запрет `gzip;q=0`; сохраняются существующие `Vary` и `Content-Encoding`. Регрессия проверяет исходный сервер и прозрачный прокси, обычные и объединённые сезонные CSS, мобильную HTML-оболочку, JS и синтетический JSON с одним декодированием.
+
+
+### Первый вход и сброс пароля: код №693 слит, режимы OFF
+
+Утверждённая карточка сброса пароля в оригинальной админ-панели (№689) и двухполевая обязательная смена пароля после обычного входа (№688, включая №679) объединены в одном кандидате. Сценарий «Обновите пароль»: одноразовое 5-минутное разрешение после успешного ввода действующего/временного пароля, атомарное потребление, новый пароль, отзыв старых сессий и рабочий стол без повторного входа. Мобильный legacy сохраняется. Исправлено чтение именованной колонки pending в RealDictCursor (Android и портал), а операторский старт кампании прекращается при RLS, скрывающей состав сотрудников.
+
+Включение только после отдельно согласованных роли, резервной копии и миграций 065/067/068 (четыре таблицы), проверки обратной совместимости на физических устройствах. Слияние кода не запускает кампанию, не сбрасывает пароли и не создаёт рабочие таблицы. Подробнее: [регламент](docs/wokker-employee-first-login.md).

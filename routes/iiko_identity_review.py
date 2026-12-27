@@ -17,6 +17,7 @@ from config import SESSION_TTL_DAYS
 from db import _run, get_conn
 from routes.portal_pilot import primary_enabled
 from routes.portal_session import _request_db_key, is_mobile_portal_session, is_portal_same_origin
+from routes.roster_coverage_eligibility import is_restaurant_entry, is_roster_position
 from scripts.wokker_iiko_map import build
 from utils.auth_helpers import portal_admin_allowed, portal_admin_request
 
@@ -112,7 +113,7 @@ def _read_scope(session_key):
                          WHERE {_ACTIVE} ORDER BY r.sort,r.name,r.key LIMIT 201""")
         rows = cur.fetchall()
         if len(rows)>200: return 409,None
-        data={"restaurants":rows}
+        data={"restaurants":[r for r in rows if is_restaurant_entry(r["key"], r["name"])]}
         if actor.get("is_super_admin") is True and actor.get("is_fired") is False:
             data["runtime_role_check"]=True
             data["dedicated_link_check"]=True
@@ -169,11 +170,11 @@ def _export_rows(session_key, selected):
         status = _actor_status(cur, session_key)
         if status != 200:
             return status, None
-        cur.execute(f"""SELECT r.key FROM restaurants r
+        cur.execute(f"""SELECT r.key,r.name FROM restaurants r
                          WHERE r.key=ANY(%s) AND {_ACTIVE} FOR SHARE OF r""", (selected,))
-        if {row["key"] for row in cur.fetchall()} != set(selected):
+        if {r["key"] for r in cur.fetchall() if is_restaurant_entry(r["key"], r["name"])} != set(selected):
             return 403, None
-        cur.execute(f"""SELECT u.user_id::text AS wokker_user_id, u.restaurant_key,
+        cur.execute(f"""SELECT u.user_id::text AS wokker_user_id, u.restaurant_key, u.position,
                                 btrim(u.personnel_number) AS personnel_number
                          FROM users u JOIN restaurants r ON r.key=u.restaurant_key
                          WHERE r.key=ANY(%s) AND {_ACTIVE}
@@ -185,7 +186,13 @@ def _export_rows(session_key, selected):
                            AND NULLIF(btrim(u.personnel_number),'') IS NOT NULL
                          ORDER BY u.restaurant_key,u.user_id LIMIT %s""",(selected,_LIMIT+1))
         rows = cur.fetchall()
-        return (409,None) if len(rows)>_LIMIT else (200,rows)
+        if len(rows)>_LIMIT:
+            return 409, None
+        # SQL lower() may leave Cyrillic unchanged in a C locale. Apply the
+        # roster exclusions again and explicitly allow only the export fields.
+        fields = ("wokker_user_id", "restaurant_key", "personnel_number")
+        return 200, [{k: row[k] for k in fields} for row in rows
+                     if is_roster_position(row["position"])]
 
 
 async def _review(request, *, preview=False, scope=False):

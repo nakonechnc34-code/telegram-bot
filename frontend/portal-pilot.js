@@ -444,8 +444,13 @@ node("login").addEventListener("submit", async event => {
     if (response.ok) {
       node("username").value = "";
       await loadWorkspace();
-    } else if (response.status === 409 && (await response.json()).error === "first_login_required") {
-      location.assign("/first-login");
+    } else if (response.status === 409) {
+      const result = await response.json();
+      if (result.error === "first_login_required") {
+        location.assign(result.browser_challenge === true ? "/first-login/change" : "/first-login");
+      } else {
+        node("status").textContent = "Вход временно недоступен.";
+      }
     } else {
       node("status").textContent = ({
         400: "Проверьте логин и пароль.", 401: "Неверный логин или пароль.",

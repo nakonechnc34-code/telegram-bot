@@ -41,6 +41,18 @@ class MapWindowMetadataTests(TestCase):
                 # Missing credentials never yield a selectable point.
                 self.assertIsNone(network.load_network_point("alpha",NOW,env(doc)))
 
+    def test_moscow_midnight_closes_old_map_even_for_yesterday(self):
+        values = env(config(last="2026-12-27"))
+        for key in ("APP_ID", "CLIENT_SECRET", "API_KEY"):
+            values[network._PREFIX + key] = "fixture"
+        before = datetime(2026, 12, 27, 20, 59, 59, tzinfo=timezone.utc)
+        after = datetime(2026, 12, 27, 21, tzinfo=timezone.utc)
+        with patch.object(network, "ClientSession", side_effect=AssertionError("offline")):
+            self.assertIsNotNone(network.load_network_point("alpha", before, values))
+            self.assertEqual(network.map_window_metadata(after, values)["state"], "expired")
+            for day in (before.date(), None):
+                self.assertIsNone(network.load_network_point("alpha", after, values, attendance_date=day))
+
     def test_expired_or_future_map_still_refused_by_normal_reader(self):
         credentials={network._PREFIX+"APP_ID":"test-app",network._PREFIX+"CLIENT_SECRET":"test-secret",
                      network._PREFIX+"API_KEY":"test-key"}

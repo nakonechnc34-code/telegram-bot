@@ -47,6 +47,7 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
  const context='1'.repeat(32);
  const calls=[];
  const compact=process.env.CONTROL_VISUAL_BASELINE==='compact';
+ const longTitle='Полная проверка соблюдения стандартов обслуживания и безопасности пищевой продукции';
  let launched=false,started=false,completed=false,revision=0;
  let draft={answers:{},comments:{},index:0};
  const definition={title:'Проверка смены',sections:[{title:'Готовность ресторана',questions:[
@@ -117,7 +118,8 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
      if(action==='checks/self-catalog')return route.fulfill({json:{
        restaurants:[{key:'test',name:'Тестовый ресторан'}],
        templates:[{id:2,version:1,title:definition.title,question_count:2},
-         {id:3,version:3,title:'Соблюдение стандартов',question_count:8}]
+         {id:3,version:3,title:'Соблюдение стандартов',question_count:8},
+         {id:4,version:1,title:longTitle,question_count:24}]
      }});
      if(action==='checks/self-start'){
        expect(request.postDataJSON()).toEqual({restaurant_key:'test',template_id:2,version:1});
@@ -221,8 +223,54 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
  await page.getByRole('button',{name:'Начать проверку',exact:true}).click();
  await expect(page.getByRole('button',{name:'Начать аудит: Соблюдение стандартов'})).toBeVisible();
  await expect(page.locator('.self-start-arrow').first()).toHaveText('Начать');
+ const catalogPanel=page.locator('.self-start-catalog');
+ await expect(catalogPanel.getByRole('button',{name:'Начать аудит: '+longTitle})).toBeVisible();
+ const baseline=fs.readFileSync(path.join(frontend,'control-mobile-v3.css'),'utf8').split('/* Unified checklist catalog — approved v3.')[0];
+ const captureCatalog=async (label)=>{
+   // The old CSS is the unmodified prefix of the shipped stylesheet. Keep the
+   // same real screen/DOM, fixture and viewport for before/after comparison.
+   await page.evaluate(()=>[...document.styleSheets].find(s=>s.href?.includes('control-mobile-v3.css')).disabled=true);
+   const style=await page.addStyleTag({content:baseline});
+   fs.mkdirSync(captures,{recursive:true});
+   await catalogPanel.screenshot({path:path.join(captures,'control-catalog-'+label+'-before.png'),animations:'disabled'});
+   await style.evaluate(el=>el.remove());
+   await page.evaluate(()=>[...document.styleSheets].find(s=>s.href?.includes('control-mobile-v3.css')).disabled=false);
+   await expect(catalogPanel).toHaveCSS('background-color','rgb(255, 255, 255)');
+   await expect(catalogPanel).toHaveCSS('box-shadow','none');
+   const rows=catalogPanel.locator('.self-start-template');
+   await expect(rows).toHaveCount(3);
+   await expect(rows.nth(0)).toHaveCSS('border-top-width','0px');
+   await expect(rows.nth(1)).toHaveCSS('border-top-width','1px');
+   await expect(rows.nth(1)).toHaveCSS('border-right-width','0px');
+   await expect(rows.nth(1)).toHaveCSS('border-bottom-width','0px');
+   await expect(rows.nth(1)).toHaveCSS('border-left-width','0px');
+   expect(await rows.evaluateAll(items=>items.every(row=>{
+     const title=row.querySelector('strong'), action=row.querySelector('.self-start-arrow');
+     const range=document.createRange();range.selectNodeContents(title);
+     const rb=row.getBoundingClientRect(), tb=title.getBoundingClientRect(), ab=action.getBoundingClientRect();
+     const rects=[...range.getClientRects()];
+     range.selectNodeContents(action);const text=range.getBoundingClientRect();
+     const fits=r=>r.left>=rb.left-1&&r.right<=rb.right+1&&r.top>=rb.top-1&&r.bottom<=rb.bottom+1;
+     return row.offsetHeight>=44&&fits(tb)&&fits(ab)&&rects.every(fits)&&
+       rects.every(r=>r.right<=ab.left+1||r.bottom<=ab.top+1||r.top>=ab.bottom-1)&&
+       Math.abs((ab.left+ab.right-text.left-text.right)/2)<2&&
+       Math.abs((ab.top+ab.bottom-text.top-text.bottom)/2)<3&&
+       getComputedStyle(title).whiteSpace==='normal'&&title.scrollWidth<=title.clientWidth+1;
+   }))).toBe(true);
+   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
+   await catalogPanel.screenshot({path:path.join(captures,'control-catalog-'+label+'-after.png'),animations:'disabled'});
+ };
+ if(!compact){
+   await captureCatalog(width===320?'320-large-font':'390');
+   if(width===390){
+     await page.setViewportSize({width:1440,height:1000});
+     await captureCatalog('desktop-1440');
+     await page.setViewportSize({width,height:844});
+   }
+ }
  await capture(page,'control-wokker-'+width+'-catalog');
- await page.getByRole('button',{name:'Начать аудит: Проверка смены'}).click();
+ // Clicking the title (not merely the red action) still invokes the real row handler exactly once.
+ await page.getByRole('button',{name:'Начать аудит: Проверка смены'}).locator('strong').click();
  await expect(page.getByText('Зона готова к работе?',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Да',exact:true}).first().click();
  await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow','1');

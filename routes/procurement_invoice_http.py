@@ -9,12 +9,13 @@ import db
 from routes import procurement
 from routes.portal_session import get_portal_session_user,is_portal_host
 from utils.procurement_invoice_snapshot import Rehearsal,Denied,Conflict
+from utils.wokker_favicon import with_favicon_source
 
 PAGE="/portal-pilot/orders/invoices"
 API="/api/portal/order-invoices/"
 LAB_KEY=web.AppKey("procurement_invoice_http_rehearsal",object)
 HEADERS={"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff",
- "Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}
+ "Content-Security-Policy":with_favicon_source("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")}
 PNG_HASHES=frozenset({"670aee3375201f67758b38bf7dfa03e3f7fac169ab0436b53d2a20df2235f3d3",
  "540e603bd21bc9be2f64fac1178b13baf1b6e83bc545ad8e1a33716b97554a56",
  "ba3feb27324ba2f900e54ae729651e303ca3772fd2c68a2492b2fe7291c5552d"})

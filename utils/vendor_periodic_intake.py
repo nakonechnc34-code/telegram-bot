@@ -15,6 +15,7 @@ import os
 from psycopg2.extras import RealDictCursor
 from utils import vendor_periodic_receiver as periodic
 from utils import vendor_periodic_stage as health
+from utils.vendor_private_poll import poll_interval
 from utils import vendor_reverse_snapshot as wire
 from utils import vendor_reverse_snapshot_worker as peer
 from utils import vendor_reverse_snapshot_review as review
@@ -313,7 +314,7 @@ async def run():
         except Exception:
             result="unavailable_or_unconfirmed";LOG.warning("Vendor automatic intake: %s",result)
         LAST_RUN=(*status_pins(),health.now(),result)
-        await asyncio.sleep(max(1,(30 if result=="source_checking" else health.INTERVAL)-(asyncio.get_running_loop().time()-started)))
+        await asyncio.sleep(max(1,poll_interval(result)-(asyncio.get_running_loop().time()-started)))
 
 
 def owner_status(key,uid):

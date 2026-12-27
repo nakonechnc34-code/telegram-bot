@@ -281,6 +281,22 @@ Late/unread comments remain explicitly unverified, all witness markers remain,
 and the next cycle prioritizes them. This is a conservative reserve, not a
 guaranteed Telegram delivery window; the existing 75-second claim fence remains.
 
+Optional `WOKKER_VENDOR_PERIODIC_FAST_PULL=1` (OFF by default) uses a
+30-second poll of the existing private pinned mTLS staging endpoint after
+a successful acknowledgement or empty result, exclusively with the enabled
+order-alert, source and partial-proof flags. The already-existing checking
+interval stays 30 seconds; refusals and errors retain five-minute backoff.
+This breaks a stable receiver/reader phase offset without increasing the
+five-minute Vendor browser refresh rate, increasing permissions, changing
+the exact 225-second freshness / 75-second grant margin, or adding any
+provider retry or Telegram claim. At most ten successful/checking polls
+per five minutes; each complete cycle still uses the existing authorization,
+proof, ACK and deduplication rules. Enable only after independent deployment
+approval and verify staging service capacity; not a delivery guarantee.
+`lease_margin` means insufficient snapshot freshness or grant time; this cadence
+is not an ACK repair. `ack_unconfirmed` and other transfer failures retain
+backoff, and owner `last_result`/`last_acknowledged` remain the diagnostics.
+
 
 Before an ordinary partial cycle in the final five minutes of a Moscow day,
 the reader waits until the real next date without a provider request, retaining

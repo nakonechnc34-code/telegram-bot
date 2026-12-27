@@ -144,7 +144,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","rollover","auto_rollover",True,False])
+@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","rollover","auto_rollover",True,False])
 def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
@@ -1220,7 +1220,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 assert cur.fetchone()==("superseded_unconfirmed",)
                             assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
                             assert sender.call_count==before_calls+8
-                            if quarantine_case=="starting_baseline":
+                            if quarantine_case in ("starting_baseline","starting_baseline_growth"):
                                 from utils import vendor_start_baseline as starting,vendor_partial_order_proof as partial,vendor_deferred_comment as deferred
                                 cut.setenv(auto.PREFIX+"AUTO_PREPARE","0");cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","0")
                                 cut.setenv(drain.READ,"1");cut.setenv(drain.SEND,"0")
@@ -1254,6 +1254,35 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
                                 cut.setenv(starting.FLAG,"1")
                                 with pytest.raises(PermissionError):v.action("other_session",own,"territories",op)
+                                if quarantine_case=="starting_baseline_growth":
+                                    # A prior approved exact two-card anchor, then two new cards.
+                                    snap=wire.parse(raw,pins)
+                                    appr=starting.set_sha(snap,[x for x in snap.observation["rows"] if not x["visible_order_number"].endswith(("0000901","0000902"))])
+                                    split=dict(op,expected_count=2,set_sha256=appr)
+                                    assert not v.action(session,own,"territories",split)["ready"]
+                                    cut.setenv(starting.GROWTH_FLAG,"1")
+                                    proof=v.action(session,own,"territories",split)
+                                    assert proof["ready"] and proof["anchor_matches"] and proof["pending_new"]==2
+                                    assert proof["approved_count"]==2 and proof["set_sha256"]==anchor
+                                    split_commit=dict(split,operation="commit_start_baseline",decision_digest=proof["decision_digest"],
+                                        first_observed_at=proof["first_observed_at"],first_snapshot_sha256=proof["first_snapshot_sha256"],confirm=True)
+                                    before=history();calls=sender.call_count
+                                    clock_ref[0]=firststamp+timedelta(seconds=30)
+                                    source(new_rows+[dict(cut_order(903,"point2",2,newday),day="Сегодня")],clock_ref[0])
+                                    with pytest.raises(v.Conflict):v.action(session,own,"territories",split_commit)
+                                    assert history()==before
+                                    clock_ref[0]=firststamp+timedelta(seconds=45)
+                                    approved=source(new_rows,clock_ref[0])
+                                    result=v.action(session,own,"territories",split_commit)
+                                    assert result["pending_new"]==2 and result["state"]=="starting_baseline_without_send"
+                                    assert sender.call_count==calls
+                                    after=history()
+                                    assert all(k in after and after[k][4:]==row[4:] for k,row in before.items())
+                                    assert all(x[4]=="pending" for k,x in after.items() if k not in before)
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("SELECT kind,queued,state FROM "+auto.TABLE+" WHERE snapshot_sha256=%s",(hashlib.sha256(approved).hexdigest(),))
+                                        assert cur.fetchone()==("current",2,"prepared")
+                                    return
                                 wrong=v.action(session,own,"territories",dict(op,set_sha256="0"*64))
                                 assert wrong["ready"] is False and wrong["anchor_matches"] is False and wrong["visible"]==4
                                 before=history();calls=sender.call_count;prior_ack=server.slot.acknowledged()

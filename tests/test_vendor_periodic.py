@@ -1388,8 +1388,13 @@ def test_date_context_mismatch_defers_without_repeat_navigation_or_proof_write(t
         # First known good snapshot, one mismatching read at midnight, then
         # zero further source navigation while the calendars still disagree.
         assert b.reads==2 and b.comment_reads==0
-        h=stage.valid_health(stage.read_file(source,"health.json",4096,uid,gid),c.now())
+        health_raw=stage.read_file(source,"health.json",4096,uid,gid)
+        h=wire.decode(health_raw,limit=4096)
         assert h["state"]=="checking" and h["last_success"]==original.isoformat()
+        # Consumer independently treats the retained snapshot as stale, so
+        # no transport may serve it while the date context is unresolved.
+        stale=stage.valid_health(health_raw,c.now())
+        assert stale["state"]=="stopped" and stale["reason"]=="heartbeat_stale"
         retained=stage.read_file(source,"latest.json",wire.MAX_BODY,uid,gid)
         assert wire.parse(retained,cfg(original)[1][0]).observation["observed_at"]==original.isoformat()
         with pytest.raises(FileNotFoundError):stage.read_file(source,reader.alert_proof.FILE,wire.MAX_BODY,uid,gid)

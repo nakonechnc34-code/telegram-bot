@@ -325,6 +325,80 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
         with admin.cursor() as cur:
             cur.execute("SELECT has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_quarantine','SELECT'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_quarantine','INSERT'),has_any_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_quarantine','UPDATE'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_quarantine','DELETE'),relrowsecurity,relforcerowsecurity FROM pg_class WHERE oid='wokker_vendor_reviews.order_observation_alert_quarantine'::regclass")
             assert cur.fetchone()==(True,True,False,False,True,True)
+        hold_migration=(ROOT/"docs/sql/wokker-vendor-attempt-hold.sql").read_text()
+        def storage_membership():
+            with admin.cursor() as cur:
+                cur.execute("""SELECT grantor,admin_option,inherit_option,set_option FROM pg_auth_members
+                    WHERE roleid='wokker_yandex_storage'::regrole AND member='postgres'::regrole ORDER BY grantor""")
+                return cur.fetchall()
+        original_membership=storage_membership()
+        assert original_membership==[(10,True,False,False)]
+        # If the operator already has a self-granted membership, never
+        # overwrite/revoke it as though it were created by this migration.
+        with operator.cursor() as cur:
+            cur.execute("GRANT wokker_yandex_storage TO postgres WITH SET TRUE, INHERIT TRUE GRANTED BY postgres")
+            with_self=storage_membership()
+            assert len(with_self)==2 and original_membership[0] in with_self
+            with pytest.raises(psycopg2.Error,match="existing operator storage membership"):cur.execute(hold_migration)
+            cur.execute("ROLLBACK")
+            assert storage_membership()==with_self
+            cur.execute("REVOKE wokker_yandex_storage FROM postgres GRANTED BY postgres")
+        assert storage_membership()==original_membership
+        with admin.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="wrong operator"):cur.execute(hold_migration)
+            cur.execute("ROLLBACK")
+        with operator.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="division by zero"):
+                cur.execute(hold_migration.rsplit("COMMIT;",1)[0]+"SELECT 1/0; COMMIT;")
+            cur.execute("ROLLBACK")
+        assert storage_membership()==original_membership
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('wokker_vendor_reviews.order_observation_attempt_hold')")
+            assert cur.fetchone()==(None,)
+        # Supabase-style hostile default ACL must abort, not silently create
+        # a table accessible to other Data API roles or broader runtime writes.
+        with admin.cursor() as cur:
+            for role in ("anon","authenticated","service_role"):
+                cur.execute("SELECT 1 FROM pg_roles WHERE rolname=%s",(role,))
+                if not cur.fetchone():cur.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(role)))
+            cur.execute("ALTER DEFAULT PRIVILEGES FOR ROLE wokker_yandex_storage IN SCHEMA wokker_vendor_reviews GRANT ALL ON TABLES TO anon,authenticated,service_role,wokker_yandex_runtime")
+        with operator.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="unexpected ACL"):cur.execute(hold_migration)
+            cur.execute("ROLLBACK")
+        with admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('wokker_vendor_reviews.order_observation_attempt_hold')")
+            assert cur.fetchone()==(None,)
+            cur.execute("ALTER DEFAULT PRIVILEGES FOR ROLE wokker_yandex_storage IN SCHEMA wokker_vendor_reviews REVOKE ALL ON TABLES FROM anon,authenticated,service_role,wokker_yandex_runtime")
+        attest()
+        with operator.cursor() as cur:
+            cur.execute(hold_migration)
+            with pytest.raises(psycopg2.Error,match="unexpected schema"):cur.execute(hold_migration)
+            cur.execute("ROLLBACK")
+        assert storage_membership()==original_membership
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("""SELECT has_table_privilege('wokker_yandex_runtime',oid,'SELECT'),
+                has_table_privilege('wokker_yandex_runtime',oid,'INSERT'),
+                has_any_column_privilege('wokker_yandex_runtime',oid,'UPDATE'),
+                has_table_privilege('wokker_yandex_runtime',oid,'DELETE'),relrowsecurity,relforcerowsecurity
+                FROM pg_class WHERE oid='wokker_vendor_reviews.order_observation_attempt_hold'::regclass""")
+            assert cur.fetchone()==(True,True,False,False,True,True)
+            for role in ("anon","authenticated","service_role"):
+                cur.execute("SELECT has_table_privilege(%s,'wokker_vendor_reviews.order_observation_attempt_hold','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')",(role,))
+                assert cur.fetchone()==(False,)
+            cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_attempt_hold")
+            assert cur.fetchone()==(0,)
+        # Exact old V1 role attestation excludes the new privileged relation:
+        # any new connection from that old version must fail closed. Already
+        # attested connections retain original-token semantics, covered separately.
+        old_attest=scope._ATTEST.replace(
+            " UNION ALL SELECT 'wokker_vendor_reviews','order_observation_attempt_hold',true,true,false,false\n WHERE to_regclass('wokker_vendor_reviews.order_observation_attempt_hold') IS NOT NULL\n","")
+        assert old_attest!=scope._ATTEST
+        with monkeypatch.context() as old:
+            old.setattr(scope,"_ATTEST",old_attest)
+            with pytest.raises(scope.Unavailable):attest()
+        attest()
         correction_migration=(ROOT/"docs/sql/wokker-yandex-rating-corrections.sql").read_text()
         with admin.cursor() as cur:
             with pytest.raises(psycopg2.Error,match="wrong operator"):

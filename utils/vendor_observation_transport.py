@@ -226,14 +226,14 @@ def _baseline_authorized(authorize):
     return authorize is None or (os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")=="0" and authorize() is True)
 
 
-def ingest_reviewed_rollover(header,observation,pins,prepare,authorize,now=None,*,reviewed_quarantine=False,reviewed_deferred=False):
+def ingest_reviewed_rollover(header,observation,pins,prepare,authorize,now=None,*,reviewed_quarantine=False,reviewed_deferred=False,reviewed_hold=False):
     """Owner-confirmed only: prepare verifies exact read-only decision under locks."""
     if type(pins) is not tuple or len(pins)!=3 or not callable(prepare) or not callable(authorize):
         raise Reject
-    return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize),reviewed_quarantine=reviewed_quarantine,reviewed_deferred=reviewed_deferred)
+    return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize),reviewed_quarantine=reviewed_quarantine,reviewed_deferred=reviewed_deferred,reviewed_hold=reviewed_hold)
 
 
-def ingest_reviewed_current(header,observation,pins,prepare,authorize,now=None,*,reviewed_quarantine=False,reviewed_deferred=False):
+def ingest_reviewed_current(header,observation,pins,prepare,authorize,now=None,*,reviewed_quarantine=False,reviewed_deferred=False,reviewed_hold=False):
     """Owner-confirmed same-day intake; existing pending or history blocks intake.
 
     This only stages pending claims; the caller must separately attest and send
@@ -241,7 +241,7 @@ def ingest_reviewed_current(header,observation,pins,prepare,authorize,now=None,*
     """
     if type(pins) is not tuple or len(pins)!=3 or not callable(prepare) or not callable(authorize):
         raise Reject
-    return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize),reviewed_current=True,reviewed_quarantine=reviewed_quarantine,reviewed_deferred=reviewed_deferred)
+    return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize),reviewed_current=True,reviewed_quarantine=reviewed_quarantine,reviewed_deferred=reviewed_deferred,reviewed_hold=reviewed_hold)
 
 
 def ingest_reviewed_activation(header,observation,pins,prepare,authorize,now=None):
@@ -252,12 +252,12 @@ def ingest_reviewed_activation(header,observation,pins,prepare,authorize,now=Non
                    reviewed_current=True,reviewed_activation=True)
 
 
-def ingest_reviewed_rollover_current(header,observation,pins,prepare,authorize,now=None):
+def ingest_reviewed_rollover_current(header,observation,pins,prepare,authorize,now=None,*,reviewed_hold=False):
     """Explicit owner-reviewed first new-day observations; staging only."""
     if type(pins) is not tuple or len(pins)!=3 or not callable(prepare) or not callable(authorize):
         raise Reject
     return _ingest(header,observation,now,pins,rollover_review=(prepare,authorize),
-                   reviewed_rollover_current=True,reviewed_quarantine=True,reviewed_deferred=True)
+                   reviewed_rollover_current=True,reviewed_quarantine=True,reviewed_deferred=True,reviewed_hold=reviewed_hold)
 
 
 def ingest_reviewed_start_cutoff(header,observation,pins,prepare,authorize,now=None):
@@ -268,7 +268,7 @@ def ingest_reviewed_start_cutoff(header,observation,pins,prepare,authorize,now=N
                    reviewed_start_cutoff=True,reviewed_quarantine=True,reviewed_deferred=True)
 
 
-def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollover_review=None,reviewed_current=False,reviewed_activation=False,reviewed_quarantine=False,reviewed_deferred=False,reviewed_rollover_current=False,reviewed_start_cutoff=False):
+def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollover_review=None,reviewed_current=False,reviewed_activation=False,reviewed_quarantine=False,reviewed_deferred=False,reviewed_rollover_current=False,reviewed_start_cutoff=False,reviewed_hold=False):
     cfg=config();authenticate(header,cfg)
     if pull_pins is not None and pull_pins!=cfg[:3]:raise Reject
     if not _baseline_authorized(baseline_authorize):raise Reject
@@ -304,6 +304,10 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
             legacy=_legacy_counts(cur,uid)
             from utils import vendor_cutover_quarantine as quarantine
             excluded=(quarantine.hashes(cur,cfg,uid) if reviewed_quarantine else [])+deferred_ids
+            if reviewed_hold:
+                if not reviewed_quarantine:raise Reject
+                from utils import vendor_attempted_hold as hold
+                excluded=sorted(set(excluded)|set(hold.hashes(cur,cfg,uid)))
             cur.execute("SELECT 1 FROM wokker_vendor_reviews.order_observation_seen WHERE state IN('pending','attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[])) LIMIT 1",(excluded,))
             if (cur.fetchone() or legacy["pending"] or legacy["uncertain"]
                 or not _review_cutover() or authorize(cur) is not True):raise Reject
@@ -495,6 +499,8 @@ def dispatch(header,body,now=None):
 def deliver_claimed(cur,b,names,row,comment):
     """Caller already committed the irreversible claim and revalidated every gate."""
     ident=row["observation_hash"]
+    from utils import vendor_attempted_hold as hold
+    hold.guard(cur,ident)
     try:
         client=v.api()
         v.verify_group(client,b["chat_id"])

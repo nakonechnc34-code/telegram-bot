@@ -121,3 +121,57 @@ def test_rehearsal_ddl_wrong_schema_and_default_acl_rollback():
             await conn.execute(f"DROP SCHEMA {schema} CASCADE; DROP SCHEMA {wrong} CASCADE; DROP ROLE {role}")
             await conn.close()
     asyncio.run(case())
+
+@pytest.mark.skipif(not os.environ.get("PROCUREMENT_TEST_DSN"),reason="isolated PostgreSQL required")
+def test_outbound_worker_http_exact_lease_and_readback():
+    import hashlib
+    from urllib.error import HTTPError
+    from tests.procurement_invoice_http_worker import API as WORKER_API
+    from tests.procurement_invoice_http_worker_client import Worker
+    async def case():
+        async with fixture_lab() as (pool,lab,supplier,batch):
+            async with TestClient(TestServer(app_for())) as c:
+                async with c.post(WORKER_API+"poll",json={}) as r:assert r.status==404
+            async with TestClient(TestServer(app_for(lab))) as c:
+                endpoint=str(c.make_url("/")).rstrip("/")
+                worker=Worker(endpoint,WORKER)
+                async def call(fn,*args):return await asyncio.to_thread(fn,*args)
+                async def failure(fn,*args,status):
+                    with pytest.raises(HTTPError) as err:await call(fn,*args)
+                    assert err.value.code==status
+                await failure(worker.poll,status=403)
+                await pool.execute("UPDATE procurement_invoice_policy SET enabled=true,retention_approved_at=now()")
+                assert await call(worker.poll) is None
+                await failure(Worker(endpoint,"x"*43).poll,status=401)
+                for header in ("Origin","Cookie","Forwarded","X-Forwarded-For"):
+                    async with c.post(WORKER_API+"poll",json={},headers={"Authorization":"Bearer "+WORKER,header:"test"}) as r:assert r.status==403
+                for url in ("https://127.0.0.1:1234","http://example.org:1234","http://127.0.0.1:1234/remote","http://user@127.0.0.1:1234"):
+                    with pytest.raises(ValueError):Worker(url,WORKER)
+                async def attach(photo,*,linked=False):
+                    body={"restaurant":"a","supplier":supplier,"request_id":str(uuid4()),"photo":photo["base64"]}
+                    if linked:body.update(batch=batch,revision=7)
+                    async with c.post(API+"attach",json=body,headers=headers()) as r:
+                        assert r.status==200;return (await r.json())["data"]["document_id"]
+                did=await attach(PHOTOS[0],linked=True)
+                first=await call(worker.poll)
+                assert first["job_id"]==did and first["link_status"]=="linked"
+                assert first["order_witness"]["posted"] is False
+                assert len(first["order_witness"]["items"])==1
+                assert "fixture_object" not in first and "PRIVATE_OTHER" not in str(first)
+                assert await call(worker.poll) is None
+                await failure(worker.read,{**first,"lease":str(uuid4())},status=409)
+                raw=await call(worker.read,first)
+                assert hashlib.sha256(raw).hexdigest()==PHOTOS[0]["sha256"]
+                with pytest.raises(ValueError):await call(worker.read,{**first,"sha256":"0"*64})
+                assert await call(worker.ack_needs_review,first)
+                assert await call(worker.ack_needs_review,first)
+                await failure(worker.read,first,status=409)
+                nextid=await attach(PHOTOS[1])
+                second=await call(worker.poll)
+                assert second["job_id"]==nextid and second["order_witness"] is None
+                await pool.execute("UPDATE procurement_invoice_grants SET enabled=false WHERE user_id=3 AND restaurant_key='a'")
+                await failure(worker.read,second,status=409)
+                await failure(worker.ack_needs_review,second,status=409)
+                assert await pool.fetchval("SELECT state FROM procurement_invoice_jobs WHERE document_id=$1",__import__("uuid").UUID(nextid))=="scope_changed"
+                assert await pool.fetchval("SELECT state FROM procurement_invoice_media WHERE document_id=$1",__import__("uuid").UUID(nextid))=="delete_due"
+    asyncio.run(case())

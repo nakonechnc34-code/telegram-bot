@@ -71,6 +71,47 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(comment_state(self.page,MAPPING,result,rows["261224-1000002"]),"absent")
         changed=self.read(fixture().replace("_body2__ui_174_eard_9i4Y","unknownBody"))
         with self.assertRaises(Exception):comment_state(self.page,MAPPING,changed,rows["261224-1000001"])
+    def test_observation_changed_phase_is_precise_even_if_dom_later_restores(self):
+        from scripts.vendor_periodic_reader import Chrome,rendered_comment,stop_detail
+        from utils import vendor_periodic_stage as stage,vendor_visible_robot as ui
+        from unittest.mock import patch
+        snap=self.read(fixture())
+        browser=Chrome(None);browser.ctx=self.page.context;browser.page=self.page;browser.clock=lambda:NOW
+        row=next(x for x in snap["rows"] if x["rating"]==5)
+        star=self.page.locator("._cardContent_NOLDK").first.locator("._star_xVuUm").last
+        star.evaluate("e=>e.classList.add('_defaultStar_YAlYa')")
+        with self.assertRaises(stage.ObservationChanged) as pre:
+            rendered_comment(self.page,MAPPING,snap,row,lambda:NOW)
+        self.assertEqual(stop_detail(pre.exception),"comment_pre_read_changed")
+        with self.assertRaises(stage.ObservationChanged) as final:
+            browser.verify_snapshot(MAPPING,snap,lambda:NOW,lambda:True)
+        self.assertEqual(stop_detail(final.exception),"final_rendered_set_changed")
+        self.assertEqual(str(final.exception),"observation_changed")
+        # A persistent altered card is rejected on every explicit test read.
+        with self.assertRaises(stage.ObservationChanged):
+            browser.verify_snapshot(MAPPING,snap,lambda:NOW,lambda:True)
+        star.evaluate("e=>e.classList.remove('_defaultStar_YAlYa')")
+        browser.verify_snapshot(MAPPING,snap,lambda:NOW,lambda:True)
+        # Alter the actual rendered star immediately after the actual comment
+        # DOM evaluation, to exercise the post-read guard rather than pre-read.
+        original_one=ui._one
+        class AfterComment:
+            def __init__(self,locator):self.locator=locator
+            def evaluate_all(self,*a,**kw):return self.locator.evaluate_all(*a,**kw)
+            def evaluate(self,*a,**kw):
+                result=self.locator.evaluate(*a,**kw)
+                star.evaluate("e=>e.classList.add('_defaultStar_YAlYa')")
+                return result
+        def exact_one(locator,code):
+            result=original_one(locator,code)
+            return AfterComment(result) if code=="pending_card_unavailable" else result
+        with patch.object(ui,"_one",exact_one):
+            with self.assertRaises(stage.ObservationChanged) as post:
+                rendered_comment(self.page,MAPPING,snap,row,lambda:NOW)
+        self.assertEqual(stop_detail(post.exception),"comment_post_read_changed")
+        self.assertEqual(str(post.exception),"observation_changed")
+        self.assertNotIn(row["visible_order_number"],str(post.exception))
+
     def test_targeted_comment_and_explicit_empty(self):
         result=self.read(fixture())
         def candidate(key,order,rating):

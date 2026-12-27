@@ -328,7 +328,7 @@ def test_partial_transport_budget_keeps_explicit_markers_not_lost_rows():
     ("revoked","permission_changed",2),
     ("identity","observation_changed",3),
 ])
-def test_bounded_growth_deferral_does_not_weaken_fatal_guards(tmp_path,monkeypatch,failure,expected,reads):
+def test_bounded_growth_deferral_does_not_weaken_fatal_guards(tmp_path,monkeypatch,capsys,failure,expected,reads):
     from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
     from utils import vendor_visible_robot as ui
     monkeypatch.setenv(partial.FLAG,"1")
@@ -363,6 +363,14 @@ def test_bounded_growth_deferral_does_not_weaken_fatal_guards(tmp_path,monkeypat
                                         obs,snap,read_alert(cfg(T)[1],T),c.now())
         slot=listener.Slot(source,receipt,os.geteuid(),os.getegid(),cfg,c.now,read_alert)
         with pytest.raises(stage.Stop):slot.get()
+        output=capsys.readouterr().out
+        if failure=="identity":
+            assert "VENDOR_PERIODIC_PHASE: compare_saved_current" in output
+            assert "VENDOR_PERIODIC_DETAIL: compare_prior_rating_changed" in output
+            assert "VENDOR_PERIODIC_OBSERVATION_COUNTS:" in output
+            assert "261226-" not in output and "Synthetic point" not in output
+        else:
+            assert "VENDOR_PERIODIC_OBSERVATION_COUNTS:" not in output
 
 
 def test_signed_mailbox_exact_owner_receipt_loopback_and_expiry(tmp_path,monkeypatch,capsys):
@@ -1067,3 +1075,101 @@ def test_standing_adjacent_day_retains_exact_previous_witness_only():
     assert partial.rollover(old,changed,M,grant,at) is None
     absent=pack_observation(M,raw[1:],1,at,before,day)
     assert partial.rollover(old,absent,M,grant,at) is None
+
+
+
+@pytest.mark.parametrize("change,expected,missing,changed,group,rating",[
+    ("repeat","compare_nonmonotonic",None,None,None,None),
+    ("missing","compare_prior_missing",1,0,0,0),
+    ("rating","compare_prior_rating_changed",0,1,0,1),
+    ("group","compare_prior_group_changed",0,1,1,0),
+    ("both","compare_prior_group_and_rating_changed",0,1,1,1),
+    ("missing_and_rating","compare_prior_missing_and_changed",1,1,0,1),
+])
+def test_observation_compare_detail_aggregates_only(change,expected,missing,changed,group,rating):
+    old=observation(T,2)
+    at=T if change=="repeat" else T+timedelta(minutes=5)
+    new=observation(at,1 if change in ("missing","missing_and_rating") else 2,
+                    4 if change in ("rating","both","missing_and_rating") else 5)
+    if change in ("group","both"):
+        new["rows"][0]["display_group_day"]=new["from_date"]
+    with pytest.raises(stage.ObservationChanged,match="observation_changed") as caught:
+        stage.compare(M,old,new,at)
+    error=caught.value
+    assert str(error)=="observation_changed" and reader.stop_reason(error)=="observation_changed"
+    assert reader.stop_detail(error)==expected
+    counts=reader.observation_counts(error)
+    if missing is None:
+        assert counts is None
+    else:
+        assert counts=={"previous":2,"current":len(new["rows"]),"common":2-missing,"missing":missing,
+                        "changed":changed,"changed_group":group,"changed_rating":rating}
+        assert set(counts)==stage.OBSERVATION_COUNTS
+    # Malformed detail/counts never become journal text.
+    malformed=stage.ObservationChanged("synthetic-private-identifier-123",{"order":"private"})
+    assert reader.stop_detail(malformed) is None and reader.observation_counts(malformed) is None
+    assert str(malformed)=="observation_changed"
+
+
+@pytest.mark.parametrize("persist",[False,True])
+def test_unconfirmed_final_drift_never_gets_automatic_retry(tmp_path,monkeypatch,capsys,persist):
+    from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    monkeypatch.setenv(partial.FLAG,"1")
+    monkeypatch.delenv(reader.GROUP_RECOVERY_FLAG,raising=False)
+    c=Clock();raw=wire.encode(permit(T));cfg=lambda stamp:(M,stage.grant(raw,M,stamp))
+    epoch=str(uuid4());permit_raw=wire.encode(order_permit(cfg(T)[1],epoch))
+    read_alert=lambda base,stamp:proof.permission(permit_raw,base,stamp)
+    class FinalDrift(Browser):
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):
+            assert authorize()
+            # A transient-looking drift which would restore on a later read
+            # is not evidence that the earlier exact witness was preserved.
+            if self.reads==2 or (persist and self.reads>2):
+                raise stage.ObservationChanged("final_rendered_set_changed")
+        def comment_evidence(self,mapping,snapshot,row,stamp):
+            return proof.evidence(row,None,stamp)
+    browser=FinalDrift()
+    with directories(tmp_path) as (source,receipt):
+        assert reader.run_cycles(browser,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,
+                                 max_cycles=3,read_alert_config=read_alert)==2
+        assert browser.reads==2 and c.seconds==300
+        health=stage.valid_health(stage.read_file(source,"health.json",4096,os.geteuid(),os.getegid()),c.now())
+        assert (health["state"],health["reason"],health["last_success"])==("stopped","observation_changed",T.isoformat())
+        staged=wire.parse(stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid()),cfg(T)[1][0]).observation
+        assert staged["visible_total"]==1
+        output=capsys.readouterr().out
+        assert "VENDOR_PERIODIC_PHASE: final_snapshot_guard" in output
+        assert "VENDOR_PERIODIC_DETAIL: final_rendered_set_changed" in output
+        assert "VENDOR_PERIODIC_STOP: observation_changed" in output
+        assert "261226-" not in output and "Synthetic point" not in output
+
+
+
+@pytest.mark.parametrize("old_invalid", [False,True])
+def test_distinguish_current_and_saved_invalid_proofs(old_invalid):
+    old=observation(T,1);at=T+timedelta(minutes=5);new=observation(at,2)
+    (old if old_invalid else new)["all_ratings"]=False
+    with pytest.raises(stage.SourceEvidenceIncomplete,match="source_incomplete") as caught:
+        stage.compare(M,old,new,at)
+    assert reader.stop_reason(caught.value)=="source_incomplete"
+    assert reader.stop_detail(caught.value)==("saved_proof_invalid" if old_invalid else "current_proof_invalid")
+    assert reader.observation_counts(caught.value) is None
+
+
+def test_generic_browser_exception_emits_fixed_phase_without_raw_details(tmp_path,capsys):
+    c=Clock();raw=wire.encode(permit(T));cfg=lambda stamp:(M,stage.grant(raw,M,stamp))
+    class BrowserFailure(Browser):
+        def read(self,mapping,clock,authorize=lambda:True):
+            assert authorize();self.reads+=1
+            if self.reads==2:raise RuntimeError("private synthetic exception marker")
+            return observation(clock(),self.reads)
+    b=BrowserFailure()
+    with directories(tmp_path) as (source,receipt):
+        assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,max_cycles=3)==2
+        health=stage.valid_health(stage.read_file(source,"health.json",4096,os.geteuid(),os.getegid()),c.now())
+        assert (health["state"],health["reason"],health["last_success"])==("stopped","source_incomplete",T.isoformat())
+        assert b.reads==2
+        output=capsys.readouterr().out
+        assert "VENDOR_PERIODIC_PHASE: browser_read" in output
+        assert "VENDOR_PERIODIC_STOP: source_incomplete" in output
+        assert "private synthetic exception marker" not in output

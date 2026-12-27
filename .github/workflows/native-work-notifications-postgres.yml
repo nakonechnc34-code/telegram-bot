@@ -161,6 +161,7 @@ jobs:
           root = ET.parse(os.path.join(os.environ["RUNNER_TEMP"], "wk-pg17-result.xml"))
           cases = root.findall(".//testcase")
           assert any(c.get("name") == "test_rehearsal" for c in cases)
+          assert any(c.get("name") == "test_partial_install_is_paused_without_reopening_legacy[observed-partial]" for c in cases)
           assert len(cases) > 30 and all(c.find("skipped") is None for c in cases)
           PY
 

@@ -63,7 +63,7 @@ def prepare_evidence(evidence):
         try:
             if len(raw)>5*1024*1024:
                 continue
-            with Image.open(BytesIO(raw)) as im:
+            with Image.open(BytesIO(raw), formats=("JPEG", "PNG")) as im:
                 if im.format not in ("JPEG","PNG") or im.width*im.height>20_000_000 or getattr(im,"n_frames",1)!=1:
                     continue
                 im=ImageOps.exif_transpose(im)

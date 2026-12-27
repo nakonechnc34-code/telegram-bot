@@ -2429,3 +2429,68 @@ def test_recovery_check_exact_db_guard_diagnostics_do_not_change_send_path(monke
     assert type(original.value) is drain.obs.Reject
     assert calls==list(functions[:functions.index(phase)+1])
     cur.execute.assert_not_called()
+
+
+def test_standing_sender_exact_digest_scope_legacy_default_and_revocation(monkeypatch):
+    from types import SimpleNamespace
+    from utils import vendor_order_alert_sender as sender,vendor_periodic_intake as auto,vendor_order_standing_grant as standing
+    from datetime import timezone
+    stamp=datetime(2026,12,28,12,tzinfo=timezone.utc)
+    start=stamp-timedelta(days=2);end=stamp+timedelta(days=4)
+    digest="b"*64;route_sha="a"*64;epoch=standing.effective_epoch(digest,route_sha)
+    prefix=sender.PREFIX
+    for name in standing.INCOMPATIBLE:monkeypatch.setenv(name,"0")
+    for k,v in {"ORDER_ALERTS":"1","ORDER_SOURCE_OK":"1","PARTIAL_PROOF":"1",
+                "ORDER_STANDING":"1","ORDER_SCOPE_SHA":digest,"ORDER_ROUTE_SHA":route_sha,"ORDER_EPOCH":epoch,
+                "ORDER_FROM":start.isoformat(),"ORDER_UNTIL":end.isoformat()}.items():
+        monkeypatch.setenv(prefix+k,v)
+    monkeypatch.setattr(auto,"authorized",lambda initial:True)
+    permit=sender.config(stamp)
+    assert permit==(epoch,start,end)
+    assert sender.config(stamp+timedelta(days=1))==permit
+    assert sender.authorized((SimpleNamespace(until=end),1),permit,stamp)
+    assert not sender.authorized((SimpleNamespace(until=end-timedelta(seconds=1)),1),permit,stamp)
+    assert not sender.authorized((SimpleNamespace(until=end),1),permit,end)
+    for k,v in (("ORDER_SCOPE_SHA","c"*64),("ORDER_SCOPE_SHA","invalid"),("ORDER_ROUTE_SHA","b"*64),("ORDER_ROUTE_SHA","invalid"),
+                ("ORDER_STANDING","0"),("PARTIAL_PROOF","0"),("ORDER_SOURCE_OK","0"),
+                ("ORDER_UNTIL",(start+timedelta(days=32)).isoformat())):
+        with monkeypatch.context() as change:
+            change.setenv(prefix+k,v)
+            with pytest.raises(auto.Blocked,match="order_alert_permission_required"):
+                sender.config(stamp)
+            assert not sender.authorized((SimpleNamespace(until=end),1),permit,stamp)
+    for name in standing.INCOMPATIBLE:
+        with monkeypatch.context() as change:
+            change.setenv(name,"1")
+            with pytest.raises(auto.Blocked):sender.config(stamp)
+    monkeypatch.setenv(standing.FLAG,"0")
+    monkeypatch.delenv(standing.SCOPE_SHA)
+    monkeypatch.delenv(standing.ROUTE_SHA)
+    with pytest.raises(auto.Blocked):sender.config(stamp) # unchanged legacy 24h maximum
+    monkeypatch.setenv(prefix+"ORDER_FROM",(stamp-timedelta(minutes=1)).isoformat())
+    monkeypatch.setenv(prefix+"ORDER_UNTIL",(stamp+timedelta(hours=1)).isoformat())
+    assert sender.config(stamp)[0]==epoch
+
+
+def test_standing_actual_route_guard_refuses_secondary_change(monkeypatch):
+    from utils import vendor_periodic_intake as auto,vendor_order_standing_grant as standing
+    from utils import vendor_observation_territories as territorial
+    cfg=(None,None,None,None,b"x"*32)
+    names={"point0":"Synthetic point 0","point1":"Synthetic point 1"}
+    plan={"primary":{"points":{"point0"}},"secondary":{"points":{"point1"}}}
+    evidence=[{"binding":"primary-original","points":["point0"]},
+              {"binding":"secondary-original","points":["point1"]}]
+    monkeypatch.setattr(territorial,"routing",lambda *a:plan)
+    monkeypatch.setattr(territorial,"evidence",lambda *a:evidence)
+    monkeypatch.setenv(standing.FLAG,"0")
+    exact=auto.route_digest(None,cfg,None,names,None)
+    for name in standing.INCOMPATIBLE:monkeypatch.setenv(name,"0")
+    monkeypatch.setenv(standing.PREFIX+"PARTIAL_PROOF","1")
+    monkeypatch.setenv(standing.FLAG,"1")
+    monkeypatch.setenv(standing.ROUTE_SHA,exact)
+    assert auto.route_digest(None,cfg,None,names,None)==exact
+    evidence[1]["binding"]="secondary-changed"
+    with pytest.raises(auto.Blocked,match="order_alert_route_unverified"):
+        auto.route_digest(None,cfg,None,names,None)
+    monkeypatch.setenv(standing.FLAG,"0")
+    assert auto.route_digest(None,cfg,None,names,None)!=exact # legacy path unchanged

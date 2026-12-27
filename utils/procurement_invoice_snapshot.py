@@ -161,9 +161,9 @@ class Rehearsal:
                      delivery=None,correction_of=None,partial=False):
         pol=await self._policy(conn)
         await self._scope(conn,actor,restaurant)
-        if type(supplier) is not int or supplier<=0 or any(type(v) is not UUID for v in (request_id,object_ref)) or type(partial) is not bool:
+        if type(supplier) is not int or supplier<=0 or any(not isinstance(v,UUID) for v in (request_id,object_ref)) or type(partial) is not bool:
             raise Denied("invalid request")
-        if any(v is not None and type(v) is not UUID for v in (delivery,correction_of)):
+        if any(v is not None and not isinstance(v,UUID) for v in (delivery,correction_of)):
             raise Denied("invalid request")
         witness=witness_sha=None
         if batch is not None:
@@ -241,7 +241,7 @@ class Rehearsal:
     async def list_documents(self,conn,actor,restaurant,*,before=None,limit=25):
         await self._policy(conn,write=False)
         await self._scope(conn,actor,restaurant)
-        if type(limit) is not int or not 1<=limit<=25 or (before is not None and (type(before) is not tuple or len(before)!=2 or not isinstance(before[0],datetime) or type(before[1]) is not UUID)):
+        if type(limit) is not int or not 1<=limit<=25 or (before is not None and (type(before) is not tuple or len(before)!=2 or not isinstance(before[0],datetime) or not isinstance(before[1],UUID))):
             raise Denied("invalid page")
         rows=await conn.fetch("""SELECT d.id,d.batch_id::text,d.restaurant_key,d.supplier_id,d.order_revision,
             d.delivery_id,d.correction_of,d.created_at,j.state,m.state AS media_state
@@ -353,7 +353,7 @@ class Rehearsal:
     async def ack(self,conn,token,did,lease,result):
         self._worker(token)
         await self._policy(conn)
-        if type(did) is not UUID or type(lease) is not UUID or result not in ("fields_read","needs_review","failed"):
+        if not isinstance(did,UUID) or not isinstance(lease,UUID) or result not in ("fields_read","needs_review","failed"):
             raise Denied("invalid ack")
         await self._sweep(conn)
         row=await conn.fetchrow("SELECT * FROM procurement_invoice_jobs WHERE document_id=$1 FOR UPDATE",did)
@@ -380,7 +380,7 @@ class Rehearsal:
     async def confirm_deleted(self,conn,token,did,object_ref):
         self._worker(token)
         await self._policy(conn)
-        if type(did) is not UUID or type(object_ref) is not UUID or not self.storage.verified_absent(object_ref):
+        if not isinstance(did,UUID) or not isinstance(object_ref,UUID) or not self.storage.verified_absent(object_ref):
             raise Conflict("deletion not independently verified")
         receipt=self._receipt("delete",[str(did),str(object_ref)])
         previous=await conn.fetchval("SELECT deletion_receipt FROM procurement_invoice_media WHERE document_id=$1 AND state='deleted'",did)

@@ -13,6 +13,7 @@ import hmac
 import logging
 import os
 
+from psycopg2 import Error as DatabaseError
 from psycopg2.extras import RealDictCursor
 from utils import vendor_periodic_receiver as periodic
 from utils import vendor_periodic_stage as health
@@ -47,6 +48,7 @@ def failure_category(exc):
         code=str(exc)
         return code if code in {"invalid_response","transport_unconfirmed","invalid_body","invalid_pins","invalid_observation","config_changed","ingest_unconfirmed","ack_unconfirmed"} else "pull_error"
     if isinstance(exc,health.Stop):return "source_validation_rejected"
+    if isinstance(exc,DatabaseError):return "database_error"
     if isinstance(exc,ValueError):return "value_unverified"
     if isinstance(exc,OSError):return "os_error"
     return "unexpected"

@@ -2629,5 +2629,7 @@ def test_periodic_ack_diagnostic_keeps_exact_network_failure_and_no_mark(monkeyp
         with pytest.raises(wire.PullError) as exc:await auto.confirm_ack(initial,None,digest,lambda:stamp)
         assert auto.failure_diagnostic(exc.value)==("ack_post","transport_unconfirmed")
         assert auto.failure_category(RuntimeError("private order text"))=="unexpected"
+        from psycopg2 import OperationalError
+        assert auto.failure_category(OperationalError("private SQL text"))=="database_error"
     asyncio.run(scenario())
     assert calls==[wire.ACK_PATH]

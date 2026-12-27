@@ -84,3 +84,40 @@ def test_portal_invoice_http_end_to_end():
                 await pool.execute("DELETE FROM web_sessions WHERE user_id=3")
                 await post(c,"setup",{},401)
     asyncio.run(case())
+
+@pytest.mark.skipif(not os.environ.get("PROCUREMENT_TEST_DSN"),reason="isolated PostgreSQL required")
+def test_rehearsal_ddl_wrong_schema_and_default_acl_rollback():
+    from urllib.parse import urlparse
+    import asyncpg
+    from procurement_invoice_http_lab import ROOT,MIGRATIONS
+    async def case():
+        dsn=os.environ["PROCUREMENT_TEST_DSN"];target=urlparse(dsn)
+        assert target.hostname in ("127.0.0.1","localhost","::1") and target.path=="/procurement_browser_test"
+        schema="procurement_invoice_test_"+uuid4().hex;wrong="procurement_wrong_"+uuid4().hex
+        role="invoice_default_acl_"+uuid4().hex[:20]
+        conn=await asyncpg.connect(dsn)
+        ddl=(ROOT/"docs/sql/procurement-invoices-pilot.sql").read_text()
+        try:
+            await conn.execute(f"CREATE SCHEMA {wrong}; CREATE SCHEMA {schema}; CREATE ROLE {role} NOLOGIN")
+            await conn.execute(f"SET search_path={wrong}")
+            with pytest.raises(asyncpg.RaiseError,match="wrong isolated"):
+                await conn.execute(ddl)
+            await conn.execute("ROLLBACK")
+            assert await conn.fetchval("SELECT to_regclass('procurement_invoice_policy')") is None
+            await conn.execute(f"SET search_path={schema}")
+            for name in MIGRATIONS:await conn.execute((ROOT/"database"/name).read_text())
+            for kind,priv in (("TABLES","SELECT"),("SEQUENCES","USAGE"),("FUNCTIONS","EXECUTE")):
+                await conn.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} GRANT {priv} ON {kind} TO {role}")
+                with pytest.raises(asyncpg.RaiseError,match="unexpected owner, RLS or ACL"):
+                    await conn.execute(ddl)
+                await conn.execute("ROLLBACK")
+                assert await conn.fetchval("SELECT to_regclass('procurement_invoice_policy')") is None
+                assert await conn.fetchval("SELECT count(*) FROM users")==0
+                await conn.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} REVOKE {priv} ON {kind} FROM {role}")
+            await conn.execute(ddl);await conn.execute(ddl)
+            assert await conn.fetchval("SELECT enabled FROM procurement_invoice_policy") is False
+        finally:
+            await conn.execute("ROLLBACK")
+            await conn.execute(f"DROP SCHEMA {schema} CASCADE; DROP SCHEMA {wrong} CASCADE; DROP ROLE {role}")
+            await conn.close()
+    asyncio.run(case())

@@ -272,3 +272,53 @@ any gap for exact authorized disposition. Standing order alerts do **not**
 authorize or collect closed-date report aggregates, network ratings or
 forecasts; those require a separate permitted visible source contract and
 fresh independently validated snapshots. No Maps is included.
+
+## Fixed observation stop diagnostics
+
+The existing health wire reasons `observation_changed` and `source_incomplete`
+remain unchanged. The reader journal now emits a fixed
+`VENDOR_PERIODIC_PHASE` (startup identity/profile/config/browser launch,
+saved snapshot/ledger/proof, live browser read, compare, comment read,
+final snapshot guard, proof/state publish or bounded wait) and, when provable,
+fixed `VENDOR_PERIODIC_DETAIL`. Comparison failures distinguish stale/nonincreasing
+observation time, changed rolling window, missing previous identities,
+changed group/rating, mixed changes, invalid saved/current proof. A failed
+exact comment card identifies pre-read vs post-read comparison; a final
+rendered set mismatch remains distinct. No change to source identity, proof,
+TLS, route, freshness, permission, lease or claim gates.
+With unapproved group recovery OFF, preserve the original comparison detail
+rather than replacing it with a generic group recovery check. Active approved
+recovery still has all previous exact guards.
+
+For a validated same-window comparison that finds drift,
+`VENDOR_PERIODIC_OBSERVATION_COUNTS` contains only bounded non-negative numeric
+aggregates (previous, current, common, missing, changed, changed_group,
+changed_rating). A missing or malformed proof does not get invented counts.
+No IDs/order numbers, addresses, comments, raw capture, hashes, secrets,
+exception text or provider URLs. Fixed journal markers are data-minimized.
+The historical failed candidate is not saved; new logs only diagnose future
+events and cannot establish the exact root cause of the earlier 16:18 stop.
+
+Read-only operator can check the unit state, fixed journal markers, and
+validate the saved snapshot at its own actual observation time using the
+existing private source mapping/grant and exact pins. It is not stale
+merely because it was captured earlier: saved evidence validation uses its
+own time, while a live fresh observation requires current time and grant.
+Do not start the reader, clear files or revive sends for diagnosis. A normal
+supervised Chrome profile read can change its own cache; separately authorize
+such a capture, process identity comparison only in protected memory,
+output only aggregate deltas. A saved valid snapshot does not prove that the
+live provider page was available/complete at failure.
+
+The already-released `VisibleTotalIncreased` ordinary partial-mode bounded
+defer still requires same-day same-grant prior proof, valid current page,
+max two next normal cycles with checking health and no staged transfer.
+No automatic retry for `observation_changed` is added: a temporary-looking
+rendered mismatch can still conceal genuine lost/changed prior witnesses.
+Synthetic tests verify transient-looking restored DOM and persistent drift
+both remain strict stops; an actual authorized complete comparison proving
+the exact transient class is required before considering a narrower
+automatic continuation. Do not ignore a missing/changed rating or group,
+rebaseline silently, retry an attempted send, or combine standing grants
+with incompatible group recovery. Source root cause and actual fix
+remain unproven until fresh source evidence is available.

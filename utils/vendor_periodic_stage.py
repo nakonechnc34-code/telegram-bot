@@ -31,6 +31,40 @@ REASONS={"starting","healthy","permission_required","permission_expired","permis
 
 class Stop(RuntimeError):pass
 
+# No source identity, order number, comment text, address, hash or exception
+# detail may leave this fixed diagnostic vocabulary. Health wire reason stays
+# exactly observation_changed for older listener/owner clients.
+OBSERVATION_DETAILS=frozenset({
+    "compare_nonmonotonic","compare_window_changed","compare_prior_missing",
+    "compare_prior_missing_and_changed","compare_prior_group_changed",
+    "compare_prior_rating_changed","compare_prior_group_and_rating_changed",
+    "compare_prior_identity_changed","comment_pre_read_changed","comment_post_read_changed",
+    "final_rendered_set_changed","group_recovery_permission_missing",
+    "group_recovery_digest_mismatch","group_recovery_window_mismatch",
+    "group_recovery_prior_missing","group_recovery_inexact_shift",
+    "group_recovery_fresh_wrong_group","group_recovery_archive_mismatch",
+})
+OBSERVATION_COUNTS=frozenset({"previous","current","common","missing","changed","changed_group","changed_rating"})
+
+
+SOURCE_EVIDENCE_DETAILS=frozenset({"current_proof_invalid","saved_proof_invalid"})
+
+
+class SourceEvidenceIncomplete(Stop):
+    def __init__(self,detail):
+        super().__init__("source_incomplete")
+        self.detail=detail if type(detail) is str and detail in SOURCE_EVIDENCE_DETAILS else None
+
+
+class ObservationChanged(Stop):
+    def __init__(self,detail,counts=None):
+        super().__init__("observation_changed")
+        self.detail=detail if type(detail) is str and detail in OBSERVATION_DETAILS else None
+        self.counts=None
+        if (type(counts) is dict and set(counts)==OBSERVATION_COUNTS
+                and all(type(n) is int and 0<=n<200 for n in counts.values())):
+            self.counts=dict(counts)
+
 def now():return datetime.now(timezone.utc)
 
 def timestamp(value):
@@ -177,16 +211,34 @@ def proof(mapping,snapshot,stamp):
 
 def compare(mapping,previous,current,stamp):
     """First run/new Moscow day is silent. Same-day drift cannot mimic new orders."""
-    p=proof(mapping,current,stamp)
+    try:p=proof(mapping,current,stamp)
+    except Stop as exc:
+        if str(exc)!="source_incomplete":raise
+        raise SourceEvidenceIncomplete("current_proof_invalid") from None
     if previous is None:return [],True
     old_stamp=timestamp(previous["observed_at"])
-    old=proof(mapping,previous,old_stamp)
-    if p["observed_at"]<=old["observed_at"]:raise Stop("observation_changed")
+    try:old=proof(mapping,previous,old_stamp)
+    except Stop as exc:
+        if str(exc)!="source_incomplete":raise
+        raise SourceEvidenceIncomplete("saved_proof_invalid") from None
+    if p["observed_at"]<=old["observed_at"]:raise ObservationChanged("compare_nonmonotonic")
     if p["window"][1]>old["window"][1]:return [],True
-    if p["window"]!=old["window"]:raise Stop("observation_changed")
+    if p["window"]!=old["window"]:raise ObservationChanged("compare_window_changed")
     old_rows=old["order_observations"];new_rows=p["order_observations"]
-    if not set(old_rows)<=set(new_rows) or any(new_rows[k]!=v for k,v in old_rows.items()):
-        raise Stop("observation_changed")
+    common=set(old_rows)&set(new_rows)
+    missing=len(set(old_rows)-set(new_rows))
+    changed=sum(old_rows[k]!=new_rows[k] for k in common)
+    if missing or changed:
+        group=sum(old_rows[k][1]!=new_rows[k][1] for k in common)
+        rating=sum(old_rows[k][2]!=new_rows[k][2] for k in common)
+        identity=any(old_rows[k][0]!=new_rows[k][0] for k in common)
+        if missing:detail="compare_prior_missing_and_changed" if changed else "compare_prior_missing"
+        elif identity:detail="compare_prior_identity_changed"
+        elif group and rating:detail="compare_prior_group_and_rating_changed"
+        elif group:detail="compare_prior_group_changed"
+        else:detail="compare_prior_rating_changed"
+        raise ObservationChanged(detail,{"previous":len(old_rows),"current":len(new_rows),
+            "common":len(common),"missing":missing,"changed":changed,"changed_group":group,"changed_rating":rating})
     prior={(x["restaurant_key"],x["visible_order_number"]) for x in previous["rows"]}
     fresh=[x for x in current["rows"] if (x["restaurant_key"],x["visible_order_number"]) not in prior
            and x["display_group_day"]==current["through_date"]]

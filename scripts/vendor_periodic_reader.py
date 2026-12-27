@@ -58,11 +58,32 @@ class SourceIncomplete(stage.Stop):
         super().__init__("source_incomplete")
         self.detail=detail
 
+READER_PHASES=frozenset({"startup_identity","startup_stage_open","startup_lock",
+    "startup_profile","startup_config","browser_launch","reader_config","saved_snapshot_read",
+    "saved_ledger_read","saved_proof_read","cycle_grant_check","browser_read","compare_saved_current",
+    "group_recovery","recovery_proof","comment_read","final_snapshot_guard","proof_validation",
+    "stage_publish","transient_growth_check","between_cycles"})
+
+
 def stop_detail(exc):
+    if isinstance(exc,stage.SourceEvidenceIncomplete) and exc.detail in stage.SOURCE_EVIDENCE_DETAILS:
+        return exc.detail
+    if isinstance(exc,stage.ObservationChanged) and exc.detail in stage.OBSERVATION_DETAILS:
+        return exc.detail
     if isinstance(exc,SourceIncomplete) and exc.detail in {"heading_unavailable","snapshot_card_count","snapshot_card_layout"}:
         return exc.detail
     if isinstance(exc,ui.RobotError) and str(exc) in UI_DIAGNOSTICS:
         return str(exc)
+    return None
+
+def log_stop_phase(phase):
+    if type(phase) is str and phase in READER_PHASES:
+        print("VENDOR_PERIODIC_PHASE: "+phase,flush=True)
+
+def observation_counts(exc):
+    if isinstance(exc,stage.ObservationChanged) and type(exc.counts) is dict:
+        if set(exc.counts)==stage.OBSERVATION_COUNTS and all(type(n) is int and 0<=n<200 for n in exc.counts.values()):
+            return dict(exc.counts)
     return None
 
 def stop_reason(exc):
@@ -87,15 +108,15 @@ def rendered_comment(page,mapping,observation,row,clock=None):
     clock=clock or (lambda:stage.timestamp(observation["observed_at"]))
     order="Заказ № "+row["visible_order_number"]
     expected=[{"order":order,"address":mapping[row["restaurant_key"]],"day":"Сегодня","rating":row["rating"]}]
-    def exact():
+    def exact(detail):
         ui._origin(page,clock());ui._check_blockers(page);ui._check_filters(page)
         ui._require_same_total(page,observation["visible_total"])
         card=ui._one(page.get_by_role("link",name=order,exact=True),"pending_card_unavailable")
-        if card.evaluate_all(ui.CARD_SCAN)!=expected:raise stage.Stop("observation_changed")
+        if card.evaluate_all(ui.CARD_SCAN)!=expected:raise stage.ObservationChanged(detail)
         return card
-    card=exact()
+    card=exact("comment_pre_read_changed")
     result=card.evaluate(ui.COMMENT_SCAN)
-    exact() # even a malformed/unknown comment must not mask a stale page/card
+    exact("comment_post_read_changed") # even a malformed/unknown comment must not mask a stale page/card
     if type(result) is not dict or set(result)!={"ok","comment"} or result["ok"] is not True:
         raise CommentUnverified("comment_unverified")
     text=result["comment"]
@@ -166,7 +187,7 @@ class Chrome:
             raise SourceIncomplete("snapshot_card_layout")
         expected=[{"order":"Заказ № "+x["visible_order_number"],"address":mapping[x["restaurant_key"]],
                    "day":"Сегодня" if x["display_group_day"]==observation["through_date"] else "Вчера","rating":x["rating"]} for x in observation["rows"]]
-        if sorted(rendered,key=lambda r:(r["order"],r["address"],r["day"],r["rating"]))!=sorted(expected,key=lambda r:(r["order"],r["address"],r["day"],r["rating"])):raise stage.Stop("observation_changed")
+        if sorted(rendered,key=lambda r:(r["order"],r["address"],r["day"],r["rating"]))!=sorted(expected,key=lambda r:(r["order"],r["address"],r["day"],r["rating"])):raise stage.ObservationChanged("final_rendered_set_changed")
         ui._origin(self.page,clock());ui._check_blockers(self.page);ui._check_filters(self.page)
         ui._require_same_total(self.page,total)
     def confirm_transient(self,clock,authorize):
@@ -238,23 +259,23 @@ GROUP_RECOVERY_ARCHIVE="group-shift-archive.json"
 
 def group_recovery(mapping,previous,current,grant,stamp,ledger_raw,ledger_items,pins):
     """One exact approved same-day label shift; no identity loss or comment promotion."""
-    if os.getenv(GROUP_RECOVERY_FLAG)!="1" or previous is None or not grant:raise stage.Stop("observation_changed")
+    if os.getenv(GROUP_RECOVERY_FLAG)!="1" or previous is None or not grant:raise stage.ObservationChanged("group_recovery_permission_missing")
     original=wire.envelope(pins,previous)
     old_sha=sha256(original).hexdigest();ledger_sha=sha256(ledger_raw).hexdigest()
-    if old_sha!=os.getenv(GROUP_RECOVERY_WIRE) or ledger_sha!=os.getenv(GROUP_RECOVERY_LEDGER):raise stage.Stop("observation_changed")
+    if old_sha!=os.getenv(GROUP_RECOVERY_WIRE) or ledger_sha!=os.getenv(GROUP_RECOVERY_LEDGER):raise stage.ObservationChanged("group_recovery_digest_mismatch")
     old_at=stage.timestamp(previous["observed_at"]);at=stage.timestamp(current["observed_at"])
     day=at.astimezone(MOSCOW).date();before=(day-timedelta(days=1)).isoformat()
     if (previous["through_date"]!=day.isoformat() or current["through_date"]!=day.isoformat()
             or previous["from_date"]!=before or current["from_date"]!=before
-            or not grant[1]<=old_at<at<=stamp<grant[2]):raise stage.Stop("observation_changed")
+            or not grant[1]<=old_at<at<=stamp<grant[2]):raise stage.ObservationChanged("group_recovery_window_mismatch")
     stage.proof(mapping,previous,old_at);stage.proof(mapping,current,stamp)
     old={partial.key(x):x for x in previous["rows"]};new={partial.key(x):x for x in current["rows"]}
-    if not old or not old.keys()<=new.keys():raise stage.Stop("observation_changed")
+    if not old or not old.keys()<=new.keys():raise stage.ObservationChanged("group_recovery_prior_missing")
     for ident,row in old.items():
         if row["display_group_day"]!=day.isoformat() or new[ident]!=dict(row,display_group_day=before):
-            raise stage.Stop("observation_changed")
+            raise stage.ObservationChanged("group_recovery_inexact_shift")
     fresh=[r for ident,r in new.items() if ident not in old]
-    if any(r["display_group_day"]!=day.isoformat() for r in fresh):raise stage.Stop("observation_changed")
+    if any(r["display_group_day"]!=day.isoformat() for r in fresh):raise stage.ObservationChanged("group_recovery_fresh_wrong_group")
     # Preserve exact witness identity via epoch-keyed digest, timestamps and
     # original rating/point/group, never stale comments or raw order numbers.
     if type(grant[3]) is not bytes:raise stage.Stop("permission_required")
@@ -272,6 +293,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                max_cycles=None,previous=None,last=None,read_alert_config=None,read_recovery_config=None,
                capture_alert_proofs=True,read_mailbox_config=None):
     """At most two regular next cycles after proven growth; fatal errors stop."""
+    phase="reader_config"
     try:
         try:
             if standing.enabled() and (not read_alert_config or not capture_alert_proofs):
@@ -287,11 +309,13 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
         prior_proofs={};ledger_items={}
         partial_mode=partial.enabled() and bool(alert_grant) and capture_alert_proofs
         if partial.rollover_enabled() and (not partial_mode or recovery_config):raise stage.Stop("permission_required")
+        phase="saved_snapshot_read"
         if previous is None:
             try:previous=wire.parse(stage.read_file(fd,"latest.json",wire.MAX_BODY,uid,gid),pins).observation
             except FileNotFoundError:pass
             except Exception:raise stage.Stop("stage_unavailable") from None
         if partial_mode and previous is None:
+            phase="saved_ledger_read"
             try:stage.read_file(fd,partial.LEDGER,wire.MAX_BODY,uid,gid)
             except FileNotFoundError:pass
             else:raise stage.Stop("stage_unavailable")
@@ -302,13 +326,16 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                 # A new grant starts only from the existing visible baseline;
                 # missing metadata after that grant began cannot be reconstructed.
                 if last>=alert_grant[1]:
+                    phase="saved_ledger_read"
                     try:ledger_items=partial.parse_ledger(stage.read_file(fd,partial.LEDGER,wire.MAX_BODY,uid,gid),
                                 previous,previous_raw,alert_grant,clock())
                     except FileNotFoundError:raise stage.Stop("stage_unavailable") from None
+                    phase="saved_proof_read"
                     try:prior_proofs=partial.parse(stage.read_file(fd,alert_proof.FILE,wire.MAX_BODY,uid,gid),
                                 previous,previous_raw,alert_grant[0],clock(),alert_grant[1],allow_expired=True)
                     except FileNotFoundError:pass # metadata survives lawful graceful stop, no raw text retained
             elif alert_grant and capture_alert_proofs:
+                phase="saved_proof_read"
                 try:
                     old_proof=stage.read_file(fd,alert_proof.FILE,wire.MAX_BODY,uid,gid)
                     prior_proofs=alert_proof.parse(old_proof,previous,wire.envelope(pins,previous),
@@ -317,6 +344,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
         notify("READY=1")
         cycles=0;deferred_increases=0
         while max_cycles is None or cycles<max_cycles:
+            phase="cycle_grant_check"
             begun=mono();stamp=clock()
             if read_config(stamp)!=(mapping,config):raise stage.Stop("permission_changed")
             if alert_grant and read_alert_config(config,stamp)!=alert_grant:raise stage.Stop("permission_changed")
@@ -348,25 +376,37 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                 return read_mailbox_config(mapping,config,alert_grant,clock()) if read_mailbox_config else None
             receipt=current_mailbox()
             try:
+                phase="browser_read"
                 observation=browser.read(mapping,clock,allowed)
                 checked=clock()
+                phase="compare_saved_current"
                 group_archive=None;group_markers=None
                 try:fresh,baseline=stage.compare(mapping,previous,observation,checked)
                 except stage.Stop as exc:
-                    if str(exc)!="observation_changed" or not partial_mode or recovery_config or receipt:raise
+                    if (str(exc)!="observation_changed" or not partial_mode or recovery_config or receipt
+                            or os.getenv(GROUP_RECOVERY_FLAG)!="1"):
+                        # With no separately approved group recovery, retain
+                        # the precise original failure instead of replacing it
+                        # with a generic group-recovery authorization error.
+                        raise
+                    phase="group_recovery"
                     ledger_raw=stage.read_file(fd,partial.LEDGER,wire.MAX_BODY,uid,gid)
                     fresh,group_markers,group_archive=group_recovery(mapping,previous,observation,alert_grant,checked,ledger_raw,ledger_items,pins)
+                    phase="final_snapshot_guard"
                     browser.verify_snapshot(mapping,observation,clock,allowed)
                     baseline=False
                 raw=wire.envelope(pins,observation)
                 dynamic_proof=None;dynamic_reason="no_active_receipt";dynamic_verified=0;exact_comments={}
                 if receipt:
+                    phase="recovery_proof"
                     # A short owner-authorized recovery lease must not sit behind
                     # the ordinary partial witness ledger. Full list validation
                     # already succeeded; the ordinary final guard remains below.
                     dynamic_proof,dynamic_reason,dynamic_verified,exact_comments=mailbox_proof(
                         browser,mapping,observation,raw,receipt,current_mailbox,allowed,clock,mono,begun)
+                    phase="final_snapshot_guard"
                     browser.verify_snapshot(mapping,observation,clock,allowed)
+                phase="comment_read"
                 counts=None
                 if partial_mode:
                     candidate_ledger=group_markers if group_markers is not None else partial.advance(previous,observation,ledger_items,alert_grant,checked,fresh)
@@ -434,6 +474,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     # a partial set, recheck page origin, filters, count and coverage.
                     # Real Chrome provides the final read-only guard; test adapter
                     # must implement the same explicit contract.
+                    phase="final_snapshot_guard"
                     browser.verify_snapshot(mapping,observation,clock,allowed)
                 else:
                     proofs=alert_proof.carry(previous,observation,prior_proofs,checked) if alert_grant and capture_alert_proofs else []
@@ -459,6 +500,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                 if not allowed():raise stage.Stop("permission_changed")
                 if mono()-begun>=stage.INTERVAL-20:raise stage.Stop("cycle_timeout")
                 if recovery_config:
+                    phase="recovery_proof"
                     reread=[]
                     for card,revision in recovery.exact_rows(observation,recovery_config):
                         if not allowed():raise stage.Stop("permission_changed")
@@ -483,6 +525,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                                 dynamic_proof=None;dynamic_reason="receipt_changed"
                             else:raise
             except ui.VisibleTotalIncreased:
+                phase="transient_growth_check"
                 # A partially read or changing page proves nothing new. Only
                 # ordinary partial-mode with a same-day, same-grant baseline
                 # may defer at most twice; static exact recovery stays strict.
@@ -499,8 +542,10 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                 print("VENDOR_PERIODIC_DEFER: visible_total_increased",flush=True)
                 deferred_increases+=1
                 cycles+=1
+                phase="between_cycles"
                 wait_until_next(begun,mono,sleep,allowed)
                 continue
+            phase="proof_validation"
             # Health and snapshot match exact digest; no other raw payload is retained.
             if partial_mode:
                 proof_raw=partial.bounded(raw,alert_grant[0],proofs)
@@ -509,7 +554,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                 for item in prior_proofs.values():counts[item["state"]]+=1
                 if group_archive is not None:
                     try:
-                        if stage.read_file(fd,GROUP_RECOVERY_ARCHIVE,wire.MAX_BODY,uid,gid,mode=0o600)!=group_archive:raise stage.Stop("observation_changed")
+                        if stage.read_file(fd,GROUP_RECOVERY_ARCHIVE,wire.MAX_BODY,uid,gid,mode=0o600)!=group_archive:raise stage.ObservationChanged("group_recovery_archive_mismatch")
                     except FileNotFoundError:
                         stage.publish(fd,GROUP_RECOVERY_ARCHIVE,group_archive,mode=0o600)
                     print("VENDOR_PERIODIC_RECOVERY: exact_group_shift_archived",flush=True)
@@ -526,6 +571,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                 if dynamic_proof is not None:
                     stage.publish(fd,recovery.FILE,dynamic_proof)
                 else:recovery.discard(fd)
+            phase="stage_publish"
             stage.publish(fd,"latest.json",raw)
             last=stage.timestamp(observation["observed_at"])
             stage.publish(fd,"health.json",wire.encode(stage.health("healthy","healthy",clock(),last,
@@ -537,14 +583,18 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             notify("WATCHDOG=1")
             previous=observation;cycles+=1;deferred_increases=0
             if max_cycles is not None and cycles>=max_cycles:break
+            phase="between_cycles"
             wait_until_next(begun,mono,sleep,allowed)
         return 0
     except (Exception,KeyboardInterrupt) as exc:
         reason="operator_stopped" if isinstance(exc,KeyboardInterrupt) else stop_reason(exc)
         try:stage.publish(fd,"health.json",wire.encode(stage.health("stopped",reason,clock(),last)))
         except Exception:pass
+        log_stop_phase(phase)
         detail=stop_detail(exc)
         if detail:print("VENDOR_PERIODIC_DETAIL: "+detail,flush=True)
+        counts=observation_counts(exc)
+        if counts is not None:print("VENDOR_PERIODIC_OBSERVATION_COUNTS: "+wire.encode(counts).decode(),flush=True)
         print("VENDOR_PERIODIC_STOP: "+reason,flush=True)
         return 2
 
@@ -555,10 +605,13 @@ def main(argv=None):
     a=p.parse_args(argv);fd=None;lock=None;mailfd=None;locked=False;last=None;old_umask=os.umask(0o027)
     def interrupted(*args):raise KeyboardInterrupt
     signal.signal(signal.SIGTERM,interrupted);signal.signal(signal.SIGINT,interrupted)
+    phase="startup_identity"
     try:
         uid=os.geteuid();account=pwd.getpwnam("wokker-browser");gid=grp.getgrnam(GROUP).gr_gid
         if uid==0 or uid!=account.pw_uid or not a.permit_periodic_read:raise stage.Stop("permission_required")
+        phase="startup_stage_open"
         fd=stage.open_directory(stage.SPOOL,uid,gid,0o2750)
+        phase="startup_lock"
         import fcntl
         lock=os.open(".reader.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600,dir_fd=fd)
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -567,11 +620,13 @@ def main(argv=None):
             h=stage.valid_health(stage.read_file(fd,"health.json",4096,uid,gid),stage.now())
             if h.get("last_success"):last=stage.timestamp(h["last_success"])
         except Exception:pass
+        phase="startup_profile"
         attr=a.profile.lstat()
         if (a.profile.resolve()!=a.profile or not stat.S_ISDIR(attr.st_mode) or attr.st_uid!=uid
                 or stat.S_IMODE(attr.st_mode)!=0o700 or a.profile==stage.SPOOL or a.profile in stage.SPOOL.parents
                 or stage.SPOOL in a.profile.parents or not re.fullmatch(r":[0-9]+(?:\.[0-9]+)?",os.getenv("DISPLAY",""))):
             raise stage.Stop("profile_unverified")
+        phase="startup_config"
         config=lambda stamp:stage.config(gid,stamp)
         mapping,base=config(stage.now()) # permission before browser
         try:
@@ -589,6 +644,7 @@ def main(argv=None):
             mailfd=stage.open_directory(mailbox.SPOOL,mail_uid,gid,0o2750)
             box=mailbox.Mailbox(mailfd,mail_uid,gid,lambda m,b,g,t:mailbox.root_policy(gid,m,b,g,t))
             box.current(mapping,base,alert_proof.config(gid,base,stage.now()),stage.now())
+        phase="browser_launch"
         with Chrome(a.profile) as browser:
             # Ordinary partial source only; no extra refresh or page action.
             # Static exact recovery and manual/legacy reads stay unchanged.
@@ -603,6 +659,9 @@ def main(argv=None):
         if fd is not None and locked:
             try:stage.publish(fd,"health.json",wire.encode(stage.health("stopped",reason,stage.now(),last)))
             except Exception:pass
+        log_stop_phase(phase)
+        detail=stop_detail(exc)
+        if detail:print("VENDOR_PERIODIC_DETAIL: "+detail,flush=True)
         print("VENDOR_PERIODIC_STOP: "+reason,flush=True);return 2
     finally:
         if fd is not None and locked and (recovery.enabled() or mailbox.enabled()):

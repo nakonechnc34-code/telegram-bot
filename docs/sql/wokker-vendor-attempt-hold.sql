@@ -19,6 +19,12 @@ BEGIN
    OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
        WHERE n.nspname='wokker_vendor_reviews' AND c.relname='order_observation_attempt_hold')
  THEN RAISE EXCEPTION 'Vendor observation: unexpected schema'; END IF;
+ IF EXISTS(SELECT 1 FROM pg_auth_members m
+   WHERE m.roleid='wokker_yandex_storage'::regrole AND m.member=current_user::regrole AND m.grantor=current_user::regrole)
+ THEN RAISE EXCEPTION 'Vendor hold: existing operator storage membership'; END IF;
+ PERFORM set_config('wokker.vendor_hold_membership_before',
+   (SELECT COALESCE(jsonb_agg(jsonb_build_array(m.grantor,m.admin_option,m.inherit_option,m.set_option) ORDER BY m.grantor),'[]'::jsonb)::text
+      FROM pg_auth_members m WHERE m.roleid='wokker_yandex_storage'::regrole AND m.member=current_user::regrole),true);
 END $$;
 SELECT pg_advisory_xact_lock(572440190);
 SELECT pg_advisory_xact_lock(572440191);
@@ -60,4 +66,11 @@ BEGIN
 END $$;
 RESET ROLE;
 REVOKE wokker_yandex_storage FROM postgres GRANTED BY postgres;
+DO $$
+BEGIN
+ IF current_setting('wokker.vendor_hold_membership_before',true) IS DISTINCT FROM
+   (SELECT COALESCE(jsonb_agg(jsonb_build_array(m.grantor,m.admin_option,m.inherit_option,m.set_option) ORDER BY m.grantor),'[]'::jsonb)::text
+      FROM pg_auth_members m WHERE m.roleid='wokker_yandex_storage'::regrole AND m.member=current_user::regrole)
+ THEN RAISE EXCEPTION 'Vendor hold: operator membership changed'; END IF;
+END $$;
 COMMIT;

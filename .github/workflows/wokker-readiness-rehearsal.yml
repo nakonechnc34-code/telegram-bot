@@ -28,7 +28,6 @@ jobs:
     env:
       DATABASE_URL: postgresql://ready:ci-only@127.0.0.1:5432/ready_test
       ADMIN_PASSWORD: synthetic-readiness-test-only
-      READINESS_TEST_CONTAINER: ${{ job.services.postgres.id }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -36,3 +35,5 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt
       - run: python scripts/wokker_readiness_rehearsal.py
+        env:
+          READINESS_TEST_CONTAINER: ${{ job.services.postgres.id }}

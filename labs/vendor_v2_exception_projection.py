@@ -11,7 +11,7 @@ from psycopg2.extras import RealDictCursor
 from labs import vendor_v2_protocol as v2
 
 MAX_PAGE=100
-STATES=("pending_unclaimed","attempted","unconfirmed","confirmed","inconsistent")
+STATES=("unqualified_witness","pending_unclaimed","attempted","unconfirmed","confirmed","inconsistent")
 MOSCOW=timezone(timedelta(hours=3))
 
 # Fixed SQL, all filter inputs are parameters. Current presence and one
@@ -19,18 +19,29 @@ MOSCOW=timezone(timedelta(hours=3))
 BASE="""WITH latest AS (
  SELECT snapshot_sha,observed_at,expires_at FROM wokker_vendor_v2.storage_receipt
  ORDER BY observed_at DESC LIMIT 1
+), all_witnesses AS (
+ SELECT o.review_hash,o.route_key,o.revision,o.rating,o.display_day,o.first_seen,
+        w.restaurant_key,w.stored_observed_at,false AS unqualified
+ FROM wokker_vendor_v2.observation o LEFT JOIN wokker_vendor_v2.source_witness w USING(review_hash)
+ UNION ALL
+ SELECT w.review_hash,w.route_key,w.revision,w.rating,w.display_day,NULL::timestamptz,
+        w.restaurant_key,w.stored_observed_at,true
+ FROM wokker_vendor_v2.source_witness w LEFT JOIN wokker_vendor_v2.observation o USING(review_hash)
+ WHERE o.review_hash IS NULL
 ), exact AS (
  SELECT o.review_hash,o.route_key,o.revision::text AS revision,o.rating,o.display_day,o.first_seen,
+        o.restaurant_key,o.stored_observed_at,
         l.snapshot_sha AS current_snapshot,l.observed_at,l.expires_at,p.proof_state,p.checked_at,
         a.claimed_at,a.snapshot_sha AS claim_snapshot,d.recorded_at,
-        CASE WHEN a.review_hash IS NULL AND d.review_hash IS NULL THEN 'pending_unclaimed'
+        CASE WHEN o.unqualified AND a.review_hash IS NULL AND d.review_hash IS NULL THEN 'unqualified_witness'
+             WHEN NOT o.unqualified AND a.review_hash IS NULL AND d.review_hash IS NULL THEN 'pending_unclaimed'
              WHEN a.review_hash IS NOT NULL AND d.review_hash IS NULL THEN 'attempted'
              WHEN a.review_hash IS NOT NULL AND d.state='unconfirmed' AND d.message_id IS NULL
                   AND d.chat_id IS NULL AND d.topic_id IS NULL THEN 'unconfirmed'
              WHEN a.review_hash IS NOT NULL AND d.state='confirmed' AND d.message_id>0
                   AND d.chat_id=a.chat_id AND d.topic_id=a.topic_id THEN 'confirmed'
              ELSE 'inconsistent' END AS state
- FROM wokker_vendor_v2.observation o
+ FROM all_witnesses o
  LEFT JOIN latest l ON true
  LEFT JOIN wokker_vendor_v2.presence p ON p.review_hash=o.review_hash AND p.snapshot_sha=l.snapshot_sha
  LEFT JOIN wokker_vendor_v2.claim a ON a.review_hash=o.review_hash
@@ -53,6 +64,7 @@ def _iso(value):
 def _reason(x,c,legacy_block,route_block,now):
     if x["state"] in ("attempted","unconfirmed"):return "previous_delivery_unknown_never_retry"
     if x["state"]=="confirmed":return "provider_receipt_recorded"
+    if x["state"]=="unqualified_witness":return "first_seen_evidence_unqualified"
     if x["state"]!="pending_unclaimed":return "inconsistent_evidence_stop"
     if legacy_block:return "legacy_lane_unresolved_or_untransferred"
     if route_block:return "route_lane_unresolved"
@@ -100,19 +112,20 @@ def read_owner_exceptions(db, session, verify_owner, selector_key, seal, seal_si
         params=(route,route,state,state,include_confirmed)
         cur.execute(BASE+"SELECT count(*) AS n FROM exact"+where,params)
         total=cur.fetchone()["n"]
-        cur.execute(BASE+"SELECT * FROM exact"+where+" ORDER BY first_seen DESC,review_hash LIMIT %s",(*params,limit))
+        cur.execute(BASE+"SELECT * FROM exact"+where+" ORDER BY COALESCE(first_seen,stored_observed_at) DESC,review_hash LIMIT %s",(*params,limit))
         rows=[]
         for x in cur.fetchall():
             k=x["route_key"]
             if k not in routes or x["revision"]!=routes[k]["revision"]:raise v2.Reject
             rows.append({"review_ref":_selector(selector_key,c,x),"route_key":k,"rating":x["rating"],
                          "display_day":_iso(x["display_day"]),"first_seen":_iso(x["first_seen"]),
+                         "restaurant_key":x["restaurant_key"],"stored_observed_at":_iso(x["stored_observed_at"]),
                          "state":x["state"],"reason":_reason(x,c,k in legacy_blocked,k in route_blocked,now),
                          "claimed_at":_iso(x["claimed_at"]),"result_at":_iso(x["recorded_at"]),
                          "manual_claim_allowed":False,"never_retry":x["state"] in ("attempted","unconfirmed","confirmed","inconsistent")})
         again=verify_owner(session)
         if type(again) is not int or again!=actor:raise v2.Reject
         return {"staged_read_only":True,"source_permission_active":c["boundary"]<now<c["until_at"],
-                "restaurant_order_data_available":False,"manual_claim_allowed":False,"total":total,"truncated":total>limit,
+                "restaurant_order_data_available":False,"short_order_available":False,"manual_claim_allowed":False,"total":total,"truncated":total>limit,
                 "lanes":[{"route_key":k,"legacy_lane_blocked":k in legacy_blocked,"route_unresolved":k in route_blocked,
                           **lane_counts[k]} for k in sorted(routes)],"rows":rows}

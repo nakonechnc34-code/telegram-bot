@@ -94,7 +94,7 @@ def test_pg17_separate_receipts_and_immutable_claims(monkeypatch):
                 WHERE n.nspname='wokker_vendor_v2' AND c.relkind='r' AND c.relrowsecurity AND c.relforcerowsecurity
                 AND NOT has_any_column_privilege('wokker_vendor_v2_runtime',c.oid,'UPDATE')
                 AND NOT has_table_privilege('wokker_vendor_v2_runtime',c.oid,'DELETE,TRUNCATE,TRIGGER,REFERENCES')""")
-            assert cur.fetchone()==(7,)
+            assert cur.fetchone()==(12,)
             cur.execute("""SELECT count(*) FROM pg_roles WHERE rolname='wokker_vendor_v2_runtime' AND NOT rolsuper
                 AND NOT rolcreaterole AND NOT rolcreatedb AND NOT rolbypassrls AND NOT rolinherit""")
             assert cur.fetchone()==(1,)

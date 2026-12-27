@@ -1,5 +1,5 @@
 """Authorized periodic VPS reader. No unattended login, no send, no hidden API."""
-from datetime import timedelta
+from datetime import timedelta,timezone
 import argparse
 from hashlib import sha256
 import hmac
@@ -28,6 +28,7 @@ from utils.yandex_collector_contract import MOSCOW
 
 GROUP="wokker-vendor-stage"
 URL="https://vendor.yandex.ru/feedback/places"
+BUSINESS_TIMEZONE="Europe/Moscow"
 
 def rolling_url(stamp):
     day=stamp.astimezone(MOSCOW).date()
@@ -61,7 +62,7 @@ class SourceIncomplete(stage.Stop):
         self.detail=detail
 
 def stop_detail(exc):
-    if isinstance(exc,SourceIncomplete) and exc.detail in {"heading_unavailable","snapshot_card_count","snapshot_card_layout"}:
+    if isinstance(exc,SourceIncomplete) and exc.detail in {"heading_unavailable","snapshot_card_count","snapshot_card_layout","business_timezone_unverified","relative_group_date_unverified"}:
         return exc.detail
     if isinstance(exc,ui.RobotError) and str(exc) in UI_DIAGNOSTICS:
         return str(exc)
@@ -77,6 +78,82 @@ def stop_reason(exc):
         if code=="read_timeout":return "cycle_timeout"
         if code=="permission_changed":return "permission_changed"
     return "source_incomplete"
+
+class DateContextUnverified(SourceIncomplete):
+    """The relative date heading has no independent current calendar witness."""
+    def __init__(self):super().__init__("relative_group_date_unverified")
+
+
+CLOCK_CONTEXT = """() => {
+    const d=new Date();
+    const pad=n=>String(n).padStart(2,'0');
+    return {zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
+        day:d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()),
+        offset_minutes:d.getTimezoneOffset(),epoch_ms:d.getTime()};
+}"""
+
+
+def relative_day_ambiguous(stamp):
+    """The business calendar and UTC disagree; relative labels need corroboration."""
+    if stamp.tzinfo is None:raise SourceIncomplete("business_timezone_unverified")
+    return stamp.astimezone(MOSCOW).date()!=stamp.astimezone(timezone.utc).date()
+
+
+def verify_business_clock(page,clock):
+    """Read only standard browser clock/zone, never provider application state."""
+    before=clock()
+    try:observed=page.evaluate(CLOCK_CONTEXT)
+    except Exception:raise SourceIncomplete("business_timezone_unverified") from None
+    after=clock();local=after.astimezone(MOSCOW)
+    if (type(observed) is not dict or set(observed)!={"zone","day","offset_minutes","epoch_ms"}
+            or before.tzinfo is None or after.tzinfo is None or after<before
+            or observed["zone"]!=BUSINESS_TIMEZONE
+            or observed["day"]!=local.date().isoformat()
+            or type(observed["offset_minutes"]) is not int
+            or observed["offset_minutes"]!=-int(local.utcoffset().total_seconds()//60)
+            or type(observed["epoch_ms"]) not in (int,float)
+            or not math.isfinite(observed["epoch_ms"])
+            or not before.timestamp()*1000-30000<=observed["epoch_ms"]<=after.timestamp()*1000+30000):
+        raise SourceIncomplete("business_timezone_unverified")
+
+
+# Independent corroboration only. The visible anchor date is NOT used to
+# assign a display group, infer order creation or claim publication time.
+# Neither raw href nor any additional link parameter is returned.
+GROUP_DATE_SCAN = """els => els.map(a=>{
+    if(!a.getClientRects().length)return null;
+    const c=a.closest('._cardContent_NOLDK');
+    if(!c||!c.getClientRects().length||c.querySelectorAll('a._orderLinkLabel_edelo').length!==1)return null;
+    const address=Array.from(c.querySelectorAll('span')).filter(s=>s.children.length===0 &&
+        s.getClientRects().length && s.innerText.trim().startsWith('Воккер・'));
+    const group=c.parentElement?.parentElement?.parentElement;
+    if(address.length!==1||!group)return null;
+    const headings=Array.from(group.querySelectorAll('h6')).filter(h=>h.getClientRects().length && /^(Сегодня|Вчера)$/.test(h.innerText.trim()));
+    if(headings.length!==1)return null;
+    let u;try{u=new URL(a.getAttribute('href'),location.href);}catch{return null;}
+    if(u.origin!==location.origin||u.protocol!=='https:'||u.username||u.password||u.hash)return null;
+    const from=u.searchParams.getAll('dateFrom'),to=u.searchParams.getAll('dateTo');
+    if(from.length!==1||to.length!==1||!/^\\d{4}-\\d{2}-\\d{2}$/.test(from[0])||from[0]!==to[0])return null;
+    return {order:a.innerText.trim(),address:address[0].innerText.trim().slice('Воккер・'.length),
+        day:headings[0].innerText.trim(),date:from[0]};
+})"""
+
+
+def verify_group_dates(rendered,observation,mapping):
+    # No date evidence is not an empty successful proof during the ambiguous
+    # calendar window. A single mixed/absent/mismatching anchor bars publication.
+    if type(rendered) is not list or not rendered or len(rendered)!=observation["visible_total"]:
+        raise DateContextUnverified()
+    expected=[{"order":"Заказ № "+row["visible_order_number"],"address":mapping[row["restaurant_key"]],
+               "day":"Сегодня" if row["display_group_day"]==observation["through_date"] else "Вчера",
+               "date":row["display_group_day"]} for row in observation["rows"]]
+    if (len(expected)!=len(rendered) or any(type(x) is not dict or set(x)!={"order","address","day","date"}
+            or any(type(v) is not str for v in x.values()) for x in rendered)):
+        raise DateContextUnverified()
+    key=lambda x:(x["order"],x["address"],x["day"],x["date"])
+    if len(set(map(key,expected)))!=len(expected) or sorted(rendered,key=key)!=sorted(expected,key=key):
+        raise DateContextUnverified()
+
 
 class CommentUnverified(stage.Stop):
     """Only an already uniquely identified, still visible current card's text is ambiguous."""
@@ -112,13 +189,13 @@ def comment_state(page,mapping,observation,row,clock=None):
 
 class Chrome:
     """Normal persistent Chrome profile, headed display, standard sandbox/TLS."""
-    def __init__(self,profile):self.profile=profile;self.pw=None;self.ctx=None;self.passive_stability=False
+    def __init__(self,profile):self.profile=profile;self.pw=None;self.ctx=None;self.passive_stability=False;self.date_blocked=False
     def __enter__(self):
         try:
             from playwright.sync_api import sync_playwright
             self.pw=sync_playwright().start()
             self.ctx=self.pw.chromium.launch_persistent_context(str(self.profile),channel="chrome",headless=False,
-                chromium_sandbox=True,ignore_https_errors=False,accept_downloads=False)
+                chromium_sandbox=True,ignore_https_errors=False,accept_downloads=False,timezone_id=BUSINESS_TIMEZONE)
             self.ctx.set_default_timeout(15000)
             diag=self.ctx.new_page()
             try:
@@ -127,6 +204,7 @@ class Chrome:
             finally:diag.close()
             if len(self.ctx.pages)>1:raise stage.Stop("profile_unverified")
             self.page=self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+            verify_business_clock(self.page,stage.now)
             return self
         except BaseException:
             self.__exit__(None,None,None)
@@ -136,11 +214,26 @@ class Chrome:
             if self.ctx:self.ctx.close()
         finally:
             if self.pw:self.pw.stop()
+    def date_context_ready(self,stamp):
+        if not relative_day_ambiguous(stamp):self.date_blocked=False
+        return not self.date_blocked
+    def verify_date_context(self,mapping,observation,clock):
+        verify_business_clock(self.page,clock)
+        if not relative_day_ambiguous(clock()):return
+        try:
+            links=self.page.locator("a._orderLinkLabel_edelo")
+            verify_group_dates(links.evaluate_all(GROUP_DATE_SCAN),observation,mapping)
+        except Exception as exc:
+            self.date_blocked=True
+            if isinstance(exc,DateContextUnverified):raise
+            raise DateContextUnverified() from None
     def read(self,mapping,clock,authorize=lambda:True):
         if len(self.ctx.pages)!=1 or self.ctx.pages[0]!=self.page:raise stage.Stop("profile_unverified")
         try:
             self.clock=clock
             if not authorize():raise stage.Stop("permission_changed")
+            verify_business_clock(self.page,clock)
+            if not self.date_context_ready(clock()):raise DateContextUnverified()
             response=self.page.goto(rolling_url(clock()),wait_until="domcontentloaded",timeout=30000)
             if response is None:raise stage.Stop("source_unavailable")
             if response.status in (403,429):raise stage.Stop("activity_blocked")
@@ -150,11 +243,14 @@ class Chrome:
             try:self.page.get_by_role("heading",name=ui.TOTAL).wait_for(state="visible",timeout=30000)
             except Exception:
                 ui._check_blockers(self.page);ui._origin(self.page,clock());raise SourceIncomplete("heading_unavailable") from None
-            return ui.visible_read(self.page,mapping,clock,authorize,settle=self.passive_stability)
+            observation=ui.visible_read(self.page,mapping,clock,authorize,settle=self.passive_stability)
+            self.verify_date_context(mapping,observation,clock)
+            return observation
         except (stage.Stop,ui.RobotError):raise
         except Exception:raise stage.Stop("source_unavailable") from None
     def verify_snapshot(self,mapping,observation,clock,authorize):
         if not authorize():raise stage.Stop("permission_changed")
+        self.verify_date_context(mapping,observation,clock)
         ui._origin(self.page,clock());ui._check_blockers(self.page);ui._check_filters(self.page)
         total=observation["visible_total"]
         ui._require_same_total(self.page,total)
@@ -171,6 +267,7 @@ class Chrome:
         if sorted(rendered,key=lambda r:(r["order"],r["address"],r["day"],r["rating"]))!=sorted(expected,key=lambda r:(r["order"],r["address"],r["day"],r["rating"])):raise stage.Stop("observation_changed")
         ui._origin(self.page,clock());ui._check_blockers(self.page);ui._check_filters(self.page)
         ui._require_same_total(self.page,total)
+        self.verify_date_context(mapping,observation,clock)
     def confirm_transient(self,clock,authorize):
         # No navigation, refresh, DOM alteration, or provider request. Before
         # deferring, prove the same current page is still readable and allowed.
@@ -180,8 +277,10 @@ class Chrome:
         ui._total(self.page)
         if not authorize():raise stage.Stop("permission_changed")
     def comment_state(self,mapping,observation,row):
+        verify_business_clock(self.page,self.clock)
         return comment_state(self.page,mapping,observation,row,self.clock)
     def comment_evidence(self,mapping,observation,row,stamp):
+        verify_business_clock(self.page,self.clock)
         raw=rendered_comment(self.page,mapping,observation,row,self.clock)
         try:return alert_proof.evidence(row,raw,stamp)
         except stage.Stop as exc:
@@ -404,6 +503,15 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     (not alert_grant or read_alert_config(config,clock())==alert_grant) and
                     (not recovery_config or read_recovery_config(config,alert_grant,clock())==recovery_config))
                 except Exception:return False
+            # A previous ambiguous relative-date observation is retained only
+            # as a diagnostic; do not navigate or mutate proofs again until
+            # UTC and business dates agree.
+            date_ready=getattr(browser,"date_context_ready",None)
+            if date_ready is not None and not date_ready(stamp):
+                print("VENDOR_PERIODIC_DEFER: relative_group_date_unverified",flush=True)
+                cycles+=1
+                wait_until_next(begun,mono,sleep,allowed)
+                continue
             # A normal bounded capture must not start with a rolling URL that
             # necessarily expires during its maximum cycle. Do not retry a
             # wrong URL or relax the real-time scope check. Wait one bounded
@@ -560,6 +668,8 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     if not allowed():raise stage.Stop("permission_changed")
                     recovery_raw=recovery.build(raw,recovery_config,reread)
                     recovery.parse(recovery_raw,observation,raw,recovery_config,clock())
+                    date_check=getattr(browser,"verify_date_context",None)
+                    if date_check is not None:date_check(mapping,observation,clock)
                     stage.publish(fd,recovery.FILE,recovery_raw)
                 if read_mailbox_config and dynamic_proof is not None:
                     if current_mailbox()!=receipt:
@@ -572,6 +682,17 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                             if current_mailbox()!=receipt:
                                 dynamic_proof=None;dynamic_reason="receipt_changed"
                             else:raise
+                if not recovery_config:
+                    date_check=getattr(browser,"verify_date_context",None)
+                    if date_check is not None:date_check(mapping,observation,clock)
+            except DateContextUnverified:
+                # The actual browser blocks further navigation through this
+                # calendar mismatch. Checking health hides stale snapshot/proof.
+                if not allowed():raise stage.Stop("permission_changed")
+                print("VENDOR_PERIODIC_DEFER: relative_group_date_unverified",flush=True)
+                cycles+=1
+                wait_until_next(begun,mono,sleep,allowed)
+                continue
             except ui.VisibleTotalIncreased:
                 # A partially read or changing page proves nothing new. Only
                 # ordinary partial-mode with a same-day, same-grant baseline

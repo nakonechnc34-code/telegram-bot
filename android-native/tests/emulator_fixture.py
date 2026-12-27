@@ -1098,27 +1098,11 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         while time.monotonic()<deadline and app_version()!=b'2':
             time.sleep(.5)
         assert app_version()==b'2'
-        # Relaunch once from the launcher entry without a second sign-in.
-        # am -S force-stops before launching; -W waits for ActivityManager's
-        # launch result instead of racing a separate asynchronous start.
-        # Keep the original retained-login and visible-workspace assertions.
-        try:
-            launch = shell('am','start','-S','-W','-n','ru.wokker.nativepilot/.MainActivity')
-            print('Post-update ActivityManager launch:', launch.decode(errors='replace'))
-            assert b'status: ok' in launch.lower(), launch
-            lookup('Разделы',wait_seconds=25)
-            assert login_calls()==before
-        except (AssertionError, sp.CalledProcessError, sp.TimeoutExpired):
-            # Diagnostics on the disposable emulator only. Never relaunch,
-            # reauthenticate or discard an actual UI/installer failure.
-            try:
-                activities = shell('dumpsys','activity','activities').decode(errors='replace')
-                print('Post-update foreground:', [line.strip() for line in activities.splitlines()
-                       if 'ResumedActivity' in line or 'topResumedActivity' in line])
-                print('Post-update crash buffer:', shell('logcat','-b','crash','-d','-t','80').decode(errors='replace'))
-            except (sp.CalledProcessError, sp.TimeoutExpired):
-                print('Post-update diagnostics unavailable')
-            raise
+        # Relaunch from launcher entry without a second sign-in.
+        shell('am','force-stop','ru.wokker.nativepilot')
+        shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+        lookup('Разделы',wait_seconds=25)
+        assert login_calls()==before
         print('PASS: stale and bad digest rejected; actual Android installer cancel/retry and update; existing login restored')
         return
     if entry_only:

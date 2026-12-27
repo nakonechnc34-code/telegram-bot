@@ -33,7 +33,6 @@ from routes.wokker_native_orders import manager_position, queue_reader, serve_or
 from utils.auth_helpers import _sync_delete_session, _sync_get_session_user, _sync_get_user
 from utils import employee_first_login as first
 from utils.security import _check_rate_limit, _reset_rate_limit, validate_login_data, verify_password
-from utils import login_shared_limit as shared_limit
 from utils.wokker_native_token import TTL_SECONDS, from_authorization, issue, session_key
 
 PREFIX = "/api/wokker/native/v1"
@@ -126,10 +125,7 @@ async def login(request):
     if error:
         return _json({"error": error}, 400)
     ip = get_client_ip(request)
-    allowed, reservation, unavailable = await shared_limit.admit(ip, _check_rate_limit)
-    if unavailable:
-        return _json({"error": "login_temporarily_unavailable"}, 503)
-    if not allowed:
+    if not _check_rate_limit(ip):
         return _json({"error": "too_many_attempts"}, 429)
     account = await _run(_sync_get_user_by_login, validated["login"])
     stored_hash = (account or {}).get("password_hash") or ""
@@ -148,9 +144,7 @@ async def login(request):
                        stored_hash, secret, _request_key(request, secret))
     if token is None:
         return _json({"error": "invalid_credentials"}, 401)
-    if reservation is None:
-        _reset_rate_limit(ip)
-    await shared_limit.succeeded(reservation)
+    _reset_rate_limit(ip)
     return _json({"access_token": token, "token_type": "Bearer", "expires_in": TTL_SECONDS})
 
 

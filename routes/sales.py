@@ -30,7 +30,6 @@ import db
 from middleware.rate_limit import get_client_ip
 from utils import employee_first_login as first
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
-from utils import login_shared_limit as shared_limit
 from routes import sales_daily_report, sales_rating_board, sales_rating_goals, sales_rating_products
 from routes import sales_telegram_demo, sales_telegram_schedule
 from routes import sales_manual_turnover
@@ -189,10 +188,7 @@ async def sales_login(request: web.Request) -> web.Response:
     if err:
         return web.json_response({"error": "Некорректный логин или пароль"}, status=400)
     ip = get_client_ip(request)
-    allowed, reservation, unavailable = await shared_limit.admit(ip, _check_rate_limit)
-    if unavailable:
-        return web.json_response({"error": "login_temporarily_unavailable"}, status=503, headers={"Cache-Control":"no-store"})
-    if not allowed:
+    if not _check_rate_limit(ip):
         return web.json_response({"error": "Слишком много попыток. Повторите позже"}, status=429)
     user = await db._run(_sync_get_user_by_login, data["login"])
     if (first.enabled() and user and user.get("password_hash") == first.PENDING_PASSWORD
@@ -204,8 +200,7 @@ async def sales_login(request: web.Request) -> web.Response:
         return web.json_response({"error": "Доступ к Sales не назначен в админ-панели"}, status=403)
     if first.campaign_enabled() and await db._run(first.campaign_required, user):
         return web.json_response({"error":"first_login_required"},status=409,headers={"Cache-Control":"no-store"})
-    if reservation is None:
-        _reset_rate_limit(ip)
+    _reset_rate_limit(ip)
     token = secrets.token_urlsafe(48)
     pool = db.get_pool(request.app)
     async def issue_sales_session(conn):
@@ -230,7 +225,6 @@ async def sales_login(request: web.Request) -> web.Response:
             issued = await issue_sales_session(conn)
     if issued is None:
         return web.json_response({"error": "Неверный логин или пароль"}, status=401)
-    await shared_limit.succeeded(reservation)
     return web.json_response({"success": True, "token": token, "full_name": user.get("full_name") or ""}, headers={"Cache-Control": "no-store"})
 
 

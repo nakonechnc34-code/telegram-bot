@@ -4,7 +4,6 @@ from psycopg2.extras import RealDictCursor
 from db import get_conn, _run
 from utils import employee_first_login as first
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
-from utils import login_shared_limit as shared_limit
 from utils.auth_helpers import (
     _extract_token, _sync_create_session, _sync_delete_session, admin_panel_allowed, _is_hr_position, operations_delegate, territory_admin_allowed
 )
@@ -12,7 +11,6 @@ from middleware.auth import require_admin
 from utils.workspace_permissions import workspace_permission_summary
 
 routes = web.RouteTableDef()
-
 
 def _sync_get_user_by_login(login):
     with get_conn() as conn:
@@ -35,10 +33,7 @@ async def handle_auth_login_staff(request):
     login, password = data["login"], data["password"]
     ip = get_client_ip(request)
 
-    allowed, reservation, unavailable = await shared_limit.admit(ip, _check_rate_limit)
-    if unavailable:
-        return web.json_response({"error": "login_temporarily_unavailable"}, status=503, headers={"Cache-Control": "no-store"})
-    if not allowed:
+    if not _check_rate_limit(ip):
         return web.json_response({"error": "too_many_attempts"}, status=429)
 
     user = await _run(_sync_get_user_by_login, login)
@@ -48,8 +43,7 @@ async def handle_auth_login_staff(request):
     if not user or not verify_password(password, user.get("password_hash") or ""):
         return web.json_response({"error": "invalid_credentials"}, status=401)
 
-    if reservation is None:
-        _reset_rate_limit(ip)
+    _reset_rate_limit(ip)
 
     if user.get("is_fired") or (user.get("position") or "").strip().casefold()=="тайный гость":
         return web.json_response({"error": "fired"}, status=403)
@@ -59,7 +53,6 @@ async def handle_auth_login_staff(request):
     token = await _run(_sync_create_session, user["user_id"], user["password_hash"])
     if token is None:
         return web.json_response({"error": "invalid_credentials"}, status=401)
-    await shared_limit.succeeded(reservation)
     return web.json_response({
         "ok": True,
         "token": token,
@@ -89,10 +82,7 @@ async def handle_auth_login_admin(request):
     login, password = data["login"], data["password"]
     ip = get_client_ip(request)
 
-    allowed, reservation, unavailable = await shared_limit.admit(ip, _check_rate_limit)
-    if unavailable:
-        return web.json_response({"error": "login_temporarily_unavailable"}, status=503, headers={"Cache-Control": "no-store"})
-    if not allowed:
+    if not _check_rate_limit(ip):
         return web.json_response({"error": "too_many_attempts"}, status=429)
 
     user = await _run(_sync_get_user_by_login, login)
@@ -102,8 +92,7 @@ async def handle_auth_login_admin(request):
     if not user or not verify_password(password, user.get("password_hash") or ""):
         return web.json_response({"error": "invalid_credentials"}, status=401)
 
-    if reservation is None:
-        _reset_rate_limit(ip)
+    _reset_rate_limit(ip)
 
     if user.get("is_fired") or (user.get("position") or "").strip().casefold()=="тайный гость":
         return web.json_response({"error": "fired"}, status=403)
@@ -116,7 +105,6 @@ async def handle_auth_login_admin(request):
     token = await _run(_sync_create_session, user["user_id"], user["password_hash"])
     if token is None:
         return web.json_response({"error": "invalid_credentials"}, status=401)
-    await shared_limit.succeeded(reservation)
     return web.json_response({
         "ok": True,
         "token": token,

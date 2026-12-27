@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'utils/vendor_order_alert_sender.py'
+      - 'utils/vendor_attempted_hold.py'
+      - 'utils/vendor_periodic_intake.py'
       - 'tests/test_yandex_collector.py'
       - '.github/workflows/vendor-v1-lock-pg17.yml'
 permissions:
@@ -38,4 +40,4 @@ jobs:
         run: |
           python -c "import os,psycopg2; c=psycopg2.connect(os.environ['YANDEX_COLLECTOR_TEST_DSN']); assert c.info.dbname=='yandex_collector_test' and 170000<=c.server_version<180000; print(c.server_version); c.close()"
       - name: Run exact pre/post provider lock tests and bounded retries
-        run: python -m pytest -q tests/test_yandex_collector.py -k 'presend_lock or postsend_lock or claim_revalidation_is_bounded_and_never_reclaims'
+        run: python -m pytest -q tests/test_yandex_collector.py -k 'presend_lock or postsend_lock or claim_revalidation_is_bounded_and_never_reclaims or attempt_hold_stale or attempt_hold_late'

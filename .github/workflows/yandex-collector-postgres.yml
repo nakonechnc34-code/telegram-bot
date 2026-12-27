@@ -8,6 +8,8 @@ on:
       - 'utils/yandex_collector_contract.py'
       - 'docs/sql/wokker-yandex-collector.sql'
       - 'tests/test_yandex_collector.py'
+      - 'utils/vendor_order_alert_sender.py'
+      - 'tests/test_vendor_deferred_diagnostic.py'
       - 'frontend/admin-yandex-collector.js'
       - '.github/workflows/yandex-collector-postgres.yml'
   workflow_dispatch:
@@ -41,5 +43,5 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
-      - run: python -m pytest -q tests/test_yandex_collector.py
+      - run: python -m pytest -q tests/test_yandex_collector.py tests/test_vendor_deferred_diagnostic.py
       - run: node --check frontend/admin-yandex-collector.js

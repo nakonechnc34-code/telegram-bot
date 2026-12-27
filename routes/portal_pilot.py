@@ -174,9 +174,9 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         if request.query_string == "bundle=1":
             base = "portal-mobile.css" if mobile else "portal-pilot.css"
             data = (directory / base).read_bytes() + b"\n" + data
-        response = web.Response(body=data + artwork(mobile)[1], content_type="text/css", headers=headers)
-        response.enable_compression()
-        return response
+        # Compression is negotiated once by app.gzip_middleware. Scheduling
+        # aiohttp compression here would compress that already encoded body again.
+        return web.Response(body=data + artwork(mobile)[1], content_type="text/css", headers=headers)
 
     async def desktop_holiday_asset(request):
         if not primary_enabled(request):
@@ -247,12 +247,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
             encoded = escape(json.dumps(payload, ensure_ascii=True, separators=(",", ":")), quote=True)
             document = document.replace(_MOBILE_BOOT,
                                         f'<meta name="wokker-mobile-boot" content="{encoded}">'.encode("ascii"), 1)
-        response = web.Response(body=document, content_type=mime, charset="utf-8", headers=headers)
-        if name == "portal-mobile.js":
-            # The public UI bundle stays ahead of low-priority raster art.
-            # Never compress a personalized HTML response here.
-            response.enable_compression()
-        return response
+        # Do not enable a second compression pass after gzip_middleware.
+        return web.Response(body=document, content_type=mime, charset="utf-8", headers=headers)
 
     async def workspace_payload(user, *, primary, mobile, session_key):
         modules, connected = connected_for(user, primary=primary)

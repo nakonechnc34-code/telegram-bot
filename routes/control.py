@@ -2398,7 +2398,7 @@ def sanitize_photo(data, *, thumbnail=False):
     mime = photo_content_type(data)
     expected = "JPEG" if mime == "image/jpeg" else "PNG"
     try:
-        with Image.open(BytesIO(data)) as source:
+        with Image.open(BytesIO(data), formats=(expected,)) as source:
             if source.format != expected or source.width * source.height > 20_000_000 or getattr(source, "n_frames", 1) != 1:
                 raise ValueError("invalid_photo")
             if thumbnail and expected == "JPEG":

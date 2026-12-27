@@ -12,7 +12,8 @@ import math
 import re
 import traceback
 import logging
-from openpyxl import Workbook, load_workbook
+from openpyxl import Workbook
+from utils.tabular_excel import load_tabular_workbook
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
 from utils.common import safe_int, safe_float
 
@@ -895,7 +896,7 @@ def _sync_import_attendance(user, rows, default_rest_key=None):
 
 
 def _parse_excel_rows(file_data):
-    wb = load_workbook(filename=io.BytesIO(file_data), data_only=True)
+    wb = load_tabular_workbook(io.BytesIO(file_data), read_only=False)
     ws = wb.active
     rows = [list(row) for row in ws.iter_rows(values_only=True)]
     for merged in ws.merged_cells.ranges:

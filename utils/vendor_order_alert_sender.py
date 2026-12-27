@@ -41,8 +41,8 @@ def config(stamp):
         v2=standing.enabled()
         scope_sha=os.getenv(standing.SCOPE_SHA)
         if v2:
-            if standing.effective_epoch(scope_sha)!=epoch:raise ValueError
-        elif scope_sha:
+            if standing.effective_epoch(scope_sha,standing.expected_route())!=epoch:raise ValueError
+        elif scope_sha or os.getenv(standing.ROUTE_SHA):
             raise ValueError
         start=health.timestamp(os.environ[PREFIX+"ORDER_FROM"])
         end=health.timestamp(os.environ[PREFIX+"ORDER_UNTIL"])

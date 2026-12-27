@@ -270,8 +270,9 @@ Owner-сверка комментариев показывает фиксиро�
 Optional `WOKKER_VENDOR_PERIODIC_ORDER_STANDING=1` (OFF) supports an explicitly
 verified standing order-alert authority for at most 31 days within its real
 base/provider grant; legacy 24-hour authority unchanged. Exact root grant digest
-derives a new immutable epoch and must match `ORDER_SCOPE_SHA`/ORDER_EPOCH in
-Amvera. Existing five-minute mTLS leases, ten-minute proof TTL, 225s/75s claim
+and exact two-territory route digest derive a new immutable epoch and must match
+`ORDER_SCOPE_SHA`/`ORDER_ROUTE_SHA`/ORDER_EPOCH in Amvera. Changed route stops
+standing intake. Existing five-minute mTLS leases, ten-minute proof TTL, 225s/75s claim
 fences, owner/pins/routes and fail-closed revocation/expiry/provider-error stops
 remain. No automatic extension of provider permission or restart, recovery
 mailbox/one-off recovery modes are incompatible, no historical replay. Separate

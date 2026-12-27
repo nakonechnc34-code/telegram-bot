@@ -474,6 +474,9 @@ def dispatch(header,body,now=None):
             row["display_day"]!=feed["display_day"] or row["first_seen"]<now-timedelta(hours=24)):
             cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state='suppressed',order_number=NULL WHERE observation_hash=%s""",(ident,))
             return {"state":"suppressed"}
+        # Never create a new attempted claim while the installed generation is unavailable.
+        from utils import vendor_attempted_fence as fence
+        fence.runtime(cur,cfg,uid)
         # Committed on context exit BEFORE the provider call.
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state='attempted',order_number=NULL WHERE observation_hash=%s""",(ident,))
     # A stopped process leaves attempted permanently, never retried.
@@ -495,6 +498,8 @@ def dispatch(header,body,now=None):
 def deliver_claimed(cur,b,names,row,comment):
     """Caller already committed the irreversible claim and revalidated every gate."""
     ident=row["observation_hash"]
+    from utils import vendor_attempted_fence as fence
+    fence.guard_provider(cur,ident)
     try:
         client=v.api()
         v.verify_group(client,b["chat_id"])

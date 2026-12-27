@@ -389,3 +389,6 @@ Amvera, только под действующей точной grant и пос�
 
 Перед реальной активацией — отдельно согласованная read-only закрытая дата:
 [минимальный протокол и критерии matched](docs/sales-iiko-network.md#минимальная-read-only-сверка-одной-закрытой-даты-перед-пилотом-не-запускалась).
+
+
+**Кандидат безопасного overlap (OFF):** [отдельный /readyz](docs/wokker-readiness.md) и [общая квота входа](docs/wokker-login-shared-limit.md). Singleton, public health, Docker probe и provider flags неизменны. Блокеры перед Zero Downtime: оба first-login endpoints, общий POST limiter, iiko network pacing, полная матрица фоновых worker/provider claims и old/new schema, реальная маршрутизация Amvera. Пробный выпуск OFF не означает включение overlap. Android CI: после тестового системного обновления APK однократное синхронное relaunch через `am start -S -W`, прежние проверки версии, UI и отсутствия повторного входа сохранены; при ошибке только диагностика, без автоматического повтора.

@@ -186,3 +186,83 @@ snapshot only in the same bounded lease; entries beyond the 10-minute TTL
 are monotonically removed before a reply, not allowed to poison healthy source
 status or returned as stale text. Source private spool is pruned at next read. Receiver must validate exact proof
 and route before any irreversible action. No sender enabled by this release.
+
+
+## Optional bounded standing order authority (OFF; separate provider approval)
+
+This is **not** an extension of a provider authorization by the program. The
+ordinary v1 alert grant still has its exact 24-hour limit. If the provider
+actually authorizes unattended periodic visible reads and transfer of order
+comments for a longer explicitly bounded period, an operator may provision
+the separate standing scope below. The base read grant already binds the
+exact restaurant manifest, generation, mapping, primary binding and source
+permission; the standing alert authority cannot outlive or widen it. Existing
+owner and immutable two-territory route/claim checks remain mandatory.
+
+The root-owned standing `alerts-grant.json` uses exact fields (same restricted
+root:stage 0640 location, no extra ACL):
+- `version:"wokker-vendor-order-alert-standing-v1"`, new `scope_id` canonical UUID,
+  `scope:"periodic_visible_order_alerts"`, `technical_lease_seconds:300`;
+- `not_before` and `until` actual timezone ISO start and end (maximum 31 days,
+  within the verified provider permission, existing base grant, transport and
+  certificate validity; no indefinite grant or backdated observations);
+- `base_grant_sha256` exact SHA256 of current root grant bytes,
+  `provider_allows_comment_transfer:true`,
+  `provider_allows_standing_comment_transfer:true`, and
+  `provider_permission_reference` the real standing authorization reference.
+  An operator flag, fabricated reference or internal company permission alone
+  does not establish provider authorization.
+
+Set `WOKKER_VENDOR_PERIODIC_ORDER_STANDING=1` explicitly in both VPS services
+and Amvera, ordinary `PARTIAL_PROOF=1` and source `ORDER_PROOFS=1` as already
+required. Signed recovery mailbox, static cutover proof, one-off group
+recovery, cutover recovery read/send and AUTO_DISPATCH are incompatible with
+standing mode; do not silently disable or extend a separately approved
+recovery operation. Standing mode requires a separate release/activation
+decision and confirmed no active recovery/pending/uncertain operations before
+switching modes. The legacy 24-hour workflow remains available with standing OFF.
+
+Compute the scope digest and effective epoch locally from the exact installed
+canonical bytes; never send raw grant contents or the provider reference to a
+journal/chat:
+
+```bash
+python -c 'from hashlib import sha256; from pathlib import Path; from utils.vendor_order_standing_grant import effective_epoch; d=sha256(Path("/etc/wokker-vendor-periodic/alerts-grant.json").read_bytes()).hexdigest(); print("ORDER_SCOPE_SHA="+d); print("ORDER_EPOCH="+effective_epoch(d))'
+```
+
+On Amvera set the matching `WOKKER_VENDOR_PERIODIC_ORDER_SCOPE_SHA` and
+`WOKKER_VENDOR_PERIODIC_ORDER_EPOCH` (derived UUID, not the scope_id),
+`ORDER_FROM`/`ORDER_UNTIL` the exact verified root authority window,
+`ORDER_SOURCE_OK=1` only with actual standing permission. Existing
+`WOKKER_VENDOR_PERIODIC_UNTIL` must not be shorter than the order window and
+may not exceed its own authorized transport/certificate validity. No change
+to IP, TLS pins/credentials, owner, point manifest, territory binding or
+registry generation is implied. Setting a different digest or changing
+any byte of root authority creates a different effective epoch: it cannot
+carry old first-seen proof into a new scope. Mode flag and digest mismatch,
+missing permission or incompatible recovery settings fail closed.
+
+The existing technical leases are still short and independently checked:
+the frozen exact mTLS snapshot lease is at most 5 minutes, bounded by the
+standing authority end, source capture age and Moscow date; proof TTL is
+10 minutes, claim freshness remains 225 seconds with >75 seconds remaining
+authority, and the same exact proof/route/durable claim/dedup gates remain.
+Fresh ordinary snapshots may automatically receive another short lease only
+while the same immutable standing grant is valid on every check. This does
+not renew provider permission or establish new scope/data. Reader verifies the
+standing grant before launching the protected profile and before each ordinary
+read, rechecks during the bounded wait, and stops on revoked/missing/changed
+grant, provider access block or read error. No automatic provider restart or
+retry is added; listener refuses proof and ACK on changed active authority.
+The existing internal Amvera polling may check health, but cannot read Vendor
+or send without the fresh exact permitted proof.
+
+At authority expiry, stop until separately verified new provider scope and
+operator approval. No automatic 31-day renewal, certificate extension, new
+epoch, historical replay or silent queue reset. If a new grant is required,
+use the existing stopped-service rotation procedure and do not backdate its
+start; preserve latest baseline, DB seen/claims/routes/receipts and disclose
+any gap for exact authorized disposition. Standing order alerts do **not**
+authorize or collect closed-date report aggregates, network ratings or
+forecasts; those require a separate permitted visible source contract and
+fresh independently validated snapshots. No Maps is included.

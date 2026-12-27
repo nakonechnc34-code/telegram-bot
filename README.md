@@ -269,6 +269,17 @@ Private owner-approved manifest, exact current visible per-order proof, separate
 Owner-сверка комментариев показывает фиксированную стадию отказа: снимок, защищённый proof, контекст, квитанция, несовпадение доказательства/очереди. Это только read-only диагностика; отправка, HMAC, mTLS, сроки и маршруты без изменений.
 
 
+Optional `WOKKER_VENDOR_PERIODIC_ORDER_STANDING=1` (OFF) supports an explicitly
+verified standing order-alert authority for at most 31 days within its real
+base/provider grant; legacy 24-hour authority unchanged. Exact root grant digest
+and exact two-territory route digest derive a new immutable epoch and must match
+`ORDER_SCOPE_SHA`/`ORDER_ROUTE_SHA`/ORDER_EPOCH in Amvera. Changed route stops
+standing intake. Existing five-minute mTLS leases, ten-minute proof TTL, 225s/75s claim
+fences, owner/pins/routes and fail-closed revocation/expiry/provider-error stops
+remain. No automatic extension of provider permission or restart, recovery
+mailbox/one-off recovery modes are incompatible, no historical replay. Separate
+aggregate/rating/forecast source permission still required. [Runbook](docs/vendor-periodic-staging.md).
+
 Vendor ordinary partial scan: optional ordinary per-card reads stop starting at
 180 seconds into the 5-minute cycle or 150 seconds after capture, whichever
 comes first. Full list/final guard and exact receipt proof are unchanged.

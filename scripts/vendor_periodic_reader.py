@@ -16,6 +16,7 @@ from urllib.parse import urlencode
 
 from utils import vendor_periodic_stage as stage
 from utils import vendor_order_alert_proof as alert_proof
+from utils import vendor_order_standing_grant as standing
 from utils import vendor_partial_order_proof as partial
 from utils import vendor_cutover_recovery_wire as recovery
 from utils import vendor_recovery_mailbox as mailbox
@@ -272,6 +273,10 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                capture_alert_proofs=True,read_mailbox_config=None):
     """At most two regular next cycles after proven growth; fatal errors stop."""
     try:
+        try:
+            if standing.enabled() and (not read_alert_config or not capture_alert_proofs):
+                raise ValueError
+        except ValueError:raise stage.Stop("permission_required") from None
         mapping,config=read_config(clock())
         pins,_,comments_allowed,_=config
         alert_grant=read_alert_config(config,clock()) if read_alert_config else None
@@ -569,6 +574,14 @@ def main(argv=None):
             raise stage.Stop("profile_unverified")
         config=lambda stamp:stage.config(gid,stamp)
         mapping,base=config(stage.now()) # permission before browser
+        try:
+            standing_mode=standing.enabled()
+        except ValueError:raise stage.Stop("permission_required") from None
+        if standing_mode:
+            if not alert_proof.enabled():raise stage.Stop("permission_required")
+            # Refuse the protected profile before launching browser when the
+            # longer standing authority is missing, incompatible or expired.
+            alert_proof.config(gid,base,stage.now())
         box=None
         if mailbox.enabled():
             if recovery.enabled() or not alert_proof.enabled() or not partial.enabled():raise stage.Stop("permission_required")

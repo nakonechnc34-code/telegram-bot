@@ -14,6 +14,7 @@ from uuid import UUID
 from psycopg2.extras import RealDictCursor
 from utils import vendor_periodic_stage as health
 from utils import vendor_order_alert_proof as proof
+from utils import vendor_order_standing_grant as standing
 from utils import vendor_partial_order_proof as partial
 from utils import vendor_deferred_comment as deferred
 from utils import vendor_reverse_snapshot as wire
@@ -37,9 +38,15 @@ def config(stamp):
             raise ValueError
         epoch=os.environ[PREFIX+"ORDER_EPOCH"]
         if str(UUID(epoch))!=epoch:raise ValueError
+        v2=standing.enabled()
+        scope_sha=os.getenv(standing.SCOPE_SHA)
+        if v2:
+            if standing.effective_epoch(scope_sha,standing.expected_route())!=epoch:raise ValueError
+        elif scope_sha or os.getenv(standing.ROUTE_SHA):
+            raise ValueError
         start=health.timestamp(os.environ[PREFIX+"ORDER_FROM"])
         end=health.timestamp(os.environ[PREFIX+"ORDER_UNTIL"])
-        if not start<=stamp<end or end-start>timedelta(days=1):raise ValueError
+        if not standing.window(start,end,stamp,v2):raise ValueError
         return epoch,start,end
     except Exception:raise auto.Blocked("order_alert_permission_required") from None
 

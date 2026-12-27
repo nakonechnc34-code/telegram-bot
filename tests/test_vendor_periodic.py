@@ -856,3 +856,63 @@ def test_exact_operator_group_recovery_preserves_old_witness_no_stale_comment(tm
         current_proof=stage.read_file(source,proof.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
         parsed=partial.parse(current_proof,obs,snap,epoch,c.now(),T)
         assert len(parsed)==1 and next(iter(parsed.values()))["comment"]=="New only"
+
+
+@pytest.mark.parametrize("phase",[226,240,269,299])
+def test_fast_private_pull_breaks_repeated_lease_margin_phase(monkeypatch,phase):
+    """Fixed five-minute source cycles, exact 225s claim limit, no extra read."""
+    from utils import vendor_periodic_intake as auto
+    for name in ("ORDER_ALERTS","ORDER_SOURCE_OK","PARTIAL_PROOF"):
+        monkeypatch.setenv(auto.PREFIX+name,"1")
+
+    def simulate():
+        # Source is independently observed every 300s, published after 150s.
+        # This models only receiver scheduling; the actual claim/dedup path is
+        # separately exercised by the PostgreSQL + mTLS collector fixtures.
+        now=phase
+        attempted=[]
+        checked=[]
+        acked=set()
+        while now<900:
+            checked.append(now)
+            snapshot=(now//300)*300
+            age=now-snapshot
+            if age<150:result="source_checking"
+            elif snapshot in acked:result="empty"
+            else:
+                acked.add(snapshot)
+                if age<=225:attempted.append(snapshot)
+                result="snapshot_acknowledged"
+            now+=auto.poll_interval(result)
+        return checked,attempted
+
+    monkeypatch.delenv(auto.PREFIX+"FAST_PULL",raising=False)
+    legacy,attempted=simulate()
+    assert legacy==[phase,phase+300,phase+600] and not attempted
+    monkeypatch.setenv(auto.PREFIX+"FAST_PULL","1")
+    fast,attempted=simulate()
+    assert 300 in attempted and len(attempted)==len(set(attempted))
+    assert all(b-a>=30 for a,b in zip(fast,fast[1:]))
+    assert len(fast)<=23
+    for start in fast:
+        assert sum(start<=t<start+300 for t in fast)<=10
+
+
+def test_fast_private_pull_is_opt_in_and_refusals_backoff(monkeypatch):
+    from utils import vendor_periodic_intake as auto
+    gates=("FAST_PULL","ORDER_ALERTS","ORDER_SOURCE_OK","PARTIAL_PROOF")
+    for gate in gates:monkeypatch.setenv(auto.PREFIX+gate,"1")
+    assert auto.poll_interval("snapshot_acknowledged")==30
+    assert auto.poll_interval("empty")==30
+    for gate in gates:
+        with monkeypatch.context() as disabled:
+            disabled.delenv(auto.PREFIX+gate)
+            assert auto.poll_interval("snapshot_acknowledged")==stage.INTERVAL
+            assert auto.poll_interval("empty")==stage.INTERVAL
+    for result in ("source_not_healthy","source_permission_required",
+                   "order_alert_permission_required","delivery_uncertain",
+                   "ack_unconfirmed","configuration_changed",
+                   "order_alert_proof_unverified","prepared_waiting_comment",
+                   "unavailable_or_unconfirmed",None):
+        assert auto.poll_interval(result)==stage.INTERVAL
+    assert auto.poll_interval("source_checking")==30

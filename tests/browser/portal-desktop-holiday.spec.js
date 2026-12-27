@@ -1,6 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const path = require('node:path');
-const fs = require('node:fs');
+const winterShell = require("./winter-shell");
 test.use({ serviceWorkers: 'block' });
 
 const frontend = path.resolve(__dirname, '../../frontend');
@@ -20,7 +20,7 @@ async function portal(page, { now = start, end = 0, enabled = true } = {}) {
   };
   page.on('console', cspListener);
   page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++; });
-  const doc = fs.readFileSync(path.join(frontend, 'portal-pilot.html'), 'utf8');
+  const doc = await winterShell(page,false);
   const template = enabled ? doc.replace('<!-- wokker-desktop-holiday -->',
     `<meta name="wokker-desktop-holiday" content="${now},${start},${end}">
     <link rel="stylesheet" href="/portal-desktop-holiday-v1.css">
@@ -28,9 +28,9 @@ async function portal(page, { now = start, end = 0, enabled = true } = {}) {
   await page.route(url => url.pathname === '/', route => route.fulfill({
     body: template, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp },
   }));
-  await page.route(/\/portal-desktop-holiday-v1\/(?:login|home)-(?:fir|gifts)\.png$/, route =>
+  await page.route(url=>/^\/portal-vitrine-v1\/(?:login|home)-(?:fir|gifts)\.png$/.test(url.pathname), route =>
     route.fulfill({ path: path.join(frontend, new URL(route.request().url()).pathname.split('/').pop()), contentType: 'image/png' }));
-  await page.route('**/portal-desktop-holiday-v1/tree.webp', route =>
+  await page.route(url=>url.pathname==='/portal-vitrine-v1/tree.webp', route =>
     route.fulfill({ path: path.join(frontend, 'workdesk-fir-cutout.webp'), contentType: 'image/webp' }));
   await page.route('**/api/portal/desktop/vitrine', route => {
     requests++;

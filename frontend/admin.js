@@ -241,6 +241,7 @@ function workspaceCanDismiss() {
 }
 
 function openModal(title, bodyHtml, footerHtml, opts) {
+    closeEmployeePasswordResetDialog();
     workspaceFormBaseline=null;
     const revision=++workspaceFormRevision;
     opts = opts || {};
@@ -278,6 +279,7 @@ function dismissDesktopReview() {
 }
 
 function closeModal() {
+    closeEmployeePasswordResetDialog();
     const onboardingPassword=$('first-login-new-password');
     if(onboardingPassword)onboardingPassword.textContent='';
     workspaceFormBaseline=null;
@@ -1141,22 +1143,115 @@ function bindMobileMedbookGrant(uid, isCurrent) {
     read();
 }
 
+// The server capability and reset endpoint remain the only authorization sources.
+// This set is session-local: an ambiguous response must not be blindly retried.
+let employeePasswordResetDialog = null;
+const uncertainEmployeePasswordResets = new Set();
+
+function closeEmployeePasswordResetDialog() {
+    const active=employeePasswordResetDialog;
+    if (!active) return;
+    employeePasswordResetDialog=null;
+    active.clearSecret();
+    active.dialog.close();
+    active.dialog.remove();
+}
+
+function bindEmployeePasswordReset(uid, user, resetButton, saveButton, isCurrent) {
+    const status=$('ed-password-reset-status');
+    const changed='При следующем входе сотрудник задаст новый пароль.';
+    const uncertain='Результат сброса не подтверждён. Проверьте историю действий; не повторяйте сброс.';
+    if(uncertainEmployeePasswordResets.has(uid)){
+        status.textContent=uncertain;
+        resetButton.disabled=true;
+        return;
+    }
+    resetButton.addEventListener('click',()=>{
+        if(!isCurrent() || resetButton.disabled || saveButton.disabled || employeePasswordResetDialog) return;
+        const dialog=document.createElement('dialog');
+        dialog.className='employee-reset-dialog';
+        dialog.setAttribute('aria-labelledby','employee-reset-title');
+        const lock='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>';
+        const title='<span class="employee-reset-icon">'+lock+'</span><h2 id="employee-reset-title">Сбросить пароль?</h2>';
+        dialog.innerHTML=title+'<p class="employee-reset-subject"></p><ul><li>Текущий пароль перестанет действовать.</li><li>Все активные сеансы сотрудника завершатся.</li><li>Будет создан временный пароль на 72 часа.</li></ul><div class="employee-reset-note">При следующем входе сотрудник задаст новый пароль. Логин и права доступа не изменятся.</div><div class="employee-reset-buttons"><button type="button" class="employee-reset-secondary" id="employee-reset-cancel">Отмена</button><button type="button" class="employee-reset-primary" id="employee-reset-confirm">Сбросить пароль</button></div>';
+        dialog.querySelector('.employee-reset-subject').textContent=user.full_name||user.login||'Сотрудник';
+        let pending=false;
+        const active={dialog,clearSecret:()=>{}};
+        employeePasswordResetDialog=active;
+        const current=()=>employeePasswordResetDialog===active && isCurrent();
+        const finish=()=>{if(employeePasswordResetDialog===active)closeEmployeePasswordResetDialog();if(isCurrent())resetButton.focus();};
+        dialog.addEventListener('cancel',e=>{e.preventDefault();if(!pending)finish();});
+        dialog.querySelector('#employee-reset-cancel').addEventListener('click',finish);
+        dialog.querySelector('#employee-reset-confirm').addEventListener('click',async()=>{
+            if(pending || !current() || resetButton.disabled || saveButton.disabled) return;
+            pending=true;
+            resetButton.disabled=true;
+            saveButton.disabled=true;
+            // Do not retry after an ambiguous response; a write might have succeeded.
+            uncertainEmployeePasswordResets.add(uid);
+            dialog.querySelector('#employee-reset-cancel').disabled=true;
+            const confirmButton=dialog.querySelector('#employee-reset-confirm');
+            confirmButton.disabled=true;
+            confirmButton.textContent='Сбрасываем…';
+            try {
+                const r=await api('/api/admin/user/password-reset',{user_id:uid});
+                if(!current())return;
+                if(r?.ok!==true || r.login!==user.login || typeof r.first_login?.temporary_password!=='string' || !r.first_login.temporary_password || r.first_login.hours!==72)throw Error('reset_outcome_unknown');
+                status.textContent=changed;
+                status.classList.add('employee-reset-status-success');
+                dialog.innerHTML='<span class="employee-reset-icon employee-reset-success-icon" aria-hidden="true">✓</span><h2 id="employee-reset-title">Пароль сброшен</h2><p class="employee-reset-success-note">'+changed+'</p><p>Передайте данные лично. Временный пароль показывается только один раз и действует 72 часа.</p><div class="employee-reset-secret"><span>Логин</span><strong id="first-login-new-user"></strong></div><div class="employee-reset-secret employee-reset-secret-password"><label for="employee-reset-password">Временный пароль</label><input id="employee-reset-password" type="password" readonly autocomplete="off" spellcheck="false"><button type="button" class="employee-reset-reveal" id="employee-reset-reveal" aria-pressed="false">Показать</button></div><div class="employee-reset-buttons"><button class="employee-reset-primary" type="button" id="employee-reset-done">Готово</button></div>';
+                dialog.querySelector('#first-login-new-user').textContent=r.login;
+                const field=dialog.querySelector('#employee-reset-password');
+                const reveal=dialog.querySelector('#employee-reset-reveal');
+                field.value=r.first_login.temporary_password;
+                active.clearSecret=()=>{field.value='';field.type='password';};
+                reveal.addEventListener('click',()=>{
+                    if(!current())return;
+                    const shown=field.type==='password';
+                    field.type=shown?'text':'password';
+                    reveal.textContent=shown?'Скрыть':'Показать';
+                    reveal.setAttribute('aria-pressed',String(shown));
+                });
+                dialog.querySelector('#employee-reset-done').addEventListener('click',finish);
+                dialog.querySelector('#employee-reset-done').focus();
+                uncertainEmployeePasswordResets.delete(uid);
+            } catch (_) {
+                if(!current())return;
+                active.clearSecret();
+                status.classList.remove('employee-reset-status-success');
+                status.textContent=uncertain;
+                dialog.innerHTML='<span class="employee-reset-icon" aria-hidden="true">!</span><h2 id="employee-reset-title">Результат не подтверждён</h2><p>'+uncertain+'</p><div class="employee-reset-buttons"><button class="employee-reset-secondary" type="button" id="employee-reset-done">Закрыть</button></div>';
+                dialog.querySelector('#employee-reset-done').addEventListener('click',finish);
+                dialog.querySelector('#employee-reset-done').focus();
+            } finally {
+                pending=false;
+                if(isCurrent())saveButton.disabled=false;
+            }
+        });
+        document.body.append(dialog);
+        dialog.showModal();
+        dialog.querySelector('#employee-reset-cancel').focus();
+    });
+}
+
 async function openEditUser(uid) {
     let user, restaurants, positions, citizens, passwordReset=false, legacyPasswordEdit=false;
+    const requestToken=getToken(), requestRevision=workspaceFormRevision;
     try {
         const uData = await api('/api/admin/user/get', { user_id: uid });
         user = uData.user;
-        passwordReset = uData.password_reset_enabled === true;
+        passwordReset = uData.password_reset_enabled === true && !isTerritoryAdmin();
         legacyPasswordEdit = uData.legacy_password_edit_allowed === true;
         const r = await api('/api/admin/restaurants', {}); restaurants = (r.restaurants || []).filter(r => r.force_status !== 'closed' && String(r.key || '').trim().toLowerCase() !== 'office' && String(r.name || '').trim().toLocaleLowerCase('ru') !== 'офис');
         const p = await api('/api/admin/positions', {}); positions = p.positions || [];
         const c = await api('/api/admin/citizenships', {}); citizens = c.citizenships || [];
     } catch (e) { toast('Ошибка: ' + e.message, 'error'); return; }
 
+    if (!requestToken || requestToken !== getToken() || requestRevision !== workspaceFormRevision) return;
     openModal('Редактировать: ' + (user.full_name||''), `
         <div class="form-group"><label>Логин</label><input class="form-input" value="${esc(user.login||'')}" readonly></div>
         <div class="form-group"><label>ФИО</label><input class="form-input" id="ed-full-name" value="${esc(user.full_name||'')}"></div>
-        ${passwordReset ? '<div class="form-group"><label>Вход в Wokker</label><button class="btn btn--ghost" type="button" id="ed-password-reset">Сбросить пароль</button><small>Старый пароль и сеансы перестанут действовать.</small></div>' : legacyPasswordEdit
+        ${passwordReset ? '<div class="form-group"><label>Вход в Wokker</label><div class="employee-reset-card"><span class="employee-reset-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg></span><div class="employee-reset-info"><strong>Пароль сотрудника</strong><small id="ed-password-reset-status" role="status">Управление доступом к аккаунту</small></div><button class="employee-reset-action" type="button" id="ed-password-reset">Сбросить пароль</button></div></div>' : legacyPasswordEdit
             ? '<div class="form-group"><label>Новый пароль (оставьте пустым, если не нужно менять)</label><input class="form-input" id="ed-password" type="password"></div>'
             : '<div class="form-group"><label>Вход в Wokker</label><small id="ed-password-unavailable">' + (isSuperAdmin() ? 'Изменение пароля недоступно для этого сотрудника.' : 'Для изменения пароля обратитесь к суперадминистратору.') + '</small></div>'}
         <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
@@ -1204,23 +1299,7 @@ async function openEditUser(uid) {
     const editIsCurrent=()=>editSave.isConnected&&editToken===getToken()&&editRevision===workspaceFormRevision;
     bindMobileMedbookGrant(uid,editIsCurrent);
     const resetPassword=$('ed-password-reset');
-    resetPassword?.addEventListener('click',async ()=>{
-        if(!editIsCurrent()||editSave.disabled||resetPassword.disabled)return;
-        if(!confirm('Сбросить пароль этого сотрудника? Его текущие сеансы завершатся.'))return;
-        resetPassword.disabled=true;
-        editSave.disabled=true;
-        try{
-            const r=await api('/api/admin/user/password-reset',{user_id:Number(uid)});
-            if(editIsCurrent()&&typeof r?.first_login?.temporary_password==='string'){
-                showFirstLoginPassword(r.login,r.first_login.temporary_password);
-            }
-        }catch(e){
-            if(editIsCurrent())$('ed-error').textContent='Не удалось сбросить пароль. '+employeeAssignmentError(e);
-        }finally{
-            resetPassword.disabled=false;
-            editSave.disabled=false;
-        }
-    });
+    if(resetPassword) bindEmployeePasswordReset(Number(uid), user, resetPassword, editSave, editIsCurrent);
     editSave.addEventListener('click', async () => {
         if(!editIsCurrent()||editSave.disabled)return;
         const errEl = $('ed-error'); errEl.textContent = '';
@@ -3565,6 +3644,7 @@ document.addEventListener('DOMContentLoaded', () => {
         clearToken(); clearCache(); showLogin();
     });
 
+    window.addEventListener('pagehide', closeEmployeePasswordResetDialog);
     if (PORTAL_ADMIN) {
         setupDesktopAdmin();
         $('portal-admin-home').hidden = false;

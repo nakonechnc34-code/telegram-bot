@@ -59,6 +59,8 @@
 
 Перед рассмотрением прав legacy News см. [проверку RLS, репетицию недостающих примитивов и границы исправления](docs/news-rls-review.md). Реальная установка DDL и запуск отправителей заблокированы до сверки и восстановления копии; существующие флаги не меняются.
 
+Кандидат OFF: [приватное сканирование накладных в Telegram](docs/telegram-invoice-ocr.md) — отдельная фабрика и gated standalone TLS entry point, один владелец, volatile OCR bridge без хранения в БД, без проведения. В OFF нет listener; регистрация webhook отсутствует. Read-only preflight не потребляет updates; topology/owner/TLS и Windows/Telegram pilot требуют отдельной проверки и согласования. Sales и рассылки не меняются. Отдельная synthetic-only модель приёма фото из выделенной группы/темы с allowlist сотрудников, read-only verified/ready/posted/unknown и HMAC-журналом: сообщение «загружена» только после mock независимого подтверждения проведения; реальных group ID, webhook/прав/провайдера/проводок нет.
+
 ## Технологии и структура
 
 - Сервер: Python 3.11, aiohttp; PostgreSQL (psycopg2/asyncpg). GitHub Actions проверяет PostgreSQL 16 и, для отдельных контрактов, 17.11.

@@ -2,6 +2,7 @@
 from datetime import timedelta
 import argparse
 from hashlib import sha256
+import hmac
 import os
 from pathlib import Path
 import pwd
@@ -228,6 +229,44 @@ def mailbox_proof(browser,mapping,observation,raw,receipt,current,allowed,clock,
     return protected,"verified",len(reread),exact
 
 
+GROUP_RECOVERY_FLAG="WOKKER_VENDOR_PERIODIC_GROUP_RECOVERY"
+GROUP_RECOVERY_WIRE="WOKKER_VENDOR_PERIODIC_GROUP_RECOVERY_WIRE"
+GROUP_RECOVERY_LEDGER="WOKKER_VENDOR_PERIODIC_GROUP_RECOVERY_LEDGER"
+GROUP_RECOVERY_ARCHIVE="group-shift-archive.json"
+
+
+def group_recovery(mapping,previous,current,grant,stamp,ledger_raw,ledger_items,pins):
+    """One exact approved same-day label shift; no identity loss or comment promotion."""
+    if os.getenv(GROUP_RECOVERY_FLAG)!="1" or previous is None or not grant:raise stage.Stop("observation_changed")
+    original=wire.envelope(pins,previous)
+    old_sha=sha256(original).hexdigest();ledger_sha=sha256(ledger_raw).hexdigest()
+    if old_sha!=os.getenv(GROUP_RECOVERY_WIRE) or ledger_sha!=os.getenv(GROUP_RECOVERY_LEDGER):raise stage.Stop("observation_changed")
+    old_at=stage.timestamp(previous["observed_at"]);at=stage.timestamp(current["observed_at"])
+    day=at.astimezone(MOSCOW).date();before=(day-timedelta(days=1)).isoformat()
+    if (previous["through_date"]!=day.isoformat() or current["through_date"]!=day.isoformat()
+            or previous["from_date"]!=before or current["from_date"]!=before
+            or not grant[1]<=old_at<at<=stamp<grant[2]):raise stage.Stop("observation_changed")
+    stage.proof(mapping,previous,old_at);stage.proof(mapping,current,stamp)
+    old={partial.key(x):x for x in previous["rows"]};new={partial.key(x):x for x in current["rows"]}
+    if not old or not old.keys()<=new.keys():raise stage.Stop("observation_changed")
+    for ident,row in old.items():
+        if row["display_group_day"]!=day.isoformat() or new[ident]!=dict(row,display_group_day=before):
+            raise stage.Stop("observation_changed")
+    fresh=[r for ident,r in new.items() if ident not in old]
+    if any(r["display_group_day"]!=day.isoformat() for r in fresh):raise stage.Stop("observation_changed")
+    # Preserve exact witness identity via epoch-keyed digest, timestamps and
+    # original rating/point/group, never stale comments or raw order numbers.
+    if type(grant[3]) is not bytes:raise stage.Stop("permission_required")
+    witnesses=[{"marker_hmac":hmac.new(grant[3],wire.encode(x),"sha256").hexdigest(),
+                "first_seen":x["first_seen"],"restaurant_key":x["restaurant_key"],
+                "display_group_day":x["display_group_day"],"rating":x["rating"]}
+               for x in ledger_items.values()]
+    archive=wire.encode({"epoch":grant[0],"wire_sha256":old_sha,"ledger_sha256":ledger_sha,
+                         "observed_at":old_at.isoformat(),"old_count":len(old),
+                         "witnesses":sorted(witnesses,key=lambda x:x["marker_hmac"])})
+    return fresh,{partial.key(r):partial.marker(r,at) for r in fresh},archive
+
+
 def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotonic,sleep=time.sleep,
                max_cycles=None,previous=None,last=None,read_alert_config=None,read_recovery_config=None,
                capture_alert_proofs=True,read_mailbox_config=None):
@@ -306,7 +345,14 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             try:
                 observation=browser.read(mapping,clock,allowed)
                 checked=clock()
-                fresh,baseline=stage.compare(mapping,previous,observation,checked)
+                group_archive=None;group_markers=None
+                try:fresh,baseline=stage.compare(mapping,previous,observation,checked)
+                except stage.Stop as exc:
+                    if str(exc)!="observation_changed" or not partial_mode or recovery_config or receipt:raise
+                    ledger_raw=stage.read_file(fd,partial.LEDGER,wire.MAX_BODY,uid,gid)
+                    fresh,group_markers,group_archive=group_recovery(mapping,previous,observation,alert_grant,checked,ledger_raw,ledger_items,pins)
+                    browser.verify_snapshot(mapping,observation,clock,allowed)
+                    baseline=False
                 raw=wire.envelope(pins,observation)
                 dynamic_proof=None;dynamic_reason="no_active_receipt";dynamic_verified=0;exact_comments={}
                 if receipt:
@@ -318,7 +364,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     browser.verify_snapshot(mapping,observation,clock,allowed)
                 counts=None
                 if partial_mode:
-                    candidate_ledger=partial.advance(previous,observation,ledger_items,alert_grant,checked,fresh)
+                    candidate_ledger=group_markers if group_markers is not None else partial.advance(previous,observation,ledger_items,alert_grant,checked,fresh)
                     if partial.rollover_enabled() and previous is not None and baseline:
                         first_day=partial.rollover(previous,observation,mapping,alert_grant,checked)
                         if first_day is not None:
@@ -456,6 +502,12 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                 prior_proofs=partial.parse(proof_raw,observation,raw,alert_grant[0],clock(),alert_grant[1])
                 for item in proofs:counts[item["state"]]-=1
                 for item in prior_proofs.values():counts[item["state"]]+=1
+                if group_archive is not None:
+                    try:
+                        if stage.read_file(fd,GROUP_RECOVERY_ARCHIVE,wire.MAX_BODY,uid,gid,mode=0o600)!=group_archive:raise stage.Stop("observation_changed")
+                    except FileNotFoundError:
+                        stage.publish(fd,GROUP_RECOVERY_ARCHIVE,group_archive,mode=0o600)
+                    print("VENDOR_PERIODIC_RECOVERY: exact_group_shift_archived",flush=True)
                 stage.publish(fd,partial.LEDGER,partial.ledger(raw,alert_grant[0],list(candidate_ledger.values())))
                 ledger_items=candidate_ledger
                 stage.publish(fd,alert_proof.FILE,proof_raw)

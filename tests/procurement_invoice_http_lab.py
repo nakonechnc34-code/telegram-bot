@@ -47,7 +47,7 @@ def app_for(lab=None):
 @asynccontextmanager
 async def fixture_lab():
     dsn=os.environ["PROCUREMENT_TEST_DSN"];target=urlparse(dsn)
-    if target.hostname not in ("127.0.0.1","localhost","::1") or target.path!="/procurement_browser_test":
+    if target.hostname not in ("127.0.0.1","localhost","::1") or target.path!="/procurement_browser_test" or target.username!="procurement_ci":
         raise RuntimeError("Only disposable loopback procurement_browser_test")
     schema="procurement_invoice_test_"+uuid4().hex;admin=await asyncpg.connect(dsn)
     await admin.execute(f"CREATE SCHEMA {schema}");sync=None

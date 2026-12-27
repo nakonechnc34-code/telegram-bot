@@ -1,5 +1,5 @@
 """Fixture-only HTTP bridge. No production initializer, real photo storage or posting."""
-import base64,binascii,hashlib,ipaddress,json,re
+import base64,binascii,hashlib,json,re
 from pathlib import Path
 from types import MappingProxyType
 from uuid import UUID
@@ -45,10 +45,10 @@ def _lab(request):
     return lab if type(lab) is Lab else None
 
 async def _connection(conn):
-    row=await conn.fetchrow("SELECT current_database() AS database,current_schema() AS schema,inet_server_addr()::text AS address")
+    row=await conn.fetchrow("SELECT current_database() AS database,current_schema() AS schema,current_user AS actor,session_user AS session_actor")
     if (row["database"]!="procurement_browser_test" or
         not re.fullmatch(r"procurement_invoice_test_[a-f0-9]{32}",row["schema"] or "") or
-        not row["address"] or not ipaddress.ip_address(row["address"].split("/")[0]).is_loopback):
+        row["actor"]!="procurement_ci" or row["session_actor"]!="procurement_ci"):
         raise Denied("fixture only")
 
 async def _restaurants(conn,repo,actor):

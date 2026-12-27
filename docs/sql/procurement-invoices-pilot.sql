@@ -163,8 +163,7 @@ REVOKE ALL ON procurement_invoice_policy, procurement_invoice_grants, procuremen
 REVOKE ALL ON FUNCTION procurement_invoice_reject_mutation() FROM PUBLIC;
 
     OR current_schema() IS NULL
-    OR inet_server_addr() IS NULL
-    OR NOT (inet_server_addr() <<= inet '127.0.0.0/8' OR inet_server_addr() = inet '::1')
+    OR current_user<>'procurement_ci'
     OR current_setting('server_version_num')::integer NOT BETWEEN 160000 AND 179999
     OR current_user<>session_user
  THEN RAISE EXCEPTION 'invoice rehearsal: wrong isolated database or schema'; END IF;
@@ -333,7 +332,7 @@ DECLARE relation_names text[]:=ARRAY[
  'procurement_invoice_policy','procurement_invoice_grants','procurement_invoice_order_snapshots',
  'procurement_invoice_deliveries','procurement_invoice_documents','procurement_invoice_requests',
  'procurement_invoice_media','procurement_invoice_jobs','procurement_invoice_events'];
-DECLARE actor oid:=(SELECT oid FROM pg_roles WHERE rolname=current_user);
+ actor oid:=(SELECT oid FROM pg_roles WHERE rolname=current_user);
 BEGIN
  IF (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
        WHERE n.nspname=current_schema() AND c.relname=ANY(relation_names)

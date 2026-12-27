@@ -92,7 +92,7 @@ def test_rehearsal_ddl_wrong_schema_and_default_acl_rollback():
     from procurement_invoice_http_lab import ROOT,MIGRATIONS
     async def case():
         dsn=os.environ["PROCUREMENT_TEST_DSN"];target=urlparse(dsn)
-        assert target.hostname in ("127.0.0.1","localhost","::1") and target.path=="/procurement_browser_test"
+        assert target.hostname in ("127.0.0.1","localhost","::1") and target.path=="/procurement_browser_test" and target.username=="procurement_ci"
         schema="procurement_invoice_test_"+uuid4().hex;wrong="procurement_wrong_"+uuid4().hex
         role="invoice_default_acl_"+uuid4().hex[:20]
         conn=await asyncpg.connect(dsn)

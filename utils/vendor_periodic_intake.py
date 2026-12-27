@@ -126,7 +126,7 @@ def decision(cur,cfg,uid,b,mapping,allowed,feed,snapshot,stamp):
     return result
 
 
-def mode(result):
+def mode(result,group=None):
     if result["uncertain"] or result["legacy_uncertain"]:raise Blocked("delivery_uncertain")
     if result["pending_total"] or result["legacy_pending"]:raise Blocked("comment_attestation_pending")
     if result["exact_replay"] and result["rollover_ready"]:return "exact"
@@ -137,16 +137,20 @@ def mode(result):
         if result["unseen_current_potentially_eligible"]:raise Blocked("rollover_requires_owner_review")
         if result["rollover_ready"]:return "rollover"
     if result["current_step"] and result["current_intake_ready"]:
-        if result["changed"] or result["not_visible_now"]:raise Blocked("observation_changed")
-        return "current"
+        moved=len(group["moved"]) if group else 0
+        if result["changed"]!=moved or result["not_visible_now"]:raise Blocked("observation_changed")
+        return "group_current" if moved else "current"
     raise Blocked("source_snapshot_not_ready")
 
 
-def inspect(initial,snapshot,stamp):
+def inspect(initial,snapshot,stamp,permit=None):
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         cfg,uid,b,mapping,names,allowed,feed,routes=locked(cur,initial,stamp)
         result=decision(cur,cfg,uid,b,mapping,allowed,feed,snapshot,stamp)
-        kind=mode(result)
+        from utils import vendor_group_transition as transition
+        p=vendor_all_order_window(mapping,snapshot.observation,stamp,cfg[4])
+        group=transition.classify(cur,cfg,uid,feed,p,initial,permit,stamp)
+        kind=mode(result,group)
         if kind=="exact":
             existing=current_receipt(cur,uid,cfg,feed)
             if not existing:raise Blocked("manual_snapshot_wait")
@@ -155,21 +159,27 @@ def inspect(initial,snapshot,stamp):
         return kind,result["decision_digest"]
 
 
-def prepare(initial,snapshot,kind,expected,stamp):
+def prepare(initial,snapshot,kind,expected,stamp,permit=None,raw_proof=None,clock=health.now):
     """Existing ingest transaction inserts receipt and pending rows atomically."""
-    if kind not in ("current","rollover"):raise Blocked("source_snapshot_not_ready")
+    if kind not in ("current","rollover","group_current"):raise Blocked("source_snapshot_not_ready")
+    storage_kind="current" if kind=="group_current" else kind
     expected_route=None
+    from utils import vendor_partial_order_proof as partial,vendor_order_alert_sender as sender
+    group_enabled=partial.group_shift_enabled()
+    def still_group_authorized():
+        return (partial.group_shift_enabled()==group_enabled and
+                (not group_enabled or (permit is not None and sender.authorized(initial,permit,clock()))))
     def authorize(cur):
-        if not authorized(initial):return False
+        if not authorized(initial) or not still_group_authorized():return False
         obs.r.owner_current(cur,initial[1])
         if expected_route is not None:
             cfg=obs.config()
             owner,b,mapping,names,allowed=obs.locked_context(cur,cfg)
             if owner!=initial[1] or route_digest(cur,cfg,b,names,allowed)!=expected_route:return False
-        return authorized(initial)
+        return authorized(initial) and still_group_authorized()
     def authorize_snapshot(cur,cfg,uid,b,mapping,allowed,p,feed,raw,now):
         nonlocal expected_route
-        if not authorized(initial) or uid!=initial[1]:raise Blocked("configuration_changed")
+        if not authorized(initial) or not still_group_authorized() or uid!=initial[1]:raise Blocked("configuration_changed")
         # No human session or attestation is manufactured here. The explicit
         # automatic order-observation preparation gate is separate.
         cur.execute("SELECT key,name FROM wokker_yandex_acl.active_points(NULL,NULL) ORDER BY key")
@@ -178,7 +188,14 @@ def prepare(initial,snapshot,kind,expected,stamp):
         expected_route=routes
         result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,raw,now,reviewed_quarantine=True,reviewed_deferred=True)
         review._digest(expected,result["decision_digest"])
-        if mode(result)!=kind:raise Blocked("source_snapshot_not_ready")
+        from utils import vendor_group_transition as transition
+        group=transition.classify(cur,cfg,uid,feed,p,initial,permit,now)
+        if mode(result,group)!=kind:raise Blocked("source_snapshot_not_ready")
+        if kind=="group_current":
+            from utils import vendor_order_alert_sender as sender
+            if raw_proof is None or group is None:raise Blocked("order_alert_proof_unverified")
+            proofs=sender.validate_proofs(raw_proof,snapshot,wire.envelope(snapshot.pins,snapshot.observation),permit,now)
+            transition.verify_new(cur,cfg,b,allowed,feed,p,raw,group,proofs)
         # A concurrent/previous receipt for the same timestamp must be exact.
         cur.execute("SELECT count(*) AS n FROM "+TABLE)
         if cur.fetchone()["n"]>=MAX_RECEIPTS:raise Blocked("auto_receipt_capacity")
@@ -192,9 +209,9 @@ def prepare(initial,snapshot,kind,expected,stamp):
         cur.execute("INSERT INTO "+TABLE+""" (snapshot_sha256,owner_id,generation,binding_revision,mapping_revision,
                     display_day,observed_at,route_sha256,kind,queued,prepared_at,state)
                     VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'prepared')""",
-                    (snapshot.digest,uid,*cfg[:3],p["window"][1],p["observed_at"],routes,kind,result["new_to_send"] if kind=="current" else 0,now))
+                    (snapshot.digest,uid,*cfg[:3],p["window"][1],p["observed_at"],routes,storage_kind,result["new_to_send"] if storage_kind=="current" else 0,now))
         return True
-    ingest=obs.ingest_reviewed_current if kind=="current" else obs.ingest_reviewed_rollover
+    ingest=obs.ingest_reviewed_current if storage_kind=="current" else obs.ingest_reviewed_rollover
     result=ingest(header(),snapshot.observation,snapshot.pins,authorize_snapshot,authorize,stamp,reviewed_quarantine=True,reviewed_deferred=True)
     if result!={"state":"accepted"}:raise Blocked("intake_unconfirmed")
 
@@ -279,9 +296,13 @@ async def cycle(clock=health.now):
         from utils import vendor_auto_rollover as rollover
         staged=await rollover.maybe_stage(initial,ctx,snapshot,raw,permit,clock) if rollover.enabled() else False
         if not staged:
-            kind,expected=await asyncio.to_thread(inspect,initial,snapshot,clock())
+            kind,expected=await asyncio.to_thread(inspect,initial,snapshot,clock(),permit)
             if kind!="exact":
-                await asyncio.to_thread(prepare,initial,snapshot,kind,expected,clock())
+                proof_raw=None
+                if kind=="group_current":
+                    from utils import vendor_order_alert_proof as order_proof
+                    proof_raw=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",order_proof.PATH)
+                await asyncio.to_thread(prepare,initial,snapshot,kind,expected,clock(),permit,proof_raw,clock)
         if permit and await asyncio.to_thread(order_alerts.resume,initial,snapshot,permit,clock()):
             await order_alerts.drain(initial,ctx,snapshot,raw,permit,clock)
         # New pending order observations stay leased/unacknowledged; manual

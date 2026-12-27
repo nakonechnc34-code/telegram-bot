@@ -8,6 +8,7 @@ from datetime import timedelta
 from hashlib import sha256
 import asyncio
 import hmac
+import logging
 import os
 from uuid import UUID
 
@@ -23,6 +24,7 @@ from utils import vendor_observation_territories as territorial
 
 PREFIX="WOKKER_VENDOR_PERIODIC_"
 TABLE="wokker_vendor_reviews.order_observation_alert_claim"
+LOG=logging.getLogger(__name__)
 
 
 def enabled():
@@ -149,12 +151,21 @@ def claim_one(initial,snapshot,proofs,permit,stamp):
         # Missing proof remains a batch blocker (e.g. pre-epoch current gap).
         # Only explicit unverified v2 evidence may become durable deferred.
         eligible=[];to_defer=[]
+        # Diagnostic counters only. No raw order, proof, comment or identifiers
+        # are logged, and this never changes eligibility or SQL disposition.
+        waiting_current=waiting_epoch=waiting_missing=waiting_unverified=waiting_eligible=0
         for row in pending:
             earlier=waiting.get(row["observation_hash"])
             if earlier is not None:
                 if earlier["route_sha256"]!=routes:block("order_alert_route_unverified")
                 # No prior-epoch or absent proof is ever upgraded by inference.
-                if str(earlier["proof_epoch"])!=permit[0] or (row["restaurant_key"],row["order_number"]) not in proofs:continue
+                waiting_current+=1
+                if str(earlier["proof_epoch"])!=permit[0]:
+                    waiting_epoch+=1
+                    continue
+                if (row["restaurant_key"],row["order_number"]) not in proofs:
+                    waiting_missing+=1
+                    continue
             item=_item(row,proofs,feed,earlier)
             route=territorial.pinned(cur,plan,b,allowed,row)
             if route is None:block("order_alert_route_unverified")
@@ -163,9 +174,11 @@ def claim_one(initial,snapshot,proofs,permit,stamp):
             if item["state"]=="unverified":
                 if not partial.enabled():block("order_alert_proof_unverified")
                 if earlier is None:to_defer.append((row,item,target,item["reason"]))
+                else:waiting_unverified+=1
                 continue
             if item["state"] not in ("visible","absent"):block("order_alert_proof_unverified")
             eligible.append((dict(row),item,target))
+            if earlier is not None:waiting_eligible+=1
         margin_low=partial.enabled() and (health.timestamp(snapshot.observation["observed_at"])<stamp-timedelta(minutes=3,seconds=45)
                                     or min(permit[2],initial[0].until)<=stamp+timedelta(seconds=75))
         if margin_low:
@@ -173,6 +186,16 @@ def claim_one(initial,snapshot,proofs,permit,stamp):
             # lease; no claim is attempted and no delivery is implied.
             to_defer.extend((row,item,target,"lease_margin") for row,item,target in eligible if row["observation_hash"] not in waiting)
         if not authorized(initial,permit,stamp):block("configuration_changed")
+        if waiting and partial.enabled():
+            # A fresh assessment isn't a committed claim or delivery and does
+            # not revise the immutable original deferral reason. The existing
+            # margin check is unchanged above; report its two independent limbs.
+            age_low=health.timestamp(snapshot.observation["observed_at"])<stamp-timedelta(minutes=3,seconds=45)
+            grant_low=min(permit[2],initial[0].until)<=stamp+timedelta(seconds=75)
+            LOG.info("Vendor deferred assessment: total=%d current=%d epoch_mismatch=%d "
+                     "missing_proof=%d unverified=%d eligible=%d snapshot_margin_low=%d grant_margin_low=%d",
+                     len(waiting),waiting_current,waiting_epoch,waiting_missing,waiting_unverified,
+                     waiting_eligible,age_low,grant_low)
         for row,item,target,reason in to_defer:
             cur.execute("INSERT INTO "+deferred.TABLE+""" (observation_hash,origin_snapshot_sha256,proof_epoch,source_first_seen,
                         route_sha256,binding_revision,proof_sha256,proof_state,reason,checked_at,deferred_at)

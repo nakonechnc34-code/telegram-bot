@@ -250,6 +250,14 @@ Private owner-approved manifest, exact current visible per-order proof, separate
 `WOKKER_VENDOR_PERIODIC_PARTIAL_PROOF=1` отдельно на разрешённом reader/listener и WOKKER, только с новой действительной эпохой и [immutable deferred migration](docs/sql/wokker-vendor-deferred-comment.sql). Полный снимок остаётся достоверным только после повторной сверки DOM, авторизации, фильтров, количества и точных карточек. Неоднозначный текст конкретной подтверждённой карточки получает явный `unverified` без текста (не отсутствие). WOKKER записывает exact deferred claim-free pending и proof HMAC, не подтверждает доставку, остальные доказанные отправляет в свои темы. ACK означает передачу всего снимка с сохранёнными отложенными записями, не отправку. Свежий exact reread в той же эпохе может завершить отложенную запись не более одной попыткой; прошлый день/истекшая эпоха остаются неподтверждёнными, видимыми отдельно. Неопределённые Telegram попытки всё ещё блокируют повтор. Metadata-only witness ledger переживает разрешённый restart, без raw comment. Старая строгая политика OFF по умолчанию, старые ручные потоки не подавляют durable deferred. См. [операционный порядок](docs/vendor-periodic-intake.md).
 
 
+Owner/Amvera diagnostic after an authorized exact partial-proof assessment:
+`Vendor deferred assessment` logs only total/current deferred counts, epoch
+mismatch/missing proof/unverified/eligible counts, and two independent age/grant
+margin booleans. Original deferred reason remains immutable; the line describes
+only the current assessment, not an ACK, committed claim or Telegram delivery.
+It does not include order numbers, comments, hashes, restaurant/route identifiers
+or secrets. No permission, proof, receipt, retry, claim or source behavior changes.
+
 ### Vendor: ограниченное восстановление чтения при росте списка
 
 Только в разрешённом обычном partial-режиме после точной проверки выбора ресторанов — короткое пассивное ожидание трёх одинаковых видимых итогов и числа DOM-карточек (до шести проб, пяти секунд ожидания), без лишнего refresh, запроса, применения фильтра или пагинационного клика. Полный штатный проход и проверки идентичности остаются. При доказанном росте общего числа неполный снимок и proof отбрасываются полностью; допускается не более двух подряд штатных 5-минутных отсрочек после проверенной базы той же даты и эпохи, не старше 15 минут на момент отсрочки. Transport остаётся закрыт, десятиминутный TTL не меняется, прежняя база/ledger byte-identical. Третий рост подряд, снижение total/DOM-count, неоднозначная структура, права/авторизация/фильтры/идентичность и статическая ручная exact recovery строго останавливаются. Фиксированные коды журнала без данных гостей; режимы отправки и миграции не меняются. [Runbook](docs/vendor-periodic-intake.md).

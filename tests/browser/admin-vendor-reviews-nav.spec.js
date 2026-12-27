@@ -480,3 +480,62 @@ for(const growth of [0,2])test('starting cutoff binds exact anchor and preserves
     {operation:"commit_start_baseline",decision_digest:"d".repeat(64),first_observed_at:at,first_snapshot_sha256:"a".repeat(64),set_sha256:anchor,expected_count:75,confirm:true}]);
   await expect(page.locator('#starting-baseline-commit')).toBeDisabled();
 });
+
+
+for(const width of [1440,390])test('owner V1 attention read-only '+width,async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  const root=path.join(__dirname,'../../routes/vendor_v1_exception_assets');
+  await page.setViewportSize({width,height:900});
+  let fail=false,calls=0;
+  await page.route('**/admin/vendor-exceptions',r=>r.fulfill({contentType:'text/html',body:fs.readFileSync(path.join(root,'index.html'),'utf8')}));
+  await page.route('**/admin/vendor-exceptions.css',r=>r.fulfill({contentType:'text/css',body:fs.readFileSync(path.join(root,'page.css'),'utf8')}));
+  await page.route('**/admin/vendor-exceptions.js',r=>r.fulfill({contentType:'application/javascript',body:fs.readFileSync(path.join(root,'page.js'),'utf8')}));
+  const lanes=[{route_key:'primary',pending_unclaimed:1,attempted:1,unconfirmed:0,unqualified_witness:0,inconsistent:0},{route_key:'secondary',pending_unclaimed:1,attempted:0,unconfirmed:0,unqualified_witness:0,inconsistent:0}];
+  const rows=[{restaurant_key:'Тестовая точка А',rating:5,route_key:'primary',state:'attempted',reason:'owner_hold_unknown',first_seen:'2026-12-27T18:00:00Z',manual_claim_allowed:false,never_retry:true},{restaurant_key:'Тестовая точка Б',rating:3,route_key:'primary',state:'pending_unclaimed',reason:'date_not_current',first_seen:'2026-12-27T18:00:00Z',manual_claim_allowed:false,never_retry:false},{restaurant_key:'Тестовая точка В',rating:4,route_key:'secondary',state:'pending_unclaimed',reason:'comment_proof_unverified',first_seen:'2026-12-27T18:00:00Z',manual_claim_allowed:false,never_retry:false}];
+  await page.route('**/api/admin/vendor-exceptions/read',r=>{
+    calls++;
+    const req=r.request().postDataJSON();expect(Object.keys(req).sort()).toEqual(['limit','route','state']);
+    const selected=rows.filter(x=>!req.route||x.route_key===req.route).filter(x=>!req.state||x.state===req.state||(req.state==='unknown_result'&&x.state==='attempted'));
+    return fail?r.fulfill({status:503,json:{error:'database_unavailable'}}):r.fulfill({json:{staged_read_only:true,manual_claim_allowed:false,short_order_available:false,source_permission_active:false,outside_scope_count:1,total:selected.length,truncated:false,lanes,rows:selected}});
+  });
+  await page.goto('/admin/vendor-exceptions');
+  await expect(page.locator('#total-count')).toHaveText('3');
+  await expect(page.getByRole('button',{name:/Доказательства V2/})).toBeDisabled();
+  await expect(page.getByText('Остановлена владельцем; результат неизвестен')).toBeVisible();
+  await expect(page.getByText('Номер не подтверждён').first()).toBeVisible();
+  await page.getByRole('button',{name:'Посмотреть'}).first().click();
+  await expect(page.getByText('Повтор запрещён.',{exact:false}).last()).toBeVisible();
+  await expect(page.getByRole('button',{name:/Отправить/})).toHaveCount(0);
+  await page.locator('#close').click();
+  await page.locator('#route-filter').selectOption('secondary');
+  await expect(page.locator('#rows tr')).toHaveCount(1);
+  await expect(page.getByText('Тестовая точка В')).toBeVisible();
+  fail=true;await page.locator('#refresh').click();
+  await expect(page.locator('#total-count')).toHaveText('—');
+  expect(calls).toBe(3);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+
+for(const width of [1440,390])test('owner Vendor panel attention link only on explicit capability '+width,async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  let capability=false;
+  await page.setViewportSize({width,height:900});
+  await page.route('**/vendor-attention-nav-test.html',route=>route.fulfill({
+    contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
+  }));
+  await page.route('**/admin-vendor-reviews.js*',route=>route.fulfill({
+    contentType:'application/javascript',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.js'),'utf8')
+  }));
+  await page.route('**/api/admin/vendor-reviews/read',route=>route.fulfill({json:{
+    binding:null,points:[],cards:[],source_ids_verified:{},exception_view_available:capability
+  }}));
+  await page.goto('/vendor-attention-nav-test.html');
+  const link=page.locator('#exception-view-link a');
+  await expect(link).toBeHidden();
+  capability=true;await page.locator('#refresh').click();
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute('href','/admin/vendor-exceptions');
+  capability=false;await page.locator('#refresh').click();
+  await expect(link).toBeHidden();
+});

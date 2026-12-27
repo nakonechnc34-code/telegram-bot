@@ -1296,6 +1296,39 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 with conn,conn.cursor() as cur:
                                     cur.execute("SELECT q.observation_hash,s.state,s.receipt,s.order_number,q.original_state FROM "+hold.TABLE+" q JOIN wokker_vendor_reviews.order_observation_seen s USING(observation_hash)")
                                     assert cur.fetchall()==[(held_ident,"attempted",None,None,"attempted")]
+                                # Actual owner exception projection sees HOLD without replay
+                                # or claiming remaining independent pending rows.
+                                from routes import vendor_exceptions_v1 as exception_view
+                                cut.setenv(exception_view.FLAG,"1")
+                                # This older HOLD fixture did not provision deferred schema.
+                                # Install exact synthetic DDL and one old deferred witness solely
+                                # for the projection, then restore this fixture's original shape.
+                                deferred_table="wokker_vendor_reviews.order_observation_deferred_comment"
+                                with conn,conn.cursor() as cur:
+                                    ddl=(ROOT/"docs/sql/wokker-vendor-deferred-comment.sql").read_text()
+                                    cur.execute(ddl[ddl.index("CREATE TABLE "+deferred_table):ddl.index("ALTER TABLE "+deferred_table)])
+                                    cur.execute("""INSERT INTO """+deferred_table+"""(observation_hash,origin_snapshot_sha256,proof_epoch,source_first_seen,route_sha256,binding_revision,proof_sha256,proof_state,reason,checked_at,deferred_at)
+                                        SELECT s.observation_hash,a.snapshot_sha256,%s,s.first_seen,a.route_sha256,r.binding_revision,%s,'unverified','scan_budget',%s,%s
+                                        FROM wokker_vendor_reviews.order_observation_seen s
+                                        JOIN wokker_vendor_reviews.order_observation_route r USING(observation_hash)
+                                        JOIN wokker_vendor_reviews.order_observation_auto_receipt a ON a.snapshot_sha256=%s
+                                        WHERE s.state='pending'""",(str(epoch2),"a"*64,unknown_stamp,unknown_stamp,hashlib.sha256(unknown_raw).hexdigest()))
+                                    assert cur.rowcount==1
+                                counts_before=state_counts();history_before=history()
+                                request={"route":None,"state":None,"limit":100}
+                                result=exception_view.read(session,own,request,unknown_stamp)
+                                held=[row for row in result["rows"] if row["reason"]=="owner_hold_unknown"]
+                                assert len(held)==1 and held[0]["state"]=="attempted" and held[0]["never_retry"]
+                                assert any(row["state"]=="pending_unclaimed" for row in result["rows"])
+                                assert any(row["state"]=="pending_unclaimed" and row["reason"]=="comment_proof_unverified" for row in result["rows"])
+                                historical=exception_view.read(session,own,request,unknown_stamp+timedelta(days=1))
+                                assert any(row["state"]=="pending_unclaimed" and row["reason"]=="date_not_current" for row in historical["rows"])
+                                assert "observation_hash" not in repr(result) and "order_number" not in repr(result) and held_ident not in repr(result)
+                                assert not result["manual_claim_allowed"] and state_counts()==counts_before and history()==history_before
+                                assert sender.call_count==before_calls+5
+                                with pytest.raises(PermissionError):exception_view.read("other_session",own,request,unknown_stamp)
+                                cut.setenv(exception_view.FLAG,"0")
+                                with conn,conn.cursor() as cur:cur.execute("DROP TABLE "+deferred_table)
                                 cut.setenv(auto.PREFIX+"AUTO_PREPARE","1");cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","1")
                                 # The current sender rejects its own paused token before I/O, even
                                 # if the isolation feature is OFF. Older V1 omitted this guard.

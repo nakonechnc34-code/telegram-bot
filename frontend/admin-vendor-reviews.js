@@ -192,7 +192,7 @@
     const notice=$("ordinary-status");
     const reset=()=>{ordinaryDecision=null;$("ordinary-confirm").checked=false;};
     const load=async(op,body,done)=>{if(busy)return;busy=true;buttons();notice.textContent="Проверяем…";try{done(await post("territories",{operation:op,...body}));}catch{notice.textContent="Не подтверждено. Выключите отправщики и повторите свежую сверку, не отправку.";}finally{busy=false;buttons();}};
-    $("ordinary-preview").onclick=()=>{reset();load("ordinary_quarantine_preview",{},r=>{if(r.ready!==true||r.uncertain!==1)throw Error();ordinaryDecision=r;notice.textContent=r.restaurant+" · "+r.rating+"/5 · попытка "+new Date(r.claimed_at).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК. Доставка неизвестна; подтверждение запретит повтор.";});};
+    $("ordinary-preview").onclick=()=>{reset();load("ordinary_quarantine_preview",{},r=>{if(r.ready!==true||r.uncertain!==1||!["attempted","unconfirmed"].includes(r.original_state))throw Error();ordinaryDecision=r;notice.textContent=r.restaurant+" · "+r.rating+"/5 · попытка "+new Date(r.claimed_at).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК. "+(r.original_state==="attempted"?"Допуск нового поколения подтверждён оператором. ":"")+"Доставка неизвестна; подтверждение запретит повтор."});};
     $("ordinary-commit").onclick=()=>{if(!ordinaryDecision||!$("ordinary-confirm").checked)return;const {decision_digest,checked_at}=ordinaryDecision;reset();load("ordinary_quarantine_commit",{decision_digest,checked_at,confirm:true},r=>{if(r.state!=="ordinary_quarantined_no_retry")throw Error();notice.textContent="Запрет повтора зафиксирован. Доставка не подтверждена.";});};
     $("ordinary-confirm").onchange=buttons;
   }

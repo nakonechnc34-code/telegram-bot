@@ -295,9 +295,14 @@ def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_othe
             cur.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
             cur.execute("SELECT current_user, rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user")
             assert cur.fetchone() == (owner, False)
-            cur.execute("""CREATE TABLE users(user_id bigint PRIMARY KEY,
+            cur.execute("""CREATE TABLE users(user_id bigint PRIMARY KEY, login text UNIQUE, password_hash text,
                            is_fired boolean NOT NULL DEFAULT false,
-                           is_super_admin boolean NOT NULL DEFAULT false)""")
+                           is_super_admin boolean NOT NULL DEFAULT false);
+                           CREATE TABLE web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
+                           CREATE TABLE sales_sessions(token_hash text PRIMARY KEY,user_id bigint);
+                           CREATE TABLE timesheet_sessions(token_hash text PRIMARY KEY,user_id bigint);
+                           CREATE TABLE control_sessions(token_hash text PRIMARY KEY,user_id bigint);
+                           CREATE TABLE admin_audit(admin_id bigint,action text,target_type text,target_id text,details text)""")
             root = Path(__file__).resolve().parents[1]
             async def missing_runtime_schema():
                 from utils import employee_password_preflight as runtime
@@ -311,7 +316,7 @@ def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_othe
                     await ac.close()
 
             asyncio.run(missing_runtime_schema())
-            for migration in ("065_employee_first_login.sql", "067_employee_password_campaign.sql"):
+            for migration in ("065_employee_first_login.sql", "067_employee_password_campaign.sql", "068_employee_browser_challenge.sql"):
                 cur.execute((root / "database" / migration).read_text())
             cur.execute("""SELECT c.relrowsecurity,c.relforcerowsecurity,pg_get_userbyid(c.relowner),
                            row_security_active(c.oid),
@@ -322,7 +327,7 @@ def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_othe
                        FROM pg_class c WHERE c.oid=to_regclass('wokker_employee_first_login')""")
             assert cur.fetchone() == (True, False, owner, False, True, True, True, True)
 
-            cur.execute("INSERT INTO users(user_id,is_super_admin) VALUES(11,false),(12,true)")
+            cur.execute("INSERT INTO users(user_id,login,is_super_admin) VALUES(11,'emp11',false),(12,'adm12',true)")
             before = _read_campaign_preflight(cur)
             assert before[0] == [(owner, False, False)]
             assert len(before[1]) == 3
@@ -343,6 +348,8 @@ def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_othe
                     assert result["eligible"] == result["eligible_not_enrolled"] == 1
                     assert result["excluded_superadmins"] == 1
                     assert result["enrolled"] == result["open_individual_first_logins"] == 0
+                    assert result["challenge_rows"] == result["live_challenges"] == 0
+                    assert result["invalid_eligible_logins"] == result["eligible_login_collision_groups"] == 0
                     assert "runtime_role" not in result
                     assert not ac.is_in_transaction()
                     assert await ac.fetchval("SELECT count(*) FROM wokker_employee_password_campaign") == 0
@@ -418,9 +425,8 @@ def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_othe
                     await ac.execute(f'SET ROLE "{owner}"')
                     from utils import employee_password_preflight as runtime
                     report = await runtime.inspect_connection(ac)
-                    assert report["status"] == "blocked_cohort"
-                    assert report["already_started"] is True
-                    assert report["open_individual_first_logins"] == 1
+                    # The stricter four-table report refuses the explicit reader ACL.
+                    assert report == {"status": "blocked_table_security"}
                     assert not ac.is_in_transaction()
                     assert await setup.campaign_pending_async_locked(ac, 11)
                     assert not await setup.campaign_pending_async_locked(ac, 12)

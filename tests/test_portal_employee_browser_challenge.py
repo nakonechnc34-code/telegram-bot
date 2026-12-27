@@ -200,3 +200,151 @@ def test_browser_challenge_end_to_end_atomic_reload_expiry_roles_and_rollback(mo
     finally:
         with connect() as db,db.cursor() as cur:
             cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def _supplementary_preflight(cur):
+    root=Path(__file__).resolve().parents[1]
+    sql_text=(root/"ops/employee_password_campaign/preflight_four_tables.sql").read_text()
+    statements="\n".join(line for line in sql_text.splitlines()
+                         if not line.lstrip().startswith("--")).split(";")
+    reports=[]
+    try:
+        for statement in statements:
+            if statement.strip():
+                cur.execute(statement)
+                if cur.description:
+                    names=[col.name for col in cur.description]
+                    reports.append([dict(zip(names,row)) for row in cur.fetchall()])
+        return reports
+    finally:
+        cur.execute("ROLLBACK")
+
+
+@pytest.mark.skipif(not os.getenv("PORTAL_TEST_DSN"),reason="isolated PostgreSQL required")
+def test_four_table_runtime_preflight_scope_and_rollback_on_disposable_pg():
+    """Never use a production DSN. Exercise the exact operator report and start."""
+    from psycopg2.extensions import parse_dsn
+    import asyncpg
+    from utils import employee_password_preflight as runtime
+    dsn=os.environ["PORTAL_TEST_DSN"]
+    spec=parse_dsn(dsn)
+    if spec.get("host") not in {"127.0.0.1","localhost","::1"} or spec.get("dbname")!="portal_test":
+        pytest.skip("operator rehearsal requires isolated loopback portal_test")
+    suffix=uuid.uuid4().hex
+    schema="activation_synthetic_"+suffix
+    owner="activation_owner_"+suffix
+    reader="activation_reader_"+suffix
+    conn=psycopg2.connect(dsn)
+    conn.autocommit=True
+    created=[]
+    schema_created=False
+    root=Path(__file__).resolve().parents[1]
+    async def runtime_report():
+        ac=await asyncpg.connect(dsn)
+        try:
+            await ac.execute(f'SET search_path TO "{schema}"')
+            await ac.execute(f'SET ROLE "{owner}"')
+            result=await runtime.inspect_connection(ac)
+            assert not ac.is_in_transaction()
+            return result
+        finally:
+            await ac.close()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT current_database(), rolsuper FROM pg_roles WHERE rolname=current_user")
+            if cur.fetchone()!=("portal_test",True):
+                pytest.skip("requires isolated provisioning test role")
+            for role in (owner,reader):
+                cur.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS").format(sql.Identifier(role)))
+                created.append(role)
+            cur.execute(sql.SQL("CREATE SCHEMA {} AUTHORIZATION {}").format(sql.Identifier(schema),sql.Identifier(owner)))
+            schema_created=True
+            cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(owner)))
+            cur.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+            cur.execute("""CREATE TABLE users(user_id bigint PRIMARY KEY, login text,
+                       password_hash text, is_fired boolean, is_super_admin boolean);
+                       CREATE TABLE web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
+                       CREATE TABLE sales_sessions(token_hash text PRIMARY KEY,user_id bigint);
+                       CREATE TABLE timesheet_sessions(token_hash text PRIMARY KEY,user_id bigint);
+                       CREATE TABLE control_sessions(token_hash text PRIMARY KEY,user_id bigint);
+                       CREATE TABLE admin_audit(admin_id bigint,action text,target_type text,target_id text,details text);
+                       INSERT INTO users(user_id,login,is_fired,is_super_admin)
+                       VALUES (1,'emp01',false,false),(2,'gst02',false,false),
+                              (3,'adm03',false,true),(4,'emp04',true,false),
+                              (5,'bad login',false,false),(6,'EMP01',NULL,false);
+                       INSERT INTO web_sessions(token,user_id) VALUES('synthetic-existing',1)""")
+            for name in ("065_employee_first_login.sql","067_employee_password_campaign.sql","068_employee_browser_challenge.sql"):
+                cur.execute((root/"database"/name).read_text())
+            report=_supplementary_preflight(cur)
+            assert report[0]==[{"runtime_schema":schema,"not_superuser":True,"not_bypassrls":True}]
+            assert len(report[1])==4
+            for row in report[1]:
+                assert all(row[k] is True for k in ("installed","in_runtime_schema","runtime_owns_table","row_security","may_select","may_insert","may_update","may_delete"))
+                assert row["forced_row_security"] is row["runtime_row_security_active"] is False
+                assert all(row[k]==0 for k in ("public_acl_entries","non_owner_acl_entries","policies","data_api_roles_with_privileges"))
+            assert len(report[2])==6
+            assert all(row["runtime_row_security_active"] is False and all(row[k] is True for k in (
+                "installed","in_runtime_schema","may_select_user_id","may_read_account",
+                "may_update_password","may_insert_required","may_revoke_required")) for row in report[2])
+            assert report[3][0]["unknown_account_flags"]==1
+            assert report[3][0]["invalid_eligible_logins"]==1
+            assert report[3][0]["eligible_login_collision_groups"]==1
+            assert asyncio.run(runtime_report())["status"]=="blocked_cohort"
+            # Deliberately create a narrow unexpected ACL, then prove it is detected.
+            cur.execute(sql.SQL("GRANT SELECT ON wokker_employee_browser_challenge TO {}").format(sql.Identifier(reader)))
+            assert next(row for row in _supplementary_preflight(cur)[1]
+                        if row["name"]=="wokker_employee_browser_challenge")["non_owner_acl_entries"]>0
+            assert asyncio.run(runtime_report())=={"status":"blocked_table_security"}
+            cur.execute(sql.SQL("REVOKE SELECT ON wokker_employee_browser_challenge FROM {}").format(sql.Identifier(reader)))
+            cur.execute("DELETE FROM users WHERE user_id IN (5,6)")
+            before=_supplementary_preflight(cur)
+            assert before[3]==[{"eligible":2,"excluded_superadmins":1,"unknown_account_flags":0,
+                                "invalid_eligible_logins":0,"eligible_login_collision_groups":0}]
+            assert before[4][0]["already_started"] is False
+            assert before[4][0]["enrolled"]==before[4][0]["pending"]==before[4][0]["completed"]==0
+            assert before[5]==[{"eligible_not_enrolled":2}]
+            assert before[6]==[{"open_individual_first_logins":0,"challenge_rows":0,"live_challenges":0}]
+            assert asyncio.run(runtime_report())["status"]=="database_preflight_ready"
+            cur.execute("ALTER TABLE web_sessions ENABLE ROW LEVEL SECURITY")
+            cur.execute("ALTER TABLE web_sessions FORCE ROW LEVEL SECURITY")
+            assert asyncio.run(runtime_report())=={"status":"blocked_dependency_security"}
+            cur.execute("ALTER TABLE web_sessions NO FORCE ROW LEVEL SECURITY")
+            cur.execute("ALTER TABLE web_sessions DISABLE ROW LEVEL SECURITY")
+            # The report must fail instead of returning filtered users.
+            cur.execute("ALTER TABLE users ENABLE ROW LEVEL SECURITY")
+            cur.execute("ALTER TABLE users FORCE ROW LEVEL SECURITY")
+            with pytest.raises(psycopg2.errors.InsufficientPrivilege,match="row-level security"):
+                _supplementary_preflight(cur)
+            cur.execute("ALTER TABLE users NO FORCE ROW LEVEL SECURITY")
+            cur.execute("ALTER TABLE users DISABLE ROW LEVEL SECURITY")
+            assert _supplementary_preflight(cur)==before
+            start=(root/"ops/employee_password_campaign/start.sql").read_text()
+            cur.execute(start)
+            after=_supplementary_preflight(cur)
+            assert after[4]==[{"already_started":True,"enrolled":2,"pending":2,"completed":0,
+                              "enrolled_superadmins":0,"enrolled_fired":0,"unknown_member_status":0}]
+            assert after[5]==[{"eligible_not_enrolled":0}]
+            assert asyncio.run(runtime_report())["status"]=="blocked_cohort"
+            cur.execute(start)  # one-shot marker prevents a second cohort.
+            assert _supplementary_preflight(cur)==after
+            cur.execute("SELECT count(*) FROM web_sessions")
+            assert cur.fetchone()[0]==1
+            # DISPOSABLE schema rollback rehearsal only; never do this on live campaign.
+            cur.execute("""DROP TABLE wokker_employee_browser_challenge;
+                           DROP TABLE wokker_employee_password_campaign_members;
+                           DROP TABLE wokker_employee_password_campaign;
+                           DROP TABLE wokker_employee_first_login""")
+            cur.execute("SELECT count(*) FROM users")
+            assert cur.fetchone()[0]==4
+            cur.execute("SELECT count(*) FROM web_sessions")
+            assert cur.fetchone()[0]==1
+    finally:
+        with conn.cursor() as cur:
+            cur.execute("ROLLBACK")
+            cur.execute("RESET ROLE")
+            cur.execute("RESET search_path")
+            if schema_created:
+                cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+            for role in reversed(created):
+                cur.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
+        conn.close()

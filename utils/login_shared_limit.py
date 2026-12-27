@@ -32,7 +32,7 @@ def _prepare(cur):
     key = _key()
     cur.execute("SET LOCAL lock_timeout='1500ms'")
     cur.execute("SET LOCAL statement_timeout='2500ms'")
-    cur.execute("SELECT key_fingerprint FROM public.wokker_login_limit_config WHERE singleton=TRUE FOR SHARE")
+    cur.execute("SELECT key_fingerprint FROM public.wokker_login_limit_config WHERE singleton=TRUE")
     row = cur.fetchone()
     if not row or not hmac.compare_digest(row[0], _digest(key, b"wokker-login-key-v1")):
         raise ValueError("login quota configuration mismatch")

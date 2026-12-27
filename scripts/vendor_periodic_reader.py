@@ -348,7 +348,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                 group_archive=None;group_markers=None;recurring_archive=None;candidate=None
                 recurring=partial.group_shift_enabled()
                 if recurring:
-                    if not partial_mode or recovery_config or receipt or os.getenv(GROUP_RECOVERY_FLAG)=="1":
+                    if not partial_mode or os.getenv(GROUP_RECOVERY_FLAG)=="1":
                         raise stage.Stop("permission_required")
                     try:
                         candidate_raw=stage.read_file(fd,partial.GROUP_CANDIDATE,wire.MAX_BODY,uid,gid,mode=0o600)
@@ -361,6 +361,13 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                 try:
                     fresh,baseline=stage.compare(mapping,previous,observation,checked)
                     if candidate is not None:raise stage.Stop("observation_changed")
+                    if recurring and previous is not None:
+                        old_keys={partial.key(x) for x in previous["rows"]}
+                        if any(partial.key(x) not in old_keys and x["display_group_day"]!=observation["through_date"] for x in observation["rows"]):
+                            raise stage.Stop("observation_changed")
+                        if baseline and (not partial.rollover_enabled() or
+                                partial.rollover(previous,observation,mapping,alert_grant,checked) is None):
+                            raise stage.Stop("observation_changed")
                 except stage.Stop as exc:
                     if str(exc)!="observation_changed" or not partial_mode or recovery_config or receipt:raise
                     ledger_raw=stage.read_file(fd,partial.LEDGER,wire.MAX_BODY,uid,gid)
@@ -387,10 +394,10 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                             key=partial.key(x)
                             if key in group_markers:raise stage.Stop("observation_changed")
                             group_markers[key]=partial.marker(x,first_seen.get(key,at))
-                        witnesses=[{"marker_hmac":hmac.new(alert_grant[3],wire.encode(x),"sha256").hexdigest(),
-                                   "first_seen":x["first_seen"],"restaurant_key":x["restaurant_key"],
-                                   "display_group_day":x["display_group_day"],"rating":x["rating"]}
-                                   for k,x in sorted(ledger_items.items()) if k in moved]
+                        witnesses=[{"row_hmac":hmac.new(alert_grant[3],wire.encode(x),"sha256").hexdigest(),
+                                   "first_seen":ledger_items[k]["first_seen"] if k in ledger_items else None,
+                                   "restaurant_key":x["restaurant_key"],"display_group_day":x["display_group_day"],"rating":x["rating"]}
+                                   for k,x in sorted((partial.key(row),row) for row in previous["rows"]) if k in moved]
                         archive=wire.encode({"epoch":alert_grant[0],"prior_sha":prior_sha,
                             "prior_ledger_sha":sha256(ledger_raw).hexdigest(),
                             "first_sha":sha256(wire.envelope(pins,first)).hexdigest(),

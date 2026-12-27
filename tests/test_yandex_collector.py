@@ -144,7 +144,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover",True,False])
+@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late",True,False])
 def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
@@ -1551,6 +1551,57 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             with conn,conn.cursor() as cur:
                                 cur.execute("SELECT count(*) FROM "+deferred.TABLE)
                                 assert cur.fetchone()[0]==0
+                            if quarantine_case in ("stale_refresh","stale_refresh_late"):
+                                # Prepared receipt lost its proof before any claim.
+                                # A new source lease arrives after the original feed
+                                # is >10 minutes old; the old code deadlocks on freshness.
+                                old_digest=hashlib.sha256(part_raw).hexdigest()
+                                fresh_stamp=part_stamp+timedelta(minutes=11);clock_ref[0]=fresh_stamp
+                                if quarantine_case=="stale_refresh_late":clock_ref[0]+=timedelta(minutes=4)
+                                fresh_rows=part_rows+[cut_order(103,"point2",2)]
+                                fresh_obs=pack_observation(VENDOR,fresh_rows,len(fresh_rows),fresh_stamp,quiet_day-timedelta(days=1),quiet_day)
+                                fresh_raw=wire.envelope(pins,fresh_obs)
+                                fresh_card=next(x for x in fresh_obs["rows"] if x["visible_order_number"].endswith("0000103"))
+                                one=partial.evidence(selected["0000101"],part_stamp,fresh_stamp,"Повторно проверен")
+                                two=partial.evidence(selected["0000102"],part_stamp,fresh_stamp,None)
+                                three=partial.evidence(fresh_card,fresh_stamp,fresh_stamp,None)
+                                def stage_new(items):
+                                    stage.publish(source_fd,alert_proof.FILE,partial.build(fresh_raw,epoch2,items))
+                                    periodic_publish(source_fd,pins,fresh_obs,fresh_stamp)
+                                    server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
+                                        lambda:clock_ref[0],lambda base,stamp:grant_proof)
+                                before=history();calls=sender.call_count
+                                stage_new([one,three])
+                                with pytest.raises(auto.Blocked,match="order_alert_proof_unverified"):
+                                    asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                # No missing proof is inferred; no partial deferral or send.
+                                assert history()==before and sender.call_count==calls
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT count(*) FROM "+deferred.TABLE);assert cur.fetchone()[0]==0
+                                    cur.execute("SELECT observed_at FROM wokker_vendor_reviews.order_observation_feed WHERE singleton");assert cur.fetchone()[0]==part_stamp
+                                stage_new([one,two,three])
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                if quarantine_case=="stale_refresh_late":
+                                    assert state_counts()["pending"]==3 and sender.call_count==calls
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("SELECT count(*) FROM "+deferred.TABLE);assert cur.fetchone()[0]==3
+                                        cur.execute("SELECT observed_at FROM wokker_vendor_reviews.order_observation_feed WHERE singleton");assert cur.fetchone()[0]==fresh_stamp
+                                    later=fresh_stamp+timedelta(minutes=5);clock_ref[0]=later
+                                    later_obs=pack_observation(VENDOR,fresh_rows,len(fresh_rows),later,quiet_day-timedelta(days=1),quiet_day)
+                                    later_raw=wire.envelope(pins,later_obs)
+                                    later_proofs=[partial.evidence(selected["0000101"],part_stamp,later,"Повторно проверен"),partial.evidence(selected["0000102"],part_stamp,later,None),partial.evidence(fresh_card,fresh_stamp,later,None)]
+                                    stage.publish(source_fd,alert_proof.FILE,partial.build(later_raw,epoch2,later_proofs))
+                                    periodic_publish(source_fd,pins,later_obs,later)
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                assert not state_counts().get("pending") and sender.call_count==calls+3
+                                assert {call.args[1:3] for call in sender.call_args_list[-3:]}=={(-1001234567890,8),(-1009876543210,9)}
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT state FROM "+auto.TABLE+" WHERE snapshot_sha256=%s",(old_digest,))
+                                    assert cur.fetchone()==("superseded_unconfirmed",)
+                                    cur.execute("SELECT d.origin_snapshot_sha256,d.source_first_seen,d.checked_at,d.reason,s.state,count(c.observation_hash) FROM "+deferred.TABLE+" d JOIN "+deferred.SEEN+" s USING(observation_hash) LEFT JOIN "+alert_sender.TABLE+" c USING(observation_hash) WHERE d.origin_snapshot_sha256=%s GROUP BY d.origin_snapshot_sha256,d.source_first_seen,d.checked_at,d.reason,s.state",(old_digest,))
+                                    assert cur.fetchone()==(old_digest,part_stamp,fresh_stamp,"lease_margin","sent",2)
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty" and sender.call_count==calls+3
+                                return
                             # Fresh same raw snapshot, complete explicit v2
                             # evidence set; no unknown text is converted to null.
                             stage.publish(source_fd,alert_proof.FILE,partial.build(part_raw,epoch2,[missing,sibling]))

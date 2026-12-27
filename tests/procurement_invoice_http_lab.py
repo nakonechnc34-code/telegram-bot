@@ -36,6 +36,15 @@ def app_for(lab=None):
     portal_orders.register_orders(app,ROOT/"frontend",orders_allowed)
     async def ready(_):return web.Response(text="fixture-ready")
     app.router.add_get("/_fixture_ready",ready)
+    # Test-only entry: the real preseeded HMAC row is used via the real
+    # __Host Secure/HttpOnly cookie helper. No CDP cookie injection, no live route.
+    async def fixture_session(request):
+        if lab is None or request.host!="localhost:8770":
+            return web.Response(status=404)
+        actor=int(request.match_info["actor"])
+        response=web.HTTPFound("/portal-pilot/orders")
+        return portal_session._set_cookie(response,COOKIES[actor],600)
+    app.router.add_get(r"/_fixture_session/{actor:3|6}",fixture_session)
     # Only existing Orders assets on test server; invoice assets use actual auth-gated route.
     async def orders_asset(request):
         asset=request.match_info["asset"]

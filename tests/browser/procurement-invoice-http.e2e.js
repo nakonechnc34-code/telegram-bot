@@ -3,9 +3,8 @@ const photos=require('../fixtures/procurement_invoice_http_png.json');
 const PAGE='/portal-pilot/orders/invoices';
 test('real authenticated invoice page connects to PostgreSQL queue, linked and manual',async({browser})=>{
  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
- await context.addCookies([{name:'__Host-wokker_portal',value:'a'.repeat(43),url:'http://localhost:8770/',secure:true,httpOnly:true,sameSite:'Lax'}]);
  const page=await context.newPage();
- await page.goto('http://localhost:8770/portal-pilot/orders');
+ await page.goto('http://localhost:8770/_fixture_session/3');
  const link=page.getByRole('link',{name:'Накладные',exact:true});
  await expect(link).toHaveCount(1);await link.click();
  await expect(page.getByRole('tab',{name:'Ожидают · 1'})).toBeVisible();
@@ -30,7 +29,6 @@ test('real authenticated invoice page connects to PostgreSQL queue, linked and m
 });
 test('ungranted manager cannot open invoice page',async({browser})=>{
  const context=await browser.newContext();
- await context.addCookies([{name:'__Host-wokker_portal',value:'d'.repeat(43),url:'http://localhost:8770/',secure:true,httpOnly:true,sameSite:'Lax'}]);
- const page=await context.newPage();const response=await page.goto('http://localhost:8770'+PAGE);
+ const page=await context.newPage();await page.goto('http://localhost:8770/_fixture_session/6');const response=await page.goto('http://localhost:8770'+PAGE);
  expect(response.status()).toBe(403);await context.close()
 });

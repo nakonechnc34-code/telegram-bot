@@ -466,6 +466,31 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
             from utils import vendor_attempted_fence as fence
             assert fence.installed(cur)
             with pytest.raises(obs.Reject):fence.runtime(cur,(generation,binding,mapping_rev),11,required=True)
+        # Rehearse the separate trusted operator activation transaction with
+        # synthetic attestation, first aborting and proving no grant/row leak.
+        # This is NOT a production stop witness or activation command.
+        fence_id=str(uuid4());release="a"*64;stop_digest="b"*64
+        def establish_fixture_generation(cur,abort):
+            cur.execute("BEGIN")
+            for lock in (572440190,572440191,572440192,572440193):
+                cur.execute("SELECT pg_advisory_xact_lock(%s)",(lock,))
+            cur.execute("GRANT wokker_yandex_storage TO postgres WITH SET TRUE, INHERIT TRUE GRANTED BY postgres")
+            cur.execute("INSERT INTO "+fence.TABLE+" VALUES(%s,11,%s,%s,%s,%s,%s,transaction_timestamp(),clock_timestamp())",
+                        (fence_id,generation,binding,mapping_rev,release,stop_digest))
+            cur.execute("REVOKE wokker_yandex_storage FROM postgres GRANTED BY postgres")
+            cur.execute("ROLLBACK" if abort else "COMMIT")
+        with operator.cursor() as cur:establish_fixture_generation(cur,True)
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("SELECT count(*) FROM "+fence.TABLE);assert cur.fetchone()==(0,)
+        with operator.cursor() as cur:establish_fixture_generation(cur,False)
+        attest()
+        monkeypatch.setenv(fence.GEN,fence_id);monkeypatch.setenv(fence.RELEASE,release)
+        with isolated_connection() as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+            actual=fence.runtime(cur,(generation,binding,mapping_rev),11,required=True)
+            assert str(actual["fence_generation"])==fence_id and actual["stop_evidence_sha256"]==stop_digest
+            with pytest.raises(obs.Reject):fence.runtime(cur,(generation,binding,str(uuid4())),11,required=True)
+        monkeypatch.delenv(fence.GEN);monkeypatch.delenv(fence.RELEASE)
         # Real restricted login has the dormant view ACL but cannot access schema.
         runtime=connect_as(ROLES[0],runtime_secret)
         try:

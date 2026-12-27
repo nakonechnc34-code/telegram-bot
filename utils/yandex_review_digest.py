@@ -30,11 +30,15 @@ WEEKDAYS=("Понедельник","Вторник","Среда","Четверг
 # TK RF Art.112 federal non-working public holidays. Transfer days are
 # weekends, not statutory holidays; do not infer them from weekdays.
 FEDERAL_HOLIDAYS=frozenset({(1,i) for i in range(1,9)} | {(2,23),(3,8),(5,1),(5,9),(6,12),(11,4)})
+# Government decree 24.09.2025 №1466 transfers 3 and 4 January 2026
+# to 9 January and 31 December respectively. Exact dates only; the
+# digest colors are presentation labels, not restaurant schedules.
+TRANSFERRED_DAYS_OFF=frozenset({date(2026,1,9),date(2026,12,31)})
 def day_header(day):
     weekday=WEEKDAYS[day.weekday()]
     if (day.month,day.day) in FEDERAL_HOLIDAYS:
         return weekday,"#b52235","#fff1f2"
-    if day.weekday()>=5:
+    if day in TRANSFERRED_DAYS_OFF or day.weekday()>=5:
         return weekday,"#2257a4","#eff5ff"
     return weekday,"#26303b","#f7f8fa"
 

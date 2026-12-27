@@ -107,6 +107,36 @@ def test_calendar_header_priority_and_actual_weekday():
     assert d.day_header(date(2026,11,4))[:2]==("Среда","#b52235")
 
 
+def test_calendar_transferred_days_and_year_boundary():
+    from datetime import date
+    gray=("#26303b","#f7f8fa")
+    blue=("#2257a4","#eff5ff")
+    red=("#b52235","#fff1f2")
+    assert d.day_header(date(2026,1,9))==("Пятница",*blue)
+    assert d.day_header(date(2026,12,30))==("Среда",*gray)
+    assert d.day_header(date(2026,12,31))==("Четверг",*blue)
+    january_weekdays=("Пятница","Суббота","Воскресенье","Понедельник",
+                      "Вторник","Среда","Четверг","Пятница")
+    for day,weekday in enumerate(january_weekdays,1):
+        assert d.day_header(date(2027,1,day))==(weekday,*red)
+    assert d.day_header(date(2027,1,9))==("Суббота",*blue)
+    assert d.day_header(date(2027,1,10))==("Воскресенье",*blue)
+    assert d.day_header(date(2027,1,11))==("Понедельник",*gray)
+    # The 2026 transfer is not a recurring holiday on 31 December.
+    assert d.day_header(date(2027,12,31))==("Пятница",*gray)
+
+
+def test_render_year_boundary_date_header_colors():
+    from datetime import date
+    days=tuple(date(2026,12,30)+timedelta(days=i) for i in range(4))
+    data={"days":days,"rows":[("Альфа",((0,0),)*4)],
+          "totals":((0,0,1,1),)*4,"service":d.ALL_SERVICES}
+    image=Image.open(BytesIO(d.render_png(data)))
+    assert image.format=="PNG"
+    assert [image.getpixel((454+j*216+4,121)) for j in range(len(days))]==[
+        (247,248,250),(239,245,255),(255,241,242),(255,241,242)]
+
+
 def test_aggregate_requires_owner_and_independent_flag(monkeypatch):
     from routes import vendor_reviews as v
     from contextlib import contextmanager

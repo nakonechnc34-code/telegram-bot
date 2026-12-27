@@ -1,6 +1,7 @@
 """One-time employee credentials never authenticate a normal session."""
 import os
 import secrets
+from collections.abc import Mapping
 
 from psycopg2 import OperationalError
 
@@ -104,7 +105,7 @@ _CAMPAIGN_QUERY = """SELECT CASE WHEN u.is_fired OR u.is_super_admin THEN false
                        ELSE EXISTS (
                          SELECT 1 FROM wokker_employee_password_campaign_members m
                          WHERE m.user_id=u.user_id AND m.completed_at IS NULL
-                       ) END
+                       ) END AS pending
                      FROM users u WHERE u.user_id={param}"""
 
 
@@ -123,6 +124,9 @@ def campaign_pending_locked(cur, user_id):
         return False
     cur.execute(_CAMPAIGN_QUERY.format(param="%s"), (user_id,))
     row = cur.fetchone()
+    # Portal and native session issuers use RealDictCursor, other callers use tuples.
+    if isinstance(row, Mapping):
+        return _campaign_visibility_checked(row["pending"])
     return _campaign_visibility_checked(row[0] if row is not None else None)
 
 

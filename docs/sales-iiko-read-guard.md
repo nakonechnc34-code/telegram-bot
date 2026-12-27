@@ -150,3 +150,7 @@ truncated body, 429/Retry-After без replay, lost grant/settlement, default OF
 Сетевое доказательство относится только к local fixture. Реальный iiko
 transport marker, все provider consumer scopes, bounded DB lifecycle,
 deployment inventory и safe cutover всё ещё отсутствуют. Не включать.
+
+## Узкое доказательство существующего parser/transport entry point (OFF)
+
+Добавлен `utils/sales_iiko_preview_witness.py`, который по умолчанию ничего не запускает и не импортирован runtime. Только после durable admission будущий доверенный вызывающий сможет обернуть существующий `preview_channel_checks` и `iiko_request` (не подменённую функцию) в строгий наблюдатель: полный HTTP 200 с единственной Content-Length, точным числом полученных байтов, без неподдерживаемых Transfer-Encoding/Content-Encoding, точная последовательность auth/tree/необязательные columns/три OLAP и результат matched по одной дате. Неизвестный ответ, валидный JSON с незавершённым HTTP, 429 или несовпадение не дают маркер; состояние остаётся uncertain и повтор недопустим. Синтетический HTTP сервер на 127.0.0.1 и disposable PostgreSQL; никакого реального провайдера. Проверка не доказывает фактическое framing iiko, RLS/grants production, внешних consumers или остановку старых процессов. Согласованная реальная проверка не выполнялась. Не включать.

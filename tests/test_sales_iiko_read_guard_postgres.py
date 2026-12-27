@@ -391,3 +391,120 @@ def test_supervised_default_off_invokes_nothing():
         pytest.fail("OFF must invoke nothing")
     assert supervise_read(admit=forbidden,read=forbidden,finish=forbidden,
                           uncertain=forbidden,timeout=3).status=="disabled"
+
+# New narrow proof of the actual iiko_request + Sales closed-day parser path,
+# not another generic HTTP marker. All traffic is confined to local fixture.
+from utils.sales_iiko_preview_witness import matched_closed_day_response
+from scripts import check_iiko_sales_access as sales_access
+from utils import iiko_sales as sales_parser
+
+
+@contextmanager
+def actual_preview_fixture(monkeypatch, scenario):
+    import json
+    import urllib.request
+    from datetime import date
+
+    day = date(2026, 12, 26)
+    rms = "3daf2d20-59e7-48f4-a27a-8bbbfb55dca1"
+    name, code = "Синтетический ресторан", "01"
+    labels = [(sales_parser.DAY_FIELD, "Учётный день"),
+              (sales_parser.DEPARTMENT_ID, "Подразделение"),
+              (sales_parser.NET_FIELD, "Выручка"),
+              ("Hour", "Час открытия"), ("Payment", "Способ оплаты"),
+              ("Checks", "Количество чеков"), ("Discounts", "Сумма скидок")]
+    columns = [{"name": field, "displayName": label, "canGroup": True,
+                "canFilter": True, "canAggregate": True} for field, label in labels]
+    requests = []
+    reports = []
+
+    def group(hour):
+        return {sales_parser.DAY_FIELD: day.isoformat(), sales_parser.DEPARTMENT_ID: rms, "Hour": hour}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            path = self.path
+            requests.append(path)
+            status = 200
+            extra = 0
+            if path == sales_access.CHECKS[0][0]:
+                value = {"token": "synthetic-only"}
+                assert body == {}
+            elif path == sales_access.CHECKS[4][0]:
+                value = [{"children": [{"type": "DEPARTMENT", "name": name, "code": code, "iikoUid": rms}]}]
+            elif path == sales_access.CHECKS[2][0]:
+                value = columns
+            else:
+                assert path == sales_access.CHECKS[3][0]
+                reports.append(body["aggregateFields"])
+                # Actual scope and independent reports, not a canned matched result.
+                assert body["filters"][0]["from"] == day.isoformat()
+                assert body["filters"][1] == {"name": sales_parser.DEPARTMENT_ID,
+                                      "filterType": "IncludeValues", "values": [rms]}
+                if scenario == "throttle":
+                    status, value = 429, {}
+                elif "Payment" in body["groupByRowFields"]:
+                    groups = [(10, "Cash", 100, 2), (10, "Card", -10, 1), (21, "Cash", 30, 1)]
+                    rows = [{**group(hour), "Payment": payment, sales_parser.NET_FIELD: amount,
+                             **({"Checks": checks} if "Checks" in body["aggregateFields"] else {})}
+                            for hour, payment, amount, checks in groups]
+                    value = {"data": rows}
+                    if scenario == "truncated" and len(reports) == 3:
+                        # Complete valid JSON prefix; declared HTTP length is longer.
+                        extra = 7
+                    if scenario == "mismatch" and len(reports) == 3:
+                        rows[0][sales_parser.NET_FIELD] = 105
+                else:
+                    value = {"data": [{**group(10), sales_parser.NET_FIELD: 90, "Checks": 3, "Discounts": 4},
+                                      {**group(21), sales_parser.NET_FIELD: 30, "Checks": 1, "Discounts": 2}]}
+            data = json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data) + extra))
+            if status == 429:
+                self.send_header("Retry-After", "60")
+            self.end_headers()
+            self.wfile.write(data)
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    loop = Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+    loop.start()
+    try:
+        monkeypatch.setattr(sales_access, "ORIGIN", f"http://127.0.0.1:{server.server_port}")
+        monkeypatch.setattr(sales_access, "credentials", lambda **kw: {})
+        monkeypatch.setattr(sales_access, "cached_manual_report_columns", lambda values: None)
+        monkeypatch.delenv("WOKKER_IIKO_ACCOUNT_HOLD_ENABLED", raising=False)
+        # Disable external proxies for the loopback fixture only.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), sales_access.NoRedirect())
+        yield (lambda: matched_closed_day_response(name, code, day, opener=opener, enabled=True)), requests, reports
+    finally:
+        server.shutdown()
+        loop.join()
+        server.server_close()
+
+
+@pytest.mark.parametrize("scenario", ["valid", "truncated", "mismatch", "throttle"])
+def test_actual_closed_day_parser_and_full_transport_witness(isolated_guard, monkeypatch, scenario):
+    tx, scope = isolated_guard
+    token, owner = uuid4(), uuid4()
+    with actual_preview_fixture(monkeypatch, scenario) as (read, requests, reports):
+        outcome = supervise_read(**callbacks(tx, scope, token, owner), read=read,
+                                 timeout=15, enabled=True)
+        assert requests[:3] == [sales_access.CHECKS[i][0] for i in [0, 4, 2]]
+        if scenario == "valid":
+            assert outcome.status == "complete"
+            assert outcome.value["verified_checks"] == 4
+            assert outcome.value["verified_payment_rows"] == 3
+        else:
+            assert outcome.status == "uncertain"
+        assert len(reports) == (1 if scenario == "throttle" else 3)
+        assert len(requests) == 3 + len(reports)
+        with tx() as cur:
+            assert grant(cur, scope, "background")[0] == ("granted" if scenario == "valid" else "uncertain")
+        before = list(requests)
+        assert supervise_read(**callbacks(tx, scope, token, owner), read=read,
+                              timeout=15, enabled=True).status == "consumed"
+        assert requests == before

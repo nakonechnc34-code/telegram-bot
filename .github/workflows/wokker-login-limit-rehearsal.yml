@@ -1,0 +1,43 @@
+name: WOKKER shared login isolated PostgreSQL
+on:
+  pull_request:
+    paths:
+      - 'utils/login_shared_limit.py'
+      - 'routes/auth.py'
+      - 'routes/wokker_native.py'
+      - 'routes/sales.py'
+      - 'routes/control.py'
+      - 'routes/timesheet.py'
+      - 'scripts/wokker_login_limit_rehearsal.py'
+      - 'docs/sql/wokker-login-shared-limit.sql'
+      - '.github/workflows/wokker-login-limit-rehearsal.yml'
+permissions:
+  contents: read
+jobs:
+  overlap-login:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: login
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: login_limit_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U login -d login_limit_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://login:ci-only@127.0.0.1:5432/login_limit_test
+      ADMIN_PASSWORD: synthetic-login-limit-ci-password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - run: python scripts/wokker_login_limit_rehearsal.py

@@ -144,7 +144,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late",True,False])
+@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","ordinary_quarantine","presend_lock","postsend_lock",True,False])
 def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
@@ -802,6 +802,65 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             assert cur.fetchall()==[("acknowledged",2),("acknowledged",0)]
                         status=v.action(session,own,"read",{"auto_intake_status":True})["auto_intake_status"]
                         assert status["pending"]==status["uncertain"]==0 and status["last_acknowledged"] is not None
+                        # Complete verified disappearance of one terminal sent row.
+                        # The default stays strict; only the separate gate permits it.
+                        from utils import vendor_visibility_tombstones as missing,vendor_order_standing_grant as standing
+                        durable_before=history()
+                        clock_ref[0]+=timedelta(seconds=15)
+                        removed_rows=v2rows[:-1]
+                        removed=pack_observation(VENDOR,removed_rows,len(removed_rows),clock_ref[0],d,new_day)
+                        removed_raw=periodic_publish(source_fd,pins,removed,clock_ref[0])
+                        with pytest.raises(auto.Blocked,match="observation_changed"):
+                            asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                        assert history()==durable_before
+                        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                            cfg=obs.config();_,binding,_,names,points=obs.locked_context(cur,cfg)
+                            route_sha=auto.route_digest(cur,cfg,binding,names,points)
+                        conn.rollback()
+                        # Standing partial mode uses the independent deferred table.
+                        # This isolated fixture normally creates it later; supply the
+                        # same schema here, then remove the empty test table again.
+                        from utils import vendor_deferred_comment as lifecycle_deferred
+                        with conn,conn.cursor() as cur:
+                            ddl=(ROOT/"docs/sql/wokker-vendor-order-alert-claims.sql").read_text()
+                            cur.execute(ddl[ddl.index("CREATE TABLE wokker_vendor_reviews.order_observation_alert_claim"):ddl.index("ALTER TABLE wokker_vendor_reviews.order_observation_alert_claim")])
+                            ddl=(ROOT/"docs/sql/wokker-vendor-cutover-recovery.sql").read_text()
+                            cur.execute(ddl[ddl.index("CREATE TABLE wokker_vendor_reviews.order_observation_cutover_recovery"):ddl.index("ALTER TABLE wokker_vendor_reviews.order_observation_cutover_recovery")])
+                            ddl=(ROOT/"docs/sql/wokker-vendor-deferred-comment.sql").read_text()
+                            cur.execute(ddl[ddl.index("CREATE TABLE "+lifecycle_deferred.TABLE):ddl.index("ALTER TABLE "+lifecycle_deferred.TABLE)])
+                        standing_previous={n:os.environ.get(n) for n in (*standing.INCOMPATIBLE,standing.FLAG,standing.PREFIX+"PARTIAL_PROOF",standing.ROUTE_SHA,missing.FLAG)}
+                        for n in standing.INCOMPATIBLE:cut.setenv(n,"0")
+                        cut.setenv(standing.PREFIX+"PARTIAL_PROOF","1")
+                        cut.setenv(standing.ROUTE_SHA,route_sha)
+                        cut.setenv(standing.FLAG,"1")
+                        cut.setenv(missing.FLAG,"1")
+                        assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                        assert slot.acknowledged()==hashlib.sha256(removed_raw).hexdigest()
+                        assert history()==durable_before and sender.call_count==before_calls+3
+                        with conn,conn.cursor() as cur:
+                            cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_seen WHERE visible")
+                            assert cur.fetchone()[0]==len(removed_rows)
+                        # Exact reappearance restores visibility but never queues a repeat.
+                        clock_ref[0]+=timedelta(seconds=15)
+                        restored=pack_observation(VENDOR,v2rows,len(v2rows),clock_ref[0],d,new_day)
+                        restored_raw=periodic_publish(source_fd,pins,restored,clock_ref[0])
+                        assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                        assert slot.acknowledged()==hashlib.sha256(restored_raw).hexdigest()
+                        assert history()==durable_before and sender.call_count==before_calls+3
+                        with conn,conn.cursor() as cur:
+                            cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_seen WHERE visible")
+                            assert cur.fetchone()[0]==len(v2rows)
+                        for n,value in standing_previous.items():
+                            if value is None:cut.delenv(n,raising=False)
+                            else:cut.setenv(n,value)
+                        with conn,conn.cursor() as cur:
+                            cur.execute("SELECT count(*) FROM "+lifecycle_deferred.TABLE)
+                            assert cur.fetchone()[0]==0
+                            cur.execute("DROP TABLE "+lifecycle_deferred.TABLE)
+                            for table in ("order_observation_cutover_claim","order_observation_cutover_recovery","order_observation_alert_claim"):
+                                cur.execute("SELECT count(*) FROM wokker_vendor_reviews."+table)
+                                assert cur.fetchone()[0]==0
+                                cur.execute("DROP TABLE wokker_vendor_reviews."+table)
                         # A safe quiet rollover is automatically accepted only if no
                         # unseen current-day eligible order appears.
                         quiet_stamp=clock_ref[0]+timedelta(days=1)
@@ -817,7 +876,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         assert sender.call_count==before_calls+3
                         with conn,conn.cursor() as cur:
                             cur.execute("SELECT kind,queued,state FROM wokker_vendor_reviews.order_observation_auto_receipt ORDER BY observed_at")
-                            assert cur.fetchall()==[("current",2,"acknowledged"),("current",0,"acknowledged"),("rollover",0,"acknowledged")]
+                            assert cur.fetchall()==[("current",2,"acknowledged"),("current",0,"acknowledged"),("current",0,"acknowledged"),("current",0,"acknowledged"),("rollover",0,"acknowledged")]
                         # If the next day contains an unseen eligible order, never
                         # hide it in an automatic quiet base or claim to know its publication.
                         ambig_stamp=quiet_stamp+timedelta(days=1);clock_ref[0]=ambig_stamp
@@ -830,7 +889,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         assert slot.acknowledged()==hashlib.sha256(quiet_raw).hexdigest()
                         with conn,conn.cursor() as cur:
                             cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_auto_receipt")
-                            assert cur.fetchone()[0]==3
+                            assert cur.fetchone()[0]==5
                         clock_ref[0]=quiet_stamp
                         # Atomic second-territory activation from one real mTLS
                         # snapshot, independent from the prior auto intake.
@@ -1121,7 +1180,74 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             with pytest.raises(auto.Blocked,match="delivery_uncertain"):
                                 asyncio.run(auto.cycle(lambda:clock_ref[0]))
                             cut.setenv(quarantine.FLAG,"1")
-                            assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                            if quarantine_case in ("presend_lock","postsend_lock"):
+                                # Actual PostgreSQL guard locks, not a fabricated SQLSTATE.
+                                # The holder is a separate DB transaction; the claim is
+                                # already durable before the conflicting pre-send SELECT.
+                                holder=psycopg2.connect(DSN)
+                                try:
+                                    calls_before=sender.call_count
+                                    claims=[];deliveries=[]
+                                    original_claim=alert_sender.claim_one
+                                    original_deliver=alert_sender.deliver
+                                    original_provider=obs.deliver_claimed
+                                    def claim_with_holder(*args,**kwargs):
+                                        token=original_claim(*args,**kwargs)
+                                        if token is not None:
+                                            claims.append(token)
+                                            if quarantine_case=="presend_lock":
+                                                with holder.cursor() as held:
+                                                    held.execute("UPDATE public.restaurants SET name=name WHERE key='point0'")
+                                                    assert held.rowcount==1
+                                        return token
+                                    def deliver_with_holder(*args,**kwargs):
+                                        assert args[4] is claims[0]
+                                        deliveries.append(args[4])
+                                        outcome=original_deliver(*args,**kwargs)
+                                        if outcome is alert_sender._PRE_SEND_LOCK_RETRY:
+                                            assert quarantine_case=="presend_lock" and sender.call_count==calls_before
+                                            # The SELECT at the real active_points FOR SHARE
+                                            # timed out. Roll back the writer, then allow an
+                                            # independently re-fetched proof/revalidation.
+                                            assert state_counts()["attempted"]==2
+                                            holder.rollback()
+                                        return outcome
+                                    def provider_then_lock(*args,**kwargs):
+                                        result=original_provider(*args,**kwargs)
+                                        # Synthetic post-provider lock failure on a row
+                                        # outside the normal sender: positive mock receipt
+                                        # was obtained, but final transaction must roll back.
+                                        args[0].execute("SELECT 1 FROM public.web_sessions WHERE token=%s FOR SHARE",(session,))
+                                        return result
+                                    with cut.context() as contention:
+                                        contention.setattr(alert_sender,"claim_one",claim_with_holder)
+                                        contention.setattr(alert_sender,"deliver",deliver_with_holder)
+                                        if quarantine_case=="postsend_lock":
+                                            with holder.cursor() as held:
+                                                held.execute("UPDATE public.web_sessions SET last_used_at=last_used_at WHERE token=%s",(session,))
+                                                assert held.rowcount==1
+                                            contention.setattr(obs,"deliver_claimed",provider_then_lock)
+                                            with pytest.raises(psycopg2.Error) as failure:
+                                                asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                            assert failure.value.pgcode=="55P03"
+                                            assert sender.call_count==calls_before+1 and len(claims)==len(deliveries)==1
+                                            holder.rollback()
+                                            assert state_counts()["attempted"]==2
+                                            assert slot.acknowledged()!=hashlib.sha256(alert_raw).hexdigest()
+                                            with pytest.raises(auto.Blocked,match="delivery_uncertain"):
+                                                asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                            assert sender.call_count==calls_before+1 and len(claims)==len(deliveries)==1
+                                            return
+                                        assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                        assert sender.call_count==calls_before+1 and len(claims)==1 and len(deliveries)==2
+                                        assert deliveries[0] is deliveries[1]
+                                        with conn,conn.cursor() as cur:
+                                            cur.execute("SELECT count(*) FROM "+alert_sender.TABLE+" WHERE snapshot_sha256=%s",(hashlib.sha256(alert_raw).hexdigest(),))
+                                            assert cur.fetchone()[0]==1
+                                finally:
+                                    holder.rollback();holder.close()
+                            else:
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
                             assert sender.call_count==before_calls+5
                             assert state_counts()["attempted"]==1 and not state_counts().get("pending")
                             assert slot.acknowledged()==hashlib.sha256(alert_raw).hexdigest()
@@ -1129,6 +1255,68 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             assert status["uncertain"]==status["quarantined"]==1
                             assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
                             assert sender.call_count==before_calls+5
+                            if quarantine_case=="presend_lock":return
+                            if quarantine_case=="ordinary_quarantine":
+                                from utils import vendor_ordinary_quarantine as ordinary
+                                # Actual ordinary alert attempt receives an uncertain provider outcome.
+                                uncertain_stamp=alert_stamp+timedelta(seconds=20);clock_ref[0]=uncertain_stamp
+                                uncertain_rows=alert_rows+[cut_order(81,"point1",5)]
+                                uncertain_obs=pack_observation(VENDOR,uncertain_rows,len(uncertain_rows),uncertain_stamp,quiet_day-timedelta(days=1),quiet_day)
+                                uncertain_raw=periodic_publish(source_fd,pins,uncertain_obs,uncertain_stamp)
+                                item=next(x for x in uncertain_obs["rows"] if x["visible_order_number"].endswith("0000081"))
+                                stage.publish(source_fd,alert_proof.FILE,alert_proof.build(uncertain_raw,epoch2,[alert_proof.evidence(item,None,uncertain_stamp)]))
+                                with cut.context() as failed:
+                                    failed.setattr(sender,"return_value",None)
+                                    with pytest.raises(auto.Blocked,match="delivery_uncertain"):
+                                        asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                assert state_counts()["unconfirmed"]==1 and sender.call_count==before_calls+6
+                                with pytest.raises(auto.Blocked,match="delivery_uncertain"):
+                                    asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                assert sender.call_count==before_calls+6
+                                op={"operation":"ordinary_quarantine_preview"}
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                with conn,conn.cursor() as cur:
+                                    ddl=(ROOT/"docs/sql/wokker-vendor-ordinary-quarantine.sql").read_text()
+                                    cur.execute(ddl[ddl.index("CREATE TABLE "+ordinary.TABLE):ddl.index("ALTER TABLE "+ordinary.TABLE)])
+                                cut.setenv(ordinary.FLAG,"1")
+                                assert v.action(session,own,"read",{})["ordinary_quarantine_available"] is True
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                cut.setenv(auto.PREFIX+"AUTO_PREPARE","0")
+                                cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","0")
+                                with pytest.raises(PermissionError):v.action("other_session",own,"territories",op)
+                                review_before=history()
+                                q=v.action(session,own,"territories",op)
+                                assert q["ready"] and q["uncertain"]==1 and q["rating"]==5 and q["proof_state"]=="absent"
+                                commit={"operation":"ordinary_quarantine_commit","decision_digest":q["decision_digest"],"checked_at":q["checked_at"],"confirm":True}
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(commit,decision_digest="0"*64))
+                                assert history()==review_before
+                                assert v.action(session,own,"territories",commit)=={"state":"ordinary_quarantined_no_retry","uncertain":1}
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",commit)
+                                assert history()==review_before and sender.call_count==before_calls+6
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT s.state,s.receipt,s.order_number FROM "+ordinary.TABLE+" q JOIN wokker_vendor_reviews.order_observation_seen s USING(observation_hash)")
+                                    assert cur.fetchall()==[("unconfirmed",None,None)]
+                                # Later exact eligible source snapshot continues, no replay of unknown.
+                                next_stamp=uncertain_stamp+timedelta(seconds=20);clock_ref[0]=next_stamp
+                                later_rows=uncertain_rows+[cut_order(82,"point2",1)]
+                                later_obs=pack_observation(VENDOR,later_rows,len(later_rows),next_stamp,quiet_day-timedelta(days=1),quiet_day)
+                                later_raw=periodic_publish(source_fd,pins,later_obs,next_stamp)
+                                item=next(x for x in later_obs["rows"] if x["visible_order_number"].endswith("0000082"))
+                                stage.publish(source_fd,alert_proof.FILE,alert_proof.build(later_raw,epoch2,[alert_proof.evidence(item,None,next_stamp)]))
+                                cut.setenv(auto.PREFIX+"AUTO_PREPARE","1")
+                                cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","1")
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                # The listener may still freeze the prior unacknowledged lease. Its
+                                # exact drain ACK is not an alert replay and permits the next normal poll.
+                                if sender.call_count==before_calls+6:
+                                    assert slot.acknowledged()==hashlib.sha256(uncertain_raw).hexdigest()
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                assert slot.acknowledged()==hashlib.sha256(later_raw).hexdigest()
+                                assert sender.call_count==before_calls+7 and state_counts()["unconfirmed"]==1
+                                assert all(history()[i]==old for i,old in review_before.items())
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
+                                assert sender.call_count==before_calls+7
+                                return
                             # The next source snapshot contains two current orders
                             # observed before a transfer epoch, so no ordinary
                             # first-seen proof is available. Prepare only, no send.
@@ -2494,3 +2682,132 @@ def test_standing_actual_route_guard_refuses_secondary_change(monkeypatch):
         auto.route_digest(None,cfg,None,names,None)
     monkeypatch.setenv(standing.FLAG,"0")
     assert auto.route_digest(None,cfg,None,names,None)!=exact # legacy path unchanged
+
+
+def test_periodic_terminal_missing_mode_off_and_nonterminal_remain_blocked(monkeypatch):
+    from utils import vendor_periodic_intake as auto,vendor_visibility_tombstones as missing,vendor_order_standing_grant as standing
+    for n in standing.INCOMPATIBLE:monkeypatch.setenv(n,"0")
+    monkeypatch.setenv(standing.PREFIX+"PARTIAL_PROOF","1")
+    monkeypatch.setenv(standing.FLAG,"1")
+    result=dict(uncertain=0,legacy_uncertain=0,pending_total=0,legacy_pending=0,
+                exact_replay=False,day_transition=False,current_step=True,current_intake_ready=True,
+                changed=0,not_visible_now=2,missing_terminal=2)
+    monkeypatch.delenv(missing.FLAG,raising=False)
+    with pytest.raises(auto.Blocked,match="observation_changed"):auto.mode(result)
+    monkeypatch.setenv(missing.FLAG,"1")
+    assert auto.mode(result)=="current"
+    for altered in (dict(result,missing_terminal=1),dict(result,changed=1)):
+        with pytest.raises(auto.Blocked,match="observation_changed"):auto.mode(altered)
+    for altered in (dict(result,pending_total=1),dict(result,uncertain=1)):
+        with pytest.raises(auto.Blocked):auto.mode(altered)
+
+@pytest.mark.parametrize("failure,expected",[
+    ("snapshot_get","snapshot_get"),("inspect","inspect"),("prepare","prepare")])
+def test_periodic_intake_diagnostic_phase_is_fixed_and_preserves_failure(monkeypatch,failure,expected):
+    import asyncio
+    from types import SimpleNamespace
+    from utils import vendor_periodic_intake as auto,vendor_order_alert_sender as sender,vendor_auto_rollover as rollover
+    from utils import vendor_reverse_snapshot as wire
+    from datetime import datetime,timezone
+    initial=(SimpleNamespace(address="127.0.0.1",pins=()),1)
+    stamp=datetime(2026,12,27,18,tzinfo=timezone.utc)
+    monkeypatch.setattr(auto,"config",lambda:initial)
+    monkeypatch.setattr(auto,"authorized",lambda x:True)
+    monkeypatch.setattr(sender,"enabled",lambda:False)
+    monkeypatch.setattr(rollover,"enabled",lambda:False)
+    monkeypatch.setattr(auto.periodic,"client_context",lambda prefix:None)
+    monkeypatch.setattr(auto.health,"valid_health",lambda raw,clock:{"state":"healthy"})
+    monkeypatch.setattr(wire,"parse",lambda raw,pins:SimpleNamespace(digest="fixture"))
+    calls=[]
+    async def exchange(*args,**kw):
+        calls.append(args[4])
+        if failure=="snapshot_get" and args[4]==wire.GET_PATH:raise wire.PullError("fixture sensitive text")
+        return b"fixture"
+    monkeypatch.setattr(auto.peer,"_exchange",exchange)
+    def old_ack(*args,**kw):raise auto.obs.Reject
+    monkeypatch.setattr(auto,"ack_ready",old_ack)
+    def inspect(*args):
+        if failure=="inspect":raise auto.obs.Reject
+        return "current","fixture"
+    def prepare(*args):raise auto.obs.Reject
+    monkeypatch.setattr(auto,"inspect",inspect);monkeypatch.setattr(auto,"prepare",prepare)
+    async def scenario():
+        with pytest.raises(wire.PullError if failure=="snapshot_get" else auto.obs.Reject) as exc:
+            await auto.cycle(lambda:stamp)
+        assert auto.failure_diagnostic(exc.value)==(expected,"pull_error" if failure=="snapshot_get" else "db_rejected")
+    asyncio.run(scenario())
+    assert calls==[auto.health.HEALTH_PATH,wire.GET_PATH] # no ACK or replay after failure
+
+
+def test_periodic_ack_diagnostic_keeps_exact_network_failure_and_no_mark(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from utils import vendor_periodic_intake as auto,vendor_reverse_snapshot as wire
+    from datetime import datetime,timezone
+    initial=(SimpleNamespace(address="127.0.0.1"),1);stamp=datetime(2026,12,27,18,tzinfo=timezone.utc)
+    digest="a"*64;calls=[]
+    monkeypatch.setattr(auto,"authorized",lambda x:True)
+    monkeypatch.setattr(auto,"ack_ready",lambda *a,**kw:digest)
+    def fail_mark(*a):raise AssertionError("must not mark unconfirmed ACK")
+    monkeypatch.setattr(auto,"mark_ack",fail_mark)
+    async def exchange(*a,**kw):
+        calls.append(a[4]);raise wire.PullError("transport_unconfirmed")
+    monkeypatch.setattr(auto.peer,"_exchange",exchange)
+    async def scenario():
+        with pytest.raises(wire.PullError) as exc:await auto.confirm_ack(initial,None,digest,lambda:stamp)
+        assert auto.failure_diagnostic(exc.value)==("ack_post","transport_unconfirmed")
+        assert auto.failure_category(RuntimeError("private order text"))=="unexpected"
+        from psycopg2 import OperationalError
+        assert auto.failure_category(OperationalError("private SQL text"))=="database_error"
+    asyncio.run(scenario())
+    assert calls==[wire.ACK_PATH]
+
+
+
+@pytest.mark.parametrize("scenario",["recovered","expired","revoked","proof_lost","exhausted","post_provider_failure"])
+def test_claim_revalidation_is_bounded_and_never_reclaims(monkeypatch,scenario):
+    from unittest.mock import AsyncMock,Mock
+    from types import SimpleNamespace
+    from utils import vendor_order_alert_sender as sender,vendor_periodic_intake as auto,vendor_reverse_snapshot as wire
+    stamp=NOW
+    now=[stamp]
+    initial=(SimpleNamespace(address="127.0.0.1",until=stamp+timedelta(hours=1)),1)
+    permit=("fixture-epoch",stamp-timedelta(minutes=1),stamp+timedelta(hours=1))
+    snapshot=SimpleNamespace(observation={"observed_at":stamp.isoformat()})
+    allowed=[True]
+    monkeypatch.setattr(sender,"authorized",lambda *a:allowed[0])
+    monkeypatch.setattr(sender,"validate_proofs",lambda raw,*a:raw)
+    monkeypatch.setattr(sender,"_PRE_SEND_LOCK_BACKOFF",0)
+    token=object()
+    claim=Mock(side_effect=[token,None])
+    monkeypatch.setattr(sender,"claim_one",claim)
+    exchange=AsyncMock(side_effect=[b"claim",b"first",b"second",b"third",b"next"])
+    if scenario=="proof_lost":
+        exchange.side_effect=[b"claim",b"first",wire.PullError("fixture_revocation_after_claim")]
+    monkeypatch.setattr(sender.peer,"_exchange",exchange)
+    events=[]
+    def deliver(initial,snapshot,proofs,permit,claimed,at,**kwargs):
+        assert claimed is token
+        events.append(proofs)
+        if scenario=="post_provider_failure":
+            raise psycopg2.OperationalError("fixture post-provider transaction failure")
+        if scenario=="expired":
+            now[0]=stamp+timedelta(minutes=4)
+        if scenario=="revoked":
+            allowed[0]=False
+        if scenario=="recovered" and len(events)==2:
+            assert proofs==b"second" and kwargs["retry_clock"]() == stamp
+            return "sent"
+        return sender._PRE_SEND_LOCK_RETRY
+    monkeypatch.setattr(sender,"deliver",deliver)
+    run=lambda:asyncio.run(sender.drain(initial,None,snapshot,b"",permit,lambda:now[0]))
+    if scenario=="recovered":
+        run()
+        assert events==[b"first",b"second"] and claim.call_count==2
+        assert exchange.await_count==4
+    else:
+        expected=wire.PullError if scenario=="proof_lost" else (psycopg2.Error if scenario=="post_provider_failure" else auto.Blocked)
+        with pytest.raises(expected):run()
+        assert claim.call_count==1
+        assert len(events)==(1+sender._MAX_PRE_SEND_LOCK_RETRIES if scenario=="exhausted" else 1)
+        assert exchange.await_count==(4 if scenario=="exhausted" else (3 if scenario=="proof_lost" else 2))

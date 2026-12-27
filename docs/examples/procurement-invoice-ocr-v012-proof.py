@@ -13,7 +13,7 @@ import hashlib, importlib, json, pathlib, sys, tempfile, zipfile
 
 ARCHIVE_SHA="e0b732645cbd3c16ac699df495664b28db53714ab7d5c2507953cc099703ab0d"
 Q_SHA="33b5cc99faa28f8804d48172c0e6a77f0af1c485"
-QUEUE_SOURCE_SHA="1778c2774412efc5473c0a7595739c0b0e0e10137bef40340d86d3147e309ac4"
+QUEUE_SOURCE_SHA="3b2c7a237a3b828e52497fbbebf163f0623b3444036cec8677008515c89dd0bb"
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 

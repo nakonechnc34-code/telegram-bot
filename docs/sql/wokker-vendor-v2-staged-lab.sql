@@ -79,48 +79,8 @@ CREATE TABLE wokker_vendor_v2.delivery_result(
 CREATE TABLE wokker_vendor_v2.source_authority(
  singleton boolean PRIMARY KEY CHECK(singleton), source_generation uuid NOT NULL,
  source_binding uuid NOT NULL, source_mapping uuid NOT NULL, proof_epoch uuid NOT NULL,
- route_map_sha text NOT NULL CHECK(route_map_sha ~ '^[0-9a-f]{64}
-BEGIN
- FOREACH t IN ARRAY ARRAY['control','route','storage_receipt','observation','presence','claim','delivery_result','source_authority','source_route','full_source_receipt','source_witness','source_presence'] LOOP
-  EXECUTE format('ALTER TABLE wokker_vendor_v2.%I ENABLE ROW LEVEL SECURITY',t);
-  EXECUTE format('ALTER TABLE wokker_vendor_v2.%I FORCE ROW LEVEL SECURITY',t);
-  EXECUTE format('REVOKE ALL ON TABLE wokker_vendor_v2.%I FROM PUBLIC',t);
-  IF t IN ('control','route','source_authority','source_route') THEN
-   EXECUTE format('CREATE POLICY scope_read ON wokker_vendor_v2.%I FOR SELECT TO wokker_vendor_v2_runtime USING(true)',t);
-   EXECUTE format('CREATE POLICY operator_seed ON wokker_vendor_v2.%I FOR INSERT TO wokker_vendor_v2_storage WITH CHECK(true)',t);
-   EXECUTE format('GRANT SELECT ON TABLE wokker_vendor_v2.%I TO wokker_vendor_v2_runtime',t);
-  ELSE
-   EXECUTE format('CREATE POLICY scoped_runtime ON wokker_vendor_v2.%I TO wokker_vendor_v2_runtime USING(true) WITH CHECK(true)',t);
-   EXECUTE format('GRANT SELECT,INSERT ON TABLE wokker_vendor_v2.%I TO wokker_vendor_v2_runtime',t);
-  END IF;
- END LOOP;
-END $$;
-GRANT USAGE ON SCHEMA wokker_vendor_v2 TO wokker_vendor_v2_runtime;
-RESET ROLE;
-REVOKE wokker_vendor_v2_storage FROM postgres GRANTED BY postgres;
-COMMIT;
-),
- sign_key_sha text NOT NULL CHECK(sign_key_sha ~ '^[0-9a-f]{64}
-BEGIN
- FOREACH t IN ARRAY ARRAY['control','route','storage_receipt','observation','presence','claim','delivery_result'] LOOP
-  EXECUTE format('ALTER TABLE wokker_vendor_v2.%I ENABLE ROW LEVEL SECURITY',t);
-  EXECUTE format('ALTER TABLE wokker_vendor_v2.%I FORCE ROW LEVEL SECURITY',t);
-  EXECUTE format('REVOKE ALL ON TABLE wokker_vendor_v2.%I FROM PUBLIC',t);
-  IF t IN ('control','route') THEN
-   EXECUTE format('CREATE POLICY scope_read ON wokker_vendor_v2.%I FOR SELECT TO wokker_vendor_v2_runtime USING(true)',t);
-   EXECUTE format('CREATE POLICY operator_seed ON wokker_vendor_v2.%I FOR INSERT TO wokker_vendor_v2_storage WITH CHECK(true)',t);
-   EXECUTE format('GRANT SELECT ON TABLE wokker_vendor_v2.%I TO wokker_vendor_v2_runtime',t);
-  ELSE
-   EXECUTE format('CREATE POLICY scoped_runtime ON wokker_vendor_v2.%I TO wokker_vendor_v2_runtime USING(true) WITH CHECK(true)',t);
-   EXECUTE format('GRANT SELECT,INSERT ON TABLE wokker_vendor_v2.%I TO wokker_vendor_v2_runtime',t);
-  END IF;
- END LOOP;
-END $$;
-GRANT USAGE ON SCHEMA wokker_vendor_v2 TO wokker_vendor_v2_runtime;
-RESET ROLE;
-REVOKE wokker_vendor_v2_storage FROM postgres GRANTED BY postgres;
-COMMIT;
-)
+ route_map_sha text NOT NULL CHECK(route_map_sha ~ '^[0-9a-f]{64}$'),
+ sign_key_sha text NOT NULL CHECK(sign_key_sha ~ '^[0-9a-f]{64}$')
 );
 CREATE TABLE wokker_vendor_v2.source_route(
  restaurant_key text PRIMARY KEY CHECK(length(restaurant_key) BETWEEN 1 AND 100),
@@ -129,119 +89,19 @@ CREATE TABLE wokker_vendor_v2.source_route(
 );
 CREATE TABLE wokker_vendor_v2.full_source_receipt(
  snapshot_sha text PRIMARY KEY REFERENCES wokker_vendor_v2.storage_receipt(snapshot_sha),
- source_snapshot_sha text NOT NULL UNIQUE CHECK(source_snapshot_sha ~ '^[0-9a-f]{64}
-BEGIN
- FOREACH t IN ARRAY ARRAY['control','route','storage_receipt','observation','presence','claim','delivery_result'] LOOP
-  EXECUTE format('ALTER TABLE wokker_vendor_v2.%I ENABLE ROW LEVEL SECURITY',t);
-  EXECUTE format('ALTER TABLE wokker_vendor_v2.%I FORCE ROW LEVEL SECURITY',t);
-  EXECUTE format('REVOKE ALL ON TABLE wokker_vendor_v2.%I FROM PUBLIC',t);
-  IF t IN ('control','route') THEN
-   EXECUTE format('CREATE POLICY scope_read ON wokker_vendor_v2.%I FOR SELECT TO wokker_vendor_v2_runtime USING(true)',t);
-   EXECUTE format('CREATE POLICY operator_seed ON wokker_vendor_v2.%I FOR INSERT TO wokker_vendor_v2_storage WITH CHECK(true)',t);
-   EXECUTE format('GRANT SELECT ON TABLE wokker_vendor_v2.%I TO wokker_vendor_v2_runtime',t);
-  ELSE
-   EXECUTE format('CREATE POLICY scoped_runtime ON wokker_vendor_v2.%I TO wokker_vendor_v2_runtime USING(true) WITH CHECK(true)',t);
-   EXECUTE format('GRANT SELECT,INSERT ON TABLE wokker_vendor_v2.%I TO wokker_vendor_v2_runtime',t);
-  END IF;
- END LOOP;
-END $$;
-GRANT USAGE ON SCHEMA wokker_vendor_v2 TO wokker_vendor_v2_runtime;
-RESET ROLE;
-REVOKE wokker_vendor_v2_storage FROM postgres GRANTED BY postgres;
-COMMIT;
-),
- partial_proof_sha text NOT NULL CHECK(partial_proof_sha ~ '^[0-9a-f]{64}
-BEGIN
- FOREACH t IN ARRAY ARRAY['control','route','storage_receipt','observation','presence','claim','delivery_result'] LOOP
-  EXECUTE format('ALTER TABLE wokker_vendor_v2.%I ENABLE ROW LEVEL SECURITY',t);
-  EXECUTE format('ALTER TABLE wokker_vendor_v2.%I FORCE ROW LEVEL SECURITY',t);
-  EXECUTE format('REVOKE ALL ON TABLE wokker_vendor_v2.%I FROM PUBLIC',t);
-  IF t IN ('control','route') THEN
-   EXECUTE format('CREATE POLICY scope_read ON wokker_vendor_v2.%I FOR SELECT TO wokker_vendor_v2_runtime USING(true)',t);
-   EXECUTE format('CREATE POLICY operator_seed ON wokker_vendor_v2.%I FOR INSERT TO wokker_vendor_v2_storage WITH CHECK(true)',t);
-   EXECUTE format('GRANT SELECT ON TABLE wokker_vendor_v2.%I TO wokker_vendor_v2_runtime',t);
-  ELSE
-   EXECUTE format('CREATE POLICY scoped_runtime ON wokker_vendor_v2.%I TO wokker_vendor_v2_runtime USING(true) WITH CHECK(true)',t);
-   EXECUTE format('GRANT SELECT,INSERT ON TABLE wokker_vendor_v2.%I TO wokker_vendor_v2_runtime',t);
-  END IF;
- END LOOP;
-END $$;
-GRANT USAGE ON SCHEMA wokker_vendor_v2 TO wokker_vendor_v2_runtime;
-RESET ROLE;
-REVOKE wokker_vendor_v2_storage FROM postgres GRANTED BY postgres;
-COMMIT;
-),
+ source_snapshot_sha text NOT NULL UNIQUE CHECK(source_snapshot_sha ~ '^[0-9a-f]{64}$'),
+ partial_proof_sha text NOT NULL CHECK(partial_proof_sha ~ '^[0-9a-f]{64}$'),
  legacy_matches integer NOT NULL CHECK(legacy_matches>=0),
  qualified_count integer NOT NULL CHECK(qualified_count>=0),
  unqualified_count integer NOT NULL CHECK(unqualified_count>=0),
  CHECK(legacy_matches+qualified_count+unqualified_count BETWEEN 1 AND 2000)
 );
 CREATE TABLE wokker_vendor_v2.source_witness(
- review_hash text PRIMARY KEY CHECK(review_hash ~ '^[0-9a-f]{64}
-BEGIN
- FOREACH t IN ARRAY ARRAY['control','route','storage_receipt','observation','presence','claim','delivery_result'] LOOP
-  EXECUTE format('ALTER TABLE wokker_vendor_v2.%I ENABLE ROW LEVEL SECURITY',t);
-  EXECUTE format('ALTER TABLE wokker_vendor_v2.%I FORCE ROW LEVEL SECURITY',t);
-  EXECUTE format('REVOKE ALL ON TABLE wokker_vendor_v2.%I FROM PUBLIC',t);
-  IF t IN ('control','route') THEN
-   EXECUTE format('CREATE POLICY scope_read ON wokker_vendor_v2.%I FOR SELECT TO wokker_vendor_v2_runtime USING(true)',t);
-   EXECUTE format('CREATE POLICY operator_seed ON wokker_vendor_v2.%I FOR INSERT TO wokker_vendor_v2_storage WITH CHECK(true)',t);
-   EXECUTE format('GRANT SELECT ON TABLE wokker_vendor_v2.%I TO wokker_vendor_v2_runtime',t);
-  ELSE
-   EXECUTE format('CREATE POLICY scoped_runtime ON wokker_vendor_v2.%I TO wokker_vendor_v2_runtime USING(true) WITH CHECK(true)',t);
-   EXECUTE format('GRANT SELECT,INSERT ON TABLE wokker_vendor_v2.%I TO wokker_vendor_v2_runtime',t);
-  END IF;
- END LOOP;
-END $$;
-GRANT USAGE ON SCHEMA wokker_vendor_v2 TO wokker_vendor_v2_runtime;
-RESET ROLE;
-REVOKE wokker_vendor_v2_storage FROM postgres GRANTED BY postgres;
-COMMIT;
-),
+ review_hash text PRIMARY KEY CHECK(review_hash ~ '^[0-9a-f]{64}$'),
  restaurant_key text NOT NULL REFERENCES wokker_vendor_v2.source_route(restaurant_key),
  route_key text NOT NULL, revision uuid NOT NULL, rating smallint NOT NULL CHECK(rating BETWEEN 1 AND 5),
- display_day date NOT NULL, witness_sha text NOT NULL CHECK(witness_sha ~ '^[0-9a-f]{64}
-BEGIN
- FOREACH t IN ARRAY ARRAY['control','route','storage_receipt','observation','presence','claim','delivery_result'] LOOP
-  EXECUTE format('ALTER TABLE wokker_vendor_v2.%I ENABLE ROW LEVEL SECURITY',t);
-  EXECUTE format('ALTER TABLE wokker_vendor_v2.%I FORCE ROW LEVEL SECURITY',t);
-  EXECUTE format('REVOKE ALL ON TABLE wokker_vendor_v2.%I FROM PUBLIC',t);
-  IF t IN ('control','route') THEN
-   EXECUTE format('CREATE POLICY scope_read ON wokker_vendor_v2.%I FOR SELECT TO wokker_vendor_v2_runtime USING(true)',t);
-   EXECUTE format('CREATE POLICY operator_seed ON wokker_vendor_v2.%I FOR INSERT TO wokker_vendor_v2_storage WITH CHECK(true)',t);
-   EXECUTE format('GRANT SELECT ON TABLE wokker_vendor_v2.%I TO wokker_vendor_v2_runtime',t);
-  ELSE
-   EXECUTE format('CREATE POLICY scoped_runtime ON wokker_vendor_v2.%I TO wokker_vendor_v2_runtime USING(true) WITH CHECK(true)',t);
-   EXECUTE format('GRANT SELECT,INSERT ON TABLE wokker_vendor_v2.%I TO wokker_vendor_v2_runtime',t);
-  END IF;
- END LOOP;
-END $$;
-GRANT USAGE ON SCHEMA wokker_vendor_v2 TO wokker_vendor_v2_runtime;
-RESET ROLE;
-REVOKE wokker_vendor_v2_storage FROM postgres GRANTED BY postgres;
-COMMIT;
-),
- short_order_ref text NOT NULL CHECK(short_order_ref ~ '^[0-9a-f]{64}
-BEGIN
- FOREACH t IN ARRAY ARRAY['control','route','storage_receipt','observation','presence','claim','delivery_result'] LOOP
-  EXECUTE format('ALTER TABLE wokker_vendor_v2.%I ENABLE ROW LEVEL SECURITY',t);
-  EXECUTE format('ALTER TABLE wokker_vendor_v2.%I FORCE ROW LEVEL SECURITY',t);
-  EXECUTE format('REVOKE ALL ON TABLE wokker_vendor_v2.%I FROM PUBLIC',t);
-  IF t IN ('control','route') THEN
-   EXECUTE format('CREATE POLICY scope_read ON wokker_vendor_v2.%I FOR SELECT TO wokker_vendor_v2_runtime USING(true)',t);
-   EXECUTE format('CREATE POLICY operator_seed ON wokker_vendor_v2.%I FOR INSERT TO wokker_vendor_v2_storage WITH CHECK(true)',t);
-   EXECUTE format('GRANT SELECT ON TABLE wokker_vendor_v2.%I TO wokker_vendor_v2_runtime',t);
-  ELSE
-   EXECUTE format('CREATE POLICY scoped_runtime ON wokker_vendor_v2.%I TO wokker_vendor_v2_runtime USING(true) WITH CHECK(true)',t);
-   EXECUTE format('GRANT SELECT,INSERT ON TABLE wokker_vendor_v2.%I TO wokker_vendor_v2_runtime',t);
-  END IF;
- END LOOP;
-END $$;
-GRANT USAGE ON SCHEMA wokker_vendor_v2 TO wokker_vendor_v2_runtime;
-RESET ROLE;
-REVOKE wokker_vendor_v2_storage FROM postgres GRANTED BY postgres;
-COMMIT;
-),
+ display_day date NOT NULL, witness_sha text NOT NULL CHECK(witness_sha ~ '^[0-9a-f]{64}$'),
+ short_order_ref text NOT NULL CHECK(short_order_ref ~ '^[0-9a-f]{64}$'),
  first_storage_sha text NOT NULL REFERENCES wokker_vendor_v2.full_source_receipt(snapshot_sha),
  stored_observed_at timestamptz NOT NULL,
  FOREIGN KEY(route_key,revision) REFERENCES wokker_vendor_v2.route(route_key,revision),
@@ -252,27 +112,7 @@ CREATE TABLE wokker_vendor_v2.source_presence(
  review_hash text REFERENCES wokker_vendor_v2.source_witness(review_hash),
  classification text NOT NULL CHECK(classification IN ('known_v2','new_marker','unqualified_witness')),
  marker_first_seen timestamptz, marker_checked_at timestamptz,
- marker_proof_sha text CHECK(marker_proof_sha ~ '^[0-9a-f]{64}
-BEGIN
- FOREACH t IN ARRAY ARRAY['control','route','storage_receipt','observation','presence','claim','delivery_result'] LOOP
-  EXECUTE format('ALTER TABLE wokker_vendor_v2.%I ENABLE ROW LEVEL SECURITY',t);
-  EXECUTE format('ALTER TABLE wokker_vendor_v2.%I FORCE ROW LEVEL SECURITY',t);
-  EXECUTE format('REVOKE ALL ON TABLE wokker_vendor_v2.%I FROM PUBLIC',t);
-  IF t IN ('control','route') THEN
-   EXECUTE format('CREATE POLICY scope_read ON wokker_vendor_v2.%I FOR SELECT TO wokker_vendor_v2_runtime USING(true)',t);
-   EXECUTE format('CREATE POLICY operator_seed ON wokker_vendor_v2.%I FOR INSERT TO wokker_vendor_v2_storage WITH CHECK(true)',t);
-   EXECUTE format('GRANT SELECT ON TABLE wokker_vendor_v2.%I TO wokker_vendor_v2_runtime',t);
-  ELSE
-   EXECUTE format('CREATE POLICY scoped_runtime ON wokker_vendor_v2.%I TO wokker_vendor_v2_runtime USING(true) WITH CHECK(true)',t);
-   EXECUTE format('GRANT SELECT,INSERT ON TABLE wokker_vendor_v2.%I TO wokker_vendor_v2_runtime',t);
-  END IF;
- END LOOP;
-END $$;
-GRANT USAGE ON SCHEMA wokker_vendor_v2 TO wokker_vendor_v2_runtime;
-RESET ROLE;
-REVOKE wokker_vendor_v2_storage FROM postgres GRANTED BY postgres;
-COMMIT;
-),
+ marker_proof_sha text CHECK(marker_proof_sha ~ '^[0-9a-f]{64}$'),
  marker_state text CHECK(marker_state IN ('visible','absent','unverified')),
  marker_reason text CHECK(marker_reason IN ('layout_unverified','comment_changed','scan_budget','proof_budget')),
  CHECK((marker_first_seen IS NULL AND marker_checked_at IS NULL AND marker_proof_sha IS NULL AND marker_state IS NULL AND marker_reason IS NULL)
@@ -280,14 +120,14 @@ COMMIT;
      AND marker_first_seen<=marker_checked_at AND ((marker_state='unverified' AND marker_reason IS NOT NULL) OR (marker_state IN ('visible','absent') AND marker_reason IS NULL)))),
  PRIMARY KEY(snapshot_sha,review_hash)
 );
-DO $
+DO $$
 DECLARE t text;
 BEGIN
- FOREACH t IN ARRAY ARRAY['control','route','storage_receipt','observation','presence','claim','delivery_result'] LOOP
+ FOREACH t IN ARRAY ARRAY['control','route','storage_receipt','observation','presence','claim','delivery_result','source_authority','source_route','full_source_receipt','source_witness','source_presence'] LOOP
   EXECUTE format('ALTER TABLE wokker_vendor_v2.%I ENABLE ROW LEVEL SECURITY',t);
   EXECUTE format('ALTER TABLE wokker_vendor_v2.%I FORCE ROW LEVEL SECURITY',t);
   EXECUTE format('REVOKE ALL ON TABLE wokker_vendor_v2.%I FROM PUBLIC',t);
-  IF t IN ('control','route') THEN
+  IF t IN ('control','route','source_authority','source_route') THEN
    EXECUTE format('CREATE POLICY scope_read ON wokker_vendor_v2.%I FOR SELECT TO wokker_vendor_v2_runtime USING(true)',t);
    EXECUTE format('CREATE POLICY operator_seed ON wokker_vendor_v2.%I FOR INSERT TO wokker_vendor_v2_storage WITH CHECK(true)',t);
    EXECUTE format('GRANT SELECT ON TABLE wokker_vendor_v2.%I TO wokker_vendor_v2_runtime',t);

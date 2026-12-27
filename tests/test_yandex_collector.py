@@ -2401,6 +2401,7 @@ def visible_vendor_count_observation(now=NOW):
 
 def test_observed_maps_share_shape_and_no_raw_ids_in_payload():
     from urllib.parse import urlencode
+    stamp=NOW.astimezone(c.MOSCOW).replace(hour=12,minute=0,second=0,microsecond=0).astimezone(timezone.utc)
     card=next(iter(MAPS.values()))
     review="a"*26
     url=maps_share(card,review)
@@ -2413,30 +2414,35 @@ def test_observed_maps_share_shape_and_no_raw_ids_in_payload():
         url+"&reviews%5BpublicId%5D="+"b"*26,url+"&author=unknown",
         url.replace("https://","http://"),url+"#fragment"):
         with pytest.raises(ValueError):c.maps_public_review_id(bad,card)
-    obs=visible_maps_observation()
-    p=c.visible_maps_payload(MAPS,obs,NOW,KEY)
+    obs=visible_maps_observation(stamp)
+    p=c.visible_maps_payload(MAPS,obs,stamp,KEY)
     assert p["snapshot"]["expected_count"]==15 and len(p["snapshot"]["cards"])==15
-    assert p["snapshot"]["observed_at"]==(NOW-timedelta(seconds=14)).isoformat()
+    assert p["snapshot"]["observed_at"]==(stamp-timedelta(seconds=14)).isoformat()
     assert "visible_share_href" not in repr(p) and "yandex.com" not in repr(p) and "a"*24 not in repr(p)
     obs["points"][0]["rows"][0]["visible_share_href"]=maps_share("999","a"*26)
-    with pytest.raises(ValueError):c.visible_maps_payload(MAPS,obs,NOW,KEY)
-    obs=visible_maps_observation()
-    obs["points"][0]["observed_at"]=(NOW-timedelta(minutes=11)).isoformat()
-    with pytest.raises(ValueError):c.visible_maps_payload(MAPS,obs,NOW,KEY)
-    obs=visible_maps_observation()
+    with pytest.raises(ValueError):c.visible_maps_payload(MAPS,obs,stamp,KEY)
+    obs=visible_maps_observation(stamp)
+    obs["points"][0]["observed_at"]=(stamp-timedelta(minutes=11)).isoformat()
+    with pytest.raises(ValueError):c.visible_maps_payload(MAPS,obs,stamp,KEY)
+    obs=visible_maps_observation(stamp)
     obs["points"][0]["rows"].append(copy.deepcopy(obs["points"][0]["rows"][0]))
     obs["points"][0]["expected_count"]=2
-    with pytest.raises(ValueError):c.visible_maps_payload(MAPS,obs,NOW,KEY)
+    with pytest.raises(ValueError):c.visible_maps_payload(MAPS,obs,stamp,KEY)
+    # A fresh-looking 14-second observation is still stale across Moscow midnight.
+    midnight=stamp.astimezone(c.MOSCOW).replace(hour=0,minute=0,second=13).astimezone(timezone.utc)
+    with pytest.raises(ValueError,match="stale_point"):
+        c.visible_maps_payload(MAPS,visible_maps_observation(midnight),midnight,KEY)
 
 
 def test_vendor_count_only_complete_all_five_and_no_fabricated_ids():
     from utils import yandex_review_digest as d
-    obs=visible_vendor_count_observation()
-    p=c.visible_vendor_count_payload(VENDOR,obs,NOW)
+    stamp=NOW.astimezone(c.MOSCOW).replace(hour=12,minute=0,second=0,microsecond=0).astimezone(timezone.utc)
+    obs=visible_vendor_count_observation(stamp)
+    p=c.visible_vendor_count_payload(VENDOR,obs,stamp)
     assert "reviews" not in p["snapshot"] and "source_hash" not in repr(p) and p["snapshot"]["expected_count"]==60
     assert c.validate_count_coverage(p["coverage"],VENDOR,p["snapshot"]["coverage"])==60
     points=[{"key":k,"name":k} for k in VENDOR]
-    _,_,counts=d.parse_complete_snapshot(p["snapshot"],points,NOW)
+    _,_,counts=d.parse_complete_snapshot(p["snapshot"],points,stamp)
     assert sum(x[0] for x in counts.values())==15 and sum(x[1] for x in counts.values())==30
     for edit in (
         lambda o:o.update(visible_service_filter="all"),
@@ -2447,12 +2453,15 @@ def test_vendor_count_only_complete_all_five_and_no_fabricated_ids():
         lambda o:o["points"][0]["days"][0].update(expected_count=999),
         lambda o:o["points"][0]["days"][0]["ratings"].update({"1":True}),
     ):
-        obs=visible_vendor_count_observation();edit(obs)
-        with pytest.raises(ValueError):c.visible_vendor_count_payload(VENDOR,obs,NOW)
+        obs=visible_vendor_count_observation(stamp);edit(obs)
+        with pytest.raises(ValueError):c.visible_vendor_count_payload(VENDOR,obs,stamp)
     bad=copy.deepcopy(p["snapshot"]);bad["coverage"][0]["ratings"]["4"]=999
-    with pytest.raises(ValueError):d.parse_complete_snapshot(bad,points,NOW)
+    with pytest.raises(ValueError):d.parse_complete_snapshot(bad,points,stamp)
     bad=copy.deepcopy(p["snapshot"]);bad["coverage"].pop()
-    with pytest.raises(ValueError):d.parse_complete_snapshot(bad,points,NOW)
+    with pytest.raises(ValueError):d.parse_complete_snapshot(bad,points,stamp)
+    midnight=stamp.astimezone(c.MOSCOW).replace(hour=0,minute=0,second=13).astimezone(timezone.utc)
+    with pytest.raises(ValueError,match="stale_point"):
+        c.visible_vendor_count_payload(VENDOR,visible_vendor_count_observation(midnight),midnight)
 
 def test_observation_tls_diagnostic_only_authenticated_private_peer(monkeypatch,caplog):
     import hashlib

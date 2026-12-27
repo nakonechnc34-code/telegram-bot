@@ -30,7 +30,7 @@
   }
   if(!page)return;
   const $=id=>document.getElementById(id);
-  let current=null,busy=false,rollover=null,second=null,cutover=null,recoveryRead=null,recoverySend=null,quarantineDecision=null,disposeDecision=null,rolloverQueue=null,refreshSecond=()=>{};
+  let current=null,busy=false,rollover=null,second=null,cutover=null,recoveryRead=null,recoverySend=null,quarantineDecision=null,disposeDecision=null,rolloverQueue=null,startingBaseline=null,refreshSecond=()=>{};
   const readinessButton=$("observation-readiness"),readinessResult=$("observation-readiness-result");
   const quietReady=data=>data?.rollover_ready===true&&
     !((current?.rollover_queue_available===true||current?.rollover_protect_current===true)&&data?.day_transition===true&&data?.unseen_current_potentially_eligible>0);
@@ -42,6 +42,7 @@
     if($("cutover-quarantine"))$("cutover-quarantine").hidden=value.cutover_quarantine_available!==true;
     if($("cutover-dispose"))$("cutover-dispose").hidden=value.cutover_dispose_available!==true;
     if($("rollover-queue"))$("rollover-queue").hidden=value.rollover_queue_available!==true;
+    if($("starting-baseline"))$("starting-baseline").hidden=value.starting_baseline_available!==true;
     if($("second-territory")){
       if(value.territories_v2_available===true)refreshSecond();
       else{$("second-territory").hidden=true;second=null;}
@@ -103,6 +104,10 @@
       $("dispose-preview").disabled=busy||!$("dispose-receipt").value.trim();
       $("dispose-commit").disabled=busy||!disposeDecision||!$("dispose-confirm").checked;
     }
+    if($("starting-baseline")&&!$("starting-baseline").hidden){
+      $("starting-baseline-preview").disabled=busy||!/^\d{1,3}$/.test($("starting-baseline-approved-count").value)||Number($("starting-baseline-approved-count").value)>199||!/^[a-f0-9]{64}$/.test($("starting-baseline-approved-set").value.trim());
+      $("starting-baseline-commit").disabled=busy||startingBaseline?.ready!==true||!$("starting-baseline-confirm").checked;
+    }
     if($("rollover-queue")&&!$("rollover-queue").hidden){
       $("rollover-queue-preview").disabled=busy;
       $("rollover-queue-commit").disabled=busy||rolloverQueue?.ready!==true||!$("rollover-queue-confirm").checked;
@@ -149,6 +154,25 @@
     $("dispose-preview").onclick=()=>{reset();const receipt=$("dispose-receipt").value.trim();load("recovery_dispose_preview",{receipt},r=>{if(r.ready!==true)throw Error();disposeDecision={...r,receipt};notice.textContent="Дата "+r.day+". Ожидающие: "+r.pending+" · первая территория: "+r.primary+" · вторая: "+r.secondary+". Ни одной попытки. История сохраняется.";});};
     $("dispose-commit").onclick=()=>{if(!disposeDecision||!$("dispose-confirm").checked)return;const {receipt,decision_digest}=disposeDecision;reset();load("recovery_dispose_commit",{receipt,decision_digest,confirm:true},r=>{if(r.state!=="closed_without_send")throw Error();notice.textContent="Закрыто без отправки: "+r.closed+". История сохранена.";});};
     $("dispose-confirm").onchange=buttons;
+  }
+  if($("starting-baseline")){
+    const notice=$("starting-baseline-status"),finger=$("starting-baseline-set");
+    const reset=()=>{startingBaseline=null;$("starting-baseline-confirm").checked=false;finger.textContent="";};
+    const load=async(op,body,done)=>{if(busy)return;busy=true;buttons();notice.textContent="Проверяем…";try{done(await post("territories",{operation:op,...body}));}catch{notice.textContent="Не подтверждено. Убедитесь, что есть следующий свежий неизменный снимок; если список изменился, согласуйте новую точную базу. Не повторяйте действие вслепую.";}finally{busy=false;buttons();}};
+    $("starting-baseline-preview").onclick=()=>{reset();const expected_count=Number($("starting-baseline-approved-count").value),set_sha256=$("starting-baseline-approved-set").value.trim();load("preview_start_baseline",{expected_count,set_sha256},r=>{
+      if(typeof r.ready!=="boolean"||!Number.isInteger(r.visible)||!/^[a-f0-9]{64}$/.test(r.set_sha256))throw Error();
+      startingBaseline=r;finger.textContent=r.set_sha256;
+      notice.textContent="Видимых оценок: "+r.visible+" · ранее не встречались: "+r.unseen+" · ранее учтены: "+r.already_seen+" · изменена только группа даты: "+r.group_only_changed+" · другая оценка/точка: "+r.rating_or_restaurant_changed+" · сохранены отправленные: "+r.sent_preserved+" · закрытые: "+r.suppressed_preserved+" · без повтора: "+r.quarantined_preserved+". "+(r.ready?"Дождитесь следующего полного неизменного снимка и подтвердите точное количество.":r.anchor_matches===false?"Зафиксировать нельзя: список отличается от согласованной базы. Новые наблюдения не закрыты.":"Зафиксировать нельзя: есть неоднозначное изменение оценки или точки.");
+    });};
+    $("starting-baseline-commit").onclick=()=>{if(!startingBaseline?.ready||!$("starting-baseline-confirm").checked)return;
+      const {decision_digest,first_observed_at,first_snapshot_sha256,set_sha256,visible}=startingBaseline;reset();
+      load("commit_start_baseline",{decision_digest,first_observed_at,first_snapshot_sha256,set_sha256,expected_count:visible,confirm:true},r=>{
+        if(r.state!=="starting_baseline_without_send"||r.visible!==visible)throw Error();
+        notice.textContent="Зафиксировано без отправки: "+r.visible+". История сохранена. Начало наблюдения: "+new Date(r.cutoff_at).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК.";
+      });
+    };
+    for(const id of ["starting-baseline-approved-count","starting-baseline-approved-set"])$(id).oninput=()=>{reset();buttons();};
+    $("starting-baseline-confirm").onchange=buttons;
   }
   if($("rollover-queue")){
     const notice=$("rollover-queue-status");

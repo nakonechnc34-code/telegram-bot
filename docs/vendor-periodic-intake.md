@@ -454,3 +454,26 @@ and existing automatic order-alert path are ready. Manual rollover queue
 remains a fallback for a discontinuity; either rollover protection flag blocks
 a silent manual commit of eligible current observations. New flag activation
 does not extend any grant or approve past observation recovery.
+
+
+### Owner-approved exact new starting cutoff (OFF)
+
+Use `WOKKER_VENDOR_START_BASELINE=1` only with existing owner recovery read,
+source/comment epoch and quarantine permission, while legacy/recovery/ordinary
+auto send and preparation are OFF. A current complete healthy protected snapshot
+must match the exact owner-approved count and SHA of the canonical source set
+(no timestamp). Preview classifies overlap changes into display-group-only
+versus rating/restaurant; the latter always blocks. Require zero global
+pending, zero unknown except exact previously approved no-retry quarantine,
+no active recovery receipt, and pinned complete two-territory routing.
+The owner explicitly confirms only that exact starting set. The commit
+must inspect another distinct protected capture 15s–6min later with identical
+set and prior HMAC-bound durable feed/state/route. Any growth, disappearance,
+identity/point/rating change or changed anchor requires new owner review;
+the earlier approved count never permits silent expansion. The exact current
+group-only shifts may be adopted as mutable display evidence, not publication
+dates; old identity hash, state, first_seen, rating, route, delivery receipt,
+claim and quarantine are preserved. Previously unseen members become
+baseline with no raw order number, no provider send, no ACK. A normal prepared
+rollover receipt queued=0 records the exact accepted cutoff and allows the
+existing automatic pipeline to resume only once separately authorized.

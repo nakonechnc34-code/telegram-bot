@@ -1,0 +1,39 @@
+name: Notification ACL isolation PG17
+on:
+  pull_request:
+    paths:
+      - 'docs/sql/wokker-notification-staff-acl-inventory.sql'
+      - 'docs/sql/wokker-ios-news-subscription-draft.sql'
+      - 'tests/sql/notification-clean-acl-fixture-guard.sql'
+      - 'tests/test_notification_acl_isolation_pg.py'
+      - '.github/workflows/notification-acl-isolation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: wokker_push_acl_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d wokker_push_acl_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      WOKKER_NOTIFICATION_ACL_CI_DSN: postgresql://ci:ci@127.0.0.1:5432/wokker_push_acl_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pytest -q tests/test_notification_acl_isolation_pg.py

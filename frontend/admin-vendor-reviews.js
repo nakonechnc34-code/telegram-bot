@@ -30,7 +30,7 @@
   }
   if(!page)return;
   const $=id=>document.getElementById(id);
-  let current=null,busy=false,rollover=null,second=null,cutover=null,recoveryRead=null,recoverySend=null,quarantineDecision=null,disposeDecision=null,rolloverQueue=null,startingBaseline=null,refreshSecond=()=>{};
+  let current=null,busy=false,rollover=null,second=null,cutover=null,recoveryRead=null,recoverySend=null,quarantineDecision=null,ordinaryDecision=null,disposeDecision=null,rolloverQueue=null,startingBaseline=null,refreshSecond=()=>{};
   const readinessButton=$("observation-readiness"),readinessResult=$("observation-readiness-result");
   const quietReady=data=>data?.rollover_ready===true&&
     !((current?.rollover_queue_available===true||current?.rollover_protect_current===true)&&data?.day_transition===true&&data?.unseen_current_potentially_eligible>0);
@@ -40,6 +40,7 @@
     if($("periodic-health"))$("periodic-health").hidden=value.periodic_health_available!==true;
     if($("cutover-recovery"))$("cutover-recovery").hidden=value.cutover_recovery_available!==true;
     if($("cutover-quarantine"))$("cutover-quarantine").hidden=value.cutover_quarantine_available!==true;
+    if($("ordinary-quarantine"))$("ordinary-quarantine").hidden=value.ordinary_quarantine_available!==true;
     if($("cutover-dispose"))$("cutover-dispose").hidden=value.cutover_dispose_available!==true;
     if($("rollover-queue"))$("rollover-queue").hidden=value.rollover_queue_available!==true;
     if($("starting-baseline"))$("starting-baseline").hidden=value.starting_baseline_available!==true;
@@ -112,6 +113,10 @@
       $("rollover-queue-preview").disabled=busy;
       $("rollover-queue-commit").disabled=busy||rolloverQueue?.ready!==true||!$("rollover-queue-confirm").checked;
     }
+    if($("ordinary-quarantine")&&!$("ordinary-quarantine").hidden){
+      $("ordinary-preview").disabled=busy;
+      $("ordinary-commit").disabled=busy||!ordinaryDecision||!$("ordinary-confirm").checked;
+    }
     if($("cutover-quarantine")&&!$("cutover-quarantine").hidden){
       $("quarantine-preview").disabled=busy;
       $("quarantine-commit").disabled=busy||!quarantineDecision||!$("quarantine-confirm").checked;
@@ -182,6 +187,14 @@
     $("rollover-queue-preview").onclick=()=>{reset();load("preview_rollover_queue",{},r=>{if(typeof r.ready!=="boolean")throw Error();rolloverQueue=r;notice.textContent=r.ready?"Дата "+r.day+". Новые наблюдения: "+r.pending+" · первая территория: "+r.primary+" · вторая: "+r.secondary+". Отправка не разрешена.":"Новых подходящих наблюдений нет. Можно выполнить штатную сверку тихой базы.";});};
     $("rollover-queue-commit").onclick=()=>{if(!rolloverQueue?.ready||!$("rollover-queue-confirm").checked)return;const {decision_digest}=rolloverQueue;reset();load("commit_rollover_queue",{decision_digest,confirm:true},r=>{if(r.state!=="new_day_staged_without_send")throw Error();notice.textContent="Сохранено ожидающими: "+r.pending+". Отправка не выполнялась. Необходим отдельный точный proof комментариев.";});};
     $("rollover-queue-confirm").onchange=buttons;
+  }
+  if($("ordinary-quarantine")){
+    const notice=$("ordinary-status");
+    const reset=()=>{ordinaryDecision=null;$("ordinary-confirm").checked=false;};
+    const load=async(op,body,done)=>{if(busy)return;busy=true;buttons();notice.textContent="Проверяем…";try{done(await post("territories",{operation:op,...body}));}catch{notice.textContent="Не подтверждено. Выключите отправщики и повторите свежую сверку, не отправку.";}finally{busy=false;buttons();}};
+    $("ordinary-preview").onclick=()=>{reset();load("ordinary_quarantine_preview",{},r=>{if(r.ready!==true||r.uncertain!==1)throw Error();ordinaryDecision=r;notice.textContent=r.restaurant+" · "+r.rating+"/5 · попытка "+new Date(r.claimed_at).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК. Доставка неизвестна; подтверждение запретит повтор.";});};
+    $("ordinary-commit").onclick=()=>{if(!ordinaryDecision||!$("ordinary-confirm").checked)return;const {decision_digest,checked_at}=ordinaryDecision;reset();load("ordinary_quarantine_commit",{decision_digest,checked_at,confirm:true},r=>{if(r.state!=="ordinary_quarantined_no_retry")throw Error();notice.textContent="Запрет повтора зафиксирован. Доставка не подтверждена.";});};
+    $("ordinary-confirm").onchange=buttons;
   }
   if($("cutover-quarantine")){
     const notice=$("quarantine-status");

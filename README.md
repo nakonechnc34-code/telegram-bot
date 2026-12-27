@@ -289,6 +289,18 @@ approval and verify staging service capacity; not a delivery guarantee.
 is not an ACK repair. `ack_unconfirmed` and other transfer failures retain
 backoff, and owner `last_result`/`last_acknowledged` remain the diagnostics.
 
+Vendor ordinary partial-proof recovery: if an older prepared receipt has
+unclaimed pending entries and its 225-second claim margin has elapsed, a
+strictly newer complete same-day lease can re-certify precisely those entries
+with fresh per-order proofs in the same live epoch and immutable routes. The
+original receipt and first-seen remain unchanged. The durable hold is recorded
+without any Telegram call; ordinary intake then accepts the newer snapshot,
+and the existing claim path rechecks fresh proof. An otherwise valid late lease
+may advance the feed with all claims still deferred; the 225-second send margin
+is unchanged. Missing/changed proof, revoked permission or prior attempts stop it.
+No new schema, source request, historical replay, false ACK, or relaxed TTL.
+Applies only in the existing explicitly permitted partial-proof pipeline.
+
 
 Before an ordinary partial cycle in the final five minutes of a Moscow day,
 the reader waits until the real next date without a provider request, retaining
@@ -358,4 +370,4 @@ Amvera, только под действующей точной grant и пос�
 Включение только после отдельно согласованных роли, резервной копии и миграций 065/067/068 (четыре таблицы), проверки обратной совместимости на физических устройствах. Слияние кода не запускает кампанию, не сбрасывает пароли и не создаёт рабочие таблицы. Подробнее: [регламент](docs/wokker-employee-first-login.md).
 
 
-**Кандидат безопасного overlap (OFF):** [отдельный /readyz](docs/wokker-readiness.md) и [общая квота входа](docs/wokker-login-shared-limit.md). Singleton, public health, Docker probe и provider flags неизменны. Блокеры перед Zero Downtime: оба first-login endpoints, общий POST limiter, iiko network pacing, полная матрица фоновых worker/provider claims и old/new schema, реальная маршрутизация Amvera. Пробный выпуск OFF не означает включение overlap.
+**Кандидат безопасного overlap (OFF):** [отдельный /readyz](docs/wokker-readiness.md) и [общая квота входа](docs/wokker-login-shared-limit.md). Singleton, public health, Docker probe и provider flags неизменны. Блокеры перед Zero Downtime: оба first-login endpoints, общий POST limiter, iiko network pacing, полная матрица фоновых worker/provider claims и old/new schema, реальная маршрутизация Amvera. Пробный выпуск OFF не означает включение overlap. Android CI: после тестового системного обновления APK однократное синхронное relaunch через `am start -S -W`, прежние проверки версии, UI и отсутствия повторного входа сохранены; при ошибке только диагностика, без автоматического повтора.

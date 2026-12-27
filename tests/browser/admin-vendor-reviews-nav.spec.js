@@ -500,6 +500,7 @@ for(const width of [1440,390])test('owner V1 attention read-only '+width,async (
   });
   await page.goto('/admin/vendor-exceptions');
   await expect(page.locator('#total-count')).toHaveText('3');
+  await expect(page.getByRole('button',{name:/Доказательства V2/})).toBeDisabled();
   await expect(page.getByText('Остановлена владельцем; результат неизвестен')).toBeVisible();
   await expect(page.getByText('Номер не подтверждён').first()).toBeVisible();
   await page.getByRole('button',{name:'Посмотреть'}).first().click();
@@ -513,4 +514,28 @@ for(const width of [1440,390])test('owner V1 attention read-only '+width,async (
   await expect(page.locator('#total-count')).toHaveText('—');
   expect(calls).toBe(3);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+
+for(const width of [1440,390])test('owner Vendor panel attention link only on explicit capability '+width,async ({page})=>{
+  const fs=require('node:fs'),path=require('node:path');
+  let capability=false;
+  await page.setViewportSize({width,height:900});
+  await page.route('**/vendor-attention-nav-test.html',route=>route.fulfill({
+    contentType:'text/html',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.html'),'utf8')
+  }));
+  await page.route('**/admin-vendor-reviews.js*',route=>route.fulfill({
+    contentType:'application/javascript',body:fs.readFileSync(path.join(__dirname,'../../frontend/admin-vendor-reviews.js'),'utf8')
+  }));
+  await page.route('**/api/admin/vendor-reviews/read',route=>route.fulfill({json:{
+    binding:null,points:[],cards:[],source_ids_verified:{},exception_view_available:capability
+  }}));
+  await page.goto('/vendor-attention-nav-test.html');
+  const link=page.locator('#exception-view-link a');
+  await expect(link).toBeHidden();
+  capability=true;await page.locator('#refresh').click();
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute('href','/admin/vendor-exceptions');
+  capability=false;await page.locator('#refresh').click();
+  await expect(link).toBeHidden();
 });

@@ -56,7 +56,7 @@ function render(result){
   const sums=k=>result.lanes.reduce((n,x)=>n+x[k],0);
   const pending=sums("pending_unclaimed"),unknown=sums("attempted")+sums("unconfirmed")+sums("inconsistent"),unqualified=sums("unqualified_witness"),total=pending+unknown+unqualified;
   $("total-count").textContent=String(total);$("pending-count").textContent=String(pending);$("unknown-count").textContent=String(unknown);
-  for(const [k,n] of Object.entries({all:total,pending,unknown,unqualified}))document.querySelector('[data-filter="'+k+'"] span').textContent=String(n);
+  for(const [k,n] of Object.entries({all:total,pending,unknown}))document.querySelector('[data-filter="'+k+'"] span').textContent=String(n);
   const select=$("route-filter");select.replaceChildren(new Option("Все территории","all"));
   for(const key of laneKeys)select.add(new Option(routeLabel(key),key));
   select.value=route;
@@ -92,7 +92,7 @@ async function load(){
   }catch{if(stamp===sequence)unavailable();}
   finally{if(stamp===sequence)$("refresh").disabled=false;}
 }
-document.querySelectorAll(".tab").forEach(button=>button.addEventListener("click",()=>{
+document.querySelectorAll(".tab:not(:disabled)").forEach(button=>button.addEventListener("click",()=>{
   filter=button.dataset.filter;document.querySelectorAll(".tab").forEach(b=>{b.classList.toggle("active",b===button);b.setAttribute("aria-pressed",String(b===button));});load();
 }));
 $("route-filter").addEventListener("change",()=>{route=$("route-filter").value;load();});

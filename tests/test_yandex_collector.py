@@ -1229,10 +1229,13 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 firststamp=boundary+timedelta(seconds=1)
                                 end=min(next_stamp+timedelta(hours=24),firststamp+timedelta(minutes=8))
                                 assert firststamp+timedelta(seconds=195)<end
-                                epoch4=str(uuid4());grant4=(epoch4,next_stamp,end,b"fixture")
+                                # Production renewal starts after the previous durable feed.
+                                # The current capture still lies strictly inside the grant.
+                                grant_start=next_stamp+timedelta(seconds=1) if quarantine_case=="starting_baseline_group_shift" else next_stamp
+                                epoch4=str(uuid4());grant4=(epoch4,grant_start,end,b"fixture")
                                 wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",end,pins,b"test-starting")
                                 cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",epoch4)
-                                cut.setenv(alert_sender.PREFIX+"ORDER_FROM",next_stamp.isoformat())
+                                cut.setenv(alert_sender.PREFIX+"ORDER_FROM",grant_start.isoformat())
                                 cut.setenv(alert_sender.PREFIX+"ORDER_UNTIL",end.isoformat())
                                 with conn,conn.cursor() as cur:
                                     ddl=(ROOT/"docs/sql/wokker-vendor-deferred-comment.sql").read_text()
@@ -1258,11 +1261,30 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                     snap=wire.parse(raw,pins)
                                     appr=starting.set_sha(snap,[x for x in snap.observation["rows"] if not x["visible_order_number"].endswith(("0000901","0000902"))])
                                     split=dict(op,expected_count=2,set_sha256=appr)
-                                    cut.setenv(starting.GROWTH_FLAG,"1");cut.setenv(starting.GROUP_SHIFT_FLAG,"1")
+                                    before_renewal=history()
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("SELECT observed_at FROM wokker_vendor_reviews.order_observation_feed WHERE singleton")
+                                        assert cur.fetchone()[0]==next_stamp<grant_start<firststamp
+                                    with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                    cut.setenv(starting.GROWTH_FLAG,"1")
+                                    with pytest.raises(v.Conflict):v.action(session,own,"territories",split)
+                                    cut.setenv(starting.GROUP_SHIFT_FLAG,"1")
                                     cut.setenv(starting.PRIOR_COUNT,"4");cut.setenv(starting.PRIOR_SET,anchor)
                                     shifted=[dict(x,day="Вчера") for x in new_rows]+[dict(cut_order(903,"point2",2,newday),day="Сегодня")]
                                     clock_ref[0]=firststamp+timedelta(seconds=30)
-                                    source(shifted,clock_ref[0]);proof=v.action(session,own,"territories",split)
+                                    source(shifted,clock_ref[0])
+                                    with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(split,set_sha256="0"*64))
+                                    cut.setenv(starting.PRIOR_SET,"0"*64)
+                                    with pytest.raises(v.Conflict):v.action(session,own,"territories",split)
+                                    cut.setenv(starting.PRIOR_SET,anchor)
+                                    # A capture before the current grant is never accepted even
+                                    # with exact anchor; no reading permission backdating.
+                                    clock_ref[0]=firststamp+timedelta(seconds=31)
+                                    cut.setenv(alert_sender.PREFIX+"ORDER_FROM",clock_ref[0].isoformat())
+                                    with pytest.raises(v.Conflict):v.action(session,own,"territories",split)
+                                    cut.setenv(alert_sender.PREFIX+"ORDER_FROM",grant_start.isoformat())
+                                    assert history()==before_renewal
+                                    proof=v.action(session,own,"territories",split)
                                     assert proof["ready"] and proof["pending_new"]==1 and proof["closed_without_send"]==2
                                     assert proof["prior_set_sha256"]==anchor
                                     split_commit=dict(split,operation="commit_start_baseline",decision_digest=proof["decision_digest"],

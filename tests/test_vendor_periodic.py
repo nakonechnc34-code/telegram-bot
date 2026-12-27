@@ -916,3 +916,154 @@ def test_fast_private_pull_is_opt_in_and_refusals_backoff(monkeypatch):
                    "unavailable_or_unconfirmed",None):
         assert auto.poll_interval(result)==stage.INTERVAL
     assert auto.poll_interval("source_checking")==30
+
+
+def standing_fixture(start=T):
+    from utils import vendor_order_standing_grant as standing
+    root=wire.encode(dict(permit(start),until=(start+timedelta(days=7)).isoformat()))
+    base=stage.grant(root,M,start)
+    authority={"version":standing.VERSION,"scope_id":str(uuid4()),"scope":standing.SCOPE,
+        "technical_lease_seconds":standing.LEASE_SECONDS,"route_sha256":"a"*64,
+        "not_before":start.isoformat(),"until":(start+timedelta(days=5)).isoformat(),
+        "base_grant_sha256":base[3].hex(),"provider_allows_comment_transfer":True,
+        "provider_allows_standing_comment_transfer":True,
+        "provider_permission_reference":"CI fixture only, no real authority"}
+    return root,base,authority
+
+
+def test_standing_authority_exact_scope_expiry_and_immutable_epoch():
+    from utils import vendor_order_alert_proof as proof,vendor_order_standing_grant as standing
+    root,base,authority=standing_fixture()
+    raw=wire.encode(authority)
+    env={standing.FLAG:"1",standing.PREFIX+"PARTIAL_PROOF":"1"}
+    first=proof.permission(raw,base,T,env=env)
+    assert first[0]==standing.effective_epoch(sha256(raw).hexdigest(),authority["route_sha256"])
+    assert first[1:3]==(T,T+timedelta(days=5))
+    assert proof.permission(raw,stage.grant(root,M,T+timedelta(days=2)),T+timedelta(days=2),env=env)==first
+    changed=wire.encode(dict(authority,provider_permission_reference="Different actual reference fixture"))
+    assert proof.permission(changed,base,T,env=env)[0]!=first[0]
+    changed_route=wire.encode(dict(authority,route_sha256="b"*64))
+    assert proof.permission(changed_route,base,T,env=env)[0]!=first[0]
+    with pytest.raises(stage.Stop):proof.permission(raw,base,T+timedelta(days=5),env=env)
+    for wrong in (
+        dict(authority,scope="all_sources"),
+        dict(authority,route_sha256="invalid"),
+        dict(authority,technical_lease_seconds=3600),
+        dict(authority,provider_allows_standing_comment_transfer=False),
+        dict(authority,provider_allows_comment_transfer=False),
+        dict(authority,until=(T+timedelta(days=8)).isoformat()),
+        dict(authority,base_grant_sha256="0"*64),
+        dict(authority,not_before=(T+timedelta(minutes=1)).isoformat()),
+    ):
+        with pytest.raises(stage.Stop):proof.permission(wire.encode(wrong),base,T,env=env)
+    for wrong_env in ({},{standing.FLAG:"1"},dict(env,**{standing.INCOMPATIBLE[0]:"1"}),
+                      dict(env,**{standing.INCOMPATIBLE[1]:"1"}),dict(env,**{standing.FLAG:"true"})):
+        with pytest.raises(stage.Stop):proof.permission(raw,base,T,env=wrong_env)
+    legacy_order=order_permit(base,str(uuid4()))
+    assert proof.permission(wire.encode(legacy_order),base,T,env={})[0]==legacy_order["epoch"]
+    with pytest.raises(stage.Stop):proof.permission(wire.encode(legacy_order),base,T,env=env)
+    with pytest.raises(stage.Stop):
+        proof.permission(wire.encode(dict(legacy_order,until=(T+timedelta(days=2)).isoformat())),base,T,env={})
+
+
+def test_standing_reader_and_actual_five_minute_mtls_lease_after_24h(tmp_path,monkeypatch):
+    from utils import vendor_order_standing_grant as standing,vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    c=Clock();c.stamp=T+timedelta(days=2)
+    root,base,authority=standing_fixture();pins=base[0]
+    currently=[wire.encode(authority)]
+    monkeypatch.setenv(standing.FLAG,"1")
+    monkeypatch.setenv(partial.FLAG,"1")
+    cfg=lambda stamp:(M,stage.grant(root,M,stamp))
+    read_alert=lambda cfg,stamp:proof.permission(currently[0],cfg,stamp)
+    grant=read_alert(base,c.now());epoch=grant[0]
+    class StandingBrowser(Browser):
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):
+            assert authorize()
+        def comment_evidence(self,mapping,snapshot,row,stamp):
+            self.comment_reads+=1
+            return proof.evidence(row,None,stamp)
+    b=StandingBrowser();pki=certificates(tmp_path/"pki")
+    with directories(tmp_path) as (source,receipt):
+        assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,
+                                 max_cycles=2,read_alert_config=read_alert)==0
+        assert b.reads==2 and b.comment_reads==1
+        first=stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())
+        obs=wire.parse(first,pins).observation
+        protected=stage.read_file(source,proof.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
+        parsed=partial.parse(protected,obs,first,epoch,c.now(),T)
+        assert len(parsed)==1 and next(iter(parsed.values()))["state"]=="absent"
+        assert next(iter(parsed.values()))["first_seen"]==obs["observed_at"]
+        slot=listener.Slot(source,receipt,os.geteuid(),os.getegid(),cfg,c.now,read_alert)
+        with server(pki,slot) as peer:
+            call=lambda path,method="GET",body=None,ctx=None:asyncio.run(legacy._exchange("127.0.0.1",peer.server_port,
+                ctx or client_context(pki),method,path,body))
+            with pytest.raises(wire.PullError):call(proof.PATH)
+            assert call(wire.GET_PATH)==first and call(proof.PATH)==protected
+            assert slot.active[3]==c.now()+timedelta(seconds=standing.LEASE_SECONDS)
+            with pytest.raises(wire.PullError):call(proof.PATH,ctx=client_context(pki,client="other"))
+            c.sleep(299)
+            next_obs=observation(c.now(),3);next_raw=wire.envelope(pins,next_obs)
+            items=[]
+            for row in next_obs["rows"]:
+                ident=partial.key(row)
+                if ident in parsed:
+                    items.append(partial.evidence(row,stage.timestamp(parsed[ident]["first_seen"]),c.now(),None))
+                elif row["visible_order_number"].endswith("0000003"):
+                    items.append(partial.evidence(row,c.now(),c.now(),None))
+            next_proof=partial.build(next_raw,epoch,items)
+            stage.publish(source,proof.FILE,next_proof)
+            publish(source,pins,next_obs,c.now())
+            assert call(wire.GET_PATH)==first
+            c.sleep(1)
+            assert call(wire.GET_PATH)==next_raw and call(proof.PATH)==next_proof
+            assert slot.active[3]==c.now()+timedelta(seconds=standing.LEASE_SECONDS)
+            with pytest.raises(wire.PullError):call(wire.ACK_PATH,"POST",wire.encode({"sha256":sha256(first).hexdigest()}))
+            currently[0]=wire.encode(dict(authority,provider_allows_standing_comment_transfer=False))
+            assert wire.decode(call(stage.HEALTH_PATH))["state"]=="stopped"
+            with pytest.raises(wire.PullError):call(proof.PATH)
+            with pytest.raises(wire.PullError):call(wire.ACK_PATH,"POST",wire.encode({"sha256":sha256(next_raw).hexdigest()}))
+            assert slot.acknowledged() is None
+
+
+@pytest.mark.parametrize("failure",["permission_changed","activity_blocked"])
+def test_standing_reader_stops_without_new_provider_read_or_retry(tmp_path,monkeypatch,failure):
+    from utils import vendor_order_standing_grant as standing,vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    c=Clock();c.stamp=T+timedelta(days=2)
+    root,base,authority=standing_fixture()
+    monkeypatch.setenv(standing.FLAG,"1")
+    monkeypatch.setenv(partial.FLAG,"1")
+    cfg=lambda stamp:(M,stage.grant(root,M,stamp))
+    def read_alert(cfg,stamp):
+        if failure=="permission_changed" and c.seconds>=15:
+            raise stage.Stop("permission_changed")
+        return proof.permission(wire.encode(authority),cfg,stamp)
+    class StandingBrowser(Browser):
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):assert authorize()
+    b=StandingBrowser(fail=2 if failure=="activity_blocked" else None)
+    with directories(tmp_path) as (source,receipt):
+        assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,max_cycles=3,
+                                 read_alert_config=read_alert)==2
+        assert b.reads==(1 if failure=="permission_changed" else 2)
+        h=stage.valid_health(stage.read_file(source,"health.json",4096,os.geteuid(),os.getegid()),c.now())
+        assert h["state"]=="stopped" and h["reason"]==failure
+
+
+def test_standing_adjacent_day_retains_exact_previous_witness_only():
+    from utils import vendor_order_standing_grant as standing,vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    root,base,authority=standing_fixture()
+    old_at=T+timedelta(days=2,hours=10,minutes=55)
+    at=old_at+timedelta(minutes=5)
+    env={standing.FLAG:"1",partial.FLAG:"1"}
+    grant=proof.permission(wire.encode(authority),stage.grant(root,M,at),at,env=env)
+    old=observation(old_at,1);prior=old["rows"][0]
+    day=at.astimezone(stage.MOSCOW).date();before=day-timedelta(days=1)
+    raw=[{"order":"Заказ № "+prior["visible_order_number"],"address":prior["source_key"],"day":"Вчера","rating":prior["rating"]},
+         {"order":f"Заказ № {day.strftime('%y%m%d')}-0000002","address":M["point0"],"day":"Сегодня","rating":2}]
+    current=pack_observation(M,raw,2,at,before,day)
+    markers=partial.rollover(old,current,M,grant,at)
+    assert len(markers)==1 and next(iter(markers.values()))["first_seen"]==at.isoformat()
+    raw[0]["rating"]=3
+    changed=pack_observation(M,raw,2,at,before,day)
+    assert partial.rollover(old,changed,M,grant,at) is None
+    absent=pack_observation(M,raw[1:],1,at,before,day)
+    assert partial.rollover(old,absent,M,grant,at) is None

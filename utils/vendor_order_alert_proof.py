@@ -9,6 +9,7 @@ import os
 from uuid import UUID
 
 from utils import vendor_periodic_stage as stage
+from utils import vendor_order_standing_grant as standing
 from utils import vendor_reverse_snapshot as wire
 from utils.vendor_observation_outbox import clean_comment
 
@@ -23,24 +24,41 @@ def enabled():
     return os.getenv(FLAG)=="1"
 
 
-def permission(raw,base,stamp):
+def permission(raw,base,stamp,*,env=None):
     try:
         g=wire.decode(raw,limit=16384)
-        if (type(g) is not dict or set(g)!={"version","epoch","not_before","until","base_grant_sha256",
-                    "provider_allows_comment_transfer","provider_permission_reference"}
-                or g["version"]!=VERSION or g["provider_allows_comment_transfer"] is not True
+        v2=standing.enabled(env)
+        common={"version","not_before","until","base_grant_sha256",
+                "provider_allows_comment_transfer","provider_permission_reference"}
+        fields=common|({"scope_id","scope","technical_lease_seconds","route_sha256",
+                       "provider_allows_standing_comment_transfer"} if v2 else {"epoch"})
+        if (type(g) is not dict or set(g)!=fields
+                or g["version"]!=(standing.VERSION if v2 else VERSION)
+                or g["provider_allows_comment_transfer"] is not True
                 or type(g["provider_permission_reference"]) is not str
                 or not 1<=len(g["provider_permission_reference"].strip())<=512
-                or not base[2] or g["base_grant_sha256"]!=base[3].hex()
-                or str(UUID(g["epoch"]))!=g["epoch"]):
+                or not base[2] or g["base_grant_sha256"]!=base[3].hex()):
             raise stage.Stop("permission_required")
+        digest=sha256(raw).digest()
+        if v2:
+            if (str(UUID(g["scope_id"]))!=g["scope_id"] or g["scope"]!=standing.SCOPE
+                    or type(g["technical_lease_seconds"]) is not int
+                    or g["technical_lease_seconds"]!=standing.LEASE_SECONDS
+                    or standing.LEASE_SECONDS!=stage.INTERVAL
+                    or g["provider_allows_standing_comment_transfer"] is not True):
+                raise stage.Stop("permission_required")
+            epoch=standing.effective_epoch(digest.hex(),g["route_sha256"])
+        else:
+            if str(UUID(g["epoch"]))!=g["epoch"]:raise stage.Stop("permission_required")
+            epoch=g["epoch"]
         start=stage.timestamp(g["not_before"]);end=stage.timestamp(g["until"])
-        if not start<=stamp<end<=base[1] or end-start>timedelta(days=1):
+        if not standing.window(start,end,stamp,v2) or end>base[1]:
             raise stage.Stop("permission_expired")
-        return g["epoch"],start,end,sha256(raw).digest()
+        # Same immutable grant tuple across all fresh five-minute snapshot
+        # leases; the operator/provider window is never advanced by code.
+        return epoch,start,end,digest
     except stage.Stop:raise
     except Exception:raise stage.Stop("permission_required") from None
-
 
 def config(group,base,stamp):
     fd=stage.open_directory(stage.CONFIG,0,group,0o750)

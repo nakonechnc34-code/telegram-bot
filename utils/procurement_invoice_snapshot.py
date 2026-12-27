@@ -177,7 +177,7 @@ class Rehearsal:
             # explicit active restaurant/supplier assignment is needed for unlinked.
             assigned=await conn.fetchval("""SELECT EXISTS(
                 SELECT 1 FROM procurement_restaurant_suppliers a JOIN procurement_suppliers s ON s.id=a.supplier_id
-                WHERE a.restaurant_key=$1 AND s.id=$2 AND s.archived_at IS NULL)""",restaurant,supplier)
+                WHERE a.restaurant_key=$1 AND s.id=$2 AND a.template_id=s.template_id AND s.archived_at IS NULL)""",restaurant,supplier)
             if not assigned:raise Denied("unverified supplier")
         context=[actor,restaurant,supplier,batch,expected_revision,str(delivery) if delivery else None,
                  str(correction_of) if correction_of else None,partial]
@@ -298,7 +298,7 @@ class Rehearsal:
         else:
             assigned=await conn.fetchval("""SELECT EXISTS(
                 SELECT 1 FROM procurement_restaurant_suppliers a JOIN procurement_suppliers s ON s.id=a.supplier_id
-                WHERE a.restaurant_key=$1 AND s.id=$2 AND s.archived_at IS NULL)""",d["restaurant_key"],d["supplier_id"])
+                WHERE a.restaurant_key=$1 AND s.id=$2 AND a.template_id=s.template_id AND s.archived_at IS NULL)""",d["restaurant_key"],d["supplier_id"])
             if not assigned:return "order_changed",d
         return None,d
 

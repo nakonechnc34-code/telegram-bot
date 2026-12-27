@@ -30,7 +30,7 @@ def permission(raw,base,stamp,*,env=None):
         v2=standing.enabled(env)
         common={"version","not_before","until","base_grant_sha256",
                 "provider_allows_comment_transfer","provider_permission_reference"}
-        fields=common|({"scope_id","scope","technical_lease_seconds",
+        fields=common|({"scope_id","scope","technical_lease_seconds","route_sha256",
                        "provider_allows_standing_comment_transfer"} if v2 else {"epoch"})
         if (type(g) is not dict or set(g)!=fields
                 or g["version"]!=(standing.VERSION if v2 else VERSION)
@@ -47,7 +47,7 @@ def permission(raw,base,stamp,*,env=None):
                     or standing.LEASE_SECONDS!=stage.INTERVAL
                     or g["provider_allows_standing_comment_transfer"] is not True):
                 raise stage.Stop("permission_required")
-            epoch=standing.effective_epoch(digest.hex())
+            epoch=standing.effective_epoch(digest.hex(),g["route_sha256"])
         else:
             if str(UUID(g["epoch"]))!=g["epoch"]:raise stage.Stop("permission_required")
             epoch=g["epoch"]

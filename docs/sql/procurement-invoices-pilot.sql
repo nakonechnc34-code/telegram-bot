@@ -187,18 +187,18 @@ BEGIN
        WHERE n.nspname=current_schema() AND c.relname='procurement_invoice_events_event_id_seq'
        AND c.relkind='S' AND c.relowner=actor)
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-       CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl,'{}'::aclitem[])) a
+       CROSS JOIN LATERAL aclexplode(CASE WHEN cardinality(c.relacl)>0 THEN c.relacl END) a
        WHERE n.nspname=current_schema() AND (c.relname=ANY(relation_names) OR c.relname='procurement_invoice_events_event_id_seq')
        AND a.grantee<>actor)
     OR EXISTS(SELECT 1 FROM pg_attribute c JOIN pg_class t ON t.oid=c.attrelid
        JOIN pg_namespace n ON n.oid=t.relnamespace
-       CROSS JOIN LATERAL aclexplode(COALESCE(c.attacl,'{}'::aclitem[])) a
+       CROSS JOIN LATERAL aclexplode(CASE WHEN cardinality(c.attacl)>0 THEN c.attacl END) a
        WHERE n.nspname=current_schema() AND t.relname=ANY(relation_names) AND a.grantee<>actor)
     OR NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
        WHERE n.nspname=current_schema() AND p.proname='procurement_invoice_reject_mutation'
        AND p.pronargs=0 AND p.proowner=actor AND NOT p.prosecdef AND p.proacl IS NOT NULL)
     OR EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-       CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl,'{}'::aclitem[])) a
+       CROSS JOIN LATERAL aclexplode(CASE WHEN cardinality(p.proacl)>0 THEN p.proacl END) a
        WHERE n.nspname=current_schema() AND p.proname='procurement_invoice_reject_mutation' AND a.grantee<>actor)
  THEN RAISE EXCEPTION 'invoice rehearsal: unexpected owner, RLS or ACL'; END IF;
 END $$;

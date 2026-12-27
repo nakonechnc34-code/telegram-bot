@@ -111,7 +111,7 @@ async def fail(req):
     return reply({"accepted": True}) if ok else reply({"error": "stale"}, 409)
 
 
-def install(app):
+def install(app, *, telegram_factory=Telegram):
     config = Config.from_env()
     if config is None:
         return False
@@ -120,7 +120,7 @@ def install(app):
         # No network request at startup; identity verified before actual input.
         timeout = aiohttp.ClientTimeout(total=12, connect=5)
         async with aiohttp.ClientSession(timeout=timeout, trust_env=False, cookie_jar=aiohttp.DummyCookieJar()) as session:
-            service = InvoiceOCR(config, Telegram(config, session))
+            service = InvoiceOCR(config, telegram_factory(config, session))
             application[KEY] = service
             task = asyncio.create_task(service.reap())
             try:

@@ -170,7 +170,7 @@ class Telegram:
         self.verified = False
 
     async def call(self, method, **body):
-        if method not in ("getMe", "sendMessage", "answerCallbackQuery", "getFile"):
+        if method not in ("getMe", "getWebhookInfo", "sendMessage", "answerCallbackQuery", "getFile"):
             raise TransportError
         url = f"https://api.telegram.org/bot{self.config.token}/{method}"
         try:

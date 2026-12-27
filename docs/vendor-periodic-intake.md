@@ -477,3 +477,8 @@ claim and quarantine are preserved. Previously unseen members become
 baseline with no raw order number, no provider send, no ACK. A normal prepared
 rollover receipt queued=0 records the exact accepted cutoff and allows the
 existing automatic pipeline to resume only once separately authorized.
+
+
+### Owner-confirmed bounded growth after start cutoff (OFF)
+
+Enable separately `WOKKER_VENDOR_START_BASELINE_GROWTH=1` only together with the existing temporary starting-baseline mode, while all senders are off. The exact previously approved anchor count/SHA remain required. The server proves one unique subset of the full capture by excluding at most two rows (full list cap 100); both complete, distinct captures must have identical normalized full set. Newly added identities must be absent in durable history, current day, and have a unique eligible territory. They are staged as pending with immutable route, not sent or acknowledged by the cutoff. Existing automatic/current recovery must independently verify a fresh comment and exact claim; never retry an uncertain attempt. Any larger growth, missing anchor row, changed rating or point, or failed source proof blocks. This feature does not restart the source or accept stale captures.

@@ -90,7 +90,7 @@ def test_all_four_sections_follow_approved_order_and_fit_typical_territory():
     assert msg.count("Ресторан 15") == 4
 
 
-def test_retry_before_send_but_never_retry_uncertain_delivery(monkeypatch):
+def test_retry_before_send_but_never_retry_uncertain_delivery(monkeypatch, caplog):
     import asyncio
     from contextlib import asynccontextmanager
     from datetime import timedelta
@@ -142,6 +142,7 @@ def test_retry_before_send_but_never_retry_uncertain_delivery(monkeypatch):
         assert list(saved.values()) == ["unconfirmed"]
         await schedule.tick(Pool(), now + timedelta(minutes=2), {})
         assert call.call_count == 2 and publish.call_count == 1
+        assert "stage=telegram_send reason=timeout http_status=- send_confirmed=False" in caplog.text
 
     asyncio.run(scenario())
 
@@ -158,3 +159,99 @@ def test_partial_is_labelled_and_never_awarded_goal_status():
     assert "* Неполные данные" in text
     assert "🆘 Метрополис — <b>Нет данных</b>" in text
     assert "✅" not in text
+
+
+@pytest.mark.parametrize("kind,expected", [
+    ("http", ("http_error", 429)),
+    ("timeout", ("timeout", "-")),
+    ("network", ("network_error", "-")),
+    ("json", ("invalid_json", "-")),
+    ("api", ("api_rejected", "-")),
+])
+def test_transport_diagnostics_no_provider_or_raw_metadata(kind, expected):
+    from io import BytesIO
+    from urllib import error
+    from unittest.mock import Mock
+    from scripts.sales_telegram_demo import Telegram
+
+    # Synthetic token and body; opener is replaced before any network call.
+    client = Telegram("12345:synthetic_token_not_real")
+    open_result = {
+        "http": error.HTTPError("https://example.test/synthetic_token_not_real", 429, "private text", {}, None),
+        "timeout": TimeoutError("private text"),
+        "network": OSError("private text"),
+        "json": BytesIO(b"private malformed text"),
+        "api": BytesIO(b'{"ok":false,"description":"private text"}'),
+    }[kind]
+    opener = Mock()
+    if isinstance(open_result, Exception):
+        opener.open.side_effect = open_result
+    else:
+        opener.open.return_value = open_result
+    client.opener = opener
+    with pytest.raises(DemoError) as caught:
+        client.call("sendMessage", text="private synthetic report")
+    opener.open.assert_called_once()
+    assert schedule._delivery_diagnostic(caught.value) == expected
+    assert "private" not in str(caught.value)
+    assert "synthetic_token" not in str(caught.value)
+    assert schedule._delivery_diagnostic(DemoError("private", diagnostic="private", http_status=999)) == ("unclassified", "-")
+    assert schedule._delivery_diagnostic(DemoError("private", diagnostic="http_error", http_status="429")) == ("http_error", "-")
+
+
+@pytest.mark.parametrize("failure,expected_stage,confirmed,calls", [
+    ("revalidate", "schedule_revalidate", False, 0),
+    ("commit", "transaction_commit", True, 1),
+])
+def test_db_failure_stage_preserves_unconfirmed_and_no_retry(monkeypatch, caplog, failure, expected_stage, confirmed, calls):
+    import asyncio
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock, Mock
+
+    now = datetime(2026, 12, 6, 14, 14, tzinfo=schedule.CLOCK)
+    saved = {}
+
+    class Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            yield self
+
+        @asynccontextmanager
+        async def transaction(self, **kwargs):
+            yield
+            if failure == "commit" and not kwargs.get("readonly"):
+                raise RuntimeError("private database detail")
+
+        async def fetch(self, query):
+            return [{"slots": ["14:00"], "enabled_at": now.replace(hour=13), "chat_id": -10012,
+                     "topic_id": 3, "territory_id": 5, "revision": "current"}]
+
+        async def fetchval(self, query, *args):
+            if "SELECT EXISTS" in query:
+                return args in saved
+            if "INSERT INTO" in query:
+                assert args[:3] not in saved
+                saved[args[:3]] = "attempted"
+                return True
+            assert "SELECT enabled" in query
+            if failure == "revalidate":
+                raise RuntimeError("private database detail")
+            return True
+
+        async def execute(self, query, *args):
+            saved[args[:3]] = args[3]
+
+    async def scenario():
+        publish = Mock()
+        monkeypatch.setattr(schedule, "report", AsyncMock(return_value="private synthetic report"))
+        monkeypatch.setattr(schedule, "api", lambda: object())
+        monkeypatch.setattr(schedule, "verify_group", Mock())
+        monkeypatch.setattr(schedule, "send", publish)
+        await schedule.tick(Pool(), now)
+        await schedule.tick(Pool(), now)
+        assert list(saved.values()) == ["unconfirmed"]
+        assert publish.call_count == calls
+        assert f"stage={expected_stage} reason=unclassified http_status=- send_confirmed={confirmed}" in caplog.text
+        assert "private" not in caplog.text
+
+    asyncio.run(scenario())

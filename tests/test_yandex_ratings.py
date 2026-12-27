@@ -365,72 +365,167 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
         new=act("save_mapping",{"mapping_revision":mapping_rev,"mapping":MAPPING})
         assert not any(b["enabled"] for b in new["schedules"])
         with pytest.raises(r.Conflict):act("snapshot",{"mapping_revision":mapping_rev,"snapshot":snapshot("vendor")})
-        # Exact all-service 14×3 source coverage, independent rating snapshot,
-        # render both selected 6-point PNGs through actual SQL. No Telegram call.
+        # Exact selected Monday pipeline, using the existing collector adapter,
+        # actual SQL resolver/mapping/binding and the due-slot preflight. This
+        # fixture is deliberately not a source or Telegram integration test.
+        from scripts import vendor_report_preflight as prep
+        from routes import yandex_collector as collector
+        from uuid import uuid4
         with conn,conn.cursor(cursor_factory=RealDictCursor) as c:
             c.execute((root/"docs/sql/wokker-vendor-all-service-digest.sql").read_text())
             monday=datetime(2026,12,28,15,30,tzinfo=r.MOSCOW)
-            network=[{"key":f"p{i}","name":f"Ресторан {i}"} for i in range(14)]
+            keys=sorted(prep.TERRITORY)+sorted(prep.NETWORK-prep.TERRITORY)
+            network=[{"key":k,"name":f"Ресторан {i:02d}"} for i,k in enumerate(keys)]
             scoped=network[:6]
-            registry={p["key"]:{"vendor":f"Адрес {i}"} for i,p in enumerate(network)}
-            v={"revision":new["mapping_revision"],"mapping":registry}
-            b={"schedule_id":first["schedule_id"],"owner_id":OWNER,"territory_id":21,
-               "daily_time":"15:30","weekdays":[0,2,4],"overview_periods":{"0":[3,1],"2":[2,1],"4":[2,1]},"include_overview":True}
-            start,end=r.period_for(b,monday)
-            coverage=[]
-            for i,p in enumerate(network):
-                for j in range(3):
-                    count=0 if i==0 and j==0 else 6
-                    coverage.append({"restaurant_key":p["key"],"source_date":(start+timedelta(days=j)).isoformat(),
-                        "complete":True,"count_observed":True,"expected_count":count,
-                        "ratings":{"1":0,"2":int(bool(count)),"3":int(bool(count)),"4":int(bool(count)),"5":3*int(bool(count))}})
-            aggregate={"service":"vendor_all","service_scope_version":2,"visible_service_filter":"Все сервисы","visible_service_options":["Еда","Деливери"],
-                "service_filter_confirmed":True,"complete":True,"all_ratings":True,"expected_count":sum(x["expected_count"] for x in coverage),
-                "observed_at":monday.isoformat(),"from_date":start.isoformat(),"through_date":end.isoformat(),"coverage":coverage}
+            registry={p["key"]:{"vendor":f"Синтетический адрес {i:02d}"} for i,p in enumerate(network)}
+            mapping={k:v["vendor"] for k,v in registry.items()}
+            mapping_rev=str(uuid4());sid=str(uuid4());rev=str(uuid4())
+            c.execute("UPDATE public.restaurants SET force_status='closed'")
+            for p in network:
+                c.execute("INSERT INTO public.restaurants(key,name,force_status,territory_manager_id) VALUES(%s,%s,'open',%s)",
+                          (p["key"],p["name"],21 if p["key"] in prep.TERRITORY else 22))
+            c.execute("UPDATE wokker_yandex_ratings.settings SET mapping=%s::jsonb,revision=%s WHERE owner_id=%s",
+                      (json.dumps(registry),mapping_rev,OWNER))
+            c.execute("""INSERT INTO wokker_yandex_ratings.binding(schedule_id,revision,owner_id,territory_id,
+                       chat_id,topic_id,topic_link,daily_time,weekdays,overview_periods,include_overview,test_state,enabled_at)
+                       VALUES(%s,%s,%s,21,-1001234567890,13,'https://t.me/c/1234567890/13/100','15:30',
+                       ARRAY[0,2,4],%s::jsonb,true,'sent',%s)""",
+                      (sid,rev,OWNER,json.dumps(r.VENDOR_PERIODS),monday-timedelta(days=1)))
             with monkeypatch.context() as mp:
-                mp.setenv(digest.ALL_FLAG,"1");mp.setenv(r.VENDOR_ONLY_SCHEDULE_ID,b["schedule_id"])
-                mp.setattr(r,"points",lambda *a:network);mp.setattr(r,"scope_points",lambda *a:scoped)
-                mp.setattr(r,"VENDOR_NETWORK_KEYS",frozenset(p["key"] for p in network))
-                mp.setattr(r,"VENDOR_TERRITORY_KEYS",frozenset(p["key"] for p in scoped))
-                mp.setattr(r,"setting",lambda *a:v)
+                mp.setenv(r.VENDOR_ONLY_SCHEDULE_ID,sid)
+                mp.setenv("WOKKER_YANDEX_COLLECTOR_ENABLED","1")
+                mp.setenv(digest.ALL_FLAG,"1")
+                b=r.schedule(c,OWNER,sid,rev)
+                v=r.setting(c,OWNER)
+                assert r.points(c)==network and r.scope_points(c,21)==scoped
+                assert v["mapping"]==registry and str(v["revision"])==mapping_rev
+                start,end=r.period_for(b,monday)
+                assert [start.isoformat(),end.isoformat()]==["2026-12-25","2026-12-27"]
+                with pytest.raises(r.Conflict):
+                    r.check_due(c,OWNER,sid,rev,monday-timedelta(seconds=1),"ratings")
+                # A separately prepared Eats-only snapshot, even if complete
+                # with the same keys/dates, must not satisfy the all-service gate.
+                legacy_cells=[{"restaurant_key":p["key"],"source_date":(start+timedelta(days=j)).isoformat(),
+                               "complete":True,"count_observed":True,"expected_count":2,
+                               "ratings":{"1":1,"2":0,"3":0,"4":0,"5":1}}
+                              for p in network for j in range(3)]
+                legacy={"service":"yandex_eats","service_filter_confirmed":True,"complete":True,"all_ratings":True,
+                        "expected_count":84,"observed_at":(monday-timedelta(minutes=55)).isoformat(),
+                        "from_date":start.isoformat(),"through_date":end.isoformat(),"coverage":legacy_cells}
+                # Earlier scenarios may have used this date if CI is run on Monday.
+                c.execute("DELETE FROM wokker_vendor_reviews.daily_snapshot WHERE report_date=%s AND start_date=%s AND end_date=%s",
+                          (monday.date(),start,end))
+                with monkeypatch.context() as old:
+                    old.delenv(digest.ALL_FLAG)
+                    assert digest.replace_snapshot(c,legacy,network,monday-timedelta(minutes=55))["restaurant_days"]==42
+                    assert r.ready_payload(c,b,monday,monday,"overview") is None
                 assert not r.vendor_readiness(c,b,scoped,network,v,monday)["aggregate_ready"]
-                with pytest.raises(ValueError):digest.replace_snapshot(c,dict(aggregate,coverage=coverage[:-1]),network,monday)
-                with pytest.raises(ValueError):digest.replace_snapshot(c,dict(aggregate,visible_service_options=["Еда"]),network,monday)
-                assert digest.replace_snapshot(c,aggregate,network,monday)["restaurant_days"]==42
+                assert r.check_due(c,OWNER,sid,rev,monday,"overview")[2] is None
+                assert r.check_due(c,OWNER,sid,rev,monday,"ratings")[2] is None
+
+                # Independent synthetic visible evidence through the exact
+                # #647 preflight and collector storage contract. Oldest actual
+                # cell timestamp is preserved; no legacy Eda data is converted.
+                counts_at=monday-timedelta(minutes=48) # 14:42 MSK
+                oldest_count=counts_at-timedelta(minutes=2)
+                points=[]
+                for i,p in enumerate(network):
+                    cells=[]
+                    for j in range(3):
+                        count=0 if i==0 and j==0 else 6
+                        cells.append({"source_date":(start+timedelta(days=j)).isoformat(),"date_semantics":"review_date",
+                            "complete":True,"pagination_complete":True,"count_observed":True,
+                            "observed_at":oldest_count.isoformat() if i==0 and j==0 else counts_at.isoformat(),
+                            "expected_count":count,"ratings":{"1":0,"2":int(bool(count)),"3":int(bool(count)),
+                                                             "4":int(bool(count)),"5":3*int(bool(count))}})
+                    points.append({"restaurant_key":p["key"],"source_key":mapping[p["key"]],"complete":True,"days":cells})
+                observation={"source":"vendor","interface":"authorized_visible_ui","complete":True,
+                    "service_filter_confirmed":True,"visible_service_filter":"Все сервисы","service":"vendor_all",
+                    "visible_service_options":["Еда","Деливери"],"all_ratings":True,"observed_at":counts_at.isoformat(),
+                    "from_date":start.isoformat(),"through_date":end.isoformat(),"points":points}
+                aggregate=prep.prepare("digest",mapping,observation,counts_at)
+                credential={"owner_id":OWNER,"coverage":sorted(mapping),"mapping_revision":mapping_rev}
+                assert aggregate["snapshot"]["observed_at"]==oldest_count.isoformat()
+                # Exact scope proof must not accept Eda-only, incomplete or stale counts.
+                with pytest.raises(ValueError):
+                    prep.prepare("digest",mapping,dict(observation,visible_service_options=["Еда"]),counts_at)
+                with pytest.raises(ValueError):
+                    collector.checked_snapshot(c,credential,"vendor_digest",
+                        dict(aggregate,snapshot=dict(aggregate["snapshot"],coverage=aggregate["snapshot"]["coverage"][:-1])),
+                        counts_at+timedelta(minutes=3))
+                with pytest.raises(ValueError):
+                    collector.checked_snapshot(c,credential,"vendor_digest",aggregate,oldest_count+timedelta(minutes=11))
+                assert collector.checked_snapshot(c,credential,"vendor_digest",aggregate,counts_at+timedelta(minutes=3))==246
+                c.execute("SELECT COUNT(*) AS n FROM wokker_vendor_reviews.daily_counts_all WHERE report_date=%s",(monday.date(),))
+                assert c.fetchone()["n"]==42
                 report=digest.read_overview(c,scoped,monday,start,end,all_points=network)
+                assert report["observed_at"]==oldest_count
                 assert report["rows"][0][1][0]==(0,0) and report["totals"][0]==(10,15,6,6)
-                assert r.vendor_overview_payload(c,b,scoped,monday,start,end).startswith(b"\x89PNG")
-                assert not r.vendor_readiness(c,b,scoped,network,v,monday)["rating_snapshot_complete"]
-                snap={"source":"vendor","complete":True,"expected_count":14,"observed_at":monday.isoformat(),"rows":[
-                    {"restaurant_key":p["key"],"source_key":registry[p["key"]]["vendor"],"rating":"4,7",
-                     "number_of_five_star_reviews":i+1,"current_user_rating":"4,7","next_user_rating":"4,8","needed_confirmed":True}
-                    for i,p in enumerate(network)]}
-                assert r.accept_snapshot(c,OWNER,{"mapping_revision":v["revision"],"snapshot":snap},monday)==14
+                assert report["service"]=="vendor_all"
+                assert r.check_due(c,OWNER,sid,rev,monday,"overview")[2].startswith(b"\x89PNG")
+                assert r.check_due(c,OWNER,sid,rev,monday,"ratings")[2] is None
+
+                rating_at=monday-timedelta(minutes=58) # 14:32 MSK
+                oldest_rating=rating_at-timedelta(minutes=1)
+                rate_points=[]
+                for i,p in enumerate(network):
+                    data={"restaurant_key":p["key"],"source_key":mapping[p["key"]],"complete":True,
+                          "rating_observed_at":(oldest_rating if i==0 else rating_at).isoformat(),"rating":"4,7"}
+                    if p["key"] in prep.TERRITORY:
+                        data.update(forecast_observed_at=rating_at.isoformat(),number_of_five_star_reviews=i+1,
+                                    current_user_rating="4,7",next_user_rating="4,8",needed_confirmed=True)
+                    rate_points.append(data)
+                rate_observation={"source":"vendor","interface":"authorized_visible_ui","complete":True,
+                    "service_filter_confirmed":True,"visible_service_filter":"all","observed_services":["eda","delivery"],
+                    "expected_count":14,"observed_at":rating_at.isoformat(),"points":rate_points}
+                snap=prep.prepare("ratings",mapping,rate_observation,rating_at)
+                assert snap["snapshot"]["observed_at"]==oldest_rating.isoformat()
+                with pytest.raises(ValueError):
+                    collector.checked_snapshot(c,credential,"vendor_ratings",snap,oldest_rating+timedelta(minutes=11))
+                assert collector.checked_snapshot(c,credential,"vendor_ratings",snap,rating_at+timedelta(minutes=3))==14
                 check=r.vendor_readiness(c,b,scoped,network,v,monday)
                 assert check["scope_ready"] and check["service_ready"] and check["aggregate_ready"] and check["rating_snapshot_complete"]
                 assert check["period"]==["2026-12-25","2026-12-27"] and check["ratings"]==check["forecasts"]==6
-                assert r.ready_payload(c,b,monday,monday,"ratings").startswith(b"\x89PNG")
-                assert r.ready_payload(c,b,monday,monday,"overview").startswith(b"\x89PNG")
+                rows=r.ready_report(c,b,monday,monday)
+                assert len(rows)==6 and all("maps" not in p and p["vendor"]==47 for p in rows)
+                assert sorted(p["number_of_five_star_reviews"] for p in rows)==list(range(1,7))
+                assert r.check_due(c,OWNER,sid,rev,monday,"ratings")[2].startswith(b"\x89PNG")
+                assert r.check_due(c,OWNER,sid,rev,monday,"overview")[2].startswith(b"\x89PNG")
                 assert seen_cards[-1]==[p["name"] for p in scoped] and card_sources[-1]==(False,True)
-                assert r.ready_payload(c,b,monday,monday+timedelta(minutes=91),"ratings") is None
+                assert r.ready_payload(c,b,monday,oldest_rating+timedelta(minutes=91),"ratings") is None
                 with pytest.raises(r.Conflict):
-                    r.accept_snapshot(c,OWNER,{"mapping_revision":v["revision"],"snapshot":snap},monday)
-                c.execute("UPDATE wokker_yandex_ratings.snapshot SET ratings=ratings #- '{p0,number_of_five_star_reviews}' WHERE source='vendor' AND report_date=%s",(monday.date(),))
+                    collector.checked_snapshot(c,credential,"vendor_ratings",snap,rating_at+timedelta(minutes=3))
+                # Both cards remain independently gated, even beyond rating grace.
+                c.execute("UPDATE wokker_yandex_ratings.snapshot SET ratings=ratings #- ARRAY[%s,'number_of_five_star_reviews'] WHERE source='vendor' AND report_date=%s",
+                          (keys[0],monday.date()))
                 assert r.vendor_readiness(c,b,scoped,network,v,monday)["forecasts"]==5
                 assert r.ready_payload(c,b,monday,monday+timedelta(minutes=16),"ratings") is None
                 assert r.ready_payload(c,b,monday,monday,"overview") is not None
-                later=monday+timedelta(seconds=1)
-                assert r.accept_snapshot(c,OWNER,{"mapping_revision":v["revision"],"snapshot":dict(snap,observed_at=later.isoformat())},later)==14
-                monday=later
+                # A genuinely later verified synthetic rating capture restores it.
+                later=rating_at+timedelta(seconds=1)
+                updated=dict(rate_observation,observed_at=later.isoformat(),points=[
+                    dict(p,rating_observed_at=(oldest_rating+timedelta(seconds=1)).isoformat() if i==0 else later.isoformat(),
+                         **({"forecast_observed_at":later.isoformat()} if "forecast_observed_at" in p else {}))
+                    for i,p in enumerate(rate_points)])
+                fresh=prep.prepare("ratings",mapping,updated,later)
+                assert collector.checked_snapshot(c,credential,"vendor_ratings",fresh,later+timedelta(minutes=3))==14
                 c.execute("""INSERT INTO wokker_vendor_reviews.daily_counts_all
                     (report_date,start_date,end_date,restaurant_key,source_date,low_count,high_count,all_count)
                     VALUES(%s,%s,%s,'unexpected',%s,0,0,0)""",(monday.date(),start,end,start))
                 assert r.ready_payload(c,b,monday,monday,"overview") is None
                 c.execute("DELETE FROM wokker_vendor_reviews.daily_counts_all WHERE restaurant_key='unexpected'")
-                c.execute("DELETE FROM wokker_vendor_reviews.daily_counts_all WHERE restaurant_key='p13'")
+                c.execute("DELETE FROM wokker_vendor_reviews.daily_counts_all WHERE restaurant_key=%s",(keys[-1],))
                 assert not r.vendor_readiness(c,b,scoped,network,v,monday)["aggregate_ready"]
                 assert r.ready_payload(c,b,monday,monday,"overview") is None
                 assert r.ready_payload(c,b,monday,monday,"ratings") is not None
+                # An exact durable attempted slot prevents duplicate rating
+                # dispatch; no actual Telegram call has been made in this block.
+                c.execute("""INSERT INTO wokker_yandex_ratings.dispatch
+                    (schedule_id,report_date,revision,scheduled_at,chat_id,topic_id,kind,state)
+                    VALUES(%s,%s,%s,%s,%s,%s,'ratings','attempted')""",
+                    (sid,monday.date(),rev,monday,b["chat_id"],b["topic_id"]))
+                with pytest.raises(r.Conflict):
+                    r.check_due(c,OWNER,sid,rev,monday,"ratings")
                 mp.delenv(digest.ALL_FLAG)
                 assert r.ready_payload(c,b,monday,monday,"overview") is None
             assert photo_sender.call_count==4

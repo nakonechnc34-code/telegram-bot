@@ -22,7 +22,7 @@
 
 ## Отчёт Яндекс Еды и Деливери
 
-Для выбранного владельцем расписания первой территории `WOKKER_YANDEX_RATINGS_VENDOR_ONLY_SCHEDULE_ID=<UUID>` предусмотрены две карточки по 6 ресторанам без Карт. Пн/Ср/Пт в 15:30 МСК за 3/2/2 закрытых дня. На 28 декабря требуется 42 подтверждённых ячейки за 25–27 декабря по 14 точкам и отдельный свежий снимок рейтингов сети с точным прогнозом для шести точек. Отсутствие данных блокирует соответствующую карточку даже после 15 минут ожидания. [Порядок приёма и проверки](docs/wokker-yandex-release.md). По умолчанию выбор выключен. Проверка не запускает сбор и отправку.
+Для выбранного владельцем расписания первой территории `WOKKER_YANDEX_RATINGS_VENDOR_ONLY_SCHEDULE_ID=<UUID>` предусмотрены две карточки по 6 ресторанам без Карт. Пн/Ср/Пт в 15:30 МСК за 3/2/2 закрытых дня. На 28 декабря требуется 42 подтверждённых ячейки за 25–27 декабря по 14 точкам и отдельный свежий снимок рейтингов сети с точным прогнозом для шести точек. Отсутствие данных блокирует соответствующую карточку даже после 15 минут ожидания. [Порядок приёма и проверки](docs/wokker-yandex-release.md). По умолчанию выбор выключен. Проверка не запускает сбор и отправку. Изолированный `scripts/vendor_report_preflight.py` проверяет уже наблюдённые разрешённые данные: все 42 ячейки обеих служб, 14 рейтингов и 6 прогнозов; это локальная подготовка, не автоматический источник и не активация. Для разрешённой видимой выгрузки/ручной сверки предусмотрен компактный TSV-ввод с явными датами и признаками полноты для каждой строки; он также только офлайн и не является парсером Vendor.
 
 ## Модули
 
@@ -407,6 +407,10 @@ Amvera, только под действующей точной grant и пос�
 
 Перед реальной активацией — отдельно согласованная read-only закрытая дата:
 [минимальный протокол и критерии matched](docs/sales-iiko-network.md#минимальная-read-only-сверка-одной-закрытой-даты-перед-пилотом-не-запускалась).
+
+**Отдельный цикл отчёта Vendor (draft/OFF).** `scripts/vendor_report_cycle.py` проверяет независимый полномочный capture→существующий preflight→scoped collector envelope для двух карточек, один durable attempt на дату/вид, persistent stop при сбое источника; текущий order reader и Telegram scheduler без изменений. Добавлен отдельный scoped HTTPS receiver с exact host/TLS/byte bounds, защищёнными credential files, no redirects/retries, OFF по умолчанию. Реальный selector/разрешение на видимые исторические агрегаты/прогнозы и provisioning HTTPS credentials ещё не подтверждены; automatic live receipt не доказан, запуск не добавлен. См. [runbook](docs/wokker-yandex-release.md#independent-report-cycle-orchestration-off-adapters-not-commissioned).
+
+**Monday selected report cross-boundary rehearsal (isolated PG only).** Exact #647 preflight for 14 current canonical point keys and two separately fresh synthetic captures feeds the existing collector checked snapshot storage, actual selected Monday 15:30 resolver/ready/due paths and six-row PNGs, including independent false gates and legacy Eats-only separation. No new runtime or source access. Actual capture/activation remains unverified.
 
 
 **Кандидат безопасного overlap (OFF):** [отдельный /readyz](docs/wokker-readiness.md) и [общая квота входа](docs/wokker-login-shared-limit.md). Singleton, public health, Docker probe и provider flags неизменны. Блокеры перед Zero Downtime: оба first-login endpoints, общий POST limiter, iiko network pacing, полная матрица фоновых worker/provider claims и old/new schema, реальная маршрутизация Amvera. Пробный выпуск OFF не означает включение overlap. Android CI: после тестового системного обновления APK однократное синхронное relaunch через `am start -S -W`, прежние проверки версии, UI и отсутствия повторного входа сохранены; при ошибке только диагностика, без автоматического повтора.

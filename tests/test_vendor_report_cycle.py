@@ -1,0 +1,267 @@
+"""Offline exact endpoint envelope tests; no provider, actual credentials or DB."""
+from datetime import datetime, timedelta
+from dataclasses import replace
+from uuid import UUID
+from unittest.mock import Mock
+import pytest
+from scripts import vendor_report_cycle as cycle, vendor_report_preflight as prep
+from utils import yandex_collector_contract as c
+
+SCHEDULE = str(UUID(int=1))
+MAPPING = {k: "Synthetic " + k for k in prep.NETWORK}
+
+
+def sample(kind, now):
+    common = dict(source="vendor", interface="authorized_visible_ui", complete=True,
+                  service_filter_confirmed=True, observed_at=now.isoformat())
+    day = now.date()
+    if kind == "digest":
+        dates = [(day - timedelta(days=i)).isoformat() for i in (3, 2, 1)]
+        return dict(common, visible_service_filter="Все сервисы", service="vendor_all",
+                    all_ratings=True, visible_service_options=["Еда", "Деливери"],
+                    from_date=dates[0], through_date=dates[-1],
+                    points=[dict(restaurant_key=k, source_key=v, complete=True,
+                                 days=[dict(source_date=d, date_semantics="review_date",
+                                            complete=True, pagination_complete=True,
+                                            count_observed=True, observed_at=now.isoformat(),
+                                            expected_count=1, ratings={"1":0,"2":0,"3":0,"4":0,"5":1})
+                                       for d in dates]) for k,v in MAPPING.items()])
+    points=[]
+    for k,v in MAPPING.items():
+        p=dict(restaurant_key=k,source_key=v,complete=True,rating_observed_at=now.isoformat(),rating="4.6")
+        if k in prep.TERRITORY:
+            p.update(forecast_observed_at=now.isoformat(),current_user_rating="4.6",
+                     next_user_rating="4.7",number_of_five_star_reviews=3,needed_confirmed=True)
+        points.append(p)
+    return dict(common,visible_service_filter="all",observed_services=["eda","delivery"],
+                expected_count=14,points=points)
+
+
+def fixture(tmp_path, kind):
+    now = datetime(2026,12,28,14,32 if kind=="ratings" else 42,tzinfo=c.MOSCOW)
+    stamp = [now]
+    grant = [cycle.Authority(SCHEDULE,cycle.mapping_digest(MAPPING),"a"*64,
+                             now-timedelta(minutes=2),now+timedelta(minutes=8))]
+    path=tmp_path/"claims";path.mkdir(mode=0o700)
+    env={cycle.FLAG:"1"}
+    capture=Mock(return_value=sample(kind,now))
+    receipt=Mock(return_value=({"accepted":True,"count":14 if kind=="ratings" else 42,"replayed":False},200))
+    params=dict(mapping=dict(MAPPING),schedule_id=SCHEDULE,read_authority=lambda:grant[0],
+                capture=capture,receiver=receipt,claim_directory=path,clock=lambda:stamp[0],env=env)
+    return params,stamp,grant
+
+
+@pytest.mark.parametrize("kind",["ratings","digest"])
+def test_real_preflight_envelope_to_exact_receiver_once(tmp_path,kind):
+    p,stamp,grant=fixture(tmp_path,kind)
+    assert cycle.run_card(kind,**p)=="accepted"
+    scope,payload,guard=p["receiver"].call_args.args
+    assert scope==cycle.KINDS[kind] and guard()
+    assert payload==prep.prepare(kind,MAPPING,sample(kind,stamp[0]),stamp[0])
+    assert len(payload["coverage"])==14
+    if kind=="digest":
+        assert len(payload["snapshot"]["coverage"])==42
+        assert payload["snapshot"]["service"]=="vendor_all"
+    else:
+        assert sum("needed_confirmed" in r for r in payload["snapshot"]["rows"])==6
+    assert cycle.run_card(kind,**p)=="already_attempted"
+    assert p["capture"].call_count==p["receiver"].call_count==1
+
+
+@pytest.mark.parametrize("failure",["off","wrong_slot","wrong_mapping","expired","wrong_scope"])
+def test_no_source_read_or_claim_without_authority(tmp_path,failure):
+    p,stamp,grant=fixture(tmp_path,"ratings")
+    if failure=="off": p["env"].clear()
+    elif failure=="wrong_slot":stamp[0]+=timedelta(minutes=10)
+    elif failure=="expired":grant[0]=replace(grant[0],until=stamp[0])
+    elif failure=="wrong_scope":grant[0]=replace(grant[0],scope="order_alerts")
+    else:p["mapping"]["cdm"]="Other mapping"
+    assert cycle.run_card("ratings",**p) in {"disabled","authority_invalid"}
+    assert p["capture"].call_count==p["receiver"].call_count==0
+    assert not list(p["claim_directory"].iterdir())
+
+
+@pytest.mark.parametrize("failure",["service","coverage","forecast","future","revoke","blocked"])
+def test_incomplete_capture_stops_no_receiver_and_no_retry(tmp_path,failure):
+    kind="ratings" if failure in ("forecast","revoke","blocked") else "digest"
+    p,stamp,grant=fixture(tmp_path,kind)
+    obs=sample(kind,stamp[0])
+    if failure=="service":obs["visible_service_options"]=["Еда"]
+    elif failure=="coverage":obs["points"][0]["days"].pop()
+    elif failure=="forecast":
+        next(row for row in obs["points"] if row["restaurant_key"] in prep.TERRITORY).pop("needed_confirmed")
+    elif failure=="future":obs["points"][0]["days"][0]["observed_at"]=(stamp[0]+timedelta(seconds=1)).isoformat()
+    def capture(*args):
+        args[-1]()
+        if failure=="revoke":grant[0]=replace(grant[0],scope="revoked")
+        elif failure=="blocked":raise TimeoutError("provider blocked")
+        return obs
+    p["capture"].side_effect=capture
+    assert cycle.run_card(kind,**p)==("source_stopped" if failure=="blocked" else "capture_incomplete")
+    p["receiver"].assert_not_called()
+    if failure=="blocked":
+        assert cycle.run_card(kind,**p)=="source_stopped"
+        stamp[0]+=timedelta(minutes=10)
+        grant[0]=replace(grant[0],until=stamp[0]+timedelta(minutes=8))
+        assert cycle.run_card("digest",**p)=="source_stopped"
+    elif failure!="revoke":
+        assert cycle.run_card(kind,**p)=="already_attempted"
+    else:assert cycle.run_card(kind,**p)=="authority_invalid"
+    assert p["capture"].call_count==1
+
+
+@pytest.mark.parametrize("failure",["timeout","wrong_count","replayed","rejected"])
+def test_uncertain_receipt_never_retried(tmp_path,failure):
+    p,stamp,grant=fixture(tmp_path,"ratings")
+    if failure=="timeout":p["receiver"].side_effect=TimeoutError()
+    elif failure=="wrong_count":p["receiver"].return_value=({"accepted":True,"count":13,"replayed":False},200)
+    elif failure=="replayed":p["receiver"].return_value=({"accepted":True,"count":14,"replayed":True},200)
+    else:p["receiver"].return_value=({"accepted":False},409)
+    assert cycle.run_card("ratings",**p)=="receiver_unconfirmed"
+    assert cycle.run_card("ratings",**p)=="already_attempted"
+    assert p["capture"].call_count==p["receiver"].call_count==1
+
+
+
+# The actual HTTPS receiver port is isolated with a fake connection; the
+# full collector handler contract is also exercised in test_yandex_collector.
+class FakeResponse:
+    def __init__(self, value=None, *, status=200, raw=None, headers=None):
+        import json
+        self.status = status
+        self.raw = raw if raw is not None else json.dumps(value).encode()
+        self.headers = headers if headers is not None else [
+            ("Content-Type", "application/json; charset=utf-8"),
+            ("Content-Length", str(len(self.raw)))]
+        self.read_calls = []
+    def getheaders(self):
+        return self.headers
+    def read(self, n):
+        self.read_calls.append(n)
+        return self.raw[:n]
+
+
+class FakeConnection:
+    def __init__(self, response):
+        self.response = response
+        self.connect_calls = 0
+        self.requests = []
+        self.closed = False
+    def connect(self):
+        self.connect_calls += 1
+    def request(self, method, path, *, body, headers):
+        assert self.connect_calls == 1
+        self.requests.append((method,path,body,headers))
+    def getresponse(self):
+        if isinstance(self.response, Exception):
+            raise self.response
+        return self.response
+    def close(self):
+        self.closed = True
+
+
+def receiver_fixture(tmp_path, kind, monkeypatch, response=None):
+    from scripts import vendor_report_receiver as rx
+    params, stamp, grant = fixture(tmp_path, kind)
+    directory=tmp_path/"credentials"
+    directory.mkdir(mode=0o700)
+    auth="WokkerCollector "+str(UUID(int=2))+"."+"A"*43
+    scope=cycle.KINDS[kind]
+    token=directory/(scope+".authorization")
+    token.write_text(auth+"\n",encoding="ascii")
+    token.chmod(0o600)
+    env={rx.FLAG:"1"}
+    port=rx.Receiver(directory,env=env)
+    count=14 if kind=="ratings" else 42
+    response=response if response is not None else FakeResponse({"accepted":True,"count":count,"replayed":False})
+    conn=FakeConnection(response)
+    connect=Mock(return_value=conn)
+    monkeypatch.setattr(rx,"_connection",connect)
+    params["receiver"]=port
+    return rx,params,stamp,grant,token,auth,scope,conn,connect,env
+
+
+@pytest.mark.parametrize("kind",["ratings","digest"])
+def test_https_receiver_cycle_exact_request(tmp_path,kind,monkeypatch):
+    import json
+    rx,p,stamp,grant,token,auth,scope,conn,connect,env=receiver_fixture(tmp_path,kind,monkeypatch)
+    assert cycle.run_card(kind,**p)=="accepted"
+    method,path,body,headers=conn.requests[0]
+    assert method=="POST" and path==rx.PATHS[scope]
+    assert set(headers)=={"Authorization","Content-Type","Accept","Content-Length","Connection"}
+    assert headers["Authorization"]==auth and headers["Content-Type"]=="application/json"
+    assert int(headers["Content-Length"])==len(body)<=rx.MAX_REQUEST
+    assert json.loads(body)==prep.prepare(kind,MAPPING,sample(kind,stamp[0]),stamp[0])
+    assert conn.closed and conn.response.read_calls==[rx.MAX_RESPONSE+1]
+    assert cycle.run_card(kind,**p)=="already_attempted"
+    assert connect.call_count==conn.connect_calls==len(conn.requests)==p["capture"].call_count==1
+
+
+def test_https_connection_is_pinned_origin_and_standard_verified_tls(monkeypatch):
+    import ssl
+    from scripts import vendor_report_receiver as rx
+    factory=Mock(return_value=object())
+    monkeypatch.setattr(rx.http.client,"HTTPSConnection",factory)
+    rx._connection()
+    args,kwargs=factory.call_args
+    assert args==("wokkeruser.ru",) and kwargs["port"]==443
+    assert kwargs["timeout"]==10
+    context=kwargs["context"]
+    assert context.verify_mode==ssl.CERT_REQUIRED and context.check_hostname
+    assert context.minimum_version>=ssl.TLSVersion.TLSv1_2 and context.keylog_filename is None
+
+
+@pytest.mark.parametrize("failure",["off","scope","malformed","perms","link","hardlink","missing",
+                                     "wrong_payload","extra_raw_field","body_limit"])
+def test_receiver_no_request_without_private_exact_material(tmp_path,failure,monkeypatch):
+    import os
+    rx,p,stamp,grant,token,auth,scope,conn,connect,env=receiver_fixture(tmp_path,"ratings",monkeypatch)
+    payload=prep.prepare("ratings",MAPPING,sample("ratings",stamp[0]),stamp[0])
+    if failure=="off":env.clear()
+    elif failure=="scope":scope="maps_ratings"
+    elif failure=="malformed":token.write_text("Bearer "+auth)
+    elif failure=="perms":token.chmod(0o644)
+    elif failure=="link":
+        original=token.with_suffix(".original");token.rename(original);token.symlink_to(original)
+    elif failure=="hardlink":os.link(token,token.with_suffix(".hardlink"))
+    elif failure=="missing":token.unlink()
+    elif failure=="wrong_payload":payload["snapshot"]["source"]="maps"
+    elif failure=="extra_raw_field":payload["snapshot"]["rows"][0]["comment"]="Never send"
+    elif failure=="body_limit":monkeypatch.setattr(rx,"MAX_REQUEST",1)
+    with pytest.raises(rx.Unavailable):
+        p["receiver"](scope,payload,lambda:True)
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize("failure",["redirect","server_error","timeout","wrong_count","replayed",
+                                     "dup_json","extra_field","wrong_type","oversize","bad_length",
+                                     "dup_type","gzip","ambiguous_transfer","authorization_lost"])
+def test_receiver_uncertainty_never_retried(tmp_path,failure,monkeypatch):
+    from scripts import vendor_report_receiver as rx
+    default={"accepted":True,"count":14,"replayed":False}
+    if failure=="redirect":response=FakeResponse({},status=302,headers=[("Location","https://invalid.example/")])
+    elif failure=="server_error":response=FakeResponse({},status=503)
+    elif failure=="timeout":response=TimeoutError("fake secret text")
+    elif failure=="wrong_count":response=FakeResponse(dict(default,count=13))
+    elif failure=="replayed":response=FakeResponse(dict(default,replayed=True))
+    elif failure=="dup_json":response=FakeResponse(raw=b'{"accepted":true,"count":14,"count":14,"replayed":false}')
+    elif failure=="extra_field":response=FakeResponse(dict(default,secret="never exposed"))
+    elif failure=="wrong_type":response=FakeResponse(default,headers=[("Content-Type","text/html")])
+    elif failure=="oversize":response=FakeResponse(raw=b"x"*(rx.MAX_RESPONSE+1),headers=[("Content-Type","application/json")])
+    elif failure=="bad_length":response=FakeResponse(default,headers=[("Content-Type","application/json"),("Content-Length","1")])
+    elif failure=="dup_type":response=FakeResponse(default,headers=[("Content-Type","application/json"),("Content-Type","application/json")])
+    elif failure=="gzip":response=FakeResponse(default,headers=[("Content-Type","application/json"),("Content-Encoding","gzip")])
+    elif failure=="ambiguous_transfer":response=FakeResponse(default,headers=[("Content-Type","application/json"),("Content-Length","1"),("Transfer-Encoding","chunked")])
+    else:response=FakeResponse(default)
+    rx,p,stamp,grant,token,auth,scope,conn,connect,env=receiver_fixture(tmp_path,"ratings",monkeypatch,response)
+    if failure=="authorization_lost":
+        original=conn.connect
+        def expire():
+            original(); env.clear()
+        conn.connect=expire
+    assert cycle.run_card("ratings",**p)=="receiver_unconfirmed"
+    assert cycle.run_card("ratings",**p)=="already_attempted"
+    assert connect.call_count==1 and conn.closed
+    assert len(conn.requests)==(0 if failure=="authorization_lost" else 1)
+    if failure in ("redirect","server_error"):
+        assert not response.read_calls

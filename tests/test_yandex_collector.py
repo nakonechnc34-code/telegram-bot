@@ -2121,6 +2121,22 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
         with conn,conn.cursor() as cur:
             cur.execute("SELECT COALESCE(SUM(all_count),0) FROM wokker_vendor_reviews.daily_counts")
             assert cur.fetchone()[0]==60
+        # Independently supplied synthetic all-service evidence goes through
+        # the same scoped collector ingestion, preserving the legacy store.
+        with monkeypatch.context() as m:
+            m.setenv("WOKKER_VENDOR_ALL_SERVICE_DIGEST","1")
+            with conn,conn.cursor() as cur:
+                cur.execute((ROOT/"docs/sql/wokker-vendor-all-service-digest.sql").read_text())
+                cur.execute("UPDATE wokker_yandex_collector.credential SET last_attempted_at=NOW()-INTERVAL '30 seconds' WHERE credential_id=%s",(digest_id,))
+            stamp=datetime.now(timezone.utc)
+            all_obs=synthetic_all_service_observation(VENDOR,stamp)
+            all_counts=c.visible_vendor_all_count_payload(VENDOR,all_obs,stamp)
+            assert a.ingest(digest_id,digest_secret,"vendor_digest",all_counts)[0]["count"]==75
+            with conn,conn.cursor() as cur:
+                cur.execute("SELECT COUNT(*),SUM(all_count) FROM wokker_vendor_reviews.daily_counts_all")
+                assert cur.fetchone()==(45,75)
+                cur.execute("SELECT COALESCE(SUM(all_count),0) FROM wokker_vendor_reviews.daily_counts")
+                assert cur.fetchone()[0]==60
         monkeypatch.delenv("WOKKER_VENDOR_REVIEW_IDS_VERIFIED",raising=False)
         with pytest.raises(a.Reject):mint("vendor_reviews")
         vid,vsecret=minted["vendor_reviews"]
@@ -2619,6 +2635,335 @@ def test_recovery_check_exact_db_guard_diagnostics_do_not_change_send_path(monke
     cur.execute.assert_not_called()
 
 
+def synthetic_vendor_rating_observation():
+    now=datetime(2026,12,26,10,0,tzinfo=c.MOSCOW)
+    mapping={k:VENDOR[k] for k in list(VENDOR)[:14]}
+    points=[{"restaurant_key":k,"source_key":source,"complete":True,
+             "rating_observed_at":(now-timedelta(seconds=45)).isoformat(),
+             "forecast_observed_at":(now-timedelta(seconds=15)).isoformat(),
+             "rating":"4,6","current_user_rating":"4.6","next_user_rating":"4.7",
+             "number_of_five_star_reviews":i+1,"needed_confirmed":True}
+            for i,(k,source) in enumerate(mapping.items())]
+    obs={"source":"vendor","interface":"authorized_visible_ui","complete":True,"observed_at":now.isoformat(),
+         "expected_count":14,"visible_service_filter":"all","service_filter_confirmed":True,
+         "observed_services":["eda","delivery"],"points":points}
+    return now,mapping,obs
+
+
+def test_vendor_rating_visible_forecast_uses_existing_ingest_contract():
+    now,mapping,obs=synthetic_vendor_rating_observation()
+    p=c.visible_vendor_rating_payload(mapping,obs,now)
+    assert c.validate_coverage(p["coverage"],mapping,p["snapshot"]["rows"])==14
+    assert p["snapshot"]["source"]=="vendor" and p["snapshot"]["expected_count"]==14
+    assert "maps" not in repr(p) and "forecast_observed_at" not in repr(p)
+    assert datetime.fromisoformat(p["snapshot"]["observed_at"])==now-timedelta(seconds=45)
+    source,stamp,ratings=r.parse_snapshot(p["snapshot"],now,{k:{"vendor":v} for k,v in mapping.items()},
+                                          [{"key":k,"name":k} for k in mapping])
+    assert source=="vendor" and stamp==now-timedelta(seconds=45) and len(ratings)==14
+    assert all(v["tenths"]==46 and v["current_user_rating"]==46 and v["next_user_rating"]==47 for v in ratings.values())
+    assert sorted(v["number_of_five_star_reviews"] for v in ratings.values())==list(range(1,15))
+
+
+def test_vendor_rating_visible_forecast_rejects_missing_stale_or_invented():
+    now,mapping,fixture=synthetic_vendor_rating_observation()
+    for edit in (
+        lambda o:o.update(visible_service_filter="eda"),
+        lambda o:o.update(observed_services=["delivery"]),
+        lambda o:o.update(observed_services=["eda","eda"]),
+        lambda o:o.update(service_filter_confirmed=False),
+        lambda o:o.update(expected_count=13),
+        lambda o:o["points"].pop(),
+        lambda o:o["points"].__setitem__(1,copy.deepcopy(o["points"][0])),
+        lambda o:o["points"][0].update(source_key="Unknown address"),
+        lambda o:o["points"][0].update(complete=False),
+        lambda o:o["points"][0].update(rating_observed_at=(now-timedelta(minutes=11)).isoformat()),
+        lambda o:o["points"][0].update(forecast_observed_at=(now-timedelta(minutes=11)).isoformat()),
+        lambda o:o["points"][0].update(forecast_observed_at=(now+timedelta(seconds=5)).isoformat()),
+        lambda o:o["points"][0].update(rating=None),
+        lambda o:o["points"][0].update(rating="4.65"),
+        lambda o:o["points"][0].update(needed_confirmed=False),
+        lambda o:o["points"][0].update(number_of_five_star_reviews=True),
+        lambda o:o["points"][0].update(number_of_five_star_reviews=0),
+        lambda o:o["points"][0].pop("number_of_five_star_reviews"),
+        lambda o:o["points"][0].update(next_user_rating="4.6"),
+        lambda o:o["points"][0].update(unverified_maps_rating="5.0"),
+    ):
+        obs=copy.deepcopy(fixture);edit(obs)
+        with pytest.raises(ValueError):
+            c.visible_vendor_rating_payload(mapping,obs,now)
+
+
+def vendor_report_fixtures():
+    from scripts import vendor_report_preflight as prep
+    now=datetime(2026,12,28,14,55,tzinfo=c.MOSCOW)
+    mapping={k:f"Synthetic authorized point {i:02d}" for i,k in enumerate(sorted(prep.NETWORK))}
+    dates=["2026-12-25","2026-12-26","2026-12-27"]
+    digest={"source":"vendor","interface":"authorized_visible_ui","complete":True,
+            "observed_at":now.isoformat(),"from_date":dates[0],"through_date":dates[-1],
+            "all_ratings":True,"service":"vendor_all","service_filter_confirmed":True,
+            "visible_service_filter":"Все сервисы","visible_service_options":["Еда","Деливери"],"points":[]}
+    rates={"source":"vendor","interface":"authorized_visible_ui","complete":True,
+           "observed_at":now.isoformat(),"expected_count":14,"visible_service_filter":"all",
+           "service_filter_confirmed":True,"observed_services":["eda","delivery"],"points":[]}
+    for i,(k,address) in enumerate(mapping.items()):
+        cells=[]
+        for j,day in enumerate(dates):
+            count=0 if i==0 and j==0 else i+j+4
+            ratings={"1":0,"2":int(count>0),"3":int(count>0),"4":int(count>0),
+                     "5":max(0,count-3)}
+            cells.append({"source_date":day,"date_semantics":"review_date","complete":True,
+                          "pagination_complete":True,"count_observed":True,"expected_count":count,
+                          "ratings":ratings,"observed_at":(now-timedelta(seconds=400-i*15-j)).isoformat()})
+        digest["points"].append({"restaurant_key":k,"source_key":address,"complete":True,"days":cells})
+        p={"restaurant_key":k,"source_key":address,"complete":True,
+           "rating_observed_at":(now-timedelta(seconds=300-i*10)).isoformat(),"rating":"4.6"}
+        if k in prep.TERRITORY:
+            p.update(forecast_observed_at=(now-timedelta(seconds=290-i*10)).isoformat(),
+                     current_user_rating="4.6",next_user_rating="4.7",
+                     number_of_five_star_reviews=i+1,needed_confirmed=True)
+        rates["points"].append(p)
+    return now,mapping,digest,rates
+
+
+def test_vendor_report_preflight_exact_42_cells_14_ratings_6_forecasts():
+    from scripts import vendor_report_preflight as prep
+    from utils import yandex_review_digest as d
+    assert prep.NETWORK==r.VENDOR_NETWORK_KEYS and prep.TERRITORY==r.VENDOR_TERRITORY_KEYS
+    assert prep.PERIODS=={int(k):v[0] for k,v in r.VENDOR_PERIODS.items()}
+    assert all(v[1]==1 for v in r.VENDOR_PERIODS.values())
+    now,mapping,digest,rates=vendor_report_fixtures()
+    active=[{"key":k,"name":k} for k in mapping]
+    p=prep.prepare("digest",mapping,digest,now)
+    assert c.validate_count_coverage(p["coverage"],mapping,p["snapshot"]["coverage"])==p["snapshot"]["expected_count"]
+    today,stamp,counts=d.parse_complete_snapshot(p["snapshot"],active,now)
+    assert today==now.date() and stamp==now-timedelta(seconds=400)
+    assert len(counts)==42 and sum(x[2]==0 for x in counts.values())==1
+    assert sum(x[2] for x in counts.values())==p["snapshot"]["expected_count"]
+    assert p["snapshot"]["service"]=="vendor_all" and "reviews" not in p["snapshot"]
+    for raw in digest["points"]:
+        for cell in raw["days"]:
+            key=raw["restaurant_key"],datetime.fromisoformat(cell["source_date"]).date()
+            rank=cell["ratings"]
+            assert counts[key]==[sum(rank[k] for k in ("1","2","3")),rank["5"],cell["expected_count"]]
+    q=prep.prepare("ratings",mapping,rates,now)
+    assert c.validate_coverage(q["coverage"],mapping,q["snapshot"]["rows"])==14
+    source,stamp,actual=r.parse_snapshot(q["snapshot"],now,{k:{"vendor":v} for k,v in mapping.items()},active)
+    assert source=="vendor" and stamp==now-timedelta(seconds=300)
+    assert len(actual)==14 and all(x["tenths"]==46 for x in actual.values())
+    assert {k for k,x in actual.items() if x["number_of_five_star_reviews"] is not None}==prep.TERRITORY
+    assert sum(x["next_user_rating"]==47 for x in actual.values())==6
+
+
+def test_vendor_report_preflight_fail_closed():
+    from scripts import vendor_report_preflight as prep
+    now,mapping,digest,rates=vendor_report_fixtures()
+    for change in (
+        lambda o:o.update(service="yandex_eats"),
+        lambda o:o.update(visible_service_filter="Еда"),
+        lambda o:o.update(visible_service_options=["Еда"]),
+        lambda o:o.update(visible_service_options=["Еда","Еда"]),
+        lambda o:o.update(service_filter_confirmed=False),
+        lambda o:o.update(from_date="2026-12-24"),
+        lambda o:o.update(through_date="2026-12-28"),
+        lambda o:o["points"].pop(),
+        lambda o:o["points"].__setitem__(1,copy.deepcopy(o["points"][0])),
+        lambda o:o["points"][0].update(source_key="Unknown point"),
+        lambda o:o["points"][0]["days"].pop(),
+        lambda o:o["points"][0]["days"].__setitem__(1,copy.deepcopy(o["points"][0]["days"][0])),
+        lambda o:o["points"][0]["days"][0].update(date_semantics="order_date"),
+        lambda o:o["points"][0]["days"][0].update(pagination_complete=False),
+        lambda o:o["points"][0]["days"][0].update(count_observed=False),
+        lambda o:o["points"][0]["days"][0].update(expected_count=200,ratings={"1":0,"2":0,"3":0,"4":0,"5":200}),
+        lambda o:o["points"][0]["days"][0].update(expected_count=1),
+        lambda o:o["points"][0]["days"][0]["ratings"].pop("4"),
+        lambda o:o["points"][0]["days"][0]["ratings"].update({"4":False}),
+        lambda o:o["points"][0]["days"][0].update(observed_at=(now-timedelta(minutes=11)).isoformat()),
+        lambda o:o["points"][0]["days"][0].update(observed_at=(now+timedelta(seconds=5)).isoformat()),
+        lambda o:o["points"][0]["days"][0].update(order_number="not_allowed"),
+    ):
+        candidate=copy.deepcopy(digest);change(candidate)
+        with pytest.raises(ValueError):prep.prepare("digest",mapping,candidate,now)
+    with pytest.raises(ValueError):
+        prep.prepare("digest",{k:v for k,v in mapping.items() if k!="belyaevo"},digest,now)
+    with pytest.raises(ValueError):prep.prepare("digest",mapping,digest,now+timedelta(days=1))
+    for change in (
+        lambda o:o["points"].pop(),
+        lambda o:o.update(expected_count=13),
+        lambda o:o.update(observed_services=["eda"]),
+        lambda o:o.update(visible_service_filter="eda"),
+        lambda o:o["points"][0].update(rating="4.65"),
+        lambda o:o["points"][0].update(rating=None),
+        lambda o:o["points"][0].update(number_of_five_star_reviews=9),
+        lambda o:next(p for p in o["points"] if p["restaurant_key"] in prep.TERRITORY).pop("forecast_observed_at"),
+        lambda o:next(p for p in o["points"] if p["restaurant_key"] in prep.TERRITORY).update(number_of_five_star_reviews=0),
+        lambda o:next(p for p in o["points"] if p["restaurant_key"] in prep.TERRITORY).update(needed_confirmed=False),
+        lambda o:next(p for p in o["points"] if p["restaurant_key"] in prep.TERRITORY).update(forecast_observed_at=(now-timedelta(minutes=11)).isoformat()),
+    ):
+        candidate=copy.deepcopy(rates);change(candidate)
+        with pytest.raises(ValueError):prep.prepare("ratings",mapping,candidate,now)
+
+
+def test_vendor_report_preflight_cli_offline_no_partial_files(tmp_path,capsys):
+    import json
+    from scripts import vendor_report_preflight as prep
+    now,mapping,digest,rates=vendor_report_fixtures()
+    manifest=tmp_path/"mapping.json";capture=tmp_path/"capture.json";out=tmp_path/"out.json"
+    manifest.write_text(json.dumps(mapping))
+    capture.write_text(json.dumps(digest))
+    args=["digest","--mapping",str(manifest),"--capture",str(capture),"--output",str(out)]
+    assert prep.main(args,now=now)==0
+    expected=prep.prepare("digest",mapping,digest,now)["snapshot"]
+    assert json.loads(out.read_text())==expected
+    assert prep.main(args,now=now)==2 and json.loads(out.read_text())==expected
+    capture.write_text('{"source":"vendor","source":"maps"}')
+    other=tmp_path/"invalid.json"
+    args[-1]=str(other)
+    assert prep.main(args,now=now)==2 and not other.exists()
+    capture.write_text(json.dumps(rates))
+    args[0]="ratings"
+    assert prep.main(args+["--collector-envelope"],now=now)==0
+    assert json.loads(other.read_text())==prep.prepare("ratings",mapping,rates,now)
+    result=capsys.readouterr()
+    assert "Ничего не отправлено." in result.out and not any(v in result.out for v in mapping.values())
+
+
+def synthetic_all_service_observation(mapping,now):
+    # Independent synthetic fixture; never interpret an Eats snapshot as union.
+    today=now.astimezone(c.MOSCOW).date()
+    lo=today-timedelta(days=3);hi=today-timedelta(days=1)
+    points=[]
+    for k,address in mapping.items():
+        days=[]
+        for i in range(3):
+            n=5 if i==0 else 0
+            rank={"1":int(n>0),"2":0,"3":0,"4":int(n>0),"5":3 if n else 0}
+            days.append({"source_date":(lo+timedelta(days=i)).isoformat(),"date_semantics":"review_date",
+                         "complete":True,"pagination_complete":True,"count_observed":True,
+                         "observed_at":now.isoformat(),"expected_count":n,"ratings":rank})
+        points.append({"restaurant_key":k,"source_key":address,"complete":True,"days":days})
+    return {"source":"vendor","interface":"authorized_visible_ui","complete":True,
+            "observed_at":now.isoformat(),"from_date":lo.isoformat(),"through_date":hi.isoformat(),
+            "all_ratings":True,"service":"vendor_all","service_filter_confirmed":True,
+            "visible_service_filter":"Все сервисы","visible_service_options":["Еда","Деливери"],"points":points}
+
+
+def vendor_report_worksheet(kind,fixture):
+    import csv,io
+    from scripts import vendor_report_preflight as prep
+    selected=prep.DIGEST_COLUMNS if kind=="digest" else prep.RATING_COLUMNS
+    common={k:fixture[k] for k in ("source","interface","complete","service_filter_confirmed","visible_service_filter")}
+    common.update(service=fixture.get("service"),all_ratings=fixture.get("all_ratings"),
+                  visible_service_options="|".join(fixture.get("visible_service_options",[])),
+                  observed_services="|".join(fixture.get("observed_services",[])))
+    rows=[]
+    for p in fixture["points"]:
+        if kind=="digest":
+            for day in p["days"]:
+                rows.append({**common,"restaurant_key":p["restaurant_key"],"source_key":p["source_key"],
+                             **day,**day["ratings"]})
+        else:rows.append({**common,**p})
+    def format_value(v):
+        return "true" if v is True else "false" if v is False else "" if v is None else str(v)
+    stream=io.StringIO(newline="")
+    writer=csv.writer(stream,delimiter="\t")
+    writer.writerow(selected)
+    for row in rows:writer.writerow([format_value(row.get(k)) for k in selected])
+    return stream.getvalue()
+
+
+def test_vendor_report_worksheet_matches_existing_json_ingestion(tmp_path):
+    import json
+    from scripts import vendor_report_preflight as prep
+    now,mapping,digest,rates=vendor_report_fixtures()
+    manifest=tmp_path/"mapping.json";manifest.write_text(json.dumps(mapping))
+    for kind,fixture in (("digest",digest),("ratings",rates)):
+        sheet=vendor_report_worksheet(kind,fixture)
+        candidate=prep.worksheet_capture(kind,sheet,now)
+        expected=prep.prepare(kind,mapping,fixture,now)
+        # Timestamps are from the actual row evidence, not the current clock.
+        assert prep.prepare(kind,mapping,candidate,now)==expected
+        source=tmp_path/(kind+".tsv");source.write_text(sheet,encoding="utf-8-sig")
+        result=tmp_path/(kind+".json")
+        args=[kind,"--mapping",str(manifest),"--capture",str(source),"--capture-format","tsv","--output",str(result)]
+        assert prep.main(args,now=now)==0
+        assert json.loads(result.read_text())==expected["snapshot"]
+        assert prep.main(args,now=now)==2 and json.loads(result.read_text())==expected["snapshot"]
+    # Preserve the full allowed forecast range of the existing JSON contract.
+    large=copy.deepcopy(rates)
+    next(p for p in large["points"] if p["restaurant_key"] in prep.TERRITORY)["number_of_five_star_reviews"]=1000000
+    assert prep.prepare("ratings",mapping,prep.worksheet_capture("ratings",
+        vendor_report_worksheet("ratings",large),now),now)==prep.prepare("ratings",mapping,large,now)
+
+
+def test_vendor_report_worksheet_does_not_infer_missing_source_evidence(tmp_path):
+    import csv,io,json
+    from scripts import vendor_report_preflight as prep
+    now,mapping,digest,rates=vendor_report_fixtures()
+    def parse(sheet):
+        return list(csv.reader(io.StringIO(sheet),delimiter="\t"))
+    def sheet(rows):
+        out=io.StringIO(newline="")
+        csv.writer(out,delimiter="\t").writerows(rows)
+        return out.getvalue()
+    def change(rows,name,value,index=1):
+        rows[index][rows[0].index(name)]=value
+    for kind,fixture in (("digest",digest),("ratings",rates)):
+        original=parse(vendor_report_worksheet(kind,fixture))
+        edits=[
+            lambda x:x.pop(),
+            lambda x:x.__setitem__(2,list(x[1])),
+            lambda x:change(x,"interface","unverified"),
+            lambda x:change(x,"source","maps"),
+            lambda x:change(x,"complete","false"),
+            lambda x:change(x,"service_filter_confirmed",""),
+            lambda x:change(x,"source_key","Unknown point"),
+            lambda x:x[0].append("order_number"),
+        ]
+        if kind=="digest":
+            edits.extend([
+                lambda x:change(x,"visible_service_options","Еда"),
+                lambda x:change(x,"visible_service_filter","Еда"),
+                lambda x:change(x,"date_semantics","order_date"),
+                lambda x:change(x,"pagination_complete","false"),
+                lambda x:change(x,"count_observed","false"),
+                lambda x:change(x,"source_date","2026-12-24"),
+                lambda x:change(x,"1",""),
+                lambda x:change(x,"expected_count","200"),
+                lambda x:change(x,"observed_at",(now-timedelta(minutes=11)).isoformat()),
+                lambda x:change(x,"observed_at",(now+timedelta(seconds=5)).isoformat()),
+            ])
+        else:
+            forecast_index=next(i for i,row in enumerate(original[1:],1)
+                if row[original[0].index("restaurant_key")] in prep.TERRITORY)
+            other_index=next(i for i,row in enumerate(original[1:],1)
+                if row[original[0].index("restaurant_key")] not in prep.TERRITORY)
+            edits.extend([
+                lambda x:change(x,"observed_services","eda"),
+                lambda x:change(x,"rating",""),
+                lambda x:change(x,"number_of_five_star_reviews","",forecast_index),
+                lambda x:change(x,"number_of_five_star_reviews","0",forecast_index),
+                lambda x:change(x,"needed_confirmed","false",forecast_index),
+                lambda x:change(x,"forecast_observed_at",(now-timedelta(minutes=11)).isoformat(),forecast_index),
+                lambda x:change(x,"forecast_observed_at",(now+timedelta(seconds=5)).isoformat(),forecast_index),
+                lambda x:change(x,"number_of_five_star_reviews","1",other_index),
+            ])
+        for index,edit in enumerate(edits):
+            rows=copy.deepcopy(original);edit(rows)
+            raw=sheet(rows)
+            try:
+                prep.prepare(kind,mapping,prep.worksheet_capture(kind,raw,now),now)
+            except ValueError:
+                pass
+            else:
+                pytest.fail(f"{kind} malformed worksheet case {index} accepted")
+        manifest=tmp_path/"mapping.json";manifest.write_text(json.dumps(mapping))
+        source=tmp_path/(kind+".tsv");source.write_text(raw,encoding="utf-8")
+        result=tmp_path/(kind+"-invalid.json")
+        assert prep.main([kind,"--mapping",str(manifest),"--capture",str(source),
+                          "--capture-format","tsv","--output",str(result)],now=now)==2
+        assert not result.exists()
+
+
 def test_standing_sender_exact_digest_scope_legacy_default_and_revocation(monkeypatch):
     from types import SimpleNamespace
     from utils import vendor_order_alert_sender as sender,vendor_periodic_intake as auto,vendor_order_standing_grant as standing
@@ -2682,6 +3027,85 @@ def test_standing_actual_route_guard_refuses_secondary_change(monkeypatch):
         auto.route_digest(None,cfg,None,names,None)
     monkeypatch.setenv(standing.FLAG,"0")
     assert auto.route_digest(None,cfg,None,names,None)!=exact # legacy path unchanged
+
+
+
+@pytest.mark.parametrize("kind",["ratings","digest"])
+def test_vendor_report_receiver_cycle_to_actual_http_handler_and_parsers(tmp_path,monkeypatch,kind):
+    """Loopback fake TLS transport only; actual route/auth/JSON/server parser."""
+    from scripts import vendor_report_cycle as cycle,vendor_report_preflight as prep,vendor_report_receiver as rx
+    from utils import yandex_review_digest as d
+    _,mapping,digest,rates=vendor_report_fixtures()
+    now=datetime(2026,12,28,14,32 if kind=="ratings" else 42,tzinfo=c.MOSCOW)
+    observation=rates if kind=="ratings" else digest
+    observation["observed_at"]=now.isoformat()
+    for point in observation["points"]:
+        if kind=="digest":
+            for day in point["days"]:day["observed_at"]=now.isoformat()
+        else:
+            point["rating_observed_at"]=now.isoformat()
+            if "forecast_observed_at" in point:point["forecast_observed_at"]=now.isoformat()
+    scope=cycle.KINDS[kind]
+    expected=prep.prepare(kind,mapping,observation,now)
+    active=[{"key":k,"name":k} for k in mapping]
+    ident=str(uuid4());secret="A"*43 # synthetic only
+    authority=cycle.Authority(str(uuid4()),cycle.mapping_digest(mapping),"c"*64,
+                              now-timedelta(minutes=1),now+timedelta(minutes=5))
+    credentials=tmp_path/"credentials";credentials.mkdir(mode=0o700)
+    token=credentials/(scope+".authorization")
+    token.write_text("WokkerCollector "+ident+"."+secret,encoding="ascii");token.chmod(0o600)
+    claims=tmp_path/"claims";claims.mkdir(mode=0o700)
+    calls=[]
+    def ingest(actual_id,actual_secret,actual_scope,body):
+        # The real route validates authentication shape, matching endpoint,
+        # exact content type, size limits and JSON. Replace only the isolated
+        # storage operation; invoke the same actual server parser here.
+        assert (actual_id,actual_secret,actual_scope)==(ident,secret,scope)
+        assert body==expected
+        s=body["snapshot"]
+        if kind=="digest":
+            assert c.validate_count_coverage(body["coverage"],mapping,s["coverage"])==s["expected_count"]
+            _,_,counts=d.parse_complete_snapshot(s,active,now)
+            assert len(counts)==42
+            count=sum(v[2] for v in counts.values())
+        else:
+            assert c.validate_coverage(body["coverage"],mapping,s["rows"])==14
+            source,_,rows=r.parse_snapshot(s,now,{k:{"vendor":v} for k,v in mapping.items()},active)
+            assert source=="vendor" and len(rows)==14
+            assert {k for k,x in rows.items() if x["number_of_five_star_reviews"] is not None}==prep.TERRITORY
+            count=len(rows)
+        calls.append(scope)
+        return {"accepted":True,"count":count,"replayed":False},200
+    monkeypatch.setattr(a,"owner",lambda:11)
+    monkeypatch.setattr(a,"transport_secure",lambda req:req.host==rx.HOST)
+    monkeypatch.setattr(a,"ingest",ingest)
+    class Response:
+        def __init__(self,status,headers,raw):self.status=status;self.headers=headers;self.raw=raw
+        def getheaders(self):return self.headers
+        def read(self,n):return self.raw[:n]
+    class Loopback:
+        def __init__(self):self.connected=False;self.closed=False;self.posts=0
+        def connect(self):self.connected=True
+        def request(self,method,path,*,body,headers):
+            assert self.connected and method=="POST"
+            assert path==a.INGEST+"/"+scope
+            async def go():
+                app=web.Application();app.add_routes(a.routes)
+                async with TestClient(TestServer(app)) as client:
+                    res=await client.post(path,data=body,headers={**headers,"Host":rx.HOST},allow_redirects=False)
+                    return Response(res.status,list(res.headers.items()),await res.read())
+            self.response=asyncio.run(go());self.posts+=1
+        def getresponse(self):return self.response
+        def close(self):self.closed=True
+    transport=Loopback()
+    monkeypatch.setattr(rx,"_connection",lambda:transport)
+    receiver=rx.Receiver(credentials,env={rx.FLAG:"1"})
+    params=dict(mapping=mapping,schedule_id=authority.schedule_id,read_authority=lambda:authority,
+                capture=lambda kind,mapped,period,guard:observation if guard() else None,
+                receiver=receiver,claim_directory=claims,clock=lambda:now,env={cycle.FLAG:"1"})
+    assert cycle.run_card(kind,**params)=="accepted"
+    assert cycle.run_card(kind,**params)=="already_attempted"
+    assert calls==[scope] and transport.posts==1 and transport.closed
 
 
 def test_periodic_terminal_missing_mode_off_and_nonterminal_remain_blocked(monkeypatch):

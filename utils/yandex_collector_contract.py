@@ -321,6 +321,70 @@ def visible_vendor_count_payload(mapping,observation,now):
         "from_date":lo.isoformat(),"through_date":hi.isoformat(),"coverage":coverage}}
 
 
+def visible_vendor_rating_payload(mapping,observation,now,*,required_forecasts=None):
+    """Prepare a complete Vendor rating + visible growth forecast for existing ingest.
+
+    The caller must independently verify each restaurant and both Eda/Delivery
+    service coverage on the authorized visible UI. This adapter does no collection;
+    synthetic fixture success is not source compatibility or permission proof.
+    No guessed count, inferred forecast, or fabricated Maps data are accepted.
+    """
+    keys=manifest_keys(mapping)
+    # Legacy fixture contract requires forecast for every point. A report may
+    # request an exact subset; extra forecasts are not silently collected.
+    forecasts=keys if required_forecasts is None else required_forecasts
+    if type(forecasts) not in (set,frozenset) or not forecasts or not forecasts<=keys:
+        raise ValueError("invalid_scope")
+    exact(observation,"source","interface","complete","observed_at","expected_count",
+          "visible_service_filter","service_filter_confirmed","observed_services","points")
+    services=observation["observed_services"]
+    if (observation["source"]!="vendor" or observation["interface"]!="authorized_visible_ui"
+        or observation["complete"] is not True or observation["visible_service_filter"]!="all"
+        or observation["service_filter_confirmed"] is not True
+        or type(services) is not list or len(services)!=2
+        or any(type(v) is not str for v in services) or set(services)!={"eda","delivery"}):
+        raise ValueError("service_unverified")
+    complete=visible_observation_time(observation["observed_at"],now)
+    points=observation["points"]
+    if (type(observation["expected_count"]) is not int or observation["expected_count"]!=len(keys)
+        or type(points) is not list or len(points)!=len(keys)):
+        raise ValueError("incomplete_coverage")
+    normalized=[]
+    seen=set()
+    timestamps=[]
+    for point in points:
+        base_fields={"restaurant_key","source_key","complete","rating_observed_at","rating"}
+        forecast_fields={"forecast_observed_at","current_user_rating","next_user_rating",
+                         "number_of_five_star_reviews","needed_confirmed"}
+        if type(point) is not dict or type(point.get("restaurant_key")) is not str:
+            raise ValueError("incomplete_coverage")
+        k=point["restaurant_key"]
+        expected=base_fields|forecast_fields if k in forecasts else base_fields
+        if set(point)!=expected or point["rating"] is None:
+            raise ValueError("incomplete_coverage")
+        if (type(k) is not str or k not in keys or k in seen or point["source_key"]!=mapping[k]
+            or point["complete"] is not True):
+            raise ValueError("incomplete_coverage")
+        seen.add(k)
+        time_fields=("rating_observed_at","forecast_observed_at") if k in forecasts else ("rating_observed_at",)
+        for field in time_fields:
+            at=visible_observation_time(point[field],now)
+            if at>complete:
+                raise ValueError("stale_point")
+            timestamps.append(at)
+        row={"status":"visible","rating":point["rating"]}
+        if k in forecasts:
+            row.update({f:point[f] for f in forecast_fields-{"forecast_observed_at"}})
+        normalized.append({"restaurant_key":k,"source_key":mapping[k],"complete":True,
+                           "pagination_complete":True,"expected_count":1,"rows":[row],"days":[]})
+    today=now.astimezone(MOSCOW).date().isoformat()
+    # Oldest detail/list timestamp governs freshness of the whole complete snapshot.
+    return build_payload("vendor_ratings",mapping,{"source":"vendor","interface":"authorized_visible_ui",
+                         "complete":True,"observed_at":min(timestamps).isoformat(),"from_date":today,"through_date":today,
+                         "all_ratings":True,"service":"all_delivery","service_filter_confirmed":True,
+                         "points":normalized},now)
+
+
 def validate_count_coverage(coverage,mapping,day_counts):
     """Check all point counts against exact per-day count payload, no dummy review IDs."""
     keys=manifest_keys(mapping)
@@ -342,3 +406,74 @@ def validate_count_coverage(coverage,mapping,day_counts):
     if set(declared)!=keys or any(declared[k]!=observed[k] for k in keys) or sum(declared.values())>MAX_ROWS:
         raise ValueError("incomplete_coverage")
     return sum(declared.values())
+
+
+def visible_vendor_all_count_payload(mapping,observation,now):
+    """Separate, all-service count-only adapter. No source collection.
+    Every point/day must independently evidence actual review-date semantics,
+    full pagination, uncapped visible count and all five explicit rank counts.
+    Earliest cell timestamp governs freshness; no raw identifiers are accepted.
+    """
+    from utils import yandex_review_digest as digest
+    keys=manifest_keys(mapping)
+    exact(observation,"source","interface","complete","observed_at","from_date","through_date",
+          "all_ratings","service","service_filter_confirmed","visible_service_filter",
+          "visible_service_options","points")
+    if (observation["source"]!="vendor" or observation["interface"]!="authorized_visible_ui"
+        or observation["complete"] is not True or observation["all_ratings"] is not True
+        or observation["service"]!=digest.ALL_SERVICES or observation["service_filter_confirmed"] is not True
+        or observation["visible_service_filter"]!="Все сервисы"
+        or observation["visible_service_options"]!=["Еда","Деливери"]):
+        raise ValueError("service_unverified")
+    completed=visible_observation_time(observation["observed_at"],now)
+    today=now.astimezone(MOSCOW).date()
+    lo=source_date(observation["from_date"],today-timedelta(days=31),today-timedelta(days=1))
+    hi=source_date(observation["through_date"],lo,today-timedelta(days=1))
+    if (hi-lo).days>=7:raise ValueError("unknown_date")
+    expected_days={(lo+timedelta(days=i)).isoformat() for i in range((hi-lo).days+1)}
+    points=observation["points"]
+    if type(points) is not list or len(points)!=len(keys):raise ValueError("incomplete_coverage")
+    scope=[];coverage=[];stamps=[];seen=set()
+    for p in points:
+        exact(p,"restaurant_key","source_key","complete","days")
+        k=p["restaurant_key"]
+        if (type(k) is not str or k not in keys or k in seen
+            or p["source_key"]!=mapping[k] or p["complete"] is not True):
+            raise ValueError("incomplete_coverage")
+        if type(p["days"]) is not list or len(p["days"])!=len(expected_days):
+            raise ValueError("incomplete_coverage")
+        seen.add(k)
+        got=set();count=0
+        for day in p["days"]:
+            exact(day,"source_date","date_semantics","complete","pagination_complete",
+                  "count_observed","expected_count","ratings","observed_at")
+            dt=day["source_date"]
+            if (type(dt) is not str or dt not in expected_days or dt in got
+                or day["date_semantics"]!="review_date" or day["complete"] is not True
+                or day["pagination_complete"] is not True or day["count_observed"] is not True):
+                raise ValueError("incomplete_coverage")
+            got.add(dt)
+            at=visible_observation_time(day["observed_at"],now)
+            if at>completed:raise ValueError("stale_point")
+            stamps.append(at)
+            n=day["expected_count"]
+            ratings=day["ratings"]
+            if (type(n) is not int or not 0<=n<digest.VENDOR_VISIBLE_POINT_DAY_CAP
+                or type(ratings) is not dict or set(ratings)!={"1","2","3","4","5"}
+                or any(type(v) is not int or not 0<=v<=n for v in ratings.values())
+                or sum(ratings.values())!=n):
+                raise ValueError("invalid_counts")
+            count+=n
+            coverage.append({"restaurant_key":k,"source_date":dt,"complete":True,"count_observed":True,
+                             "expected_count":n,"ratings":dict(ratings)})
+        if got!=expected_days:raise ValueError("incomplete_coverage")
+        scope.append({"restaurant_key":k,"source_key":mapping[k],"complete":True,"expected_count":count})
+    total=validate_count_coverage(scope,mapping,coverage)
+    snapshot={"service":digest.ALL_SERVICES,"service_scope_version":2,
+              "visible_service_filter":"Все сервисы","visible_service_options":["Еда","Деливери"],
+              "service_filter_confirmed":True,"complete":True,"all_ratings":True,
+              "expected_count":total,"observed_at":min(stamps).isoformat(),
+              "from_date":lo.isoformat(),"through_date":hi.isoformat(),"coverage":coverage}
+    # Reuse actual server parser without DB, so fixture and ingest agree.
+    digest.parse_complete_snapshot(snapshot,[{"key":k,"name":k} for k in mapping],now)
+    return {"coverage":scope,"snapshot":snapshot}

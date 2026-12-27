@@ -6,6 +6,7 @@ comment attestation remain authoritative. The separate receipt records only
 the exact accepted wire digest, not a notification delivery.
 """
 import asyncio
+from contextvars import ContextVar
 from datetime import datetime,timezone
 from hashlib import sha256
 import hmac
@@ -30,6 +31,30 @@ TABLE="wokker_vendor_reviews.order_observation_auto_receipt"
 LOG=logging.getLogger(__name__)
 MAX_RECEIPTS=200000
 LAST_RUN=None
+# Fixed diagnostic phases only. No raw response, IDs, exception text or secrets.
+_PHASE=ContextVar("vendor_intake_phase",default="configuration")
+_PHASES={"configuration","health_get","health_decode","snapshot_get","snapshot_parse","stale_refresh_check","stale_proof_get","stale_refresh","resume_old","drain_old","prior_ack_check","rollover","inspect","prepare","resume_new","drain_new","ack_ready","ack_revalidate","ack_post","ack_mark"}
+
+
+def phase(value):
+    if value in _PHASES:_PHASE.set(value)
+
+
+def failure_category(exc):
+    if isinstance(exc,Blocked):return "blocked"
+    if isinstance(exc,obs.Reject):return "db_rejected"
+    if isinstance(exc,wire.PullError):
+        code=str(exc)
+        return code if code in {"invalid_response","transport_unconfirmed","invalid_body","invalid_pins","invalid_observation","config_changed","ingest_unconfirmed","ack_unconfirmed"} else "pull_error"
+    if isinstance(exc,health.Stop):return "source_validation_rejected"
+    if isinstance(exc,ValueError):return "value_unverified"
+    if isinstance(exc,OSError):return "os_error"
+    return "unexpected"
+
+
+def failure_diagnostic(exc):
+    current=_PHASE.get()
+    return (current if current in _PHASES else "configuration",failure_category(exc))
 
 class Blocked(RuntimeError):pass
 
@@ -249,52 +274,68 @@ def mark_ack(initial,digest,stamp):
 async def confirm_ack(initial,ctx,digest,clock):
     # Revalidate the exact drained receipt and live owner again immediately
     # before the provider-side transfer receipt; never hold DB lock over TLS.
+    phase("ack_revalidate")
     if await asyncio.to_thread(ack_ready,initial,digest,clock())!=digest:raise Blocked("exact_receipt_mismatch")
     if not authorized(initial):raise Blocked("configuration_changed")
+    phase("ack_post")
     reply=await peer._exchange(initial[0].address,peer.PORT,ctx,"POST",wire.ACK_PATH,wire.encode({"sha256":digest}),max_body=128)
     if reply!=wire.ACK_BODY or not authorized(initial):raise Blocked("ack_unconfirmed")
+    phase("ack_mark")
     await asyncio.to_thread(mark_ack,initial,digest,clock())
 
 
 async def cycle(clock=health.now):
     """Real mTLS pull; optional separate order-only alert path is OFF by default."""
+    phase("configuration")
     initial=config()
     if initial is None:return "disabled"
     if not authorized(initial):raise Blocked("configuration_changed")
     from utils import vendor_order_alert_sender as order_alerts
     permit=order_alerts.config(clock()) if order_alerts.enabled() else None
     ctx=periodic.client_context(PREFIX)
+    phase("health_get")
     raw_health=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",health.HEALTH_PATH,max_body=4096)
+    phase("health_decode")
     h=health.valid_health(raw_health,clock())
     if h["state"]=="checking":return "source_checking"
     if h["state"]!="healthy":raise Blocked("source_not_healthy")
     if not authorized(initial):raise Blocked("configuration_changed")
+    phase("snapshot_get")
     raw=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",wire.GET_PATH)
     if not authorized(initial):raise Blocked("configuration_changed")
     if raw==wire.EMPTY_BODY:
         # The source may have applied the exact ACK before a response was
         # lost. Retry only the own durable drained digest; peer idempotently
         # confirms its exact receipt or rejects it. Never infer ACK from empty.
+        phase("ack_ready")
         digest=await asyncio.to_thread(ack_ready,initial,None,clock(),empty=True)
         if digest is None:return "empty"
     else:
+        phase("snapshot_parse")
         snapshot=wire.parse(raw,initial[0].pins)
         # A lost/unavailable proof can leave a prepared receipt pending when
         # the source lease expires. Do not retry the old lease forever or
         # discard its queue. Re-certify every exact unclaimed pending using
         # the independently fresh, pinned lease before normal current intake.
+        phase("stale_refresh_check")
         if permit and await asyncio.to_thread(order_alerts.stale_refresh_needed,initial,snapshot,permit,clock()):
+            phase("stale_proof_get")
             raw_proof=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",order_alerts.proof.PATH)
+            phase("stale_refresh")
             refreshed=await asyncio.to_thread(order_alerts.defer_stale_refresh,initial,snapshot,raw,raw_proof,permit,clock)
             LOG.info("Vendor stale pending refreshed: %d",refreshed)
+        phase("resume_old")
         if permit and await asyncio.to_thread(order_alerts.resume,initial,snapshot,permit,clock()):
+            phase("drain_old")
             await order_alerts.drain(initial,ctx,snapshot,raw,permit,clock)
+            phase("ack_ready")
             digest=await asyncio.to_thread(ack_ready,initial,snapshot.digest,clock())
             await confirm_ack(initial,ctx,digest,clock)
             return "snapshot_acknowledged"
         # If a newer staged snapshot became available after an ACK response
         # was lost, retry the old exact drained receipt first. Peer may
         # confirm its durable old marker even while serving a newer lease.
+        phase("prior_ack_check")
         try:prior=await asyncio.to_thread(ack_ready,initial,None,clock(),empty=True)
         except obs.Reject:prior=None # old freshness expired; no ACK inferred
         if prior and prior!=snapshot.digest:
@@ -302,16 +343,22 @@ async def cycle(clock=health.now):
             except wire.PullError:pass # not proved; next commit may supersede unconfirmed
         if not authorized(initial):raise Blocked("configuration_changed")
         from utils import vendor_auto_rollover as rollover
+        phase("rollover")
         staged=await rollover.maybe_stage(initial,ctx,snapshot,raw,permit,clock) if rollover.enabled() else False
         if not staged:
+            phase("inspect")
             kind,expected=await asyncio.to_thread(inspect,initial,snapshot,clock())
             if kind!="exact":
+                phase("prepare")
                 await asyncio.to_thread(prepare,initial,snapshot,kind,expected,clock())
+        phase("resume_new")
         if permit and await asyncio.to_thread(order_alerts.resume,initial,snapshot,permit,clock()):
+            phase("drain_new")
             await order_alerts.drain(initial,ctx,snapshot,raw,permit,clock)
         # New pending order observations stay leased/unacknowledged; manual
         # comment proof or a future genuinely verified source contract is
         # still required. No historical replay, no automatic dispatch.
+        phase("ack_ready")
         try:
             digest=await asyncio.to_thread(ack_ready,initial,snapshot.digest,clock())
         except Blocked as exc:
@@ -335,8 +382,10 @@ async def run():
         except asyncio.CancelledError:raise
         except Blocked as exc:
             result=str(exc);LOG.warning("Vendor automatic intake: %s",result)
-        except Exception:
+            LOG.warning("Vendor intake diagnostic: phase=%s category=%s",*failure_diagnostic(exc))
+        except Exception as exc:
             result="unavailable_or_unconfirmed";LOG.warning("Vendor automatic intake: %s",result)
+            LOG.warning("Vendor intake diagnostic: phase=%s category=%s",*failure_diagnostic(exc))
         LAST_RUN=(*status_pins(),health.now(),result)
         await asyncio.sleep(max(1,poll_interval(result)-(asyncio.get_running_loop().time()-started)))
 

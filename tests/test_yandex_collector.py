@@ -1305,6 +1305,65 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                     with conn,conn.cursor() as cur:
                                         cur.execute("SELECT kind,queued,state FROM "+auto.TABLE+" WHERE snapshot_sha256=%s",(hashlib.sha256(approved).hexdigest(),))
                                         assert cur.fetchone()==("current",1,"prepared")
+                                    # Recurring same-day shift is OFF by default. Pending
+                                    # moved observation must not disappear or be suppressed.
+                                    cut.setenv(starting.FLAG,"0");cut.setenv(auto.PREFIX+"AUTO_PREPARE","1");cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","1")
+                                    cut.setenv(partial.GROUP_SHIFT_FLAG,"1")
+                                    cutoff=clock_ref[0];pending_history=history()
+                                    moved=[dict(x,day="Вчера") if x["day"]=="Сегодня" else x for x in shifted]
+                                    clock_ref[0]=cutoff+timedelta(seconds=30)
+                                    source(moved,clock_ref[0])
+                                    with pytest.raises(auto.Blocked):asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                    assert history()==pending_history and sender.call_count==calls
+                                    # The exact original current receipt is still recoverable.
+                                    cur_card=next(x for x in wire.parse(approved,pins).observation["rows"] if x["visible_order_number"].endswith("0000903"))
+                                    source(shifted,cutoff,[partial.evidence(cur_card,cutoff,cutoff,None)])
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                    assert sender.call_count==calls+1 and not state_counts().get("pending")
+                                    terminal=history()
+                                    clock_ref[0]=cutoff+timedelta(seconds=60)
+                                    source(shifted,clock_ref[0])
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                    assert history()==terminal and sender.call_count==calls+1
+                                    clock_ref[0]=cutoff+timedelta(seconds=90)
+                                    for invalid in (moved[:-1],[dict(moved[0],rating=3 if moved[0]["rating"]!=3 else 4),*moved[1:]]):
+                                        source(invalid,clock_ref[0])
+                                        with pytest.raises(auto.Blocked,match="observation_changed"):asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                        assert history()==terminal and sender.call_count==calls+1
+                                    # No fresh eligible review: the terminal group label
+                                    # alone can advance, preserving original state/claim.
+                                    source(moved,clock_ref[0])
+                                    cut.setenv(partial.GROUP_SHIFT_FLAG,"0")
+                                    with pytest.raises(auto.Blocked,match="observation_changed"):asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                    cut.setenv(partial.GROUP_SHIFT_FLAG,"1")
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                    terminal_shift=history()
+                                    assert all(terminal_shift[k][:1]+terminal_shift[k][2:]==x[:1]+x[2:] for k,x in terminal.items())
+                                    assert sum(terminal_shift[k][1]!=x[1] for k,x in terminal.items())==1
+                                    assert sender.call_count==calls+1
+                                    # New current claim is still sent once, then a later
+                                    # grouped transition with new eligible proof sends only
+                                    # the new identity and never the older one.
+                                    clock_ref[0]=cutoff+timedelta(seconds=120)
+                                    with_new=moved+[dict(cut_order(904,"point1",3,newday),day="Сегодня")]
+                                    new_obs=pack_observation(VENDOR,with_new,len(with_new),clock_ref[0],quiet_day,newday)
+                                    card=next(x for x in new_obs["rows"] if x["visible_order_number"].endswith("0000904"))
+                                    source(with_new,clock_ref[0],[partial.evidence(card,clock_ref[0],clock_ref[0],None)])
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                    assert sender.call_count==calls+2
+                                    clock_ref[0]=cutoff+timedelta(seconds=150)
+                                    second=[dict(x,day="Вчера") if x["day"]=="Сегодня" else x for x in with_new]+[dict(cut_order(905,"point2",1,newday),day="Сегодня")]
+                                    source(second,clock_ref[0],[])
+                                    before_failed=history()
+                                    with pytest.raises(auto.Blocked,match="order_alert_proof_unverified"):asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                    assert history()==before_failed and sender.call_count==calls+2
+                                    final_obs=pack_observation(VENDOR,second,len(second),clock_ref[0],quiet_day,newday)
+                                    card=next(x for x in final_obs["rows"] if x["visible_order_number"].endswith("0000905"))
+                                    source(second,clock_ref[0],[partial.evidence(card,clock_ref[0],clock_ref[0],None)])
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                    assert sender.call_count==calls+3 and not state_counts().get("pending")
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
+                                    assert sender.call_count==calls+3
                                     return
                                 if quarantine_case=="starting_baseline_growth":
                                     # A prior approved exact two-card anchor, then two new cards.
@@ -1479,6 +1538,13 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 assert history()==before and sender.call_count==calls
                                 newstamp=boundary+timedelta(seconds=10);clock_ref[0]=newstamp
                                 old=[dict(x,day="Вчера") for x in next_rows if x["day"]=="Сегодня"]
+                                cut.setenv(partial.GROUP_SHIFT_FLAG,"1")
+                                # Even with no new eligible rows, a missing prior
+                                # current identity cannot silently advance the day.
+                                publish_current(old[:-1],quiet_day,newday,newstamp,[])
+                                with pytest.raises(auto.Blocked,match="observation_changed"):
+                                    asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                assert history()==before and sender.call_count==calls
                                 new_rows=old+[dict(cut_order(303,"point2",1,newday),day="Сегодня"),dict(cut_order(304,"point1",5,newday),day="Сегодня")]
                                 current=pack_observation(VENDOR,new_rows,len(new_rows),newstamp,quiet_day,newday)
                                 markers=partial.rollover(prev,current,VENDOR,grant3,newstamp)

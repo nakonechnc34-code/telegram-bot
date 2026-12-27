@@ -300,3 +300,45 @@ The visible UI heading «Сегодня» / «Вчера» is relative, not a pu
 When the UTC calendar date and Moscow calendar date disagree, every visible card must also have one exact same-origin HTTPS anchor with matching single `dateFrom` and `dateTo` dates, corroborating the already-derived relative heading date. The anchor never assigns a date and never proves publication; order-number prefixes are not used. Missing/duplicate/noncanonical/foreign/mixed/mismatched link evidence or an empty list in this window defers the cycle without publishing a snapshot/proof. No raw href or extra query parameters are persisted. After a detected mismatch, no further navigation/read is attempted until the calendars agree; the existing checking health with prior last_success, permission rechecks and watchdog continue on normal cadence. The previous exact stage and ledger are retained.
  
 This is a fail-closed source-only compatibility guard. It does not repair previously staged wrong group labels, establish provider semantics, or guarantee overnight capture until an independently authorized actual browser test verifies relative labels and corroboration. A prior incorrect stage may require separate, exact operator-approved source reconciliation; never clear a witness ledger or send old observations to recover it. Source installation is a separate approved step with exact source artifact/hash, unchanged permissions and post-install protected browser verification.
+
+
+### Quarantined midnight stage: exact one-shot source correction (OFF)
+
+The guarded date-context reader intentionally does not rewrite an older
+persisted snapshot made before the guard existed. If a previously staged
+relative-heading snapshot was captured while UTC and Moscow dates disagreed,
+normal same-window validation can refuse the later corrected visible group.
+
+The separate `WOKKER_VENDOR_PERIODIC_CALENDAR_RECOVERY=1` is never a routine
+retry or permission extension. It is allowed only with the existing standing,
+partial-proof and terminal-missing source modes, exact unchanged grant, no
+mailbox/static recovery, after UTC/Moscow calendars agree, and an independently
+verified complete actual provider page. It requires the exact protected old
+wire, ledger and tombstone SHA-256 values in
+`WOKKER_VENDOR_PERIODIC_CALENDAR_RECOVERY_WIRE`,
+`..._LEDGER`, `..._TOMBSTONES`, as well as exact approved counts
+`..._SHIFT_COUNT` and `..._WITHDRAW_COUNT` (canonical nonnegative decimals).
+Operator must obtain those values from the authorized source and independently
+inspect the prior stage and actual current full source before allowing one
+correction; never infer counts from order-number dates or receiver totals.
+
+Every previously labelled Today order must still exist at exact same point
+and rating, with only Today -> Yesterday change. Previous Yesterday rows
+may be unchanged or absent; missing ones use the ordinary keyed tombstone
+semantics, not a dispute or delivery assertion. Exact visible date links
+must corroborate every current group twice, including final guard after
+comment collection. Existing eligibility markers must remain exact and
+unchanged; if an older marker changed groups, this operation stops rather
+than relabelling or deleting it. Only genuinely new current-day identities
+may receive new first-observed markers. Old, withdrawn and tombstone-
+reappeared identities receive no new proof. A keyed, private immutable
+calendar-context-correction-archive.json binds old and fresh wire digests,
+old ledger/tombstone digests, real source observation times and shifted/
+withdrawn identity witnesses. Existing prior tombstones are preserved.
+The source writes archive before any stage replacement and commits healthy
+heartbeat last; any torn file set fails closed on restart. A conflicting
+archive is never overwritten. Disable one-shot flag after successful
+correction; ordinary source validation resumes. This does not rewrite
+receiver history, restore Telegram delivery or establish publication time.
+Actual source-side operation and receiver acceptance require separate
+verification. Synthetic tests intentionally do not claim live recovery.

@@ -1,0 +1,56 @@
+const { test, expect } = require("@playwright/test");
+const { pathToFileURL } = require("node:url");
+const path = require("node:path");
+const fs = require("node:fs");
+const base = pathToFileURL(path.join(__dirname, "index.html")).href;
+const out = path.join(__dirname, "preview-artifacts");
+fs.mkdirSync(out,{recursive:true});
+
+test("desktop owner mock: filter, preview, unknown no retry, no network", async ({page})=>{
+  const requests=[];
+  await page.context().route(/^https?:/,r=>{requests.push(r.request().url());return r.abort();});
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto(base);
+  await expect(page.getByRole("heading",{name:"Требуют внимания"})).toBeVisible();
+  await expect(page.locator("tbody tr")).toHaveCount(5);
+  await expect(page.getByText("Показано 5 из 5")).toBeVisible();
+  await page.screenshot({path:path.join(out,"desktop-queue.png"),fullPage:true});
+  await page.getByRole("button",{name:"Неизвестный результат 2"}).click();
+  await expect(page.locator("tbody tr")).toHaveCount(2);
+  await page.locator('[data-record="mock-02"] button').click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.getByText("Повтор запрещён.",{exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Отправить один раз"})).toHaveCount(0);
+  await page.screenshot({path:path.join(out,"desktop-unknown.png"),fullPage:true});
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  await page.getByRole("button",{name:"Не отправлялись 3"}).click();
+  await page.locator("#route-filter").selectOption("a");
+  await expect(page.locator("tbody tr")).toHaveCount(2);
+  await page.locator('[data-record="mock-03"] button').click();
+  await expect(page.getByText("Ручная отправка недоступна:",{exact:false})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Отправить один раз"})).toHaveCount(0);
+  await page.getByRole("button",{name:"Закрыть",exact:true}).last().click();
+  await page.locator('[data-record="mock-01"] button').click();
+  await expect(page.locator("#preview-confirm")).toBeVisible();
+  await page.locator("#preview-confirm").check();
+  await expect(page.getByRole("button",{name:"Отправить один раз"})).toBeDisabled();
+  await page.screenshot({path:path.join(out,"desktop-manual-preview.png"),fullPage:true});
+  expect(requests).toEqual([]);
+});
+
+test("390px mobile mock and non-owner denial, no horizontal overflow",async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(base);
+  await expect(page.locator("tbody tr")).toHaveCount(5);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.screenshot({path:path.join(out,"mobile-queue.png"),fullPage:true});
+  await page.locator('[data-record="mock-02"] button').click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.getByRole("button",{name:"Отправить один раз"})).toHaveCount(0);
+  await page.screenshot({path:path.join(out,"mobile-unknown.png"),fullPage:true});
+  await page.goto(base+"?demoRole=not-owner");
+  await expect(page.getByRole("heading",{name:"Доступ ограничен"})).toBeVisible();
+  await expect(page.locator("tbody tr")).toHaveCount(0);
+  await expect(page.locator("#workspace")).not.toBeVisible();
+});

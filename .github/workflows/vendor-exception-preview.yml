@@ -1,0 +1,37 @@
+name: Vendor exception preview isolated
+on:
+  pull_request:
+    paths:
+      - 'labs/vendor-exception-preview/**'
+      - 'labs/vendor_exception_contract.py'
+      - 'tests/test_vendor_exception_contract.py'
+      - '.github/workflows/vendor-exception-preview.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pytest
+      - run: python -m pytest -vv tests/test_vendor_exception_contract.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - working-directory: labs/vendor-exception-preview
+        run: npm install --no-audit --no-fund --no-save @playwright/test@1.58.2
+      - working-directory: labs/vendor-exception-preview
+        run: npx playwright install --with-deps chromium
+      - working-directory: labs/vendor-exception-preview
+        run: npx playwright test preview.spec.cjs --workers=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vendor-exception-preview-images
+          path: labs/vendor-exception-preview/preview-artifacts/
+          if-no-files-found: error

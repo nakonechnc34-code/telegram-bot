@@ -809,3 +809,50 @@ def test_continuous_rollover_with_midnight_wait_and_proof_reserve(tmp_path,monke
         item=next(iter(parsed.values()))
         assert item["first_seen"]==reads[0].isoformat() and item["state"]=="visible"
         assert c.now()-stage.timestamp(obs["observed_at"])==timedelta(seconds=75)
+
+
+def test_exact_operator_group_recovery_preserves_old_witness_no_stale_comment(tmp_path,monkeypatch):
+    from utils import vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    c=Clock();old=observation(T,3);c.sleep(300)
+    config_raw=wire.encode(permit(T));cfg=lambda stamp:(M,stage.grant(config_raw,M,stamp));base=cfg(c.now())[1];pins=base[0]
+    epoch=str(uuid4());permit_raw=wire.encode(order_permit(base,epoch,T))
+    read_alert=lambda cfg,stamp:proof.permission(permit_raw,cfg,stamp)
+    old_raw=wire.envelope(pins,old)
+    ledger=partial.ledger(old_raw,epoch,[partial.marker(x,T) for x in old["rows"][1:]])
+    day=T.astimezone(stage.MOSCOW).date()
+    def candidate():
+        raw=[{"order":"Заказ № "+x["visible_order_number"],"address":x["source_key"],"day":"Вчера","rating":x["rating"]} for x in old["rows"]]
+        raw.append({"order":f"Заказ № {day.strftime('%y%m%d')}-0000004","address":M["point0"],"day":"Сегодня","rating":2})
+        return pack_observation(M,raw,len(raw),c.now(),day-timedelta(days=1),day)
+    current=candidate();grant=read_alert(base,c.now());items=partial.parse_ledger(ledger,old,old_raw,grant,c.now())
+    monkeypatch.setenv(partial.FLAG,"1")
+    monkeypatch.setenv(reader.GROUP_RECOVERY_WIRE,sha256(old_raw).hexdigest())
+    monkeypatch.setenv(reader.GROUP_RECOVERY_LEDGER,sha256(ledger).hexdigest())
+    with pytest.raises(stage.Stop):reader.group_recovery(M,old,current,grant,c.now(),ledger,items,pins)
+    monkeypatch.setenv(reader.GROUP_RECOVERY_FLAG,"1")
+    fresh,markers,arch=reader.group_recovery(M,old,current,grant,c.now(),ledger,items,pins)
+    assert len(fresh)==len(markers)==1 and len(wire.decode(arch)["witnesses"])==2 and b"visible_order_number" not in arch
+    for bad_current in (dict(current,rows=current["rows"][:-1]),
+                        dict(current,rows=[dict(current["rows"][0],rating=3),*current["rows"][1:]])):
+        with pytest.raises(stage.Stop):reader.group_recovery(M,old,bad_current,grant,c.now(),ledger,items,pins)
+    comments=[]
+    class Shift(Browser):
+        def read(self,mapping,clock,authorize):
+            assert authorize();return candidate()
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):
+            assert authorize() and snapshot["visible_total"]==4
+        def comment_evidence(self,mapping,snapshot,row,stamp):
+            comments.append(row["visible_order_number"])
+            return proof.evidence(row,"New only",stamp)
+    with directories(tmp_path) as (source,receipt):
+        stage.publish(source,"latest.json",old_raw)
+        stage.publish(source,partial.LEDGER,ledger)
+        assert reader.run_cycles(Shift(),source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,max_cycles=1,read_alert_config=read_alert)==0
+        assert comments==[f"{day.strftime('%y%m%d')}-0000004"]
+        stored=stage.read_file(source,reader.GROUP_RECOVERY_ARCHIVE,wire.MAX_BODY,os.geteuid(),os.getegid(),mode=0o600)
+        assert stored==arch
+        snap=stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())
+        obs=wire.parse(snap,pins).observation
+        current_proof=stage.read_file(source,proof.FILE,wire.MAX_BODY,os.geteuid(),os.getegid())
+        parsed=partial.parse(current_proof,obs,snap,epoch,c.now(),T)
+        assert len(parsed)==1 and next(iter(parsed.values()))["comment"]=="New only"

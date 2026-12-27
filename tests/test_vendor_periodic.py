@@ -1324,3 +1324,82 @@ def test_early_publication_modeled_multi_record_claim_capacity(tmp_path,monkeypa
                     or finish-at>timedelta(seconds=225) or finish-at>=timedelta(seconds=300)):break
             capacity+=1;tick=finish
         assert capacity==expected_capacity
+
+
+def test_vendor_business_clock_and_relative_group_dates_midnight():
+    # The source contains relative date headings; order prefixes are irrelevant.
+    before=datetime(2026,12,27,20,59,59,tzinfo=timezone.utc)
+    edge=datetime(2026,12,27,21,0,tzinfo=timezone.utc)
+    aligned=datetime(2026,12,28,0,0,tzinfo=timezone.utc)
+    assert not reader.relative_day_ambiguous(before)
+    assert reader.relative_day_ambiguous(edge)
+    assert reader.relative_day_ambiguous(aligned-timedelta(seconds=1))
+    assert not reader.relative_day_ambiguous(aligned)
+    class Page:
+        def __init__(self,value):self.value=value
+        def evaluate(self,script):
+            assert script==reader.CLOCK_CONTEXT
+            return self.value
+    value={"zone":"Europe/Moscow","day":"2026-12-28","offset_minutes":-180,
+           "epoch_ms":int(edge.timestamp()*1000)}
+    reader.verify_business_clock(Page(value),lambda:edge)
+    for wrong in (dict(value,zone="UTC"),dict(value,day="2026-12-27"),
+                  dict(value,offset_minutes=0),dict(value,epoch_ms=value["epoch_ms"]-31000)):
+        with pytest.raises(reader.SourceIncomplete):reader.verify_business_clock(Page(wrong),lambda:edge)
+    with pytest.raises(reader.SourceIncomplete):reader.relative_day_ambiguous(edge.replace(tzinfo=None))
+    raw=[{"order":"Заказ № 261225-0000001","address":M["point0"],"day":"Сегодня","rating":5},
+         {"order":"Заказ № 261226-0000002","address":M["point1"],"day":"Вчера","rating":2}]
+    day=edge.astimezone(stage.MOSCOW).date()
+    obs=pack_observation(M,raw,2,edge,day-timedelta(days=1),day)
+    links=[{k:x[k] for k in ("order","address","day")}|{"date":date}
+           for x,date in zip(raw,("2026-12-28","2026-12-27"))]
+    reader.verify_group_dates(links,obs,M)
+    assert obs["rows"][0]["display_group_day"]=="2026-12-28"
+    assert obs["rows"][0]["visible_order_number"].startswith("261225")
+    for bad in ([dict(links[0],date="2026-12-27"),links[1]],
+                [links[0],dict(links[1],date="2026-12-28")],
+                [links[0],None],[links[0]],[],[links[0],links[0]],
+                [dict(links[0],address=M["point1"]),links[1]]):
+        with pytest.raises(reader.DateContextUnverified):reader.verify_group_dates(bad,obs,M)
+    empty=pack_observation(M,[],0,edge,day-timedelta(days=1),day)
+    with pytest.raises(reader.DateContextUnverified):reader.verify_group_dates([],empty,M)
+
+
+def test_date_context_mismatch_defers_without_repeat_navigation_or_proof_write(tmp_path,monkeypatch):
+    c=Clock();c.stamp=datetime(2026,12,27,20,55,tzinfo=timezone.utc)
+    original=c.stamp;raw=wire.encode(permit(original))
+    cfg=lambda stamp:(M,stage.grant(raw,M,stamp))
+    class DateBrowser(Browser):
+        def __init__(self):super().__init__();self.blocked=False
+        def date_context_ready(self,stamp):
+            if not reader.relative_day_ambiguous(stamp):self.blocked=False
+            return not self.blocked
+        def read(self,mapping,clock,authorize=lambda:True):
+            assert authorize();self.reads+=1
+            if reader.relative_day_ambiguous(clock()):
+                self.blocked=True
+                raise reader.DateContextUnverified()
+            return observation(clock(),self.reads)
+    b=DateBrowser();watch=[]
+    monkeypatch.setattr(reader,"notify",lambda msg:watch.append(msg))
+    with directories(tmp_path) as (source,receipt):
+        uid=os.geteuid();gid=os.getegid()
+        assert reader.run_cycles(b,source,uid,gid,cfg,c.now,c.mono,c.sleep,max_cycles=3)==0
+        # First known good snapshot, one mismatching read at midnight, then
+        # zero further source navigation while the calendars still disagree.
+        assert b.reads==2 and b.comment_reads==0
+        h=stage.valid_health(stage.read_file(source,"health.json",4096,uid,gid),c.now())
+        assert h["state"]=="checking" and h["last_success"]==original.isoformat()
+        retained=stage.read_file(source,"latest.json",wire.MAX_BODY,uid,gid)
+        assert wire.parse(retained,cfg(original)[1][0]).observation["observed_at"]==original.isoformat()
+        with pytest.raises(FileNotFoundError):stage.read_file(source,reader.alert_proof.FILE,wire.MAX_BODY,uid,gid)
+        assert "WATCHDOG=1" in watch
+        # No reset/deletion: the last good stage is still the comparison
+        # witness. The same browser may resume its next ordinary cadence
+        # only after the calendars align.
+        c.stamp=datetime(2026,12,27,23,56,tzinfo=timezone.utc)
+        assert reader.run_cycles(b,source,uid,gid,cfg,c.now,c.mono,c.sleep,max_cycles=2)==0
+        assert b.reads==3 and b.comment_reads==0
+        h=stage.valid_health(stage.read_file(source,"health.json",4096,uid,gid),c.now())
+        assert h["state"]=="healthy" and h["last_success"]==datetime(2026,12,28,0,1,tzinfo=timezone.utc).isoformat()
+        assert retained!=stage.read_file(source,"latest.json",wire.MAX_BODY,uid,gid)

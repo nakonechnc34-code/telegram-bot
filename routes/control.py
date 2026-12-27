@@ -16,7 +16,6 @@ import db
 from middleware.rate_limit import get_client_ip
 from utils import employee_first_login as first
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
-from utils import login_shared_limit as shared_limit
 from routes.auth import _sync_get_user_by_login
 from utils.auth_helpers import _is_tu, _sync_get_tu_rests, _is_hr_or_super, operations_admin
 
@@ -316,10 +315,7 @@ async def login(request):
     if err:
         return web.json_response({"error": "Некорректные данные"}, status=400, headers=NO_STORE)
     ip = get_client_ip(request)
-    allowed, reservation, unavailable = await shared_limit.admit(ip, _check_rate_limit)
-    if unavailable:
-        return web.json_response({"error": "login_temporarily_unavailable"}, status=503, headers=NO_STORE)
-    if not allowed:
+    if not _check_rate_limit(ip):
         return web.json_response({"error": "Слишком много попыток"}, status=429, headers=NO_STORE)
     user = await db._run(_sync_get_user_by_login, data["login"])
     if (first.enabled() and user and user.get("password_hash") == first.PENDING_PASSWORD
@@ -341,9 +337,7 @@ async def login(request):
             kind = "mobile" if is_mystery_guest(dict(current)) or (is_auditor(dict(current)) and not _is_hr_or_super(dict(current)) and not task_manager(dict(current))) or getattr(request, "path", "") == "/api/control/mobile/login" else "desktop"
             await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,$3)",
                                hashlib.sha256(token.encode()).hexdigest(), user["user_id"], kind)
-    if reservation is None:
-        _reset_rate_limit(ip)
-    await shared_limit.succeeded(reservation)
+    _reset_rate_limit(ip)
     response = web.json_response({"token": token, "client_kind": kind}, headers=NO_STORE)
     if browser_session_kind(request):
         set_resume_cookie(response, kind, token)

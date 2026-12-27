@@ -678,24 +678,6 @@ async def handle_health(request):
     })
 
 
-async def handle_readiness(request):
-    """Bounded HTTP/async PostgreSQL readiness; not worker/provider readiness."""
-    pool = get_pool(request.app)
-    ready = False
-    if pool is not None:
-        try:
-            # Pool release inherits the acquisition timeout. Avoid blocking
-            # the event loop (the legacy /api/health contract is unchanged).
-            async with pool.acquire(timeout=0.75) as conn:
-                ready = await conn.fetchval("SELECT 1", timeout=0.75) == 1
-        except Exception:
-            # No exception, DB address or credentials in the public probe.
-            ready = False
-    return web.json_response({"status": "ready" if ready else "not_ready"},
-                             status=200 if ready else 503,
-                             headers={"Cache-Control": "no-store"})
-
-
 # ============= СКАЧИВАНИЕ ФАЙЛОВ (API) =============
 async def handle_download(request):
     token = (
@@ -960,7 +942,6 @@ app.router.add_get("/sales-v47.css", handle_sales_v47_css)
 app.router.add_get("/sales.js", handle_sales_js)
 app.router.add_get("/favicon.ico", handle_favicon)
 app.router.add_get("/api/health", handle_health)
-app.router.add_get("/readyz", handle_readiness)
 app.router.add_get("/manifest.json", handle_manifest)
 app.router.add_get("/portal-mobile.webmanifest", handle_portal_mobile_manifest)
 app.router.add_get("/{filename:portal-icon-(?:192|512|maskable-512)\\.png}", handle_portal_icon)

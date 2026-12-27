@@ -817,6 +817,13 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             cfg=obs.config();_,binding,_,names,points=obs.locked_context(cur,cfg)
                             route_sha=auto.route_digest(cur,cfg,binding,names,points)
                         conn.rollback()
+                        # Standing partial mode uses the independent deferred table.
+                        # This isolated fixture normally creates it later; supply the
+                        # same schema here, then remove the empty test table again.
+                        from utils import vendor_deferred_comment as lifecycle_deferred
+                        with conn,conn.cursor() as cur:
+                            ddl=(ROOT/"docs/sql/wokker-vendor-deferred-comment.sql").read_text()
+                            cur.execute(ddl[ddl.index("CREATE TABLE "+lifecycle_deferred.TABLE):ddl.index("ALTER TABLE "+lifecycle_deferred.TABLE)])
                         standing_previous={n:os.environ.get(n) for n in (*standing.INCOMPATIBLE,standing.FLAG,standing.PREFIX+"PARTIAL_PROOF",standing.ROUTE_SHA,missing.FLAG)}
                         for n in standing.INCOMPATIBLE:cut.setenv(n,"0")
                         cut.setenv(standing.PREFIX+"PARTIAL_PROOF","1")
@@ -842,6 +849,10 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                         for n,value in standing_previous.items():
                             if value is None:cut.delenv(n,raising=False)
                             else:cut.setenv(n,value)
+                        with conn,conn.cursor() as cur:
+                            cur.execute("SELECT count(*) FROM "+lifecycle_deferred.TABLE)
+                            assert cur.fetchone()[0]==0
+                            cur.execute("DROP TABLE "+lifecycle_deferred.TABLE)
                         # A safe quiet rollover is automatically accepted only if no
                         # unseen current-day eligible order appears.
                         quiet_stamp=clock_ref[0]+timedelta(days=1)

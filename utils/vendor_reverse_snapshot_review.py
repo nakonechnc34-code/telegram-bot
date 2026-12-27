@@ -140,13 +140,17 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
                        and not pending and not uncertain and legacy_clear)
     current_send_ready=bool((exact or current_step) and selected and cutover and _current_enabled()
                             and not uncertain and legacy_clear)
+    missing_ids=visible.keys()-rows.keys()
+    missing_terminal=sum(saved[k]["state"] in ("baseline","sent","suppressed")
+                         and saved[k]["order_number"] is None
+                         and (saved[k]["state"]!="sent" or bool(saved[k]["receipt"])) for k in missing_ids)
     out={"day_transition":rollover,"exact_replay":exact,
          "current_step":current_step,"current_intake_ready":current_ready,
          "current_send_ready":current_send_ready,
          "previous_day":old,"snapshot_day":day,
          "visible":len(rows),"already_seen":len(rows)-len(fresh),
          "changed":sum(_witness(saved[i])!=rows[i] for i in saved.keys()&rows.keys()),
-         "not_visible_now":len(visible.keys()-rows.keys()),
+         "not_visible_now":len(missing_ids),"missing_terminal":missing_terminal,
          "unseen_current":current_new,"unseen_previous":len(fresh)-current_new,
          "unseen_current_potentially_eligible":current_eligible,
          "new_silent_baseline":len(fresh) if rollover else 0,

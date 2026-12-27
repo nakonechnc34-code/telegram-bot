@@ -1067,3 +1067,72 @@ def test_standing_adjacent_day_retains_exact_previous_witness_only():
     assert partial.rollover(old,changed,M,grant,at) is None
     absent=pack_observation(M,raw[1:],1,at,before,day)
     assert partial.rollover(old,absent,M,grant,at) is None
+
+
+def test_terminal_missing_reader_114_to_134_then_exact_reappearance(tmp_path,monkeypatch):
+    from utils import vendor_order_standing_grant as standing,vendor_partial_order_proof as partial
+    from utils import vendor_order_alert_proof as proof,vendor_visibility_tombstones as missing
+    for name in standing.INCOMPATIBLE:monkeypatch.setenv(name,"0")
+    monkeypatch.setenv(standing.FLAG,"1")
+    monkeypatch.setenv(partial.FLAG,"1")
+    monkeypatch.setenv(missing.FLAG,"1")
+    c=Clock();raw=wire.encode(permit(T));cfg=lambda stamp:(M,stage.grant(raw,M,stamp))
+    pins=cfg(T)[1][0];grant=(str(uuid4()),T-timedelta(minutes=1),T+timedelta(hours=1),b"k"*32)
+    old=observation(T,114);old_raw=wire.envelope(pins,old)
+    monkeypatch.setenv(missing.START,sha256(old_raw).hexdigest())
+    class LifecycleBrowser(Browser):
+        def read(self,mapping,clock,authorize=lambda:True):
+            assert authorize();self.reads+=1
+            complete=observation(clock(),136)
+            rows=complete["rows"][2:] if self.reads==1 else complete["rows"]
+            return dict(complete,rows=rows,visible_total=len(rows))
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):assert authorize()
+        def comment_evidence(self,mapping,snapshot,row,first):
+            self.comment_reads+=1
+            return proof.evidence(row,None,first)
+    b=LifecycleBrowser()
+    with directories(tmp_path) as (source,receipt):
+        publish(source,pins,old,T)
+        stage.publish(source,partial.LEDGER,partial.ledger(old_raw,grant[0],[partial.marker(old["rows"][0],T)]))
+        c.sleep(300)
+        run=lambda:reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,max_cycles=1,
+                                       read_alert_config=lambda base,stamp:grant)
+        assert run()==0
+        newraw=stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())
+        new=wire.parse(newraw,pins).observation
+        assert new["visible_total"]==134 and b.comment_reads==22
+        tombs=missing.load(source,os.geteuid(),os.getegid(),newraw,grant)
+        assert len(tombs)==2
+        ledger=partial.parse_ledger(stage.read_file(source,partial.LEDGER,wire.MAX_BODY,os.geteuid(),os.getegid()),new,newraw,grant,c.now())
+        assert len(ledger)==22
+        assert all(partial.key(x) not in ledger for x in old["rows"][:2])
+        c.sleep(300)
+        assert run()==0  # actual restart: exact reappearance not a new proof
+        restoredraw=stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())
+        restored=wire.parse(restoredraw,pins).observation
+        assert restored["visible_total"]==136 and b.comment_reads==44
+        assert missing.load(source,os.geteuid(),os.getegid(),restoredraw,grant)==tombs
+        ledger=partial.parse_ledger(stage.read_file(source,partial.LEDGER,wire.MAX_BODY,os.geteuid(),os.getegid()),restored,restoredraw,grant,c.now())
+        assert len(ledger)==22 and all(partial.key(x) not in ledger for x in old["rows"][:2])
+        # Torn/removed tombstone file cannot construct an empty replacement.
+        os.unlink(missing.FILE,dir_fd=source);c.sleep(300)
+        assert run()==2 and b.reads==2
+
+
+def test_terminal_missing_plan_refuses_changed_reappeared_and_incomplete(monkeypatch):
+    from utils import vendor_visibility_tombstones as missing
+    grant=(str(uuid4()),T-timedelta(minutes=1),T+timedelta(hours=1),b"k"*32)
+    old=observation(T,3);stamp=T+timedelta(minutes=5);cur=observation(stamp,4)
+    cur=dict(cur,rows=cur["rows"][1:],visible_total=3)
+    fresh,baseline,tombs,reappeared,withdrawn=missing.plan(M,old,cur,grant,stamp,{})
+    assert len(fresh)==len(tombs)==len(withdrawn)==1 and not baseline and not reappeared
+    later=stamp+timedelta(minutes=5)
+    changed=observation(later,4,rating=1)
+    with pytest.raises(stage.Stop,match="observation_changed"):
+        missing.plan(M,cur,changed,grant,later,tombs)
+    with pytest.raises(stage.Stop):
+        missing.plan(M,old,dict(cur,pagination_complete=False),grant,stamp,{})
+    with pytest.raises(stage.Stop,match="observation_changed"):
+        missing.plan(M,old,observation(stamp,4,rating=3),grant,stamp,{})
+    with pytest.raises(stage.Stop):
+        missing.plan(M,old,dict(cur,visible_total=99),grant,stamp,{})

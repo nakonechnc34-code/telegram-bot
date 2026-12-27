@@ -16,6 +16,7 @@ from psycopg2.extras import RealDictCursor
 from utils import vendor_periodic_receiver as periodic
 from utils import vendor_periodic_stage as health
 from utils import vendor_order_standing_grant as standing
+from utils import vendor_visibility_tombstones as missing
 from utils.vendor_private_poll import poll_interval
 from utils import vendor_reverse_snapshot as wire
 from utils import vendor_reverse_snapshot_worker as peer
@@ -48,6 +49,11 @@ def setting(name):
     return os.environ.get(new,os.environ.get(old))
 
 
+def missing_mode():
+    try:return missing.enabled() and standing.enabled()
+    except ValueError:raise Blocked("order_alert_permission_required") from None
+
+
 def status_pins():
     try:return setting("AUTO_PREPARE_OWNER_ID"),setting("AUTO_PREPARE_BINDING")
     except Blocked:return None,None
@@ -55,6 +61,7 @@ def status_pins():
 def config():
     if os.getenv(PREFIX+"AUTO_PREPARE")!="1":return None
     if os.getenv(PREFIX+"AUTO_DISPATCH")=="1":raise Blocked("review_identity_and_comment_contract_unverified")
+    if missing.enabled() and not missing_mode():raise Blocked("order_alert_permission_required")
     from utils import vendor_partial_order_proof as partial
     if partial.rollover_enabled() and (not partial.enabled() or os.getenv(PREFIX+"ORDER_ALERTS")!="1"):
         raise Blocked("order_alert_permission_required")
@@ -144,7 +151,9 @@ def mode(result):
         if result["unseen_current_potentially_eligible"]:raise Blocked("rollover_requires_owner_review")
         if result["rollover_ready"]:return "rollover"
     if result["current_step"] and result["current_intake_ready"]:
-        if result["changed"] or result["not_visible_now"]:raise Blocked("observation_changed")
+        if result["changed"]:raise Blocked("observation_changed")
+        if result["not_visible_now"] and (not missing_mode() or result.get("missing_terminal")!=result["not_visible_now"]):
+            raise Blocked("observation_changed")
         return "current"
     raise Blocked("source_snapshot_not_ready")
 
@@ -166,8 +175,9 @@ def prepare(initial,snapshot,kind,expected,stamp):
     """Existing ingest transaction inserts receipt and pending rows atomically."""
     if kind not in ("current","rollover"):raise Blocked("source_snapshot_not_ready")
     expected_route=None
+    missing_gate=missing_mode()
     def authorize(cur):
-        if not authorized(initial):return False
+        if not authorized(initial) or missing_mode()!=missing_gate:return False
         obs.r.owner_current(cur,initial[1])
         if expected_route is not None:
             cfg=obs.config()

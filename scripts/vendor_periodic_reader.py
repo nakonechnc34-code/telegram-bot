@@ -18,6 +18,7 @@ from utils import vendor_periodic_stage as stage
 from utils import vendor_order_alert_proof as alert_proof
 from utils import vendor_order_standing_grant as standing
 from utils import vendor_partial_order_proof as partial
+from utils import vendor_visibility_tombstones as missing
 from utils import vendor_cutover_recovery_wire as recovery
 from utils import vendor_recovery_mailbox as mailbox
 from utils import vendor_reverse_snapshot as wire
@@ -287,6 +288,10 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
         prior_proofs={};ledger_items={}
         partial_mode=partial.enabled() and bool(alert_grant) and capture_alert_proofs
         if partial.rollover_enabled() and (not partial_mode or recovery_config):raise stage.Stop("permission_required")
+        missing_mode=missing.enabled()
+        if missing_mode and (not standing.enabled() or not partial_mode or recovery_config or read_mailbox_config):
+            raise stage.Stop("permission_required")
+        tombs={}
         if previous is None:
             try:previous=wire.parse(stage.read_file(fd,"latest.json",wire.MAX_BODY,uid,gid),pins).observation
             except FileNotFoundError:pass
@@ -314,6 +319,9 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     prior_proofs=alert_proof.parse(old_proof,previous,wire.envelope(pins,previous),
                             alert_grant[0],clock(),alert_grant[1],allow_expired=True)
                 except FileNotFoundError:pass
+        if missing_mode:
+            if previous is None:raise stage.Stop("stage_unavailable")
+            tombs=missing.load(fd,uid,gid,wire.envelope(pins,previous),alert_grant)
         notify("READY=1")
         cycles=0;deferred_increases=0
         while max_cycles is None or cycles<max_cycles:
@@ -350,10 +358,13 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             try:
                 observation=browser.read(mapping,clock,allowed)
                 checked=clock()
-                group_archive=None;group_markers=None
-                try:fresh,baseline=stage.compare(mapping,previous,observation,checked)
+                group_archive=None;group_markers=None;withdrawn=set();reappeared=set();candidate_tombs=tombs
+                try:
+                    if missing_mode:
+                        fresh,baseline,candidate_tombs,reappeared,withdrawn=missing.plan(mapping,previous,observation,alert_grant,checked,tombs)
+                    else:fresh,baseline=stage.compare(mapping,previous,observation,checked)
                 except stage.Stop as exc:
-                    if str(exc)!="observation_changed" or not partial_mode or recovery_config or receipt:raise
+                    if str(exc)!="observation_changed" or missing_mode or not partial_mode or recovery_config or receipt:raise
                     ledger_raw=stage.read_file(fd,partial.LEDGER,wire.MAX_BODY,uid,gid)
                     fresh,group_markers,group_archive=group_recovery(mapping,previous,observation,alert_grant,checked,ledger_raw,ledger_items,pins)
                     browser.verify_snapshot(mapping,observation,clock,allowed)
@@ -369,13 +380,15 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     browser.verify_snapshot(mapping,observation,clock,allowed)
                 counts=None
                 if partial_mode:
-                    candidate_ledger=group_markers if group_markers is not None else partial.advance(previous,observation,ledger_items,alert_grant,checked,fresh)
+                    if reappeared&ledger_items.keys():raise stage.Stop("stage_unavailable")
+                    prior_active={k:v for k,v in ledger_items.items() if k not in withdrawn}
+                    candidate_ledger=group_markers if group_markers is not None else partial.advance(previous,observation,prior_active,alert_grant,checked,fresh)
                     if partial.rollover_enabled() and previous is not None and baseline:
                         first_day=partial.rollover(previous,observation,mapping,alert_grant,checked)
                         if first_day is not None:
-                            candidate_ledger=first_day
-                            fresh=[x for x in observation["rows"] if partial.key(x) in first_day]
-                            baseline=not bool(first_day)
+                            candidate_ledger={k:v for k,v in first_day.items() if k not in reappeared}
+                            fresh=[x for x in observation["rows"] if partial.key(x) in candidate_ledger]
+                            baseline=not bool(candidate_ledger)
                         print("VENDOR_PERIODIC_ROLLOVER: "+("continuity_verified" if first_day is not None else "continuity_unverified"),flush=True)
                     current_rows={alert_proof.key(x):x for x in observation["rows"]}
                     proofs=[];counts={"visible":0,"absent":0,"unverified":0}
@@ -513,6 +526,13 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     except FileNotFoundError:
                         stage.publish(fd,GROUP_RECOVERY_ARCHIVE,group_archive,mode=0o600)
                     print("VENDOR_PERIODIC_RECOVERY: exact_group_shift_archived",flush=True)
+                if missing_mode:
+                    # Snapshot-bound file published before latest: any torn write
+                    # stops on restart rather than losing dedup history.
+                    stage.publish(fd,missing.FILE,missing.encode(raw,alert_grant,candidate_tombs),mode=0o600)
+                    tombs=candidate_tombs
+                    previous_keys={partial.key(x) for x in previous["rows"]}
+                    print(f"VENDOR_PERIODIC_VISIBILITY: removed={len(withdrawn)} reappeared={len(reappeared-previous_keys)}",flush=True)
                 stage.publish(fd,partial.LEDGER,partial.ledger(raw,alert_grant[0],list(candidate_ledger.values())))
                 ledger_items=candidate_ledger
                 stage.publish(fd,alert_proof.FILE,proof_raw)

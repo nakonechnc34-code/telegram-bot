@@ -144,7 +144,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","ordinary_quarantine","presend_lock","postsend_lock",True,False])
+@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","ordinary_quarantine","attempt_hold_stale","attempt_hold_late","presend_lock","postsend_lock",True,False])
 def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
@@ -1256,6 +1256,118 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
                             assert sender.call_count==before_calls+5
                             if quarantine_case=="presend_lock":return
+                            if quarantine_case in ("attempt_hold_stale","attempt_hold_late"):
+                                from utils import vendor_attempted_hold as hold,vendor_ordinary_quarantine as ordinary
+                                # Old V1 committed one claim and paused before its only provider invocation.
+                                unknown_stamp=alert_stamp+timedelta(seconds=20);clock_ref[0]=unknown_stamp
+                                unknown_rows=alert_rows+[cut_order(81,"point1",5),cut_order(83,"point2",5)]
+                                unknown_obs=pack_observation(VENDOR,unknown_rows,len(unknown_rows),unknown_stamp,quiet_day-timedelta(days=1),quiet_day)
+                                unknown_raw=periodic_publish(source_fd,pins,unknown_obs,unknown_stamp)
+                                items=[x for x in unknown_obs["rows"] if x["visible_order_number"].endswith(("0000081","0000083"))]
+                                stage.publish(source_fd,alert_proof.FILE,alert_proof.build(unknown_raw,epoch2,[alert_proof.evidence(item,None,unknown_stamp) for item in items]))
+                                paused=[];old_delivery=alert_sender.deliver
+                                def pause_old(*args,**kwargs):
+                                    paused.append((args,kwargs))
+                                    raise RuntimeError("fixture paused old committed token")
+                                with cut.context() as old:
+                                    old.setattr(alert_sender,"deliver",pause_old)
+                                    with pytest.raises(RuntimeError,match="fixture paused old committed token"):
+                                        asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                assert len(paused)==1 and sender.call_count==before_calls+5
+                                assert state_counts()["attempted"]==2 and state_counts()["pending"]==1
+                                old_args,old_kwargs=paused[0];held_ident=old_args[4][0]["observation_hash"]
+                                with conn,conn.cursor() as cur:
+                                    for filename,table in (("wokker-vendor-ordinary-quarantine.sql",ordinary.TABLE),("wokker-vendor-attempt-hold.sql",hold.TABLE)):
+                                        ddl=(ROOT/"docs/sql"/filename).read_text()
+                                        cur.execute(ddl[ddl.index("CREATE TABLE "+table):ddl.index("ALTER TABLE "+table)])
+                                cut.setenv(hold.FLAG,"1")
+                                op={"operation":"attempt_hold_preview"}
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                cut.setenv(auto.PREFIX+"AUTO_PREPARE","0");cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","0")
+                                with pytest.raises(PermissionError):v.action("other_session",own,"territories",op)
+                                before=history()
+                                q=v.action(session,own,"territories",op)
+                                assert q["ready"] and q["original_state"]=="attempted" and q["rating"]==5
+                                commit={"operation":"attempt_hold_commit","decision_digest":q["decision_digest"],"checked_at":q["checked_at"],"confirm":True}
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(commit,decision_digest="0"*64))
+                                assert v.action(session,own,"territories",commit)=={"state":"attempt_isolated_unknown","uncertain":1}
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",commit)
+                                assert history()==before
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT q.observation_hash,s.state,s.receipt,s.order_number,q.original_state FROM "+hold.TABLE+" q JOIN wokker_vendor_reviews.order_observation_seen s USING(observation_hash)")
+                                    assert cur.fetchall()==[(held_ident,"attempted",None,None,"attempted")]
+                                cut.setenv(auto.PREFIX+"AUTO_PREPARE","1");cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","1")
+                                # The current sender rejects its own paused token before I/O, even
+                                # if the isolation feature is OFF. Older V1 omitted this guard.
+                                with pytest.raises(obs.Reject):old_delivery(*old_args,**old_kwargs)
+                                assert sender.call_count==before_calls+5
+                                if quarantine_case=="attempt_hold_late":
+                                    # Reproduce the old V1 provider authorization exactly, except
+                                    # the new-only hold.guard is absent. The old original single
+                                    # invocation may finish; it is not replayed by the receiver.
+                                    with cut.context() as old:
+                                        old.setattr(hold,"guard",lambda *a:None)
+                                        assert old_delivery(*old_args,**old_kwargs)=="sent"
+                                        with pytest.raises(auto.Blocked,match="delivery_uncertain"):
+                                            old_delivery(*old_args,**old_kwargs)
+                                    assert sender.call_count==before_calls+6
+                                else:
+                                    # Before supersession the old V1 claim path still sees
+                                    # the unresolved old attempted row and will not claim others.
+                                    with cut.context() as old:
+                                        old.setattr(hold,"hashes",lambda *a:[])
+                                        with pytest.raises(auto.Blocked,match="delivery_uncertain"):
+                                            alert_sender.claim_one(*old_args[:4],old_args[5])
+                                    assert sender.call_count==before_calls+5
+                                later_stamp=unknown_stamp+timedelta(seconds=20);clock_ref[0]=later_stamp
+                                later_rows=unknown_rows+[cut_order(82,"point2",1)]
+                                later_obs=pack_observation(VENDOR,later_rows,len(later_rows),later_stamp,quiet_day-timedelta(days=1),quiet_day)
+                                later_raw=periodic_publish(source_fd,pins,later_obs,later_stamp)
+                                item=next(x for x in later_obs["rows"] if x["visible_order_number"].endswith("0000082"))
+                                stage.publish(source_fd,alert_proof.FILE,alert_proof.build(later_raw,epoch2,[alert_proof.evidence(item,None,later_stamp)]))
+                                expected_before=before_calls+(6 if quarantine_case=="attempt_hold_late" else 5)
+                                # Genuine competing DB connections try the next same claim.
+                                # Both run the unchanged shared advisory and immutable claim logic.
+                                from concurrent.futures import ThreadPoolExecutor
+                                original_claim=alert_sender.claim_one
+                                raced=[]
+                                def race_claim(*args,**kwargs):
+                                    if raced:return original_claim(*args,**kwargs)
+                                    def attempt():
+                                        try:return original_claim(*args,**kwargs)
+                                        except auto.Blocked as exc:return exc
+                                    with ThreadPoolExecutor(max_workers=2) as pool2:
+                                        x,y=[f.result() for f in [pool2.submit(attempt),pool2.submit(attempt)]]
+                                    tokens=[x for x in (x,y) if x is not None and not isinstance(x,auto.Blocked)]
+                                    if not tokens:
+                                        assert x is None and y is None
+                                        return None
+                                    assert len(tokens)==1 and any(isinstance(vv,auto.Blocked) and str(vv)=="delivery_uncertain" for vv in (x,y))
+                                    raced.append(tokens[0]);return tokens[0]
+                                with cut.context() as race:
+                                    race.setattr(alert_sender,"claim_one",race_claim)
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                    if sender.call_count<expected_before+2:
+                                        assert slot.acknowledged()==hashlib.sha256(unknown_raw).hexdigest()
+                                        assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                assert slot.acknowledged()==hashlib.sha256(later_raw).hexdigest()
+                                assert sender.call_count==expected_before+2 and len(raced)==1
+                                # Old V1 delayed token with new guard removed fails exact old
+                                # feed/receipt authorization after the fresh lease advances.
+                                with cut.context() as old:
+                                    old.setattr(hold,"guard",lambda *a:None)
+                                    with pytest.raises((obs.Reject,auto.Blocked)):
+                                        old_delivery(*old_args,**old_kwargs)
+                                assert sender.call_count==expected_before+2
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT s.state,s.receipt,s.order_number,q.original_state FROM "+hold.TABLE+" q JOIN wokker_vendor_reviews.order_observation_seen s USING(observation_hash)")
+                                    state,receipt,order,original=cur.fetchone()
+                                    assert original=="attempted" and order is None
+                                    if quarantine_case=="attempt_hold_late":assert state=="sent" and receipt
+                                    else:assert state=="attempted" and receipt is None
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
+                                assert sender.call_count==expected_before+2
+                                return
                             if quarantine_case=="ordinary_quarantine":
                                 from utils import vendor_ordinary_quarantine as ordinary
                                 # Actual ordinary alert attempt receives an uncertain provider outcome.

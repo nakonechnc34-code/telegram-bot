@@ -7,6 +7,7 @@ import base64
 import hashlib
 import hmac
 import http.client
+import json
 from http.server import BaseHTTPRequestHandler
 import re
 import sqlite3
@@ -37,14 +38,21 @@ class TransportRejected(Exception):
 def _sha(raw):return hashlib.sha256(raw).hexdigest()
 
 
+def _encode(value,limit):
+    try:raw=json.dumps(value,sort_keys=True,ensure_ascii=True,separators=(",",":"),allow_nan=False).encode("ascii")
+    except (ValueError,TypeError,RecursionError):raise TransportRejected from None
+    if not 1<=len(raw)<=limit:raise TransportRejected
+    return raw
+
+
 def _body(key,domain,value):
-    return wire.encode({"payload":value,"signature":v2.signed(key,domain,value)})
+    return _encode({"payload":value,"signature":v2.signed(key,domain,value)},MAX_LEASE if domain=="vendor-v2-lab-lease" else MAX_ACK)
 
 
 def _signed_body(raw,limit,key,domain):
     try:
         value=wire.decode(raw,limit=limit)
-        if type(value) is not dict or set(value)!={"payload","signature"} or wire.encode(value)!=raw:raise ValueError
+        if type(value) is not dict or set(value)!={"payload","signature"} or _encode(value,limit)!=raw:raise ValueError
         if type(value["payload"]) is not dict:raise ValueError
         v2.verify(key,domain,value["payload"],value["signature"])
         return value["payload"]
@@ -78,7 +86,8 @@ def _parse_lease(raw,source_key,now):
             item=base64.b64decode(value,validate=True)
             if not 1<=len(item)<=wire.MAX_BODY or base64.b64encode(item).decode("ascii")!=value or _sha(item)!=p[digest]:raise ValueError
             decoded.append(item)
-        snap=wire.parse(decoded[0],p["source_pins"])
+        if type(p["source_pins"]) is not list:raise ValueError
+        snap=wire.parse(decoded[0],tuple(p["source_pins"]))
         if snap.observation["observed_at"]!=p["observed_at"]:raise ValueError
         return p,decoded[0],decoded[1]
     except (ValueError,TypeError,v2.Reject,wire.PullError):raise TransportRejected from None

@@ -2,6 +2,7 @@
 from aiohttp import web
 
 from routes.procurement import handle as handle_order
+from routes import procurement_invoice_http
 from routes.portal_session import get_portal_session_user, is_portal_host
 from utils.portal_policy import Role
 
@@ -25,6 +26,8 @@ def register_orders(app, frontend, can_open):
             '<section id="login" class="card entry">',
             '<section id="login" class="card entry" hidden>', 1,
         )
+        if await procurement_invoice_http.link_allowed(request,user):
+            html = html.replace('<main>', '<main><a class="bare" href="/portal-pilot/orders/invoices">Накладные</a>', 1)
         return web.Response(text=html, content_type="text/html", headers=_HEADERS)
 
     async def action(request):
@@ -39,3 +42,4 @@ def register_orders(app, frontend, can_open):
 
     app.router.add_get(PREFIX, page)
     app.router.add_post("/api/portal/orders/{action}", action)
+    procurement_invoice_http.register(app,frontend,can_open)

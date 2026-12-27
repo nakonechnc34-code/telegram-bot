@@ -202,7 +202,9 @@ owner and immutable two-territory route/claim checks remain mandatory.
 The root-owned standing `alerts-grant.json` uses exact fields (same restricted
 root:stage 0640 location, no extra ACL):
 - `version:"wokker-vendor-order-alert-standing-v1"`, new `scope_id` canonical UUID,
-  `scope:"periodic_visible_order_alerts"`, `technical_lease_seconds:300`;
+  `scope:"periodic_visible_order_alerts"`, `technical_lease_seconds:300`,
+  `route_sha256`: exact verified current WOKKER two-territory route digest
+  (including both immutable binding revisions; never infer or expand);
 - `not_before` and `until` actual timezone ISO start and end (maximum 31 days,
   within the verified provider permission, existing base grant, transport and
   certificate validity; no indefinite grant or backdated observations);
@@ -220,18 +222,19 @@ recovery, cutover recovery read/send and AUTO_DISPATCH are incompatible with
 standing mode; do not silently disable or extend a separately approved
 recovery operation. Standing mode requires a separate release/activation
 decision and confirmed no active recovery/pending/uncertain operations before
-switching modes. The legacy 24-hour workflow remains available with standing OFF.
+switching modes. The legacy 24-hour workflow remains available with standing
+OFF and both standing scope/route digest settings removed.
 
 Compute the scope digest and effective epoch locally from the exact installed
 canonical bytes; never send raw grant contents or the provider reference to a
 journal/chat:
 
 ```bash
-python -c 'from hashlib import sha256; from pathlib import Path; from utils.vendor_order_standing_grant import effective_epoch; d=sha256(Path("/etc/wokker-vendor-periodic/alerts-grant.json").read_bytes()).hexdigest(); print("ORDER_SCOPE_SHA="+d); print("ORDER_EPOCH="+effective_epoch(d))'
+python -c 'import json; from hashlib import sha256; from pathlib import Path; from utils.vendor_order_standing_grant import effective_epoch; raw=Path("/etc/wokker-vendor-periodic/alerts-grant.json").read_bytes(); d=sha256(raw).hexdigest(); r=json.loads(raw)["route_sha256"]; print("ORDER_SCOPE_SHA="+d); print("ORDER_ROUTE_SHA="+r); print("ORDER_EPOCH="+effective_epoch(d,r))'
 ```
 
-On Amvera set the matching `WOKKER_VENDOR_PERIODIC_ORDER_SCOPE_SHA` and
-`WOKKER_VENDOR_PERIODIC_ORDER_EPOCH` (derived UUID, not the scope_id),
+On Amvera set the matching `WOKKER_VENDOR_PERIODIC_ORDER_SCOPE_SHA`,
+`WOKKER_VENDOR_PERIODIC_ORDER_ROUTE_SHA` and `WOKKER_VENDOR_PERIODIC_ORDER_EPOCH` (derived UUID, not the scope_id),
 `ORDER_FROM`/`ORDER_UNTIL` the exact verified root authority window,
 `ORDER_SOURCE_OK=1` only with actual standing permission. Existing
 `WOKKER_VENDOR_PERIODIC_UNTIL` must not be shorter than the order window and
@@ -239,7 +242,10 @@ may not exceed its own authorized transport/certificate validity. No change
 to IP, TLS pins/credentials, owner, point manifest, territory binding or
 registry generation is implied. Setting a different digest or changing
 any byte of root authority creates a different effective epoch: it cannot
-carry old first-seen proof into a new scope. Mode flag and digest mismatch,
+carry old first-seen proof into a new scope. Amvera recomputes the exact two-
+territory route digest on each intake/claim context, and rejects any mismatch
+against the pinned standing route. Do not edit the route grant to bypass a
+changed destination. Mode flag and digest mismatch,
 missing permission or incompatible recovery settings fail closed.
 
 The existing technical leases are still short and independently checked:

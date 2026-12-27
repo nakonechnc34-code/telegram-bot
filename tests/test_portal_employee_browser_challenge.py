@@ -136,6 +136,20 @@ def test_browser_challenge_end_to_end_atomic_reload_expiry_roles_and_rollback(mo
                     cur.execute("UPDATE wokker_employee_browser_challenge SET expires_at=clock_timestamp()-interval '1 second' WHERE user_id=4")
                 assert not challenge.available(d,SECRET)
                 e=challenge.issue(5,"emp05",pw[4],SECRET,None)
+                # Force session insertion failure; challenge consumption and password change must roll back.
+                with connect() as db,db.cursor() as cur:
+                    cur.execute("INSERT INTO web_sessions(token,user_id) VALUES('duplicate',1)")
+                with pytest.raises(psycopg2.IntegrityError):
+                    challenge.complete(e,NEXT,SECRET,"duplicate")
+                assert user("emp05")["password_hash"]==first.PENDING_PASSWORD
+                assert challenge.available(e,SECRET)
+                with connect() as db,db.cursor() as cur:
+                    cur.execute("SELECT completed_at FROM wokker_employee_password_campaign_members WHERE user_id=5")
+                    assert cur.fetchone()[0] is None
+                    cur.execute("SELECT relrowsecurity FROM pg_class WHERE oid='wokker_employee_browser_challenge'::regclass")
+                    assert cur.fetchone()[0] is True
+                    cur.execute("SELECT count(*) FROM aclexplode((SELECT relacl FROM pg_class WHERE oid='wokker_employee_browser_challenge'::regclass)) WHERE grantee=0")
+                    assert cur.fetchone()[0]==0
                 challenge.cancel(e,SECRET)
                 assert not challenge.available(e,SECRET)
                 assert challenge.issue(6,"emp06",pw[5],SECRET,None) is None

@@ -151,6 +151,8 @@ async def _first_login_response(request, user, data, secret, mobile):
     if not challenge.enabled() or mobile or is_mobile_portal_session(request) or not _staff_account(user):
         return _json({"error": "first_login_required"}, status=409)
     try:
+        if request.cookies.get(challenge.COOKIE):
+            await _run(challenge.cancel, request.cookies.get(challenge.COOKIE), secret)
         cookie = await _run(challenge.issue, user["user_id"], data["login"],
                             data["password"], secret, _request_db_key(request))
     except DatabaseError:
@@ -199,6 +201,12 @@ async def handle_portal_login(request):
         return _json({"error": "invalid_credentials"}, status=401)
     if first.campaign_enabled() and await _run(first.campaign_required, user):
         return await _first_login_response(request, user, data, secret, mobile)
+    old_challenge = request.cookies.get(challenge.COOKIE) if challenge.enabled() else None
+    if old_challenge:
+        try:
+            await _run(challenge.cancel, old_challenge, secret)
+        except DatabaseError:
+            return _set_challenge(_json({"error": "portal_unavailable"}, status=503), "", 0)
     if not _staff_account(user):
         from routes.control import issue_portal_guest_session, set_resume_cookie
         from routes.portal_pilot import primary_enabled
@@ -212,6 +220,8 @@ async def handle_portal_login(request):
             await _run(_sync_delete_session, previous_key)
         _reset_rate_limit(ip)
         response = _set_cookie(_json({"ok": True, "control_guest": True}), "", 0)
+        if old_challenge:
+            _set_challenge(response, "", 0)
         return set_resume_cookie(response, "mobile", token)
     _reset_rate_limit(ip)
     previous_key = _request_db_key(request)
@@ -224,7 +234,8 @@ async def handle_portal_login(request):
     cookie = await _run(rotate, user["user_id"], stored_hash, previous_key, secret)
     if cookie is None:
         return _json({"error": "invalid_credentials"}, status=401)
-    return _set_cookie(_json({"ok": True}), cookie, _COOKIE_MAX_AGE)
+    response = _set_cookie(_json({"ok": True}), cookie, _COOKIE_MAX_AGE)
+    return _set_challenge(response, "", 0) if old_challenge else response
 
 
 @routes.get("/api/portal/session", allow_head=False)

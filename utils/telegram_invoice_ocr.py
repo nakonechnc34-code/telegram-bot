@@ -13,7 +13,7 @@ from datetime import date
 from io import BytesIO
 
 import aiohttp
-from PIL import Image
+from PIL import Image, ImageOps
 
 MAX_IMAGE = 8 * 1024 * 1024
 MAX_EDGE = 5000
@@ -94,6 +94,30 @@ def valid_image(data, mime):
         return False
 
 
+def canonical_photo(data, mime):
+    """Bounded JPEG/PNG decode -> fresh RGB PNG, no original metadata."""
+    if not valid_image(data, mime):
+        raise TransportError
+    try:
+        with Image.open(BytesIO(data), formats=(MIMES[mime],)) as source:
+            source.load()
+            oriented = ImageOps.exif_transpose(source)
+            clean = Image.new("RGB", oriented.size, "white")
+            if "A" in oriented.getbands() or "transparency" in oriented.info:
+                rgba = oriented.convert("RGBA")
+                clean.paste(rgba, mask=rgba.getchannel("A"))
+            else:
+                clean.paste(oriented.convert("RGB"))
+            out = BytesIO()
+            clean.save(out, format="PNG")
+            result = out.getvalue()
+        if not valid_image(result, "image/png"):
+            raise TransportError
+        return "image/png", result
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        raise TransportError from None
+
+
 def normalize_result(result):
     fields = {"status", "number", "date", "amount", "supplier", "item_count"}
     if type(result) is not dict or set(result) != fields:
@@ -172,7 +196,7 @@ class Telegram:
 
     async def send(self, body, nonce=None):
         await self.verify()
-        args = {"chat_id": self.config.owner, "text": body,
+        args = {"chat_id": self.config.owner, "text": body, "protect_content": True,
                 "link_preview_options": {"is_disabled": True}}
         if nonce is not None:
             args["reply_markup"] = {"inline_keyboard": [[{"text": LABEL, "callback_data": "ocr:" + nonce}]]}
@@ -334,8 +358,9 @@ class InvoiceOCR:
                 try:
                     candidate = pick_photo(msg["photo"])
                     mime, data = await asyncio.wait_for(self.telegram.photo(candidate), timeout=15)
-                    if not valid_image(data, mime) or len(data) != candidate["file_size"]:
+                    if len(data) != candidate["file_size"]:
                         raise TransportError
+                    mime, data = canonical_photo(data, mime)
                 except (TransportError, asyncio.TimeoutError, OSError, ValueError, TypeError, KeyError):
                     await self._send("Фото не принято. Проверьте формат и размер; нажмите кнопку заново.")
                     return

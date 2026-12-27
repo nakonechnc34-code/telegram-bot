@@ -13,7 +13,7 @@ from PIL import Image
 import pytest
 
 from routes.telegram_invoice_ocr import KEY, PREFIX, ROUTES, install, create_app
-from utils.telegram_invoice_ocr import Config, InvoiceOCR, Telegram, TransportError, normalize_result, valid_image
+from utils.telegram_invoice_ocr import Config, InvoiceOCR, Telegram, TransportError, normalize_result, valid_image, canonical_photo
 
 
 OWNER, BOT = 721, 302
@@ -171,8 +171,10 @@ def test_real_https_owner_entry_and_worker_contract(tmp_path):
             assert len(bot.downloads) == 1
             job = (await post("/poll", {}, worker_header))["job"]
             assert set(job) == {"id", "lease", "expires_in", "mime", "image_b64"}
-            assert job["expires_in"] == 120 and job["mime"] == "image/jpeg"
-            assert base64.b64decode(job["image_b64"], validate=True) == bot.image
+            assert job["expires_in"] == 120 and job["mime"] == "image/png"
+            cleaned = base64.b64decode(job["image_b64"], validate=True)
+            assert cleaned == canonical_photo(bot.image, bot.mime)[1]
+            assert valid_image(cleaned, "image/png")
             assert await post("/poll", {}, worker_header) == {"job": None}
             envelope = {"id": job["id"], "lease": job["lease"], "result": RESULT}
             await post("/ack", envelope, status=403)
@@ -242,6 +244,21 @@ def test_retry_limit_timeout_and_restart_fail_closed():
 def test_bad_result(change):
     with pytest.raises(ValueError):
         normalize_result({**RESULT, **change})
+
+
+def test_canonical_photo_drops_metadata_and_preserves_oriented_pixels():
+    buf = BytesIO()
+    original = Image.new("RGB", (12, 8), "white")
+    original.getexif()[274] = 6
+    original.getexif()[270] = "synthetic metadata"
+    original.save(buf, "JPEG", exif=original.getexif())
+    mime, data = canonical_photo(buf.getvalue(), "image/jpeg")
+    assert mime == "image/png"
+    with Image.open(BytesIO(data), formats=("PNG",)) as clean:
+        assert clean.size == (8, 12) and clean.mode == "RGB"
+        assert not clean.getexif() and "synthetic metadata" not in repr(clean.info)
+    with pytest.raises(TransportError):
+        canonical_photo(raster("GIF"), "image/png")
 
 
 def test_valid_formats_and_partial_results():

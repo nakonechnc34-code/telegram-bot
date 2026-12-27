@@ -83,3 +83,5 @@ html[data-vitrine="home"] #workspace > .holiday-snow{
  color:#6388ab;font:600 var(--size)/1 system-ui,sans-serif;text-shadow:0 0 1px #fff}
 @keyframes wokkerSnow{0%{opacity:0;transform:translate(0,-12px)}15%,82%{opacity:.89}100%{opacity:0;transform:translate(var(--drift),100svh)}}
 @media (prefers-reduced-motion:reduce){html[data-vitrine="login"] #entry .holiday-snow,html[data-vitrine="home"] #workspace > .holiday-snow{display:none}}
+
+html:not([data-vitrine="login"]) #entry .brand .vitrine-greeting,html:not([data-vitrine="home"]) .holiday-mobile-home-copy{display:none}

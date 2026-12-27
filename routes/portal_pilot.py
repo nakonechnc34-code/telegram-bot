@@ -6,7 +6,8 @@ import time
 from html import escape
 from pathlib import Path
 from routes.portal_desktop_holiday import desktop_holiday_window, with_desktop_holiday
-from routes.portal_holiday import iphone_vitrine_policy, mobile_vitrine_policy
+from routes.portal_holiday import WEB_START, iphone_vitrine_policy, mobile_vitrine_policy
+from routes.portal_winter_art import REVISIONS as _PUBLIC_MOBILE_ART_REVISIONS, artwork, decorate, preload, winter_styles
 
 from aiohttp import web
 
@@ -46,13 +47,6 @@ _MOBILE_ASSETS = {
        for name in ("login-fir", "home-fir", "login-gifts", "home-gifts")},
 }
 # Exact immutable public artwork only. This allowlist must not include working data or shells.
-_PUBLIC_MOBILE_ART_REVISIONS = {
-    "/portal-vitrine-v1/home-fir.png": "dc9765938eb84cd8",
-    "/portal-vitrine-v1/home-gifts.png": "0817353d6989bd62",
-    "/portal-vitrine-v1/login-fir.png": "b7605008057be923",
-    "/portal-vitrine-v1/login-gifts.png": "7a79c99a3cfcbade",
-    "/portal-vitrine-v1/tree.webp": "6a7b52a35d922cd5",
-}
 _DESKTOP_HOLIDAY_ASSETS = {
     "/portal-desktop-holiday-v1.css": ("portal-desktop-holiday-v1.css", "text/css"),
     "/portal-desktop-holiday-v1.js": ("portal-desktop-holiday-v1.js", "application/javascript"),
@@ -134,7 +128,7 @@ def primary_portal_page(request):
         })
     headers = {**_HEADERS, "Vary": "User-Agent, Sec-CH-UA-Mobile",
                "Content-Security-Policy": _HEADERS["Content-Security-Policy"] + "; worker-src 'self'; manifest-src 'self'"}
-    document, holiday = with_desktop_holiday((_DIRECTORY / "portal-pilot.html").read_bytes())
+    document, holiday = with_desktop_holiday((_DIRECTORY / "portal-pilot.html").read_bytes(), home=bool(_request_db_key(request)))
     if holiday:
         headers["Content-Security-Policy"] += "; img-src 'self'"
     return web.Response(body=document, content_type="text/html", charset="utf-8", headers=headers)
@@ -176,11 +170,22 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         return web.Response(body=(directory / name).read_bytes(), content_type=mime,
                             charset="utf-8", headers=_HEADERS)
 
+    def winter_css(request, mobile, data, headers):
+        if request.query_string == "bundle=1":
+            base = "portal-mobile.css" if mobile else "portal-pilot.css"
+            data = (directory / base).read_bytes() + b"\n" + data
+        response = web.Response(body=data + artwork(mobile)[1], content_type="text/css", headers=headers)
+        response.enable_compression()
+        return response
+
     async def desktop_holiday_asset(request):
         if not primary_enabled(request):
             return web.Response(status=404, headers=_HEADERS)
         name, mime = _DESKTOP_HOLIDAY_ASSETS[request.path]
-        return web.Response(body=(directory / name).read_bytes(), content_type=mime, headers=_HEADERS)
+        data = (directory / name).read_bytes()
+        if mime == "text/css":
+            return winter_css(request, False, data, _HEADERS)
+        return web.Response(body=data, content_type=mime, headers=_HEADERS)
 
     async def desktop_holiday_status(request):
         if not primary_enabled(request) or _phone_entry(request):
@@ -202,6 +207,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         if request.path == "/mobile":
             headers["Vary"] = "Cookie"
         document = (directory / name).read_bytes()
+        if name == "portal-vitrine-v1.css":
+            return winter_css(request, True, document, headers)
         if request.path == "/mobile" and request.method == "GET" and _MOBILE_BOOT in document:
             # Fresh mobile-session check; no identity or working data in the document.
             # No-store and an inert escaped attribute, never inline executable JSON.
@@ -226,10 +233,26 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
                         **({"control_mobile": workspace["control_mobile"]}
                            if "control_mobile" in workspace else {}),
                     }
+            ua = request.headers.get("User-Agent", "")
+            if ("iPhone" in ua or "iPod" in ua) and os.getenv("WOKKER_MOBILE_VITRINE_ENABLED") == "1":
+                headers["Vary"] = "Cookie, User-Agent"
+                document = winter_styles(decorate(document, True), True)
+                document = document.replace(b"<!--winter:policy-->", b'<script defer src="/portal-vitrine-v1.js?v=7"></script>')
+                now = time.time_ns() // 1_000_000
+                if now >= WEB_START:
+                    scene = "home" if payload is not None else "login"
+                    attrs = f'<html data-winter-now="{now}" data-vitrine="{scene}" data-portal-iphone-entry '
+                    document = document.replace(b"<html ", attrs.encode("ascii"), 1)
+                    document = document.replace(b"</head>", preload(payload is not None, True) + b"</head>", 1)
             encoded = escape(json.dumps(payload, ensure_ascii=True, separators=(",", ":")), quote=True)
             document = document.replace(_MOBILE_BOOT,
                                         f'<meta name="wokker-mobile-boot" content="{encoded}">'.encode("ascii"), 1)
-        return web.Response(body=document, content_type=mime, charset="utf-8", headers=headers)
+        response = web.Response(body=document, content_type=mime, charset="utf-8", headers=headers)
+        if name == "portal-mobile.js":
+            # The public UI bundle stays ahead of low-priority raster art.
+            # Never compress a personalized HTML response here.
+            response.enable_compression()
+        return response
 
     async def workspace_payload(user, *, primary, mobile, session_key):
         modules, connected = connected_for(user, primary=primary)

@@ -6,7 +6,8 @@ test.use({...phone,timezoneId:'America/New_York',reducedMotion:'reduce'});
 const start=Date.UTC(2026,11,19,18,55);
 const tag=(page)=>page.locator('html');
 async function wire(page,{broken=false}={}){
-  await page.route('**/mobile',r=>r.fulfill({path:path.join(frontend,'portal-mobile.html')}));
+  const html=await require('./winter-shell')(page,true);
+  await page.route('**/mobile',r=>r.fulfill({body:html,contentType:'text/html; charset=utf-8'}));
   await page.route('**/api/portal/mobile/workspace',r=>r.fulfill({status:401,json:{}}));
   await page.route('**/api/portal/mobile/iphone-vitrine',r=>r.fulfill({json:{
     enabled:true,version:1,theme:'wokker-winter-2026-vitrine-v1',startsAtMs:start,
@@ -32,7 +33,7 @@ test('opened login crosses UTC boundary and loses decoration offline',async({pag
   await page.clock.runFor(2500);
   await expect(tag(page)).toHaveAttribute('data-vitrine','login');
   expect([...requested].sort()).toEqual(['login-fir.png','login-gifts.png']);
-  await expect(page.getByText('С наступающим Новым годом!')).toBeVisible();
+  await expect(page.locator('#entry').getByText('С наступающим Новым годом!')).toBeVisible();
   const snow=page.locator('#entry .holiday-snow');
   await expect(snow).toBeHidden();
   await page.emulateMedia({reducedMotion:'no-preference'});
@@ -97,7 +98,7 @@ test('320 layout with 150% text keeps login usable and skips gifts',async({page}
   await page.goto('/mobile');
   await page.clock.runFor(2500);
   await expect(tag(page)).toHaveAttribute('data-vitrine','login');
-  await expect(page.getByText('С наступающим Новым годом!')).toBeVisible();
+  await expect(page.locator('#entry').getByText('С наступающим Новым годом!')).toBeVisible();
   await expect(tag(page)).not.toHaveAttribute('data-vitrine-gifts','');
   await expect(page.getByLabel('Логин')).toBeVisible();
   await expect(page.getByLabel('Пароль')).toBeVisible();
@@ -129,4 +130,30 @@ test('late Home decoration never loads underneath the open team schedule',async(
   await work.getByRole('button',{name:'На портал'}).click();
   await expect(tag(page)).toHaveAttribute('data-vitrine','home');
   expect([...requested].sort()).toEqual(['home-fir.png','home-gifts.png','tree.webp']);
+});
+
+test('server lease paints the same nodes before renewal and across panel returns',async({page})=>{
+  await wire(page);
+  const html=await require('./winter-shell')(page,true);
+  const body=html.replace('<html ',`<html data-winter-now="${start+1000}" data-vitrine="home" data-portal-iphone-entry `);
+  let calls=0;
+  await page.route('**/mobile',r=>r.fulfill({body,contentType:'text/html; charset=utf-8'}));
+  await page.route('**/api/portal/mobile/iphone-vitrine',r=>{calls++;return r.abort()});
+  await page.route('**/api/portal/mobile/workspace',r=>r.fulfill({json:{workdesk_role:'owner',
+    connected_modules:{staff:'/employer',team_schedule:'/api/portal/employee/mobile/team-schedule'}}}));
+  await page.route('**/api/portal/employee/mobile/team-schedule',r=>r.fulfill({json:{restaurants:[]}}));
+  await page.goto('/mobile');
+  const tree=page.locator('.holiday-mobile-scene');
+  await expect(tree).toBeVisible();
+  const original=await tree.elementHandle();
+  for(let i=0;i<3;i++){
+    await page.locator('[data-module="team-schedule"]').click();
+    await expect(tree).toBeHidden();
+    await page.getByRole('dialog').getByRole('button',{name:'На портал'}).click();
+    await expect(tree).toBeVisible();
+    expect(await original.evaluate(node=>node===document.querySelector('.holiday-mobile-scene'))).toBe(true);
+    await expect(page.locator('.scene-light')).toHaveCount(28);
+    await expect(page.locator('#workspace .holiday-snow')).toHaveCount(1);
+  }
+  expect(calls).toBe(0);
 });

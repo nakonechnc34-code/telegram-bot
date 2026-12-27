@@ -141,7 +141,9 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
     current_send_ready=bool((exact or current_step) and selected and cutover and _current_enabled()
                             and not uncertain and legacy_clear)
     missing_ids=visible.keys()-rows.keys()
-    missing_terminal=sum(saved[k]["state"] in ("baseline","sent","suppressed")
+    from utils import vendor_ordinary_quarantine as ordinary
+    closed_ordinary=set(ordinary.hashes(cur,cfg,uid)) if reviewed_quarantine else set()
+    missing_terminal=sum((saved[k]["state"] in ("baseline","sent","suppressed") or (saved[k]["state"]=="unconfirmed" and k in closed_ordinary))
                          and saved[k]["order_number"] is None
                          and (saved[k]["state"]!="sent" or bool(saved[k]["receipt"])) for k in missing_ids)
     out={"day_transition":rollover,"exact_replay":exact,

@@ -144,7 +144,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late",True,False])
+@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","ordinary_quarantine",True,False])
 def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
@@ -1188,6 +1188,67 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             assert status["uncertain"]==status["quarantined"]==1
                             assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
                             assert sender.call_count==before_calls+5
+                            if quarantine_case=="ordinary_quarantine":
+                                from utils import vendor_ordinary_quarantine as ordinary
+                                # Actual ordinary alert attempt receives an uncertain provider outcome.
+                                uncertain_stamp=alert_stamp+timedelta(seconds=20);clock_ref[0]=uncertain_stamp
+                                uncertain_rows=alert_rows+[cut_order(81,"point1",5)]
+                                uncertain_obs=pack_observation(VENDOR,uncertain_rows,len(uncertain_rows),uncertain_stamp,quiet_day-timedelta(days=1),quiet_day)
+                                uncertain_raw=periodic_publish(source_fd,pins,uncertain_obs,uncertain_stamp)
+                                item=next(x for x in uncertain_obs["rows"] if x["visible_order_number"].endswith("0000081"))
+                                stage.publish(source_fd,alert_proof.FILE,alert_proof.build(uncertain_raw,epoch2,[alert_proof.evidence(item,None,uncertain_stamp)]))
+                                with cut.context() as failed:
+                                    failed.setattr(sender,"return_value",None)
+                                    with pytest.raises(auto.Blocked,match="delivery_uncertain"):
+                                        asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                assert state_counts()["unconfirmed"]==1 and sender.call_count==before_calls+6
+                                with pytest.raises(auto.Blocked,match="delivery_uncertain"):
+                                    asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                assert sender.call_count==before_calls+6
+                                op={"operation":"ordinary_quarantine_preview"}
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                with conn,conn.cursor() as cur:
+                                    ddl=(ROOT/"docs/sql/wokker-vendor-ordinary-quarantine.sql").read_text()
+                                    cur.execute(ddl[ddl.index("CREATE TABLE "+ordinary.TABLE):ddl.index("ALTER TABLE "+ordinary.TABLE)])
+                                cut.setenv(ordinary.FLAG,"1")
+                                assert v.action(session,own,"read",{})["ordinary_quarantine_available"] is True
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                cut.setenv(auto.PREFIX+"AUTO_PREPARE","0")
+                                cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","0")
+                                with pytest.raises(PermissionError):v.action("other_session",own,"territories",op)
+                                review_before=history()
+                                q=v.action(session,own,"territories",op)
+                                assert q["ready"] and q["uncertain"]==1 and q["rating"]==5 and q["proof_state"]=="absent"
+                                commit={"operation":"ordinary_quarantine_commit","decision_digest":q["decision_digest"],"checked_at":q["checked_at"],"confirm":True}
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(commit,decision_digest="0"*64))
+                                assert history()==review_before
+                                assert v.action(session,own,"territories",commit)=={"state":"ordinary_quarantined_no_retry","uncertain":1}
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",commit)
+                                assert history()==review_before and sender.call_count==before_calls+6
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT s.state,s.receipt,s.order_number FROM "+ordinary.TABLE+" q JOIN wokker_vendor_reviews.order_observation_seen s USING(observation_hash)")
+                                    assert cur.fetchall()==[("unconfirmed",None,None)]
+                                # Later exact eligible source snapshot continues, no replay of unknown.
+                                next_stamp=uncertain_stamp+timedelta(seconds=20);clock_ref[0]=next_stamp
+                                later_rows=uncertain_rows+[cut_order(82,"point2",1)]
+                                later_obs=pack_observation(VENDOR,later_rows,len(later_rows),next_stamp,quiet_day-timedelta(days=1),quiet_day)
+                                later_raw=periodic_publish(source_fd,pins,later_obs,next_stamp)
+                                item=next(x for x in later_obs["rows"] if x["visible_order_number"].endswith("0000082"))
+                                stage.publish(source_fd,alert_proof.FILE,alert_proof.build(later_raw,epoch2,[alert_proof.evidence(item,None,next_stamp)]))
+                                cut.setenv(auto.PREFIX+"AUTO_PREPARE","1")
+                                cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","1")
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                # The listener may still freeze the prior unacknowledged lease. Its
+                                # exact drain ACK is not an alert replay and permits the next normal poll.
+                                if sender.call_count==before_calls+6:
+                                    assert slot.acknowledged()==hashlib.sha256(uncertain_raw).hexdigest()
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                assert slot.acknowledged()==hashlib.sha256(later_raw).hexdigest()
+                                assert sender.call_count==before_calls+7 and state_counts()["unconfirmed"]==1
+                                assert all(history()[i]==old for i,old in review_before.items())
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
+                                assert sender.call_count==before_calls+7
+                                return
                             # The next source snapshot contains two current orders
                             # observed before a transfer epoch, so no ordinary
                             # first-seen proof is available. Prepare only, no send.
@@ -2571,7 +2632,6 @@ def test_periodic_terminal_missing_mode_off_and_nonterminal_remain_blocked(monke
         with pytest.raises(auto.Blocked,match="observation_changed"):auto.mode(altered)
     for altered in (dict(result,pending_total=1),dict(result,uncertain=1)):
         with pytest.raises(auto.Blocked):auto.mode(altered)
-
 
 @pytest.mark.parametrize("failure,expected",[
     ("snapshot_get","snapshot_get"),("inspect","inspect"),("prepare","prepare")])

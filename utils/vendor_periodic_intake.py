@@ -417,7 +417,8 @@ def owner_status(key,uid):
         legacy=obs._legacy_counts(cur,uid)
         result["pending"]+=legacy["pending"];result["uncertain"]+=legacy["uncertain"]
         from utils import vendor_cutover_quarantine as quarantine
-        if quarantine.enabled():
+        from utils import vendor_ordinary_quarantine as ordinary
+        if quarantine.enabled() or ordinary.enabled():
             result["quarantined"]=len(quarantine.hashes(cur,cfg,uid))
         unresolved=result["uncertain"]-result.get("quarantined",0)
         from utils import vendor_deferred_comment as deferred

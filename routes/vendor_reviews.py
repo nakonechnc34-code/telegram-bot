@@ -353,6 +353,7 @@ def state(cur, uid):
         "cutover_recovery_available":os.getenv("WOKKER_VENDOR_CUTOVER_RECOVERY_READ")=="1",
         "cutover_recovery_send_allowed":os.getenv("WOKKER_VENDOR_CUTOVER_RECOVERY_SEND")=="1",
          "cutover_quarantine_available":os.getenv("WOKKER_VENDOR_CUTOVER_QUARANTINE")=="1",
+         "ordinary_quarantine_available":os.getenv("WOKKER_VENDOR_ORDER_ALERT_QUARANTINE")=="1",
           "cutover_dispose_available":os.getenv("WOKKER_VENDOR_CUTOVER_DISPOSE")=="1",
           "rollover_queue_available":os.getenv("WOKKER_VENDOR_ROLLOVER_QUEUE")=="1",
           "rollover_protect_current":(os.getenv("WOKKER_VENDOR_ROLLOVER_QUEUE")=="1" or os.getenv("WOKKER_VENDOR_PERIODIC_ROLLOVER_CURRENT")=="1" or os.getenv("WOKKER_VENDOR_START_BASELINE")=="1"),
@@ -443,6 +444,12 @@ def action(key, uid, op, body):
     # locks. The review module independently verifies the session before TLS
     # and under the existing locks; this branch is strictly opt-in.
     if type(body) is dict:
+        if op=="territories" and body.get("operation") in ("ordinary_quarantine_preview","ordinary_quarantine_commit"):
+            from utils.vendor_ordinary_quarantine import action as ordinary
+            op_name=body["operation"]
+            fields={"operation"} if op_name.endswith("preview") else {"operation","decision_digest","checked_at","confirm"}
+            if set(body)!=fields or ("confirm" in fields and body["confirm"] is not True):raise ValueError
+            return ordinary(key,uid,op_name.removeprefix("ordinary_quarantine_"),body.get("decision_digest"),body.get("checked_at"))
         if op=="territories" and body.get("operation") in ("recovery_dispose_preview","recovery_dispose_commit"):
             from utils.vendor_cutover_disposition import action as dispose
             operation=body["operation"]

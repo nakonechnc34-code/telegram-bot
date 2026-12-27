@@ -6,6 +6,10 @@ on:
       - 'database/**'
       - 'routes/procurement.py'
       - 'utils/procurement_layout.py'
+      - 'utils/procurement_invoice_snapshot.py'
+      - 'docs/sql/procurement-invoices-pilot.sql'
+      - 'tests/test_procurement_invoice_snapshot.py'
+      - 'tests/test_procurement_invoice_storage_pg.py'
       - 'frontend/procurement.*'
       - 'frontend/admin.js'
       - 'routes/core.py'
@@ -50,6 +54,7 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: node --check frontend/procurement.js
       - run: python -m pytest -q tests/test_procurement.py
+      - run: python -m pytest -q tests/test_procurement_invoice_snapshot.py tests/test_procurement_invoice_storage_pg.py
       - run: npm install
         working-directory: tests/browser
       - run: npx playwright install --with-deps chromium

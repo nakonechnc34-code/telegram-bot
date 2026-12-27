@@ -866,3 +866,39 @@ html:has(.desktop-admin-header:not([hidden])) #app #page-content .desktop-rights
 
 /* WOKKER UI stage 1: center text in verified action controls; keep local visuals. */
 button.btn:is(.btn--primary,.btn--outline,.btn--ghost,.btn--outline-danger,.btn--outline-success):not(:has(*)):not(.workspace-platform-trigger){text-align:center;align-items:center;justify-content:center;}
+
+/* Employee password reset — compact card and dedicated confirmation dialog. */
+.employee-reset-card{display:flex;align-items:center;gap:12px;padding:13px;border:1px solid #eadfe4;background:#fffafb;border-radius:15px;margin-top:3px}
+.employee-reset-icon{width:42px;height:42px;display:grid;place-items:center;flex:none;border-radius:12px;background:#ffeff3;color:#b2193d;font:700 22px system-ui}
+.employee-reset-icon svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.employee-reset-info{flex:1;min-width:0}
+.employee-reset-info strong{font:700 14px system-ui;color:#281f25;display:block;margin:0 0 3px}
+.employee-reset-info small{font:12px/1.35 system-ui;color:#71646d;display:block}
+.employee-reset-action{white-space:nowrap;border:1px solid #e6c6d0;background:#fff;color:#b2193d;padding:9px 13px;border-radius:999px;font:650 13px system-ui;cursor:pointer}
+.employee-reset-action:hover:not(:disabled){background:#ffeff3}
+.employee-reset-action:disabled{opacity:.55;cursor:default}
+.employee-reset-info .employee-reset-status-success{color:#267648;font-weight:650}
+.employee-reset-dialog{width:min(444px,calc(100vw - 32px));max-height:calc(100vh - 32px);max-width:100%;margin:auto;box-sizing:border-box;overflow:auto;background:#fffdfd;border:1px solid #eadfe4;border-radius:24px;padding:27px 28px 25px;box-shadow:0 24px 80px #2313223b;color:#231e23;font:14px/1.5 system-ui}
+.employee-reset-dialog::backdrop{background:#25212d65}
+.employee-reset-dialog h2{margin:14px 0 8px;letter-spacing:-.035em;font:750 27px/1.2 system-ui}
+.employee-reset-dialog p{color:#71646d;margin:0 0 15px}
+.employee-reset-dialog .employee-reset-subject{color:#33242d;font-weight:650;margin-bottom:12px;overflow-wrap:anywhere}
+.employee-reset-dialog ul{padding-left:19px;margin:4px 0 17px;color:#51464e;line-height:1.55}
+.employee-reset-dialog li{margin:6px 0}
+.employee-reset-note{background:#fcf4f6;border:1px solid #efdee4;border-radius:13px;padding:12px;margin:12px 0 18px;font-size:13px;color:#62545d}
+.employee-reset-buttons{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;margin-top:18px}
+.employee-reset-buttons button{min-height:42px;border-radius:999px;font:650 14px system-ui;padding:9px 20px;cursor:pointer}
+.employee-reset-secondary{background:#fff;border:1px solid #dfd4d9;color:#50464e}
+.employee-reset-primary{background:#be153c;color:#fff;border:1px solid #be153c}
+.employee-reset-buttons button:disabled{opacity:.6;cursor:wait}
+.employee-reset-action:focus-visible,.employee-reset-dialog button:focus-visible,.employee-reset-dialog input:focus-visible{outline:2px solid #be153c;outline-offset:3px}
+.employee-reset-success-icon{background:#e8f5ed;color:#267648}
+.employee-reset-dialog .employee-reset-success-note{background:#eef8f1;border:1px solid #daeee0;color:#23613b;font-weight:650;border-radius:13px;padding:12px;margin:13px 0}
+.employee-reset-secret{display:flex;align-items:center;gap:8px;justify-content:space-between;border:1px solid #eadfe4;border-radius:12px;padding:11px 13px;background:#fff}
+.employee-reset-secret span,.employee-reset-secret label{color:#71646d;font-size:12px}
+.employee-reset-secret strong{color:#3d333a}
+.employee-reset-secret-password{margin-top:8px;display:grid;grid-template-columns:1fr auto}
+.employee-reset-secret-password label{grid-column:1/-1}
+.employee-reset-secret-password input{min-width:0;width:100%;border:0;background:transparent;color:#3d333a;font:600 14px system-ui}
+.employee-reset-reveal{border:0;background:transparent;color:#b2193d;font:650 12px system-ui;padding:4px;cursor:pointer}
+@media(max-width:480px){.employee-reset-card{flex-wrap:wrap}.employee-reset-card .employee-reset-info{flex-basis:calc(100% - 60px)}.employee-reset-action{margin-left:54px}.employee-reset-dialog{padding:21px 19px}.employee-reset-dialog h2{font-size:24px}.employee-reset-buttons button{padding-inline:15px}}

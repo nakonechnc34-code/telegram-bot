@@ -1108,33 +1108,132 @@ test('First login requires confirmation and clears all entered passwords after a
   expect(sent[0].login).toBe('emp01');
 });
 
-test('Employee card issues a replacement credential without posting an employee-form password', async ({page})=>{
-  await login(page);
+async function resetFixture(page,{capability=true,territorial=false,outcome='success'}={}) {
+  const shell=require('node:fs').readFileSync(require('node:path').join(__dirname,'../../frontend/admin.html'),'utf8')
+    .replace('<head>','<head><meta name="wokker-portal" content="admin">');
   const employee={user_id:11,full_name:'Тестовый повар',login:'emp11',position:'Повар',
-    restaurant_key:'demo',restaurant_name:'Беляево',office_employee:false};
+    restaurant_key:'demo',restaurant_name:'Учебный ресторан',office_employee:false};
   const calls=[];
-  await page.route('**/api/admin/users',r=>r.fulfill({json:{users:[employee]}}));
-  await page.route('**/api/admin/user/get',r=>r.fulfill({json:{user:employee,password_reset_enabled:true}}));
-  await page.route('**/api/admin/restaurants',r=>r.fulfill({json:{restaurants:[{key:'demo',name:'Беляево'}]}}));
-  await page.route('**/api/admin/positions',r=>r.fulfill({json:{positions:[{name:'Повар'}]}}));
-  await page.route('**/api/admin/citizenships',r=>r.fulfill({json:{citizenships:[{id:7,name:'Россия'}]}}));
-  await page.route('**/api/admin/user/password-reset',r=>{
-    calls.push(r.request().postDataJSON());
-    return r.fulfill({json:{ok:true,login:employee.login,
-      first_login:{temporary_password:'synthetic-next-code-xxxx',hours:72}}});
+  let complete;
+  const gate=new Promise(resolve=>{complete=resolve;});
+  await page.route('**/*',r=>new URL(r.request().url()).hostname==='127.0.0.1'?r.fallback():r.abort());
+  await page.route('**/admin.html',r=>r.fulfill({contentType:'text/html',body:shell}));
+  await page.route('**/api/admin/**',r=>{
+    const path=new URL(r.request().url()).pathname;
+    expect(r.request().headers()['x-wokker-portal']).toBe('admin');
+    if(path==='/api/admin/me')return r.fulfill({json:{profile:territorial?
+      {...admin,is_super_admin:false,position:'Территориальный управляющий',territory_admin_limited:true,permissions:{users_edit:true}}:admin}});
+    if(path==='/api/admin/users')return r.fulfill({json:{users:[employee]}});
+    if(path==='/api/admin/user/get')return r.fulfill({json:{user:employee,password_reset_enabled:capability,legacy_password_edit_allowed:false}});
+    if(path==='/api/admin/restaurants')return r.fulfill({json:{restaurants:[{key:'demo',name:'Учебный ресторан'}]}});
+    if(path==='/api/admin/positions')return r.fulfill({json:{positions:[{name:'Повар'}]}});
+    if(path==='/api/admin/citizenships')return r.fulfill({json:{citizenships:[{id:7,name:'Тест'}]}});
+    if(path==='/api/admin/user/password-reset'){
+      calls.push(r.request().postDataJSON());
+      return gate.then(()=>outcome==='unknown'?r.fulfill({status:503,json:{error:'password_reset_unavailable'}}):
+        r.fulfill({json:{ok:true,login:employee.login,first_login:{temporary_password:'synthetic-next-code-xxxx',hours:72}}}));
+    }
+    return r.fulfill({status:404,json:{error:'not_found'}});
   });
-  await page.locator('.nav-item[data-page="users"]').click();
-  await page.getByRole('button',{name:'Изменить',exact:true}).click();
+  await page.goto('/admin.html');
+  await page.getByRole('button',{name:employee.full_name,exact:true}).click();
+  await page.locator('#workspace-user-edit').click();
+  await expect(page.locator('#ed-full-name')).toBeVisible();
+  return {calls,complete,employee};
+}
+
+test('Employee card confirms reset, sends only one request and clears one-time credential',async ({page},testInfo)=>{
+  test.setTimeout(40000); // Multiple screenshots and keyboard interactions under parallel CI load.
+  await page.setViewportSize({width:1440,height:900});
+  const {calls,complete}=await resetFixture(page);
   await expect(page.locator('#ed-password')).toHaveCount(0);
-  page.once('dialog',d=>d.dismiss());
-  await page.getByRole('button',{name:'Сбросить пароль'}).click();
+  const button=page.locator('#ed-password-reset');
+  await expect(button).toBeVisible();
+  await page.screenshot({path:testInfo.outputPath('admin-reset-button.png'),animations:'disabled'});
+  await button.click();
+  const dialog=page.getByRole('dialog',{name:'Сбросить пароль?'});
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('button',{name:'Отмена'})).toBeFocused();
+  await expect(dialog).toContainText('72 часа');
+  await expect(dialog).toContainText('Все активные сеансы сотрудника завершатся');
+  await page.screenshot({path:testInfo.outputPath('admin-reset-confirm.png'),animations:'disabled'});
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(button).toBeFocused();
   expect(calls).toEqual([]);
-  page.once('dialog',d=>d.accept());
-  await page.getByRole('button',{name:'Сбросить пароль'}).click();
-  await expect(page.locator('#first-login-new-user')).toHaveText('emp11');
+  await button.click();
+  await dialog.getByRole('button',{name:'Отмена'}).click();
+  expect(calls).toEqual([]);
+  await button.click();
+  await dialog.getByRole('button',{name:'Сбросить пароль',exact:true}).dblclick({force:true});
+  await expect.poll(()=>calls.length).toBe(1);
+  await expect(dialog.getByRole('button',{name:'Сбрасываем…'})).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  complete();
+  const success=page.getByRole('dialog',{name:'Пароль сброшен'});
+  await expect(success).toBeVisible();
   expect(calls).toEqual([{user_id:11}]);
-  await page.getByRole('button',{name:'Готово',exact:true}).click();
-  await expect(page.locator('#first-login-new-password')).toHaveText('');
+  await expect(success).toContainText('При следующем входе сотрудник задаст новый пароль');
+  await expect(success.locator('#first-login-new-user')).toHaveText('emp11');
+  const secret=success.locator('#employee-reset-password');
+  await expect(secret).toHaveAttribute('type','password');
+  await expect(secret).toHaveValue('synthetic-next-code-xxxx');
+  await page.screenshot({path:testInfo.outputPath('admin-reset-success.png'),animations:'disabled'});
+  await success.getByRole('button',{name:'Показать'}).click();
+  await expect(secret).toHaveAttribute('type','text');
+  await success.getByRole('button',{name:'Скрыть'}).click();
+  await expect(secret).toHaveAttribute('type','password');
+  // A deliberately retained input reference must also be scrubbed on dismissal.
+  await secret.evaluate(el=>window.resetTestField=el);
+  await success.getByRole('button',{name:'Готово'}).click();
+  await expect(success).toHaveCount(0);
+  expect(await page.evaluate(()=>window.resetTestField.value)).toBe('');
+  await expect(button).toBeDisabled();
+  await expect(page.locator('#ed-password-reset-status')).toContainText('При следующем входе');
+});
+
+test('Employee reset is compact at phone width and uncertain outcome cannot be retried',async ({page},testInfo)=>{
+  await page.setViewportSize({width:390,height:844});
+  const {calls,complete}=await resetFixture(page,{outcome:'unknown'});
+  await page.locator('#ed-password-reset').click();
+  const dialog=page.getByRole('dialog',{name:'Сбросить пароль?'});
+  await expect(dialog).toBeVisible();
+  const box=await dialog.boundingBox();
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x+box.width).toBeLessThanOrEqual(390);
+  await page.screenshot({path:testInfo.outputPath('admin-reset-mobile.png'),animations:'disabled'});
+  await dialog.getByRole('button',{name:'Сбросить пароль',exact:true}).click();
+  complete();
+  const failure=page.getByRole('dialog',{name:'Результат не подтверждён'});
+  await expect(failure).toContainText('не повторяйте сброс');
+  await failure.getByRole('button',{name:'Закрыть'}).click();
+  await expect(page.locator('#ed-password-reset')).toBeDisabled();
+  await page.locator('#modal-close').click();
+  await page.getByRole('button',{name:'Тестовый повар',exact:true}).click();
+  await page.locator('#workspace-user-edit').click();
+  await expect(page.locator('#ed-password-reset')).toBeDisabled();
+  await expect(page.locator('#ed-password-reset-status')).toContainText('Результат сброса не подтверждён');
+  expect(calls).toEqual([{user_id:11}]);
+});
+
+for (const options of [{capability:false},{territorial:true}]) {
+  test('Employee reset cannot be exposed without capability or in territorial admin '+JSON.stringify(options),async ({page})=>{
+    const {calls}=await resetFixture(page,options);
+    await expect(page.locator('#ed-password-reset')).toHaveCount(0);
+    expect(calls).toEqual([]);
+  });
+}
+
+test('Employee reset discards late results after page suspension',async ({page})=>{
+  const {calls,complete}=await resetFixture(page);
+  await page.locator('#ed-password-reset').click();
+  await page.locator('#employee-reset-confirm').click();
+  await expect.poll(()=>calls.length).toBe(1);
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  complete();
+  await expect(page.locator('.employee-reset-dialog')).toHaveCount(0);
+  await expect(page.locator('#employee-reset-password')).toHaveCount(0);
 });
 
 test('restaurant editor keeps receiving hours separate and submits seven work days', async ({page}) => {

@@ -26,6 +26,7 @@ CARD_SYNC_ENV = "IIKO_SALES_ENABLE_CARD_SYNC"
 CARD_IMPORT_ENV = "IIKO_SALES_ENABLE_CARD_IMPORT"
 CARD_METRICS_ENV = "IIKO_SALES_ENABLE_CARD_METRICS"
 CARD_CHANNEL_CHECKS_ENV = "IIKO_SALES_ENABLE_CHANNEL_CHECKS"
+COMBINED_CHECKS_CARD_ENV = "IIKO_SALES_COMBINED_CHECKS_RESTAURANT_KEY"
 NET_FIELD = "DishDiscountSumInt"
 logger = logging.getLogger(__name__)
 _SCOPE_NAME_FIELDS = {"Department", "Organization"}
@@ -531,22 +532,29 @@ def fetch_card_sales(card: RestaurantCard, day: date, *, opener=None, stop_on_th
     with_metrics = os.getenv(CARD_METRICS_ENV, "").lower() == "true"
     if with_metrics and os.getenv(CARD_CHANNEL_CHECKS_ENV, "").lower() == "true":
         options["with_channel_checks"] = True
+        # Explicit one-point pilot. No history, resync or manual preview uses it.
+        selected = os.getenv(COMBINED_CHECKS_CARD_ENV, "")
+        if selected and selected == card.restaurant_key:
+            options["combined_channel_report"] = True
     return fetch_card_sales_range(card, day - timedelta(days=1), day, opener=opener,
                                   with_metrics=with_metrics, **options)
 
 
 def fetch_card_sales_range(card: RestaurantCard, first_day: date, last_day: date, *, opener=None, with_metrics=False, with_channel_checks=False,
-                           stop_on_throttle=False) -> dict[date, list[dict]]:
+                           stop_on_throttle=False, combined_channel_report=False) -> dict[date, list[dict]]:
     """Use the verified card report over a small, contiguous set of business days."""
     if not 0 <= (last_day - first_day).days <= 6:
         raise SyncError("Запрос истории ограничен семью днями за один раз.")
     if opener is None:
         with access.manual_session() as session:
+            pilot = {"combined_channel_report": True} if combined_channel_report else {}
             return fetch_card_sales_range(card, first_day, last_day, opener=session, with_metrics=with_metrics,
-                                          with_channel_checks=with_channel_checks, stop_on_throttle=stop_on_throttle)
+                                          with_channel_checks=with_channel_checks, stop_on_throttle=stop_on_throttle, **pilot)
     options = {"with_metrics": True} if with_metrics else {}
     if with_metrics and with_channel_checks:
         options["with_channel_checks"] = True
+        if combined_channel_report:
+            options["combined_channel_report"] = True
     if stop_on_throttle:
         options["stop_on_throttle"] = True
     _, snapshots = _fetch_revenue(opener, *card.identity, first_day, last_day, breakdown=True, **options)
@@ -587,7 +595,7 @@ def excel_receipt_reference(records) -> dict | None:
 
 def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receipt_metrics=False, with_metrics=False,
                    with_channel_checks=False, diagnostics=None, stop_on_throttle=False,
-                   receipt_attribution=False, evidence_mapping=None, order_evidence_mapping=None, stored_groups=None):
+                   receipt_attribution=False, evidence_mapping=None, order_evidence_mapping=None, stored_groups=None, combined_channel_report=False):
     started = time.monotonic()
     values = access.credentials(interactive=False)
     auth = access.iiko_request(opener, 0, values, timeout=_PREVIEW_AUTH_TIMEOUT)
@@ -638,62 +646,125 @@ def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receip
             raise ValueError("Receipt diagnostics require exactly one day without payment grouping")
         metric_fields = _receipt_fields(cols, {*groups, NET_FIELD})
         aggregates.extend(metric_fields.values())
+    def parse_revenue(report):
+        try:
+            requested_dates = [first_day + timedelta(days=offset)
+                               for offset in range((last_day - first_day).days + 1)]
+            days = {day.isoformat(): day for day in requested_dates}
+            snapshots = {day: [] for day in days.values()}
+            data = report["data"]
+            if not isinstance(data, list) or len(data) > len(days) * (500 if breakdown else 1):
+                raise ValueError
+            checked_uids = set()
+            seen = set()
+            for row in data:
+                day = days[row[DAY_FIELD]]
+                if not use_rms_id and any(row[field] != expected for field, expected in scope.items()):
+                    raise ValueError
+                checked_uids.add(_nonzero_uuid(row.get(DEPARTMENT_ID)) if use_rms_id or include_echoed_id else None)
+                record = {"sale_date": day, "total_amount": _amount(row[NET_FIELD])}
+                if receipt_metrics:
+                    checks = row.get(metric_fields.get("checks"))
+                    discount = row.get(metric_fields.get("discount"))
+                    if checks is not None and (type(checks) is not int or not 0 <= checks <= 2147483647):
+                        raise ValueError
+                    record.update(checks=checks, discount=_amount(discount) if discount is not None else None,
+                                  metric_fields=metric_fields)
+                if breakdown:
+                    hour, payment = row[hour_field], row[payment_field]
+                    if isinstance(hour, str) and re.fullmatch(r"[0-9]{1,2}", hour):
+                        hour = int(hour)
+                    if (type(hour) is not int or not 0 <= hour <= 23 or not isinstance(payment, str)
+                            or not 1 <= len(payment) <= 150 or payment.strip() != payment or not payment.isprintable()
+                            or (day, hour, payment) in seen):
+                        raise ValueError
+                    seen.add((day, hour, payment))
+                    record.update(opening_hour=hour, payment_method=payment)
+                snapshots[day].append(record)
+            if len(checked_uids) > 1:
+                raise ValueError
+            checked_uid = next(iter(checked_uids), None)
+            if data and use_rms_id and checked_uid != uid:
+                raise ValueError
+            if breakdown:
+                for rows in snapshots.values():
+                    rows.sort(key=lambda row: (row["opening_hour"], row["payment_method"]))
+        except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
+            raise SyncError("iiko не вернул однозначную выручку по выбранным подразделению и дню.") from None
+        return checked_uid, snapshots, data
+    # Use exactly the old grouped channel query as the revenue source in one
+    # explicitly approved point. The independent ungrouped hourly report must
+    # still match exactly. Reserve enough time for a plain revenue fallback.
+    pilot_attempted = False
+    pilot_hourly_attempted = False
+    pilot_hourly_report = None
+    if (combined_channel_report and breakdown and with_metrics and with_channel_checks
+            and not receipt_metrics and diagnostics is None and not receipt_attribution
+            and time.monotonic() - started < 27):
+        pilot_fields = _receipt_fields(cols, {*groups, NET_FIELD})
+        if len(pilot_fields) == 2:
+            pilot_attempted = True
+            try:
+                combined = access.iiko_request(opener, 3, _sales_query(
+                    first_day, last_day, scope, groups, [NET_FIELD, pilot_fields["checks"]],
+                ), token, timeout=7)
+                combined_uid, combined_snapshots, combined_data = parse_revenue(combined)
+                # Empty days/invalid optional counters must use canonical
+                # NET-only revenue instead of interpreting them as zero.
+                if (not all(combined_snapshots.values()) or not combined_data
+                        or any(type(row.get(pilot_fields["checks"])) is not int
+                               or not 0 <= row[pilot_fields["checks"]] <= 2147483647
+                               for row in combined_data)):
+                    raise ValueError
+                if time.monotonic() - started >= 34:
+                    raise TimeoutError
+                pilot_hourly_attempted = True
+                pilot_hourly_report = access.iiko_request(opener, 3, _sales_query(
+                    first_day, last_day, scope, [field for field in groups if field != payment_field],
+                    [NET_FIELD, *pilot_fields.values()],
+                ), token, timeout=7)
+                _attach_hour_metrics(combined_snapshots, pilot_hourly_report, scope, combined_uid,
+                                     use_rms_id or include_echoed_id, hour_field, pilot_fields)
+                paid_by_day = [[row for row in rows
+                                if row["total_amount"] or not _without_payment(row["payment_method"])]
+                               for rows in combined_snapshots.values()]
+                if any(not paid or any("iiko_hour_checks_contribution" not in row for row in paid)
+                       for paid in paid_by_day):
+                    raise ValueError
+                # Exact buckets + independent hourly total: this is the same
+                # conservative proof as before, but without a moving third report.
+                _attach_channel_checks(combined_snapshots, combined, scope, combined_uid,
+                                       use_rms_id or include_echoed_id, hour_field, payment_field,
+                                       pilot_fields["checks"])
+            except (access.ProbeError, TimeoutError, TypeError, ValueError, KeyError, AttributeError, ArithmeticError) as error:
+                if isinstance(error, access.ProbeHTTPError) and (error.status == 429 or error.retry_after):
+                    raise
+                logger.info("Sales iiko: combined report fallback")
+                if time.monotonic() - started >= 41:
+                    raise SyncError("Не хватило времени на безопасную сверку выручки; снимок сохранён.") from None
+            else:
+                logger.info("Sales iiko: combined report accepted")
+                return combined_uid, combined_snapshots
+    # Canonical NET-only path remains the default and is the only fallback.
+    # A pilot attempt consumes the optional payment query slot.
     report = access.iiko_request(opener, 3, _sales_query(
         first_day, last_day, scope, groups, aggregates,
     ), token, timeout=_PREVIEW_REPORT_TIMEOUT)
-    try:
-        requested_dates = [first_day + timedelta(days=offset)
-                           for offset in range((last_day - first_day).days + 1)]
-        days = {day.isoformat(): day for day in requested_dates}
-        snapshots = {day: [] for day in days.values()}
-        data = report["data"]
-        if not isinstance(data, list) or len(data) > len(days) * (500 if breakdown else 1):
-            raise ValueError
-        checked_uids = set()
-        seen = set()
-        for row in data:
-            day = days[row[DAY_FIELD]]
-            if not use_rms_id and any(row[field] != expected for field, expected in scope.items()):
-                raise ValueError
-            checked_uids.add(_nonzero_uuid(row.get(DEPARTMENT_ID)) if use_rms_id or include_echoed_id else None)
-            record = {"sale_date": day, "total_amount": _amount(row[NET_FIELD])}
-            if receipt_metrics:
-                checks = row.get(metric_fields.get("checks"))
-                discount = row.get(metric_fields.get("discount"))
-                if checks is not None and (type(checks) is not int or not 0 <= checks <= 2147483647):
-                    raise ValueError
-                record.update(checks=checks, discount=_amount(discount) if discount is not None else None,
-                              metric_fields=metric_fields)
-            if breakdown:
-                hour, payment = row[hour_field], row[payment_field]
-                if isinstance(hour, str) and re.fullmatch(r"[0-9]{1,2}", hour):
-                    hour = int(hour)
-                if (type(hour) is not int or not 0 <= hour <= 23 or not isinstance(payment, str)
-                        or not 1 <= len(payment) <= 150 or payment.strip() != payment or not payment.isprintable()
-                        or (day, hour, payment) in seen):
-                    raise ValueError
-                seen.add((day, hour, payment))
-                record.update(opening_hour=hour, payment_method=payment)
-            snapshots[day].append(record)
-        if len(checked_uids) > 1:
-            raise ValueError
-        checked_uid = next(iter(checked_uids), None)
-        if data and use_rms_id and checked_uid != uid:
-            raise ValueError
-        if breakdown:
-            for rows in snapshots.values():
-                rows.sort(key=lambda row: (row["opening_hour"], row["payment_method"]))
-    except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
-        raise SyncError("iiko не вернул однозначную выручку по выбранным подразделению и дню.") from None
+    checked_uid, snapshots, data = parse_revenue(report)
     if with_metrics and breakdown:
         fields = _receipt_fields(cols, {*groups, NET_FIELD})
         state = "no_revenue" if not data else "fields_missing" if len(fields) != 2 else "time_budget"
-        if data and len(fields) == 2 and time.monotonic() - started < 44:
+        if data and len(fields) == 2 and (pilot_hourly_report is not None or
+                (not pilot_hourly_attempted and time.monotonic() - started < 44)):
             try:
-                hourly_report = access.iiko_request(opener, 3, _sales_query(
-                    first_day, last_day, scope, [field for field in groups if field != payment_field],
-                    [NET_FIELD, *fields.values()],
-                ), token, timeout=7)
+                # After two pilot report attempts, never send a fourth report.
+                # Reuse the independent reply only if it matches canonical NET-only.
+                hourly_report = pilot_hourly_report
+                if hourly_report is None:
+                    hourly_report = access.iiko_request(opener, 3, _sales_query(
+                        first_day, last_day, scope, [field for field in groups if field != payment_field],
+                        [NET_FIELD, *fields.values()],
+                    ), token, timeout=7)
             except (access.ProbeError, TimeoutError) as error:
                 if stop_on_throttle and isinstance(error, access.ProbeHTTPError) and (
                         error.status == 429 or error.retry_after):
@@ -725,7 +796,7 @@ def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receip
                     else "time_budget"
                 )
             diagnostics["channel_checks_by_day"] = channel_days
-        if with_channel_checks and any(
+        if with_channel_checks and not pilot_attempted and any(
                 paid and all("iiko_hour_checks_contribution" in row for row in paid)
                 for paid in ([row for row in rows
                               if row["total_amount"] or not _without_payment(row["payment_method"])]

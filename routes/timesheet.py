@@ -21,6 +21,7 @@ import hashlib
 from middleware.rate_limit import get_client_ip
 from utils import employee_first_login as first
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
+from utils import login_shared_limit as shared_limit
 from routes.auth import _sync_get_user_by_login
 from routes.portal_access import role_for
 from utils.portal_policy import Scope, action_scope
@@ -138,7 +139,10 @@ async def timesheet_login(request):
     if err:
         return web.json_response({"error":"Некорректный логин или пароль"}, status=400)
     ip = get_client_ip(request)
-    if not _check_rate_limit(ip):
+    allowed, reservation, unavailable = await shared_limit.admit(ip, _check_rate_limit)
+    if unavailable:
+        return web.json_response({"error": "login_temporarily_unavailable"}, status=503, headers={"Cache-Control":"no-store"})
+    if not allowed:
         return web.json_response({"error":"Слишком много попыток"}, status=429)
     user = await _run(_sync_get_user_by_login, data["login"])
     if (first.enabled() and user and user.get("password_hash") == first.PENDING_PASSWORD
@@ -150,10 +154,12 @@ async def timesheet_login(request):
         return web.json_response({"error":"Нет доступа к Табелю"}, status=403)
     if first.campaign_enabled() and await _run(first.campaign_required, user):
         return web.json_response({"error":"first_login_required"},status=409,headers={"Cache-Control":"no-store"})
-    _reset_rate_limit(ip)
+    if reservation is None:
+        _reset_rate_limit(ip)
     token = secrets.token_urlsafe(48)
     if not await _run(_sync_timesheet_create,user["user_id"],token,user["password_hash"]):
         return web.json_response({"error":"Неверный логин или пароль"}, status=401)
+    await shared_limit.succeeded(reservation)
     return web.json_response({"token":token},headers={"Cache-Control":"no-store"})
 
 @routes.post('/api/timesheet/logout')

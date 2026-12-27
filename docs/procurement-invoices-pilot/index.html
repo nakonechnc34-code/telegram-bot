@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer"><title>WOKKER · Накладные — офлайн макет</title>
+<style>
+*{box-sizing:border-box}html{font:15px system-ui,sans-serif;background:#f3f4f7;color:#191b28;--red:#b30f31;--muted:#505869;--line:#e3e6ee}body{margin:0}main{max-width:460px;margin:auto;padding:16px 16px 90px;min-height:100vh}h1,h2,p{margin:0}button,select{font:inherit;color:inherit}button{cursor:pointer;min-height:44px;background:white;border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-weight:650}button:focus-visible,select:focus-visible{outline:2px solid var(--red);outline-offset:3px}button:disabled{opacity:.55;cursor:default}.primary{background:var(--red);color:white;border-color:var(--red);width:100%}.demo{display:inline-block;background:#fce8ee;color:var(--red);font-weight:700;font-size:12px;padding:5px 10px;border-radius:10px;margin:12px 0 15px}.top{display:flex;align-items:center;gap:12px}.top h1{font-size:25px;line-height:1.2}.brand{display:flex;gap:10px;align-items:center}.smile{display:grid;place-items:center;flex:none;width:42px;height:42px;border:3px solid var(--red);color:var(--red);border-radius:50%;font-size:24px;font-weight:800}.muted{color:var(--muted);font-size:13px;line-height:1.45}.grid{display:grid;gap:9px}.tile{display:flex;gap:12px;align-items:center;background:white;border:0;border-radius:20px;padding:17px 15px;min-height:72px;width:100%;text-align:left}.glyph{display:grid;place-items:center;width:34px;height:34px;color:var(--red);border-radius:10px;background:#f4e8ee;font-size:19px;flex:none}.tile b{font-size:16px;display:block}.tile small{display:block;color:var(--muted);font-size:12px;margin-top:3px;font-weight:500}.new small{color:var(--red)}.heading{color:var(--muted);font-size:14px;font-weight:700;margin:5px 0 10px}.tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;background:white;border-radius:13px;margin:16px 0 12px}.tabs button{border:0;min-height:39px;padding:8px;font-size:14px}.tabs [aria-selected=true]{background:#fce8ee;color:var(--red)}.card{background:white;border-radius:16px;padding:15px;margin-top:12px;border:1px solid transparent}.cardhead{display:flex;align-items:start;gap:8px;justify-content:space-between;margin-bottom:8px}.cardhead b{font-size:15px}.pill{font-size:11px;font-weight:700;line-height:1.2;border-radius:9px;padding:6px 8px;white-space:nowrap;display:inline-block;color:#875815;background:#fff1d8}.pill.blue{color:#1a52b8;background:#e9f0ff}.card p{margin:7px 0}.card button{width:100%;margin-top:8px}.note{margin-top:15px;padding:14px;background:#fff8ea;color:#875815;border-radius:14px;font-size:13px;line-height:1.4}.note b{display:block;margin-bottom:5px}.note.red{color:var(--red);background:#fce8ee}.wide{width:100%}.dock{position:fixed;bottom:12px;left:50%;width:min(calc(100% - 32px),428px);transform:translateX(-50%);display:flex;justify-content:space-around;align-items:center;gap:5px;background:white;border:1px solid var(--line);border-radius:24px;padding:8px 7px;box-shadow:0 6px 20px #0000000a}.dock button{border:0;color:var(--muted);font-size:13px;min-height:40px;padding:8px 9px}.dock .selected{color:var(--red)}label{display:block;font-size:12px;color:var(--muted);font-weight:700;margin:14px 0 5px}select{width:100%;border:1px solid var(--line);border-radius:12px;min-height:46px;background:#fff;padding:10px;font-size:14px}.placeholder{border:1px solid var(--line);background:#f5f6f8;border-radius:12px;padding:18px;margin:15px 0}.placeholder b{display:block;margin-bottom:6px}.row{display:flex;gap:8px;align-items:center}.row>button{flex:1}.back{border:0;background:transparent;color:var(--red);font-size:21px;padding:6px 0;min-height:44px}.detail{font-size:14px}.notify{margin-top:12px;background:#eaf7ed;color:#187440;padding:12px;border-radius:12px}.notice{min-height:0}.news{margin-top:22px}#panel[aria-busy=true]{opacity:.6}@media(prefers-reduced-motion:no-preference){button:active{transform:scale(.985)}}@media(min-width:700px){main{margin:12px auto;background:#f3f4f7;border:1px solid #e3e6ee;border-radius:18px}.dock{bottom:20px}}
+</style></head>
+<body><main id="panel" aria-live="polite"></main>
+<nav class="dock" aria-label="Навигация учебного макета"><button class="selected" id="home-button" type="button">Главная</button><button type="button" disabled>Рестораны</button><button type="button" disabled>Профиль</button></nav>
+<script>
+"use strict";
+// Static, offline visual demonstration; no fetch/file input/storage/photo APIs.
+const panel=document.getElementById("panel");
+const orders=[
+ {id:"DEMO-101",supplier:"Учебный поставщик А",date:"27 декабря",positions:3,uploaded:0},
+ {id:"DEMO-102",supplier:"Учебный поставщик Б",date:"28 декабря",positions:2,uploaded:0},
+ {id:"DEMO-103",supplier:"Учебный поставщик В",date:"27 декабря",positions:2,uploaded:1,partial:true}
+];
+const docs=[{id:"DEMO-103-1",order:"DEMO-103",supplier:"Учебный поставщик В",date:"27 декабря",partial:true,linked:true},
+ {id:"DEMO-U1",order:null,supplier:"Учебный поставщик Г",date:"27 декабря",linked:false}];
+let tab="waiting", form=null, submitted=false, notice="";
+function el(tag,txt="",cls=""){const e=document.createElement(tag);if(cls)e.className=cls;if(txt)e.textContent=txt;return e}
+function b(label,fn,cls=""){const e=el("button",label,cls);e.type="button";e.addEventListener("click",fn);return e}
+function p(t){return el("p",t,"muted")}
+function badge(t,blue=false){return el("span",t,blue?"pill blue":"pill")}
+function appendTitle(title,back){const top=el("div","","top");if(back){top.append(b("←",back,"back"))}top.append(el("h1",title));panel.append(top,el("span","МАКЕТ · Учебные данные","demo"))}
+function clear(){panel.replaceChildren()}
+function tile(name,caption,symbol,action,added=false){const button=b("",action,"tile"+(added?" new":""));const icon=el("span",symbol,"glyph");const label=el("div");label.append(el("b",name),el("small",caption));button.append(icon,label);return button}
+function home(){clear();const brand=el("div","","brand");brand.append(el("span","☺","smile"));const x=el("div");x.append(el("h1","Wokker"),p("Корпоративная система"));brand.append(x);panel.append(brand,el("span","МАКЕТ · Учебные данные","demo"),el("h2","Рабочие разделы","heading"));
+ const grid=el("div","","grid"),stub=()=>{notice="Этот раздел вне учебного макета.";home()};
+ grid.append(tile("Заказы","Мои заказы и поставщики","▣",stub),tile("Накладные",orders.filter(o=>!o.uploaded).length+" ожидают фото · "+docs.length+" загружены","▤",()=>{tab="waiting";notice="";section()},true),tile("Моё расписание","Текущая неделя","▦",stub),tile("Академия","Обучение сотрудников","◇",stub));panel.append(grid);
+ if(notice)panel.append(el("div",notice,"note"));
+ panel.append(el("h2","Новости Wokker","heading news"));
+ const news=el("div","","card");news.append(el("b","Рабочая информация"),p("Учебный экран управляющей"));panel.append(news)
+}
+function section(){clear();appendTitle("Накладные",()=>{notice="";home()});panel.append(el("b","Учебный ресторан А"),p("Фото относятся к заказу или требуют ручной связи."));
+ const tabs=el("div","","tabs");tabs.setAttribute("role","tablist");
+ for(const [key,label,count] of [["waiting","Ожидают",orders.filter(o=>!o.uploaded).length],["uploaded","Загружены",docs.length]]){const button=b(label+" · "+count,()=>{tab=key;notice="";section()});button.setAttribute("role","tab");button.setAttribute("aria-selected",key===tab);tabs.append(button)}
+ panel.append(tabs,b("+ Загрузить накладную",()=>openForm(null),"primary"));if(notice)panel.append(el("div",notice,"notify"));
+ if(tab==="waiting"){
+   const pending=orders.filter(o=>!o.uploaded);
+   for(const o of pending){const card=el("article","","card");const head=el("div","","cardhead");head.append(el("b",o.supplier),badge("Ожидает фото"));card.append(head,p("Поставка "+o.date),p("Заказ "+o.id+" · "+o.positions+" позиции"),b("Добавить фото к заказу",()=>openForm(o)));panel.append(card)}
+   if(!pending.length)panel.append(el("div","Нет заказов, ожидающих первое учебное фото.","card"));
+   const note=el("div","","note");note.append(el("b","Важно"),el("span","Заказ не подтверждает факт приёмки. Не проведено в учёте."));panel.append(note);
+ }else{
+   for(const doc of docs){const card=el("article","","card");const head=el("div","","cardhead");head.append(el("b",doc.linked?doc.supplier:"Накладная без заказа"),badge(doc.linked?(doc.partial?"Частичная поставка":"Фото загружено"):"Ручная проверка"));card.append(head,p(doc.linked?"Заказ "+doc.order+" · "+doc.date:doc.supplier+" · "+doc.date),p(doc.linked?"Фото 1 · поставка не завершена":"Фото 1 · связь не доказана"));
+   if(doc.linked){card.append(badge("В очереди OCR",true),b("Открыть",()=>detail(doc)))}else card.append(b("Сопоставить с заказом",()=>detail(doc)));panel.append(card)}
+   panel.append(el("div","Ничего не проведено в iiko. Все статусы учебные.","note red"))
+ }
+}
+function select(label,values,selected,disabled){const lbl=el("label",label);const inp=el("select");for(const v of values){const opt=el("option",v);opt.value=v;opt.selected=v===selected;inp.append(opt)}inp.disabled=disabled;lbl.append(inp);return {lbl,inp}}
+function openForm(order){form={order,selected:false};submitted=false;clear();appendTitle("Загрузка накладной",section);
+ panel.append(el("h2",order?"По заказу "+order.id:"Без существующего заказа"),p(order?"Связь с учебным заказом зафиксирована.":"Документ попадёт на ручную сверку."));
+ const card=el("div","","card"),r=select("Ресторан *",["Учебный ресторан А"],"Учебный ресторан А",true),s=select("Поставщик *",order?[order.supplier]:["Учебный поставщик А","Учебный поставщик Б","Учебный поставщик Г"],order?order.supplier:"Учебный поставщик Г",!!order);
+ card.append(r.lbl,s.lbl,el("label","Связь с заказом"),el("div",order?order.id+" · поставка "+order.date:"Без заказа · нужно сопоставление","note"));
+ if(order){const label=el("label","Частичная поставка ");const checkbox=el("input");checkbox.type="checkbox";checkbox.checked=!!order.partial;label.append(checkbox);form.partial=checkbox;card.append(label)}
+ const selected=el("div","","placeholder");selected.append(el("b","Прикрепить учебное фото"),p("Демонстрационная картинка · JPG / PNG"),b("Выбрать учебный снимок",()=>{form.selected=true;selected.firstChild.textContent="✓ Учебное фото выбрано";submit.disabled=false}));card.append(selected);panel.append(card);
+ const submit=b("В очередь на сверку",()=>{if(submitted||!form.selected)return;submitted=true;const item={id:"DEMO-P"+(docs.length+1),order:order?order.id:null,supplier:s.inp.value,date:order?order.date:"27 декабря",linked:!!order,partial:!!form.partial?.checked};docs.push(item);if(order)order.uploaded++;form=null;tab="uploaded";notice="Учебное фото добавлено. Ничего не отправлено.";section()},"primary");submit.disabled=true;
+ panel.append(submit,el("div","Автоматическое проведение выключено. Это учебная очередь, не бухгалтерская запись.","note"))
+}
+function detail(doc){clear();appendTitle("Учебная накладная",section);const c=el("div","","card");c.append(el("b",doc.supplier),p(doc.order?"Заказ "+doc.order:"Без заказа · нужна сверка"),p("Фото 1 · распознавание в очереди"),badge(doc.linked?"Учебный статус":"Ручная проверка"));panel.append(c);
+ if(doc.linked){const order=orders.find(o=>o.id===doc.order);panel.append(b("Добавить ещё учебное фото",()=>openForm(order),"primary"))}
+ else panel.append(el("div","Сопоставление требует проверенного заказа и полномочий. Здесь только макет; связь не изменена.","note"));
+ panel.append(el("div","Проведение не подтверждено и не выполнялось.","note red"))
+}
+document.getElementById("home-button").addEventListener("click",()=>{notice="";home()});home();
+</script></body></html>

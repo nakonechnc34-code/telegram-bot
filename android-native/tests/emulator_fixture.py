@@ -68,6 +68,9 @@ class Fixture(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+        if hasattr(self, 'overview_started'):
+            elapsed = time.monotonic() - self.overview_started
+            print(f'SALES_FIXTURE build_and_write_ms={elapsed*1000:.2f} bytes={len(data)}', flush=True)
 
     def report(self, command, payload=None):
         server = type(self)
@@ -260,6 +263,7 @@ class Fixture(BaseHTTPRequestHandler):
                 if not server.priority_gate.wait(15):
                     self.send(503, {'error': 'priority_gate_timed_out'})
                     return
+                self.overview_started = time.monotonic()
             if server.layout_role and (payload or {}).get('period')=='1d' and not (payload or {}).get('mobile_refresh'):
                 server.layout_reads += 1
                 if not server.layout_gate.wait(15):
@@ -539,13 +543,29 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
     def shell(*args):
         return sp.check_output([adb, 'shell', *args], timeout=30)
 
+    launcher_waited = False
+
     def nodes():
+        nonlocal launcher_waited
         dump = '/sdcard/wokker.xml'
         for _ in range(4):
             shell('rm', '-f', dump)  # Never read an older successful snapshot.
             try:
                 shell('uiautomator', 'dump', dump)
-                return list(ET.fromstring(shell('cat', dump)).iter('node'))
+                tree = list(ET.fromstring(shell('cat', dump)).iter('node'))
+                # A freshly booted API 35 emulator can put a launcher ANR over login.
+                # Never acknowledge an ANR for the app under test.
+                if not launcher_waited and any(n.get('package') == 'android' and
+                        n.get('text') == "Quickstep isn't responding" for n in tree):
+                    wait = next((n for n in tree if n.get('package') == 'android' and
+                                 n.get('resource-id') == 'android:id/aerr_wait' and n.get('text') == 'Wait'), None)
+                    if wait is not None:
+                        launcher_waited = True
+                        print('CI: waiting once for Quickstep', flush=True)
+                        a,b,c,d = bounds(wait)
+                        shell('input','tap',str((a+c)//2),str((b+d)//2))
+                        continue
+                return tree
             except (sp.CalledProcessError, ET.ParseError):
                 time.sleep(.5)  # Android can have no UI root mid-transition.
         raise AssertionError('No fresh UI hierarchy after four attempts')
@@ -634,16 +654,23 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
     def home_visible():
         lookup('Wokker' if tu_session else 'Разделы')
 
-    def sign_in(login, expected='Разделы'):
+    def sign_in(login, expected='Разделы', *, profile=False):
         nonlocal tu_session
         tu_session = login in ('dem01','fixture13')
         lookup('Вход для сотрудников')
         tap('Рабочий логин'); shell('input','text',login)
         tap('Рабочий пароль'); shell('input','text','testOnly42')
         shell('input','keyevent','4')
-        tap('Войти', scroll_login=True)
+        if profile:
+            a,b,c,d = bounds(lookup('Войти', scroll_login=True))
+            started = time.monotonic()
+            shell('input','tap',str((a+c)//2),str((b+d)//2))
+        else:
+            tap('Войти', scroll_login=True)
         if expected=='Разделы': home_visible()
         else: lookup(expected)
+        if profile:
+            return time.monotonic() - started
 
     def sign_out():
         tap('Профиль'); tap('Выйти из Wokker',scroll_login=True); tap('Выйти'); lookup('Вход для сотрудников')
@@ -832,13 +859,14 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         wanted = str(value) + '₽'
         for _ in range(5):
             if any(re.sub(r'\s+', '', n.get('text','')) == wanted for n in nodes()):
+                detected = time.monotonic()
                 assert all(n.get('text') != 'Товарооборот сейчас' for n in nodes())
-                return
+                return detected
             time.sleep(.5)
         raise AssertionError(('Missing sales amount', wanted))
 
     if sales_priority:
-        assert not real and sales_priority in ('baseline', 'candidate')
+        assert not real and sales_priority in ('baseline', 'reference', 'candidate')
         def priority(command):
             with urlopen(f'http://127.0.0.1:{PORT}/__fixture_sales_priority_{command}', timeout=3) as response:
                 return json.load(response)
@@ -846,7 +874,13 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         full = {'overviews':1, 'directories':1, 'ratings':1}
         # Same held response, same synthetic totals and fresh process on both builds.
         # This is an ADB/UI release-to-visible timing, not a physical-phone p95.
-        measurements = []
+        measurements, first, warm, switching, reentry = [], [], [], [], []
+        cold, cold_login = [], []
+        def timed_tap(label):
+            a,b,c,d = bounds(lookup(label))
+            started = time.monotonic()
+            shell('input','tap',str((a+c)//2),str((b+d)//2))
+            return started
         for trial in range(3):
             shell('am','force-stop','ru.wokker.nativepilot')
             shell('pm','clear','ru.wokker.nativepilot')
@@ -862,22 +896,84 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
                 assert priority('state') == before, (sales_priority, trial, priority('state'))
                 started = time.monotonic()
                 priority('release')
-                amount(63000)
+                detected = amount(63000)
                 elapsed = time.monotonic() - started
+                first.append(detected - started)
                 measurements.append(elapsed)
                 deadline = time.monotonic() + 6
                 while time.monotonic() < deadline and priority('state') != full:
                     time.sleep(.15)
                 assert priority('state') == full, (sales_priority, trial, priority('state'))
-                tap('Рейтинг'); lookup('Цель на ресторан')
+                switched = timed_tap('Рейтинг')
+                lookup('Цель на ресторан')
+                switching.append(time.monotonic() - switched)
                 assert priority('state') == full, 'First Rating must join or reuse authorized warm read'
+                # Within the same authorized workspace the overview is still fresh.
+                reopened = timed_tap('Сводка')
+                warm.append(amount(63000) - reopened)
+                assert priority('state') == full, 'Warm return duplicated a Sales read'
+                # Back resets scope. The new workspace must fetch its own overview.
+                shell('input','keyevent','4')
+                home_visible()
+                reopened = timed_tap('Sales')
+                reentry.append(amount(63000) - reopened)
+                # The workspace resets the overview/directory cache. Rating
+                # warm-up also has an existing per-process 60-second limiter.
+                deadline = time.monotonic() + 6
+                reentry_state = priority('state')
+                while time.monotonic() < deadline and reentry_state['directories'] < 2:
+                    time.sleep(.15)
+                    reentry_state = priority('state')
+                assert reentry_state['overviews'] == 2, ('Expected one overview per workspace', reentry_state)
+                assert all(1 <= reentry_state[key] <= 2 for key in ('directories','ratings')), (
+                    'Reentry duplicated a secondary read', reentry_state)
                 print(f'SALES_START {sales_priority} trial={trial+1} requests_before={sum(before.values())} '
-                      f'overview=63000 release_to_visible_ms={elapsed*1000:.0f}', flush=True)
+                      f'overview=63000 release_to_visible_ms={elapsed*1000:.0f} '
+                      f'first_dump_ms={first[-1]*1000:.0f} extra_check_ms={(elapsed-first[-1])*1000:.0f} '
+                      f'rating_tap_to_dump_ms={switching[-1]*1000:.0f} warm_tap_to_dump_ms={warm[-1]*1000:.0f} '
+                      f'reentry_tap_to_dump_ms={reentry[-1]*1000:.0f} '
+                      f'reentry_reads={reentry_state["overviews"]}/{reentry_state["directories"]}/{reentry_state["ratings"]}', flush=True)
             finally:
                 priority('off')
             shell('input','keyevent','4'); home_visible(); sign_out()
+            # A separate clean, ordinary sign-in with an unheld fixture measures
+            # the user entry itself. The legacy v19 comparison keeps its original
+            # test duration; both latest-main reference and candidate run this.
+            if sales_priority == 'reference' or os.getenv('NATIVE_CI_SALES_PROFILE_PAIRED') == '1':
+                shell('am','force-stop','ru.wokker.nativepilot')
+                shell('pm','clear','ru.wokker.nativepilot')
+                shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+                priority('hold')
+                priority('release')
+                try:
+                    cold_login.append(sign_in('fixture12', profile=True))
+                    # Home legitimately prefetches the authorized overview for
+                    # its Sales tile. Include this behavior, not an artificial
+                    # all-zero-before-entry requirement.
+                    before_cold = priority('state')
+                    assert all(0 <= before_cold[key] <= 1 for key in full), ('Unexpected prefetch', before_cold)
+                    started = timed_tap('Sales')
+                    cold.append(amount(63000) - started)
+                    deadline = time.monotonic() + 6
+                    while time.monotonic() < deadline and priority('state') != full:
+                        time.sleep(.15)
+                    assert priority('state') == full, ('Cold entry duplicated reads', priority('state'))
+                    print(f'SALES_COLD {sales_priority} trial={trial+1} submit_to_home_ms={cold_login[-1]*1000:.0f} '
+                          f'cold_tap_to_dump_ms={cold[-1]*1000:.0f} overview=63000 reads=1/1/1 '
+                          f'prefetch={before_cold["overviews"]}/{before_cold["directories"]}/{before_cold["ratings"]}', flush=True)
+                finally:
+                    priority('off')
+                shell('input','keyevent','4'); home_visible(); sign_out()
         print(f'SALES_START {sales_priority} median_release_to_visible_ms={statistics.median(measurements)*1000:.0f} '
+              f'median_first_dump_ms={statistics.median(first)*1000:.0f} '
+              f'median_rating_ms={statistics.median(switching)*1000:.0f} '
+              f'median_warm_ms={statistics.median(warm)*1000:.0f} '
+              f'median_reentry_ms={statistics.median(reentry)*1000:.0f} '
               f'fixture_only=true requests_before={3 if sales_priority=="baseline" else 1}', flush=True)
+        if cold:
+            print(f'SALES_COLD {sales_priority} median_submit_to_home_ms={statistics.median(cold_login)*1000:.0f} '
+                  f'median_cold_tap_to_dump_ms={statistics.median(cold)*1000:.0f} '
+                  'fixture_only=true reads=1/1/1', flush=True)
         return
 
     def snapshot(name):
@@ -2088,7 +2184,7 @@ if __name__ == '__main__':
         ThreadingHTTPServer(('127.0.0.1', PORT), Fixture).serve_forever()
     else:
         mode=sys.argv[1]
-        run_ui(sys.argv[2], normal_dock=mode in ('dock','entry390','direct-update','work-16','work-18','work-1900001000','tu-design','orders-shift','schedule-v7-390','sales-priority-baseline','sales-priority-candidate'),
+        run_ui(sys.argv[2], normal_dock=mode in ('dock','entry390','direct-update','work-16','work-18','work-1900001000','tu-design','orders-shift','schedule-v7-390','sales-priority-baseline','sales-priority-reference','sales-priority-candidate'),
                notification_version=mode[5:] if mode in ('work-16','work-18','work-1900001000') else None,
                entry_only=mode in ('entry320','entry390'), direct_update=mode=='direct-update',
                tu_design=mode=='tu-design', orders_only=mode=='orders-shift', vitrine_only=mode=='vitrine',

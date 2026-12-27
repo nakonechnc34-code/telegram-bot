@@ -1,9 +1,7 @@
 """Serve the isolated HTTP lab against a loopback disposable database."""
-import asyncio,sys
-from pathlib import Path
+import asyncio
 from aiohttp import web
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from procurement_invoice_http_lab import fixture_lab,app_for
+from tests.procurement_invoice_http_lab import fixture_lab,app_for
 from routes import portal_session
 
 async def run():

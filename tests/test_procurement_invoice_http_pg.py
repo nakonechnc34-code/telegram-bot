@@ -3,7 +3,7 @@ import asyncio,os
 from uuid import uuid4
 import pytest
 from aiohttp.test_utils import TestClient,TestServer
-from procurement_invoice_http_lab import app_for,fixture_lab,headers,PHOTOS,WORKER
+from tests.procurement_invoice_http_lab import app_for,fixture_lab,headers,PHOTOS,WORKER
 from utils.procurement_invoice_snapshot import Rehearsal,Denied,Conflict
 from routes.procurement_invoice_http import Lab
 PAGE="/portal-pilot/orders/invoices"
@@ -89,7 +89,7 @@ def test_portal_invoice_http_end_to_end():
 def test_rehearsal_ddl_wrong_schema_and_default_acl_rollback():
     from urllib.parse import urlparse
     import asyncpg
-    from procurement_invoice_http_lab import ROOT,MIGRATIONS
+    from tests.procurement_invoice_http_lab import ROOT,MIGRATIONS
     async def case():
         dsn=os.environ["PROCUREMENT_TEST_DSN"];target=urlparse(dsn)
         assert target.hostname in ("127.0.0.1","localhost","::1") and target.path=="/procurement_browser_test" and target.username=="procurement_ci"

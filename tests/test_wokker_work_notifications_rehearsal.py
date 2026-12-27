@@ -268,7 +268,33 @@ def test_partial_install_is_paused_without_reopening_legacy(query, restored):
     inventory = _preflight(q, "inventory")[0][0]
     assert all(row["present"] for row in inventory["relations"].values())
     assert all(row["present"] for row in inventory["roles"].values())
-    assert all(inventory["columns"].values())
+    # Staff activation's eighth field must not require performing activation.
+    assert {name for name, present in inventory["columns"].items() if not present} == {
+        "wokker_ios_news_queue.activation.staff"}
+    prepare = (SQL / "wokker-notification-staff-prepare-ios.sql").read_text()
+    with q.actor("ci") as c:
+        c.execute("BEGIN")
+        c.execute("INSERT INTO wokker_ios_news_queue.activation(starts_at,ends_at) VALUES(now(),now()+interval '1 hour')")
+        c.execute("SAVEPOINT reject_active")
+        with pytest.raises(RaiseException, match="Unsafe or already prepared"):
+            c.execute(_transaction_body(prepare))
+        c.execute("ROLLBACK TO reject_active")
+        assert not _inventory(c)["columns"]["wokker_ios_news_queue.activation.staff"]
+        c.execute("ROLLBACK")
+    with q.actor("ci") as c:
+        c.execute("BEGIN")
+        c.execute(_transaction_body(prepare))
+        assert all(_inventory(c)["columns"].values())
+        c.execute("ROLLBACK")
+        assert not _inventory(c)["columns"]["wokker_ios_news_queue.activation.staff"]
+    q(prepare, role="ci")
+    assert all(_preflight(q, "inventory")[0][0]["columns"].values())
+    with pytest.raises(RaiseException, match="Unsafe or already prepared"):
+        q(prepare, role="ci")
+    # No activation; even the preparation's owner cannot insert an unbounded
+    # pilot (the existing seven-day limit still applies without staff=true).
+    with pytest.raises(psycopg2.errors.CheckViolation):
+        q("INSERT INTO wokker_ios_news_queue.activation(starts_at,ends_at) VALUES(now(),'infinity')", role="ci")
     assert all(inventory["relations"][rel]["rls"] for rel in LEGACY_RELATIONS)
     assert q("SELECT paused,cardinality(reserved),android_uid IS NULL,v7_points FROM wokker_work.installation") == [(True,0,True,False)]
     for rel in ("wokker_work.targets","wokker_work.rollout","wokker_work.schedule_subscriptions",

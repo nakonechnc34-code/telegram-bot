@@ -218,7 +218,10 @@ def test_dedicated_probe_actual_login_and_negative_raw_access(db):
     install=ROOT/"docs/sql/wokker-sales-preview-probe.sql"
     reverse=ROOT/"docs/sql/wokker-sales-preview-probe-reversal.sql"
     password=secrets.token_urlsafe(32)
-    execute(admin,install.read_text())
+    # Execute SQL file verbatim: its PostgreSQL format('%I', ...) must not
+    # be parsed as a psycopg2 client-side placeholder for an empty tuple.
+    with admin.cursor() as c:
+        c.execute(install.read_text())
     actual=None
     try:
         # Installation cannot accidentally enable a production login.
@@ -293,7 +296,8 @@ def test_dedicated_probe_actual_login_and_negative_raw_access(db):
         if actual is not None:
             actual.close()
         execute(admin,"ALTER ROLE "+role+" NOLOGIN")
-        execute(admin,reverse.read_text())
+        with admin.cursor() as c:
+            c.execute(reverse.read_text())
     with admin.cursor() as c:
         c.execute("SELECT count(*) FROM pg_roles WHERE rolname=%s",(role,))
         assert c.fetchone()==(0,)

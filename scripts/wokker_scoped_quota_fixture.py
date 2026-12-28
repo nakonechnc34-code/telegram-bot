@@ -39,11 +39,14 @@ def install(dsn,kind,key):
     keys={"login":key if kind=="login" else "b"*64,
           "post":key if kind=="post" else "b"*64}
     fp=lambda k:hmac.new(bytes.fromhex(keys[k]),f"wokker-{k}-key-v1".encode(),hashlib.sha256).hexdigest()
-    with psycopg2.connect(dsn) as conn:
+    conn=psycopg2.connect(dsn)
+    try:
         assert install_four_tables(conn,expected_database=dsn.rsplit("/",1)[1],
             operator_role=dsn.split("//")[1].split(":")[0],login_role="login_quota_runtime",
             post_role="post_quota_runtime",login_fingerprint=fp("login"),
             post_fingerprint=fp("post"),post_limit=5,apply=True)=="four_tables_installed_off"
+    finally:
+        conn.close()
 
 def drop_all(dsn):
     _verify_dsn(dsn)

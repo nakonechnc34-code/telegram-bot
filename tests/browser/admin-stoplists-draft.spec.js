@@ -46,7 +46,8 @@ test('owner plans restricted restaurants, schedule and monitoring without persis
  await expect(page.getByLabel('Ресторан А')).toHaveCount(0);
  await expect(page.getByLabel('Ресторан Б')).not.toBeChecked();
  await page.setViewportSize({width:390,height:844});
- expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ const overflow=await page.evaluate(()=>({width:document.documentElement.scrollWidth,offenders:Array.from(document.querySelectorAll('body *')).filter(el=>{const box=el.getBoundingClientRect();return box.width>0&&box.right>window.innerWidth+1&&getComputedStyle(el).position!=='fixed'}).slice(0,12).map(el=>({tag:el.tagName,id:el.id,cls:String(el.className),right:Math.round(el.getBoundingClientRect().right)}))}));
+ expect(overflow.width,JSON.stringify(overflow.offenders)).toBeLessThanOrEqual(390);
  await page.reload();
  await page.getByRole('button',{name:'Стоп-листы',exact:true}).click();
  await expect(page.getByLabel('ID группы Telegram')).toHaveValue('');

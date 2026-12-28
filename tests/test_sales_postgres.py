@@ -1704,3 +1704,238 @@ def test_order_evidence_reads_only_owned_point_day_in_postgres(monkeypatch):
             await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             await conn.close()
     asyncio.run(scenario())
+
+
+def test_bounded_sales_executive_query_benchmark(monkeypatch, capsys):
+    """Diagnostic, not a latency gate. Exact current SQL vs base 3a3c851e.
+    
+    Only existing disposable Sales PG16 CI. No external source or installed
+    database: 14 points x 42 days x 12 hours x 4 payment rows = 28,224 rows.
+    Complete fixtures should give identical results; incomplete differences
+    are separately covered through the actual API fixture.
+    """
+    import math
+    import statistics
+    import time
+    from datetime import date, timedelta
+    from urllib.parse import urlsplit
+    
+    parsed = urlsplit(DSN)
+    if (parsed.scheme != "postgresql" or parsed.hostname != "127.0.0.1"
+            or parsed.path != "/sales_test" or parsed.query or parsed.fragment):
+        pytest.skip("benchmark is confined to the existing disposable Sales CI database")
+    start = date(2026, 9, 1)
+    end = start + timedelta(days=42)
+    keys = [f"synthetic-perf-{i:02}" for i in range(14)]
+    mapping = {"Cash": "Зал", "Delivery": "Доставка", "App": "Приложение", "Kiosk": "Киоск"}
+    row_count = 14 * 42 * 12 * 4
+    warm_runs = 7
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = datetime(2026, 12, 28, 16, 0, tzinfo=ZoneInfo("Europe/Moscow"))
+            return value.astimezone(tz) if tz else value.replace(tzinfo=None)
+
+    class Request(dict):
+        app = None
+        async def json(self):
+            return self["body"]
+
+    # Verbatim legacy executive projection from common main 3a3c851e.
+    # This is a fixed test comparison, not another application query path.
+    base_payment = """CASE WHEN sr.extra_data::jsonb ? 'check_count'
+              THEN (sr.extra_data::jsonb->>'check_count')::numeric
+              WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END"""
+    base_discount = "(sr.extra_data::jsonb->>'reported_discount')::numeric"
+
+    def baseline_sql(channel):
+        total = base_payment if channel else (
+            f"COALESCE({base_payment}, (sr.extra_data::jsonb->>'iiko_hour_checks_contribution')::numeric)"
+        )
+        discounts = base_discount if channel else (
+            f"COALESCE({base_discount}, (sr.extra_data::jsonb->>'iiko_hour_discount_contribution')::numeric)"
+        )
+        where = "WHERE sr.sale_date >= $1 AND sr.sale_date < $2 AND sr.restaurant_key = ANY($3)"
+        if channel:
+            where += " AND COALESCE(sr.payment_method, '') = ANY($4::text[])"
+        return f"""
+                SELECT sr.restaurant_key, sr.payment_method, COUNT(*) AS row_count,
+                       SUM(sr.total_amount) AS sales,
+                       COUNT({total}) AS check_rows,
+                       SUM({total}) AS checks,
+                       COUNT({discounts}) AS discount_rows,
+                       SUM({discounts}) AS discounts,
+                       COUNT({base_payment}) AS payment_check_rows, SUM({base_payment}) AS payment_checks,
+                       BOOL_OR(sr.total_amount <> 0 OR COALESCE({base_payment}, 0) > 0) AS payment_activity
+                FROM sales_records sr {where} GROUP BY 1, 2
+            """
+
+    def timing(values):
+        ordered = sorted(values)
+        return {"median_ms": round(statistics.median(ordered), 2),
+                "p95_nearest_rank_ms": round(ordered[math.ceil(.95 * len(ordered)) - 1], 2)}
+
+    def plan_summary(document):
+        top = document[0]
+        root = top["Plan"]
+        nodes = []
+        record_scan_rows = 0
+        record_filter_rows = 0
+        def visit(node):
+            nonlocal record_scan_rows, record_filter_rows
+            nodes.append(node["Node Type"])
+            if node.get("Relation Name") == "sales_records":
+                loops = node.get("Actual Loops", 0)
+                record_scan_rows += node.get("Actual Rows", 0) * loops
+                record_filter_rows += node.get("Rows Removed by Filter", 0) * loops
+            for child in node.get("Plans", []):
+                visit(child)
+        visit(root)
+        return {"node_types": nodes, "record_scan_rows": record_scan_rows,
+                "record_filter_rows": record_filter_rows,
+                "root_shared_hit_blocks": root.get("Shared Hit Blocks", 0),
+                "root_shared_read_blocks": root.get("Shared Read Blocks", 0),
+                "execution_ms": top.get("Execution Time")}
+
+    async def scenario():
+        conn = await asyncpg.connect(DSN)
+        schema = "sales_perf_ci_" + uuid4().hex
+        created = False
+        try:
+            # Validate target before creating anything; no real source/client.
+            target = await conn.fetchrow("""SELECT current_database() AS database,
+                         current_setting('server_version_num')::int AS version""")
+            assert target["database"] == "sales_test" and 160000 <= target["version"] < 170000
+            await conn.execute(f'CREATE SCHEMA "{schema}"')
+            created = True
+            await conn.execute(f'SET search_path TO "{schema}"')
+            await conn.execute("""
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text NOT NULL,
+                    address text, sort integer, territory_manager_id bigint, force_status text DEFAULT 'open');
+                CREATE TABLE users (user_id bigint PRIMARY KEY, full_name text, position text);
+                CREATE TABLE control_guest_identity_history (user_id bigint NOT NULL, full_name text NOT NULL,
+                    login text NOT NULL, PRIMARY KEY(user_id,full_name,login));
+            """)
+            for filename in ("002_create_sales_tables.sql", "004_sales_order_type_settings.sql",
+                             "023_sales_daily_plans.sql", "036_sales_iiko_pilot.sql", "040_sales_iiko_unknown_metrics.sql",
+                             "041_sales_hall_plans.sql", "049_sales_plan_hall_methods.sql"):
+                await conn.execute((ROOT / "database" / filename).read_text(encoding="utf-8"))
+            await conn.executemany("INSERT INTO restaurants(key,name) VALUES($1,$1)", [(k,) for k in keys])
+            await conn.execute("INSERT INTO sales_order_type_settings(id,mapping) VALUES(1,$1::jsonb)",
+                               json.dumps(mapping, ensure_ascii=False))
+            await conn.execute("""
+                INSERT INTO sales_imports(restaurant_key,filename,file_path,status,processed_at)
+                SELECT r.key,d::date::text,'synthetic','completed',now()
+                FROM restaurants r CROSS JOIN generate_series($1::date,$2::date-1,interval '1 day') d
+            """, start,end)
+            await conn.execute("""
+                INSERT INTO sales_iiko_snapshots(restaurant_key,sale_date,import_id,fingerprint,observed_at)
+                SELECT restaurant_key,filename::date,id,repeat('a',64)||':'||repeat('b',64)||':'||repeat('c',64),now()
+                FROM sales_imports
+            """)
+            await conn.execute("""
+                INSERT INTO sales_records(import_id,restaurant_key,sale_date,quantity,total_amount,payment_method,extra_data)
+                SELECT i.id,i.restaurant_key,i.filename::date,NULL,
+                       (h*10+p*25)::numeric, (ARRAY['Cash','Delivery','App','Kiosk'])[p],
+                       jsonb_build_object('opening_hour',h,'check_count',p,
+                           'iiko_hour_checks_contribution',CASE WHEN p=1 THEN 10 ELSE 0 END,
+                           'iiko_hour_discount_contribution',CASE WHEN p=1 THEN '1.00' ELSE '0.00' END)
+                FROM sales_imports i CROSS JOIN generate_series(9,20) h CROSS JOIN generate_series(1,4) p
+            """)
+            assert row_count == await conn.fetchval("SELECT count(*) FROM sales_records")
+            assert row_count <= 100000
+            await conn.execute("ANALYZE sales_records")
+            await conn.execute("ANALYZE sales_iiko_snapshots")
+            await conn.execute("SET statement_timeout='5s'")
+
+            class Pool:
+                @asynccontextmanager
+                async def acquire(self):
+                    yield conn
+            async def allowed(user):
+                return None
+            monkeypatch.setattr(sales.db,"get_pool",lambda app:Pool())
+            monkeypatch.setattr(sales,"_allowed_rests",allowed)
+            monkeypatch.setattr(sales,"datetime",Clock)
+            report = {}
+            for channel in (None,"kiosk"):
+                captured=[]
+                body={"period":"custom","date_from":start.isoformat(),
+                      "date_to":(end-timedelta(days=1)).isoformat(),"restaurant_keys":keys}
+                if channel:
+                    body["channel"]=channel
+                with conn.query_logger(captured.append):
+                    response=await sales.sales_dashboard.__wrapped__(
+                        Request(body=body,admin={"user_id":1,"is_super_admin":True}))
+                    await asyncio.sleep(0)
+                assert response.status==200,response.text
+                executive=[q for q in captured if "AS payment_activity" in q.query
+                           and "AS iiko_rows" in q.query]
+                assert len(executive)==2  # Current and comparison, no N+1.
+                current=[q for q in executive if tuple(q.args[:2])==(start,end)]
+                assert len(current)==1
+                candidate=current[0]
+                assert len(candidate.args)==3 and set(candidate.args[2])==set(keys)
+                prior_args=(*candidate.args,["Kiosk"]) if channel else candidate.args
+                query_base=baseline_sql(channel)
+
+                def candidate_metrics(rows):
+                    groups=sales.reconcile_stored_channel_groups(
+                        rows, ["Kiosk"] if channel else None)
+                    return sales._executive_restaurant_metrics(
+                        groups,mapping,channel_filtered=bool(channel))
+                def base_metrics(rows):
+                    return sales._executive_restaurant_metrics(rows,mapping)
+                variants={"baseline":(query_base,prior_args,base_metrics),
+                          "candidate":(candidate.query,candidate.args,candidate_metrics)}
+                metrics={}
+                sizes={}
+                async def measure(label):
+                    query,args,aggregate=variants[label]
+                    ts=time.perf_counter()
+                    rows=await conn.fetch(query,*args)
+                    sql_ms=(time.perf_counter()-ts)*1000
+                    ts=time.perf_counter()
+                    result=aggregate(rows)
+                    python_ms=(time.perf_counter()-ts)*1000
+                    return sql_ms,python_ms,len(rows),result
+                for _ in range(2):
+                    for label in variants:
+                        _,_,sizes[label],metrics[label]=await measure(label)
+                assert metrics["baseline"]==metrics["candidate"]
+                assert all(item["checks"]==(42*12*(4 if channel else 10))
+                           for item in metrics["candidate"].values())
+                assert sizes["baseline"]==14*(1 if channel else 4)
+                assert sizes["candidate"]==row_count
+                samples={label:[] for label in variants}
+                for index in range(warm_runs):
+                    order=("baseline","candidate") if index%2==0 else ("candidate","baseline")
+                    for label in order:
+                        sql_ms,python_ms,n,result=await measure(label)
+                        assert n==sizes[label] and result==metrics[label]
+                        samples[label].append((sql_ms,python_ms))
+                mode={"actual_handler_executive_queries":len(executive)}
+                for label,(query,args,_) in variants.items():
+                    raw=await conn.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+query,*args)
+                    doc=json.loads(raw) if isinstance(raw,str) else raw
+                    values=samples[label]
+                    mode[label]={"result_rows":sizes[label],
+                                 "query_and_transfer":timing([s for s,_ in values]),
+                                 "python_representation":timing([p for _,p in values]),
+                                 "total":timing([s+p for s,p in values]),
+                                 "plan":plan_summary(doc)}
+                report[channel or "all"]=mode
+            # Deliberately visible in CI stdout; no timing threshold or claims
+            # about actual production latency or 367-day scaling.
+            with capsys.disabled():
+                print("SALES_EXECUTIVE_SYNTHETIC_BENCHMARK="+json.dumps(
+                    {"rows":row_count,"days":42,"points":14,"runs":warm_runs,"modes":report},
+                    sort_keys=True))
+        finally:
+            if created:
+                await conn.execute("RESET statement_timeout")
+                await conn.execute("RESET search_path")
+                await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await conn.close()
+    asyncio.run(scenario())

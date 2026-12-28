@@ -368,6 +368,12 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
         # Exact all-service 14×3 source coverage, independent rating snapshot,
         # render both selected 6-point PNGs through actual SQL. No Telegram call.
         with conn,conn.cursor(cursor_factory=RealDictCursor) as c:
+            # This fixed 15:30 synthetic scenario is independent of the earlier
+            # wall-clock test data. CI may run later on the same Moscow date,
+            # when the actual monotonic snapshot guard correctly rejects it.
+            # Only disposable fixture rows are cleared; the production guard
+            # must never accept an older observation or be weakened for tests.
+            c.execute("DELETE FROM wokker_yandex_ratings.snapshot")
             c.execute((root/"docs/sql/wokker-vendor-all-service-digest.sql").read_text())
             monday=datetime(2026,12,28,15,30,tzinfo=r.MOSCOW)
             network=[{"key":f"p{i}","name":f"Ресторан {i}"} for i in range(14)]

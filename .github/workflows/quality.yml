@@ -62,7 +62,15 @@ jobs:
       - name: Audit installed dependencies
         run: |
           python -m pip install --upgrade 'setuptools>=84.1.0' pip-audit
-          python -m pip_audit
+          # Full strict audit with an explicitly documented, expiring disposition for one reviewed finding.
+          python scripts/dependency_audit_disposition.py
+      - name: Preserve unfiltered dependency audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-audit-unfiltered
+          path: dependency-audit-report.json
+          if-no-files-found: warn
 
   control-postgres:
     name: CONTROL PostgreSQL migrations

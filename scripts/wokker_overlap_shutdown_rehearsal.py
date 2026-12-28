@@ -74,7 +74,7 @@ def check_session(port, token):
 
 
 def http_rehearsal(scratch):
-    logs = [(scratch / name).open("w+b") for name in ("old.log", "new.log", "peer.log")]
+    logs = [(scratch / name).open("w+b") for name in ("old.log", "new.log", "peer.log", "rollback.log")]
     processes = []
     try:
         # Seed old schema through the actual baseline app, then start the candidate
@@ -105,6 +105,20 @@ def http_rehearsal(scratch):
             assert request(18080, "/readyz") == (200, {"status": "ready"})
         terminate(peer, 0)
         print("PASS old/new schema startup, shared admin session, old SIGTERM baseline, candidate clean SIGTERM exit, surviving replica", flush=True)
+        # Rehearse a singleton rollback to the exact current PR base, after
+        # both candidate replicas have fully stopped. No schema reset/restore.
+        rollback = launch(OLD, 18080, logs[3]); processes.append(rollback)
+        ready(rollback, 18080)
+        for _ in range(3):
+            check_session(18080, token)
+            assert request(18080, "/readyz") == (200, {"status": "ready"})
+        # The old image also issues a fresh real login on the same database.
+        status, login = request(18080, "/api/admin/login",
+                                {"login": "adm01", "password": PASSWORD})
+        assert status == 200 and login["ok"]
+        check_session(18080, login["token"])
+        terminate(rollback, -signal.SIGTERM)
+        print("PASS exact base->candidate->base singleton rollback, shared session and fresh admin login on unchanged DB", flush=True)
     finally:
         for p in processes:
             if p.poll() is None:
@@ -183,7 +197,7 @@ async def claim_rehearsal(scratch):
             assert await c.fetchval("SELECT count(*) FROM sales_telegram_dispatches") == 0
             await c.execute("""INSERT INTO sales_telegram_schedules
                 (territory_id,chat_id,topic_id,chat_title,topic_link,slots,enabled,revision,enabled_at,changed_by)
-                VALUES($1,-123456,2,'synthetic','https://t.me/c/123456/2',ARRAY['12:10'],TRUE,$2,$3,$1)""",
+                VALUES($1,-123456,2,'synthetic','https://t.me/c/123456/2',ARRAY['12:10','14:10'],TRUE,$2,$3,$1)""",
                 owner, uuid4(), now - timedelta(minutes=2))
             await c.execute("INSERT INTO restaurants(key,name,force_status) VALUES('overlap-lab','Synthetic','open')")
         # No running application background loops during synthetic sends.
@@ -196,6 +210,19 @@ async def claim_rehearsal(scratch):
         assert len((scratch / "fake-accept.log").read_text().splitlines()) == 1
         async with pool.acquire() as c:
             assert await c.fetchval("SELECT count(*) FROM sales_telegram_dispatches") == 1
+        # A distinct slot ensures this durable attempted claim originates
+        # from candidate code, not the nondeterministic old/new race above.
+        rollback_slot = now.replace(hour=14)
+        finish_children([child("sales", ROOT, scratch, "candidate-rollback", rollback_slot)], [91])
+        assert (scratch / "fake-accept.log").read_text().splitlines()[-1] == "candidate-rollback"
+        assert len((scratch / "fake-accept.log").read_text().splitlines()) == 2
+        async with pool.acquire() as c:
+            assert await c.fetchval("SELECT count(*) FROM sales_telegram_dispatches WHERE state='attempted'") == 2
+        finish_children([child("sales", OLD, scratch, "base-rollback", rollback_slot)], [0])
+        assert len((scratch / "fake-accept.log").read_text().splitlines()) == 2
+        async with pool.acquire() as c:
+            assert await c.fetchval("SELECT count(*) FROM sales_telegram_dispatches") == 2
+        print("PASS exact base rollback did not replay candidate-originated durable attempted claim", flush=True)
         finish_children([child("iiko", OLD, scratch, "old-iiko", now),
                          child("iiko", ROOT, scratch, "new-iiko", now)], [0, 23])
         print("PASS separate old/new processes: one fake Sales accept, crash before final state, no replay after restart, one iiko per-restaurant claim", flush=True)

@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: old
-          ref: 148eb86cd1e524a5d655b9c6754f285fde21ef57
+          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:

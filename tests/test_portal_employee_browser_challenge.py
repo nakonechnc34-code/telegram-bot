@@ -254,9 +254,12 @@ def test_four_table_runtime_preflight_scope_and_rollback_on_disposable_pg():
             cur.execute("SELECT current_database(), rolsuper FROM pg_roles WHERE rolname=current_user")
             if cur.fetchone()!=("portal_test",True):
                 pytest.skip("requires isolated provisioning test role")
-            for role in (owner,reader):
+            cur.execute("SELECT count(*) FROM pg_roles WHERE rolname='authenticated'")
+            assert cur.fetchone()[0]==0, "disposable test cluster required"
+            for role in (owner,reader,"authenticated"):
                 cur.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS").format(sql.Identifier(role)))
                 created.append(role)
+            cur.execute("ALTER ROLE authenticated NOINHERIT")
             cur.execute(sql.SQL("CREATE SCHEMA {} AUTHORIZATION {}").format(sql.Identifier(schema),sql.Identifier(owner)))
             schema_created=True
             cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(owner)))
@@ -276,12 +279,14 @@ def test_four_table_runtime_preflight_scope_and_rollback_on_disposable_pg():
             for name in ("065_employee_first_login.sql","067_employee_password_campaign.sql","068_employee_browser_challenge.sql"):
                 cur.execute((root/"database"/name).read_text())
             report=_supplementary_preflight(cur)
-            assert report[0]==[{"runtime_schema":schema,"not_superuser":True,"not_bypassrls":True}]
+            assert report[0]==[{"runtime_schema":schema,"not_superuser":True,"not_bypassrls":True,"fresh_install_schema_ready":True}]
             assert len(report[1])==4
             for row in report[1]:
-                assert all(row[k] is True for k in ("installed","in_runtime_schema","runtime_owns_table","row_security","may_select","may_insert","may_update","may_delete"))
+                assert all(row[k] is True for k in ("installed","in_runtime_schema","regular_table","runtime_owns_table","row_security","may_select","may_insert","may_update","may_delete"))
                 assert row["forced_row_security"] is row["runtime_row_security_active"] is False
-                assert all(row[k]==0 for k in ("public_acl_entries","non_owner_acl_entries","policies","data_api_roles_with_privileges"))
+                assert all(row[k]==0 for k in ("public_acl_entries","non_owner_acl_entries","non_owner_column_acl_entries","owned_sequences",
+                                               "policies","data_api_roles_with_privileges","data_api_owner_memberships",
+                                               "data_api_roles_with_column_privileges","data_api_roles_with_maintain"))
             assert len(report[2])==6
             assert all(row["runtime_row_security_active"] is False and all(row[k] is True for k in (
                 "installed","in_runtime_schema","may_select_user_id","may_read_account",
@@ -296,6 +301,39 @@ def test_four_table_runtime_preflight_scope_and_rollback_on_disposable_pg():
                         if row["name"]=="wokker_employee_browser_challenge")["non_owner_acl_entries"]>0
             assert asyncio.run(runtime_report())=={"status":"blocked_table_security"}
             cur.execute(sql.SQL("REVOKE SELECT ON wokker_employee_browser_challenge FROM {}").format(sql.Identifier(reader)))
+            # Post-install drift that a relation-only ACL report could miss.
+            cur.execute(sql.SQL("GRANT SELECT(token_digest) ON wokker_employee_browser_challenge TO {}").format(sql.Identifier(reader)))
+            assert next(row for row in _supplementary_preflight(cur)[1]
+                        if row["name"]=="wokker_employee_browser_challenge")["non_owner_column_acl_entries"]>0
+            assert asyncio.run(runtime_report())=={"status":"blocked_table_security"}
+            cur.execute(sql.SQL("REVOKE SELECT(token_digest) ON wokker_employee_browser_challenge FROM {}").format(sql.Identifier(reader)))
+            cur.execute("CREATE SEQUENCE unexpected_employee_seq OWNED BY wokker_employee_browser_challenge.user_id")
+            assert next(row for row in _supplementary_preflight(cur)[1]
+                        if row["name"]=="wokker_employee_browser_challenge")["owned_sequences"]==1
+            assert asyncio.run(runtime_report())=={"status":"blocked_table_security"}
+            cur.execute("DROP SEQUENCE unexpected_employee_seq")
+            cur.execute("RESET ROLE")
+            cur.execute(sql.SQL("GRANT {} TO authenticated").format(sql.Identifier(owner)))
+            cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(owner)))
+            assert all(row["data_api_owner_memberships"]==1 for row in _supplementary_preflight(cur)[1])
+            assert asyncio.run(runtime_report())=={"status":"blocked_table_security"}
+            cur.execute("RESET ROLE")
+            cur.execute(sql.SQL("REVOKE {} FROM authenticated").format(sql.Identifier(owner)))
+            cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(owner)))
+            cur.execute("SELECT current_setting('server_version_num')::integer")
+            if cur.fetchone()[0]>=170000:
+                cur.execute("GRANT MAINTAIN ON wokker_employee_browser_challenge TO authenticated")
+                assert next(row for row in _supplementary_preflight(cur)[1]
+                            if row["name"]=="wokker_employee_browser_challenge")["data_api_roles_with_maintain"]==1
+                assert asyncio.run(runtime_report())=={"status":"blocked_table_security"}
+                cur.execute("REVOKE MAINTAIN ON wokker_employee_browser_challenge FROM authenticated")
+            # Abort first enrollment with invalid/unknown/colliding synthetic accounts.
+            start=(root/"ops/employee_password_campaign/start.sql").read_text()
+            with pytest.raises(psycopg2.Error,match="cohort preflight failed"):
+                cur.execute(start)
+            cur.execute("ROLLBACK")
+            assert _supplementary_preflight(cur)[4][0]["already_started"] is False
+            assert _supplementary_preflight(cur)[4][0]["enrolled"]==0
             cur.execute("DELETE FROM users WHERE user_id IN (5,6)")
             before=_supplementary_preflight(cur)
             assert before[3]==[{"eligible":2,"excluded_superadmins":1,"unknown_account_flags":0,
@@ -318,7 +356,14 @@ def test_four_table_runtime_preflight_scope_and_rollback_on_disposable_pg():
             cur.execute("ALTER TABLE users NO FORCE ROW LEVEL SECURITY")
             cur.execute("ALTER TABLE users DISABLE ROW LEVEL SECURITY")
             assert _supplementary_preflight(cur)==before
-            start=(root/"ops/employee_password_campaign/start.sql").read_text()
+            # Emulate a changed login after the separately successful preflight.
+            cur.execute("INSERT INTO users(user_id,login,is_fired,is_super_admin) VALUES(7,'emp01',false,false)")
+            with pytest.raises(psycopg2.Error,match="cohort preflight failed"):
+                cur.execute(start)
+            cur.execute("ROLLBACK")
+            assert _supplementary_preflight(cur)[4][0]["already_started"] is False
+            cur.execute("DELETE FROM users WHERE user_id=7")
+            assert _supplementary_preflight(cur)==before
             cur.execute(start)
             after=_supplementary_preflight(cur)
             assert after[4]==[{"already_started":True,"enrolled":2,"pending":2,"completed":0,

@@ -342,6 +342,7 @@ def test_rehearsal(query, restored, monkeypatch):
         _preflight(q, "legacy-news-drain", PORTAL)
     q(INSTALL)
     q(WEB)
+    _exercise_android_bounded_candidate_order(q,restored)
     inventory = _preflight(q, "inventory")[0][0]
     assert inventory["relations"]["wokker_work.targets"]["force_rls"]
     assert inventory["columns"]["wokker_work.rollout.staff"]
@@ -570,6 +571,149 @@ def test_rehearsal(query, restored, monkeypatch):
     assert consents()==snapshot
     q("DELETE FROM wokker_work.schedule_subscriptions WHERE session_key='i1'", role=PORTAL)
     assert q("SELECT count(*) FROM wokker_work.schedule_subscriptions") == [(0,)]
+
+
+def _exercise_android_bounded_candidate_order(q,restored):
+    """Test-only first LIMIT20 stage of Android latest, not final admission.
+
+    Keep ORDER in candidate search, as the real route limits *before* staff
+    excludes orders. Never grant a direct read of source/account tables.
+    """
+    import inspect
+    import re
+    from config import SESSION_TTL_DAYS
+    from routes.wokker_work_notifications import read_staff_delivery,staff_delivery_access
+
+    assert os.getenv("WOKKER_WORK_CI_DSN")==DSN
+    assert restored.startswith(DSN.rsplit("/",1)[0]+"/wk_after_")
+    assert SESSION_TTL_DAYS==30  # fixture function below pins existing server policy
+    original=inspect.getsource(read_staff_delivery)
+    match=re.search(r'cur\.execute\("""(SELECT o\.id,o\.kind,o\.occurrence,o\.restaurant_key,o\.created_at[\s\S]*?ORDER BY o\.id DESC LIMIT 20)"""',original)
+    assert match, "Review the bounded capability if the canonical source query changes"
+    canonical=match.group(1)
+    account={"user_id":78421,"login":"fixture","position":"Сотрудник",
+             "is_fired":False,"is_super_admin":False,"restaurant_key":"wk-fixture"}
+    # This fixture is limited to precisely the known admitted synthetic
+    # position. Do not claim SQL/Python role equivalence beyond this record.
+    assert staff_delivery_access(account)
+    role="wk_test_android_candidates"
+    password="synthetic-android-order-only"
+    signature="wokker_work.wk_test_android_candidate_ids(text,bigint,bigint)"
+    ids=list(range(800001,800031))
+    q("CREATE ROLE wk_test_android_candidates LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION",role="ci")
+    made=False
+    saved=q("SELECT last_used_at FROM web_sessions WHERE token='a1'",role="ci")[0][0]
+    saved_position=q("SELECT position FROM users WHERE user_id=78421",role="ci")[0][0]
+    saved_consent,saved_binding=q("SELECT work_consent,binding FROM wokker_native_push_devices WHERE session_key='a1'",role="ci")[0]
+    assert saved_consent is True
+    try:
+        # Temporary synthetic admitted employee position; restore fixture exactly.
+        q("UPDATE users SET position='Сотрудник' WHERE user_id=78421",role="ci")
+        # Exact identity/consent/session lock, fixed candidate ordering.
+        # Only the single synthetic admitted role is represented here.
+        q("""CREATE FUNCTION wokker_work.wk_test_android_candidate_ids(
+              request_session text,employee bigint,notice bigint)
+             RETURNS TABLE(event_id bigint) LANGUAGE plpgsql SECURITY DEFINER
+             SET search_path=pg_catalog AS $$
+             BEGIN
+               PERFORM 1 FROM public.web_sessions s
+                 JOIN public.users u ON u.user_id=s.user_id
+                 JOIN public.wokker_native_push_devices d ON d.session_key=s.token
+                 WHERE s.token=request_session AND u.user_id=employee AND d.work_consent
+                   AND d.installed>=12 AND d.expires_at>clock_timestamp()
+                   AND s.last_used_at>clock_timestamp()-30*interval '1 day'
+                   AND NOT coalesce(u.is_fired,false) AND u.login IS NOT NULL
+                   AND u.position='Сотрудник' AND NOT coalesce(u.is_super_admin,false)
+                 FOR SHARE OF d,s,u;
+               IF NOT FOUND THEN RETURN; END IF;
+               RETURN QUERY SELECT o.id FROM public.wokker_notification_deliveries d
+                 JOIN public.wokker_notification_outbox o ON o.id=d.outbox_id
+                 WHERE d.user_id=employee AND d.expires_at>clock_timestamp()
+                   AND (d.state='accepted' OR (d.state='sending' AND d.lease_until>clock_timestamp()))
+                   AND o.kind IN ('news.published','order.submitted','schedule.published')
+                   AND (notice IS NULL OR o.id=notice)
+                 ORDER BY o.id DESC LIMIT 20;
+             END $$;
+             REVOKE ALL ON FUNCTION wokker_work.wk_test_android_candidate_ids(text,bigint,bigint) FROM PUBLIC;
+             GRANT USAGE ON SCHEMA wokker_work TO wk_test_android_candidates;
+             GRANT EXECUTE ON FUNCTION wokker_work.wk_test_android_candidate_ids(text,bigint,bigint) TO wk_test_android_candidates""")
+        made=True
+        q("ALTER ROLE wk_test_android_candidates PASSWORD %s",(password,),role="ci")
+        # No rollout exists in this isolated installation: no provider or target
+        # can be created by these deliberately invalid synthetic occurrences.
+        assert not q("SELECT 1 FROM wokker_work.rollout")
+        q("""INSERT INTO wokker_notification_outbox(id,kind,occurrence,restaurant_key)
+             SELECT n, CASE mod(n,3) WHEN 0 THEN 'news.published' WHEN 1 THEN 'schedule.published'
+                            ELSE 'order.submitted' END,'bounded-fixture-'||n::text,
+                   CASE WHEN mod(n,3)=0 THEN NULL ELSE 'wk-fixture' END
+               FROM unnest(%s::bigint[]) n;
+             INSERT INTO wokker_notification_recipient_claims(outbox_id,user_id)
+               SELECT n,78421 FROM unnest(%s::bigint[]) n;
+             INSERT INTO wokker_notification_deliveries(outbox_id,user_id,state,generation,attempts,
+                         eligible_at,expires_at,lease_until)
+               SELECT n,78421,CASE WHEN n IN (800029,800026) THEN 'sending'
+                     WHEN n=800028 THEN 'uncertain' ELSE 'accepted' END,1,1,
+                     now()-interval '2 hours',
+                     CASE WHEN n=800027 THEN now()-interval '1 hour' ELSE now()+interval '1 hour' END,
+                     CASE WHEN n=800029 THEN now()-interval '1 minute'
+                          WHEN n=800026 THEN now()+interval '30 minutes' ELSE NULL END
+               FROM unnest(%s::bigint[]) n""",(ids,ids,ids),"ci")
+        ncode=q("SELECT count(*) FROM wokker_work.targets")[0][0]
+        before=q("""SELECT outbox_id,user_id,state,generation,attempts,expires_at,lease_until
+                    FROM wokker_notification_deliveries WHERE outbox_id=ANY(%s) ORDER BY outbox_id""",(ids,),"ci")
+        expected=list(reversed([n for n in ids if n not in (800029,800028,800027)]))[:20]
+        assert len(expected)==20 and len([n for n in expected if n%3==2])>0
+        assert [row[0] for row in q(canonical,(78421,None,None),"ci")]==expected
+        with closing(psycopg2.connect(restored,user=role,password=password)) as db,db.cursor() as c:
+            for sql in ("SELECT * FROM public.users","SELECT * FROM public.web_sessions",
+                        "SELECT * FROM public.wokker_notification_deliveries",
+                        "SELECT * FROM public.wokker_notification_outbox",
+                        "SELECT * FROM wokker_work.targets","SELECT wokker_work.android_open(1,1,'bad')",
+                        "UPDATE public.wokker_notification_deliveries SET state='accepted'",
+                        "SET ROLE wk_test_owner"):
+                with pytest.raises(InsufficientPrivilege):
+                    c.execute(sql)
+                db.rollback()
+            def read(session='a1',employee=78421,notice=None):
+                c.execute("SELECT event_id FROM "+signature.split("(")[0]+"(%s,%s,%s)",(session,employee,notice))
+                result=[row[0] for row in c.fetchall()]
+                db.rollback()
+                return result
+            assert read()==expected
+            assert read()==expected
+            # Explicit notice lookup is independent of the latest top-20 limit.
+            assert ids[0] not in expected and read(notice=ids[0])==[ids[0]]
+            for excluded in (800029,800028,800027):
+                assert read(notice=excluded)==[]
+            assert read(session='i1')==[] and read(employee=78422)==[] and read(session='unknown')==[]
+            q("UPDATE web_sessions SET last_used_at=now()-interval '31 days' WHERE token='a1'",role="ci")
+            assert read()==[]
+            q("UPDATE web_sessions SET last_used_at=%s WHERE token='a1'",(saved,),"ci")
+            assert read()==expected
+            q("UPDATE wokker_native_push_devices SET work_consent=false WHERE session_key='a1'",role="ci")
+            try:
+                assert read()==[]
+            finally:
+                q("UPDATE wokker_native_push_devices SET work_consent=true WHERE session_key='a1'",role="ci")
+                # The actual consent trigger rotates binding. Restore the exact
+                # disposable fixture identity in a separate statement.
+                q("UPDATE wokker_native_push_devices SET binding=%s WHERE session_key='a1'",(saved_binding,),"ci")
+            assert read()==expected
+        assert q("SELECT count(*) FROM wokker_work.targets")[0][0]==ncode
+        assert q("""SELECT outbox_id,user_id,state,generation,attempts,expires_at,lease_until
+                    FROM wokker_notification_deliveries WHERE outbox_id=ANY(%s) ORDER BY outbox_id""",(ids,),"ci")==before
+        assert q("SELECT count(*) FROM wokker_notification_recipient_claims WHERE outbox_id=ANY(%s)",(ids,),"ci")==[(len(ids),)]
+    finally:
+        q("UPDATE web_sessions SET last_used_at=%s WHERE token='a1'",(saved,),"ci")
+        q("UPDATE users SET position=%s WHERE user_id=78421",(saved_position,),"ci")
+        q("UPDATE wokker_native_push_devices SET work_consent=%s WHERE session_key='a1'",(saved_consent,),"ci")
+        q("UPDATE wokker_native_push_devices SET binding=%s WHERE session_key='a1'",(saved_binding,),"ci")
+        q("DELETE FROM wokker_notification_outbox WHERE id=ANY(%s)",(ids,),"ci")
+        if made:
+            q("DROP FUNCTION "+signature)
+        q("DROP OWNED BY wk_test_android_candidates",role="ci")
+        q("DROP ROLE wk_test_android_candidates",role="ci")
+    assert not q("SELECT id FROM wokker_notification_outbox WHERE id=ANY(%s)",(ids,),"ci")
 
 
 def _exercise_locked_open_login(q,restored,event,handle):

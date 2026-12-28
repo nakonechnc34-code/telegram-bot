@@ -729,6 +729,56 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
                 assert channel_rows[name]["checks_coverage"] == dict(
                     confirmed_checks=None, confirmed_points=0, points_with_rows=1, confirmed_partial_checks=1)
 
+            # A corrupted/older saved iiko hour must never look confirmed:
+            # +1 check in hour 11 and -1 in hour 12 balance at day level,
+            # but cannot be moved between hours or distributed by revenue.
+            await conn.execute("""
+                INSERT INTO sales_records (import_id,restaurant_key,sale_date,quantity,total_amount,payment_method,extra_data)
+                VALUES
+                (1,'a','2026-10-11',NULL,40,'Cash','{"opening_hour":10,"check_count":1,"iiko_hour_checks_contribution":4,"iiko_hour_discount_contribution":"0"}'),
+                (1,'a','2026-10-11',NULL,60,'Courier','{"opening_hour":10,"check_count":1,"iiko_hour_checks_contribution":0,"iiko_hour_discount_contribution":"0"}'),
+                (1,'a','2026-10-11',NULL,50,'App','{"opening_hour":10,"check_count":1,"iiko_hour_checks_contribution":0,"iiko_hour_discount_contribution":"0"}'),
+                (1,'a','2026-10-11',NULL,25,'Kiosk','{"opening_hour":10,"check_count":1,"iiko_hour_checks_contribution":0,"iiko_hour_discount_contribution":"0"}'),
+                (1,'a','2026-10-11',NULL,100,'Cash','{"opening_hour":11,"check_count":4,"iiko_hour_checks_contribution":3,"iiko_hour_discount_contribution":"0"}'),
+                (1,'a','2026-10-11',NULL,100,'Courier','{"opening_hour":11,"check_count":0,"iiko_hour_checks_contribution":0,"iiko_hour_discount_contribution":"0"}'),
+                (1,'a','2026-10-11',NULL,100,'Cash','{"opening_hour":12,"check_count":2,"iiko_hour_checks_contribution":3,"iiko_hour_discount_contribution":"0"}'),
+                (1,'a','2026-10-11',NULL,100,'Courier','{"opening_hour":12,"check_count":0,"iiko_hour_checks_contribution":0,"iiko_hour_discount_contribution":"0"}'),
+                (1,'a','2026-10-12',NULL,40,'Cash','{"opening_hour":10,"check_count":1,"iiko_hour_checks_contribution":4,"iiko_hour_discount_contribution":"0"}'),
+                (1,'a','2026-10-12',NULL,60,'Courier','{"opening_hour":10,"check_count":1,"iiko_hour_checks_contribution":0,"iiko_hour_discount_contribution":"0"}'),
+                (1,'a','2026-10-12',NULL,50,'App','{"opening_hour":10,"check_count":1,"iiko_hour_checks_contribution":0,"iiko_hour_discount_contribution":"0"}'),
+                (1,'a','2026-10-12',NULL,25,'Kiosk','{"opening_hour":10,"check_count":1,"iiko_hour_checks_contribution":0,"iiko_hour_discount_contribution":"0"}'),
+                (1,'a','2026-10-13',2,80,'Cash','{"source_restaurant":"A"}'),
+                (1,'a','2026-10-14',NULL,70,'Cash','{"opening_hour":10,"check_count":7}')
+            """)
+            await conn.execute("""INSERT INTO sales_iiko_snapshots (restaurant_key,sale_date,import_id,fingerprint)
+                VALUES ('a','2026-10-14',1,repeat('e',64))""")
+            async def historical(day,**extra):
+                return await mobile(period="custom",date_from=day,date_to=day,restaurant_keys=["a"],**extra)
+            bad=await historical("2026-10-11")
+            assert bad["turnover"]==575 and bad["metrics"]["checks"]==10
+            for name in ("hall","delivery","app","kiosk"):
+                ch=next(x for x in bad["channels"] if x["key"]==name)
+                assert ch["checks"] is None
+                assert ch["checks_coverage"]==dict(confirmed_checks=None,confirmed_points=0,
+                    points_with_rows=1,confirmed_partial_checks=1)
+            filtered=await historical("2026-10-11",channel="app")
+            assert filtered["turnover"]==50 and filtered["metrics"]["checks"] is None
+            app=next(x for x in filtered["channels"] if x["key"]=="app")
+            assert app["checks"] is None and app["checks_coverage"]["confirmed_partial_checks"]==1
+            good=await historical("2026-10-12")
+            assert good["turnover"]==175 and good["metrics"]["checks"]==4
+            assert {x["key"]:x["checks"] for x in good["channels"] if x["key"] in ("hall","delivery","app","kiosk")}==dict(
+                hall=1,delivery=1,app=1,kiosk=1)
+            good_app=await historical("2026-10-12",channel="app")
+            assert good_app["turnover"]==50 and good_app["metrics"]["checks"]==1
+            excel=await historical("2026-10-13")
+            assert excel["turnover"]==80 and excel["metrics"]["checks"]==2
+            assert next(x for x in excel["channels"] if x["key"]=="hall")["checks"]==2
+            legacy=await historical("2026-10-14")
+            assert legacy["turnover"]==70 and legacy["metrics"]["checks"]==7
+            hall=next(x for x in legacy["channels"] if x["key"]=="hall")
+            assert hall["checks"] is None and hall["checks_coverage"]["confirmed_points"]==0
+
         finally:
             await conn.execute("RESET search_path")
             await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')

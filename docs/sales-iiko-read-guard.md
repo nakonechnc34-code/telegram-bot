@@ -268,3 +268,44 @@ existing account hold (в тесте через ту же SQL account.record) и
 не реализован. Без полноты внешнего account inventory, роли/ACL, remote
 proof для всех runtime consumers и old/new cutover включение запрещено.
 Никаких запросов к production iiko, новых схем/ролей, расписаний или слияний.
+
+
+## Единый пакет выпуска OFF (стек №708 → №763 → №764 → №766)
+
+База: main `838d75b3d3c7b2d7f4bbcc6220e81114f0bf2761` (включает №759).
+Точный функциональный HEAD `ff4215f9eb3acf71de77ed711f4ead5d61358569`.
+Отдельный сводный PR сохраняет ancestry всех четырёх черновиков; новые
+изменения только в этом разделе документации. Сводный дифф проверяется
+относительно актуального main; если main меняется, требуется повторная
+точная проверка кандидата и CI.
+
+**Готовность к рассмотрению OFF, не к включению.** В этом пакете нет
+startup migration, создания/заполнения таблиц, grants, вызова реального iiko,
+изменения настроек Amvera, wiring API/worker или изменения расписаний,
+частоты, budgets и существующих квот. При отсутствии/0 флага
+`WOKKER_IIKO_SERIAL_ADMISSION_ENABLED` существующие sync/async callers
+продолжают прежний путь; независимую реальную проверку этого на production
+ещё не делали. Не добавлять флаг в production и не выполнять draft DDL
+в рамках OFF-релиза.
+
+Перед реальным provider proof/включением нужны отдельные проверяемые условия:
+
+1. Полная актуальная карта всех внутренних **и внешних** клиентов того же
+   account scope (включая root scripts, cron и отдельные deployments);
+   подтверждённая остановка старых процессов и отсутствие remote in-flight.
+2. Отдельно одобренные migration/provisioning и точный effective runtime role,
+   search_path, ACL/RLS/owner, общий immutable scope + policy; проверка
+   rollback/recovery без удаления uncertain permits.
+3. Trusted complete-response/outcome adapters всех реально используемых
+   операций. Native aiohttp roster/attendance и непривязанные history/resync,
+   rating, metadata, transport HEAD и остальные sync callers намеренно deny
+   при ON. Только точный closed-day preview прошёл isolated PG+loopback
+   transport rehearsal. Remote completion, реальные HTTP framing/429 и
+   latency не подтверждены.
+4. Ограниченная, отдельно авторизованная read-only сверка фактического
+   источника, сначала одна точка/закрытая дата, без writes, повторов или
+   обхода hold; после доказанной полноты — отдельное решение о включении.
+   Пока условия не пройдены, OFF/singleton и прежний график сохраняются.
+
+Нельзя воспринимать зелёный изолированный CI или публикацию OFF как
+разрешение на обращение к реальному поставщику.

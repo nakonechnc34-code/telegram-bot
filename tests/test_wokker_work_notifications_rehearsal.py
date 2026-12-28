@@ -540,6 +540,7 @@ def test_rehearsal(query, restored, monkeypatch):
     for handle in handles:
         assert q("SELECT wokker_work.ios_finish(%s,'accepted')",(handle,),IOS)==[("accepted",)]
         assert q(active+"SELECT count(*) FROM wokker_work.ios_open(%s,'i1',NULL)",(handle,),PORTAL)==[(1,)]
+    _exercise_locked_open_login(q,restored,android[0],handles[0])
     # A shutdown after provider I/O but before recording a result must not
     # require restarting a sender or admitting another delivery to recover.
     publish(q,day,6,staff=True)
@@ -568,6 +569,102 @@ def test_rehearsal(query, restored, monkeypatch):
     assert consents()==snapshot
     q("DELETE FROM wokker_work.schedule_subscriptions WHERE session_key='i1'", role=PORTAL)
     assert q("SELECT count(*) FROM wokker_work.schedule_subscriptions") == [(0,)]
+
+
+def _exercise_locked_open_login(q,restored,event,handle):
+    """Prove existing locked reads using only two EXECUTE grants in a disposable DB.
+
+    No HTTP caller, user-facing projection or production installer is supplied.
+    The staff setting is from the trusted existing server constant, never input.
+    """
+    from utils.wokker_notification_contract import STAFF_TRANSACTION
+    assert os.getenv("WOKKER_WORK_CI_DSN")==DSN
+    assert restored.startswith(DSN.rsplit("/",1)[0]+"/wk_after_")
+    role="wk_test_locked_open"
+    password="synthetic-lock-fixture-only"
+    android="SELECT wokker_work.android_open(%s,78421,'a1')"
+    ios="SELECT count(*) FROM wokker_work.ios_open(%s,'i1',NULL)"
+    state_sql="""SELECT event_id,channel,state,handle,lease_until
+                 FROM wokker_work.targets ORDER BY 1,2"""
+    before=q(state_sql)
+    before_claim=q("SELECT count(*) FROM wokker_notification_recipient_claims")
+    before_delivery=q("SELECT outbox_id,user_id,state,generation,attempts,lease_until FROM wokker_notification_deliveries ORDER BY 1,2")
+    saved=q("SELECT token,last_used_at FROM web_sessions WHERE token IN ('a1','i1') ORDER BY token",role="ci")
+    assert len(saved)==2
+    q("CREATE ROLE wk_test_locked_open LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION",role="ci")
+    try:
+        q("ALTER ROLE wk_test_locked_open PASSWORD %s",(password,),role="ci")
+        q("""GRANT USAGE ON SCHEMA wokker_work TO wk_test_locked_open;
+            GRANT EXECUTE ON FUNCTION wokker_work.android_open(bigint,bigint,text),
+            wokker_work.ios_open(uuid,text,text) TO wk_test_locked_open""")
+        with closing(psycopg2.connect(restored,user=role,password=password)) as db,db.cursor() as c:
+            c.execute("""SELECT current_user,session_user,
+                         NOT (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication),
+                         NOT pg_has_role('wk_test_owner','MEMBER'),
+                         NOT pg_has_role('wokker_work_portal','SET'),
+                         NOT has_schema_privilege('public','CREATE')
+                         FROM pg_roles WHERE rolname=current_user""")
+            assert c.fetchone()==(role,role,True,True,True,True)
+            db.rollback()
+            for statement in (
+                "SELECT * FROM public.users",
+                "SELECT * FROM public.web_sessions",
+                "SELECT * FROM wokker_work.targets",
+                "UPDATE public.users SET is_fired=true WHERE user_id=78421",
+                "DELETE FROM public.web_sessions WHERE token='a1'",
+                "SELECT * FROM wokker_work.ios_take('news.published',NULL,NULL)",
+                "SELECT wokker_work.ios_finish('00000000-0000-4000-8000-000000000001','accepted')",
+                "SET ROLE wk_test_owner",
+            ):
+                with pytest.raises(InsufficientPrivilege):
+                    c.execute(statement)
+                db.rollback()
+            # Staff notification cannot open outside the server's scoped mode.
+            c.execute(android,(event,))
+            assert c.fetchone()==(False,)
+            c.execute(ios,(handle,))
+            assert c.fetchone()==(0,)
+            db.rollback()
+
+            def tap(android_expected,ios_expected):
+                c.execute(STAFF_TRANSACTION)
+                c.execute(android,(event,))
+                assert c.fetchone()==(android_expected,)
+                c.execute(ios,(handle,))
+                assert c.fetchone()==(ios_expected,)
+
+            tap(True,1)
+            # Locks hold through the same actual ordinary transaction, even
+            # when the authenticated caller has no raw UPDATE privilege.
+            with q.actor("ci") as other:
+                for sql in ("SELECT user_id FROM users WHERE user_id=78421 FOR UPDATE NOWAIT",
+                            "SELECT token FROM web_sessions WHERE token='a1' FOR UPDATE NOWAIT",
+                            "SELECT token FROM web_sessions WHERE token='i1' FOR UPDATE NOWAIT"):
+                    with pytest.raises(psycopg2.errors.LockNotAvailable):
+                        other.execute(sql)
+                other.execute("SET lock_timeout='100ms'")
+                with pytest.raises(psycopg2.errors.LockNotAvailable):
+                    other.execute("UPDATE web_sessions SET last_used_at=now()-interval '31 days' WHERE token='a1'")
+            # Repeat tap in the locked transaction leaves delivery unchanged.
+            tap(True,1)
+            db.rollback()
+
+            q("UPDATE web_sessions SET last_used_at=now()-interval '31 days' WHERE token IN ('a1','i1')",role="ci")
+            tap(False,0)
+            db.rollback()
+            # Exact original session timestamps, not a fresh artificial login.
+            for token,timestamp in saved:
+                q("UPDATE web_sessions SET last_used_at=%s WHERE token=%s",(timestamp,token),"ci")
+            tap(True,1)
+            db.rollback()
+    finally:
+        for token,timestamp in saved:
+            q("UPDATE web_sessions SET last_used_at=%s WHERE token=%s",(timestamp,token),"ci")
+        q("DROP OWNED BY wk_test_locked_open",role="ci")
+        q("DROP ROLE wk_test_locked_open",role="ci")
+    assert q(state_sql)==before
+    assert q("SELECT count(*) FROM wokker_notification_recipient_claims")==before_claim
+    assert q("SELECT outbox_id,user_id,state,generation,attempts,lease_until FROM wokker_notification_deliveries ORDER BY 1,2")==before_delivery
 
 
 def establish_consent(q):

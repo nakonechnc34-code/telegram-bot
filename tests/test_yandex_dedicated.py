@@ -165,6 +165,36 @@ def test_real_roles_guards_witness_and_drift():
             with connection() as conn,conn.cursor() as cur:
                 cur.execute("SELECT state,provider_receipt FROM wokker_vendor_reviews.order_observation_prior_day_claim")
                 assert cur.fetchone()==("sent",123)
+        # Exact new ledger body and full actual runtime attestation.
+        with admin,admin.cursor() as cur:
+            migration=(ROOT/"docs/sql/wokker-yandex-proven-unsent-recovery.sql").read_text()
+            assert migration.count("DO $recovery_guard$")==2 and migration.count("END $recovery_guard$;")==2
+            table="CREATE TABLE wokker_yandex_ratings.proven_unsent_recovery"+migration.split("CREATE TABLE wokker_yandex_ratings.proven_unsent_recovery",1)[1].split("RESET ROLE;",1)[0]
+            cur.execute("SET LOCAL ROLE wokker_yandex_storage")
+            cur.execute(table)
+            cur.execute("RESET ROLE")
+        with connection() as conn,conn.cursor() as cur:
+            cur.execute("""SELECT has_table_privilege(current_user,'wokker_yandex_ratings.proven_unsent_recovery','SELECT'),
+                has_table_privilege(current_user,'wokker_yandex_ratings.proven_unsent_recovery','INSERT'),
+                has_table_privilege(current_user,'wokker_yandex_ratings.proven_unsent_recovery','UPDATE'),
+                has_table_privilege(current_user,'wokker_yandex_ratings.proven_unsent_recovery','DELETE'),
+                has_column_privilege(current_user,'wokker_yandex_ratings.proven_unsent_recovery','state','UPDATE'),
+                has_column_privilege(current_user,'wokker_yandex_ratings.proven_unsent_recovery','receipt','UPDATE'),
+                has_column_privilege(current_user,'wokker_yandex_ratings.proven_unsent_recovery','evidence_hash','UPDATE')""")
+            assert cur.fetchone()==(True,True,False,False,True,True,False)
+        for alter,restore in (
+            ("GRANT UPDATE(evidence_hash) ON wokker_yandex_ratings.proven_unsent_recovery TO wokker_yandex_runtime",
+             "REVOKE UPDATE(evidence_hash) ON wokker_yandex_ratings.proven_unsent_recovery FROM wokker_yandex_runtime"),
+            ("REVOKE UPDATE(receipt) ON wokker_yandex_ratings.proven_unsent_recovery FROM wokker_yandex_runtime",
+             "GRANT UPDATE(receipt) ON wokker_yandex_ratings.proven_unsent_recovery TO wokker_yandex_runtime"),
+            ("ALTER TABLE wokker_yandex_ratings.proven_unsent_recovery NO FORCE ROW LEVEL SECURITY",
+             "ALTER TABLE wokker_yandex_ratings.proven_unsent_recovery FORCE ROW LEVEL SECURITY")):
+            with admin,admin.cursor() as cur:cur.execute(alter)
+            with pytest.raises(scope.Unavailable),connection():pass
+            with admin,admin.cursor() as cur:cur.execute(restore)
+            with connection() as conn,conn.cursor() as cur:
+                cur.execute("SELECT COUNT(*) FROM wokker_yandex_ratings.proven_unsent_recovery")
+                assert cur.fetchone()==(0,)
         # Real PostgreSQL stores Windows line endings verbatim in dollar-quoted
         # bodies. Reproduce the five installed bodies, not a mock attestation.
         source=(ROOT/"docs/sql/wokker-yandex-dedicated.sql").read_text()

@@ -185,3 +185,88 @@ def test_generic_private_reader_still_rejects_group_and_symlink(tmp_path):
     p.chmod(0o600)
     link=tmp_path/"link";link.symlink_to(p)
     with pytest.raises(OSError):source.private_read(link,16)
+
+
+def test_prior_issue_exact_35_real_mtls_framing_and_safe_diagnostics(tmp_path,monkeypatch,capsys):
+    import os
+    from types import SimpleNamespace
+    from cryptography import x509
+    from utils import vendor_prior_day_source as prior_source, vendor_prior_day_proof as prior
+    from scripts import vendor_periodic_listener as periodic_listener
+    pki=certificates(tmp_path/"prior-pki")
+    pem=(pki/"client.crt").read_text();key=(pki/"client.key").read_text()
+    cert=x509.load_pem_x509_certificate(pem.encode("ascii"))
+    now=cert.not_valid_before_utc+timedelta(minutes=3)
+    if (now+timedelta(minutes=25)).astimezone(MOSCOW).date()!=now.astimezone(MOSCOW).date():
+        now+=timedelta(minutes=30)
+    assert now+timedelta(minutes=25)<cert.not_valid_after_utc
+    pins=tuple(str(uuid4()) for _ in range(3));base=(pins,now+timedelta(hours=1),True,b"b"*32)
+    grant=(str(uuid4()),now-timedelta(minutes=2),now+timedelta(minutes=25),b"g"*32)
+    mapping={"one":"point-one","two":"point-two"};routes={x:str(uuid4()) for x in mapping}
+    owner="a"*64;route="c"*64;pin=fingerprint(pki)
+    policy=dict(version=prior_source.VERSION,provider_allows_prior_day_comment_transfer=True,
+        owner=owner,route_sha256=route,base_grant_sha256=base[3].hex(),grant_sha256=grant[3].hex(),
+        pins=list(pins),epoch=grant[0],not_before=(now-timedelta(minutes=1)).isoformat(),
+        until=(now+timedelta(minutes=20)).isoformat(),client_fingerprint=pin,routes=routes,max_items=35)
+    policy_raw=wire.encode(policy)
+    selected=[]
+    for i in range(35):
+        point=("one","two")[i%2]
+        selected.append(wire.encode(dict(version=prior.VERSION,receipt=str(uuid4()),owner=owner,
+            route_sha256=route,base_grant_sha256=base[3].hex(),grant_sha256=grant[3].hex(),
+            epoch=grant[0],pins=list(pins),not_before=now.isoformat(),
+            until=(now+timedelta(minutes=15)).isoformat(),item=dict(restaurant_key=point,source_key=mapping[point],
+            visible_order_number="260127-%07d"%(i+1),display_group_day=(now.astimezone(MOSCOW).date()-timedelta(days=1)).isoformat(),
+            rating=3,kind="restaurant_feedback",binding_revision=routes[point],
+            observation_hash="%064x"%(i+1),origin_receipt_sha256="%064x"%(i+100)))))
+    signed=prior_source.sign(tuple(selected),pem,key)
+    content=wire.encode(wire.decode(signed)["content"])
+    expected=wire.encode(dict(state="installed",scope_sha256=hashlib.sha256(policy_raw+content).hexdigest(),count=35))
+    mailbox=tmp_path/"prior-mailbox";mailbox.mkdir(mode=0o750)
+    # Ephemeral test directory substitutes only inaccessible systemd account
+    # paths. The actual verify, signed POST, publish and read code still runs.
+    monkeypatch.setattr(prior_source,"_policy",lambda group:policy_raw)
+    monkeypatch.setattr(prior_source,"_mailbox",lambda group:(os.open(mailbox,os.O_RDONLY|os.O_DIRECTORY),os.geteuid()))
+    monkeypatch.setenv(prior_source.FLAG,"1")
+    monkeypatch.setenv(prior.FLAG,"1")
+    slot=SimpleNamespace(install_prior=lambda body,peer_pin:prior_source.install(os.getegid(),mapping,base,grant,now,body,peer_pin))
+    with tls_server.Server((wire.HOST,0),tls_server.context(True,pki/"client-ca.crt",pki/"server.crt",pki/"server.key"),
+                          wire.HOST,pin) as server:
+        server.RequestHandlerClass=periodic_listener.Handler;server.slot=slot
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        def issue(body):
+            return asyncio.run(worker._exchange(wire.HOST,server.server_port,client_context(pki),"POST",prior_source.POST_PATH,body,max_body=256))
+        try:
+            assert issue(signed)==expected
+            assert (mailbox/prior_source.REQUEST).read_bytes()==signed
+            assert issue(prior_source.sign(tuple(selected),pem,key))==expected
+            assert (mailbox/prior_source.REQUEST).read_bytes()==signed
+            # Invalid sign/manifest content is rejected without replacing the file.
+            broken=wire.decode(signed);broken["content"]["manifests"][0]["item"]["rating"]=1
+            with pytest.raises(wire.PullError,match="invalid_response"):issue(wire.encode(broken))
+            assert capsys.readouterr().out=="VENDOR_PRIOR_ISSUE_HTTP reason=http_409\n"
+            monkeypatch.setenv(prior_source.FLAG,"0")
+            with pytest.raises(wire.PullError,match="invalid_response"):issue(signed)
+            assert capsys.readouterr().out=="VENDOR_PRIOR_ISSUE_HTTP reason=http_403\n"
+            assert (mailbox/prior_source.REQUEST).read_bytes()==signed
+        finally:
+            server.shutdown();thread.join(timeout=5)
+
+
+def test_prior_issue_owner_phase_diagnostics_without_sensitive_payload(monkeypatch,capsys):
+    from types import SimpleNamespace
+    from utils import vendor_prior_day_actions as actions, vendor_observation_transport as obs
+    stamp=datetime.now(timezone.utc)
+    def reject(*args):raise obs.Reject
+    monkeypatch.setattr(actions,"issue_scope",reject)
+    with pytest.raises(obs.Reject):actions.install_scope("secret-session",7,"private-id",stamp)
+    assert capsys.readouterr().out=="VENDOR_PRIOR_ISSUE_STOP phase=prepare reason=guard_rejected\n"
+    policy=wire.encode({"until":stamp.isoformat()})
+    request=wire.encode({"content":{"manifests":[{"synthetic":"private-input"}]}})
+    monkeypatch.setattr(actions,"issue_scope",lambda *args:(policy,request))
+    monkeypatch.setattr(actions.receiver,"context",lambda stamp:(SimpleNamespace(address=wire.HOST),None,None))
+    monkeypatch.setattr(actions.periodic,"client_context",lambda *args:object())
+    async def fail(*args,**kw):raise wire.PullError("secret-test-error")
+    monkeypatch.setattr(actions.peer,"_exchange",fail)
+    with pytest.raises(wire.PullError):actions.install_scope("secret-session",7,"private-id",stamp)
+    assert capsys.readouterr().out=="VENDOR_PRIOR_ISSUE_STOP phase=post reason=wire_response\n"

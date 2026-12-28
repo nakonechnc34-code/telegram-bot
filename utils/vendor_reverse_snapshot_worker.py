@@ -89,7 +89,14 @@ async def _exchange(address, port, context, method, path, body=None, max_body=wi
             await writer.drain()
             header=await reader.readuntil(b"\r\n\r\n")
             lines=header[:-4].split(b"\r\n")
-            if lines[0] not in (b"HTTP/1.1 200 OK",b"HTTP/1.0 200 OK"):raise wire.PullError("invalid_response")
+            if lines[0] not in (b"HTTP/1.1 200 OK",b"HTTP/1.0 200 OK"):
+                if method=="POST" and path=="/vendor-periodic/prior-mailbox":
+                    # Fixed categories only; never raw headers or response data.
+                    status=lines[0].split(b" ",2)
+                    code=status[1] if len(status)>1 else b""
+                    reason="http_403" if code==b"403" else "http_409" if code==b"409" else "other_http"
+                    print("VENDOR_PRIOR_ISSUE_HTTP reason="+reason,flush=True)
+                raise wire.PullError("invalid_response")
             seen={}
             for line in lines[1:]:
                 name,sep,value=line.partition(b":")

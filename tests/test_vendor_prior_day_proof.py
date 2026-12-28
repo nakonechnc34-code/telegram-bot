@@ -208,3 +208,49 @@ def test_prior_observer_exact_35_scope_and_one_bad_comment(scene, monkeypatch):
     duplicate=entries[:-1]+(entries[0],)
     with pytest.raises(stage.Stop,match="permission_required"):
         observer.observe(Browser(),duplicate,**dict(args,authority=lambda:duplicate))
+
+def test_prior_authority_immutable_origin_and_24h(scene):
+    from utils import vendor_prior_day_authority as auth
+    from utils import vendor_observation_transport as obs
+    g,b,a,c1,c2,k,key=scene
+    item=g["item"]
+    first=NOW-timedelta(hours=18)
+    row={"observation_hash":item["observation_hash"],"first_seen":first,
+         "state":"pending","visible":True,"receipt":None,"display_day":first.date(),
+         "order_number":item["visible_order_number"],"restaurant_key":item["restaurant_key"],
+         "rating":item["rating"]}
+    cfg=(*k["pins"],None,key)
+    origin=dict(snapshot_sha256="e"*64,owner_id=42,generation=k["pins"][0],
+        binding_revision=k["pins"][1],mapping_revision=k["pins"][2],kind="current",
+        queued=9,observed_at=first,display_day=row["display_day"],route_sha256=k["route"],
+        prepared_at=first+timedelta(seconds=1))
+    old=dict(observation_hash=row["observation_hash"],route_sha256=k["route"],
+             binding_revision=item["binding_revision"],origin_snapshot_sha256=origin["snapshot_sha256"],
+             source_first_seen=first-timedelta(seconds=1),deferred_at=first+timedelta(seconds=2),
+             proof_sha256="f"*64,proof_epoch=k["grant"][0])
+    target=dict(binding_revision=item["binding_revision"])
+    kwargs=dict(cfg=cfg,uid=42,pins=k["pins"],grant=k["grant"],route=k["route"],base_sha=k["base_sha"],
+                mapping=k["mapping"],receipt=g["receipt"],start=g["not_before"],end=g["until"],stamp=NOW)
+    def issue():return auth._manifest(row,origin,old,target,**kwargs)
+    raw,route=issue()
+    manifest=wire.decode(raw)
+    assert manifest["item"]["display_group_day"]=="2026-01-27"
+    assert manifest["item"]["observation_hash"]==row["observation_hash"]
+    assert manifest["item"]["origin_receipt_sha256"]!=origin["snapshot_sha256"]
+    assert issue()==(raw,route)
+    proof=prior.build(raw,wire.envelope(k["pins"],b),wire.envelope(k["pins"],a),c1,c2,
+                      **dict(k,owner=manifest["owner"]))
+    result=auth.validate_candidate(proof,raw,wire.envelope(k["pins"],b),wire.envelope(k["pins"],a),
+              locked_entries=((raw,route),),pins=k["pins"],grant=k["grant"],owner=manifest["owner"],
+              base_sha=k["base_sha"],mapping=k["mapping"],stamp=NOW,stable_key=key)
+    assert result["origin_receipt_sha256"]==manifest["item"]["origin_receipt_sha256"]
+    with pytest.raises(obs.Reject):
+        auth.validate_candidate(proof,raw,wire.envelope(k["pins"],b),wire.envelope(k["pins"],a),
+              locked_entries=(),pins=k["pins"],grant=k["grant"],owner=manifest["owner"],
+              base_sha=k["base_sha"],mapping=k["mapping"],stamp=NOW,stable_key=key)
+    for record,field,value in ((row,"receipt",7),(row,"first_seen",NOW-timedelta(hours=24)),
+             (row,"order_number","260126-0000000"),(row,"visible",False),(origin,"queued",0),
+             (origin,"owner_id",84),(old,"route_sha256","c"*64),(target,"binding_revision",g["receipt"])):
+        old_value=record[field];record[field]=value
+        with pytest.raises(obs.Reject):issue()
+        record[field]=old_value

@@ -1071,6 +1071,9 @@ async def _run_workers(stop_requested, workers):
     from utils import employee_password_preflight
     if employee_password_preflight.run_id():
         workers.append(asyncio.create_task(employee_password_preflight.run(get_pool(app))))
+    from utils import wokker_notification_pool_audit
+    if wokker_notification_pool_audit.run_id():
+        workers.append(asyncio.create_task(wokker_notification_pool_audit.run(get_pool(app))))
     if telegram_group_reminders.config():
         workers.append(asyncio.create_task(telegram_group_reminders.worker(get_pool(app))))
     if yandex_db.enabled() and yandex_rating_routes.worker_enabled():

@@ -21,7 +21,7 @@ class WarmTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(worker);self.assertEqual(ids,(1,));fetched.append(p);receipt['ticket']=(1,now)
             return NS(state=lambda clock:state,rows=() if state=="empty" else ({"employeeId":"linked"},{"employeeId":"linked"}),fetched_at=now)
         async def eligible(fn,p):return () if change=='ids' and fetched else (1,)
-        def current(*a):return None if fetched and change=='map' else point
+        def current(*a, **kwargs):return None if fetched and change=='map' else point
         with patch.object(net,'_warm_enabled',return_value=True),patch.object(net,'_now',return_value=now),patch.object(net,'load_network_point',side_effect=current),patch.object(net,'_run',side_effect=eligible),patch.object(net.store,'scope_from_point',return_value=object()),patch.object(net,'_optional',side_effect=db),patch.object(net,'_snapshot',side_effect=snapshot),patch.object(net,'confirmed_arrivals',return_value=() if state in ('empty','unmatched') else (projection,)):
             ok=await net.warm_point('alpha')
         return ok,len(fetched),published
@@ -81,3 +81,36 @@ class WarmTests(unittest.IsolatedAsyncioTestCase):
                 result.append(cursor)
             self.assertEqual(result, ['a','b','b','c'])
             self.assertEqual([x.args[0] for x in once.await_args_list], ['b','c'])
+
+    async def test_invalid_map_explains_skip_before_provider_or_db(self):
+        def invalid(key, clock, *, diagnostic):
+            diagnostic("map_window_invalid")
+            return None
+        with patch.object(net,"_warm_enabled",return_value=True),patch.object(net,"load_network_point",side_effect=invalid),patch.object(net,"note_network_diagnostic") as notes,patch.object(net,"_run",AsyncMock(side_effect=AssertionError)),patch.object(net,"_snapshot",AsyncMock(side_effect=AssertionError)):
+            self.assertFalse(await net.warm_point("synthetic-secret-point"))
+            self.assertEqual([x.args for x in notes.call_args_list],[("map_window_invalid",),("warmup_point_unavailable",)])
+
+    async def test_no_eligible_worker_and_unavailable_cache_are_distinct(self):
+        now=datetime(2026,12,22,10,tzinfo=timezone.utc)
+        point=NS(date=now.date(),valid_through=now.date())
+        for ids, expected in (((), "warmup_no_eligible"), ((1,), "warmup_cache_unavailable")):
+            with patch.object(net,"_warm_enabled",return_value=True),patch.object(net,"_now",return_value=now),patch.object(net,"load_network_point",return_value=point),patch.object(net,"_run",AsyncMock(return_value=ids)),patch.object(net.store,"scope_from_point",return_value=object()),patch.object(net,"_optional",AsyncMock(return_value=None)),patch.object(net,"_snapshot",AsyncMock(side_effect=AssertionError)),patch.object(net,"note_network_diagnostic") as notes:
+                self.assertFalse(await net.warm_point("synthetic-secret-point"))
+                notes.assert_called_once_with(expected)
+
+    async def test_worklist_db_failure_is_not_ordinary_cooldown(self):
+        env={"WOKKER_IIKO_ROSTER_OPERATION_SCOPE":"00000000-0000-4000-8000-000000000001","WOKKER_IIKO_ACCOUNT_HOLD_SCOPE":"00000000-0000-4000-8000-000000000002"}
+        for keys, expected in ((None,"warmup_worklist_unavailable"), ((),"warmup_no_due")):
+            with patch.dict(net.os.environ,env,clear=True),patch.object(net,"_warm_enabled",return_value=True),patch.object(net,"_optional",AsyncMock(side_effect=[keys,0])),patch.object(net,"warm_point",AsyncMock(side_effect=AssertionError)),patch.object(net,"note_network_diagnostic") as notes:
+                self.assertEqual(await net._warm_tick("synthetic-secret-point"),"synthetic-secret-point")
+                notes.assert_called_once_with(expected)
+
+    async def test_fixed_diagnostics_are_throttled_and_no_arbitrary_value_is_logged(self):
+        with patch.object(net,"_last_diagnostic",{}),patch.object(net.time,"monotonic",side_effect=[1.0,2.0,302.0,303.0]),patch.object(net,"_log") as log:
+            net.note_network_diagnostic("synthetic-secret-point")
+            net.note_network_diagnostic("warmup_point_unavailable")
+            net.note_network_diagnostic("warmup_point_unavailable")
+            net.note_network_diagnostic("warmup_point_unavailable")
+            net.note_network_diagnostic("warmup_no_due")
+            self.assertEqual([x.args for x in log.warning.call_args_list],[("iiko_roster_diagnostic reason=%s","warmup_point_unavailable")]*2)
+            log.info.assert_called_once_with("iiko_roster_diagnostic reason=%s","warmup_no_due")

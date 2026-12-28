@@ -39,6 +39,10 @@ _DIAGNOSTIC_CODES = frozenset({
     "credentials_invalid", "viewer_denied_before", "viewer_denied_after", "schedule_scope_changed",
     "no_eligible_mapped_worker", "configuration_changed", "published_today_missing", "published_selected_day_missing",
     "database_unavailable", "fact_waiting", "fact_unavailable", "fact_empty", "fact_ready",
+    "warmup_started", "warmup_point_unavailable", "warmup_no_eligible",
+    "warmup_scope_changed", "warmup_cache_unavailable", "warmup_source_unavailable", "warmup_waiting",
+    "warmup_projection_mismatch", "warmup_publish_failed", "warmup_published",
+    "warmup_worklist_unavailable", "warmup_no_due", "warmup_tick_failed",
 })
 _last_diagnostic = {}
 _last_coverage = {}
@@ -54,7 +58,10 @@ def note_network_diagnostic(reason):
     if prior is not None and tick < prior + 300:
         return
     _last_diagnostic[reason] = tick
-    _log.warning("iiko_roster_diagnostic reason=%s", reason)
+    # Routine warm-up progress is useful for diagnosing a quiet collector, but
+    # should never turn ordinary cooldowns into warnings.
+    write = _log.info if reason in ("warmup_started", "warmup_no_due", "warmup_published", "warmup_waiting") else _log.warning
+    write("iiko_roster_diagnostic reason=%s", reason)
 
 
 def _note_coverage(restaurant_key, configured, eligible, upstream, projected):
@@ -522,42 +529,66 @@ async def core_counts():
 def _warm_enabled():
     return all(os.getenv(k)=='1' for k in ('WOKKER_IIKO_ROSTER_WARMUP_ENABLED','WOKKER_IIKO_ROSTER_OPERATION_GATE_ENABLED','WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED','WOKKER_IIKO_ACCOUNT_HOLD_ENABLED'))
 
+def _warm_skip(reason):
+    note_network_diagnostic(reason)
+    return False
+
+
 async def warm_point(key):
     if not _warm_enabled():return False
     def current():return load_network_point(key,_now())
-    point=current()
-    if point is None or point.valid_through is None or point.date!=_now().astimezone(_MOSCOW).date():return False
+    # Diagnose only the initial validation with existing fixed, redacted codes.
+    # No extra config read, eligibility query, provider request or retry.
+    point=load_network_point(key,_now(),diagnostic=note_network_diagnostic)
+    if point is None or point.valid_through is None or point.date!=_now().astimezone(_MOSCOW).date():
+        return _warm_skip("warmup_point_unavailable")
     ids=await _run(schedule_roster.service_eligible_ids,point)
-    if not ids or point!=current() or not _warm_enabled():return False
+    if not ids:return _warm_skip("warmup_no_eligible")
+    if point!=current() or not _warm_enabled():return _warm_skip("warmup_scope_changed")
     scope=store.scope_from_point(point,ids)
     old=await _optional(store.read,scope,_now())
-    if old is None or old.state in ('ready','empty'):return False
+    if old is None:return _warm_skip("warmup_cache_unavailable")
+    if old.state in ('ready','empty'):return False
     receipt={}
     snap=await _snapshot(point,ids,_now(),scope=scope,receipt=receipt,worker=True)
-    if not receipt.get('ticket') or snap is None or isinstance(snap,_Waiting):return False
+    if isinstance(snap,_Waiting):return _warm_skip("warmup_waiting")
+    if not receipt.get('ticket') or snap is None:
+        return _warm_skip("warmup_source_unavailable")
     now=_now();state=snap.state(now)
-    if state not in ('ready','empty') or current()!=point or not _warm_enabled():return False
+    if state not in ('ready','empty'):return _warm_skip("warmup_source_unavailable")
+    if current()!=point or not _warm_enabled():return _warm_skip("warmup_scope_changed")
     remote=dict(point.employees)
     mapped=tuple(ScopedEmployee(i,key,remote[i],'worker','position') for i in ids)
     arrivals=confirmed_arrivals(now=now,roster_date=point.date,restaurant_key=key,
         iiko_organization_id=point.organization_id,fetched_at=snap.fetched_at,complete=True,
         records=snap.rows,employees=mapped,work_type_ids=point.attendance_types,published_shift_user_ids=(),historical=False)
     facts=tuple(store.Fact(a.user_id,a.arrived_at,a.closed_at) for a in arrivals)
-    if (state=='empty') != (not facts):return False
+    if (state=='empty') != (not facts):return _warm_skip("warmup_projection_mismatch")
     end=datetime.combine(point.valid_through+timedelta(days=1),daytime.min,tzinfo=_MOSCOW)
-    if ids!=await _run(schedule_roster.service_eligible_ids,point) or not _warm_enabled() or current()!=point:return False
-    return await _optional(store.publish,scope,*receipt['ticket'],snap.fetched_at,end,facts,verified_empty=state=='empty',complete=True,source_counts=_source_counts(snap)) is True
+    if ids!=await _run(schedule_roster.service_eligible_ids,point) or not _warm_enabled() or current()!=point:
+        return _warm_skip("warmup_scope_changed")
+    published=await _optional(store.publish,scope,*receipt['ticket'],snap.fetched_at,end,facts,verified_empty=state=='empty',complete=True,source_counts=_source_counts(snap)) is True
+    if not published:return _warm_skip("warmup_publish_failed")
+    note_network_diagnostic("warmup_published")
+    return True
+
 
 async def _warm_tick(last):
     if not _warm_enabled():return last
     group=UUID(os.getenv('WOKKER_IIKO_ROSTER_OPERATION_SCOPE',''))
     account=UUID(os.getenv('WOKKER_IIKO_ACCOUNT_HOLD_SCOPE',''))
-    keys=await _optional(opbudget.warm_keys,group,account) or ()
+    keys=await _optional(opbudget.warm_keys,group,account)
     await _optional(store.prune,50)
-    if not keys:return last
+    if keys is None:
+        note_network_diagnostic("warmup_worklist_unavailable")
+        return last
+    if not keys:
+        note_network_diagnostic("warmup_no_due")
+        return last
     key=next((k for k in keys if k>last),keys[0])
     try:await warm_point(key)
-    except (DatabaseError,ValueError,TypeError):pass
+    except (DatabaseError,ValueError,TypeError):
+        note_network_diagnostic("warmup_tick_failed")
     return key
 
 async def roster_warm_context(app):
@@ -566,8 +597,12 @@ async def roster_warm_context(app):
         while True:
             await asyncio.sleep(35)
             try:last=await _warm_tick(last)
-            except (DatabaseError,ValueError,TypeError):continue
+            except (DatabaseError,ValueError,TypeError):
+                note_network_diagnostic("warmup_tick_failed")
+                continue
     task=asyncio.create_task(loop()) if _warm_enabled() else None
+    if task is not None:
+        note_network_diagnostic("warmup_started")
     try:yield
     finally:
         if task is not None:

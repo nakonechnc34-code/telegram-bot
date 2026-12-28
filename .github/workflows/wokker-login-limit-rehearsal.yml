@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'utils/login_shared_limit.py'
+      - 'utils/quota_scoped_pool.py'
+      - 'scripts/wokker_scoped_quota_fixture.py'
+      - 'ops/shared_quota/install.py'
       - 'routes/auth.py'
       - 'routes/employee_first_login.py'
       - 'routes/wokker_native.py'

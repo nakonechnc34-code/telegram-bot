@@ -1294,6 +1294,257 @@ def test_v7_point_projection_staged_and_fail_closed(db, monkeypatch):
     assert project(4,cancelled_from=3) is None
 
 
+def _exercise_v7_projection_boundary(db,monkeypatch,event,handle,expected):
+    """Test-only bounded V7 facade for the already-known synthetic role/point map.
+
+    Actual reader LOGIN gets only two fixed entrypoints. A separate NOLOGIN
+    definer has narrowly enumerated internal column reads and exact V7 OPEN
+    execution. The pre-existing OPEN owner in this synthetic template is not
+    the production least-privilege graph; do not install this fixture.
+    """
+    from routes.mobile_week import V7_NOTICE_CAPABILITY, _today
+    from utils.schedule_access import publication_start
+    from utils.wokker_notification_contract import (STAFF_TRANSACTION, cancellations_enabled,
+        event_enabled, staff_audience, v7_point_enabled, v7_point_transaction)
+    from utils.wokker_notification_news_runtime import _POSITION_LOCK
+
+    assert os.getenv("WOKKER_WORK_CI_DSN")==DSN and db.name.startswith("wk_case_")
+    owner="wk_v7_bound_owner"
+    reader="wk_v7_bound_reader"
+    schema="wk_v7_bound_fixture"
+    password="synthetic-v7-boundary-only"
+    cap=V7_NOTICE_CAPABILITY
+
+    def snapshot():
+        return (db.query("SELECT event_id,channel,uid,state,handle,lease_until FROM wokker_work.targets ORDER BY 1,2,3"),
+                db.query("SELECT outbox_id,user_id,state,generation,attempts,lease_until FROM wokker_notification_deliveries ORDER BY 1,2"),
+                db.query("SELECT outbox_id,user_id,claimed_at FROM wokker_notification_recipient_claims ORDER BY 1,2"))
+
+    before=snapshot()
+    db.query("""CREATE ROLE wk_v7_bound_owner NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;
+                CREATE ROLE wk_v7_bound_reader LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;
+                CREATE SCHEMA wk_v7_bound_fixture AUTHORIZATION wk_v7_bound_owner""")
+    try:
+        db.query("ALTER ROLE wk_v7_bound_reader PASSWORD %s",(password,))
+        db.query("""GRANT USAGE ON SCHEMA public,wokker_work TO wk_v7_bound_owner;
+            GRANT EXECUTE ON FUNCTION wokker_work.v7_android_open(bigint,bigint,text),
+                 wokker_work.v7_ios_open(uuid,text) TO wk_v7_bound_owner;
+            GRANT SELECT (user_id,login,position,restaurant_key,is_fired,is_super_admin,office_employee)
+                ON public.users TO wk_v7_bound_owner;
+            GRANT SELECT (key,name,force_status) ON public.restaurants TO wk_v7_bound_owner;
+            GRANT SELECT (id,name,is_archived) ON public.positions TO wk_v7_bound_owner;
+            GRANT SELECT (restaurant_key,work_date,revision,shifts) ON public.schedule_day_publications TO wk_v7_bound_owner;
+
+            -- Internal helper: not callable by reader, and receives point/date/
+            -- revision/lineage only from a successfully verified entrypoint.
+            -- Fixture scope is exactly employee 1, home A, visit B and known
+            -- exact active role map. No approximation of Unicode normalization.
+            CREATE FUNCTION wk_v7_bound_fixture.project(
+                target_point text,target_day date,target_rev integer,target_cancelled integer,employee bigint)
+            RETURNS TABLE(work_day date,point_label text,is_cancelled boolean,own_items jsonb)
+            LANGUAGE sql VOLATILE SECURITY INVOKER SET search_path=pg_catalog AS $fn$
+                WITH known AS (
+                    SELECT r.name FROM public.users u
+                    JOIN public.restaurants r ON r.key=target_point
+                    WHERE employee=1 AND u.user_id=employee AND u.login='fixture'
+                      AND u.position='Холодный цех' AND u.restaurant_key='a'
+                      AND target_point='b' AND r.name='Point B' AND r.force_status='open'
+                      AND NOT u.is_fired AND NOT u.is_super_admin AND NOT u.office_employee
+                      AND EXISTS (SELECT 1 FROM public.restaurants h WHERE h.key='a'
+                            AND h.name='Point A' AND h.force_status='open')
+                      AND (SELECT count(*) FROM public.positions p WHERE NOT p.is_archived)=3
+                      AND EXISTS (SELECT 1 FROM public.positions p WHERE p.id=1 AND p.name='Холодный цех' AND NOT p.is_archived)
+                      AND EXISTS (SELECT 1 FROM public.positions p WHERE p.id=2 AND p.name='Горячий цех' AND NOT p.is_archived)
+                      AND EXISTS (SELECT 1 FROM public.positions p WHERE p.id=3 AND p.name='Повар' AND NOT p.is_archived)
+                ), pubs AS MATERIALIZED (
+                    SELECT p.revision,p.shifts FROM public.schedule_day_publications p
+                    WHERE p.restaurant_key=target_point AND p.work_date=target_day
+                      AND p.revision>=coalesce(target_cancelled,target_rev)
+                ), shape AS (
+                    SELECT coalesce(bool_and(jsonb_typeof(p.shifts)='array' AND NOT EXISTS (
+                      SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.shifts)='array'
+                         THEN p.shifts ELSE '[]'::jsonb END) e(item)
+                      WHERE jsonb_typeof(e.item) IS DISTINCT FROM 'object')),false) AS ok
+                    FROM pubs p
+                ), own_rows AS (
+                    SELECT e.item FROM pubs p
+                    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(p.shifts)='array'
+                        THEN p.shifts ELSE '[]'::jsonb END) e(item)
+                    WHERE p.revision=coalesce(target_cancelled,target_rev)
+                      AND e.item->'employee_id'=to_jsonb(employee)
+                ), parsed AS (
+                    SELECT x.item,
+                      CASE WHEN jsonb_typeof(x.item->'start')='number' AND x.item->>'start' ~ '^(0|[1-9][0-9]{0,3})$'
+                           THEN (x.item->>'start')::int END AS begin_at,
+                      CASE WHEN jsonb_typeof(x.item->'end')='number' AND x.item->>'end' ~ '^[1-9][0-9]{0,3}$'
+                           THEN (x.item->>'end')::int END AS end_at
+                    FROM own_rows x
+                ), bounded AS (
+                    SELECT jsonb_build_object('restaurant',k.name,'position',p.name,
+                               'start',x.begin_at,'end',x.end_at) AS item,x.begin_at,x.end_at,p.name
+                    FROM parsed x CROSS JOIN known k
+                    JOIN public.positions p ON p.id=2 AND p.name='Горячий цех' AND NOT p.is_archived
+                    WHERE jsonb_typeof(x.item->'employee_id')='number' AND x.item->>'employee_id'='1'
+                      AND jsonb_typeof(x.item->'role_id')='number' AND x.item->>'role_id'='2'
+                      AND x.item->>'assignment_home'='a' AND x.begin_at>=0 AND x.begin_at<x.end_at AND x.end_at<=1440
+                )
+                SELECT target_day,k.name,target_cancelled IS NOT NULL,
+                    (SELECT jsonb_agg(b.item ORDER BY b.begin_at,b.end_at,b.name) FROM bounded b)
+                FROM known k CROSS JOIN shape sh
+                WHERE sh.ok AND (SELECT count(*) FROM own_rows) BETWEEN 1 AND 16
+                  AND (SELECT count(*) FROM own_rows)=(SELECT count(*) FROM bounded)
+                  AND ((target_cancelled IS NULL AND (SELECT max(p.revision) FROM pubs p)=target_rev)
+                    OR (target_cancelled IS NOT NULL AND target_cancelled<target_rev
+                      AND EXISTS (SELECT 1 FROM pubs p WHERE p.revision=target_rev)
+                      AND (SELECT max(p.revision) FROM pubs p WHERE p.revision<target_rev)=target_cancelled
+                      AND NOT EXISTS (SELECT 1 FROM pubs p
+                         CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(p.shifts)='array'
+                            THEN p.shifts ELSE '[]'::jsonb END) e(item)
+                         WHERE p.revision>=target_rev AND e.item->'employee_id'=to_jsonb(employee))))
+            $fn$;
+            ALTER FUNCTION wk_v7_bound_fixture.project(text,date,integer,integer,bigint) OWNER TO wk_v7_bound_owner;
+
+            -- Use separate internal statements in a VOLATILE function: OPEN
+            -- takes live locks, then projection reads same transaction state.
+            -- No client-selected point, date, revision or cancellation input.
+            CREATE FUNCTION wk_v7_bound_fixture.android_result(ev bigint,employee bigint,request_session text)
+            RETURNS TABLE(work_day date,point_label text,is_cancelled boolean,own_items jsonb)
+            LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+            DECLARE verified record;
+            BEGIN
+                BEGIN
+                    SELECT t.* INTO STRICT verified FROM wokker_work.v7_android_open(ev,employee,request_session) t;
+                EXCEPTION WHEN NO_DATA_FOUND OR TOO_MANY_ROWS THEN RETURN;
+                END;
+                RETURN QUERY SELECT p.work_day,p.point_label,p.is_cancelled,p.own_items
+                  FROM wk_v7_bound_fixture.project(verified.restaurant_key,verified.work_date,verified.revision,
+                                                    verified.cancelled_from,employee) p;
+            END $fn$;
+            ALTER FUNCTION wk_v7_bound_fixture.android_result(bigint,bigint,text) OWNER TO wk_v7_bound_owner;
+
+            CREATE FUNCTION wk_v7_bound_fixture.ios_result(ref uuid,request_session text)
+            RETURNS TABLE(work_day date,point_label text,is_cancelled boolean,own_items jsonb)
+            LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+            DECLARE verified record;
+            BEGIN
+                BEGIN
+                    SELECT t.* INTO STRICT verified FROM wokker_work.v7_ios_open(ref,request_session) t;
+                EXCEPTION WHEN NO_DATA_FOUND OR TOO_MANY_ROWS THEN RETURN;
+                END;
+                RETURN QUERY SELECT p.work_day,p.point_label,p.is_cancelled,p.own_items
+                  FROM wk_v7_bound_fixture.project(verified.restaurant_key,verified.work_date,verified.revision,
+                                                    verified.cancelled_from,verified.uid) p;
+            END $fn$;
+            ALTER FUNCTION wk_v7_bound_fixture.ios_result(uuid,text) OWNER TO wk_v7_bound_owner;
+            REVOKE ALL ON ALL FUNCTIONS IN SCHEMA wk_v7_bound_fixture FROM PUBLIC;
+            GRANT USAGE ON SCHEMA wk_v7_bound_fixture TO wk_v7_bound_reader;
+            GRANT EXECUTE ON FUNCTION wk_v7_bound_fixture.android_result(bigint,bigint,text),
+                wk_v7_bound_fixture.ios_result(uuid,text) TO wk_v7_bound_reader""")
+        assert db.query("""SELECT NOT rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
+                            AND NOT rolcreaterole AND NOT rolcreatedb AND NOT rolreplication
+                            FROM pg_roles WHERE rolname='wk_v7_bound_owner'""")==[(True,)]
+        assert db.query("""SELECT NOT pg_has_role('wk_v7_bound_reader','wk_v7_bound_owner','MEMBER'),
+                            NOT pg_has_role('wk_v7_bound_reader','wk_v7_bound_owner','SET'),
+                            NOT has_table_privilege('wk_v7_bound_owner','public.schedule_day_publications','SELECT'),
+                            NOT has_table_privilege('wk_v7_bound_owner','public.schedule_day_publications','UPDATE')""")==[(True,True,True,True)]
+        assert db.query("""SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                          WHERE n.nspname='wk_v7_bound_fixture' AND p.proowner='wk_v7_bound_owner'::regrole
+                            AND p.proconfig=ARRAY['search_path=pg_catalog'] AND p.prosecdef
+                            AND p.proname IN ('android_result','ios_result')""")==[(2,)]
+        assert db.query("""SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                          WHERE n.nspname='wk_v7_bound_fixture' AND p.proowner='wk_v7_bound_owner'::regrole
+                            AND p.proconfig=ARRAY['search_path=pg_catalog'] AND NOT p.prosecdef AND p.proname='project'
+                            AND NOT has_function_privilege('wk_v7_bound_reader',p.oid,'EXECUTE')""")==[(1,)]
+        with closing(psycopg2.connect(DSN,dbname=db.name,user=reader,password=password)) as conn,conn.cursor() as c:
+            for sql in ("SELECT * FROM public.users","SELECT * FROM public.positions",
+                        "SELECT * FROM public.schedule_day_publications","SELECT * FROM public.web_sessions",
+                        "SELECT * FROM wokker_work.targets","SELECT * FROM wokker_work.v7_android_open(1,1,'bad')",
+                        "SELECT * FROM wokker_work.v7_ios_open(NULL,NULL)",
+                        "SELECT * FROM wokker_work.android_schedule(NULL,1)",
+                        "SELECT * FROM wk_v7_bound_fixture.project('b',current_date,1,NULL,1)",
+                        "UPDATE public.schedule_day_publications SET shifts='[]'","SET ROLE wk_v7_bound_owner"):
+                with pytest.raises(InsufficientPrivilege):
+                    c.execute(sql)
+                conn.rollback()
+
+        def run(channel,capability=cap,session=None,uid=1):
+            if (capability!=cap or not staff_audience(os.environ) or not v7_point_enabled(os.environ)
+                    or not event_enabled(Kind.SCHEDULE_PUBLISHED) or not publication_start()
+                    or (channel=="android" and not native.staff_delivery_enabled())
+                    or (channel=="ios" and not ios.schedule_enrollment())):
+                return None
+            key=session or ("android-1" if channel=="android" else "apple")
+            with closing(psycopg2.connect(DSN,dbname=db.name,user=reader,password=password)) as conn,conn,conn.cursor() as c:
+                c.execute("SELECT pg_advisory_xact_lock_shared(%s,%s)",_POSITION_LOCK)
+                c.execute(STAFF_TRANSACTION)
+                c.execute(v7_point_transaction(os.environ))
+                if cancellations_enabled(os.environ):
+                    c.execute("SET LOCAL wokker_work.allow_cancellation='on'")
+                if channel=="android":
+                    c.execute("SELECT * FROM wk_v7_bound_fixture.android_result(%s,%s,%s)",(event,uid,key))
+                else:
+                    c.execute("SELECT * FROM wk_v7_bound_fixture.ios_result(%s::uuid,%s)",(handle,key))
+                rows=c.fetchall()
+                if len(rows)!=1 or not v7_point_enabled(os.environ) or not event_enabled(Kind.SCHEDULE_PUBLISHED):
+                    return None
+                work_day,label,cancelled,items=rows[0]
+                today=_today()
+                monday=today-timedelta(days=today.weekday())
+                if (not max(publication_start(),today)<=work_day<=monday+timedelta(days=13)
+                        or not isinstance(items,list) or not 1<=len(items)<=16):
+                    return None
+                result={"target":"personal_schedule","capability":cap,"day":work_day.isoformat(),
+                        "week":"next" if work_day>=monday+timedelta(days=7) else "current",
+                        "restaurant":label,"cancelled_at_point":cancelled,"point_shifts":items}
+                return {"notice":str(event),**result} if channel=="android" else result
+
+        for _ in range(2):
+            assert run("android")==({"notice":str(event),**expected} if expected else None)
+            assert run("ios")==expected
+        assert run("android",capability=None) is None and run("ios",capability="legacy") is None
+        assert run("android",session="android-2",uid=2) is None and run("ios",session="not-pilot") is None
+        if expected is not None:
+            with monkeypatch.context() as mp:
+                mp.setenv("WOKKER_NOTIFICATION_V7_ANDROID_VERSION","20")
+                assert run("android") is None and run("ios") is None
+            db.query("UPDATE restaurants SET force_status='closed' WHERE key='b'")
+            try:
+                assert run("android") is None and run("ios") is None
+            finally:
+                db.query("UPDATE restaurants SET force_status='open' WHERE key='b'")
+            db.query("UPDATE positions SET is_archived=true WHERE id=2")
+            try:
+                assert run("android") is None and run("ios") is None
+            finally:
+                db.query("UPDATE positions SET is_archived=false WHERE id=2")
+            saved=db.query("SELECT token,last_used_at FROM web_sessions WHERE token IN ('android-1','apple') ORDER BY token")
+            try:
+                db.query("UPDATE web_sessions SET last_used_at=now()-interval '31 days' WHERE token IN ('android-1','apple')")
+                assert run("android") is None and run("ios") is None
+            finally:
+                for key,stamp in saved:
+                    db.query("UPDATE web_sessions SET last_used_at=%s WHERE token=%s",(stamp,key))
+            # The exact known source revision contains the explicit visit.
+            # Untrusted cross-assignment home proof must invalidate both lanes.
+            revision_source=db.query("SELECT shifts FROM schedule_day_publications WHERE restaurant_key='b' AND revision=3")[0][0]
+            assert revision_source[0]["employee_id"]==1 and revision_source[0]["assignment_home"]=="a"
+            bad=[{**revision_source[0],"assignment_home":"b"},*revision_source[1:]]
+            try:
+                db.query("UPDATE schedule_day_publications SET shifts=%s::jsonb WHERE restaurant_key='b' AND revision=3",(json.dumps(bad),))
+                assert run("android") is None and run("ios") is None
+            finally:
+                db.query("UPDATE schedule_day_publications SET shifts=%s::jsonb WHERE restaurant_key='b' AND revision=3",(json.dumps(revision_source),))
+            assert run("android")=={"notice":str(event),**expected}
+            assert run("ios")==expected
+    finally:
+        db.query("""DROP SCHEMA wk_v7_bound_fixture CASCADE;
+                    DROP OWNED BY wk_v7_bound_reader;
+                    DROP OWNED BY wk_v7_bound_owner;
+                    DROP ROLE wk_v7_bound_reader;
+                    DROP ROLE wk_v7_bound_owner""")
+    assert snapshot()==before
+
+
 def test_v7_point_capture_delivery_open_and_legacy_isolation(db,monkeypatch):
     from routes.mobile_week import V7_NOTICE_CAPABILITY
     from utils.wokker_notification_contract import v7_android_registration
@@ -1358,6 +1609,7 @@ def test_v7_point_capture_delivery_open_and_legacy_isolation(db,monkeypatch):
     assert native.read_staff_delivery("android-1",1,event,V7_NOTICE_CAPABILITY)=={"notice":str(event),**expected}
     assert ios._open_work("apple",handle,V7_NOTICE_CAPABILITY)==expected
     assert durable_snapshot()==before
+    _exercise_v7_projection_boundary(db,monkeypatch,event,handle,expected)
     monkeypatch.setenv("WOKKER_NOTIFICATION_V7_ANDROID_VERSION","20")
     assert not native.read_staff_delivery("android-1",1,event,V7_NOTICE_CAPABILITY)
     assert not ios._open_work("apple",handle,V7_NOTICE_CAPABILITY)
@@ -1378,10 +1630,12 @@ def test_v7_point_capture_delivery_open_and_legacy_isolation(db,monkeypatch):
     assert native.read_staff_delivery("android-1",1,cancelled,V7_NOTICE_CAPABILITY)=={"notice":str(cancelled),**cancelled_expected}
     assert ios._open_work("apple",cancel_handle,V7_NOTICE_CAPABILITY)==cancelled_expected
     assert durable_snapshot()==before_cancel_taps
+    _exercise_v7_projection_boundary(db,monkeypatch,cancelled,cancel_handle,cancelled_expected)
     assert db.query("SELECT shifts FROM schedule_day_publications WHERE restaurant_key='a' AND revision=1")[0][0]==[home]
     publish("b",5,[visit,legacy_visit])
     assert not native.read_staff_delivery("android-1",1,cancelled,V7_NOTICE_CAPABILITY)
     assert not ios._open_work("apple",cancel_handle,V7_NOTICE_CAPABILITY)
+    _exercise_v7_projection_boundary(db,monkeypatch,cancelled,cancel_handle,None)
     db.query("UPDATE wokker_native_push_devices SET installed=18 WHERE session_key='android-1'")
     assert not native.read_staff_delivery("android-1",1,event,V7_NOTICE_CAPABILITY)
     assert ios.sync_save("apple",None,None,True)

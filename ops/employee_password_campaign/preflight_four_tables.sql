@@ -12,6 +12,7 @@ FROM pg_roles r WHERE r.rolname=current_user;
 
 SELECT v.name, c.oid IS NOT NULL AS installed,
        c.relnamespace=to_regnamespace(current_schema()) AS in_runtime_schema,
+       c.relkind='r' AS regular_table,
        c.relowner=(SELECT oid FROM pg_roles WHERE rolname=current_user) AS runtime_owns_table,
        c.relrowsecurity AS row_security,
        c.relforcerowsecurity AS forced_row_security,
@@ -20,10 +21,27 @@ SELECT v.name, c.oid IS NOT NULL AS installed,
         WHERE a.grantee=0) AS public_acl_entries,
        (SELECT count(*) FROM aclexplode(COALESCE(c.relacl,acldefault('r',c.relowner))) a
         WHERE a.grantee<>c.relowner AND a.grantee<>0) AS non_owner_acl_entries,
+       (SELECT count(*) FROM pg_attribute ca CROSS JOIN LATERAL aclexplode(ca.attacl) a
+        WHERE ca.attrelid=c.oid AND ca.attnum>0 AND NOT ca.attisdropped
+          AND a.grantee<>c.relowner) AS non_owner_column_acl_entries,
+       (SELECT count(*) FROM pg_depend d JOIN pg_class s ON s.oid=d.objid
+        WHERE d.refobjid=c.oid AND d.classid='pg_catalog.pg_class'::regclass
+          AND d.refclassid='pg_catalog.pg_class'::regclass AND s.relkind='S') AS owned_sequences,
        (SELECT count(*) FROM pg_policy p WHERE p.polrelid=c.oid) AS policies,
        (SELECT count(*) FROM pg_roles r WHERE r.rolname IN ('anon','authenticated','service_role')
           AND has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
           AS data_api_roles_with_privileges,
+       (SELECT count(*) FROM pg_roles r WHERE r.rolname IN ('anon','authenticated','service_role')
+          AND pg_has_role(r.oid,c.relowner,'MEMBER')) AS data_api_owner_memberships,
+       (SELECT count(*) FROM pg_roles r WHERE r.rolname IN ('anon','authenticated','service_role')
+          AND EXISTS (SELECT FROM pg_attribute ca WHERE ca.attrelid=c.oid
+            AND ca.attnum>0 AND NOT ca.attisdropped
+            AND has_column_privilege(r.oid,c.oid,ca.attnum,'SELECT,INSERT,UPDATE,REFERENCES')))
+          AS data_api_roles_with_column_privileges,
+       CASE WHEN current_setting('server_version_num')::integer >= 170000 THEN
+          (SELECT count(*) FROM pg_roles r WHERE r.rolname IN ('anon','authenticated','service_role')
+             AND has_table_privilege(r.oid,c.oid,'MAINTAIN'))
+          ELSE 0 END AS data_api_roles_with_maintain,
        has_table_privilege(current_user,c.oid,'SELECT') AS may_select,
        has_table_privilege(current_user,c.oid,'INSERT') AS may_insert,
        has_table_privilege(current_user,c.oid,'UPDATE') AS may_update,

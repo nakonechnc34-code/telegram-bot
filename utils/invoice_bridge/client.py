@@ -17,6 +17,43 @@ class RemoteError(Exception):
         super().__init__("Учебный сервер не подтвердил операцию.")
 
 
+def _unique_pairs(pairs):
+    result={}
+    for k,v in pairs:
+        check(k not in result,"Неоднозначный ответ учебного сервера.")
+        result[k]=v
+    return result
+
+
+def _invalid_constant(_):
+    raise ValueError("Недопустимый ответ учебного сервера.")
+
+
+def exact_reply(op,raw):
+    obj=json.loads(raw,object_pairs_hook=_unique_pairs,parse_constant=_invalid_constant)
+    check(type(obj) is dict and obj.get("posted") is False and obj.get("fixture") is True)
+    shared={"posted","fixture"}
+    if op=="take":
+        job=obj.get("job")
+        if job is None:
+            check(set(obj)==shared|{"job"})
+        else:
+            check(set(obj)==shared|{"job","images"})
+            check_job(job)
+            check(type(obj["images"]) is list and len(obj["images"])==len(SETS[job["sha256"]])
+                  and all(type(x) is str and 0<len(x)<=66668 for x in obj["images"]))
+    elif op=="received":
+        check(set(obj)==shared|{"received"} and obj["received"] is True)
+    elif op in ("review","status"):
+        check(set(obj)==shared|{"receipt"})
+        receipt=obj["receipt"]
+        check((op=="status" and receipt is None) or
+              (type(receipt) is str and re.fullmatch(r"[a-f0-9]{64}",receipt) is not None))
+    else:
+        raise ValueError("Неизвестный ответ учебного сервера.")
+    return obj
+
+
 class Loopback:
     """No DNS, cookies, proxies, redirects, externally supplied URLs or real tokens."""
     def __init__(self,port=8770):
@@ -32,12 +69,10 @@ class Loopback:
             res=con.getresponse()
             if res.status!=200:
                 raise RemoteError(res.status)
-            check(res.headers.get_content_type()=="application/json")
+            check(res.headers.get_content_type()=="application/json" and len(res.headers.get_all("Content-Type",[]))==1)
             raw=res.read(170001)
             check(len(raw)<=170000)
-            obj=json.loads(raw)
-            check(type(obj) is dict and obj.get("posted") is False and obj.get("fixture") is True)
-            return obj
+            return exact_reply(op,raw)
         finally:
             con.close()
 

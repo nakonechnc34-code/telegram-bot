@@ -78,6 +78,15 @@ test('offline outbox, ordered originals, explicit Windows result, scoped order c
   await route.fetch();await route.abort();
  },{times:1});
  await submit.click();
+ // The server already committed the exact request. A 200 with an invalid
+ // receipt shape must not delete the durable offline copy.
+ await page.route('**/order-invoices/bundle',async route=>{
+  const response=await route.fetch();
+  const payload=await response.json();payload.data.created="false";
+  await route.fulfill({response,json:payload});
+ },{times:1});
+ await go('Повторить отправку');
+ await expect(page.getByText('Нет подтверждения сервера',{exact:true})).toBeVisible();
  await go('Повторить отправку');
  await expect(page.getByRole('tab',{name:'Загружены · '+(before+2)})).toBeVisible();
  await expect(page.getByText(/повтор не создан/)).toBeVisible();

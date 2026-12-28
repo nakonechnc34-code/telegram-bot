@@ -152,7 +152,7 @@ async function deliver(entry){
   const hashes=await Promise.all(pages.map(v=>digest(Uint8Array.from(atob(v),x=>x.charCodeAt(0)))));
   if(!["attach","bundle"].includes(op)||allowed.get(hashes.join(","))!==op)throw Error();
   const result=await rpc(op,body);
-  if(result.posted!==false||result.fixture!==true||!result.document_id)throw Error();
+  if(!result||Object.keys(result).sort().join(",")!=="created,document_id,fixture,posted"||result.posted!==false||result.fixture!==true||typeof result.created!=="boolean"||typeof result.document_id!=="string"||!/^([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/.test(result.document_id))throw Error();
   accepted=true;localStorage.removeItem(key);
   model=await rpc("list",{restaurant});
   tab="uploaded";

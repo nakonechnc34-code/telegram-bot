@@ -10,7 +10,7 @@ import pytest
 from aiohttp.test_utils import TestClient,TestServer
 from tests.invoice_examples import DIR,SAMPLES,transcript
 from tests.procurement_invoice_http_lab import app_for,fixture_lab,headers
-from utils.invoice_bridge.client import Bridge,Store,Loopback,RemoteError,ref
+from utils.invoice_bridge.client import Bridge,Store,Loopback,RemoteError,ref,exact_reply
 from utils.invoice_bridge.contract import (SINGLE,THREE,SETS,encode,validate,identify,
                                            compare_sandbox,MODE,BOUND)
 
@@ -219,3 +219,27 @@ def test_order_change_and_expired_media(tmp_path):
             with pytest.raises(RemoteError):
                 await asyncio.to_thread(bridge.transport.request,"status",ref(item))
     asyncio.run(case())
+
+
+@pytest.mark.parametrize("op,raw",[
+    ("take",b'{"job":null,"posted":false,"fixture":true,"images":[]}'),
+    ("take",b'{"job":null,"job":null,"posted":false,"fixture":true}'),
+    ("take",b'{"posted":false,"fixture":true}'),
+    ("received",b'{"received":1,"posted":false,"fixture":true}'),
+    ("received",b'{"received":true,"posted":true,"posted":false,"fixture":true}'),
+    ("review",b'{"receipt":null,"posted":false,"fixture":true}'),
+    ("status",b'{"receipt":NaN,"posted":false,"fixture":true}'),
+    ("status",b'{"receipt":"wrong","posted":false,"fixture":true}'),
+    ("status",b'{"receipt":null,"posted":false,"fixture":true,"unexpected":1}')])
+def test_exact_worker_response_rejects_ambiguous_shape(op,raw):
+    with pytest.raises(ValueError):
+        exact_reply(op,raw)
+
+
+def test_exact_worker_response_positive_shapes():
+    def reply(op,**data):
+        return exact_reply(op,encode(dict(data,posted=False,fixture=True)))
+    assert reply("take",job=None)["job"] is None
+    assert reply("received",received=True)["received"] is True
+    assert reply("status",receipt=None)["receipt"] is None
+    assert reply("review",receipt="a"*64)["receipt"]=="a"*64

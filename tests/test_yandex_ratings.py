@@ -574,9 +574,9 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
                 # Prior-day attempt does not block this day's distinct slot;
                 # a current overview attempt blocks only that kind. No upload.
                 c.execute("""INSERT INTO wokker_yandex_ratings.dispatch
-                    (schedule_id,report_date,revision,scheduled_at,chat_id,topic_id,kind,state)
-                    VALUES(%s,%s,%s,%s,%s,%s,'overview','attempted')""",
-                    (sid,wednesday.date(),rev,wednesday,b["chat_id"],b["topic_id"]))
+                    (schedule_id,report_date,revision,scheduled_at,chat_id,topic_id,kind,period_from,period_through,state)
+                    VALUES(%s,%s,%s,%s,%s,%s,'overview',%s,%s,'attempted')""",
+                    (sid,wednesday.date(),rev,wednesday,b["chat_id"],b["topic_id"],wed_start,wed_end))
                 with pytest.raises(r.Conflict):
                     r.check_due(c,OWNER,sid,rev,wednesday,"overview")
                 assert r.check_due(c,OWNER,sid,rev,wednesday,"ratings")[2].startswith(b"\x89PNG")

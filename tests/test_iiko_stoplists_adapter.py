@@ -392,6 +392,28 @@ class StopListsAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(answer.state.snapshot)
         self.assertEqual(1, len(broker.calls))
 
+    async def test_unexpected_broker_error_has_fixed_hold_and_does_not_retry(self):
+        broker = MockBroker()
+        async def bad_transport(*_):
+            raise RuntimeError("sensitive provider error must stay internal")
+        broker.transport = bad_transport
+        result = await broker.step(broker.start())
+        self.assertEqual("unavailable", result.status)
+        self.assertTrue(result.state.halted)
+        self.assertIsNone(result.state.snapshot)
+        self.assertEqual("halted", (await broker.step(result.state)).status)
+
+    async def test_unexpected_account_hold_error_still_attempts_method_hold(self):
+        broker = MockBroker()
+        broker.responses[Method.ORGANIZATIONS] = Reply(429, None, 1, 180)
+        async def bad_hold(*_):
+            raise RuntimeError("database temporarily unavailable")
+        broker.hold = bad_hold
+        result = await broker.step(broker.start())
+        self.assertEqual("account_hold_unconfirmed", result.status)
+        self.assertTrue(result.state.halted)
+        self.assertEqual((PROOF.dictionaries, False, 180), broker.finishes[0][:3])
+
 
 if __name__ == "__main__":
     unittest.main()

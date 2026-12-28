@@ -491,3 +491,42 @@ Only with explicit owner confirmation of the original source wire and ledger SHA
 For cutoff reconciliation, enable `WOKKER_VENDOR_START_BASELINE_GROUP_SHIFT=1` along with starting baseline and growth flags when the owner explicitly approves exactly the two additions from the prior full capture to close without sending. `WOKKER_VENDOR_START_BASELINE_PRIOR_COUNT` and `WOKKER_VENDOR_START_BASELINE_PRIOR_SET_SHA256` must be the operator-confirmed historical full normalized list; previous-day rows transformed back to their original today label must reproduce it exactly. Unique subset of approved count/SHA separates approved silent baseline from precisely two previously added identities. Both fresh captures must have identical normalized full set. Exactly those two unseen prior-group additions become immutable suppressed history without raw order numbers, no receipt or delivery claim; new unseen current rows (at most ten) get ordinary pending routes. Other additions, changed point/rating, missing rows, ambiguous subset or absent scope fail closed. No old comments sent; automatic delivery remains a separate permitted activation. No schema migration.
 
 If the source grant was renewed after the previous feed was durably recorded, the exact approved group shift alone may refer to that historical DB cutoff. The feed must still match owner/pins/scope, be the adjacent prior day and no more than 24h old. The source observations in both preview and commit must be within the currently active grant. No ordinary baseline, arbitrary growth, mismatched prior SHA, or pre-grant snapshot can bridge the boundary. Do not backdate the permission or patch the database. No source reader change.
+
+
+### Separate OFF gate: missing exact unclaimed deferred comment
+
+`WOKKER_VENDOR_PERIODIC_DEFERRED_MISSING=1` is receiver-side only, default OFF.
+Requires the already authorized standing partial proof and terminal-missing
+source mode (`ORDER_STANDING`, `PARTIAL_PROOF`, `TERMINAL_MISSING`, existing
+exact owner, route, epoch and grant window, ordinary order-alert sender).
+It does not enlarge source access, retry, query cadence, coverage, or the VPS
+tombstone permission. Do not enable as part of the OFF release.
+
+For an otherwise complete unchanged same-day snapshot, independently prove
+each disappeared pending row has its exact durable deferred-comment record:
+original own auto receipt, generation/binding/mapping pins, immutable current
+route and epoch, exact pending state/order, no receipt, ordinary claim or
+cutover claim. This is separate from terminal/held evidence. The decision
+HMAC binds the entire private missing deferred witness and live grant; the
+existing locked intake revalidates it before any update. Bad original proof,
+changed row, ordinary unclaimed pending without deferred evidence, claim
+uncertainty, or missing route still fail closed.
+
+The existing ingestion sets visibility false, retains original pending
+state/first_seen/order/reference and does not create any claim or receipt for
+that missing row. New independent current eligible rows use ordinary pinned
+routes and exact proof; ACK still requires all nondeferred rows drained and
+revalidates every invisible deferred record. Owner status can show
+`deferred_not_visible`; the exception view retains current_presence_missing.
+This is not dispute/removal or a notification. Exact reappearance never
+creates a new pending identity. Without independently current exact proof it
+stays held; if an existing deferred row is offered for sending under this
+mode, proof checked_at must equal current snapshot observation and be
+strictly later than original deferred evidence, with original first_seen
+and unchanged row/route. Source tombstones intentionally do not manufacture
+new proof for reappearance. No old comment or absent assertion may be reused.
+First disappearance at a rollover is not relaxed; an already invisible
+deferred row remains pending through the existing quiet next-day baseline,
+without replay. All other manual, prior-day and uncertain fences unchanged.
+No schema or production configuration changes are required or performed by
+this code draft.

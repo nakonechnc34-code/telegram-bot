@@ -33,13 +33,16 @@ def checked(initial,permit,stamp):
 
 def plan(cur,cfg,uid,b,mapping,names,points,feed,routes,p,snapshot,initial,permit,stamp,proofs=None):
     if not checked(initial,permit,stamp):raise auto.Blocked("configuration_changed")
+    deferred_permit=auto.deferred_missing_permit(initial,stamp)
+    gate=(deferred_permit,routes) if deferred_permit is not None else None
     result,_=review.plan_locked(cur,cfg,uid,b,mapping,points,p,feed,snapshot.observation,stamp,
-                                  reviewed_quarantine=True,reviewed_deferred=True,reviewed_hold=True)
+                                  reviewed_quarantine=True,reviewed_deferred=True,reviewed_hold=True,missing_deferred_gate=gate)
     if not result["day_transition"] or not result["unseen_current_potentially_eligible"]:
         return None
     day=stamp.astimezone(health.MOSCOW).date();at=p["observed_at"]
     def reject():raise auto.Blocked("rollover_requires_owner_review")
-    if (not result["rollover_ready"] or result["changed"] or feed["display_day"]+timedelta(days=1)!=day
+    if (not result["rollover_ready"] or result["changed"] or result.get("missing_deferred_rollover",0)
+            or feed["display_day"]+timedelta(days=1)!=day
             or p["window"][1]!=day.isoformat() or not permit[1]<=feed["observed_at"]<at<=stamp
             or at-feed["observed_at"]>timedelta(minutes=15)):
         reject()
@@ -86,8 +89,10 @@ def preview(initial,snapshot,permit,stamp,proofs=None):
 def stage(initial,snapshot,raw,raw_proof,permit,expected,clock):
     stamp=clock()
     proofs=sender.validate_proofs(raw_proof,snapshot,raw,permit,stamp)
+    deferred_permit=auto.deferred_missing_permit(initial,stamp)
     def authorize(cur):
-        if not checked(initial,permit,clock()):return False
+        when=clock()
+        if not checked(initial,permit,when) or auto.deferred_missing_permit(initial,when)!=deferred_permit:return False
         obs.r.owner_current(cur,initial[1])
         return checked(initial,permit,clock())
     def prepare(cur,cfg,uid,b,mapping,points,p,feed,observation,now):

@@ -32,6 +32,7 @@ PREFIX=periodic.PREFIX
 TABLE="wokker_vendor_reviews.order_observation_auto_receipt"
 LOG=logging.getLogger(__name__)
 MAX_RECEIPTS=200000
+DEFERRED_MISSING_FLAG=PREFIX+"DEFERRED_MISSING"
 LAST_RUN=None
 # Fixed diagnostic phases only. No raw response, IDs, exception text or secrets.
 _PHASE=ContextVar("vendor_intake_phase",default="configuration")
@@ -82,6 +83,16 @@ def missing_mode():
     except ValueError:raise Blocked("order_alert_permission_required") from None
 
 
+def deferred_missing_permit(initial,stamp):
+    """Default OFF; only the already-authorized standing partial source."""
+    if os.getenv(DEFERRED_MISSING_FLAG)!="1":return None
+    if not missing_mode():raise Blocked("order_alert_permission_required")
+    from utils import vendor_order_alert_sender as sender
+    permit=sender.config(stamp)
+    if not sender.authorized(initial,permit,stamp):raise Blocked("order_alert_permission_required")
+    return permit
+
+
 def status_pins():
     try:return setting("AUTO_PREPARE_OWNER_ID"),setting("AUTO_PREPARE_BINDING")
     except Blocked:return None,None
@@ -89,7 +100,7 @@ def status_pins():
 def config():
     if os.getenv(PREFIX+"AUTO_PREPARE")!="1":return None
     if os.getenv(PREFIX+"AUTO_DISPATCH")=="1":raise Blocked("review_identity_and_comment_contract_unverified")
-    if missing.enabled() and not missing_mode():raise Blocked("order_alert_permission_required")
+    if (missing.enabled() or os.getenv(DEFERRED_MISSING_FLAG)=="1") and not missing_mode():raise Blocked("order_alert_permission_required")
     from utils import vendor_partial_order_proof as partial
     if partial.rollover_enabled() and (not partial.enabled() or os.getenv(PREFIX+"ORDER_ALERTS")!="1"):
         raise Blocked("order_alert_permission_required")
@@ -150,29 +161,36 @@ def current_receipt(cur,uid,cfg,feed):
     return cur.fetchone()
 
 
-def clear(cur,uid):
+def clear(cur,uid,*,missing_deferred_gate=None,b=None,allowed=None):
     from utils import vendor_cutover_quarantine as quarantine
     cfg=obs.config();excluded=hold.automatic_hashes(cur,cfg,uid)
     from utils import vendor_deferred_comment as deferred
-    waiting=deferred.hashes(cur,cfg,uid)
+    records=deferred.records(cur,cfg,uid)
+    waiting=list(records)
     legacy=obs._legacy_counts(cur,uid)
     cur.execute("SELECT count(*) FILTER(WHERE state='pending' AND NOT(observation_hash=ANY(%s::text[]))) AS pending,count(*) FILTER(WHERE state IN('attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[]))) AS uncertain FROM wokker_vendor_reviews.order_observation_seen",(waiting,excluded))
     counts=cur.fetchone()
     if legacy["uncertain"] or counts["uncertain"]:raise Blocked("delivery_uncertain")
     if legacy["pending"] or counts["pending"]:raise Blocked("comment_attestation_pending")
+    if missing_deferred_gate is not None:
+        permit,routes=missing_deferred_gate
+        cur.execute("SELECT * FROM "+deferred.SEEN+" WHERE state='pending' AND NOT visible AND observation_hash=ANY(%s::text[]) ORDER BY observation_hash",(waiting,))
+        saved={x["observation_hash"]:x for x in cur.fetchall()}
+        deferred.missing_witnesses(cur,b,allowed,territorial.routing(cur,b,allowed),saved,records,set(saved),routes,permit[0])
 
 
-def decision(cur,cfg,uid,b,mapping,allowed,feed,snapshot,stamp):
+def decision(cur,cfg,uid,b,mapping,allowed,feed,snapshot,stamp,*,missing_deferred_gate=None):
     p=vendor_all_order_window(mapping,snapshot.observation,stamp,cfg[4])
-    result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,snapshot.observation,stamp,reviewed_quarantine=True,reviewed_deferred=True,reviewed_hold=True)
+    result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,snapshot.observation,stamp,reviewed_quarantine=True,reviewed_deferred=True,reviewed_hold=True,missing_deferred_gate=missing_deferred_gate)
     return result
 
 
-def mode(result):
+def mode(result,*,deferred_gate=False):
     if result["uncertain"] or result["legacy_uncertain"]:raise Blocked("delivery_uncertain")
     if result["pending_total"] or result["legacy_pending"]:raise Blocked("comment_attestation_pending")
     if result["exact_replay"] and result["rollover_ready"]:return "exact"
     if result["day_transition"]:
+        if deferred_gate and result.get("missing_deferred_rollover",0):raise Blocked("rollover_requires_owner_review")
         if result["changed"]:raise Blocked("observation_changed")
         # Date groups aren't publication timestamps: never silently swallow
         # unseen eligible present-day observations on an automatic rollover.
@@ -180,7 +198,9 @@ def mode(result):
         if result["rollover_ready"]:return "rollover"
     if result["current_step"] and result["current_intake_ready"]:
         if result["changed"]:raise Blocked("observation_changed")
-        if result["not_visible_now"] and (not missing_mode() or result.get("missing_terminal",0)+result.get("missing_held",0)!=result["not_visible_now"]):
+        verified_missing=result.get("missing_terminal",0)+result.get("missing_held",0)
+        if deferred_gate:verified_missing+=result.get("missing_deferred",0)
+        if result["not_visible_now"] and (not missing_mode() or verified_missing!=result["not_visible_now"]):
             raise Blocked("observation_changed")
         return "current"
     raise Blocked("source_snapshot_not_ready")
@@ -189,8 +209,10 @@ def mode(result):
 def inspect(initial,snapshot,stamp):
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         cfg,uid,b,mapping,names,allowed,feed,routes=locked(cur,initial,stamp)
-        result=decision(cur,cfg,uid,b,mapping,allowed,feed,snapshot,stamp)
-        kind=mode(result)
+        permit=deferred_missing_permit(initial,stamp)
+        gate=(permit,routes) if permit is not None else None
+        result=decision(cur,cfg,uid,b,mapping,allowed,feed,snapshot,stamp,missing_deferred_gate=gate)
+        kind=mode(result,deferred_gate=permit is not None)
         if kind=="exact":
             existing=current_receipt(cur,uid,cfg,feed)
             if not existing:raise Blocked("manual_snapshot_wait")
@@ -204,8 +226,10 @@ def prepare(initial,snapshot,kind,expected,stamp):
     if kind not in ("current","rollover"):raise Blocked("source_snapshot_not_ready")
     expected_route=None
     missing_gate=missing_mode()
+    deferred_permit=deferred_missing_permit(initial,stamp)
     def authorize(cur):
-        if not authorized(initial) or missing_mode()!=missing_gate:return False
+        if (not authorized(initial) or missing_mode()!=missing_gate
+                or deferred_missing_permit(initial,stamp)!=deferred_permit):return False
         obs.r.owner_current(cur,initial[1])
         if expected_route is not None:
             cfg=obs.config()
@@ -221,9 +245,10 @@ def prepare(initial,snapshot,kind,expected,stamp):
         names={x["key"]:x["name"] for x in cur.fetchall()}
         routes=route_digest(cur,cfg,b,names,allowed)
         expected_route=routes
-        result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,raw,now,reviewed_quarantine=True,reviewed_deferred=True,reviewed_hold=True)
+        gate=(deferred_permit,routes) if deferred_permit is not None else None
+        result,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,raw,now,reviewed_quarantine=True,reviewed_deferred=True,reviewed_hold=True,missing_deferred_gate=gate)
         review._digest(expected,result["decision_digest"])
-        if mode(result)!=kind:raise Blocked("source_snapshot_not_ready")
+        if mode(result,deferred_gate=deferred_permit is not None)!=kind:raise Blocked("source_snapshot_not_ready")
         # A concurrent/previous receipt for the same timestamp must be exact.
         cur.execute("SELECT count(*) AS n FROM "+TABLE)
         if cur.fetchone()["n"]>=MAX_RECEIPTS:raise Blocked("auto_receipt_capacity")
@@ -249,7 +274,9 @@ def ack_ready(initial,expected,stamp,*,empty=False):
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         cfg,uid,b,mapping,names,allowed,feed,routes=locked(cur,initial,stamp)
         obs._check_fresh(feed,stamp)
-        clear(cur,uid)
+        permit=deferred_missing_permit(initial,stamp)
+        gate=(permit,routes) if permit is not None else None
+        clear(cur,uid,missing_deferred_gate=gate,b=b,allowed=allowed)
         receipt=current_receipt(cur,uid,cfg,feed)
         if not receipt:
             if empty:return None
@@ -429,6 +456,8 @@ def owner_status(key,uid):
             result["deferred"]=len(waiting)
             cur.execute("SELECT count(*) AS n FROM wokker_vendor_reviews.order_observation_seen WHERE observation_hash=ANY(%s::text[]) AND display_day<%s",(waiting,health.now().astimezone(obs.v.MOSCOW).date()))
             result["deferred_expired"]=cur.fetchone()["n"]
+            cur.execute("SELECT count(*) AS n FROM "+deferred.SEEN+" WHERE observation_hash=ANY(%s::text[]) AND NOT visible",(waiting,))
+            result["deferred_not_visible"]=cur.fetchone()["n"]
         active_pending=result["pending"]-result.get("deferred",0)
         cur.execute("SELECT max(observed_at) AS prepared,max(acknowledged_at) AS ack FROM "+TABLE+" WHERE owner_id=%s AND generation=%s AND binding_revision=%s AND mapping_revision=%s",(owner,*cfg[:3]))
         last=cur.fetchone()

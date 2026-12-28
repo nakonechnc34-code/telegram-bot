@@ -4,7 +4,7 @@ This is the next **read-only evidence contract**, not an admission gate, source
 reader, permission or release recommendation. It is independent of the existing
 #708 → #763 → #764 → #766 → #767 guard stack (also in #774). It does not duplicate
 their guard, migrations, transport, pacing, quota or scheduler. Main
-`ce1dcf66f7ec4b80ca5668f61d21d54fffa15ec9` includes the saved-hour Sales #759
+`3a3c851ec061061d398b289f7682d5bb8fc66300` includes the saved-hour Sales #759
 behavior. That code deliberately does not reorder totals or infer missing hours.
 
 ## Entry and exact local evidence

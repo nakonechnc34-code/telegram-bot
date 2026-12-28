@@ -14,7 +14,8 @@ from psycopg2 import Error as DatabaseError
 from psycopg2.extras import RealDictCursor, Json
 from config import SESSION_TTL_DAYS
 from db import _run
-from utils.yandex_db import get_conn
+from utils.yandex_db import get_conn, Unavailable
+from scripts.sales_telegram_demo import DemoError
 from routes.portal_session import _request_db_key, is_mobile_portal_session, is_portal_same_origin
 from utils.sales_telegram_schedule import api, parse_link, send, verify_group
 from utils.yandex_rating_image import card, send_photo
@@ -691,6 +692,36 @@ def check_due(cur,uid,sid,rev,now,kind,lock=False):
     return b,at,png
 
 
+_DISPATCH_PHASES=frozenset({"candidate_read","provider_preflight","claim_transaction","finish_claimed",
+    "finish_connection","finish_setup","revalidate","send_photo","finalize_update","finalize_commit"})
+_DISPATCH_PROVIDER=frozenset({"not_called","send_photo_called_unknown","validated_receipt_returned"})
+
+
+def _dispatch_diagnostic(kind,phase,exc,provider="not_called"):
+    # Fixed categories only. No schedule/chat/topic, receipt ID, payload,
+    # credentials, exception text or raw provider response. A validated
+    # receipt marker is local evidence only, not a committed dispatch.
+    if kind not in KINDS or phase not in _DISPATCH_PHASES or provider not in _DISPATCH_PROVIDER:
+        return
+    if isinstance(exc,Unavailable): reason="database_unavailable"
+    elif isinstance(exc,DatabaseError):
+        code=getattr(exc,"pgcode",None)
+        if code in ("55P03","57014"): reason="timeout_or_lock"
+        elif code=="25P02": reason="aborted_transaction"
+        elif code in ("25P03","25P04"): reason="transaction_timeout"
+        elif code=="42501": reason="database_permission"
+        elif isinstance(code,str) and code.startswith("08"): reason="database_connection"
+        else: reason="database_error"
+    elif isinstance(exc,DemoError): reason="provider_error"
+    elif isinstance(exc,Conflict): reason="conflict"
+    elif isinstance(exc,PermissionError): reason="permission"
+    elif isinstance(exc,TimeoutError): reason="timeout"
+    elif isinstance(exc,OSError): reason="network"
+    else: reason="other"
+    logger.warning("Yandex ratings dispatch diagnostic kind=%s phase=%s reason=%s provider=%s",
+                   kind,phase,reason,provider)
+
+
 def tick(now,retry_after=None):
     uid=owner()
     if not worker_enabled():
@@ -711,6 +742,7 @@ def tick(now,retry_after=None):
             break
         if (sid,rev,kind) in retry_after:
             continue
+        phase="candidate_read"
         try:
             with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
                 set_short_lock_timeout(cur)
@@ -718,9 +750,11 @@ def tick(now,retry_after=None):
                 if png is None:
                     continue
             budget-=1
+            phase="provider_preflight"
             client=api()
             # Provider checks outside database locks; no external calls on request paths except explicit test.
             private_topic(client,b["chat_id"])
+            phase="claim_transaction"
             with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
                 set_short_lock_timeout(cur)
                 locks(cur)
@@ -734,54 +768,79 @@ def tick(now,retry_after=None):
                 if not cur.fetchone():
                     continue
             # Durable claim before upload, global target/date slot uniqueness. No retries after uncertain send.
+            phase="finish_claimed"
             finish_day(uid,sid,rev,at,kind,client)
         except (Conflict,PermissionError):
             continue
         except Exception as exc:
             retry_after[(sid,rev,kind)]=now+timedelta(minutes=5)
+            # finish_day records the more precise phase itself.
+            if phase!="finish_claimed":
+                _dispatch_diagnostic(kind,phase,exc)
             logger.warning("Yandex ratings preflight/dispatch: %s",type(exc).__name__)
 
 
 def finish_day(uid,sid,rev,at,kind,client):
-    with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        set_short_lock_timeout(cur)
-        outcome="skipped"
-        receipt=None
-        try:
-            now=datetime.now(timezone.utc)
-            if not worker_enabled():
-                raise Conflict
-            owner_current(cur,uid)
-            b=schedule(cur,uid,sid,rev,True)
-            if due(b,now)!=at:
-                raise Conflict
-            target_ok(cur,b["chat_id"],b["topic_id"])
-            period=period_for(b,at) if kind=="overview" else (None,None)
-            cur.execute("""SELECT period_from,period_through FROM wokker_yandex_ratings.dispatch
-                WHERE schedule_id=%s AND scheduled_at=%s AND revision=%s AND kind=%s AND state='attempted'""",(sid,at,rev,kind))
-            claim=cur.fetchone()
-            if not claim or (claim["period_from"],claim["period_through"])!=period:
-                raise Conflict
-            png=ready_payload(cur,b,at,now,kind)
-            if png is None:
-                raise Conflict
-            # The schedule row and owner role are protected while making the one bounded upload.
-            # No shared module-wide advisory lock is held during the provider call.
-        except (Conflict,PermissionError):
-            pass
-        except Exception:
-            outcome="unconfirmed"
-        else:
-            outcome="unconfirmed"
+    phase="finish_connection"
+    provider="not_called"
+    try:
+        with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+            phase="finish_setup"
+            set_short_lock_timeout(cur)
+            outcome="skipped"
+            receipt=None
+            phase="revalidate"
             try:
-                receipt=send_photo(client,b["chat_id"],b["topic_id"],png)
-                if type(receipt) is int and receipt>0:
-                    outcome="sent"
-            except Exception:
-                pass
-        cur.execute("""UPDATE wokker_yandex_ratings.dispatch SET state=%s,receipt=%s
-            WHERE schedule_id=%s AND scheduled_at=%s AND revision=%s AND kind=%s AND state='attempted'""",
-                    (outcome,receipt if outcome=="sent" else None,sid,at,rev,kind))
+                now=datetime.now(timezone.utc)
+                if not worker_enabled():
+                    raise Conflict
+                owner_current(cur,uid)
+                b=schedule(cur,uid,sid,rev,True)
+                if due(b,now)!=at:
+                    raise Conflict
+                target_ok(cur,b["chat_id"],b["topic_id"])
+                period=period_for(b,at) if kind=="overview" else (None,None)
+                cur.execute("""SELECT period_from,period_through FROM wokker_yandex_ratings.dispatch
+                    WHERE schedule_id=%s AND scheduled_at=%s AND revision=%s AND kind=%s AND state='attempted'""",(sid,at,rev,kind))
+                claim=cur.fetchone()
+                if not claim or (claim["period_from"],claim["period_through"])!=period:
+                    raise Conflict
+                png=ready_payload(cur,b,at,now,kind)
+                if png is None:
+                    raise Conflict
+                # The schedule row and owner role are protected while making the one bounded upload.
+                # No shared module-wide advisory lock is held during the provider call.
+            except (Conflict,PermissionError) as exc:
+                _dispatch_diagnostic(kind,phase,exc,provider)
+            except Exception as exc:
+                outcome="unconfirmed"
+                _dispatch_diagnostic(kind,phase,exc,provider)
+            else:
+                outcome="unconfirmed"
+                phase="send_photo"
+                provider="send_photo_called_unknown"
+                try:
+                    receipt=send_photo(client,b["chat_id"],b["topic_id"],png)
+                    if type(receipt) is int and receipt>0:
+                        outcome="sent"
+                        provider="validated_receipt_returned"
+                except Exception as exc:
+                    _dispatch_diagnostic(kind,phase,exc,provider)
+            phase="finalize_update"
+            try:
+                cur.execute("""UPDATE wokker_yandex_ratings.dispatch SET state=%s,receipt=%s
+                    WHERE schedule_id=%s AND scheduled_at=%s AND revision=%s AND kind=%s AND state='attempted'""",
+                            (outcome,receipt if outcome=="sent" else None,sid,at,rev,kind))
+            except DatabaseError as exc:
+                # The dedicated connection wrapper normalizes SQLSTATEs into
+                # Unavailable. Record this fixed classification before that
+                # boundary, then let the original error roll back unchanged.
+                _dispatch_diagnostic(kind,phase,exc,provider)
+                raise
+            phase="finalize_commit"
+    except Exception as exc:
+        _dispatch_diagnostic(kind,phase,exc,provider)
+        raise
 
 
 async def worker():

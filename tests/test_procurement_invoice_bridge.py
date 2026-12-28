@@ -389,3 +389,182 @@ def test_unreadable_has_no_fields_no_post_and_no_duplicate(tmp_path):
             recovered=await call(bridge.receive)
             assert recovered["job"]["job_id"]!=did and recovered["job"]["linked"]
     asyncio.run(case())
+
+
+# Regressions for exact HTTP framing: complete-looking JSON is not a complete
+# HTTP message when Content-Length has not been fulfilled. No network is used;
+# real stdlib HTTPResponse parses deterministic wire bytes in memory.
+@pytest.mark.parametrize("op,payload",[
+    ("take",{"job":None}),
+    ("received",{"received":True}),
+    ("status",{"receipt":"a"*64}),
+    ("review",{"receipt":"a"*64}),
+])
+def test_loopback_requires_complete_http_message(monkeypatch,op,payload):
+    import io
+    import http.client
+    from utils.invoice_bridge import client
+
+    body=encode({"fixture":True,"posted":False,**payload})
+    class Socket:
+        def makefile(self,*args,**kwargs):
+            return io.BytesIO(wire)
+    class Connection:
+        def __init__(self,*args,**kwargs):
+            pass
+        def request(self,*args,**kwargs):
+            pass
+        def getresponse(self):
+            response=http.client.HTTPResponse(Socket())
+            response.begin()
+            return response
+        def close(self):
+            pass
+
+    def message(declared):
+        return (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                +b"Content-Length: "+str(declared).encode()+b"\r\n"
+                +b"Connection: close\r\n\r\n"+body)
+
+    monkeypatch.setattr(client,"HTTPConnection",Connection)
+    wire=message(len(body))
+    assert Loopback().request(op,{})=={"fixture":True,"posted":False,**payload}
+    # A complete-looking JSON prefix, oversize length, duplicate length and
+    # a chunked body (even well framed) are not valid fixed-fixture responses.
+    broken=[
+        message(len(body)+15),
+        message(170001),
+        message(len(body)).replace(b"Connection: close",b"Content-Length: 1\r\nConnection: close"),
+        (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+         b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+         +format(len(body),"x").encode()+b"\r\n"+body+b"\r\n0\r\n\r\n"),
+        (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+         b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+         +format(len(body),"x").encode()+b"\r\n"+body+b"\r\n"),
+    ]
+    for wire in broken:
+        with pytest.raises((ValueError,http.client.IncompleteRead)):
+            Loopback().request(op,{})
+
+
+def test_truncated_review_receipt_remains_uncertain_until_status(monkeypatch,tmp_path):
+    import io
+    import hashlib
+    import http.client
+    from utils.invoice_bridge import client
+
+    store=Store(tmp_path,Tokens())
+    j=dict(lease=str(uuid4()),job_id=str(uuid4()),restaurant=BOUND,
+           linked=True,sha256=identify(fixture(THREE)))
+    pages=transcript(THREE)
+    item=store.save(dict(job=j,phase="review",receipt=None,pages=pages,schema=MODE))
+    calls=[]
+    digest=None
+    class Socket:
+        def makefile(self,*args,**kwargs):
+            return io.BytesIO(self.wire)
+    class Connection:
+        def __init__(self,*args,**kwargs):
+            pass
+        def request(self,method,path,body,**kwargs):
+            nonlocal digest
+            op=path.rsplit("/",1)[1]
+            calls.append(op)
+            if op=="review":
+                digest=hashlib.sha256(body).hexdigest()
+            result=encode({"fixture":True,"posted":False,"receipt":digest})
+            declared=len(result)+(15 if op=="review" else 0)
+            sock=Socket()
+            sep=bytes([13,10])
+            sock.wire=sep.join([b"HTTP/1.1 200 OK",b"Content-Type: application/json",
+                b"Content-Length: "+str(declared).encode(),b"Connection: close",b"",result])
+            self.socket=sock
+        def getresponse(self):
+            response=http.client.HTTPResponse(self.socket)
+            response.begin()
+            return response
+        def close(self):
+            pass
+
+    monkeypatch.setattr(client,"HTTPConnection",Connection)
+    bridge=Bridge(store,Loopback(),DIR)
+    with pytest.raises((ValueError,http.client.IncompleteRead)):
+        bridge.send(item,pages,approved=True,marks=proof(pages))
+    pending=store.records()[0]
+    assert pending["phase"]=="uncertain" and pending["receipt"]==digest
+    assert calls==["review"]
+    bridge.reconnect()
+    assert store.records()[0]["phase"]=="returned"
+    assert calls==["review","status"]
+
+
+@PG
+@pytest.mark.parametrize("committed",[False,True])
+def test_restart_revoked_worker_and_grant_hold_exact_draft_without_replay(tmp_path,committed):
+    """Fixed fixture identity rotation only; no production pairing exists."""
+    async def case():
+        async with fixture_lab() as (pool,lab,supplier,batch), TestClient(TestServer(app_for(lab))) as c:
+            await pool.execute("UPDATE procurement_invoice_policy SET enabled=true,retention_approved_at=now()")
+            upload=dict(batch=batch,revision=7,restaurant="a",supplier=supplier,
+                        request_id=str(uuid4()),pages=[base64.b64encode(x).decode() for x in fixture(THREE)])
+            async with c.post(API+"bundle",json=upload,headers=headers()) as response:
+                assert response.status==200
+                document=(await response.json())["data"]["document_id"]
+
+            calls=[]
+            class Wire(Loopback):
+                drop=True
+                def request(self,op,data):
+                    calls.append(op)
+                    if op=="review" and self.drop:
+                        self.drop=False
+                        if committed:
+                            super().request(op,data)
+                        raise ConnectionResetError
+                    return super().request(op,data)
+
+            wire=Wire(c.server.port)
+            protect=Tokens()
+            def restart():
+                return Bridge(Store(tmp_path,protect),wire,DIR)
+            bridge=restart()
+            item=await asyncio.to_thread(bridge.receive)
+            pages=transcript(THREE)
+            with pytest.raises(ConnectionResetError):
+                await asyncio.to_thread(bridge.send,item,pages,approved=True,marks=proof(pages))
+            # Persisted, exact local draft and ambiguous receipt survive restart.
+            expected,=bridge.store.records()
+            assert expected["phase"]=="uncertain" and expected["pages"]==pages
+            assert calls==["take","received","review"]
+            old_token=lab.repo.worker_token
+            lab.repo.worker_token="x"*43
+            try:
+                bridge=restart()
+                with pytest.raises(RemoteError) as error:
+                    await asyncio.to_thread(bridge.reconnect)
+                assert error.value.status==401
+                assert bridge.store.records()==[expected]
+            finally:
+                # Restoration applies only to the same disposable fixture.
+                lab.repo.worker_token=old_token
+            await pool.execute("UPDATE procurement_invoice_grants SET enabled=false WHERE user_id=3")
+            bridge=restart()
+            totals=await asyncio.to_thread(bridge.reconnect)
+            assert totals["changed"]==1 and bridge.store.records()==[expected]
+            assert calls==["take","received","review","status","status"]
+            await pool.execute("UPDATE procurement_invoice_grants SET enabled=true WHERE user_id=3")
+            bridge=restart()
+            totals=await asyncio.to_thread(bridge.reconnect)
+            after,=bridge.store.records()
+            assert after["pages"]==pages and calls==["take","received","review","status","status","status"]
+            if committed:
+                assert totals["returned"]==1 and after["phase"]=="returned" and after["receipt"]==expected["receipt"]
+            else:
+                assert totals["review"]==1 and after["phase"]=="review" and after["receipt"] is None
+            # Repeated reconnect must not replay review, even if server says
+            # no prior receipt. A new review requires fresh human approval.
+            await asyncio.to_thread(bridge.reconnect)
+            assert calls.count("review")==1
+            row=await pool.fetchrow("SELECT attempts,review IS NOT NULL AS reviewed FROM procurement_invoice_jobs WHERE document_id=$1",UUID(document))
+            assert row["attempts"]==1 and row["reviewed"] is committed
+    asyncio.run(case())

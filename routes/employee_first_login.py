@@ -9,6 +9,7 @@ from middleware.rate_limit import get_client_ip
 from routes.auth import _sync_get_user_by_login
 from routes.portal_session import (is_portal_host, is_portal_same_origin, _portal_secret,
                                    _session_db_key, _set_cookie, _set_challenge, _COOKIE_MAX_AGE)
+from utils import login_shared_limit
 from utils import employee_first_login as first
 from utils import employee_browser_challenge as challenge
 import secrets
@@ -58,8 +59,14 @@ async def set_first_password(request):
     if (not isinstance(permanent, str) or not 12 <= len(permanent) <= 128
             or not permanent.strip() or permanent == data["password"]):
         return reply({"error": "invalid_new_password"}, 400)
-    if not _check_rate_limit(get_client_ip(request)):
+    allowed, _reservation, unavailable = await login_shared_limit.admit(
+        get_client_ip(request), _check_rate_limit)
+    if unavailable:
+        return reply({"error": "unavailable"}, 503)
+    if not allowed:
         return reply({"error": "too_many_attempts"}, 429)
+    # First-login attempts historically stay charged even after success.
+    # Do not reset the shared quota here.
     try:
         user = await _run(_sync_get_user_by_login, data["login"])
         if user and user.get("password_hash") == first.PENDING_PASSWORD:
@@ -132,8 +139,14 @@ async def browser_change_complete(request):
     permanent = body.get("new_password") if isinstance(body, dict) and set(body)=={"new_password"} else None
     if not isinstance(permanent,str) or not 12<=len(permanent)<=128 or not permanent.strip():
         return reply({"error": "invalid_new_password"}, 400)
-    if not _check_rate_limit(get_client_ip(request)):
+    allowed, _reservation, unavailable = await login_shared_limit.admit(
+        get_client_ip(request), _check_rate_limit)
+    if unavailable:
+        return reply({"error": "unavailable"}, 503)
+    if not allowed:
         return reply({"error": "too_many_attempts"}, 429)
+    # First-login attempts historically stay charged even after success.
+    # Do not reset the shared quota here.
     session_cookie = secrets.token_urlsafe(32)
     session_key = _session_db_key(session_cookie, secret)
     try:

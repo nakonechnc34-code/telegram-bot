@@ -15,7 +15,7 @@ RECEIPTS="wokker_vendor_reviews.order_observation_cutover_recovery"
 def enabled():
     return os.getenv(FLAG)=="1"
 
-def hashes(cur,cfg,uid):
+def cutover_hashes(cur,cfg,uid):
     # OFF leaves all pre-existing guards exactly unchanged. Missing schema
     # fails closed, not a bypass. Pins and immutable claim must agree.
     if not enabled():return []
@@ -36,6 +36,12 @@ def hashes(cur,cfg,uid):
     rows=cur.fetchall()
     if len(rows)>=200:raise obs.Reject
     return [x["observation_hash"] for x in rows]
+
+def hashes(cur,cfg,uid):
+    # Separate independent ordinary disposition; never write a cutover row.
+    from utils import vendor_ordinary_quarantine as ordinary
+    return sorted(set(cutover_hashes(cur,cfg,uid))|set(ordinary.hashes(cur,cfg,uid)))
+
 
 def stopped():
     return (enabled() and os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")=="0"

@@ -303,6 +303,102 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
         with admin.cursor() as cur:
             cur.execute("SELECT has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_deferred_comment','SELECT'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_deferred_comment','INSERT'),has_any_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_deferred_comment','UPDATE'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_deferred_comment','DELETE')")
             assert cur.fetchone()==(True,True,False,False)
+        ordinary_migration=(ROOT/"docs/sql/wokker-vendor-ordinary-quarantine.sql").read_text()
+        with admin.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="wrong operator"):
+                cur.execute(ordinary_migration)
+            cur.execute("ROLLBACK")
+        with operator.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="division by zero"):
+                cur.execute(ordinary_migration.rsplit("COMMIT;",1)[0]+"SELECT 1/0; COMMIT;")
+            cur.execute("ROLLBACK")
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('wokker_vendor_reviews.order_observation_alert_quarantine')")
+            assert cur.fetchone()==(None,)
+        with operator.cursor() as cur:
+            cur.execute(ordinary_migration)
+            with pytest.raises(psycopg2.Error,match="unexpected schema"):
+                cur.execute(ordinary_migration)
+            cur.execute("ROLLBACK")
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("SELECT has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_quarantine','SELECT'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_quarantine','INSERT'),has_any_column_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_quarantine','UPDATE'),has_table_privilege('wokker_yandex_runtime','wokker_vendor_reviews.order_observation_alert_quarantine','DELETE'),relrowsecurity,relforcerowsecurity FROM pg_class WHERE oid='wokker_vendor_reviews.order_observation_alert_quarantine'::regclass")
+            assert cur.fetchone()==(True,True,False,False,True,True)
+        hold_migration=(ROOT/"docs/sql/wokker-vendor-attempt-hold.sql").read_text()
+        def storage_membership():
+            with admin.cursor() as cur:
+                cur.execute("""SELECT grantor,admin_option,inherit_option,set_option FROM pg_auth_members
+                    WHERE roleid='wokker_yandex_storage'::regrole AND member='postgres'::regrole ORDER BY grantor""")
+                return cur.fetchall()
+        original_membership=storage_membership()
+        assert original_membership==[(10,True,False,False)]
+        # If the operator already has a self-granted membership, never
+        # overwrite/revoke it as though it were created by this migration.
+        with operator.cursor() as cur:
+            cur.execute("GRANT wokker_yandex_storage TO postgres WITH SET TRUE, INHERIT TRUE GRANTED BY postgres")
+            with_self=storage_membership()
+            assert len(with_self)==2 and original_membership[0] in with_self
+            with pytest.raises(psycopg2.Error,match="existing operator storage membership"):cur.execute(hold_migration)
+            cur.execute("ROLLBACK")
+            assert storage_membership()==with_self
+            cur.execute("REVOKE wokker_yandex_storage FROM postgres GRANTED BY postgres")
+        assert storage_membership()==original_membership
+        with admin.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="wrong operator"):cur.execute(hold_migration)
+            cur.execute("ROLLBACK")
+        with operator.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="division by zero"):
+                cur.execute(hold_migration.rsplit("COMMIT;",1)[0]+"SELECT 1/0; COMMIT;")
+            cur.execute("ROLLBACK")
+        assert storage_membership()==original_membership
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('wokker_vendor_reviews.order_observation_attempt_hold')")
+            assert cur.fetchone()==(None,)
+        # Supabase-style hostile default ACL must abort, not silently create
+        # a table accessible to other Data API roles or broader runtime writes.
+        with admin.cursor() as cur:
+            for role in ("anon","authenticated","service_role"):
+                cur.execute("SELECT 1 FROM pg_roles WHERE rolname=%s",(role,))
+                if not cur.fetchone():cur.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(role)))
+            cur.execute("ALTER DEFAULT PRIVILEGES FOR ROLE wokker_yandex_storage IN SCHEMA wokker_vendor_reviews GRANT ALL ON TABLES TO anon,authenticated,service_role,wokker_yandex_runtime")
+        with operator.cursor() as cur:
+            with pytest.raises(psycopg2.Error,match="unexpected ACL"):cur.execute(hold_migration)
+            cur.execute("ROLLBACK")
+        with admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('wokker_vendor_reviews.order_observation_attempt_hold')")
+            assert cur.fetchone()==(None,)
+            cur.execute("ALTER DEFAULT PRIVILEGES FOR ROLE wokker_yandex_storage IN SCHEMA wokker_vendor_reviews REVOKE ALL ON TABLES FROM anon,authenticated,service_role,wokker_yandex_runtime")
+        attest()
+        with operator.cursor() as cur:
+            cur.execute(hold_migration)
+            with pytest.raises(psycopg2.Error,match="unexpected schema"):cur.execute(hold_migration)
+            cur.execute("ROLLBACK")
+        assert storage_membership()==original_membership
+        attest()
+        with admin.cursor() as cur:
+            cur.execute("""SELECT has_table_privilege('wokker_yandex_runtime',oid,'SELECT'),
+                has_table_privilege('wokker_yandex_runtime',oid,'INSERT'),
+                has_any_column_privilege('wokker_yandex_runtime',oid,'UPDATE'),
+                has_table_privilege('wokker_yandex_runtime',oid,'DELETE'),relrowsecurity,relforcerowsecurity
+                FROM pg_class WHERE oid='wokker_vendor_reviews.order_observation_attempt_hold'::regclass""")
+            assert cur.fetchone()==(True,True,False,False,True,True)
+            for role in ("anon","authenticated","service_role"):
+                cur.execute("SELECT has_table_privilege(%s,'wokker_vendor_reviews.order_observation_attempt_hold','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')",(role,))
+                assert cur.fetchone()==(False,)
+            cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_attempt_hold")
+            assert cur.fetchone()==(0,)
+        # Exact old V1 role attestation excludes the new privileged relation:
+        # any new connection from that old version must fail closed. Already
+        # attested connections retain original-token semantics, covered separately.
+        old_attest=scope._ATTEST.replace(
+            " UNION ALL SELECT 'wokker_vendor_reviews','order_observation_attempt_hold',true,true,false,false\n WHERE to_regclass('wokker_vendor_reviews.order_observation_attempt_hold') IS NOT NULL\n","")
+        assert old_attest!=scope._ATTEST
+        with monkeypatch.context() as old:
+            old.setattr(scope,"_ATTEST",old_attest)
+            with pytest.raises(scope.Unavailable):attest()
+        attest()
         correction_migration=(ROOT/"docs/sql/wokker-yandex-rating-corrections.sql").read_text()
         with admin.cursor() as cur:
             with pytest.raises(psycopg2.Error,match="wrong operator"):
@@ -446,6 +542,55 @@ def test_pg17_non_super_operator_atomic_install_and_role_drift(monkeypatch):
         with pytest.raises(scope.Unavailable):attest()
         with admin.cursor() as cur:
             cur.execute("GRANT wokker_yandex_runtime TO postgres WITH SET FALSE,INHERIT FALSE,ADMIN TRUE")
+        attest()
+        # Real owner HTTP against the actual attested dedicated runtime.
+        from routes import vendor_exceptions_v1 as ev,portal_session as portal
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient,TestServer
+        import asyncio
+        monkeypatch.setattr(reviews,"get_conn",isolated_connection)
+        portal_secret="17"*32
+        good_cookie="A"*43;bad_cookie="B"*43;mobile_cookie="m."+"C"*43
+        monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET",portal_secret)
+        with operator.cursor() as cur:
+            for cookie,uid in ((good_cookie,11),(bad_cookie,21),(mobile_cookie,11)):
+                cur.execute("INSERT INTO public.web_sessions(token,user_id,last_used_at) VALUES(%s,%s,NOW())",
+                    (portal._session_db_key(cookie,bytes.fromhex(portal_secret)),uid))
+        def state_before():
+            with admin.cursor() as cur:
+                cur.execute("SELECT state,receipt,order_number FROM wokker_vendor_reviews.order_observation_seen ORDER BY state")
+                states=cur.fetchall()
+                cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_attempt_hold")
+                return states,cur.fetchone()[0]
+        before=state_before()
+        headers={"Host":portal.PORTAL_HOST,"Origin":portal.PORTAL_ORIGIN,"Sec-Fetch-Site":"same-origin",
+                 "Cookie":portal.PORTAL_COOKIE_NAME+"="+good_cookie}
+        body={"route":None,"state":None,"limit":100}
+        async def route_scenario():
+            disabled=web.Application();ev.mount(disabled)
+            async with TestClient(TestServer(disabled)) as client:
+                assert (await client.post(ev.API,json=body,headers=headers)).status==404
+            monkeypatch.setenv(ev.FLAG,"1")
+            mounted=web.Application();ev.mount(mounted)
+            async with TestClient(TestServer(mounted)) as client:
+                for h in (dict(headers,Origin="https://other.invalid"),dict(headers,Cookie=portal.PORTAL_COOKIE_NAME+"="+bad_cookie),
+                          dict(headers,Cookie=portal.PORTAL_COOKIE_NAME+"="+mobile_cookie)):
+                    assert (await client.post(ev.API,json=body,headers=h)).status==403
+                page=await client.get(ev.PAGE,headers=headers)
+                assert page.status==200 and "Требуют внимания" in await page.text()
+                result=await client.post(ev.API,json=body,headers=headers)
+                assert result.status==200,await result.text()
+                payload=await result.json()
+                assert payload["total"]==1 and payload["rows"][0]["state"]=="unconfirmed"
+                assert payload["rows"][0]["restaurant_key"]=="Point A" and payload["rows"][0]["never_retry"]
+                assert not payload["manual_claim_allowed"] and not payload["short_order_available"]
+                assert "order_number" not in repr(payload) and "observation_hash" not in repr(payload)
+                assert (await client.post(ev.API+"/send",json=body,headers=headers)).status==404
+                assert (await client.post(ev.API,json={**body,"route":"secondary"},headers=headers)).status==400
+                monkeypatch.setenv(ev.FLAG,"0")
+                assert (await client.post(ev.API,json=body,headers=headers)).status==404
+        asyncio.run(route_scenario())
+        assert state_before()==before
         attest()
     finally:
         if operator is not None:operator.close()

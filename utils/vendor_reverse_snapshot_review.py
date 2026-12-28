@@ -44,7 +44,7 @@ def _now():
     return datetime.now(timezone.utc)
 
 
-def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,claimed=None,*,reviewed_quarantine=False,reviewed_deferred=False):
+def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,claimed=None,*,reviewed_quarantine=False,reviewed_deferred=False,reviewed_hold=False):
     """Read-only aggregate decision and private exact witness; no provider call.
 
     During claim revalidation, reconstruct precisely the pre-claim state, then
@@ -95,10 +95,13 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
     if not deferred_ids.issubset({x["observation_hash"] for x in pending}):raise obs.Reject
     pending=[x for x in pending if x["observation_hash"] not in deferred_ids]
     deferred_fence=not (reviewed_deferred and deferred.enabled()) and deferred.any_pending(cur)
+    from utils import vendor_attempted_hold as hold
+    held=set(hold.hashes(cur,cfg,uid)) if reviewed_hold and reviewed_quarantine else set()
+    if reviewed_hold and not reviewed_quarantine:raise obs.Reject
     uncertain=counts.get("attempted",0)+counts.get("unconfirmed",0)
     if reviewed_quarantine:
         from utils import vendor_cutover_quarantine as quarantine
-        excluded=quarantine.hashes(cur,cfg,uid)
+        excluded=set(quarantine.hashes(cur,cfg,uid))|held
         uncertain-=len(excluded)
         if uncertain<0:raise obs.Reject
     # Independent age metric: the exclusive missing/changed categories do
@@ -140,13 +143,19 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
                        and not pending and not uncertain and legacy_clear)
     current_send_ready=bool((exact or current_step) and selected and cutover and _current_enabled()
                             and not uncertain and legacy_clear)
+    missing_ids=visible.keys()-rows.keys()
+    from utils import vendor_ordinary_quarantine as ordinary
+    closed_ordinary=set(ordinary.hashes(cur,cfg,uid)) if reviewed_quarantine else set()
+    missing_terminal=sum((saved[k]["state"] in ("baseline","sent","suppressed") or (saved[k]["state"]=="unconfirmed" and k in closed_ordinary))
+                         and saved[k]["order_number"] is None
+                         and (saved[k]["state"]!="sent" or bool(saved[k]["receipt"])) for k in missing_ids)
     out={"day_transition":rollover,"exact_replay":exact,
          "current_step":current_step,"current_intake_ready":current_ready,
          "current_send_ready":current_send_ready,
          "previous_day":old,"snapshot_day":day,
          "visible":len(rows),"already_seen":len(rows)-len(fresh),
          "changed":sum(_witness(saved[i])!=rows[i] for i in saved.keys()&rows.keys()),
-         "not_visible_now":len(visible.keys()-rows.keys()),
+         "not_visible_now":len(missing_ids),"missing_terminal":missing_terminal,
          "unseen_current":current_new,"unseen_previous":len(fresh)-current_new,
          "unseen_current_potentially_eligible":current_eligible,
          "new_silent_baseline":len(fresh) if rollover else 0,
@@ -161,6 +170,7 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
          "recover_ready":bool(rollover and selected and cutover and _recovery_enabled() and not uncertain and legacy_clear),
          "rollover_ready":bool((rollover or exact) and cutover and not pending and not uncertain and legacy_clear),
          **groups}
+    if reviewed_hold and hold.enabled():out["missing_held"]=len(missing_ids&held)
     if reviewed_deferred and deferred.enabled():out["deferred_pending"]=len(deferred_ids)
     # Hash only rows the decision or ensuing mutation can touch, plus exact
     # state totals. Historical non-visible non-pending rows have no mutation.
@@ -357,6 +367,8 @@ def recover_one(header,key,uid,snapshot,expected,authorize,now=None,comment_proo
         _digest(expected,result["decision_digest"])
         if not result[ready_key] or not row or not authorize():raise obs.Reject
         comment=_attested_comment(comment_proof,expected,row)
+        from utils import vendor_prior_day_fence as prior_fence
+        prior_fence.guard(cur,row["observation_hash"])
         obs.v.actor(cur,key,uid)
         if obs.config()!=cfg or not obs._review_cutover() or not enabled():raise obs.Reject
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state='attempted',order_number=NULL

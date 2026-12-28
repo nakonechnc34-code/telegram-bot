@@ -50,7 +50,7 @@ def decision(cur,cfg,uid,b,mapping,names,points,p,feed,snapshot,initial,stamp):
         raise obs.Reject
     routes=auto.route_digest(cur,cfg,b,names,points)
     result,_=review.plan_locked(cur,cfg,uid,b,mapping,points,p,feed,snapshot.observation,stamp,
-                                  reviewed_quarantine=True,reviewed_deferred=True)
+                                  reviewed_quarantine=True,reviewed_deferred=True,reviewed_hold=True)
     if not result["day_transition"] or not result["rollover_ready"] or result["changed"]:raise obs.Reject
     # Prior current-day cards still fall within the new window. A disappearance
     # there is not explained by rolling off the oldest day.
@@ -105,7 +105,7 @@ def commit(key,uid,snapshot,initial,expected,clock):
                     (snapshot.digest,uid,*cfg[:3],p["window"][1],p["observed_at"],routes,result["pending"],now))
         staged.update(result)
         return result["pending"]
-    result=obs.ingest_reviewed_rollover_current(recovery.header(),snapshot.observation,snapshot.pins,prepare,authorized,stamp)
+    result=obs.ingest_reviewed_rollover_current(recovery.header(),snapshot.observation,snapshot.pins,prepare,authorized,stamp,reviewed_hold=True)
     if result!={"state":"accepted"} or not staged:raise obs.Reject
     return {"state":"new_day_staged_without_send","pending":staged["pending"],"primary":staged["primary"],"secondary":staged["secondary"]}
 

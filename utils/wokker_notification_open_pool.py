@@ -117,6 +117,8 @@ def _config(env):
 
 async def inspect_catalogue(conn,database):
     """Only call within a read-only transaction. Fixed booleans, no identity strings."""
+    if await conn.fetchval("SHOW transaction_read_only",timeout=3)!="on":
+        return {"status":"blocked_transaction","functions_verified":0}
     await conn.execute("SET LOCAL statement_timeout = '2s'",timeout=3)
     await conn.execute("SET LOCAL lock_timeout = '1s'",timeout=3)
     await conn.execute("SET LOCAL search_path = pg_catalog",timeout=3)
@@ -193,11 +195,15 @@ def _reference(value):
     raise OpenUnavailable("invalid OPEN argument")
 
 
-class OpenCapability:
+class _OpenCapability:
     """Trusted internal caller only; never use to split enrollment or projection transactions."""
-    def __init__(self,pool,database):
+    def __init__(self,pool,database,env):
         self._pool=pool
         self._database=database
+        self._env=env
+
+    def _enabled(self):
+        return self._env.get(ENABLE)=="1" and self._env.get(VALIDATE)!="1"
 
     async def _read(self,operation,*args):
         # No arbitrary caller-provided SQL. This also rechecks actual pool role
@@ -209,12 +215,12 @@ class OpenCapability:
             "v7_android_open":"SELECT restaurant_key,work_date,revision,cancelled_from FROM wokker_work.v7_android_open($1,$2,$3)",
             "v7_ios_open":"SELECT restaurant_key,work_date,revision,cancelled_from,uid FROM wokker_work.v7_ios_open($1,$2)",
         }.get(operation)
-        if sql is None:
-            raise OpenUnavailable("invalid OPEN operation")
+        if sql is None or not self._enabled():
+            raise OpenUnavailable("invalid or disabled OPEN operation")
         async def run():
             async with self._pool.acquire(timeout=3) as conn, conn.transaction(isolation="repeatable_read",readonly=True):
                 result=await inspect_catalogue(conn,self._database)
-                if result["status"]!="open_catalogue_verified":
+                if result["status"]!="open_catalogue_verified" or not self._enabled():
                     raise OpenUnavailable("OPEN catalogue rejected")
                 return tuple(dict(row) for row in await conn.fetch(sql,*args,timeout=3))
         try:return await asyncio.wait_for(run(),timeout=10)
@@ -278,7 +284,7 @@ async def open_runtime(*,env=None,create_pool=None):
             pool.terminate()
         raise OpenUnavailable("OPEN configuration unavailable") from None
     try:
-        yield OpenCapability(pool,params["database"])
+        yield _OpenCapability(pool,params["database"],env)
     finally:
         try:await asyncio.wait_for(pool.close(),timeout=3)
         except asyncio.CancelledError:

@@ -1,0 +1,41 @@
+name: Notification pool audit PG17
+on:
+  pull_request:
+    paths:
+      - 'app.py'
+      - 'utils/wokker_notification_pool_audit.py'
+      - 'tests/test_wokker_notification_pool_audit.py'
+      - '.github/workflows/notification-pool-audit-pg17.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17.11
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: wokker_push_pool_audit_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d wokker_push_pool_audit_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      WOKKER_PUSH_POOL_AUDIT_CI_DSN: postgresql://ci:ci@127.0.0.1:5432/wokker_push_pool_audit_ci
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/wokker_push_pool_audit_ci
+      ENV: test
+      ADMIN_PASSWORD: isolated-only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q tests/test_wokker_notification_pool_audit.py

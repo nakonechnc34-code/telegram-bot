@@ -44,6 +44,22 @@ def statements():
     return parts
 
 
+def dependency_blocker(rows):
+    required = {"users", "web_sessions", "sales_sessions", "timesheet_sessions", "control_sessions", "admin_audit"}
+    if len(rows) != 6 or {row["name"] for row in rows} != required:
+        return "unavailable"
+    if any(row["name"] == "users" and row["runtime_row_security_active"] is not False for row in rows):
+        return "blocked_user_visibility"
+    if not all(
+        all(row[key] is True for key in ("installed", "in_runtime_schema", "may_select_user_id",
+             "may_read_account", "may_update_password", "may_insert_required", "may_revoke_required"))
+        and row["runtime_row_security_active"] is False
+        for row in rows
+    ):
+        return "blocked_dependency_security"
+    return None
+
+
 async def inspect_connection(conn):
     parts = statements()
     # Read-only on actual runtime role; never output schema/role names.
@@ -59,30 +75,29 @@ async def inspect_connection(conn):
         if len(rows) != 4 or {row["name"] for row in rows} != specs:
             return {"status": "unavailable"}
         if not all(row["installed"] is True for row in rows):
-            return {"status": "missing_schema", "installed": sum(row["installed"] is True for row in rows)}
+            installed = sum(row["installed"] is True for row in rows)
+            # Even before creating tables, prove the schema permissions and the
+            # six existing stores on the same connection. No account data read.
+            dependencies = await conn.fetch(parts[5], timeout=3)
+            return {"status": "missing_schema", "installed": installed,
+                    "fresh_install_schema_ready": installed == 0 and role["fresh_install_schema_ready"] is True,
+                    "existing_dependencies_ready": dependency_blocker(dependencies) is None}
         if not all(
-            all(row[key] is True for key in ("in_runtime_schema", "runtime_owns_table", "row_security",
+            all(row[key] is True for key in ("in_runtime_schema", "regular_table", "runtime_owns_table", "row_security",
                  "may_select", "may_insert", "may_update", "may_delete"))
             and row["forced_row_security"] is False
             and row["runtime_row_security_active"] is False
             and all(row[key] == 0 for key in ("public_acl_entries", "non_owner_acl_entries",
-                     "policies", "data_api_roles_with_privileges"))
+                     "policies", "data_api_roles_with_privileges",
+                     "non_owner_column_acl_entries", "owned_sequences", "data_api_owner_memberships",
+                     "data_api_roles_with_column_privileges", "data_api_roles_with_maintain"))
             for row in rows
         ):
             return {"status": "blocked_table_security"}
         dependencies = await conn.fetch(parts[5], timeout=3)
-        required = {"users", "web_sessions", "sales_sessions", "timesheet_sessions", "control_sessions", "admin_audit"}
-        if len(dependencies) != 6 or {row["name"] for row in dependencies} != required:
-            return {"status": "unavailable"}
-        if any(row["name"] == "users" and row["runtime_row_security_active"] is not False for row in dependencies):
-            return {"status": "blocked_user_visibility"}
-        if not all(
-            all(row[key] is True for key in ("installed", "in_runtime_schema", "may_select_user_id",
-                 "may_read_account", "may_update_password", "may_insert_required", "may_revoke_required"))
-            and row["runtime_row_security_active"] is False
-            for row in dependencies
-        ):
-            return {"status": "blocked_dependency_security"}
+        blocker = dependency_blocker(dependencies)
+        if blocker is not None:
+            return {"status": blocker}
         await conn.execute(parts[6], timeout=3)
         eligible = await conn.fetchrow(parts[7], timeout=3)
         members = await conn.fetchrow(parts[8], timeout=3)

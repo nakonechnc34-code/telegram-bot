@@ -317,13 +317,15 @@ verified complete actual provider page. It requires the exact protected old
 wire, ledger and tombstone SHA-256 values in
 `WOKKER_VENDOR_PERIODIC_CALENDAR_RECOVERY_WIRE`,
 `..._LEDGER`, `..._TOMBSTONES`, as well as exact approved counts
-`..._SHIFT_COUNT` and `..._WITHDRAW_COUNT` (canonical nonnegative decimals).
+`..._SHIFT_COUNT`, `..._UNCHANGED_COUNT` and `..._WITHDRAW_COUNT` (canonical nonnegative decimals; unchanged may be zero).
 Operator must obtain those values from the authorized source and independently
 inspect the prior stage and actual current full source before allowing one
 correction; never infer counts from order-number dates or receiver totals.
 
 Every previously labelled Today order must still exist at exact same point
-and rating, with only Today -> Yesterday change. Previous Yesterday rows
+and rating, with only Today -> Yesterday change, or remain identical Today
+and already have an exact active ledger marker. An unchanged nonmarker is refused.
+Unchanged markers retain the original first-observed witness, not new eligibility. Previous Yesterday rows
 may be unchanged or absent; missing ones use the ordinary keyed tombstone
 semantics, not a dispute or delivery assertion. Exact visible date links
 must corroborate every current group twice, including final guard after
@@ -334,7 +336,7 @@ may receive new first-observed markers. Old, withdrawn and tombstone-
 reappeared identities receive no new proof. A keyed, private immutable
 calendar-context-correction-archive.json binds old and fresh wire digests,
 old ledger/tombstone digests, real source observation times and shifted/
-withdrawn identity witnesses. Existing prior tombstones are preserved.
+unchanged/withdrawn identity witnesses (archive version v2). Existing prior tombstones are preserved.
 The source writes archive before any stage replacement and commits healthy
 heartbeat last; any torn file set fails closed on restart. A conflicting
 archive is never overwritten. Disable one-shot flag after successful

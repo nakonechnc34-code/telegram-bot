@@ -6,6 +6,7 @@ transport which proves the entire response was consumed. No automatic retry.
 """
 import asyncio
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from math import isfinite
 from threading import Event, Thread
 from time import monotonic
@@ -41,7 +42,17 @@ class _Cursor:
             raise ValueError("guard parameter mismatch")
         params = [UUID(v) if p.name == "uuid" and type(v) is str else v
                   for p, v in zip(parameters, values)]
-        return await stmt.fetch(*params, timeout=1)
+        rows = await stmt.fetch(*params, timeout=1)
+        attributes = stmt.get_attributes()
+        # asyncpg represents PostgreSQL +/-infinity timestamptz as naive
+        # datetime extrema; psycopg2's guard sees aware timestamptz. Only
+        # normalize these exact sentinels, never ordinary naive timestamps.
+        def normalize(value, attribute):
+            if (attribute.type.name == "timestamptz" and type(value) is datetime
+                    and value.tzinfo is None and value in (datetime.min,datetime.max)):
+                return value.replace(tzinfo=timezone.utc)
+            return value
+        return [tuple(normalize(v,a) for v,a in zip(row,attributes)) for row in rows]
 
     def execute(self, query, values=()):
         pieces = query.split("%s")
@@ -81,7 +92,7 @@ class SerialAsyncGuard:
     async def _transaction(self, operation, *args, **kwargs):
         # Acquisition, SQL and release bounded; short transaction only. If the
         # ack is lost the caller may not infer rollback. No transport inside.
-        async with self._pool.acquire(timeout=2) as conn:
+        async with asyncio.timeout(15), self._pool.acquire(timeout=2) as conn:
             async with conn.transaction():
                 await conn.execute("SET LOCAL statement_timeout='1000ms'", timeout=1)
                 await conn.execute("SET LOCAL lock_timeout='100ms'", timeout=1)
@@ -116,16 +127,9 @@ class SerialAsyncGuard:
         if status != "granted":
             return ReadOutcome(status)
         if stop.is_set() or monotonic() >= deadline:
-            # No worker was started. A cancellation or lost ack never releases
-            # unless the existing exact guard confirms the not_started proof.
-            try:
-                proven = await self._transaction(
-                    guard.finish_proven,self._scope,token,self._owner,
-                    proof="not_started",pace_policy=guard.FAST_ALL_PACE_POLICY)
-                if proven is True:
-                    return ReadOutcome("cancelled")
-            except Exception:
-                pass
+            # Cancellation/elapsed budget after commit remains unknown even
+            # if this wrapper can prove no thread started. Do not silently
+            # release the operator's exact permit on an interrupted request.
             return await self._unknown(token)
 
         result = []

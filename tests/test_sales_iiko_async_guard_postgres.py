@@ -183,3 +183,49 @@ def test_async_ambiguous_commit_and_durable_retry_after(isolated_guard,failure):
                         assert cur.fetchone()[0]>=2390
                 assert len(requests)==(0 if failure=="lost_grant" else 1)
     asyncio.run(run())
+
+def test_async_cancel_after_commit_ack_in_flight_never_invokes(isolated_guard):
+    tx,scope,schema=fixture_db(isolated_guard)
+    token=uuid4()
+    async def run():
+        acknowledged, resume = asyncio.Event(), asyncio.Event()
+        class DelayedAck(SerialAsyncGuard):
+            async def _transaction(self,operation,*args,**kwargs):
+                result=await super()._transaction(operation,*args,**kwargs)
+                if operation is guard.claim:
+                    acknowledged.set()
+                    await resume.wait()
+                return result
+        async with await pool_for(schema) as pool:
+            a=DelayedAck(pool,scope=scope,account_scope=scope,owner_instance=uuid4(),enabled=True)
+            b=SerialAsyncGuard(pool,scope=scope,account_scope=scope,owner_instance=uuid4(),enabled=True)
+            def forbidden():
+                raise AssertionError("cancelled caller must never invoke transport")
+            task=asyncio.create_task(a.execute(token=token,kind="preview",read=forbidden,timeout=10))
+            await asyncio.wait_for(acknowledged.wait(),5)
+            assert state(tx,token)==("active",None)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            resume.set()
+            await until(lambda: not a._tasks)
+            assert state(tx,token)==("uncertain",None)
+            assert (await b.execute(token=uuid4(),kind="background",read=forbidden,timeout=10)).status=="uncertain"
+    asyncio.run(run())
+
+def test_async_direct_exact_sql_roundtrip(isolated_guard):
+    tx,scope,schema=fixture_db(isolated_guard)
+    token=uuid4()
+    async def run():
+        async with await pool_for(schema) as pool:
+            owner=uuid4()
+            a=SerialAsyncGuard(pool,scope=scope,account_scope=scope,owner_instance=owner,enabled=True)
+            # Direct bridge regression deliberately surfaces DB/type errors
+            # rather than swallowing them as the public fail-closed outcome.
+            status,deadline=await a._transaction(guard.claim,scope,token,owner,"preview",
+                                          enabled=True,pace_policy=guard.FAST_ALL_PACE_POLICY)
+            assert status=="granted" and deadline is not None
+            assert await a._transaction(guard.finish_proven,scope,token,owner,proof="joined",
+                      pace_policy=guard.FAST_ALL_PACE_POLICY,paced_outcome="success")
+            assert state(tx,token)==("terminal","joined")
+    asyncio.run(run())

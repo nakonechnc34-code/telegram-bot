@@ -99,7 +99,13 @@
   `WOKKER_EMPLOYEE_PREFLIGHT_ENABLED=1` и новым каноническим UUID
   `WOKKER_EMPLOYEE_PREFLIGHT_RUN_ID`. Логи содержат агрегаты/статус, не имена
   роли или schema, не DB URL. При status database_preflight_ready готова
-  только БД, не backup/устройства/кампания. После проверки снять флаг; не
+  только БД, не backup/устройства/кампания. До установки таблиц тот же статус
+  missing_schema с installed=0 возвращает только две дополнительные булевы
+  величины: fresh_install_schema_ready (однозначная runtime schema, USAGE,
+  CREATE, REFERENCES на users.user_id) и existing_dependencies_ready (6
+  существующих хранилищ доступны по строгой metadata проверке и полной
+  видимости RLS). Частичная установка не считается fresh. TRUE в обоих
+  полях не разрешает DDL без backup/restore и отдельного согласования. После проверки снять флаг; не
   использовать старый трёхтабличный статус как доказательство 068.
 
 ## 4. Smoke, физические устройства и включение

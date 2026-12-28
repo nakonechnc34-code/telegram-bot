@@ -49,7 +49,7 @@ def grant(now):
         day=date.fromisoformat(g["report_date"])
         if day.isoformat()!=g["report_date"] or day!=now.astimezone(r.MOSCOW).date():
             raise r.Conflict
-        at=stamp(g["scheduled_at"]);start=stamp(g["not_before"]);end=stamp(g["until"])
+        at=stamp(g["scheduled_at"]).astimezone(r.MOSCOW);start=stamp(g["not_before"]);end=stamp(g["until"])
         if (at.astimezone(r.MOSCOW).date()!=day or at.second or at.microsecond
                 or not at<=start<=now<end or end-start>timedelta(hours=2)
                 or end.astimezone(r.MOSCOW).date()!=day):
@@ -84,7 +84,7 @@ def marked_png(png,at,observed):
         raise r.Conflict
     with Image.open(BytesIO(png)) as original:
         original.load()
-        if original.format!="PNG" or original.width!=1080 or original.height+1080+110>9800:
+        if original.format!="PNG" or not 800<=original.width<=2200 or original.height+original.width+110>9800:
             raise r.Conflict
         out=Image.new("RGB",(original.width,original.height+110),"#ffffff")
         out.paste(original.convert("RGB"),(0,110))

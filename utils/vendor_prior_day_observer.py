@@ -126,9 +126,8 @@ def observe(browser, entries, *, expected_count, authority, mapping, pins, grant
     bp = stage.proof(mapping, before, clock())
     mp = stage.proof(mapping, middle, clock())
     ap = stage.proof(mapping, after, clock())
-    for p in (mp, ap):
-        if any(p[k] != bp[k] for k in ("window","scope","order_observations")):
-            raise stage.Stop("observation_changed")
+    if not prior.continuity(bp,mp) or not prior.continuity(mp,ap):
+        raise stage.Stop("observation_changed")
     if not bp["observed_at"] < mp["observed_at"] < ap["observed_at"]:
         raise stage.Stop("observation_changed")
     candidates = {}

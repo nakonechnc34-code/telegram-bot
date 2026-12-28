@@ -15,7 +15,7 @@ from utils import vendor_order_alert_proof as order
 from utils.vendor_observation_outbox import clean_comment
 
 FLAG = "WOKKER_VENDOR_PERIODIC_PRIOR_DAY_PROOF"
-VERSION = "wokker-vendor-prior-display-day-v1"
+VERSION = "wokker-vendor-prior-display-day-v2"
 _ITEM = {"restaurant_key", "source_key", "visible_order_number", "display_group_day",
          "rating", "kind", "binding_revision", "observation_hash", "origin_receipt_sha256"}
 _CARD = {"restaurant_key", "source_key", "visible_order_number", "display_label",
@@ -79,13 +79,26 @@ def _manifest(raw, pins, grant, owner, route, base_sha, mapping, stamp):
         raise stage.Stop("permission_required") from None
 
 
+def continuity(before,after):
+    """Only monotonic independent current-day additions; prior rows immutable.
+    Does not assign publication time, change date labels, or create send eligibility.
+    Complete scope/window and old rows must agree exactly; any disappearance,
+    changed identity/rating/point, or added prior-day record refuses the proof.
+    """
+    if before["window"]!=after["window"] or before["scope"]!=after["scope"]:
+        return False
+    old,new=before["order_observations"],after["order_observations"]
+    if not set(old)<=set(new) or any(new[k]!=v for k,v in old.items()):
+        return False
+    return all(new[k][1]==after["window"][1] for k in set(new)-set(old))
+
+
 def _snapshots(raw_before, raw_after, pins, mapping, item, start, stamp):
     a,b = wire.parse(raw_before, pins),wire.parse(raw_after,pins)
     p,q = stage.proof(mapping,a.observation,stamp),stage.proof(mapping,b.observation,stamp)
     ta,tb = p["observed_at"],q["observed_at"]
     if (not start <= ta < tb <= stamp or stamp-ta > stage.MAX_AGE
-            or p["window"] != q["window"] or p["scope"] != q["scope"]
-            or p["order_observations"] != q["order_observations"]):
+            or not continuity(p,q)):
         raise ValueError
     expected = {k:v for k,v in item.items() if k not in
                 ("binding_revision","observation_hash","origin_receipt_sha256")}

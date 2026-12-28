@@ -291,3 +291,14 @@ def test_prior_source_post_publication_keeps_ordinary_artifacts(scene,tmp_path,m
         hook.run(browser,a,*args)
         assert hook.first is None
     finally:os.close(fd)
+
+def test_prior_v2_current_addition_allowed_but_old_rows_immutable(scene):
+    before=scene[1];after=scene[2]
+    extra=dict(after["rows"][1],visible_order_number="260128-1234569")
+    after["rows"].append(extra);after["visible_total"]+=1
+    assert parse(scene,build(scene))["state"]=="absent"
+    extra["display_group_day"]=before["from_date"]
+    with pytest.raises(stage.Stop,match="comment_unverified"):build(scene)
+    extra["display_group_day"]=before["through_date"]
+    after["rows"].pop(0);after["visible_total"]-=1
+    with pytest.raises(stage.Stop,match="comment_unverified"):build(scene)

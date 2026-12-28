@@ -193,7 +193,7 @@ class PostPublication:
                     browser.verify_calendar_recovery(mapping,final,clock,guard)
                     a=stage.proof(mapping,before,clock());m=stage.proof(mapping,observation,clock())
                     b=stage.proof(mapping,final,clock())
-                    if all(a[k]==m[k]==b[k] for k in ("window","scope","order_observations")):
+                    if prior.continuity(a,m) and prior.continuity(m,b):
                         rb,ra=wire.envelope(base[0],before),wire.envelope(base[0],final)
                         for raw,item in selected:
                             guard();digest=sha256(raw).hexdigest()

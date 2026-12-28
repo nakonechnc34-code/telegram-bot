@@ -1844,8 +1844,13 @@ async def sales_order_type_report(request: web.Request) -> web.Response:
 
 
 
-def _channel_receipt_coverage(groups, mapping):
-    """Report complete points and, separately, proven groups in partial points."""
+def _incomplete_iiko_points(groups):
+    return {group["restaurant_key"] for group in groups if group.get("iiko_day_incomplete")}
+
+
+def _channel_receipt_coverage(groups, mapping, *, incomplete_points=()):
+    """Report confirmed counts without treating an absent channel as a proven zero."""
+    incomplete = set(incomplete_points) | _incomplete_iiko_points(groups)
     by_hour = {}
     def valid_count(value):
         return value is not None and Decimal(value).is_finite() and value >= 0 and value == int(value)
@@ -1867,7 +1872,7 @@ def _channel_receipt_coverage(groups, mapping):
         key = (name, group["restaurant_key"])
         point = by_point.setdefault(key, {"complete": True, "checks": 0, "partial_checks": None})
         checks = group["payment_checks"]
-        if group.get("iiko_day_incomplete"):
+        if group["restaurant_key"] in incomplete:
             point["complete"] = False
         if group["payment_check_rows"] != group["row_count"] or not valid_count(checks):
             point["complete"] = False
@@ -1878,7 +1883,9 @@ def _channel_receipt_coverage(groups, mapping):
             if group.get("iiko_hour_verified", (group["restaurant_key"], group.get("day"), group.get("hour")) in verified_hours):
                 point["partial_checks"] = (point["partial_checks"] or 0) + int(checks)
     result = {}
-    for (name, _), point in by_point.items():
+    channel_points = {}
+    for (name, point_key), point in by_point.items():
+        channel_points.setdefault(name, set()).add(point_key)
         coverage = result.setdefault(name, {"confirmed_checks": 0, "confirmed_points": 0, "points_with_rows": 0})
         coverage["points_with_rows"] += 1
         if point["complete"]:
@@ -1886,14 +1893,20 @@ def _channel_receipt_coverage(groups, mapping):
             coverage["confirmed_points"] += 1
         elif point["partial_checks"] is not None:
             coverage["confirmed_partial_checks"] = coverage.get("confirmed_partial_checks", 0) + point["partial_checks"]
-    for coverage in result.values():
+    for name, coverage in result.items():
         if not coverage["confirmed_points"]:
             coverage["confirmed_checks"] = None
+        # Preserve points_with_rows: an incomplete point without rows in this
+        # channel is separately uncertain, never invented as channel activity.
+        unassessed = len(incomplete - channel_points[name])
+        if unassessed:
+            coverage["unassessed_points"] = unassessed
     return result
 
 
-def _executive_restaurant_metrics(rows, mapping):
+def _executive_restaurant_metrics(rows, mapping, *, incomplete_points=(), channel_filtered=False):
     """Aggregate real turnover and propagate incomplete check/discount coverage."""
+    incomplete = set(incomplete_points) | _incomplete_iiko_points(rows)
     result = {}
     for row in rows:
         item = result.setdefault(row["restaurant_key"], {
@@ -1921,7 +1934,13 @@ def _executive_restaurant_metrics(rows, mapping):
                 item[metric] = None
             elif item[metric] is not None:
                 item[metric] += float(row[metric])
-    for item in result.values():
+    for key, item in result.items():
+        if key in incomplete:
+            item["iiko_check_coverage_incomplete"] = True
+            for channel in (*_SALES_CHANNEL_TYPES, "other"):
+                item[channel + "_checks"] = None
+            if channel_filtered:
+                item["checks"] = None
         item["avg_check"] = item["sales"] / item["checks"] if item["checks"] else None
         for channel in (*_SALES_CHANNEL_TYPES, "other"):
             checks = item[channel + "_checks"]
@@ -2508,7 +2527,7 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
                 full_where, _ = _where(full_conditions, full_params)
                 prev_params = [prev_start, prev_end, *full_params[2:]]
                 prev_where, _ = _where(full_conditions, prev_params)
-                async def summary_groups(where_sql, query_args):
+                async def summary_groups(where_sql, query_args, *, with_coverage=False):
                     groups = await conn.fetch(f"""
                         SELECT sr.payment_method AS payment_method, sr.sale_date AS day,
                                CASE WHEN (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
@@ -2528,9 +2547,12 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
                           ON snap.restaurant_key=sr.restaurant_key AND snap.sale_date=sr.sale_date AND snap.import_id=sr.import_id
                         {where_sql} GROUP BY 1, 2, 3, sr.restaurant_key
                     """, *query_args)
-                    return reconcile_stored_channel_groups(groups, channel_methods, other=channel == "other")
-                current = await summary_groups(full_where, full_params)
-                previous = await summary_groups(prev_where, prev_params)
+                    whole = reconcile_stored_channel_groups(groups)
+                    selected = whole if channel_methods is None else reconcile_stored_channel_groups(
+                        groups, channel_methods, other=channel == "other")
+                    return (selected, _incomplete_iiko_points(whole)) if with_coverage else selected
+                current, current_incomplete = await summary_groups(full_where, full_params, with_coverage=True)
+                previous, previous_incomplete = await summary_groups(prev_where, prev_params, with_coverage=True)
                 prev_total = float(sum(group["sales"] for group in previous))
                 current_metrics = _sales_period_metrics(current, ts)
                 if confirmed_empty:
@@ -2539,6 +2561,11 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
                     current_metrics.update(checks=None, discounts=None)
                     overview["has_data"] = False
                 previous_metrics = _sales_period_metrics(previous, prev_total)
+                if channel_methods is not None:
+                    if current_incomplete:
+                        current_metrics.update(checks=None, avg_check=None)
+                    if previous_incomplete:
+                        previous_metrics.update(checks=None, avg_check=None)
                 def exposed(metrics, sales):
                     discounts = metrics["discounts"]
                     gross = sales + discounts if discounts is not None else None
@@ -2567,8 +2594,9 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
                                 for i in range(days)
                                 if (str(date_from + timedelta(days=i)) in now_buckets or
                                     str(prev_start + timedelta(days=i)) in prev_buckets)]
-                def breakdown(groups):
-                    return _executive_restaurant_metrics(groups, order_mapping)
+                def breakdown(groups, incomplete=()):
+                    return _executive_restaurant_metrics(groups, order_mapping, incomplete_points=incomplete,
+                                                         channel_filtered=channel_methods is not None)
 
                 def comparison_rows(now, before, *, discount_only=False):
                     def values(item, confirmed=False):
@@ -2591,8 +2619,8 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
                                         if overview["has_data"] or confirmed_empty or discount_only else None,
                              "previous": values(before.get(row["key"]))} for row in by_rest]
 
-                now_rest, prev_rest = breakdown(current), breakdown(previous)
-                def channel_totals(groups):
+                now_rest, prev_rest = breakdown(current, current_incomplete), breakdown(previous, previous_incomplete)
+                def channel_totals(groups, incomplete):
                     amounts, counts = {}, {}
                     for group in groups:
                         name = order_mapping.get(group["payment_method"] or "", "Не распределено")
@@ -2607,10 +2635,15 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
                             counts[name] = None
                         else:
                             counts[name] = prior + int(checks)
+                    # Any incomplete selected point/day leaves every existing
+                    # channel total uncertain, even if that point has no row for it.
+                    if incomplete:
+                        counts = dict.fromkeys(counts, None)
                     return amounts, counts
-                totals, channel_checks_now = channel_totals(current)
-                past_channels, channel_checks_before = channel_totals(previous)
-                channel_coverage_now = _channel_receipt_coverage(current, order_mapping)
+                totals, channel_checks_now = channel_totals(current, current_incomplete)
+                past_channels, channel_checks_before = channel_totals(previous, previous_incomplete)
+                channel_coverage_now = _channel_receipt_coverage(
+                    current, order_mapping, incomplete_points=current_incomplete)
                 # W|Sales compares the same completed days in each month, independently
                 # of the other widgets' date filter. No current partial day is included.
                 month_start = now_moscow.date().replace(day=1)
@@ -2802,23 +2835,44 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
             "cutoff_hour": cutoff,
         }
 
-        # Executive analytics uses exactly the same scope and comparison windows as KPIs.
-        async def executive_metrics(where, args):
+        # Executive analytics uses the same dates/scope/cutoff as KPIs, but
+        # validates complete local hours before any channel filter (as mobile).
+        async def executive_metrics(group_conditions, args):
+            full_conditions = [condition for condition in group_conditions if condition != channel_condition]
+            full_args = args[:-1] if channel_condition is not None else args
+            where, _ = _where(full_conditions, full_args)
+            total_checks = ALL_CHECKS if channel == "all" else PAYMENT_CHECKS
             rows = await conn.fetch(f"""
-                SELECT sr.restaurant_key, sr.payment_method, COUNT(*) AS row_count,
-                       SUM(sr.total_amount) AS sales,
-                       COUNT({checks_value}) AS check_rows,
-                       SUM({checks_value}) AS checks,
-                       COUNT({discounts_value}) AS discount_rows,
-                       SUM({discounts_value}) AS discounts,
-                       COUNT({payment_checks}) AS payment_check_rows, SUM({payment_checks}) AS payment_checks,
-                       BOOL_OR(sr.total_amount <> 0 OR COALESCE({payment_checks}, 0) > 0) AS payment_activity
-                FROM sales_records sr {where} GROUP BY 1, 2
-            """, *args)
-            return _executive_restaurant_metrics(rows, order_mapping)
+                SELECT sr.restaurant_key, sr.payment_method, sr.sale_date AS day,
+                       CASE WHEN (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
+                            THEN (sr.extra_data::jsonb->>'opening_hour')::int END AS hour,
+                       COUNT(*) AS row_count, SUM(sr.total_amount) AS sales,
+                       COUNT({total_checks}) AS check_rows, SUM({total_checks}) AS checks,
+                       COUNT({discounts_value}) AS discount_rows, SUM({discounts_value}) AS discounts,
+                       COUNT({PAYMENT_CHECKS}) AS payment_check_rows, SUM({PAYMENT_CHECKS}) AS payment_checks,
+                       COUNT(*) FILTER (WHERE snap.import_id IS NOT NULL OR
+                           sr.extra_data::jsonb ? 'iiko_hour_checks_contribution') AS iiko_rows,
+                       COUNT({IIKO_HOUR_CHECKS}) AS independent_rows,
+                       SUM({IIKO_HOUR_CHECKS}) AS independent_checks,
+                       BOOL_OR(sr.total_amount <> 0 OR COALESCE({PAYMENT_CHECKS}, 0) > 0) AS payment_activity
+                FROM sales_records sr LEFT JOIN sales_iiko_snapshots snap
+                  ON snap.restaurant_key=sr.restaurant_key AND snap.sale_date=sr.sale_date AND snap.import_id=sr.import_id
+                {where} GROUP BY 1, 2, 3, 4
+            """, *full_args)
+            whole = reconcile_stored_channel_groups(rows)
+            incomplete = _incomplete_iiko_points(whole)
+            selected = whole if channel_methods is None else reconcile_stored_channel_groups(
+                rows, channel_methods, other=channel == "other")
+            return (_executive_restaurant_metrics(selected, order_mapping, incomplete_points=incomplete,
+                                                   channel_filtered=channel_methods is not None), incomplete)
 
-        executive_current = await executive_metrics(w, params)
-        executive_previous = await executive_metrics(chart_previous_where, chart_previous_params)
+        executive_current, executive_incomplete = await executive_metrics(conditions, params)
+        executive_previous, previous_incomplete = await executive_metrics(previous_conditions, chart_previous_params)
+        if channel_methods is not None:
+            if executive_incomplete:
+                overview.update(checks=None, avg_check=None)
+            if previous_incomplete:
+                overview["previous_metrics"].update(checks=None, avg_check=None)
         executive_restaurants = [
             {"key": r["key"], "name": r["name"],
              "territory_manager_id": str(r["territory_manager_id"]) if r["territory_manager_id"] is not None else None,

@@ -729,6 +729,48 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
                 assert channel_rows[name]["checks_coverage"] == dict(
                     confirmed_checks=None, confirmed_points=0, points_with_rows=1, confirmed_partial_checks=1)
 
+            # Point a has no Kiosk or unmapped rows but has an incomplete iiko
+            # hour. Point empty has a truly confirmed zero Hall count and
+            # complete Kiosk/unmapped counts. The network cannot claim these
+            # existing channels are complete or invent activity for point a.
+            await conn.execute("""
+                INSERT INTO sales_records (import_id,restaurant_key,sale_date,quantity,total_amount,payment_method,extra_data)
+                VALUES
+                (1,'empty','2026-10-10',NULL,80,'Kiosk','{"opening_hour":10,"check_count":2,"iiko_hour_checks_contribution":3,"iiko_hour_discount_contribution":"0"}'),
+                (1,'empty','2026-10-10',NULL,20,'Mystery','{"opening_hour":10,"check_count":1,"iiko_hour_checks_contribution":0,"iiko_hour_discount_contribution":"0"}'),
+                (1,'empty','2026-10-10',NULL,10,'Cash','{"opening_hour":10,"check_count":0,"iiko_hour_checks_contribution":0,"iiko_hour_discount_contribution":"0"}')
+            """)
+            both=dict(period="custom",date_from="2026-10-10",date_to="2026-10-10",restaurant_keys=["a","empty"])
+            network=await mobile(**both)
+            assert network["turnover"]==410 and network["metrics"]["checks"]==8
+            ch={x["key"]:x for x in network["channels"]}
+            for name,count in (("kiosk",2),("other",1)):
+                assert ch[name]["checks"] is None
+                assert ch[name]["checks_coverage"]==dict(confirmed_checks=count,confirmed_points=1,
+                                                         points_with_rows=1,unassessed_points=1)
+            assert ch["hall"]["checks"] is None
+            assert ch["hall"]["checks_coverage"]==dict(confirmed_checks=0,confirmed_points=1,
+                                                        points_with_rows=2,confirmed_partial_checks=1)
+            rows={x["key"]:x["current"] for x in network["comparisons"]}
+            assert rows["a"]["checks"]==5 and rows["a"]["kiosk_checks"] is None and rows["a"]["other_checks"] is None
+            assert rows["empty"]["hall_checks"]==0 and rows["empty"]["kiosk_checks"]==2
+            selected=await mobile(**both,channel="kiosk")
+            assert selected["turnover"]==80 and selected["metrics"]["checks"] is None
+            assert next(x for x in selected["channels"] if x["key"]=="kiosk")["checks_coverage"]==ch["kiosk"]["checks_coverage"]
+            full=await mobile(**{**both,"restaurant_keys":["empty"]},channel="kiosk")
+            assert full["turnover"]==80 and full["metrics"]["checks"]==2
+
+            desktop=await call(sales.sales_dashboard,both)
+            assert desktop["overview"]["total_sales"]==410 and desktop["overview"]["checks"]==8
+            exe={x["key"]:x["current"] for x in desktop["executive_restaurants"]}
+            assert exe["a"]["checks"]==5 and exe["a"]["kiosk_checks"] is None and exe["a"]["other_checks"] is None
+            assert exe["a"]["iiko_check_coverage_incomplete"] is True and not exe["a"].get("kiosk_has_activity")
+            assert exe["empty"]["hall_checks"]==0 and exe["empty"]["kiosk_checks"]==2
+            desktop_selected=await call(sales.sales_dashboard,{**both,"channel":"kiosk"})
+            assert desktop_selected["overview"]["total_sales"]==80 and desktop_selected["overview"]["checks"] is None
+            desktop_full=await call(sales.sales_dashboard,{**both,"restaurant_keys":["empty"],"channel":"kiosk"})
+            assert desktop_full["overview"]["total_sales"]==80 and desktop_full["overview"]["checks"]==2
+
             # A corrupted/older saved iiko hour must never look confirmed:
             # +1 check in hour 11 and -1 in hour 12 balance at day level,
             # but cannot be moved between hours or distributed by revenue.

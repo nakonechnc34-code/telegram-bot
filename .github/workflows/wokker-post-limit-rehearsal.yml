@@ -1,0 +1,39 @@
+name: WOKKER shared POST isolated PostgreSQL
+on:
+  pull_request:
+    paths:
+      - 'utils/post_shared_limit.py'
+      - 'middleware/rate_limit.py'
+      - 'scripts/wokker_post_limit_rehearsal.py'
+      - 'docs/sql/wokker-post-shared-limit.sql'
+      - '.github/workflows/wokker-post-limit-rehearsal.yml'
+permissions:
+  contents: read
+jobs:
+  overlap-post:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: post
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: post_limit_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U post -d post_limit_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://post:ci-only@127.0.0.1:5432/post_limit_test
+      ADMIN_PASSWORD: synthetic-post-limit-ci-password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - run: python scripts/wokker_post_limit_rehearsal.py

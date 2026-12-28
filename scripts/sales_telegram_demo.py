@@ -22,7 +22,10 @@ DEMO = (
 
 
 class DemoError(Exception):
-    pass
+    def __init__(self, *args, diagnostic=None, http_status=None):
+        super().__init__(*args)
+        self.diagnostic = diagnostic
+        self.http_status = http_status
 
 
 def marker(quantity, goal):
@@ -83,11 +86,17 @@ class Telegram:
             with self.opener.open(req, timeout=15) as result:
                 data = json.loads(result.read(1048576))
         except error.HTTPError as exc:
-            raise DemoError(f"Telegram отклонил {method}: HTTP {exc.code}.") from None
-        except (OSError, ValueError):
-            raise DemoError(f"Ответ Telegram на {method} не подтверждён.") from None
+            raise DemoError(f"Telegram отклонил {method}: HTTP {exc.code}.",
+                            diagnostic="http_error", http_status=exc.code) from None
+        except TimeoutError:
+            raise DemoError(f"Ответ Telegram на {method} не подтверждён.", diagnostic="timeout") from None
+        except OSError as exc:
+            reason = "timeout" if isinstance(getattr(exc, "reason", None), TimeoutError) else "network_error"
+            raise DemoError(f"Ответ Telegram на {method} не подтверждён.", diagnostic=reason) from None
+        except ValueError:
+            raise DemoError(f"Ответ Telegram на {method} не подтверждён.", diagnostic="invalid_json") from None
         if not isinstance(data, dict) or data.get("ok") is not True:
-            raise DemoError(f"Telegram не подтвердил {method}.")
+            raise DemoError(f"Telegram не подтвердил {method}.", diagnostic="api_rejected")
         return data.get("result")
 
     def verify(self):

@@ -164,6 +164,14 @@ _ATTEST="""WITH runtime AS (
  WHERE to_regclass('wokker_vendor_reviews.order_observation_deferred_comment') IS NOT NULL
  UNION ALL SELECT 'wokker_vendor_reviews','order_observation_alert_quarantine',true,true,false,false
  WHERE to_regclass('wokker_vendor_reviews.order_observation_alert_quarantine') IS NOT NULL
+ UNION ALL SELECT 'wokker_vendor_reviews','order_observation_attempt_hold',true,true,false,false
+ WHERE to_regclass('wokker_vendor_reviews.order_observation_attempt_hold') IS NOT NULL
+ UNION ALL SELECT * FROM (VALUES
+ ('wokker_vendor_reviews','order_observation_prior_day_approval',true,true,false,false),
+ ('wokker_vendor_reviews','order_observation_prior_day_claim',true,true,false,false)
+ ) AS prior_day_tables(schema_name,table_name,can_read,can_insert,can_update,can_delete)
+ WHERE to_regclass('wokker_vendor_reviews.order_observation_prior_day_approval') IS NOT NULL
+    OR to_regclass('wokker_vendor_reviews.order_observation_prior_day_claim') IS NOT NULL
  UNION ALL SELECT 'wokker_yandex_ratings','correction',true,true,false,false
  WHERE to_regclass('wokker_yandex_ratings.correction') IS NOT NULL
 ), allowed_functions AS (
@@ -246,6 +254,11 @@ SELECT r.rolname AS role,current_database() AS database,
           AND a.attname IN ('state','acknowledged_at') AND has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE'))=2
       AND NOT EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
           AND a.attname NOT IN ('state','acknowledged_at') AND has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE'))
+      WHEN e.schema_name='wokker_vendor_reviews' AND e.table_name='order_observation_prior_day_claim' THEN
+      (SELECT count(*) FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+          AND a.attname IN ('state','provider_receipt') AND has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE'))=2
+      AND NOT EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+          AND a.attname NOT IN ('state','provider_receipt') AND has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE'))
       WHEN e.schema_name='wokker_vendor_reviews' AND e.table_name='order_observation_health_incident' THEN
       (SELECT count(*) FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
           AND a.attname IN ('state','receipt','closed_at') AND has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE'))=3

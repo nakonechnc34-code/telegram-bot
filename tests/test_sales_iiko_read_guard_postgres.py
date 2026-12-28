@@ -30,6 +30,8 @@ def isolated_guard():
     schema="sales_guard_"+uuid4().hex
     scope=uuid4()
     setup=psycopg2.connect(dsn)
+    if os.getenv("SALES_GUARD_EXPECT_PG17")=="1":
+        assert 170000<=setup.server_version<180000
     setup.autocommit=True
     with setup.cursor() as cur:
         cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))

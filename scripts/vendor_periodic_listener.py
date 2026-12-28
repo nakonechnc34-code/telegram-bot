@@ -22,6 +22,7 @@ from utils import vendor_order_standing_grant as standing
 from utils import vendor_partial_order_proof as partial
 from utils import vendor_cutover_recovery_wire as recovery
 from utils import vendor_recovery_mailbox as mailbox
+from utils import vendor_prior_day_source as prior_source
 from utils import vendor_reverse_snapshot as wire
 from scripts import vendor_reverse_tls_listener as tls
 from scripts.vendor_reverse_snapshot_listener import _credential_acl
@@ -206,6 +207,18 @@ class Slot:
         recovery.parse(r_raw,snap.observation,raw,r_cfg,now)
         return r_raw
 
+    def get_prior(self,digest,peer_pin):
+        if not prior_source.enabled() or not self.read_alert_config or self.health()["state"]!="healthy":
+            raise stage.Stop("permission_required")
+        now=self.clock();mapping,cfg=self.config(now);grant=self.read_alert_config(cfg,now)
+        scope=prior_source.load(self.group,mapping,cfg,grant,now)
+        result=prior_source.get(self.source_fd,self.uid,self.group,digest,scope,mapping,cfg,grant,now,peer_pin)
+        if (self.config(self.clock())!=(mapping,cfg)
+                or self.read_alert_config(cfg,self.clock())!=grant
+                or prior_source.load(self.group,mapping,cfg,grant,self.clock())!=scope):
+            raise stage.Stop("permission_changed")
+        return result
+
     def ack(self,digest):
         now=self.clock();_,cfg=self.config(now)
         if self.health()["state"]!="healthy":raise stage.Stop("source_unavailable")
@@ -236,6 +249,8 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path==wire.GET_PATH:self.respond(200,self.server.slot.get())
             elif self.path==alert_proof.PATH:self.respond(200,self.server.slot.get_alerts())
             elif self.path==recovery.PATH:self.respond(200,self.server.slot.get_recovery())
+            elif re.fullmatch(re.escape(prior_source.PATH)+r"[0-9a-f]{64}",self.path):
+                self.respond(200,self.server.slot.get_prior(self.path[len(prior_source.PATH):],self.server.fingerprint))
             else:self.respond(404,b'{}')
         except Exception:self.respond(409,b'{}')
     def do_POST(self):

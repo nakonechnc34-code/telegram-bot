@@ -24,6 +24,7 @@ from utils import vendor_cutover_recovery_wire as recovery
 from utils import vendor_recovery_mailbox as mailbox
 from utils import vendor_reverse_snapshot as wire
 from utils import vendor_visible_robot as ui
+from utils import vendor_prior_day_source as prior_source
 from utils.yandex_collector_contract import MOSCOW
 
 GROUP="wokker-vendor-stage"
@@ -510,7 +511,7 @@ class EarlyPublication:
 
 def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotonic,sleep=time.sleep,
                max_cycles=None,previous=None,last=None,read_alert_config=None,read_recovery_config=None,
-               capture_alert_proofs=True,read_mailbox_config=None):
+               capture_alert_proofs=True,read_mailbox_config=None,prior_hook=None):
     """At most two regular next cycles after proven growth; fatal errors stop."""
     try:
         try:
@@ -847,6 +848,11 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                               "new_order_observations":len(fresh),"comment_states":counts,"telegram_sent":False}).decode(),flush=True)
             notify("WATCHDOG=1")
             previous=observation;cycles+=1;deferred_increases=0
+            # Ordinary publication and all current proofs are committed first.
+            if prior_hook is not None and prior_source.enabled():
+                if not standing.enabled() or not partial_mode or not alert_grant:
+                    raise stage.Stop("permission_required")
+                prior_hook.run(browser,observation,fd,uid,gid,mapping,config,alert_grant,clock,mono,begun,allowed)
             if max_cycles is not None and cycles>=max_cycles:break
             wait_until_next(begun,mono,sleep,allowed)
         return 0
@@ -908,7 +914,8 @@ def main(argv=None):
                     read_alert_config=(lambda base,stamp:alert_proof.config(gid,base,stamp)) if (alert_proof.enabled() or recovery.enabled()) else None,
                     read_recovery_config=(lambda base,grant,stamp:recovery.config(gid,base,grant,stamp)) if recovery.enabled() else None,
                     capture_alert_proofs=alert_proof.enabled(),
-                    read_mailbox_config=box.current if box else None)
+                    read_mailbox_config=box.current if box else None,
+                    prior_hook=prior_source.PostPublication() if prior_source.enabled() else None)
     except (Exception,KeyboardInterrupt) as exc:
         reason="operator_stopped" if isinstance(exc,KeyboardInterrupt) else stop_reason(exc)
         if fd is not None and locked:

@@ -387,6 +387,10 @@ async def security_headers_middleware(request, handler):
     if request.path in ("/control/mobile", "/control/mobile/", GUEST_WORKSPACE_PATH):
         # Authenticated evidence is rendered from same-document object URLs.
         csp = csp.replace("img-src 'self' data:", "img-src 'self' data: blob:")
+    if request.path == "/admin/yandex-ratings" and response.status == 200:
+        # Owner-only preview consumes a same-origin image/png response via an
+        # object URL. Permit blobs only as images in this exact document.
+        csp = csp.replace("img-src 'self' data:", "img-src 'self' data: blob:")
     if request.path in ("/control/operational", "/orders", "/orders/", "/portal-pilot/orders"):
         csp = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; "
                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self';")

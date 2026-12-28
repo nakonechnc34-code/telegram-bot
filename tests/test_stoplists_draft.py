@@ -69,3 +69,21 @@ def test_modes_are_independent_and_report_schedule_only_required_when_enabled():
     ):
         result=draft.validate_plan(plan,POINTS)
         assert result["valid"] and result["saved"] is False and result["active"] is False
+
+def test_persistence_off_even_owner_and_missing_storage(monkeypatch):
+    async def case():
+        async def auth(_):return {"user_id":91,"is_super_admin":True},None
+        async def body():return {}
+        request=SimpleNamespace(content_type="application/json",content_length=2,
+                                match_info={"operation":"list"},json=body)
+        monkeypatch.setattr(draft,"portal_admin_request",lambda _:True)
+        monkeypatch.setattr(draft,"is_mobile_portal_session",lambda _:False)
+        monkeypatch.setattr(draft,"get_admin_user",auth)
+        monkeypatch.setenv(draft.FLAG,"1")
+        monkeypatch.delenv(draft.PERSIST_FLAG,raising=False)
+        assert (await draft.handle_draft(request)).status==404
+        monkeypatch.setenv(draft.PERSIST_FLAG,"1")
+        async def missing(*_):raise draft.DatabaseError()
+        monkeypatch.setattr(draft,"_run",missing)
+        assert (await draft.handle_draft(request)).status==503
+    asyncio.run(case())

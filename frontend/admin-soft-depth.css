@@ -924,3 +924,5 @@ button.btn:is(.btn--primary,.btn--outline,.btn--ghost,.btn--outline-danger,.btn-
   html:has(.desktop-admin-header:not([hidden])) #app .sidebar:has(#nav-stoplists-draft){transform:none;min-width:0;max-width:100%}
   html:has(.desktop-admin-header:not([hidden])) #app .sidebar:has(#nav-stoplists-draft) #nav{min-width:0;max-width:100%}
 }
+
+#app #page-content[data-page="stoplistsDraft"] :is(#sl-save,#sl-drafts-panel,#sl-confirm-topic,#sl-confirm-group)[hidden]{display:none!important}

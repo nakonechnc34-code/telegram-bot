@@ -1,0 +1,38 @@
+name: Stop-list OFF isolated PostgreSQL rehearsal
+on:
+  pull_request:
+    paths:
+      - 'routes/stoplists_draft.py'
+      - 'utils/stoplists_*'
+      - 'tests/test_stoplists_*'
+      - 'docs/sql/stoplists-plan-drafts-review-only.sql'
+      - '.github/workflows/stoplists-draft-postgres.yml'
+  workflow_dispatch:
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: stoplists_draft_test
+          POSTGRES_USER: stoplists_fixture
+          POSTGRES_PASSWORD: fixture_only_password
+        options: >-
+          --health-cmd "pg_isready -U stoplists_fixture -d stoplists_draft_test"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+        ports:
+          - 5432:5432
+    env:
+      STOPLIST_DRAFT_TEST_DSN: "host=127.0.0.1 port=5432 dbname=stoplists_draft_test user=stoplists_fixture password=fixture_only_password"
+      STOPLIST_DRAFT_TEST_ISOLATED: "1"
+      ADMIN_PASSWORD: "synthetic_fixture_only"
+      DATABASE_URL: "postgresql://stoplists_fixture:fixture_only_password@127.0.0.1:5432/stoplists_draft_test"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q tests/test_stoplists_draft_pg.py tests/test_stoplists_preview.py tests/test_stoplists_schedule_preview.py tests/test_stoplists_draft.py tests/test_iiko_stoplists_source.py

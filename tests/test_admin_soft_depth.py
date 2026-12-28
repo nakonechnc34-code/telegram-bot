@@ -5,7 +5,7 @@ ROOT = Path(__file__).resolve().parents[1] / "frontend"
 
 def test_soft_depth_assets_are_wired():
     html = (ROOT / "admin.html").read_text(encoding="utf-8")
-    assert 'href="/admin-soft-depth.css?v=admin-stoplists-nav-20261229"' in html
+    assert 'href="/admin-soft-depth.css?v=admin-stoplists-storage-20261229"' in html
     assert 'src="/admin-dashboard-soft-depth.js?v=admin-desktop-20261215"' in html
     main_script = html.index('src="/admin.js?v=admin-stoplists-draft-20261228"')
     assert html.index('src="/admin-iiko-identity-review.js?v=identity-review-5"') < main_script

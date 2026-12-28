@@ -149,3 +149,54 @@ def test_guard_rejects_non_owner_and_catalog_read_only_transaction():
         c.execute(CATALOG)
         c.execute("SELECT to_regnamespace('wokker_ios_news'),to_regclass('public.web_sessions')")
         assert c.fetchone()==(None,None)
+
+
+def test_public_scoped_defaults_match_observed_shape_and_expose_public_fixture_only():
+    """The known public-schema defaults are not global/private defaults.
+
+    This is a throwaway test of exact SQL semantics, not an installer or
+    permission to ignore the conservative guard in a live migration.
+    """
+    with fixture() as c:
+        before=legacy(c)
+        c.execute("""
+            RESET ROLE;
+            GRANT CREATE ON SCHEMA public TO wk_acl_owner;
+            SET ROLE wk_acl_owner;
+            ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon,authenticated,service_role;
+            ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon,authenticated,service_role;
+            ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon,authenticated,service_role;
+        """)
+        defaults=[x for x in inventory(c)["default_acl"]
+                  if x["creator"]=="wk_acl_owner" and x["schema"]=="public"
+                  and x["grantee"] in ("anon","authenticated","service_role")]
+        # In PG17, 8 table + 3 sequence + 1 function rights for each role.
+        assert len(defaults)==36
+        assert {x["privilege"] for x in defaults if x["object_type"]=="r"} == {
+            "SELECT","INSERT","UPDATE","DELETE","TRUNCATE","REFERENCES","TRIGGER","MAINTAIN"
+        }
+        c.execute("SAVEPOINT conservative_guard")
+        with pytest.raises(RaiseException,match="unsafe default ACL"):
+            c.execute(GUARD)
+        c.execute("ROLLBACK TO SAVEPOINT conservative_guard")
+        # A controlled negative control: the same scoped defaults are applied
+        # only to an intentionally disposable public table, not a live object.
+        c.execute("CREATE TABLE public.wokker_notification_acl_public_fixture (id integer PRIMARY KEY)")
+        c.execute("ALTER TABLE public.wokker_notification_acl_public_fixture ENABLE ROW LEVEL SECURITY")
+        report=inventory(c)
+        public=by_object(report,"public.wokker_notification_acl_public_fixture")
+        for role in ("anon","authenticated","service_role"):
+            rights=api(public,role)
+            assert all(rights[k] for k in ("select","truncate","trigger","references","maintain"))
+        assert any(x["role"]=="authenticated" and x["member_of"]=="wk_acl_group" and x["set"]
+                   for x in report["effective_membership"])
+        # Exact predecessor creates only new private schema/table. The scoped
+        # public defaults do not apply to them on this synthetic PostgreSQL.
+        c.execute(transaction_body(STAGE))
+        private=by_object(inventory(c),"wokker_ios_news.subscriptions")
+        assert private["rls"] is True
+        for role in ("anon","authenticated","service_role","authenticator"):
+            rights=api(private,role)
+            assert not any(rights[k] for k in ("schema_usage","schema_create","select",
+                "column_select","truncate","trigger","references","maintain"))
+        assert legacy(c)==before

@@ -14,6 +14,7 @@ on:
       - 'tests/node/ios-news-push-worker.test.cjs'
       - 'docs/sql/wokker-ios-news-*.sql'
       - 'utils/wokker_notification_*runtime.py'
+      - 'utils/wokker_notification_open_pool.py'
       - 'utils/wokker_notification_batch.py'
       - 'docs/sql/wokker-notification-staff*.sql'
       - 'utils/wokker_notification_schedule_startup.py'

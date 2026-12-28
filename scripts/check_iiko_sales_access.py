@@ -226,6 +226,9 @@ class _ManualHTTPSession:
         public_probe = path == _TRANSPORT_PROBE_PATH and request.get_method() == "HEAD"
         if request.full_url != self.origin + path or (not public_probe and path not in {p for p, _ in CHECKS}):
             raise ProbeError("Запрос вне разрешённых методов iiko.")
+        # Direct keepalive transport also fences calls that bypass iiko_request.
+        index = next((i for i,(p,_) in enumerate(CHECKS) if p == path),None)
+        _require_serial_transport(index,consume=False)
         connection = self.connection
         connection.timeout = timeout
         if connection.sock is not None:
@@ -239,6 +242,7 @@ class _ManualHTTPSession:
         try:
             if connection.sock is None and (path == CHECKS[0][0] or public_probe):
                 self._connect_before_auth(timeout)
+            _require_serial_transport(index,consume=False)
             connection.request(request.get_method(), path, request.data, headers)
             with connection.getresponse() as response:
                 if not 200 <= response.status < 300:
@@ -261,7 +265,21 @@ def _requires_https_proxy():
     return bool(proxies.get("https") and not urllib.request.proxy_bypass(hostname))
 
 
+def _require_serial_transport(index=None, *, consume=True):
+    # Direct standalone script usage must retain the exact OFF import/runtime
+    # behavior. When ON, missing app module/context is a safe denial, not a
+    # fallback to a standalone HTTP request.
+    if os.getenv("WOKKER_IIKO_SERIAL_ADMISSION_ENABLED") in (None,"","0"):
+        return
+    try:
+        from utils import iiko_serial_transport_gate as serial
+        serial.require_sync(index,consume=consume)
+    except (ImportError,ValueError):
+        raise ProbeError("iiko serial admission unavailable") from None
+
+
 def _public_transport_result(opener, *, direct=False):
+    _require_serial_transport()
     request = urllib.request.Request(ORIGIN + _TRANSPORT_PROBE_PATH, method="HEAD")
     started = time.monotonic()
     trace = _RequestTrace(public_direct=direct)
@@ -343,6 +361,7 @@ def credentials(*, interactive: bool = True) -> dict[str, str]:
 
 
 def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = None, *, timeout: int = 15):
+    _require_serial_transport(idx)
     path, stage = CHECKS[idx]
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if token is not None:
@@ -383,6 +402,7 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
                 raise failure('account_pause','действует общая пауза iiko.',status=429,retry_after=True,retry_after_seconds=pause.seconds) from None
             except account.CoordinationUnavailable:
                 raise failure('coordination','недоступна проверка лимита iiko.') from None
+        _require_serial_transport(idx,consume=False)
         with opener.open(request, timeout=timeout) as response:
             if response.headers.get_content_type() != "application/json":
                 raise failure("content_type", "ожидался JSON.")

@@ -669,3 +669,228 @@ def _publish_as_staff(q, restored, monkeypatch, day):
     finish_android(q,"accepted")
     for handle, in q("SELECT handle FROM wokker_work.targets WHERE state='sending' AND channel='ios'"):
         assert q("SELECT wokker_work.ios_finish(%s,'accepted')",(handle,),IOS)==[("accepted",)]
+
+
+@pytest.mark.parametrize("restored", ["dedicated-login"], indirect=True, ids=["dedicated-login-paused"])
+def test_direct_logins_keep_sender_lanes_and_open_capability_separate(query, restored):
+    """Existing exact installer on synthetic restored DB; no provider/network.
+
+    Unlike SET ROLE tests, these are direct authenticated loopback logins.
+    Passwords below are disposable fixture values only, never deployment
+    credentials. The normal application/legacy role and DSN are not changed.
+    """
+    assert os.getenv("WOKKER_WORK_CI_DSN")==DSN
+    assert restored.startswith(DSN.rsplit("/",1)[0]+"/wk_after_")
+    q=query
+    with q.actor("ci") as c:
+        before=_snapshot_legacy(c)
+    install_paused="BEGIN;\n"+_transaction_body(INSTALL)+_transaction_body(WEB)+_transaction_body(PAUSE)+"\nCOMMIT;"
+    q(install_paused)
+    q((SQL/"wokker-notification-staff-prepare-ios.sql").read_text(),role="ci")
+    inventory=_preflight(q,"inventory")[0][0]
+    assert all(v["present"] for v in inventory["relations"].values())
+    assert all(v["present"] for v in inventory["roles"].values())
+    assert all(inventory["columns"].values())
+    assert q("SELECT paused,cardinality(reserved),android_uid IS NULL FROM wokker_work.installation")==[(True,0,True)]
+    # Only the existing trusted backend group receives the current portal SQL.
+    # An additional standalone login must not inherit its raw key columns.
+    assert q("""SELECT NOT rolcanlogin AND NOT rolsuper AND NOT rolbypassrls FROM pg_roles
+                WHERE rolname='wokker_work_portal'""",role="ci")==[(True,)]
+    assert q("""SELECT has_column_privilege('wokker_work_portal','wokker_work.schedule_subscriptions','endpoint','SELECT'),
+                has_column_privilege('wokker_work_portal','wokker_work.schedule_subscriptions','p256dh','SELECT'),
+                has_column_privilege('wokker_work_portal','wokker_work.schedule_subscriptions','auth','SELECT')""",
+             role="ci")==[(True,True,True)]
+
+    open_role="wokker_push_open_reader"
+    passwords={NEWS:"news-throwaway-only",SCHEDULE:"schedule-throwaway-only",
+               IOS:"ios-throwaway-only",open_role:"open-throwaway-only"}
+    funcs={
+        NEWS:("wokker_work.android_news(bigint)",),
+        SCHEDULE:("wokker_work.android_schedule(date,bigint)",),
+        IOS:("wokker_work.ios_take(text,text,date)","wokker_work.ios_finish(uuid,text)"),
+        open_role:("wokker_work.windows()","wokker_work.android_open(bigint,bigint,text)",
+                  "wokker_work.ios_open(uuid,text,text)","wokker_work.v7_android_open(bigint,bigint,text)",
+                  "wokker_work.v7_ios_open(uuid,text)"),
+    }
+    # This OPEN-only role is deliberately not the existing portal role. Its
+    # claims are narrower than the current mixed account/enrollment HTTP route;
+    # the fixture does not wire that route or imply a production login is ready.
+    q("CREATE ROLE wokker_push_open_reader LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION",
+      role="ci")
+    try:
+        for role in (*funcs,):
+            assert role in (NEWS,SCHEDULE,IOS,open_role)
+            q(f"ALTER ROLE {role} PASSWORD %s",(passwords[role],),role="ci")
+        q("GRANT USAGE ON SCHEMA wokker_work TO wokker_push_open_reader")
+        q("GRANT EXECUTE ON FUNCTION "+", ".join(funcs[open_role])+" TO wokker_push_open_reader")
+        all_funcs=tuple(f for lane in funcs.values() for f in lane)
+        target_names=("wokker_work.targets","wokker_work.installation","wokker_work.schedule_subscriptions",
+                      "public.wokker_native_push_devices","wokker_ios_news.subscriptions")
+        with q.actor("ci") as c:
+            c.execute("SELECT %s::regprocedure::oid",(funcs[NEWS][0],))
+            assert c.fetchone()[0]
+            c.execute("SELECT x::regclass::oid FROM unnest(%s::text[]) x",(list(target_names),))
+            table_ids=tuple(row[0] for row in c.fetchall())
+        for role,allowed in funcs.items():
+            with closing(psycopg2.connect(restored,user=role,password=passwords[role])) as cn,cn.cursor() as c:
+                c.execute("""SELECT current_user,session_user,current_database(),
+                   rolcanlogin,NOT (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication),
+                   NOT has_database_privilege(current_database(),'CREATE'),
+                   NOT has_schema_privilege('public','CREATE'),
+                   NOT pg_has_role(%s,'MEMBER'), NOT pg_has_role(%s,'SET'),
+                   NOT pg_has_role(%s,'MEMBER'), NOT pg_has_role(%s,'SET')
+                   FROM pg_roles WHERE rolname=current_user""",(OWNER,OWNER,PORTAL,PORTAL))
+                assert c.fetchone()==(role,role,restored.rsplit("/",1)[1],True,True,True,True,True,True,True,True)
+                for f in all_funcs:
+                    c.execute("SELECT has_function_privilege(%s,'EXECUTE')",(f,))
+                    assert c.fetchone()==(f in allowed,)
+                for oid in table_ids:
+                    c.execute("""SELECT has_any_column_privilege(%s::oid,'SELECT,INSERT,UPDATE,REFERENCES'),
+                                      has_table_privilege(%s::oid,'DELETE,TRUNCATE,TRIGGER')""",(oid,oid))
+                    assert c.fetchone()==(False,False)
+                cn.rollback()
+                for sql in ("SELECT provider_token FROM public.wokker_native_push_devices",
+                            "SELECT endpoint FROM wokker_ios_news.subscriptions",
+                            "SELECT endpoint,p256dh,auth FROM wokker_work.schedule_subscriptions",
+                            "SELECT * FROM wokker_work.targets",
+                            "SELECT * FROM wokker_work.installation"):
+                    with pytest.raises(InsufficientPrivilege):
+                        c.execute(sql)
+                    cn.rollback()
+                if role==open_role:
+                    c.execute("SELECT count(*) FROM wokker_work.windows()")
+                    assert c.fetchone()==(0,)
+                    c.execute("SELECT wokker_work.android_open(-1,-1,'synthetic-missing')")
+                    assert c.fetchone()==(False,)
+                    c.execute("SELECT count(*) FROM wokker_work.ios_open('00000000-0000-4000-8000-000000000001','synthetic-missing',NULL)")
+                    assert c.fetchone()==(0,)
+                    c.execute("SELECT count(*) FROM wokker_work.v7_android_open(-1,-1,'synthetic-missing')")
+                    assert c.fetchone()==(0,)
+                    c.execute("SELECT count(*) FROM wokker_work.v7_ios_open('00000000-0000-4000-8000-000000000001','synthetic-missing')")
+                    assert c.fetchone()==(0,)
+                    cn.rollback()
+        _exercise_open_only_runtime(q,restored,passwords[open_role])
+    finally:
+        q("DROP OWNED BY wokker_push_open_reader",role="ci")
+        q("DROP ROLE wokker_push_open_reader",role="ci")
+        for role in (NEWS,SCHEDULE,IOS):
+            q(f"ALTER ROLE {role} PASSWORD NULL",role="ci")
+    with q.actor("ci") as c:
+        assert _snapshot_legacy(c)==before
+    q(PAUSE)
+    q(REMOVE,role="ci")
+    assert q("SELECT to_regnamespace('wokker_work') IS NULL",role="ci")==[(True,)]
+    with q.actor("ci") as c:
+        assert _snapshot_legacy(c)==before
+
+
+def _exercise_open_only_runtime(q,restored,password):
+    """Same isolated restored fixture/role; no extra restore or real TLS/provider."""
+    import asyncio
+    import asyncpg
+    import re
+    import ssl
+    from utils import wokker_notification_open_pool as adapter
+
+    database=restored.rsplit("/",1)[1]
+    fixture_env={
+        adapter.DSN:f"postgresql://{adapter.ROLE}.abcdefghijklmnopqrst:unused@aws-0-eu-central-1.pooler.supabase.com:5432/{database}?sslmode=verify-full",
+        adapter.DATABASE:database,
+    }
+    def check_params(params):
+        assert params["user"]==adapter.ROLE+".abcdefghijklmnopqrst"
+        assert params["database"]==database
+        assert params["ssl"].check_hostname and params["ssl"].verify_mode==ssl.CERT_REQUIRED
+
+    async def direct_connect(**params):
+        check_params(params)
+        return await asyncpg.connect(restored,user=adapter.ROLE,password=password,statement_cache_size=0)
+
+    async def direct_pool(**params):
+        check_params(params)
+        assert params["min_size"]==params["max_size"]==1
+        return await asyncpg.create_pool(restored,user=adapter.ROLE,password=password,
+                                          min_size=1,max_size=1,statement_cache_size=0)
+
+    async def preflight():
+        return await adapter.preflight(env={**fixture_env,adapter.VALIDATE:"1"},connect=direct_connect)
+
+    async def actual_runtime():
+        async def forbidden(**_):
+            raise AssertionError("OFF path opened a connection")
+        assert await adapter.preflight(env={},connect=forbidden)=={"status":"off"}
+        async with adapter.open_runtime(env={},create_pool=forbidden) as off:
+            assert off is None
+        assert (await adapter.preflight(env={**fixture_env,adapter.VALIDATE:"1",adapter.ENABLE:"1"},
+                                          connect=forbidden))["status"]=="blocked_configuration"
+        assert (await adapter.preflight(env={**fixture_env,adapter.VALIDATE:"1",
+                                            "DATABASE_URL":fixture_env[adapter.DSN]},
+                                          connect=forbidden))["status"]=="blocked_configuration"
+        conn=await direct_connect(**{**adapter._config(fixture_env)[0],"ssl":adapter._config(fixture_env)[1]})
+        try:
+            assert (await adapter.inspect_catalogue(conn,database))["status"]=="blocked_transaction"
+        finally:
+            await conn.close()
+        env={**fixture_env,adapter.ENABLE:"1"}
+        async with adapter.open_runtime(env=env,create_pool=direct_pool) as runtime:
+            assert await runtime.windows()==()
+            assert await runtime.android_open(1,1,"synthetic-missing") is False
+            ref="00000000-0000-4000-8000-000000000001"
+            assert await runtime.ios_open(ref,"synthetic-missing") is None
+            assert await runtime.v7_android_open(1,1,"synthetic-missing") is None
+            assert await runtime.v7_ios_open(ref,"synthetic-missing") is None
+            with pytest.raises(adapter.OpenUnavailable):
+                await runtime.android_open(0,1,"synthetic-missing")
+            with pytest.raises(adapter.OpenUnavailable):
+                await runtime.v7_ios_open("not-a-uuid","synthetic-missing")
+            env[adapter.ENABLE]="0"
+            with pytest.raises(adapter.OpenUnavailable):
+                await runtime.windows()
+
+    initial=asyncio.run(preflight())
+    assert initial["status"]=="open_catalogue_verified",initial
+    assert initial["functions_verified"]==5
+    assert all(initial["role"].values())
+    asyncio.run(actual_runtime())
+    # Each privilege expansion must fail before OPEN functions become usable.
+    tests=(
+        ("GRANT SELECT ON public.wokker_native_push_devices TO wokker_push_open_reader",
+         "REVOKE SELECT ON public.wokker_native_push_devices FROM wokker_push_open_reader",
+         "blocked_role_or_privileges","no_direct_data"),
+        ("GRANT EXECUTE ON FUNCTION wokker_work.android_news(bigint) TO wokker_push_open_reader",
+         "REVOKE EXECUTE ON FUNCTION wokker_work.android_news(bigint) FROM wokker_push_open_reader",
+         "blocked_role_or_privileges","no_extra_execute"),
+        ("GRANT wokker_work_portal TO wokker_push_open_reader",
+         "REVOKE wokker_work_portal FROM wokker_push_open_reader",
+         "blocked_role_or_privileges","no_membership"),
+        ("ALTER ROLE wokker_push_open_reader BYPASSRLS",
+         "ALTER ROLE wokker_push_open_reader NOBYPASSRLS",
+         "blocked_role_or_privileges","role_safe"),
+        ("GRANT EXECUTE ON FUNCTION wokker_work.windows() TO PUBLIC",
+         "REVOKE EXECUTE ON FUNCTION wokker_work.windows() FROM PUBLIC",
+         "blocked_function_contract",None),
+    )
+    for grant,revoke,status,reason in tests:
+        q(grant,role="ci")
+        try:
+            report=asyncio.run(preflight())
+            assert report["status"]==status,report
+            if reason:
+                assert report["role"][reason] is False
+        finally:
+            q(revoke,role="ci")
+        assert asyncio.run(preflight())["status"]=="open_catalogue_verified"
+
+    # Same signature/owner/ACL but wrong implementation must not pass.
+    original=re.search(r"^CREATE FUNCTION wokker_work\.windows\(\)[\s\S]*? AS \$\$[\s\S]*?\$\$;",INSTALL,re.MULTILINE)
+    assert original is not None
+    q("""CREATE OR REPLACE FUNCTION wokker_work.windows() RETURNS TABLE(kind text,channel text)
+       LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+       SELECT NULL::text,NULL::text WHERE false
+       $$;""")
+    try:
+        report=asyncio.run(preflight())
+        assert report["status"]=="blocked_function_contract" and report["functions_verified"]==4
+    finally:
+        q(original.group(0).replace("CREATE FUNCTION","CREATE OR REPLACE FUNCTION",1))
+    assert asyncio.run(preflight())["status"]=="open_catalogue_verified"

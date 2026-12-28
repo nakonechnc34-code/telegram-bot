@@ -74,6 +74,25 @@ def run_id():
     return cfg.ident if cfg else None
 
 
+_RESPONSE_DETAILS=frozenset(("http_403","http_404","http_409","http_other_status","status_line",
+    "header_syntax","duplicate_header","content_type","transfer_encoding","length_syntax",
+    "length_cap","trailing_body"))
+
+def _invalid_response(detail):
+    # Preserve the existing exception string and fail-closed behavior.
+    error=wire.PullError("invalid_response")
+    error.response_detail=detail if detail in _RESPONSE_DETAILS else "unknown"
+    return error
+
+def response_detail(error):
+    detail=getattr(error,"response_detail",None)
+    return detail if type(detail) is str and detail in _RESPONSE_DETAILS else "unknown"
+
+def _status_detail(line):
+    m=re.fullmatch(rb"HTTP/1\.[01] ([0-9]{3}) [\x20-\x7e]*",line)
+    if not m:return "status_line"
+    return {b"403":"http_403",b"404":"http_404",b"409":"http_409"}.get(m[1],"http_other_status")
+
 async def _exchange(address, port, context, method, path, body=None, max_body=wire.MAX_BODY):
     """Fixed HTTPS framing with total wall-clock budget; used on loopback in CI."""
     writer=None
@@ -89,20 +108,21 @@ async def _exchange(address, port, context, method, path, body=None, max_body=wi
             await writer.drain()
             header=await reader.readuntil(b"\r\n\r\n")
             lines=header[:-4].split(b"\r\n")
-            if lines[0] not in (b"HTTP/1.1 200 OK",b"HTTP/1.0 200 OK"):raise wire.PullError("invalid_response")
+            if lines[0] not in (b"HTTP/1.1 200 OK",b"HTTP/1.0 200 OK"):raise _invalid_response(_status_detail(lines[0]))
             seen={}
             for line in lines[1:]:
                 name,sep,value=line.partition(b":")
                 name=name.lower()
-                if not sep or name in seen:raise wire.PullError("invalid_response")
+                if not sep:raise _invalid_response("header_syntax")
+                if name in seen:raise _invalid_response("duplicate_header")
                 seen[name]=value.strip()
             length=seen.get(b"content-length",b"")
-            if (seen.get(b"content-type")!=b"application/json" or b"transfer-encoding" in seen
-                    or not re.fullmatch(rb"[1-9][0-9]{0,5}",length)
-                    or int(length)>max_body):
-                raise wire.PullError("invalid_response")
+            if seen.get(b"content-type")!=b"application/json":raise _invalid_response("content_type")
+            if b"transfer-encoding" in seen:raise _invalid_response("transfer_encoding")
+            if not re.fullmatch(rb"[1-9][0-9]{0,5}",length):raise _invalid_response("length_syntax")
+            if int(length)>max_body:raise _invalid_response("length_cap")
             raw=await reader.readexactly(int(length))
-            if await reader.read(1)!=b"":raise wire.PullError("invalid_response")
+            if await reader.read(1)!=b"":raise _invalid_response("trailing_body")
             return raw
     except wire.PullError:
         raise

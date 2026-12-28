@@ -279,7 +279,7 @@ def test_four_table_runtime_preflight_scope_and_rollback_on_disposable_pg():
             for name in ("065_employee_first_login.sql","067_employee_password_campaign.sql","068_employee_browser_challenge.sql"):
                 cur.execute((root/"database"/name).read_text())
             report=_supplementary_preflight(cur)
-            assert report[0]==[{"runtime_schema":schema,"not_superuser":True,"not_bypassrls":True}]
+            assert report[0]==[{"runtime_schema":schema,"not_superuser":True,"not_bypassrls":True,"fresh_install_schema_ready":True}]
             assert len(report[1])==4
             for row in report[1]:
                 assert all(row[k] is True for k in ("installed","in_runtime_schema","regular_table","runtime_owns_table","row_security","may_select","may_insert","may_update","may_delete"))

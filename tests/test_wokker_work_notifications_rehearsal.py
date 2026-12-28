@@ -700,7 +700,7 @@ def _exercise_ios_news_final_projection(q,restored,handle,schedule_handle,monkey
         # This fixed fixture function is deliberately NOT a shipping installer.
         # It is scoped to the News branch, not schedule/pilot or enrollment.
         q("""CREATE FUNCTION wokker_work.wk_test_ios_news_projection_input(ref uuid,session_key text)
-             RETURNS TABLE(kind text,login text,position text,is_fired boolean)
+             RETURNS TABLE(kind text,login text,staff_position text,is_fired boolean)
              LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
              SELECT t.kind,u.login,u.position,u.is_fired
              FROM wokker_work.ios_open(ref,session_key,NULL) t
@@ -727,7 +727,7 @@ def _exercise_ios_news_final_projection(q,restored,handle,schedule_handle,monkey
             with closing(psycopg2.connect(restored,user=role,password=password)) as db,db,db.cursor(cursor_factory=RealDictCursor) as c:
                 c.execute("SELECT pg_advisory_xact_lock_shared(%s,%s)",_POSITION_LOCK)
                 c.execute(STAFF_TRANSACTION)
-                c.execute("SELECT kind,login,position,is_fired FROM "+function+"(%s::uuid,%s)",(ref,key))
+                c.execute('SELECT kind,login,staff_position AS "position",is_fired FROM '+function+"(%s::uuid,%s)",(ref,key))
                 rows=c.fetchall()
                 if len(rows)!=1:
                     return None

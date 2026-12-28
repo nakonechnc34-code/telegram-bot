@@ -19,6 +19,7 @@ jobs:
     env:
       WOKKER_YANDEX_PREVIEW_BROWSER_CI: '1'
       ENV: test
+      DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:1/unused
       ADMIN_PASSWORD: isolated-only
     steps:
       - uses: actions/checkout@v4

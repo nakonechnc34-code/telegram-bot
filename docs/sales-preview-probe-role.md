@@ -86,6 +86,22 @@ eliminate the race.
 | Staff roster/attendance/identity/network | routes/schedule_iiko_network.py, routes/schedule_iiko_pilot.py, routes/schedule_iiko_refresh_day.py, utils/iiko_roster_network.py, utils/iiko_roster_pilot.py, utils/iiko_roster_link_read.py and utils/iiko_identity_verify.py: enumerate actual provider-facing calls including foreground/manual refresh and warmup. |
 | External iiko consumers / cron / other deployments | Owner-confirmed complete inventory, account scope, verified old instance retirement and remote in-flight completion; local timeout/kill or absent rows do not prove retirement. |
 
+Exact startup paths on main 3a3c851e, `app.py:1049–1073`: card modes
+`IIKO_SALES_ENABLE_CARD_SYNC` and `IIKO_SALES_ENABLE_CARD_IMPORT` are true only
+for the string "true" (case-insensitive); either conflicts with the presence
+of the legacy `IIKO_SALES_PILOT`/`IIKO_SALES_MAPPINGS` or with each other.
+Legacy startup chooses `IIKO_SALES_ENABLE_NETWORK` when mappings are present,
+otherwise `IIKO_SALES_ENABLE_PILOT`. Do not inspect or disclose the mapping
+values merely to establish presence. Card import independently enables the
+rating worker when `IIKO_SALES_RATING_SYNC` is true; **unset means true** by
+default. Separately `app.py:777–778` registers roster_warm_context;
+roster flags include `WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED`,
+`WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED` and foreground
+`WOKKER_IIKO_ROSTER_REFRESH_DAY_ENABLED`. The latter also requires account
+hold and operation gate enabled; a hold/cooldown is not admission. A read-only
+flag inventory does not identify every active process or external consumer
+and is not a request to change any mode.
+
 Actual supported source owners must share a durable serial admission protocol
 in the same exact account scope and approved transport; maintain unknown
 permits without TTL takeover until individually proven terminal. The

@@ -5,6 +5,8 @@ on:
       - 'utils/sales_iiko_admission_preflight.py'
       - 'tests/test_sales_iiko_admission_preflight.py'
       - 'docs/sales-iiko-admission-preflight.md'
+      - 'docs/sales-preview-probe-role.md'
+      - 'docs/sql/wokker-sales-preview-probe*.sql'
       - '.github/workflows/sales-admission-preflight.yml'
   workflow_dispatch:
 permissions:

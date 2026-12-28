@@ -428,6 +428,37 @@ def test_rehearsal(query, restored, monkeypatch):
         assert q("SELECT count(*) FROM wokker_work.ios_open(%s,'i1','fixture')", (handle,), PORTAL) == [(1,)]
         assert q("SELECT count(*) FROM wokker_work.ios_open(%s,'a1','fixture')", (handle,), PORTAL) == [(0,)]
     assert q("SELECT count(*) FROM wokker_work.targets WHERE state='accepted'") == [(4,)]
+    # Real accepted fixture, not just an empty/paused catalogue. The OPEN
+    # capability is not HTTP-ready: its transitive live() takes FOR SHARE locks,
+    # forbidden in transaction READ ONLY even for SECURITY DEFINER.
+    before_tap = q("SELECT event_id,channel,state,handle,lease_until FROM wokker_work.targets ORDER BY 1,2")
+    before_claims = q("SELECT count(*) FROM wokker_notification_recipient_claims")
+    fixture_event = q("SELECT event_id FROM wokker_work.targets WHERE channel='android' ORDER BY event_id LIMIT 1")[0][0]
+    fixture_handle = handles[0][0]
+    with q.actor(PORTAL) as c:
+        for statement, params in (
+            ("SELECT wokker_work.android_open(%s,78421,'a1')", (fixture_event,)),
+            ("SELECT * FROM wokker_work.ios_open(%s,'i1','fixture')", (fixture_handle,)),
+        ):
+            c.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            try:
+                with pytest.raises(psycopg2.errors.ReadOnlySqlTransaction) as rejected:
+                    c.execute(statement, params)
+                assert rejected.value.pgcode == "25006"
+            finally:
+                c.execute("ROLLBACK")
+        # A normal existing locked transaction accepts the same fixture.
+        # This is not permission to change OPEN's separate pool mode.
+        c.execute("BEGIN")
+        try:
+            c.execute("SELECT wokker_work.android_open(%s,78421,'a1')",(fixture_event,))
+            assert c.fetchone()==(True,)
+            c.execute("SELECT count(*) FROM wokker_work.ios_open(%s,'i1','fixture')",(fixture_handle,))
+            assert c.fetchone()==(1,)
+        finally:
+            c.execute("ROLLBACK")
+    assert q("SELECT event_id,channel,state,handle,lease_until FROM wokker_work.targets ORDER BY 1,2")==before_tap
+    assert q("SELECT count(*) FROM wokker_notification_recipient_claims")==before_claims
     for event_id, in q("SELECT event_id FROM wokker_work.targets WHERE channel='android'"):
         assert q("SELECT wokker_work.android_open(%s,78421,'a1')", (event_id,), PORTAL) == [(True,)]
         assert q("SELECT wokker_work.android_open(%s,78421,NULL)", (event_id,), PORTAL) == [(False,)]

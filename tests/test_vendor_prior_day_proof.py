@@ -121,3 +121,44 @@ def test_off_and_tamper(scene,monkeypatch):
     monkeypatch.delenv(prior.FLAG)
     with pytest.raises(stage.Stop,match="permission_required"):build(scene)
     with pytest.raises(stage.Stop,match="permission_required"):parse(scene,proof)
+
+def test_prior_observer_three_scans_and_isolated_hold(scene, monkeypatch):
+    from utils import vendor_prior_day_observer as observer
+    monkeypatch.setenv(observer.FLAG,"1")
+    g,b,a,c1,c2,k,key=scene
+    times=iter([NOW+timedelta(seconds=i/1000) for i in range(-40000,5000)])
+    clock=lambda:next(times)
+    # One requested exact manifest; two independent rendered DOM reads.
+    entries=((wire.encode(g),k["route"]),)
+    class Browser:
+        def __init__(self):self.scans=0; self.verifies=0
+        def read(self,mapping,clock,guard):
+            guard();self.scans+=1
+            s=deepcopy(b);s["observed_at"]=clock().isoformat()
+            return s
+        def verify_calendar_recovery(self,mapping,observation,clock,guard):
+            guard();self.verifies+=1
+    browser=Browser()
+    comments=iter(["Плохо, guest@example.test","Плохо, guest@example.test"])
+    def card(browser,mapping,observation,row,clock,guard):
+        guard(); return dict(c1,verified_at=clock().isoformat(),state="visible",comment=next(comments))
+    monkeypatch.setattr(observer,"_card",card)
+    args=dict(expected_count=1,authority=lambda:entries,mapping=k["mapping"],pins=k["pins"],
+              grant=k["grant"],owner=k["owner"],base_sha=k["base_sha"],clock=clock,
+              still_authorized=lambda:True)
+    result=observer.observe(browser,entries,**args)
+    assert browser.scans==3 and browser.verifies==5
+    assert (result["requested"],result["verified"],result["withheld"])==(1,1,0)
+    proof=next(iter(result["candidates"].values()))
+    assert b"guest@example.test" not in proof
+    # A changed raw comment must not pass even if the redacted version matches.
+    comments=iter(["a@example.test","b@example.test"])
+    result=observer.observe(Browser(),entries,**args)
+    assert result["verified"]==0 and result["withheld"]==1 and not result["candidates"]
+    with pytest.raises(stage.Stop,match="permission_required"):
+        observer.observe(Browser(),entries,**dict(args,expected_count=2))
+    with pytest.raises(stage.Stop,match="permission_changed"):
+        observer.observe(Browser(),entries,**dict(args,authority=lambda:()))
+    monkeypatch.delenv(observer.FLAG)
+    with pytest.raises(stage.Stop,match="permission_required"):
+        observer.observe(Browser(),entries,**args)

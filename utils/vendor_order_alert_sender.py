@@ -359,12 +359,23 @@ def _retry_margin(initial,snapshot,permit,stamp):
             and min(permit[2],initial[0].until)>stamp+timedelta(seconds=75))
 
 
+async def _proof_exchange(initial,ctx,stage):
+    """Same existing proof GET; optional fixed diagnostic only (OFF by default)."""
+    try:
+        return await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",proof.PATH)
+    except wire.PullError as exc:
+        if (os.getenv(PREFIX+"PROOF_HTTP_DIAG")=="1" and str(exc)=="invalid_response"
+                and stage in ("pre_claim","post_claim")):
+            LOG.warning("Vendor proof exchange diagnostic: stage=%s response=%s",stage,peer.response_detail(exc))
+        raise
+
+
 async def drain(initial,ctx,snapshot,raw_snapshot,permit,clock):
     """No provider call without a freshly fetched exact proof both before/after claim."""
     while True:
         stamp=clock()
         if not authorized(initial,permit,stamp):block("configuration_changed")
-        raw=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",proof.PATH)
+        raw=await _proof_exchange(initial,ctx,"pre_claim")
         proofs=validate_proofs(raw,snapshot,raw_snapshot,permit,clock())
         claimed=await asyncio.to_thread(claim_one,initial,snapshot,proofs,permit,clock())
         if claimed is None:return
@@ -375,7 +386,7 @@ async def drain(initial,ctx,snapshot,raw_snapshot,permit,clock):
         while True:
             if not authorized(initial,permit,clock()):block("configuration_changed")
             if retries and not _retry_margin(initial,snapshot,permit,clock()):block("delivery_uncertain")
-            raw=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",proof.PATH)
+            raw=await _proof_exchange(initial,ctx,"post_claim")
             fresh=validate_proofs(raw,snapshot,raw_snapshot,permit,clock())
             stamp=clock()
             if retries and not _retry_margin(initial,snapshot,permit,stamp):block("delivery_uncertain")

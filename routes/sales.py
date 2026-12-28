@@ -7,6 +7,7 @@ import io
 import csv
 import json
 from utils.sales_check_values import ALL_CHECKS, PAYMENT_CHECKS, IIKO_HOUR_CHECKS, IIKO_PAYMENT_CHECKS, reconcile_stored_channel_groups
+from utils.sales_executive_compact import executive_compact_sql, executive_compact_rows
 import os
 import asyncio
 import uuid
@@ -2836,36 +2837,21 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
             "cutoff_hour": cutoff,
         }
 
-        # Executive analytics uses the same dates/scope/cutoff as KPIs, but
-        # validates complete local hours before any channel filter (as mobile).
+        # Validate whole local hours before any channel filter, but compact
+        # on the database side instead of transferring every bucket to Python.
         async def executive_metrics(group_conditions, args):
             full_conditions = [condition for condition in group_conditions if condition != channel_condition]
             full_args = args[:-1] if channel_condition is not None else args
             where, _ = _where(full_conditions, full_args)
-            total_checks = ALL_CHECKS if channel == "all" else PAYMENT_CHECKS
-            rows = await conn.fetch(f"""
-                SELECT sr.restaurant_key, sr.payment_method, sr.sale_date AS day,
-                       CASE WHEN (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
-                            THEN (sr.extra_data::jsonb->>'opening_hour')::int END AS hour,
-                       COUNT(*) AS row_count, SUM(sr.total_amount) AS sales,
-                       COUNT({total_checks}) AS check_rows, SUM({total_checks}) AS checks,
-                       COUNT({discounts_value}) AS discount_rows, SUM({discounts_value}) AS discounts,
-                       COUNT({PAYMENT_CHECKS}) AS payment_check_rows, SUM({PAYMENT_CHECKS}) AS payment_checks,
-                       COUNT(*) FILTER (WHERE snap.import_id IS NOT NULL OR
-                           sr.extra_data::jsonb ? 'iiko_hour_checks_contribution') AS iiko_rows,
-                       COUNT({IIKO_HOUR_CHECKS}) AS independent_rows,
-                       SUM({IIKO_HOUR_CHECKS}) AS independent_checks,
-                       BOOL_OR(sr.total_amount <> 0 OR COALESCE({PAYMENT_CHECKS}, 0) > 0) AS payment_activity
-                FROM sales_records sr LEFT JOIN sales_iiko_snapshots snap
-                  ON snap.restaurant_key=sr.restaurant_key AND snap.sale_date=sr.sale_date AND snap.import_id=sr.import_id
-                {where} GROUP BY 1, 2, 3, 4
-            """, *full_args)
-            whole = reconcile_stored_channel_groups(rows)
-            incomplete = _incomplete_iiko_points(whole)
-            selected = whole if channel_methods is None else reconcile_stored_channel_groups(
-                rows, channel_methods, other=channel == "other")
+            filtered = channel_methods is not None
+            query = executive_compact_sql(where, discounts_value=discounts_value,
+                                          channel_filtered=filtered, other=channel == "other",
+                                          method_index=len(full_args)+1 if filtered else None)
+            query_args = [*full_args, channel_methods] if filtered else full_args
+            rows = await conn.fetch(query, *query_args)
+            selected, incomplete = executive_compact_rows(rows)
             return (_executive_restaurant_metrics(selected, order_mapping, incomplete_points=incomplete,
-                                                   channel_filtered=channel_methods is not None), incomplete)
+                                                   channel_filtered=filtered), incomplete)
 
         executive_current, executive_incomplete = await executive_metrics(conditions, params)
         executive_previous, previous_incomplete = await executive_metrics(previous_conditions, chart_previous_params)

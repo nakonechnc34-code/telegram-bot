@@ -70,7 +70,8 @@ def test_executive_metrics_share_dashboard_scope_and_comparison_dates():
     assert "executive_current, executive_incomplete = await executive_metrics(conditions, params)" in api
     assert "executive_previous, previous_incomplete = await executive_metrics(previous_conditions, chart_previous_params)" in api
     assert "full_conditions = [condition for condition in group_conditions if condition != channel_condition]" in api
-    assert "reconcile_stored_channel_groups(rows)" in api
+    assert "executive_compact_sql(where" in api
+    assert "selected, incomplete = executive_compact_rows(rows)" in api
     assert '"executive_restaurants": executive_restaurants' in api
     assert "executive_current.get(r[\"key\"])" in api
     assert "executive_previous.get(r[\"key\"])" in api

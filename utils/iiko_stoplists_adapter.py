@@ -357,7 +357,10 @@ async def advance(state, *, enabled=False, resolve_proof, check_account, record_
                     coordination_failed = not (
                         await asyncio.wait_for(record_account_hold(state.proof.account, retry),
                                                timeout=3) is True)
-                except (TimeoutError, OSError, ValueError, TypeError, PermissionError):
+                except Exception:
+                    # DB/transport coordination failures must not leak external
+                    # exception details or bypass the method hold. CancelledError
+                    # still propagates (BaseException); the lease remains held.
                     coordination_failed = True
                 raise Limited(retry)
             if (http_status != 200 or type(reply.byte_count) is not int
@@ -390,7 +393,10 @@ async def advance(state, *, enabled=False, resolve_proof, check_account, record_
         if updated.method is None:
             return Step("snapshot_ready" if updated.snapshot is not None else "no_confirmed_groups", updated)
         return Step("ready", updated)
-    except (TimeoutError, OSError, ValueError, TypeError, PermissionError, OverflowError, AttributeError):
+    except Exception:
+        # Trusted adapter implementations can raise DB/driver-specific exceptions.
+        # Fail closed with a fixed reason; never expose tokens or payload in errors.
+        # Task cancellation is not swallowed.
         return Step("unavailable", replace(state, halted=True))
 
 

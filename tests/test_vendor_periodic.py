@@ -1491,7 +1491,7 @@ def test_one_shot_calendar_correction_preserves_identity_and_archive(tmp_path,mo
         assert partial.parse_ledger(stage.read_file(source,partial.LEDGER,wire.MAX_BODY,uid,gid),final,finalraw,grant,c.now())==markers
 
 
-@pytest.mark.parametrize("case",["success","missing_count","wrong_count","noncanonical_count",
+@pytest.mark.parametrize("case",["success","success_new","missing_count","wrong_count","noncanonical_count",
                                  "unchanged_nonmarker","shifted_active","changed_active","no_absolute_proof"])
 def test_mixed_calendar_correction_91_shift_3_exact_active(tmp_path,monkeypatch,case):
     from utils import vendor_order_standing_grant as standing,vendor_partial_order_proof as partial
@@ -1524,6 +1524,8 @@ def test_mixed_calendar_correction_91_shift_3_exact_active(tmp_path,monkeypatch,
     else:monkeypatch.setenv(reader.CALENDAR_RECOVERY_PREFIX+"UNCHANGED_COUNT",
                            {"wrong_count":"2","noncanonical_count":"03"}.get(case,"3"))
     rows=[card(n,"Вчера" if n<=91 else "Сегодня",2 if case=="changed_active" and n==94 else 5) for n in range(1,95)]
+    if case=="success_new":rows.append(card(95,"Сегодня"))
+    prior_proofs=[partial.evidence(row,old_at,old_at,raw="Original synthetic comment") for row in prior_markers]
     class CorrectionBrowser(Browser):
         guards=0
         def read(self,mapping,clock,authorize):
@@ -1539,10 +1541,11 @@ def test_mixed_calendar_correction_91_shift_3_exact_active(tmp_path,monkeypatch,
         uid=os.geteuid();gid=os.getegid()
         publish(source,pins,old,old_at)
         stage.publish(source,partial.LEDGER,ledgerraw)
+        stage.publish(source,proof.FILE,partial.build(oldraw,grant[0],prior_proofs))
         stage.publish(source,missing.FILE,tombraw,mode=0o600)
         run=lambda:reader.run_cycles(b,source,uid,gid,cfg,c.now,c.mono,c.sleep,max_cycles=1,
                                        read_alert_config=lambda base,stamp:grant)
-        if case!="success":
+        if case not in ("success","success_new"):
             assert run()==2 and b.comment_reads==0
             assert stage.read_file(source,"latest.json",wire.MAX_BODY,uid,gid)==oldraw
             assert stage.read_file(source,partial.LEDGER,wire.MAX_BODY,uid,gid)==ledgerraw
@@ -1550,7 +1553,7 @@ def test_mixed_calendar_correction_91_shift_3_exact_active(tmp_path,monkeypatch,
             with pytest.raises(FileNotFoundError):
                 stage.read_file(source,reader.CALENDAR_RECOVERY_ARCHIVE,wire.MAX_BODY,uid,gid,mode=0o600)
             return
-        assert run()==0 and b.guards==2 and b.comment_reads==3
+        assert run()==0 and b.guards==2 and b.comment_reads==(4 if case=="success_new" else 3)
         newraw=stage.read_file(source,"latest.json",wire.MAX_BODY,uid,gid)
         new=wire.parse(newraw,pins).observation
         archive=stage.read_file(source,reader.CALENDAR_RECOVERY_ARCHIVE,wire.MAX_BODY,uid,gid,mode=0o600)
@@ -1560,7 +1563,16 @@ def test_mixed_calendar_correction_91_shift_3_exact_active(tmp_path,monkeypatch,
         assert all(x["old_witness"]==x["new_witness"] for x in a["unchanged"])
         assert "261225" not in archive.decode()
         markers=partial.parse_ledger(stage.read_file(source,partial.LEDGER,wire.MAX_BODY,uid,gid),new,newraw,grant,c.now())
-        assert markers=={partial.key(row):row for row in prior_markers}
+        original={partial.key(row):row for row in prior_markers}
+        assert all(markers[k]==v for k,v in original.items())
+        if case=="success_new":
+            additions=set(markers)-set(original)
+            assert len(additions)==1 and markers[next(iter(additions))]["first_seen"]==at.isoformat()
+        else:assert markers==original
+        refreshed=partial.parse(stage.read_file(source,proof.FILE,wire.MAX_BODY,uid,gid),new,newraw,grant[0],c.now(),grant[1])
+        assert set(refreshed)==set(markers)
+        assert all(refreshed[k]["first_seen"]==v["first_seen"] and refreshed[k]["state"]=="unverified"
+                   and refreshed[k]["reason"]=="comment_changed" for k,v in original.items())
         assert missing.load(source,uid,gid,newraw,grant)=={}
         c.sleep(300)
         assert run()==0 and b.guards==2

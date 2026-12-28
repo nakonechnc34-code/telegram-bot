@@ -1582,6 +1582,17 @@ def _exercise_ios_dual_tap_transaction(q, restored, day, news_handle, schedule_h
             mp.setenv("WOKKER_IOS_SCHEDULE_ENROLLMENT","0")
             assert asyncio.run(through_http(original))==asyncio.run(through_http(candidate))==[
                 expected[0],(403,{"error":"forbidden"}),expected[2],expected[3]]
+            mp.setenv("WOKKER_IOS_SCHEDULE_ENROLLMENT","1")
+            # This ordinary-only prototype must never take over a V7 or
+            # cancellation-enabled installation. Both modes deny before SQL.
+            denied=[(403,{"error":"forbidden"})]*4
+            mp.setenv("WOKKER_NOTIFICATION_SCHEDULE_CANCELLATIONS","1")
+            assert asyncio.run(through_http(candidate))==denied
+            mp.delenv("WOKKER_NOTIFICATION_SCHEDULE_CANCELLATIONS")
+            mp.setenv("WOKKER_NOTIFICATION_V7_POINT_PROJECTION","1")
+            mp.setenv("WOKKER_SCHEDULE_CROSS_ASSIGNMENTS_ENABLED","1")
+            mp.setenv("WOKKER_NOTIFICATION_V7_ANDROID_VERSION","19")
+            assert asyncio.run(through_http(candidate))==denied
     finally:
         if made:
             q("DROP FUNCTION "+signature)

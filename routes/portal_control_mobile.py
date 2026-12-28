@@ -44,6 +44,8 @@ def allowed(user):
 
 
 # Non-owner execution uses a distinct, purpose-bound grant and a narrower API.
+from routes.control_mobile_archive import PATHS as MOBILE_ARCHIVE_PATHS
+
 AUDIT_PATHS = frozenset({
     "/api/control/me", "/api/control/checks", "/api/control/checks/self-catalog",
     "/api/control/checks/self-start", "/api/control/checks/draft", "/api/control/checks/draft/save",
@@ -52,7 +54,7 @@ AUDIT_PATHS = frozenset({
     "/api/control/checks/report", "/api/control/checks/report/photo",
     "/api/control/checks/operational", "/api/control/checks/operational/pdf",
     "/api/control/checks/operational/download",
-})
+}) | MOBILE_ARCHIVE_PATHS
 
 
 def executor_kind(user):
@@ -154,7 +156,7 @@ def _render_shell(frontend, nonce=None, *, completed_only=False, audit_only=Fals
     raw = raw.replace('<link rel="manifest" href="/control-mobile.webmanifest">', '', 1)
     if nonce is None:
         raw = re.sub(r'<script defer src="/control-report-v3\.js[^"]*"></script>', '', raw, count=1)
-    raw = re.sub(r'src="/control-mobile-v3\.js(?:\?[^"]*)?"', 'src="/control-mobile-v3.js?v=audit-execution-1-photo-removal-1"', raw, count=1)
+    raw = re.sub(r'src="/control-mobile-v3\.js(?:\?[^"]*)?"', 'src="/control-mobile-v3.js?v=audit-execution-1-photo-removal-1-archive-2"', raw, count=1)
     return web.Response(text=raw, content_type="text/html", headers=_HEADERS)
 
 

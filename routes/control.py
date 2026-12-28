@@ -130,6 +130,8 @@ def token_hash(request):
         return None
     return hashlib.sha256(token.encode()).hexdigest()
 
+from routes.control_mobile_archive import PATHS as MOBILE_ARCHIVE_PATHS
+
 MOBILE_PATHS = frozenset({
     "/api/control/me", "/api/control/checks", "/api/control/checks/complete",
     "/api/control/checks/photo", "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/operational/download", "/api/control/checks/operational/evidence",
@@ -138,7 +140,7 @@ MOBILE_PATHS = frozenset({
     "/api/control/tasks", "/api/control/tasks/change", "/api/control/tasks/evidence", "/api/control/tasks/evidence/photo",
     "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete",
     "/api/control/checks/draft/receipt",
-})
+}) | MOBILE_ARCHIVE_PATHS
 
 
 EXECUTION_PATHS = frozenset({
@@ -215,7 +217,7 @@ async def control_user(request, *, session_digest=None):
         return None
     if desktop_session(user) and request.path in EXECUTION_PATHS:
         return None
-    if is_mystery_guest(user) and request.path not in (
+    if is_mystery_guest(user) and request.path not in MOBILE_ARCHIVE_PATHS and request.path not in (
         "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo",
         "/api/control/checks/self-catalog","/api/control/checks/self-start",
         "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/operational/download", "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete", "/api/control/checks/draft/receipt"
@@ -383,12 +385,22 @@ async def logout(request):
         clear_resume_cookie(response, kind)
     return response
 
+@routes.post("/api/control/checks/archive/list")
+@routes.post("/api/control/checks/archive/detail")
+@routes.post("/api/control/checks/archive/download")
+async def mobile_archive(request):
+    from routes.control_mobile_archive import handler
+    return await handler(request)
+
+
 @routes.post("/api/control/me")
 async def me(request):
     user = await control_user(request)
     if not user:
         return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
-    response = web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop"),"can_manage_reports":report_manager(user),"can_self_start":can_self_start(user),"can_view_receipts":receipt_viewer(user),"can_delete_receipts":receipt_manager(user)}, headers=NO_STORE)
+    from routes.control_mobile_archive import policy as mobile_archive_policy
+    archive_access = mobile_archive_policy(user)
+    response = web.json_response({**({"mobile_archive": True, "mobile_archive_network": archive_access[0] == "network"} if archive_access else {}), "full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop"),"can_manage_reports":report_manager(user),"can_self_start":can_self_start(user),"can_view_receipts":receipt_viewer(user),"can_delete_receipts":receipt_manager(user)}, headers=NO_STORE)
     if browser_session_kind(request):
         kind = user["control_client_kind"]
         token = request.headers["Authorization"][7:].strip()

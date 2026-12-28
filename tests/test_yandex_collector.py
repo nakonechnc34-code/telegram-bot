@@ -144,7 +144,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","missing_deferred","ordinary_quarantine","attempt_hold_stale","attempt_hold_late","presend_lock","postsend_lock",True,False])
+@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","missing_deferred","missing_deferred_overlap","ordinary_quarantine","attempt_hold_stale","attempt_hold_late","presend_lock","postsend_lock",True,False])
 def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
@@ -1939,7 +1939,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 ddl=(ROOT/"docs/sql/wokker-vendor-deferred-comment.sql").read_text()
                                 cur.execute(ddl[ddl.index("CREATE TABLE "+deferred.TABLE):ddl.index("ALTER TABLE "+deferred.TABLE)])
                             cut.setenv(partial.FLAG,"1")
-                            if quarantine_case=="missing_deferred":
+                            if quarantine_case in ("missing_deferred","missing_deferred_overlap"):
                                 from utils import vendor_order_standing_grant as standing
                                 from utils import vendor_visibility_tombstones as tombstone
                                 # The original deferred record itself must be
@@ -2046,7 +2046,7 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 assert cur.fetchone()[0]==0
                             status=v.action(session,own,"read",{"auto_intake_status":True})["auto_intake_status"]
                             assert status["pending"]==status["deferred"]==1 and status["state"]=="comment_deferred"
-                            if quarantine_case=="missing_deferred":
+                            if quarantine_case in ("missing_deferred","missing_deferred_overlap"):
                                 # Actual original durable deferred receipt, no claim.
                                 # Five independent new orders and one missing exact
                                 # pending must not poison the normal full snapshot.
@@ -2111,7 +2111,51 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                     assert cur.fetchone()==("pending",False,None,True)
                                 with pytest.raises(auto.Blocked,match="comment_attestation_pending"):
                                     auto.ack_ready(initial,packet.digest,stamp3)
-                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                def overlapping_cycle(*,lost):
+                                    # Two independent event loops/executors and DB connections:
+                                    # no in-process async lock can serialize these workers.
+                                    # Existing isolated loopback mTLS; only provider is Mock.
+                                    from threading import Event
+                                    entered=Event();release=Event()
+                                    prior=sender.side_effect;count=sender.call_count
+                                    def paused_provider(*args,**kwargs):
+                                        if not entered.is_set():
+                                            entered.set()
+                                            if not release.wait(25):
+                                                raise AssertionError("fixture release timed out")
+                                            if lost:
+                                                # Simulated acceptance followed by a lost reply.
+                                                raise OSError("synthetic response lost")
+                                        return sender.return_value
+                                    sender.side_effect=paused_provider
+                                    async def scenario():
+                                        primary=asyncio.create_task(auto.cycle(lambda:clock_ref[0]))
+                                        try:
+                                            assert await asyncio.to_thread(entered.wait,10)
+                                            if lost:
+                                                # App shutdown cancels the worker task. Its
+                                                # running synchronous thread is still joined
+                                                # by asyncio.run during executor shutdown.
+                                                primary.cancel()
+                                                with pytest.raises(asyncio.CancelledError):
+                                                    await primary
+                                            with pytest.raises(psycopg2.Error) as busy:
+                                                await asyncio.wait_for(asyncio.to_thread(
+                                                    lambda:asyncio.run(auto.cycle(lambda:clock_ref[0]))),15)
+                                            assert busy.value.pgcode=="55P03"
+                                            assert sender.call_count==count+1
+                                        finally:
+                                            release.set()
+                                            if not primary.done():
+                                                assert await asyncio.wait_for(primary,15)=="snapshot_acknowledged"
+                                    try:
+                                        asyncio.run(scenario())
+                                    finally:
+                                        sender.side_effect=prior
+                                if quarantine_case=="missing_deferred_overlap":
+                                    overlapping_cycle(lost=False)
+                                else:
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
                                 assert sender.call_count==calls+5 and state_counts()["pending"]==1
                                 assert set(before)<=set(history()) and all(history()[k]==x for k,x in before.items())
                                 assert {call.args[1:3] for call in sender.call_args_list[-5:]}=={(-1001234567890,8),(-1009876543210,9)}
@@ -2123,6 +2167,39 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 status=v.action(session,own,"read",{"auto_intake_status":True})["auto_intake_status"]
                                 assert status["pending"]==status["deferred"]==status["deferred_not_visible"]==1
                                 assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty" and sender.call_count==calls+5
+                                if quarantine_case=="missing_deferred_overlap":
+                                    # A subsequent fresh card, with original absent
+                                    # deferred order still retained. Cancel first worker
+                                    # during fake delivery, then a second competes.
+                                    lost_stamp=stamp3+timedelta(seconds=20);clock_ref[0]=lost_stamp
+                                    lost_rows=absent_rows+[cut_order(115,"point2",1)]
+                                    captured=pack_observation(VENDOR,lost_rows,len(lost_rows),lost_stamp,quiet_day-timedelta(days=1),quiet_day)
+                                    new_card=next(x for x in captured["rows"] if x["visible_order_number"].endswith("0000115"))
+                                    lost_raw=publish_missing(lost_rows,lost_stamp,[partial.evidence(new_card,lost_stamp,lost_stamp,None)])
+                                    lost_digest=hashlib.sha256(lost_raw).hexdigest()
+                                    calls_before=sender.call_count
+                                    clean_history=history()
+                                    overlapping_cycle(lost=True)
+                                    assert sender.call_count==calls_before+1
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("SELECT s.state,s.receipt,s.order_number FROM "+deferred.SEEN+" s JOIN "+alert_sender.TABLE+" c USING(observation_hash) WHERE c.snapshot_sha256=%s",(lost_digest,))
+                                        assert cur.fetchall()==[("unconfirmed",None,None)]
+                                        cur.execute("SELECT state,queued FROM "+auto.TABLE+" WHERE snapshot_sha256=%s",(lost_digest,))
+                                        assert cur.fetchone()==("prepared",1)
+                                        cur.execute("SELECT state,visible,receipt FROM "+deferred.SEEN+" WHERE observation_hash=%s",(deferred_id,))
+                                        assert cur.fetchone()==("pending",False,None)
+                                        cur.execute("SELECT count(*) FROM "+alert_sender.TABLE+" WHERE observation_hash=%s",(deferred_id,))
+                                        assert cur.fetchone()[0]==0
+                                    assert server.slot.acknowledged()!=lost_digest
+                                    assert all(history()[k]==x for k,x in clean_history.items())
+                                    # Restart cannot re-claim or send a positive
+                                    # receipt just because the provider accepted.
+                                    for _ in range(2):
+                                        with pytest.raises(auto.Blocked,match="delivery_uncertain"):
+                                            asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                    assert sender.call_count==calls_before+1
+                                    assert server.slot.acknowledged()!=lost_digest
+                                    return
                                 # Reappearing exact witness with an old proof is
                                 # not independently rechecked in this snapshot.
                                 restored_rows=part_rows+added

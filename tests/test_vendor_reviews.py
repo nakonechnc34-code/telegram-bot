@@ -346,3 +346,29 @@ def test_proof_boolean_without_generation_fails_closed(monkeypatch):
     assert not v.review_ids_verified("vendor")
     monkeypatch.setenv("WOKKER_VENDOR_REVIEW_PROOF_GENERATION","not-a-generation")
     assert not v.review_ids_verified("vendor")
+
+def test_prior_owner_http_route_exact_aggregate_and_denials(monkeypatch):
+    import asyncio
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient,TestServer
+    from utils import vendor_prior_day_actions as prior
+    async def scenario():
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_OWNER_ID","11")
+        monkeypatch.setenv("WOKKER_VENDOR_REVIEW_ADMIN","1")
+        app=web.Application();app.add_routes(v.routes)
+        result={"count":35,"decision_digest":"a"*64,"checked_at":"2026-12-28T06:00:00+00:00","delivery":"not_started"}
+        preview=Mock(return_value=result);monkeypatch.setattr(prior,"preview",preview)
+        monkeypatch.setattr(v,"_request_db_key",lambda req:"synthetic" if req.headers.get("X-Test-Session")=="yes" else None)
+        monkeypatch.setattr(v,"is_mobile_portal_session",lambda req:req.headers.get("X-Test-Mobile")=="yes")
+        headers={"Host":"wokkeruser.ru","Origin":"https://wokkeruser.ru","X-Test-Session":"yes"}
+        async with TestClient(TestServer(app)) as client:
+            url=v.PREFIX+"/territories"
+            for denied in (dict(headers,Origin="https://other.invalid"),{**headers,"X-Test-Mobile":"yes"},{**headers,"X-Test-Session":"no"}):
+                assert (await client.post(url,headers=denied,json={"operation":"prior_preview"})).status==403
+            preview.assert_not_called()
+            response=await client.post(url,headers=headers,json={"operation":"prior_preview"})
+            assert response.status==200 and response.headers["Cache-Control"]=="no-store"
+            assert await response.json()==result
+            assert preview.call_args.args[:2]==("synthetic",11)
+            assert (await client.post(url,headers=headers,json={"operation":"prior_preview","manifest":{}})).status==400
+    asyncio.run(scenario())

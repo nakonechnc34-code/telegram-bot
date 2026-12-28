@@ -196,6 +196,26 @@ def send_ready(session,uid,ident,start,clock=stage.now):
     return counts | {"checked":len(candidates),"start":start}
 
 
+def status(session,uid,ident):
+    """Owner-only read, includes uncertain claims after approval expiry; no raw identifiers."""
+    with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        cfg=obs.config();owner,*_=obs.locked_context(cur,cfg)
+        if owner!=uid:raise obs.Reject
+        obs.v.actor(cur,session,uid)
+        cur.execute("SELECT entries,until FROM "+APPROVALS+" WHERE approval_id=%s AND owner_id=%s",(ident,uid))
+        row=cur.fetchone()
+        if not row:raise obs.Reject
+        selected=[x[0] for x in row["entries"]]
+        cur.execute("SELECT state,count(*) AS n FROM "+authority.CLAIMS+
+                    " WHERE observation_hash=ANY(%s::text[]) GROUP BY state",(selected,))
+        counts={x["state"]:x["n"] for x in cur.fetchall()}
+        total=len(selected);claimed=sum(counts.values())
+        if claimed>total:raise obs.Reject
+        return {"requested":total,"sent":counts.get("sent",0),"attempted":counts.get("attempted",0),
+                "unconfirmed":counts.get("unconfirmed",0),"pending":total-claimed,
+                "until":row["until"].isoformat(),"active":stage.now()<row["until"]}
+
+
 def action(session,uid,body):
     """Same-origin owner route; no raw manifest, proof, order ID, or guest data."""
     try:
@@ -205,6 +225,10 @@ def action(session,uid,body):
             return preview(session,uid,stage.now())
         if operation=="prior_approve" and set(body)=={"operation","count","decision_digest","checked_at","confirm"} and body["confirm"] is True:
             return approve(session,uid,stage.now(),body["count"],body["decision_digest"],body["checked_at"])
+        if operation=="prior_status" and set(body)=={"operation","approval_id"}:
+            ident=body["approval_id"]
+            if type(ident) is not str or str(UUID(ident))!=ident:raise ValueError
+            return status(session,uid,ident)
         if operation=="prior_policy" and set(body)=={"operation","approval_id"}:
             ident=body["approval_id"]
             if type(ident) is not str or str(UUID(ident))!=ident:raise ValueError

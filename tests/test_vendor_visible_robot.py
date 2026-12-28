@@ -58,6 +58,56 @@ class BrowserTests(unittest.TestCase):
         self.html=html
         self.page.goto(URL)
         return visible_read(self.page,MAPPING,lambda:NOW)
+
+    def test_prior_owner_controls_exact_35_aggregate_and_no_raw(self):
+        import json
+        from pathlib import Path
+        root=Path(__file__).resolve().parents[1]/"frontend"
+        page=self.browser.new_page()
+        self.addCleanup(page.close)
+        approved="00000000-0000-4000-8000-000000000001"
+        available=[False];calls=[]
+        url="https://wokkeruser.ru/admin/vendor-reviews"
+        def route(r):
+            req=r.request
+            if req.url==url:
+                return r.fulfill(status=200,content_type="text/html; charset=utf-8",body=(root/"admin-vendor-reviews.html").read_text())
+            if req.url.startswith("https://wokkeruser.ru/admin-vendor-reviews.js"):
+                return r.fulfill(status=200,content_type="application/javascript",body=(root/"admin-vendor-reviews.js").read_text())
+            if req.url.endswith("/api/admin/vendor-reviews/read"):
+                return r.fulfill(status=200,json={"binding":None,"cards":[],"points":[],"prior_day_available":available[0]})
+            if req.url.endswith("/api/admin/vendor-reviews/territories"):
+                data=req.post_data_json;calls.append(data);op=data["operation"]
+                result={"prior_preview":{"count":35,"decision_digest":"a"*64,"checked_at":"2026-12-28T06:00:00+00:00"},
+                        "prior_approve":{"approval_id":approved,"count":35,"delivery":"not_started"},
+                        "prior_issue":{"handoff":"installed","count":35},
+                        "prior_send_ready":{"sent":0,"unconfirmed":0,"withheld":8},
+                        "prior_status":{"requested":35,"pending":30,"sent":4,"attempted":0,"unconfirmed":1,
+                                        "until":"2026-12-28T06:30:00+00:00","active":True}}[op]
+                return r.fulfill(status=200,json=result)
+            return r.abort()
+        page.route("**/*",route)
+        page.goto(url)
+        page.locator("#status").wait_for(state="visible")
+        self.assertFalse(page.locator("#prior-day").is_visible())
+        available[0]=True;page.reload()
+        page.locator("#prior-day").wait_for(state="visible")
+        page.locator("#prior-preview").click()
+        page.get_by_text("Точно совпали: 35.",exact=False).wait_for()
+        self.assertTrue(page.locator("#prior-approve").is_disabled())
+        page.locator("#prior-confirm").check();page.locator("#prior-approve").click()
+        page.get_by_text("Список из 35 подтверждён.",exact=False).wait_for()
+        self.assertEqual(page.locator("#prior-approval-id").input_value(),approved)
+        page.locator("#prior-issue").click()
+        page.get_by_text("Подписанное задание передано",exact=False).wait_for()
+        page.locator("#prior-send-confirm").check();page.locator("#prior-send-ready").click()
+        page.get_by_text("доставлено: 4",exact=False).wait_for()
+        self.assertIn("начато/неизвестно: 1",page.locator("#prior-status").inner_text())
+        self.assertEqual([x["start"] for x in calls if x["operation"]=="prior_send_ready"],[0,8,16,24,32])
+        approval=next(x for x in calls if x["operation"]=="prior_approve")
+        self.assertEqual(approval["count"],35);self.assertTrue(approval["confirm"])
+        self.assertNotIn("manifest",json.dumps(calls));self.assertNotIn("comment",json.dumps(calls))
+
     def test_full_visible_list(self):
         result=self.read(fixture())
         self.assertEqual(result["visible_total"],3)

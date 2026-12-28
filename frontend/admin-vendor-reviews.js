@@ -30,7 +30,7 @@
   }
   if(!page)return;
   const $=id=>document.getElementById(id);
-  let current=null,busy=false,rollover=null,second=null,cutover=null,recoveryRead=null,recoverySend=null,quarantineDecision=null,ordinaryDecision=null,disposeDecision=null,rolloverQueue=null,startingBaseline=null,refreshSecond=()=>{};
+  let current=null,busy=false,rollover=null,second=null,cutover=null,recoveryRead=null,recoverySend=null,quarantineDecision=null,ordinaryDecision=null,holdDecision=null,disposeDecision=null,rolloverQueue=null,startingBaseline=null,refreshSecond=()=>{};
   const readinessButton=$("observation-readiness"),readinessResult=$("observation-readiness-result");
   const quietReady=data=>data?.rollover_ready===true&&
     !((current?.rollover_queue_available===true||current?.rollover_protect_current===true)&&data?.day_transition===true&&data?.unseen_current_potentially_eligible>0);
@@ -41,6 +41,9 @@
     if($("cutover-recovery"))$("cutover-recovery").hidden=value.cutover_recovery_available!==true;
     if($("cutover-quarantine"))$("cutover-quarantine").hidden=value.cutover_quarantine_available!==true;
     if($("ordinary-quarantine"))$("ordinary-quarantine").hidden=value.ordinary_quarantine_available!==true;
+    if($("attempt-hold"))$("attempt-hold").hidden=value.attempt_hold_available!==true;
+    if($("prior-day"))$("prior-day").hidden=value.prior_day_available!==true;
+    if($("exception-view-link"))$("exception-view-link").hidden=value.exception_view_available!==true;
     if($("cutover-dispose"))$("cutover-dispose").hidden=value.cutover_dispose_available!==true;
     if($("rollover-queue"))$("rollover-queue").hidden=value.rollover_queue_available!==true;
     if($("starting-baseline"))$("starting-baseline").hidden=value.starting_baseline_available!==true;
@@ -73,7 +76,9 @@
     $("status").textContent="Настройки доступны. Автоматический сбор здесь не запущен.";
     buttons();
   }
+  let priorButtons=()=>{};
   function buttons(){
+    priorButtons();
     const b=current&&current.binding, source=$("snapshot-source").value, selected=b?.sources[source], pending=selected?.counts.pending>0;
     $("vendor-toggle").disabled=busy||!b||(!b.sources.vendor.selected&&current?.source_ids_verified?.vendor!==true);
     $("maps-toggle").disabled=busy||!b||(!b.sources.maps.selected&&(!current?.maps_registry_complete||current?.source_ids_verified?.maps!==true));
@@ -113,6 +118,10 @@
       $("rollover-queue-preview").disabled=busy;
       $("rollover-queue-commit").disabled=busy||rolloverQueue?.ready!==true||!$("rollover-queue-confirm").checked;
     }
+    if($("attempt-hold")&&!$("attempt-hold").hidden){
+      $("hold-preview").disabled=busy;
+      $("hold-commit").disabled=busy||!holdDecision||!$("hold-confirm").checked;
+    }
     if($("ordinary-quarantine")&&!$("ordinary-quarantine").hidden){
       $("ordinary-preview").disabled=busy;
       $("ordinary-commit").disabled=busy||!ordinaryDecision||!$("ordinary-confirm").checked;
@@ -148,7 +157,7 @@
     if(busy)return;
     busy=true;buttons();
     try {paint(await post(name,data),fill);if(name==="snapshot")$("snapshot").value=""}
-    catch(e){$("status").textContent="Операция недоступна или не подтверждена ("+e.message+"). Не повторяйте отправку вслепую. Обновите статус."}
+    catch(e){if($("exception-view-link"))$("exception-view-link").hidden=true;$("status").textContent="Операция недоступна или не подтверждена ("+e.message+"). Не повторяйте отправку вслепую. Обновите статус."}
     finally{busy=false;buttons()}
   }
   if($("cutover-dispose")){
@@ -188,6 +197,14 @@
     $("rollover-queue-commit").onclick=()=>{if(!rolloverQueue?.ready||!$("rollover-queue-confirm").checked)return;const {decision_digest}=rolloverQueue;reset();load("commit_rollover_queue",{decision_digest,confirm:true},r=>{if(r.state!=="new_day_staged_without_send")throw Error();notice.textContent="Сохранено ожидающими: "+r.pending+". Отправка не выполнялась. Необходим отдельный точный proof комментариев.";});};
     $("rollover-queue-confirm").onchange=buttons;
   }
+  if($("attempt-hold")){
+    const notice=$("hold-status");
+    const reset=()=>{holdDecision=null;$("hold-confirm").checked=false;};
+    const load=async(op,body,done)=>{if(busy)return;busy=true;buttons();notice.textContent="Проверяем…";try{done(await post("territories",{operation:op,...body}));}catch{notice.textContent="Не подтверждено. Выключите новые отправщики и повторите свежую сверку.";}finally{busy=false;buttons();}};
+    $("hold-preview").onclick=()=>{reset();load("attempt_hold_preview",{},r=>{if(r.ready!==true||r.uncertain!==1||r.original_state!=="attempted")throw Error();holdDecision=r;notice.textContent=r.restaurant+" · "+r.rating+"/5 · попытка "+new Date(r.claimed_at).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК. Доставка неизвестна; исходная попытка могла завершиться. Новая система не будет повторять её."});};
+    $("hold-commit").onclick=()=>{if(!holdDecision||!$("hold-confirm").checked)return;const {decision_digest,checked_at}=holdDecision;reset();load("attempt_hold_commit",{decision_digest,checked_at,confirm:true},r=>{if(r.state!=="attempt_isolated_unknown")throw Error();notice.textContent="Попытка выделена из очереди. Доставка не подтверждена; можно проверить остальные."});};
+    $("hold-confirm").onchange=buttons;
+  }
   if($("ordinary-quarantine")){
     const notice=$("ordinary-status");
     const reset=()=>{ordinaryDecision=null;$("ordinary-confirm").checked=false;};
@@ -203,6 +220,72 @@
     $("quarantine-preview").onclick=()=>{reset();load("recovery_quarantine_preview",{},r=>{if(r.ready!==true)throw Error();quarantineDecision=r;notice.textContent="Неопределённых попыток: "+r.uncertain+". Повтор запрещается только после подтверждения.";});};
     $("quarantine-commit").onclick=()=>{if(!quarantineDecision||!$("quarantine-confirm").checked)return;const d=quarantineDecision.decision_digest;reset();load("recovery_quarantine_commit",{decision_digest:d,confirm:true},r=>{if(r.state!=="quarantined_no_retry")throw Error();notice.textContent="Запрет повтора зафиксирован: "+r.uncertain+". Доставка не подтверждена.";});};
     $("quarantine-confirm").onchange=buttons;
+  }
+
+  if($("prior-day")){
+    let decision=null,approval=null,priorBusy=false,active=false;
+    const notice=$("prior-status");
+    const id=()=>$("prior-approval-id").value.trim();
+    const valid=()=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id());
+    priorButtons=()=>{
+      const disabled=busy||priorBusy||current?.prior_day_available!==true;
+      $("prior-preview").disabled=disabled;
+      $("prior-confirm").disabled=disabled||!decision;
+      $("prior-approve").disabled=disabled||!decision||!$("prior-confirm").checked;
+      for(const x of ["prior-refresh","prior-policy","prior-issue"])$(x).disabled=disabled||!valid();
+      $("prior-send-confirm").disabled=disabled||!valid()||!active;
+      $("prior-send-ready").disabled=disabled||!valid()||!active||!$("prior-send-confirm").checked;
+    };
+    const reset=()=>{decision=null;$("prior-confirm").checked=false;$("prior-count").textContent="0";priorButtons();};
+    const request=(operation,extra={})=>post("territories",{operation,...extra});
+    async function perform(fn){
+      if(priorBusy||busy||current?.prior_day_available!==true)return;
+      priorBusy=true;priorButtons();
+      try{await fn();}catch{notice.textContent="Действие не подтверждено. Повтор доставки неизвестных попыток запрещён. Обновите статус.";
+      }finally{priorBusy=false;priorButtons();}
+    }
+    const showStatus=async()=>{
+      const result=await request("prior_status",{approval_id:id()});
+      if(!Number.isInteger(result.requested)||!Number.isInteger(result.sent)||!Number.isInteger(result.pending)||!Number.isInteger(result.attempted)||!Number.isInteger(result.unconfirmed))throw Error();
+      active=result.active===true;
+      notice.textContent="Сверено: "+result.requested+" · доставлено: "+result.sent+" · ожидают: "+result.pending+" · начато/неизвестно: "+(result.attempted+result.unconfirmed)+". Повтор запрещён. Срок разрешения: "+new Date(result.until).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК.";
+      return result;
+    };
+    $("prior-preview").onclick=()=>perform(async()=>{
+      reset();const result=await request("prior_preview");
+      if(!Number.isInteger(result.count)||result.count<1||result.count>35||!/^[a-f0-9]{64}$/.test(result.decision_digest)||typeof result.checked_at!=="string")throw Error();
+      decision=result;$("prior-count").textContent=String(result.count);notice.textContent="Точно совпали: "+result.count+". Отправка не начата. Подтвердите список в течение двух минут.";
+    });
+    $("prior-confirm").onchange=priorButtons;
+    $("prior-approve").onclick=()=>perform(async()=>{
+      if(!decision||!$("prior-confirm").checked)return;
+      const d=decision;reset();const result=await request("prior_approve",{count:d.count,decision_digest:d.decision_digest,checked_at:d.checked_at,confirm:true});
+      if(result.count!==d.count||typeof result.approval_id!=="string")throw Error();
+      approval=result;$("prior-approval-id").value=result.approval_id;active=true;
+      $("prior-send-confirm").checked=false;
+      notice.textContent="Список из "+result.count+" подтверждён. Сообщения ещё не отправлены. Передайте подписанное задание источнику.";
+    });
+    $("prior-approval-id").oninput=()=>{approval=null;active=false;$("prior-send-confirm").checked=false;$("prior-policy-details").hidden=true;$("prior-policy-value").value="";priorButtons();};
+    $("prior-refresh").onclick=()=>perform(showStatus);
+    $("prior-policy").onclick=()=>perform(async()=>{
+      const result=await request("prior_policy",{approval_id:id()});
+      if(!result.source_policy||typeof result.sha256!=="string")throw Error();
+      $("prior-policy-value").value=JSON.stringify(result.source_policy,null,2);$("prior-policy-details").hidden=false;
+      notice.textContent="Служебное разрешение сформировано. Подписанный список заказов в интерфейс не выведен.";
+    });
+    $("prior-issue").onclick=()=>perform(async()=>{
+      const result=await request("prior_issue",{approval_id:id(),confirm:true});
+      if(result.handoff!=="installed")throw Error();
+      notice.textContent="Подписанное задание передано защищённому источнику. Ожидается свежая сверка; доставка ещё не подтверждена.";
+      active=true;
+    });
+    $("prior-send-confirm").onchange=priorButtons;
+    $("prior-send-ready").onclick=()=>perform(async()=>{
+      if(!active||!$("prior-send-confirm").checked)return;
+      $("prior-send-confirm").checked=false;
+      for(const start of [0,8,16,24,32])await request("prior_send_ready",{approval_id:id(),start,confirm:true});
+      await showStatus();
+    });
   }
   if($("cutover-recovery")){
     const notice=$("cutover-recovery-status");
@@ -253,7 +336,7 @@
       if(!a||typeof a.enabled!=="boolean")throw Error("unexpected");
       const labels={off:"Приём выключен",waiting_for_fresh_snapshot:"Ожидаем свежий снимок",comment_attestation_pending:"Нужно подтвердить комментарий",comment_deferred:"Сбор продолжается; отдельные комментарии требуют подтверждения",delivery_uncertain:"Есть неподтверждённая попытка",rollover_check_required:"Требуется проверка смены даты",context_not_ready:"Контекст не подтверждён",review_identity_and_comment_contract_unverified:"Идентичность отзыва и комментарий не подтверждены",source_permission_required:"Нет разрешения источника",periodic_transport_not_ready:"Защищённый канал не готов",owner_binding_not_ready:"Привязка не подтверждена",review_mode_not_ready:"Контролируемый режим не готов",territory_coverage_incomplete:"Территории не покрывают точный реестр",auto_receipt_schema_missing:"Таблица подтверждений не установлена",initial_silent_baseline_required:"Требуется исходная тихая база",configuration_changed:"Настройки изменились",prepared_waiting_comment:"Наблюдения подготовлены, ожидают комментария",observation_changed:"Наблюдаемые данные изменились",rollover_requires_owner_review:"Смена даты требует проверки",source_not_healthy:"Источник не подтверждён",source_checking:"Источник проверяется",order_alert_permission_required:"Нет разрешения на передачу комментариев",order_alert_exact_receipt_required:"Нет точного автоматического снимка",order_alert_schema_missing:"Таблица доказательств не установлена",order_alert_proof_unverified:"Комментарий заказа не подтверждён",order_alert_route_unverified:"Маршрут заказа не подтверждён",worker_status_stale:"Нет свежего сигнала обработчика",snapshot_acknowledged:"Снимок подтверждён",ack_unconfirmed:"Подтверждение передачи не получено",exact_receipt_mismatch:"Точный снимок не совпадает",manual_snapshot_wait:"Ожидается новый автоматический снимок",empty:"Нет нового снимка",unavailable_or_unconfirmed:"Канал не подтверждён"};
       const date=x=>x?new Date(x).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК":"нет";
-      result.textContent=(labels[a.state]||"Требуется проверка")+". Ожидающие: "+(a.pending??"—")+", неопределённые: "+(a.uncertain??"—")+(Number.isInteger(a.quarantined)?", без повтора: "+a.quarantined:"")+(Number.isInteger(a.deferred)?", отложены до доказательства: "+a.deferred+" (прошлый день: "+a.deferred_expired+")":"")+". Последняя проверка: "+date(a.last_attempt)+(a.last_result?" · "+(labels[a.last_result]||"Требуется проверка"):"")+". Последняя подготовка: "+date(a.last_prepared)+". Подтверждённая передача: "+date(a.last_acknowledged)+(a.automatic_order_alerts===true?". Включён отдельный режим уведомлений по наблюдаемому заказу; не идентификатор отзыва.":". Автоматическая отправка отзывов выключена.");
+      result.textContent=(labels[a.state]||"Требуется проверка")+". Ожидающие: "+(a.pending??"—")+", неопределённые: "+(a.uncertain??"—")+(Number.isInteger(a.quarantined)?", без повтора: "+a.quarantined:"")+(Number.isInteger(a.held_unknown)?", отдельно неизвестны: "+a.held_unknown:"")+(Number.isInteger(a.deferred)?", отложены до доказательства: "+a.deferred+" (прошлый день: "+a.deferred_expired+")":"")+". Последняя проверка: "+date(a.last_attempt)+(a.last_result?" · "+(labels[a.last_result]||"Требуется проверка"):"")+". Последняя подготовка: "+date(a.last_prepared)+". Подтверждённая передача: "+date(a.last_acknowledged)+(a.automatic_order_alerts===true?". Включён отдельный режим уведомлений по наблюдаемому заказу; не идентификатор отзыва.":". Автоматическая отправка отзывов выключена.");
     }catch{result.textContent="Приём не подтверждён. Данные не изменялись."}
   };
   if($("periodic-health-refresh"))$("periodic-health-refresh").onclick=async()=>{

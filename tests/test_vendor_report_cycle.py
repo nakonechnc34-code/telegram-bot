@@ -343,3 +343,122 @@ def test_visible_panel_fail_closed(failure):
 @pytest.mark.parametrize(("word","count"),[("пятёрка",1),("пятёрки",2),("пятёрок",5),("пятёрок",11),("пятёрка",21),("пятёрки",32)])
 def test_exact_forecast_grammatical_fixture(word,count):
     assert prep.panel_forecast(f"Еще {count} {word}, и оценка пользователя вырастет до 4,3")== (count,"4.3")
+
+# Synthetic rank/card fixtures mirror the normalized manual UI evidence shape,
+# never a native export or live selector. No identity keys or visitor data.
+def visual_digest_fixture(now):
+    dates=[(now.date()-timedelta(days=i)).isoformat() for i in (3,2,1)]
+    evidence=dict(source="vendor",interface="authorized_visible_ui",complete=True,cells=[],network_days=[])
+    keys=sorted(MAPPING)
+    def row(day,keys,cardlist):
+        n=len(cardlist)
+        segments=[cardlist[:20],cardlist[20:]] if n>20 else [cardlist]
+        pages=[]; seen=0
+        for i,segment in enumerate(segments):
+            seen+=len(segment)
+            pages.append(dict(observed_at=(now-timedelta(seconds=30-i)).isoformat(),
+                heading_total=n,new_cards=segment,visible_count=seen,
+                more_text="Посмотреть ещё" if i<len(segments)-1 else "",
+                unique_visible=True,append_verified=True))
+        return dict(from_date=day,through_date=day,date_semantics="review_date",
+            visible_service_filter="Все сервисы",visible_service_options=["Еда","Деливери"],
+            all_ratings=True,selected_points=keys,heading_total=n,pages=pages)
+    for i,day in enumerate(dates):
+        count=[72,74,94][i]
+        allcards=[]
+        for j,k in enumerate(keys):
+            # One explicit zero; allocate its synthetic share to the next point.
+            n=count//13+(j-1<count%13) if j else 0
+            cards=[dict(restaurant_key=k,source_key=MAPPING[k],visible=True,
+                stars=[prep.STAR_SOLID]*((x+j+i)%5+1)+[prep.STAR_GRAY]*(4-(x+j+i)%5))
+                for x in range(n)]
+            from copy import deepcopy
+            allcards+=deepcopy(cards)
+            evidence["cells"].append(dict(row(day,[k],cards),restaurant_key=k,source_key=MAPPING[k]))
+        evidence["network_days"].append(row(day,keys,allcards))
+        assert len(allcards)==count
+    return evidence
+
+
+def test_visible_ui_digest_real_preflight_contract(tmp_path):
+    import json
+    now=datetime(2026,12,28,14,44,tzinfo=c.MOSCOW)
+    evidence=visual_digest_fixture(now)
+    obs=prep.visible_digest_capture(MAPPING,evidence,now)
+    p=prep.prepare("digest",MAPPING,obs,now)
+    assert p["snapshot"]["expected_count"]==240
+    assert len(p["snapshot"]["coverage"])==42
+    assert [sum(x["expected_count"] for x in p["snapshot"]["coverage"] if x["source_date"]==f"2026-12-{d}") for d in (25,26,27)]==[72,74,94]
+    assert sum(x["expected_count"]==0 for x in p["snapshot"]["coverage"])==3
+    assert c.visible_observation_time(p["snapshot"]["observed_at"],now)==now-timedelta(seconds=30)
+    for name,value in (("mapping",MAPPING),("capture",evidence)):
+        (tmp_path/(name+".json")).write_text(json.dumps(value),encoding="utf-8")
+    out=tmp_path/"output.json"
+    assert prep.main(["digest","--mapping",str(tmp_path/"mapping.json"),"--capture",str(tmp_path/"capture.json"),
+        "--capture-format","visible-ui","--output",str(out),"--collector-envelope"],now=now)==0
+    assert json.loads(out.read_text())==p
+    assert "stars" not in out.read_text() and "new_cards" not in out.read_text()
+
+
+@pytest.mark.parametrize("failure",["missing_cell","duplicate_cell","missing_point","partial","more","duplicate_page",
+    "wrong_count","wrong_star","out_of_order_star","extra_private","wrong_date","wrong_filter","rank_disagreement","stale","future"])
+def test_visible_digest_rejects_bad_evidence(failure):
+    now=datetime(2026,12,28,14,44,tzinfo=c.MOSCOW)
+    evidence=visual_digest_fixture(now)
+    full=evidence["network_days"][0]; page=full["pages"][0]
+    card=page["new_cards"][0]
+    if failure=="missing_cell":evidence["cells"].pop()
+    elif failure=="duplicate_cell":evidence["cells"][0]=evidence["cells"][1]
+    elif failure=="missing_point":full["selected_points"].pop()
+    elif failure=="partial":full["pages"].pop()
+    elif failure=="more":full["pages"][-1]["more_text"]="Посмотреть ещё"
+    elif failure=="duplicate_page":page["unique_visible"]=False
+    elif failure=="wrong_count":page["heading_total"]+=1
+    elif failure=="wrong_star":card["stars"][0]="red"
+    elif failure=="out_of_order_star":card["stars"]=[prep.STAR_GRAY,prep.STAR_SOLID]+[prep.STAR_GRAY]*3
+    elif failure=="extra_private":card["order_id"]="not permitted"
+    elif failure=="wrong_date":full["through_date"]="2026-12-27"
+    elif failure=="wrong_filter":full["visible_service_options"]=["Еда"]
+    elif failure=="rank_disagreement":card["stars"]=[prep.STAR_SOLID]*5 if card["stars"]!=[prep.STAR_SOLID]*5 else [prep.STAR_SOLID]+[prep.STAR_GRAY]*4
+    elif failure=="stale":page["observed_at"]=(now-timedelta(minutes=11)).isoformat()
+    else:page["observed_at"]=(now+timedelta(seconds=1)).isoformat()
+    with pytest.raises(ValueError):
+        prep.prepare("digest",MAPPING,prep.visible_digest_capture(MAPPING,evidence,now),now)
+
+
+def visible_rating_fixture(now):
+    evidence=panel_fixture(now)
+    template=next(row["detail"] for row in evidence["rows"] if "detail" in row)
+    for i,row in enumerate(evidence["rows"]):
+        row["detail"]=dict(row.get("detail",template))
+        if row["restaurant_key"] not in prep.TERRITORY:row["detail"].pop("forecast_text")
+        # Four independently observed list/overall mismatches, synthetic values.
+        if i<4:row["rating_text"]="4.6"
+    return evidence
+
+
+def test_visible_rating_exact_detail_over_list():
+    now=datetime(2026,12,28,14,34,tzinfo=c.MOSCOW)
+    obs=prep.visible_rating_capture(MAPPING,visible_rating_fixture(now),now)
+    p=prep.prepare("ratings",MAPPING,obs,now)
+    assert all(row["rating"]=="4.7" for row in p["snapshot"]["rows"])
+    assert sum("needed_confirmed" in row for row in p["snapshot"]["rows"])==6
+    assert c.visible_observation_time(p["snapshot"]["observed_at"],now)==now-timedelta(seconds=45)
+
+
+@pytest.mark.parametrize("failure",["detail_missing","detail_unverified","wrong_mapping","wrong_basis","wrong_forecast","extra_forecast","future","wrong_scope"])
+def test_visible_rating_rejects_missing_or_unproven(failure):
+    now=datetime(2026,12,28,14,34,tzinfo=c.MOSCOW)
+    evidence=visible_rating_fixture(now)
+    row=next(row for row in evidence["rows"] if row["restaurant_key"] in prep.TERRITORY)
+    detail=row["detail"]
+    if failure=="detail_missing":evidence["rows"][-1].pop("detail")
+    elif failure=="detail_unverified":detail["navigation_verified"]=False
+    elif failure=="wrong_mapping":row["source_key"]="wrong"
+    elif failure=="wrong_basis":detail["overall_basis_text"]="unknown"
+    elif failure=="wrong_forecast":detail["forecast_text"]="Еще 3 пятёрки, и оценка пользователя вырастет до 4.1"
+    elif failure=="extra_forecast":next(row for row in evidence["rows"] if row["restaurant_key"] not in prep.TERRITORY)["detail"]["forecast_text"]=detail["forecast_text"]
+    elif failure=="future":detail["observed_at"]=(now+timedelta(seconds=1)).isoformat()
+    else:evidence["observed_services"]=["eda"]
+    with pytest.raises(ValueError):
+        prep.prepare("ratings",MAPPING,prep.visible_rating_capture(MAPPING,evidence,now),now)

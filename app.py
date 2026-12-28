@@ -780,6 +780,9 @@ app.on_cleanup.append(close_iiko_check_history)
 app.add_routes(sales_routes)
 app.add_routes(telegram_reminder_routes.routes)
 app.add_routes(vendor_review_routes.routes)
+if os.getenv("WOKKER_VENDOR_V1_EXCEPTION_ADMIN") == "1":
+    from routes import vendor_exceptions_v1
+    vendor_exceptions_v1.mount(app)
 app.add_routes(yandex_rating_routes.routes)
 app.add_routes(yandex_collector_routes.routes)
 app.add_routes(control_routes)
@@ -1027,6 +1030,9 @@ async def main():
     from utils import employee_password_preflight
     if employee_password_preflight.run_id():
         workers.append(asyncio.create_task(employee_password_preflight.run(get_pool(app))))
+    from utils import wokker_notification_pool_audit
+    if wokker_notification_pool_audit.run_id():
+        workers.append(asyncio.create_task(wokker_notification_pool_audit.run(get_pool(app))))
     if telegram_group_reminders.config():
         workers.append(asyncio.create_task(telegram_group_reminders.worker(get_pool(app))))
     if yandex_db.enabled() and yandex_rating_routes.worker_enabled():

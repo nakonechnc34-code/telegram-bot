@@ -370,7 +370,7 @@ Existing order-alert collector and 15:30 sender remain untouched.
   semantics remain unavailable, report the exact missing source proof.
 
 
-### Confirmed visible rating-panel layout: operator transcription only
+### Legacy visible rating-panel layout: operator transcription only (superseded by visible-ui)
 
 Visible `/places` list presents a heading `15 ресторанов`, selector
 `Все доставки`, sections `Отключены` (one `Отключён`) and `Включены`.
@@ -387,7 +387,7 @@ It concerns the **user-rating component**, not the overall composite. Do
 not mathematically infer or relabel the overall rating following these N fives.
 The detail does not itself show the address: verify the exact connected list
 row → its own visible detail navigation for each of the six selected points.
-If any identity or displayed composite differs, stop. Record actual times.
+For this legacy fixture, if identity or displayed composite differs, stop. For current verified detail-first evidence, use the revised visible-ui path below instead. Record actual times.
 
 The label `Все доставки` **does not alone prove both Еда and Деливери**.
 Before marking `service_filter_confirmed:true`, there must be independent
@@ -423,3 +423,79 @@ python scripts/vendor_report_preflight.py ratings --mapping mapping.json \
 This uses the unchanged existing exact rating preflight and oldest actual
 time; output includes composite values for 14, confirmed user-rating forecast
 only for the six points, no Maps; no network or output on any failure.
+
+
+### Revised supervised visible UI evidence (28 Dec 2026; OFFLINE only)
+
+Manual owner-visible inspection confirmed a workable closed-date route and
+individual rating details. This is **not** a commissioned automated collector,
+provider authorization, live DOM selector, or permission to access a protected
+profile. The earlier `rating-panel` transcription is retained for old synthetic
+fixtures only: its list summary is not authoritative. Use `visible-ui`.
+
+**Rating**: the connected /places list (14 of 15, one disabled excluded) is
+identity evidence. For **each of all 14** exact addresses, use its own visible
+information/rating detail; the detail composite is authoritative even when
+the list summary differs (four discrepancies observed on 28 Dec). Confirm
+the visible rating basis, user's separate rating, rating of cancellations and
+the user-detail basis as described above; retain forecasts only for the six
+selected points. Visible link «Посмотреть отзывы» opens the matching restaurant
+review list; confirm explicit «Все сервисы» and «Еда», «Деливери» options
+independently, not just «Все доставки». Record real times and never invent
+a rating or estimate how many fives are required. The v2 fixture uses the same
+header as rating-panel, but requires detail on every connected row and accepts
+the nonauthoritative list/detail numeric difference. Forecast wording is
+required only for selected six points. No raw identifiers or URLs.
+
+**Digest**: select individual closed-day calendar range from=to, not a rolling
+heading or order date. Verify the complete 14 active-point selector and both
+services; then for each of 42 Monday point/day cells record the independent
+visible heading total, exact single-point selection and displayed cards.
+Each card is normalized solely to approved point key/address, visible=true,
+and the five displayed SVG-star colors: leading solid rgba(0,0,0,0.87),
+then gray rgb(227,232,234). Other colors, inconsistent order, zero stars or
+unreadable card fail closed. Visible cards with no rating weight are still
+counted: weight is not dispute/removal evidence. Independently visit the
+14-active-point single-day view for each date and use visible «Посмотреть ещё»
+until final heading total and all cards agree. Compare exact per-point/rank
+counts for that day between the independent paths (the three actual visible
+day headings on Dec 25–27 were 72/74/94, 42/42 cells reconciled; test ratings
+and point counts are synthetic). No identifiers retained or reconstructed.
+The operator has to attest unique visible cards and cumulative append without
+overlap in every page; the adapter cannot independently prove this from colors.
+
+Normalized JSON `source=vendor`, `interface=authorized_visible_ui`,
+`complete=true`, `cells` and `network_days`. Every cell has
+restaurant_key/source_key, dates from_date/through_date, date_semantics
+review_date, visible_service_filter «Все сервисы», visible_service_options
+[«Еда», «Деливери»], all_ratings=true, selected_points (exact singleton),
+heading_total, pages. Each independent network_day has the same fields
+except restaurant_key/source_key, and selected_points exactly all 14.
+Every page has observed_at, independent heading_total, new_cards only
+(newly visible normalized cards as described above), cumulative visible_count,
+more_text («Посмотреть ещё» when another page remains, empty when complete),
+unique_visible=true, append_verified=true. Actual visible zero requires
+one empty final page with heading zero; no empty substitution. Conservative
+limit 199 cards per single-day view; if exceeded, no claim of completeness.
+Each network_day covers all points exactly, including observed zero. The
+complete proof must fit the existing ten-minute freshness window; oldest
+source observation (including independent network evidence and the list
+identity evidence) controls receipt. No new ingestion, store, scheduler,
+transport, capture call or data access. Both cards pass the existing strict
+preflight contract. If scope, card structure or independent totals change,
+stop; no auto retry. Example shape: synthetic `visual_digest_fixture`,
+`visible_rating_fixture` tests in `tests/test_vendor_report_cycle.py`.
+
+```sh
+python scripts/vendor_report_preflight.py ratings --mapping mapping.json \
+  --capture ratings-visible.json --capture-format visible-ui --output ratings-snapshot.json
+python scripts/vendor_report_preflight.py digest --mapping mapping.json \
+  --capture digest-visible.json --capture-format visible-ui --output digest-snapshot.json
+```
+
+Actual automated source access and the scoped HTTPS receiver remain OFF and
+uncommissioned. Manual proof does not grant standing automated access. Never
+store or transfer raw source cards, customer names, order IDs, comments,
+hidden responses or cookies. Only the normalized aggregate payload is an
+eligible output; existing per-scope credential and separately approved
+provider authorization are required before any future automated commissioning.

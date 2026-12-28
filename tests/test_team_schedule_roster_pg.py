@@ -197,13 +197,17 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                         from utils import iiko_roster_sync_store as store
                         from utils.iiko_roster_network import NetworkPoint
 
-                        clock = datetime.now(schedule_iiko_network._MOSCOW) + timedelta(seconds=2)
+                        clock = datetime.now(schedule_iiko_network._MOSCOW)
                         day = clock.date() - timedelta(days=1)
                         if day in {date(2026, 12, 21), date(2026, 12, 22), date(2026, 12, 28)}:
                             day -= timedelta(days=3)
-                        selected_week = ("previous" if day < clock.date() - timedelta(days=clock.weekday())
-                                         else "current")
-                        selected = dict(query, attendance_date=day.isoformat(), week=selected_week)
+
+                        def selected_for(reference_clock):
+                            monday = reference_clock.date() - timedelta(days=reference_clock.weekday())
+                            which = "previous" if day < monday else "current"
+                            return dict(query, attendance_date=day.isoformat(), week=which)
+
+                        selected = selected_for(clock)
                         point = NetworkPoint("alpha", "synthetic-org", ("synthetic-type",),
                                              ((5, "synthetic-worker"),), day,
                                              "synthetic-app", "synthetic-secret", "synthetic-key", day + timedelta(days=7))
@@ -216,11 +220,17 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                         close = arrival + timedelta(hours=8)
 
                         def publish(facts):
+                            nonlocal clock, selected
                             with conn, conn.cursor() as cur:
                                 ticket, observed = store.issue_ticket(cur)
                                 assert store.publish(cur, scope, ticket, observed, observed,
-                                                     clock + timedelta(days=1), facts,
+                                                     observed + timedelta(days=1), facts,
                                                      complete=True, verified_empty=not facts)
+                            # Match the synthetic app clock to the actual DB witness
+                            # instead of guessing that a future wall-clock offset
+                            # is enough. Both date callbacks share that clock.
+                            clock = observed.astimezone(schedule_iiko_network._MOSCOW)
+                            selected = selected_for(clock)
 
                         with conn, conn.cursor() as cur:
                             cur.execute(Path("database/iiko_sync_core.sql").read_text())
@@ -268,9 +278,17 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                                     cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=4")
 
                         assert "synthetic-worker" not in repr(scoped)
-                        with pilot.context() as stale:
-                            stale.setattr(schedule_iiko_network, "_now", lambda: clock + timedelta(minutes=6))
-                            assert (await android(4, selected, 200, path=fact_path))["attendance"] == {"state": "unavailable"}
+                        # Test stale cached evidence and an explicit Moscow date
+                        # rollover at any real runner time. Crossing Sunday into
+                        # Monday changes the selected week, NOT the selected day.
+                        midnight = datetime.combine(clock.date() + timedelta(days=1),
+                                                    wall_time.min, tzinfo=clock.tzinfo)
+                        for stale_clock in (clock + timedelta(minutes=6), midnight):
+                            with pilot.context() as stale:
+                                stale.setattr(schedule_iiko_network, "_now", lambda: stale_clock)
+                                stale.setattr(schedule_roster, "_today", lambda: stale_clock.date())
+                                assert (await android(4, selected_for(stale_clock), 200,
+                                                      path=fact_path))["attendance"] == {"state": "unavailable"}
                         with conn, conn.cursor() as cur:
                             cur.execute("INSERT INTO positions (id,name) VALUES (43,'Прежняя должность')")
                             cur.execute("""INSERT INTO schedule_day_publications VALUES

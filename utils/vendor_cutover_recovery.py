@@ -353,6 +353,8 @@ def claim_one(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp):
         _bounded_margin(r,snapshot,initial,stamp)
         if not entries:return None
         row,item,target=entries[0];item=proofs[recovery.order.key(item)]
+        from utils import vendor_prior_day_fence as prior_fence
+        prior_fence.guard(cur,row["observation_hash"])
         digest=_claim_digest(state[0],r,item,target)
         cur.execute("INSERT INTO "+CLAIMS+""" (observation_hash,receipt_id,proof_sha256,proof_state,
                     verified_at,binding_revision,claimed_at) VALUES(%s,%s,%s,%s,%s,%s,%s)""",

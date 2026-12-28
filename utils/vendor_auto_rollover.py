@@ -34,7 +34,7 @@ def checked(initial,permit,stamp):
 def plan(cur,cfg,uid,b,mapping,names,points,feed,routes,p,snapshot,initial,permit,stamp,proofs=None):
     if not checked(initial,permit,stamp):raise auto.Blocked("configuration_changed")
     result,_=review.plan_locked(cur,cfg,uid,b,mapping,points,p,feed,snapshot.observation,stamp,
-                                  reviewed_quarantine=True,reviewed_deferred=True)
+                                  reviewed_quarantine=True,reviewed_deferred=True,reviewed_hold=True)
     if not result["day_transition"] or not result["unseen_current_potentially_eligible"]:
         return None
     day=stamp.astimezone(health.MOSCOW).date();at=p["observed_at"]
@@ -108,7 +108,7 @@ def stage(initial,snapshot,raw,raw_proof,permit,expected,clock):
         cur.execute("INSERT INTO "+auto.TABLE+" (snapshot_sha256,owner_id,generation,binding_revision,mapping_revision,display_day,observed_at,route_sha256,kind,queued,prepared_at,state) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'current',%s,%s,'prepared')",
                     (snapshot.digest,uid,*cfg[:3],p["window"][1],p["observed_at"],routes,count,now))
         return count
-    result=obs.ingest_reviewed_rollover_current(auto.header(),snapshot.observation,snapshot.pins,prepare,authorize,stamp)
+    result=obs.ingest_reviewed_rollover_current(auto.header(),snapshot.observation,snapshot.pins,prepare,authorize,stamp,reviewed_hold=True)
     if result!={"state":"accepted"}:raise auto.Blocked("intake_unconfirmed")
 
 

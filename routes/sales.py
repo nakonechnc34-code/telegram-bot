@@ -6,7 +6,7 @@ Routes для дашборда Товарооборот.
 import io
 import csv
 import json
-from utils.sales_check_values import ALL_CHECKS, PAYMENT_CHECKS, IIKO_HOUR_CHECKS, reconcile_stored_channel_groups
+from utils.sales_check_values import ALL_CHECKS, PAYMENT_CHECKS, IIKO_HOUR_CHECKS, IIKO_PAYMENT_CHECKS, reconcile_stored_channel_groups
 import os
 import asyncio
 import uuid
@@ -811,13 +811,14 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
                 if receipt_order_evidence:
                     # Only the existing iiko-owned point/day snapshot. Ignore
                     # foreign rows rather than comparing a mixed/Excel basis.
+                    # No legacy quantity or payment-count fallback is independent iiko evidence.
                     try:
                         stored_groups = await conn.fetch(f"""
                             SELECT sr.payment_method, CASE WHEN (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
                                    THEN (sr.extra_data::jsonb->>'opening_hour')::int END AS hour,
                                    SUM(sr.total_amount) AS sales, COUNT(*) AS row_count,
-                                   COUNT({PAYMENT_CHECKS}) AS payment_check_rows, SUM({PAYMENT_CHECKS}) AS payment_checks,
-                                   COUNT({ALL_CHECKS}) AS total_check_rows, SUM({ALL_CHECKS}) AS total_checks
+                                   COUNT({IIKO_PAYMENT_CHECKS}) AS payment_check_rows, SUM({IIKO_PAYMENT_CHECKS}) AS payment_checks,
+                                   COUNT({IIKO_HOUR_CHECKS}) AS total_check_rows, SUM({IIKO_HOUR_CHECKS}) AS total_checks
                             FROM sales_records sr JOIN sales_iiko_snapshots s
                               ON s.restaurant_key=sr.restaurant_key AND s.sale_date=sr.sale_date AND s.import_id=sr.import_id
                             JOIN sales_imports si ON si.id=s.import_id AND si.status='completed'

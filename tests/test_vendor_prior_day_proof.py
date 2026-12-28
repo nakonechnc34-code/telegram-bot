@@ -234,9 +234,21 @@ def test_prior_source_signed_scope_and_read_only_get(scene,tmp_path,monkeypatch)
                 owner=k["owner"],route_sha256=k["route"],base_grant_sha256=k["base_sha"],
                 grant_sha256=k["grant"][3].hex(),pins=list(k["pins"]),epoch=k["grant"][0],
                 not_before=g["not_before"],until=g["until"],client_fingerprint=fingerprint,
-                request_sha256=sha256(wire.encode(wire.decode(request)["content"])).hexdigest(),
-                routes={"one":g["item"]["binding_revision"],"two":g["receipt"]},count=1)
-    scope=source.verify(wire.encode(policy),request,k["mapping"],base,k["grant"],NOW)
+                routes={"one":g["item"]["binding_revision"],"two":g["receipt"]},max_items=1)
+    policy_raw=wire.encode(policy)
+    scope=source.verify(policy_raw,request,k["mapping"],base,k["grant"],NOW)
+    mailbox_dir=tmp_path/"mailbox";mailbox_dir.mkdir()
+    monkeypatch.setattr(source,"_policy",lambda group:policy_raw)
+    monkeypatch.setattr(source,"_mailbox",lambda group:(os.open(mailbox_dir,os.O_DIRECTORY),os.geteuid()))
+    installed=source.install(os.getegid(),k["mapping"],base,k["grant"],NOW,request,fingerprint)
+    assert wire.decode(installed)=={"state":"installed","scope_sha256":scope[2],"count":1}
+    resigned=source.sign((wire.encode(g),),pem,key_pem)
+    assert source.install(os.getegid(),k["mapping"],base,k["grant"],NOW,resigned,fingerprint)==installed
+    assert (mailbox_dir/source.REQUEST).read_bytes()==request
+    assert source.load(os.getegid(),k["mapping"],base,k["grant"],NOW)==scope
+    with pytest.raises(stage.Stop):
+        source.install(os.getegid(),k["mapping"],base,k["grant"],NOW,resigned,"a"*64)
+
     manifest,before,after=raw(scene);proof=build(scene)
     digest=sha256(manifest).hexdigest()
     fd=os.open(tmp_path,os.O_DIRECTORY)

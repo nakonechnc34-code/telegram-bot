@@ -672,6 +672,28 @@ test.describe('iPhone Sales',()=>{
     await expect(mix.locator('.channel-mix')).toHaveCount(0);
   });
 
+  test('absent channel at an incomplete point stays unknown with honest lower bound',async ({page})=>{
+    await mockSales(page);
+    await page.route('**/api/portal/sales/overview',route=>route.fulfill({json:{
+      turnover:410,has_data:true,restaurants:[],metrics:{checks:8},
+      channels:[
+        {key:'hall',turnover:150,checks:null,checks_coverage:{confirmed_checks:0,confirmed_points:1,points_with_rows:2,confirmed_partial_checks:1}},
+        {key:'delivery',turnover:160,checks:null},
+        {key:'kiosk',turnover:80,checks:null,checks_coverage:{confirmed_checks:2,confirmed_points:1,points_with_rows:1,unassessed_points:1}},
+        {key:'other',turnover:20,checks:null,checks_coverage:{confirmed_checks:1,confirmed_points:1,points_with_rows:1,unassessed_points:1}},
+      ],
+    }}));
+    await page.goto('/sales/mobile');
+    await page.getByRole('button',{name:'По чекам',exact:true}).click();
+    const mix=page.locator('.sales-mix');
+    await expect(mix.locator('.mix-total strong')).toHaveText('8 шт.');
+    await expect(mix.getByRole('button',{name:/Киоск.*—/})).toBeVisible();
+    await expect(mix.getByText('Подтверждено 2 шт. · 1 из 1 точек с записями · ещё 1 точка без полной сверки канала',{exact:true})).toBeVisible();
+    await expect(mix.getByRole('button',{name:/Не распределено.*—/})).toBeVisible();
+    await expect(mix.getByText('Подтверждено 1 шт. · 1 из 1 точек с записями · ещё 1 точка без полной сверки канала',{exact:true})).toBeVisible();
+    await expect(mix.locator('.channel-mix')).toHaveCount(0);
+  });
+
   test('approved summary: paired turnover chart and channel counts stay in the same scope',async ({page},testInfo)=>{
     await page.clock.install({time:new Date("2026-12-10T12:00:00Z")});
     await mockSales(page);

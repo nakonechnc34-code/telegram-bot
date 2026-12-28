@@ -1517,11 +1517,11 @@ function mountIosNewsPush(grant, parent, live, schedule = false) {
     if (key.length !== 65 || key[0] !== 4) return;
   } catch { return; }
   const panel = weekNode("section", "", "ios-news-settings");
-  const notice = weekNode("p", "");
+  const notice = weekNode("p", "Подготовка уведомлений…");
   notice.setAttribute("role", "status");
   const endpoint = schedule ? "/api/portal/mobile/ios-schedule/subscription" : "/api/portal/mobile/ios-news/subscription";
   const active = () => live() && panel.isConnected;
-  let busy = false, registration;
+  let busy = false, registration, workerNotice = true, workerSettled = false;
   function setBusy(value) {
     busy = value;
     enable.disabled = value || !registration;
@@ -1564,17 +1564,31 @@ function mountIosNewsPush(grant, parent, live, schedule = false) {
   });
   const disable = weekButton(schedule ? "Выключить уведомления о моих сменах" : "Выключить уведомления о новостях", () => {
     if (!active() || busy) return;
+    workerNotice = false;
     setBusy(true);
     void save({action: "unsubscribe"}, schedule ? "Подписка на свои смены удалена." : "Подписка на новости удалена.");
   });
   panel.append(enable, disable, notice);
   setBusy(false);
   parent.append(panel);
-  void navigator.serviceWorker.ready.then(reg => {
-    if (!active() || new URL(reg.scope).href !== new URL("/", location.href).href || !reg.pushManager) return;
-    registration = reg;
+  function finishWorker(reg) {
+    if (workerSettled) return;
+    workerSettled = true;
+    clearTimeout(workerTimer);
+    if (!active()) return;
+    try {
+      if (reg && new URL(reg.scope).href === new URL("/", location.href).href &&
+          typeof reg.pushManager?.subscribe === "function") registration = reg;
+    } catch { /* Invalid worker registration is not ready. */ }
+    if (workerNotice) notice.textContent = registration ? "" :
+      "Не удалось подготовить уведомления. Открой приложение заново и попробуй ещё раз.";
     if (!busy) setBusy(false);
-  }).catch(() => {});
+  }
+  const workerTimer = setTimeout(() => {
+    if (!workerSettled && active() && workerNotice) notice.textContent =
+      "Уведомления пока не готовы. Если ожидание продолжается, открой приложение заново.";
+  }, 5000);
+  void navigator.serviceWorker.ready.then(finishWorker).catch(() => finishWorker(null));
 }
 
 function clearWorkspace() {

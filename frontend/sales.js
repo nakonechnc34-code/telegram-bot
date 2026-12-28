@@ -1350,8 +1350,13 @@
                     const average=ratio(now,checks),oldAverage=ratio(before,oldChecks);
                     const active=list.filter(r=>r.current?.[k+'_has_activity']===true);
                     const covered=active.filter(r=>Number.isSafeInteger(r.current[k+'_checks'])&&r.current[k+'_checks']>=0);
-                    const partial=checks==null&&covered.length>0&&covered.length<active.length;
-                    const coverage=partial?'<small>Подтверждено '+formatNumber(covered.reduce((n,r)=>n+r.current[k+'_checks'],0))+' шт. · '+covered.length+' из '+active.length+' точек с активностью</small>':'';
+                    const unassessed=list.filter(r=>r.current?.iiko_check_coverage_incomplete===true&&r.current?.[k+'_has_activity']!==true).length;
+                    const partial=checks==null&&covered.length>0&&(covered.length<active.length||unassessed>0);
+                    const pointWord=unassessed%10===1&&unassessed%100!==11?'точка':
+                        [2,3,4].includes(unassessed%10)&&![12,13,14].includes(unassessed%100)?'точки':'точек';
+                    const extra=unassessed?' · ещё '+unassessed+' '+pointWord+' без полной сверки канала':'';
+                    const coverage=partial?'<small>Подтверждено '+formatNumber(covered.reduce((n,r)=>n+r.current[k+'_checks'],0))+' шт. · '+covered.length+' из '+active.length+' точек с активностью'+extra+'</small>':
+                        checks==null&&unassessed?'<small>Без полной сверки канала: ещё '+unassessed+' '+pointWord+'</small>':'';
                     return '<article class="panel v47-channel-card"><h3>'+label+'</h3><div class="v47-channel-value"><strong>'+val(now)+'</strong>'+change(growth(now,before),percent)+'</div><p class="section-note">Было '+val(before)+'</p><div class="v47-channel-mini"><div><span>Чеки</span><strong>'+val(checks,formatNumber)+'</strong><small>Было '+val(oldChecks,formatNumber)+' · '+change(growth(checks,oldChecks),percent)+'</small>'+coverage+'</div><div><span>Средний чек</span><strong>'+val(average)+'</strong><small>Было '+val(oldAverage)+' · '+change(growth(average,oldAverage),percent)+'</small></div></div></article>';
                 };
                 html=channelCard('hall','Зал')+channelCard('delivery','Доставка');

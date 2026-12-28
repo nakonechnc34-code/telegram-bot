@@ -371,4 +371,18 @@ def test_prior_owner_http_route_exact_aggregate_and_denials(monkeypatch):
             assert await response.json()==result
             assert preview.call_args.args[:2]==("synthetic",11)
             assert (await client.post(url,headers=headers,json={"operation":"prior_preview","manifest":{}})).status==400
+            ident="00000000-0000-4000-8000-000000000001"
+            for operation,method,extra in [
+                ("prior_approve","approve",{"count":35,"decision_digest":"a"*64,"checked_at":result["checked_at"],"confirm":True}),
+                ("prior_policy","source_policy",{"approval_id":ident}),
+                ("prior_issue","install_scope",{"approval_id":ident,"confirm":True}),
+                ("prior_send","send_selected",{"approval_id":ident,"index":0,"confirm":True}),
+                ("prior_send_ready","send_ready",{"approval_id":ident,"start":0,"confirm":True}),
+                ("prior_status","status",{"approval_id":ident})]:
+                call=Mock(return_value={"state":"synthetic_aggregate"})
+                monkeypatch.setattr(prior,method,call)
+                response=await client.post(url,headers=headers,json={"operation":operation,**extra})
+                assert response.status==200 and await response.json()=={"state":"synthetic_aggregate"}
+                assert call.call_args.args[:2]==("synthetic",11)
+
     asyncio.run(scenario())

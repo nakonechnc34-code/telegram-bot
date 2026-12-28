@@ -447,7 +447,7 @@ def action(key, uid, op, body):
     # locks. The review module independently verifies the session before TLS
     # and under the existing locks; this branch is strictly opt-in.
     if type(body) is dict:
-        if op=="territories" and body.get("operation") in ("prior_preview","prior_approve","prior_issue","prior_send","prior_send_ready"):
+        if op=="territories" and body.get("operation") in ("prior_preview","prior_approve","prior_policy","prior_issue","prior_send","prior_send_ready","prior_status"):
             from utils.vendor_prior_day_actions import action as prior_action
             return prior_action(key,uid,body)
         if op=="territories" and body.get("operation") in ("attempt_hold_preview","attempt_hold_commit"):

@@ -31,12 +31,23 @@ function screen(){
  const refresh=button("Обновить статусы",load,"refresh");
  panel.append(refresh);
  pendingCards();
- const waiting=model.orders.filter(x=>!x.photos),tabs=el("div","","tabs");tabs.setAttribute("role","tablist");
+ // A photo or a manual review is not an authoritative receiving/closure event.
+ const waiting=model.orders.map(order=>{
+  const docs=model.documents.filter(d=>d.batch===order.batch);
+  return {order,partial:docs.some(d=>d.declared_partial===true),
+   rescan:docs.some(d=>d.review?.source==="rescan"||["failed","expired"].includes(d.state))};
+ }).filter(row=>!row.order.photos||row.partial||row.rescan),tabs=el("div","","tabs");tabs.setAttribute("role","tablist");
  for(const [key,caption] of [["waiting","Ожидают · "+waiting.length],["uploaded","Загружены · "+model.documents.length]]){const b=button(caption,()=>{if(!busy){tab=key;notice="";screen()}});b.setAttribute("role","tab");b.setAttribute("aria-selected",key===tab);tabs.append(b)}
  panel.append(tabs,button("+ Загрузить накладную",()=>openForm(null),"primary"));if(notice)panel.append(el("p",notice,"notice"));
  if(tab==="waiting"){
-  for(const o of waiting){const c=el("article","","card"),head=el("div","","head");head.append(el("b",o.supplier_name),el("span","Ожидает фото","pill"));c.append(head,el("p","Поставка "+o.date,"muted"),el("p","Заказ №"+o.batch+" · Позиций "+o.positions,"muted"),button("Добавить фото к заказу",()=>openForm(o)));panel.append(c)}
-  if(!waiting.length)panel.append(el("p","Нет заказов, ожидающих первое учебное фото.","card"))
+  for(const {order:o,partial,rescan} of waiting){const c=el("article","","card"),head=el("div","","head");
+   head.append(el("b",o.supplier_name),el("span",!o.photos?"Ожидает фото":rescan?"Есть запрос пересъёмки":"Есть частичная поставка","pill"));
+   c.append(head,el("p","Поставка "+o.date,"muted"),el("p","Заказ №"+o.batch+" · Позиций "+o.positions,"muted"));
+   if(partial)c.append(el("p","Есть частичная поставка. Можно добавить ещё накладную.","note"));
+   if(rescan)c.append(el("p","Есть фото, требующее замены. Проверьте прежнюю запись.","note red"));
+   c.append(button("Добавить фото к заказу",()=>openForm(o)));panel.append(c)
+  }
+  if(!waiting.length)panel.append(el("p","Нет заказов без фото или с отмеченной частичной поставкой/пересъёмкой.","card"))
  }else{
   for(const d of model.documents){
    const c=el("article","","card"),head=el("div","","head");
@@ -44,6 +55,7 @@ function screen(){
    const status=rescan?"Нужен новый снимок":d.review?.source==="human"?"Сверено вручную":states[d.state]||"Статус не подтверждён";
    head.append(el("b",d.batch?d.supplier_name:"Накладная без заказа"),el("span",status,"pill"));
    c.append(head,el("p",d.batch?"Заказ №"+d.batch:d.supplier_name+" · нужна ручная связь","muted"),el("p","Не проведено в учёте.","muted"));
+   if(d.declared_partial===true)c.append(el("p","Частичная поставка","note"));
    const o=model.orders.find(o=>o.batch===d.batch);
    if(rescan){
     c.append(el("p","Фото не читается. Загрузите весь комплект заново. Прежняя запись останется в списке.","note red"));

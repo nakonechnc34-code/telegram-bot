@@ -48,6 +48,89 @@ def pdf_inspection(binary, path):
     return txt
 
 
+def item_fixture(category="audit"):
+    # Deliberately hostile text/labels and arbitrary numbers. Only enums and
+    # directional numeric results are allowed in the archive.
+    kinds=["yes_no_na","yes_no_na","yes_no_na","number","temperature","number","text","photo"]
+    questions=[]
+    for i,k in enumerate(kinds):
+        q={"text":"SecretMarker https://example.invalid/","type":k,"weight":0 if k in ("text","photo") else 1}
+        if k in ("temperature","number"):
+            q.update(lower=-10 if k=="temperature" else 0, upper=10 if k=="temperature" else 100)
+        questions.append(q)
+    answers={f"0:{i}":{"value":v,"comment":"SecretMarker Author-guest"} for i,v in enumerate(
+        ["yes","no","na","654321","-44.1234","12.3456","SecretMarker https://example.invalid/", "photo"])}
+    definition={"title":"SecretMarker https://example.invalid/","category":category,
+                "sections":[{"title":"SecretMarker Author-guest","questions":questions}]}
+    return definition, answers
+
+
+def test_structured_items_and_pdf_do_not_expose_raw_values(tmp_path):
+    definition,answers=item_fixture("mystery_guest")
+    sections=archive.project_sections(definition,answers,["0:7"])
+    items=sections[0]["items"]
+    assert items == [
+        {"number":1,"kind":"yes_no_na","status":"passed","answer":"yes"},
+        {"number":2,"kind":"yes_no_na","status":"failed","answer":"no"},
+        {"number":3,"kind":"yes_no_na","status":"excluded","answer":"na"},
+        {"number":4,"kind":"number","status":"failed","numeric_result":"above"},
+        {"number":5,"kind":"temperature","status":"failed","numeric_result":"below"},
+        {"number":6,"kind":"number","status":"passed","numeric_result":"within"},
+        {"number":7,"kind":"text","status":"evidence"},
+        {"number":8,"kind":"photo","status":"evidence"}
+    ]
+    encoded=json.dumps(sections)
+    report={"restaurant_name":"Учебная точка","kind":"guest","completed_at":"2026-12-28T15:00:00+00:00",
+            "score":85,"sections":sections}
+    text=pdf_inspection(archive.render_pdf(report),tmp_path/"items.pdf")
+    for marker in ("SecretMarker","Author-guest","654321","44.1234","12.3456","https://"):
+        assert marker not in encoded and marker not in text
+    for label in ("Пункт 1.1","Пункт 1.8","Выше нормы","Ниже нормы","В пределах нормы","Пропуск",
+                  "Текст скрыт","Фото не включено","Нарушение"):
+        assert label in text
+
+
+def test_malformed_items_fail_closed():
+    assert archive.item_projection({"type":"SecretMarker","status":"SecretMarker","value":"SecretMarker"},1)=={
+        "number":1,"kind":"unknown","status":"unknown"}
+    assert archive.item_projection({"type":"yes_no_na","status":"passed","value":"no"},1)=={"number":1,"kind":"yes_no_na","status":"unknown"}
+    assert archive.item_projection({"type":"number","status":"passed","value":"654321","lower":0,"upper":1},1)=={"number":1,"kind":"number","status":"unknown"}
+    assert "numeric_result" not in archive.item_projection({"type":"number","status":"failed","value":"SecretMarker","lower":0,"upper":1},1)
+    definition,answers=item_fixture()
+    with pytest.raises(ValueError): archive.project_sections(None,answers,[])
+    with pytest.raises(ValueError): archive.project_sections(definition,[],[])
+    with pytest.raises(ValueError): archive.project_sections({"sections":[{"title":"SecretMarker","questions":[{}]*501}]},{},[])
+    answers["0:0"]["value"]="SecretMarker"
+    sections=archive.project_sections(definition,answers,["0:7"])
+    assert sections[0]["items"][0]=={"number":1,"kind":"yes_no_na","status":"unknown"}
+    assert "SecretMarker" not in json.dumps(sections)
+
+
+def test_pdf_uses_all_500_items_without_embedded_material(tmp_path):
+    definition={"title":"SecretMarker","sections":[{"title":"SecretMarker","questions":[
+        {"text":"SecretMarker","type":"yes_no_na","weight":1} for _ in range(500)]}]}
+    answers={f"0:{i}":"yes" for i in range(500)}
+    sections=archive.project_sections(definition,answers,[])
+    report={"restaurant_name":"Учебная точка","kind":"op","completed_at":"2026-12-28T15:00:00+00:00",
+            "score":100,"sections":sections}
+    text=pdf_inspection(archive.render_pdf(report),tmp_path/"large.pdf")
+    assert "Пункт 1.1" in text and "Пункт 1.500" in text
+    import re
+    assert len(set(re.findall(r"Пункт 1\.(\d+)",text)))==500
+
+
+def test_source_check_short_circuits_restricted_roles_and_unpublished_evidence():
+    from types import SimpleNamespace
+    conn=SimpleNamespace(fetchrow=AsyncMock())
+    assert asyncio.run(archive.existing_source_pdf_allowed(conn,account("ТУ"),("network","none"),1)) is False
+    conn.fetchrow.assert_not_awaited()
+    conn.fetchrow=AsyncMock(return_value={"guest":True,"evidence_public":False})
+    assert asyncio.run(archive.existing_source_pdf_allowed(conn,account("HR",admin=True),("network","all"),1)) is False
+    conn.fetchrow.assert_awaited_once()
+    conn.fetchrow=AsyncMock(side_effect=[{"guest":True,"evidence_public":True},{"photos":201,"bytes":100}])
+    assert asyncio.run(archive.existing_source_pdf_allowed(conn,account("HR",admin=True),("network","all"),1)) is False
+
+
 def test_pdf_projection(tmp_path):
     r={"restaurant_name":"Учебная точка","kind":"guest","completed_at":"2026-12-28T15:00:00+00:00",
        "score":85,"sections":[{"number":1,"score":70,"passed":1,"failed":1}]}
@@ -98,7 +181,7 @@ def test_archive_requests_postgres(tmp_path):
             template=await conn.fetchval("INSERT INTO control_templates(title,created_by) VALUES('Archive Test', $1) RETURNING id",users["owner"])
             defs={}
             for i,category in enumerate(("audit","mystery_guest","unknown"),1):
-                definition={"title":"SecretMarker https://example.invalid/","category":category,"sections":[{"title":"SecretMarker","questions":[{"text":"SecretMarker","type":"yes_no_na","weight":1,"required":True}]}]}
+                definition,answers=item_fixture(category)
                 defs[category]=await conn.fetchval("INSERT INTO control_template_versions(template_id,version,definition) VALUES($1,$2,$3::jsonb) RETURNING id",template,i,json.dumps(definition))
             at=datetime(2090,1,1,22,10,tzinfo=timezone.utc)
             async def add(rest,category,who,delta,*,state="active",complete=True,guest=False):
@@ -106,7 +189,7 @@ def test_archive_requests_postgres(tmp_path):
                 return await conn.fetchval("""INSERT INTO control_checks(restaurant_key,version_id,assigned_by,due_at,completed_at,completed_by,score,answers,report_state,guest_id)
                    VALUES($1,$2,$3,$4,$5,$6,94,$7::jsonb,$8,$9) RETURNING id""",
                    rest,defs[category],users["owner"],when,when if complete else None,users[who] if complete else None,
-                   '{"0:0":{"value":"yes","comment":"SecretMarker Author-guest"}}',state,users["guest"] if guest else None)
+                   json.dumps(answers),state,users["guest"] if guest else None)
             ids={}
             ids["op"]=await add("archive-a","audit","aud",0)
             ids["guest"]=await add("archive-b","mystery_guest","guest",1,guest=True)
@@ -118,7 +201,7 @@ def test_archive_requests_postgres(tmp_path):
             ids["unknown"]=await add("archive-a","unknown","aud",7)
             image=BytesIO();meta=PngImagePlugin.PngInfo();meta.add_text("author","SecretMarker Author-guest")
             Image.new("RGB",(24,24),"red").save(image,format="PNG",pnginfo=meta)
-            await conn.execute("INSERT INTO control_check_photos(check_id,question_key,uploaded_by,content_type,content) VALUES($1,'0:0',$2,'image/png',$3)",ids["guest"],users["guest"],image.getvalue())
+            await conn.execute("INSERT INTO control_check_photos(check_id,question_key,uploaded_by,content_type,content) VALUES($1,'0:7',$2,'image/png',$3)",ids["guest"],users["guest"],image.getvalue())
             app=web.Application();app.add_routes(control.routes)
             async with TestClient(TestServer(app)) as client:
                 async def post(who,op,body,status=200,**kwargs):
@@ -151,11 +234,21 @@ def test_archive_requests_postgres(tmp_path):
                             detail=(await post(who,"detail",{"id":cid}))["report"]
                             disclose=who in ("hr","project","owner") or who in ("admin","local") and target=="op"
                             assert ("author" in detail)==disclose
-                            assert "SecretMarker" not in json.dumps(detail) and "photo_id" not in json.dumps(detail)
+                            assert detail["items_available"] is True
+                            assert detail["source_pdf_available"] == (who in ("hr","project","owner"))
+                            assert len(detail["sections"][0]["items"])==8
+                            assert detail["sections"][0]["items"][3]["numeric_result"]=="above"
+                            assert detail["sections"][0]["items"][4]["numeric_result"]=="below"
+                            assert detail["sections"][0]["items"][5]["numeric_result"]=="within"
+                            encoded=json.dumps(detail)
+                            for marker in ("SecretMarker","photo_id","654321","44.1234","12.3456","https://"):
+                                assert marker not in encoded
                             name={"guest":"Author-guest","op":"Author-aud","historic":"Author-former"}[target]
                             binary=await download(who,cid)
                             plain=pdf_inspection(binary,tmp_path/f"{who}-{target}.pdf")
                             assert (name in plain)==disclose
+                            assert "Пункт 1.8" in plain and "Выше нормы" in plain
+                            assert all(x not in plain for x in ("654321","44.1234","12.3456"))
                         for hidden in ("draft","trash","closed","office","unknown"):
                             await post(who,"detail",{"id":ids[hidden]},404)
                             await download(who,ids[hidden],404)
@@ -173,6 +266,57 @@ def test_archive_requests_postgres(tmp_path):
                     await post("tu","detail",{"id":ids["op"]},403,headers={})
                     await download("tu",ids["op"],403,hint="wrong")
                     await download("tu",ids["op"],403,headers={"Cookie":"wokker_control_resume_mobile="+tokens["tu"],"Sec-Fetch-Site":"cross-site"})
+                    async def source_pdf(who,cid,status=200,*,hint=None,headers=None,kind="mobile"):
+                        tok=tokens[who]
+                        hdr={"Cookie":"wokker_control_resume_mobile="+tok} if headers is None else headers
+                        async with client.post("/api/control/checks/operational/download",
+                                data={"id":str(cid),"kind":kind,"session_hint":hint or tok[-16:]},headers=hdr) as response:
+                            assert response.status==status,(who,cid,response.status,await response.text())
+                            if status==200:
+                                assert response.content_type=="application/pdf"
+                                assert "attachment" in response.headers["Content-Disposition"]
+                                binary=await response.read()
+                                assert binary.startswith(b"%PDF-")
+                                sample=tmp_path/f"original-{who}-{cid}.pdf";sample.write_bytes(binary)
+                                assert "SecretMarker" in subprocess.check_output(["pdftotext",str(sample),"-"],text=True)
+                    for who in ("hr","project","owner"):
+                        for target in ("guest","op"):
+                            await source_pdf(who,ids[target])
+                    # Oversize original evidence is still omitted from the safe
+                    # archive and the original button is not offered.
+                    oversize=await add("archive-b","audit","aud",18)
+                    await conn.execute("""INSERT INTO control_check_photos(check_id,question_key,uploaded_by,content_type,content,gallery_slot)
+                        SELECT $1,'0:7',$2,'image/png',$3,g FROM generate_series(0,200) g""",
+                        oversize,users["aud"],image.getvalue())
+                    result=(await post("owner","detail",{"id":oversize}))["report"]
+                    assert result["source_pdf_available"] is False and result["items_available"] is True
+                    await source_pdf("owner",oversize,413)
+                    # Invalid historic template remains score-only and has no
+                    # original button, avoiding an unsafe or broken render.
+                    bad_version=await conn.fetchval("INSERT INTO control_template_versions(template_id,version,definition) VALUES($1,9,'{\"category\":\"audit\",\"title\":\"SecretMarker\"}'::jsonb) RETURNING id",template)
+                    bad=await conn.fetchval("""INSERT INTO control_checks(restaurant_key,version_id,assigned_by,due_at,completed_at,completed_by,score,answers)
+                         VALUES('archive-a',$1,$2,$3,$3,$2,94,'{}') RETURNING id""",bad_version,users["owner"],at+timedelta(days=3))
+                    result=(await post("owner","detail",{"id":bad}))["report"]
+                    assert result["sections"]==[] and not result["items_available"] and not result["source_pdf_available"]
+                    assert "Детальные пункты недоступны" in pdf_inspection(await download("owner",bad),tmp_path/"fallback.pdf")
+                    own_ids={who:await add("archive-a","audit",who,20+i) for i,who in enumerate(("hr","project"))}
+                    for who in ("hr","project","owner"):
+                        role_kind="owner" if who=="owner" else "network"
+                        portal_user=dict(await conn.fetchrow("SELECT * FROM users WHERE user_id=$1",users[who]))
+                        p_secret=b"synthetic-test-secret";p_key="archive-test-key"
+                        nonce_priv,grant_priv=portal._issue(p_secret,p_key,users[who],role_kind)
+                        cookie={"Cookie":portal.COOKIE+"="+grant_priv}
+                        proof={**cookie,"X-Wokker-Portal":"control-mobile",portal.CONTEXT_HEADER:nonce_priv}
+                        with patch("routes.portal_pilot.primary_enabled",return_value=True),patch.object(portal,"is_portal_same_origin",return_value=True),patch.object(portal,"is_mobile_portal_session",return_value=True),patch.object(portal,"get_portal_session_user",new=AsyncMock(return_value=portal_user)),patch.object(portal,"_portal_secret",return_value=p_secret),patch.object(portal,"_request_db_key",return_value=p_key):
+                            for target in (ids["op"],ids["guest"]):
+                                result=(await post(who,"detail",{"id":target},headers=proof))["report"]
+                                allowed=who=="owner"
+                                assert result["source_pdf_available"] is allowed
+                                await source_pdf(who,target,status=200 if allowed else 404,headers=cookie,kind="control-mobile",hint=nonce_priv)
+                            if who in own_ids:
+                                result=(await post(who,"detail",{"id":own_ids[who]},headers=proof))["report"]
+                                assert result["source_pdf_available"] is True
+                                await source_pdf(who,own_ids[who],headers=cookie,kind="control-mobile",hint=nonce_priv)
                     # Portal grant exact session hint, cryptographic account binding, mobile only.
                     secret=b"synthetic-test-secret";dbkey="archive-test-key"
                     record=dict(await conn.fetchrow("SELECT * FROM users WHERE user_id=$1",users["tu"]))
@@ -180,9 +324,11 @@ def test_archive_requests_postgres(tmp_path):
                     headers={"Cookie":portal.COOKIE+"="+grant}
                     with patch("routes.portal_pilot.primary_enabled",return_value=True),patch.object(portal,"is_portal_same_origin",return_value=True),patch.object(portal,"is_mobile_portal_session",return_value=True),patch.object(portal,"get_portal_session_user",new=AsyncMock(return_value=record)),patch.object(portal,"_portal_secret",return_value=secret),patch.object(portal,"_request_db_key",return_value=dbkey):
                         result=await post("tu","detail",{"id":ids["guest"]},headers={**headers,"X-Wokker-Portal":"control-mobile",portal.CONTEXT_HEADER:nonce})
-                        assert "author" not in result["report"]
+                        assert "author" not in result["report"] and not result["report"]["source_pdf_available"]
                         await download("tu",ids["guest"],headers=headers,kind="control-mobile",hint=nonce)
                         await download("tu",ids["guest"],403,headers=headers,kind="control-mobile",hint="0"*32)
+                    await conn.execute("UPDATE users SET is_fired=TRUE WHERE user_id=$1",users["hr"])
+                    await post("hr","detail",{"id":ids["op"]},403)
         finally:
             await tx.rollback();await conn.close()
     asyncio.run(run())

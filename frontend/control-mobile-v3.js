@@ -294,6 +294,28 @@ function archiveDownload(id,g,session){
  }
  document.body.append(form);try{form.submit()}finally{setTimeout(()=>form.remove(),1000)}
 }
+// The server exposes fixed result enums only. Do not render arbitrary values
+// received from storage as labels or numeric identifiers.
+const archiveItemTypes={yes_no_na:'Да / Нет',number:'Числовой ответ',temperature:'Температура',text:'Текст скрыт',photo:'Фото не включено',unknown:'Тип недоступен'};
+const archiveItemStatus={passed:'Соответствует',failed:'Нарушение',excluded:'Не применимо',evidence:'Подтверждение',unanswered:'Без ответа',unknown:'Нет оценки'};
+const archiveAnswers={yes:'Да',no:'Нет',na:'Пропуск'};
+const archiveNumbers={below:'Ниже нормы',within:'В пределах нормы',above:'Выше нормы'};
+const archiveEnum=(map,key)=>typeof key==='string'&&Object.prototype.hasOwnProperty.call(map,key)?map[key]:'';
+function archiveItemList(parent,section,open){
+ if(!Array.isArray(section.items)||!section.items.length)return;
+ const items=add(parent,'details','','control-archive-items');items.open=open;
+ add(items,'summary','Пункты · '+section.items.length);
+ for(const item of section.items){
+   if(!Number.isInteger(item.number)||item.number<1||item.number>500)continue;
+   const box=add(items,'div','','control-archive-item');
+   const copy=add(box,'div');add(copy,'strong','Пункт '+section.number+'.'+item.number);
+   const label=archiveEnum(archiveItemTypes,item.kind)||archiveItemTypes.unknown;
+   const answer=archiveEnum(archiveAnswers,item.answer)||archiveEnum(archiveNumbers,item.numeric_result);
+   note(copy,answer?label+' · '+answer:label);
+   const status=archiveEnum(archiveItemStatus,item.status)?item.status:'unknown';
+   const mark=add(box,'span',archiveItemStatus[status],'control-archive-item-status');mark.dataset.status=status;
+ }
+}
 async function archiveDetail(id){
  const g=++generation,session=token;
  const {report:r}=await api('checks/archive/detail',{id:String(id)});
@@ -309,17 +331,29 @@ async function archiveDetail(id){
  for(const [label,value] of [['Дата проверки',archiveDate(r.completed_at)+' · '+archiveTime(r.completed_at)],['Проверку провёл',r.author||'Скрыто']]){
    const row=add(info,'div');add(row,'span',label);add(row,'strong',value);
  }
- const dl=btn(top,'Скачать PDF',()=>archiveDownload(r.id,g,session),'primary control-archive-download');archiveIcon(dl,'download');
+ const dl=btn(top,'Скачать PDF по пунктам',()=>archiveDownload(r.id,g,session),'primary control-archive-download');archiveIcon(dl,'download');
+ const original=portal?window.ControlReport?.downloadPortal:window.ControlReport?.downloadNative;
+ if(r.source_pdf_available===true&&typeof original==='function'){
+   const source=btn(top,'PDF исходного аудита',()=>{
+     const live=()=>current(g)&&session===token&&top.isConnected;
+     if(!live())return;
+     if(portal)window.ControlReport.downloadPortal(r.id,portalContext,live);
+     else window.ControlReport.downloadNative(r.id,session,'mobile',live);
+   },'secondary control-archive-source');archiveIcon(source,'download');
+   note(top,'Исходный PDF по ранее разрешённому доступу к этому аудиту.');
+ }
  if(r.sections.length){
   const sections=add(view,'article','','control-archive-detail');
   add(sections,'h2','Результаты по разделам');
-  for(const section of r.sections){
+  r.sections.forEach((section,index)=>{
    const line=add(sections,'div','','control-archive-section');add(line,'span','Раздел '+section.number);add(line,'strong',archiveScore(section.score));
    const track=add(sections,'progress');track.max=100;track.value=section.score??0;
    track.setAttribute('aria-label','Раздел '+section.number+' · '+archiveScore(section.score));
-  }
+   archiveItemList(sections,section,index===0);
+  });
  }
- note(view,'Архивная сводка: фото, комментарии и идентифицирующие материалы не включены.');window.scrollTo(0,0);
+ if(r.items_available!==true)note(view,'Детальные пункты недоступны для этой версии. Показана сохранённая оценка.');
+ note(view,'Названия, фото, комментарии и произвольные числовые значения не включены в безопасную версию.');window.scrollTo(0,0);
 }
 async function checks(g,reports){if(reports&&mobileArchive())return archive(g);const data=await api('checks');if(!current(g))return;title(reports?'Аудиты':'Мои проверки',reports?'История проведённых':'Откройте проверку, чтобы начать или продолжить');if(portal&&reports)view.children[1].hidden=true;if(!reports&&mobileArchive()){view.querySelector('h1')?.remove();archiveSwitcher(view,false);const strip=view.querySelector('.control-archive-switch');if(strip)view.prepend(strip);}if(me.can_self_start===true){if(reports){if(!portal)void selfStartCatalog(g)}else{await selfStartCatalog(g);if(!current(g))return}}let rows=data.checks.filter(c=>reports?(!!c.completed_at||c.can_complete!==false):!c.completed_at&&c.can_complete!==false);if(!reports&&rows.length)add(view,'p',rows.length+(reports?' завершено':' к выполнению'),'check-count');if(!reports&&!rows.length){note(card(),me.can_self_start?'Нет незавершённых проверок.':'Нет назначенных проверок.');return}if(reports){view.classList.add('audit-history-view');const toolbar=add(view,'div','','audit-history-tools');const toggle=btn(toolbar,'Фильтры',()=>{filters.hidden=!filters.hidden;toggle.setAttribute('aria-expanded',String(!filters.hidden))},'secondary');toggle.setAttribute('aria-expanded','false');if(me.can_assign)btn(toolbar,'Назначить',()=>navigate('assign'),'secondary');let mode='all';const tabs=add(view,'div','','row audit-sections');const tabButtons=[];for(const [key,label,count] of [['all','Все',rows.length],['ready','Готовы',rows.filter(c=>c.completed_at).length],['pending','В процессе',rows.filter(c=>!c.completed_at).length]].filter(([key])=>!completedOnly||key!=='pending')){const button=btn(tabs,label+' '+count,()=>{mode=key;for(const [k,b] of tabButtons)b.setAttribute('aria-pressed',String(k===mode));draw()},'');button.setAttribute('aria-pressed',String(key===mode));tabButtons.push([key,button])}const filters=add(view,'div','','card audit-history-filters');filters.hidden=true;const restaurant=select(filters,'Ресторан',[['','Все доступные рестораны'],...new Map(rows.map(c=>[String(c.restaurant_key),c.restaurant_name||c.restaurant_key]))]);const search=input(filters,'Поиск','search');const results=add(view,'div');function draw(){results.replaceChildren();const query=search.value.trim().toLocaleLowerCase('ru');const filtered=rows.filter(c=>(mode==='all'||(mode==='ready'?!!c.completed_at:!c.completed_at))&&(!restaurant.value||String(c.restaurant_key)===restaurant.value)&&(!query||[c.definition.title,c.restaurant_name,c.restaurant_key].some(v=>String(v||'').toLocaleLowerCase('ru').includes(query)))).sort((a,b)=>new Date(b.completed_at||b.due_at||0)-new Date(a.completed_at||a.due_at||0));if(!filtered.length){note(results,'Нет подходящих аудитов.');return}const groups=new Map();for(const c of filtered){const day=c.completed_at?new Date(c.completed_at).toLocaleDateString('ru-RU',{timeZone:'Europe/Moscow'}):'В процессе';if(!groups.has(day))groups.set(day,[]);groups.get(day).push(c)}for(const [day,items] of groups){const heading=add(results,'div','','audit-date row');add(heading,'strong',day);add(heading,'span',String(items.length));const list=add(results,'div','','audit-history');for(const c of items){const wrapper=add(list,'div','','audit-history-entry');const b=add(wrapper,readonly&&!c.completed_at?'div':'button','','audit-history-row');if(b.tagName==='BUTTON')b.type='button';if(!readonly||c.completed_at)b.addEventListener('click',()=>busy(b,()=>c.completed_at?report(c.id):start(c)));add(b,'span',c.score==null?(portal?'':'—'):(portal?String(c.score)+'%':String(c.score)),'audit-history-score');const copy=add(b,'span','','audit-history-copy');add(copy,'strong',c.definition.title);const meta=add(copy,'span','','audit-history-meta');badge(meta,c.completed_at?'Отчёт готов':c.report_state==='rework'?'На доработке':'В процессе',c.completed_at?'good':'scheduled');add(meta,'span',c.restaurant_name||c.restaurant_key);if(portal&&!c.completed_at)b.classList.add('audit-history-active');if(!portal)add(b,'span','›','audit-history-arrow');if(readonly||!c.completed_at||auditOnly&&!detailedIds.has(String(c.id)))continue;const pdf=btn(wrapper,'PDF',()=>{const session=token;(portal?ControlReport.downloadPortal(c.id,portalContext,()=>current(g)&&session===token&&wrapper.isConnected):ControlReport.downloadNative(c.id,session,'mobile',()=>current(g)&&session===token&&wrapper.isConnected))},'audit-history-pdf');pdf.setAttribute('aria-label','Скачать PDF: '+c.definition.title)}}}restaurant.addEventListener('change',draw);search.addEventListener('input',draw);draw();
  if((readonly||sharedReports)&&readonlyLists?.some(group=>group.more&&group.offset<=10000))btn(view,'Показать ещё',async()=>{

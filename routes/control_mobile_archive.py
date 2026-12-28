@@ -118,7 +118,115 @@ async def list_archive(conn, user, access, body):
             "restaurants": list(directory.values()), "more": len(rows) > 50}
 
 
-async def detail_archive(conn, user, access, cid):
+# Fixed, non-identifying result vocabulary shared by the archive JSON and PDF.
+# Do not export arbitrary labels, free text, actual numeric values, image
+# identifiers, source metadata or item dictionaries from report_sections.
+ITEM_TYPES = {"yes_no_na", "number", "temperature", "text", "photo"}
+ITEM_STATUS = {
+    "passed": "Соответствует", "failed": "Нарушение",
+    "excluded": "Не применимо", "evidence": "Подтверждение",
+    "unanswered": "Без ответа", "unknown": "Нет оценки",
+}
+ANSWER_LABELS = {"yes": "Да", "no": "Нет", "na": "Пропуск"}
+NUMBER_LABELS = {"below": "Ниже нормы", "within": "В пределах нормы", "above": "Выше нормы"}
+TYPE_LABELS = {"yes_no_na": "Да / Нет", "number": "Числовой ответ",
+               "temperature": "Температура", "text": "Текст скрыт",
+               "photo": "Фото не включено", "unknown": "Тип недоступен"}
+
+
+def item_projection(item, index):
+    from routes.control import reading_number
+    k = item.get("type")
+    kind = k if isinstance(k, str) and k in ITEM_TYPES else "unknown"
+    st = item.get("status")
+    status = st if isinstance(st, str) and st in ITEM_STATUS else "unknown"
+    if kind == "unknown":
+        status = "unknown"
+    result = {"number": index, "kind": kind, "status": status}
+    value = item.get("value")
+    if kind == "yes_no_na" and status in ("passed", "failed", "excluded"):
+        # Match the exact trusted result to its enumerated answer. Malformed
+        # records never turn arbitrary content into an answer.
+        expected = {"passed": "yes", "failed": "no", "excluded": "na"}[status]
+        if isinstance(value, str) and value == expected:
+            result["answer"] = expected
+        else:
+            result["status"] = "unknown"
+    if kind in ("number", "temperature") and status in ("passed", "failed"):
+        result["status"] = "unknown"
+        try:
+            n, lo, hi = (reading_number(v) for v in (value, item.get("lower"), item.get("upper")))
+            if lo <= hi:
+                direction = "below" if n < lo else "above" if n > hi else "within"
+                if (direction == "within") == (status == "passed"):
+                    result["numeric_result"] = direction
+                    result["status"] = status
+        except (ValueError, TypeError, ArithmeticError):
+            pass
+    return result
+
+
+def project_sections(definition, answers, evidence):
+    """Bounded, all-or-none structural projection of a frozen audit version."""
+    from routes.control import report_sections
+    if not isinstance(definition, dict):
+        raise ValueError("invalid_template")
+    sections = definition.get("sections")
+    if not isinstance(sections, list) or not 1 <= len(sections) <= 50:
+        raise ValueError("invalid_sections")
+    total = 0
+    for section in sections:
+        if not isinstance(section, dict):
+            raise ValueError("invalid_section")
+        questions = section.get("questions")
+        if not isinstance(questions, list) or not questions:
+            raise ValueError("invalid_questions")
+        total += len(questions)
+        if total > 500:
+            raise ValueError("too_many_questions")
+    if answers is None:
+        answers = {}
+    if not isinstance(answers, dict):
+        raise ValueError("invalid_answers")
+    result = report_sections(definition, answers, dict.fromkeys(evidence, True))
+    return [{"number": i+1, "score": number(sec["score"]), "passed": sec["passed"], "failed": sec["failed"],
+             "items": [item_projection(item, j+1) for j, item in enumerate(sec["items"])]}
+            for i, sec in enumerate(result)]
+
+
+async def existing_source_pdf_allowed(conn, user, access, cid):
+    """Offer the original PDF only for already permitted concrete reports.
+
+    No new source endpoint or scope. Mirror the existing operational reader's
+    selection predicates, and reuse its current scope and portal guard. Clicking
+    the existing native route re-authenticates and rechecks the full policy.
+    """
+    if access[1] != "all":
+        return False
+    from routes.control import completed_report_scope, portal_audit_guard, is_mystery_guest
+    # In addition to the already checked mobile archive privilege, fail closed
+    # if a malformed session somehow classifies as guest.
+    if is_mystery_guest(user):
+        return False
+    scope = await completed_report_scope(user)
+    guard, args = portal_audit_guard(user, 4, "report")
+    row = await conn.fetchrow(f"""SELECT c.id,{GUEST} AS guest,control_guest_evidence_public(c) AS evidence_public
+        FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
+        JOIN restaurants r ON r.key=c.restaurant_key
+        WHERE {VISIBLE} AND {COMPLETE} AND c.id=$1
+        AND (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
+                  ELSE ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""" + guard,
+                             cid, scope, None, *args)
+    if row is None or (row["guest"] and not row["evidence_public"]):
+        return False
+    # The existing PDF rejects excessive original evidence. Check just the
+    # bounds, without loading bytes, before offering the button.
+    counts = await conn.fetchrow("""SELECT count(*) AS photos,COALESCE(sum(octet_length(content)),0) AS bytes
+        FROM control_check_photos WHERE check_id=$1""", cid)
+    return bool(counts and counts["photos"] <= 200 and counts["bytes"] <= 40*1024*1024)
+
+
+async def detail_archive(conn, user, access, cid, *, include_source=True):
     directory = await directory_for(conn, user, access[0])
     row = await conn.fetchrow(f"""SELECT c.id,c.restaurant_key,c.completed_at,c.score,c.answers,
         {GUEST} AS guest,v.definition,
@@ -136,19 +244,19 @@ async def detail_archive(conn, user, access, cid):
     out = summary(row, directory)
     if row["author"]:
         out["author"] = row["author"]
-    # Numeric facts only. Custom text, evidence IDs and image bytes are never
-    # returned by this scope. Malformed old templates remain summary-only.
-    from routes.control import report_sections
+    # Never send arbitrary snapshot labels, comments, photo bytes/IDs or
+    # numeric values, even in the privileged archive projection.
     def decoded(v):
         return json.loads(v) if isinstance(v, str) else v
     out["sections"] = []
     try:
-        sections = report_sections(decoded(row["definition"]), decoded(row["answers"]) or {},
-                                   dict.fromkeys(row["evidence"], True))
-        out["sections"] = [{"number": i+1, "score": number(sec["score"]),
-                            "passed": sec["passed"], "failed": sec["failed"]} for i, sec in enumerate(sections)]
+        out["sections"] = project_sections(decoded(row["definition"]), decoded(row["answers"]), row["evidence"])
     except (ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError):
         pass
+    out["items_available"] = bool(out["sections"])
+    if include_source:
+        out["source_pdf_available"] = bool(out["items_available"] and await existing_source_pdf_allowed(
+            conn, user, access, cid))
     return out
 
 
@@ -166,7 +274,7 @@ def render_pdf(report):
     c.setTitle("WOKKER CONTROL")
     c.setAuthor("WOKKER CONTROL")
     c.setCreator("WOKKER CONTROL")
-    c.setSubject("Итоги завершённой проверки")
+    c.setSubject("Результаты завершённой проверки (архив)")
     c.setKeywords("")
     y = 0
     def newpage():
@@ -174,28 +282,36 @@ def render_pdf(report):
         c.setFillColor(HexColor("#bb1937"))
         c.setFont("OpB", 18); c.drawString(40, 793, "WOKKER CONTROL")
         c.setFillColor(HexColor("#3a353a"))
-        c.setFont("OpR", 10); c.drawString(40, 770, "Архив • Итоговая сводка")
+        c.setFont("OpR", 10); c.drawString(40, 770, "Архив • Результаты по пунктам")
         y = 740
-    def text(value, size=13, bold=False):
+    def text(value, size=13, bold=False, gap=13):
         nonlocal y
         p = Paragraph(escape(str(value)), ParagraphStyle("archive", fontName="OpB" if bold else "OpR",
                         fontSize=size, leading=size*1.35, textColor=HexColor("#242024"), splitLongWords=True))
         _, h = p.wrap(515, 760)
         if y-h < 45:
             c.showPage(); newpage()
-        p.drawOn(c, 40, y-h); y -= h + 13
+        p.drawOn(c, 40, y-h); y -= h + gap
     newpage()
     text(report["restaurant_name"], 21, True)
     text("Гостевой визит" if report["kind"]=="guest" else "Операционное совершенствование", 14)
     text(datetime.fromisoformat(report["completed_at"]).astimezone(MSK).strftime("%d.%m.%Y %H:%M МСК"))
     text("Итоговая оценка: " + ("Без оценки" if report["score"] is None else f'{report["score"]:g}%'), 17, True)
     text("Проверку провёл: " + report.get("author", "Скрыто"))
-    text("Фото, комментарии, тексты вопросов и другие идентифицирующие материалы не входят в архивную сводку.", 10)
+    text("Названия пунктов, фото, комментарии, произвольные числовые значения и другие идентифицирующие материалы исключены.", 10)
     if report["sections"]:
-        text("Результаты по разделам", 15, True)
+        text("Результаты по пунктам", 15, True)
         for sec in report["sections"]:
             val = "Без оценки" if sec["score"] is None else f'{sec["score"]:g}%'
-            text(f'Раздел {sec["number"]}: {val} · соответствуют {sec["passed"]} · нарушения {sec["failed"]}', 12)
+            text(f'Раздел {sec["number"]}: {val} · соответствуют {sec["passed"]} · нарушения {sec["failed"]}', 12, True, 6)
+            for item in sec.get("items", ()):
+                label = TYPE_LABELS.get(item["kind"], TYPE_LABELS["unknown"])
+                answer = ANSWER_LABELS.get(item.get("answer")) or NUMBER_LABELS.get(item.get("numeric_result"))
+                outcome = ITEM_STATUS.get(item["status"], ITEM_STATUS["unknown"])
+                line = " · ".join(x for x in (f'Пункт {sec["number"]}.{item["number"]}', label, answer, outcome) if x)
+                text(line, 10, False, 6)
+    else:
+        text("Детальные пункты недоступны для этой версии. Показана сохранённая итоговая оценка.", 11)
     c.showPage(); c.save()
     return buffer.getvalue()
 
@@ -250,7 +366,7 @@ async def handler(request):
                 cid = receipt_id(body["id"])
                 if not valid_control_id(cid):
                     raise ValueError()
-                report = await detail_archive(conn, user, access, cid)
+                report = await detail_archive(conn, user, access, cid, include_source=op=="detail")
     except (ValueError, TypeError, RecursionError):
         return err("invalid_request", 400)
     if report is None:

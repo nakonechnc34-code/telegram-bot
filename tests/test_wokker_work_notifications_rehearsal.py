@@ -643,9 +643,9 @@ def _exercise_android_bounded_candidate_order(q,restored):
         # can be created by these deliberately invalid synthetic occurrences.
         assert not q("SELECT 1 FROM wokker_work.rollout")
         q("""INSERT INTO wokker_notification_outbox(id,kind,occurrence,restaurant_key)
-             SELECT n, CASE n%3 WHEN 0 THEN 'news.published' WHEN 1 THEN 'schedule.published'
+             SELECT n, CASE mod(n,3) WHEN 0 THEN 'news.published' WHEN 1 THEN 'schedule.published'
                             ELSE 'order.submitted' END,'bounded-fixture-'||n::text,
-                   CASE WHEN n%3=0 THEN NULL ELSE 'wk-fixture' END
+                   CASE WHEN mod(n,3)=0 THEN NULL ELSE 'wk-fixture' END
                FROM unnest(%s::bigint[]) n;
              INSERT INTO wokker_notification_recipient_claims(outbox_id,user_id)
                SELECT n,78421 FROM unnest(%s::bigint[]) n;

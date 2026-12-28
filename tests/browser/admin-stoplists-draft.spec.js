@@ -25,7 +25,7 @@ async function launch(page,{owner=true,enabled=true}={}){
  await expect(page.locator('#users-search')).toBeVisible();
  return {calls,checks};
 }
-test('owner plans restricted restaurants, schedule and monitoring without persistence',async({page})=>{
+test('owner plans restricted restaurants, schedule and monitoring without persistence',async({page},testInfo)=>{
  const {checks}=await launch(page);
  await page.getByRole('button',{name:'Стоп-листы',exact:true}).click();
  await expect(page.getByText('В разработке · выключено',{exact:true})).toBeVisible();
@@ -42,15 +42,24 @@ test('owner plans restricted restaurants, schedule and monitoring without persis
  await expect(page.locator('#sl-status')).toContainText('Черновик проверен · не сохранён');
  expect(checks).toEqual([{territory:'10',restaurants:['a'],chat:'-1001234567890',topic:'42',
    time:'15:30',days:[1],report:true,monitor:true}]);
+ await page.screenshot({path:testInfo.outputPath('visual','stoplists-desktop.png'),fullPage:true,animations:'disabled'});
  await page.getByLabel('Территория',{exact:true}).selectOption('t:20');
  await expect(page.getByLabel('Ресторан А')).toHaveCount(0);
  await expect(page.getByLabel('Ресторан Б')).not.toBeChecked();
  await page.setViewportSize({width:390,height:844});
  const overflow=await page.evaluate(()=>({width:document.documentElement.scrollWidth,offenders:Array.from(document.querySelectorAll('body *')).filter(el=>{const box=el.getBoundingClientRect();return box.width>0&&box.right>window.innerWidth+1&&getComputedStyle(el).position!=='fixed'}).slice(0,12).map(el=>({tag:el.tagName,id:el.id,cls:String(el.className),right:Math.round(el.getBoundingClientRect().right)}))}));
  expect(overflow.width,JSON.stringify(overflow.offenders)).toBeLessThanOrEqual(390);
+ await page.screenshot({path:testInfo.outputPath('visual','stoplists-390.png'),fullPage:true,animations:'disabled'});
  await page.reload();
+ await expect(page.locator('#users-search')).toBeVisible();
+ // The compact portal starts with the existing off-canvas menu closed.
+ if(await page.getByRole('button',{name:'Меню',exact:true}).isVisible()){
+   await page.getByRole('button',{name:'Меню',exact:true}).click();
+ }
  await page.getByRole('button',{name:'Стоп-листы',exact:true}).click();
  await expect(page.getByLabel('ID группы Telegram')).toHaveValue('');
+ await expect(page.locator('#stoplists-draft-form')).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 test('non-owner cannot probe draft route',async({page})=>{
  const {calls}=await launch(page,{owner:false});

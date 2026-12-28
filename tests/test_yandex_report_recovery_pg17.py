@@ -67,7 +67,7 @@ def test_exact_operator_migration_membership_and_rollback():
     db.close()
 
 
-@pytest.mark.parametrize("mode",["normal","upload_unknown","commit_ack","revalidate_lock","wrong_scope","stale_rating","changed_source"])
+@pytest.mark.parametrize("mode",["normal","upload_unknown","commit_ack","final_rollback","final_ack","revalidate_lock","wrong_scope","stale_rating","changed_source"])
 def test_real_ledger_exact_source_and_no_replay(monkeypatch,mode):
     from routes import yandex_ratings as r
     from utils import yandex_report_recovery as recovery
@@ -145,8 +145,10 @@ def test_real_ledger_exact_source_and_no_replay(monkeypatch,mode):
             if send_attempt and calls==3 and mode=="revalidate_lock":
                 holder=psycopg2.connect(DSN)
                 with holder.cursor() as c:c.execute("SELECT 1 FROM wokker_yandex_ratings.binding WHERE schedule_id=%s FOR UPDATE",(sid,))
-            with db:yield db
-            if send_attempt and calls==2 and mode=="commit_ack":raise Unavailable()
+            with db:
+                yield db
+                if send_attempt and calls==3 and mode=="final_rollback":raise Unavailable()
+            if send_attempt and ((calls==2 and mode=="commit_ack") or (calls==3 and mode=="final_ack")):raise Unavailable()
         finally:
             db.close()
             if holder is not None:holder.rollback();holder.close()
@@ -191,9 +193,11 @@ def test_real_ledger_exact_source_and_no_replay(monkeypatch,mode):
             assert states()=={} and not uploads
             return
         calls=0;send_attempt=True
-        if mode=="commit_ack":
+        if mode in ("commit_ack","final_rollback","final_ack"):
             with pytest.raises(Unavailable):recovery.action("owner",11,"recover_report",approval)
-            assert states()=={"ratings":("attempted",None)} and not uploads
+            expected=("sent",124) if mode=="final_ack" else ("attempted",None)
+            assert states()=={"ratings":expected}
+            assert len(uploads)==(0 if mode=="commit_ack" else 1)
         else:
             result=recovery.action("owner",11,"recover_report",approval)
             assert result["state"]==("unconfirmed" if mode=="upload_unknown" else "sent")

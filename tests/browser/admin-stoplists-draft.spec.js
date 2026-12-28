@@ -1,0 +1,63 @@
+const { test,expect }=require('@playwright/test');
+const {readFileSync}=require('node:fs');
+const {join}=require('node:path');
+test.use({serviceWorkers:'block'});
+const shell=readFileSync(join(__dirname,'../../frontend/admin.html'),'utf8')
+  .replace('<head>','<head><meta name="wokker-portal" content="admin">');
+async function launch(page,{owner=true,enabled=true}={}){
+ const calls=[],checks=[];
+ const points=[
+  {key:'a',name:'Ресторан А',territory:'10',territory_name:'Территория А'},
+  {key:'b',name:'Ресторан Б',territory:'20',territory_name:'Территория Б'}];
+ await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1'?route.fallback():route.abort());
+ await page.route('**/admin.html',route=>route.fulfill({contentType:'text/html',body:shell}));
+ await page.route('**/api/admin/**',route=>{
+  const url=new URL(route.request().url()).pathname;calls.push(url);
+  if(url.endsWith('/me'))return route.fulfill({json:{profile:{user_id:91,full_name:'Тестовый',login:'tst91',
+    position:owner?'Владелец':'HR',is_admin:true,is_super_admin:owner,is_hr:!owner}}});
+  if(url.endsWith('/stoplists-draft/read'))return enabled?route.fulfill({json:{data:{draft:true,active:false,points}}}):
+    route.fulfill({status:404,json:{error:'unavailable'}});
+  if(url.endsWith('/stoplists-draft/validate')){checks.push(route.request().postDataJSON());
+    return route.fulfill({json:{data:{valid:true,saved:false,active:false,restaurants:1}}});}
+  return route.fulfill({json:{users:[],staff:[],restaurants:[],positions:[]}});
+ });
+ await page.goto('/admin.html');
+ await expect(page.locator('#users-search')).toBeVisible();
+ return {calls,checks};
+}
+test('owner plans restricted restaurants, schedule and monitoring without persistence',async({page})=>{
+ const {checks}=await launch(page);
+ await page.getByRole('button',{name:'Стоп-листы',exact:true}).click();
+ await expect(page.getByText('В разработке · выключено',{exact:true})).toBeVisible();
+ await page.getByLabel('Территория',{exact:true}).selectOption('t:10');
+ await page.getByLabel('Ресторан А').check();
+ await expect(page.getByLabel('Ресторан Б')).toHaveCount(0);
+ await page.getByLabel('ID группы Telegram').fill('-1001234567890');
+ await page.getByLabel('ID темы (необязательно)').fill('42');
+ await page.getByLabel('Включить отчёт для маршрута (план)').check();
+ await page.getByLabel('Время отчёта, МСК').fill('15:30');
+ await page.getByLabel('Пн',{exact:true}).check();
+ await page.getByLabel('Проверять стоп-листы (план)').check();
+ await page.getByRole('button',{name:'Проверить черновик'}).click();
+ await expect(page.locator('#sl-status')).toContainText('Черновик проверен · не сохранён');
+ expect(checks).toEqual([{territory:'10',restaurants:['a'],chat:'-1001234567890',topic:'42',
+   time:'15:30',days:[1],report:true,monitor:true}]);
+ await page.getByLabel('Территория',{exact:true}).selectOption('t:20');
+ await expect(page.getByLabel('Ресторан А')).toHaveCount(0);
+ await expect(page.getByLabel('Ресторан Б')).not.toBeChecked();
+ await page.setViewportSize({width:390,height:844});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ await page.reload();
+ await page.getByRole('button',{name:'Стоп-листы',exact:true}).click();
+ await expect(page.getByLabel('ID группы Telegram')).toHaveValue('');
+});
+test('non-owner cannot probe draft route',async({page})=>{
+ const {calls}=await launch(page,{owner:false});
+ await expect(page.getByRole('button',{name:'Стоп-листы',exact:true})).toHaveCount(0);
+ expect(calls.some(p=>p.includes('/stoplists-draft/'))).toBe(false);
+});
+test('OFF capability cannot expose navigation',async({page})=>{
+ const {calls}=await launch(page,{enabled:false});
+ await expect.poll(()=>calls.filter(p=>p.endsWith('/stoplists-draft/read')).length).toBe(1);
+ await expect(page.getByRole('button',{name:'Стоп-листы',exact:true})).toHaveCount(0);
+});

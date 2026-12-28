@@ -236,6 +236,13 @@ def _claim_one(initial,snapshot,proofs,permit,stamp,*,selection=None):
     exact same owner/config/receipt locks and transaction as automatic claim.
     """
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        if selection is not None:
+            # This seam is a CI rehearsal only, not a production feature flag.
+            # Verify the actual DB and role before any shared locks or writes.
+            cur.execute("SELECT current_database() AS name,current_user AS role")
+            env=cur.fetchone()
+            if env["name"]!="yandex_collector_test" or env["role"]!="collector_ci":
+                raise PermissionError
         cfg,uid,b,names,allowed,feed,routes,receipt,plan=_locked(cur,initial,snapshot,permit,stamp)
         from utils import vendor_cutover_quarantine as quarantine
         excluded=hold.automatic_hashes(cur,cfg,uid)
@@ -251,7 +258,9 @@ def _claim_one(initial,snapshot,proofs,permit,stamp,*,selection=None):
         else:
             cur.execute("SELECT * FROM wokker_vendor_reviews.order_observation_seen WHERE state='pending' ORDER BY first_seen,observation_hash LIMIT 200 FOR UPDATE")
         pending=cur.fetchall()
-        if not pending:return None
+        if not pending:
+            if selection is not None:block("order_alert_proof_unverified")
+            return None
         if len(pending)>=200 or sum(x["observation_hash"] not in waiting for x in pending)>receipt["queued"]:
             block("order_alert_exact_receipt_required")
         # Validate all fresh pending before any mutation or provider call.
@@ -288,7 +297,9 @@ def _claim_one(initial,snapshot,proofs,permit,stamp,*,selection=None):
                         VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",(row["observation_hash"],snapshot.digest,permit[0],
                         health.timestamp(item["first_seen"]),routes,target["binding_revision"],_digest(cfg,snapshot,item),
                         item["state"],reason,health.timestamp(item["checked_at"]),stamp))
-        if not eligible or margin_low:return None
+        if not eligible or margin_low:
+            if selection is not None:block("order_alert_proof_unverified")
+            return None
         index=0 if selection is None else selection(cur,cfg,uid,feed,receipt,routes,eligible)
         if type(index) is not int or not 0<=index<len(eligible):block("order_alert_proof_unverified")
         row,item,target=eligible[index];digest=_digest(cfg,snapshot,item)

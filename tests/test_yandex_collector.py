@@ -3130,3 +3130,23 @@ def test_claim_revalidation_is_bounded_and_never_reclaims(monkeypatch,scenario):
         assert claim.call_count==1
         assert len(events)==(1+sender._MAX_PRE_SEND_LOCK_RETRIES if scenario=="exhausted" else 1)
         assert exchange.await_count==(4 if scenario=="exhausted" else (3 if scenario=="proof_lost" else 2))
+
+
+@pytest.mark.parametrize("dbname,role",[("production","collector_ci"),("yandex_collector_test","production_role")])
+def test_selected_manual_lab_refuses_other_db_before_any_shared_lock(monkeypatch,dbname,role):
+    from contextlib import contextmanager
+    from unittest.mock import MagicMock,Mock
+    from utils import vendor_order_alert_sender as sender
+    db=MagicMock()
+    cur=db.cursor.return_value.__enter__.return_value
+    cur.fetchone.return_value={"name":dbname,"role":role}
+    @contextmanager
+    def pool():yield db
+    monkeypatch.setattr(sender.obs,"get_conn",pool)
+    blocked=Mock(side_effect=AssertionError("shared lock must not be reached"))
+    monkeypatch.setattr(sender,"_locked",blocked)
+    selection=Mock()
+    with pytest.raises(PermissionError):
+        sender._claim_one(None,None,None,None,NOW,selection=selection)
+    blocked.assert_not_called();selection.assert_not_called()
+    cur.execute.assert_called_once_with("SELECT current_database() AS name,current_user AS role")

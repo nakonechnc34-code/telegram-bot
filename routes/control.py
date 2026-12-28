@@ -1313,7 +1313,7 @@ async def check_draft(request):
                     row["id"],user["user_id"],revision,json.dumps(draft,ensure_ascii=False))
                 return web.json_response({"revision": revision}, headers=NO_STORE)
             draft = await private_check_draft(conn,row["id"],user["user_id"])
-            photos = await conn.fetch("SELECT id,question_key,gallery_slot FROM control_check_photos WHERE check_id=$1 ORDER BY question_key,gallery_slot", row["id"])
+            photos = await conn.fetch("SELECT id,question_key,gallery_slot,uploaded_by FROM control_check_photos WHERE check_id=$1 ORDER BY question_key,gallery_slot", row["id"])
             retained_receipt = row.get("report_state") == "rework" and await conn.fetchval("SELECT EXISTS(SELECT 1 FROM control_check_receipts WHERE check_id=$1)",row["id"])
             staged_key = None
             definition = json.loads(row["definition"]) if isinstance(row["definition"], str) else row["definition"]
@@ -1322,7 +1322,7 @@ async def check_draft(request):
             return web.json_response({"revision": revision, "draft": draft, **({"retained_receipt": True} if retained_receipt else {}),
                                       **({"receipt_key": staged_key} if staged_key else {}),
                                       "photo_keys": list(dict.fromkeys(p["question_key"] for p in photos)),
-                                      "photos": [{"id": str(p["id"]), "question_key": p["question_key"], "gallery_slot": p["gallery_slot"]} for p in photos]}, headers=NO_STORE)
+                                      "photos": [{"id": str(p["id"]), "question_key": p["question_key"], "gallery_slot": p["gallery_slot"], "can_delete": p["uploaded_by"] == user["user_id"]} for p in photos]}, headers=NO_STORE)
 
 
 def valid_receipt_key(value):
@@ -2475,7 +2475,7 @@ async def delete_draft_check_photo(request):
                 return web.json_response({"error": "already_completed"}, status=409, headers=NO_STORE)
             if revision != check["draft_revision"]:
                 return web.json_response({"error": "draft_conflict"}, status=409, headers=NO_STORE)
-            removed = await conn.fetchval("DELETE FROM control_check_photos WHERE check_id=$1 AND id=$2 RETURNING question_key", cid, int(raw))
+            removed = await conn.fetchval("DELETE FROM control_check_photos WHERE check_id=$1 AND id=$2 AND uploaded_by=$3 RETURNING question_key", cid, int(raw), user["user_id"])
             if removed is None:
                 return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
             remaining = await conn.fetchval("SELECT count(*) FROM control_check_photos WHERE check_id=$1 AND question_key=$2", cid, removed)

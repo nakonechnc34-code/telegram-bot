@@ -778,7 +778,7 @@ test('Mobile gallery confirms uncertain upload, restores thirteen photos and rep
    if(last&&body.request_id===last.request_id){expect(body).toEqual(last.body);return last.result}
    expect(body.revision).toBe(revision);expect(body.request_id).toMatch(/^[a-f0-9]{32}$/);
    const slot=body.gallery_slot;let item=photos.find(p=>p.gallery_slot===slot);
-   if(!item){item={id:String(nextId++),question_key:body.question_key,gallery_slot:slot};photos.push(item)}
+   if(!item){item={id:String(nextId++),question_key:body.question_key,gallery_slot:slot,can_delete:true};photos.push(item)}
    const result={id:item.id,revision:++revision};last={request_id:body.request_id,body,result};
    if(loseResponse){loseResponse=false;return{__abort:true}}return result;
   }
@@ -850,8 +850,13 @@ test('Mobile gallery confirms uncertain upload, restores thirteen photos and rep
  expect(photos.map(p=>p.id)).toEqual(before);
  expect(attempts.at(-1).gallery_slot).toBe(12);
  await evidence.locator('.audit-photo-thumb').nth(12).click();
- page.once('dialog',d=>d.accept());
  await dialog.getByRole('button',{name:'Удалить фото'}).click();
+ const confirmation=page.getByRole('dialog',{name:'Удалить фотографию?'});
+ await expect(confirmation).toBeVisible();
+ await confirmation.getByRole('button',{name:'Отмена'}).click();
+ await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(13);
+ await evidence.getByRole('button',{name:'Удалить фото 13',exact:true}).click();
+ await confirmation.getByRole('button',{name:'Удалить фото',exact:true}).click();
  await expect(evidence.locator('summary')).toContainText('Фото · 12');
  await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(12);
  await expect.poll(()=>evidence.locator('.audit-photo-thumb img').evaluateAll(imgs=>imgs.every(img=>img.complete&&img.naturalWidth===96))).toBe(true);

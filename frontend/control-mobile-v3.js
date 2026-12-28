@@ -257,12 +257,16 @@ function releaseDraftPhoto(target){
 function renderDraftGallery(d,key,target,actions,limit){
  const photos=d.photoMeta.filter(p=>p.question_key===key).sort((a,b)=>a.gallery_slot-b.gallery_slot).slice(0,limit);
  const cells=new Map(Array.from(target.children,cell=>[draftPhotoCells.get(cell),cell]));
- for(const [meta,cell] of cells)if(!photos.includes(meta)){cell.querySelector('dialog[open]')?.close();releaseDraftPhoto(cell);cell.remove();cells.delete(meta)}
+ for(const [meta,cell] of cells)if(!photos.includes(meta)){cell.querySelector('dialog[open]')?.close();releaseDraftPhoto(cell.querySelector('.audit-photo-body'));cell.remove();cells.delete(meta)}
  photos.forEach((meta,index)=>{
   let cell=cells.get(meta);
   if(!cell){cell=document.createElement('div');cell.className='audit-photo-cell';draftPhotoCells.set(cell,meta)}
   if(target.children[index]!==cell)target.insertBefore(cell,target.children[index]||null);
-  if(!cells.has(meta))void renderDraftPhoto(d,cell,meta,actions)
+  if(!cells.has(meta)){
+    const body=add(cell,'div','','audit-photo-body');
+    const requestRemove=meta.can_delete===true?renderDraftDelete(d,cell,meta,actions):null;
+    void renderDraftPhoto(d,body,meta,actions,requestRemove)
+   }
  });
 }
 async function draftPhotoBlob(d,meta,session,thumbnail,signal){
@@ -271,7 +275,32 @@ async function draftPhotoBlob(d,meta,session,thumbnail,signal){
  const blob=await response.blob();if(!['image/jpeg','image/png'].includes(blob.type))throw Error('Некорректное изображение.');
  return blob
 }
-async function renderDraftPhoto(d,target,meta,actions){
+function renderDraftDelete(d,cell,meta,actions){
+ const confirmation=add(cell,'dialog','','audit-delete-dialog');
+ confirmation.setAttribute('aria-label','Удалить фотографию?');
+ add(confirmation,'h2','Удалить фотографию?');
+ note(confirmation,'Будет удалено только выбранное фото. Остальные ответы и фотографии сохранятся.');
+ const status=note(confirmation,'');status.setAttribute('role','status');
+ let removing=false;
+ const cancel=btn(confirmation,'Отмена',()=>confirmation.close(),'secondary');
+ btn(confirmation,'Удалить фото',async()=>{
+  if(removing)return;
+  removing=true;cancel.disabled=true;status.textContent='Удаляем…';
+  try{await actions.remove(meta);if(confirmation.open)confirmation.close()}
+  catch(e){status.textContent=d.conflict?'Результат не подтверждён. Закройте окно и откройте проверку заново.':describe(e)}
+  finally{removing=false;cancel.disabled=false}
+ },'primary');
+ confirmation.addEventListener('cancel',e=>{if(removing)e.preventDefault()});
+ function requestRemove(){
+  if(active!==d||photoPending(d)||d.finishing)throw Error('Сначала завершите сохранение фотографий.');
+  if(d.conflict)throw Error('draft_conflict');
+  status.textContent='';confirmation.showModal();
+ }
+ const trigger=btn(cell,'Удалить',requestRemove,'secondary audit-photo-delete');
+ trigger.setAttribute('aria-label','Удалить фото '+(meta.gallery_slot+1));
+ return requestRemove
+}
+async function renderDraftPhoto(d,target,meta,actions,requestRemove){
  releaseDraftPhoto(target);
  target.replaceChildren();if(!meta)return;
  const loading=note(target,'Загрузка миниатюры…');const session=token;
@@ -302,10 +331,12 @@ async function renderDraftPhoto(d,target,meta,actions){
    }catch(e){if(!request.signal.aborted&&dialog.isConnected&&dialog.open){releaseDraftPhoto(full);full.src=url;fullStatus.textContent='Оригинал не загрузился';retryFull.hidden=false}}
   }
   const retryFull=btn(dialog,'Загрузить оригинал повторно',loadFull,'secondary');retryFull.hidden=true;
-  btn(dialog,'Заменить фото',()=>{if(photoPending(d))throw Error('Сначала завершите сохранение фотографий.');dialog.close();actions.replace(meta)},'secondary');
-  btn(dialog,'Удалить фото',async()=>{if(photoPending(d))throw Error('Сначала завершите сохранение фотографий.');if(!window.confirm('Удалить эту фотографию?'))return;await actions.remove(meta);if(dialog.open)dialog.close()},'secondary');
+  if(requestRemove){
+   btn(dialog,'Заменить фото',()=>{if(photoPending(d))throw Error('Сначала завершите сохранение фотографий.');dialog.close();actions.replace(meta)},'secondary');
+   btn(dialog,'Удалить фото',()=>{dialog.close();requestRemove()},'secondary');
+  }
   btn(dialog,'Закрыть',()=>dialog.close(),'secondary');thumb.onclick=()=>{dialog.showModal();void loadFull()};
- }catch(e){if(active===d&&session===token&&loading.isConnected){releaseDraftPhoto(target);loading.textContent='Не удалось показать фото';btn(target,'Обновить фото',()=>renderDraftPhoto(d,target,meta,actions),'secondary')}}
+ }catch(e){if(active===d&&session===token&&loading.isConnected){releaseDraftPhoto(target);loading.textContent='Не удалось показать фото';btn(target,'Обновить фото',()=>renderDraftPhoto(d,target,meta,actions,requestRemove),'secondary')}}
 }
 function photoPending(d){return !!(d.photoBusy||d.receiptOperation||Object.keys(d.pendingPhotos||{}).length)}
 window.addEventListener('beforeunload',event=>{if(active&&(photoPending(active)||active.finishing||active.receiptIssue)){event.preventDefault();event.returnValue=''}});
@@ -445,14 +476,14 @@ let photoLimit=DRAFT_GALLERY_BATCH;
 const morePhotos=btn(evidence,'Показать ещё фото',()=>{photoLimit+=DRAFT_GALLERY_BATCH;refreshPhotos()},'secondary audit-photo-more');morePhotos.hidden=true;
 const refreshPhotos=()=>{const count=countPhotos();photoHeading.textContent=count?'Фото · '+count:'Фото'+(q.photo_required||q.type==='photo'?' *':'');photo.disabled=d.photoBusy||d.uncertainPhoto;if(!evidence.open)return;renderDraftGallery(d,key,preview,actions,photoLimit);morePhotos.hidden=count<=photoLimit};
 evidence.addEventListener('toggle',()=>{if(evidence.open)refreshPhotos()});
-let replaceSlot=null;const replacement=photoPicker(evidence,'Заменить фото',file=>replaceAuditPhoto(file),{hiddenTrigger:true});const actions={replace(meta){replaceSlot=meta.gallery_slot;replacement.open()},async remove(meta){if(photoPending(d)||active!==d)throw Error('Сначала завершите сохранение фотографий.');d.photoBusy=true;photo.disabled=true;try{await saveDraft(d);if(active!==d)throw Error('stale');const op=api('checks/draft/photo/delete',{id:d.check.id,photo_id:String(meta.id),revision:d.revision});d.operation=op;const result=await op;if(active!==d)throw Error('stale');d.revision=result.revision;d.photoMeta=d.photoMeta.filter(p=>String(p.id)!==String(meta.id));if(!countPhotos()){delete d.photos[key];if(q.type==='photo')setAnswer(d,key,null)}refreshPhotos();refreshProgress();photoStatus.textContent=countPhotos()?'Фото сохранены':'Добавьте фотографию';message('Фото удалено.','success')}catch(e){if(e.message==='draft_conflict'||e.uncertain)d.conflict=true;throw e}finally{d.operation=null;d.photoBusy=false;photo.disabled=!!d.uncertainPhoto}}};
-refreshPhotos();const upload=async()=>{if(d.photoBusy)throw Error('Дождитесь завершения загрузки фотографии.');d.photoBusy=true;photo.disabled=true;photoStatus.textContent='Подготавливаем фото…';retry.hidden=true;try{const pending=d.pendingPhotos?.[key];if(!pending)throw Error('Выберите фото.');const {file,slot}=pending;const prepared=pending.prepared??=await prepareAuditPhoto(file);if(active!==d)throw Error('stale');if(!pending.attempt){await saveDraft(d);if(active!==d)throw Error('stale');pending.attempt={revision:d.revision,request_id:Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')}}photoStatus.textContent='Отправляем фото…';
+let replaceSlot=null;const replacement=photoPicker(evidence,'Заменить фото',file=>replaceAuditPhoto(file),{hiddenTrigger:true});const actions={replace(meta){replaceSlot=meta.gallery_slot;replacement.open()},async remove(meta){if(photoPending(d)||active!==d)throw Error('Сначала завершите сохранение фотографий.');d.photoBusy=true;photo.disabled=true;try{await saveDraft(d);if(active!==d)throw Error('stale');const op=api('checks/draft/photo/delete',{id:d.check.id,photo_id:String(meta.id),revision:d.revision},15000);d.operation=op;const result=await op;if(active!==d)throw Error('stale');d.revision=result.revision;d.photoMeta=d.photoMeta.filter(p=>String(p.id)!==String(meta.id));if(!countPhotos()){delete d.photos[key];if(q.type==='photo')setAnswer(d,key,null)}refreshPhotos();refreshProgress();photoStatus.textContent=countPhotos()?'Фото сохранены':'Добавьте фотографию';message('Фото удалено.','success')}catch(e){if(e.message==='draft_conflict'||e.uncertain)d.conflict=true;throw e}finally{d.operation=null;d.photoBusy=false;photo.disabled=!!d.uncertainPhoto}}};
+refreshPhotos();const upload=async()=>{if(d.photoBusy)throw Error('Дождитесь завершения загрузки фотографии.');d.photoBusy=true;photo.disabled=true;photoStatus.textContent='Подготавливаем фото…';retry.hidden=true;cancelUpload.hidden=true;try{const pending=d.pendingPhotos?.[key];if(!pending)throw Error('Выберите фото.');const {file,slot}=pending;const prepared=pending.prepared??=await prepareAuditPhoto(file);if(active!==d)throw Error('stale');if(!pending.attempt){await saveDraft(d);if(active!==d)throw Error('stale');pending.attempt={revision:d.revision,request_id:Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')}}photoStatus.textContent='Отправляем фото…';
 const payload={id:d.check.id,question_key:key,gallery_slot:slot,...pending.attempt};
 const op=api('checks/photo',payload,90000,prepared).catch(async e=>{
  // Older server replicas only understand JSON. An explicit rejection guarantees no write.
  if(e.status!==400||e.message!=='invalid_photo'||active!==d)throw e;
  return api('checks/photo',{...payload,photo:await photoBase64(prepared)},90000)
-});d.operation=op;try{const result=await op;d.revision=result.revision;d.uncertainPhoto=false;if(active===d){d.photos[key]=true;d.photoMeta=d.photoMeta.filter(p=>p.question_key!==key||p.gallery_slot!==slot);d.photoMeta.push({id:String(result.id),question_key:key,gallery_slot:slot});refreshPhotos();delete d.pendingPhotos[key];if(q.type==='photo')setAnswer(d,key,'photo');photoStatus.textContent='Фото загружено';refreshProgress();message('Фото сохранено.','success')}}catch(e){if(e.uncertain||e.status===408)d.uncertainPhoto=true;else if(e.message==='draft_conflict')d.conflict=true;else{delete pending.attempt;d.uncertainPhoto=false}throw e}finally{d.operation=null}}catch(e){photoStatus.textContent='Не удалось сохранить фото. Повторите загрузку.';retry.hidden=false;throw e}finally{d.photoBusy=false;photo.disabled=!!d.uncertainPhoto}};const retry=btn(evidence,'Повторить загрузку',upload,'secondary');retry.hidden=true;photoStatus.setAttribute('role','status');function replaceAuditPhoto(file){if(active!==d||replaceSlot===null)return;const slot=replaceSlot;replaceSlot=null;if(photoPending(d)){message('Сначала завершите сохранение фотографий.');return}d.pendingPhotos??={};d.pendingPhotos[key]={file,slot};upload().catch(e=>{photoStatus.textContent='Не удалось заменить фото: '+describe(e);retry.hidden=false})}function selectAuditPhoto(file){if(active!==d)return;d.pendingPhotos??={};if(d.photoBusy||d.uncertainPhoto){message('Дождитесь сохранения текущего фото.');return}const used=new Set(d.photoMeta.filter(p=>p.question_key===key).map(p=>p.gallery_slot));let slot=0;while(used.has(slot))slot++;d.pendingPhotos[key]={file,slot};upload().catch(e=>{photoStatus.textContent='Не удалось сохранить фото: '+describe(e);retry.hidden=false})}}const controls=card();controls.classList.add('audit-controls');const row2=add(controls,'div','','row');const sectionStart=d.questions.findIndex(x=>x.section===section);const nextSection=d.questions.findIndex((x,i)=>i>sectionStart&&x.section!==section);if(nextSection<0&&d.check.definition.receipt_required===true&&d.retainedReceipt)note(controls,'Ранее прикреплённый чек сохранён. Повторно загружать его не требуется.');if(nextSection<0&&d.check.definition.receipt_required===true&&!d.retainedReceipt)renderReceiptPicker(d,controls);function moveTo(index){d.index=index;changed(d);renderQuestion();window.scrollTo(0,0)}if(sectionStart>0)btn(row2,'Назад',async()=>{if(photoPending(d))throw Error('Сначала сохраните фотографии.');const previous=d.questions[sectionStart-1].section;moveTo(d.questions.findIndex(x=>x.section===previous));await saveDraft(d)},'secondary');btn(controls,nextSection<0?'Завершить проверку':'Следующая группа',async()=>{if(photoPending(d))throw Error('Дождитесь сохранения всех фотографий или повторите загрузку.');const invalid=d.questions.findIndex(x=> (nextSection<0||x.section===section)&&!valid(d,x));if(invalid>=0){moveTo(invalid);const cards=view.querySelectorAll('.audit-question-card');const offset=d.questions.slice(0,invalid).filter(x=>x.section===d.questions[invalid].section).length;cards[offset]?.scrollIntoView({block:'center'});throw Error('Заполните обязательные поля вопроса.')}if(nextSection>=0){moveTo(nextSection);await saveDraft(d);return}if(d.check.definition.receipt_required===true&&!d.retainedReceipt&&(!d.receiptKey||d.receiptIssue))throw Error('receipt_required');if(d.finishing)return;d.finishing=true;view.setAttribute('inert','');const progress=note(controls,'Сохраняем последние ответы…');progress.setAttribute('role','status');try{
+});d.operation=op;try{const result=await op;d.revision=result.revision;d.uncertainPhoto=false;if(active===d){d.photos[key]=true;d.photoMeta=d.photoMeta.filter(p=>p.question_key!==key||p.gallery_slot!==slot);d.photoMeta.push({id:String(result.id),question_key:key,gallery_slot:slot,can_delete:true});refreshPhotos();delete d.pendingPhotos[key];if(q.type==='photo')setAnswer(d,key,'photo');photoStatus.textContent='Фото загружено';refreshProgress();message('Фото сохранено.','success')}}catch(e){if(e.uncertain||e.status===408)d.uncertainPhoto=true;else if(e.message==='draft_conflict')d.conflict=true;else{delete pending.attempt;d.uncertainPhoto=false}throw e}finally{d.operation=null}}catch(e){photoStatus.textContent='Не удалось сохранить фото. Повторите загрузку.';retry.hidden=false;cancelUpload.hidden=!!(d.uncertainPhoto||d.conflict);throw e}finally{d.photoBusy=false;photo.disabled=!!d.uncertainPhoto}};const retry=btn(evidence,'Повторить загрузку',upload,'secondary');retry.hidden=true;const cancelUpload=btn(evidence,'Отменить загрузку',()=>{if(d.photoBusy||d.uncertainPhoto||d.conflict)throw Error('Сначала уточните состояние загрузки.');delete d.pendingPhotos[key];retry.hidden=true;cancelUpload.hidden=true;photoStatus.textContent=countPhotos()?'Фото сохранены':'Добавьте фотографию';photo.disabled=false},'secondary');cancelUpload.hidden=true;photoStatus.setAttribute('role','status');function replaceAuditPhoto(file){if(active!==d||replaceSlot===null)return;const slot=replaceSlot;replaceSlot=null;if(photoPending(d)){message('Сначала завершите сохранение фотографий.');return}d.pendingPhotos??={};d.pendingPhotos[key]={file,slot};upload().catch(e=>{photoStatus.textContent='Не удалось заменить фото: '+describe(e);retry.hidden=false})}function selectAuditPhoto(file){if(active!==d)return;d.pendingPhotos??={};if(d.photoBusy||d.uncertainPhoto){message('Дождитесь сохранения текущего фото.');return}const used=new Set(d.photoMeta.filter(p=>p.question_key===key).map(p=>p.gallery_slot));let slot=0;while(used.has(slot))slot++;d.pendingPhotos[key]={file,slot};upload().catch(e=>{photoStatus.textContent='Не удалось сохранить фото: '+describe(e);retry.hidden=false})}}const controls=card();controls.classList.add('audit-controls');const row2=add(controls,'div','','row');const sectionStart=d.questions.findIndex(x=>x.section===section);const nextSection=d.questions.findIndex((x,i)=>i>sectionStart&&x.section!==section);if(nextSection<0&&d.check.definition.receipt_required===true&&d.retainedReceipt)note(controls,'Ранее прикреплённый чек сохранён. Повторно загружать его не требуется.');if(nextSection<0&&d.check.definition.receipt_required===true&&!d.retainedReceipt)renderReceiptPicker(d,controls);function moveTo(index){d.index=index;changed(d);renderQuestion();window.scrollTo(0,0)}if(sectionStart>0)btn(row2,'Назад',async()=>{if(photoPending(d))throw Error('Сначала сохраните фотографии.');const previous=d.questions[sectionStart-1].section;moveTo(d.questions.findIndex(x=>x.section===previous));await saveDraft(d)},'secondary');btn(controls,nextSection<0?'Завершить проверку':'Следующая группа',async()=>{if(photoPending(d))throw Error('Дождитесь сохранения всех фотографий или повторите загрузку.');const invalid=d.questions.findIndex(x=> (nextSection<0||x.section===section)&&!valid(d,x));if(invalid>=0){moveTo(invalid);const cards=view.querySelectorAll('.audit-question-card');const offset=d.questions.slice(0,invalid).filter(x=>x.section===d.questions[invalid].section).length;cards[offset]?.scrollIntoView({block:'center'});throw Error('Заполните обязательные поля вопроса.')}if(nextSection>=0){moveTo(nextSection);await saveDraft(d);return}if(d.check.definition.receipt_required===true&&!d.retainedReceipt&&(!d.receiptKey||d.receiptIssue))throw Error('receipt_required');if(d.finishing)return;d.finishing=true;view.setAttribute('inert','');const progress=note(controls,'Сохраняем последние ответы…');progress.setAttribute('role','status');try{
  await saveDraft(d);if(active!==d)return;
  progress.textContent='Закрываем аудит на сервере…';
  const payload={id:d.check.id,answers:d.answers,revision:d.revision};

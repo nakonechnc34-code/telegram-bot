@@ -132,3 +132,6 @@ jobs:
         working-directory: tests/browser
       - run: npx playwright test -c sales-workspace.config.js
         working-directory: tests/browser
+      - name: Approved desktop password renewal (exact UI fixture)
+        run: npx playwright test portal-desktop-entry.spec.js --grep 'desktop password renewal uses only new password twice' --browser=chromium
+        working-directory: tests/browser

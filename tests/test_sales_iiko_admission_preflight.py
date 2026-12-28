@@ -225,6 +225,9 @@ def test_dedicated_probe_actual_login_and_negative_raw_access(db):
         with admin.cursor() as c:
             c.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname=%s",(role,))
             assert c.fetchone()==(False,)
+            c.execute("""SELECT rolsuper,rolinherit,rolcreaterole,rolcreatedb,
+                         rolreplication,rolbypassrls FROM pg_roles WHERE rolname=%s""",(role,))
+            assert c.fetchone()==(False,False,False,False,False,False)
             c.execute("SELECT pg_has_role(%s,%s,'MEMBER')",(role,ROLE))
             assert c.fetchone()==(False,)
             c.execute(sql.SQL("ALTER ROLE {} LOGIN PASSWORD %s").format(sql.Identifier(role)),(password,))
@@ -239,6 +242,20 @@ def test_dedicated_probe_actual_login_and_negative_raw_access(db):
         with actual.cursor() as c:
             c.execute("SELECT current_user=session_user, current_user, current_schemas(true)")
             assert c.fetchone()==(True,role,["pg_catalog","public"])
+        actual.rollback()
+        # Verify exact column grants, not only representative negative fields.
+        with actual.cursor() as c:
+            for table, columns in audit._BASE.items():
+                c.execute("""SELECT pg_catalog.has_table_privilege(%s,'SELECT'),
+                         pg_catalog.has_table_privilege(%s,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN'),
+                         pg_catalog.has_any_column_privilege(%s,'INSERT,UPDATE,REFERENCES')""",
+                         ("public."+table,"public."+table,"public."+table))
+                assert c.fetchone()==(False,False,False)
+                c.execute("""SELECT a.attname FROM pg_catalog.pg_attribute a
+                    WHERE a.attrelid=pg_catalog.to_regclass(%s) AND a.attnum>0 AND NOT a.attisdropped
+                      AND pg_catalog.has_column_privilege(a.attrelid,a.attnum,'SELECT')
+                    ORDER BY a.attname""",("public."+table,))
+                assert {x[0] for x in c.fetchall()}==set(columns)
         actual.rollback()
         for query in (
             "SELECT restaurant_email FROM public.restaurant_integrations",

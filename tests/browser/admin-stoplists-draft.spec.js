@@ -34,10 +34,10 @@ test('owner plans restricted restaurants, schedule and monitoring without persis
  await expect(page.getByLabel('Ресторан Б')).toHaveCount(0);
  await page.getByLabel('ID группы Telegram').fill('-1001234567890');
  await page.getByLabel('ID темы (необязательно)').fill('42');
- await page.getByLabel('Включить отчёт для маршрута (план)').check();
+ await page.getByLabel('Сводный стоп-лист по расписанию (план)').check();
  await page.getByLabel('Время отчёта, МСК').fill('15:30');
  await page.getByLabel('Пн',{exact:true}).check();
- await page.getByLabel('Проверять стоп-листы (план)').check();
+ await page.getByLabel('Мгновенные уведомления (план)').check();
  await page.getByRole('button',{name:'Проверить черновик'}).click();
  await expect(page.locator('#sl-status')).toContainText('Черновик проверен · не сохранён');
  expect(checks).toEqual([{territory:'10',restaurants:['a'],chat:'-1001234567890',topic:'42',
@@ -70,4 +70,26 @@ test('OFF capability cannot expose navigation',async({page})=>{
  const {calls}=await launch(page,{enabled:false});
  await expect.poll(()=>calls.filter(p=>p.endsWith('/stoplists-draft/read')).length).toBe(1);
  await expect(page.getByRole('button',{name:'Стоп-листы',exact:true})).toHaveCount(0);
+});
+
+test('immediate and scheduled stop-list modes can be planned independently',async({page})=>{
+ const {checks}=await launch(page);
+ await page.getByRole('button',{name:'Стоп-листы',exact:true}).click();
+ await page.getByLabel('Территория',{exact:true}).selectOption('t:10');
+ await page.getByLabel('Ресторан А').check();
+ await page.getByLabel('ID группы Telegram').fill('-1001234567890');
+ await page.getByLabel('Мгновенные уведомления (план)').check();
+ await expect(page.getByLabel('Сводный стоп-лист по расписанию (план)')).not.toBeChecked();
+ await page.getByRole('button',{name:'Проверить черновик'}).click();
+ await expect(page.locator('#sl-status')).toContainText('Черновик проверен');
+ expect(checks[0]).toMatchObject({monitor:true,report:false,days:[]});
+ await page.getByLabel('Мгновенные уведомления (план)').uncheck();
+ await page.getByLabel('Сводный стоп-лист по расписанию (план)').check();
+ await page.getByRole('button',{name:'Проверить черновик'}).click();
+ await expect(page.locator('#sl-status')).toContainText('Для сводки выберите дни и время');
+ expect(checks).toHaveLength(1);
+ await page.getByLabel('Пн',{exact:true}).check();
+ await page.getByRole('button',{name:'Проверить черновик'}).click();
+ await expect(page.locator('#sl-status')).toContainText('Черновик проверен');
+ expect(checks[1]).toMatchObject({monitor:false,report:true,days:[1]});
 });

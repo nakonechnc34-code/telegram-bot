@@ -32,11 +32,11 @@ async function loadStoplistsDraft() {
           '<fieldset class="form-group"><legend>Рестораны</legend><div id="sl-points"></div></fieldset>'+
           '<div class="form-group"><label for="sl-chat">ID группы Telegram</label><input id="sl-chat" class="form-input" type="text" inputmode="text" maxlength="17" pattern="-[1-9][0-9]{0,15}" required placeholder="-100…"></div>'+
           '<div class="form-group"><label for="sl-topic">ID темы (необязательно)</label><input id="sl-topic" class="form-input" inputmode="numeric" maxlength="10" pattern="[1-9][0-9]{0,9}"></div>'+
-          '<label><input id="sl-report" type="checkbox"> Включить отчёт для маршрута (план)</label>'+
-          '<div class="form-group"><label for="sl-time">Время отчёта, МСК</label><input id="sl-time" type="time" class="form-input" value="10:00" required></div>'+
+          '<p><label><input id="sl-monitor" type="checkbox"> Мгновенные уведомления (план)</label></p><p>Постановка и снятие стопа по выбранным ресторанам.</p>'+
+          '<p><label><input id="sl-report" type="checkbox"> Сводный стоп-лист по расписанию (план)</label></p><p>Одна общая сводка текущих стоп-листов всех выбранных ресторанов.</p>'+
+          '<div class="form-group"><label for="sl-time">Время отчёта, МСК</label><input id="sl-time" type="time" class="form-input" value="10:00"></div>'+
           '<fieldset class="form-group"><legend>Дни отчёта</legend><div id="sl-days"></div></fieldset>'+
-          '<p><label><input id="sl-monitor" type="checkbox"> Проверять стоп-листы (план)</label></p>'+
-          '<p>Желаемая резервная сверка: каждые 5 минут. Возможность и лимиты iiko ещё проверяются. События изменения — будущий этап; мгновенная доставка не подтверждена.</p>'+
+          '<p>Желаемая резервная сверка источника: каждые 5 минут, не интервал отправки. Возможность и лимиты iiko ещё проверяются; мгновенная доставка не подтверждена.</p>'+
           '<button class="btn btn--primary" type="submit">Проверить черновик</button>'+
           '<p id="sl-status" role="status">Выключено · черновик не сохранён</p></form></section>';
         const selector=$('sl-territory'),form=$('stoplists-draft-form'),status=$('sl-status');
@@ -62,8 +62,11 @@ async function loadStoplistsDraft() {
             const body={territory:selection.get(selector.value),restaurants:selected('restaurant'),
                 chat:$('sl-chat').value.trim(),topic:$('sl-topic').value.trim(),time:$('sl-time').value,
                 days:selected('day').map(Number),report:$('sl-report').checked,monitor:$('sl-monitor').checked};
-            if(!body.restaurants.length||!body.days.length||body.territory===undefined){
-                status.textContent='Выберите рестораны и дни отчёта.';return;
+            if(!body.restaurants.length||body.territory===undefined){
+                status.textContent='Выберите территорию и рестораны.';return;
+            }
+            if(body.report&&(!body.days.length||!body.time)){
+                status.textContent='Для сводки выберите дни и время отчёта.';return;
             }
             const started=++revision,button=form.querySelector('button[type="submit"]');button.disabled=true;
             try{

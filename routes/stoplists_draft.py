@@ -50,12 +50,14 @@ def validate_plan(body, points):
         raise ValueError()
     if (type(body["chat"]) is not str or not re.fullmatch(r"-[1-9][0-9]{0,15}",body["chat"])
         or type(body["topic"]) is not str or not re.fullmatch(r"(?:[1-9][0-9]{0,9})?",body["topic"])
-        or type(body["time"]) is not str or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]",body["time"])
+        or type(body["time"]) is not str or not re.fullmatch(r"(?:(?:[01][0-9]|2[0-3]):[0-5][0-9])?",body["time"])
         or type(body["report"]) is not bool or type(body["monitor"]) is not bool):
         raise ValueError()
     days=body["days"]
-    if (type(days) is not list or not 1<=len(days)<=7 or
+    if (type(days) is not list or not 0<=len(days)<=7 or
         any(type(x) is not int or not 1<=x<=7 for x in days) or len(set(days))!=len(days)):
+        raise ValueError()
+    if body["report"] and (not days or not body["time"]):
         raise ValueError()
     return {"valid":True,"saved":False,"active":False,"restaurants":len(restaurants)}
 

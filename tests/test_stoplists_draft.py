@@ -19,7 +19,7 @@ def test_only_validation_and_never_activated():
 @pytest.mark.parametrize("change",[
     {"restaurants":["b"]},{"restaurants":["a","a"]},{"restaurants":["office"]},
     {"territory":"20"},{"chat":"@some_group"},{"chat":"123"},{"topic":"0"},
-    {"time":"24:00"},{"days":[True]},{"days":[1,1]},{"report":1},
+    {"time":"24:00"},{"time":""},{"days":[]},{"days":[True]},{"days":[1,1]},{"report":1},
     {"monitor":"true"},{"unknown":True}])
 def test_reject_cross_territory_and_invalid_fields(change):
     with pytest.raises(ValueError):
@@ -59,3 +59,13 @@ def test_draft_route_owner_flag_and_revocation(monkeypatch):
         monkeypatch.setattr(draft,"is_mobile_portal_session",lambda _:True)
         assert (await draft.handle_draft(request)).status==403
     asyncio.run(case())
+
+
+def test_modes_are_independent_and_report_schedule_only_required_when_enabled():
+    for plan in (
+        {**PLAN,"report":False,"monitor":True,"days":[],"time":""},
+        {**PLAN,"report":True,"monitor":False},
+        {**PLAN,"report":False,"monitor":False,"days":[],"time":""},
+    ):
+        result=draft.validate_plan(plan,POINTS)
+        assert result["valid"] and result["saved"] is False and result["active"] is False

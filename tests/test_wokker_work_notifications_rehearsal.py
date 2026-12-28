@@ -541,6 +541,7 @@ def test_rehearsal(query, restored, monkeypatch):
         assert q("SELECT wokker_work.ios_finish(%s,'accepted')",(handle,),IOS)==[("accepted",)]
         assert q(active+"SELECT count(*) FROM wokker_work.ios_open(%s,'i1',NULL)",(handle,),PORTAL)==[(1,)]
     _exercise_locked_open_login(q,restored,android[0],handles[0])
+    _exercise_ios_news_final_projection(q,restored,handles[0],handles[1],monkeypatch)
     # A shutdown after provider I/O but before recording a result must not
     # require restarting a sender or admitting another delivery to recover.
     publish(q,day,6,staff=True)
@@ -665,6 +666,135 @@ def _exercise_locked_open_login(q,restored,event,handle):
     assert q(state_sql)==before
     assert q("SELECT count(*) FROM wokker_notification_recipient_claims")==before_claim
     assert q("SELECT outbox_id,user_id,state,generation,attempts,lease_until FROM wokker_notification_deliveries ORDER BY 1,2")==before_delivery
+
+
+def _exercise_ios_news_final_projection(q,restored,handle,schedule_handle,monkeypatch):
+    """Test-only one-projection capability; no migration or runtime route wiring.
+
+    Keep Python's exact existing staff policy rather than approximate Unicode
+    casefold/whitespace semantics in SQL. Only the authenticated session-bound
+    News admission record is returned to the trusted caller, not raw tables.
+    """
+    import asyncio
+    import sys
+    import types
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient,TestServer
+    from psycopg2.extras import RealDictCursor
+    from routes import portal_ios_news as ios
+    from routes import portal_session as portal
+    from utils.wokker_notification_contract import Kind, STAFF_TRANSACTION, event_enabled
+    from utils.wokker_notification_news_runtime import _POSITION_LOCK
+
+    assert os.getenv("WOKKER_WORK_CI_DSN")==DSN
+    assert restored.startswith(DSN.rsplit("/",1)[0]+"/wk_after_")
+    role="wk_test_ios_news_projection"
+    password="synthetic-ios-projection-only"
+    function="wokker_work.wk_test_ios_news_projection_input"
+    signature=function+"(uuid,text)"
+    before=q("SELECT event_id,channel,state,handle,lease_until FROM wokker_work.targets ORDER BY 1,2")
+    claims=q("SELECT count(*) FROM wokker_notification_recipient_claims")
+    created=False
+    q("CREATE ROLE wk_test_ios_news_projection LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION",role="ci")
+    try:
+        # This fixed fixture function is deliberately NOT a shipping installer.
+        # It is scoped to the News branch, not schedule/pilot or enrollment.
+        q("""CREATE FUNCTION wokker_work.wk_test_ios_news_projection_input(ref uuid,session_key text)
+             RETURNS TABLE(kind text,login text,position text,is_fired boolean)
+             LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $
+             SELECT t.kind,u.login,u.position,u.is_fired
+             FROM wokker_work.ios_open(ref,session_key,NULL) t
+             JOIN public.users u ON t.uid=u.user_id
+             WHERE t.kind='news.published'
+             $;
+             REVOKE ALL ON FUNCTION wokker_work.wk_test_ios_news_projection_input(uuid,text) FROM PUBLIC;
+             GRANT USAGE ON SCHEMA wokker_work TO wk_test_ios_news_projection;
+             GRANT EXECUTE ON FUNCTION wokker_work.wk_test_ios_news_projection_input(uuid,text) TO wk_test_ios_news_projection""")
+        created=True
+        q("ALTER ROLE wk_test_ios_news_projection PASSWORD %s",(password,),role="ci")
+
+        @contextmanager
+        def existing_connection():
+            with closing(psycopg2.connect(restored)) as db,db:
+                yield db
+
+        def candidate(key,ref,capability=None):
+            # Trusted server flags: same staff mode and event gate. The fixture
+            # never installs this function in the app, and supports News only.
+            from utils.wokker_notification_contract import staff_audience
+            if not staff_audience(os.environ) or not event_enabled(Kind.NEWS_PUBLISHED):
+                return None
+            with closing(psycopg2.connect(restored,user=role,password=password)) as db,db,db.cursor(cursor_factory=RealDictCursor) as c:
+                c.execute("SELECT pg_advisory_xact_lock_shared(%s,%s)",_POSITION_LOCK)
+                c.execute(STAFF_TRANSACTION)
+                c.execute("SELECT kind,login,position,is_fired FROM "+function+"(%s::uuid,%s)",(ref,key))
+                rows=c.fetchall()
+                if len(rows)!=1:
+                    return None
+                row=rows[0]
+                if not ios._matches_audience(row) or not ios._staff_account(row):
+                    return None
+                return {"target":"news"} if row["kind"]==Kind.NEWS_PUBLISHED.value and event_enabled(Kind.NEWS_PUBLISHED) else None
+
+        with closing(psycopg2.connect(restored,user=role,password=password)) as db,db.cursor() as c:
+            for sql in ("SELECT * FROM public.users","SELECT * FROM public.web_sessions",
+                        "SELECT * FROM wokker_work.targets","SELECT * FROM wokker_work.ios_open(NULL,NULL,NULL)",
+                        "SELECT * FROM wokker_work.ios_take('news.published',NULL,NULL)",
+                        "UPDATE public.users SET is_fired=true WHERE user_id=78421"):
+                with pytest.raises(InsufficientPrivilege):
+                    c.execute(sql)
+                db.rollback()
+        assert q("SELECT NOT has_function_privilege('wk_test_ios_news_projection','wokker_work.ios_open(uuid,text,text)','EXECUTE')",role="ci")==[(True,)]
+        assert q("SELECT p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog'] AND p.proowner=n.nspowner "
+                 "FROM pg_proc p JOIN pg_namespace n ON p.pronamespace=n.oid WHERE p.oid=%s::regprocedure",(signature,),role="ci")==[(True,)]
+        original=ios._open_work
+        with monkeypatch.context() as mp:
+            for name in ("WOKKER_IOS_NEWS_PILOT_LOGIN","WOKKER_ANDROID_NOTIFICATION_PILOT_USER_ID",
+                         "WOKKER_WORK_PUSH_LOGINS","WOKKER_WORK_PUSH_ENABLED","WOKKER_NOTIFICATION_V7_POINT_PROJECTION"):
+                mp.delenv(name,raising=False)
+            for name in ("WOKKER_NOTIFICATION_UNIFIED","WOKKER_NOTIFICATION_OUTBOX_NEWS"):
+                mp.setenv(name,"1")
+            mp.setenv("WOKKER_NOTIFICATION_AUDIENCE","staff")
+            mp.setattr(ios,"get_conn",existing_connection)
+            async def through_http(fn):
+                mp.setattr(ios,"_open_work",fn)
+                # Synthetic fixture uses 'i1'/'a1' instead of HMAC session keys.
+                # Preserve actual Host/Origin/mobile marker and body validation;
+                # substitute only the fixture session-key mapping, pilot and public-key availability.
+                mp.setattr(ios,"_request_db_key",lambda req:{"m."+"a"*43:"i1","m."+"b"*43:"a1"}.get(req.cookies.get(portal.PORTAL_COOKIE_NAME)))
+                mp.setattr(ios,"public_key",lambda:"synthetic-availability")
+                mp.setitem(sys.modules,"routes.portal_pilot",types.SimpleNamespace(primary_enabled=lambda r:True))
+                app=web.Application()
+                ios.register(app)
+                async with TestClient(TestServer(app)) as client:
+                    async def post(payload,cookie="m."+"a"*43,origin=portal.PORTAL_ORIGIN):
+                        response=await client.post("/api/portal/mobile/ios-work/open",json=payload,
+                            headers={"Host":portal.PORTAL_HOST,"Origin":origin,"Cookie":f"{portal.PORTAL_COOKIE_NAME}={cookie}"})
+                        assert response.headers["Cache-Control"]=="no-store"
+                        return response.status,await response.json()
+                    payload={"handle":str(handle)}
+                    return [await post(payload),
+                            await post({**payload,"capability":"personal_schedule_point_v7"}),
+                            await post(payload,"m."+"b"*43),
+                            await post(payload,origin="https://elsewhere.test"),
+                            await post({"handle":"not-a-uuid"}),
+                            await post({"handle":"00000000-0000-4000-8000-000000000001"})]
+            expected=[(200,{"target":"news"}),(200,{"target":"news"}),
+                      (403,{"error":"forbidden"}),(403,{"error":"forbidden"}),
+                      (400,{"error":"invalid_request"}),(403,{"error":"forbidden"})]
+            assert asyncio.run(through_http(original))==expected
+            assert asyncio.run(through_http(candidate))==expected
+            assert candidate("i1",str(schedule_handle)) is None
+            mp.setenv("WOKKER_NOTIFICATION_OUTBOX_NEWS","0")
+            assert original("i1",str(handle)) is None
+            assert candidate("i1",str(handle)) is None
+    finally:
+        if created:
+            q("DROP FUNCTION "+signature)
+        q("DROP OWNED BY wk_test_ios_news_projection",role="ci")
+        q("DROP ROLE wk_test_ios_news_projection",role="ci")
+    assert q("SELECT event_id,channel,state,handle,lease_until FROM wokker_work.targets ORDER BY 1,2")==before
+    assert q("SELECT count(*) FROM wokker_notification_recipient_claims")==claims
 
 
 def establish_consent(q):

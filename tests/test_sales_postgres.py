@@ -729,6 +729,48 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
                 assert channel_rows[name]["checks_coverage"] == dict(
                     confirmed_checks=None, confirmed_points=0, points_with_rows=1, confirmed_partial_checks=1)
 
+            # Point a has no Kiosk or unmapped rows but has an incomplete iiko
+            # hour. Point empty has a truly confirmed zero Hall count and
+            # complete Kiosk/unmapped counts. The network cannot claim these
+            # existing channels are complete or invent activity for point a.
+            await conn.execute("""
+                INSERT INTO sales_records (import_id,restaurant_key,sale_date,quantity,total_amount,payment_method,extra_data)
+                VALUES
+                (1,'empty','2026-10-10',NULL,80,'Kiosk','{"opening_hour":10,"check_count":2,"iiko_hour_checks_contribution":3,"iiko_hour_discount_contribution":"0"}'),
+                (1,'empty','2026-10-10',NULL,20,'Mystery','{"opening_hour":10,"check_count":1,"iiko_hour_checks_contribution":0,"iiko_hour_discount_contribution":"0"}'),
+                (1,'empty','2026-10-10',NULL,10,'Cash','{"opening_hour":10,"check_count":0,"iiko_hour_checks_contribution":0,"iiko_hour_discount_contribution":"0"}')
+            """)
+            both=dict(period="custom",date_from="2026-10-10",date_to="2026-10-10",restaurant_keys=["a","empty"])
+            network=await mobile(**both)
+            assert network["turnover"]==410 and network["metrics"]["checks"]==8
+            ch={x["key"]:x for x in network["channels"]}
+            for name,count in (("kiosk",2),("other",1)):
+                assert ch[name]["checks"] is None
+                assert ch[name]["checks_coverage"]==dict(confirmed_checks=count,confirmed_points=1,
+                                                         points_with_rows=1,unassessed_points=1)
+            assert ch["hall"]["checks"] is None
+            assert ch["hall"]["checks_coverage"]==dict(confirmed_checks=0,confirmed_points=1,
+                                                        points_with_rows=2,confirmed_partial_checks=1)
+            rows={x["key"]:x["current"] for x in network["comparisons"]}
+            assert rows["a"]["checks"]==5 and rows["a"]["kiosk_checks"] is None and rows["a"]["other_checks"] is None
+            assert rows["empty"]["hall_checks"]==0 and rows["empty"]["kiosk_checks"]==2
+            selected=await mobile(**both,channel="kiosk")
+            assert selected["turnover"]==80 and selected["metrics"]["checks"] is None
+            assert next(x for x in selected["channels"] if x["key"]=="kiosk")["checks_coverage"]==ch["kiosk"]["checks_coverage"]
+            full=await mobile(**{**both,"restaurant_keys":["empty"]},channel="kiosk")
+            assert full["turnover"]==80 and full["metrics"]["checks"]==2
+
+            desktop=await call(sales.sales_dashboard,both)
+            assert desktop["overview"]["total_sales"]==410 and desktop["overview"]["checks"]==8
+            exe={x["key"]:x["current"] for x in desktop["executive_restaurants"]}
+            assert exe["a"]["checks"]==5 and exe["a"]["kiosk_checks"] is None and exe["a"]["other_checks"] is None
+            assert exe["a"]["iiko_check_coverage_incomplete"] is True and not exe["a"].get("kiosk_has_activity")
+            assert exe["empty"]["hall_checks"]==0 and exe["empty"]["kiosk_checks"]==2
+            desktop_selected=await call(sales.sales_dashboard,{**both,"channel":"kiosk"})
+            assert desktop_selected["overview"]["total_sales"]==80 and desktop_selected["overview"]["checks"] is None
+            desktop_full=await call(sales.sales_dashboard,{**both,"restaurant_keys":["empty"],"channel":"kiosk"})
+            assert desktop_full["overview"]["total_sales"]==80 and desktop_full["overview"]["checks"]==2
+
             # A corrupted/older saved iiko hour must never look confirmed:
             # +1 check in hour 11 and -1 in hour 12 balance at day level,
             # but cannot be moved between hours or distributed by revenue.
@@ -1605,6 +1647,49 @@ def test_order_evidence_reads_only_owned_point_day_in_postgres(monkeypatch):
             assert rows["Cash"]["total_checks"] == 3 and rows["Cash"]["payment_checks"] == 2
             assert rows["App"]["total_checks"] == 0 and rows["App"]["payment_checks"] is None
             assert await conn.fetchval("SELECT COUNT(*) FROM sales_records") == 4
+            expected={(10,"Cash"):{"total_amount":40},(10,"App"):{"total_amount":60}}
+            baseline={10:(100,3)}
+            compare=sales.iiko_sales_order_evidence._stored_comparison
+            # Explicit check_count must not stand in for absent independent data;
+            # even a legacy quantity from an iiko-owned row is not payment proof.
+            await conn.execute("""
+                UPDATE sales_records SET extra_data='{"opening_hour":10,"check_count":3}'
+                WHERE restaurant_key='a' AND sale_date='2026-12-22' AND payment_method='Cash';
+                UPDATE sales_records SET quantity=0,
+                    extra_data='{"opening_hour":10,"iiko_hour_checks_contribution":0,"source_restaurant":"legacy"}'
+                WHERE restaurant_key='a' AND sale_date='2026-12-22' AND payment_method='App';
+            """)
+            monkeypatch.setattr(sales, "_iiko_next_check", 0)
+            missing = (await call())[4]
+            groups={r["payment_method"]:dict(r) for r in missing}
+            assert groups["Cash"]["total_check_rows"] == 0 and groups["Cash"]["total_checks"] is None
+            assert groups["App"]["payment_check_rows"] == 0 and groups["App"]["payment_checks"] is None
+            assert compare(missing,expected,baseline) == {"state":"saved_baseline_mismatch"}
+            await conn.execute("""
+                UPDATE sales_records SET extra_data='{"opening_hour":10,"iiko_hour_checks_contribution":3,"check_count":3}'
+                WHERE restaurant_key='a' AND sale_date='2026-12-22' AND payment_method='Cash';
+            """)
+            monkeypatch.setattr(sales, "_iiko_next_check", 0)
+            assert compare((await call())[4],expected,baseline) == dict(
+                state="compared",covered_hours=0,observed_hours=1,confirmed_checks=0)
+            # True explicit payment zero can certify a complete independent hour.
+            await conn.execute("""
+                UPDATE sales_records SET extra_data='{"opening_hour":10,"iiko_hour_checks_contribution":0,"check_count":0}'
+                WHERE restaurant_key='a' AND sale_date='2026-12-22' AND payment_method='App';
+            """)
+            monkeypatch.setattr(sales, "_iiko_next_check", 0)
+            assert compare((await call())[4],expected,baseline) == dict(
+                state="compared",covered_hours=1,observed_hours=1,confirmed_checks=3)
+            # A duplicate row whose amount/count contribution is zero keeps all
+            # grouped totals identical, but cannot certify the saved snapshot.
+            await conn.execute("""
+                INSERT INTO sales_records VALUES
+                (1,'a','2026-12-22','Cash',123,0,
+                 '{"opening_hour":10,"iiko_hour_checks_contribution":0,"check_count":0}');
+            """)
+            monkeypatch.setattr(sales, "_iiko_next_check", 0)
+            assert compare((await call())[4],expected,baseline) == {"state":"saved_baseline_mismatch"}
+            await conn.execute("DELETE FROM sales_records WHERE quantity=123")
             # A foreign row on the exact point/day blocks snapshot comparison;
             # it is never silently included, overwritten or removed.
             await conn.execute("""

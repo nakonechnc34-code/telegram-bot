@@ -1,4 +1,7 @@
 const {test,expect}=require('@playwright/test');
+async function capture(page,name){
+ if(process.env.INVOICE_SHOTS)await page.screenshot({path:process.env.INVOICE_SHOTS+'/'+name+'.png',fullPage:true});
+}
 const photos=require('../fixtures/procurement_invoice_http_png.json');
 const PAGE='/portal-pilot/orders/invoices';
 test('real authenticated invoice page connects to PostgreSQL queue, linked and manual',async({browser})=>{
@@ -9,6 +12,7 @@ test('real authenticated invoice page connects to PostgreSQL queue, linked and m
  await expect(link).toHaveCount(1);await link.click();
  await expect(page.getByRole('tab',{name:'Ожидают · 1'})).toBeVisible();
  await expect(page.getByText('Чужая точка Б')).toHaveCount(0);
+ await capture(page,'orders');
  await page.getByRole('button',{name:'Добавить фото к заказу'}).click();
  await page.getByLabel('Частичная поставка').check();
  await page.getByLabel('Прикрепить учебное фото').setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:Buffer.from(photos[0].base64,'base64')});
@@ -56,8 +60,17 @@ test('offline outbox, ordered originals, explicit Windows result, scoped order c
  await ctx.setOffline(true);
  await submit.click();
  await expect(page.getByText('Нет подтверждения сервера',{exact:true})).toBeVisible();
+ await capture(page,'offline');
  await ctx.setOffline(false);
+ const broken=await page.evaluate(()=>{
+  const key=Object.keys(localStorage).find(k=>k.startsWith('invoice.lab.'));
+  const extra=key.slice(0,key.lastIndexOf('.')+1)+'bad';
+  localStorage.setItem(extra,'{');
+  return extra;
+ });
  await page.reload();
+ await expect(page.getByText(/Одна локальная запись повреждена/)).toBeVisible();
+ await page.evaluate(key=>localStorage.removeItem(key),broken);
  await go('Повторить отправку');
  await expect(page.getByRole('tab',{name:'Загружены · '+(before+1)})).toBeVisible();
  const desktop=()=>execFileSync('python',['-B','-m','tests.invoice_desktop_smoke','--loopback'],
@@ -67,6 +80,9 @@ test('offline outbox, ordered originals, explicit Windows result, scoped order c
  await expect(page.getByText('Позиции и количество совпали с заказом')).toBeVisible();
  await page.getByText(/№ Т-902/).click();
  await expect(page.getByText(/Рис учебный/)).toBeVisible();
+ await expect(page.getByText('DocsInBox · совпало')).toHaveCount(1);
+ await expect(page.getByText('iiko · совпало')).toHaveCount(1);
+ await capture(page,'linked');
  await go('+ Загрузить накладную');
  const select=names=>page.getByLabel('Прикрепить учебное фото').setInputFiles(names.map(x=>path.join(images,x+'.png')));
  await select(['02','01','03']);
@@ -96,6 +112,28 @@ test('offline outbox, ordered originals, explicit Windows result, scoped order c
  await page.getByText(/№ УЧ-00081/).click();
  await expect(page.getByText(/0007 · Сахар/)).toBeVisible();
  await expect(page.getByText(/192.19 ₽/)).toBeVisible();
+ await expect(page.getByText('DocsInBox · совпало')).toHaveCount(2);
+ await expect(page.getByText('iiko · расхождение · итог')).toBeVisible();
+ await expect(page.getByText('Проверьте данные поставки · поставщик')).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+ await page.setViewportSize({width:390,height:844});
+ const card=page.locator('article').filter({hasText:'УЧ-00081'});
+ if(process.env.INVOICE_SHOTS)await card.screenshot({path:process.env.INVOICE_SHOTS+'/comparison.png'});
+ await go('+ Загрузить накладную');
+ await select(['01','01','03']);
+ await expect(page.getByText(/Проверьте порядок/)).toBeVisible();
+ await expect(submit).toBeDisabled();
+ await select(['blank']);
+ await submit.click();
+ await expect(page.getByRole('tab',{name:'Загружены · '+(before+3)})).toBeVisible();
+ desktop();
+ await go('Обновить статусы');
+ const bad=page.locator('article').filter({hasText:'Нужен новый снимок'});
+ await expect(bad).toHaveCount(1);
+ await expect(bad.locator('details')).toHaveCount(0);
+ await expect(page.getByText('Сверено вручную')).toHaveCount(2);
+ if(process.env.INVOICE_SHOTS)await bad.screenshot({path:process.env.INVOICE_SHOTS+'/rescan.png'});
+ await go('Загрузить новый комплект');
+ await expect(page.getByText('Без существующего заказа')).toBeVisible();
  await ctx.close();
 });

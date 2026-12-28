@@ -9,7 +9,8 @@ SINGLE = ("93f06adf928cdc60e413b4b74ad56df3183e3e3bcc9a336c7b6db57c39401c55",)
 THREE = ("f635b86123145614639eac9bf70e2372f5ac141c4e240200cbaa10e467d65513",
          "7f0648ed00a651c12a704f724710d897ea5461e94a4c1ee78c8796d3aeb06d79",
          "f55c996d50fa64476cd7194204446daa32074065535475851f83cd9d501c9f83")
-FILES = {SINGLE:("single.png",), THREE:("01.png","02.png","03.png")}
+BLANK = ("39d7602ab64725842022fdcaec1e9f23966c79d3dd4880f8a12d28786fa60e9e",)
+FILES = {BLANK:("blank.png",), SINGLE:("single.png",), THREE:("01.png","02.png","03.png")}
 MIME = "application/vnd.wokker.synthetic-pages+json"
 META = ("index","count","number","date","supplier","warehouse","subtotal","carry","running","total")
 ROW = ("sku","name","pack","unit","qty","price","amount")
@@ -119,3 +120,64 @@ def compare_sandbox(result, reference):
         return "нет учебной выгрузки"
     check(type(reference) is dict and set(reference)==set(result))
     return "совпало" if encode(result)==encode(reference) else "расхождение"
+
+
+def strict_json(raw):
+    def pairs(fields):
+        obj={}
+        for name,value in fields:
+            check(name not in obj,"Неоднозначный ответ учебного сервера.")
+            obj[name]=value
+        return obj
+
+    def reject(_):
+        raise ValueError("Недопустимый формат JSON.")
+
+    return json.loads(raw,object_pairs_hook=pairs,parse_constant=reject)
+
+
+def sandbox_checks(result, refs, sha):
+    """Report only the differing field names, never the contents of external copies."""
+    report={}
+    for source in ("DocsInBox","iiko"):
+        data=refs.get(source) if type(refs) is dict else None
+        ref=data.get(sha) if type(data) is dict else None
+        if (type(ref) is not dict or set(ref)!=set(result) or type(ref["items"]) is not list
+                or not ref["items"] or len(ref["items"])>50 or any(
+                    type(r) is not dict or set(r)!=set(ROW) or
+                    not all(type(v) is str and v for v in r.values()) for r in ref["items"])
+                or any(type(ref[k]) is not type(result[k]) or not ref[k] for k in result)):
+            report[source]={"state":"missing","fields":[]}
+            continue
+        differences=[k for k in result if k!="items" and ref[k]!=result[k]]
+        if len(result["items"])!=len(ref["items"]):
+            differences.append("items")
+        else:
+            differences.extend(key for key in ROW if any(
+                a[key]!=b[key] for a,b in zip(result["items"],ref["items"],strict=True)))
+        report[source]={"state":"different" if differences else "equal","fields":differences}
+    return report
+
+
+def order_checks(result,witness,supplier):
+    """A delivery day is a comparison hint, never a document date to infer."""
+    comparison=compare_order(result,witness)
+    issues=[]
+    if not supplier or result["supplier"]!=supplier:
+        issues.append("supplier")
+    if witness is not None and witness.get("date")!=result["date"]:
+        issues.append("date")
+    if comparison=="different":
+        ordered={r["sku"]:r for r in witness["items"]}
+        actual={r["sku"]:r for r in result["items"]}
+        if ordered.keys()!=actual.keys():
+            issues.append("sku")
+        for key in ("name","unit","qty"):
+            for sku in actual.keys() & ordered.keys():
+                a,b=actual[sku],ordered[sku]
+                same=(number(a[key],True)==number(b["quantity_token"],True)
+                      if key=="qty" else a[key]==b[key])
+                if not same:
+                    issues.append(key)
+                    break
+    return {"comparison":comparison,"order_issues":issues}

@@ -243,3 +243,149 @@ def test_exact_worker_response_positive_shapes():
     assert reply("received",received=True)["received"] is True
     assert reply("status",receipt=None)["receipt"] is None
     assert reply("review",receipt="a"*64)["receipt"]=="a"*64
+
+
+def test_offline_error_journal_is_bounded_and_contains_no_exception_text(tmp_path):
+    class Offline:
+        def request(self,*args):
+            raise TimeoutError("УЧ-00081 token secret")
+
+    store=Store(tmp_path,Tokens())
+    for _ in range(101):
+        store.record("stored")
+    with pytest.raises(ValueError):
+        store.record("УЧ-00081 token secret")
+    with pytest.raises(TimeoutError):
+        Bridge(store,Offline(),DIR).receive()
+    events=store.events()
+    assert len(events)==100 and events[0][1]=="offline"
+    assert b"secret" not in store.path.read_bytes()
+    assert not store.records()
+
+
+def test_reconnect_before_commit_requires_fresh_manual_review(tmp_path):
+    from tests.invoice_desktop_smoke import TestServer as Wire
+    class Disconnect(Wire):
+        def request(self,op,body):
+            if op=="review":
+                raise TimeoutError
+            return super().request(op,body)
+
+    wire=Disconnect()
+    tokens=Tokens()
+    client=Bridge(Store(tmp_path,tokens),wire,DIR)
+    item=client.receive()
+    pages=transcript(THREE)
+    with pytest.raises(TimeoutError):
+        client.send(item,pages,approved=True,marks=proof(pages))
+    client=Bridge(Store(tmp_path,tokens),wire,DIR)
+    assert client.reconnect()["review"]==1
+    assert not any(client.reconnect().values())
+    draft,=client.store.records()
+    assert draft["receipt"] is None and draft["pages"]==pages
+    with pytest.raises(ValueError):
+        client.send(draft,pages,approved=True)
+    assert wire.count==0
+
+
+def test_wrong_receipt_cannot_clear_sealed_queue(tmp_path):
+    from tests.invoice_desktop_smoke import TestServer as Wire
+    class Mismatch(Wire):
+        def request(self,op,body):
+            if op in ("review","status"):
+                return {"receipt":"1"*64}
+            return super().request(op,body)
+
+    client=Bridge(Store(tmp_path,Tokens()),Mismatch(),DIR)
+    item=client.receive()
+    with pytest.raises(ValueError):
+        client.retake(item)
+    with pytest.raises(ValueError):
+        client.retake(item,confirmed=True)
+    with pytest.raises(ValueError):
+        client.reconnect()
+    assert client.store.records()[0]["phase"]=="uncertain"
+
+
+def test_read_only_field_hints_and_column_boundaries():
+    from utils.invoice_bridge.recognition import hints,columns
+    text=["Накладная № Т-902 от 27.12.2026","Поставщик: Учебный поставщик","Итого: 100,00"]
+    assert hints([text]*4)==dict(number="Т-902",date="27.12.2026",supplier="Учебный поставщик",total="100,00")
+    assert hints([text]*3)=={}
+    assert hints([[]]*4)=={}
+    assert hints([text]*3+[["Накладная N2 Т-902 от 27.12.2026",text[1],"Итого: 101,00"]])=={
+        "supplier":"Учебный поставщик"}
+    assert "total" not in hints([text+[text[2]]]*4)
+    assert "date" not in hints([["Накладная № В-7 от 31.02.2026"]]*4)
+    header="Артикул Наименование Фасовка Единица Количество Цена Сумма"
+    item="A    Рис учебный    весовой    кг    2,500    40,00    100,00"
+    assert list(columns([header,item]))[-1].split(";")==transcript(SINGLE)[0]["rows"][0]
+    assert list(columns([item]))==[item]
+    assert list(columns([header,"A Рис учебный весовой кг 2,500 40,00 100,00"]))[-1].count(";")==0
+
+
+@pytest.mark.parametrize("key",["number","date","supplier","total","sku","qty","unit","amount","name","price"])
+def test_accounting_deltas_never_copy_reference_values(key):
+    from utils.invoice_bridge.contract import sandbox_checks
+    result=validate(transcript(SINGLE),SINGLE)
+    ref=deepcopy(result)
+    (ref if key in ref else ref["items"][0])[key]="OTHER"
+    report=sandbox_checks(result,{"iiko":{"test":ref}},"test")
+    assert report=={"DocsInBox":{"state":"missing","fields":[]},"iiko":{"state":"different","fields":[key]}}
+    ref["items"][0].pop("unit")
+    assert sandbox_checks(result,{"iiko":{"test":ref}},"test")["iiko"]["state"]=="missing"
+
+
+def test_order_checks_distinguish_quantity_supplier_date_and_unknown_unit():
+    from utils.invoice_bridge.contract import order_checks
+    result=validate(transcript(SINGLE),SINGLE)
+    item={"sku":"A","name":"Рис учебный","unit":"кг","quantity_token":"2.300"}
+    witness={"items":[item],"date":"2026-12-28"}
+    delta=order_checks(result,witness,"Другой")
+    assert delta=={"comparison":"different","order_issues":["supplier","date","qty"]}
+    item["quantity_token"]="2,500 шт"
+    assert order_checks(result,witness,"Другой")["comparison"]=="unknown"
+    assert order_checks(result,None,result["supplier"])=={"comparison":"unlinked","order_issues":[]}
+
+
+@PG
+def test_unreadable_has_no_fields_no_post_and_no_duplicate(tmp_path):
+    from utils.invoice_bridge.contract import BLANK
+    async def case():
+        async with fixture_lab() as (pool,lab,supplier,batch), TestClient(TestServer(app_for(lab))) as c:
+            await pool.execute("UPDATE procurement_invoice_policy SET enabled=true,retention_approved_at=now()")
+            raw=base64.b64encode(fixture(BLANK)[0]).decode()
+            b=dict(batch=batch,revision=7,restaurant="a",supplier=supplier,request_id=str(uuid4()),pages=[raw])
+            async with c.post(API+"bundle",json=b,headers=headers()) as r:
+                assert r.status==200
+                did=(await r.json())["data"]["document_id"]
+            bridge=Bridge(Store(tmp_path,Tokens()),Loopback(c.server.port),DIR)
+            call=asyncio.to_thread
+            item=await call(bridge.receive)
+            bad={**ref(item),"approved":True,"pages":transcript(SINGLE)}
+            for invalid in [bad,{**bad,"issue":"unreadable"},{**ref(item),"issue":"unknown"}]:
+                with pytest.raises(RemoteError) as err:
+                    await call(bridge.transport.request,"review",invalid)
+                assert err.value.status==400
+            req={**ref(item),"issue":"unreadable"}
+            h={"Authorization":"Bearer "+"w"*43,"Content-Type":"application/json"}
+            async with c.post("/_fixture_worker/invoices/review",
+                    data=b'{"issue":"unknown",'+encode(req)[1:],headers=h) as r:
+                assert r.status==400
+            assert await pool.fetchval("SELECT count(*) FROM procurement_invoice_jobs WHERE review IS NOT NULL")==0
+            saved=await call(bridge.retake,item,confirmed=True)
+            assert saved["phase"]=="retake"
+            assert (await call(bridge.transport.request,"review",req))["receipt"]==saved["receipt"]
+            async with c.post(API+"list",json={"restaurant":"a"},headers=headers()) as r:
+                doc=(await r.json())["data"]["documents"][0]
+                assert doc["id"]==did and doc["batch"]==batch
+                assert doc["review"]=={"source":"rescan","issue":"unreadable","accounting":"off"}
+            async with c.post(API+"bundle",json={**b,"request_id":str(uuid4())},headers=headers()) as r:
+                assert (await r.json())["data"]["created"] is False
+            assert await call(bridge.receive) is None
+            b.update(request_id=str(uuid4()),pages=[base64.b64encode(fixture(SINGLE)[0]).decode()])
+            async with c.post(API+"bundle",json=b,headers=headers()) as r:
+                assert (await r.json())["data"]["created"] is True
+            recovered=await call(bridge.receive)
+            assert recovered["job"]["job_id"]!=did and recovered["job"]["linked"]
+    asyncio.run(case())

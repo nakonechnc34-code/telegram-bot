@@ -11,9 +11,12 @@ function title(title,back){panel.replaceChildren();if(back)panel.append(button("
 async function rpc(action,data){
  const headers={"Content-Type":"application/json"};
  if(scope)headers["X-Invoice-Scope"]=scope;
- const res=await fetch(endpoint+action,{method:"POST",credentials:"same-origin",cache:"no-store",headers,body:JSON.stringify(data)});
+ const res=await fetch(endpoint+action,{method:"POST",signal:AbortSignal.timeout(15000),credentials:"same-origin",cache:"no-store",headers,body:JSON.stringify(data)});
  const payload=await res.json();
- if(!res.ok||!payload.data)throw Error(payload.error||"Очередь недоступна.");
+ if(!res.ok||!payload.data){
+  const error=Error(payload.error||"Очередь недоступна.");
+  error.status=res.status;throw error;
+ }
  if(action==="setup"){
   scope=res.headers.get("X-Invoice-Scope");
   if(!/^[a-f0-9]{64}$/.test(scope))throw Error("Не удалось проверить доступ.");
@@ -32,10 +35,25 @@ function screen(){
  for(const [key,caption] of [["waiting","Ожидают · "+waiting.length],["uploaded","Загружены · "+model.documents.length]]){const b=button(caption,()=>{if(!busy){tab=key;notice="";screen()}});b.setAttribute("role","tab");b.setAttribute("aria-selected",key===tab);tabs.append(b)}
  panel.append(tabs,button("+ Загрузить накладную",()=>openForm(null),"primary"));if(notice)panel.append(el("p",notice,"notice"));
  if(tab==="waiting"){
-  for(const o of waiting){const c=el("article","","card"),head=el("div","","head");head.append(el("b",o.supplier_name),el("span","Ожидает фото","pill"));c.append(head,el("p","Поставка "+o.date,"muted"),el("p","Заказ №"+o.batch+" · "+o.positions+" позиции","muted"),button("Добавить фото к заказу",()=>openForm(o)));panel.append(c)}
+  for(const o of waiting){const c=el("article","","card"),head=el("div","","head");head.append(el("b",o.supplier_name),el("span","Ожидает фото","pill"));c.append(head,el("p","Поставка "+o.date,"muted"),el("p","Заказ №"+o.batch+" · Позиций "+o.positions,"muted"),button("Добавить фото к заказу",()=>openForm(o)));panel.append(c)}
   if(!waiting.length)panel.append(el("p","Нет заказов, ожидающих первое учебное фото.","card"))
  }else{
-  for(const d of model.documents){const c=el("article","","card"),head=el("div","","head");head.append(el("b",d.batch?d.supplier_name:"Накладная без заказа"),el("span",d.review?"Сверено вручную":states[d.state]||"Статус не подтверждён","pill"));c.append(head,el("p",d.batch?"Заказ №"+d.batch:d.supplier_name+" · нужна ручная связь","muted"),el("p","Не проведено в учёте.","muted"));if(d.review)showReview(c,d.review);const o=model.orders.find(o=>o.batch===d.batch);if(o)c.append(button("Добавить ещё учебное фото",()=>openForm(o)));panel.append(c)}
+  for(const d of model.documents){
+   const c=el("article","","card"),head=el("div","","head");
+   const rescan=d.review?.source==="rescan";
+   const status=rescan?"Нужен новый снимок":d.review?.source==="human"?"Сверено вручную":states[d.state]||"Статус не подтверждён";
+   head.append(el("b",d.batch?d.supplier_name:"Накладная без заказа"),el("span",status,"pill"));
+   c.append(head,el("p",d.batch?"Заказ №"+d.batch:d.supplier_name+" · нужна ручная связь","muted"),el("p","Не проведено в учёте.","muted"));
+   const o=model.orders.find(o=>o.batch===d.batch);
+   if(rescan){
+    c.append(el("p","Фото не читается. Загрузите весь комплект заново. Прежняя запись останется в списке.","note red"));
+    if(o||!d.batch)c.append(button("Загрузить новый комплект",()=>openForm(o||null)));
+   }else{
+    if(d.review)showReview(c,d.review);
+    if(o)c.append(button("Добавить ещё учебное фото",()=>openForm(o)));
+   }
+   panel.append(c);
+  }
   if(!model.documents.length)panel.append(el("p","Нет учебных накладных.","card"))
  }
  panel.append(el("p","Заказ не подтверждает приёмку. Автоматическое проведение выключено.","note"))
@@ -111,6 +129,7 @@ function openForm(order){
  panel.append(orderList,msg,submit,el("p","Если сеть пропадёт, вернитесь к списку и повторите сохранённую отправку. Проведение отключено.","note"));
 }
 const allowed=new Map([
+ ["39d7602ab64725842022fdcaec1e9f23966c79d3dd4880f8a12d28786fa60e9e","bundle"],
  ["670aee3375201f67758b38bf7dfa03e3f7fac169ab0436b53d2a20df2235f3d3","attach"],
  ["540e603bd21bc9be2f64fac1178b13baf1b6e83bc545ad8e1a33716b97554a56","attach"],
  ["ba3feb27324ba2f900e54ae729651e303ca3772fd2c68a2492b2fe7291c5552d","attach"],
@@ -125,8 +144,15 @@ function prefix(){return "invoice.lab.091."+scope+"."+restaurant+"."}
 function pendingCards(){
  try{
   for(const key of Object.keys(localStorage).filter(k=>k.startsWith(prefix()))){
-   const entry=JSON.parse(localStorage.getItem(key)),b=entry.body;
-   if(key!==prefix()+b.request_id||b.restaurant!==restaurant)throw Error();
+   let entry;
+   try{
+    entry=JSON.parse(localStorage.getItem(key));
+    if(key!==prefix()+entry.body.request_id||entry.body.restaurant!==restaurant||!["attach","bundle"].includes(entry.op))throw Error();
+   }catch{
+    error("Одна локальная запись повреждена. Она сохранена без отправки.");
+    continue;
+   }
+   const b=entry.body;
    const card=el("article","","card pending");
    card.append(el("b","Нет подтверждения сервера"),
     el("p",b.batch?"Заказ №"+b.batch:"Без заказа","muted"),
@@ -157,11 +183,15 @@ async function deliver(entry){
   model=await rpc("list",{restaurant});
   tab="uploaded";
   notice=result.created?"Учебный снимок помещён в очередь. Не проведено.":"Учебная накладная уже в очереди; повтор не создан.";
- }catch{
-  notice=accepted?"Сервер подтвердил приём. Обновите список.":"Нет подтверждения. Сохранено на этом устройстве.";
+ }catch(err){
+  const tip={400:"Проверьте учебные снимки.",401:"Требуется новая сессия.",403:"Проверьте доступ к точке.",409:"Обновите список и проверьте заказ."};
+  notice=accepted?"Сервер подтвердил приём. Обновите список.":(tip[err.status]||"Нет подтверждения.")+" Сохранено на этом устройстве.";
  }finally{busy=false;screen()}
 }
 function showReview(card,r){
+ if(r.source!=="human"||r.accounting!=="off"||!Array.isArray(r.items)){
+  card.append(el("p","Не удалось проверить результат.","note red"));return;
+ }
  const detail=el("details"),summary=el("summary","№ "+r.number+" · "+r.date+" · "+r.total+" ₽");
  detail.append(summary,el("p",r.supplier+" · "+r.pages+" л."),el("p",r.warehouse,"muted"));
  for(const row of r.items){
@@ -169,6 +199,18 @@ function showReview(card,r){
     el("p",row.qty+" "+row.unit+" × "+row.price+" ₽ = "+row.amount+" ₽","muted"));
  }
  const comparison={items_equal:"Позиции и количество совпали с заказом",different:"Расхождение с заказом",unlinked:"Нужна привязка к заказу"};
- card.append(el("p",comparison[r.comparison]||"Сверьте заказ вручную","note"),detail);
+ const labels={sku:"артикул",supplier:"поставщик",date:"дата",number:"номер",warehouse:"склад",total:"итог",name:"товар",
+  pack:"фасовка",unit:"единица",qty:"количество",price:"цена",amount:"сумма строки",items:"состав",pages:"листы"};
+ const list=keys=>keys.map(k=>labels[k]||"неизвестное поле").join(", ");
+ card.append(el("p",comparison[r.comparison]||"Сверьте заказ вручную","note"));
+ if(r.order_issues?.length)card.append(el("p","Проверьте данные поставки · "+list(r.order_issues),"note red"));
+ card.append(el("p","Сравнение с учебными копиями","muted"));
+ for(const source of ["DocsInBox","iiko"]){
+  const check=r.checks?.[source];
+  const ok=check?.state==="equal"&&check.fields?.length===0;
+  const text=ok?"совпало":check?.state==="different"&&check.fields?.length?"расхождение · "+list(check.fields):"нет данных";
+  card.append(el("p",source+" · "+text,ok?"check":"check warning"));
+ }
+ card.append(detail);
 }
 (async()=>{try{const result=await rpc("setup",{});if(result.fixture!==true||!result.restaurants.length)throw Error("Раздел недоступен.");restaurants=result.restaurants;restaurant=restaurants[0].key;await load()}catch(e){title("Накладные");error(e.message)}})();

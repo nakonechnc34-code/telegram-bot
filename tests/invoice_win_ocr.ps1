@@ -39,8 +39,9 @@ foreach ($name in '01.png','02.png','03.png','single.png') {
         $bitmap = Read-Operation ($decoder.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8,[Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied)) ([Windows.Graphics.Imaging.SoftwareBitmap])
         try {
             $result = Read-Operation ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-            if (!$result -or $result.Lines.Count -lt 1) { throw "Native OCR returned no lines for synthetic $name" }
-            Write-Output "WinRT $label synthetic $name lines $($result.Lines.Count); no approvals"
+            $lineCount = @($result.Lines).Count
+            if (!$result -or $lineCount -lt 1) { throw "Native OCR returned no lines for synthetic $name" }
+            Write-Output "WinRT $label synthetic $name lines $lineCount; no approvals"
         } finally { $bitmap.Dispose() }
     } finally { $stream.Dispose() }
 }

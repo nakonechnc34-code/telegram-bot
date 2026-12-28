@@ -3,12 +3,21 @@ from base64 import b64encode
 from datetime import timedelta
 import hashlib
 import json
+from functools import lru_cache
 from uuid import uuid4
 
-from tests.invoice_examples import SAMPLES, transcript
-from utils.invoice_bridge.contract import BOUND, MODE, MIME, SETS, encode, manifest, validate, compare_order
+from tests.invoice_examples import SAMPLES, transcript, DIR
+from utils.invoice_bridge.contract import BOUND, MODE, MIME, SETS, encode, manifest, validate, order_checks, sandbox_checks, strict_json, BLANK
 from utils.procurement_invoice_snapshot import Conflict, Denied
 from routes.procurement_invoice_http import _uuid
+
+
+@lru_cache(maxsize=1)
+def sandbox():
+    try:
+        return strict_json((DIR/"sandbox.json").read_bytes())
+    except (OSError,ValueError):
+        return None
 
 
 async def scoped(conn, did, mime):
@@ -75,8 +84,12 @@ async def windows(conn,lab,op,body):
             if task is None:
                 return {"job":None}
             did,lease=_uuid(task["job_id"]),_uuid(task["lease"])
-    elif op in ("received","review","status") and set(body)==(
-            {"job_id","lease","sha256"} | ({"pages","approved"} if op=="review" else set())):
+    elif op in ("received","review","status"):
+        fields={"job_id","lease","sha256"}
+        if op=="review":
+            fields.update({"issue"} if "issue" in body else {"pages","approved"})
+        if set(body)!=fields:
+            raise ValueError
         did,lease=_uuid(body["job_id"]),_uuid(body["lease"])
     else:
         raise ValueError
@@ -113,19 +126,28 @@ async def windows(conn,lab,op,body):
     old=json.loads(row["review"]) if row["review"] else None
     if op=="status":
         return {"receipt":old["receipt"] if old else None}
-    if body["approved"] is not True:
-        raise Denied("approval required")
-    pages=body["pages"]
-    result=validate(pages,SETS[sha])
-    expected=transcript(SETS[sha])
-    # A balanced arithmetic error, omitted carry or shifted row must not become a
-    # successful result. Independent ground truth exists only in this test service.
-    if (validate(expected,SETS[sha])!=result or any(
-            len(a["rows"])!=len(b["rows"]) or any(bool(a[k])!=bool(b[k]) for k in
-            ("carry","running","subtotal","warehouse")) for a,b in zip(pages,expected))):
-        raise ValueError
-    result.update(source="human",accounting="off",receipt=hashlib.sha256(encode(body)).hexdigest(),
-                  comparison=compare_order(result,await witness(conn,d)))
+    if "issue" in body:
+        if body["issue"]!="unreadable":
+            raise ValueError
+        result={"source":"rescan","issue":"unreadable"}
+    else:
+        if body["approved"] is not True:
+            raise Denied("approval required")
+        if SETS[sha]==BLANK:
+            raise ValueError
+        pages=body["pages"]
+        result=validate(pages,SETS[sha])
+        expected=transcript(SETS[sha])
+        # Arithmetic alone cannot catch a swapped unit, missing transfer or balanced error.
+        if (validate(expected,SETS[sha])!=result or any(
+                len(a["rows"])!=len(b["rows"]) or any(bool(a[k])!=bool(b[k]) for k in
+                ("carry","running","subtotal","warehouse")) for a,b in zip(pages,expected,strict=True))):
+            raise ValueError
+        supplier=await conn.fetchval("SELECT name FROM procurement_suppliers WHERE id=$1",d["supplier_id"])
+        order=order_checks(result,await witness(conn,d),supplier)
+        checks=sandbox_checks(result,sandbox(),sha)
+        result.update(source="human",checks=checks,**order)
+    result.update(accounting="off",receipt=hashlib.sha256(encode(body)).hexdigest())
     if old is not None and old!=result:
         return None
     if old is None:

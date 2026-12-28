@@ -4,7 +4,7 @@ from pathlib import Path
 from types import MappingProxyType
 from uuid import UUID
 from aiohttp import web
-from utils.invoice_bridge.contract import SETS,MIME,manifest,identify
+from utils.invoice_bridge.contract import SETS,MIME,manifest,identify,strict_json
 import asyncpg
 import db
 from routes import procurement
@@ -122,7 +122,7 @@ async def _body(request,limit=8192):
     async for part in request.content.iter_chunked(2048):
         raw.extend(part)
         if len(raw)>limit:raise web.HTTPRequestEntityTooLarge(max_size=limit,actual_size=len(raw))
-    result=json.loads(raw)
+    result=strict_json(raw)
     if type(result) is not dict:raise ValueError()
     return result
 

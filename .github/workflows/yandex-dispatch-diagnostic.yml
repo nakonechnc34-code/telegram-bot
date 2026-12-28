@@ -4,6 +4,9 @@ on:
     paths:
       - 'routes/yandex_ratings.py'
       - 'tests/test_yandex_dispatch_diagnostic_pg17.py'
+      - 'tests/test_yandex_report_recovery_pg17.py'
+      - 'utils/yandex_report_recovery.py'
+      - 'docs/sql/wokker-yandex-proven-unsent-recovery.sql'
       - 'docs/sql/wokker-yandex-ratings.sql'
       - '.github/workflows/yandex-dispatch-diagnostic.yml'
   workflow_dispatch:
@@ -41,4 +44,4 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
-      - run: python -m pytest -q tests/test_yandex_dispatch_diagnostic_pg17.py
+      - run: python -m pytest -q tests/test_yandex_dispatch_diagnostic_pg17.py tests/test_yandex_report_recovery_pg17.py

@@ -474,6 +474,17 @@ def test_http_owner_only_and_preview(monkeypatch):
             fake_action.return_value=b"\x89PNG"
             response=await client.post(r.PREFIX+"/preview",headers=headers,json={})
             assert response.status==200 and response.content_type=="image/png"
+            from utils import yandex_report_recovery
+            recovery_action=Mock(return_value={"available":False,"state":"attempted"})
+            monkeypatch.setattr(yandex_report_recovery,"action",recovery_action)
+            for op in ("recovery_preview","recover_report"):
+                endpoint=r.PREFIX+"/"+op
+                assert (await client.post(endpoint,headers={**headers,"X-Wokker-Portal":"mobile"},json={})).status==403
+                assert (await client.post(endpoint+"?unsafe=1",headers={**headers,"X-Wokker-Portal":"admin"},json={})).status==403
+                assert (await client.post(endpoint,headers={**headers,"X-Wokker-Portal":"admin","Authorization":"Bearer not-real"},json={})).status==403
+                good=await client.post(endpoint,headers={**headers,"X-Wokker-Portal":"admin"},json={})
+                assert good.status==200 and await good.json()=={"available":False,"state":"attempted"}
+                assert recovery_action.call_args.args[-2:]==(op,{})
     asyncio.run(scenario())
 
 
@@ -588,6 +599,23 @@ def test_vendor_only_monday_six_points_requires_no_maps_and_keeps_confirmed_fore
     assert r.ready_report(cur,dict(b,schedule_id=other),at,now) is None
     png=r.ready_payload(cur,b,at,now,"ratings")
     assert png==g.card(at,rows,include_maps=False)
+    # Force name order and growth-count order to disagree. The same renderer
+    # serves the direct owner preview and the scheduled ready payload.
+    for i,p in enumerate(pts):
+        ratings[p["key"]]["number_of_five_star_reviews"]=6-i
+    rows=r.ready_report(cur,b,at,now)
+    assert rows[0]["name"]=="Ресторан 0"
+    png=r.ready_payload(cur,b,at,now,"ratings")
+    assert png==r.rating_card(at,rows,("vendor",))
+    from PIL import ImageChops,ImageDraw
+    rendered=Image.open(BytesIO(png)).convert("RGB")
+    for i in range(6):
+        top=200+i*88
+        cell=rendered.crop((45,top+1,430,top+88))
+        expected=Image.new("RGB",cell.size,"#ffffff")
+        ImageDraw.Draw(expected).text((7,43),f"Ресторан {5-i}",font=g.font(28),
+                                      fill="#252930",anchor="lm")
+        assert ImageChops.difference(cell,expected).getbbox() is None
     # Even a supplied Maps value is not rendered in this explicitly selected card.
     assert png==g.card(at,[dict(x,maps=10) for x in rows],include_maps=False)
     image=Image.open(BytesIO(png))

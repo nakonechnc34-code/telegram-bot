@@ -28,7 +28,7 @@
   const weekdays=["Пн","Вт","Ср","Чт","Пт","Сб","Вс"];
   const outcomes={sent:"отправлена",attempted:"исход неизвестен",skipped:"пропущена",unconfirmed:"не подтверждена"};
   let current=null,busy=false,inputs=[],imageURL=null,selected=null,periodInputs={};
-  let correction=null;
+  let correction=null,recovery=null;
   const selectedSchedule=()=>current?.schedules.find(s=>s.schedule_id===selected)||null;
   const scopeName=id=>id===null?"Вся сеть":current?.territories.find(t=>t.id===id)?.name||"Территория недоступна";
   const days=()=>Array.from($("days").querySelectorAll("input"));
@@ -113,7 +113,7 @@
     $("overview").checked=b?.include_overview||false;
     buildPeriods(b);
     $("overview-help").textContent=current?.overview_available?"Отправляется отдельной карточкой, без повторов.":"Дополнительный источник пока не подключён.";
-    resetImage();resetCorrection();buttons();
+    resetImage();resetCorrection();resetRecovery();renderRecovery();buttons();
   }
   function renderSchedules(){
     $("schedules").replaceChildren();
@@ -132,11 +132,11 @@
     }
   }
   function paint(value,fill=true){
-    resetCorrection();$("correction-panel").hidden=value.correction_available!==true;
+    resetCorrection();resetRecovery();$("correction-panel").hidden=value.correction_available!==true;
     current=value;
     if(selected&&!selectedSchedule())selected=null;
     if(fill){renderPoints(value);fillEditor();}
-    renderSchedules();
+    renderSchedules();renderRecovery();
     const source=(id,label)=>{const s=value.sources[id];return label+": "+(!s?"нет снимка":(s.fresh?"актуальный":"устарел")+", "+s.count+" точек, "+new Date(s.observed_at).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"}));};
     $("state").textContent=source("vendor","Доставка")+". "+source("maps","Карты")+".";
     $("preview").textContent=value.preview;resetImage();
@@ -162,6 +162,9 @@
     $("correction-panel").hidden=current?.correction_available!==true||b?.include_maps===false;
     $("prepare-correction").disabled=busy||!current?.correction_available||b?.include_maps===false||!b?.enabled||b.last_dispatch?.ratings?.state!=="sent";
     $("send-correction").disabled=busy||!current?.correction_available||b?.include_maps===false||!correction||!$("confirm-correction").checked;
+    $("recovery-kind").disabled=busy;
+    $("prepare-recovery").disabled=busy||!recoveryScope();
+    $("send-recovery").disabled=busy||!recoveryScope()||!recovery||!$("confirm-recovery").checked;
   }
   async function run(name,data,fill=true){
     if(busy)return;
@@ -235,6 +238,57 @@
       const data=await post("correct_ratings",payload);
       $("correction-status").textContent=({sent:"Уточнённая сводка доставлена.",unconfirmed:"Отправка не подтверждена; не повторяйте.",skipped:"Отправка остановлена."}[data.state]||"Статус неизвестен; не повторяйте.");
     }catch(e){$("correction-status").textContent="Отправка недоступна ("+e.message+"). Не повторяйте вслепую.";}
+    finally{busy=false;buttons();}
+  };
+
+  function recoveryScope(){
+    const scope=current?.recovery_available,b=selectedSchedule();
+    return scope&&b?.schedule_id===scope.schedule_id&&b?.revision===scope.revision&&b.include_maps===false?scope:null;
+  }
+  function resetRecovery(){
+    recovery=null;$("confirm-recovery").checked=false;
+    $("recovery-status").textContent="Не проверено.";
+    $("recovery-image").hidden=true;$("recovery-image").removeAttribute("src");
+  }
+  function renderRecovery(){
+    const scope=recoveryScope(),select=$("recovery-kind");
+    $("recovery-panel").hidden=!scope;
+    select.replaceChildren();
+    if(scope)for(const kind of scope.kinds){
+      const option=document.createElement("option");option.value=kind;
+      option.textContent=kind==="overview"?"Жалобы и пятёрки":"Рейтинг ресторанов";select.append(option);
+    }
+  }
+  $("recovery-kind").onchange=()=>{resetRecovery();buttons();};
+  $("confirm-recovery").onchange=buttons;
+  $("prepare-recovery").onclick=async()=>{
+    const scope=recoveryScope();if(busy||!scope)return;
+    const target={...scheduleRef(),report_date:scope.report_date,kind:$("recovery-kind").value};
+    resetRecovery();busy=true;buttons();
+    try{
+      const data=await post("recovery_preview",target);
+      if(data.available!==true){
+        $("recovery-status").textContent=data.state==="sent"?"Восстановленная карточка доставлена.":"Исход новой попытки не подтверждён. Не повторяйте.";
+        return;
+      }
+      if(data.kind!==target.kind||data.report_date!==target.report_date||typeof data.version!=="string"
+          ||typeof data.image!=="string"||data.image.length>6700000||!/^[A-Za-z0-9+/]+={0,2}$/.test(data.image))throw Error("Некорректная карточка");
+      const img=$("recovery-image");img.src="data:image/png;base64,"+data.image;
+      await img.decode();if(!img.naturalWidth)throw Error("Изображение недоступно");
+      img.hidden=false;
+      const time=v=>new Date(v).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"});
+      $("recovery-status").textContent="Исходный срок: "+time(data.scheduled_at)+"; данные: "+time(data.observed_at)+". Проверьте карточку.";
+      recovery={...target,version:data.version};
+    }catch(e){resetRecovery();$("recovery-status").textContent="Восстановление недоступно ("+e.message+"). Проверьте свежий снимок и разрешённый срок.";}
+    finally{busy=false;buttons();}
+  };
+  $("send-recovery").onclick=async()=>{
+    if(busy||!recovery||!$("confirm-recovery").checked||!recoveryScope())return;
+    const payload={...recovery,confirmed:true};resetRecovery();busy=true;buttons();
+    try{
+      const data=await post("recover_report",payload);
+      $("recovery-status").textContent=data.state==="sent"?"Восстановленная карточка доставлена.":"Отправка не подтверждена. Не повторяйте.";
+    }catch(e){$("recovery-status").textContent="Отправка не подтверждена ("+e.message+"). Не повторяйте вслепую.";}
     finally{busy=false;buttons();}
   };
   run("read",{});

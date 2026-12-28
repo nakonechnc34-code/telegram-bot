@@ -152,3 +152,68 @@ def test_prior_operator_membership_exact_grantor_survives_and_rollback():
         cur.execute("ROLLBACK")
         cur.execute(query);assert cur.fetchall()==original
     db.close()
+
+def test_exact_operator_migration_role_shaped_pg17_and_rollback():
+    """Execute the actual operator SQL, changing ONLY isolated identifiers."""
+    import re
+    db=psycopg2.connect(DSN)
+    assert db.info.dbname=="yandex_collector_test" and db.info.user=="collector_ci"
+    assert 170000<=db.server_version<180000
+    db.autocommit=True
+    with db.cursor() as cur:
+        cur.execute("CREATE ROLE prior_exact_operator NOLOGIN CREATEROLE BYPASSRLS")
+        cur.execute("CREATE ROLE prior_exact_grantor NOLOGIN")
+        cur.execute("CREATE ROLE prior_exact_storage NOLOGIN")
+        cur.execute("CREATE ROLE prior_exact_runtime NOLOGIN")
+        cur.execute("GRANT prior_exact_storage TO prior_exact_grantor WITH ADMIN TRUE")
+        cur.execute("SET ROLE prior_exact_grantor")
+        cur.execute("GRANT prior_exact_storage TO prior_exact_operator WITH ADMIN TRUE, INHERIT FALSE, SET FALSE")
+        cur.execute("RESET ROLE")
+        cur.execute("CREATE SCHEMA prior_exact_vendor AUTHORIZATION prior_exact_storage")
+        cur.execute("SET ROLE prior_exact_storage")
+        for table in ("order_observation_seen","order_observation_auto_receipt","order_observation_deferred_comment",
+                      "order_observation_route","order_observation_alert_claim","order_observation_cutover_claim"):
+            cur.execute("CREATE TABLE prior_exact_vendor."+table+" (identity text PRIMARY KEY)")
+        cur.execute("RESET ROLE")
+        actual=(ROOT/"docs/sql/wokker-vendor-prior-day.sql").read_text()
+        assert actual.count("DO $prior_guard$")==2 and actual.count("END $prior_guard$;")==2
+        # Exact production statements and guards retained. Only names are
+        # mapped to a distinct schema/roles/database in the disposable DB.
+        script=actual.replace("current_database()<>'postgres'","current_database()<>'yandex_collector_test'")
+        for original,replacement in (("postgres","prior_exact_operator"),
+                ("supabase_admin","prior_exact_grantor"),("wokker_yandex_storage","prior_exact_storage"),
+                ("wokker_yandex_runtime","prior_exact_runtime"),("wokker_vendor_reviews","prior_exact_vendor")):
+            script=re.sub(r"\b"+original+r"\b",replacement,script)
+        query="""SELECT g.rolname,m.admin_option,m.inherit_option,m.set_option FROM pg_auth_members m
+                 JOIN pg_roles r ON r.oid=m.roleid JOIN pg_roles p ON p.oid=m.member
+                 JOIN pg_roles g ON g.oid=m.grantor WHERE r.rolname='prior_exact_storage'
+                 AND p.rolname='prior_exact_operator' ORDER BY g.rolname"""
+        cur.execute(query);original=cur.fetchall()
+        assert original==[("prior_exact_grantor",True,False,False)]
+        # Fail after the exact temporary grant and DDL; transaction must undo
+        # both. This mutation is strictly an isolated fault injection.
+        failed=script.replace("RESET ROLE;\nREVOKE","SELECT 1/0;\nRESET ROLE;\nREVOKE",1)
+        assert failed!=script
+        cur.execute("SET SESSION AUTHORIZATION prior_exact_operator")
+        with pytest.raises(psycopg2.errors.DivisionByZero):cur.execute(failed)
+        cur.execute("ROLLBACK");cur.execute("RESET SESSION AUTHORIZATION")
+        cur.execute(query);assert cur.fetchall()==original
+        cur.execute("SELECT to_regclass('prior_exact_vendor.order_observation_prior_day_claim'),to_regclass('prior_exact_vendor.order_observation_prior_day_approval')")
+        assert cur.fetchone()==(None,None)
+        cur.execute("SET SESSION AUTHORIZATION prior_exact_operator")
+        cur.execute(script)
+        cur.execute("RESET SESSION AUTHORIZATION")
+        cur.execute(query);assert cur.fetchall()==original
+        cur.execute("""SELECT c.relname,c.relrowsecurity,c.relforcerowsecurity,r.rolname FROM pg_class c
+                     JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner
+                     WHERE n.nspname='prior_exact_vendor' AND c.relname IN
+                     ('order_observation_prior_day_claim','order_observation_prior_day_approval') ORDER BY c.relname""")
+        assert cur.fetchall()==[("order_observation_prior_day_approval",True,True,"prior_exact_storage"),
+                                ("order_observation_prior_day_claim",True,True,"prior_exact_storage")]
+        cur.execute("""SELECT has_table_privilege('prior_exact_runtime','prior_exact_vendor.order_observation_prior_day_claim','SELECT'),
+                    has_table_privilege('prior_exact_runtime','prior_exact_vendor.order_observation_prior_day_claim','INSERT'),
+                    has_column_privilege('prior_exact_runtime','prior_exact_vendor.order_observation_prior_day_claim','state','UPDATE'),
+                    has_column_privilege('prior_exact_runtime','prior_exact_vendor.order_observation_prior_day_claim','observation_hash','UPDATE'),
+                    has_table_privilege('prior_exact_runtime','prior_exact_vendor.order_observation_prior_day_claim','DELETE')""")
+        assert cur.fetchone()==(True,True,True,False,False)
+    db.close()

@@ -41,6 +41,7 @@ def test_employee_auth_pool_direct_role_and_fail_closed_routing(monkeypatch):
     old,new,secret="synthetic-old-password","synthetic-new-password",bytes(range(32))
     old_hash=hash_password(old)
     feature_password="ci-only-" + suffix
+    legacy_password="ci-only-legacy-" + suffix
     control_conn=psycopg2.connect(dsn)
     control_conn.autocommit=True
     conn=sync_pool=None
@@ -63,7 +64,7 @@ def test_employee_auth_pool_direct_role_and_fail_closed_routing(monkeypatch):
             cur.execute("SELECT current_database(), rolsuper FROM pg_roles WHERE rolname=current_user")
             if cur.fetchone()!=("portal_test",True):
                 pytest.skip("isolated provisioning test role required")
-            cur.execute(sql.SQL("CREATE ROLE {legacy} NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION BYPASSRLS").format(**identifiers))
+            cur.execute(sql.SQL("CREATE ROLE {legacy} LOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION BYPASSRLS PASSWORD {pw}").format(**identifiers,pw=sql.Literal(legacy_password)))
             created.append(legacy)
             cur.execute(sql.SQL("CREATE ROLE {feature} LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD {pw}").format(**identifiers,pw=sql.Literal(feature_password)))
             created.append(feature)
@@ -90,9 +91,10 @@ def test_employee_auth_pool_direct_role_and_fail_closed_routing(monkeypatch):
                          VALUES(1,'emp01',%s,false,false,true,'Управляющий смены','{"control_access":true,"sales_access":true}','not-for-auth'),
                                (2,'gst02',%s,false,false,false,'Тайный гость','{"control_access":true,"sales_access":true}','not-for-auth'),
                                (3,'adm03',%s,false,true,true,'HR','{}','not-for-auth'),
-                               (4,'emp04',%s,true,false,false,'Сотрудник','{}','not-for-auth')""",
-                        (old_hash, old_hash, old_hash, old_hash))
-            for uid in (1, 2, 3):
+                               (4,'emp04',%s,true,false,false,'Сотрудник','{}','not-for-auth'),
+                               (5,'emp05',%s,false,false,true,'Управляющий смены','{"control_access":true,"sales_access":true}','not-for-auth')""",
+                        (old_hash, old_hash, old_hash, old_hash, old_hash))
+            for uid in (1, 2, 3, 5):
                 cur.execute("INSERT INTO web_sessions VALUES(%s,%s,now())", (f"old-{uid}", uid))
                 for table in ("sales_sessions", "timesheet_sessions"):
                     cur.execute(sql.SQL("INSERT INTO {} VALUES(%s,%s)").format(sql.Identifier(table)), (f"old-{uid}", uid))
@@ -140,7 +142,7 @@ def test_employee_auth_pool_direct_role_and_fail_closed_routing(monkeypatch):
                 monkeypatch.setenv(pool.ENABLE,"1")
                 monkeypatch.setenv(pool.CAMPAIGN,"1")
                 monkeypatch.setenv("WOKKER_EMPLOYEE_BROWSER_CHALLENGE","1")
-                monkeypatch.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS","emp01")
+                monkeypatch.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS","emp01,emp05")
                 for name in pool.MIXED:
                     monkeypatch.delenv(name,raising=False)
                 for module in (first,challenge,auth_helpers,portal_session,timesheet,wokker_native):
@@ -158,8 +160,8 @@ def test_employee_auth_pool_direct_role_and_fail_closed_routing(monkeypatch):
                 monkeypatch.setattr(sales,"get_client_ip",lambda r:"127.0.0.1")
                 monkeypatch.setattr(control,"get_client_ip",lambda r:"127.0.0.1")
                 monkeypatch.setattr(control,"browser_session_kind",lambda r:None)
-                def req(password):
-                    async def body(): return {"login":"emp01","password":password}
+                def req(password, login="emp01"):
+                    async def body(): return {"login":login,"password":password}
                     return SimpleNamespace(json=body,headers={},app={},path="/api/control/login")
                 assert auth_helpers._sync_create_session(1,old_hash) is None
                 assert portal_session._sync_rotate_portal_session(1,old_hash,None,secret) is None
@@ -192,16 +194,98 @@ def test_employee_auth_pool_direct_role_and_fail_closed_routing(monkeypatch):
                 with conn.cursor() as cur:
                     cur.execute(sql.SQL("REVOKE SELECT(private_note) ON users FROM {feature}").format(**identifiers))
                 assert auth_helpers._sync_create_session(1,hashed)
+                # A third enrolled employee has not completed; keep a real
+                # challenge outstanding to rehearse interruption mid-campaign.
+                assert first.campaign_required(row("emp05"))
+                pending_cookie=challenge.issue(5,"emp05",old,secret,None)
+                assert pending_cookie and challenge.available(pending_cookie,secret)
+                assert auth_helpers._sync_create_session(5,old_hash) is None
+                assert (await sales.sales_login(req(old,"emp05"))).status==409
                 monkeypatch.setattr(pool,"_identity",None)
                 with pytest.raises(pool.Unavailable):
                     auth_helpers._sync_create_session(1,hashed)
-                # OFF preserves legacy factory; no dedicated pool needed.
+                # OFF: a full restart of the deployment must set all three
+                # flags off on every replica before declaring rollback complete.
+                # This fixture switches locally, then exercises actual direct
+                # legacy role connections while the dedicated role is unavailable.
                 monkeypatch.delenv(pool.CAMPAIGN)
+                monkeypatch.delenv(pool.ENABLE)
+                monkeypatch.delenv("WOKKER_EMPLOYEE_BROWSER_CHALLENGE")
                 @contextmanager
                 def legacy_factory():
-                    yield "legacy"
-                with pool.sync_connection(legacy_factory) as lease:
-                    assert lease=="legacy"
+                    ac=psycopg2.connect(dsn,dbname=database,user=legacy,password=legacy_password)
+                    try:
+                        with ac:
+                            with ac.cursor() as cur:
+                                cur.execute("SELECT current_user=session_user, current_user=%s", (legacy,))
+                                assert cur.fetchone()==(True,True)
+                            yield ac
+                    finally:
+                        ac.close()
+                legacy_async=await asyncpg.create_pool(dsn=dsn,database=database,user=legacy,password=legacy_password,ssl=False,min_size=1,max_size=2)
+                try:
+                    for module in (first,challenge,auth_helpers,portal_session,timesheet,wokker_native):
+                        monkeypatch.setattr(module,"get_conn",legacy_factory)
+                    monkeypatch.setattr(sales.db,"get_pool",lambda app:legacy_async)
+                    assert not first.campaign_required(row("emp05"))
+                    assert not challenge.available(pending_cookie,secret)
+                    assert challenge.complete(pending_cookie,new,secret,"must-not-issue")=="invalid"
+                    assert auth_helpers._sync_create_session(1,old_hash) is None
+                    assert auth_helpers._sync_create_session(1,hashed)
+                    assert portal_session._sync_rotate_portal_session(1,hashed,None,secret)
+                    assert wokker_native._sync_issue_native(1,"emp01",hashed,secret,None)
+                    assert timesheet._sync_timesheet_create(1,"rollback-completed-timesheet",hashed)
+                    assert (await sales.sales_login(req(old))).status==401
+                    assert (await sales.sales_login(req(new))).status==200
+                    assert (await control.login(req(old))).status==401
+                    assert (await control.login(req(new))).status==200
+                    assert await control.issue_portal_guest_session(req(new),row("gst02"))
+                    # Pending accounts retain their existing passwords and
+                    # regain ordinary sign-in; completed accounts use new ones.
+                    assert auth_helpers._sync_create_session(5,old_hash)
+                    assert portal_session._sync_rotate_portal_session(5,old_hash,None,secret)
+                    assert wokker_native._sync_issue_native(5,"emp05",old_hash,secret,None)
+                    assert timesheet._sync_timesheet_create(5,"rollback-pending-timesheet",old_hash)
+                    assert (await sales.sales_login(req(old,"emp05"))).status==200
+                    assert (await control.login(req(old,"emp05"))).status==200
+                    # Superadmin never enrolled, remains valid.
+                    assert auth_helpers._sync_create_session(3,old_hash)
+                    # Inspect actual historical session stores; OFF never
+                    # resurrects revoked tokens or rewrites any password hash.
+                    with conn.cursor() as cur:
+                        for table, token_column in (("web_sessions","token"),("sales_sessions","token_hash"),("timesheet_sessions","token_hash"),("control_sessions","token_hash")):
+                            cur.execute(sql.SQL("SELECT user_id FROM {} WHERE {} IN ('old-1','old-2','old-3','old-5') ORDER BY user_id").format(sql.Identifier(table),sql.Identifier(token_column)))
+                            assert cur.fetchall()==[(3,),(5,)]
+                        cur.execute("SELECT count(*) FROM web_sessions WHERE token='must-not-issue'")
+                        assert cur.fetchone()==(0,)
+                    assert row("emp01")["password_hash"]==hashed
+                    assert row("emp05")["password_hash"]==old_hash
+                    # Simulate passage of challenge TTL on synthetic data only.
+                    # Production runbook requires a full post-OFF cooldown,
+                    # never direct editing/deleting challenge rows.
+                    with conn.cursor() as cur:
+                        set_role(cur,feature)
+                        cur.execute("SELECT user_id,completed_at IS NOT NULL FROM wokker_employee_password_campaign_members ORDER BY user_id")
+                        assert cur.fetchall()==[(1,True),(2,True),(5,False)]
+                        cur.execute("UPDATE wokker_employee_browser_challenge SET expires_at=clock_timestamp()-interval '1 second' WHERE user_id=5")
+                        assert cur.rowcount==1
+                        set_role(cur,legacy)
+                finally:
+                    await legacy_async.close()
+                # Resuming only after TTL expiry preserves membership history;
+                # no stale challenge can complete, pending guard applies again.
+                monkeypatch.setenv(pool.CAMPAIGN,"1")
+                monkeypatch.setenv(pool.ENABLE,"1")
+                monkeypatch.setenv("WOKKER_EMPLOYEE_BROWSER_CHALLENGE","1")
+                monkeypatch.setattr(pool,"_identity",identity)
+                for module in (first,challenge,auth_helpers,portal_session,timesheet,wokker_native):
+                    monkeypatch.setattr(module,"get_conn",bomb)
+                monkeypatch.setattr(sales.db,"get_pool",lambda app:Legacy())
+                assert not challenge.available(pending_cookie,secret)
+                assert challenge.complete(pending_cookie,new,secret,"must-not-resurrect")=="invalid"
+                assert first.campaign_required(row("emp05"))
+                assert auth_helpers._sync_create_session(5,old_hash) is None
+                assert auth_helpers._sync_create_session(1,hashed)
             finally:
                 await ap.close()
         asyncio.run(exercise())

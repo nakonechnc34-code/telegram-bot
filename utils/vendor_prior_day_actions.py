@@ -23,7 +23,7 @@ from utils import vendor_attempted_hold as hold
 APPROVALS="wokker_vendor_reviews.order_observation_prior_day_approval"
 
 
-def _selection(cur,session,uid,stamp,ctx):
+def _selection(cur,session,uid,stamp,ctx,checked_at):
     initial,grant,base_sha=ctx
     cfg,owner,b,mapping,names,allowed,feed,route=auto.locked(cur,initial,stamp)
     if owner!=uid or receiver.context(stamp)!=ctx:raise obs.Reject
@@ -55,21 +55,23 @@ def _selection(cur,session,uid,stamp,ctx):
                    origin_proof=old[ident]["proof_sha256"],binding=target["binding_revision"]))
     if not 1<=len(selected)<=35:raise obs.Reject
     evidence=dict(owner=uid,pins=list(initial[0].pins),route=route,grant=grant[3].hex(),
-                  base=base_sha,selected=selected)
+                  base=base_sha,selected=selected,checked_at=checked_at.isoformat())
     return cfg,route,selected,authority._seal(cfg[4],b"vendor-prior-approval-v1",evidence)
 
 
 def preview(session,uid,stamp):
     ctx=receiver.context(stamp)
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        _,_,selected,digest=_selection(cur,session,uid,stamp,ctx)
-        return {"count":len(selected),"decision_digest":digest,"delivery":"not_started"}
+        _,_,selected,digest=_selection(cur,session,uid,stamp,ctx,stamp)
+        return {"count":len(selected),"decision_digest":digest,"checked_at":stamp.isoformat(),"delivery":"not_started"}
 
 
-def approve(session,uid,stamp,count,digest):
+def approve(session,uid,stamp,count,digest,checked_at):
+    checked=stage.timestamp(checked_at)
+    if not stamp-timedelta(minutes=2)<=checked<=stamp:raise obs.Reject
     ctx=receiver.context(stamp)
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
-        cfg,route,selected,actual=_selection(cur,session,uid,stamp,ctx)
+        cfg,route,selected,actual=_selection(cur,session,uid,stamp,ctx,checked)
         if type(count) is not int or count!=len(selected) or type(digest) is not str or not hmac.compare_digest(digest,actual):
             raise obs.Reject
         # Exact owner decision is single use. No new approval for identical scope.
@@ -180,8 +182,8 @@ def action(session,uid,body):
         operation=body["operation"]
         if operation=="prior_preview" and set(body)=={"operation"}:
             return preview(session,uid,stage.now())
-        if operation=="prior_approve" and set(body)=={"operation","count","decision_digest","confirm"} and body["confirm"] is True:
-            return approve(session,uid,stage.now(),body["count"],body["decision_digest"])
+        if operation=="prior_approve" and set(body)=={"operation","count","decision_digest","checked_at","confirm"} and body["confirm"] is True:
+            return approve(session,uid,stage.now(),body["count"],body["decision_digest"],body["checked_at"])
         if operation=="prior_send" and set(body)=={"operation","approval_id","index","confirm"} and body["confirm"] is True:
             ident=body["approval_id"]
             if type(ident) is not str or str(UUID(ident))!=ident:raise ValueError

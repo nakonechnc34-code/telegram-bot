@@ -125,6 +125,8 @@ class RosterLimited(ValueError):
 
 
 async def _json_post(session, path, body, token=None):
+    from utils import iiko_serial_transport_gate as serial
+    serial.require_native_async()
     if path not in (_TOKEN_PATH, _ATTENDANCE_PATH):
         raise ValueError("Unapproved iiko operation")
     headers = {"Accept": "application/json", "Accept-Encoding": "identity"}

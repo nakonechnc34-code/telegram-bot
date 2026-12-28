@@ -21,6 +21,7 @@ PASSWORD = "synthetic-only-overlap-password"
 ROOT = Path(__file__).resolve().parents[1]
 OLD = Path(os.environ["OVERLAP_OLD_TREE"]).resolve()
 assert os.environ.get("DATABASE_URL") == DSN, "isolated DSN required"
+assert os.environ.get("ADMIN_PASSWORD") == PASSWORD, "synthetic password required"
 assert OLD != ROOT and not (ROOT / ".env").exists() and not (OLD / ".env").exists()
 
 

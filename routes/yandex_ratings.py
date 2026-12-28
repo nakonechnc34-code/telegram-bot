@@ -450,11 +450,16 @@ def state(cur,uid):
             "last_dispatch":{kind:latest.get((sid,kind)) for kind in KINDS},
             "previous_scheduled_day":at.date().isoformat() if at else None,
             "missed_previous_day":{kind:bool(at and (sid,kind,at) not in prior) for kind in KINDS if kind=="ratings" or b["include_overview"]}})
+    recovery=None
+    if os.getenv("WOKKER_YANDEX_REPORT_RECOVERY")=="1":
+        from utils import yandex_report_recovery
+        recovery=yandex_report_recovery.available(now)
     return {"mapping_revision":str(v["revision"]) if v else None,"mapping":v["mapping"] if v else {},
         "schedules":schedules,"territories":available,"points":active,"sources":statuses,
         "preview":render(now,rows,False),"test_available":allow_tests(),"send_available":allow_sends(),
         "scheduler_enabled":worker_enabled(),"overview_available":overview_available(),"collector_connected":False,
-        "correction_available":os.getenv("WOKKER_YANDEX_RATINGS_CORRECTION")=="1"}
+        "correction_available":os.getenv("WOKKER_YANDEX_RATINGS_CORRECTION")=="1",
+        "recovery_available":recovery}
 
 
 def set_short_lock_timeout(cur):
@@ -939,7 +944,7 @@ def unique_pairs(items):
 
 
 
-@routes.post(PREFIX+"/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview|correction_preview|correct_ratings}")
+@routes.post(PREFIX+"/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview|correction_preview|correct_ratings|recovery_preview|recover_report}")
 async def handle(request):
     if not owner(): return reply({"error":"unavailable"},404)
     if not is_portal_same_origin(request): return reply({"error":"forbidden"},403)
@@ -952,12 +957,16 @@ async def handle(request):
             if len(raw)>150000: raise ValueError
         body=json.loads(raw,object_pairs_hook=unique_pairs)
         op=request.match_info["op"]
-        if op in ("correction_preview","correct_ratings"):
+        if op in ("correction_preview","correct_ratings","recovery_preview","recover_report"):
             if (request.query or request.headers.getall("Authorization",[]) or request.headers.getall("X-Token",[])
                 or request.headers.getall("X-Wokker-Portal",[])!=["admin"]):
                 raise PermissionError
-            from utils import yandex_rating_correction
-            result=await _run(yandex_rating_correction.action,key,uid,op,body)
+            if op in ("recovery_preview","recover_report"):
+                from utils import yandex_report_recovery
+                result=await _run(yandex_report_recovery.action,key,uid,op,body)
+            else:
+                from utils import yandex_rating_correction
+                result=await _run(yandex_rating_correction.action,key,uid,op,body)
         else:
             result=await _run(action,key,uid,op,body)
         if request.match_info["op"]=="preview":

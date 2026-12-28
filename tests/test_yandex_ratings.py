@@ -474,6 +474,17 @@ def test_http_owner_only_and_preview(monkeypatch):
             fake_action.return_value=b"\x89PNG"
             response=await client.post(r.PREFIX+"/preview",headers=headers,json={})
             assert response.status==200 and response.content_type=="image/png"
+            from utils import yandex_report_recovery
+            recovery_action=Mock(return_value={"available":False,"state":"attempted"})
+            monkeypatch.setattr(yandex_report_recovery,"action",recovery_action)
+            for op in ("recovery_preview","recover_report"):
+                endpoint=r.PREFIX+"/"+op
+                assert (await client.post(endpoint,headers={**headers,"X-Wokker-Portal":"mobile"},json={})).status==403
+                assert (await client.post(endpoint+"?unsafe=1",headers={**headers,"X-Wokker-Portal":"admin"},json={})).status==403
+                assert (await client.post(endpoint,headers={**headers,"X-Wokker-Portal":"admin","Authorization":"Bearer not-real"},json={})).status==403
+                good=await client.post(endpoint,headers={**headers,"X-Wokker-Portal":"admin"},json={})
+                assert good.status==200 and await good.json()=={"available":False,"state":"attempted"}
+                assert recovery_action.call_args.args[-2:]==(op,{})
     asyncio.run(scenario())
 
 

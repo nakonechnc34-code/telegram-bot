@@ -7,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 import re
+from time import monotonic, sleep
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 from aiohttp import web
@@ -780,7 +781,42 @@ def tick(now,retry_after=None):
             logger.warning("Yandex ratings preflight/dispatch: %s",type(exc).__name__)
 
 
+# Only synchronous, same-process retries of the exact newly committed claim.
+# A known pre-send SQL lock/statement error must leave its transaction entirely;
+# never keep using its aborted cursor or retry after a provider call.
+_FINISH_RETRY_DELAYS=(0.25,0.75)
+_FINISH_RETRY_WINDOW=10.0
+_PRE_SEND_RETRYABLE=frozenset({"55P03","57014"})
+
+
+class _PreSendRetry(Exception):
+    """Propagates only after a known pre-upload DB error and full rollback."""
+
+
 def finish_day(uid,sid,rev,at,kind,client):
+    deadline=monotonic()+_FINISH_RETRY_WINDOW
+    for attempt,delay in enumerate((0.0,*_FINISH_RETRY_DELAYS)):
+        if attempt:
+            if monotonic()+delay>=deadline:
+                break
+            sleep(delay)
+            if monotonic()>=deadline:
+                break
+        try:
+            return _finish_day_once(uid,sid,rev,at,kind,client,
+                                    retry_deadline=deadline if attempt else None)
+        except _PreSendRetry:
+            # The dedicated connection context rolled back before this
+            # private exception reached us. If rollback/connection outcome
+            # was ambiguous it raises Unavailable instead, never this marker.
+            continue
+    # The exact claim may be closed as skipped only after a new successful
+    # complete verification, with no possible send_photo invocation in this
+    # sequence. Persistent lock/change/failure leaves attempted untouched.
+    return _finish_day_once(uid,sid,rev,at,kind,client,no_send=True)
+
+
+def _finish_day_once(uid,sid,rev,at,kind,client,*,no_send=False,retry_deadline=None):
     phase="finish_connection"
     provider="not_called"
     try:
@@ -800,10 +836,12 @@ def finish_day(uid,sid,rev,at,kind,client):
                     raise Conflict
                 target_ok(cur,b["chat_id"],b["topic_id"])
                 period=period_for(b,at) if kind=="overview" else (None,None)
-                cur.execute("""SELECT period_from,period_through FROM wokker_yandex_ratings.dispatch
+                cur.execute("""SELECT period_from,period_through,chat_id,topic_id,report_date
+                    FROM wokker_yandex_ratings.dispatch
                     WHERE schedule_id=%s AND scheduled_at=%s AND revision=%s AND kind=%s AND state='attempted'""",(sid,at,rev,kind))
                 claim=cur.fetchone()
-                if not claim or (claim["period_from"],claim["period_through"])!=period:
+                if (not claim or (claim["period_from"],claim["period_through"])!=period
+                        or (claim["chat_id"],claim["topic_id"],claim["report_date"])!=(b["chat_id"],b["topic_id"],at.date())):
                     raise Conflict
                 png=ready_payload(cur,b,at,now,kind)
                 if png is None:
@@ -812,25 +850,49 @@ def finish_day(uid,sid,rev,at,kind,client):
                 # No shared module-wide advisory lock is held during the provider call.
             except (Conflict,PermissionError) as exc:
                 _dispatch_diagnostic(kind,phase,exc,provider)
-            except Exception as exc:
-                outcome="unconfirmed"
+                if no_send or retry_deadline is not None:
+                    raise
+            except DatabaseError as exc:
                 _dispatch_diagnostic(kind,phase,exc,provider)
-            else:
+                if no_send:
+                    raise
+                if getattr(exc,"pgcode",None) in _PRE_SEND_RETRYABLE:
+                    # Do not execute anything else in the aborted transaction.
+                    # Non-DB control exception exits both connection contexts;
+                    # failed rollback/connection drift masks it as Unavailable.
+                    raise _PreSendRetry() from None
+                if retry_deadline is not None:
+                    raise
                 outcome="unconfirmed"
-                phase="send_photo"
-                provider="send_photo_called_unknown"
-                try:
-                    receipt=send_photo(client,b["chat_id"],b["topic_id"],png)
-                    if type(receipt) is int and receipt>0:
-                        outcome="sent"
-                        provider="validated_receipt_returned"
-                except Exception as exc:
-                    _dispatch_diagnostic(kind,phase,exc,provider)
+            except Exception as exc:
+                _dispatch_diagnostic(kind,phase,exc,provider)
+                if no_send or retry_deadline is not None:
+                    raise
+                outcome="unconfirmed"
+            else:
+                # A freshly revalidated retry may have consumed the remaining
+                # retry window while establishing its dedicated connection.
+                # This is now a verified no-send settlement, never a late I/O.
+                if retry_deadline is not None and monotonic()>=retry_deadline:
+                    no_send=True
+                if not no_send:
+                    outcome="unconfirmed"
+                    phase="send_photo"
+                    provider="send_photo_called_unknown"
+                    try:
+                        receipt=send_photo(client,b["chat_id"],b["topic_id"],png)
+                        if type(receipt) is int and receipt>0:
+                            outcome="sent"
+                            provider="validated_receipt_returned"
+                    except Exception as exc:
+                        _dispatch_diagnostic(kind,phase,exc,provider)
             phase="finalize_update"
             try:
                 cur.execute("""UPDATE wokker_yandex_ratings.dispatch SET state=%s,receipt=%s
                     WHERE schedule_id=%s AND scheduled_at=%s AND revision=%s AND kind=%s AND state='attempted'""",
                             (outcome,receipt if outcome=="sent" else None,sid,at,rev,kind))
+                if no_send and cur.rowcount!=1:
+                    raise Conflict
             except DatabaseError as exc:
                 # The dedicated connection wrapper normalizes SQLSTATEs into
                 # Unavailable. Record this fixed classification before that
@@ -838,6 +900,8 @@ def finish_day(uid,sid,rev,at,kind,client):
                 _dispatch_diagnostic(kind,phase,exc,provider)
                 raise
             phase="finalize_commit"
+    except _PreSendRetry:
+        raise
     except Exception as exc:
         _dispatch_diagnostic(kind,phase,exc,provider)
         raise

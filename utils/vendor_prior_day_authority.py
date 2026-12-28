@@ -69,7 +69,7 @@ def _manifest(row, origin, old, target, *, cfg, uid, pins, grant, route, base_sh
 
 
 def locked_manifests(cur, initial, session, uid, approval, *, grant, base_sha,
-                     stamp, authority):
+                     stamp, authority, subset=None):
     """Call inside same shared advisory-lock transaction; caller controls rollback.
 
     Approval tuple: (start ISO, expiry ISO, exact tuple of (identity, receipt UUID)).
@@ -87,6 +87,13 @@ def locked_manifests(cur, initial, session, uid, approval, *, grant, base_sha,
             or len({x[0] for x in selected})!=len(selected)
             or len({x[1] for x in selected})!=len(selected)):
         raise obs.Reject
+    # After an earlier item has been claimed, reissue only an exact subset of
+    # the original immutable scope, never create new approval or broaden it.
+    if subset is not None:
+        if (type(subset) is not tuple or not subset or len(set(subset))!=len(subset)
+                or not set(subset)<={x[0] for x in selected}):
+            raise obs.Reject
+        selected=tuple(x for x in selected if x[0] in subset)
     cfg,owner,b,mapping,names,allowed,feed,route=auto.locked(cur,initial,stamp)
     if owner!=uid or authority()!=approval:raise obs.Reject
     obs.v.actor(cur,session,uid)

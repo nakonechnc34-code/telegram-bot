@@ -20,18 +20,22 @@ ROOT = Path(__file__).resolve().parents[1]
 assert os.environ.get("DATABASE_URL") == DSN
 assert not (ROOT / ".env").exists()
 sys.path.insert(0,str(ROOT))
+from scripts.wokker_scoped_quota_fixture import create_roles,role_env,install,drop_all
 KEY = "a"*64
 PASSWORD = "synthetic-post-limit-ci-password"
 # Actual routes requiring auth plus unknown path. All should count as POST.
 PATHS = ("/api/admin/me", "/api/auth/logout", "/api/not-a-real-endpoint")
 
 
-def launch(port, *, key=KEY, limit="5", mode="1"):
+def launch(port, *, key=KEY, limit="5", mode="1", scope=None):
     env = {k:os.environ[k] for k in ("PATH","HOME","LANG") if k in os.environ}
     env.update(DATABASE_URL=DSN, ADMIN_LOGIN="adm01", ADMIN_PASSWORD=PASSWORD,
                PORT=str(port), PYTHONUNBUFFERED="1", RUN_MIGRATIONS="true",
                API_RATE_LIMIT_PER_MINUTE=limit,
                WOKKER_POST_SHARED_LIMIT=mode, WOKKER_POST_LIMIT_HMAC_KEY=key)
+    env.update(role_env(DSN))
+    if scope is not None:
+        env.update(scope)
     return subprocess.Popen([sys.executable,"app.py"], cwd=ROOT,env=env)
 
 
@@ -73,48 +77,38 @@ def stop(p):
 
 def role_contract():
     from utils import post_shared_limit as limiter
-    import db
+    from utils.quota_scoped_pool import cleanup,post_connection
+    os.environ.update(role_env(DSN))
     async def verify():
         os.environ["WOKKER_POST_SHARED_LIMIT"]="1"
         os.environ["WOKKER_POST_LIMIT_HMAC_KEY"]=KEY
-        async with asyncpg.create_pool(
-            "postgresql://post_quota_runtime:ci-runtime-only@127.0.0.1:5432/post_limit_test",
-            min_size=1,max_size=2,statement_cache_size=0
-        ) as pool:
-            db._async_pool=pool
-            try:
-                result=await limiter.admit("192.0.2.147",5)
-                assert result==(True,False),result
-                async with pool.acquire() as con:
-                    row=await con.fetchrow("SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user")
-                    assert tuple(row)==(False,False)
-                    try:
-                        await con.execute("UPDATE public.wokker_post_limit_config SET requests_per_minute=6")
-                        raise AssertionError("runtime config mutation accepted")
-                    except asyncpg.InsufficientPrivilegeError:
-                        pass
-                    try:
-                        await con.execute("TRUNCATE public.wokker_post_attempts")
-                        raise AssertionError("runtime TRUNCATE accepted")
-                    except asyncpg.InsufficientPrivilegeError:
-                        pass
-            finally:
-                db._async_pool=None
+        try:
+            assert await limiter.admit("192.0.2.147",5)==(True,False)
+            async with post_connection() as con:
+                row=await con.fetchrow("SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user")
+                assert tuple(row)==(False,False)
+            for sql in ("UPDATE public.wokker_post_limit_config SET requests_per_minute=6",
+                        "TRUNCATE public.wokker_post_attempts"):
+                try:
+                    async with post_connection() as con:
+                        await con.execute(sql)
+                    raise AssertionError("excess privilege accepted")
+                except asyncpg.InsufficientPrivilegeError:
+                    pass
+        finally:
+            await cleanup()
     asyncio.run(verify())
-    print("PASS: non-superuser/no-BYPASSRLS role can reserve; config mutation and TRUNCATE denied")
-
+    print("PASS: direct scoped POST role, config mutation and TRUNCATE denied")
 
 def main():
+    create_roles(DSN)
     old, new=launch(18080),launch(18081)
     try:
         ready(18080,old);ready(18081,new)
         assert request(18080,PATHS[0])[0]==503
         assert request(18081,PATHS[1])[0]==503
         assert request(18080,"/readyz",method="GET")[0]==200
-        with psycopg2.connect(DSN) as conn, conn.cursor() as cur:
-            cur.execute((ROOT/"docs/sql/wokker-post-shared-limit.sql").read_text())
-            cur.execute("INSERT INTO public.wokker_post_limit_config(key_fingerprint,requests_per_minute) VALUES(%s,5)",
-                        (hmac.new(bytes.fromhex(KEY),b"wokker-post-key-v1",hashlib.sha256).hexdigest(),))
+        install(DSN,"post",KEY)
         with ThreadPoolExecutor(max_workers=8) as pool:
             jobs=[pool.submit(request,18080+i%2,PATHS[i%len(PATHS)],ip=f"192.0.2.{i+1}") for i in range(12)]
             results=[j.result() for j in jobs]
@@ -146,6 +140,24 @@ def main():
                 assert request(18082,PATHS[0])[0]==503
             finally:
                 stop(mismatch)
+        # Existing pooled session detects privilege drift before reservation.
+        with psycopg2.connect(DSN) as conn,conn.cursor() as cur:
+            cur.execute("GRANT UPDATE ON public.wokker_post_limit_config TO post_quota_runtime")
+        try:
+            assert request(18080,PATHS[0])[0]==503
+        finally:
+            with psycopg2.connect(DSN) as conn,conn.cursor() as cur:
+                cur.execute("REVOKE UPDATE ON public.wokker_post_limit_config FROM post_quota_runtime")
+        # Wrong or missing scoped identity must never use global DB_URL.
+        for bad in ({"WOKKER_POST_QUOTA_DSN":""},
+                    {"WOKKER_POST_QUOTA_DSN":DSN,"WOKKER_POST_QUOTA_ROLE":"post"},
+                    {"WOKKER_POST_QUOTA_ROLE":"wrong"}):
+            rejected=launch(18083,scope=bad)
+            try:
+                ready(18083,rejected)
+                assert request(18083,PATHS[0])[0]==503
+            finally:
+                stop(rejected)
         # Simulate stale bucket only in disposable CI database.
         with psycopg2.connect(DSN) as conn, conn.cursor() as cur:
             cur.execute("UPDATE public.wokker_post_attempts SET attempted_at=ARRAY[clock_timestamp()-interval '3 minutes'],updated_at=clock_timestamp()-interval '3 minutes'")
@@ -156,20 +168,9 @@ def main():
         print("PASS: missing schema fails closed; 5/60s shared quota across real POST routes and two server processes, forged IP, expiry, unchanged GET, key/quota mismatch, bounded stale cleanup")
     finally:
         stop(old);stop(new)
-    # Separate actual non-superuser role: exact grant/policies under FORCE-RLS.
-    # This proves the SQL contract without proposing a production role.
-    with psycopg2.connect(DSN) as conn, conn.cursor() as cur:
-        cur.execute("""CREATE ROLE post_quota_runtime LOGIN PASSWORD 'ci-runtime-only'
-            NOSUPERUSER NOINHERIT NOBYPASSRLS NOREPLICATION""")
-        cur.execute("GRANT USAGE ON SCHEMA public TO post_quota_runtime")
-        cur.execute("GRANT SELECT ON public.wokker_post_limit_config TO post_quota_runtime")
-        cur.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON public.wokker_post_attempts TO post_quota_runtime")
-        cur.execute("CREATE POLICY quota_config_read ON public.wokker_post_limit_config FOR SELECT TO post_quota_runtime USING (true)")
-        cur.execute("CREATE POLICY quota_attempts_runtime ON public.wokker_post_attempts FOR ALL TO post_quota_runtime USING (true) WITH CHECK (true)")
     role_contract()
     # No flag: same existing local quota, no new schema required.
-    with psycopg2.connect(DSN) as conn, conn.cursor() as cur:
-        cur.execute("DROP TABLE public.wokker_post_attempts, public.wokker_post_limit_config")
+    drop_all(DSN)
     legacy=launch(18080,mode="0")
     try:
         ready(18080,legacy)

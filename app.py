@@ -777,6 +777,8 @@ app.cleanup_ctx.append(ios_notification_startup())
 from routes.schedule_iiko_network import roster_warm_context
 app.cleanup_ctx.append(roster_warm_context)
 app.on_cleanup.append(close_iiko_check_history)
+from utils.quota_scoped_pool import cleanup as quota_pool_cleanup
+app.on_cleanup.append(quota_pool_cleanup)
 app.add_routes(sales_routes)
 app.add_routes(telegram_reminder_routes.routes)
 app.add_routes(vendor_review_routes.routes)

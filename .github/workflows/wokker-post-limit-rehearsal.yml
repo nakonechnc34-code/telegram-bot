@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'utils/post_shared_limit.py'
+      - 'utils/quota_scoped_pool.py'
+      - 'scripts/wokker_scoped_quota_fixture.py'
+      - 'ops/shared_quota/install.py'
       - 'middleware/rate_limit.py'
       - 'scripts/wokker_post_limit_rehearsal.py'
       - 'docs/sql/wokker-post-shared-limit.sql'

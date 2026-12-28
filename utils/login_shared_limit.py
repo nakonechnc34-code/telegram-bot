@@ -6,7 +6,8 @@ import re
 from datetime import timedelta
 from uuid import uuid4
 
-from db import get_conn, _run
+from db import _run
+from utils.quota_scoped_pool import login_connection as get_conn
 
 FLAG = "WOKKER_LOGIN_SHARED_LIMIT"
 KEY = "WOKKER_LOGIN_LIMIT_HMAC_KEY"

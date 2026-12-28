@@ -100,6 +100,14 @@ async def fixture_lab():
                 assert len(raw)==1024 and hashlib.sha256(raw).hexdigest()==f["sha256"]
                 with patch.dict(FIXTURE_DIGESTS,{"http"+str(i):f["sha256"]}):
                     for rest in ("a","b"):obj[(rest,f["sha256"])]=storage.create("http"+str(i))
+            from tests.invoice_examples import SAMPLES
+            from utils.procurement_invoice_snapshot import FixtureObject
+            from utils.invoice_bridge.contract import MIME,SETS,manifest
+            for digest in SAMPLES:
+                for rest in ("a","b"):
+                    ref=uuid4()
+                    storage._objects[ref]=FixtureObject(ref,digest,MIME,len(manifest(SETS[digest])))
+                    obj[(rest,digest)]=ref
             lab=Lab(Rehearsal(storage,b"fixture"*8,WORKER),obj)
             # Real sync session/account functions use the exact same isolated schema.
             sync=ThreadedConnectionPool(1,3,dsn,options=f"-csearch_path={schema}")

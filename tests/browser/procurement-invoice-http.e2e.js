@@ -32,3 +32,61 @@ test('ungranted manager cannot open invoice page',async({browser})=>{
  const page=await context.newPage();await page.goto('http://localhost:8770/_fixture_session/6');const response=await page.goto('http://localhost:8770'+PAGE);
  expect(response.status()).toBe(403);await context.close()
 });
+
+test('offline outbox, ordered originals, explicit Windows result, scoped order comparison',async({browser})=>{
+ const {execFileSync}=require('node:child_process');
+ const path=require('node:path');
+ const ctx=await browser.newContext({viewport:{width:320,height:780}});
+ const page=await ctx.newPage();
+ const go=async name=>page.getByRole('button',{name,exact:true}).click();
+ await page.goto('http://localhost:8770/_fixture_session/3');
+ await page.getByRole('link',{name:'Накладные',exact:true}).click();
+ const uploaded=page.getByRole('tab',{name:/Загружены/});
+ const before=Number((await uploaded.textContent()).split('·')[1]);
+ if((await page.getByRole('tab',{name:/Ожидают/}).textContent()).endsWith('1')){
+  await go('Добавить фото к заказу');
+ }else{
+  await uploaded.click();
+  await page.getByRole('button',{name:'Добавить ещё учебное фото'}).first().click();
+ }
+ const images=path.resolve(__dirname,'../fixtures/invoice-pages');
+ await page.getByLabel('Прикрепить учебное фото').setInputFiles(path.join(images,'single.png'));
+ const submit=page.getByRole('button',{name:'В очередь на сверку'});
+ await expect(submit).toBeEnabled();
+ await ctx.setOffline(true);
+ await submit.click();
+ await expect(page.getByText('Нет подтверждения сервера',{exact:true})).toBeVisible();
+ await ctx.setOffline(false);
+ await page.reload();
+ await go('Повторить отправку');
+ await expect(page.getByRole('tab',{name:'Загружены · '+(before+1)})).toBeVisible();
+ const desktop=()=>execFileSync('python',['-B','-m','tests.invoice_desktop_smoke','--loopback'],
+     {cwd:path.resolve(__dirname,'../..'),timeout:22000,stdio:'inherit'});
+ desktop();
+ await go('Обновить статусы');
+ await expect(page.getByText('Позиции и количество совпали с заказом')).toBeVisible();
+ await page.getByText(/№ Т-902/).click();
+ await expect(page.getByText(/Рис учебный/)).toBeVisible();
+ await go('+ Загрузить накладную');
+ const select=names=>page.getByLabel('Прикрепить учебное фото').setInputFiles(names.map(x=>path.join(images,x+'.png')));
+ await select(['02','01','03']);
+ await expect(page.getByText(/Проверьте порядок/)).toBeVisible();
+ await expect(submit).toBeDisabled();
+ await go('Лист 2 выше');
+ await expect(submit).toBeEnabled();
+ await page.route('**/order-invoices/bundle',async route=>{
+  await route.fetch();await route.abort();
+ },{times:1});
+ await submit.click();
+ await go('Повторить отправку');
+ await expect(page.getByRole('tab',{name:'Загружены · '+(before+2)})).toBeVisible();
+ await expect(page.getByText(/повтор не создан/)).toBeVisible();
+ desktop();
+ await go('Обновить статусы');
+ await expect(page.getByText('Сверено вручную')).toHaveCount(2);
+ await page.getByText(/№ УЧ-00081/).click();
+ await expect(page.getByText(/0007 · Сахар/)).toBeVisible();
+ await expect(page.getByText(/192.19 ₽/)).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+ await ctx.close();
+});

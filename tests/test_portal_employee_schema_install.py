@@ -222,7 +222,7 @@ def test_campaign_dedicated_role_boundary_without_global_role_switch(monkeypatch
                    (("schema", schema), ("legacy", legacy), ("feature", feature))}
     old = "synthetic-old-password"
     new = "synthetic-new-password"
-    secret = b"synthetic-only" * 4
+    secret = bytes(range(32))  # synthetic native session requires a 32-byte key
     old_hash = hash_password(old)
 
     def set_role(cur, role):

@@ -701,12 +701,12 @@ def _exercise_ios_news_final_projection(q,restored,handle,schedule_handle,monkey
         # It is scoped to the News branch, not schedule/pilot or enrollment.
         q("""CREATE FUNCTION wokker_work.wk_test_ios_news_projection_input(ref uuid,session_key text)
              RETURNS TABLE(kind text,login text,position text,is_fired boolean)
-             LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $
+             LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
              SELECT t.kind,u.login,u.position,u.is_fired
              FROM wokker_work.ios_open(ref,session_key,NULL) t
              JOIN public.users u ON t.uid=u.user_id
              WHERE t.kind='news.published'
-             $;
+             $$;
              REVOKE ALL ON FUNCTION wokker_work.wk_test_ios_news_projection_input(uuid,text) FROM PUBLIC;
              GRANT USAGE ON SCHEMA wokker_work TO wk_test_ios_news_projection;
              GRANT EXECUTE ON FUNCTION wokker_work.wk_test_ios_news_projection_input(uuid,text) TO wk_test_ios_news_projection""")

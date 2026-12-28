@@ -6,6 +6,8 @@ from hashlib import sha256
 import hmac
 import os
 import re
+from pathlib import Path
+import pwd
 
 from utils import vendor_periodic_stage as stage, vendor_reverse_snapshot as wire
 from utils import vendor_order_alert_proof as order
@@ -13,11 +15,13 @@ from utils import vendor_prior_day_proof as prior, vendor_prior_day_observer as 
 from utils import vendor_recovery_mailbox as signing
 
 FLAG="WOKKER_VENDOR_PERIODIC_PRIOR_DAY_SOURCE"
-VERSION="wokker-vendor-prior-source-v1"
-DOMAIN=b"wokker-vendor-prior-source-v1\x00"
+VERSION="wokker-vendor-prior-source-v2"
+DOMAIN=b"wokker-vendor-prior-source-v2\x00"
 POLICY="prior-day-scope.json"
 REQUEST="prior-day-request.json"
 PATH="/vendor-periodic/prior-proof/"
+POST_PATH="/vendor-periodic/prior-mailbox"
+MAILBOX=Path("/var/lib/wokker-vendor-prior-mailbox")
 CHUNK=8
 MIN_EXTRA_SECONDS=150
 
@@ -47,23 +51,22 @@ def verify(policy_raw,request_raw,mapping,base,grant,stamp):
         p=wire.decode(policy_raw,limit=16384)
         if (type(p) is not dict or set(p)!={"version","provider_allows_prior_day_comment_transfer",
                 "owner","route_sha256","base_grant_sha256","grant_sha256","pins","epoch",
-                "not_before","until","client_fingerprint","request_sha256","routes","count"}
+                "not_before","until","client_fingerprint","routes","max_items"}
                 or p["version"]!=VERSION or p["provider_allows_prior_day_comment_transfer"] is not True
                 or wire.encode(p)!=policy_raw or not all(prior._hash(p[x]) for x in
-                    ("owner","route_sha256","base_grant_sha256","grant_sha256","client_fingerprint","request_sha256"))
+                    ("owner","route_sha256","base_grant_sha256","grant_sha256","client_fingerprint"))
                 or p["base_grant_sha256"]!=base[3].hex() or p["grant_sha256"]!=grant[3].hex()
                 or p["pins"]!=list(base[0]) or p["epoch"]!=grant[0]
-                or type(p["count"]) is not int or not 1<=p["count"]<=35
+                or type(p["max_items"]) is not int or not 1<=p["max_items"]<=35
                 or type(p["routes"]) is not dict or set(p["routes"])!=set(mapping)
                 or any(not prior._uuid(v) for v in p["routes"].values()) or len(set(p["routes"].values()))!=2):raise ValueError
         start,end=stage.timestamp(p["not_before"]),stage.timestamp(p["until"])
-        if not grant[1]<=start<=stamp<end<=grant[2]<=base[1] or end-start>timedelta(minutes=30):
+        if not grant[1]<=start<=stamp<end<=grant[2]<=base[1]:
             raise ValueError
         req=wire.decode(request_raw)
         if (type(req) is not dict or set(req)!={"content","certificate","signature"}
                 or wire.encode(req)!=request_raw):raise ValueError
         content=wire.encode(req["content"])
-        if not hmac.compare_digest(sha256(content).hexdigest(),p["request_sha256"]):raise ValueError
         cert_der=signing._unb64(req["certificate"],16384)
         if not hmac.compare_digest(sha256(cert_der).hexdigest(),p["client_fingerprint"]):raise ValueError
         x509,hashes,serialization,padding,rsa=signing._rsa()
@@ -74,25 +77,84 @@ def verify(policy_raw,request_raw,mapping,base,grant,stamp):
                    padding.PSS(mgf=padding.MGF1(hashes.SHA256()),salt_length=32),hashes.SHA256())
         body=req["content"]
         if (type(body) is not dict or set(body)!={"version","manifests"} or body["version"]!=VERSION
-                or type(body["manifests"]) is not list or len(body["manifests"])!=p["count"]):raise ValueError
-        entries=[];seen=set();receipts=set()
+                or type(body["manifests"]) is not list or not 1<=len(body["manifests"])<=p["max_items"]):raise ValueError
+        entries=[];seen=set();receipts=set();window=None
         args=dict(pins=base[0],grant=grant,owner=p["owner"],route=p["route_sha256"],
                   base_sha=p["base_grant_sha256"],mapping=mapping)
         for manifest in body["manifests"]:
             raw=wire.encode(manifest);m,lo,hi=prior._manifest(raw,**args,stamp=stamp)
             item=m["item"];identity=order.key(item)
-            if (lo!=start or hi!=end or p["routes"][item["restaurant_key"]]!=item["binding_revision"]
+            if window is None:window=(lo,hi)
+            if ((lo,hi)!=window or not start<=lo<hi<=end or p["routes"][item["restaurant_key"]]!=item["binding_revision"]
                     or identity in seen or m["receipt"] in receipts):raise ValueError
             seen.add(identity);receipts.add(m["receipt"]);entries.append((raw,item))
-        return p,tuple(entries),sha256(policy_raw+request_raw).hexdigest()
+        p=dict(p,not_before=window[0].isoformat(),until=window[1].isoformat(),count=len(entries))
+        return p,tuple(entries),sha256(policy_raw+content).hexdigest()
     except Exception:raise stage.Stop("permission_required") from None
+
+
+def _policy(group):
+    d=stage.open_directory(stage.CONFIG,0,group,0o750)
+    try:return stage.read_file(d,POLICY,16384,0,group)
+    finally:os.close(d)
+
+
+def _mailbox(group):
+    uid=pwd.getpwnam("wokker-transport").pw_uid
+    return stage.open_directory(MAILBOX,uid,group,0o2750),uid
 
 
 def load(group,mapping,base,grant,stamp):
     if not enabled() or not prior.enabled():raise stage.Stop("permission_required")
-    d=stage.open_directory(stage.CONFIG,0,group,0o750)
-    try:return verify(stage.read_file(d,POLICY,16384,0,group),
-                      stage.read_file(d,REQUEST,wire.MAX_BODY,0,group),mapping,base,grant,stamp)
+    d,uid=_mailbox(group)
+    try:return verify(_policy(group),stage.read_file(d,REQUEST,wire.MAX_BODY,uid,group),mapping,base,grant,stamp)
+    finally:os.close(d)
+
+
+def install(group,mapping,base,grant,stamp,request_raw,peer_pin):
+    """Transport-account sole writer, exact signed batch over existing pinned mTLS."""
+    if not enabled() or not prior.enabled():raise stage.Stop("permission_required")
+    policy=_policy(group);candidate=verify(policy,request_raw,mapping,base,grant,stamp)
+    p,entries,ident=candidate
+    if not hmac.compare_digest(p["client_fingerprint"],peer_pin):raise stage.Stop("permission_required")
+    d,uid=_mailbox(group)
+    try:
+        try:old=stage.read_file(d,REQUEST,wire.MAX_BODY,uid,group)
+        except FileNotFoundError:old=None
+        if old is not None:
+            try:existing=verify(policy,old,mapping,base,grant,stamp)
+            except stage.Stop:
+                # An expired old request may be replaced, but malformed/unknown
+                # storage is not silently discarded. Verify at its last instant.
+                try:
+                    body=wire.decode(old)["content"]["manifests"]
+                    expiry=stage.timestamp(body[0]["until"])
+                    if expiry>stamp:raise ValueError
+                    existing=verify(policy,old,mapping,base,grant,expiry-timedelta(microseconds=1))
+                except Exception:raise stage.Stop("permission_changed") from None
+                if ident==existing[2]:raise stage.Stop("permission_changed")
+            else:
+                if existing!=candidate:raise stage.Stop("permission_changed")
+                return wire.encode({"state":"installed","scope_sha256":ident,"count":p["count"]})
+        if _policy(group)!=policy:raise stage.Stop("permission_changed")
+        stage.publish(d,REQUEST,request_raw)
+        return wire.encode({"state":"installed","scope_sha256":ident,"count":p["count"]})
+    finally:os.close(d)
+
+
+def purge_request(group,mapping,base,grant,stamp):
+    """Transport alone removes only an independently revalidated expired request."""
+    if not enabled():return
+    d,uid=_mailbox(group)
+    try:
+        try:raw=stage.read_file(d,REQUEST,wire.MAX_BODY,uid,group)
+        except FileNotFoundError:return
+        try:
+            expiry=stage.timestamp(wire.decode(raw)["content"]["manifests"][0]["until"])
+            if expiry>stamp:return
+            verify(_policy(group),raw,mapping,base,grant,expiry-timedelta(microseconds=1))
+        except Exception:return
+        os.unlink(REQUEST,dir_fd=d);os.fsync(d)
     finally:os.close(d)
 
 

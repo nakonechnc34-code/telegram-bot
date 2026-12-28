@@ -39,12 +39,12 @@ def test_prior_claim_actual_transactions_and_parallel_no_replay(monkeypatch):
                      receipt bigint,order_number text,first_seen timestamptz,display_day date,restaurant_key text,rating integer)""")
         cur.execute("GRANT SELECT,UPDATE ON "+deferred.SEEN+" TO wokker_yandex_runtime")
     now=datetime.now(timezone.utc)
-    ids=["a"*64,"b"*64,"c"*64]
+    ids=["a"*64,"b"*64,"c"*64,"d"*64]
     with admin.cursor() as cur:
         for i,ident in enumerate(ids):
             cur.execute("INSERT INTO "+deferred.SEEN+" VALUES(%s,'pending',NULL,%s,%s,%s,'point',3)",
-                  (ident,"261227-%07d"%(123456+i),now-timedelta(hours=17) if i<2 else now,
-                   (now-timedelta(days=1)).date() if i<2 else now.date()))
+                  (ident,"261227-%07d"%(123456+i),now-timedelta(hours=17) if i!=2 else now,
+                   (now-timedelta(days=1)).date() if i!=2 else now.date()))
     @contextmanager
     def connect():
         db=psycopg2.connect(DSN)
@@ -75,7 +75,7 @@ def test_prior_claim_actual_transactions_and_parallel_no_replay(monkeypatch):
     def body(ident):
         return {"manifest":{"item":{"observation_hash":ident,"binding_revision":str(uuid4())},
            "receipt":str(uuid4()),"route_sha256":"f"*64,"until":(now+timedelta(minutes=10)).isoformat()}}
-    b1,b2=body(ids[0]),body(ids[1])
+    b1,b2,b3=body(ids[0]),body(ids[1]),body(ids[3])
     read=lambda cur:approval
     def claim(body):return receiver._claim("session",1,approval,read,body,now,ctx)
     # Parallel callers contend through shared advisory and unique identity.
@@ -92,20 +92,63 @@ def test_prior_claim_actual_transactions_and_parallel_no_replay(monkeypatch):
     def provider(*args):sent.append(args);return 123
     monkeypatch.setattr(obs.v,"send",provider)
     assert receiver._deliver("session",1,approval,read,b1,now,ctx,token,lambda:now)=="sent"
-    token2=claim(b2)
     def unknown(*args):sent.append(args);raise OSError("synthetic response lost")
     monkeypatch.setattr(obs.v,"send",unknown)
-    assert receiver._deliver("session",1,approval,read,b2,now,ctx,token2,lambda:now)=="unconfirmed"
-    with pytest.raises(obs.Reject):claim(b2)
-    assert len(sent)==2
+    fetched=[]
+    def fetch():fetched.append("fetch");return b2
+    assert receiver.send_one("session",1,approval,read,fetch,lambda:now)=="unconfirmed"
+    assert fetched==["fetch","fetch"]
+    with pytest.raises(obs.Reject):receiver.send_one("session",1,approval,read,fetch,lambda:now)
+    assert fetched==["fetch","fetch","fetch"] # rejected before second fetch/provider
+
+    fetched.clear()
+    def fetch_success():fetched.append("fetch");return b3
+    monkeypatch.setattr(obs.v,"send",lambda *args:(sent.append(args) or 124))
+    assert receiver.send_one("session",1,approval,read,fetch_success,lambda:now)=="sent"
+    assert fetched==["fetch","fetch"]
+    assert len(sent)==3
     with connect() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("SELECT observation_hash,state,receipt FROM "+deferred.SEEN+" ORDER BY observation_hash")
-        assert [(r["state"],r["receipt"]) for r in cur.fetchall()]==[("sent",123),("pending",None),("pending",None)]
+        assert [(r["state"],r["receipt"]) for r in cur.fetchall()]==[("sent",123),("pending",None),("pending",None),("sent",124)]
         cur.execute("SELECT state,provider_receipt FROM "+authority.CLAIMS+" ORDER BY observation_hash")
-        assert [(r["state"],r["provider_receipt"]) for r in cur.fetchall()]==[("sent",123),("unconfirmed",None)]
+        assert [(r["state"],r["provider_receipt"]) for r in cur.fetchall()]==[("sent",123),("unconfirmed",None),("sent",124)]
         # Ordinary prior fence does not touch the new current identity.
         fence.guard(cur,ids[2])
     with pytest.raises(psycopg2.Error):
         with connect() as db,db.cursor() as cur:
             cur.execute("DELETE FROM "+authority.CLAIMS)
     admin.close()
+
+def test_prior_operator_membership_exact_grantor_survives_and_rollback():
+    db=psycopg2.connect(DSN)
+    assert db.info.dbname=="yandex_collector_test" and db.info.user=="collector_ci"
+    assert 170000<=db.server_version<180000
+    db.autocommit=True
+    with db.cursor() as cur:
+        cur.execute("CREATE ROLE prior_lab_storage NOLOGIN")
+        cur.execute("CREATE ROLE prior_lab_grantor NOLOGIN")
+        cur.execute("CREATE ROLE prior_lab_operator NOLOGIN")
+        cur.execute("GRANT prior_lab_storage TO prior_lab_grantor WITH ADMIN TRUE")
+        cur.execute("SET ROLE prior_lab_grantor")
+        cur.execute("GRANT prior_lab_storage TO prior_lab_operator WITH ADMIN TRUE, INHERIT FALSE, SET FALSE")
+        cur.execute("RESET ROLE")
+        query="""SELECT g.rolname,m.admin_option,m.inherit_option,m.set_option FROM pg_auth_members m
+                 JOIN pg_roles r ON r.oid=m.roleid JOIN pg_roles p ON p.oid=m.member
+                 JOIN pg_roles g ON g.oid=m.grantor WHERE r.rolname='prior_lab_storage'
+                 AND p.rolname='prior_lab_operator' ORDER BY g.rolname"""
+        cur.execute(query);original=cur.fetchall()
+        assert original==[("prior_lab_grantor",True,False,False)]
+        cur.execute("SET ROLE prior_lab_operator")
+        cur.execute("GRANT prior_lab_storage TO prior_lab_operator WITH SET TRUE, INHERIT FALSE GRANTED BY prior_lab_operator")
+        cur.execute("SET ROLE prior_lab_storage")
+        cur.execute("RESET ROLE")
+        cur.execute("SET ROLE prior_lab_operator")
+        cur.execute("REVOKE prior_lab_storage FROM prior_lab_operator GRANTED BY prior_lab_operator")
+        cur.execute("RESET ROLE")
+        cur.execute(query);assert cur.fetchall()==original
+        cur.execute("BEGIN")
+        cur.execute("SET LOCAL ROLE prior_lab_operator")
+        cur.execute("GRANT prior_lab_storage TO prior_lab_operator WITH SET TRUE, INHERIT FALSE GRANTED BY prior_lab_operator")
+        cur.execute("ROLLBACK")
+        cur.execute(query);assert cur.fetchall()==original
+    db.close()

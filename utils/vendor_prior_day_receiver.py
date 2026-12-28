@@ -33,6 +33,11 @@ def context(stamp):
     if (not initial or not standing.enabled() or not prior._hash(base)
             or not prior._hash(grant_sha) or not sender.authorized(initial,permit,stamp)):
         raise obs.Reject
+    try:
+        start=stage.timestamp(os.environ["WOKKER_VENDOR_PERIODIC_PRIOR_DAY_PERMISSION_FROM"])
+        end=stage.timestamp(os.environ["WOKKER_VENDOR_PERIODIC_PRIOR_DAY_PERMISSION_UNTIL"])
+    except (KeyError,stage.Stop):raise obs.Reject from None
+    if not permit[1]<=start<=stamp<end<=permit[2]:raise obs.Reject
     return initial,(*permit,bytes.fromhex(grant_sha)),base
 
 
@@ -41,6 +46,7 @@ def _locked(cur, session, uid, approval, authority_read, body, stamp, ctx, claim
     initial,grant,base_sha=ctx
     if type(body) is not dict or set(body)!={"manifest","before","after","proof"}:raise obs.Reject
     raw_manifest=wire.encode(body["manifest"]);item=body["manifest"]["item"]
+    if not stage.timestamp(os.environ["WOKKER_VENDOR_PERIODIC_PRIOR_DAY_PERMISSION_FROM"])<=stage.timestamp(body["manifest"]["not_before"])<stage.timestamp(body["manifest"]["until"])<=stage.timestamp(os.environ["WOKKER_VENDOR_PERIODIC_PRIOR_DAY_PERMISSION_UNTIL"]):raise obs.Reject
     ident=item["observation_hash"]
     entries=authority.locked_manifests(cur,initial,session,uid,approval,grant=grant,
                       base_sha=base_sha,stamp=stamp,authority=lambda:authority_read(cur),
@@ -93,7 +99,7 @@ def _deliver(session,uid,approval,authority_read,body,stamp,ctx,token,clock):
         if (row!=original or target!=actual or result["proof_sha256"]!=claim["proof_sha256"]
                 or result["manifest_sha256"]!=claim["manifest_sha256"]
                 or result["origin_receipt_sha256"]!=claim["origin_receipt_sha256"]
-                or context(stamp)!=ctx or authority_read()!=approval):raise obs.Reject
+                or context(stamp)!=ctx or authority_read(cur)!=approval):raise obs.Reject
         actual_time=clock()
         if (context(actual_time)!=ctx or actual_time-row["first_seen"]>=timedelta(hours=24)
                 or stage.timestamp(body["manifest"]["until"])<=actual_time+timedelta(seconds=75)

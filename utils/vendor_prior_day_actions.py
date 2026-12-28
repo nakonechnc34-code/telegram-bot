@@ -76,7 +76,7 @@ def approve(session,uid,stamp,count,digest,checked_at):
             raise obs.Reject
         # Exact owner decision is single use. No new approval for identical scope.
         initial,grant,base=ctx
-        end=min(stamp+timedelta(minutes=30),initial[0].until,grant[2])
+        end=min(stamp+timedelta(minutes=30),initial[0].until,grant[2],stage.timestamp(os.environ["WOKKER_VENDOR_PERIODIC_PRIOR_DAY_PERMISSION_UNTIL"]))
         if end<=stamp+timedelta(minutes=6):raise obs.Reject
         ident=str(uuid4());entries=tuple((x["identity"],str(uuid4())) for x in selected)
         cur.execute("INSERT INTO "+APPROVALS+""" (approval_id,owner_id,decision_digest,route_sha256,
@@ -87,7 +87,7 @@ def approve(session,uid,stamp,count,digest,checked_at):
 
 
 def _approval(cur,ident,uid,stamp,ctx):
-    cur.execute("SELECT * FROM "+APPROVALS+" WHERE approval_id=%s AND owner_id=%s FOR UPDATE",(ident,uid))
+    cur.execute("SELECT * FROM "+APPROVALS+" WHERE approval_id=%s AND owner_id=%s",(ident,uid))
     row=cur.fetchone()
     if (not row or not row["not_before"]<=stamp<row["until"]
             or row["grant_sha256"]!=ctx[1][3].hex() or row["base_grant_sha256"]!=ctx[2]):raise obs.Reject
@@ -123,10 +123,31 @@ def issue_scope(session,uid,ident,stamp):
         policy=dict(version=source.VERSION,provider_allows_prior_day_comment_transfer=True,
             owner=authority._seal(cfg[4],b"vendor-prior-owner-v1",str(uid)),route_sha256=route,
             base_grant_sha256=base_sha,grant_sha256=grant[3].hex(),pins=list(initial[0].pins),
-            epoch=grant[0],not_before=approval[0],until=approval[1],client_fingerprint=fingerprint,
-            request_sha256=sha256(wire.encode(wire.decode(signed)["content"])).hexdigest(),
-            routes=routes,count=len(entries))
+            epoch=grant[0],not_before=stage.timestamp(os.environ["WOKKER_VENDOR_PERIODIC_PRIOR_DAY_PERMISSION_FROM"]).isoformat(),
+            until=stage.timestamp(os.environ["WOKKER_VENDOR_PERIODIC_PRIOR_DAY_PERMISSION_UNTIL"]).isoformat(),
+            client_fingerprint=fingerprint,routes=routes,max_items=35)
+        if not stage.timestamp(policy["not_before"])<=stage.timestamp(approval[0])<stage.timestamp(approval[1])<=stage.timestamp(policy["until"]):raise obs.Reject
         return wire.encode(policy),signed
+
+
+def install_scope(session,uid,ident,stamp):
+    """Owner-approved signed exact batch, transmitted only over existing pinned mTLS."""
+    policy,request=issue_scope(session,uid,ident,stamp)
+    meta=wire.decode(policy)
+    ctx=receiver.context(stamp);initial=ctx[0]
+    tls=periodic.client_context(periodic.PREFIX)
+    content=wire.encode(wire.decode(request)["content"])
+    count=len(wire.decode(content)["manifests"])
+    expected=wire.encode({"state":"installed","scope_sha256":sha256(policy+content).hexdigest(),"count":count})
+    response=asyncio.run(peer._exchange(initial[0].address,peer.PORT,tls,"POST",source.POST_PATH,request,max_body=256))
+    if response!=expected or receiver.context(stage.now())!=ctx:raise obs.Reject
+    return {"approval_id":ident,"count":count,"until":meta["until"],"handoff":"installed"}
+
+
+def source_policy(session,uid,ident,stamp):
+    """Safe root provisioning metadata only; no order IDs, manifest or signing key."""
+    policy,_=issue_scope(session,uid,ident,stamp)
+    return {"source_policy":wire.decode(policy),"sha256":sha256(policy).hexdigest()}
 
 
 def send_selected(session,uid,ident,index,clock=stage.now):
@@ -184,6 +205,14 @@ def action(session,uid,body):
             return preview(session,uid,stage.now())
         if operation=="prior_approve" and set(body)=={"operation","count","decision_digest","checked_at","confirm"} and body["confirm"] is True:
             return approve(session,uid,stage.now(),body["count"],body["decision_digest"],body["checked_at"])
+        if operation=="prior_policy" and set(body)=={"operation","approval_id"}:
+            ident=body["approval_id"]
+            if type(ident) is not str or str(UUID(ident))!=ident:raise ValueError
+            return source_policy(session,uid,ident,stage.now())
+        if operation=="prior_issue" and set(body)=={"operation","approval_id","confirm"} and body["confirm"] is True:
+            ident=body["approval_id"]
+            if type(ident) is not str or str(UUID(ident))!=ident:raise ValueError
+            return install_scope(session,uid,ident,stage.now())
         if operation=="prior_send" and set(body)=={"operation","approval_id","index","confirm"} and body["confirm"] is True:
             ident=body["approval_id"]
             if type(ident) is not str or str(UUID(ident))!=ident:raise ValueError

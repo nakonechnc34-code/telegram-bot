@@ -7,7 +7,20 @@ BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout = '2s';
 SET LOCAL lock_timeout = '1s';
 SELECT current_schema() AS runtime_schema, NOT r.rolsuper AS not_superuser,
-       NOT r.rolbypassrls AS not_bypassrls
+       NOT r.rolbypassrls AS not_bypassrls,
+       COALESCE(current_schema() IS NOT NULL
+           AND left(current_schema(),3)<>'pg_' AND current_schema()<>'information_schema'
+           AND current_schemas(false)=ARRAY[current_schema()::name]
+           AND pg_my_temp_schema()=0
+           AND has_schema_privilege(current_user,current_schema(),'USAGE')
+           AND has_schema_privilege(current_user,current_schema(),'CREATE')
+           AND EXISTS (
+               SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+               JOIN pg_attribute a ON a.attrelid=c.oid
+               WHERE n.nspname=current_schema() AND c.relname='users' AND c.relkind='r'
+                 AND a.attname='user_id' AND a.attnum>0 AND NOT a.attisdropped
+                 AND has_column_privilege(current_user,c.oid,a.attnum,'REFERENCES')
+           ),false) AS fresh_install_schema_ready
 FROM pg_roles r WHERE r.rolname=current_user;
 
 SELECT v.name, c.oid IS NOT NULL AS installed,

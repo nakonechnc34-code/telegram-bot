@@ -89,7 +89,8 @@ def card(at,rows,*,correction=False,observed_day=None,include_maps=True):
             next_user=row.get("next_user_rating")
             confirmed=(type(needed) is int and needed>=1 and type(next_user) is int and 10<=next_user<=50)
             return (rating is None,-rating if type(rating) is int else 0,
-                    not confirmed,needed if confirmed else 0,row["name"].casefold())
+                    not confirmed,needed if confirmed else 0,
+                    row["name"].casefold() if isinstance(row["name"],str) else "")
         rows=sorted(rows,key=vendor_order)
     sources=(("vendor",405),("maps",625)) if include_maps else (("vendor",532),)
     forecast_x=892 if include_maps else 855

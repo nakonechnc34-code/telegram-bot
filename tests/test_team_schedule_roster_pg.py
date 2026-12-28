@@ -307,10 +307,92 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                             {"kind": "actual_only", "name": "Сотрудник", "position": "Сотрудник",
                              "arrived_minute": 610, "closed_minute": 1090},
                         ]
+                        # V7 independently exposes the known positive actual
+                        # count when the publication is absent; still no plan
+                        # denominator, no asserted zero or complete coverage.
+                        with pilot.context() as no_plan_v7:
+                            no_plan_v7.setenv("WOKKER_SCHEDULE_ROSTER_V7_ENABLED","1")
+                            path_v7="/team-schedule-v7"
+                            query_v7={"date":day.isoformat()}
+                            listing=await android(4,query_v7,200,path=path_v7)
+                            alpha=next(p for p in listing["restaurants"] if p["key"]=="alpha")
+                            assert alpha["planned_count"] is None and alpha["confirmed_count"] is None
+                            assert alpha["attendance_state"]=="partial" and alpha["confirmed_actual_count"]==1
+                            detail=await android(4,{**query_v7,"restaurant":"alpha"},200,path=path_v7)
+                            assert detail["summary"]==alpha and detail["shifts"] is None
+                            assert detail["attendance"]["events"]==actual["attendance"]["events"]
+                            denied_facts=await android(1,query_v7,200,path=path_v7)
+                            assert "confirmed_actual_count" not in denied_facts["restaurants"][0]
+                            no_plan_v7.setenv("WOKKER_SCHEDULE_ROSTER_V7_SUPERVISOR_FACTS_ENABLED","1")
+                            territory=await android(1,query_v7,200,path=path_v7)
+                            assert [p["key"] for p in territory["restaurants"]]==["alpha"]
+                            assert territory["restaurants"][0]["confirmed_actual_count"]==1
+                            await android(1,{**query_v7,"restaurant":"beta"},403,path=path_v7)
+                            hr=await android(3,query_v7,200,path=path_v7)
+                            assert next(p for p in hr["restaurants"] if p["key"]=="alpha")["confirmed_actual_count"]==1
+                            assert "confirmed_actual_count" not in next(p for p in hr["restaurants"] if p["key"]=="beta")
+                            # Stale and previous observation date remain
+                            # unavailable even when the exact old cache exists.
+                            for stale_clock in (clock+timedelta(minutes=6),midnight):
+                                with no_plan_v7.context() as stale:
+                                    stale.setattr(schedule_iiko_network,"_now",lambda:stale_clock)
+                                    stale.setattr(schedule_roster,"_today",lambda:stale_clock.date())
+                                    old=await android(4,{**query_v7,"restaurant":"alpha"},200,path=path_v7)
+                                    assert "confirmed_actual_count" not in old["summary"]
+                                    assert old["attendance"]=={"state":"unavailable"}
+                            # Bind a second saved generation to the actual
+                            # map parser with legal synthetic UUIDs. Expiring
+                            # that map must hide the still-fresh cached fact;
+                            # no mocked "point=None" or provider call.
+                            import json
+                            from utils import iiko_roster_network as map_reader
+                            doc={"version":1,"source":"iiko_cloud_attendance",
+                                 "valid_from":day.isoformat(),
+                                 "restaurants":[{"restaurant_key":"alpha",
+                                    "organization_id":"00000000-0000-4000-8000-000000000001",
+                                    "attendance_type_ids":["00000000-0000-4000-8000-000000000002"],
+                                    "employees":[{"wokker_user_id":5,
+                                      "iiko_employee_id":"00000000-0000-4000-8000-000000000003"}]}]}
+                            map_env={map_reader._ENABLED:"1",map_reader._PREFIX+"APP_ID":"synthetic-app",
+                                     map_reader._PREFIX+"CLIENT_SECRET":"synthetic-secret",
+                                     map_reader._PREFIX+"API_KEY":"synthetic-key"}
+                            with conn,conn.cursor() as cur:
+                                ticket,observed=store.issue_ticket(cur)
+                                map_at=observed.astimezone(schedule_iiko_network._MOSCOW)
+                                doc["valid_until"]=map_at.date().isoformat()
+                                map_env[map_reader._MAP]=json.dumps(doc)
+                                verified=map_reader.load_network_point("alpha",map_at,map_env,attendance_date=day)
+                                assert verified is not None
+                                mapped_scope=store.scope_from_point(verified,(5,))
+                                pilot_end=datetime.combine(map_at.date()+timedelta(days=1),wall_time.min,tzinfo=map_at.tzinfo)
+                                assert store.publish(cur,mapped_scope,ticket,observed,observed,pilot_end,
+                                  (store.Fact(5,arrival,close),),complete=True,source_counts=(1,1))
+                            with no_plan_v7.context() as exact_map:
+                                exact_map.setattr(schedule_iiko_network,"_now",lambda:map_at)
+                                exact_map.setattr(schedule_roster,"_today",lambda:map_at.date())
+                                exact_map.setattr(schedule_iiko_network,"load_network_point",
+                                    lambda k,when,**kw:map_reader.load_network_point(k,when,map_env,**kw))
+                                valid=await android(4,{**query_v7,"restaurant":"alpha"},200,path=path_v7)
+                                assert valid["summary"]["confirmed_actual_count"]==1
+                                doc["valid_until"]=(map_at.date()-timedelta(days=1)).isoformat()
+                                map_env[map_reader._MAP]=json.dumps(doc)
+                                assert map_reader.map_window_metadata(map_at,map_env)["state"]=="expired"
+                                old=await android(4,{**query_v7,"restaurant":"alpha"},200,path=path_v7)
+                                assert "confirmed_actual_count" not in old["summary"]
+                                assert old["attendance"]=={"state":"unavailable"}
+                            plan_only=await android(4,{**query_v7,"restaurant":"alpha","plan_only":True},200,path=path_v7)
+                            assert "confirmed_actual_count" not in plan_only["summary"]
+                            assert plan_only["attendance"]=={"state":"unavailable"}
                         publish(())
                         assert (await android(4, selected, 200, path=fact_path))["attendance"] == {
                             "state": "empty", "mapped_only": True,
                         }
+                        with pilot.context() as no_plan_empty:
+                            no_plan_empty.setenv("WOKKER_SCHEDULE_ROSTER_V7_ENABLED","1")
+                            empty_v7=await android(4,{"date":day.isoformat(),"restaurant":"alpha"},200,path="/team-schedule-v7")
+                            assert empty_v7["summary"]["confirmed_count"] is None
+                            assert "confirmed_actual_count" not in empty_v7["summary"]
+                            assert empty_v7["attendance"]=={"state":"unavailable"}
                         from dataclasses import replace
                         pilot.setattr(schedule_iiko_network, "load_network_point",
                                       lambda *a, **kw: replace(point, employees=((5, "changed-worker"),)))
@@ -319,7 +401,7 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                             cur.execute("SELECT COUNT(*) FROM wokker_iiko_budget")
                             assert cur.fetchone() == (0,)
                             cur.execute("SELECT last_value FROM wokker_sync_ticket")
-                            assert cur.fetchone() == (2,)
+                            assert cur.fetchone() == (3,)
                     finally:
                         with conn,conn.cursor() as cur:
                             cur.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=4")

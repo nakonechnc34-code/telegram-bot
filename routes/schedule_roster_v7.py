@@ -127,6 +127,12 @@ def _summary(point, day, planned, people, hit, wanted):
     # Split shifts are one employee. Outside/detached never inflate this count.
     if planned is None:
         result["attendance_state"]="partial"
+        # A missing publication has no plan denominator. Preserve the known
+        # positive actual count separately; never claim an empty/complete day.
+        actual=len({f.user_id for f in hit.facts if f.user_id in people
+                    and people[f.user_id][0] is not None})
+        if actual:
+            result["confirmed_actual_count"]=actual
         return result
     eligible={uid for uid,(indexes,_) in people.items() if isinstance(indexes,list) and indexes}
     confirmed=len({f.user_id for f in hit.facts} & planned & eligible)

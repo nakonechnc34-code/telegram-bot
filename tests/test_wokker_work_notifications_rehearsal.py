@@ -701,7 +701,7 @@ def test_direct_logins_keep_sender_lanes_and_open_capability_separate(query, res
                 has_column_privilege('wokker_work_portal','wokker_work.schedule_subscriptions','auth','SELECT')""",
              role="ci")==[(True,True,True)]
 
-    open_role="wk_test_open_only"
+    open_role="wokker_push_open_reader"
     passwords={NEWS:"news-throwaway-only",SCHEDULE:"schedule-throwaway-only",
                IOS:"ios-throwaway-only",open_role:"open-throwaway-only"}
     funcs={
@@ -715,14 +715,14 @@ def test_direct_logins_keep_sender_lanes_and_open_capability_separate(query, res
     # This OPEN-only role is deliberately not the existing portal role. Its
     # claims are narrower than the current mixed account/enrollment HTTP route;
     # the fixture does not wire that route or imply a production login is ready.
-    q("CREATE ROLE wk_test_open_only LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION",
+    q("CREATE ROLE wokker_push_open_reader LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION",
       role="ci")
     try:
         for role in (*funcs,):
             assert role in (NEWS,SCHEDULE,IOS,open_role)
             q(f"ALTER ROLE {role} PASSWORD %s",(passwords[role],),role="ci")
-        q("GRANT USAGE ON SCHEMA wokker_work TO wk_test_open_only")
-        q("GRANT EXECUTE ON FUNCTION "+", ".join(funcs[open_role])+" TO wk_test_open_only")
+        q("GRANT USAGE ON SCHEMA wokker_work TO wokker_push_open_reader")
+        q("GRANT EXECUTE ON FUNCTION "+", ".join(funcs[open_role])+" TO wokker_push_open_reader")
         all_funcs=tuple(f for lane in funcs.values() for f in lane)
         target_names=("wokker_work.targets","wokker_work.installation","wokker_work.schedule_subscriptions",
                       "public.wokker_native_push_devices","wokker_ios_news.subscriptions")
@@ -769,9 +769,10 @@ def test_direct_logins_keep_sender_lanes_and_open_capability_separate(query, res
                     c.execute("SELECT count(*) FROM wokker_work.v7_ios_open('00000000-0000-4000-8000-000000000001','synthetic-missing')")
                     assert c.fetchone()==(0,)
                     cn.rollback()
+        _exercise_open_only_runtime(q,restored,passwords[open_role])
     finally:
-        q("DROP OWNED BY wk_test_open_only",role="ci")
-        q("DROP ROLE wk_test_open_only",role="ci")
+        q("DROP OWNED BY wokker_push_open_reader",role="ci")
+        q("DROP ROLE wokker_push_open_reader",role="ci")
         for role in (NEWS,SCHEDULE,IOS):
             q(f"ALTER ROLE {role} PASSWORD NULL",role="ci")
     with q.actor("ci") as c:
@@ -781,3 +782,115 @@ def test_direct_logins_keep_sender_lanes_and_open_capability_separate(query, res
     assert q("SELECT to_regnamespace('wokker_work') IS NULL",role="ci")==[(True,)]
     with q.actor("ci") as c:
         assert _snapshot_legacy(c)==before
+
+
+def _exercise_open_only_runtime(q,restored,password):
+    """Same isolated restored fixture/role; no extra restore or real TLS/provider."""
+    import asyncio
+    import asyncpg
+    import re
+    import ssl
+    from utils import wokker_notification_open_pool as adapter
+
+    database=restored.rsplit("/",1)[1]
+    fixture_env={
+        adapter.DSN:f"postgresql://{adapter.ROLE}.abcdefghijklmnopqrst:unused@aws-0-eu-central-1.pooler.supabase.com:5432/{database}?sslmode=verify-full",
+        adapter.DATABASE:database,
+    }
+    def check_params(params):
+        assert params["user"]==adapter.ROLE+".abcdefghijklmnopqrst"
+        assert params["database"]==database
+        assert params["ssl"].check_hostname and params["ssl"].verify_mode==ssl.CERT_REQUIRED
+
+    async def direct_connect(**params):
+        check_params(params)
+        return await asyncpg.connect(restored,user=adapter.ROLE,password=password,statement_cache_size=0)
+
+    async def direct_pool(**params):
+        check_params(params)
+        assert params["min_size"]==params["max_size"]==1
+        return await asyncpg.create_pool(restored,user=adapter.ROLE,password=password,
+                                          min_size=1,max_size=1,statement_cache_size=0)
+
+    async def preflight():
+        return await adapter.preflight(env={**fixture_env,adapter.VALIDATE:"1"},connect=direct_connect)
+
+    async def actual_runtime():
+        async def forbidden(**_):
+            raise AssertionError("OFF path opened a connection")
+        assert await adapter.preflight(env={},connect=forbidden)=={"status":"off"}
+        async with adapter.open_runtime(env={},create_pool=forbidden) as off:
+            assert off is None
+        assert (await adapter.preflight(env={**fixture_env,adapter.VALIDATE:"1",adapter.ENABLE:"1"},
+                                          connect=forbidden))["status"]=="blocked_configuration"
+        assert (await adapter.preflight(env={**fixture_env,adapter.VALIDATE:"1",
+                                            "DATABASE_URL":fixture_env[adapter.DSN]},
+                                          connect=forbidden))["status"]=="blocked_configuration"
+        conn=await direct_connect(**{**adapter._config(fixture_env)[0],"ssl":adapter._config(fixture_env)[1]})
+        try:
+            assert (await adapter.inspect_catalogue(conn,database))["status"]=="blocked_transaction"
+        finally:
+            await conn.close()
+        env={**fixture_env,adapter.ENABLE:"1"}
+        async with adapter.open_runtime(env=env,create_pool=direct_pool) as runtime:
+            assert await runtime.windows()==()
+            assert await runtime.android_open(1,1,"synthetic-missing") is False
+            ref="00000000-0000-4000-8000-000000000001"
+            assert await runtime.ios_open(ref,"synthetic-missing") is None
+            assert await runtime.v7_android_open(1,1,"synthetic-missing") is None
+            assert await runtime.v7_ios_open(ref,"synthetic-missing") is None
+            with pytest.raises(adapter.OpenUnavailable):
+                await runtime.android_open(0,1,"synthetic-missing")
+            with pytest.raises(adapter.OpenUnavailable):
+                await runtime.v7_ios_open("not-a-uuid","synthetic-missing")
+            env[adapter.ENABLE]="0"
+            with pytest.raises(adapter.OpenUnavailable):
+                await runtime.windows()
+
+    initial=asyncio.run(preflight())
+    assert initial["status"]=="open_catalogue_verified",initial
+    assert initial["functions_verified"]==5
+    assert all(initial["role"].values())
+    asyncio.run(actual_runtime())
+    # Each privilege expansion must fail before OPEN functions become usable.
+    tests=(
+        ("GRANT SELECT ON public.wokker_native_push_devices TO wokker_push_open_reader",
+         "REVOKE SELECT ON public.wokker_native_push_devices FROM wokker_push_open_reader",
+         "blocked_role_or_privileges","no_direct_data"),
+        ("GRANT EXECUTE ON FUNCTION wokker_work.android_news(bigint) TO wokker_push_open_reader",
+         "REVOKE EXECUTE ON FUNCTION wokker_work.android_news(bigint) FROM wokker_push_open_reader",
+         "blocked_role_or_privileges","no_extra_execute"),
+        ("GRANT wokker_work_portal TO wokker_push_open_reader",
+         "REVOKE wokker_work_portal FROM wokker_push_open_reader",
+         "blocked_role_or_privileges","no_membership"),
+        ("ALTER ROLE wokker_push_open_reader BYPASSRLS",
+         "ALTER ROLE wokker_push_open_reader NOBYPASSRLS",
+         "blocked_role_or_privileges","role_safe"),
+        ("GRANT EXECUTE ON FUNCTION wokker_work.windows() TO PUBLIC",
+         "REVOKE EXECUTE ON FUNCTION wokker_work.windows() FROM PUBLIC",
+         "blocked_function_contract",None),
+    )
+    for grant,revoke,status,reason in tests:
+        q(grant,role="ci")
+        try:
+            report=asyncio.run(preflight())
+            assert report["status"]==status,report
+            if reason:
+                assert report["role"][reason] is False
+        finally:
+            q(revoke,role="ci")
+        assert asyncio.run(preflight())["status"]=="open_catalogue_verified"
+
+    # Same signature/owner/ACL but wrong implementation must not pass.
+    original=re.search(r"^CREATE FUNCTION wokker_work\.windows\(\)[\s\S]*? AS \$\$[\s\S]*?\$\$;",INSTALL,re.MULTILINE)
+    assert original is not None
+    q("""CREATE OR REPLACE FUNCTION wokker_work.windows() RETURNS TABLE(kind text,channel text)
+       LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+       SELECT NULL::text,NULL::text WHERE false
+       $$;""")
+    try:
+        report=asyncio.run(preflight())
+        assert report["status"]=="blocked_function_contract" and report["functions_verified"]==4
+    finally:
+        q(original.group(0).replace("CREATE FUNCTION","CREATE OR REPLACE FUNCTION",1))
+    assert asyncio.run(preflight())["status"]=="open_catalogue_verified"

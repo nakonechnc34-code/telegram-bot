@@ -546,6 +546,7 @@ def test_rehearsal(query, restored, monkeypatch):
     _exercise_android_news_final_projection(q,restored,android[0],android[1],monkeypatch)
     _exercise_android_legacy_schedule_projection(q,restored,day,android[1],android[0],monkeypatch)
     _exercise_ios_legacy_schedule_projection(q,restored,day,handles[1],handles[0],monkeypatch)
+    _exercise_ios_dual_tap_transaction(q,restored,day,handles[0],handles[1],monkeypatch)
     # A shutdown after provider I/O but before recording a result must not
     # require restarting a sender or admitting another delivery to recover.
     publish(q,day,6,staff=True)
@@ -1393,6 +1394,211 @@ def _exercise_ios_legacy_schedule_projection(q,restored,day,handle,news_handle,m
     assert q("SELECT event_id,channel,state,handle,lease_until FROM wokker_work.targets ORDER BY 1,2")==before
     assert q("SELECT count(*) FROM wokker_notification_recipient_claims")==claims
     assert q("SELECT outbox_id,user_id,state,generation,attempts,lease_until FROM wokker_notification_deliveries ORDER BY 1,2")==deliveries
+
+
+
+def _exercise_ios_dual_tap_transaction(q, restored, day, news_handle, schedule_handle, monkeypatch):
+    """One bounded fixture LOGIN for both ordinary iOS HTTP taps.
+
+    No production ACL, generic position mapping, or route wiring: reuse trusted
+    Python role policy and exact fixture point only. In this experiment reject
+    V7/cancellation modes before acquisition instead of pretending parity.
+    """
+    import asyncio
+    import sys
+    import types
+    from datetime import timedelta
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from psycopg2.extras import RealDictCursor
+    from psycopg2.errors import LockNotAvailable
+    from routes import portal_ios_news as ios
+    from routes import portal_session as portal
+    from routes import mobile_week
+    from utils.schedule_access import publication_start
+    from utils.wokker_notification_contract import Kind, STAFF_TRANSACTION, event_enabled, staff_audience, cancellations_enabled, v7_point_enabled
+    from utils.wokker_notification_news_runtime import _POSITION_LOCK
+
+    assert os.getenv("WOKKER_WORK_CI_DSN") == DSN
+    assert restored.startswith(DSN.rsplit("/", 1)[0]+"/wk_after_")
+    role = "wk_test_ios_dual_tap"
+    password = "synthetic-dual-tap-only"
+    signature = "wokker_work.wk_test_ios_dual_tap(uuid,text)"
+    function = signature.split("(")[0]
+    snapshot_sql = (
+        "SELECT event_id,channel,state,handle,lease_until FROM wokker_work.targets ORDER BY 1,2",
+        "SELECT count(*) FROM wokker_notification_recipient_claims",
+        "SELECT outbox_id,user_id,state,generation,attempts,lease_until FROM wokker_notification_deliveries ORDER BY 1,2",
+    )
+    before = [q(sql) for sql in snapshot_sql]
+    q("CREATE ROLE wk_test_ios_dual_tap LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION", role="ci")
+    made = False
+    try:
+        # Trusted fixture (not a migration). Shared function accepts only the
+        # exact server-validated handle/session, never client-specified point,
+        # role, revision, or kind. Use separate statements after row lock.
+        q("""CREATE FUNCTION wokker_work.wk_test_ios_dual_tap(ref uuid,request_session text)
+            RETURNS TABLE(kind text,work_day date,login text,staff_position text,is_fired boolean)
+            LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+            DECLARE admitted record; p record; r record; shift jsonb; valid_count integer := 0;
+            BEGIN
+              SELECT t.kind,t.work_date,t.revision,u.user_id,u.login,u.position,u.restaurant_key,
+                     u.is_fired,u.is_super_admin,u.office_employee INTO admitted
+              FROM wokker_work.ios_open(ref,request_session,NULL) t JOIN public.users u ON t.uid=u.user_id;
+              IF NOT FOUND OR admitted.login IS DISTINCT FROM 'fixture'
+                  OR admitted.position IS DISTINCT FROM 'Холодный цех' OR admitted.is_fired THEN RETURN; END IF;
+              IF admitted.kind = 'news.published' THEN
+                RETURN QUERY SELECT admitted.kind::text,NULL::date,admitted.login::text,admitted.position::text,admitted.is_fired;
+                RETURN;
+              END IF;
+              IF admitted.kind IS DISTINCT FROM 'schedule.published'
+                  OR admitted.restaurant_key IS DISTINCT FROM 'wk-fixture'
+                  OR admitted.is_super_admin OR admitted.office_employee THEN RETURN; END IF;
+              PERFORM 1 FROM public.restaurants x WHERE x.key=admitted.restaurant_key
+                AND coalesce(x.force_status,'') IN ('','open') FOR SHARE;
+              IF NOT FOUND THEN RETURN; END IF;
+              -- Permit exactly this reviewed synthetic active role, not
+              -- lower()/casefold equivalence for arbitrary production maps.
+              PERFORM 1 FROM public.positions x WHERE NOT x.is_archived ORDER BY x.id FOR SHARE;
+              IF (SELECT count(*) FROM public.positions x WHERE NOT x.is_archived
+                  AND x.name='Холодный цех') <> 1 THEN RETURN; END IF;
+              SELECT x.id INTO r FROM public.positions x WHERE NOT x.is_archived AND x.name='Холодный цех';
+              PERFORM 1 FROM public.schedule_days d WHERE d.restaurant_key=admitted.restaurant_key
+                  AND d.work_date=admitted.work_date FOR SHARE;
+              IF NOT FOUND THEN RETURN; END IF;
+              SELECT x.revision,x.shifts INTO p FROM public.schedule_day_publications x
+                  WHERE x.restaurant_key=admitted.restaurant_key AND x.work_date=admitted.work_date
+                  ORDER BY x.revision DESC LIMIT 1;
+              IF NOT FOUND OR p.revision<>admitted.revision OR jsonb_typeof(p.shifts)<>'array' THEN RETURN; END IF;
+              FOR shift IN SELECT x FROM jsonb_array_elements(p.shifts) x
+                  WHERE x->'employee_id'=to_jsonb(admitted.user_id) AND x->'role_id'=to_jsonb(r.id)
+              LOOP
+                IF jsonb_typeof(shift->'start') IS DISTINCT FROM 'number'
+                    OR jsonb_typeof(shift->'end') IS DISTINCT FROM 'number'
+                    OR (shift->>'start') !~ '^[0-9]{1,4}$' OR (shift->>'end') !~ '^[0-9]{1,4}$'
+                    OR (shift->>'start')::integer >= (shift->>'end')::integer
+                    OR (shift->>'end')::integer > 1440 THEN RETURN; END IF;
+                valid_count := valid_count+1;
+              END LOOP;
+              IF valid_count=0 THEN RETURN; END IF;
+              RETURN QUERY SELECT admitted.kind::text,admitted.work_date,admitted.login::text,admitted.position::text,admitted.is_fired;
+            END; $fn$;
+            REVOKE ALL ON FUNCTION wokker_work.wk_test_ios_dual_tap(uuid,text) FROM PUBLIC;
+            GRANT USAGE ON SCHEMA wokker_work TO wk_test_ios_dual_tap;
+            GRANT EXECUTE ON FUNCTION wokker_work.wk_test_ios_dual_tap(uuid,text) TO wk_test_ios_dual_tap""")
+        made = True
+        q("ALTER ROLE wk_test_ios_dual_tap PASSWORD %s", (password,), role="ci")
+        with closing(psycopg2.connect(restored,user=role,password=password)) as db,db.cursor() as c:
+            for sql in ("SELECT * FROM public.users","SELECT * FROM public.web_sessions",
+                        "SELECT * FROM public.schedule_day_publications","SELECT * FROM public.positions",
+                        "SELECT * FROM wokker_work.targets","SELECT * FROM wokker_work.ios_open(NULL,NULL,NULL)",
+                        "SELECT * FROM wokker_work.ios_take('news.published',NULL,NULL)",
+                        "UPDATE public.users SET is_fired=true","SET ROLE wk_test_owner"):
+                with pytest.raises(InsufficientPrivilege):
+                    c.execute(sql)
+                db.rollback()
+        # The actual function acquires the same session locks before returning
+        # either projection; another connection cannot revoke until tx ends.
+        with closing(psycopg2.connect(restored,user=role,password=password)) as db,db,db.cursor() as c:
+            c.execute("SELECT pg_advisory_xact_lock_shared(%s,%s)",_POSITION_LOCK)
+            c.execute(STAFF_TRANSACTION)
+            for ref in (news_handle,schedule_handle):
+                c.execute("SELECT kind,work_day FROM "+function+"(%s::uuid,%s)",(ref,"i1"))
+                assert len(c.fetchall())==1
+                with closing(psycopg2.connect(restored)) as other,other.cursor() as other_c:
+                    with pytest.raises(LockNotAvailable):
+                        other_c.execute("SELECT 1 FROM web_sessions WHERE token='i1' FOR UPDATE NOWAIT")
+                    other.rollback()
+
+        @contextmanager
+        def existing_connection():
+            with closing(psycopg2.connect(restored)) as db,db:
+                yield db
+
+        def candidate(key,ref,capability=None):
+            def ordinary():
+                return (staff_audience(os.environ) and not v7_point_enabled(os.environ)
+                        and not cancellations_enabled(os.environ))
+            if not ordinary():
+                return None
+            with closing(psycopg2.connect(restored,user=role,password=password)) as db,db,db.cursor(cursor_factory=RealDictCursor) as c:
+                c.execute("SELECT pg_advisory_xact_lock_shared(%s,%s)",_POSITION_LOCK)
+                c.execute(STAFF_TRANSACTION)
+                c.execute('SELECT kind,work_day,login,staff_position AS "position",is_fired FROM '+function+"(%s::uuid,%s)",(ref,key))
+                rows=c.fetchall()
+                if len(rows)!=1 or not ordinary():
+                    return None
+                row=rows[0]
+                if not ios._matches_audience(row) or not ios._staff_account(row):
+                    return None
+                if row["kind"]==Kind.NEWS_PUBLISHED.value:
+                    return {"target":"news"} if event_enabled(Kind.NEWS_PUBLISHED) else None
+                start=publication_start()
+                if (row["kind"]!=Kind.SCHEDULE_PUBLISHED.value or not ios.schedule_enrollment()
+                        or not event_enabled(Kind.SCHEDULE_PUBLISHED) or not start):
+                    return None
+                work_day=row["work_day"]
+                today=mobile_week._today()
+                monday=today-timedelta(days=today.weekday())
+                if not max(start,today)<=work_day<=monday+timedelta(days=13):
+                    return None
+                return {"target":"personal_schedule","week":"next" if (work_day-today).days+today.weekday()>=7 else "current"}
+
+        original=ios._open_work
+        with monkeypatch.context() as mp:
+            for name in ("WOKKER_IOS_NEWS_PILOT_LOGIN","WOKKER_ANDROID_NOTIFICATION_PILOT_USER_ID",
+                         "WOKKER_WORK_PUSH_LOGINS","WOKKER_WORK_PUSH_ENABLED","WOKKER_NOTIFICATION_V7_POINT_PROJECTION",
+                         "WOKKER_NOTIFICATION_SCHEDULE_CANCELLATIONS","WOKKER_NOTIFICATION_OUTBOX_SCHEDULE"):
+                mp.delenv(name,raising=False)
+            for name in ("WOKKER_NOTIFICATION_UNIFIED","WOKKER_NOTIFICATION_OUTBOX_NEWS",
+                         "WOKKER_NOTIFICATION_SCHEDULE_ENQUEUE","WOKKER_IOS_SCHEDULE_ENROLLMENT"):
+                mp.setenv(name,"1")
+            mp.setenv("WOKKER_NOTIFICATION_AUDIENCE","staff")
+            mp.setenv("WOKKER_SCHEDULE_PUBLICATION_START",str(day))
+            mp.setattr(ios,"get_conn",existing_connection)
+            async def through_http(fn):
+                mp.setattr(ios,"_open_work",fn)
+                mp.setattr(ios,"_request_db_key",lambda req:{"m."+"a"*43:"i1","m."+"b"*43:"a1"}.get(req.cookies.get(portal.PORTAL_COOKIE_NAME)))
+                mp.setattr(ios,"public_key",lambda:"synthetic-availability")
+                mp.setitem(sys.modules,"routes.portal_pilot",types.SimpleNamespace(primary_enabled=lambda r:True))
+                app=web.Application()
+                ios.register(app)
+                async with TestClient(TestServer(app)) as client:
+                    async def post(ref,cookie="m."+"a"*43):
+                        response=await client.post("/api/portal/mobile/ios-work/open",json={"handle":str(ref)},
+                            headers={"Host":portal.PORTAL_HOST,"Origin":portal.PORTAL_ORIGIN,"Cookie":f"{portal.PORTAL_COOKIE_NAME}={cookie}"})
+                        assert response.headers["Cache-Control"]=="no-store"
+                        return response.status,await response.json()
+                    return [await post(news_handle),await post(schedule_handle),
+                            await post(news_handle,"m."+"b"*43),await post(schedule_handle,"m."+"b"*43)]
+            expected=[(200,{"target":"news"}),(200,{"target":"personal_schedule","week":"current"}),
+                      (403,{"error":"forbidden"}),(403,{"error":"forbidden"})]
+            assert asyncio.run(through_http(original))==expected
+            assert asyncio.run(through_http(candidate))==expected
+            mp.setenv("WOKKER_NOTIFICATION_OUTBOX_NEWS","0")
+            assert asyncio.run(through_http(original))==asyncio.run(through_http(candidate))==[
+                (403,{"error":"forbidden"}),expected[1],expected[2],expected[3]]
+            mp.setenv("WOKKER_NOTIFICATION_OUTBOX_NEWS","1")
+            mp.setenv("WOKKER_IOS_SCHEDULE_ENROLLMENT","0")
+            assert asyncio.run(through_http(original))==asyncio.run(through_http(candidate))==[
+                expected[0],(403,{"error":"forbidden"}),expected[2],expected[3]]
+            mp.setenv("WOKKER_IOS_SCHEDULE_ENROLLMENT","1")
+            # This ordinary-only prototype must never take over a V7 or
+            # cancellation-enabled installation. Both modes deny before SQL.
+            denied=[(403,{"error":"forbidden"})]*4
+            mp.setenv("WOKKER_NOTIFICATION_SCHEDULE_CANCELLATIONS","1")
+            assert asyncio.run(through_http(candidate))==denied
+            mp.delenv("WOKKER_NOTIFICATION_SCHEDULE_CANCELLATIONS")
+            mp.setenv("WOKKER_NOTIFICATION_V7_POINT_PROJECTION","1")
+            mp.setenv("WOKKER_SCHEDULE_CROSS_ASSIGNMENTS_ENABLED","1")
+            mp.setenv("WOKKER_NOTIFICATION_V7_ANDROID_VERSION","19")
+            assert asyncio.run(through_http(candidate))==denied
+    finally:
+        if made:
+            q("DROP FUNCTION "+signature)
+        q("DROP OWNED BY wk_test_ios_dual_tap",role="ci")
+        q("DROP ROLE wk_test_ios_dual_tap",role="ci")
+    assert [q(sql) for sql in snapshot_sql]==before
 
 
 def establish_consent(q):

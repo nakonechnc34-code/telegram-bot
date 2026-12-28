@@ -1,4 +1,4 @@
-"""Private 0.9.0 -> 0.9.1 staging. No downloads or installation. Inputs stay out of git."""
+"""Private 0.9.0 -> 0.9.2 staging. No downloads or installation. Inputs stay out of git."""
 from pathlib import Path
 import hashlib
 import io
@@ -44,9 +44,12 @@ def stage(binary,source,out):
     for name in ("Launcher.cs","Setup.cs"):
         file=out/name
         # Separate install roots, mutex, registry, menu link and user profile.
-        code=file.read_text(encoding="utf-8-sig").replace("0.9.0","0.9.1").replace("next5","lab")
-        code=code.replace("Next5","Next5Lab091").replace("Gate090","Gate091").replace("vNEXT5","0.9.1 Учебная")
+        code=file.read_text(encoding="utf-8-sig").replace("0.9.0","0.9.2").replace("next5","lab")
+        code=code.replace("Next5","Next5Lab092").replace("Gate090","Gate092").replace("vNEXT5","0.9.2 Учебная")
         if name=="Setup.cs":
+            code=code.replace('if(!log.Contains("PASS: START UI"))',
+                'if(!log.Contains("PASS: START UI")||!log.Contains("PASS 0.9.2 launcher UI"))')
+            require('log.Contains("PASS 0.9.2 launcher UI")' in code)
             code=code.replace("dialog.Width=520;dialog.Height=310;",
                 "dialog.Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);"
                 "dialog.BackColor=System.Drawing.Color.White;dialog.Width=570;dialog.Height=310;")
@@ -58,14 +61,16 @@ def stage(binary,source,out):
         file.write_text(code,encoding="utf-8-sig")
     for name in ("photo_store.py","draft_vault.py","installer_smoke_vnext5.py"):
         file=app/name
-        code=file.read_text(encoding="utf-8").replace("IikoAssistantNext5Standalone","IikoAssistantNext5Lab091Standalone")
+        code=file.read_text(encoding="utf-8").replace("IikoAssistantNext5Standalone","IikoAssistantNext5Lab092Standalone")
         if name=="installer_smoke_vnext5.py":
             code=code.replace("            crash_probe()",'''            from invoice_bridge.installed_check import exercise
             exercise()
             crash_probe()''')
+        if name=="installer_smoke_vnext5.py":
+            require("from invoice_bridge.installed_check import exercise" in code)
         file.write_text(code,encoding="utf-8")
     main=app/"wokker_gui.py"
-    code=main.read_text(encoding="utf-8").replace("vNEXT5 / ручные листы · OFF","0.9.1 · учебный обмен")
+    code=main.read_text(encoding="utf-8").replace("vNEXT5 / ручные листы · OFF","0.9.2 · учебный обмен")
     code=code.replace("        self.button(20,735,",'''        self.button(20,680,170,40,"Обмен с WOKKER",self.exchange_view,True)
         self.button(20,735,''').replace("    def close(self):",'''    def exchange_view(self):
         from invoice_bridge.panel import open_panel
@@ -83,7 +88,7 @@ def stage(binary,source,out):
         shutil.copyfile(f,folder/f.name)
     fixtures=ROOT/"tests"/"fixtures"/"invoice-pages"
     (folder/"samples").mkdir()
-    for name in ("01.png","02.png","03.png","single.png","sandbox.json"):
+    for name in ("01.png","02.png","03.png","single.png","blank.png","sandbox.json"):
         shutil.copyfile(fixtures/name,folder/"samples"/name)
     for src,dst in [("invoice_examples","examples"),("invoice_desktop_smoke","desktop_smoke")]:
         code=(ROOT/"tests"/(src+".py")).read_text(encoding="utf-8")

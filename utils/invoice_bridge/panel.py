@@ -7,12 +7,12 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 from tkinter.scrolledtext import ScrolledText
 
-from .client import Bridge, Loopback, originals, local_store
-from .contract import META, SETS, check, compare_sandbox, encode, validate
-from .recognition import recognize
+from .client import Bridge, EVENTS, Loopback, originals, local_store
+from .contract import META, SETS, check, sandbox_checks, strict_json, encode, validate
+from .recognition import recognize, hints
 
 NAVY,RED,BG,GRAY="#182334","#BD2035","#F5F6F9","#566579"
-PHASE={"stored":"Проверить приём","review":"Сверить","uncertain":"Уточнить результат","returned":"Возвращено"}
+PHASE={"retake":"Нужен новый снимок","stored":"Проверить приём","review":"Сверить","uncertain":"Уточнить результат","returned":"Возвращено"}
 LABELS=("Лист","Всего листов","Номер","Дата","Поставщик","Склад","Итог листа","Перенос","С начала","Общий итог")
 
 
@@ -33,7 +33,7 @@ class Panel(tk.Toplevel):
     def __init__(self,parent,bridge,reader=recognize):
         super().__init__(parent,bg=BG)
         self.bridge,self.reader=bridge,reader
-        self.title("WOKKER Накладные 0.9.1   ·   Обмен с учебным порталом")
+        self.title("WOKKER Накладные 0.9.2   ·   Обмен с учебным порталом")
         self.geometry("1180x800");self.minsize(975,640)
         self.protocol("WM_DELETE_WINDOW",self.close)
         self.busy=False
@@ -101,8 +101,10 @@ class Panel(tk.Toplevel):
         self.notice.set(note)
         b=self.bar(self.area)
         self.button(b,"get","Получить задание",lambda:self.run(self.bridge.receive,self.received),True)
-        self.button(b,"reload","Перечитать",self.home)
-        self.button(b,"open","Открыть выбранное",self.choose,True,"right")
+        self.button(b,"resume","Восстановить связь",lambda:self.run(self.bridge.reconnect,self.resumed))
+        self.button(b,"history","Журнал",self.history)
+        self.button(b,"reload","Обновить",self.home)
+        self.button(b,"open","Открыть",self.choose,True,"right")
         self.label(b,f"Локально   {len(rows)}",10).pack(side="right",padx=8)
         self.records=rows
         t=self.tree=ttk.Treeview(self.area,columns=("n","source","pages","phase"),show="headings",selectmode="browse")
@@ -116,7 +118,31 @@ class Panel(tk.Toplevel):
         if rows:
             t.selection_set("0")
         t.bind("<Double-1>",lambda e:self.action(self.choose) if t.identify_row(e.y) else None)
-        self.label(self.area,"После обрыва выберите задание и проверьте его статус. Повторного возврата без сверки нет.").pack(anchor="w",padx=14,pady=12)
+        self.label(self.area,"После обрыва восстановите связь. Помощник проверит статусы и не отправит результаты повторно.").pack(anchor="w",padx=14,pady=12)
+
+    def resumed(self,totals):
+        note=(f"На сверку · {totals['review']}    Возвращено · {totals['returned']}    "
+              f"Новый снимок · {totals['retake']}    Изменено · {totals['changed']}")
+        self.home(note+("    Проверьте доступ и получите задание снова." if totals["changed"] else ""))
+
+    def history(self):
+        events=self.bridge.store.events()
+        self.clear()
+        bar=self.bar(self.area)
+        self.button(bar,"back","← Очередь",self.home)
+        self.label(bar,"Журнал обмена",14,True).pack(side="left",padx=10)
+        table=ttk.Treeview(self.area,columns=("at","message"),show="headings")
+        table.heading("at",text="Время UTC",anchor="w")
+        table.heading("message",text="Событие",anchor="w")
+        table.column("at",width=175,stretch=False)
+        table.column("message",width=670)
+        scroll=ttk.Scrollbar(self.area,command=table.yview)
+        scroll.pack(side="right",fill="y")
+        table.configure(yscrollcommand=scroll.set)
+        for at,code in events:
+            table.insert("","end",values=(at,EVENTS[code]))
+        table.pack(fill="both",expand=True,padx=12,pady=12)
+        self.notice.set("Последние 100 событий на этом ПК. Данные документов в журнал не записываются.")
 
     def run(self,fn,then,ocr=False):
         output=queue.Queue()
@@ -144,18 +170,21 @@ class Panel(tk.Toplevel):
             if ok:
                 self.action(lambda:then(value))
             elif ocr:
+                self.action(lambda:self.bridge.store.record("ocr"))
                 self.notice.set("WinRT недоступен. Переносите только читаемые значения с оригинала.")
             else:
                 code=getattr(value,"status",None)
                 note={400:"Поля расходятся с учебным оригиналом. Заново сверьте листы.",
                       403:"Нет доступа к этой точке.",409:"Задание или доступ изменились. Локальная запись сохранена."}
-                self.action(lambda:self.home(note.get(code,"Ответ не подтверждён. Перечитайте очередь и проверьте статус.")))
+                self.action(lambda:self.home(note.get(code,"Ответ не подтверждён. Восстановите связь или откройте журнал.")))
         threading.Thread(target=task,daemon=True).start()
         self.after(40,poll)
 
     def received(self,item):
         if item is None:
             self.home("Новых заданий нет. Проверьте локальную очередь.")
+        elif item["phase"]=="retake":
+            self.home("Запрошен новый снимок. Поля и подтверждения не передавались.")
         elif item["phase"]=="returned":
             self.home("Сервер подтвердил возврат. Накладная не проведена.")
         else:
@@ -192,6 +221,7 @@ class Panel(tk.Toplevel):
         self.button(b,"next","›",lambda:self.step(1))
         self.button(b,"zoom","Масштаб",self.toggle)
         self.button(b,"ocr","Прочитать WinRT",self.ocr)
+        self.button(b,"retake","Нужен новый снимок",self.request_retake)
         self.button(b,"save","Сохранить",self.save,side="right")
         footer=tk.Frame(self.area,bg="white")
         footer.pack(side="bottom",fill="x",padx=10,pady=9)
@@ -311,12 +341,27 @@ class Panel(tk.Toplevel):
 
     def compare(self):
         result=self.checked()
-        refs=json.loads((self.bridge.folder/"sandbox.json").read_text(encoding="utf-8"))
+        try:
+            refs=strict_json((self.bridge.folder/"sandbox.json").read_bytes())
+        except (OSError,ValueError):
+            refs=None
         msg=[]
-        for src in ("DocsInBox","iiko"):
-            sample=refs.get(src,{}).get(self.item["job"]["sha256"])
-            msg.append(src+" — "+compare_sandbox(result,sample))
+        names=dict(zip(META,LABELS))
+        names.update(sku="Артикул",name="Товар",pack="Фасовка",unit="Единица",price="Цена",
+                     qty="Количество",amount="Сумма строки",items="Состав",pages="Листы")
+        for src,report in sandbox_checks(result,refs,self.item["job"]["sha256"]).items():
+            text={"equal":"совпало","missing":"нет данных","different":"расхождение"}[report["state"]]
+            msg.append(src+" — "+text+" "+", ".join(names[k] for k in report["fields"]))
         self.notice.set("Только локальные учебные копии. "+"   ·   ".join(msg))
+
+    def request_retake(self):
+        if not messagebox.askyesno("Снимок не читается",
+                "Запросить новое фото в учебном портале? Текущая проверка завершится без передачи полей.",
+                parent=self,default="no"):
+            return
+        self.save()
+        item=self.item
+        self.run(lambda:self.bridge.retake(item,confirmed=True),self.received)
 
     def submit(self):
         r=self.checked()
@@ -337,7 +382,10 @@ class Panel(tk.Toplevel):
             self.run(lambda:self.reader(self.images),self.show_ocr,ocr=True)
 
     def show_ocr(self,result):
-        self.cache[self.item["job"]["sha256"]]=result
+        sha=self.item["job"]["sha256"]
+        if sha not in self.cache and not result[1]:
+            self.bridge.store.record("partial")
+        self.cache[sha]=result
         replies,candidate=result
         pop=tk.Toplevel(self)
         pop.title("WinRT · предложения без подтверждения")
@@ -345,6 +393,14 @@ class Panel(tk.Toplevel):
         self.label(pop,"Все проходы совпали. Сверьте оригинал." if candidate else
                    "Есть пропуски или ошибки. Перенесите данные вручную с оригинала.",11,True).pack(pady=10)
         view=ScrolledText(pop,width=80,height=20,font=("Segoe UI",10))
+        if not candidate:
+            fields=hints(replies[self.index])
+            if fields:
+                view.insert("end","Совпало в 4 проходах · только для чтения\n")
+                for key,label in zip(META,LABELS):
+                    if key in fields:
+                        view.insert("end",label+"  "+fields[key]+"\n")
+                view.insert("end","\n")
         for i,lines in enumerate(replies[self.index],1):
             view.insert("end",f"Проход {i}\n"+"\n".join(lines)+"\n\n")
         view.configure(state="disabled")

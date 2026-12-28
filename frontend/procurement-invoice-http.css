@@ -8,3 +8,4 @@
 details{margin-top:12px;border-top:1px solid var(--line);padding-top:12px}
 summary{font-weight:650;cursor:pointer;color:var(--red)}
 @media(max-width:360px){main{padding:12px}.tabs button{padding:7px 3px;font-size:13px}}
+.check{padding:7px 10px;color:#116048;background:#edf8f3;border-radius:8px;font-size:13px;font-weight:600}.check.warning{color:var(--red);background:#fce8ee}.card summary{cursor:pointer;padding:12px 0;font-weight:700;font-size:14px}.card details{border-top:1px solid var(--line);margin-top:12px}

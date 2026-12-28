@@ -917,3 +917,10 @@ button.btn:is(.btn--primary,.btn--outline,.btn--ghost,.btn--outline-danger,.btn-
   html:has(#page-content[data-page="stoplistsDraft"]) .desktop-admin-brand span {font-size:13px;padding-left:6px}
   #app #page-content[data-page="stoplistsDraft"] button {white-space:normal}
 }
+
+/* On narrow desktop-portal viewports the ordinary mobile transform must not
+   hide the capability-probed stop-list navigation (desktop hamburger is hidden). */
+@media(max-width:768px){
+  html:has(.desktop-admin-header:not([hidden])) #app .sidebar:has(#nav-stoplists-draft){transform:none;min-width:0;max-width:100%}
+  html:has(.desktop-admin-header:not([hidden])) #app .sidebar:has(#nav-stoplists-draft) #nav{min-width:0;max-width:100%}
+}

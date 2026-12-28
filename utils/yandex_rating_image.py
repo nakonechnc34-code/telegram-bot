@@ -148,8 +148,7 @@ def card(at,rows,*,correction=False,observed_day=None,include_maps=True):
         else:
             if type(next_user) is not int or not 10<=next_user<=50 or type(needed) is not int or needed<1:
                 raise ValueError("invalid verified forecast")
-            draw.text((forecast_x,centre-12),str(needed),font=countfont,fill="#252930",anchor="mm")
-            draw.text((forecast_x,centre+19),f"до {next_user//10},{next_user%10}",font=auxiliary,fill="#68727e",anchor="mm")
+            draw.text((forecast_x,centre),str(needed),font=countfont,fill="#252930",anchor="mm")
         draw.line((MARGIN,y+height,WIDTH-MARGIN,y+height),fill="#e6eaee",width=1)
         y+=height
     draw.text((52,y+16),"Пятёрки — прогноз оценки пользователей Яндекс Еды.",font=auxiliary,fill="#68727e")

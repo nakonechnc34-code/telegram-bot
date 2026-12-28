@@ -132,16 +132,30 @@ def issue_scope(session,uid,ident,stamp):
 
 def install_scope(session,uid,ident,stamp):
     """Owner-approved signed exact batch, transmitted only over existing pinned mTLS."""
-    policy,request=issue_scope(session,uid,ident,stamp)
-    meta=wire.decode(policy)
-    ctx=receiver.context(stamp);initial=ctx[0]
-    tls=periodic.client_context(periodic.PREFIX)
-    content=wire.encode(wire.decode(request)["content"])
-    count=len(wire.decode(content)["manifests"])
-    expected=wire.encode({"state":"installed","scope_sha256":sha256(policy+content).hexdigest(),"count":count})
-    response=asyncio.run(peer._exchange(initial[0].address,peer.PORT,tls,"POST",source.POST_PATH,request,max_body=256))
-    if response!=expected or receiver.context(stage.now())!=ctx:raise obs.Reject
-    return {"approval_id":ident,"count":count,"until":meta["until"],"handoff":"installed"}
+    phase="prepare"
+    try:
+        policy,request=issue_scope(session,uid,ident,stamp)
+        phase="receiver_context"
+        meta=wire.decode(policy)
+        ctx=receiver.context(stamp);initial=ctx[0]
+        phase="tls_context"
+        tls=periodic.client_context(periodic.PREFIX)
+        content=wire.encode(wire.decode(request)["content"])
+        count=len(wire.decode(content)["manifests"])
+        expected=wire.encode({"state":"installed","scope_sha256":sha256(policy+content).hexdigest(),"count":count})
+        phase="post"
+        response=asyncio.run(peer._exchange(initial[0].address,peer.PORT,tls,"POST",source.POST_PATH,request,max_body=256))
+        phase="receipt"
+        if response!=expected or receiver.context(stage.now())!=ctx:raise obs.Reject
+        return {"approval_id":ident,"count":count,"until":meta["until"],"handoff":"installed"}
+    except Exception as exc:
+        # Fixed phase and reason only: never exception messages, manifests,
+        # addresses, credentials, response bodies, or order identifiers.
+        reason=("wire_response" if isinstance(exc,wire.PullError) else
+                "guard_rejected" if isinstance(exc,(obs.Reject,auto.Blocked,stage.Stop)) else
+                "io" if isinstance(exc,OSError) else "unavailable")
+        print("VENDOR_PRIOR_ISSUE_STOP phase="+phase+" reason="+reason,flush=True)
+        raise
 
 
 def source_policy(session,uid,ident,stamp):

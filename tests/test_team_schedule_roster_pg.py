@@ -340,9 +340,43 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                                     old=await android(4,{**query_v7,"restaurant":"alpha"},200,path=path_v7)
                                     assert "confirmed_actual_count" not in old["summary"]
                                     assert old["attendance"]=={"state":"unavailable"}
-                            # A rejected map must not expose a prior generation.
-                            with no_plan_v7.context() as expired:
-                                expired.setattr(schedule_iiko_network,"load_network_point",lambda *a,**kw:None)
+                            # Bind a second saved generation to the actual
+                            # map parser with legal synthetic UUIDs. Expiring
+                            # that map must hide the still-fresh cached fact;
+                            # no mocked "point=None" or provider call.
+                            import json
+                            from utils import iiko_roster_network as map_reader
+                            doc={"version":1,"source":"iiko_cloud_attendance",
+                                 "valid_from":day.isoformat(),
+                                 "restaurants":[{"restaurant_key":"alpha",
+                                    "organization_id":"00000000-0000-4000-8000-000000000001",
+                                    "attendance_type_ids":["00000000-0000-4000-8000-000000000002"],
+                                    "employees":[{"wokker_user_id":5,
+                                      "iiko_employee_id":"00000000-0000-4000-8000-000000000003"}]}]}
+                            map_env={map_reader._ENABLED:"1",map_reader._PREFIX+"APP_ID":"synthetic-app",
+                                     map_reader._PREFIX+"CLIENT_SECRET":"synthetic-secret",
+                                     map_reader._PREFIX+"API_KEY":"synthetic-key"}
+                            with conn,conn.cursor() as cur:
+                                ticket,observed=store.issue_ticket(cur)
+                                map_at=observed.astimezone(schedule_iiko_network._MOSCOW)
+                                doc["valid_until"]=map_at.date().isoformat()
+                                map_env[map_reader._MAP]=json.dumps(doc)
+                                verified=map_reader.load_network_point("alpha",map_at,map_env,attendance_date=day)
+                                assert verified is not None
+                                mapped_scope=store.scope_from_point(verified,(5,))
+                                pilot_end=datetime.combine(map_at.date()+timedelta(days=1),wall_time.min,tzinfo=map_at.tzinfo)
+                                assert store.publish(cur,mapped_scope,ticket,observed,observed,pilot_end,
+                                  (store.Fact(5,arrival,close),),complete=True,source_counts=(1,1))
+                            with no_plan_v7.context() as exact_map:
+                                exact_map.setattr(schedule_iiko_network,"_now",lambda:map_at)
+                                exact_map.setattr(schedule_roster,"_today",lambda:map_at.date())
+                                exact_map.setattr(schedule_iiko_network,"load_network_point",
+                                    lambda k,when,**kw:map_reader.load_network_point(k,when,map_env,**kw))
+                                valid=await android(4,{**query_v7,"restaurant":"alpha"},200,path=path_v7)
+                                assert valid["summary"]["confirmed_actual_count"]==1
+                                doc["valid_until"]=(map_at.date()-timedelta(days=1)).isoformat()
+                                map_env[map_reader._MAP]=json.dumps(doc)
+                                assert map_reader.map_window_metadata(map_at,map_env)["state"]=="expired"
                                 old=await android(4,{**query_v7,"restaurant":"alpha"},200,path=path_v7)
                                 assert "confirmed_actual_count" not in old["summary"]
                                 assert old["attendance"]=={"state":"unavailable"}
@@ -367,7 +401,7 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                             cur.execute("SELECT COUNT(*) FROM wokker_iiko_budget")
                             assert cur.fetchone() == (0,)
                             cur.execute("SELECT last_value FROM wokker_sync_ticket")
-                            assert cur.fetchone() == (2,)
+                            assert cur.fetchone() == (3,)
                     finally:
                         with conn,conn.cursor() as cur:
                             cur.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=4")

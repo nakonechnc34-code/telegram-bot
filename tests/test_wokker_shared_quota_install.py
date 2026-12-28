@@ -1,6 +1,6 @@
 """Isolated PG17 proof; refuses any DSN other than disposable CI."""
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, asynccontextmanager
 import hashlib
 import hmac
 import os
@@ -137,7 +137,7 @@ def test_atomic_install_default_acl_api_denial_and_actual_runtime_reservations(m
     # Actual limiter functions, with separate real runtime PostgreSQL roles.
     # Patch only pool acquisition to synthetic connections; no runtime app change.
     from utils import login_shared_limit as login,post_shared_limit as post
-    import db
+    from utils import quota_scoped_pool
     @contextmanager
     def login_connection():
         with connecting(LOGIN_DSN) as conn:
@@ -158,7 +158,11 @@ def test_atomic_install_default_acl_api_denial_and_actual_runtime_reservations(m
     monkeypatch.setenv(post.KEY,POST_KEY)
     async def pg_post():
         async with asyncpg.create_pool(POST_DSN,min_size=1,max_size=2) as pool:
-            monkeypatch.setattr(db,"get_pool",lambda:pool)
+            @asynccontextmanager
+            async def post_connection():
+                async with pool.acquire() as con,con.transaction():
+                    yield con
+            monkeypatch.setattr(quota_scoped_pool,"post_connection",post_connection)
             assert [await post.admit("192.0.2.12",5) for _ in range(6)]==[(True,False)]*5+[(False,False)]
             assert await post.admit("192.0.2.12",6)==(False,True)
     asyncio.run(pg_post())

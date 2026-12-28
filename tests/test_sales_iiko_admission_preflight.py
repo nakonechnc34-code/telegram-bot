@@ -207,3 +207,76 @@ def test_writable_unbounded_or_shadowed_transaction_is_rejected(db):
     with runtime.cursor() as c:
         c.execute("SET LOCAL search_path TO public,pg_catalog")
     assert run(runtime)["status"]=="blocked_role_or_path"
+
+
+def test_dedicated_probe_actual_login_and_negative_raw_access(db):
+    """The role plan itself, with a distinct real authenticated login on PG17."""
+    import secrets
+    from psycopg2 import extensions
+    admin, _old_runtime = db
+    role="wokker_sales_preview_probe"
+    install=ROOT/"docs/sql/wokker-sales-preview-probe.sql"
+    reverse=ROOT/"docs/sql/wokker-sales-preview-probe-reversal.sql"
+    password=secrets.token_urlsafe(32)
+    execute(admin,install.read_text())
+    actual=None
+    try:
+        # Installation cannot accidentally enable a production login.
+        with admin.cursor() as c:
+            c.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname=%s",(role,))
+            assert c.fetchone()==(False,)
+            c.execute("SELECT pg_has_role(%s,%s,'MEMBER')",(role,ROLE))
+            assert c.fetchone()==(False,)
+            c.execute(sql.SQL("ALTER ROLE {} LOGIN PASSWORD %s").format(sql.Identifier(role)),(password,))
+        opts=extensions.parse_dsn(DSN)
+        opts.update(user=role,password=password)
+        actual=psycopg2.connect(**opts)
+        result=run(actual,expected_role=role)
+        assert result["status"]=="missing_guard_schema" and result["stored_snapshot_observed"]
+        assert role not in repr(result)
+        # Defaults are conveniences, not security: test denial in a WRITE transaction.
+        actual.set_session(readonly=False,isolation_level="READ COMMITTED",autocommit=False)
+        with actual.cursor() as c:
+            c.execute("SELECT current_user=session_user, current_user, current_schemas(true)")
+            assert c.fetchone()==(True,role,["pg_catalog","public"])
+        actual.rollback()
+        for query in (
+            "SELECT restaurant_email FROM public.restaurant_integrations",
+            "SELECT card_mapping FROM public.sales_iiko_verified",
+            "SELECT import_id FROM public.sales_iiko_snapshots",
+            "SELECT attempt_id FROM public.sales_iiko_schedule",
+            "SELECT * FROM public.sales_imports",
+            "UPDATE public.sales_iiko_verified SET reference_day=current_date",
+            "INSERT INTO public.sales_iiko_verified(restaurant_key,mapping_sha256,reference_day) VALUES ('x','x',current_date)",
+            "DELETE FROM public.sales_iiko_schedule",
+            "TRUNCATE public.wokker_iiko_account_hold",
+            "CREATE TABLE public.probe_forbidden (id int)",
+        ):
+            with actual.cursor() as c:
+                with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+                    c.execute(query)
+            actual.rollback()
+        # Existing public grants must not be added/removed by this plan; if they
+        # expose another relation, verification fails rather than imply approval.
+        with actual.cursor() as c:
+            c.execute("""SELECT count(*) FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f')
+                AND c.relname NOT IN %s
+                AND (pg_catalog.has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+                  OR pg_catalog.has_any_column_privilege(c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))""",
+                (tuple(audit._BASE),))
+            assert c.fetchone()==(0,)
+        actual.rollback()
+        # Read-only candidate is never admission, even if a future runtime
+        # guard grants writes; this plan intentionally grants none.
+        actual.set_session(readonly=True,isolation_level="REPEATABLE READ",autocommit=False)
+        assert_no_admission(run(actual,expected_role=role))
+    finally:
+        if actual is not None:
+            actual.close()
+        execute(admin,"ALTER ROLE "+role+" NOLOGIN")
+        execute(admin,reverse.read_text())
+    with admin.cursor() as c:
+        c.execute("SELECT count(*) FROM pg_roles WHERE rolname=%s",(role,))
+        assert c.fetchone()==(0,)

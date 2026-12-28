@@ -142,3 +142,68 @@ for (const mode of ['current','next','revoked','no-grant','news','consent','canc
     expect(page.url()).not.toContain(ref);
   });
 }
+
+for (const mode of ['delayed','rejected','wrong-scope','missing-manager','timeout','unsubscribe']) {
+  test('iPhone worker preparation: '+mode, async ({page}) => {
+    const calls=[], root=path.resolve(__dirname,'../../frontend');
+    const key=Buffer.concat([Buffer.from([4]),Buffer.alloc(64)]).toString('base64url');
+    await page.addInitScript(mode => {
+      Object.defineProperty(navigator,'standalone',{value:true});
+      Object.defineProperty(window,'PushManager',{value:class {}});
+      Object.defineProperty(window,'Notification',{value:{permission:'granted'}});
+      const reg={scope:new URL(mode==='wrong-scope'?'/wrong/':'/',location.href).href,
+        pushManager:mode==='missing-manager'?null:{subscribe:async()=>({toJSON:()=>({
+          endpoint:'https://mock.push.apple.com/test',keys:{auth:'mock-auth',p256dh:'mock-key'}})})}};
+      const ready=new Promise((resolve,reject)=>{
+        window.resolveWorker=()=>mode==='rejected'?reject(new Error('worker')):resolve(reg);
+      });
+      Object.defineProperty(navigator,'serviceWorker',{value:{ready,register:async()=>({})}});
+    }, mode);
+    await page.route('**/*',r=>{
+      const url=new URL(r.request().url()), pathname=url.pathname;
+      if(url.origin!==base)return r.abort();
+      if(pathname==='/mobile')return r.fulfill({path:path.join(root,'portal-mobile.html')});
+      if(['/portal-mobile.js','/portal-mobile.css'].includes(pathname))
+        return r.fulfill({path:path.join(root,pathname.slice(1))});
+      if(pathname==='/api/portal/mobile/workspace')return r.fulfill({json:{
+        workdesk_role:'employee',connected_modules:{staff:'/employer',ios_news_push:{public_key:key}}}});
+      if(pathname.endsWith('/ios-news/subscription')){
+        calls.push(r.request().postDataJSON());return r.fulfill({status:204});
+      }
+      if(pathname.startsWith('/api/'))return r.fulfill({json:{}});
+      return r.fulfill({status:404});
+    });
+    await page.goto(base+'/mobile');
+    const yes=page.getByRole('button',{name:'Включить уведомления о новостях'});
+    const no=page.getByRole('button',{name:'Выключить уведомления о новостях'});
+    const notice=page.locator('.ios-news-settings [role=status]');
+    await expect(notice).toHaveText('Подготовка уведомлений…');
+    await expect(yes).toBeDisabled();
+    await expect(no).toBeEnabled();
+    expect(calls).toEqual([]);
+    if(mode==='unsubscribe'){
+      await no.click();
+      await expect(notice).toHaveText('Подписка на новости удалена.');
+      await page.evaluate(()=>window.resolveWorker());
+      await expect(yes).toBeEnabled();
+      await expect(notice).toHaveText('Подписка на новости удалена.');
+      expect(calls).toEqual([{action:'unsubscribe'}]);
+    }else if(mode==='delayed'){
+      await page.evaluate(()=>window.resolveWorker());
+      await expect(yes).toBeEnabled();
+      await expect(notice).toHaveText('');
+      expect(calls).toEqual([]);
+    }else{
+      if(mode!=='timeout')await page.evaluate(()=>window.resolveWorker());
+      await expect(notice).toContainText(mode==='timeout'?'Уведомления пока не готовы.':'Не удалось подготовить уведомления.',{timeout:8000});
+      await expect(yes).toBeDisabled();
+      await expect(no).toBeEnabled();
+      if(mode==='timeout'){
+        await page.evaluate(async()=>{window.resolveWorker();await new Promise(resolve=>setTimeout(resolve,30));});
+        await expect(yes).toBeEnabled();
+        await expect(notice).toHaveText('');
+      }
+      expect(calls).toEqual([]);
+    }
+  });
+}

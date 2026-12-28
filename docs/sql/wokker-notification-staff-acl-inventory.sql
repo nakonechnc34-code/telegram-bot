@@ -53,7 +53,7 @@ SELECT jsonb_build_object(
    'bypass_rls',rolbypassrls,'create_role',rolcreaterole,'create_db',rolcreatedb,'inherit',rolinherit,'replication',rolreplication)
    ORDER BY rolname) FROM roles),'[]'::jsonb),
  'effective_membership',coalesce((SELECT jsonb_agg(jsonb_build_object('role',r.rolname,'member_of',g.rolname,
-   'usage',pg_has_role(r.oid,g.oid,'USAGE')) ORDER BY r.rolname,g.rolname)
+   'usage',pg_has_role(r.oid,g.oid,'USAGE'),'set',pg_has_role(r.oid,g.oid,'SET')) ORDER BY r.rolname,g.rolname)
    FROM roles r CROSS JOIN pg_roles g WHERE r.oid<>g.oid AND pg_has_role(r.oid,g.oid,'MEMBER')),'[]'::jsonb),
  'role_edges',coalesce((SELECT jsonb_agg(jsonb_build_object('member',pg_get_userbyid(m.member),'role',pg_get_userbyid(m.roleid),
    'admin',m.admin_option,'inherit',m.inherit_option,'set',m.set_option) ORDER BY m.member,m.roleid)
@@ -72,12 +72,15 @@ SELECT jsonb_build_object(
    'columns_fingerprint',(SELECT encode(sha256(convert_to(coalesce(string_agg(concat_ws('|',a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull,a.attidentity,a.attgenerated),';' ORDER BY a.attnum),''),'UTF8')),'hex') FROM pg_attribute a WHERE a.attrelid=r.oid AND a.attnum>0 AND NOT a.attisdropped),
    'effective_api',(SELECT coalesce(jsonb_agg(jsonb_build_object('role',a.rolname,
      'schema_usage',has_schema_privilege(a.oid,r.relnamespace,'USAGE'),
+     'schema_create',has_schema_privilege(a.oid,r.relnamespace,'CREATE'),
      'select',CASE WHEN r.relkind='S' THEN has_sequence_privilege(a.oid,r.oid,'SELECT') ELSE has_table_privilege(a.oid,r.oid,'SELECT') END,
      'insert',CASE WHEN r.relkind='S' THEN false ELSE has_table_privilege(a.oid,r.oid,'INSERT') END,
      'update',CASE WHEN r.relkind='S' THEN has_sequence_privilege(a.oid,r.oid,'UPDATE') ELSE has_table_privilege(a.oid,r.oid,'UPDATE') END,
      'delete',CASE WHEN r.relkind='S' THEN false ELSE has_table_privilege(a.oid,r.oid,'DELETE') END,
      'sequence_usage',CASE WHEN r.relkind='S' THEN has_sequence_privilege(a.oid,r.oid,'USAGE') ELSE false END,
      'truncate',CASE WHEN r.relkind='S' THEN false ELSE has_table_privilege(a.oid,r.oid,'TRUNCATE') END,
+     'references',CASE WHEN r.relkind='S' THEN false ELSE has_table_privilege(a.oid,r.oid,'REFERENCES') END,
+     'maintain',CASE WHEN r.relkind='S' OR current_setting('server_version_num')::integer<170000 THEN false ELSE has_table_privilege(a.oid,r.oid,'MAINTAIN') END,
      'column_select',CASE WHEN r.relkind='S' THEN false ELSE has_any_column_privilege(a.oid,r.oid,'SELECT') END,
      'column_insert',CASE WHEN r.relkind='S' THEN false ELSE has_any_column_privilege(a.oid,r.oid,'INSERT') END,
      'column_update',CASE WHEN r.relkind='S' THEN false ELSE has_any_column_privilege(a.oid,r.oid,'UPDATE') END,

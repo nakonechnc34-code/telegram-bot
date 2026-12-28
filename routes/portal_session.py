@@ -19,6 +19,7 @@ from db import _run, get_conn
 from middleware.rate_limit import get_client_ip
 from routes.auth import _sync_get_user_by_login
 from utils import employee_first_login as first
+from utils import employee_auth_pool
 from utils import employee_browser_challenge as challenge
 from utils.auth_helpers import (
     _sync_delete_session,
@@ -90,7 +91,7 @@ def is_mobile_portal_session(request):
 def _sync_rotate_portal_session(user_id, password_hash, previous_key, secret, *, mobile=False):
     cookie = ("m." if mobile else "") + secrets.token_urlsafe(32)
     key = _session_db_key(cookie, secret)
-    with get_conn() as conn:
+    with employee_auth_pool.sync_connection(get_conn) as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             # Serialize session issuance with password changes/revocation.
             cur.execute(

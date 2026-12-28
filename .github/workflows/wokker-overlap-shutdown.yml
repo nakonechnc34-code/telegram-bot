@@ -1,0 +1,48 @@
+name: WOKKER old-new shutdown isolated PG17
+on:
+  pull_request:
+    paths:
+      - app.py
+      - scripts/wokker_overlap_shutdown_rehearsal.py
+      - .github/workflows/wokker-overlap-shutdown.yml
+permissions:
+  contents: read
+jobs:
+  overlap-shutdown:
+    timeout-minutes: 12
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: overlap
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: overlap_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U overlap -d overlap_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://overlap:ci-only@127.0.0.1:5432/overlap_test
+      OVERLAP_OLD_TREE: ${{ github.workspace }}/old
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: old
+          ref: 148eb86cd1e524a5d655b9c6754f285fde21ef57
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - working-directory: candidate
+        run: pip install -r requirements.txt
+      - working-directory: candidate
+        run: python scripts/wokker_overlap_shutdown_rehearsal.py

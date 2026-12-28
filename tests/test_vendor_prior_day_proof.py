@@ -162,3 +162,49 @@ def test_prior_observer_three_scans_and_isolated_hold(scene, monkeypatch):
     monkeypatch.delenv(observer.FLAG)
     with pytest.raises(stage.Stop,match="permission_required"):
         observer.observe(Browser(),entries,**args)
+
+def test_prior_observer_exact_35_scope_and_one_bad_comment(scene, monkeypatch):
+    from utils import vendor_prior_day_observer as observer
+    from uuid import UUID
+    monkeypatch.setenv(observer.FLAG,"1")
+    g,b,a,c1,c2,k,key=scene
+    observations=[]
+    manifests=[]
+    for i in range(35):
+        manifest=deepcopy(g)
+        row=manifest["item"]
+        row["visible_order_number"]="260126-%07d"%(1234500+i)
+        row["observation_hash"]=stable_hash(key,"vendor",row["source_key"],
+                                "all-order-observation:"+row["visible_order_number"])
+        manifest["receipt"]=str(UUID(int=100+i))
+        observations.append({x:y for x,y in row.items() if x not in
+                            ("binding_revision","observation_hash","origin_receipt_sha256")})
+        manifests.append((wire.encode(manifest),k["route"]))
+    entries=tuple(manifests)
+    times=iter([NOW+timedelta(seconds=i/1000) for i in range(-40000,5000)])
+    clock=lambda:next(times)
+    class Browser:
+        def __init__(self):self.scans=0
+        def read(self,mapping,clock,guard):
+            guard();self.scans+=1
+            s=deepcopy(b);s["rows"]=deepcopy(observations)
+            s["visible_total"]=35;s["observed_at"]=clock().isoformat()
+            return s
+        def verify_calendar_recovery(self,mapping,observation,clock,guard):guard()
+    def card(browser,mapping,observation,row,clock,guard):
+        guard()
+        if row["visible_order_number"].endswith("1234500"):
+            return None
+        return dict(c1,visible_order_number=row["visible_order_number"],
+                    verified_at=clock().isoformat())
+    monkeypatch.setattr(observer,"_card",card)
+    args=dict(expected_count=35,authority=lambda:entries,mapping=k["mapping"],pins=k["pins"],
+              grant=k["grant"],owner=k["owner"],base_sha=k["base_sha"],clock=clock,
+              still_authorized=lambda:True)
+    result=observer.observe(Browser(),entries,**args)
+    assert (result["requested"],result["verified"],result["withheld"])==(35,34,1)
+    assert sha256(entries[0][0]).hexdigest() not in result["candidates"]
+    assert len(result["candidates"])==34
+    duplicate=entries[:-1]+(entries[0],)
+    with pytest.raises(stage.Stop,match="permission_required"):
+        observer.observe(Browser(),duplicate,**dict(args,authority=lambda:duplicate))

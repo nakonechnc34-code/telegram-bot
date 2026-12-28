@@ -136,8 +136,13 @@ the existing `iiko_roster_diagnostic reason=...` format and a fixed, five-minute
 per-reason throttle. `warmup_started`, `warmup_no_due`, `warmup_waiting` and
 `warmup_published` are informational. A missing worklist read
 (`warmup_worklist_unavailable`) differs from an ordinary not-due gate.
-`warmup_point_unavailable` is paired with an existing map-validation code if
-available; `warmup_no_eligible`, `warmup_cache_unavailable`,
+`warmup_point_unavailable` is paired with a separate throttled
+`warmup_point_unavailable_*` subtype from the same initial parser call: network
+disabled, invalid clock, missing/window/conflicting/invalid map, unmapped point,
+invalid credentials, missing validity metadata, date changed, or unknown.
+This preserves the generic marker and existing parser codes even when another
+parser code is already throttled. An unmapped point is not proof of network-wide
+failure. No raw reason is copied into log text; `warmup_no_eligible`, `warmup_cache_unavailable`,
 `warmup_source_unavailable`, `warmup_scope_changed`,
 `warmup_projection_mismatch`, `warmup_publish_failed`, and
 `warmup_tick_failed` identify a bounded stage without keys, personal details,

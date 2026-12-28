@@ -29,6 +29,32 @@ _inflight = None
 _gate = asyncio.Lock()
 
 
+# The loader's separate reason codes can be independently throttled or absent
+# from a warm-up-only log query. Correlate failure at this call using a
+# finite mapping; do not concatenate arbitrary callback values into logs.
+_WARM_POINT_REASONS = {
+    "network_disabled": "warmup_point_unavailable_network_disabled",
+    "clock_invalid": "warmup_point_unavailable_clock_invalid",
+    "map_missing": "warmup_point_unavailable_map_missing",
+    "map_window_invalid": "warmup_point_unavailable_map_window",
+    "map_conflict_raw_b64": "warmup_point_unavailable_map_conflict",
+    "map_conflict_raw_gzip_b64": "warmup_point_unavailable_map_conflict",
+    "map_conflict_b64_gzip_b64": "warmup_point_unavailable_map_conflict",
+    "map_conflict_raw_b64_gzip_b64": "warmup_point_unavailable_map_conflict",
+    "map_encoding_invalid": "warmup_point_unavailable_map_invalid",
+    "map_schema_invalid": "warmup_point_unavailable_map_invalid",
+    "map_value_type_invalid_raw": "warmup_point_unavailable_map_invalid",
+    "map_value_type_invalid_b64": "warmup_point_unavailable_map_invalid",
+    "map_value_type_invalid_gzip_b64": "warmup_point_unavailable_map_invalid",
+    "point_unmapped": "warmup_point_unavailable_unmapped",
+    "credentials_invalid": "warmup_point_unavailable_credentials",
+}
+_WARM_POINT_OTHER = frozenset({
+    "warmup_point_unavailable_unknown",
+    "warmup_point_unavailable_validity_missing",
+    "warmup_point_unavailable_date_changed",
+})
+
 _DIAGNOSTIC_CODES = frozenset({
     "network_disabled", "clock_invalid", "map_missing",
     "map_blank_raw", "map_blank_b64", "map_blank_gzip_b64",
@@ -43,7 +69,7 @@ _DIAGNOSTIC_CODES = frozenset({
     "warmup_scope_changed", "warmup_cache_unavailable", "warmup_source_unavailable", "warmup_waiting",
     "warmup_projection_mismatch", "warmup_publish_failed", "warmup_published",
     "warmup_worklist_unavailable", "warmup_no_due", "warmup_tick_failed",
-})
+}) | frozenset(_WARM_POINT_REASONS.values()) | _WARM_POINT_OTHER
 _last_diagnostic = {}
 _last_coverage = {}
 _log = logging.getLogger(__name__)
@@ -539,8 +565,20 @@ async def warm_point(key):
     def current():return load_network_point(key,_now())
     # Diagnose only the initial validation with existing fixed, redacted codes.
     # No extra config read, eligibility query, provider request or retry.
-    point=load_network_point(key,_now(),diagnostic=note_network_diagnostic)
+    reasons=[]
+    def record(reason):
+        if type(reason) is str and reason in _DIAGNOSTIC_CODES:
+            reasons.append(reason)
+            note_network_diagnostic(reason)
+    point=load_network_point(key,_now(),diagnostic=record)
     if point is None or point.valid_through is None or point.date!=_now().astimezone(_MOSCOW).date():
+        if point is None:
+            code=_WARM_POINT_REASONS.get(reasons[-1] if reasons else "", "warmup_point_unavailable_unknown")
+        elif point.valid_through is None:
+            code="warmup_point_unavailable_validity_missing"
+        else:
+            code="warmup_point_unavailable_date_changed"
+        note_network_diagnostic(code)
         return _warm_skip("warmup_point_unavailable")
     ids=await _run(schedule_roster.service_eligible_ids,point)
     if not ids:return _warm_skip("warmup_no_eligible")

@@ -1,5 +1,5 @@
-import asyncio,unittest
-from datetime import datetime,timezone
+import asyncio,json,unittest
+from datetime import date,datetime,timezone
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock,Mock,patch
 from routes import schedule_iiko_network as net
@@ -88,7 +88,7 @@ class WarmTests(unittest.IsolatedAsyncioTestCase):
             return None
         with patch.object(net,"_warm_enabled",return_value=True),patch.object(net,"load_network_point",side_effect=invalid),patch.object(net,"note_network_diagnostic") as notes,patch.object(net,"_run",AsyncMock(side_effect=AssertionError)),patch.object(net,"_snapshot",AsyncMock(side_effect=AssertionError)):
             self.assertFalse(await net.warm_point("synthetic-secret-point"))
-            self.assertEqual([x.args for x in notes.call_args_list],[("map_window_invalid",),("warmup_point_unavailable",)])
+            self.assertEqual([x.args for x in notes.call_args_list],[("map_window_invalid",),("warmup_point_unavailable_map_window",),("warmup_point_unavailable",)])
 
     async def test_no_eligible_worker_and_unavailable_cache_are_distinct(self):
         now=datetime(2026,12,22,10,tzinfo=timezone.utc)
@@ -114,3 +114,34 @@ class WarmTests(unittest.IsolatedAsyncioTestCase):
             net.note_network_diagnostic("warmup_no_due")
             self.assertEqual([x.args for x in log.warning.call_args_list],[("iiko_roster_diagnostic reason=%s","warmup_point_unavailable")]*2)
             log.info.assert_called_once_with("iiko_roster_diagnostic reason=%s","warmup_no_due")
+
+    async def test_real_loader_failure_is_correlated_even_when_specific_log_already_throttled(self):
+        # Pure map parser; no network, scope claim, DB or real credentials.
+        from utils import iiko_roster_network as network
+        now=datetime(2026,12,28,10,tzinfo=timezone.utc)
+        valid={"version":1,"source":"iiko_cloud_attendance","valid_from":"2026-12-20","valid_until":"2026-12-31","restaurants":[{"restaurant_key":"alpha","organization_id":"00000000-0000-4000-8000-000000000001","attendance_type_ids":["00000000-0000-4000-8000-000000000002"],"employees":[{"wokker_user_id":41,"iiko_employee_id":"00000000-0000-4000-8000-000000000003"}]}]}
+        env={"WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED":"1"}
+        key="WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_MAP"
+        cases=[
+            ({}, "alpha", "map_missing", "map_missing"),
+            ({key:json.dumps({**valid,"valid_until":"2026-12-27"})}, "alpha", "map_window_invalid", "map_window"),
+            ({key:json.dumps(valid)}, "beta", "point_unmapped", "unmapped"),
+            ({key:json.dumps(valid)}, "alpha", "credentials_invalid", "credentials"),
+            ({key:"not-json"}, "alpha", "map_schema_invalid", "map_invalid"),
+        ]
+        for additional, point_key, loader_reason, suffix in cases:
+            with self.subTest(suffix=suffix),patch.dict(net.os.environ,env|additional,clear=True),patch.object(net,"_warm_enabled",return_value=True),patch.object(net,"_now",return_value=now),patch.object(network,"ClientSession",side_effect=AssertionError("network forbidden")),patch.object(net,"_run",AsyncMock(side_effect=AssertionError)),patch.object(net,"_snapshot",AsyncMock(side_effect=AssertionError)),patch.object(net,"_last_diagnostic",{loader_reason:10}),patch.object(net.time,"monotonic",return_value=11),patch.object(net,"_log") as log:
+                self.assertFalse(await net.warm_point(point_key))
+                self.assertEqual([x.args for x in log.warning.call_args_list],[("iiko_roster_diagnostic reason=%s","warmup_point_unavailable_"+suffix),("iiko_roster_diagnostic reason=%s","warmup_point_unavailable")])
+
+    async def test_point_unavailable_does_not_log_untrusted_or_guess_reason(self):
+        now=datetime(2026,12,28,10,tzinfo=timezone.utc)
+        def unknown(key, clock, *, diagnostic):
+            diagnostic("synthetic-secret-point")
+            return None
+        for result, reason in ((unknown,"unknown"),
+                               (lambda *a,**kw:NS(date=now.date(),valid_through=None),"validity_missing"),
+                               (lambda *a,**kw:NS(date=date(2026,12,27),valid_through=now.date()),"date_changed")):
+            with self.subTest(reason=reason),patch.object(net,"_warm_enabled",return_value=True),patch.object(net,"_now",return_value=now),patch.object(net,"load_network_point",side_effect=result),patch.object(net,"note_network_diagnostic") as notes,patch.object(net,"_run",AsyncMock(side_effect=AssertionError)),patch.object(net,"_snapshot",AsyncMock(side_effect=AssertionError)):
+                self.assertFalse(await net.warm_point("synthetic-secret-point"))
+                self.assertEqual([x.args for x in notes.call_args_list],[("warmup_point_unavailable_"+reason,),("warmup_point_unavailable",)])

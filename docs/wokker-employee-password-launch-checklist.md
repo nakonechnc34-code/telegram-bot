@@ -87,7 +87,7 @@
   PostgreSQL отказаться при фильтрующем RLS, не даёт обхода.
 - Строгие результаты: non-super/non-bypass, все 4 installed/owner,
   RLS enabled, not forced, runtime visible, no PUBLIC/other ACL/policies,
-  0 Data API roles with access, CRUD true; users и четыре session stores
+  0 Data API roles with access (including column and MAINTAIN), 0 owner-memberships, 0 non-owner column ACL, 0 linked sequences, ordinary tables only, CRUD true; users и четыре session stores
   имеют необходимые права и полную runtime видимость, admin_audit INSERT.
   Любое FALSE/NULL/error — STOP. Не выводить идентификаторы/хэши/токены.
 - В отчёте cohort: unknown flags/invalid login/collisions=0, already_started
@@ -99,7 +99,13 @@
   `WOKKER_EMPLOYEE_PREFLIGHT_ENABLED=1` и новым каноническим UUID
   `WOKKER_EMPLOYEE_PREFLIGHT_RUN_ID`. Логи содержат агрегаты/статус, не имена
   роли или schema, не DB URL. При status database_preflight_ready готова
-  только БД, не backup/устройства/кампания. После проверки снять флаг; не
+  только БД, не backup/устройства/кампания. До установки таблиц тот же статус
+  missing_schema с installed=0 возвращает только две дополнительные булевы
+  величины: fresh_install_schema_ready (однозначная runtime schema, USAGE,
+  CREATE, REFERENCES на users.user_id) и existing_dependencies_ready (6
+  существующих хранилищ доступны по строгой metadata проверке и полной
+  видимости RLS). Частичная установка не считается fresh. TRUE в обоих
+  полях не разрешает DDL без backup/restore и отдельного согласования. После проверки снять флаг; не
   использовать старый трёхтабличный статус как доказательство 068.
 
 ## 4. Smoke, физические устройства и включение
@@ -127,7 +133,7 @@
    рабочий health и свежий read-only preflight снова.
 4. Исключить конкурирующие операции создания/увольнения/смены ролей на
    коротком окне. Запустить `ops/employee_password_campaign/start.sql`
-   один раз согласованной не-elevated ролью. SQL берёт блокировку users,
+   один раз согласованной не-elevated ролью. SQL берёт блокировку users, повторно проверяет NULL-флаги/логины/коллизии и отсутствие ранее записанных участников до первого старта,
    пишет только marker/members. До исполнения подтвердить exact число
    eligible, excluded super и пустой cohort. После: already_started
    до=false, enrolled=pending=eligible_before, completed=0, super/fired/unknown=0.

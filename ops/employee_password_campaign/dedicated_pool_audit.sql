@@ -28,7 +28,7 @@ WITH me AS (
             WHERE attrelid=c.oid AND attname='password_hash' AND NOT attisdropped)=ANY(t.tgattr::smallint[]))
 )
 SELECT jsonb_build_object(
-    'identity',jsonb_build_array(me.oid,db.oid),
+    'identity',jsonb_build_array(me.oid::bigint,db.oid::bigint),
     'direct_safe',current_user=session_user AND me.rolcanlogin AND NOT me.rolsuper
        AND NOT me.rolbypassrls AND NOT me.rolcreaterole AND NOT me.rolcreatedb
        AND NOT me.rolreplication AND NOT me.rolinherit,

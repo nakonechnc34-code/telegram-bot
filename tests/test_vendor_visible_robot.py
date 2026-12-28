@@ -71,6 +71,30 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(comment_state(self.page,MAPPING,result,rows["261224-1000002"]),"absent")
         changed=self.read(fixture().replace("_body2__ui_174_eard_9i4Y","unknownBody"))
         with self.assertRaises(Exception):comment_state(self.page,MAPPING,changed,rows["261224-1000001"])
+    def test_prior_day_observer_exact_rendered_card(self):
+        from types import SimpleNamespace
+        from base64 import b64encode
+        from utils import vendor_prior_day_observer as observer
+        from utils import vendor_periodic_stage as stage
+        address=MAPPING["point_a"]
+        old=b64encode(card("261223-1000003",address,4).encode()).decode()
+        new=b64encode(card("261223-1000003",address,4,"Вчерашний отзыв").encode()).decode()
+        result=self.read(fixture().replace(old,new))
+        rows={r["visible_order_number"]:r for r in result["rows"]}
+        browser=SimpleNamespace(page=self.page)
+        args=(browser,MAPPING,result,rows["261223-1000003"],lambda:NOW,lambda:True)
+        verified=observer._card(*args)
+        self.assertEqual(verified["display_label"],"Вчера")
+        self.assertEqual(verified["comment"],"Вчерашний отзыв")
+        absent=self.read(fixture())
+        item=observer._card(browser,MAPPING,absent,rows["261223-1000003"],lambda:NOW,lambda:True)
+        self.assertEqual(item["state"],"absent");self.assertIsNone(item["comment"])
+        with self.assertRaises(stage.Stop):
+            observer._card(browser,MAPPING,absent,rows["261224-1000001"],lambda:NOW,lambda:True)
+        malformed=b64encode(card("261223-1000003",address,4,"Вчерашний отзыв").replace("_body2__ui_174_eard_9i4Y","unknownBody").encode()).decode()
+        changed=self.read(fixture().replace(old,malformed))
+        self.assertIsNone(observer._card(browser,MAPPING,changed,rows["261223-1000003"],lambda:NOW,lambda:True))
+
     def test_targeted_comment_and_explicit_empty(self):
         result=self.read(fixture())
         def candidate(key,order,rating):

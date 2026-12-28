@@ -499,3 +499,44 @@ store or transfer raw source cards, customer names, order IDs, comments,
 hidden responses or cookies. Only the normalized aggregate payload is an
 eligible output; existing per-scope credential and separately approved
 provider authorization are required before any future automated commissioning.
+
+
+### Wednesday 30 Dec 2026 15:30 MSK operator gate (no live source automation)
+
+The approved schedule is **Mon/Wed/Fri 15:30, periods 3/2/2 closed days**.
+Wednesday is 28–29 Dec, not 27–29: the Sunday 27 Dec was already in Monday's
+report. Do not recover/replay Monday's two cards or use its observations for
+Wednesday. Exact scope remains all 14 active restaurants for independent
+source completeness and only the six configured territory restaurants for
+rendering. No Maps data or forecast inference.
+
+- 14:30–14:40 MSK: separately authorized visible individual ratings for all
+  14 points, exact six provider-displayed growth forecasts. Use detail, not
+  stale list summary. Preserve oldest actual timestamp, submit within 10 min
+  of evidence and ensure at most 90 min old at send.
+- 14:40–14:50 MSK: independently verified **28 point/day cells** (14×2),
+  28 and 29 Dec, all five rank counts including explicit zero, actual
+  review-date filter, both service choices, full uncapped pagination.
+  Reconcile against two independent network day views, not order groups.
+  Use the normalized `visible-ui` preflight; reject missing/extra cells,
+  unknown date, duplicate/partial list, unsupported cap/filter or disagreement.
+- 15:00: check actual current date/schedule mapping and independent receipt
+  for both payloads. Digest must show 28 restaurant-days, rating 14 network
+  points and six forecasts. Existing owner-approved transfer only; no
+  automated capture or receiver commissioning in this draft. Exact fresh
+  actual evidence required, never a fixture or old snapshot.
+- Before 15:30: read-only readiness of the exact selected schedule, period
+  28–29 Dec, six territory ratings/forecasts and full all-service matrix.
+  Approved #779 PNG sorts Vendor rating descending, then confirmed
+  number of fives ascending, with no Maps. Do not change image or schedule.
+- After 15:30: verify two independent durable dispatched receipts. An
+  attempted/unconfirmed or already sent kind must not replay. #778
+  diagnostics and #780 proven-unsent recovery are separate; an old
+  Monday recovery grant cannot authorize Wednesday and missing receipt
+  alone never proves no upload. Ordinary schedule/dedup unchanged.
+
+This is an offline operator checklist and synthetic regression only; do not
+infer real source permission, automate a browser, activate either new
+capture/receiver flag, change credentials or transfer data. If actual
+authorized source data cannot be complete within its freshness window,
+leave that card blocked; do not extend timestamps or fill missing data.

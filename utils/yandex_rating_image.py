@@ -82,6 +82,16 @@ def card(at,rows,*,correction=False,observed_day=None,include_maps=True):
     bannerfont=font(24,True)
     dummy=ImageDraw.Draw(Image.new("RGB",(1,1)))
     if type(include_maps) is not bool:raise ValueError("invalid source selection")
+    if not include_maps:
+        def vendor_order(row):
+            rating=row["vendor"]
+            needed=row.get("number_of_five_star_reviews")
+            next_user=row.get("next_user_rating")
+            confirmed=(type(needed) is int and needed>=1 and type(next_user) is int and 10<=next_user<=50)
+            return (rating is None,-rating if type(rating) is int else 0,
+                    not confirmed,needed if confirmed else 0,
+                    row["name"].casefold() if isinstance(row["name"],str) else "")
+        rows=sorted(rows,key=vendor_order)
     sources=(("vendor",405),("maps",625)) if include_maps else (("vendor",532),)
     forecast_x=892 if include_maps else 855
     labels=[wrap(dummy,r["name"],namefont,255 if include_maps else 355) for r in rows]
@@ -148,8 +158,7 @@ def card(at,rows,*,correction=False,observed_day=None,include_maps=True):
         else:
             if type(next_user) is not int or not 10<=next_user<=50 or type(needed) is not int or needed<1:
                 raise ValueError("invalid verified forecast")
-            draw.text((forecast_x,centre-12),str(needed),font=countfont,fill="#252930",anchor="mm")
-            draw.text((forecast_x,centre+19),f"до {next_user//10},{next_user%10}",font=auxiliary,fill="#68727e",anchor="mm")
+            draw.text((forecast_x,centre),str(needed),font=countfont,fill="#252930",anchor="mm")
         draw.line((MARGIN,y+height,WIDTH-MARGIN,y+height),fill="#e6eaee",width=1)
         y+=height
     draw.text((52,y+16),"Пятёрки — прогноз оценки пользователей Яндекс Еды.",font=auxiliary,fill="#68727e")

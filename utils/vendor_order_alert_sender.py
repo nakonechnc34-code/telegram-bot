@@ -135,6 +135,14 @@ def _item(row,proofs,feed,waiting=None):
     return item
 
 
+def _fresh_deferred(item,waiting,feed):
+    # A new raw-snapshot digest alone cannot turn a prior deferred proof into
+    # a new observation. The source must have explicitly rechecked this exact
+    # witness in the current complete snapshot, after the original hold.
+    checked=health.timestamp(item["checked_at"])
+    return checked==feed["observed_at"] and checked>waiting["checked_at"]
+
+
 def stale_refresh_needed(initial,snapshot,permit,stamp):
     """Only a newer same-day lease can rescue an unclaimed old receipt."""
     from utils import vendor_periodic_intake as auto
@@ -225,6 +233,8 @@ def defer_stale_refresh(initial,snapshot,raw_snapshot,raw_proof,permit,clock):
 
 def claim_one(initial,snapshot,proofs,permit,stamp):
     """Durably record exact proof digest and irreversible attempted state together."""
+    from utils import vendor_periodic_intake as auto
+    require_fresh=auto.deferred_missing_permit(initial,stamp) is not None
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         cfg,uid,b,names,allowed,feed,routes,receipt,plan=_locked(cur,initial,snapshot,permit,stamp)
         from utils import vendor_cutover_quarantine as quarantine
@@ -255,6 +265,7 @@ def claim_one(initial,snapshot,proofs,permit,stamp):
                 # No prior-epoch or absent proof is ever upgraded by inference.
                 if str(earlier["proof_epoch"])!=permit[0] or (row["restaurant_key"],row["order_number"]) not in proofs:continue
             item=_item(row,proofs,feed,earlier)
+            if earlier is not None and require_fresh and not _fresh_deferred(item,earlier,feed):continue
             route=territorial.pinned(cur,plan,b,allowed,row)
             if route is None:block("order_alert_route_unverified")
             target=territorial.destination(route)
@@ -311,6 +322,9 @@ def _authorize_delivery(cur,initial,snapshot,proofs,permit,claimed,stamp):
     earlier=deferred.records(cur,cfg,uid,pending=False,ident=row["observation_hash"]).get(row["observation_hash"])
     if earlier and (earlier["route_sha256"]!=routes or str(earlier["proof_epoch"])!=permit[0] or str(earlier["binding_revision"])!=target["binding_revision"]):block("order_alert_route_unverified")
     item=_item(row,proofs,feed,earlier)
+    from utils import vendor_periodic_intake as auto
+    if earlier is not None and auto.deferred_missing_permit(initial,stamp) is not None and not _fresh_deferred(item,earlier,feed):
+        block("order_alert_proof_unverified")
     if item["state"] not in ("visible","absent"):block("order_alert_proof_unverified")
     if not hmac.compare_digest(_digest(cfg,snapshot,item),digest):block("order_alert_proof_unverified")
     cur.execute("SELECT * FROM "+TABLE+" WHERE observation_hash=%s",(row["observation_hash"],))

@@ -531,6 +531,60 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
                     (sid,monday.date(),rev,monday,b["chat_id"],b["topic_id"]))
                 with pytest.raises(r.Conflict):
                     r.check_due(c,OWNER,sid,rev,monday,"ratings")
+
+                # Exact Wednesday schedule after the Monday dispatch claim.
+                # 28-29 Dec only: 14×2 closed days, no overlapping Sunday,
+                # separately verified 14 ratings and six territory forecasts.
+                wednesday=monday+timedelta(days=2)
+                wed_start,wed_end=r.period_for(b,wednesday)
+                assert [wed_start.isoformat(),wed_end.isoformat()]==["2026-12-28","2026-12-29"]
+                assert r.check_due(c,OWNER,sid,rev,wednesday,"overview")[2] is None
+                assert r.check_due(c,OWNER,sid,rev,wednesday,"ratings")[2] is None
+                wed_counts_at=wednesday-timedelta(minutes=46)
+                wed_points=[dict(pt,days=[
+                    dict(cell,source_date=(wed_start+timedelta(days=j)).isoformat(),
+                         observed_at=wed_counts_at.isoformat())
+                    for j,cell in enumerate(pt["days"][:2])]) for pt in points]
+                wed_observation=dict(observation,observed_at=wed_counts_at.isoformat(),
+                    from_date=wed_start.isoformat(),through_date=wed_end.isoformat(),points=wed_points)
+                wed_digest=prep.prepare("digest",mapping,wed_observation,wed_counts_at)
+                assert len(wed_digest["snapshot"]["coverage"])==28
+                assert collector.checked_snapshot(c,credential,"vendor_digest",wed_digest,
+                    wed_counts_at+timedelta(minutes=3))==162
+                c.execute("SELECT COUNT(*) AS n FROM wokker_vendor_reviews.daily_counts_all WHERE report_date=%s",
+                          (wednesday.date(),))
+                assert c.fetchone()["n"]==28
+                assert r.check_due(c,OWNER,sid,rev,wednesday,"overview")[2].startswith(b"\x89PNG")
+                assert r.check_due(c,OWNER,sid,rev,wednesday,"ratings")[2] is None
+                wed_rate_at=wednesday-timedelta(minutes=56)
+                wed_rates=dict(rate_observation,observed_at=wed_rate_at.isoformat(),points=[
+                    dict(pt,rating_observed_at=wed_rate_at.isoformat(),
+                         **({"forecast_observed_at":wed_rate_at.isoformat()} if "forecast_observed_at" in pt else {}))
+                    for pt in rate_points])
+                wed_snap=prep.prepare("ratings",mapping,wed_rates,wed_rate_at)
+                assert collector.checked_snapshot(c,credential,"vendor_ratings",wed_snap,
+                    wed_rate_at+timedelta(minutes=3))==14
+                check=r.vendor_readiness(c,b,scoped,network,v,wednesday)
+                assert check["period"]==["2026-12-28","2026-12-29"]
+                assert check["aggregate_ready"] and check["rating_snapshot_complete"]
+                assert check["ratings"]==check["forecasts"]==6
+                rows=r.ready_report(c,b,wednesday,wednesday)
+                assert len(rows)==6 and all("maps" not in p for p in rows)
+                assert r.check_due(c,OWNER,sid,rev,wednesday,"ratings")[2].startswith(b"\x89PNG")
+                # Prior-day attempt does not block this day's distinct slot;
+                # a current overview attempt blocks only that kind. No upload.
+                c.execute("""INSERT INTO wokker_yandex_ratings.dispatch
+                    (schedule_id,report_date,revision,scheduled_at,chat_id,topic_id,kind,state)
+                    VALUES(%s,%s,%s,%s,%s,%s,'overview','attempted')""",
+                    (sid,wednesday.date(),rev,wednesday,b["chat_id"],b["topic_id"]))
+                with pytest.raises(r.Conflict):
+                    r.check_due(c,OWNER,sid,rev,wednesday,"overview")
+                assert r.check_due(c,OWNER,sid,rev,wednesday,"ratings")[2].startswith(b"\x89PNG")
+                # #780 recovery is a separately approved exact same-day lane,
+                # never a fallback for ordinary schedule/attempted history.
+                from utils import yandex_report_recovery as recovery
+                mp.delenv(recovery.FLAG,raising=False)
+                assert recovery.available(wednesday) is None
                 mp.delenv(digest.ALL_FLAG)
                 assert r.ready_payload(c,b,monday,monday,"overview") is None
             assert photo_sender.call_count==4
@@ -568,6 +622,17 @@ def test_http_owner_only_and_preview(monkeypatch):
             fake_action.return_value=b"\x89PNG"
             response=await client.post(r.PREFIX+"/preview",headers=headers,json={})
             assert response.status==200 and response.content_type=="image/png"
+            from utils import yandex_report_recovery
+            recovery_action=Mock(return_value={"available":False,"state":"attempted"})
+            monkeypatch.setattr(yandex_report_recovery,"action",recovery_action)
+            for op in ("recovery_preview","recover_report"):
+                endpoint=r.PREFIX+"/"+op
+                assert (await client.post(endpoint,headers={**headers,"X-Wokker-Portal":"mobile"},json={})).status==403
+                assert (await client.post(endpoint+"?unsafe=1",headers={**headers,"X-Wokker-Portal":"admin"},json={})).status==403
+                assert (await client.post(endpoint,headers={**headers,"X-Wokker-Portal":"admin","Authorization":"Bearer not-real"},json={})).status==403
+                good=await client.post(endpoint,headers={**headers,"X-Wokker-Portal":"admin"},json={})
+                assert good.status==200 and await good.json()=={"available":False,"state":"attempted"}
+                assert recovery_action.call_args.args[-2:]==(op,{})
     asyncio.run(scenario())
 
 
@@ -682,6 +747,23 @@ def test_vendor_only_monday_six_points_requires_no_maps_and_keeps_confirmed_fore
     assert r.ready_report(cur,dict(b,schedule_id=other),at,now) is None
     png=r.ready_payload(cur,b,at,now,"ratings")
     assert png==g.card(at,rows,include_maps=False)
+    # Force name order and growth-count order to disagree. The same renderer
+    # serves the direct owner preview and the scheduled ready payload.
+    for i,p in enumerate(pts):
+        ratings[p["key"]]["number_of_five_star_reviews"]=6-i
+    rows=r.ready_report(cur,b,at,now)
+    assert rows[0]["name"]=="Ресторан 0"
+    png=r.ready_payload(cur,b,at,now,"ratings")
+    assert png==r.rating_card(at,rows,("vendor",))
+    from PIL import ImageChops,ImageDraw
+    rendered=Image.open(BytesIO(png)).convert("RGB")
+    for i in range(6):
+        top=200+i*88
+        cell=rendered.crop((45,top+1,430,top+88))
+        expected=Image.new("RGB",cell.size,"#ffffff")
+        ImageDraw.Draw(expected).text((7,43),f"Ресторан {5-i}",font=g.font(28),
+                                      fill="#252930",anchor="lm")
+        assert ImageChops.difference(cell,expected).getbbox() is None
     # Even a supplied Maps value is not rendered in this explicitly selected card.
     assert png==g.card(at,[dict(x,maps=10) for x in rows],include_maps=False)
     image=Image.open(BytesIO(png))

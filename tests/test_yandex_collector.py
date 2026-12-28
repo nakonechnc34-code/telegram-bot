@@ -144,7 +144,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","ordinary_quarantine","attempt_hold_stale","attempt_hold_late","presend_lock","postsend_lock",True,False])
+@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","missing_deferred","ordinary_quarantine","attempt_hold_stale","attempt_hold_late","presend_lock","postsend_lock",True,False])
 def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
@@ -1939,6 +1939,27 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 ddl=(ROOT/"docs/sql/wokker-vendor-deferred-comment.sql").read_text()
                                 cur.execute(ddl[ddl.index("CREATE TABLE "+deferred.TABLE):ddl.index("ALTER TABLE "+deferred.TABLE)])
                             cut.setenv(partial.FLAG,"1")
+                            if quarantine_case=="missing_deferred":
+                                from utils import vendor_order_standing_grant as standing
+                                from utils import vendor_visibility_tombstones as tombstone
+                                # The original deferred record itself must be
+                                # created under this exact standing epoch/route.
+                                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                                    cfg=obs.config();_,binding,_,names,points=obs.locked_context(cur,cfg)
+                                    route_sha=auto.route_digest(cur,cfg,binding,names,points)
+                                conn.rollback()
+                                for flag in standing.INCOMPATIBLE:cut.setenv(flag,"0")
+                                source_sha="b"*64
+                                epoch2=standing.effective_epoch(source_sha,route_sha)
+                                permit_end2=next_stamp+timedelta(days=2)
+                                grant_proof=(epoch2,stamp2,permit_end2,b"fixture-alert")
+                                wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",permit_end2,pins,b"test-alert")
+                                cut.setenv(standing.FLAG,"1")
+                                cut.setenv(standing.SCOPE_SHA,source_sha)
+                                cut.setenv(standing.ROUTE_SHA,route_sha)
+                                cut.setenv(tombstone.FLAG,"1")
+                                cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",epoch2)
+                                cut.setenv(alert_sender.PREFIX+"ORDER_UNTIL",permit_end2.isoformat())
                             part_stamp=next_stamp+timedelta(seconds=20);clock_ref[0]=part_stamp
                             part_rows=next_rows+[cut_order(101,"point2",1),cut_order(102,"point1",5)]
                             part_obs=pack_observation(VENDOR,part_rows,len(part_rows),part_stamp,quiet_day-timedelta(days=1),quiet_day)
@@ -2025,6 +2046,118 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 assert cur.fetchone()[0]==0
                             status=v.action(session,own,"read",{"auto_intake_status":True})["auto_intake_status"]
                             assert status["pending"]==status["deferred"]==1 and status["state"]=="comment_deferred"
+                            if quarantine_case=="missing_deferred":
+                                # Actual original durable deferred receipt, no claim.
+                                # Five independent new orders and one missing exact
+                                # pending must not poison the normal full snapshot.
+                                stamp3=part_stamp+timedelta(seconds=20);clock_ref[0]=stamp3
+                                added=[cut_order(n,"point2" if n%2 else "point1",1 if n%2 else 5) for n in range(110,115)]
+                                absent_rows=[x for x in part_rows if not x["order"].endswith("0000101")]+added
+                                def publish_missing(rows,stamp,items=None):
+                                    captured=pack_observation(VENDOR,rows,len(rows),stamp,quiet_day-timedelta(days=1),quiet_day)
+                                    raw_packet=wire.envelope(pins,captured)
+                                    if items is None:
+                                        items=[partial.evidence(x,stamp,stamp,None) for x in captured["rows"] if x["visible_order_number"].endswith(tuple(f"{n:07d}" for n in range(110,115)))]
+                                    stage.publish(source_fd,alert_proof.FILE,partial.build(raw_packet,epoch2,items))
+                                    periodic_publish(source_fd,pins,captured,stamp)
+                                    server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
+                                        lambda:clock_ref[0],lambda base,stamp:grant_proof)
+                                    return raw_packet
+                                absent_raw=publish_missing(absent_rows,stamp3)
+                                packet=wire.parse(absent_raw,pins);initial=auto.config()
+                                before=history();calls=sender.call_count
+                                with pytest.raises(auto.Blocked,match="observation_changed"):
+                                    asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                assert history()==before and sender.call_count==calls
+                                cut.setenv(auto.DEFERRED_MISSING_FLAG,"1")
+                                # A missing original proof is not an allowed hold.
+                                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                                    cur.execute("SELECT * FROM "+deferred.TABLE+" WHERE observation_hash=%s",(deferred_id,))
+                                    d=dict(cur.fetchone())
+                                conn.rollback()
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("DELETE FROM "+deferred.TABLE+" WHERE observation_hash=%s",(deferred_id,))
+                                with pytest.raises(auto.Blocked,match="comment_attestation_pending"):
+                                    auto.inspect(initial,packet,stamp3)
+                                with conn,conn.cursor() as cur:
+                                    cols=list(d)
+                                    cur.execute("INSERT INTO "+deferred.TABLE+" ("+",".join(cols)+") VALUES ("+",".join(["%s"]*len(cols))+")",tuple(d[k] for k in cols))
+                                    # A claim is an independent irreversible fence
+                                    # even if a corrupted fixture still says pending.
+                                    cur.execute("INSERT INTO "+alert_sender.TABLE+" (observation_hash,snapshot_sha256,proof_epoch,proof_sha256,proof_state,source_observed_at,route_sha256,binding_revision,claimed_at) VALUES(%s,%s,%s,%s,'absent',%s,%s,%s,%s)",
+                                        (deferred_id,d["origin_snapshot_sha256"],d["proof_epoch"],d["proof_sha256"],part_stamp,d["route_sha256"],d["binding_revision"],part_stamp))
+                                with pytest.raises(auto.Blocked,match="comment_attestation_pending"):
+                                    auto.inspect(initial,packet,stamp3)
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("DELETE FROM "+alert_sender.TABLE+" WHERE observation_hash=%s",(deferred_id,))
+                                changed=copy.deepcopy(absent_rows);changed[0]["rating"]=1 if changed[0]["rating"]!=1 else 5
+                                changed_obs=pack_observation(VENDOR,changed,len(changed),stamp3,quiet_day-timedelta(days=1),quiet_day)
+                                with pytest.raises(auto.Blocked,match="observation_changed"):
+                                    auto.inspect(initial,wire.parse(wire.envelope(pins,changed_obs),pins),stamp3)
+                                kind,decision_sha=auto.inspect(initial,packet,stamp3)
+                                assert kind=="current"
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("UPDATE "+deferred.TABLE+" SET proof_sha256=%s WHERE observation_hash=%s",("f"*64,deferred_id))
+                                with pytest.raises(obs.Reject):auto.prepare(initial,packet,kind,decision_sha,stamp3)
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("UPDATE "+deferred.TABLE+" SET proof_sha256=%s WHERE observation_hash=%s",(d["proof_sha256"],deferred_id))
+                                assert history()==before and sender.call_count==calls
+                                # Exact original decision now commits through
+                                # the existing production ingest transaction.
+                                auto.prepare(initial,packet,kind,decision_sha,stamp3)
+                                assert state_counts()["pending"]==6
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT state,visible,receipt,order_number IS NOT NULL FROM "+deferred.SEEN+" WHERE observation_hash=%s",(deferred_id,))
+                                    assert cur.fetchone()==("pending",False,None,True)
+                                with pytest.raises(auto.Blocked,match="comment_attestation_pending"):
+                                    auto.ack_ready(initial,packet.digest,stamp3)
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                assert sender.call_count==calls+5 and state_counts()["pending"]==1
+                                assert set(before)<=set(history()) and all(history()[k]==x for k,x in before.items())
+                                assert {call.args[1:3] for call in sender.call_args_list[-5:]}=={(-1001234567890,8),(-1009876543210,9)}
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT state,queued FROM "+auto.TABLE+" WHERE snapshot_sha256=%s",(packet.digest,))
+                                    assert cur.fetchone()==("acknowledged",5)
+                                    cur.execute("SELECT count(*) FROM "+alert_sender.TABLE+" WHERE observation_hash=%s",(deferred_id,))
+                                    assert cur.fetchone()[0]==0
+                                status=v.action(session,own,"read",{"auto_intake_status":True})["auto_intake_status"]
+                                assert status["pending"]==status["deferred"]==status["deferred_not_visible"]==1
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty" and sender.call_count==calls+5
+                                # Reappearing exact witness with an old proof is
+                                # not independently rechecked in this snapshot.
+                                restored_rows=part_rows+added
+                                reappear=stamp3+timedelta(seconds=20);clock_ref[0]=reappear
+                                stale_item=partial.evidence(selected["0000101"],part_stamp,part_stamp,None)
+                                publish_missing(restored_rows,reappear,[stale_item])
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                assert sender.call_count==calls+5 and state_counts()["pending"]==1
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT visible,state,receipt FROM "+deferred.SEEN+" WHERE observation_hash=%s",(deferred_id,))
+                                    assert cur.fetchone()==(True,"pending",None)
+                                # Withdraw again with no proof; already-known
+                                # identities never become new queued observations.
+                                withdrawn_stamp=reappear+timedelta(seconds=20);clock_ref[0]=withdrawn_stamp
+                                publish_missing(absent_rows,withdrawn_stamp,[])
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                # Quiet next-day baseline retains prior missing
+                                # pending and does not send/replay it.
+                                rollover_stamp=withdrawn_stamp+timedelta(days=1);clock_ref[0]=rollover_stamp
+                                rollover_day=rollover_stamp.astimezone(v.MOSCOW).date()
+                                old_rows=[dict(x,day="Вчера") for x in absent_rows if x["day"]=="Сегодня"]
+                                rollover_obs=pack_observation(VENDOR,old_rows,len(old_rows),rollover_stamp,quiet_day,rollover_day)
+                                rollover_raw=wire.envelope(pins,rollover_obs)
+                                stage.publish(source_fd,alert_proof.FILE,partial.build(rollover_raw,epoch2,[]))
+                                periodic_publish(source_fd,pins,rollover_obs,rollover_stamp)
+                                server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),
+                                    lambda stamp:(VENDOR,(pins,permit_end2,False,b"fixture")),lambda:clock_ref[0],lambda base,stamp:grant_proof)
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT state,visible,receipt,order_number IS NOT NULL FROM "+deferred.SEEN+" WHERE observation_hash=%s",(deferred_id,))
+                                    assert cur.fetchone()==("pending",False,None,True)
+                                    cur.execute("SELECT count(*) FROM "+alert_sender.TABLE+" WHERE observation_hash=%s",(deferred_id,))
+                                    assert cur.fetchone()[0]==0
+                                assert sender.call_count==calls+5
+                                return
                             # A new current proof in the other topic must proceed
                             # while the original unknown is still durable.
                             part2_stamp=part_stamp+timedelta(seconds=20);clock_ref[0]=part2_stamp
@@ -3351,6 +3484,17 @@ def test_periodic_terminal_missing_mode_off_and_nonterminal_remain_blocked(monke
         with pytest.raises(auto.Blocked,match="observation_changed"):auto.mode(altered)
     for altered in (dict(result,pending_total=1),dict(result,uncertain=1)):
         with pytest.raises(auto.Blocked):auto.mode(altered)
+    deferred_result=dict(result,missing_terminal=1,missing_deferred=1)
+    with pytest.raises(auto.Blocked,match="observation_changed"):auto.mode(deferred_result)
+    assert auto.mode(deferred_result,deferred_gate=True)=="current"
+    for altered in (dict(deferred_result,pending_total=1),dict(deferred_result,uncertain=1),
+                    dict(deferred_result,changed=1),dict(deferred_result,missing_deferred=0)):
+        with pytest.raises(auto.Blocked):auto.mode(altered,deferred_gate=True)
+    rollover=dict(deferred_result,current_step=False,day_transition=True,rollover_ready=True,
+                  changed=0,unseen_current_potentially_eligible=0,missing_deferred_rollover=1)
+    with pytest.raises(auto.Blocked,match="rollover_requires_owner_review"):
+        auto.mode(rollover,deferred_gate=True)
+
 
 @pytest.mark.parametrize("failure,expected",[
     ("snapshot_get","snapshot_get"),("inspect","inspect"),("prepare","prepare")])

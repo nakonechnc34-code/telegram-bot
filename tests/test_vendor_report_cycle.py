@@ -16,7 +16,7 @@ def sample(kind, now):
                   service_filter_confirmed=True, observed_at=now.isoformat())
     day = now.date()
     if kind == "digest":
-        dates = [(day - timedelta(days=i)).isoformat() for i in (3, 2, 1)]
+        dates = [(day - timedelta(days=i)).isoformat() for i in range(prep.PERIODS[now.weekday()],0,-1)]
         return dict(common, visible_service_filter="Все сервисы", service="vendor_all",
                     all_ratings=True, visible_service_options=["Еда", "Деливери"],
                     from_date=dates[0], through_date=dates[-1],
@@ -37,30 +37,31 @@ def sample(kind, now):
                 expected_count=14,points=points)
 
 
-def fixture(tmp_path, kind):
-    now = datetime(2026,12,28,14,32 if kind=="ratings" else 42,tzinfo=c.MOSCOW)
+def fixture(tmp_path, kind, day=28):
+    now = datetime(2026,12,day,14,32 if kind=="ratings" else 42,tzinfo=c.MOSCOW)
     stamp = [now]
     grant = [cycle.Authority(SCHEDULE,cycle.mapping_digest(MAPPING),"a"*64,
                              now-timedelta(minutes=2),now+timedelta(minutes=8))]
     path=tmp_path/"claims";path.mkdir(mode=0o700)
     env={cycle.FLAG:"1"}
     capture=Mock(return_value=sample(kind,now))
-    receipt=Mock(return_value=({"accepted":True,"count":14 if kind=="ratings" else 42,"replayed":False},200))
+    receipt=Mock(return_value=({"accepted":True,"count":14 if kind=="ratings" else 14*prep.PERIODS[now.weekday()],"replayed":False},200))
     params=dict(mapping=dict(MAPPING),schedule_id=SCHEDULE,read_authority=lambda:grant[0],
                 capture=capture,receiver=receipt,claim_directory=path,clock=lambda:stamp[0],env=env)
     return params,stamp,grant
 
 
 @pytest.mark.parametrize("kind",["ratings","digest"])
-def test_real_preflight_envelope_to_exact_receiver_once(tmp_path,kind):
-    p,stamp,grant=fixture(tmp_path,kind)
+@pytest.mark.parametrize("day",[28,30])
+def test_real_preflight_envelope_to_exact_receiver_once(tmp_path,kind,day):
+    p,stamp,grant=fixture(tmp_path,kind,day)
     assert cycle.run_card(kind,**p)=="accepted"
     scope,payload,guard=p["receiver"].call_args.args
     assert scope==cycle.KINDS[kind] and guard()
     assert payload==prep.prepare(kind,MAPPING,sample(kind,stamp[0]),stamp[0])
     assert len(payload["coverage"])==14
     if kind=="digest":
-        assert len(payload["snapshot"]["coverage"])==42
+        assert len(payload["snapshot"]["coverage"])==14*prep.PERIODS[stamp[0].weekday()]
         assert payload["snapshot"]["service"]=="vendor_all"
     else:
         assert sum("needed_confirmed" in r for r in payload["snapshot"]["rows"])==6
@@ -347,7 +348,7 @@ def test_exact_forecast_grammatical_fixture(word,count):
 # Synthetic rank/card fixtures mirror the normalized manual UI evidence shape,
 # never a native export or live selector. No identity keys or visitor data.
 def visual_digest_fixture(now):
-    dates=[(now.date()-timedelta(days=i)).isoformat() for i in (3,2,1)]
+    dates=[(now.date()-timedelta(days=i)).isoformat() for i in range(prep.PERIODS[now.weekday()],0,-1)]
     evidence=dict(source="vendor",interface="authorized_visible_ui",complete=True,cells=[],network_days=[])
     keys=sorted(MAPPING)
     def row(day,keys,cardlist):
@@ -462,3 +463,46 @@ def test_visible_rating_rejects_missing_or_unproven(failure):
     else:evidence["observed_services"]=["eda"]
     with pytest.raises(ValueError):
         prep.prepare("ratings",MAPPING,prep.visible_rating_capture(MAPPING,evidence,now),now)
+
+
+def test_wednesday_visible_ui_exact_two_closed_days_not_monday_overlap():
+    from copy import deepcopy
+    now=datetime(2026,12,30,14,44,tzinfo=c.MOSCOW)
+    evidence=visual_digest_fixture(now)
+    assert len(evidence["cells"])==28 and len(evidence["network_days"])==2
+    assert {x["from_date"] for x in evidence["cells"]}=={"2026-12-28","2026-12-29"}
+    p=prep.prepare("digest",MAPPING,prep.visible_digest_capture(MAPPING,evidence,now),now)
+    assert p["snapshot"]["from_date"]=="2026-12-28" and p["snapshot"]["through_date"]=="2026-12-29"
+    assert len(p["snapshot"]["coverage"])==28
+    assert p["snapshot"]["expected_count"]==146 # synthetic 72 + 74, not real counts
+    assert cycle.slot(now,"digest")[1]==("2026-12-28","2026-12-29")
+    bad=deepcopy(evidence)
+    # Even freshly observed Sunday evidence is outside Wednesday's period.
+    extra=deepcopy(bad["cells"][0])
+    extra.update(from_date="2026-12-27",through_date="2026-12-27")
+    bad["cells"].append(extra)
+    with pytest.raises(ValueError):
+        prep.visible_digest_capture(MAPPING,bad,now)
+    bad=deepcopy(evidence)
+    bad["network_days"][0].update(from_date="2026-12-27",through_date="2026-12-27")
+    with pytest.raises(ValueError):
+        prep.visible_digest_capture(MAPPING,bad,now)
+    rate_at=now-timedelta(minutes=10)
+    ratings=prep.prepare("ratings",MAPPING,prep.visible_rating_capture(MAPPING,visible_rating_fixture(rate_at),rate_at),rate_at)
+    assert len(ratings["snapshot"]["rows"])==14
+    assert sum("needed_confirmed" in row for row in ratings["snapshot"]["rows"])==6
+    assert all("maps" not in row for row in ratings["snapshot"]["rows"])
+
+
+def test_wednesday_new_one_shot_not_monday_replay(tmp_path):
+    p,stamp,grant=fixture(tmp_path,"digest")
+    assert cycle.run_card("digest",**p)=="accepted"
+    assert cycle.run_card("digest",**p)=="already_attempted"
+    stamp[0]+=timedelta(days=2)
+    grant[0]=replace(grant[0],not_before=stamp[0]-timedelta(minutes=1),until=stamp[0]+timedelta(minutes=5))
+    p["capture"].return_value=sample("digest",stamp[0])
+    p["receiver"].return_value=({"accepted":True,"count":28,"replayed":False},200)
+    assert cycle.run_card("digest",**p)=="accepted"
+    assert cycle.run_card("digest",**p)=="already_attempted"
+    assert p["capture"].call_count==p["receiver"].call_count==2
+    assert {x.name for x in p["claim_directory"].iterdir()}=={"2026-12-28-digest.claim","2026-12-30-digest.claim"}

@@ -402,7 +402,7 @@ from utils import iiko_sales as sales_parser
 
 
 @contextmanager
-def actual_preview_fixture(monkeypatch, scenario):
+def actual_preview_fixture(monkeypatch, scenario, *, include_config=False):
     import json
     import urllib.request
     from datetime import date
@@ -481,7 +481,8 @@ def actual_preview_fixture(monkeypatch, scenario):
         monkeypatch.delenv("WOKKER_IIKO_ACCOUNT_HOLD_ENABLED", raising=False)
         # Disable external proxies for the loopback fixture only.
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), sales_access.NoRedirect())
-        yield (lambda: matched_closed_day_response(name, code, day, opener=opener, enabled=True)), requests, reports
+        result = ((lambda: matched_closed_day_response(name, code, day, opener=opener, enabled=True)), requests, reports)
+        yield (*result,(name,code,day,opener)) if include_config else result
     finally:
         server.shutdown()
         loop.join()

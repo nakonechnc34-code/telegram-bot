@@ -457,3 +457,5 @@ DRAFT: добавлены инвентаризация общих потреби
 
 
 OFF-репетиция asyncpg для serial iiko admission: [доказательство и ограничения](docs/sales-iiko-read-guard.md). Не подключена к runtime; никакой реальной сверки или изменения режима.
+
+OFF-репетиция central iiko transport gate: exact closed-day preview only, непривязанные internal sync/async callers deny при ON, реальная активация не готова. [Ограничения](docs/sales-iiko-read-guard.md).

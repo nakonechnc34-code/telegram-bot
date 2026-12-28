@@ -374,6 +374,10 @@ def test_campaign_dedicated_role_boundary_without_global_role_switch(monkeypatch
             set_role(cur, feature)
             cur.execute("SELECT user_id FROM wokker_employee_password_campaign_members ORDER BY user_id")
             assert cur.fetchall() == [(1,), (2,)]
+            # This design rehearsal explicitly supplies its scoped SET ROLE fixture.
+            # The direct-login production pool is tested separately without this override.
+            from utils import employee_auth_pool
+            monkeypatch.setattr(employee_auth_pool, "sync_connection", lambda factory: factory())
             for module in (first, challenge, auth_helpers, portal_session, timesheet, wokker_native):
                 monkeypatch.setattr(module, "get_conn", feature_connection)
             monkeypatch.setenv("WOKKER_EMPLOYEE_PASSWORD_CAMPAIGN", "1")

@@ -44,7 +44,7 @@ def _now():
     return datetime.now(timezone.utc)
 
 
-def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,claimed=None,*,reviewed_quarantine=False,reviewed_deferred=False,reviewed_hold=False):
+def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,claimed=None,*,reviewed_quarantine=False,reviewed_deferred=False,reviewed_hold=False,missing_deferred_gate=None):
     """Read-only aggregate decision and private exact witness; no provider call.
 
     During claim revalidation, reconstruct precisely the pre-claim state, then
@@ -91,7 +91,8 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
     pending=[x for x in saved.values() if x["state"]=="pending"]
     if len(pending)!=counts.get("pending",0):raise obs.Reject
     from utils import vendor_deferred_comment as deferred
-    deferred_ids=set(deferred.hashes(cur,cfg,uid)) if reviewed_deferred else set()
+    deferred_records=deferred.records(cur,cfg,uid) if reviewed_deferred else {}
+    deferred_ids=set(deferred_records)
     if not deferred_ids.issubset({x["observation_hash"] for x in pending}):raise obs.Reject
     pending=[x for x in pending if x["observation_hash"] not in deferred_ids]
     deferred_fence=not (reviewed_deferred and deferred.enabled()) and deferred.any_pending(cur)
@@ -172,6 +173,16 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
          **groups}
     if reviewed_hold and hold.enabled():out["missing_held"]=len(missing_ids&held)
     if reviewed_deferred and deferred.enabled():out["deferred_pending"]=len(deferred_ids)
+    withdrawn_witnesses=[]
+    if missing_deferred_gate is not None:
+        if not reviewed_deferred or not deferred.enabled():raise obs.Reject
+        permit,routes=missing_deferred_gate
+        absent=deferred_ids-rows.keys()
+        withdrawn_witnesses=deferred.missing_witnesses(cur,b,allowed,plan,saved,deferred_records,absent,routes,permit[0])
+        # Only a SAME-DAY fresh transition may relax the terminal-missing
+        # decision. Prior invisible rows stay held; rollover remains separate.
+        out["missing_deferred"]=len(missing_ids&absent) if current_step else 0
+        out["missing_deferred_rollover"]=len(missing_ids&absent) if rollover else 0
     # Hash only rows the decision or ensuing mutation can touch, plus exact
     # state totals. Historical non-visible non-pending rows have no mutation.
     # HMAC also binds current scope, destination, policy and the exact wire.
@@ -184,6 +195,10 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
               "selected":selected["observation_hash"] if selected else None,
               "aggregate":out,"recovery_allowed":_recovery_enabled(),
               "disposition_allowed":_disposition_enabled(),"current_allowed":_current_enabled()}
+    if missing_deferred_gate is not None:
+        permit,routes=missing_deferred_gate
+        evidence["missing_deferred_gate"]=[permit[0],permit[1].isoformat(),permit[2].isoformat(),routes]
+        evidence["missing_deferred_witnesses"]=withdrawn_witnesses
     if plan is not None:
         evidence["territorial_routes"]=territories.evidence(plan)
         evidence["selected_route"]=territories.destination(territories.pinned(cur,plan,b,allowed,selected)) if selected else None

@@ -144,7 +144,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","ordinary_quarantine","attempt_hold_stale","attempt_hold_late","presend_lock","postsend_lock",True,False])
+@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","ordinary_quarantine","manual_selected_claim","manual_selected_race","attempt_hold_stale","attempt_hold_late","presend_lock","postsend_lock",True,False])
 def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
@@ -1155,13 +1155,14 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             # Only the exact quarantined old claim is nonblocking.
                             alert_stamp=stamp2+timedelta(seconds=20);clock_ref[0]=alert_stamp
                             alert_rows=cut_rows+[cut_order(71,"point2",1)]
+                            if quarantine_case in ("manual_selected_claim","manual_selected_race"):alert_rows.append(cut_order(72,"point1",4))
                             alert_obs=pack_observation(VENDOR,alert_rows,len(alert_rows),alert_stamp,quiet_day-timedelta(days=1),quiet_day)
                             alert_raw=wire.envelope(pins,alert_obs)
                             epoch2=str(uuid4());permit_end2=alert_stamp+timedelta(hours=1)
                             wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",permit_end2,pins,b"test-alert")
                             grant_proof=(epoch2,stamp2,permit_end2,b"fixture-alert")
                             stage=periodic.stage
-                            proof_rows=[alert_proof.evidence(x,None,alert_stamp) for x in alert_obs["rows"] if x["visible_order_number"].endswith("0000071")]
+                            proof_rows=[alert_proof.evidence(x,None,alert_stamp) for x in alert_obs["rows"] if x["visible_order_number"].endswith(("0000071","0000072") if quarantine_case in ("manual_selected_claim","manual_selected_race") else "0000071")]
                             stage.publish(source_fd,alert_proof.FILE,alert_proof.build(alert_raw,epoch2,proof_rows))
                             periodic_publish(source_fd,pins,alert_obs,alert_stamp)
                             slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
@@ -1180,6 +1181,97 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             with pytest.raises(auto.Blocked,match="delivery_uncertain"):
                                 asyncio.run(auto.cycle(lambda:clock_ref[0]))
                             cut.setenv(quarantine.FLAG,"1")
+                            if quarantine_case in ("manual_selected_claim","manual_selected_race"):
+                                from labs import vendor_selected_manual_pg_lab as lab
+                                from concurrent.futures import ThreadPoolExecutor
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("""CREATE TABLE public.vendor_selected_manual_lab_decision(
+                                        decision_digest text PRIMARY KEY,observation_hash text UNIQUE NOT NULL
+                                        REFERENCES wokker_vendor_reviews.order_observation_alert_claim(observation_hash)
+                                        DEFERRABLE INITIALLY DEFERRED,owner_id bigint NOT NULL,confirmed_at timestamptz NOT NULL)""")
+                                actual_claim=alert_sender.claim_one
+                                accepted=[]
+                                def manual_first(initial,snapshot,proofs,permit,stamp):
+                                    if accepted:return actual_claim(initial,snapshot,proofs,permit,stamp)
+                                    clock=lambda:clock_ref[0]
+                                    chosen_index=0 if quarantine_case=="manual_selected_race" else 1
+                                    preview=lambda session_key=session,owner_id=own,index=chosen_index:lab.decision(initial,snapshot,proofs,permit,clock,session_key,owner_id,index)
+                                    p=preview()
+                                    assert set(p)=={"selector","until","digest"}
+                                    assert state_counts()["pending"]==2
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("SELECT count(*) FROM "+lab.TABLE)
+                                        assert cur.fetchone()[0]==0
+                                    with pytest.raises(PermissionError):preview("other_session",own)
+                                    def confirm(proposal=p,confirmed=True):
+                                        return lab.decision(initial,snapshot,proofs,permit,clock,session,own,approval=proposal,confirm=confirmed)
+                                    with pytest.raises(ValueError):confirm(dict(p,digest="0"*64))
+                                    with pytest.raises(ValueError):confirm(p,False)
+                                    with pytest.raises(ValueError):confirm(dict(p,selector="0"*64))
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("SELECT count(*) FROM "+lab.TABLE)
+                                        assert cur.fetchone()[0]==0
+                                    # The selected candidate is the second by actual stable sort,
+                                    # not the automatic head. Existing proof validation is shared.
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("SELECT observation_hash FROM wokker_vendor_reviews.order_observation_seen WHERE state='pending' ORDER BY first_seen,observation_hash")
+                                        first,second=[x[0] for x in cur.fetchall()]
+                                    # A real SQL constraint failure while persisting consent
+                                    # rolls back the entire claim before any provider I/O.
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("ALTER TABLE "+lab.TABLE+" ADD CONSTRAINT fixture_reject_consent CHECK(owner_id=999)")
+                                    before_history=history()
+                                    with pytest.raises(psycopg2.Error) as db_error:confirm()
+                                    assert db_error.value.pgcode=="23514" and history()==before_history
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("ALTER TABLE "+lab.TABLE+" DROP CONSTRAINT fixture_reject_consent")
+                                    if quarantine_case=="manual_selected_race":
+                                        from threading import Barrier
+                                        start_race=Barrier(2)
+                                        def compete(manual):
+                                            start_race.wait(timeout=5)
+                                            try:return manual,confirm() if manual else actual_claim(initial,snapshot,proofs,permit,stamp)
+                                            except auto.Blocked as exc:return manual,exc
+                                        with ThreadPoolExecutor(max_workers=2) as race:
+                                            futures=[race.submit(compete,kind) for kind in (True,False)]
+                                            results=[f.result() for f in futures]
+                                        winners=[(mode,token) for mode,token in results if not isinstance(token,auto.Blocked)]
+                                        losers=[token for mode,token in results if isinstance(token,auto.Blocked)]
+                                        assert len(winners)==len(losers)==1 and str(losers[0])=="delivery_uncertain"
+                                        manual_won,token=winners[0]
+                                        assert token[0]["observation_hash"]==first
+                                        accepted.append((token,manual_won))
+                                        with conn,conn.cursor() as cur:
+                                            cur.execute("SELECT count(*) FROM "+lab.TABLE)
+                                            assert cur.fetchone()[0]==int(manual_won)
+                                        return token
+                                    token=confirm()
+                                    accepted.append((token,True))
+                                    assert token[0]["observation_hash"]==second
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("SELECT observation_hash FROM "+lab.TABLE)
+                                        assert cur.fetchall()==[(second,)]
+                                        cur.execute("SELECT state FROM wokker_vendor_reviews.order_observation_seen WHERE observation_hash=%s",(first,))
+                                        assert cur.fetchone()==("pending",)
+                                    # Separate DB connection, same locks/claim table and actual sender.
+                                    # Before revalidated provider result the shared global guard
+                                    # prevents both a second owner claim and a competing auto claim.
+                                    with ThreadPoolExecutor(max_workers=2) as race:
+                                        future=race.submit(actual_claim,initial,snapshot,proofs,permit,stamp)
+                                        with pytest.raises(auto.Blocked,match="delivery_uncertain"):future.result()
+                                        future=race.submit(confirm)
+                                        with pytest.raises(auto.Blocked,match="delivery_uncertain"):future.result()
+                                    return token
+                                with cut.context() as manual:
+                                    manual.setattr(alert_sender,"claim_one",manual_first)
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                assert len(accepted)==1 and sender.call_count==before_calls+6
+                                assert not state_counts().get("pending")
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT count(*) FROM "+lab.TABLE+" d JOIN "+alert_sender.TABLE+" c USING(observation_hash) JOIN wokker_vendor_reviews.order_observation_seen s USING(observation_hash) WHERE s.state='sent' AND s.receipt IS NOT NULL")
+                                    assert cur.fetchone()[0]==int(accepted[0][1])
+                                    cur.execute("DROP TABLE "+lab.TABLE)
+                                return
                             if quarantine_case in ("presend_lock","postsend_lock"):
                                 # Actual PostgreSQL guard locks, not a fabricated SQLSTATE.
                                 # The holder is a separate DB transaction; the claim is
@@ -3038,3 +3130,23 @@ def test_claim_revalidation_is_bounded_and_never_reclaims(monkeypatch,scenario):
         assert claim.call_count==1
         assert len(events)==(1+sender._MAX_PRE_SEND_LOCK_RETRIES if scenario=="exhausted" else 1)
         assert exchange.await_count==(4 if scenario=="exhausted" else (3 if scenario=="proof_lost" else 2))
+
+
+@pytest.mark.parametrize("dbname,role",[("production","collector_ci"),("yandex_collector_test","production_role")])
+def test_selected_manual_lab_refuses_other_db_before_any_shared_lock(monkeypatch,dbname,role):
+    from contextlib import contextmanager
+    from unittest.mock import MagicMock,Mock
+    from utils import vendor_order_alert_sender as sender
+    db=MagicMock()
+    cur=db.cursor.return_value.__enter__.return_value
+    cur.fetchone.return_value={"name":dbname,"role":role}
+    @contextmanager
+    def pool():yield db
+    monkeypatch.setattr(sender.obs,"get_conn",pool)
+    blocked=Mock(side_effect=AssertionError("shared lock must not be reached"))
+    monkeypatch.setattr(sender,"_locked",blocked)
+    selection=Mock()
+    with pytest.raises(PermissionError):
+        sender._claim_one(None,None,None,None,NOW,selection=selection)
+    blocked.assert_not_called();selection.assert_not_called()
+    cur.execute.assert_called_once_with("SELECT current_database() AS name,current_user AS role")

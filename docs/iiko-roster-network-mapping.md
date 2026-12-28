@@ -128,3 +128,21 @@ the numbers look complete. This is separate from changing the operation gate.
 The diagnostic counts active gated points only. Inactive or missing gated
 points are counted separately without their names; the gate itself is unchanged.
 Fresh snapshot counts describe measured cache age, not complete staff coverage.
+
+### Runtime collector diagnostics
+
+When the already enabled warm-up collector skips a cycle, its regular logs use
+the existing `iiko_roster_diagnostic reason=...` format and a fixed, five-minute
+per-reason throttle. `warmup_started`, `warmup_no_due`, `warmup_waiting` and
+`warmup_published` are informational. A missing worklist read
+(`warmup_worklist_unavailable`) differs from an ordinary not-due gate.
+`warmup_point_unavailable` is paired with an existing map-validation code if
+available; `warmup_no_eligible`, `warmup_cache_unavailable`,
+`warmup_source_unavailable`, `warmup_scope_changed`,
+`warmup_projection_mismatch`, `warmup_publish_failed`, and
+`warmup_tick_failed` identify a bounded stage without keys, personal details,
+credentials or arbitrary exception text. The codes do not identify a point,
+prove the full network is covered or distinguish every upstream issue.
+No new provider request, retry, gate change, configuration change or activation
+is introduced by this instrumentation. Inspect the cache-only report and
+verified mapping window independently before changing any production setting.

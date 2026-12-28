@@ -94,6 +94,16 @@ async def _catalog(conn,repo,actor,restaurant):
         orders.append({"batch":row["batch"],"revision":row["revision"],"supplier":row["supplier_id"],
             "supplier_name":row["name"],"date":row["delivery_date"].isoformat(),"positions":len(witness["items"]),
             "photos":sum(d["batch_id"]==row["batch"] for d in docs)})
+    # Read declared partial only from the same authoritative delivery of a
+    # document already selected by the restaurant-scoped catalog. Preserve the
+    # cross-product pinned snapshot source and never infer receipt/closure.
+    deliveries=await conn.fetch("""SELECT d.id, v.declared_partial
+        FROM procurement_invoice_documents d JOIN procurement_invoice_deliveries v
+        ON v.id=d.delivery_id AND v.batch_id=d.batch_id
+        AND v.restaurant_key=d.restaurant_key AND v.supplier_id=d.supplier_id
+        WHERE d.restaurant_key=$1 AND d.id=ANY($2::uuid[])""",
+        restaurant,[d["id"] for d in docs])
+    partial_by_id={row["id"]:row["declared_partial"] for row in deliveries}
     reviews=await conn.fetch("""SELECT j.document_id,j.review::text AS review FROM procurement_invoice_jobs j
         JOIN procurement_invoice_media m USING(document_id) JOIN procurement_invoice_documents d ON d.id=j.document_id
         WHERE d.restaurant_key=$1 AND j.document_id=ANY($2::uuid[]) AND j.review IS NOT NULL
@@ -109,7 +119,8 @@ async def _catalog(conn,repo,actor,restaurant):
     names.update({r["supplier"]:r["supplier_name"] for r in orders})
     return {"orders":orders,"suppliers":[dict(r) for r in suppliers],
         "documents":[{"id":str(d["id"]),"batch":d["batch_id"],"supplier_name":names.get(d["supplier_id"],"Поставщик"),
-            "state":d["state"],"review":results.get(d["id"]),"created_at":d["created_at"].isoformat(),"media_state":d["media_state"]} for d in docs],
+            "state":d["state"],"review":results.get(d["id"]),"created_at":d["created_at"].isoformat(),"media_state":d["media_state"],
+            "declared_partial":partial_by_id.get(d["id"])} for d in docs],
         "fixture":True,"posted":False}
 
 def _uuid(value):

@@ -4,7 +4,14 @@
 -- No scope is provisioned here; no existing schedule or budget row is changed.
 CREATE TABLE wokker_sales_iiko_read_scope (
     scope uuid PRIMARY KEY,
-    observed_at timestamptz NOT NULL DEFAULT clock_timestamp()
+    observed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    -- Optional, exact versioned and operator-provisioned serial policy. NULL
+    -- preserves the existing unwired rehearsal. Runtime must not alter policy.
+    pace_policy_sha text CHECK (pace_policy_sha IS NULL OR pace_policy_sha ~ '^[0-9a-f]{64}$'),
+    pace_next_start_after timestamptz NOT NULL DEFAULT '-infinity',
+    pace_recovery smallint NOT NULL DEFAULT 0 CHECK (pace_recovery BETWEEN 0 AND 2),
+    pace_transient smallint NOT NULL DEFAULT 0 CHECK (pace_transient BETWEEN 0 AND 2),
+    CHECK (pace_policy_sha IS NOT NULL OR (pace_next_start_after='-infinity' AND pace_recovery=0 AND pace_transient=0))
 );
 
 CREATE TABLE wokker_sales_iiko_read_permit (
@@ -15,6 +22,7 @@ CREATE TABLE wokker_sales_iiko_read_permit (
     state text NOT NULL CHECK (state IN ('active','uncertain','terminal')),
     admitted_at timestamptz NOT NULL,
     deadline timestamptz NOT NULL,
+    pace_policy_sha text CHECK (pace_policy_sha IS NULL OR pace_policy_sha ~ '^[0-9a-f]{64}$'),
     terminal_at timestamptz,
     terminal_proof text,
     PRIMARY KEY (scope,permit_id),

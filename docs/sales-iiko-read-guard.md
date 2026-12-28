@@ -157,3 +157,59 @@ deployment inventory и safe cutover всё ещё отсутствуют. Не 
 
 
 Синхронизация с main 148eb86cd1e524a5d655b9c6754f285fde21ef57: сохранены текущие runtime-файлы main, разрешено только пересечение документации/CI. Добавлена отдельная репетиция PostgreSQL 17 с проверкой реальной версии процесса и прежняя PG16 матрица. Это по-прежнему disposable schema и local HTTP, не проверка полномочий production и не разрешение на реальный provider read.
+
+
+## Отдельная OFF репетиция общей последовательной паузы fast_all (stacked)
+
+Предыдущий примитив допускает два фоновых слота в незаданной (legacy,
+unwired) политике. Это **не** доказательство безопасного overlap normal:
+если запись 429 и mark_uncertain потеряли соединение, committed active до
+58s ещё допускает второй фоновой слот. Активный normal не сертифицирован.
+Первый проверяемый вариант поэтому ограничивает **тот же scope и тот же
+permit** одним serial-слотом для всех операций аккаунта и эксклюзивным
+preview. Второй gate не создаётся. Старые незаданные OFF сценарии не
+изменяются; paced-вызов без точного provisioned policy не допускается,
+неизвестный normal fingerprint тоже отказ. Binding хранится в scope и
+каждом permit; смешение live policy отказывается. SHA политики публичный
+идентификатор фиксированных правил, не credential. Fresh draft SQL лишь
+добавляет поля; в production эти таблицы пока отсутствуют. Не запускать DDL.
+
+Фактический main fast_all: `_run_sweep(serial=True)` и process-local
+`_StartPacer` с 10s start gap, после первых двух успешных операций 25s/16s,
+90s backoff при recovery/error или 3 transient. В этой узкой репетиции
+срок до следующего допуска считается от доказанного полного ответа + join
+по monotonic observed DB clock, а не от reservation (поток может реально
+стартовать позднее). 10/25/16/90 секунд разделяются двумя независимыми
+процессами. Это намеренно консервативнее прежнего локального start gap;
+не обещает ускорить production, требует отдельного измерения задержки.
+
+Account 429/Retry-After сохраняет одну существующую таблицу
+`wokker_iiko_account_hold`: trusted complete response + join c rate_limited
+должны атомарно записать hold через существующий `account.record` и только
+затем settle exact permit. Минимум 1800s как существующая Sales pause, более
+длинный Retry-After (включая indefinite из existing backoff) не уменьшается.
+Lock contention, missing account, ошибка записи/commit или отмена не
+освобождают serial-slot; при потерянной записи uncertainty даже active
+permit уже блокирует другие операции, expiry становится uncertain, не
+takeover. Late joined и legacy owner_retired не освобождают paced-unknown;
+отдельное подтверждённое operator recovery транспорта/account hold ещё
+не реализовано. Exact not_started разрешается только при доказанном
+нестарте; повторный token consumed. Не выводить outcome из неполного
+ответа, локального timeout, HTTP health или kill без remote proof.
+
+Синтетические проверки используют disposable PG16/17, два подключения,
+отдельные Python subprocesses и реальную блокировку/ошибку записи hold.
+Проверяются policy mismatch, pre/post-commit exclusion, delayed start
+completion-based pacing, restart, recovery/backoff, Retry-After, mixed live
+policy, DB write/uncertain mark failure и no takeover. Нет реального
+transport, новых provider запросов, изменений существующих roster
+периодов/бюджетов/rate-limited rows, runtime wiring, permissions или
+Amvera. `supervise_read` остаётся unwired: будущий trusted wrapper должен
+передавать точный policy binding/outcome и подтверждённую complete response
+из доказанного transport; существующий witness 429 не доказывает
+завершение, поэтому ещё не может активировать новый путь.
+
+Производственная инвентаризация всех потребителей общего аккаунта,
+exact role/ACL, неподключённые login/POST квоты, old owner retirement,
+provider remote completion и actual Amvera routing остаются независимыми
+стоп-гейтами. До их прохождения OFF и singleton сохраняются.

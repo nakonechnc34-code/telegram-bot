@@ -510,3 +510,248 @@ def test_actual_closed_day_parser_and_full_transport_witness(isolated_guard, mon
         assert supervise_read(**callbacks(tx, scope, token, owner), read=read,
                               timeout=15, enabled=True).status == "consumed"
         assert requests == before
+
+
+# Additional isolated serial pacing proof; no production call site imports
+# these helpers and no actual provider is contacted.
+def _configure_serial(tx,scope):
+    with tx() as cur:
+        cur.execute("UPDATE wokker_sales_iiko_read_scope SET pace_policy_sha=%s WHERE scope=%s",
+                    (guard.FAST_ALL_PACE_POLICY,str(scope)))
+
+
+def _paced_grant(cur,scope,kind="background",token=None,owner=None,policy=guard.FAST_ALL_PACE_POLICY):
+    token,owner=token or uuid4(),owner or uuid4()
+    status,deadline=guard.claim(cur,scope,token,owner,kind,enabled=True,pace_policy=policy)
+    return status,deadline,token,owner
+
+
+def _settle(cur,scope,permit,*,outcome="success",retry_after=None,proof="joined"):
+    return guard.finish_proven(cur,scope,permit[2],permit[3],proof=proof,
+        pace_policy=guard.FAST_ALL_PACE_POLICY,paced_outcome=outcome,retry_after=retry_after)
+
+
+def _state(cur,scope):
+    cur.execute("""SELECT pace_next_start_after,pace_recovery,pace_transient
+        FROM wokker_sales_iiko_read_scope WHERE scope=%s""",(str(scope),))
+    return cur.fetchone()
+
+
+def _advance_due(cur,scope):
+    # Synthetic DB clock via monotonic observed_at, not wall-clock sleep.
+    cur.execute("""UPDATE wokker_sales_iiko_read_scope SET observed_at=greatest(observed_at,pace_next_start_after)
+        WHERE scope=%s""",(str(scope),))
+
+
+def _delay_from_completion(cur,scope,permit):
+    cur.execute("""SELECT extract(epoch FROM(s.pace_next_start_after-p.terminal_at))
+      FROM wokker_sales_iiko_read_scope s JOIN wokker_sales_iiko_read_permit p ON p.scope=s.scope
+      WHERE s.scope=%s AND p.permit_id=%s""",(str(scope),str(permit[2])))
+    return int(cur.fetchone()[0])
+
+
+def _subprocess_admit(schema,scope,policy):
+    # A separate Python interpreter and independent committed DB session:
+    # no process-local pacer, state or credentials can be inherited.
+    import subprocess,sys
+    root=Path(__file__).resolve().parents[1]
+    dsn=os.environ["SALES_TEST_DSN"]
+    url=urlsplit(dsn)
+    assert url.hostname=="127.0.0.1" and url.path=="/sales_test"
+    code="""import os,sys,psycopg2
+from psycopg2 import sql
+from uuid import UUID,uuid4
+from utils import sales_iiko_read_guard as g
+with psycopg2.connect(os.environ['SALES_TEST_DSN']) as conn,conn.cursor() as cur:
+    cur.execute(sql.SQL("SET LOCAL search_path TO {},pg_catalog").format(sql.Identifier(sys.argv[1])))
+    cur.execute("SET LOCAL statement_timeout='5s'")
+    result=g.claim(cur,UUID(sys.argv[2]),uuid4(),uuid4(),"background",enabled=True,pace_policy=sys.argv[3])
+print(result[0])
+"""
+    env={k:os.environ[k] for k in ("PATH","HOME","LANG") if k in os.environ}
+    env["SALES_TEST_DSN"]=dsn
+    return subprocess.check_output([sys.executable,"-B","-c",code,schema,str(scope),policy],
+                                   cwd=root,env=env,text=True,timeout=10).strip()
+
+
+def test_serial_policy_off_mismatch_and_cross_process_exclusion(isolated_guard):
+    tx,scope=isolated_guard
+    class Forbidden:
+        def execute(self,*args,**kwargs):
+            raise AssertionError("disabled guard must not touch the database")
+    assert guard.claim(Forbidden(),scope,uuid4(),uuid4(),"background",
+                       pace_policy=guard.FAST_ALL_PACE_POLICY)==("disabled",None)
+    with tx() as cur:
+        assert _paced_grant(cur,scope)[0]=="unavailable" # unprovisioned exact policy
+    with tx() as cur:
+        cur.execute("UPDATE wokker_sales_iiko_read_scope SET pace_policy_sha=%s WHERE scope=%s", ("0"*64,str(scope)))
+        assert _paced_grant(cur,scope)[0]=="unavailable"
+        assert _paced_grant(cur,scope,policy=None)[0]=="unavailable"
+        assert _paced_grant(cur,scope,policy="0"*64)[0]=="unavailable"
+    _configure_serial(tx,scope)
+    with tx() as cur:
+        cur.execute("SELECT current_schema()")
+        schema=cur.fetchone()[0]
+        assert _paced_grant(cur,scope,policy=None)[0]=="unavailable"
+        assert _paced_grant(cur,scope,policy="0"*64)[0]=="unavailable"
+        assert _paced_grant(cur,uuid4())[0]=="unavailable"
+        a=_paced_grant(cur,scope)
+        assert a[0]=="granted"
+        assert _subprocess_admit(schema,scope,guard.FAST_ALL_PACE_POLICY)=="unavailable" # pre-commit
+    assert _subprocess_admit(schema,scope,guard.FAST_ALL_PACE_POLICY)=="busy" # independent after commit
+    assert _subprocess_admit(schema,scope,"0"*64)=="unavailable"
+    with tx() as cur:
+        assert _paced_grant(cur,scope,"preview")[0]=="busy"
+        assert not guard.finish_proven(cur,scope,a[2],a[3],proof="joined") # old/unbound caller
+        assert not guard.finish_proven(cur,scope,a[2],uuid4(),proof="joined",
+                                     pace_policy=guard.FAST_ALL_PACE_POLICY,paced_outcome="success")
+        assert _settle(cur,scope,a,outcome=None,proof="not_started")
+        assert _paced_grant(cur,scope,token=a[2],owner=a[3])[0]=="consumed"
+        b=_paced_grant(cur,scope,"preview")
+        assert b[0]=="granted"
+        assert _paced_grant(cur,scope)[0]=="busy"
+
+
+def test_serial_policy_uses_completion_not_reservation_and_survives_restart(isolated_guard):
+    tx,scope=isolated_guard
+    _configure_serial(tx,scope)
+    for expected in (25,16,10):
+        with tx() as cur:
+            _advance_due(cur,scope)
+            a=_paced_grant(cur,scope)
+            assert a[0]=="granted"
+            # Simulate the admitted process actually invoking later (then
+            # proven response + join), still within its exact 58-second window.
+            cur.execute("""UPDATE wokker_sales_iiko_read_scope s
+              SET observed_at=p.admitted_at+interval '7 seconds'
+              FROM wokker_sales_iiko_read_permit p WHERE p.scope=s.scope
+              AND p.scope=%s AND p.permit_id=%s""",(str(scope),str(a[2])))
+            assert _settle(cur,scope,a)
+            assert _delay_from_completion(cur,scope,a)==expected
+            cur.execute("SELECT current_schema()")
+            schema=cur.fetchone()[0]
+        assert _subprocess_admit(schema,scope,guard.FAST_ALL_PACE_POLICY)=="paused"
+        with tx() as cur:
+            cur.execute("""UPDATE wokker_sales_iiko_read_scope
+              SET observed_at=pace_next_start_after-interval '1 second' WHERE scope=%s""",(str(scope),))
+            assert _paced_grant(cur,scope,"preview")[0]=="paused"
+    with tx() as cur:
+        assert _state(cur,scope)[1:]==(2,0)
+
+
+def test_serial_recovery_and_transient_backoff_shared(isolated_guard):
+    tx,scope=isolated_guard
+    _configure_serial(tx,scope)
+    # First error during recovery waits 90; 2 successful joins then recover
+    # to 10 seconds, and three consecutive transient errors re-enter recovery.
+    expected=(("provider_error",90,0,0),("success",25,1,0),("success",16,2,0),
+              ("transient",10,2,1),("transient",10,2,2),("transient",90,0,0),
+              ("success",25,1,0))
+    for outcome,gap,recovery,streak in expected:
+        with tx() as cur:
+            _advance_due(cur,scope)
+            a=_paced_grant(cur,scope)
+            assert a[0]=="granted"
+            assert _settle(cur,scope,a,outcome=outcome)
+            assert _delay_from_completion(cur,scope,a)==gap
+            assert _state(cur,scope)[1:]==(recovery,streak)
+        with tx() as another:
+            assert _paced_grant(another,scope)[0]=="paused"
+
+
+@pytest.mark.parametrize("retry,minimum",[(None,1800),(60,1800),(2400,2400),(999999999,None)])
+def test_serial_rate_limit_persists_existing_account_hold_atomically(isolated_guard,retry,minimum):
+    tx,scope=isolated_guard
+    _configure_serial(tx,scope)
+    with tx() as cur:
+        a=_paced_grant(cur,scope)
+        assert a[0]=="granted"
+        assert _settle(cur,scope,a,outcome="rate_limited",retry_after=retry)
+        cur.execute("""SELECT state FROM wokker_sales_iiko_read_permit
+            WHERE scope=%s AND permit_id=%s""",(str(scope),str(a[2])))
+        assert cur.fetchone()==("terminal",)
+        cur.execute("""SELECT not_before='infinity',
+            CASE WHEN not_before='infinity' THEN NULL
+                 ELSE extract(epoch FROM(not_before-clock_timestamp())) END
+            FROM wokker_iiko_account_hold WHERE scope=%s""",(str(scope),))
+        infinite,gap=cur.fetchone()
+        if minimum is None:
+            assert infinite is True
+        else:
+            assert infinite is False and minimum-2<=gap<=minimum
+        assert _state(cur,scope)[1:]==(0,0)
+    with tx() as restarted:
+        _advance_due(restarted,scope)
+        assert _paced_grant(restarted,scope,"preview")[0]=="paused"
+
+
+def test_serial_locked_hold_does_not_settle_or_allow_another_replica(isolated_guard):
+    tx,scope=isolated_guard
+    _configure_serial(tx,scope)
+    with tx() as cur:
+        a=_paced_grant(cur,scope)
+        assert a[0]=="granted"
+    with tx() as hold_writer:
+        hold_writer.execute("SELECT 1 FROM wokker_iiko_account_hold WHERE scope=%s FOR UPDATE",(str(scope),))
+        with tx() as cur:
+            assert not _settle(cur,scope,a,outcome="rate_limited",retry_after=120)
+            cur.execute("SELECT state FROM wokker_sales_iiko_read_permit WHERE scope=%s",(str(scope),))
+            assert cur.fetchone()==("uncertain",)
+    with tx() as restarted:
+        assert _paced_grant(restarted,scope)[0]=="uncertain"
+        assert not _settle(restarted,scope,a,outcome="success") # no late auto release
+
+
+def test_serial_db_failure_lost_uncertain_write_and_deadline_no_takeover(isolated_guard):
+    tx,scope=isolated_guard
+    _configure_serial(tx,scope)
+    with tx() as cur:
+        a=_paced_grant(cur,scope)
+        assert a[0]=="granted"
+        cur.execute("""CREATE FUNCTION reject_hold_write() RETURNS trigger LANGUAGE plpgsql
+            AS $reject$ BEGIN RAISE EXCEPTION 'synthetic hold write failure'; END; $reject$""")
+        cur.execute("""CREATE TRIGGER reject_hold_write BEFORE UPDATE ON wokker_iiko_account_hold
+            FOR EACH ROW EXECUTE FUNCTION reject_hold_write()""")
+    # Provider response was rate limited; DB rejects a hold write and the entire
+    # settlement transaction rolls back. The caller also cannot persist unknown.
+    with pytest.raises(psycopg2.Error):
+        with tx() as cur:
+            _settle(cur,scope,a,outcome="rate_limited",retry_after=120)
+    with tx() as lock:
+        lock.execute("SELECT 1 FROM wokker_sales_iiko_read_scope WHERE scope=%s FOR UPDATE",(str(scope),))
+        with tx() as cur:
+            assert not guard.mark_uncertain(cur,scope,a[2],a[3])
+    with tx() as restarted:
+        # Even with no durable uncertainty acknowledgement, the existing
+        # active serial permit excludes another provider execution.
+        assert _paced_grant(restarted,scope)[0]=="busy"
+        restarted.execute("""UPDATE wokker_sales_iiko_read_scope SET observed_at=%s+interval '1 second'
+                           WHERE scope=%s""",(a[1],str(scope)))
+        assert _paced_grant(restarted,scope)[0]=="uncertain"
+        assert _paced_grant(restarted,scope,"preview")[0]=="uncertain"
+        assert not _settle(restarted,scope,a,outcome="success")
+        assert not _settle(restarted,scope,a,outcome=None,proof="owner_retired")
+        restarted.execute("SELECT state,terminal_at FROM wokker_sales_iiko_read_permit WHERE scope=%s",(str(scope),))
+        assert restarted.fetchone()==("uncertain",None)
+
+
+def test_serial_mixed_live_policy_blocks_legacy_lane_and_validates_completion(isolated_guard):
+    tx,scope=isolated_guard
+    _configure_serial(tx,scope)
+    with tx() as cur:
+        a=_paced_grant(cur,scope)
+        assert a[0]=="granted"
+        # Deliberate isolated misconfiguration: never open the legacy lane
+        # over a live permit with a different policy binding.
+        cur.execute("UPDATE wokker_sales_iiko_read_scope SET pace_policy_sha=NULL WHERE scope=%s",(str(scope),))
+        assert _paced_grant(cur,scope,policy=None)[0]=="unavailable"
+        assert not guard.finish_proven(cur,scope,a[2],a[3],proof="joined")
+        cur.execute("UPDATE wokker_sales_iiko_read_scope SET pace_policy_sha=%s WHERE scope=%s",
+                    (guard.FAST_ALL_PACE_POLICY,str(scope)))
+        assert not _settle(cur,scope,a,outcome="success",retry_after=1)
+        assert not _settle(cur,scope,a,outcome="rate_limited",retry_after=True)
+        assert not _settle(cur,scope,a,outcome="rate_limited",retry_after=float("nan"))
+        assert not _settle(cur,scope,a,outcome="malformed")
+        assert _paced_grant(cur,scope)[0]=="busy"
+        assert _settle(cur,scope,a,outcome=None,proof="not_started")
+        assert _paced_grant(cur,scope)[0]=="granted"

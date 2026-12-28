@@ -59,6 +59,10 @@ def test_portal_invoice_http_end_to_end():
                 assert man["posted"] is False
                 after=await post(c,"list",{"restaurant":"a"})
                 assert after["orders"][0]["photos"]==1 and len(after["documents"])==2 and all(d["state"]=="queued" for d in after["documents"])
+                by_id={doc["id"]:doc for doc in after["documents"]}
+                assert by_id[one["document_id"]]["declared_partial"] is True
+                assert by_id[man["document_id"]]["declared_partial"] is None
+                await post(c,"list",{"restaurant":"a"},403,who=4)
                 assert await pool.fetchval("SELECT count(*) FROM procurement_invoice_documents")==2
 
             # Distinct controller with same fixture objects sees the durable journal.

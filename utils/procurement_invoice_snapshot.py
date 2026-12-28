@@ -244,9 +244,13 @@ class Rehearsal:
         if type(limit) is not int or not 1<=limit<=25 or (before is not None and (type(before) is not tuple or len(before)!=2 or not isinstance(before[0],datetime) or not isinstance(before[1],UUID))):
             raise Denied("invalid page")
         rows=await conn.fetch("""SELECT d.id,d.batch_id::text,d.restaurant_key,d.supplier_id,d.order_revision,
-            d.delivery_id,d.correction_of,d.created_at,j.state,m.state AS media_state
+            d.delivery_id,d.correction_of,d.created_at,j.state,m.state AS media_state,
+            delivery.declared_partial AS declared_partial
             FROM procurement_invoice_documents d JOIN procurement_invoice_jobs j ON j.document_id=d.id
             JOIN procurement_invoice_media m ON m.document_id=d.id
+            LEFT JOIN procurement_invoice_deliveries delivery ON delivery.id=d.delivery_id
+              AND delivery.batch_id=d.batch_id AND delivery.restaurant_key=d.restaurant_key
+              AND delivery.supplier_id=d.supplier_id
             WHERE d.restaurant_key=$1 AND ($2::timestamptz IS NULL OR (d.created_at,d.id)<($2,$3::uuid))
             ORDER BY d.created_at DESC,d.id DESC LIMIT $4""",restaurant,*(before or (None,None)),limit+1)
         return [dict(r) for r in rows[:limit]], (rows[limit-1]["created_at"],rows[limit-1]["id"]) if len(rows)>limit else None

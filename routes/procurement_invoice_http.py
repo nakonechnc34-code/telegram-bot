@@ -109,7 +109,8 @@ async def _catalog(conn,repo,actor,restaurant):
     names.update({r["supplier"]:r["supplier_name"] for r in orders})
     return {"orders":orders,"suppliers":[dict(r) for r in suppliers],
         "documents":[{"id":str(d["id"]),"batch":d["batch_id"],"supplier_name":names.get(d["supplier_id"],"Поставщик"),
-            "state":d["state"],"review":results.get(d["id"]),"created_at":d["created_at"].isoformat(),"media_state":d["media_state"]} for d in docs],
+            "state":d["state"],"review":results.get(d["id"]),"created_at":d["created_at"].isoformat(),"media_state":d["media_state"],
+            "declared_partial":d["declared_partial"]} for d in docs],
         "fixture":True,"posted":False}
 
 def _uuid(value):

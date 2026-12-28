@@ -11,8 +11,10 @@ def test_moscow_slot_due_once_and_dedup_without_revision():
     due=datetime(2026,12,29,11,32,tzinfo=timezone.utc)
     assert planned_summary_slot(RID,PLAN,POINTS,before) is None
     slot=planned_summary_slot(RID,PLAN,POINTS,due)
-    assert slot.key==(RID,"2026-12-29","14:32")
+    assert slot.key==(RID,"2026-12-29")
+    assert slot.planned_time=="14:32"
     assert planned_summary_slot(RID,PLAN,POINTS,due,{slot.key}) is None
+    assert planned_summary_slot(RID,{**PLAN,"time":"14:00"},POINTS,due,{slot.key}) is None
     assert planned_summary_slot(RID,PLAN,POINTS,datetime(2026,12,29,15,tzinfo=timezone.utc)).key==slot.key
     assert planned_summary_slot(RID,PLAN,POINTS,datetime(2026,12,30,11,32,tzinfo=timezone.utc)) is None
 

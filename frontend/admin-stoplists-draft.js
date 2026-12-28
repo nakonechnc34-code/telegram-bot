@@ -76,29 +76,37 @@ async function loadStoplistsDraft() {
         function changed(){revision++;status.textContent='Выключено · изменения не сохранены';}
         form.addEventListener('change',changed);
         form.addEventListener('input',changed);
-        let ambiguousTopic='';
+        let ambiguousTopic='',ambiguousChat='',linkNeedsReview=false,linkDerived=false;
         const confirmTopic=$('sl-confirm-topic'),confirmGroup=$('sl-confirm-group'),linkInput=$('sl-link'),linkStatus=$('sl-link-status');
-        const clearAmbiguity=()=>{ambiguousTopic='';confirmTopic.hidden=true;confirmGroup.hidden=true;linkStatus.textContent='';};
-        linkInput.addEventListener('input',()=>{if(ambiguousTopic)linkStatus.textContent='Ссылка изменена. Повторите разбор или подтвердите прежний маршрут.';});
-        $('sl-chat').addEventListener('input',()=>{if(!ambiguousTopic)clearAmbiguity();});
-        $('sl-topic').addEventListener('input',()=>{if($('sl-topic').value.trim())clearAmbiguity();});
+        const clearAmbiguity=()=>{ambiguousTopic='';ambiguousChat='';confirmTopic.hidden=true;confirmGroup.hidden=true;linkStatus.textContent='';};
+        linkInput.addEventListener('input',()=>{
+            if(linkDerived){$('sl-chat').value='';$('sl-topic').value='';linkDerived=false;}
+            linkNeedsReview=!!linkInput.value.trim();clearAmbiguity();
+            linkStatus.textContent=linkNeedsReview?'Ссылка изменена. Разберите её или очистите поле.':'Ссылка очищена; используются числовые ID.';
+        });
+        function useManual(){
+            linkInput.value='';linkNeedsReview=false;linkDerived=false;clearAmbiguity();
+            linkStatus.textContent='Используется ручной числовой маршрут. Telegram не проверялся.';
+        }
+        $('sl-chat').addEventListener('input',()=>{if(ambiguousTopic&&$('sl-chat').value.trim()===ambiguousChat)return;useManual();$('sl-topic').value='';});
+        $('sl-topic').addEventListener('input',()=>{if($('sl-topic').value.trim())useManual();});
         $('sl-parse-link').addEventListener('click',()=>{
             const parsed=parseStoplistsTelegramLink(linkInput.value);
-            if(!parsed){linkStatus.textContent='В ссылке нет однозначного ID группы. Введите числовые ID вручную; внешний Telegram не открывался.';return;}
-            clearAmbiguity();
+            if(!parsed){linkNeedsReview=true;linkStatus.textContent='В ссылке нет однозначного ID группы. Введите числовые ID вручную; внешний Telegram не открывался.';return;}
+            linkNeedsReview=false;linkDerived=true;clearAmbiguity();
             $('sl-chat').value=parsed.chat;$('sl-topic').value=parsed.topic;changed();
             if(parsed.ambiguous){
-                ambiguousTopic=parsed.ambiguous;confirmTopic.hidden=false;confirmGroup.hidden=false;
+                ambiguousTopic=parsed.ambiguous;ambiguousChat=parsed.chat;confirmTopic.hidden=false;confirmGroup.hidden=false;
                 linkStatus.textContent='Группа: '+parsed.chat+'. Число '+parsed.ambiguous+' может быть сообщением или темой. Подтвердите только если это ID темы.';
             }else linkStatus.textContent='Группа: '+parsed.chat+(parsed.topic?'; тема: '+parsed.topic:'. Без темы.');
         });
         confirmTopic.addEventListener('click',()=>{
-            if(!ambiguousTopic)return;
+            if(!ambiguousTopic||linkNeedsReview||$('sl-chat').value!==ambiguousChat)return;
             const id=ambiguousTopic;clearAmbiguity();$('sl-topic').value=id;changed();
             linkStatus.textContent='ID темы подтверждён вручную: '+id+'. Telegram не проверялся.';
         });
         confirmGroup.addEventListener('click',()=>{
-            if(!ambiguousTopic)return;clearAmbiguity();$('sl-topic').value='';changed();
+            if(!ambiguousTopic||linkNeedsReview||$('sl-chat').value!==ambiguousChat)return;clearAmbiguity();$('sl-topic').value='';changed();
             linkStatus.textContent='Подтверждена только группа, без темы. Telegram не проверялся.';
         });
         const selected=kind=>Array.from(form.querySelectorAll('input[data-kind="'+kind+'"]:checked'),el=>el.value);
@@ -107,6 +115,7 @@ async function loadStoplistsDraft() {
             days:selected('day').map(Number),report:$('sl-report').checked,monitor:$('sl-monitor').checked});
         function checkedPlan(){
             const body=readPlan();
+            if(linkNeedsReview){status.textContent='Разберите ссылку или очистите её перед проверкой.';return null;}
             if(ambiguousTopic){status.textContent='Подтвердите ID темы или только группу.';return null;}
             if(!body.restaurants.length||body.territory===undefined){
                 status.textContent='Выберите территорию и рестораны.';return null;
@@ -121,7 +130,7 @@ async function loadStoplistsDraft() {
             if(!storageReady)return;
             const entry=drafts.get(draftSelect.value);
             draftId=entry?.id||null;draftVersion=entry?.revision||0;
-            form.reset();clearAmbiguity();
+            form.reset();linkNeedsReview=false;linkDerived=false;clearAmbiguity();
             const p=entry?.plan;
             selector.value=p&&selection.has('t:'+p.territory)?'t:'+p.territory:'';
             selector.dispatchEvent(new Event('change'));

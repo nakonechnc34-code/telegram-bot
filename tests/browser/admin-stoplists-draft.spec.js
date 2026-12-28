@@ -159,4 +159,8 @@ test('Telegram route parsing is offline and ambiguous message links require expl
  await page.getByLabel('Ссылка Telegram (необязательно)').fill('https://t.me/public_group');
  await page.getByRole('button',{name:'Разобрать ссылку'}).click();
  await expect(page.locator('#sl-link-status')).toContainText('нет однозначного ID группы');
+ await expect(page.getByLabel('ID группы Telegram')).toHaveValue('');
+ await expect(page.getByLabel('ID темы (необязательно)')).toHaveValue('');
+ await page.getByRole('button',{name:'Проверить черновик'}).click();
+ expect(checks).toHaveLength(1);
 });

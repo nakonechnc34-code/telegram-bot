@@ -16,8 +16,9 @@ class PlannedSlot:
 
     @property
     def key(self):
-        # Excludes config revision: retry/edit of the same slot must not repeat.
-        return (self.route_id,self.local_date,self.planned_time)
+        # One daily slot per route. Config revision/time edits must not repeat
+        # a summary already claimed for the same Moscow calendar date.
+        return (self.route_id,self.local_date)
 
 
 def _route(value):

@@ -104,6 +104,67 @@ def test_real_roles_guards_witness_and_drift():
             cur.execute("DELETE FROM wokker_vendor_reviews.daily_snapshot_all")
             cur.execute("SELECT count(*) FROM wokker_vendor_reviews.daily_counts")
             assert cur.fetchone()==(0,)
+        # Exact production #754 prior-day table/ACL body, under the same storage
+        # owner. Actual isolated runtime connection executes the full _ATTEST,
+        # not a mocked/minimal schema. Operator pre/post guard is separately
+        # exercised in tests/test_vendor_prior_day_pg.py.
+        with admin, admin.cursor() as cur:
+            migration=(ROOT/"docs/sql/wokker-vendor-prior-day.sql").read_text()
+            assert migration.count("DO $prior_guard$")==2 and migration.count("END $prior_guard$;")==2
+            table="CREATE TABLE wokker_vendor_reviews.order_observation_prior_day_approval"+migration.split("CREATE TABLE wokker_vendor_reviews.order_observation_prior_day_approval",1)[1].split("RESET ROLE;",1)[0]
+            cur.execute("SET LOCAL ROLE wokker_yandex_storage")
+            cur.execute(table)
+            cur.execute("RESET ROLE")
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute("""SELECT current_user=session_user,
+                has_table_privilege(current_user,'wokker_vendor_reviews.order_observation_prior_day_approval','SELECT'),
+                has_table_privilege(current_user,'wokker_vendor_reviews.order_observation_prior_day_approval','INSERT'),
+                has_any_column_privilege(current_user,'wokker_vendor_reviews.order_observation_prior_day_approval','UPDATE'),
+                has_table_privilege(current_user,'wokker_vendor_reviews.order_observation_prior_day_approval','DELETE'),
+                has_table_privilege(current_user,'wokker_vendor_reviews.order_observation_prior_day_claim','SELECT'),
+                has_table_privilege(current_user,'wokker_vendor_reviews.order_observation_prior_day_claim','INSERT'),
+                has_table_privilege(current_user,'wokker_vendor_reviews.order_observation_prior_day_claim','UPDATE'),
+                has_table_privilege(current_user,'wokker_vendor_reviews.order_observation_prior_day_claim','DELETE'),
+                has_column_privilege(current_user,'wokker_vendor_reviews.order_observation_prior_day_claim','state','UPDATE'),
+                has_column_privilege(current_user,'wokker_vendor_reviews.order_observation_prior_day_claim','provider_receipt','UPDATE'),
+                has_column_privilege(current_user,'wokker_vendor_reviews.order_observation_prior_day_claim','observation_hash','UPDATE')""")
+            assert cur.fetchone()==(True,True,True,False,False,True,True,False,False,True,True,False)
+            cur.execute("""INSERT INTO wokker_vendor_reviews.order_observation_prior_day_approval
+                (approval_id,owner_id,decision_digest,route_sha256,grant_sha256,base_grant_sha256,not_before,until,entries)
+                VALUES('10000000-0000-4000-8000-000000000001',11,repeat('a',64),repeat('b',64),repeat('c',64),repeat('d',64),NOW(),NOW()+interval '10 minutes','[["synthetic"]]')""")
+            cur.execute("""INSERT INTO wokker_vendor_reviews.order_observation_prior_day_claim
+                (observation_hash,receipt_id,owner_id,origin_receipt_sha256,manifest_sha256,proof_sha256,
+                 route_sha256,binding_revision,chat_id,topic_id,claimed_at,state)
+                VALUES(repeat('e',64),'10000000-0000-4000-8000-000000000002',11,repeat('f',64),repeat('a',64),
+                 repeat('b',64),repeat('c',64),'10000000-0000-4000-8000-000000000003',-100,8,NOW(),'attempted')""")
+            cur.execute("UPDATE wokker_vendor_reviews.order_observation_prior_day_claim SET state='sent',provider_receipt=123 WHERE observation_hash=repeat('e',64)")
+            assert cur.rowcount==1
+        # Every drift below must fail the full runtime role attestation, even
+        # if the feature flags are OFF and even if only one pair member exists.
+        drifts=(
+            ("GRANT UPDATE(entries) ON wokker_vendor_reviews.order_observation_prior_day_approval TO wokker_yandex_runtime",
+             "REVOKE UPDATE(entries) ON wokker_vendor_reviews.order_observation_prior_day_approval FROM wokker_yandex_runtime"),
+            ("GRANT UPDATE(observation_hash) ON wokker_vendor_reviews.order_observation_prior_day_claim TO wokker_yandex_runtime",
+             "REVOKE UPDATE(observation_hash) ON wokker_vendor_reviews.order_observation_prior_day_claim FROM wokker_yandex_runtime"),
+            ("REVOKE UPDATE(provider_receipt) ON wokker_vendor_reviews.order_observation_prior_day_claim FROM wokker_yandex_runtime",
+             "GRANT UPDATE(provider_receipt) ON wokker_vendor_reviews.order_observation_prior_day_claim TO wokker_yandex_runtime"),
+            ("GRANT UPDATE ON wokker_vendor_reviews.order_observation_prior_day_claim TO wokker_yandex_runtime",
+             "REVOKE UPDATE ON wokker_vendor_reviews.order_observation_prior_day_claim FROM wokker_yandex_runtime; GRANT UPDATE(state,provider_receipt) ON wokker_vendor_reviews.order_observation_prior_day_claim TO wokker_yandex_runtime"),
+            ("GRANT DELETE ON wokker_vendor_reviews.order_observation_prior_day_claim TO wokker_yandex_runtime",
+             "REVOKE DELETE ON wokker_vendor_reviews.order_observation_prior_day_claim FROM wokker_yandex_runtime"),
+            ("ALTER TABLE wokker_vendor_reviews.order_observation_prior_day_claim NO FORCE ROW LEVEL SECURITY",
+             "ALTER TABLE wokker_vendor_reviews.order_observation_prior_day_claim FORCE ROW LEVEL SECURITY"),
+            ("ALTER TABLE wokker_vendor_reviews.order_observation_prior_day_approval RENAME TO prior_approval_unexpected",
+             "ALTER TABLE wokker_vendor_reviews.prior_approval_unexpected RENAME TO order_observation_prior_day_approval")
+        )
+        for alter,restore in drifts:
+            with admin,admin.cursor() as cur:cur.execute(alter)
+            with pytest.raises(scope.Unavailable), connection():
+                pytest.fail("prior-day ACL/schema drift accepted")
+            with admin,admin.cursor() as cur:cur.execute(restore)
+            with connection() as conn,conn.cursor() as cur:
+                cur.execute("SELECT state,provider_receipt FROM wokker_vendor_reviews.order_observation_prior_day_claim")
+                assert cur.fetchone()==("sent",123)
         # Real PostgreSQL stores Windows line endings verbatim in dollar-quoted
         # bodies. Reproduce the five installed bodies, not a mock attestation.
         source=(ROOT/"docs/sql/wokker-yandex-dedicated.sql").read_text()

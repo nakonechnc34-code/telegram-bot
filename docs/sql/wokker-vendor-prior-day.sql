@@ -3,7 +3,7 @@ BEGIN;
 SET LOCAL search_path=pg_catalog;
 SET LOCAL lock_timeout='2s';
 SET LOCAL statement_timeout='30s';
-DO $$
+DO $prior_guard$
 BEGIN
  IF current_database()<>'postgres' OR session_user<>'postgres' OR current_user<>'postgres'
     OR current_setting('server_version_num')::integer NOT BETWEEN 170000 AND 179999
@@ -25,7 +25,7 @@ BEGIN
    OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
        WHERE n.nspname='wokker_vendor_reviews' AND c.relname IN ('order_observation_prior_day_approval','order_observation_prior_day_claim'))
  THEN RAISE EXCEPTION 'Vendor prior lane: unexpected schema'; END IF;
-END $;
+END $prior_guard$;
 GRANT wokker_yandex_storage TO postgres WITH SET TRUE, INHERIT FALSE GRANTED BY postgres;
 SET LOCAL ROLE wokker_yandex_storage;
 CREATE TABLE wokker_vendor_reviews.order_observation_prior_day_approval (
@@ -68,7 +68,7 @@ GRANT SELECT,INSERT ON TABLE wokker_vendor_reviews.order_observation_prior_day_a
 GRANT UPDATE(state,provider_receipt) ON TABLE wokker_vendor_reviews.order_observation_prior_day_claim TO wokker_yandex_runtime;
 RESET ROLE;
 REVOKE wokker_yandex_storage FROM postgres GRANTED BY postgres;
-DO $
+DO $prior_guard$
 BEGIN
  IF (SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid
        JOIN pg_roles p ON p.oid=m.member WHERE r.rolname='wokker_yandex_storage' AND p.rolname='postgres')<>1
@@ -77,5 +77,5 @@ BEGIN
        WHERE r.rolname='wokker_yandex_storage' AND p.rolname='postgres' AND g.rolname='supabase_admin'
         AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option)
  THEN RAISE EXCEPTION 'Vendor prior lane: operator membership was not preserved'; END IF;
-END $;
+END $prior_guard$;
 COMMIT;

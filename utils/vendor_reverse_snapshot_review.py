@@ -367,6 +367,8 @@ def recover_one(header,key,uid,snapshot,expected,authorize,now=None,comment_proo
         _digest(expected,result["decision_digest"])
         if not result[ready_key] or not row or not authorize():raise obs.Reject
         comment=_attested_comment(comment_proof,expected,row)
+        from utils import vendor_prior_day_fence as prior_fence
+        prior_fence.guard(cur,row["observation_hash"])
         obs.v.actor(cur,key,uid)
         if obs.config()!=cfg or not obs._review_cutover() or not enabled():raise obs.Reject
         cur.execute("""UPDATE wokker_vendor_reviews.order_observation_seen SET state='attempted',order_number=NULL

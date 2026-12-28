@@ -69,7 +69,7 @@ def _manifest(row, origin, old, target, *, cfg, uid, pins, grant, route, base_sh
 
 
 def locked_manifests(cur, initial, session, uid, approval, *, grant, base_sha,
-                     stamp, authority, subset=None):
+                     stamp, authority, subset=None, claimed=None):
     """Call inside same shared advisory-lock transaction; caller controls rollback.
 
     Approval tuple: (start ISO, expiry ISO, exact tuple of (identity, receipt UUID)).
@@ -87,13 +87,14 @@ def locked_manifests(cur, initial, session, uid, approval, *, grant, base_sha,
             or len({x[0] for x in selected})!=len(selected)
             or len({x[1] for x in selected})!=len(selected)):
         raise obs.Reject
-    # After an earlier item has been claimed, reissue only an exact subset of
-    # the original immutable scope, never create new approval or broaden it.
     if subset is not None:
         if (type(subset) is not tuple or not subset or len(set(subset))!=len(subset)
                 or not set(subset)<={x[0] for x in selected}):
             raise obs.Reject
         selected=tuple(x for x in selected if x[0] in subset)
+    if claimed is not None and (len(selected)!=1 or claimed["observation_hash"]!=selected[0][0]
+            or str(claimed["receipt_id"])!=selected[0][1]):
+        raise obs.Reject
     cfg,owner,b,mapping,names,allowed,feed,route=auto.locked(cur,initial,stamp)
     if owner!=uid or authority()!=approval:raise obs.Reject
     obs.v.actor(cur,session,uid)
@@ -108,8 +109,12 @@ def locked_manifests(cur, initial, session, uid, approval, *, grant, base_sha,
     output=[]
     for ident,receipt in selected:
         hold.guard(cur,ident)
-        cur.execute("SELECT 1 FROM "+CLAIMS+" WHERE observation_hash=%s",(ident,))
-        if cur.fetchone():raise obs.Reject
+        cur.execute("SELECT * FROM "+CLAIMS+" WHERE observation_hash=%s FOR UPDATE",(ident,))
+        saved_claim=cur.fetchone()
+        if claimed is None:
+            if saved_claim:raise obs.Reject
+        elif not saved_claim or dict(saved_claim)!=dict(claimed) or saved_claim["state"]!="attempted":
+            raise obs.Reject
         cur.execute("SELECT * FROM "+deferred.SEEN+" WHERE observation_hash=%s FOR UPDATE",(ident,))
         row=cur.fetchone()
         old=old_records[ident]

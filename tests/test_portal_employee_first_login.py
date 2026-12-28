@@ -304,17 +304,35 @@ def test_first_login_migration_works_for_non_superuser_owner_and_rls_denies_othe
                            CREATE TABLE control_sessions(token_hash text PRIMARY KEY,user_id bigint);
                            CREATE TABLE admin_audit(admin_id bigint,action text,target_type text,target_id text,details text)""")
             root = Path(__file__).resolve().parents[1]
-            async def missing_runtime_schema():
+            async def missing_runtime_schema(role=owner, *, schema_ready=True, dependency_ready=True):
                 from utils import employee_password_preflight as runtime
                 ac = await asyncpg.connect(dsn)
                 try:
                     await ac.execute(f'SET search_path TO "{schema}"')
-                    await ac.execute(f'SET ROLE "{owner}"')
-                    assert await runtime.inspect_connection(ac) == {"status": "missing_schema", "installed": 0}
+                    await ac.execute(f'SET ROLE "{role}"')
+                    assert await runtime.inspect_connection(ac) == {
+                        "status": "missing_schema", "installed": 0,
+                        "fresh_install_schema_ready": schema_ready,
+                        "existing_dependencies_ready": dependency_ready,
+                    }
                     assert not ac.is_in_transaction()
                 finally:
                     await ac.close()
 
+            asyncio.run(missing_runtime_schema())
+            cur.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(sql.Identifier(schema), sql.Identifier(reader)))
+            asyncio.run(missing_runtime_schema(reader, schema_ready=False, dependency_ready=False))
+            cur.execute(sql.SQL("GRANT CREATE ON SCHEMA {} TO {}").format(sql.Identifier(schema), sql.Identifier(reader)))
+            asyncio.run(missing_runtime_schema(reader, schema_ready=False, dependency_ready=False))
+            cur.execute(sql.SQL("GRANT REFERENCES(user_id) ON users TO {}").format(sql.Identifier(reader)))
+            asyncio.run(missing_runtime_schema(reader, schema_ready=True, dependency_ready=False))
+            cur.execute(sql.SQL("REVOKE REFERENCES(user_id) ON users FROM {}").format(sql.Identifier(reader)))
+            cur.execute(sql.SQL("REVOKE CREATE ON SCHEMA {} FROM {}").format(sql.Identifier(schema), sql.Identifier(reader)))
+            cur.execute("ALTER TABLE users ENABLE ROW LEVEL SECURITY")
+            cur.execute("ALTER TABLE users FORCE ROW LEVEL SECURITY")
+            asyncio.run(missing_runtime_schema(dependency_ready=False))
+            cur.execute("ALTER TABLE users NO FORCE ROW LEVEL SECURITY")
+            cur.execute("ALTER TABLE users DISABLE ROW LEVEL SECURITY")
             asyncio.run(missing_runtime_schema())
             for migration in ("065_employee_first_login.sql", "067_employee_password_campaign.sql", "068_employee_browser_challenge.sql"):
                 cur.execute((root / "database" / migration).read_text())

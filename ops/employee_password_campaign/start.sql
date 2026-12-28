@@ -5,6 +5,23 @@ BEGIN;
 -- This setting does not grant access or bypass row policies.
 SET LOCAL row_security = off;
 LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE;
+-- Recheck the cohort under the same lock as enrollment. A successful earlier
+-- preflight cannot prove that the account flags/logins did not change since.
+DO $cohort_guard$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM wokker_employee_password_campaign) THEN
+        IF EXISTS (SELECT 1 FROM wokker_employee_password_campaign_members)
+           OR EXISTS (SELECT 1 FROM users WHERE is_fired IS NULL OR is_super_admin IS NULL)
+           OR EXISTS (SELECT 1 FROM users WHERE NOT is_fired AND NOT is_super_admin
+                         AND (login IS NULL OR lower(login) !~ '^[a-z]{3}[0-9]{2}$'))
+           OR EXISTS (SELECT lower(login) FROM users GROUP BY lower(login)
+                         HAVING count(*)>1 AND bool_or(NOT is_fired AND NOT is_super_admin))
+        THEN
+            RAISE EXCEPTION 'employee campaign: cohort preflight failed';
+        END IF;
+    END IF;
+END
+$cohort_guard$;
 SELECT count(*) FILTER (WHERE NOT is_fired AND NOT is_super_admin) AS eligible_before,
        count(*) FILTER (WHERE NOT is_fired AND is_super_admin) AS excluded_superadmins,
        EXISTS (SELECT 1 FROM wokker_employee_password_campaign) AS already_started

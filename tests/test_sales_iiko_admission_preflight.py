@@ -301,3 +301,21 @@ def test_dedicated_probe_actual_login_and_negative_raw_access(db):
     with admin.cursor() as c:
         c.execute("SELECT count(*) FROM pg_roles WHERE rolname=%s",(role,))
         assert c.fetchone()==(0,)
+
+def test_stored_snapshot_grammar_matches_canonical_worker(db):
+    admin,runtime=db
+    a,b,c="a"*64,"b"*64,"c"*64
+    for fingerprint,observed in (
+        (a,True),(a+":"+b,True),(a+":"+b+":"+c,True),
+        ("confirmed-empty:"+a+":"+b,True),
+        ("confirmed-empty:"+a,False),("confirmed-empty:"+a+":"+b+":"+c,False),
+        (a+":"+b+":"+c+":"+a,False),(a.upper(),False),
+        (a+":"+b[:-1],False),(a+"::"+b,False),(a+"\n",False),
+        (" "+a,False),(a+":"+b+":bad",False),
+    ):
+        execute(admin,"UPDATE public.sales_iiko_snapshots SET fingerprint=%s",(fingerprint,))
+        result=run(runtime)
+        assert result["status"]=="missing_guard_schema"
+        assert result["stored_snapshot_observed"] is observed
+    execute(admin,"UPDATE public.sales_iiko_snapshots SET fingerprint=%s, observed_at=now()+interval '1 hour'",(a+":"+b+":"+c,))
+    assert run(runtime)["stored_snapshot_observed"] is False

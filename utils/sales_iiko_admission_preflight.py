@@ -111,6 +111,9 @@ FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespac
 WHERE n.nspname='public' AND c.relname=%s
 """
 
+# Match exactly the supported stored snapshot encoding in iiko_sales_worker._store_snapshot:
+# revenue alone, revenue:metrics, revenue:metrics:channels, or confirmed-empty:revenue:metrics.
+# Format/observation metadata never proves source completeness, freshness, ownership or admission.
 _SOURCE_SQL = f"""
 SELECT EXISTS(SELECT 1 FROM public.restaurants r
   JOIN public.restaurant_integrations i ON i.restaurant_key=r.key
@@ -123,7 +126,8 @@ SELECT EXISTS(SELECT 1 FROM public.restaurants r
    AND v.mapping_sha256=%s AND v.reference_day=%s AND v.verified_at<=pg_catalog.transaction_timestamp())
    AS requested_day_reference_exists,
  EXISTS(SELECT 1 FROM public.sales_iiko_snapshots s WHERE s.restaurant_key=%s
-   AND s.sale_date=%s AND s.fingerprint~'^[0-9a-f]{{64}}$'
+   AND s.sale_date=%s AND s.fingerprint~
+       '^([0-9a-f]{{64}}(:[0-9a-f]{{64}}){{0,2}}|confirmed-empty:[0-9a-f]{{64}}:[0-9a-f]{{64}})$'
    AND s.observed_at<=pg_catalog.transaction_timestamp()) AS stored_snapshot_observed
 """
 

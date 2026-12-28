@@ -34,7 +34,11 @@ The module reads only Boolean EXISTS of stored point/integration metadata,
 verified mapping, optional requested-day reference and saved snapshot with
 observation time/fingerprint, plus existing account hold and global Sales
 schedule state. No revenue rows, receipt IDs, names, credentials or email are
-returned. A stored row is **not live source proof**; a missing reference or
+returned. Snapshot fingerprint must match the canonical current worker format: revenue SHA alone,
+revenue:metrics, revenue:metrics:channels, or confirmed-empty:revenue:metrics;
+all components are exactly 64 lowercase hex characters. No digest is returned.
+This is shape and observation metadata only, not checksum reconstruction or freshness.
+A stored row is **not live source proof**; a missing reference or
 snapshot is not zero. Any legacy schedule running (even expired) or pause,
 missing scope, invalid ACL/mapping stops. Missing guard relations are
 distinguished from permissions failure before attempting any guard query.

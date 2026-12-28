@@ -58,8 +58,16 @@ class Loopback:
             if res.status!=200:
                 raise RemoteError(res.status)
             check(res.headers.get_content_type()=="application/json" and len(res.headers.get_all("Content-Type",[]))==1)
-            raw=res.read(170001)
-            check(len(raw)<=170000)
+            # This fixed loopback aiohttp endpoint always returns a bounded
+            # JSON Content-Length. Do not accept a valid-looking JSON prefix
+            # of a truncated message, ambiguous length or chunked transfer.
+            lengths=res.headers.get_all("Content-Length",[])
+            check(len(lengths)==1 and re.fullmatch(r"[1-9][0-9]{0,5}",lengths[0]) is not None)
+            expected=int(lengths[0])
+            check(expected<=170000 and not res.headers.get_all("Transfer-Encoding",[])
+                  and res.headers.get_all("Content-Encoding",[]) in ([],["identity"]))
+            raw=res.read(expected+1)
+            check(len(raw)==expected)
             return exact_reply(op,raw)
         finally:
             con.close()

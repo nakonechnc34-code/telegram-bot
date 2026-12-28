@@ -389,3 +389,110 @@ def test_unreadable_has_no_fields_no_post_and_no_duplicate(tmp_path):
             recovered=await call(bridge.receive)
             assert recovered["job"]["job_id"]!=did and recovered["job"]["linked"]
     asyncio.run(case())
+
+
+# Regressions for exact HTTP framing: complete-looking JSON is not a complete
+# HTTP message when Content-Length has not been fulfilled. No network is used;
+# real stdlib HTTPResponse parses deterministic wire bytes in memory.
+@pytest.mark.parametrize("op,payload",[
+    ("take",{"job":None}),
+    ("received",{"received":True}),
+    ("status",{"receipt":"a"*64}),
+    ("review",{"receipt":"a"*64}),
+])
+def test_loopback_requires_complete_http_message(monkeypatch,op,payload):
+    import io
+    import http.client
+    from utils.invoice_bridge import client
+
+    body=encode({"fixture":True,"posted":False,**payload})
+    class Socket:
+        def makefile(self,*args,**kwargs):
+            return io.BytesIO(wire)
+    class Connection:
+        def __init__(self,*args,**kwargs):
+            pass
+        def request(self,*args,**kwargs):
+            pass
+        def getresponse(self):
+            response=http.client.HTTPResponse(Socket())
+            response.begin()
+            return response
+        def close(self):
+            pass
+
+    def message(declared):
+        return (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                +b"Content-Length: "+str(declared).encode()+b"\r\n"
+                +b"Connection: close\r\n\r\n"+body)
+
+    monkeypatch.setattr(client,"HTTPConnection",Connection)
+    wire=message(len(body))
+    assert Loopback().request(op,{})=={"fixture":True,"posted":False,**payload}
+    # A complete-looking JSON prefix, oversize length, duplicate length and
+    # a chunked body (even well framed) are not valid fixed-fixture responses.
+    broken=[
+        message(len(body)+15),
+        message(170001),
+        message(len(body)).replace(b"Connection: close",b"Content-Length: 1\r\nConnection: close"),
+        (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+         b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+         +format(len(body),"x").encode()+b"\r\n"+body+b"\r\n0\r\n\r\n"),
+        (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+         b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+         +format(len(body),"x").encode()+b"\r\n"+body+b"\r\n"),
+    ]
+    for wire in broken:
+        with pytest.raises((ValueError,http.client.IncompleteRead)):
+            Loopback().request(op,{})
+
+
+def test_truncated_review_receipt_remains_uncertain_until_status(monkeypatch,tmp_path):
+    import io
+    import hashlib
+    import http.client
+    from utils.invoice_bridge import client
+
+    store=Store(tmp_path,Tokens())
+    j=dict(lease=str(uuid4()),job_id=str(uuid4()),restaurant=BOUND,
+           linked=True,sha256=identify(fixture(THREE)))
+    pages=transcript(THREE)
+    item=store.save(dict(job=j,phase="review",receipt=None,pages=pages,schema=MODE))
+    calls=[]
+    digest=None
+    class Socket:
+        def makefile(self,*args,**kwargs):
+            return io.BytesIO(self.wire)
+    class Connection:
+        def __init__(self,*args,**kwargs):
+            pass
+        def request(self,method,path,body,**kwargs):
+            nonlocal digest
+            op=path.rsplit("/",1)[1]
+            calls.append(op)
+            if op=="review":
+                digest=hashlib.sha256(body).hexdigest()
+            result=encode({"fixture":True,"posted":False,"receipt":digest})
+            declared=len(result)+(15 if op=="review" else 0)
+            sock=Socket()
+            sep=bytes([13,10])
+            sock.wire=sep.join([b"HTTP/1.1 200 OK",b"Content-Type: application/json",
+                b"Content-Length: "+str(declared).encode(),b"Connection: close",b"",result])
+            self.socket=sock
+        def getresponse(self):
+            response=http.client.HTTPResponse(self.socket)
+            response.begin()
+            return response
+        def close(self):
+            pass
+
+    monkeypatch.setattr(client,"HTTPConnection",Connection)
+    bridge=Bridge(store,Loopback(),DIR)
+    with pytest.raises((ValueError,http.client.IncompleteRead)):
+        bridge.send(item,pages,approved=True,marks=proof(pages))
+    pending=store.records()[0]
+    assert pending["phase"]=="uncertain" and pending["receipt"]==digest
+    assert calls==["review"]
+    bridge.reconnect()
+    assert store.records()[0]["phase"]=="returned"
+    assert calls==["review","status"]

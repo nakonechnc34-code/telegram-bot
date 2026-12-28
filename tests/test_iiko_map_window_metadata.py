@@ -1,4 +1,5 @@
 """Synthetic metadata-only checks: no map/credential exposure, provider or DB."""
+import asyncio
 import base64
 import gzip
 import json
@@ -90,3 +91,38 @@ class MapWindowMetadataTests(TestCase):
         self.assertEqual(self.metadata(environment=base|{KEY+"_B64":b64,KEY+"_GZIP_B64":zipped}),expected)
         self.assertIsNone(self.metadata(environment=plain|{KEY+"_B64":b64}))
         self.assertIsNone(self.metadata(environment=base|{KEY+"_GZIP_B64":"!"}))
+
+
+    def test_map_ids_match_bigint_storage_domain_before_any_provider(self):
+        credentials={network._PREFIX+"APP_ID":"test-app",network._PREFIX+"CLIENT_SECRET":"test-secret",
+                     network._PREFIX+"API_KEY":"test-key"}
+        # Exporter and PostgreSQL use positive signed bigint. The legal boundary
+        # must stay selectable and exactly bound to its verified remote UUID.
+        valid=config()
+        valid["restaurants"][0]["employees"][0]["wokker_user_id"]=2**63-1
+        values=env(valid)|credentials
+        point=network.load_network_point("alpha",NOW,values)
+        self.assertEqual(point.employees,((2**63-1,uid(3)),))
+        self.assertEqual(self.metadata(environment=values)["state"],"current")
+        invalid=config()
+        # A corrupt *different* mapped point cannot be hidden behind a good
+        # selected point; metadata and all normal reads reject the whole map.
+        invalid["restaurants"].append({"restaurant_key":"beta","organization_id":uid(4),
+            "attendance_type_ids":[uid(5)],"employees":[{"wokker_user_id":2**63,"iiko_employee_id":uid(6)}]})
+        wire=json.dumps(invalid).encode()
+        raw={KEY:wire.decode()}
+        b64={KEY+"_B64":base64.b64encode(wire).decode()}
+        zipped={KEY+"_GZIP_B64":base64.b64encode(gzip.compress(wire,mtime=0)).decode()}
+        for enc in (raw,b64,zipped,b64|zipped):
+            values={ENABLED:"1"}|enc|credentials
+            reasons=[]
+            blocked=lambda **kw: self.fail("malformed map opened provider session")
+            self.assertIsNone(self.metadata(environment=values))
+            self.assertIsNone(network.load_network_point("alpha",NOW,values,diagnostic=reasons.append))
+            self.assertEqual(reasons,["map_schema_invalid"])
+            self.assertIsNone(asyncio.run(network.read_network_attendance(
+                restaurant_key="alpha",authorized_user_ids=(41,),environ=values,
+                clock=lambda:NOW,_session_factory=blocked)))
+        # Invalid expired map must not disclose a misleading expiry/window.
+        invalid["valid_until"]="2026-12-24"
+        self.assertIsNone(self.metadata(invalid))

@@ -96,6 +96,13 @@ def _verify_preflight(cur, *, expected_database, operator_role, login_role, post
             (oid,oid,oid,owner[0]))
         if cur.fetchone()!=(True,False,False):
             _stop("runtime_schema_or_owner_privileges")
+        # A NOINHERIT membership can still permit SET ROLE; no role
+        # memberships are required by the quota SQL capability.
+        cur.execute("""SELECT EXISTS(SELECT 1 FROM pg_roles r
+            WHERE r.oid<>%s::oid AND pg_has_role(%s::oid,r.oid,'MEMBER'))""",
+            (oid,oid))
+        if cur.fetchone()[0]:
+            _stop("runtime_outgoing_membership_not_isolated")
         # No unapproved ordinary role may assume/inherit the selected runtime.
         # Superusers are administrative by definition, not an isolation test.
         cur.execute("""SELECT EXISTS(SELECT 1 FROM pg_roles r

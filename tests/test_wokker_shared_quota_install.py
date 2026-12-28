@@ -201,7 +201,7 @@ def test_runtime_inherited_global_writer_rejects_effective_acl_and_rolls_back():
         cur.execute("GRANT pg_write_all_data TO quota_post_runtime WITH INHERIT TRUE")
         admin.commit()
     try:
-        with pytest.raises(installer.InstallStopped,match="effective_quota_privileges_not_exact"):
+        with pytest.raises(installer.InstallStopped,match="runtime_outgoing_membership_not_isolated"):
             _install()
         assert _relation_count()==0
     finally:
@@ -247,3 +247,37 @@ def test_binding_and_operator_identity_guard():
     with pytest.raises(installer.InstallStopped,match="operator_identity_mismatch"):
         _install(operator_role="quota_admin")
     assert _relation_count()==0
+
+
+@pytest.mark.parametrize("attribute", ["CREATEROLE", "CREATEDB", "REPLICATION"])
+def test_direct_elevated_runtime_attributes_rejected(attribute):
+    with connecting(ADMIN_DSN) as admin,admin.cursor() as cur:
+        cur.execute("ALTER ROLE quota_login_runtime "+attribute)
+        admin.commit()
+    try:
+        with pytest.raises(installer.InstallStopped,match="runtime_role_not_least_privilege"):
+            _install()
+        assert _relation_count()==0
+    finally:
+        with connecting(ADMIN_DSN) as admin,admin.cursor() as cur:
+            cur.execute("ALTER ROLE quota_login_runtime NO"+attribute)
+            admin.commit()
+
+
+def test_noinherit_set_role_escape_is_rejected():
+    with connecting(ADMIN_DSN) as admin,admin.cursor() as cur:
+        cur.execute("GRANT quota_bypass TO quota_login_runtime WITH INHERIT FALSE, SET TRUE")
+        admin.commit()
+    try:
+        # Membership need not confer inherited table privileges to be unsafe.
+        with connecting(LOGIN_DSN) as db,db.cursor() as cur:
+            cur.execute("SET ROLE quota_bypass")
+            cur.execute("SELECT current_user")
+            assert cur.fetchone()==("quota_bypass",)
+        with pytest.raises(installer.InstallStopped,match="runtime_outgoing_membership_not_isolated"):
+            _install()
+        assert _relation_count()==0
+    finally:
+        with connecting(ADMIN_DSN) as admin,admin.cursor() as cur:
+            cur.execute("REVOKE quota_bypass FROM quota_login_runtime")
+            admin.commit()

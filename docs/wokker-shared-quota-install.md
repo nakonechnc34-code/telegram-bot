@@ -82,3 +82,30 @@ post.admit (раздельные реальные DB-пулы), 5/60s and mismat
 
 Production identities, grants, actual backup/restore and route/traffic-free
 cutover остаются не проверены. Этот код не разрешает включать zeroDowntime.
+
+
+## Фактический результат диагностики #762 (28 декабря)
+
+Оба действующих пула привилегированы (BYPASSRLS, CREATEROLE, CREATEDB,
+REPLICATION, владение действующими таблицами). Они **не годятся** для
+shared quota contract. Глобальный DB_URL не менять: иные модули
+приложения используют этот же доступ. Следующий отдельный OFF этап —
+выделенные минимальные sync login и async POST pool (или одна точно
+проверенная роль для обоих), отдельные connection settings и прямые
+session/effective identities; не SET ROLE из привилегированной сессии.
+Каждый scoped runtime имеет CONNECT к целевой DB, USAGE public,
+четыре права DML только для своей attempts и SELECT config; no ownership,
+CREATE schema, elevated role attribute, role memberships in either
+direction (except administrative superuser), grant option. Никаких
+доступов к password/push таблицам не добавлять этим шагом.
+
+До runtime wiring проверить actual default/PUBLIC/column/function
+privileges по всему relevant scope и отсутствие обходных SET ROLE,
+использовать минимальные production connection budgets. После
+отдельного согласования проверить обе scoped pool identity/ACL через
+реальные маршруты на восстановленной копии: ошибочные или missing
+scoped settings при ON fail closed, прежний OFF путь неизменен;
+отсутствие fallback к глобальному пулу; single-flight init/cleanup и
+restart, connection loss fail closed, shared 429 limit and health.
+Не менять login/iiko/notification runtime в этом PR и не активировать
+квоты либо overlap до этой сквозной проверки.

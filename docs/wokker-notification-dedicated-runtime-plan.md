@@ -67,3 +67,21 @@ A production HTTP cutover requires all of the following, in order:
 5. For separate production readiness use only aggregate catalog proof over the actual dedicated connection and an explicit authorized physical-device pilot; keep new dispatch and old/new overlap OFF until source admission, claims, rollback, and real notification delivery have each been verified. No credentials in chat. Do not flip current legacy flags just to audit.
 
 This change is tests/documentation only; it is an activation blocker, not evidence that the OPEN adapter or worker is ready.
+
+
+### Direct login lock feasibility: isolated only
+
+The follow-up synthetic test uses a newly authenticated loopback login with two callable existing OPEN functions, no raw account/session/target privileges, no sender functions, no owner SET path. On actual staff accepted Android and iOS News targets, it checks that the default transaction mode denies, the existing trusted server staff setting enables the exact tap, and the same ordinary transaction holds account and both session row locks. A second connection is denied FOR UPDATE NOWAIT and a real bounded session-expiry UPDATE while the read transaction holds those locks. Repeated taps do not change targets, deliveries or claims. Following committed expiry, both taps deny; restored exact synthetic timestamps restore the original admission. The fixture role and password are ephemeral and are removed. This test proves the lock mechanism, not the security of an unrestricted ordinary-transaction adapter.
+
+Remaining minimum final response capabilities (distinct, no generic SQL or raw table grants):
+
+| Existing HTTP branch | Required final result after same-tx existing server checks |
+|---|---|
+| Android latest | `{"notice": "<id>"}` only; delivery state and lease, consent, version, account/role/scope, policy and current event eligible exactly as `read_staff_delivery` |
+| Android News tap | notice + exact destination + title capped at 240, published article and scoped News authorization; no title until same-tx admission |
+| Android Schedule tap | notice + existing day/shifts or verified explicit cancellation; current point, employee, event publication revision and rights, exact response compatibility |
+| Android V7 point tap | existing precise point+date+revision+cancelled-from projection, cross-assignment scope, validated installed version, current shift/cancellation rules |
+| iOS News tap | only `{"target":"news"}` after existing authenticated mobile same-origin/session/audience, staff account and event gate; no uid/login/position in response |
+| iOS Schedule/V7 tap | existing current/next week target, optional cancelled day or V7 projection, current session, publication revision, allowed point and scope |
+
+Do not rewrite the policy in SQL merely to avoid sending approved internal bounded fields to existing Python checks. Decide each capability at the reviewed transaction boundary. For each endpoint, compare original and proposed JSON/status including revoked session, disabled feature, stale delivery lease, publication correction, old client, cancelled day, invalid handle, cross-point/position/termination and current/next week, with deterministic fixture expectations under actual direct login. Run concurrent auth/revoke and projection tests while locks are held until final decision; negative permission tests and zero queue/provider change are mandatory. For every new callable SECURITY DEFINER capability, record exact canonical definitions of every transitive helper and current owner/ACL/RLS/column privileges, deny unexpected callable routines and dynamic execution paths, and reject drift before admitting a dedicated ordinary transaction. Catalogue fingerprints of the five entry functions alone do not prove this. No rollout or worker enablement until separately authorized and verified.

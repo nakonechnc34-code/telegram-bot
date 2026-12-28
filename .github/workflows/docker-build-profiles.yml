@@ -9,6 +9,9 @@ on:
       - 'utils/vendor_reverse_tls_probe.py'
       - 'utils/vendor_reverse_snapshot_worker.py'
       - 'scripts/vendor_reverse_tls_listener.py'
+      - 'scripts/vendor_periodic_reader.py'
+      - 'scripts/vendor_browser_preflight.py'
+      - 'scripts/vendor_visible_robot.py'
       - 'tests/test_vendor_reverse_tls_probe.py'
       - 'tests/test_vendor_local_preflight.py'
       - 'web_core_fixture/**'
@@ -47,16 +50,40 @@ jobs:
           assert b'dockerfile: Dockerfile.lean\n' in Path('amvera.yaml').read_bytes()
           # Scan the actual checkout, including all runtime modules and
           # optional scripts. No unreviewed Playwright import is tolerated.
-          allowed={'scripts/vendor_browser_preflight.py','scripts/vendor_visible_robot.py','utils/web_core_probe.py'}
+          reader_path='scripts/vendor_periodic_reader.py'
+          allowed={'scripts/vendor_browser_preflight.py','scripts/vendor_visible_robot.py','utils/web_core_probe.py',reader_path}
           matches=set()
+          def playwright_site(n):
+              direct=isinstance(n,ast.Import) and any(x.name.split('.')[0]=='playwright' for x in n.names)
+              direct=direct or (isinstance(n,ast.ImportFrom) and (n.module or '').split('.')[0]=='playwright')
+              dynamic=isinstance(n,ast.Call) and bool(n.args) and isinstance(n.args[0],ast.Constant) and isinstance(n.args[0].value,str) and n.args[0].value.split('.')[0]=='playwright'
+              return direct or dynamic
+          def source_reader_reference(n):
+              names={'scripts.vendor_periodic_reader','vendor_periodic_reader'}
+              if isinstance(n,ast.Import):
+                  return any(x.name in names for x in n.names)
+              if isinstance(n,ast.ImportFrom):
+                  return n.module in names or (n.module=='scripts' and any(x.name=='vendor_periodic_reader' for x in n.names))
+              return isinstance(n,ast.Call) and bool(n.args) and isinstance(n.args[0],ast.Constant) and isinstance(n.args[0].value,str) and n.args[0].value in names
           for f in Path('.').rglob('*.py'):
               if any(x in ('.git','.venv','tests','node_modules') for x in f.parts):continue
               tree=ast.parse(f.read_bytes(),filename=str(f))
-              for n in ast.walk(tree):
-                  direct=isinstance(n,ast.Import) and any(x.name.split('.')[0]=='playwright' for x in n.names)
-                  direct=direct or (isinstance(n,ast.ImportFrom) and (n.module or '').split('.')[0]=='playwright')
-                  dynamic=isinstance(n,ast.Call) and bool(n.args) and isinstance(n.args[0],ast.Constant) and isinstance(n.args[0].value,str) and n.args[0].value.split('.')[0]=='playwright'
-                  if direct or dynamic:matches.add(f.as_posix())
+              sites=[n for n in ast.walk(tree) if playwright_site(n)]
+              if sites:matches.add(f.as_posix())
+              # The source CLI is intentionally not an Amvera runtime dependency.
+              if f.parts[0]!='scripts':
+                  assert not any(source_reader_reference(n) for n in ast.walk(tree)),f.as_posix()
+              if f.as_posix()==reader_path:
+                  # Only this exact reviewed lazy import is allowed. A new
+                  # top-level import, backend or additional call fails closed.
+                  classes=[n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='Chrome']
+                  assert len(classes)==1
+                  methods=[n for n in classes[0].body if isinstance(n,ast.FunctionDef) and n.name=='__enter__']
+                  assert len(methods)==1 and len(sites)==1
+                  site=sites[0]
+                  assert site in list(ast.walk(methods[0]))
+                  assert isinstance(site,ast.ImportFrom) and site.level==0 and site.module=='playwright.sync_api'
+                  assert [(x.name,x.asname) for x in site.names]==[('sync_playwright',None)]
           print('Playwright import/probe sites:',sorted(matches))
           assert matches==allowed,(matches-allowed,allowed-matches)
           Path('/tmp/Dockerfile.legacy-lean').write_bytes(prefix)
@@ -100,6 +127,10 @@ jobs:
           docker run --rm --network none --entrypoint python wokker-profile-full:ci -c             'from utils.vendor_local_preflight import browser_profile_present; assert browser_profile_present()'
           # Prove the only runtime wheel omission and fixed interpreter identity.
           docker run --rm --network none --entrypoint python wokker-profile-lean:ci -c 'import importlib.util; from utils.web_core_probe import node_path; assert importlib.util.find_spec("playwright") is None; assert str(node_path())=="/opt/wokker-node/node"'
+          # Import the optional separate source CLI without loading a browser
+          # or accessing the provider. The lean Amvera image must still lack
+          # Playwright; no runtime installation is introduced.
+          docker run --rm --network none -e DATABASE_URL=postgresql://ci:ci@127.0.0.1:5432/ci_not_connected -e ADMIN_PASSWORD=ci-only-placeholder-not-used-for-login --entrypoint python wokker-profile-lean:ci -c 'import sys,importlib.util; from scripts import vendor_periodic_reader; assert importlib.util.find_spec("playwright") is None; assert not any(k=="playwright" or k.startswith("playwright.") for k in sys.modules)'
           docker run --rm --network none --entrypoint python wokker-profile-full:ci -c 'import importlib.util; from utils.web_core_probe import node_path; assert importlib.util.find_spec("playwright") is not None; assert str(node_path()).endswith("/playwright/driver/node")'
           docker run --rm --network none --entrypoint python wokker-profile-legacy-lean:ci -c 'import importlib.util; assert importlib.util.find_spec("playwright") is not None'
           pin='node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202'

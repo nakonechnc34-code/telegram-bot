@@ -12,7 +12,7 @@ invalid consent writes nothing. The actual sender claim and subsequent
 authorization remain shared and refuse uncertain/delivered identities.
 A separate connection verifies that while the confirmed item remains
 attempted neither automatic nor repeated manual claim can progress.
-After the actual sender validates a synthetic provider result, the other
+A separate concurrent race case previews the automatic head and releases two real PostgreSQL connections together; only one claim succeeds, and an injected SQL CHECK failure in consent rolls back the whole claim. After the actual sender validates a synthetic provider result, the other
 eligible item still progresses normally. The production dashboard remains
 read-only: there is no endpoint or way to supply the callback from a request.
 

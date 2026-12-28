@@ -307,6 +307,48 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                             {"kind": "actual_only", "name": "Сотрудник", "position": "Сотрудник",
                              "arrived_minute": 610, "closed_minute": 1090},
                         ]
+                        # V7 independently exposes the known positive actual
+                        # count when the publication is absent; still no plan
+                        # denominator, no asserted zero or complete coverage.
+                        with pilot.context() as no_plan_v7:
+                            no_plan_v7.setenv("WOKKER_SCHEDULE_ROSTER_V7_ENABLED","1")
+                            path_v7="/team-schedule-v7"
+                            query_v7={"date":day.isoformat()}
+                            listing=await android(4,query_v7,200,path=path_v7)
+                            alpha=next(p for p in listing["restaurants"] if p["key"]=="alpha")
+                            assert alpha["planned_count"] is None and alpha["confirmed_count"] is None
+                            assert alpha["attendance_state"]=="partial" and alpha["confirmed_actual_count"]==1
+                            detail=await android(4,{**query_v7,"restaurant":"alpha"},200,path=path_v7)
+                            assert detail["summary"]==alpha and detail["shifts"] is None
+                            assert detail["attendance"]["events"]==actual["attendance"]["events"]
+                            denied_facts=await android(1,query_v7,200,path=path_v7)
+                            assert "confirmed_actual_count" not in denied_facts["restaurants"][0]
+                            no_plan_v7.setenv("WOKKER_SCHEDULE_ROSTER_V7_SUPERVISOR_FACTS_ENABLED","1")
+                            territory=await android(1,query_v7,200,path=path_v7)
+                            assert [p["key"] for p in territory["restaurants"]]==["alpha"]
+                            assert territory["restaurants"][0]["confirmed_actual_count"]==1
+                            await android(1,{**query_v7,"restaurant":"beta"},403,path=path_v7)
+                            hr=await android(3,query_v7,200,path=path_v7)
+                            assert next(p for p in hr["restaurants"] if p["key"]=="alpha")["confirmed_actual_count"]==1
+                            assert "confirmed_actual_count" not in next(p for p in hr["restaurants"] if p["key"]=="beta")
+                            # Stale and previous observation date remain
+                            # unavailable even when the exact old cache exists.
+                            for stale_clock in (clock+timedelta(minutes=6),midnight):
+                                with no_plan_v7.context() as stale:
+                                    stale.setattr(schedule_iiko_network,"_now",lambda:stale_clock)
+                                    stale.setattr(schedule_roster,"_today",lambda:stale_clock.date())
+                                    old=await android(4,{**query_v7,"restaurant":"alpha"},200,path=path_v7)
+                                    assert "confirmed_actual_count" not in old["summary"]
+                                    assert old["attendance"]=={"state":"unavailable"}
+                            # A rejected map must not expose a prior generation.
+                            with no_plan_v7.context() as expired:
+                                expired.setattr(schedule_iiko_network,"load_network_point",lambda *a,**kw:None)
+                                old=await android(4,{**query_v7,"restaurant":"alpha"},200,path=path_v7)
+                                assert "confirmed_actual_count" not in old["summary"]
+                                assert old["attendance"]=={"state":"unavailable"}
+                            plan_only=await android(4,{**query_v7,"restaurant":"alpha","plan_only":True},200,path=path_v7)
+                            assert "confirmed_actual_count" not in plan_only["summary"]
+                            assert plan_only["attendance"]=={"state":"unavailable"}
                         publish(())
                         assert (await android(4, selected, 200, path=fact_path))["attendance"] == {
                             "state": "empty", "mapped_only": True,

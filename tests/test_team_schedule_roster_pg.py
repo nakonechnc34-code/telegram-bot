@@ -353,6 +353,12 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                         assert (await android(4, selected, 200, path=fact_path))["attendance"] == {
                             "state": "empty", "mapped_only": True,
                         }
+                        with pilot.context() as no_plan_empty:
+                            no_plan_empty.setenv("WOKKER_SCHEDULE_ROSTER_V7_ENABLED","1")
+                            empty_v7=await android(4,{"date":day.isoformat(),"restaurant":"alpha"},200,path="/team-schedule-v7")
+                            assert empty_v7["summary"]["confirmed_count"] is None
+                            assert "confirmed_actual_count" not in empty_v7["summary"]
+                            assert empty_v7["attendance"]=={"state":"unavailable"}
                         from dataclasses import replace
                         pilot.setattr(schedule_iiko_network, "load_network_point",
                                       lambda *a, **kw: replace(point, employees=((5, "changed-worker"),)))

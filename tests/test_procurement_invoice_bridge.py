@@ -568,3 +568,84 @@ def test_restart_revoked_worker_and_grant_hold_exact_draft_without_replay(tmp_pa
             row=await pool.fetchrow("SELECT attempts,review IS NOT NULL AS reviewed FROM procurement_invoice_jobs WHERE document_id=$1",UUID(document))
             assert row["attempts"]==1 and row["reviewed"] is committed
     asyncio.run(case())
+
+
+@PG
+@pytest.mark.parametrize("committed",[False,True])
+def test_manual_three_page_restart_does_not_change_order_or_replay(tmp_path,committed):
+    """Manual multi-page upload: real loopback portal, PG and local queue."""
+    async def case():
+        async with fixture_lab() as (pool,lab,supplier,batch), TestClient(TestServer(app_for(lab))) as c:
+            await pool.execute("UPDATE procurement_invoice_policy SET enabled=true,retention_approved_at=now()")
+            async def post(op,body):
+                async with c.post(API+op,json=body,headers=headers()) as response:
+                    assert response.status==200,(response.status,await response.text())
+                    return (await response.json())["data"]
+            upload=dict(restaurant="a",supplier=supplier,request_id=str(uuid4()),
+                        pages=[base64.b64encode(x).decode() for x in fixture(THREE)])
+            initial=await post("list",{"restaurant":"a"})
+            created=await post("bundle",upload)
+            assert created["created"] is True
+            same=await post("bundle",upload)
+            assert same["document_id"]==created["document_id"] and same["created"] is False
+            calls=[]
+            class Wire(Loopback):
+                drop_received=True
+                drop_review=True
+                def request(self,op,data):
+                    calls.append(op)
+                    if op=="received" and self.drop_received:
+                        self.drop_received=False
+                        super().request(op,data)
+                        raise ConnectionResetError
+                    if op=="review" and self.drop_review:
+                        self.drop_review=False
+                        if committed:
+                            super().request(op,data)
+                        raise ConnectionResetError
+                    return super().request(op,data)
+            wire=Wire(c.server.port)
+            protect=Tokens()
+            def restart():
+                return Bridge(Store(tmp_path,protect),wire,DIR)
+            bridge=restart()
+            with pytest.raises(ConnectionResetError):
+                await asyncio.to_thread(bridge.receive)
+            bridge=restart()
+            stored,=bridge.store.records()
+            assert stored["phase"]=="stored" and not stored["job"]["linked"]
+            assert stored["job"]["job_id"]==created["document_id"]
+            assert len(stored["pages"])==3
+            item=await asyncio.to_thread(bridge.reconcile,stored)
+            assert item["phase"]=="review" and not item["job"]["linked"]
+            pages=transcript(THREE)
+            with pytest.raises(ConnectionResetError):
+                await asyncio.to_thread(bridge.send,item,pages,approved=True,marks=proof(pages))
+            bridge=restart()
+            pending,=bridge.store.records()
+            assert pending["phase"]=="uncertain" and pending["pages"]==pages
+            assert calls==["take","received","received","review"]
+            await asyncio.to_thread(bridge.reconnect)
+            current,=bridge.store.records()
+            assert calls==["take","received","received","review","status"]
+            if committed:
+                assert current["phase"]=="returned" and current["receipt"]==pending["receipt"]
+            else:
+                assert current["phase"]=="review" and current["receipt"] is None
+            await asyncio.to_thread(bridge.reconnect)
+            assert calls.count("review")==1
+            catalog=await post("list",{"restaurant":"a"})
+            assert catalog["posted"] is False and catalog["orders"]==initial["orders"]
+            doc,=[d for d in catalog["documents"] if d["id"]==created["document_id"]]
+            assert doc["batch"] is None
+            if committed:
+                assert doc["review"]["comparison"]=="unlinked"
+                assert doc["review"]["accounting"]=="off"
+                assert doc["review"]["total"]=="192.19"
+                assert "receipt" not in doc["review"]
+            else:
+                assert doc["review"] is None
+            row=await pool.fetchrow("SELECT attempts,review IS NOT NULL AS reviewed FROM procurement_invoice_jobs WHERE document_id=$1",UUID(created["document_id"]))
+            assert row["attempts"]==1 and row["reviewed"] is committed
+            assert await pool.fetchval("SELECT count(*) FROM procurement_invoice_jobs")==1
+    asyncio.run(case())

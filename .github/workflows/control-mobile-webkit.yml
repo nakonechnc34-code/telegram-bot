@@ -43,3 +43,11 @@ jobs:
           name: control-webkit-visual-review
           path: tests/browser/control-visual-review/
           if-no-files-found: warn
+
+      # These videos contain only synthetic fixtures, never live photos or production credentials.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: control-draft-photo-removal-videos
+          path: tests/browser/test-results/**/video.webm
+          if-no-files-found: warn

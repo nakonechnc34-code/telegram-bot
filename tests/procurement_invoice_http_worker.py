@@ -4,6 +4,7 @@ from aiohttp import web
 from routes.procurement_invoice_http import _body,_connection,_uuid,HEADERS,PNG_HASHES
 from utils.procurement_invoice_snapshot import Denied,Conflict
 import db
+from tests.procurement_invoice_windows import windows, scoped, claim
 
 API="/_fixture_worker/invoices/"
 
@@ -23,13 +24,23 @@ def register(app,lab,photos):
             secret="Bearer "+lab.repo.worker_token
             auth=request.headers.getall("Authorization",[])
             if len(auth)!=1 or not hmac.compare_digest(auth[0].encode(),secret.encode()):return reply({},401)
-            body=await _body(request)
             op=request.match_info["op"]
+            body=await _body(request,16384 if op=="review" else 8192)
             async with db.get_pool(request.app).acquire() as conn,conn.transaction():
                 await _connection(conn)
                 repo=lab.repo;token=repo.worker_token
+                if op in ("take","received","review","status"):
+                    result=await windows(conn,lab,op,body)
+                    if result is None:
+                        return reply({},409)
+                    return reply(dict(result,posted=False,fixture=True))
+                if op in ("ack","read") and "job_id" in body:
+                    try:
+                        await scoped(conn,_uuid(body["job_id"]),"image/png")
+                    except Conflict:
+                        return reply({},409)
                 if op=="poll" and not body:
-                    job=await repo.poll(conn,token)
+                    job=await claim(conn,lab,"image/png")
                     if job is not None:
                         # Only stable job and lease; the object identifier is never exposed.
                         job={k:v for k,v in job.items() if k!="fixture_object"}
@@ -62,4 +73,4 @@ def register(app,lab,photos):
         except web.HTTPRequestEntityTooLarge:return reply({},413)
         except (Denied,Conflict):return reply({},403)
         except (TypeError,ValueError,KeyError,UnicodeError,RecursionError):return reply({},400)
-    app.router.add_post(API+r"{op:poll|read|ack}",action)
+    app.router.add_post(API+r"{op:poll|read|ack|take|received|review|status}",action)

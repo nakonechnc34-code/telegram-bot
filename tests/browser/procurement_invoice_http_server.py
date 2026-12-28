@@ -8,7 +8,7 @@ async def run():
     portal_session.PORTAL_HOST="localhost:8770"
     portal_session.PORTAL_ORIGIN="http://localhost:8770"
     async with fixture_lab() as (pool,lab,_,__):
-        await pool.execute("UPDATE procurement_invoice_policy SET enabled=true,retention_approved_at=now()")
+        await pool.execute("UPDATE procurement_invoice_policy SET enabled=true,media_ttl_seconds=3600,retention_approved_at=now()")
         runner=web.AppRunner(app_for(lab),access_log=None)
         await runner.setup()
         try:

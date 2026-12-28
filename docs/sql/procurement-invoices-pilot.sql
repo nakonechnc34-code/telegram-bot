@@ -106,7 +106,7 @@ CREATE TABLE IF NOT EXISTS procurement_invoice_media (
     document_id uuid PRIMARY KEY REFERENCES procurement_invoice_documents(id),
     object_ref uuid UNIQUE,
     photo_sha char(64) CHECK (photo_sha ~ '^[0-9a-f]{64}$'),
-    mime text CHECK (mime IN ('image/png','image/jpeg')),
+    mime text CHECK (mime IN ('image/png','image/jpeg','application/vnd.wokker.synthetic-pages+json')),
     byte_count integer CHECK (byte_count BETWEEN 1 AND 8388608),
     expires_at timestamptz NOT NULL,
     state text NOT NULL DEFAULT 'staged' CHECK (state IN ('staged','processing','held_for_review','delete_due','deleted')),
@@ -124,6 +124,9 @@ CREATE TABLE IF NOT EXISTS procurement_invoice_jobs (
     lease_until timestamptz,
     deadline timestamptz NOT NULL,
     attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 2),
+    -- Test-only normalized results. No credentials, source images or OCR text.
+    review jsonb CHECK (review IS NULL OR (state='manual_review' AND ack_lease IS NOT NULL
+        AND jsonb_typeof(review)='object' AND octet_length(review::text)<=16384)),
     ack_lease uuid,
     ack_receipt char(64) CHECK (ack_receipt ~ '^[0-9a-f]{64}$'),
     CHECK ((state='leased' AND lease IS NOT NULL AND lease_until IS NOT NULL AND lease_until<=deadline)

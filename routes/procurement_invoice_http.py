@@ -4,6 +4,7 @@ from pathlib import Path
 from types import MappingProxyType
 from uuid import UUID
 from aiohttp import web
+from utils.invoice_bridge.contract import SETS,MIME,manifest,identify
 import asyncpg
 import db
 from routes import procurement
@@ -27,8 +28,9 @@ class Lab:
             raise Denied("fixture required")
         for (restaurant,sha),ref in objects.items():
             obj=repo.storage.get(ref)
-            if (type(restaurant) is not str or sha not in PNG_HASHES or not isinstance(ref,UUID)
-                    or obj.sha!=sha or obj.mime!="image/png" or obj.size!=1024):
+            known = ((sha in PNG_HASHES and obj.mime=="image/png" and obj.size==1024) or
+                     (sha in SETS and obj.mime==MIME and obj.size==len(manifest(SETS[sha]))))
+            if type(restaurant) is not str or not isinstance(ref,UUID) or obj.sha!=sha or not known:
                 raise Denied("fixture required")
         self.repo=repo
         self.objects=MappingProxyType(dict(objects))
@@ -92,40 +94,58 @@ async def _catalog(conn,repo,actor,restaurant):
         orders.append({"batch":row["batch"],"revision":row["revision"],"supplier":row["supplier_id"],
             "supplier_name":row["name"],"date":row["delivery_date"].isoformat(),"positions":len(witness["items"]),
             "photos":sum(d["batch_id"]==row["batch"] for d in docs)})
+    reviews=await conn.fetch("""SELECT j.document_id,j.review::text AS review FROM procurement_invoice_jobs j
+        JOIN procurement_invoice_media m USING(document_id) JOIN procurement_invoice_documents d ON d.id=j.document_id
+        WHERE d.restaurant_key=$1 AND j.document_id=ANY($2::uuid[]) AND j.review IS NOT NULL
+        AND m.state='held_for_review' AND m.expires_at>$3""",restaurant,[d["id"] for d in docs],repo.clock())
+    results={}
+    for entry in reviews:
+        reason,_=await repo._current(conn,entry["document_id"])
+        if not reason:
+            value=json.loads(entry["review"])
+            value.pop("receipt",None)
+            results[entry["document_id"]]=value
     names={r["id"]:r["name"] for r in suppliers}
     names.update({r["supplier"]:r["supplier_name"] for r in orders})
     return {"orders":orders,"suppliers":[dict(r) for r in suppliers],
         "documents":[{"id":str(d["id"]),"batch":d["batch_id"],"supplier_name":names.get(d["supplier_id"],"Поставщик"),
-            "state":d["state"],"created_at":d["created_at"].isoformat(),"media_state":d["media_state"]} for d in docs],
+            "state":d["state"],"review":results.get(d["id"]),"created_at":d["created_at"].isoformat(),"media_state":d["media_state"]} for d in docs],
         "fixture":True,"posted":False}
 
 def _uuid(value):
     if type(value) is not str or str(UUID(value))!=value:raise ValueError()
     return UUID(value)
 
-async def _body(request):
+async def _body(request,limit=8192):
     if request.content_type!="application/json":raise ValueError()
     raw=bytearray()
     async for part in request.content.iter_chunked(2048):
         raw.extend(part)
-        if len(raw)>8192:raise web.HTTPRequestEntityTooLarge(max_size=8192,actual_size=len(raw))
+        if len(raw)>limit:raise web.HTTPRequestEntityTooLarge(max_size=limit,actual_size=len(raw))
     result=json.loads(raw)
     if type(result) is not dict:raise ValueError()
     return result
 
-async def _attach(conn,lab,actor,body):
-    required={"restaurant","supplier","request_id","photo"}
+async def _attach(conn,lab,actor,body,*,bundle=False):
+    required={"restaurant","supplier","request_id","pages" if bundle else "photo"}
     if not required<=set(body) or set(body)-required-{"batch","revision","partial"}:raise ValueError()
     restaurant,supplier=body["restaurant"],body["supplier"]
     await lab.repo._policy(conn)
     await lab.repo._scope(conn,actor,restaurant)
-    if type(body["photo"]) is not str or len(body["photo"])!=1368:raise ValueError()
-    try:raw=base64.b64decode(body["photo"],validate=True)
-    except (binascii.Error,ValueError):raise ValueError() from None
-    if len(raw)!=1024 or not raw.startswith(b"\x89PNG\r\n\x1a\n"):raise ValueError()
-    sha=hashlib.sha256(raw).hexdigest()
+    if bundle:
+        pages=body["pages"]
+        if (type(pages) is not list or len(pages) not in (1,3)
+                or any(type(v) is not str or len(v)>66668 for v in pages)):
+            raise ValueError()
+        sha=identify([base64.b64decode(v,validate=True) for v in pages])
+    else:
+        if type(body["photo"]) is not str or len(body["photo"])!=1368:raise ValueError()
+        raw=base64.b64decode(body["photo"],validate=True)
+        if len(raw)!=1024 or not raw.startswith(b"\x89PNG\r\n\x1a\n"):raise ValueError()
+        sha=hashlib.sha256(raw).hexdigest()
+        if sha not in PNG_HASHES:raise ValueError()
     ref=lab.objects.get((restaurant,sha))
-    if sha not in PNG_HASHES or ref is None:raise ValueError()
+    if ref is None:raise ValueError()
     # Only exact built-in synthetic images pass. Their bytes never leave this handler.
     if ("batch" in body)!=("revision" in body) or ("partial" in body and "batch" not in body):raise ValueError()
     did,created=await lab.repo.attach(conn,actor,restaurant,supplier,_uuid(body["request_id"]),ref,
@@ -149,15 +169,22 @@ def register(app,frontend,can_open):
         if not user:return _error(401)
         if not can_open(user,"orders"):return _error(403)
         try:
-            body=await _body(request)
+            body=await _body(request,165000 if request.match_info["action"]=="bundle" else 8192)
             async with db.get_pool(request.app).acquire() as conn,conn.transaction():
                 await _connection(conn)
                 actor=user["user_id"];op=request.match_info["action"]
+                if ("X-Invoice-Scope" in request.headers and
+                        request.headers["X-Invoice-Scope"]!=lab.repo._receipt("browser-draft",[actor])):
+                    raise Denied("session changed")
                 if op=="setup" and not body:data={"restaurants":await _restaurants(conn,lab.repo,actor),"fixture":True}
                 elif op=="list" and set(body)=={"restaurant"}:data=await _catalog(conn,lab.repo,actor,body["restaurant"])
-                elif op=="attach":data=await _attach(conn,lab,actor,body)
+                elif op in ("attach","bundle"):
+                    data=await _attach(conn,lab,actor,body,bundle=op=="bundle")
                 else:return _error(400)
-            return _response({"data":data})
+            response=_response({"data":data})
+            if op=="setup":
+                response.headers["X-Invoice-Scope"]=lab.repo._receipt("browser-draft",[actor])
+            return response
         except web.HTTPRequestEntityTooLarge:return _error(413)
         except (Denied,procurement.OrderError):return _error(403)
         except Conflict:return _error(409)
@@ -166,4 +193,4 @@ def register(app,frontend,can_open):
 
     app.router.add_get(PAGE,page)
     app.router.add_get(PAGE+r".{asset:js|css}",page)
-    app.router.add_post(API+r"{action:setup|list|attach}",action)
+    app.router.add_post(API+r"{action:setup|list|attach|bundle}",action)

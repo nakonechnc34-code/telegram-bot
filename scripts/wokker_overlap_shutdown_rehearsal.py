@@ -25,11 +25,21 @@ assert os.environ.get("ADMIN_PASSWORD") == PASSWORD, "synthetic password require
 assert OLD != ROOT and not (ROOT / ".env").exists() and not (OLD / ".env").exists()
 
 
-def environment(port=18080):
+def environment(port=18080, vendor_missing_flag="0"):
+    assert vendor_missing_flag in ("0", "1")
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}
     env.update(DATABASE_URL=DSN, ADMIN_LOGIN="adm01", ADMIN_PASSWORD=PASSWORD,
                PORT=str(port), PYTHONUNBUFFERED="1", RUN_MIGRATIONS="true",
-               OVERLAP_OLD_TREE=str(OLD))
+               OVERLAP_OLD_TREE=str(OLD),
+               # Exercise the #787 flag in both states, without configuring
+               # an authenticated source or any actual provider worker.
+               WOKKER_VENDOR_PERIODIC_DEFERRED_MISSING=vendor_missing_flag,
+               WOKKER_VENDOR_PERIODIC_AUTO_PREPARE="0",
+               WOKKER_VENDOR_PERIODIC_ORDER_ALERTS="0",
+               WOKKER_VENDOR_PERIODIC_TRANSPORT_ALLOWED="0",
+               WOKKER_VENDOR_PERIODIC_HEALTH_MONITOR="0",
+               WOKKER_VENDOR_PERIODIC_AUTO_DISPATCH="0",
+               WOKKER_VENDOR_OBSERVATION_SEND="0")
     return env
 
 
@@ -43,9 +53,9 @@ def request(port, path, body=None, token=None):
         return r.status, json.load(r)
 
 
-def launch(tree, port, log):
+def launch(tree, port, log, vendor_missing_flag):
     return subprocess.Popen([sys.executable, "app.py"], cwd=tree,
-                            env=environment(port), stdout=log, stderr=subprocess.STDOUT)
+                            env=environment(port, vendor_missing_flag), stdout=log, stderr=subprocess.STDOUT)
 
 
 def ready(p, port):
@@ -73,20 +83,20 @@ def check_session(port, token):
     assert profile["profile"]["login"] == "adm01"
 
 
-def http_rehearsal(scratch):
+def http_rehearsal(scratch, vendor_missing_flag):
     logs = [(scratch / name).open("w+b") for name in ("old.log", "new.log", "peer.log", "rollback.log")]
     processes = []
     try:
         # Seed old schema through the actual baseline app, then start the candidate
         # while it is serving. No hand-coded DDL or production dump.
-        old = launch(OLD, 18080, logs[0]); processes.append(old)
+        old = launch(OLD, 18080, logs[0], vendor_missing_flag); processes.append(old)
         ready(old, 18080)
         status, login = request(18080, "/api/admin/login",
                                 {"login": "adm01", "password": PASSWORD})
         assert status == 200 and login["ok"]
         token = login["token"]
         check_session(18080, token)
-        new = launch(ROOT, 18081, logs[1]); processes.append(new)
+        new = launch(ROOT, 18081, logs[1], vendor_missing_flag); processes.append(new)
         ready(new, 18081)
         for _ in range(3):
             check_session(18080, token)
@@ -94,7 +104,7 @@ def http_rehearsal(scratch):
         # Exact old baseline terminated as a signal, proving prior shutdown defect.
         terminate(old, -signal.SIGTERM)
         check_session(18081, token)
-        peer = launch(ROOT, 18080, logs[2]); processes.append(peer)
+        peer = launch(ROOT, 18080, logs[2], vendor_missing_flag); processes.append(peer)
         ready(peer, 18080)
         check_session(18080, token)
         terminate(new, 0)
@@ -107,7 +117,7 @@ def http_rehearsal(scratch):
         print("PASS old/new schema startup, shared admin session, old SIGTERM baseline, candidate clean SIGTERM exit, surviving replica", flush=True)
         # Rehearse a singleton rollback to the exact current PR base, after
         # both candidate replicas have fully stopped. No schema reset/restore.
-        rollback = launch(OLD, 18080, logs[3]); processes.append(rollback)
+        rollback = launch(OLD, 18080, logs[3], vendor_missing_flag); processes.append(rollback)
         ready(rollback, 18080)
         for _ in range(3):
             check_session(18080, token)
@@ -118,7 +128,13 @@ def http_rehearsal(scratch):
         assert status == 200 and login["ok"]
         check_session(18080, login["token"])
         terminate(rollback, -signal.SIGTERM)
-        print("PASS exact base->candidate->base singleton rollback, shared session and fresh admin login on unchanged DB", flush=True)
+        for log in logs:
+            log.seek(0)
+            output = log.read()
+            assert b"Vendor automatic intake:" not in output
+            assert b"Vendor periodic:" not in output
+        print("PASS exact base->candidate->base singleton rollback, shared session and fresh admin login on unchanged DB; Vendor deferred-missing flag="
+              + vendor_missing_flag + ", source workers OFF", flush=True)
     finally:
         for p in processes:
             if p.poll() is None:
@@ -239,5 +255,6 @@ if __name__ == "__main__":
         sys.exit(asyncio.run(claim_child(kind, tree, Path(scratch), name, datetime.fromisoformat(stamp))))
     with tempfile.TemporaryDirectory(prefix="wokker-overlap-") as directory:
         scratch = Path(directory)
-        http_rehearsal(scratch)
+        for vendor_missing_flag in ("0", "1"):
+            http_rehearsal(scratch, vendor_missing_flag)
         asyncio.run(claim_rehearsal(scratch))

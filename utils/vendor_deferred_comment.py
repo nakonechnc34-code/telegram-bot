@@ -52,3 +52,30 @@ def any_pending(cur):
     if not cur.fetchone()["relation"]:return False
     cur.execute("SELECT 1 FROM "+TABLE+" d JOIN "+SEEN+" s USING(observation_hash) WHERE s.state='pending' LIMIT 1")
     return cur.fetchone() is not None
+
+
+def missing_witnesses(cur,b,allowed,plan,saved,records,ids,routes,epoch):
+    """Private exact witnesses for absent deferred rows; never a send proof.
+
+    records() already joins the original receipt, immutable pin and pending
+    queue with no receipt or claims. Recheck the live route and exact epoch;
+    callers HMAC the result under the existing feed/ACL locks.
+    """
+    from utils import vendor_observation_territories as territorial
+    if ids and plan is None:raise obs.Reject
+    result=[]
+    for ident in sorted(ids):
+        row=saved.get(ident);record=records.get(ident)
+        if (row is None or record is None or row["state"]!="pending" or row["receipt"] is not None
+                or not obs.v.valid_order_number(row["order_number"])
+                or record["route_sha256"]!=routes or str(record["proof_epoch"])!=epoch):
+            raise obs.Reject
+        route=territorial.pinned(cur,plan,b,allowed,row)
+        if route is None or str(record["binding_revision"])!=territorial.destination(route)["binding_revision"]:
+            raise obs.Reject
+        result.append([ident,record["origin_snapshot_sha256"],str(record["proof_epoch"]),
+                       record["source_first_seen"].isoformat(),record["route_sha256"],
+                       str(record["binding_revision"]),record["proof_sha256"],record["proof_state"],
+                       record["reason"],record["checked_at"].isoformat(),record["deferred_at"].isoformat(),
+                       territorial.destination(route)])
+    return result

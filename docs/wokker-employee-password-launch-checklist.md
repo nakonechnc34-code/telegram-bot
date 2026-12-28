@@ -87,7 +87,7 @@
   PostgreSQL отказаться при фильтрующем RLS, не даёт обхода.
 - Строгие результаты: non-super/non-bypass, все 4 installed/owner,
   RLS enabled, not forced, runtime visible, no PUBLIC/other ACL/policies,
-  0 Data API roles with access, CRUD true; users и четыре session stores
+  0 Data API roles with access (including column and MAINTAIN), 0 owner-memberships, 0 non-owner column ACL, 0 linked sequences, ordinary tables only, CRUD true; users и четыре session stores
   имеют необходимые права и полную runtime видимость, admin_audit INSERT.
   Любое FALSE/NULL/error — STOP. Не выводить идентификаторы/хэши/токены.
 - В отчёте cohort: unknown flags/invalid login/collisions=0, already_started
@@ -127,7 +127,7 @@
    рабочий health и свежий read-only preflight снова.
 4. Исключить конкурирующие операции создания/увольнения/смены ролей на
    коротком окне. Запустить `ops/employee_password_campaign/start.sql`
-   один раз согласованной не-elevated ролью. SQL берёт блокировку users,
+   один раз согласованной не-elevated ролью. SQL берёт блокировку users, повторно проверяет NULL-флаги/логины/коллизии и отсутствие ранее записанных участников до первого старта,
    пишет только marker/members. До исполнения подтвердить exact число
    eligible, excluded super и пустой cohort. После: already_started
    до=false, enrolled=pending=eligible_before, completed=0, super/fired/unknown=0.

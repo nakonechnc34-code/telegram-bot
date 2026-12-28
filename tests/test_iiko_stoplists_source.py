@@ -201,6 +201,48 @@ class StopListsSourceTest(unittest.TestCase):
             reconcile(response((A, [])), requested={A: "different"}, proven_live_complete={A},
                       previous=old, labels=LABELS, observed_at=T0+timedelta(seconds=1), return_size=True)
 
+    def test_batch_eighteen_scopes_failures_are_local(self):
+        points = {Scope(uid(1000+i), uid(2000+i)): f"mock-{i}" for i in range(18)}
+        catalogue = {(scope, DISH): ProductLabel("Вок", "Стандарт") for scope in points}
+        def batch(changed):
+            return {"correlationId": uid(97), "terminalGroupStopLists": [
+                {"organizationId": scope.organization_id, "items": [
+                    {"terminalGroupId": scope.terminal_group_id, "items": rows}
+                ]} for scope, rows in changed.items()
+            ]}
+        first = reconcile(batch({scope: [row()] for scope in points}), requested=points,
+                          proven_live_complete=set(points), previous={}, labels=catalogue,
+                          observed_at=T0, return_size=True)
+        self.assertEqual(18, len(first))
+        self.assertFalse(any(x.transitions for x in first))
+        old = {x.scope: x.state for x in first}
+        a, b, *healthy = points
+        later = reconcile(batch({b: [row(balance="bad")], **{x: [] for x in healthy}}),
+                          requested=points, proven_live_complete=set(points),
+                          previous=old, labels=catalogue,
+                          observed_at=T0+timedelta(seconds=1), return_size=True)
+        self.assertEqual(["absent_group", "invalid_group"], [x.reason for x in later[:2]])
+        self.assertTrue(all(x.state is old[x.scope] for x in later[:2]))
+        self.assertEqual(16, sum(len(x.transitions) for x in later))
+        self.assertEqual(set(healthy), {c.scope for x in later for c in x.transitions})
+        self.assertTrue(all(c.after == "AVAILABLE" and c.restaurant_key == points[c.scope]
+                            for x in later for c in x.transitions))
+
+    def test_wrong_size_label_does_not_confirm_current_state(self):
+        prior = self.initial()
+        labels = LABELS | {(A, DISH): ProductLabel("Вок", None)}
+        obs = self.apply(response((A, [row()]), (B, [])), prior, sec=1, labels=labels)
+        self.assertEqual("unknown_item", obs[0].reason)
+        self.assertFalse(obs[0].transitions)
+
+    def test_bad_dateadd_does_not_remove_existing_stop(self):
+        prior = {x.scope: x.state for x in self.apply(response((A, [row()]), (B, [])))}
+        item = row(balance=1)
+        item["dateAdd"] = "2026-01-01"
+        obs = self.apply(response((A, [item]), (B, [])), prior, sec=1)
+        self.assertEqual("invalid_group", obs[0].reason)
+        self.assertIs(prior[A], obs[0].state)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,7 @@ import unicodedata
 import db
 from middleware.rate_limit import get_client_ip
 from utils import employee_first_login as first
+from utils import employee_auth_pool
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from utils import login_shared_limit as shared_limit
 from routes.auth import _sync_get_user_by_login
@@ -228,9 +229,10 @@ async def issue_portal_guest_session(request, user):
     if not is_mystery_guest(user) or not control_allowed(user):
         return None
     token = secrets.token_urlsafe(48)
-    async with db.get_pool(request.app).acquire() as conn:
+    async with employee_auth_pool.async_connection(db.get_pool(request.app)) as conn:
         async with conn.transaction():
-            current = await conn.fetchrow("SELECT * FROM users WHERE user_id=$1 FOR UPDATE", user["user_id"])
+            projection = ", ".join(employee_auth_pool.USER_AUTH_COLUMNS) if first.campaign_enabled() else "*"
+            current = await conn.fetchrow(f"SELECT {projection} FROM users WHERE user_id=$1 FOR UPDATE", user["user_id"])
             if (not current or not is_mystery_guest(current) or not control_allowed(dict(current))
                     or current["password_hash"] != user.get("password_hash")
                     or current["login"] != user.get("login")
@@ -330,10 +332,11 @@ async def login(request):
     if first.campaign_enabled() and await db._run(first.campaign_required, user):
         return web.json_response({"error":"first_login_required"},status=409,headers=NO_STORE)
     token = secrets.token_urlsafe(48)
-    async with db.get_pool(request.app).acquire() as conn:
+    async with employee_auth_pool.async_connection(db.get_pool(request.app)) as conn:
         async with conn.transaction():
             # Serialize issuance with changes that revoke the user's sessions.
-            current = await conn.fetchrow("SELECT * FROM users WHERE user_id=$1 FOR UPDATE", user["user_id"])
+            projection = ", ".join(employee_auth_pool.USER_AUTH_COLUMNS) if first.campaign_enabled() else "*"
+            current = await conn.fetchrow(f"SELECT {projection} FROM users WHERE user_id=$1 FOR UPDATE", user["user_id"])
             if not current or not control_allowed(dict(current)) or current["password_hash"] != user.get("password_hash") or current["login"] != user.get("login"):
                 return web.json_response({"error": "Данные учётной записи изменились. Войдите повторно."}, status=401, headers=NO_STORE)
             if await first.campaign_pending_async_locked(conn, user["user_id"]):

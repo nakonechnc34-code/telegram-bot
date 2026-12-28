@@ -1605,6 +1605,49 @@ def test_order_evidence_reads_only_owned_point_day_in_postgres(monkeypatch):
             assert rows["Cash"]["total_checks"] == 3 and rows["Cash"]["payment_checks"] == 2
             assert rows["App"]["total_checks"] == 0 and rows["App"]["payment_checks"] is None
             assert await conn.fetchval("SELECT COUNT(*) FROM sales_records") == 4
+            expected={(10,"Cash"):{"total_amount":40},(10,"App"):{"total_amount":60}}
+            baseline={10:(100,3)}
+            compare=sales.iiko_sales_order_evidence._stored_comparison
+            # Explicit check_count must not stand in for absent independent data;
+            # even a legacy quantity from an iiko-owned row is not payment proof.
+            await conn.execute("""
+                UPDATE sales_records SET extra_data='{"opening_hour":10,"check_count":3}'
+                WHERE restaurant_key='a' AND sale_date='2026-12-22' AND payment_method='Cash';
+                UPDATE sales_records SET quantity=0,
+                    extra_data='{"opening_hour":10,"iiko_hour_checks_contribution":0,"source_restaurant":"legacy"}'
+                WHERE restaurant_key='a' AND sale_date='2026-12-22' AND payment_method='App';
+            """)
+            monkeypatch.setattr(sales, "_iiko_next_check", 0)
+            missing = (await call())[4]
+            groups={r["payment_method"]:dict(r) for r in missing}
+            assert groups["Cash"]["total_check_rows"] == 0 and groups["Cash"]["total_checks"] is None
+            assert groups["App"]["payment_check_rows"] == 0 and groups["App"]["payment_checks"] is None
+            assert compare(missing,expected,baseline) == {"state":"saved_baseline_mismatch"}
+            await conn.execute("""
+                UPDATE sales_records SET extra_data='{"opening_hour":10,"iiko_hour_checks_contribution":3,"check_count":3}'
+                WHERE restaurant_key='a' AND sale_date='2026-12-22' AND payment_method='Cash';
+            """)
+            monkeypatch.setattr(sales, "_iiko_next_check", 0)
+            assert compare((await call())[4],expected,baseline) == dict(
+                state="compared",covered_hours=0,observed_hours=1,confirmed_checks=0)
+            # True explicit payment zero can certify a complete independent hour.
+            await conn.execute("""
+                UPDATE sales_records SET extra_data='{"opening_hour":10,"iiko_hour_checks_contribution":0,"check_count":0}'
+                WHERE restaurant_key='a' AND sale_date='2026-12-22' AND payment_method='App';
+            """)
+            monkeypatch.setattr(sales, "_iiko_next_check", 0)
+            assert compare((await call())[4],expected,baseline) == dict(
+                state="compared",covered_hours=1,observed_hours=1,confirmed_checks=3)
+            # A duplicate row whose amount/count contribution is zero keeps all
+            # grouped totals identical, but cannot certify the saved snapshot.
+            await conn.execute("""
+                INSERT INTO sales_records VALUES
+                (1,'a','2026-12-22','Cash',123,0,
+                 '{"opening_hour":10,"iiko_hour_checks_contribution":0,"check_count":0}');
+            """)
+            monkeypatch.setattr(sales, "_iiko_next_check", 0)
+            assert compare((await call())[4],expected,baseline) == {"state":"saved_baseline_mismatch"}
+            await conn.execute("DELETE FROM sales_records WHERE quantity=123")
             # A foreign row on the exact point/day blocks snapshot comparison;
             # it is never silently included, overwritten or removed.
             await conn.execute("""

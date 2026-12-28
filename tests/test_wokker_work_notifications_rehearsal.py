@@ -604,6 +604,8 @@ def _exercise_android_bounded_candidate_order(q,restored):
     made=False
     saved=q("SELECT last_used_at FROM web_sessions WHERE token='a1'",role="ci")[0][0]
     saved_position=q("SELECT position FROM users WHERE user_id=78421",role="ci")[0][0]
+    saved_consent,saved_binding=q("SELECT work_consent,binding FROM wokker_native_push_devices WHERE session_key='a1'",role="ci")[0]
+    assert saved_consent is True
     try:
         # Temporary synthetic admitted employee position; restore fixture exactly.
         q("UPDATE users SET position='Сотрудник' WHERE user_id=78421",role="ci")
@@ -693,6 +695,9 @@ def _exercise_android_bounded_candidate_order(q,restored):
                 assert read()==[]
             finally:
                 q("UPDATE wokker_native_push_devices SET work_consent=true WHERE session_key='a1'",role="ci")
+                # The actual consent trigger rotates binding. Restore the exact
+                # disposable fixture identity in a separate statement.
+                q("UPDATE wokker_native_push_devices SET binding=%s WHERE session_key='a1'",(saved_binding,),"ci")
             assert read()==expected
         assert q("SELECT count(*) FROM wokker_work.targets")[0][0]==ncode
         assert q("""SELECT outbox_id,user_id,state,generation,attempts,expires_at,lease_until
@@ -701,6 +706,8 @@ def _exercise_android_bounded_candidate_order(q,restored):
     finally:
         q("UPDATE web_sessions SET last_used_at=%s WHERE token='a1'",(saved,),"ci")
         q("UPDATE users SET position=%s WHERE user_id=78421",(saved_position,),"ci")
+        q("UPDATE wokker_native_push_devices SET work_consent=%s WHERE session_key='a1'",(saved_consent,),"ci")
+        q("UPDATE wokker_native_push_devices SET binding=%s WHERE session_key='a1'",(saved_binding,),"ci")
         q("DELETE FROM wokker_notification_outbox WHERE id=ANY(%s)",(ids,),"ci")
         if made:
             q("DROP FUNCTION "+signature)

@@ -1706,11 +1706,13 @@ def test_order_evidence_reads_only_owned_point_day_in_postgres(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_bounded_sales_executive_compact_benchmark_and_parity(monkeypatch, capsys):
+@pytest.mark.parametrize("days,hours,warm_runs", [(42,12,7),(367,4,5)])
+def test_bounded_sales_executive_compact_benchmark_and_parity(monkeypatch, capsys, days, hours, warm_runs):
     """Diagnostic, not a latency gate. Compact SQL vs exact #802 reference.
     
     Only existing disposable Sales PG16 CI. No external source or installed
-    database: 14 points x 42 days x 12 hours x 4 payment rows = 28,224 rows.
+    database: 14 points x 42 days x 12 or 367 days x 4 hours x 4 payment rows.
+    The 367-day case is date-range stress, not full-density yearly traffic.
     Complete and incomplete fixtures must give equivalent #802 results;
     separate differential cases below cover the uncertainty contract.
     """
@@ -1724,12 +1726,11 @@ def test_bounded_sales_executive_compact_benchmark_and_parity(monkeypatch, capsy
     if (parsed.scheme != "postgresql" or parsed.hostname != "127.0.0.1"
             or parsed.path != "/sales_test" or parsed.query or parsed.fragment):
         pytest.skip("benchmark is confined to the existing disposable Sales CI database")
-    start = date(2026, 9, 1)
-    end = start + timedelta(days=42)
+    end = date(2026, 10, 13) if days == 42 else date(2026, 12, 28)
+    start = end - timedelta(days=days)
     keys = [f"synthetic-perf-{i:02}" for i in range(14)]
     mapping = {"Cash": "Зал", "Delivery": "Доставка", "App": "Приложение", "Kiosk": "Киоск"}
-    row_count = 14 * 42 * 12 * 4
-    warm_runs = 7
+    row_count = 14 * days * hours * 4
 
     class Clock(datetime):
         @classmethod
@@ -1865,8 +1866,8 @@ def test_bounded_sales_executive_compact_benchmark_and_parity(monkeypatch, capsy
                        jsonb_build_object('opening_hour',h,'check_count',p,
                            'iiko_hour_checks_contribution',CASE WHEN p=1 THEN 10 ELSE 0 END,
                            'iiko_hour_discount_contribution',CASE WHEN p=1 THEN '1.00' ELSE '0.00' END)
-                FROM sales_imports i CROSS JOIN generate_series(9,20) h CROSS JOIN generate_series(1,4) p
-            """)
+                FROM sales_imports i CROSS JOIN generate_series(9,$1::integer) h CROSS JOIN generate_series(1,4) p
+            """, 8+hours)
             assert row_count == await conn.fetchval("SELECT count(*) FROM sales_records")
             assert row_count <= 100000
             await conn.execute("ANALYZE sales_records")
@@ -1924,7 +1925,7 @@ def test_bounded_sales_executive_compact_benchmark_and_parity(monkeypatch, capsy
                     for label in variants:
                         _,_,sizes[label],metrics[label]=await measure(label)
                 assert_parity(metrics["reference_802"],metrics["compact"])
-                assert all(item["checks"]==(42*12*(4 if channel else 10))
+                assert all(item["checks"]==(days*hours*(4 if channel else 10))
                            for item in metrics["compact"][0].values())
                 assert sizes["reference_802"]==row_count
                 assert sizes["compact"]==14*(1 if channel else 4)
@@ -1946,6 +1947,45 @@ def test_bounded_sales_executive_compact_benchmark_and_parity(monkeypatch, capsy
                                  "total":timing([s+p for s,p in values]),
                                  "plan":plan_summary(doc)}
                 report[channel or "all"]=mode
+            if days == 367:
+                # The actual handler rejects a 368-day request before querying.
+                captured=[]
+                body={"period":"custom","date_from":(start-timedelta(days=1)).isoformat(),
+                      "date_to":(end-timedelta(days=1)).isoformat(),"restaurant_keys":keys}
+                with conn.query_logger(captured.append):
+                    invalid=await sales.sales_dashboard.__wrapped__(
+                        Request(body=body,admin={"user_id":1,"is_super_admin":True}))
+                    await asyncio.sleep(0)
+                assert invalid.status==400, invalid.text
+                assert not [q for q in captured if "AS payment_activity" in q.query
+                            and "AS iiko_rows" in q.query]
+
+                # Leave the independent total untouched but remove selected-channel
+                # evidence at the inclusive first and last dates. This tests that
+                # partial coverage cannot vanish during a whole-year aggregation.
+                await conn.execute("""
+                    DELETE FROM sales_records WHERE restaurant_key=$1
+                      AND sale_date=ANY($2::date[]) AND payment_method='Kiosk'
+                """, keys[-1], [start,end-timedelta(days=1)])
+                from utils.sales_executive_compact import executive_compact_sql
+                where="WHERE sr.sale_date >= $1 AND sr.sale_date < $2 AND sr.restaurant_key = ANY($3)"
+                args=[start,end,keys]
+                for methods in (None,["Kiosk"]):
+                    filtered=methods is not None
+                    discounts="(sr.extra_data::jsonb->>'reported_discount')::numeric"
+                    if not filtered:
+                        discounts=f"COALESCE({discounts}, (sr.extra_data::jsonb->>'iiko_hour_discount_contribution')::numeric)"
+                    base=await conn.fetch(reference_sql(where,filtered),*args)
+                    compact=await conn.fetch(executive_compact_sql(
+                        where,discounts_value=discounts,channel_filtered=filtered,other=False,
+                        method_index=4 if filtered else None),*([*args,methods] if filtered else args))
+                    result=compact_metrics(compact,methods)
+                    assert_parity(reference_metrics(base,methods),result)
+                    assert result[1]=={keys[-1]}
+                    assert result[0][keys[-1]]["checks"]==(None if filtered else days*hours*10)
+                    assert len(compact)==14*(1 if filtered else 4)+1
+                report["boundary_partial_parity"]=True
+                report["rejects_368_days"]=True
             # Differential cases: synthetic evidence only, exact #802
             # reference and compact query under identical date/point filters.
             from decimal import Decimal
@@ -2070,10 +2110,10 @@ def test_bounded_sales_executive_compact_benchmark_and_parity(monkeypatch, capsy
             assert later[keys[10]]["checks"]==2 and not unknown_later
 
             # Deliberately visible in CI stdout; no timing threshold or claims
-            # about actual production latency or 367-day scaling.
+            # about actual production latency or full-density yearly scaling.
             with capsys.disabled():
                 print("SALES_EXECUTIVE_COMPACT_BENCHMARK="+json.dumps(
-                    {"rows":row_count,"days":42,"points":14,"runs":warm_runs,"modes":report},
+                    {"rows":row_count,"days":days,"hours_per_day":hours,"points":14,"runs":warm_runs,"modes":report},
                     sort_keys=True))
         finally:
             if created:

@@ -616,7 +616,8 @@ def _sync_update_user(uid, updates, actor=None):
                     cur.execute(query, (v, uid))
             if "password" in updates and updates["password"]:
                 cur.execute("UPDATE users SET password_hash = %s WHERE user_id = %s", (hash_password(updates["password"]), uid))
-                cur.execute("DELETE FROM web_sessions WHERE user_id = %s", (uid,))
+                # Password/account lifecycle changes invalidate every independent session store.
+                first.revoke_password_sessions(cur, uid)
             if "is_admin" in updates:
                 cur.execute("UPDATE users SET is_admin = %s WHERE user_id = %s", (bool(updates["is_admin"]), uid))
                 if not updates["is_admin"]:
@@ -758,7 +759,8 @@ async def handle_admin_user_fire(request):
                     "INSERT INTO admin_audit (admin_id, action, target_type, target_id, details) VALUES (%s,%s,%s,%s,%s)",
                     (admin["user_id"], "user_fire", "user", str(uid), f"by={admin['login']}")
                 )
-                cur.execute("DELETE FROM web_sessions WHERE user_id = %s", (uid,))
+                # Password/account lifecycle changes invalidate every independent session store.
+                first.revoke_password_sessions(cur, uid)
                 return True
 
     if not await _run(_sync):
@@ -788,7 +790,15 @@ async def handle_admin_user_restore(request):
     def _sync():
         with get_conn() as conn:
             with conn.cursor() as cur:
+                # A pre-existing fired account may still have old bearer rows.
+                # Serialize restoration with issuance and revoke only on a real
+                # transition; an idempotent restore of an active account must
+                # not invalidate its current legitimate sessions.
+                cur.execute("SELECT is_fired FROM users WHERE user_id = %s FOR UPDATE", (uid,))
+                previous = cur.fetchone()
                 cur.execute("UPDATE users SET is_fired = FALSE, fired_at = NULL, fired_by = NULL WHERE user_id = %s", (uid,))
+                if previous is not None and previous[0] is True:
+                    first.revoke_password_sessions(cur, uid)
                 cur.execute(
                     "INSERT INTO admin_audit (admin_id, action, target_type, target_id, details) VALUES (%s,%s,%s,%s,%s)",
                     (admin["user_id"], "user_restore", "user", str(uid), f"by={admin['login']}")

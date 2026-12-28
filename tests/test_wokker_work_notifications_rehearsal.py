@@ -543,6 +543,9 @@ def test_rehearsal(query, restored, monkeypatch):
         assert q(active+"SELECT count(*) FROM wokker_work.ios_open(%s,'i1',NULL)",(handle,),PORTAL)==[(1,)]
     _exercise_locked_open_login(q,restored,android[0],handles[0])
     _exercise_ios_news_final_projection(q,restored,handles[0],handles[1],monkeypatch)
+    _exercise_android_news_final_projection(q,restored,android[0],android[1],monkeypatch)
+    _exercise_android_legacy_schedule_projection(q,restored,day,android[1],android[0],monkeypatch)
+    _exercise_ios_legacy_schedule_projection(q,restored,day,handles[1],handles[0],monkeypatch)
     # A shutdown after provider I/O but before recording a result must not
     # require restarting a sender or admitting another delivery to recover.
     publish(q,day,6,staff=True)
@@ -939,6 +942,457 @@ def _exercise_ios_news_final_projection(q,restored,handle,schedule_handle,monkey
         q("DROP ROLE wk_test_ios_news_projection",role="ci")
     assert q("SELECT event_id,channel,state,handle,lease_until FROM wokker_work.targets ORDER BY 1,2")==before
     assert q("SELECT count(*) FROM wokker_notification_recipient_claims")==claims
+
+
+def _exercise_android_news_final_projection(q,restored,event,schedule_event,monkeypatch):
+    """Test-only final Android News response for one admitted synthetic role.
+
+    Unlike the first candidate list, this proof returns the final bounded title
+    only after same-transaction current delivery/session/source/position checks.
+    It deliberately does not grant a general SQL policy translation, schedule
+    projection or production installer.
+    """
+    import asyncio
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient,TestServer
+    from routes import wokker_native as native
+    from routes import wokker_work_notifications as work
+    from utils.wokker_notification_contract import Kind, STAFF_TRANSACTION, event_enabled, staff_audience
+    from utils.wokker_notification_news_runtime import _POSITION_LOCK, position_policy_enabled
+
+    assert os.getenv("WOKKER_WORK_CI_DSN")==DSN
+    assert restored.startswith(DSN.rsplit("/",1)[0]+"/wk_after_")
+    role="wk_test_android_news_projection"
+    password="synthetic-android-news-projection-only"
+    signature="wokker_work.wk_test_android_news_projection(text,bigint,bigint)"
+    function=signature.split("(")[0]
+    account=q("SELECT to_jsonb(u) FROM users u WHERE user_id=78421",role="ci")[0][0]
+    assert account["login"]=="fixture" and account["position"]=="Холодный цех"
+    # Exact admitted role in this fixture, not a production role allowlist.
+    assert work.staff_delivery_access(account) and work.home_access(account).get("news") is True
+    news_id,old_title=q("""SELECT n.id,n.title FROM news n JOIN wokker_notification_outbox o
+                            ON o.occurrence='news:'||n.id::text WHERE o.id=%s""",(event,),"ci")[0]
+    state_sql="""SELECT event_id,channel,state,handle,lease_until FROM wokker_work.targets ORDER BY 1,2"""
+    before=q(state_sql)
+    before_claim=q("SELECT count(*) FROM wokker_notification_recipient_claims")
+    before_delivery=q("""SELECT outbox_id,user_id,state,generation,attempts,lease_until
+                         FROM wokker_notification_deliveries ORDER BY 1,2""")
+    made=False
+    saved_session=q("SELECT last_used_at FROM web_sessions WHERE token='a1'",role="ci")[0][0]
+    q("CREATE ROLE wk_test_android_news_projection LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION",role="ci")
+    try:
+        # Fixed News-only projection for an exact admitted fixture account.
+        # SQL does not approximate Unicode role rules; the one known synthetic
+        # identity has already passed the original Python policy above.
+        q("""CREATE FUNCTION wokker_work.wk_test_android_news_projection(
+                 request_session text,employee bigint,notice_id bigint)
+             RETURNS TABLE(notice bigint,title text) LANGUAGE plpgsql SECURITY DEFINER
+             SET search_path=pg_catalog AS $fn$
+             BEGIN
+               PERFORM 1 FROM public.web_sessions s
+                 JOIN public.users u ON u.user_id=s.user_id
+                 JOIN public.wokker_native_push_devices d ON d.session_key=s.token
+                 WHERE s.token=request_session AND u.user_id=employee AND d.work_consent
+                   AND d.installed>=12 AND d.expires_at>clock_timestamp()
+                   AND s.last_used_at>clock_timestamp()-30*interval '1 day'
+                   AND u.login='fixture' AND u.position='Холодный цех'
+                   AND NOT coalesce(u.is_fired,false) AND NOT coalesce(u.is_super_admin,false)
+                 FOR SHARE OF d,s,u;
+               IF NOT FOUND THEN RETURN; END IF;
+               RETURN QUERY SELECT o.id,coalesce(left(n.title,240),'') FROM public.wokker_notification_deliveries d
+                 JOIN public.wokker_notification_outbox o ON o.id=d.outbox_id
+                 JOIN public.news n ON o.occurrence='news:'||n.id::text
+                 WHERE d.user_id=employee AND o.id=notice_id
+                   AND d.expires_at>clock_timestamp()
+                   AND (d.state='accepted' OR (d.state='sending' AND d.lease_until>clock_timestamp()))
+                   AND o.kind='news.published' AND o.restaurant_key IS NULL
+                   AND n.status='published' AND nullif(n.restaurant_key,'') IS NULL
+                   AND wokker_work.android_open(o.id,employee,request_session)
+                   AND wokker_push_policy.news_position_allowed('Холодный цех',o.created_at);
+             END $fn$;
+             REVOKE ALL ON FUNCTION wokker_work.wk_test_android_news_projection(text,bigint,bigint) FROM PUBLIC;
+             GRANT USAGE ON SCHEMA wokker_work TO wk_test_android_news_projection;
+             GRANT EXECUTE ON FUNCTION wokker_work.wk_test_android_news_projection(text,bigint,bigint) TO wk_test_android_news_projection""")
+        made=True
+        q("ALTER ROLE wk_test_android_news_projection PASSWORD %s",(password,),role="ci")
+        with closing(psycopg2.connect(restored,user=role,password=password)) as db,db.cursor() as c:
+            for sql in ("SELECT * FROM public.users","SELECT * FROM public.news",
+                        "SELECT * FROM public.web_sessions","SELECT * FROM wokker_work.targets",
+                        "SELECT * FROM public.wokker_notification_deliveries",
+                        "SELECT wokker_work.android_open(1,1,'bad')","SELECT * FROM wokker_work.android_news(1)",
+                        "UPDATE public.news SET title='forbidden'","SET ROLE wk_test_owner"):
+                with pytest.raises(InsufficientPrivilege):
+                    c.execute(sql)
+                db.rollback()
+        # Real accepted fixture, with title exceeding the existing 240 limit.
+        long_title="Synthetic title "+("я"*250)
+        q("UPDATE news SET title=%s WHERE id=%s",(long_title,news_id),"ci")
+
+        @contextmanager
+        def existing_connection():
+            with closing(psycopg2.connect(restored)) as db,db:
+                yield db
+
+        def candidate(key,uid,notice_id=None,capability=None):
+            def admitted():
+                return (work.staff_delivery_enabled() and staff_audience(os.environ)
+                        and position_policy_enabled() and event_enabled(Kind.NEWS_PUBLISHED))
+            if not admitted() or type(notice_id) is not int or notice_id<=0:
+                return None
+            with closing(psycopg2.connect(restored,user=role,password=password)) as db,db,db.cursor() as c:
+                c.execute("SELECT pg_advisory_xact_lock_shared(%s,%s)",_POSITION_LOCK)
+                c.execute(STAFF_TRANSACTION)
+                c.execute("SELECT notice,title FROM "+function+"(%s,%s,%s)",(key,uid,notice_id))
+                rows=c.fetchall()
+                if len(rows)!=1 or not admitted():
+                    return None
+                return {"notice":str(rows[0][0]),"target":"news","title":rows[0][1]}
+
+        original=work.read_staff_delivery
+        with monkeypatch.context() as mp:
+            for name in ("WOKKER_IOS_NEWS_PILOT_LOGIN","WOKKER_ANDROID_NOTIFICATION_PILOT_USER_ID",
+                         "WOKKER_WORK_PUSH_LOGINS","WOKKER_WORK_PUSH_ENABLED","WOKKER_NOTIFICATION_V7_POINT_PROJECTION"):
+                mp.delenv(name,raising=False)
+            for name in ("WOKKER_NOTIFICATION_UNIFIED","WOKKER_NOTIFICATION_OUTBOX_NEWS",
+                         "WOKKER_WORK_PUSH_STAFF_DELIVERY","WOKKER_WORK_NOTIFICATION_NEWS_POSITION_POLICY"):
+                mp.setenv(name,"1")
+            mp.setenv("WOKKER_NOTIFICATION_AUDIENCE","staff")
+            mp.setattr(work,"get_conn",existing_connection)
+            async def through_http(fn):
+                mp.setattr(work,"read_staff_delivery",fn)
+                # Synthetic auth mapping, preserving actual request shape/status.
+                # Native bearer cryptographic verification is not re-proven here.
+                mp.setattr(native,"_secret",lambda req:b"fixture")
+                mp.setattr(native,"_request_key",lambda req,secret:{"Fixture a1":"a1","Fixture i1":"i1"}.get(req.headers.get("Authorization")))
+                async def actor(req,secret):
+                    return account if req.headers.get("Authorization") in ("Fixture a1","Fixture i1") else None
+                mp.setattr(native,"_native_user",actor)
+                app=web.Application()
+                path=native.PREFIX+"/updates/push/work/open"
+                app.router.add_post(path,native._work_push_status)
+                async with TestClient(TestServer(app)) as client:
+                    async def post(payload,auth="Fixture a1"):
+                        response=await client.post(path,json=payload,
+                                                   headers={"Authorization":auth})
+                        return response.status,await response.json()
+                    payload={"notice":str(event)}
+                    return [await post(payload),await post({**payload,"capability":"personal_schedule_point_v7"}),
+                            await post(payload,"Fixture i1"),await post(payload,"invalid"),
+                            await post({"notice":"invalid"}),await post({"notice":"9223372036854775807"}),
+                            await post({**payload,"capability":"invalid"})]
+            expected_notice={"notice":str(event),"target":"news","title":long_title[:240]}
+            expected=[(200,{"notice":expected_notice}),(200,{"notice":expected_notice}),
+                      (200,{"notice":None}),(401,{"error":"unauthorized"}),
+                      (400,{"error":"invalid_notice"}),(200,{"notice":None}),(400,{"error":"invalid_notice"})]
+            assert asyncio.run(through_http(original))==expected
+            assert asyncio.run(through_http(candidate))==expected
+            assert candidate("a1",78421,schedule_event) is None
+            q("UPDATE web_sessions SET last_used_at=now()-interval '31 days' WHERE token='a1'",role="ci")
+            try:
+                assert original("a1",78421,event) is None
+                assert candidate("a1",78421,event) is None
+            finally:
+                q("UPDATE web_sessions SET last_used_at=%s WHERE token='a1'",(saved_session,),"ci")
+            mp.setenv("WOKKER_NOTIFICATION_OUTBOX_NEWS","0")
+            assert original("a1",78421,event) is None
+            assert candidate("a1",78421,event) is None
+            mp.setenv("WOKKER_NOTIFICATION_OUTBOX_NEWS","1")
+            # Matrix gate independently blocks this final response.
+            mp.setenv("WOKKER_WORK_NOTIFICATION_NEWS_POSITION_POLICY","0")
+            assert original("a1",78421,event) is None
+            assert candidate("a1",78421,event) is None
+    finally:
+        q("UPDATE web_sessions SET last_used_at=%s WHERE token='a1'",(saved_session,),"ci")
+        q("UPDATE news SET title=%s WHERE id=%s",(old_title,news_id),"ci")
+        if made:
+            q("DROP FUNCTION "+signature)
+        q("DROP OWNED BY wk_test_android_news_projection",role="ci")
+        q("DROP ROLE wk_test_android_news_projection",role="ci")
+    assert q(state_sql)==before
+    assert q("SELECT count(*) FROM wokker_notification_recipient_claims")==before_claim
+    assert q("""SELECT outbox_id,user_id,state,generation,attempts,lease_until
+                FROM wokker_notification_deliveries ORDER BY 1,2""")==before_delivery
+
+
+def _exercise_android_legacy_schedule_projection(q,restored,day,event,news_event,monkeypatch):
+    """Test-only own-shift legacy point projection, no V7/cancellation claim.
+
+    The capability is restricted to the known admitted synthetic employee,
+    exact current home point and accepted non-V7/non-cancelled source target.
+    It returns no other employee, session, raw publication or device fields.
+    """
+    from datetime import timedelta
+    from routes import mobile_week
+    from routes import wokker_work_notifications as work
+    from utils.schedule_access import publication_start
+    from utils.wokker_notification_contract import Kind, STAFF_TRANSACTION, event_enabled, staff_audience
+    from utils.wokker_notification_news_runtime import _POSITION_LOCK
+
+    assert os.getenv("WOKKER_WORK_CI_DSN")==DSN
+    assert restored.startswith(DSN.rsplit("/",1)[0]+"/wk_after_")
+    role="wk_test_android_legacy_schedule_projection"
+    password="synthetic-legacy-schedule-only"
+    signature="wokker_work.wk_test_android_legacy_schedule_projection(text,bigint,bigint)"
+    function=signature.split("(")[0]
+    account=q("SELECT to_jsonb(u) FROM users u WHERE user_id=78421",role="ci")[0][0]
+    assert account["login"]=="fixture" and account["position"]=="Холодный цех"
+    assert account["restaurant_key"]=="wk-fixture"
+    assert work.staff_delivery_access(account) and work.home_access(account).get("directory") is True
+    before=q("SELECT event_id,channel,state,handle,lease_until FROM wokker_work.targets ORDER BY 1,2")
+    claims=q("SELECT count(*) FROM wokker_notification_recipient_claims")
+    deliveries=q("SELECT outbox_id,user_id,state,generation,attempts,lease_until FROM wokker_notification_deliveries ORDER BY 1,2")
+    saved_status=q("SELECT force_status FROM restaurants WHERE key='wk-fixture'",role="ci")[0][0]
+    made=False
+    q("CREATE ROLE wk_test_android_legacy_schedule_projection LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION",role="ci")
+    try:
+        # Fixed fixture identity/position is deliberate. Do not extrapolate its
+        # exact title to arbitrary Python-normalized production positions.
+        q("""CREATE FUNCTION wokker_work.wk_test_android_legacy_schedule_projection(
+                 request_session text,employee bigint,notice_id bigint)
+             RETURNS TABLE(notice bigint,work_day date,own_shifts jsonb)
+             LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+             DECLARE own_role integer; role_count integer;
+             BEGIN
+               PERFORM 1 FROM public.web_sessions s
+                 JOIN public.users u ON u.user_id=s.user_id
+                 JOIN public.wokker_native_push_devices d ON d.session_key=s.token
+                 WHERE s.token=request_session AND u.user_id=employee AND d.work_consent
+                   AND d.installed>=12 AND d.expires_at>clock_timestamp()
+                   AND s.last_used_at>clock_timestamp()-30*interval '1 day'
+                   AND u.login='fixture' AND u.position='Холодный цех' AND u.restaurant_key='wk-fixture'
+                   AND NOT u.is_fired AND NOT u.is_super_admin AND NOT u.office_employee
+                 FOR SHARE OF d,s,u;
+               IF NOT FOUND THEN RETURN; END IF;
+               SELECT count(*),min(p.id) INTO role_count,own_role FROM (
+                   SELECT id FROM public.positions WHERE name='Холодный цех' AND NOT is_archived
+                   ORDER BY id LIMIT 2 FOR SHARE
+               ) p;
+               IF role_count<>1 THEN RETURN; END IF;
+               RETURN QUERY SELECT o.id,t.work_date,shifts.items
+                 FROM public.wokker_notification_deliveries d
+                 JOIN public.wokker_notification_outbox o ON o.id=d.outbox_id
+                 JOIN wokker_work.targets t ON t.event_id=o.id AND t.uid=d.user_id AND t.channel='android'
+                 JOIN public.schedule_day_publications p ON p.restaurant_key=o.restaurant_key
+                     AND p.work_date=t.work_date AND p.revision=t.revision
+                 CROSS JOIN LATERAL (
+                    SELECT jsonb_agg(jsonb_build_array(x.item->'start',x.item->'end')
+                             ORDER BY x.item->'start',x.item->'end') AS items
+                    FROM (SELECT e.item FROM jsonb_array_elements(p.shifts) e(item)
+                          WHERE e.item->'employee_id'=to_jsonb(employee)
+                            AND e.item->'role_id'=to_jsonb(own_role)
+                          ORDER BY e.item->'start',e.item->'end' LIMIT 16) x
+                 ) shifts
+                 WHERE d.user_id=employee AND o.id=notice_id AND d.expires_at>clock_timestamp()
+                   AND (d.state='accepted' OR (d.state='sending' AND d.lease_until>clock_timestamp()))
+                   AND o.kind='schedule.published' AND o.restaurant_key='wk-fixture'
+                   AND t.kind='schedule.published' AND NOT t.point_v7 AND t.cancelled_from IS NULL
+                   AND shifts.items IS NOT NULL AND wokker_work.android_open(o.id,employee,request_session);
+             END $fn$;
+             REVOKE ALL ON FUNCTION wokker_work.wk_test_android_legacy_schedule_projection(text,bigint,bigint) FROM PUBLIC;
+             GRANT USAGE ON SCHEMA wokker_work TO wk_test_android_legacy_schedule_projection;
+             GRANT EXECUTE ON FUNCTION wokker_work.wk_test_android_legacy_schedule_projection(text,bigint,bigint) TO wk_test_android_legacy_schedule_projection""")
+        made=True
+        q("ALTER ROLE wk_test_android_legacy_schedule_projection PASSWORD %s",(password,),role="ci")
+        with closing(psycopg2.connect(restored,user=role,password=password)) as db,db.cursor() as c:
+            for sql in ("SELECT * FROM public.users","SELECT * FROM public.web_sessions",
+                        "SELECT * FROM public.schedule_day_publications","SELECT * FROM wokker_work.targets",
+                        "SELECT * FROM public.positions","SELECT wokker_work.android_open(1,1,'bad')",
+                        "SELECT * FROM wokker_work.android_schedule(NULL,1)",
+                        "UPDATE public.schedule_day_publications SET shifts='[]'","SET ROLE wk_test_owner"):
+                with pytest.raises(InsufficientPrivilege):
+                    c.execute(sql)
+                db.rollback()
+
+        @contextmanager
+        def existing_connection():
+            with closing(psycopg2.connect(restored)) as db,db:
+                yield db
+
+        def candidate(key,uid,notice_id=None,capability=None):
+            def admitted():
+                return (work.staff_delivery_enabled() and staff_audience(os.environ)
+                        and event_enabled(Kind.SCHEDULE_PUBLISHED) and publication_start())
+            if not admitted() or type(notice_id) is not int or notice_id<=0:
+                return None
+            with closing(psycopg2.connect(restored,user=role,password=password)) as db,db,db.cursor() as c:
+                c.execute("SELECT pg_advisory_xact_lock_shared(%s,%s)",_POSITION_LOCK)
+                c.execute(STAFF_TRANSACTION)
+                c.execute("SELECT notice,work_day,own_shifts FROM "+function+"(%s,%s,%s)",(key,uid,notice_id))
+                rows=c.fetchall()
+                if len(rows)!=1 or not admitted():
+                    return None
+                notice,work_day,shifts=rows[0]
+                today=mobile_week._today()
+                monday=today-timedelta(days=today.weekday())
+                if (not max(publication_start(),today)<=work_day<=monday+timedelta(days=13)
+                        or not isinstance(shifts,list) or not 1<=len(shifts)<=16
+                        or any(not isinstance(shift,list) or len(shift)!=2 or
+                               any(type(v) is not int for v in shift) or not 0<=shift[0]<shift[1]<=1440 for shift in shifts)):
+                    return None
+                return {"notice":str(notice),"target":"personal_schedule","day":work_day.isoformat(),"shifts":sorted(shifts)}
+
+        original=work.read_staff_delivery
+        with monkeypatch.context() as mp:
+            for name in ("WOKKER_IOS_NEWS_PILOT_LOGIN","WOKKER_ANDROID_NOTIFICATION_PILOT_USER_ID",
+                         "WOKKER_WORK_PUSH_LOGINS","WOKKER_WORK_PUSH_ENABLED","WOKKER_NOTIFICATION_V7_POINT_PROJECTION",
+                         "WOKKER_NOTIFICATION_SCHEDULE_CANCELLATIONS","WOKKER_NOTIFICATION_OUTBOX_SCHEDULE"):
+                mp.delenv(name,raising=False)
+            for name in ("WOKKER_NOTIFICATION_UNIFIED","WOKKER_NOTIFICATION_SCHEDULE_ENQUEUE","WOKKER_WORK_PUSH_STAFF_DELIVERY"):
+                mp.setenv(name,"1")
+            mp.setenv("WOKKER_NOTIFICATION_AUDIENCE","staff")
+            mp.setenv("WOKKER_SCHEDULE_PUBLICATION_START",str(day))
+            mp.setattr(work,"get_conn",existing_connection)
+            assert mobile_week.candidate(account)
+            expected={"notice":str(event),"target":"personal_schedule","day":day.isoformat(),"shifts":[[555,1020]]}
+            for cap in (None,"personal_schedule_point_v7"):
+                assert original("a1",78421,event,cap)==expected
+                assert candidate("a1",78421,event,cap)==expected
+            for key,uid in (("i1",78421),("a1",78422)):
+                assert original(key,uid,event) is None
+                assert candidate(key,uid,event) is None
+            assert candidate("a1",78421,news_event) is None
+            mp.setenv("WOKKER_NOTIFICATION_SCHEDULE_ENQUEUE","0")
+            assert original("a1",78421,event) is None
+            assert candidate("a1",78421,event) is None
+            mp.setenv("WOKKER_NOTIFICATION_SCHEDULE_ENQUEUE","1")
+            q("UPDATE restaurants SET force_status='closed' WHERE key='wk-fixture'",role="ci")
+            try:
+                assert original("a1",78421,event) is None
+                assert candidate("a1",78421,event) is None
+            finally:
+                q("UPDATE restaurants SET force_status=%s WHERE key='wk-fixture'",(saved_status,),"ci")
+    finally:
+        q("UPDATE restaurants SET force_status=%s WHERE key='wk-fixture'",(saved_status,),"ci")
+        if made:
+            q("DROP FUNCTION "+signature)
+        q("DROP OWNED BY wk_test_android_legacy_schedule_projection",role="ci")
+        q("DROP ROLE wk_test_android_legacy_schedule_projection",role="ci")
+    assert q("SELECT event_id,channel,state,handle,lease_until FROM wokker_work.targets ORDER BY 1,2")==before
+    assert q("SELECT count(*) FROM wokker_notification_recipient_claims")==claims
+    assert q("SELECT outbox_id,user_id,state,generation,attempts,lease_until FROM wokker_notification_deliveries ORDER BY 1,2")==deliveries
+
+
+def _exercise_ios_legacy_schedule_projection(q,restored,day,handle,news_handle,monkeypatch):
+    """Test-only final iOS week destination for an admitted ordinary shift.
+
+    No shift ranges/identity data leave this disposable role. V7 and explicit
+    cancellation must be separate capabilities, not inferred from no shifts.
+    """
+    from datetime import timedelta
+    from routes import mobile_week
+    from routes import portal_ios_news as ios
+    from utils.schedule_access import publication_start
+    from utils.wokker_notification_contract import Kind, STAFF_TRANSACTION, event_enabled, staff_audience
+    from utils.wokker_notification_news_runtime import _POSITION_LOCK
+
+    assert os.getenv("WOKKER_WORK_CI_DSN")==DSN
+    assert restored.startswith(DSN.rsplit("/",1)[0]+"/wk_after_")
+    role="wk_test_ios_legacy_schedule"
+    password="synthetic-ios-legacy-only"
+    signature="wokker_work.wk_test_ios_legacy_schedule(uuid,text)"
+    function=signature.split("(")[0]
+    account=q("SELECT to_jsonb(u) FROM users u WHERE user_id=78421",role="ci")[0][0]
+    assert account["login"]=="fixture" and account["position"]=="Холодный цех"
+    assert account["restaurant_key"]=="wk-fixture" and ios._staff_account(account)
+    before=q("SELECT event_id,channel,state,handle,lease_until FROM wokker_work.targets ORDER BY 1,2")
+    claims=q("SELECT count(*) FROM wokker_notification_recipient_claims")
+    deliveries=q("SELECT outbox_id,user_id,state,generation,attempts,lease_until FROM wokker_notification_deliveries ORDER BY 1,2")
+    saved_status=q("SELECT force_status FROM restaurants WHERE key='wk-fixture'",role="ci")[0][0]
+    made=False
+    q("CREATE ROLE wk_test_ios_legacy_schedule LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION",role="ci")
+    try:
+        # Fixed source and admitted fixture role; no generic role policy
+        # translation or raw publication array granted to the calling login.
+        q("""CREATE FUNCTION wokker_work.wk_test_ios_legacy_schedule(ref uuid,request_session text)
+             RETURNS TABLE(work_day date) LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+             SELECT t.work_date FROM wokker_work.ios_open(ref,request_session,NULL) t
+             JOIN public.users u ON t.uid=u.user_id
+             JOIN public.schedule_day_publications p ON p.restaurant_key=u.restaurant_key
+                    AND p.work_date=t.work_date AND p.revision=t.revision
+             WHERE t.kind='schedule.published'
+               AND u.login='fixture' AND u.position='Холодный цех' AND u.restaurant_key='wk-fixture'
+               AND NOT u.is_fired AND NOT u.is_super_admin AND NOT u.office_employee
+               AND (SELECT count(*) FROM public.positions r
+                    WHERE r.name='Холодный цех' AND NOT r.is_archived)=1
+               AND EXISTS (SELECT 1 FROM public.positions r, jsonb_array_elements(p.shifts) x
+                    WHERE r.name='Холодный цех' AND NOT r.is_archived
+                      AND x->'employee_id'=to_jsonb(u.user_id) AND x->'role_id'=to_jsonb(r.id))
+             $fn$;
+             REVOKE ALL ON FUNCTION wokker_work.wk_test_ios_legacy_schedule(uuid,text) FROM PUBLIC;
+             GRANT USAGE ON SCHEMA wokker_work TO wk_test_ios_legacy_schedule;
+             GRANT EXECUTE ON FUNCTION wokker_work.wk_test_ios_legacy_schedule(uuid,text) TO wk_test_ios_legacy_schedule""")
+        made=True
+        q("ALTER ROLE wk_test_ios_legacy_schedule PASSWORD %s",(password,),role="ci")
+        with closing(psycopg2.connect(restored,user=role,password=password)) as db,db.cursor() as c:
+            for sql in ("SELECT * FROM public.users","SELECT * FROM public.web_sessions",
+                        "SELECT * FROM public.schedule_day_publications","SELECT * FROM public.positions",
+                        "SELECT * FROM wokker_work.targets","SELECT * FROM wokker_work.ios_open(NULL,NULL,NULL)",
+                        "SELECT * FROM wokker_work.ios_take('schedule.published',NULL,NULL)",
+                        "UPDATE public.schedule_day_publications SET shifts='[]'","SET ROLE wk_test_owner"):
+                with pytest.raises(InsufficientPrivilege):
+                    c.execute(sql)
+                db.rollback()
+
+        @contextmanager
+        def existing_connection():
+            with closing(psycopg2.connect(restored)) as db,db:
+                yield db
+
+        def candidate(key,ref,capability=None):
+            def admitted():
+                return (staff_audience(os.environ) and ios.schedule_enrollment()
+                        and event_enabled(Kind.SCHEDULE_PUBLISHED) and publication_start())
+            if not admitted():
+                return None
+            with closing(psycopg2.connect(restored,user=role,password=password)) as db,db,db.cursor() as c:
+                c.execute("SELECT pg_advisory_xact_lock_shared(%s,%s)",_POSITION_LOCK)
+                c.execute(STAFF_TRANSACTION)
+                c.execute("SELECT work_day FROM "+function+"(%s::uuid,%s)",(ref,key))
+                rows=c.fetchall()
+                if len(rows)!=1 or not admitted():
+                    return None
+                work_day=rows[0][0]
+                today=mobile_week._today()
+                monday=today-timedelta(days=today.weekday())
+                if not max(publication_start(),today)<=work_day<=monday+timedelta(days=13):
+                    return None
+                return {"target":"personal_schedule","week":"next" if (work_day-today).days+today.weekday()>=7 else "current"}
+
+        original=ios._open_work
+        with monkeypatch.context() as mp:
+            for name in ("WOKKER_IOS_NEWS_PILOT_LOGIN","WOKKER_ANDROID_NOTIFICATION_PILOT_USER_ID",
+                         "WOKKER_WORK_PUSH_LOGINS","WOKKER_WORK_PUSH_ENABLED","WOKKER_NOTIFICATION_V7_POINT_PROJECTION",
+                         "WOKKER_NOTIFICATION_SCHEDULE_CANCELLATIONS","WOKKER_NOTIFICATION_OUTBOX_SCHEDULE"):
+                mp.delenv(name,raising=False)
+            for name in ("WOKKER_NOTIFICATION_UNIFIED","WOKKER_NOTIFICATION_SCHEDULE_ENQUEUE","WOKKER_IOS_SCHEDULE_ENROLLMENT"):
+                mp.setenv(name,"1")
+            mp.setenv("WOKKER_NOTIFICATION_AUDIENCE","staff")
+            mp.setenv("WOKKER_SCHEDULE_PUBLICATION_START",str(day))
+            mp.setattr(ios,"get_conn",existing_connection)
+            assert mobile_week.candidate(account)
+            expected={"target":"personal_schedule","week":"current"}
+            for cap in (None,"personal_schedule_point_v7"):
+                assert original("i1",str(handle),cap)==expected
+                assert candidate("i1",str(handle),cap)==expected
+            assert original("a1",str(handle)) is None and candidate("a1",str(handle)) is None
+            assert candidate("i1",str(news_handle)) is None
+            mp.setenv("WOKKER_IOS_SCHEDULE_ENROLLMENT","0")
+            assert original("i1",str(handle)) is None and candidate("i1",str(handle)) is None
+            mp.setenv("WOKKER_IOS_SCHEDULE_ENROLLMENT","1")
+            q("UPDATE restaurants SET force_status='closed' WHERE key='wk-fixture'",role="ci")
+            try:
+                assert original("i1",str(handle)) is None and candidate("i1",str(handle)) is None
+            finally:
+                q("UPDATE restaurants SET force_status=%s WHERE key='wk-fixture'",(saved_status,),"ci")
+    finally:
+        q("UPDATE restaurants SET force_status=%s WHERE key='wk-fixture'",(saved_status,),"ci")
+        if made:
+            q("DROP FUNCTION "+signature)
+        q("DROP OWNED BY wk_test_ios_legacy_schedule",role="ci")
+        q("DROP ROLE wk_test_ios_legacy_schedule",role="ci")
+    assert q("SELECT event_id,channel,state,handle,lease_until FROM wokker_work.targets ORDER BY 1,2")==before
+    assert q("SELECT count(*) FROM wokker_notification_recipient_claims")==claims
+    assert q("SELECT outbox_id,user_id,state,generation,attempts,lease_until FROM wokker_notification_deliveries ORDER BY 1,2")==deliveries
 
 
 def establish_consent(q):

@@ -1413,10 +1413,11 @@ test('guest Control Profile returns to the portal without logging out and offers
 });
 
 test.describe('Synthetic photo deletion evidence',()=>{
-test.use({video:'on'});
 for(const [role,width] of [['Аудитор',1280],['Тайный гость',390]]){
-test('Draft photo direct removal and confirmation — '+role,async({page,nativePDF})=>{
- await page.setViewportSize({width,height:844});
+test('Draft photo direct removal and confirmation — '+role,async({browser,nativePDF},testInfo)=>{
+ const context=await browser.newContext({viewport:{width,height:844},recordVideo:{dir:testInfo.outputPath('recording'),size:{width,height:844}}});
+ const page=await context.newPage();
+ try{
  const guest=role==='Тайный гость';
  const definition={title:'Учебный визит · '+role,category:guest?'mystery_guest':'audit',sections:[{title:'Проверка зала',questions:[{text:'Фотография состояния зала',type:'yes_no_na',weight:1,photo_required:true,required:true}]}]};
  let revision=0,draft=null,nextId=1,removed=0;
@@ -1475,6 +1476,9 @@ test('Draft photo direct removal and confirmation — '+role,async({page,nativeP
  expect(photos.map(p=>p.id)).toEqual(['1']);
  await fitsViewport(page);
  await page.waitForTimeout(1600);
+ }finally{
+  const video=page.video();await context.close();if(video)await video.saveAs(testInfo.outputPath('video.webm'));
+ }
 });
 }
 });

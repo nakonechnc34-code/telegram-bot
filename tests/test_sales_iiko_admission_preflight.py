@@ -177,6 +177,11 @@ def test_guard_rls_hidden_active_never_claims_idle(db):
     assert result["status"]=="guard_visibility_unverified"
     assert result["visible_scope_matches"] and not result["visible_active"] and result["guard_rls_active"]
     assert result["guard_write_grants_candidate"] is False
+    for table in (*audit._GUARD,"wokker_iiko_account_hold"):
+        execute(admin,"GRANT UPDATE ON public."+table+" TO "+ROLE)
+    execute(admin,"GRANT INSERT ON public.wokker_sales_iiko_read_permit TO "+ROLE)
+    candidate=run(runtime)
+    assert candidate["guard_write_grants_candidate"] and candidate["status"]=="guard_visibility_unverified"
     execute(admin,"CREATE POLICY visible_permit ON public.wokker_sales_iiko_read_permit FOR SELECT TO "+ROLE+" USING (true)")
     result=run(runtime)
     assert result["status"]=="guard_busy_or_paused" and result["visible_active"]
@@ -189,4 +194,16 @@ def test_guard_rls_hidden_active_never_claims_idle(db):
 def test_actual_runtime_privileged_role_blocked(db):
     admin,runtime=db
     execute(admin,"ALTER ROLE "+ROLE+" BYPASSRLS")
+    assert run(runtime)["status"]=="blocked_role_or_path"
+
+
+def test_writable_unbounded_or_shadowed_transaction_is_rejected(db):
+    admin,runtime=db
+    runtime.set_session(readonly=False,isolation_level="REPEATABLE READ")
+    assert run(runtime)["status"]=="unsafe_transaction"
+    runtime.set_session(readonly=True,isolation_level="READ COMMITTED")
+    assert run(runtime)["status"]=="unsafe_transaction"
+    runtime.set_session(readonly=True,isolation_level="REPEATABLE READ")
+    with runtime.cursor() as c:
+        c.execute("SET LOCAL search_path TO public,pg_catalog")
     assert run(runtime)["status"]=="blocked_role_or_path"

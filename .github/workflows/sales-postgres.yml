@@ -6,6 +6,7 @@ on:
       - 'routes/sales_rating_goals.py'
       - 'utils/sales_product_rating.py'
       - 'utils/sales_iiko_read_guard.py'
+      - 'utils/sales_iiko_async_guard.py'
       - 'utils/sales_iiko_supervised_read.py'
       - 'utils/sales_iiko_preview_witness.py'
       - 'docs/sql/wokker-sales-iiko-read-guard.sql'
@@ -49,7 +50,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
-      - run: python -m pytest -q tests/test_sales_postgres.py tests/test_sales_manual_turnover.py tests/test_sales_iiko_card_sync.py tests/test_sales_daily_report_settings.py tests/test_rating_goal_settings.py tests/test_employee_rating.py tests/test_sales_rating_products.py tests/test_sales_rating_board.py tests/test_sales_telegram_reminders.py tests/test_sales_telegram_schedule.py tests/test_sales_iiko_read_guard_postgres.py
+      - run: python -m pytest -q tests/test_sales_postgres.py tests/test_sales_manual_turnover.py tests/test_sales_iiko_card_sync.py tests/test_sales_daily_report_settings.py tests/test_rating_goal_settings.py tests/test_employee_rating.py tests/test_sales_rating_products.py tests/test_sales_rating_board.py tests/test_sales_telegram_reminders.py tests/test_sales_telegram_schedule.py tests/test_sales_iiko_read_guard_postgres.py tests/test_sales_iiko_async_guard_postgres.py
 
   sales-read-guard-pg17:
     runs-on: ubuntu-latest
@@ -80,4 +81,4 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
-      - run: python -m pytest -q tests/test_sales_iiko_read_guard_postgres.py
+      - run: python -m pytest -q tests/test_sales_iiko_read_guard_postgres.py tests/test_sales_iiko_async_guard_postgres.py

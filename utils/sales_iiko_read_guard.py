@@ -67,7 +67,7 @@ def _store_paced_completion(cur, scope, tick, recovery, transient, outcome, retr
             gap = 90
             recovery = transient = 0
     cur.execute('''UPDATE wokker_sales_iiko_read_scope
-        SET pace_next_start_after=greatest(pace_next_start_after,%s+make_interval(secs=>%s)),
+        SET pace_next_start_after=greatest(pace_next_start_after,%s::timestamptz+make_interval(secs=>%s)),
             pace_recovery=%s,pace_transient=%s
         WHERE scope=%s''', (tick,gap,recovery,transient,str(scope)))
     return True
@@ -168,7 +168,7 @@ def claim(cur, scope, permit_id, owner_instance, kind, *, enabled=False, pace_po
     cur.execute("""
         INSERT INTO wokker_sales_iiko_read_permit
             (scope,permit_id,owner_instance,kind,state,admitted_at,deadline,pace_policy_sha)
-        VALUES (%s,%s,%s,%s,'active',%s,%s+interval '58 seconds',%s)
+        VALUES (%s,%s,%s,%s,'active',%s,%s::timestamptz+interval '58 seconds',%s)
         RETURNING deadline
     """, (str(scope),str(permit_id),str(owner_instance),kind,tick,tick,pace_policy))
     return "granted",cur.fetchone()[0]

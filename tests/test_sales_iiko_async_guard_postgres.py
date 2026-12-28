@@ -11,7 +11,7 @@ from uuid import uuid4
 import asyncpg
 import pytest
 
-from tests.test_sales_iiko_read_guard_postgres import isolated_guard
+from tests.test_sales_iiko_read_guard_postgres import isolated_guard, actual_preview_fixture
 from utils import sales_iiko_read_guard as guard
 from utils.sales_iiko_async_guard import SerialAsyncGuard, PacedResponse
 
@@ -228,4 +228,34 @@ def test_async_direct_exact_sql_roundtrip(isolated_guard):
             assert await a._transaction(guard.finish_proven,scope,token,owner,proof="joined",
                       pace_policy=guard.FAST_ALL_PACE_POLICY,paced_outcome="success")
             assert state(tx,token)==("terminal","joined")
+    asyncio.run(run())
+
+@pytest.mark.parametrize("scenario",["valid","truncated","mismatch","throttle"])
+def test_async_existing_sales_parser_transport_admission(isolated_guard,monkeypatch,scenario):
+    from utils.sales_iiko_supervised_read import CompleteResponse
+    tx,scope,schema=fixture_db(isolated_guard)
+    token=uuid4()
+    async def run():
+        async with await pool_for(schema) as pool:
+            a=SerialAsyncGuard(pool,scope=scope,account_scope=scope,owner_instance=uuid4(),enabled=True)
+            with actual_preview_fixture(monkeypatch,scenario) as (read,requests,reports):
+                def trusted_preview():
+                    result=read()
+                    return PacedResponse(result.value) if type(result) is CompleteResponse else None
+                outcome=await a.execute(token=token,kind="preview",read=trusted_preview,timeout=15)
+                if scenario=="valid":
+                    assert outcome.status=="complete"
+                    assert outcome.value["verified_checks"]==4
+                    assert outcome.value["verified_payment_rows"]==3
+                    assert state(tx,token)==("terminal","joined")
+                else:
+                    # Existing parser's 429 path is not a trusted complete
+                    # transport marker; we cannot infer a proved settlement.
+                    assert outcome.status=="uncertain"
+                    assert state(tx,token)==("uncertain",None)
+                assert len(reports)==(1 if scenario=="throttle" else 3)
+                assert len(requests)==3+len(reports)
+                before=list(requests)
+                assert (await a.execute(token=token,kind="preview",read=trusted_preview,timeout=15)).status=="consumed"
+                assert requests==before
     asyncio.run(run())

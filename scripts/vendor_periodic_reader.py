@@ -364,11 +364,16 @@ def calendar_recovery(mapping,previous,current,grant,stamp,ledger_raw,ledger_ite
     if (partial.parse_ledger(ledger_raw,previous,original,grant,stamp)!=ledger_items
             or missing.encode(original,grant,tombs)!=tomb_raw):refuse()
     old={partial.key(x):x for x in previous["rows"]};new={partial.key(x):x for x in current["rows"]}
-    shifted=set();withdrawn=set();reappeared=set();items=dict(tombs)
+    shifted=set();unchanged=set();withdrawn=set();reappeared=set();items=dict(tombs)
     for ident,row in old.items():
         if row["display_group_day"]==today:
-            if new.get(ident)!=dict(row,display_group_day=before):refuse()
-            shifted.add(ident)
+            if new.get(ident)==dict(row,display_group_day=before):
+                shifted.add(ident)
+            elif new.get(ident)==row and ident in ledger_items:
+                # Independently corroborated unchanged current-day rows may
+                # retain only their existing exact eligibility marker.
+                unchanged.add(ident)
+            else:refuse()
         elif row["display_group_day"]==before:
             if ident in new:
                 if new[ident]!=row:refuse()
@@ -380,6 +385,7 @@ def calendar_recovery(mapping,previous,current,grant,stamp,ledger_raw,ledger_ite
         else:refuse()
     if not shifted or os.getenv(CALENDAR_RECOVERY_PREFIX+"SHIFT_COUNT")!=str(len(shifted)):refuse()
     if os.getenv(CALENDAR_RECOVERY_PREFIX+"WITHDRAW_COUNT")!=str(len(withdrawn)):refuse()
+    if os.getenv(CALENDAR_RECOVERY_PREFIX+"UNCHANGED_COUNT")!=str(len(unchanged)):refuse()
     for ident,row in new.items():
         k=missing.identity(grant,row)
         if k in items:
@@ -397,10 +403,11 @@ def calendar_recovery(mapping,previous,current,grant,stamp,ledger_raw,ledger_ite
         row=old[ident]
         return {"identity_hmac":missing.identity(grant,row),"old_witness":missing.witness(grant,row),
                 "new_witness":missing.witness(grant,new[ident]) if ident in new else None}
-    archive=wire.encode({"version":"wokker-vendor-calendar-correction-v1","epoch":grant[0],
+    archive=wire.encode({"version":"wokker-vendor-calendar-correction-v2","epoch":grant[0],
                          "prior_sha256":hashes,"new_wire_sha256":sha256(new_raw).hexdigest(),
                          "prior_observed_at":old_at.isoformat(),"new_observed_at":at.isoformat(),
                          "shifted":sorted(map(witness_record,shifted),key=lambda x:x["identity_hmac"]),
+                         "unchanged":sorted(map(witness_record,unchanged),key=lambda x:x["identity_hmac"]),
                          "withdrawn":sorted(map(witness_record,withdrawn),key=lambda x:x["identity_hmac"])})
     return fresh,markers,archive,items,reappeared,withdrawn
 

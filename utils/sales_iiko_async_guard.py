@@ -114,7 +114,7 @@ class SerialAsyncGuard:
             pass  # committed serial permit still excludes other operations
         return ReadOutcome("uncertain")
 
-    async def _run(self, token, kind, read, timeout, stop):
+    async def _run(self, token, kind, read, timeout, stop, preview=None):
         deadline = monotonic() + timeout
         if stop.is_set():
             return ReadOutcome("cancelled")
@@ -135,7 +135,17 @@ class SerialAsyncGuard:
         result = []
         def invoke():
             try:
-                result.append(read())
+                if preview is None:
+                    result.append(read())
+                else:
+                    from utils import iiko_serial_transport_gate as serial
+                    from utils.sales_iiko_preview_witness import matched_closed_day_response
+                    from utils.sales_iiko_supervised_read import CompleteResponse
+                    with serial._preview_scope(self._scope,self._owner,token,deadline,stop) as steps:
+                        name,code,day,opener = preview
+                        witness = matched_closed_day_response(name,code,day,opener=opener,enabled=True)
+                        if type(witness) is CompleteResponse and serial.preview_complete(steps):
+                            result.append(PacedResponse(witness.value))
             except BaseException:
                 pass  # neither exception nor partial data is completion proof
         worker = Thread(target=invoke, daemon=True)
@@ -170,16 +180,41 @@ class SerialAsyncGuard:
             await self._unknown(token)
             raise
 
+    async def execute_preview(self, *, token, name, code, day, opener, timeout):
+        """Exact existing read-only closed-day parser, never generic capability.
+
+        Still unwired: the caller must independently verify provider scope,
+        closed date/point authorization and pass a trusted opener. No default
+        opener, no permission to contact the real provider from this draft.
+        """
+        from datetime import date
+        from utils import iiko_serial_transport_gate as serial
+        if not self._enabled or not serial.enabled():
+            return ReadOutcome("disabled")
+        if (not serial.account_matches(self._scope) or type(name) is not str
+                or type(code) is not str or not name.strip() or not code.strip()
+                or type(day) is not date or opener is None):
+            return ReadOutcome("unavailable")
+        return await self._execute(token=token,kind="preview",read=None,timeout=timeout,
+                                   preview=(name,code,day,opener))
+
     async def execute(self, *, token, kind, read, timeout):
+        from utils import iiko_serial_transport_gate as serial
+        if not serial._off():
+            # Generic callbacks cannot issue a production transport capability.
+            return ReadOutcome("unavailable")
+        return await self._execute(token=token,kind=kind,read=read,timeout=timeout)
+
+    async def _execute(self, *, token, kind, read, timeout, preview=None):
         if not self._enabled:
             return ReadOutcome("disabled")
         if (not self._bound or type(token) is not UUID
-                or kind not in ("background","preview") or not callable(read)
+                or kind not in ("background","preview") or (preview is None and not callable(read))
                 or type(timeout) not in (int,float) or not isfinite(timeout)
                 or not 0 < timeout <= 58):
             return ReadOutcome("unavailable")
         stop = Event()
-        task = asyncio.create_task(self._run(token,kind,read,timeout,stop))
+        task = asyncio.create_task(self._run(token,kind,read,timeout,stop,preview))
         self._tasks.add(task)
         def done(finished):
             self._tasks.discard(finished)

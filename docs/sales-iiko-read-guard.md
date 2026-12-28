@@ -232,3 +232,39 @@ partial content, timeout, lost admit/settlement acknowledgement — unknown/no r
 авторизация scope, trusted marker у всех фактических sync/async transport,
 полнота deployment inventory, старые процессы, throughput и remote completion
 не подтверждены. Никаких production wiring, активации, DDL, вызовов iiko.
+
+
+## OFF: внутренний central transport interlock и один полный preview
+
+Новый `WOKKER_IIKO_SERIAL_ADMISSION_ENABLED` по умолчанию отсутствует;
+отсутствие/пусто/0 сохраняет прежний HTTP без новых DB вызовов. Это **не
+рекомендация включить флаг**. При 1 (или неизвестном непустом значении)
+известные внутренние transport boundaries блокируют неполный, несвязанный
+или неподдерживаемый admission до HTTP; неизвестное значение ничего не
+разрешает. Только узкий `SerialAsyncGuard.execute_preview` после commit
+точного serial permit связывает scope, owner, token, deadline и thread, с
+точным configured WOKKER_IIKO_ACCOUNT_HOLD_SCOPE. Разрешены только auth,
+tree, optional columns и ровно три существующих OLAP, без нового маршрута.
+Повторная проверка непосредственно перед opener/keepalive write, cancellation
+закрывает последующие вызовы; начатый HTTP может ещё закончиться, но unknown
+не освобождается. Generic callbacks не получают capability при ON.
+Python-private context — внутренняя архитектурная защита, не граница против
+произвольного исполнения кода.
+
+| Существующий внутренний путь | OFF | ON кандидат |
+| --- | --- | --- |
+| `iiko_request` из Sales worker, hourly preview, history/resync, rating, catalogue, saved OLAP, metadata, scripts | прежнее поведение | deny без точного trusted preview; history/resync/rating пока НЕ готовы |
+| `_public_transport_result` HEAD, direct keepalive `_ManualHTTPSession.open` | прежнее поведение | HEAD deny; keepalive требует текущий exact step |
+| `iiko_roster_pilot._json_post` (включая import в network roster) | прежний aiohttp JSON/429 | deny; native async proof ещё НЕ готов |
+| Внешние cron/учётные клиенты, прямой urllib/aiohttp вне известных helpers | неизвестно | не доказано |
+
+Fixture настоящего Sales parser + HTTP body witness и asyncpg serial admission
+на disposable PG; 429 в существующем parser — **не complete marker**, сохраняет
+existing account hold (в тесте через ту же SQL account.record) и uncertain,
+не terminal и не retry. Отдельно в #764 доказан trusted complete 429 marker
+и atomic settlement. Таймаут/отмена могут оставлять работу у поставщика,
+невозможно вывести remote completion из локального TCP close. Native aiohttp
+проверен локально OFF success/429 и ON refusal; его trusted outcome adapter
+не реализован. Без полноты внешнего account inventory, роли/ACL, remote
+proof для всех runtime consumers и old/new cutover включение запрещено.
+Никаких запросов к production iiko, новых схем/ролей, расписаний или слияний.

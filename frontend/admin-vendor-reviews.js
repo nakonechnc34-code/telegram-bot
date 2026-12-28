@@ -42,6 +42,7 @@
     if($("cutover-quarantine"))$("cutover-quarantine").hidden=value.cutover_quarantine_available!==true;
     if($("ordinary-quarantine"))$("ordinary-quarantine").hidden=value.ordinary_quarantine_available!==true;
     if($("attempt-hold"))$("attempt-hold").hidden=value.attempt_hold_available!==true;
+    if($("prior-day"))$("prior-day").hidden=value.prior_day_available!==true;
     if($("exception-view-link"))$("exception-view-link").hidden=value.exception_view_available!==true;
     if($("cutover-dispose"))$("cutover-dispose").hidden=value.cutover_dispose_available!==true;
     if($("rollover-queue"))$("rollover-queue").hidden=value.rollover_queue_available!==true;
@@ -75,7 +76,9 @@
     $("status").textContent="Настройки доступны. Автоматический сбор здесь не запущен.";
     buttons();
   }
+  let priorButtons=()=>{};
   function buttons(){
+    priorButtons();
     const b=current&&current.binding, source=$("snapshot-source").value, selected=b?.sources[source], pending=selected?.counts.pending>0;
     $("vendor-toggle").disabled=busy||!b||(!b.sources.vendor.selected&&current?.source_ids_verified?.vendor!==true);
     $("maps-toggle").disabled=busy||!b||(!b.sources.maps.selected&&(!current?.maps_registry_complete||current?.source_ids_verified?.maps!==true));
@@ -217,6 +220,72 @@
     $("quarantine-preview").onclick=()=>{reset();load("recovery_quarantine_preview",{},r=>{if(r.ready!==true)throw Error();quarantineDecision=r;notice.textContent="Неопределённых попыток: "+r.uncertain+". Повтор запрещается только после подтверждения.";});};
     $("quarantine-commit").onclick=()=>{if(!quarantineDecision||!$("quarantine-confirm").checked)return;const d=quarantineDecision.decision_digest;reset();load("recovery_quarantine_commit",{decision_digest:d,confirm:true},r=>{if(r.state!=="quarantined_no_retry")throw Error();notice.textContent="Запрет повтора зафиксирован: "+r.uncertain+". Доставка не подтверждена.";});};
     $("quarantine-confirm").onchange=buttons;
+  }
+
+  if($("prior-day")){
+    let decision=null,approval=null,priorBusy=false,active=false;
+    const notice=$("prior-status");
+    const id=()=>$("prior-approval-id").value.trim();
+    const valid=()=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id());
+    priorButtons=()=>{
+      const disabled=busy||priorBusy||current?.prior_day_available!==true;
+      $("prior-preview").disabled=disabled;
+      $("prior-confirm").disabled=disabled||!decision;
+      $("prior-approve").disabled=disabled||!decision||!$("prior-confirm").checked;
+      for(const x of ["prior-refresh","prior-policy","prior-issue"])$(x).disabled=disabled||!valid();
+      $("prior-send-confirm").disabled=disabled||!valid()||!active;
+      $("prior-send-ready").disabled=disabled||!valid()||!active||!$("prior-send-confirm").checked;
+    };
+    const reset=()=>{decision=null;$("prior-confirm").checked=false;$("prior-count").textContent="0";priorButtons();};
+    const request=(operation,extra={})=>post("territories",{operation,...extra});
+    async function perform(fn){
+      if(priorBusy||busy||current?.prior_day_available!==true)return;
+      priorBusy=true;priorButtons();
+      try{await fn();}catch{notice.textContent="Действие не подтверждено. Повтор доставки неизвестных попыток запрещён. Обновите статус.";
+      }finally{priorBusy=false;priorButtons();}
+    }
+    const showStatus=async()=>{
+      const result=await request("prior_status",{approval_id:id()});
+      if(!Number.isInteger(result.requested)||!Number.isInteger(result.sent)||!Number.isInteger(result.pending)||!Number.isInteger(result.attempted)||!Number.isInteger(result.unconfirmed))throw Error();
+      active=result.active===true;
+      notice.textContent="Сверено: "+result.requested+" · доставлено: "+result.sent+" · ожидают: "+result.pending+" · начато/неизвестно: "+(result.attempted+result.unconfirmed)+". Повтор запрещён. Срок разрешения: "+new Date(result.until).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК.";
+      return result;
+    };
+    $("prior-preview").onclick=()=>perform(async()=>{
+      reset();const result=await request("prior_preview");
+      if(!Number.isInteger(result.count)||result.count<1||result.count>35||!/^[a-f0-9]{64}$/.test(result.decision_digest)||typeof result.checked_at!=="string")throw Error();
+      decision=result;$("prior-count").textContent=String(result.count);notice.textContent="Точно совпали: "+result.count+". Отправка не начата. Подтвердите список в течение двух минут.";
+    });
+    $("prior-confirm").onchange=priorButtons;
+    $("prior-approve").onclick=()=>perform(async()=>{
+      if(!decision||!$("prior-confirm").checked)return;
+      const d=decision;reset();const result=await request("prior_approve",{count:d.count,decision_digest:d.decision_digest,checked_at:d.checked_at,confirm:true});
+      if(result.count!==d.count||typeof result.approval_id!=="string")throw Error();
+      approval=result;$("prior-approval-id").value=result.approval_id;active=true;
+      $("prior-send-confirm").checked=false;
+      notice.textContent="Список из "+result.count+" подтверждён. Сообщения ещё не отправлены. Передайте подписанное задание источнику.";
+    });
+    $("prior-approval-id").oninput=()=>{approval=null;active=false;$("prior-send-confirm").checked=false;$("prior-policy-details").hidden=true;$("prior-policy-value").value="";priorButtons();};
+    $("prior-refresh").onclick=()=>perform(showStatus);
+    $("prior-policy").onclick=()=>perform(async()=>{
+      const result=await request("prior_policy",{approval_id:id()});
+      if(!result.source_policy||typeof result.sha256!=="string")throw Error();
+      $("prior-policy-value").value=JSON.stringify(result.source_policy,null,2);$("prior-policy-details").hidden=false;
+      notice.textContent="Служебное разрешение сформировано. Подписанный список заказов в интерфейс не выведен.";
+    });
+    $("prior-issue").onclick=()=>perform(async()=>{
+      const result=await request("prior_issue",{approval_id:id(),confirm:true});
+      if(result.handoff!=="installed")throw Error();
+      notice.textContent="Подписанное задание передано защищённому источнику. Ожидается свежая сверка; доставка ещё не подтверждена.";
+      active=true;
+    });
+    $("prior-send-confirm").onchange=priorButtons;
+    $("prior-send-ready").onclick=()=>perform(async()=>{
+      if(!active||!$("prior-send-confirm").checked)return;
+      $("prior-send-confirm").checked=false;
+      for(const start of [0,8,16,24,32])await request("prior_send_ready",{approval_id:id(),start,confirm:true});
+      await showStatus();
+    });
   }
   if($("cutover-recovery")){
     const notice=$("cutover-recovery-status");

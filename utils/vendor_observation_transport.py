@@ -501,6 +501,8 @@ def deliver_claimed(cur,b,names,row,comment):
     ident=row["observation_hash"]
     from utils import vendor_attempted_hold as hold
     hold.guard(cur,ident)
+    from utils import vendor_prior_day_fence as prior_fence
+    prior_fence.guard(cur,ident)
     try:
         client=v.api()
         v.verify_group(client,b["chat_id"])

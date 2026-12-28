@@ -280,6 +280,8 @@ def claim_one(initial,snapshot,proofs,permit,stamp):
                         item["state"],reason,health.timestamp(item["checked_at"]),stamp))
         if not eligible or margin_low:return None
         row,item,target=eligible[0];digest=_digest(cfg,snapshot,item)
+        from utils import vendor_prior_day_fence as prior_fence
+        prior_fence.guard(cur,row["observation_hash"])
         cur.execute("INSERT INTO "+TABLE+""" (observation_hash,snapshot_sha256,proof_epoch,proof_sha256,proof_state,
                     source_observed_at,route_sha256,binding_revision,claimed_at)
                     VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",(row["observation_hash"],snapshot.digest,permit[0],digest,item["state"],

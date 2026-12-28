@@ -348,6 +348,7 @@ def state(cur, uid):
         "source":"manual_complete_snapshots","scheduler_running":False,
         "aggregate_available":os.getenv("WOKKER_VENDOR_REVIEW_AGGREGATE")=="1",
         "exception_view_available":os.getenv("WOKKER_VENDOR_V1_EXCEPTION_ADMIN")=="1",
+        "prior_day_available":all(os.getenv("WOKKER_VENDOR_PERIODIC_"+x)=="1" for x in ("PRIOR_DAY_RECEIVER","PRIOR_DAY_ISSUER","PRIOR_DAY_SOURCE_ALLOWED","PRIOR_DAY_PROOF")),
         "territories_v2_available":os.getenv("WOKKER_VENDOR_OBSERVATION_TERRITORIES_V2")=="1",
         "periodic_health_available":os.getenv("WOKKER_VENDOR_PERIODIC_TRANSPORT_ALLOWED")=="1" or os.getenv("WOKKER_VENDOR_PERIODIC_HEALTH_MONITOR")=="1",
         "auto_intake_available":os.getenv("WOKKER_VENDOR_PERIODIC_AUTO_PREPARE")=="1",
@@ -446,6 +447,9 @@ def action(key, uid, op, body):
     # locks. The review module independently verifies the session before TLS
     # and under the existing locks; this branch is strictly opt-in.
     if type(body) is dict:
+        if op=="territories" and body.get("operation") in ("prior_preview","prior_approve","prior_policy","prior_issue","prior_send","prior_send_ready","prior_status"):
+            from utils.vendor_prior_day_actions import action as prior_action
+            return prior_action(key,uid,body)
         if op=="territories" and body.get("operation") in ("attempt_hold_preview","attempt_hold_commit"):
             from utils.vendor_attempted_hold import action as hold
             op_name=body["operation"]

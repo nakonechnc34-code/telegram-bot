@@ -213,3 +213,22 @@ Amvera. `supervise_read` остаётся unwired: будущий trusted wrappe
 exact role/ACL, неподключённые login/POST квоты, old owner retirement,
 provider remote completion и actual Amvera routing остаются независимыми
 стоп-гейтами. До их прохождения OFF и singleton сохраняются.
+
+## OFF: асинхронный адаптер asyncpg + serial transport
+
+Один связанный scope и policy из той же таблицы, без нового gate и без runtime
+импортов. Asyncpg pool передаётся только доверенным внутренним caller после
+проверки роли и account scope; OFF по умолчанию, mismatch не открывает БД или
+HTTP. Bridge выполняет точные SQL-предикаты существующего sync guard в короткой
+транзакции, параметризует запросы, не держит соединение во время HTTP. Допуск
+только после подтверждённого commit; один thread, полное trusted response и
+действительный join необходимы для settled. Cancellation прекращает ожидание,
+не освобождает permit; orchestration retained до mark_uncertain. Late response,
+partial content, timeout, lost admit/settlement acknowledgement — unknown/no retry.
+При потерянном подтверждении уже совершённого terminal commit тот же token
+остаётся consumed. 429 записывает тот же durable hold атомарно с settlement.
+
+Только disposable PG16/17 и local HTTP 127.0.0.1. Реальная роль/ACL, явная
+авторизация scope, trusted marker у всех фактических sync/async transport,
+полнота deployment inventory, старые процессы, throughput и remote completion
+не подтверждены. Никаких production wiring, активации, DDL, вызовов iiko.

@@ -61,12 +61,14 @@ async def inspect_connection(conn):
         if not all(row["installed"] is True for row in rows):
             return {"status": "missing_schema", "installed": sum(row["installed"] is True for row in rows)}
         if not all(
-            all(row[key] is True for key in ("in_runtime_schema", "runtime_owns_table", "row_security",
+            all(row[key] is True for key in ("in_runtime_schema", "regular_table", "runtime_owns_table", "row_security",
                  "may_select", "may_insert", "may_update", "may_delete"))
             and row["forced_row_security"] is False
             and row["runtime_row_security_active"] is False
             and all(row[key] == 0 for key in ("public_acl_entries", "non_owner_acl_entries",
-                     "policies", "data_api_roles_with_privileges"))
+                     "policies", "data_api_roles_with_privileges",
+                     "non_owner_column_acl_entries", "owned_sequences", "data_api_owner_memberships",
+                     "data_api_roles_with_column_privileges", "data_api_roles_with_maintain"))
             for row in rows
         ):
             return {"status": "blocked_table_security"}

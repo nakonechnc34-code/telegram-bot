@@ -29,6 +29,7 @@ from asyncpg.exceptions import UndefinedTableError, LockNotAvailableError, Deadl
 import db
 from middleware.rate_limit import get_client_ip
 from utils import employee_first_login as first
+from utils import employee_auth_pool
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from utils import login_shared_limit as shared_limit
 from routes import sales_daily_report, sales_rating_board, sales_rating_goals, sales_rating_products
@@ -215,7 +216,7 @@ async def sales_login(request: web.Request) -> web.Response:
                WHERE u.user_id=$2 AND u.password_hash=$3 AND NOT u.is_fired
                FOR UPDATE OF u RETURNING user_id""",
             hashlib.sha256(token.encode("utf-8")).hexdigest(), user["user_id"], user["password_hash"])
-    async with pool.acquire() as conn:
+    async with employee_auth_pool.async_connection(pool) as conn:
         if first.campaign_enabled():
             async with conn.transaction():
                 locked = await conn.fetchval(

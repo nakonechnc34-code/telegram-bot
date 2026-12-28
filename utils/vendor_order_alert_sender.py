@@ -225,6 +225,16 @@ def defer_stale_refresh(initial,snapshot,raw_snapshot,raw_proof,permit,clock):
 
 def claim_one(initial,snapshot,proofs,permit,stamp):
     """Durably record exact proof digest and irreversible attempted state together."""
+    return _claim_one(initial,snapshot,proofs,permit,stamp)
+
+
+def _claim_one(initial,snapshot,proofs,permit,stamp,*,selection=None):
+    """Internal transaction seam; no externally accessible manual path.
+
+    Selection, when supplied by the isolated test adapter, must return an
+    index into the already validated eligible rows. It executes inside the
+    exact same owner/config/receipt locks and transaction as automatic claim.
+    """
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         cfg,uid,b,names,allowed,feed,routes,receipt,plan=_locked(cur,initial,snapshot,permit,stamp)
         from utils import vendor_cutover_quarantine as quarantine
@@ -279,7 +289,9 @@ def claim_one(initial,snapshot,proofs,permit,stamp):
                         health.timestamp(item["first_seen"]),routes,target["binding_revision"],_digest(cfg,snapshot,item),
                         item["state"],reason,health.timestamp(item["checked_at"]),stamp))
         if not eligible or margin_low:return None
-        row,item,target=eligible[0];digest=_digest(cfg,snapshot,item)
+        index=0 if selection is None else selection(cur,cfg,uid,feed,receipt,routes,eligible)
+        if type(index) is not int or not 0<=index<len(eligible):block("order_alert_proof_unverified")
+        row,item,target=eligible[index];digest=_digest(cfg,snapshot,item)
         cur.execute("INSERT INTO "+TABLE+""" (observation_hash,snapshot_sha256,proof_epoch,proof_sha256,proof_state,
                     source_observed_at,route_sha256,binding_revision,claimed_at)
                     VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",(row["observation_hash"],snapshot.digest,permit[0],digest,item["state"],

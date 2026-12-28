@@ -144,7 +144,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","ordinary_quarantine","attempt_hold_stale","attempt_hold_late","presend_lock","postsend_lock",True,False])
+@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","ordinary_quarantine","manual_selected_claim","attempt_hold_stale","attempt_hold_late","presend_lock","postsend_lock",True,False])
 def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
@@ -1155,13 +1155,14 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             # Only the exact quarantined old claim is nonblocking.
                             alert_stamp=stamp2+timedelta(seconds=20);clock_ref[0]=alert_stamp
                             alert_rows=cut_rows+[cut_order(71,"point2",1)]
+                            if quarantine_case=="manual_selected_claim":alert_rows.append(cut_order(72,"point1",4))
                             alert_obs=pack_observation(VENDOR,alert_rows,len(alert_rows),alert_stamp,quiet_day-timedelta(days=1),quiet_day)
                             alert_raw=wire.envelope(pins,alert_obs)
                             epoch2=str(uuid4());permit_end2=alert_stamp+timedelta(hours=1)
                             wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",permit_end2,pins,b"test-alert")
                             grant_proof=(epoch2,stamp2,permit_end2,b"fixture-alert")
                             stage=periodic.stage
-                            proof_rows=[alert_proof.evidence(x,None,alert_stamp) for x in alert_obs["rows"] if x["visible_order_number"].endswith("0000071")]
+                            proof_rows=[alert_proof.evidence(x,None,alert_stamp) for x in alert_obs["rows"] if x["visible_order_number"].endswith(("0000071","0000072") if quarantine_case=="manual_selected_claim" else "0000071")]
                             stage.publish(source_fd,alert_proof.FILE,alert_proof.build(alert_raw,epoch2,proof_rows))
                             periodic_publish(source_fd,pins,alert_obs,alert_stamp)
                             slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
@@ -1180,6 +1181,67 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                             with pytest.raises(auto.Blocked,match="delivery_uncertain"):
                                 asyncio.run(auto.cycle(lambda:clock_ref[0]))
                             cut.setenv(quarantine.FLAG,"1")
+                            if quarantine_case=="manual_selected_claim":
+                                from labs import vendor_selected_manual_pg_lab as lab
+                                from concurrent.futures import ThreadPoolExecutor
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("""CREATE TABLE public.vendor_selected_manual_lab_decision(
+                                        decision_digest text PRIMARY KEY,observation_hash text UNIQUE NOT NULL
+                                        REFERENCES wokker_vendor_reviews.order_observation_alert_claim(observation_hash)
+                                        DEFERRABLE INITIALLY DEFERRED,owner_id bigint NOT NULL,confirmed_at timestamptz NOT NULL)""")
+                                actual_claim=alert_sender.claim_one
+                                accepted=[]
+                                def manual_first(initial,snapshot,proofs,permit,stamp):
+                                    if accepted:return actual_claim(initial,snapshot,proofs,permit,stamp)
+                                    clock=lambda:clock_ref[0]
+                                    preview=lambda session_key=session,owner_id=own,index=1:lab.decision(initial,snapshot,proofs,permit,clock,session_key,owner_id,index)
+                                    p=preview()
+                                    assert set(p)=={"selector","until","digest"}
+                                    assert state_counts()["pending"]==2
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("SELECT count(*) FROM "+lab.TABLE)
+                                        assert cur.fetchone()[0]==0
+                                    with pytest.raises(PermissionError):preview("other_session",own)
+                                    def confirm(proposal=p,confirmed=True):
+                                        return lab.decision(initial,snapshot,proofs,permit,clock,session,own,approval=proposal,confirm=confirmed)
+                                    with pytest.raises(ValueError):confirm(dict(p,digest="0"*64))
+                                    with pytest.raises(ValueError):confirm(p,False)
+                                    with pytest.raises(ValueError):confirm(dict(p,selector="0"*64))
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("SELECT count(*) FROM "+lab.TABLE)
+                                        assert cur.fetchone()[0]==0
+                                    # The selected candidate is the second by actual stable sort,
+                                    # not the automatic head. Existing proof validation is shared.
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("SELECT observation_hash FROM wokker_vendor_reviews.order_observation_seen WHERE state='pending' ORDER BY first_seen,observation_hash")
+                                        first,second=[x[0] for x in cur.fetchall()]
+                                    token=confirm()
+                                    accepted.append(token)
+                                    assert token[0]["observation_hash"]==second
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("SELECT observation_hash FROM "+lab.TABLE)
+                                        assert cur.fetchall()==[(second,)]
+                                        cur.execute("SELECT state FROM wokker_vendor_reviews.order_observation_seen WHERE observation_hash=%s",(first,))
+                                        assert cur.fetchone()==("pending",)
+                                    # Separate DB connection, same locks/claim table and actual sender.
+                                    # Before revalidated provider result the shared global guard
+                                    # prevents both a second owner claim and a competing auto claim.
+                                    with ThreadPoolExecutor(max_workers=2) as race:
+                                        future=race.submit(actual_claim,initial,snapshot,proofs,permit,stamp)
+                                        with pytest.raises(auto.Blocked,match="delivery_uncertain"):future.result()
+                                        future=race.submit(confirm)
+                                        with pytest.raises(auto.Blocked,match="delivery_uncertain"):future.result()
+                                    return token
+                                with cut.context() as manual:
+                                    manual.setattr(alert_sender,"claim_one",manual_first)
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                assert len(accepted)==1 and sender.call_count==before_calls+6
+                                assert not state_counts().get("pending")
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT count(*) FROM "+lab.TABLE+" d JOIN "+alert_sender.TABLE+" c USING(observation_hash) JOIN wokker_vendor_reviews.order_observation_seen s USING(observation_hash) WHERE s.state='sent' AND s.receipt IS NOT NULL")
+                                    assert cur.fetchone()[0]==1
+                                    cur.execute("DROP TABLE "+lab.TABLE)
+                                return
                             if quarantine_case in ("presend_lock","postsend_lock"):
                                 # Actual PostgreSQL guard locks, not a fabricated SQLSTATE.
                                 # The holder is a separate DB transaction; the claim is

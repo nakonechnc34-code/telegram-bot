@@ -1,0 +1,33 @@
+name: Yandex owner PNG preview browser
+on:
+  pull_request:
+    paths:
+      - 'app.py'
+      - 'routes/yandex_ratings.py'
+      - 'frontend/admin-yandex-ratings.*'
+      - 'utils/yandex_rating_image.py'
+      - 'utils/yandex_review_digest.py'
+      - 'tests/test_yandex_preview_csp_browser.py'
+      - '.github/workflows/yandex-preview-browser.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      WOKKER_YANDEX_PREVIEW_BROWSER_CI: '1'
+      ENV: test
+      ADMIN_PASSWORD: isolated-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m pytest -q tests/test_yandex_preview_csp_browser.py

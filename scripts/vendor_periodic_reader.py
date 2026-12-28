@@ -1,5 +1,5 @@
 """Authorized periodic VPS reader. No unattended login, no send, no hidden API."""
-from datetime import timedelta
+from datetime import timedelta,timezone
 import argparse
 from hashlib import sha256
 import hmac
@@ -24,10 +24,12 @@ from utils import vendor_cutover_recovery_wire as recovery
 from utils import vendor_recovery_mailbox as mailbox
 from utils import vendor_reverse_snapshot as wire
 from utils import vendor_visible_robot as ui
+from utils import vendor_prior_day_source as prior_source
 from utils.yandex_collector_contract import MOSCOW
 
 GROUP="wokker-vendor-stage"
 URL="https://vendor.yandex.ru/feedback/places"
+BUSINESS_TIMEZONE="Europe/Moscow"
 
 def rolling_url(stamp):
     day=stamp.astimezone(MOSCOW).date()
@@ -61,7 +63,7 @@ class SourceIncomplete(stage.Stop):
         self.detail=detail
 
 def stop_detail(exc):
-    if isinstance(exc,SourceIncomplete) and exc.detail in {"heading_unavailable","snapshot_card_count","snapshot_card_layout"}:
+    if isinstance(exc,SourceIncomplete) and exc.detail in {"heading_unavailable","snapshot_card_count","snapshot_card_layout","business_timezone_unverified","relative_group_date_unverified"}:
         return exc.detail
     if isinstance(exc,ui.RobotError) and str(exc) in UI_DIAGNOSTICS:
         return str(exc)
@@ -77,6 +79,82 @@ def stop_reason(exc):
         if code=="read_timeout":return "cycle_timeout"
         if code=="permission_changed":return "permission_changed"
     return "source_incomplete"
+
+class DateContextUnverified(SourceIncomplete):
+    """The relative date heading has no independent current calendar witness."""
+    def __init__(self):super().__init__("relative_group_date_unverified")
+
+
+CLOCK_CONTEXT = """() => {
+    const d=new Date();
+    const pad=n=>String(n).padStart(2,'0');
+    return {zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
+        day:d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()),
+        offset_minutes:d.getTimezoneOffset(),epoch_ms:d.getTime()};
+}"""
+
+
+def relative_day_ambiguous(stamp):
+    """The business calendar and UTC disagree; relative labels need corroboration."""
+    if stamp.tzinfo is None:raise SourceIncomplete("business_timezone_unverified")
+    return stamp.astimezone(MOSCOW).date()!=stamp.astimezone(timezone.utc).date()
+
+
+def verify_business_clock(page,clock):
+    """Read only standard browser clock/zone, never provider application state."""
+    before=clock()
+    try:observed=page.evaluate(CLOCK_CONTEXT)
+    except Exception:raise SourceIncomplete("business_timezone_unverified") from None
+    after=clock();local=after.astimezone(MOSCOW)
+    if (type(observed) is not dict or set(observed)!={"zone","day","offset_minutes","epoch_ms"}
+            or before.tzinfo is None or after.tzinfo is None or after<before
+            or observed["zone"]!=BUSINESS_TIMEZONE
+            or observed["day"]!=local.date().isoformat()
+            or type(observed["offset_minutes"]) is not int
+            or observed["offset_minutes"]!=-int(local.utcoffset().total_seconds()//60)
+            or type(observed["epoch_ms"]) not in (int,float)
+            or not math.isfinite(observed["epoch_ms"])
+            or not before.timestamp()*1000-30000<=observed["epoch_ms"]<=after.timestamp()*1000+30000):
+        raise SourceIncomplete("business_timezone_unverified")
+
+
+# Independent corroboration only. The visible anchor date is NOT used to
+# assign a display group, infer order creation or claim publication time.
+# Neither raw href nor any additional link parameter is returned.
+GROUP_DATE_SCAN = """els => els.map(a=>{
+    if(!a.getClientRects().length)return null;
+    const c=a.closest('._cardContent_NOLDK');
+    if(!c||!c.getClientRects().length||c.querySelectorAll('a._orderLinkLabel_edelo').length!==1)return null;
+    const address=Array.from(c.querySelectorAll('span')).filter(s=>s.children.length===0 &&
+        s.getClientRects().length && s.innerText.trim().startsWith('Воккер・'));
+    const group=c.parentElement?.parentElement?.parentElement;
+    if(address.length!==1||!group)return null;
+    const headings=Array.from(group.querySelectorAll('h6')).filter(h=>h.getClientRects().length && /^(Сегодня|Вчера)$/.test(h.innerText.trim()));
+    if(headings.length!==1)return null;
+    let u;try{u=new URL(a.getAttribute('href'),location.href);}catch{return null;}
+    if(u.origin!==location.origin||u.protocol!=='https:'||u.username||u.password||u.hash)return null;
+    const from=u.searchParams.getAll('dateFrom'),to=u.searchParams.getAll('dateTo');
+    if(from.length!==1||to.length!==1||!/^\\d{4}-\\d{2}-\\d{2}$/.test(from[0])||from[0]!==to[0])return null;
+    return {order:a.innerText.trim(),address:address[0].innerText.trim().slice('Воккер・'.length),
+        day:headings[0].innerText.trim(),date:from[0]};
+})"""
+
+
+def verify_group_dates(rendered,observation,mapping):
+    # No date evidence is not an empty successful proof during the ambiguous
+    # calendar window. A single mixed/absent/mismatching anchor bars publication.
+    if type(rendered) is not list or not rendered or len(rendered)!=observation["visible_total"]:
+        raise DateContextUnverified()
+    expected=[{"order":"Заказ № "+row["visible_order_number"],"address":mapping[row["restaurant_key"]],
+               "day":"Сегодня" if row["display_group_day"]==observation["through_date"] else "Вчера",
+               "date":row["display_group_day"]} for row in observation["rows"]]
+    if (len(expected)!=len(rendered) or any(type(x) is not dict or set(x)!={"order","address","day","date"}
+            or any(type(v) is not str for v in x.values()) for x in rendered)):
+        raise DateContextUnverified()
+    key=lambda x:(x["order"],x["address"],x["day"],x["date"])
+    if len(set(map(key,expected)))!=len(expected) or sorted(rendered,key=key)!=sorted(expected,key=key):
+        raise DateContextUnverified()
+
 
 class CommentUnverified(stage.Stop):
     """Only an already uniquely identified, still visible current card's text is ambiguous."""
@@ -112,13 +190,13 @@ def comment_state(page,mapping,observation,row,clock=None):
 
 class Chrome:
     """Normal persistent Chrome profile, headed display, standard sandbox/TLS."""
-    def __init__(self,profile):self.profile=profile;self.pw=None;self.ctx=None;self.passive_stability=False
+    def __init__(self,profile):self.profile=profile;self.pw=None;self.ctx=None;self.passive_stability=False;self.date_blocked=False
     def __enter__(self):
         try:
             from playwright.sync_api import sync_playwright
             self.pw=sync_playwright().start()
             self.ctx=self.pw.chromium.launch_persistent_context(str(self.profile),channel="chrome",headless=False,
-                chromium_sandbox=True,ignore_https_errors=False,accept_downloads=False)
+                chromium_sandbox=True,ignore_https_errors=False,accept_downloads=False,timezone_id=BUSINESS_TIMEZONE)
             self.ctx.set_default_timeout(15000)
             diag=self.ctx.new_page()
             try:
@@ -127,6 +205,7 @@ class Chrome:
             finally:diag.close()
             if len(self.ctx.pages)>1:raise stage.Stop("profile_unverified")
             self.page=self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+            verify_business_clock(self.page,stage.now)
             return self
         except BaseException:
             self.__exit__(None,None,None)
@@ -136,11 +215,26 @@ class Chrome:
             if self.ctx:self.ctx.close()
         finally:
             if self.pw:self.pw.stop()
+    def date_context_ready(self,stamp):
+        if not relative_day_ambiguous(stamp):self.date_blocked=False
+        return not self.date_blocked
+    def verify_date_context(self,mapping,observation,clock):
+        verify_business_clock(self.page,clock)
+        if not relative_day_ambiguous(clock()):return
+        try:
+            links=self.page.locator("a._orderLinkLabel_edelo")
+            verify_group_dates(links.evaluate_all(GROUP_DATE_SCAN),observation,mapping)
+        except Exception as exc:
+            self.date_blocked=True
+            if isinstance(exc,DateContextUnverified):raise
+            raise DateContextUnverified() from None
     def read(self,mapping,clock,authorize=lambda:True):
         if len(self.ctx.pages)!=1 or self.ctx.pages[0]!=self.page:raise stage.Stop("profile_unverified")
         try:
             self.clock=clock
             if not authorize():raise stage.Stop("permission_changed")
+            verify_business_clock(self.page,clock)
+            if not self.date_context_ready(clock()):raise DateContextUnverified()
             response=self.page.goto(rolling_url(clock()),wait_until="domcontentloaded",timeout=30000)
             if response is None:raise stage.Stop("source_unavailable")
             if response.status in (403,429):raise stage.Stop("activity_blocked")
@@ -150,11 +244,14 @@ class Chrome:
             try:self.page.get_by_role("heading",name=ui.TOTAL).wait_for(state="visible",timeout=30000)
             except Exception:
                 ui._check_blockers(self.page);ui._origin(self.page,clock());raise SourceIncomplete("heading_unavailable") from None
-            return ui.visible_read(self.page,mapping,clock,authorize,settle=self.passive_stability)
+            observation=ui.visible_read(self.page,mapping,clock,authorize,settle=self.passive_stability)
+            self.verify_date_context(mapping,observation,clock)
+            return observation
         except (stage.Stop,ui.RobotError):raise
         except Exception:raise stage.Stop("source_unavailable") from None
     def verify_snapshot(self,mapping,observation,clock,authorize):
         if not authorize():raise stage.Stop("permission_changed")
+        self.verify_date_context(mapping,observation,clock)
         ui._origin(self.page,clock());ui._check_blockers(self.page);ui._check_filters(self.page)
         total=observation["visible_total"]
         ui._require_same_total(self.page,total)
@@ -171,6 +268,11 @@ class Chrome:
         if sorted(rendered,key=lambda r:(r["order"],r["address"],r["day"],r["rating"]))!=sorted(expected,key=lambda r:(r["order"],r["address"],r["day"],r["rating"])):raise stage.Stop("observation_changed")
         ui._origin(self.page,clock());ui._check_blockers(self.page);ui._check_filters(self.page)
         ui._require_same_total(self.page,total)
+        self.verify_date_context(mapping,observation,clock)
+    def verify_calendar_recovery(self,mapping,observation,clock,authorize):
+        self.verify_snapshot(mapping,observation,clock,authorize)
+        verify_group_dates(self.page.locator("a._orderLinkLabel_edelo").evaluate_all(GROUP_DATE_SCAN),observation,mapping)
+        self.verify_snapshot(mapping,observation,clock,authorize)
     def confirm_transient(self,clock,authorize):
         # No navigation, refresh, DOM alteration, or provider request. Before
         # deferring, prove the same current page is still readable and allowed.
@@ -180,8 +282,10 @@ class Chrome:
         ui._total(self.page)
         if not authorize():raise stage.Stop("permission_changed")
     def comment_state(self,mapping,observation,row):
+        verify_business_clock(self.page,self.clock)
         return comment_state(self.page,mapping,observation,row,self.clock)
     def comment_evidence(self,mapping,observation,row,stamp):
+        verify_business_clock(self.page,self.clock)
         raw=rendered_comment(self.page,mapping,observation,row,self.clock)
         try:return alert_proof.evidence(row,raw,stamp)
         except stage.Stop as exc:
@@ -236,6 +340,77 @@ GROUP_RECOVERY_FLAG="WOKKER_VENDOR_PERIODIC_GROUP_RECOVERY"
 GROUP_RECOVERY_WIRE="WOKKER_VENDOR_PERIODIC_GROUP_RECOVERY_WIRE"
 GROUP_RECOVERY_LEDGER="WOKKER_VENDOR_PERIODIC_GROUP_RECOVERY_LEDGER"
 GROUP_RECOVERY_ARCHIVE="group-shift-archive.json"
+
+
+CALENDAR_RECOVERY_FLAG="WOKKER_VENDOR_PERIODIC_CALENDAR_RECOVERY"
+CALENDAR_RECOVERY_ARCHIVE="calendar-context-correction-archive.json"
+CALENDAR_RECOVERY_PREFIX="WOKKER_VENDOR_PERIODIC_CALENDAR_RECOVERY_"
+
+
+def calendar_recovery(mapping,previous,current,grant,stamp,ledger_raw,ledger_items,tomb_raw,tombs,pins):
+    """Exact one-shot calendar adjustment, never infer publication/delivery."""
+    def refuse():raise stage.Stop("observation_changed")
+    if os.getenv(CALENDAR_RECOVERY_FLAG)!="1" or previous is None or not grant:refuse()
+    original=wire.envelope(pins,previous);new_raw=wire.envelope(pins,current)
+    hashes={k:sha256(raw).hexdigest() for k,raw in
+            (("WIRE",original),("LEDGER",ledger_raw),("TOMBSTONES",tomb_raw))}
+    if any(os.getenv(CALENDAR_RECOVERY_PREFIX+k)!=value for k,value in hashes.items()):refuse()
+    old_at=stage.timestamp(previous["observed_at"]);at=stage.timestamp(current["observed_at"])
+    day=at.astimezone(MOSCOW).date();before=(day-timedelta(days=1)).isoformat();today=day.isoformat()
+    if (not relative_day_ambiguous(old_at) or relative_day_ambiguous(at)
+            or previous["through_date"]!=today or current["through_date"]!=today
+            or previous["from_date"]!=before or current["from_date"]!=before
+            or not grant[1]<=old_at<at<=stamp<grant[2]):refuse()
+    stage.proof(mapping,previous,old_at);stage.proof(mapping,current,stamp)
+    if (partial.parse_ledger(ledger_raw,previous,original,grant,stamp)!=ledger_items
+            or missing.encode(original,grant,tombs)!=tomb_raw):refuse()
+    old={partial.key(x):x for x in previous["rows"]};new={partial.key(x):x for x in current["rows"]}
+    shifted=set();unchanged=set();withdrawn=set();reappeared=set();items=dict(tombs)
+    for ident,row in old.items():
+        if row["display_group_day"]==today:
+            if new.get(ident)==dict(row,display_group_day=before):
+                shifted.add(ident)
+            elif new.get(ident)==row and ident in ledger_items:
+                # Independently corroborated unchanged current-day rows may
+                # retain only their existing exact eligibility marker.
+                unchanged.add(ident)
+            else:refuse()
+        elif row["display_group_day"]==before:
+            if ident in new:
+                if new[ident]!=row:refuse()
+            else:
+                withdrawn.add(ident)
+                k=missing.identity(grant,row);v=missing.witness(grant,row)
+                if k in items and items[k]!=v:refuse()
+                items[k]=v
+        else:refuse()
+    if not shifted or os.getenv(CALENDAR_RECOVERY_PREFIX+"SHIFT_COUNT")!=str(len(shifted)):refuse()
+    if os.getenv(CALENDAR_RECOVERY_PREFIX+"WITHDRAW_COUNT")!=str(len(withdrawn)):refuse()
+    if os.getenv(CALENDAR_RECOVERY_PREFIX+"UNCHANGED_COUNT")!=str(len(unchanged)):refuse()
+    for ident,row in new.items():
+        k=missing.identity(grant,row)
+        if k in items:
+            if items[k]!=missing.witness(grant,row):refuse()
+            reappeared.add(ident)
+    # Never erase or relabel an already eligible current-day marker.
+    if any(ident not in new or partial.witness(row)!=partial.witness(new[ident])
+           for ident,row in ledger_items.items()):refuse()
+    fresh=[r for ident,r in new.items() if ident not in old and ident not in reappeared]
+    if any(r["display_group_day"]!=today for r in fresh):refuse()
+    markers=dict(ledger_items)
+    markers.update({partial.key(r):partial.marker(r,at) for r in fresh})
+    if len(markers)>=200 or len(items)>missing.LIMIT:refuse()
+    def witness_record(ident):
+        row=old[ident]
+        return {"identity_hmac":missing.identity(grant,row),"old_witness":missing.witness(grant,row),
+                "new_witness":missing.witness(grant,new[ident]) if ident in new else None}
+    archive=wire.encode({"version":"wokker-vendor-calendar-correction-v2","epoch":grant[0],
+                         "prior_sha256":hashes,"new_wire_sha256":sha256(new_raw).hexdigest(),
+                         "prior_observed_at":old_at.isoformat(),"new_observed_at":at.isoformat(),
+                         "shifted":sorted(map(witness_record,shifted),key=lambda x:x["identity_hmac"]),
+                         "unchanged":sorted(map(witness_record,unchanged),key=lambda x:x["identity_hmac"]),
+                         "withdrawn":sorted(map(witness_record,withdrawn),key=lambda x:x["identity_hmac"])})
+    return fresh,markers,archive,items,reappeared,withdrawn
 
 
 def group_recovery(mapping,previous,current,grant,stamp,ledger_raw,ledger_items,pins):
@@ -336,7 +511,7 @@ class EarlyPublication:
 
 def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotonic,sleep=time.sleep,
                max_cycles=None,previous=None,last=None,read_alert_config=None,read_recovery_config=None,
-               capture_alert_proofs=True,read_mailbox_config=None):
+               capture_alert_proofs=True,read_mailbox_config=None,prior_hook=None):
     """At most two regular next cycles after proven growth; fatal errors stop."""
     try:
         try:
@@ -404,6 +579,15 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     (not alert_grant or read_alert_config(config,clock())==alert_grant) and
                     (not recovery_config or read_recovery_config(config,alert_grant,clock())==recovery_config))
                 except Exception:return False
+            # A previous ambiguous relative-date observation is retained only
+            # as a diagnostic; do not navigate or mutate proofs again until
+            # UTC and business dates agree.
+            date_ready=getattr(browser,"date_context_ready",None)
+            if date_ready is not None and not date_ready(stamp):
+                print("VENDOR_PERIODIC_DEFER: relative_group_date_unverified",flush=True)
+                cycles+=1
+                wait_until_next(begun,mono,sleep,allowed)
+                continue
             # A normal bounded capture must not start with a rolling URL that
             # necessarily expires during its maximum cycle. Do not retry a
             # wrong URL or relax the real-time scope check. Wait one bounded
@@ -427,16 +611,26 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             try:
                 observation=browser.read(mapping,clock,allowed)
                 checked=clock();captured_mono=mono() if early else None
-                group_archive=None;group_markers=None;withdrawn=set();reappeared=set();candidate_tombs=tombs
+                group_archive=None;calendar_archive=None;group_markers=None;withdrawn=set();reappeared=set();candidate_tombs=tombs
                 try:
                     if missing_mode:
                         fresh,baseline,candidate_tombs,reappeared,withdrawn=missing.plan(mapping,previous,observation,alert_grant,checked,tombs)
                     else:fresh,baseline=stage.compare(mapping,previous,observation,checked)
                 except stage.Stop as exc:
-                    if str(exc)!="observation_changed" or missing_mode or not partial_mode or recovery_config or receipt:raise
+                    if str(exc)!="observation_changed" or not partial_mode or recovery_config or receipt:raise
                     ledger_raw=stage.read_file(fd,partial.LEDGER,wire.MAX_BODY,uid,gid)
-                    fresh,group_markers,group_archive=group_recovery(mapping,previous,observation,alert_grant,checked,ledger_raw,ledger_items,pins)
-                    browser.verify_snapshot(mapping,observation,clock,allowed)
+                    if missing_mode:
+                        if os.getenv(CALENDAR_RECOVERY_FLAG)!="1" or not standing.enabled() or read_mailbox_config:raise
+                        tomb_raw=stage.read_file(fd,missing.FILE,wire.MAX_BODY,uid,gid,mode=0o600)
+                        fresh,group_markers,calendar_archive,candidate_tombs,reappeared,withdrawn=calendar_recovery(
+                            mapping,previous,observation,alert_grant,checked,ledger_raw,ledger_items,tomb_raw,tombs,pins)
+                        try:
+                            if stage.read_file(fd,CALENDAR_RECOVERY_ARCHIVE,wire.MAX_BODY,uid,gid,mode=0o600)!=calendar_archive:raise stage.Stop("observation_changed")
+                        except FileNotFoundError:pass
+                        browser.verify_calendar_recovery(mapping,observation,clock,allowed)
+                    else:
+                        fresh,group_markers,group_archive=group_recovery(mapping,previous,observation,alert_grant,checked,ledger_raw,ledger_items,pins)
+                        browser.verify_snapshot(mapping,observation,clock,allowed)
                     baseline=False
                 raw=wire.envelope(pins,observation)
                 dynamic_proof=None;dynamic_reason="no_active_receipt";dynamic_verified=0;exact_comments={}
@@ -524,7 +718,8 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     # Real Chrome provides the final read-only guard; test adapter
                     # must implement the same explicit contract.
                     final_started=mono() if early else None
-                    browser.verify_snapshot(mapping,observation,clock,allowed)
+                    if calendar_archive is not None:browser.verify_calendar_recovery(mapping,observation,clock,allowed)
+                    else:browser.verify_snapshot(mapping,observation,clock,allowed)
                 else:
                     proofs=alert_proof.carry(previous,observation,prior_proofs,checked) if alert_grant and capture_alert_proofs else []
                     if proofs:
@@ -560,6 +755,8 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     if not allowed():raise stage.Stop("permission_changed")
                     recovery_raw=recovery.build(raw,recovery_config,reread)
                     recovery.parse(recovery_raw,observation,raw,recovery_config,clock())
+                    date_check=getattr(browser,"verify_date_context",None)
+                    if date_check is not None:date_check(mapping,observation,clock)
                     stage.publish(fd,recovery.FILE,recovery_raw)
                 if read_mailbox_config and dynamic_proof is not None:
                     if current_mailbox()!=receipt:
@@ -572,6 +769,17 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                             if current_mailbox()!=receipt:
                                 dynamic_proof=None;dynamic_reason="receipt_changed"
                             else:raise
+                if not recovery_config:
+                    date_check=getattr(browser,"verify_date_context",None)
+                    if date_check is not None:date_check(mapping,observation,clock)
+            except DateContextUnverified:
+                # The actual browser blocks further navigation through this
+                # calendar mismatch. Checking health hides stale snapshot/proof.
+                if not allowed():raise stage.Stop("permission_changed")
+                print("VENDOR_PERIODIC_DEFER: relative_group_date_unverified",flush=True)
+                cycles+=1
+                wait_until_next(begun,mono,sleep,allowed)
+                continue
             except ui.VisibleTotalIncreased:
                 # A partially read or changing page proves nothing new. Only
                 # ordinary partial-mode with a same-day, same-grant baseline
@@ -603,6 +811,12 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                     except FileNotFoundError:
                         stage.publish(fd,GROUP_RECOVERY_ARCHIVE,group_archive,mode=0o600)
                     print("VENDOR_PERIODIC_RECOVERY: exact_group_shift_archived",flush=True)
+                if calendar_archive is not None:
+                    try:
+                        if stage.read_file(fd,CALENDAR_RECOVERY_ARCHIVE,wire.MAX_BODY,uid,gid,mode=0o600)!=calendar_archive:raise stage.Stop("observation_changed")
+                    except FileNotFoundError:
+                        stage.publish(fd,CALENDAR_RECOVERY_ARCHIVE,calendar_archive,mode=0o600)
+                    print("VENDOR_PERIODIC_RECOVERY: exact_calendar_context_archived",flush=True)
                 if missing_mode:
                     # Snapshot-bound file published before latest: any torn write
                     # stops on restart rather than losing dedup history.
@@ -634,6 +848,11 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                               "new_order_observations":len(fresh),"comment_states":counts,"telegram_sent":False}).decode(),flush=True)
             notify("WATCHDOG=1")
             previous=observation;cycles+=1;deferred_increases=0
+            # Ordinary publication and all current proofs are committed first.
+            if prior_hook is not None and prior_source.enabled():
+                if not standing.enabled() or not partial_mode or not alert_grant:
+                    raise stage.Stop("permission_required")
+                prior_hook.run(browser,observation,fd,uid,gid,mapping,config,alert_grant,clock,mono,begun,allowed)
             if max_cycles is not None and cycles>=max_cycles:break
             wait_until_next(begun,mono,sleep,allowed)
         return 0
@@ -695,7 +914,8 @@ def main(argv=None):
                     read_alert_config=(lambda base,stamp:alert_proof.config(gid,base,stamp)) if (alert_proof.enabled() or recovery.enabled()) else None,
                     read_recovery_config=(lambda base,grant,stamp:recovery.config(gid,base,grant,stamp)) if recovery.enabled() else None,
                     capture_alert_proofs=alert_proof.enabled(),
-                    read_mailbox_config=box.current if box else None)
+                    read_mailbox_config=box.current if box else None,
+                    prior_hook=prior_source.PostPublication() if prior_source.enabled() else None)
     except (Exception,KeyboardInterrupt) as exc:
         reason="operator_stopped" if isinstance(exc,KeyboardInterrupt) else stop_reason(exc)
         if fd is not None and locked:

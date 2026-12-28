@@ -22,6 +22,7 @@ from utils import vendor_order_standing_grant as standing
 from utils import vendor_partial_order_proof as partial
 from utils import vendor_cutover_recovery_wire as recovery
 from utils import vendor_recovery_mailbox as mailbox
+from utils import vendor_prior_day_source as prior_source
 from utils import vendor_reverse_snapshot as wire
 from scripts import vendor_reverse_tls_listener as tls
 from scripts.vendor_reverse_snapshot_listener import _credential_acl
@@ -206,6 +207,24 @@ class Slot:
         recovery.parse(r_raw,snap.observation,raw,r_cfg,now)
         return r_raw
 
+    def install_prior(self,raw,peer_pin):
+        if not prior_source.enabled() or not self.read_alert_config:
+            raise stage.Stop("permission_required")
+        now=self.clock();mapping,cfg=self.config(now);grant=self.read_alert_config(cfg,now)
+        return prior_source.install(self.group,mapping,cfg,grant,now,raw,peer_pin)
+
+    def get_prior(self,digest,peer_pin):
+        if not prior_source.enabled() or not self.read_alert_config or self.health()["state"]!="healthy":
+            raise stage.Stop("permission_required")
+        now=self.clock();mapping,cfg=self.config(now);grant=self.read_alert_config(cfg,now)
+        scope=prior_source.load(self.group,mapping,cfg,grant,now)
+        result=prior_source.get(self.source_fd,self.uid,self.group,digest,scope,mapping,cfg,grant,now,peer_pin)
+        if (self.config(self.clock())!=(mapping,cfg)
+                or self.read_alert_config(cfg,self.clock())!=grant
+                or prior_source.load(self.group,mapping,cfg,grant,self.clock())!=scope):
+            raise stage.Stop("permission_changed")
+        return result
+
     def ack(self,digest):
         now=self.clock();_,cfg=self.config(now)
         if self.health()["state"]!="healthy":raise stage.Stop("source_unavailable")
@@ -236,10 +255,24 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path==wire.GET_PATH:self.respond(200,self.server.slot.get())
             elif self.path==alert_proof.PATH:self.respond(200,self.server.slot.get_alerts())
             elif self.path==recovery.PATH:self.respond(200,self.server.slot.get_recovery())
+            elif re.fullmatch(re.escape(prior_source.PATH)+r"[0-9a-f]{64}",self.path):
+                self.respond(200,self.server.slot.get_prior(self.path[len(prior_source.PATH):],self.server.fingerprint))
             else:self.respond(404,b'{}')
         except Exception:self.respond(409,b'{}')
     def do_POST(self):
         lengths=self.headers.get_all("Content-Length")
+        if self.path==prior_source.POST_PATH:
+            if (not self.permitted() or not prior_source.enabled()
+                    or self.headers.get_all("Content-Type")!=["application/json"]
+                    or lengths is None or len(lengths)!=1 or not re.fullmatch(r"[1-9][0-9]{0,5}",lengths[0])
+                    or int(lengths[0])>wire.MAX_BODY):
+                self.respond(403,b'{}');return
+            try:
+                raw=self.rfile.read(int(lengths[0]))
+                if len(raw)!=int(lengths[0]):raise stage.Stop("permission_required")
+                self.respond(200,self.server.slot.install_prior(raw,self.server.fingerprint))
+            except Exception:self.respond(409,b'{}')
+            return
         if self.path==mailbox.PATH:
             if (not self.permitted() or not self.server.slot.install_mailbox
                     or self.headers.get_all("Content-Type")!=["application/json"]
@@ -308,12 +341,16 @@ def main(argv=None):
                 with tls.Server((str(bind),PORT),ctx,str(public),pin) as server:
                     server.RequestHandlerClass=Handler;server.slot=slot
                     print("VENDOR_PERIODIC_MTLS_READY",flush=True)
-                    cleanup_at=0
+                    cleanup_at=0;prior_cleanup_at=0
                     while True:
                         config(stage.now())
                         server.handle_request()
                         if box and monotonic()>=cleanup_at:
                             box.purge_expired(*mail_context());cleanup_at=monotonic()+15
+                        if prior_source.enabled() and monotonic()>=prior_cleanup_at:
+                            try:prior_source.purge_request(group,*mail_context())
+                            except (OSError,stage.Stop):pass
+                            prior_cleanup_at=monotonic()+15
         finally:
             if mailfd is not None:os.close(mailfd)
             os.close(receipt);os.close(source)

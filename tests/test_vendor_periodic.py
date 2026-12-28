@@ -1324,3 +1324,259 @@ def test_early_publication_modeled_multi_record_claim_capacity(tmp_path,monkeypa
                     or finish-at>timedelta(seconds=225) or finish-at>=timedelta(seconds=300)):break
             capacity+=1;tick=finish
         assert capacity==expected_capacity
+
+
+def test_vendor_business_clock_and_relative_group_dates_midnight():
+    # The source contains relative date headings; order prefixes are irrelevant.
+    before=datetime(2026,12,27,20,59,59,tzinfo=timezone.utc)
+    edge=datetime(2026,12,27,21,0,tzinfo=timezone.utc)
+    aligned=datetime(2026,12,28,0,0,tzinfo=timezone.utc)
+    assert not reader.relative_day_ambiguous(before)
+    assert reader.relative_day_ambiguous(edge)
+    assert reader.relative_day_ambiguous(aligned-timedelta(seconds=1))
+    assert not reader.relative_day_ambiguous(aligned)
+    class Page:
+        def __init__(self,value):self.value=value
+        def evaluate(self,script):
+            assert script==reader.CLOCK_CONTEXT
+            return self.value
+    value={"zone":"Europe/Moscow","day":"2026-12-28","offset_minutes":-180,
+           "epoch_ms":int(edge.timestamp()*1000)}
+    reader.verify_business_clock(Page(value),lambda:edge)
+    for wrong in (dict(value,zone="UTC"),dict(value,day="2026-12-27"),
+                  dict(value,offset_minutes=0),dict(value,epoch_ms=value["epoch_ms"]-31000)):
+        with pytest.raises(reader.SourceIncomplete):reader.verify_business_clock(Page(wrong),lambda:edge)
+    with pytest.raises(reader.SourceIncomplete):reader.relative_day_ambiguous(edge.replace(tzinfo=None))
+    raw=[{"order":"Заказ № 261225-0000001","address":M["point0"],"day":"Сегодня","rating":5},
+         {"order":"Заказ № 261226-0000002","address":M["point1"],"day":"Вчера","rating":2}]
+    day=edge.astimezone(stage.MOSCOW).date()
+    obs=pack_observation(M,raw,2,edge,day-timedelta(days=1),day)
+    links=[{k:x[k] for k in ("order","address","day")}|{"date":date}
+           for x,date in zip(raw,("2026-12-28","2026-12-27"))]
+    reader.verify_group_dates(links,obs,M)
+    assert obs["rows"][0]["display_group_day"]=="2026-12-28"
+    assert obs["rows"][0]["visible_order_number"].startswith("261225")
+    for bad in ([dict(links[0],date="2026-12-27"),links[1]],
+                [links[0],dict(links[1],date="2026-12-28")],
+                [links[0],None],[links[0]],[],[links[0],links[0]],
+                [dict(links[0],address=M["point1"]),links[1]]):
+        with pytest.raises(reader.DateContextUnverified):reader.verify_group_dates(bad,obs,M)
+    empty=pack_observation(M,[],0,edge,day-timedelta(days=1),day)
+    with pytest.raises(reader.DateContextUnverified):reader.verify_group_dates([],empty,M)
+
+
+def test_date_context_mismatch_defers_without_repeat_navigation_or_proof_write(tmp_path,monkeypatch):
+    c=Clock();c.stamp=datetime(2026,12,27,20,55,tzinfo=timezone.utc)
+    original=c.stamp;raw=wire.encode(permit(original))
+    cfg=lambda stamp:(M,stage.grant(raw,M,stamp))
+    class DateBrowser(Browser):
+        def __init__(self):super().__init__();self.blocked=False
+        def date_context_ready(self,stamp):
+            if not reader.relative_day_ambiguous(stamp):self.blocked=False
+            return not self.blocked
+        def read(self,mapping,clock,authorize=lambda:True):
+            assert authorize();self.reads+=1
+            if reader.relative_day_ambiguous(clock()):
+                self.blocked=True
+                raise reader.DateContextUnverified()
+            return observation(clock(),self.reads)
+    b=DateBrowser();watch=[]
+    monkeypatch.setattr(reader,"notify",lambda msg:watch.append(msg))
+    with directories(tmp_path) as (source,receipt):
+        uid=os.geteuid();gid=os.getegid()
+        assert reader.run_cycles(b,source,uid,gid,cfg,c.now,c.mono,c.sleep,max_cycles=3)==0
+        # First known good snapshot, one mismatching read at midnight, then
+        # zero further source navigation while the calendars still disagree.
+        assert b.reads==2 and b.comment_reads==0
+        health_raw=stage.read_file(source,"health.json",4096,uid,gid)
+        h=wire.decode(health_raw,limit=4096)
+        assert h["state"]=="checking" and h["last_success"]==original.isoformat()
+        # Consumer independently treats the retained snapshot as stale, so
+        # no transport may serve it while the date context is unresolved.
+        stale=stage.valid_health(health_raw,c.now())
+        assert stale["state"]=="stopped" and stale["reason"]=="heartbeat_stale"
+        retained=stage.read_file(source,"latest.json",wire.MAX_BODY,uid,gid)
+        assert wire.parse(retained,cfg(original)[1][0]).observation["observed_at"]==original.isoformat()
+        with pytest.raises(FileNotFoundError):stage.read_file(source,reader.alert_proof.FILE,wire.MAX_BODY,uid,gid)
+        assert "WATCHDOG=1" in watch
+        # No reset/deletion: the last good stage is still the comparison
+        # witness. The same browser may resume its next ordinary cadence
+        # only after the calendars align.
+        c.stamp=datetime(2026,12,27,23,56,tzinfo=timezone.utc)
+        assert reader.run_cycles(b,source,uid,gid,cfg,c.now,c.mono,c.sleep,max_cycles=2)==0
+        assert b.reads==3 and b.comment_reads==0
+        h=stage.valid_health(stage.read_file(source,"health.json",4096,uid,gid),c.now())
+        assert h["state"]=="healthy" and h["last_success"]==datetime(2026,12,28,0,1,tzinfo=timezone.utc).isoformat()
+        assert retained!=stage.read_file(source,"latest.json",wire.MAX_BODY,uid,gid)
+
+
+@pytest.mark.parametrize("case",["success","missing_today","wrong_rating","wrong_point","wrong_digest",
+                                 "shifted_marker","no_absolute_proof","bad_withdraw_count"])
+def test_one_shot_calendar_correction_preserves_identity_and_archive(tmp_path,monkeypatch,case):
+    from utils import vendor_order_standing_grant as standing,vendor_partial_order_proof as partial
+    from utils import vendor_order_alert_proof as proof,vendor_visibility_tombstones as missing
+    for name in standing.INCOMPATIBLE:monkeypatch.setenv(name,"0")
+    for flag in (standing.FLAG,partial.FLAG,missing.FLAG,reader.CALENDAR_RECOVERY_FLAG):
+        monkeypatch.setenv(flag,"1")
+    old_at=datetime(2026,12,27,21,31,tzinfo=timezone.utc)
+    at=datetime(2026,12,28,0,1,tzinfo=timezone.utc)
+    c=Clock();c.stamp=at
+    cfgraw=wire.encode(permit(old_at));cfg=lambda stamp:(M,stage.grant(cfgraw,M,stamp))
+    pins=cfg(old_at)[1][0];grant=(str(uuid4()),old_at-timedelta(minutes=1),at+timedelta(hours=1),b"k"*32)
+    day=at.astimezone(stage.MOSCOW).date()
+    def card(n,group,rating=5,point="point0"):
+        return {"order":f"Заказ № 261225-{n:07d}","address":M[point],"day":group,"rating":rating}
+    def obs(stamp,rows):return pack_observation(M,rows,len(rows),stamp,day-timedelta(days=1),day)
+    old=obs(old_at,[card(1,"Сегодня"),card(2,"Сегодня",2),card(3,"Вчера")])
+    oldraw=wire.envelope(pins,old)
+    prior_markers=[partial.marker(old["rows"][0],old_at)] if case=="shifted_marker" else []
+    ledgerraw=partial.ledger(oldraw,grant[0],prior_markers)
+    retired=obs(old_at,[card(9,"Вчера")])["rows"][0]
+    prior_tombs={missing.identity(grant,retired):missing.witness(grant,retired)}
+    tombraw=missing.encode(oldraw,grant,prior_tombs)
+    for k,data in (("WIRE",oldraw),("LEDGER",ledgerraw),("TOMBSTONES",tombraw)):
+        monkeypatch.setenv(reader.CALENDAR_RECOVERY_PREFIX+k,
+                           "0"*64 if k=="WIRE" and case=="wrong_digest" else sha256(data).hexdigest())
+    monkeypatch.setenv(reader.CALENDAR_RECOVERY_PREFIX+"SHIFT_COUNT","2")
+    monkeypatch.setenv(reader.CALENDAR_RECOVERY_PREFIX+"UNCHANGED_COUNT","0")
+    monkeypatch.setenv(reader.CALENDAR_RECOVERY_PREFIX+"WITHDRAW_COUNT","0" if case=="bad_withdraw_count" else "1")
+    rows=[card(1,"Вчера"),card(2,"Вчера",2),card(4,"Сегодня")]
+    if case=="missing_today":rows=rows[1:]
+    if case=="wrong_rating":rows[1]=card(2,"Вчера",1)
+    if case=="wrong_point":rows[1]=card(2,"Вчера",2,"point1")
+    class CorrectionBrowser(Browser):
+        def read(self,mapping,clock,authorize):
+            assert authorize();self.reads+=1;return obs(clock(),rows)
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):assert authorize()
+        def verify_calendar_recovery(self,mapping,snapshot,clock,authorize):
+            assert authorize();self.guards+=1
+            if case=="no_absolute_proof":raise stage.Stop("observation_changed")
+        def comment_evidence(self,mapping,snapshot,row,first):
+            self.comment_reads+=1;return proof.evidence(row,None,first)
+    b=CorrectionBrowser();b.guards=0
+    with directories(tmp_path) as (source,receipt):
+        uid=os.geteuid();gid=os.getegid()
+        publish(source,pins,old,old_at)
+        stage.publish(source,partial.LEDGER,ledgerraw)
+        stage.publish(source,missing.FILE,tombraw,mode=0o600)
+        run=lambda:reader.run_cycles(b,source,uid,gid,cfg,c.now,c.mono,c.sleep,max_cycles=1,
+                                       read_alert_config=lambda base,stamp:grant)
+        if case!="success":
+            assert run()==2
+            assert b.comment_reads==0
+            assert stage.read_file(source,"latest.json",wire.MAX_BODY,uid,gid)==oldraw
+            assert stage.read_file(source,partial.LEDGER,wire.MAX_BODY,uid,gid)==ledgerraw
+            assert stage.read_file(source,missing.FILE,wire.MAX_BODY,uid,gid,mode=0o600)==tombraw
+            with pytest.raises(FileNotFoundError):
+                stage.read_file(source,reader.CALENDAR_RECOVERY_ARCHIVE,wire.MAX_BODY,uid,gid,mode=0o600)
+            return
+        assert run()==0 and b.guards==2 and b.comment_reads==1
+        newraw=stage.read_file(source,"latest.json",wire.MAX_BODY,uid,gid)
+        new=wire.parse(newraw,pins).observation
+        archive=stage.read_file(source,reader.CALENDAR_RECOVERY_ARCHIVE,wire.MAX_BODY,uid,gid,mode=0o600)
+        a=wire.decode(archive)
+        assert len(a["shifted"])==2 and len(a["withdrawn"])==1
+        assert a["prior_sha256"]["WIRE"]==sha256(oldraw).hexdigest() and a["new_wire_sha256"]==sha256(newraw).hexdigest()
+        assert "261225" not in archive.decode()
+        tombs=missing.load(source,uid,gid,newraw,grant)
+        assert len(tombs)==2 and all(tombs[k]==v for k,v in prior_tombs.items())
+        markers=partial.parse_ledger(stage.read_file(source,partial.LEDGER,wire.MAX_BODY,uid,gid),new,newraw,grant,c.now())
+        assert len(markers)==1 and next(iter(markers.values()))["visible_order_number"].endswith("0000004")
+        assert next(iter(markers.values()))["first_seen"]==at.isoformat()
+        c.sleep(300)
+        assert run()==0 and b.guards==2 and b.comment_reads==2
+        assert stage.read_file(source,reader.CALENDAR_RECOVERY_ARCHIVE,wire.MAX_BODY,uid,gid,mode=0o600)==archive
+        finalraw=stage.read_file(source,"latest.json",wire.MAX_BODY,uid,gid)
+        final=wire.parse(finalraw,pins).observation
+        assert partial.parse_ledger(stage.read_file(source,partial.LEDGER,wire.MAX_BODY,uid,gid),final,finalraw,grant,c.now())==markers
+
+
+@pytest.mark.parametrize("case",["success","success_new","missing_count","wrong_count","noncanonical_count",
+                                 "unchanged_nonmarker","shifted_active","changed_active","no_absolute_proof"])
+def test_mixed_calendar_correction_91_shift_3_exact_active(tmp_path,monkeypatch,case):
+    from utils import vendor_order_standing_grant as standing,vendor_partial_order_proof as partial
+    from utils import vendor_order_alert_proof as proof,vendor_visibility_tombstones as missing
+    for name in standing.INCOMPATIBLE:monkeypatch.setenv(name,"0")
+    for flag in (standing.FLAG,partial.FLAG,missing.FLAG,reader.CALENDAR_RECOVERY_FLAG):
+        monkeypatch.setenv(flag,"1")
+    old_at=datetime(2026,12,27,23,55,tzinfo=timezone.utc)
+    at=datetime(2026,12,28,5,30,tzinfo=timezone.utc)
+    c=Clock();c.stamp=at
+    cfgraw=wire.encode(permit(old_at));cfg=lambda stamp:(M,stage.grant(cfgraw,M,stamp))
+    pins=cfg(old_at)[1][0];grant=(str(uuid4()),old_at-timedelta(minutes=1),at+timedelta(hours=1),b"k"*32)
+    day=at.astimezone(stage.MOSCOW).date()
+    def card(n,group,rating=5):
+        return {"order":f"Заказ № 261225-{n:07d}","address":M["point0"],"day":group,"rating":rating}
+    def obs(stamp,rows):return pack_observation(M,rows,len(rows),stamp,day-timedelta(days=1),day)
+    old=obs(old_at,[card(n,"Сегодня") for n in range(1,95)])
+    oldraw=wire.envelope(pins,old)
+    active={92,93,94}
+    if case=="unchanged_nonmarker":active.remove(94)
+    if case=="shifted_active":active.add(91);active.remove(94)
+    prior_markers=[partial.marker(row,old_at) for row in old["rows"] if int(row["visible_order_number"].split("-")[-1]) in active]
+    ledgerraw=partial.ledger(oldraw,grant[0],prior_markers)
+    tombraw=missing.encode(oldraw,grant,{})
+    for k,data in (("WIRE",oldraw),("LEDGER",ledgerraw),("TOMBSTONES",tombraw)):
+        monkeypatch.setenv(reader.CALENDAR_RECOVERY_PREFIX+k,sha256(data).hexdigest())
+    monkeypatch.setenv(reader.CALENDAR_RECOVERY_PREFIX+"SHIFT_COUNT","91")
+    monkeypatch.setenv(reader.CALENDAR_RECOVERY_PREFIX+"WITHDRAW_COUNT","0")
+    if case=="missing_count":monkeypatch.delenv(reader.CALENDAR_RECOVERY_PREFIX+"UNCHANGED_COUNT",raising=False)
+    else:monkeypatch.setenv(reader.CALENDAR_RECOVERY_PREFIX+"UNCHANGED_COUNT",
+                           {"wrong_count":"2","noncanonical_count":"03"}.get(case,"3"))
+    rows=[card(n,"Вчера" if n<=91 else "Сегодня",2 if case=="changed_active" and n==94 else 5) for n in range(1,95)]
+    if case=="success_new":rows.append(card(95,"Сегодня"))
+    prior_proofs=[partial.evidence(row,old_at,old_at,raw="Original synthetic comment") for row in prior_markers]
+    class CorrectionBrowser(Browser):
+        guards=0
+        def read(self,mapping,clock,authorize):
+            assert authorize();self.reads+=1;return obs(clock(),rows)
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):assert authorize()
+        def verify_calendar_recovery(self,mapping,snapshot,clock,authorize):
+            assert authorize();self.guards+=1
+            if case=="no_absolute_proof":raise stage.Stop("observation_changed")
+        def comment_evidence(self,mapping,snapshot,row,first):
+            self.comment_reads+=1;return proof.evidence(row,None,first)
+    b=CorrectionBrowser()
+    with directories(tmp_path) as (source,receipt):
+        uid=os.geteuid();gid=os.getegid()
+        publish(source,pins,old,old_at)
+        stage.publish(source,partial.LEDGER,ledgerraw)
+        stage.publish(source,proof.FILE,partial.build(oldraw,grant[0],prior_proofs))
+        stage.publish(source,missing.FILE,tombraw,mode=0o600)
+        run=lambda:reader.run_cycles(b,source,uid,gid,cfg,c.now,c.mono,c.sleep,max_cycles=1,
+                                       read_alert_config=lambda base,stamp:grant)
+        if case not in ("success","success_new"):
+            assert run()==2 and b.comment_reads==0
+            assert stage.read_file(source,"latest.json",wire.MAX_BODY,uid,gid)==oldraw
+            assert stage.read_file(source,partial.LEDGER,wire.MAX_BODY,uid,gid)==ledgerraw
+            assert stage.read_file(source,missing.FILE,wire.MAX_BODY,uid,gid,mode=0o600)==tombraw
+            with pytest.raises(FileNotFoundError):
+                stage.read_file(source,reader.CALENDAR_RECOVERY_ARCHIVE,wire.MAX_BODY,uid,gid,mode=0o600)
+            return
+        assert run()==0 and b.guards==2 and b.comment_reads==(4 if case=="success_new" else 3)
+        newraw=stage.read_file(source,"latest.json",wire.MAX_BODY,uid,gid)
+        new=wire.parse(newraw,pins).observation
+        archive=stage.read_file(source,reader.CALENDAR_RECOVERY_ARCHIVE,wire.MAX_BODY,uid,gid,mode=0o600)
+        a=wire.decode(archive)
+        assert a["version"]=="wokker-vendor-calendar-correction-v2"
+        assert len(a["shifted"])==91 and len(a["unchanged"])==3 and not a["withdrawn"]
+        assert all(x["old_witness"]==x["new_witness"] for x in a["unchanged"])
+        assert "261225" not in archive.decode()
+        markers=partial.parse_ledger(stage.read_file(source,partial.LEDGER,wire.MAX_BODY,uid,gid),new,newraw,grant,c.now())
+        original={partial.key(row):row for row in prior_markers}
+        assert all(markers[k]==v for k,v in original.items())
+        if case=="success_new":
+            additions=set(markers)-set(original)
+            assert len(additions)==1 and markers[next(iter(additions))]["first_seen"]==at.isoformat()
+        else:assert markers==original
+        refreshed=partial.parse(stage.read_file(source,proof.FILE,wire.MAX_BODY,uid,gid),new,newraw,grant[0],c.now(),grant[1])
+        assert set(refreshed)==set(markers)
+        assert all(refreshed[k]["first_seen"]==v["first_seen"] and refreshed[k]["state"]=="unverified"
+                   and refreshed[k]["reason"]=="comment_changed" for k,v in original.items())
+        assert missing.load(source,uid,gid,newraw,grant)=={}
+        c.sleep(300)
+        assert run()==0 and b.guards==2
+        assert stage.read_file(source,reader.CALENDAR_RECOVERY_ARCHIVE,wire.MAX_BODY,uid,gid,mode=0o600)==archive
+        finalraw=stage.read_file(source,"latest.json",wire.MAX_BODY,uid,gid)
+        final=wire.parse(finalraw,pins).observation
+        assert partial.parse_ledger(stage.read_file(source,partial.LEDGER,wire.MAX_BODY,uid,gid),final,finalraw,grant,c.now())==markers

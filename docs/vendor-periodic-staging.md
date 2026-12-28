@@ -292,3 +292,55 @@ fresh independently validated snapshots. No Maps is included.
 Очередность — process-local least-recently-attempted в точном текущем witness ledger, затем oldest first_seen, exact identity only in existing process memory. Повторно появившиеся tombstone по #714 не становятся новыми proof, отсутствующие markers удаляются из планировщика. После штатного рестарта порядок консервативно seed from уже проверенного предыдущего proof, skipped markers остаются unknown; нет отдельного постоянного списка raw IDs, нет изменения ledger/transport schema. При постоянном переполнении/повторных сбоях нельзя обещать конкретный срок каждой записи, но непрерывный нормальный цикл не зависает на двух старейших группах. Любая неполнота/изменение финального снимка или отозванная permission по прежнему strict stop до publication.
 
 Агрегатный journal `VENDOR_PERIODIC_EARLY_PUBLICATION: checks=N age_s=X final_s=Y next_final_reserve_s=Z` при успешной публикации (без IDs/текста) помогает сравнить реальный возраст snapshot и доступное окно; смотреть реальные sent/pending/claim deltas отдельно от ACK. В synthetic fixture старый режим: четыре 45-секундных комментария +30 сек final =210 сек до публикации; 30-секундная задержка poll уже больше 225. Early: две проверки +30 final =120, 30 poll оставляет 75 сек до той же границы; при предыдущем 70-секундном final reserve увеличивается, следующая публикация — 75 сек в fixture. В отдельном synthetic сценарии 44 ранее проверенных witness +37 новых, фактические две секунды на проверку и десять на final guard: OFF проверяет 75 и публикует за 160 сек, ON проверяет 16 и публикует за 42. Если искусственно принять phase poll 30 секунд и длительность полноценной claim+delivery 10 секунд, до неизменных 225/75 границ помещается соответственно 3 и 15 из новых pending за тот же пятиминутный цикл. Это не обещание live latency. До отдельного согласования OFF; не менять DB, Amvera, source timing или production.
+
+### Calendar corroboration at the UTC/Moscow boundary (source-only)
+ 
+The visible UI heading «Сегодня» / «Вчера» is relative, not a publication timestamp. A normal persistent Chromium context explicitly uses the business timezone `Europe/Moscow`; before read and final evidence publication the browser's standard Intl timezone, local date, UTC offset and wall clock are checked against the capture clock. Sandbox, TLS, authorization, scope, profile and navigation are otherwise unchanged.
+ 
+When the UTC calendar date and Moscow calendar date disagree, every visible card must also have one exact same-origin HTTPS anchor with matching single `dateFrom` and `dateTo` dates, corroborating the already-derived relative heading date. The anchor never assigns a date and never proves publication; order-number prefixes are not used. Missing/duplicate/noncanonical/foreign/mixed/mismatched link evidence or an empty list in this window defers the cycle without publishing a snapshot/proof. No raw href or extra query parameters are persisted. After a detected mismatch, no further navigation/read is attempted until the calendars agree; the existing checking health with prior last_success, permission rechecks and watchdog continue on normal cadence. The previous exact stage and ledger are retained.
+ 
+This is a fail-closed source-only compatibility guard. It does not repair previously staged wrong group labels, establish provider semantics, or guarantee overnight capture until an independently authorized actual browser test verifies relative labels and corroboration. A prior incorrect stage may require separate, exact operator-approved source reconciliation; never clear a witness ledger or send old observations to recover it. Source installation is a separate approved step with exact source artifact/hash, unchanged permissions and post-install protected browser verification.
+
+
+### Quarantined midnight stage: exact one-shot source correction (OFF)
+
+The guarded date-context reader intentionally does not rewrite an older
+persisted snapshot made before the guard existed. If a previously staged
+relative-heading snapshot was captured while UTC and Moscow dates disagreed,
+normal same-window validation can refuse the later corrected visible group.
+
+The separate `WOKKER_VENDOR_PERIODIC_CALENDAR_RECOVERY=1` is never a routine
+retry or permission extension. It is allowed only with the existing standing,
+partial-proof and terminal-missing source modes, exact unchanged grant, no
+mailbox/static recovery, after UTC/Moscow calendars agree, and an independently
+verified complete actual provider page. It requires the exact protected old
+wire, ledger and tombstone SHA-256 values in
+`WOKKER_VENDOR_PERIODIC_CALENDAR_RECOVERY_WIRE`,
+`..._LEDGER`, `..._TOMBSTONES`, as well as exact approved counts
+`..._SHIFT_COUNT`, `..._UNCHANGED_COUNT` and `..._WITHDRAW_COUNT` (canonical nonnegative decimals; unchanged may be zero).
+Operator must obtain those values from the authorized source and independently
+inspect the prior stage and actual current full source before allowing one
+correction; never infer counts from order-number dates or receiver totals.
+
+Every previously labelled Today order must still exist at exact same point
+and rating, with only Today -> Yesterday change, or remain identical Today
+and already have an exact active ledger marker. An unchanged nonmarker is refused.
+Unchanged markers retain the original first-observed witness, not new eligibility. Previous Yesterday rows
+may be unchanged or absent; missing ones use the ordinary keyed tombstone
+semantics, not a dispute or delivery assertion. Exact visible date links
+must corroborate every current group twice, including final guard after
+comment collection. Existing eligibility markers must remain exact and
+unchanged; if an older marker changed groups, this operation stops rather
+than relabelling or deleting it. Only genuinely new current-day identities
+may receive new first-observed markers. Old, withdrawn and tombstone-
+reappeared identities receive no new proof. A keyed, private immutable
+calendar-context-correction-archive.json binds old and fresh wire digests,
+old ledger/tombstone digests, real source observation times and shifted/
+unchanged/withdrawn identity witnesses (archive version v2). Existing prior tombstones are preserved.
+The source writes archive before any stage replacement and commits healthy
+heartbeat last; any torn file set fails closed on restart. A conflicting
+archive is never overwritten. Disable one-shot flag after successful
+correction; ordinary source validation resumes. This does not rewrite
+receiver history, restore Telegram delivery or establish publication time.
+Actual source-side operation and receiver acceptance require separate
+verification. Synthetic tests intentionally do not claim live recovery.

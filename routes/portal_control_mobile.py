@@ -154,7 +154,7 @@ def _render_shell(frontend, nonce=None, *, completed_only=False, audit_only=Fals
     raw = raw.replace('<link rel="manifest" href="/control-mobile.webmanifest">', '', 1)
     if nonce is None:
         raw = re.sub(r'<script defer src="/control-report-v3\.js[^"]*"></script>', '', raw, count=1)
-    raw = re.sub(r'src="/control-mobile-v3\.js(?:\?[^"]*)?"', 'src="/control-mobile-v3.js?v=audit-photo-removal-1"', raw, count=1)
+    raw = re.sub(r'src="/control-mobile-v3\.js(?:\?[^"]*)?"', 'src="/control-mobile-v3.js?v=audit-execution-1-photo-removal-1"', raw, count=1)
     return web.Response(text=raw, content_type="text/html", headers=_HEADERS)
 
 

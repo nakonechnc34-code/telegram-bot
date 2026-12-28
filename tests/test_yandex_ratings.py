@@ -374,6 +374,11 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
         with conn,conn.cursor(cursor_factory=RealDictCursor) as c:
             c.execute((root/"docs/sql/wokker-vendor-all-service-digest.sql").read_text())
             monday=datetime(2026,12,28,15,30,tzinfo=r.MOSCOW)
+            # Earlier current-clock fixture can have stored a newer same-day
+            # two-point snapshot. Clear only its disposable test row before
+            # the fixed-time fourteen-point scenario; production freshness
+            # and monotonic acceptance remain unchanged and tested below.
+            c.execute("DELETE FROM wokker_yandex_ratings.snapshot WHERE source='vendor' AND report_date=%s",(monday.date(),))
             keys=sorted(prep.TERRITORY)+sorted(prep.NETWORK-prep.TERRITORY)
             network=[{"key":k,"name":f"Ресторан {i:02d}"} for i,k in enumerate(keys)]
             scoped=network[:6]

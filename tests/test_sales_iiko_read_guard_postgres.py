@@ -709,7 +709,7 @@ def test_serial_db_failure_lost_uncertain_write_and_deadline_no_takeover(isolate
         a=_paced_grant(cur,scope)
         assert a[0]=="granted"
         cur.execute("""CREATE FUNCTION reject_hold_write() RETURNS trigger LANGUAGE plpgsql
-            AS $ BEGIN RAISE EXCEPTION 'synthetic hold write failure'; END; $""")
+            AS $reject$ BEGIN RAISE EXCEPTION 'synthetic hold write failure'; END; $reject$""")
         cur.execute("""CREATE TRIGGER reject_hold_write BEFORE UPDATE ON wokker_iiko_account_hold
             FOR EACH ROW EXECUTE FUNCTION reject_hold_write()""")
     # Provider response was rate limited; DB rejects a hold write and the entire

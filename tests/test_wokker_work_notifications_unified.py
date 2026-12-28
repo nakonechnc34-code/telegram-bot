@@ -830,7 +830,16 @@ def test_cancel_stub_transports_restart_revoke_and_preserve_consent(db, monkeypa
                                 WHERE channel='ios' AND state='accepted'""")[0]
     assert ios._open_work("apple",handle) == {
         "target":"personal_schedule","week":"next","cancelled_day":str(tomorrow)}
-    assert native.read_staff_delivery("android-1",1,event)["shifts"] == []
+    legacy_expected={"notice":str(event),"target":"personal_schedule","day":str(tomorrow),"shifts":[]}
+    before_taps=(db.query("SELECT event_id,channel,uid,state,handle,lease_until FROM wokker_work.targets ORDER BY 1,2,3"),
+                 db.query("SELECT outbox_id,user_id,state,generation,attempts,lease_until FROM wokker_notification_deliveries ORDER BY 1,2"),
+                 db.query("SELECT outbox_id,user_id,claimed_at FROM wokker_notification_recipient_claims ORDER BY 1,2"))
+    assert native.read_staff_delivery("android-1",1,event)==legacy_expected
+    assert ios._open_work("apple",handle)=={"target":"personal_schedule","week":"next","cancelled_day":str(tomorrow)}
+    assert native.read_staff_delivery("android-1",1,event)==legacy_expected
+    assert (db.query("SELECT event_id,channel,uid,state,handle,lease_until FROM wokker_work.targets ORDER BY 1,2,3"),
+            db.query("SELECT outbox_id,user_id,state,generation,attempts,lease_until FROM wokker_notification_deliveries ORDER BY 1,2"),
+            db.query("SELECT outbox_id,user_id,claimed_at FROM wokker_notification_recipient_claims ORDER BY 1,2"))==before_taps
     db.query("UPDATE users SET position='Повар' WHERE user_id=1")
     assert not ios._open_work("apple",handle)
     assert not native.read_staff_delivery("android-1",1,event)
@@ -1332,9 +1341,23 @@ def test_v7_point_capture_delivery_open_and_legacy_isolation(db,monkeypatch):
     assert not ios._open_work("apple",handle)
     assert not native.read_staff_delivery("android-2",2,event,V7_NOTICE_CAPABILITY)
     assert not ios._open_work("not-pilot",handle,V7_NOTICE_CAPABILITY)
-    result=native.read_staff_delivery("android-1",1,event,V7_NOTICE_CAPABILITY)
-    assert result["point_shifts"]==[{"restaurant":"Point B","position":"Горячий цех","start":750,"end":840}]
-    assert ios._open_work("apple",handle,V7_NOTICE_CAPABILITY)["restaurant"]=="Point B"
+    # A single bounded final projection contract for both channels. The
+    # native Android wrapper adds only the notice identity; iOS gets the same
+    # point-specific data and neither exposes employee/role/session/raw arrays.
+    expected={"target":"personal_schedule","capability":V7_NOTICE_CAPABILITY,
+              "day":db.day.isoformat(),"week":"current","restaurant":"Point B",
+              "cancelled_at_point":False,
+              "point_shifts":[{"restaurant":"Point B","position":"Горячий цех","start":750,"end":840}]}
+    def durable_snapshot():
+        return (db.query("SELECT event_id,channel,uid,state,handle,lease_until FROM wokker_work.targets ORDER BY 1,2,3"),
+                db.query("SELECT outbox_id,user_id,state,generation,attempts,lease_until FROM wokker_notification_deliveries ORDER BY 1,2"),
+                db.query("SELECT outbox_id,user_id,claimed_at FROM wokker_notification_recipient_claims ORDER BY 1,2"))
+    before=durable_snapshot()
+    assert native.read_staff_delivery("android-1",1,event,V7_NOTICE_CAPABILITY)=={"notice":str(event),**expected}
+    assert ios._open_work("apple",handle,V7_NOTICE_CAPABILITY)==expected
+    assert native.read_staff_delivery("android-1",1,event,V7_NOTICE_CAPABILITY)=={"notice":str(event),**expected}
+    assert ios._open_work("apple",handle,V7_NOTICE_CAPABILITY)==expected
+    assert durable_snapshot()==before
     monkeypatch.setenv("WOKKER_NOTIFICATION_V7_ANDROID_VERSION","20")
     assert not native.read_staff_delivery("android-1",1,event,V7_NOTICE_CAPABILITY)
     assert not ios._open_work("apple",handle,V7_NOTICE_CAPABILITY)
@@ -1342,11 +1365,23 @@ def test_v7_point_capture_delivery_open_and_legacy_isolation(db,monkeypatch):
     cancelled=publish("b",4,[legacy_visit])
     assert staff_run(db)==([1],["apple"])
     assert staff_run(db)==([],[])
-    point_result=native.read_staff_delivery("android-1",1,cancelled,V7_NOTICE_CAPABILITY)
-    assert point_result["cancelled_at_point"] is True and point_result["restaurant"]=="Point B"
+    cancel_handle=db.query("SELECT handle::text FROM wokker_work.targets WHERE event_id=%s AND channel='ios'",(cancelled,))[0][0]
+    cancelled_expected={**expected,"cancelled_at_point":True}
+    before_cancel_taps=durable_snapshot()
+    # Removed ranges at Point B, not an empty whole day or a false removal at A.
+    assert native.read_staff_delivery("android-1",1,cancelled,V7_NOTICE_CAPABILITY)=={"notice":str(cancelled),**cancelled_expected}
+    assert ios._open_work("apple",cancel_handle,V7_NOTICE_CAPABILITY)==cancelled_expected
+    assert not native.read_staff_delivery("android-1",1,cancelled)
+    assert not ios._open_work("apple",cancel_handle)
+    assert not native.read_staff_delivery("android-2",2,cancelled,V7_NOTICE_CAPABILITY)
+    assert not ios._open_work("not-pilot",cancel_handle,V7_NOTICE_CAPABILITY)
+    assert native.read_staff_delivery("android-1",1,cancelled,V7_NOTICE_CAPABILITY)=={"notice":str(cancelled),**cancelled_expected}
+    assert ios._open_work("apple",cancel_handle,V7_NOTICE_CAPABILITY)==cancelled_expected
+    assert durable_snapshot()==before_cancel_taps
     assert db.query("SELECT shifts FROM schedule_day_publications WHERE restaurant_key='a' AND revision=1")[0][0]==[home]
     publish("b",5,[visit,legacy_visit])
     assert not native.read_staff_delivery("android-1",1,cancelled,V7_NOTICE_CAPABILITY)
+    assert not ios._open_work("apple",cancel_handle,V7_NOTICE_CAPABILITY)
     db.query("UPDATE wokker_native_push_devices SET installed=18 WHERE session_key='android-1'")
     assert not native.read_staff_delivery("android-1",1,event,V7_NOTICE_CAPABILITY)
     assert ios.sync_save("apple",None,None,True)

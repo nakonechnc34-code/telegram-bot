@@ -591,7 +591,7 @@ def _exercise_android_bounded_candidate_order(q,restored):
     match=re.search(r'cur\.execute\("""(SELECT o\.id,o\.kind,o\.occurrence,o\.restaurant_key,o\.created_at[\s\S]*?ORDER BY o\.id DESC LIMIT 20)"""',original)
     assert match, "Review the bounded capability if the canonical source query changes"
     canonical=match.group(1)
-    account={"user_id":78421,"login":"fixture","position":"Холодный цех",
+    account={"user_id":78421,"login":"fixture","position":"Сотрудник",
              "is_fired":False,"is_super_admin":False,"restaurant_key":"wk-fixture"}
     # This fixture is limited to precisely the known admitted synthetic
     # position. Do not claim SQL/Python role equivalence beyond this record.
@@ -603,13 +603,16 @@ def _exercise_android_bounded_candidate_order(q,restored):
     q("CREATE ROLE wk_test_android_candidates LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION",role="ci")
     made=False
     saved=q("SELECT last_used_at FROM web_sessions WHERE token='a1'",role="ci")[0][0]
+    saved_position=q("SELECT position FROM users WHERE user_id=78421",role="ci")[0][0]
     try:
+        # Temporary synthetic admitted employee position; restore fixture exactly.
+        q("UPDATE users SET position='Сотрудник' WHERE user_id=78421",role="ci")
         # Exact identity/consent/session lock, fixed candidate ordering.
         # Only the single synthetic admitted role is represented here.
         q("""CREATE FUNCTION wokker_work.wk_test_android_candidate_ids(
               request_session text,employee bigint,notice bigint)
              RETURNS TABLE(event_id bigint) LANGUAGE plpgsql SECURITY DEFINER
-             SET search_path=pg_catalog AS $
+             SET search_path=pg_catalog AS $$
              BEGIN
                PERFORM 1 FROM public.web_sessions s
                  JOIN public.users u ON u.user_id=s.user_id
@@ -618,7 +621,7 @@ def _exercise_android_bounded_candidate_order(q,restored):
                    AND d.installed>=12 AND d.expires_at>clock_timestamp()
                    AND s.last_used_at>clock_timestamp()-30*interval '1 day'
                    AND NOT coalesce(u.is_fired,false) AND u.login IS NOT NULL
-                   AND u.position='Холодный цех' AND NOT coalesce(u.is_super_admin,false)
+                   AND u.position='Сотрудник' AND NOT coalesce(u.is_super_admin,false)
                  FOR SHARE OF d,s,u;
                IF NOT FOUND THEN RETURN; END IF;
                RETURN QUERY SELECT o.id FROM public.wokker_notification_deliveries d
@@ -628,7 +631,7 @@ def _exercise_android_bounded_candidate_order(q,restored):
                    AND o.kind IN ('news.published','order.submitted','schedule.published')
                    AND (notice IS NULL OR o.id=notice)
                  ORDER BY o.id DESC LIMIT 20;
-             END $;
+             END $$;
              REVOKE ALL ON FUNCTION wokker_work.wk_test_android_candidate_ids(text,bigint,bigint) FROM PUBLIC;
              GRANT USAGE ON SCHEMA wokker_work TO wk_test_android_candidates;
              GRANT EXECUTE ON FUNCTION wokker_work.wk_test_android_candidate_ids(text,bigint,bigint) TO wk_test_android_candidates""")
@@ -697,6 +700,7 @@ def _exercise_android_bounded_candidate_order(q,restored):
         assert q("SELECT count(*) FROM wokker_notification_recipient_claims WHERE outbox_id=ANY(%s)",(ids,),"ci")==[(len(ids),)]
     finally:
         q("UPDATE web_sessions SET last_used_at=%s WHERE token='a1'",(saved,),"ci")
+        q("UPDATE users SET position=%s WHERE user_id=78421",(saved_position,),"ci")
         q("DELETE FROM wokker_notification_outbox WHERE id=ANY(%s)",(ids,),"ci")
         if made:
             q("DROP FUNCTION "+signature)
@@ -834,12 +838,12 @@ def _exercise_ios_news_final_projection(q,restored,handle,schedule_handle,monkey
         # It is scoped to the News branch, not schedule/pilot or enrollment.
         q("""CREATE FUNCTION wokker_work.wk_test_ios_news_projection_input(ref uuid,session_key text)
              RETURNS TABLE(kind text,login text,position text,is_fired boolean)
-             LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $
+             LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
              SELECT t.kind,u.login,u.position,u.is_fired
              FROM wokker_work.ios_open(ref,session_key,NULL) t
              JOIN public.users u ON t.uid=u.user_id
              WHERE t.kind='news.published'
-             $;
+             $$;
              REVOKE ALL ON FUNCTION wokker_work.wk_test_ios_news_projection_input(uuid,text) FROM PUBLIC;
              GRANT USAGE ON SCHEMA wokker_work TO wk_test_ios_news_projection;
              GRANT EXECUTE ON FUNCTION wokker_work.wk_test_ios_news_projection_input(uuid,text) TO wk_test_ios_news_projection""")

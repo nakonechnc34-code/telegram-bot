@@ -6,7 +6,7 @@ Routes для дашборда Товарооборот.
 import io
 import csv
 import json
-from utils.sales_check_values import ALL_CHECKS, PAYMENT_CHECKS
+from utils.sales_check_values import ALL_CHECKS, PAYMENT_CHECKS, IIKO_HOUR_CHECKS, reconcile_stored_channel_groups
 import os
 import asyncio
 import uuid
@@ -1867,13 +1867,15 @@ def _channel_receipt_coverage(groups, mapping):
         key = (name, group["restaurant_key"])
         point = by_point.setdefault(key, {"complete": True, "checks": 0, "partial_checks": None})
         checks = group["payment_checks"]
+        if group.get("iiko_day_incomplete"):
+            point["complete"] = False
         if group["payment_check_rows"] != group["row_count"] or not valid_count(checks):
             point["complete"] = False
         else:
             point["checks"] += int(checks)
             # Partial-point subtotals must never include a single reconciled
             # bucket from an hour with an incomplete independent baseline.
-            if (group["restaurant_key"], group.get("day"), group.get("hour")) in verified_hours:
+            if group.get("iiko_hour_verified", (group["restaurant_key"], group.get("day"), group.get("hour")) in verified_hours):
                 point["partial_checks"] = (point["partial_checks"] or 0) + int(checks)
     result = {}
     for (name, _), point in by_point.items():
@@ -1910,7 +1912,7 @@ def _executive_restaurant_metrics(rows, mapping):
         activity = channel + "_has_activity"
         item[activity] = (item.get(activity, False) or amount != 0 or bool(channel_count and channel_count > 0)
                           or ("payment_activity" in row and bool(row["payment_activity"])))
-        if channel_coverage != row["row_count"] or channel_count is None:
+        if row.get("iiko_day_incomplete") or channel_coverage != row["row_count"] or channel_count is None:
             item[channel_checks] = None
         elif item[channel_checks] is not None:
             item[channel_checks] += float(channel_count)
@@ -2499,9 +2501,15 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
                 # Match the completed-hour comparison used by the desktop reader.
                 prev_end = date_from - timedelta(days=6) if days == 1 else date_from
                 prev_start = prev_end - timedelta(days=days)
-                prev_where, _ = _where(conditions, [prev_start, prev_end, *params[2:]])
+                # Read whole local hours before any channel filter. Otherwise
+                # a filtered payment subtotal cannot prove an independent total.
+                full_conditions = [condition for condition in conditions if condition != channel_condition]
+                full_params = params[:-1] if channel_condition is not None else params
+                full_where, _ = _where(full_conditions, full_params)
+                prev_params = [prev_start, prev_end, *full_params[2:]]
+                prev_where, _ = _where(full_conditions, prev_params)
                 async def summary_groups(where_sql, query_args):
-                    return await conn.fetch(f"""
+                    groups = await conn.fetch(f"""
                         SELECT sr.payment_method AS payment_method, sr.sale_date AS day,
                                CASE WHEN (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
                                     THEN (sr.extra_data::jsonb->>'opening_hour')::int END AS hour,
@@ -2511,11 +2519,18 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
                                COUNT({discounts_value}) AS discount_rows,
                                SUM({discounts_value}) AS discounts,
                                0 AS guest_rows, NULL AS guests, sr.restaurant_key,
-                               COUNT({payment_checks}) AS payment_check_rows, SUM({payment_checks}) AS payment_checks
-                        FROM sales_records sr {where_sql} GROUP BY 1, 2, 3, sr.restaurant_key
+                               COUNT({payment_checks}) AS payment_check_rows, SUM({payment_checks}) AS payment_checks,
+                               COUNT(*) FILTER (WHERE snap.import_id IS NOT NULL OR
+                                   sr.extra_data::jsonb ? 'iiko_hour_checks_contribution') AS iiko_rows,
+                               COUNT({IIKO_HOUR_CHECKS}) AS independent_rows,
+                               SUM({IIKO_HOUR_CHECKS}) AS independent_checks
+                        FROM sales_records sr LEFT JOIN sales_iiko_snapshots snap
+                          ON snap.restaurant_key=sr.restaurant_key AND snap.sale_date=sr.sale_date AND snap.import_id=sr.import_id
+                        {where_sql} GROUP BY 1, 2, 3, sr.restaurant_key
                     """, *query_args)
-                current = await summary_groups(w, params)
-                previous = await summary_groups(prev_where, [prev_start, prev_end, *params[2:]])
+                    return reconcile_stored_channel_groups(groups, channel_methods, other=channel == "other")
+                current = await summary_groups(full_where, full_params)
+                previous = await summary_groups(prev_where, prev_params)
                 prev_total = float(sum(group["sales"] for group in previous))
                 current_metrics = _sales_period_metrics(current, ts)
                 if confirmed_empty:
@@ -2587,7 +2602,7 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
                         # Hour totals used to complete coverage aren't attributable to a channel.
                         checks = group["payment_checks"]
                         prior = counts.get(name, 0)
-                        if (prior is None or group["payment_check_rows"] != group["row_count"] or
+                        if (prior is None or group.get("iiko_day_incomplete") or group["payment_check_rows"] != group["row_count"] or
                                 checks is None or not Decimal(checks).is_finite() or checks < 0 or checks != int(checks)):
                             counts[name] = None
                         else:

@@ -1,5 +1,6 @@
 import os
 import asyncio
+import signal
 import logging
 import gzip
 import re
@@ -1012,16 +1013,56 @@ async def main():
         logging.info("⏳ Миграции пропущены (RUN_MIGRATIONS=false)")
 
     runner = web.AppRunner(app, access_log=None)
-    await runner.setup()
-    site = web.TCPSite(runner, "0.0.0.0", port)
-    await site.start()
+    stop_requested = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    signal_registered = False
+    workers = []
+    try:
+        # Docker/Kubernetes normally stop a healthy replica with SIGTERM.
+        # Let the normal shutdown path run instead of exiting abruptly.
+        try:
+            loop.add_signal_handler(signal.SIGTERM, stop_requested.set)
+            signal_registered = True
+        except NotImplementedError:
+            # Preserve the existing cancellation path on Windows.
+            pass
+        await runner.setup()
+        if stop_requested.is_set():
+            return
+        site = web.TCPSite(runner, "0.0.0.0", port)
+        await site.start()
 
-    logging.info(f"✅ Server on port {port}")
-    logging.info(f"👤 Admin: {config.ADMIN_LOGIN}")
+        logging.info(f"✅ Server on port {port}")
+        logging.info(f"👤 Admin: {config.ADMIN_LOGIN}")
+        if not stop_requested.is_set():
+            await _run_workers(stop_requested, workers)
+    finally:
+        logging.info("🛑 Завершение работы сервера...")
+        for worker in workers:
+            worker.cancel()
+        try:
+            # Stop accepting new connections before draining existing handlers.
+            for listener in tuple(runner.sites):
+                await listener.stop()
+            await asyncio.gather(*workers, return_exceptions=True)
+        finally:
+            try:
+                await runner.cleanup()
+            finally:
+                try:
+                    await close_async_pool()
+                finally:
+                    try:
+                        await asyncio.to_thread(close_pool)
+                    finally:
+                        if signal_registered:
+                            loop.remove_signal_handler(signal.SIGTERM)
 
-    control_worker = asyncio.create_task(schedule_worker(app))
-    mail_worker = asyncio.create_task(email_worker(app))
-    workers = [control_worker, mail_worker, asyncio.create_task(sales_telegram_schedule.worker(get_pool(app)))]
+
+async def _run_workers(stop_requested, workers):
+    workers.append(asyncio.create_task(schedule_worker(app)))
+    workers.append(asyncio.create_task(email_worker(app)))
+    workers.append(asyncio.create_task(sales_telegram_schedule.worker(get_pool(app))))
     from utils import vendor_local_preflight
     if vendor_local_preflight.run_id():
         workers.append(asyncio.create_task(vendor_local_preflight.run()))
@@ -1063,6 +1104,8 @@ async def main():
             await asyncio.to_thread(vendor_review_routes.observe_proof_gates)
         except Exception:
             logging.warning("Yandex review proof observation unavailable")
+    if stop_requested.is_set():
+        return
     if yandex_db.enabled() and vendor_review_worker.worker_enabled():
         workers.append(asyncio.create_task(vendor_review_worker.worker()))
     network_configured = bool(os.getenv(iiko_sales.MAPPINGS_ENV, "").strip())
@@ -1090,16 +1133,7 @@ async def main():
                 )))
         except iiko_sales.SyncError:
             logging.warning("Sales iiko pilot: invalid restaurant mapping; worker not started")
-    try:
-        await asyncio.Event().wait()
-    finally:
-        logging.info("🛑 Завершение работы сервера...")
-        for worker in workers:
-            worker.cancel()
-        await asyncio.gather(*workers, return_exceptions=True)
-        await runner.cleanup()
-        await close_async_pool()
-        await asyncio.to_thread(close_pool)
+    await stop_requested.wait()
 
 
 if __name__ == "__main__":

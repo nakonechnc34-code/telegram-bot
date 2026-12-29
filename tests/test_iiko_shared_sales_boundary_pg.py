@@ -280,9 +280,12 @@ class CloudResponse:
 
 
 class CloudSession:
-    def __init__(self,fail=None):
+    def __init__(self,fail=None,stop_payload=None,group_payload=None,alive_payload=None):
         self.calls=[]
         self.fail=fail
+        self.stop_payload=stop_payload
+        self.group_payload=group_payload
+        self.alive_payload=alive_payload
     def __call__(self,**kwargs):
         assert kwargs["trust_env"] is False and kwargs["auto_decompress"] is False
         return self
@@ -296,11 +299,11 @@ class CloudSession:
         self.calls.append((path,kwargs))
         if self.fail and path==self.fail[0]:
             return CloudResponse(self.fail[1],{})
-        mapping={cloud.AUTH:{"token":"cloud-token"},
+        mapping={cloud.AUTH:{"token":"cloud-token"},cloud.AUTH_V2:{"token":"cloud-token"},
                  "/api/1/organizations":org_response(),
-                 "/api/1/terminal_groups":group_response(),
-                 "/api/1/terminal_groups/is_alive":alive_response(),
-                 "/api/1/stop_lists":stops_response()}
+                 "/api/1/terminal_groups":group_response() if self.group_payload is None else self.group_payload,
+                 "/api/1/terminal_groups/is_alive":alive_response() if self.alive_payload is None else self.alive_payload,
+                 "/api/1/stop_lists":stops_response() if self.stop_payload is None else self.stop_payload}
         return CloudResponse(200,mapping[path])
 
 
@@ -395,3 +398,88 @@ def test_cloud_one_five_call_batch_feeds_multi_route_publication(live_lab,monkey
         cleanup(live_lab)
         with live_lab.transaction() as cur:
             cur.execute("DROP TABLE public.stoplists_outbox_event_keys,public.stoplists_outbox_draft")
+
+
+
+def test_cloud_v2_explicit_independent_grant_and_provider_only_observation(live_lab,monkeypatch):
+    import asyncio
+    from utils import iiko_stoplists_cloud as cloud
+    from tests.test_iiko_stoplists_adapter import SCOPES,PRODUCT,stops_response,group_response,alive_response
+    login,now=_cloud_env(live_lab,monkeypatch)
+    raw=os.getenv(cloud.PLAN_ENV)
+    values={"appId":"fixture-stoplist-app","clientSecret":"fixture-stoplist-secret",
+            "apiKey":"fixture-stoplist-key"}
+    monkeypatch.delenv(cloud.KEY_ENV)
+    monkeypatch.setenv(cloud.AUTH_MODE_ENV,"v2")
+    for k,name in cloud.V2_ENV.items():monkeypatch.setenv(name,values[k])
+    # Sleeping group, explicitly offline group, and missing returned group
+    # are all unknown; only explicit, valid, alive provider responses count.
+    returned=SCOPES[:-3]
+    rows={s:[{"productId":PRODUCT,"sizeId":None,"balance":0,"dateAdd":None}] for s in returned}
+    rows[SCOPES[0]]=[]
+    rows[SCOPES[1]][0]["balance"]=4
+    fake=CloudSession(stop_payload=stops_response(returned,rows),
+        group_payload=group_response(SCOPES[:-1],SCOPES[-1:]),
+        alive_payload=alive_response(SCOPES[:-2],SCOPES[-2:-1]))
+    # Legacy owner HMAC cannot authorize even the v2 auth request.
+    assert asyncio.run(cloud.qualification(clock=lambda:now,_session_factory=fake))["status"]=="cloud_scope_unqualified"
+    assert not fake.calls
+    fp,pfp=cloud.fingerprints_v2(values,raw,KEY)
+    with live_lab.transaction() as cur:
+        cur.execute("""UPDATE wokker_iiko_admission.account
+             SET cloud_credential_fingerprint=%s,cloud_plan_fingerprint=%s,cloud_owner_verified=TRUE""",(fp,pfp))
+    for name,value in ((cloud.KEY_ENV,login),(cloud.V2_ENV["clientSecret"],"different"),
+                       (cloud.AUTH_MODE_ENV,"auto"),("IIKO_CLOUD_API_KEY",values["apiKey"])):
+        with monkeypatch.context() as m:
+            m.setenv(name,value)
+            assert asyncio.run(cloud.qualification(clock=lambda:now,_session_factory=fake))["status"]=="cloud_scope_unqualified"
+        assert not fake.calls
+    report=asyncio.run(cloud.qualification(clock=lambda:now,_session_factory=fake))
+    assert report=={"status":"freshness_unverified","expected_groups":18,
+        "provider_observed_at":now.isoformat(),"provider_empty_groups":1,"provider_nonempty_groups":14,
+        "provider_stop_entries":13,"provider_limited_entries":1,"provider_unverified_groups":3,
+        "pos_freshness_proven":0,"pos_freshness_hold_groups":18,"publication_allowed":False}
+    assert [p for p,k in fake.calls]==[cloud.AUTH_V2]+[m.value for m in cloud.source.Method]
+    assert fake.calls[0][1]["json"]==values and "Authorization" not in fake.calls[0][1]["headers"]
+    assert fake.calls[-1][1]["json"]["returnSize"] is True
+    assert len(fake.calls[-1][1]["json"]["terminalGroupsIds"])==16
+    assert all(k["headers"]["Authorization"]=="Bearer cloud-token" for p,k in fake.calls[1:])
+    assert not any(v in json.dumps(report) for v in values.values())
+    with live_lab.transaction() as cur:
+        cur.execute("SELECT lane,state,count(*) FROM wokker_iiko_admission.attempt GROUP BY lane,state")
+        assert cur.fetchall()==[("stoplists","complete",5)]
+
+
+def test_cloud_v2_auth_denied_does_not_fallback(live_lab,monkeypatch):
+    import asyncio
+    from utils import iiko_stoplists_cloud as cloud
+    _,now=_cloud_env(live_lab,monkeypatch)
+    values={"appId":"fixture-stoplist-app","clientSecret":"fixture-stoplist-secret",
+            "apiKey":"fixture-stoplist-key"}
+    fp,pfp=cloud.fingerprints_v2(values,os.getenv(cloud.PLAN_ENV),KEY)
+    with live_lab.transaction() as cur:
+        cur.execute("""UPDATE wokker_iiko_admission.account SET cloud_credential_fingerprint=%s,cloud_plan_fingerprint=%s""",(fp,pfp))
+    monkeypatch.delenv(cloud.KEY_ENV)
+    monkeypatch.setenv(cloud.AUTH_MODE_ENV,"v2")
+    for k,name in cloud.V2_ENV.items():monkeypatch.setenv(name,values[k])
+    fake=CloudSession((cloud.AUTH_V2,403))
+    report=asyncio.run(cloud.qualification(clock=lambda:now,_session_factory=fake))
+    assert report["status"]=="permission_denied" and report["publication_allowed"] is False
+    assert [p for p,k in fake.calls]==[cloud.AUTH_V2]
+    assert report["provider_observed_at"] is None
+
+
+
+def test_provider_observation_stale_snapshot_all_hold():
+    from datetime import timedelta
+    from utils import iiko_stoplists_cloud as cloud
+    from tests.test_iiko_stoplists_adapter import SCOPES,PLAN,CORR,T
+    requested=tuple((s,dict(PLAN.organizations)[s.organization_id]) for s in SCOPES)
+    snap=cloud.source.Snapshot(PLAN,CORR,T,requested,SCOPES[:1],((SCOPES[0],()),),())
+    b=cloud.Batch("freshness_unverified",18,1,0,snap)
+    good=cloud.provider_observation(b,now=T)
+    assert good["provider_empty_groups"]==1 and good["pos_freshness_hold_groups"]==18
+    stale=cloud.provider_observation(b,now=T+timedelta(minutes=3))
+    assert stale["status"]=="provider_observation_unavailable"
+    assert stale["provider_observed_at"] is None and stale["provider_empty_groups"]==0
+    assert stale["provider_unverified_groups"]==18 and not stale["publication_allowed"]

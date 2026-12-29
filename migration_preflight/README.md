@@ -60,8 +60,10 @@ with exact approved Supabase host/project/db/port5432 and CA pin. Reject
 transaction-pooler port6543, alternate hosts, unsupported DSN options,
 ambient libpq overrides, source role/version/TLS mismatch. One repeatable-read
 READ ONLY transaction, bounded SQL, identity and catalog-only aggregate:
-expected nine app namespaces, unknown wokker namespaces, relation/sequence/
-routine counts, database bytes and recorded managed-schema dependencies,
+exact nine reviewed app namespaces and nine separately reviewed managed
+namespaces (catalog-only verified source inventory), owner-category match,
+any unknown non-system schema = HOLD, relation/sequence/routine counts,
+database bytes and recorded managed-schema dependencies,
 foreign servers/large object metadata counts. No source table rows queried,
 no DSN, role identifiers, file paths or errors printed. SQL dependency
 heuristic is not proof of no dynamic dependencies; prior code review remains

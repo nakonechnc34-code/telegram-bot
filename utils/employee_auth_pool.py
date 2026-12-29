@@ -128,7 +128,8 @@ class _DirectTarget:
 def _direct_mode():
     value = os.getenv(DIRECT)
     if value not in (None, "", "0", "1") or (
-        value != "1" and any(os.getenv(key) for key in _DIRECT_PINS)
+        value != "1" and (os.getenv(primary_direct.MODE) == "1"
+                          or any(os.getenv(key) for key in _DIRECT_PINS))
     ):
         raise Unavailable("employee auth direct configuration blocked")
     return value == "1"

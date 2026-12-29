@@ -30,6 +30,19 @@ EXTRA = {"fixture_orders_pkey", "fixture_orders_label_key", "fixture_accounts_pk
          "fixture_health_pkey", "fixture_rating_pkey",
          "plan_insert_actor", "plan_select_actor", "plan_update_actor", "fixture_runtime", "id"}
 DATA_FILES = {"uploads/receipt.txt", "state/review_checkpoint.json"}
+# Named FUNCTION ACL descriptors and COLUMN ACL descriptors differ from the
+# FUNCTION/TABLE object keys in pg_restore's actual PG17 list. Enumerate exact
+# fixture forms rather than accepting arbitrary names.
+NAMED_FUNCTION_ACL = {
+    ("public","fixture_label(v text)"): "fixture_label(text)",
+    ("wokker_yandex_acl","fixture_verify(v bigint)"): "fixture_verify(bigint)",
+}
+COLUMN_ACL = {
+    "public": {"fixture_accounts.id", "fixture_accounts.visible"},
+    "wokker_push_runtime": {"fixture_news_claim.id","fixture_news_claim.state"},
+    "wokker_stoplists_plan": {"plan_drafts.id","plan_drafts.owner_user_id","plan_drafts.revision","plan_drafts.plan"},
+    "wokker_vendor_reviews": {"fixture_review.state"},
+}
 
 
 def require(ok, msg="unexpected fixture migration content"):
@@ -66,8 +79,18 @@ def filter_toc(src, dst):
             require(rest[-1] in OWNERS, "unexpected TOC owner")
             content = rest[:-1]
             if kind in ("ACL","COMMENT"):
-                require(content and content[0] in {"TABLE","SEQUENCE","FUNCTION","SCHEMA"})
-                require(" ".join(content[1:]) in SCHEMAS[ns], f"unexpected synthetic ACL object: {ns} {content!r}")
+                require(content and content[0] in {"TABLE","SEQUENCE","FUNCTION","COLUMN"})
+                name = " ".join(content[1:])
+                if content[0]=="COLUMN":
+                    require(kind=="ACL" and name in COLUMN_ACL.get(ns,set()), "unexpected synthetic column ACL")
+                elif content[0]=="FUNCTION":
+                    name=NAMED_FUNCTION_ACL.get((ns,name),name)
+                    require("(" in name and name in SCHEMAS[ns], "unexpected synthetic function ACL")
+                elif content[0]=="SEQUENCE":
+                    require(name.endswith("_seq") and name in SCHEMAS[ns], "unexpected synthetic sequence ACL")
+                else:
+                    require("(" not in name and not name.endswith("_seq") and name in SCHEMAS[ns],
+                            "unexpected synthetic table ACL")
             elif kind == "DEFAULT ACL":
                 require(content in (["DEFAULT","PRIVILEGES","FOR","TABLES"],
                                    ["DEFAULT","PRIVILEGES","FOR","SEQUENCES"],
@@ -76,6 +99,7 @@ def filter_toc(src, dst):
                 name = " ".join(content)
                 require(name in SCHEMAS[ns], "unexpected TOC object")
                 if kind in ("TABLE","SEQUENCE","FUNCTION"):
+                    require((ns,name) not in objects, "duplicate synthetic archive object")
                     objects.add((ns,name))
             elif kind in ("DEFAULT","CONSTRAINT","FK CONSTRAINT","POLICY"):
                 require(len(content)==2 and content[0] in SCHEMAS[ns] and content[1] in EXTRA)

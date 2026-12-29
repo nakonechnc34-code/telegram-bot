@@ -7,6 +7,7 @@ on:
       - 'utils/iiko_shared_admission_fixture.py'
       - 'utils/iiko_shared_admission_core.py'
       - 'utils/iiko_shared_admission.py'
+      - 'utils/iiko_stoplists_cloud.py'
       - 'utils/iiko_roster_pilot.py'
       - 'utils/iiko_roster_network.py'
       - 'docs/iiko-shared-roster-boundary-off.md'

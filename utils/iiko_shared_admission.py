@@ -85,7 +85,7 @@ def _bind_token(token,scope,*,remember=False):
 
 
 class Store:
-    def __init__(self,dsn,database,authority,fingerprint):
+    def __init__(self,dsn,database,authority,fingerprint,*,cloud_plan=None):
         try:
             cfg=parse_dsn(dsn)
             if (not database or cfg.get("dbname")!=database or cfg.get("user")!=ROLE
@@ -96,10 +96,11 @@ class Store:
             raise AdmissionBlocked("store_unqualified") from None
         self.dsn,self.database,self.authority,self.fingerprint=dsn,database,authority,fingerprint
         self.limits=None
+        self.cloud_plan=cloud_plan
 
     @contextmanager
     def transaction(self):
-        if not enabled():
+        if not enabled() or (self.cloud_plan is not None and os.getenv("WOKKER_IIKO_STOPLIST_CLOUD_READ")!="1"):
             raise AdmissionBlocked("admission_off")
         try:
             conn=psycopg2.connect(self.dsn,connect_timeout=3)
@@ -181,13 +182,23 @@ class Store:
             raise AdmissionBlocked("account_unqualified")
         account,rev,fingerprint,owner,shared,gap,bucket,lease,cap=rows[0]
         if (account!=str(self.authority.account) or rev!=str(self.authority.revision)
-            or type(fingerprint) is not str or not hmac.compare_digest(fingerprint,self.fingerprint)
+            or (self.cloud_plan is None and (type(fingerprint) is not str or not hmac.compare_digest(fingerprint,self.fingerprint)))
             or owner is not True or shared is not True
             or not all(type(x) is int for x in (gap,bucket,lease,cap))
             or not 1<=gap<=300 or not 1<=bucket<=3600 or not 30<=lease<=300
             or not 1000<=cap<=1000000):
             raise AdmissionBlocked("account_unqualified")
         self.limits=(gap,bucket,lease,cap)
+        if self.cloud_plan is not None:
+            cur.execute("""SELECT cloud_credential_fingerprint,cloud_plan_fingerprint,
+                cloud_owner_verified FROM wokker_iiko_admission.account WHERE account=%s""",
+                        (account,))
+            cloud=cur.fetchone()
+            if (cloud is None or cloud[2] is not True
+                or type(cloud[0]) is not str or type(cloud[1]) is not str
+                or not hmac.compare_digest(cloud[0],self.fingerprint)
+                or not hmac.compare_digest(cloud[1],self.cloud_plan)):
+                raise AdmissionBlocked("cloud_scope_unqualified")
 
 
 def _prepare(lane,path,payload,token):

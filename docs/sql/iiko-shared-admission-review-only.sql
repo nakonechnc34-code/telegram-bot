@@ -7,6 +7,10 @@ REVOKE ALL ON SCHEMA wokker_iiko_admission FROM PUBLIC;
 CREATE TABLE wokker_iiko_admission.account (
  account uuid PRIMARY KEY, revision uuid NOT NULL, active boolean NOT NULL DEFAULT FALSE,
  credential_fingerprint text NOT NULL CHECK(credential_fingerprint ~ '^[0-9a-f]{64}$'),
+ cloud_credential_fingerprint text CHECK(cloud_credential_fingerprint ~ '^[0-9a-f]{64}$'),
+ cloud_plan_fingerprint text CHECK(cloud_plan_fingerprint ~ '^[0-9a-f]{64}$'),
+ cloud_owner_verified boolean NOT NULL DEFAULT FALSE,
+ CHECK(NOT cloud_owner_verified OR (cloud_credential_fingerprint IS NOT NULL AND cloud_plan_fingerprint IS NOT NULL)),
  owner_verified boolean NOT NULL DEFAULT FALSE,shared_verified boolean NOT NULL DEFAULT FALSE,
  account_seconds integer NOT NULL CHECK(account_seconds BETWEEN 1 AND 300),
  bucket_seconds integer NOT NULL CHECK(bucket_seconds BETWEEN 1 AND 3600),

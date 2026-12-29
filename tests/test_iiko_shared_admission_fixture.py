@@ -43,7 +43,7 @@ def test_default_off_unknown_authority_and_exact_method(lab,monkeypatch):
     assert claim(g,replace(a,shared_verified=False))[0]=="unqualified"
     assert claim(g,replace(a,owner_verified=False))[0]=="unqualified"
     assert claim(g,replace(a,revision=uuid4()))[0]=="unqualified"
-    assert claim(g,a,method="/api/1/access_token")[0]=="unsupported"
+    assert claim(g,a,method="/api/2/access_token")[0]=="unsupported"
     assert claim(g,a,method="https://invalid.example/api/1/stop_lists")[0]=="unsupported"
     assert claim(g,a,method="/api/1/terminal_groups/awake")[0]=="unsupported"
     monkeypatch.delenv(FLAG)

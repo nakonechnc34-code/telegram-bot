@@ -8,10 +8,9 @@ id=""
 hold_id=""
 cleanup(){ for cid in "$id" "$hold_id"; do [[ -z "$cid" ]] || docker rm -fv "$cid" >/dev/null 2>&1 || true; done; rm -rf "$tmp"; }
 trap cleanup EXIT
-docker pull postgres:17-bookworm >/dev/null
-base="$(docker image inspect postgres:17-bookworm --format '{{index .RepoDigests 0}}')"
-[[ "$base" =~ @sha256:[a-f0-9]{64}$ ]]
-docker build --build-arg "BASE_IMAGE=$base" -f migration_preflight/Dockerfile -t synthetic-source-precheck . >/dev/null
+base="postgres@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8"
+docker pull "$base" >/dev/null
+docker build -f migration_preflight/Dockerfile -t synthetic-source-precheck . >/dev/null
 mkdir -p "$tmp/data/uploads"
 printf 'fixture' > "$tmp/data/uploads/synthetic-x"
 chmod 0755 "$tmp/data" "$tmp/data/uploads"
@@ -24,7 +23,9 @@ done
 out="$(docker run --rm --network none --read-only --mount "type=bind,src=$tmp/data,dst=/data,readonly" \
     -e WOKKER_MIGRATION_SOURCE_PRECHECK=1 synthetic-source-precheck --internal-precheck)"
 printf '%s' "$out" | /usr/bin/python3 -c 'import json,sys;x=json.load(sys.stdin);assert x["phase"]=="HOLD" and not x["export_supported"];assert x["tools"]=={"pg_dump17":True,"age":True};assert x["inventory"]["mount_verified"] and x["inventory"]["complete"];assert x["inventory"]["counts"]["regular_files"]==1 and x["inventory"]["counts"]["logical_bytes"]==7;assert x["storage_https"]=="unverified" and x["database"]=="unverified";assert "synthetic-x" not in str(x)'
-echo 'PASS isolated image no-op and metadata-only precheck, zero external access'
+docker run --rm --network none --read-only --entrypoint /usr/bin/python3 synthetic-source-precheck -I -c 'import importlib.util; assert importlib.util.find_spec("PIL") is None and importlib.util.find_spec("bleach") is None'
+docker image inspect synthetic-source-precheck --format 'IMAGE_ID {{.Id}}'
+echo 'PASS isolated image no-op and metadata-only precheck, zero external access, no Pillow/Bleach'
 hold_id="$(docker run -d --network none --read-only --mount "type=bind,src=$tmp/data,dst=/data,readonly" \
     -e WOKKER_MIGRATION_SOURCE_PRECHECK=1 synthetic-source-precheck --precheck-only)"
 for _ in $(seq 1 32); do
@@ -33,6 +34,7 @@ for _ in $(seq 1 32); do
 done
 [[ "$(docker inspect --format '{{.State.Running}}' "$hold_id")" == true ]]
 [[ "$(docker logs "$hold_id" 2>/dev/null | wc -l)" == 1 ]]
+docker exec "$hold_id" /usr/bin/python3 -I -c 'import urllib.request,urllib.error,json;x=json.load(urllib.request.urlopen("http://127.0.0.1:8080/api/health",timeout=3));assert x=={"status":"maintenance","application":False};exec("try:\n urllib.request.urlopen(\"http://127.0.0.1:8080/\",timeout=3)\nexcept urllib.error.HTTPError as e:\n assert e.code==503 and json.load(e)=={\"status\":\"maintenance\",\"available\":False}\nelse:\n raise AssertionError()")'
 docker rm -f "$hold_id" >/dev/null
 hold_id=""
 echo 'PASS terminal HOLD remains inert; no second precheck'
@@ -83,6 +85,9 @@ CREATE SCHEMA wokker_yandex_ratings AUTHORIZATION wokker_fixture;
 CREATE TABLE public.synthetic(id int primary key);
 INSERT INTO public.synthetic VALUES (1);
 SQL
+admin -c "CREATE ROLE fixture_owner LOGIN INHERIT CREATEROLE CREATEDB REPLICATION BYPASSRLS NOSUPERUSER PASSWORD '$pw'" >/dev/null
+admin -c 'ALTER DATABASE postgres OWNER TO fixture_owner' >/dev/null
+[[ "$(admin -Atc \"SELECT NOT rolsuper AND rolcreaterole AND rolcreatedb AND rolreplication AND rolbypassrls FROM pg_roles WHERE rolname='fixture_owner'\")" == t ]]
 docker restart "$id" >/dev/null
 wait_pg
 port="$(docker port "$id" 5432/tcp | sed 's/^127.0.0.1://')"

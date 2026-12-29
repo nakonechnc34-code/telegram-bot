@@ -19,6 +19,12 @@ OWNER="wokker_control_archive_storage"
 SCHEMA="wokker_control_archive_v1"
 VIEWS={"visible_checks":("id","restaurant_key","completed_at","score","guest"),
        "visible_restaurants":("key","name","opaque_group")}
+# Canonical pg_get_viewdef(search_path=pg_catalog) verified on PG16 and PG17
+# from the exact review-only SQL. Independently configured pins must agree.
+REVIEWED_VIEW_HASHES=(
+    ("visible_checks","2ad6f722c8a1539134a4ff24d5c575e35e8895c7b186542c09ab973317e94968"),
+    ("visible_restaurants","f5ecf896a4adc48c98fffadbc21729200e1f1a24562e4a6f61bc588f292431be"),
+)
 BASE_COLUMNS={"restaurants":{"key","name","force_status","territory_manager_id"},
               "control_checks":{"id","restaurant_key","completed_at","score","guest_id","report_state","version_id"},
               "control_template_versions":{"id","definition"}}
@@ -85,7 +91,7 @@ def target():
         if cfg.get("sslrootcert",path)!=path:
             raise ValueError()
         hashes=tuple((name,os.getenv(DB_PREFIX+name.upper()+"_SHA256","")) for name in sorted(VIEWS))
-        if any(not re.fullmatch(r"[a-f0-9]{64}",digest) for _,digest in hashes):
+        if hashes!=REVIEWED_VIEW_HASHES:
             raise ValueError()
         return Target(host,db,cfg["password"],int(major),path,sha256(body).hexdigest(),hashes)
     except Exception:

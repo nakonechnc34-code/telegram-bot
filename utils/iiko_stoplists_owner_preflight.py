@@ -5,6 +5,7 @@ separately approved source plan. This tool verifies equality and the HMAC
 grant, never asserts provider permission, restaurant identity, freshness or
 activation. No secret inputs are accepted as command-line arguments.
 """
+import hmac
 import json
 import os
 import sys
@@ -17,7 +18,8 @@ from utils import iiko_stoplists_cloud as cloud
 SELECTION_ENV="WOKKER_IIKO_STOPLIST_OWNER_SELECTED_RESTAURANTS"
 _GRANT_CODES=frozenset({"grant_matches","grant_inactive","grant_held","grant_busy","grant_cooldown"})
 _FIXED_FAILURES=frozenset({"source_must_be_off","store_unqualified","role_unqualified","acl_unqualified",
-    "account_unqualified","cloud_scope_unqualified","coordination_unavailable","readonly_unqualified"})
+    "account_unqualified","cloud_scope_unqualified","coordination_unavailable","readonly_unqualified",
+    "creator_unqualified","legacy_acl_unqualified","company_key_unqualified"})
 
 
 def _selection():
@@ -69,8 +71,13 @@ def inspect(*, verify_grant=False, clock=lambda:datetime.now(timezone.utc)):
     if not verify_grant:
         return result
     try:
+        binding=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_BINDING_KEY","")
+        common=(shared.company_key_fingerprint(authorization[1]["apiKey"],binding) if shared.company_key_mode() else None)
+        reused=(shared.credential_fingerprint(authorization[1],binding)
+                if os.getenv(cloud.REUSE_ROSTER_ENV)=="1" else None)
         store=shared.Store(os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DSN",""),
-            os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DB",""),a,fp,cloud_plan=plan_fp)
+            os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DB",""),a,fp,cloud_plan=plan_fp,lane="stoplists",
+            company_key=common,reused_roster=reused)
         code=store.inspect_cloud_grant_off()
         if code not in _GRANT_CODES:
             raise ValueError()
@@ -83,11 +90,28 @@ def inspect(*, verify_grant=False, clock=lambda:datetime.now(timezone.utc)):
     return result
 
 
+def credential_relations():
+    """Local identity-only check. No credential material or hashes returned."""
+    sales=roster=None
+    try:sales=shared._credentials("sales")
+    except Exception:pass
+    try:roster=shared._credentials("roster")
+    except Exception:pass
+    same_key=same_full=None
+    if sales is not None and roster is not None:
+        same_key=hmac.compare_digest(sales["apiKey"].encode(),roster["apiKey"].encode())
+        same_full=all(hmac.compare_digest(sales[k].encode(),roster[k].encode()) for k in sales)
+    return {"sales_configured":sales is not None,"roster_configured":roster is not None,
+            "same_company_key":same_key,"same_full_credential":same_full,
+            "stoplist_permission_verified":False,"provider_calls":0,"publication_allowed":False}
+
+
 if __name__=="__main__":
     # No argparse error echoing, no credential CLI options or arbitrary paths.
     args=sys.argv[1:]
-    if args not in ([],["--verify-grant"]):
+    if args not in ([],["--verify-grant"],["--credential-relations"]):
         print(json.dumps({"status":"invalid_arguments","provider_calls":0,
                           "publication_allowed":False},sort_keys=True))
         raise SystemExit(2)
-    print(json.dumps(inspect(verify_grant=bool(args)),sort_keys=True))
+    print(json.dumps(credential_relations() if args==["--credential-relations"] else
+                     inspect(verify_grant=bool(args)),sort_keys=True))

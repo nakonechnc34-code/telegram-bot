@@ -555,3 +555,130 @@ def test_cloud_owner_preflight_off_dry_and_readonly_exact_grant(live_lab,monkeyp
     with live_lab.transaction() as cur:
         cur.execute("GRANT UPDATE(cloud_owner_verified) ON wokker_iiko_admission.account TO wokker_iiko_gate_runtime")
     assert owner.inspect(verify_grant=True,clock=lambda:now)["status"]=="acl_unqualified"
+
+
+
+def test_same_company_key_explicit_three_distinct_apps_one_gate(live_lab,monkeypatch):
+    import asyncio
+    from utils import iiko_stoplists_cloud as cloud
+    from utils.iiko_roster_pilot import _json_post,_TOKEN_PATH,_ATTENDANCE_PATH
+    from tests.test_iiko_roster_pilot import FakeSession,auth,page
+    _,now=_cloud_env(live_lab,monkeypatch)
+    raw=os.getenv(cloud.PLAN_ENV)
+    roster_values={"appId":"fixture-roster-app","clientSecret":"fixture-roster-secret","apiKey":VALUES["apiKey"]}
+    source_values={"appId":"fixture-stoplist-app","clientSecret":"fixture-stoplist-secret","apiKey":VALUES["apiKey"]}
+    for k,name in admission._ROSTER_CREDENTIALS.items():monkeypatch.setenv(name,roster_values[k])
+    monkeypatch.delenv(cloud.KEY_ENV)
+    monkeypatch.setenv(cloud.AUTH_MODE_ENV,"v2")
+    for k,name in cloud.V2_ENV.items():monkeypatch.setenv(name,source_values[k])
+    opener=Opener()
+    fake=CloudSession()
+    # Default continues to reject reuse of known company key.
+    assert asyncio.run(cloud.qualification(clock=lambda:now,_session_factory=fake))["status"]=="cloud_scope_unqualified"
+    assert not fake.calls
+    monkeypatch.setenv(admission.COMPANY_MODE,"1")
+    with monkeypatch.context() as m:
+        m.delenv(admission.FLAG)
+        with pytest.raises(access.ProbeError):access.iiko_request(opener,0,VALUES)
+        with pytest.raises(ValueError):asyncio.run(_json_post(FakeSession(),_TOKEN_PATH,roster_values))
+        assert asyncio.run(cloud.qualification(clock=lambda:now,_session_factory=fake))["status"]=="disabled"
+    assert not opener.paths and not fake.calls
+    # Mode set without exact owner grant cannot admit even the Sales auth.
+    with pytest.raises(access.ProbeError):access.iiko_request(opener,0,VALUES)
+    fp,pfp=cloud.fingerprints_v2(source_values,raw,KEY)
+    common=admission.company_key_fingerprint(VALUES["apiKey"],KEY)
+    roster_fp=admission.credential_fingerprint(roster_values,KEY)
+    with live_lab.transaction() as cur:
+        cur.execute("""UPDATE wokker_iiko_admission.account
+            SET company_key_verified=TRUE,company_key_fingerprint=%s,roster_credential_fingerprint=%s,
+                cloud_credential_fingerprint=%s,cloud_plan_fingerprint=%s,cloud_owner_verified=TRUE""",
+            (common,roster_fp,fp,pfp))
+    with monkeypatch.context() as m:
+        m.setenv(admission._ROSTER_CREDENTIALS["apiKey"],"different-key")
+        bad=FakeSession()
+        with pytest.raises(ValueError):asyncio.run(_json_post(bad,_TOKEN_PATH,{**roster_values,"apiKey":"different-key"}))
+        assert not bad.calls
+    with monkeypatch.context() as m:
+        m.setenv(admission._ROSTER_CREDENTIALS["clientSecret"],"different-secret")
+        bad=FakeSession()
+        with pytest.raises(ValueError):asyncio.run(_json_post(bad,_TOKEN_PATH,{**roster_values,"clientSecret":"different-secret"}))
+        assert not bad.calls
+    with monkeypatch.context() as m:
+        m.setenv(cloud.V2_ENV["apiKey"],"different-key")
+        assert asyncio.run(cloud.qualification(clock=lambda:now,_session_factory=fake))["status"]=="cloud_scope_unqualified"
+        assert not fake.calls
+    assert access.report_token(access.iiko_request(opener,0,VALUES))==TOKEN
+    reset_budget(live_lab)
+    roster=FakeSession(auth(),page())
+    rt=asyncio.run(_json_post(roster,_TOKEN_PATH,roster_values))["token"]
+    assert rt!=TOKEN
+    reset_budget(live_lab)
+    with pytest.raises(ValueError):asyncio.run(_json_post(FakeSession(),_ATTENDANCE_PATH,{},TOKEN))
+    asyncio.run(_json_post(roster,_ATTENDANCE_PATH,{},rt))
+    reset_budget(live_lab)
+    report=asyncio.run(cloud.qualification(clock=lambda:now,_session_factory=fake))
+    assert report["provider_stop_entries"]==18 and not report["publication_allowed"]
+    assert [p for p,k in fake.calls]==[cloud.AUTH_V2]+[m.value for m in cloud.source.Method]
+    with live_lab.transaction() as cur:
+        cur.execute("SELECT lane,count(*) FROM wokker_iiko_admission.attempt GROUP BY lane ORDER BY lane")
+        assert cur.fetchall()==[("roster",2),("sales",1),("stoplists",5)]
+    # An owner-approved company grant cannot be used by a strict-mode caller.
+    with monkeypatch.context() as m:
+        m.delenv(admission.COMPANY_MODE)
+        blocked=Opener()
+        with pytest.raises(access.ProbeError):access.iiko_request(blocked,0,VALUES)
+        assert not blocked.paths
+    # User-selected reuse of the exact attendance application is a separate
+    # owner grant, uses a fresh source token (not the cached attendance token),
+    # and preserves the same company lease. No extra secret env is necessary.
+    from utils import iiko_stoplists_owner_preflight as owner_helper
+    relation=owner_helper.credential_relations()
+    assert relation=={"sales_configured":True,"roster_configured":True,"same_company_key":True,
+        "same_full_credential":False,"stoplist_permission_verified":False,
+        "provider_calls":0,"publication_allowed":False}
+    monkeypatch.setenv(cloud.REUSE_ROSTER_ENV,"1")
+    for name in cloud.V2_ENV.values():monkeypatch.delenv(name)
+    reset_budget(live_lab)
+    inherited=CloudSession()
+    assert asyncio.run(cloud.qualification(clock=lambda:now,_session_factory=inherited))["status"]=="cloud_scope_unqualified"
+    assert not inherited.calls
+    inherited_fp,_=cloud.fingerprints_v2(roster_values,raw,KEY)
+    with live_lab.transaction() as cur:
+        cur.execute("""UPDATE wokker_iiko_admission.account
+            SET cloud_credential_fingerprint=%s,cloud_reuses_roster_verified=TRUE""",(inherited_fp,))
+    report=asyncio.run(cloud.qualification(clock=lambda:now,_session_factory=inherited))
+    assert report["provider_stop_entries"]==18 and not report["publication_allowed"]
+    assert inherited.calls[0][1]["json"]==roster_values and len(inherited.calls)==5
+    with monkeypatch.context() as m:
+        m.setenv(admission._ROSTER_CREDENTIALS["clientSecret"],"different")
+        bad=CloudSession()
+        assert asyncio.run(cloud.qualification(clock=lambda:now,_session_factory=bad))["status"]=="company_key_unqualified"
+        assert not bad.calls
+    reset_budget(live_lab)
+    limited=CloudSession((cloud.AUTH_V2,429))
+    assert asyncio.run(cloud.qualification(clock=lambda:now,_session_factory=limited))["status"]=="rate_limited"
+    assert len(limited.calls)==1
+    blocked=Opener()
+    with pytest.raises(access.ProbeError):access.iiko_request(blocked,0,VALUES)
+    assert not blocked.paths
+    bad=FakeSession()
+    with pytest.raises(ValueError):asyncio.run(_json_post(bad,_TOKEN_PATH,roster_values))
+    assert not bad.calls
+
+
+
+def test_existing_credential_relation_no_output_or_proof(monkeypatch):
+    from utils import iiko_stoplists_owner_preflight as owner
+    values={"appId":"fixture-app","clientSecret":"fixture-secret","apiKey":"fixture-key"}
+    for names in (admission._CREDENTIALS,admission._ROSTER_CREDENTIALS):
+        for k,name in names.items():monkeypatch.setenv(name,values[k])
+    report=owner.credential_relations()
+    assert report["same_company_key"] is True and report["same_full_credential"] is True
+    assert not report["stoplist_permission_verified"] and report["provider_calls"]==0
+    assert not any(v in json.dumps(report) for v in values.values())
+    monkeypatch.setenv(admission._ROSTER_CREDENTIALS["apiKey"],"different")
+    report=owner.credential_relations()
+    assert report["same_company_key"] is False and report["same_full_credential"] is False
+    monkeypatch.delenv(admission._ROSTER_CREDENTIALS["apiKey"])
+    report=owner.credential_relations()
+    assert report["roster_configured"] is False and report["same_company_key"] is None

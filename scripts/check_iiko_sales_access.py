@@ -345,6 +345,8 @@ def credentials(*, interactive: bool = True) -> dict[str, str]:
 def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = None, *, timeout: int = 15):
     # OFF preserves the original exact transport and every existing caller.
     if os.getenv("WOKKER_IIKO_SHARED_ADMISSION_ENABLED") != "1":
+        if os.getenv("WOKKER_IIKO_SHARED_ADMISSION_COMPANY_KEY_MODE","0") not in ("0",""):
+            raise ProbeError("Общий допуск iiko обязателен для общего ключа.")
         return _iiko_request_legacy(opener, idx, payload, token, timeout=timeout)
     from utils import iiko_shared_admission as admission
 

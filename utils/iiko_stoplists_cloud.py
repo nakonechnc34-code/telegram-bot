@@ -26,6 +26,7 @@ AUTH_V2 = "/api/v2/access_token"
 PLAN_ENV = "WOKKER_IIKO_STOPLIST_CLOUD_PLAN"
 KEY_ENV = "WOKKER_IIKO_STOPLIST_CLOUD_API_LOGIN"
 AUTH_MODE_ENV = "WOKKER_IIKO_STOPLIST_CLOUD_AUTH_VERSION"
+REUSE_ROSTER_ENV = "WOKKER_IIKO_STOPLIST_CLOUD_REUSE_ROSTER"
 V2_ENV = {"appId":"WOKKER_IIKO_STOPLIST_CLOUD_APP_ID",
           "clientSecret":"WOKKER_IIKO_STOPLIST_CLOUD_CLIENT_SECRET",
           "apiKey":"WOKKER_IIKO_STOPLIST_CLOUD_API_KEY"}
@@ -76,16 +77,28 @@ def _auth_config(raw, binding):
     version=os.getenv(AUTH_MODE_ENV,"v1")
     legacy=os.getenv(KEY_ENV,"")
     values={k:os.getenv(name,"") for k,name in V2_ENV.items()}
-    if version=="v1" and not any(values.values()):
+    shared_company=shared.company_key_mode()
+    reuse=os.getenv(REUSE_ROSTER_ENV,"0")
+    if reuse not in ("0","","1"):
+        raise Refused("cloud_scope_unqualified")
+    if reuse=="1":
+        # Explicit owner-qualified reuse, not copying a token or discovering
+        # credentials. The current one-account gate may coordinate this only
+        # when the existing WOKKER consumers use the same common key.
+        if not shared_company or version!="v2" or legacy or any(values.values()):
+            raise Refused("cloud_scope_unqualified")
+        values=shared._credentials("roster")
+    if version=="v1" and not any(values.values()) and not shared_company:
         fp,plan_fp=fingerprints(legacy,raw,binding)
         return (AUTH,{"apiLogin":legacy}),fp,plan_fp
     if version=="v2" and not legacy:
         # Do not silently duplicate the active Sales/roster key. An isolated
         # service may not have those credentials; its separate owner grant
         # still has to attest the actual independent key and quota.
-        if any(values["apiKey"] and hmac.compare_digest(values["apiKey"].encode(),other.encode())
-               for other in (os.getenv("IIKO_CLOUD_API_KEY","").strip(),
-                             os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_API_KEY","").strip()) if other):
+        matches=[hmac.compare_digest(values["apiKey"].encode(),other.encode())
+                 for other in (os.getenv("IIKO_CLOUD_API_KEY","").strip(),
+                               os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_API_KEY","").strip()) if other]
+        if (shared_company and not all(matches)) or (not shared_company and any(matches)):
             raise Refused("cloud_scope_unqualified")
         fp,plan_fp=fingerprints_v2(values,raw,binding)
         return (AUTH_V2,values),fp,plan_fp
@@ -130,8 +143,13 @@ def _config(now):
         raise Refused("disabled")
     try:
         a,plan,authorization,fp,plan_fp=_scope_config(now)
+        binding=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_BINDING_KEY","")
+        common=(shared.company_key_fingerprint(authorization[1]["apiKey"],binding) if shared.company_key_mode() else None)
+        reused=(shared.credential_fingerprint(authorization[1],binding)
+                if os.getenv(REUSE_ROSTER_ENV)=="1" else None)
         store=shared.Store(os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DSN",""),
-            os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DB",""),a,fp,cloud_plan=plan_fp)
+            os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DB",""),a,fp,cloud_plan=plan_fp,lane="stoplists",
+            company_key=common,reused_roster=reused)
         gate=GateCore(store,fixture_only=False,enabled=enabled)
         proof=source.BrokerProof(a.account,*(uuid5(a.account,x) for x in ("dictionaries","pos_availability","stoplists")),
                                  plan,True,True)
@@ -206,11 +224,12 @@ async def acquire(*, clock=lambda:datetime.now(timezone.utc), _session_factory=a
         return Batch("disabled")
     try:
         a,plan,proof,authorization,fp,pfp,gate=_config(source._aware(clock()))
+        reuse=os.getenv(REUSE_ROSTER_ENV,"0")
         async with _session_factory(timeout=aiohttp.ClientTimeout(total=15),trust_env=False,
                                     auto_decompress=False) as session:
             def ensure_current():
                 aa,pp,_,_,f,p,_=_config(source._aware(clock()))
-                if (aa,pp,f,p)!=(a,plan,fp,pfp):
+                if (aa,pp,f,p)!=(a,plan,fp,pfp) or os.getenv(REUSE_ROSTER_ENV,"0")!=reuse:
                     raise Refused("authority_changed")
             ensure_current()
             auth_path,auth_payload=authorization

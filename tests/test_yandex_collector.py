@@ -3277,3 +3277,23 @@ def test_claim_revalidation_is_bounded_and_never_reclaims(monkeypatch,scenario):
         assert claim.call_count==1
         assert len(events)==(1+sender._MAX_PRE_SEND_LOCK_RETRIES if scenario=="exhausted" else 1)
         assert exchange.await_count==(4 if scenario=="exhausted" else (3 if scenario=="proof_lost" else 2))
+
+
+def test_standalone_worker_default_off_and_configuration_fails_closed(monkeypatch):
+    from scripts import vendor_worker as entry
+    from utils import vendor_worker_runtime as runtime
+    from utils import vendor_periodic_intake as auto
+    guard=Mock(side_effect=runtime.Denied("worker_witness_role_required"))
+    monkeypatch.setattr(entry,"primary_witness_guard",guard)
+    monkeypatch.setattr(auto,"config",Mock(side_effect=AssertionError("source must not be read")))
+    monkeypatch.delenv(runtime.MODE,raising=False)
+    monkeypatch.setenv(auto.PREFIX+"AUTO_PREPARE","1")
+    assert asyncio.run(entry.main())==0 and not guard.called
+    monkeypatch.setenv(runtime.MODE,"invalid")
+    assert asyncio.run(entry.main())==0 and not guard.called
+    monkeypatch.setenv(runtime.MODE,"external")
+    assert asyncio.run(entry.main())==1 and guard.call_count==1
+    monkeypatch.delenv(runtime.EPOCH,raising=False)
+    with pytest.raises(runtime.Denied,match="epoch_required"):runtime.epoch()
+    monkeypatch.setenv(runtime.EPOCH,"missing")
+    with pytest.raises(runtime.Denied,match="epoch_required"):runtime.epoch()

@@ -233,3 +233,50 @@ returned, no-store, fixed booleans/null, permissions unknown. Flag OFF removes
 the capability and button; withdrawal during the check suppresses response.
 Never enable this diagnostic as a source-worker flag, and remove it after the
 approved check. Tests use synthetic values only.
+
+
+### Both-lane preflight and explicitly pinned Supabase session pooler (OFF)
+
+For the owner-approved same company key and reused retired attendance app, use
+`python -m utils.iiko_stoplists_owner_preflight --common-grant-off` or the
+same existing owner-only admin page under temporary distinct
+`WOKKER_STOPLIST_COMMON_GATE_OFF_DIAGNOSTIC=1`. Both normal shared-admission
+and creator/company modes must remain OFF; proposed creator/company mode is
+only supplied to a read-only repeatable-read inspection, not applied to
+process environment or request handlers. The exact Sales full credential,
+roster/cloud full credential, common key, plan, role/ACL and owner grant are
+checked in one database snapshot. Zero provider calls or permit mutations.
+A verified/inactive grant is not authority to switch Sales or publish. Do not
+enable source, schedule or Telegram while this operator test is active.
+
+Official Supabase session mode uses custom login `ROLE.PROJECT_REF` and port
+5432; transaction mode deliberately refused. Set both
+`WOKKER_IIKO_SHARED_ADMISSION_POOLER_HOST` (exact copied Supabase Connect
+Session pooler host) and `WOKKER_IIKO_SHARED_ADMISSION_POOLER_PROJECT_REF`
+(confirmed project ref) only when that independent login is provisioned.
+The DSN must contain that exact host/login, `sslmode=verify-full` and
+`sslrootcert` for the provider's separately trusted certificate. No
+host address override, multi-host, wrong project, or transaction fallback.
+Server SQL still asserts current_user=session_user=wokker_iiko_gate_runtime
+and full separate grants/roles. Existing direct role DSN is unchanged when
+both pooler vars absent. Real network, TLS and provider are not tested by
+synthetic fixtures; see official [connection](https://supabase.com/docs/guides/database/connecting-to-postgres)
+and [TLS psql](https://supabase.com/docs/guides/database/psql).
+
+Do not put SQL with a plaintext password or sensitive SCRAM verifier in
+the SQL Editor, issue tracker, chat or logs. Secure one-time privileged
+provisioning must be separately reviewed and authorized; this patch
+adds no credential entry, startup hook, DDL, or write route.
+
+Optional independently OFF `WOKKER_STOPLIST_OPERATOR_TLS_DIAGNOSTIC=1`
+in the same owner page checks actual `DATABASE_URL` without exposing it.
+It will not connect unless exact approved project/host (direct db host or
+session pooler only), port 5432, database, postgres identity, verify-full and
+trusted CA file + separately approved SHA256 match. Configure the nonsecret
+`WOKKER_IIKO_SHARED_ADMISSION_CA_FILE` and `WOKKER_IIKO_SHARED_ADMISSION_CA_SHA256`
+only after copying the official Supabase CA and verifying its fingerprint.
+One fresh read-only connection checks both libpq and server-side TLS plus
+current/session role, PostgreSQL version and exact database owner/CREATEROLE.
+It returns booleans only. A transaction-pooler, absent CA, wrong role, or
+unreachable endpoint is a hard operator blocker; no fallback or legacy DSN
+change. Do not treat successful read-only transport check as DDL authorization.

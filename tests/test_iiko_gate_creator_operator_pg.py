@@ -123,6 +123,11 @@ def created(monkeypatch):
             cur.execute("SELECT rolname FROM pg_roles WHERE rolname=ANY(%s)",(list(ROLES),))
             present=[x[0] for x in cur.fetchall()]
             if present:
+                # PG17 can fail DROP OWNED BY multiple roles when one role has
+                # synthetic default grants to another role in the same list.
+                if OWNER in present and all(r in present for r in ("anon","authenticated","service_role")):
+                    cur.execute("ALTER DEFAULT PRIVILEGES FOR ROLE wokker_iiko_gate_owner REVOKE ALL ON TABLES FROM anon,authenticated,service_role")
+                    cur.execute("ALTER DEFAULT PRIVILEGES FOR ROLE wokker_iiko_gate_owner REVOKE ALL ON SCHEMAS FROM anon,authenticated,service_role")
                 names=sql.SQL(",").join(map(sql.Identifier,present))
                 cur.execute(sql.SQL("DROP OWNED BY {}").format(names))
                 cur.execute(sql.SQL("DROP ROLE {}").format(names))
@@ -177,3 +182,94 @@ def test_opt_in_creator_mode_separate_runtime_and_checked_rotation(created,monke
     with connection("postgres") as db,db.cursor() as cur:
         cur.execute("DROP FUNCTION public.fixture_gate_definer()")
     assert created("c"*64).inspect_cloud_grant_off()=="grant_matches"
+
+def test_off_common_gate_checks_both_exact_lanes_without_env_switch(created,monkeypatch):
+    monkeypatch.setenv(admission.FLAG,"0")
+    monkeypatch.setenv(admission.COMPANY_MODE,"0")
+    monkeypatch.setenv(admission.CREATOR_MODE,"0")
+    stop=created()
+    def sales(fp):
+        return admission.Store(stop.dsn,stop.database,stop.authority,fp,lane="sales",company_key=stop.company_key)
+    with pytest.raises(admission.AdmissionBlocked,match="account_unqualified"):
+        stop._inspect_grant_off(inspection_modes=(True,True),second_store=sales("f"*64))
+    assert stop._inspect_grant_off(inspection_modes=(True,True),
+        second_store=sales(admission.credential_fingerprint(SALES,BINDING)))=="grant_matches"
+    assert not admission.enabled() and not admission.company_key_mode()
+    assert os.getenv(admission.CREATOR_MODE)=="0"
+    with pytest.raises(admission.AdmissionBlocked,match="admission_off"),stop.transaction():
+        pytest.fail("OFF inspection must not grant runtime access")
+
+
+def test_exact_session_pooler_username_no_transaction_or_ssl_fallback(monkeypatch):
+    project="abcdefghijklmnopqrst"
+    host="aws-7-eu-west-1.pooler.supabase.com"
+    monkeypatch.setenv(admission.POOLER_HOST,host)
+    monkeypatch.setenv(admission.POOLER_PROJECT,project)
+    authority=Authority(uuid4(),uuid4(),False,True,True)
+    base=f"host={host} port=5432 dbname=postgres user={RUNTIME}.{project} sslmode=verify-full sslrootcert=/fixture/ca.crt"
+    admission.Store(base,"postgres",authority,SOURCE)
+    for wrong in (base.replace("5432","6543"),base.replace(project,"z"*20),
+                  base.replace(host,"evil.example"),base.replace("verify-full","require"),
+                  base.replace(" sslrootcert=/fixture/ca.crt",""),
+                  base+" hostaddr=127.0.0.1",base.replace(RUNTIME+"."+project,RUNTIME)):
+        with pytest.raises(admission.AdmissionBlocked,match="store_unqualified"):
+            admission.Store(wrong,"postgres",authority,SOURCE)
+
+def test_owner_common_preflight_exact_credential_and_plan(created,monkeypatch):
+    from datetime import datetime,timezone,timedelta
+    import json
+    from utils import iiko_stoplists_cloud as cloud,iiko_stoplists_owner_preflight as owner
+    st=created()
+    org,group=str(uuid4()),str(uuid4())
+    raw=json.dumps({"organizations":[[org,"fixture-city"]],"groups":[[org,group]],
+        "valid_until":(datetime.now(timezone.utc)+timedelta(days=1)).isoformat()})
+    fp,pfp=cloud.fingerprints_v2(ROSTER,raw,BINDING)
+    with connection() as db,db.cursor() as cur:
+        cur.execute("""UPDATE wokker_iiko_admission.account
+            SET cloud_credential_fingerprint=%s,cloud_plan_fingerprint=%s,cloud_reuses_roster_verified=TRUE""",(fp,pfp))
+    for k,v in ((admission.FLAG,"0"),(admission.COMPANY_MODE,"0"),(admission.CREATOR_MODE,"0"),
+        (cloud.AUTH_MODE_ENV,"v2"),(cloud.REUSE_ROSTER_ENV,"1"),(cloud.PLAN_ENV,raw),(owner.SELECTION_ENV,'["fixture-city"]'),
+        ("WOKKER_IIKO_SHARED_ADMISSION_SCOPE",str(st.authority.account)),
+        ("WOKKER_IIKO_SHARED_ADMISSION_REVISION",str(st.authority.revision)),
+        ("WOKKER_IIKO_SHARED_ADMISSION_BINDING_KEY",BINDING),
+        ("WOKKER_IIKO_SHARED_ADMISSION_DSN",st.dsn),("WOKKER_IIKO_SHARED_ADMISSION_DB",st.database)):
+        monkeypatch.setenv(k,v)
+    for k,v in SALES.items():monkeypatch.setenv(admission._CREDENTIALS[k],v)
+    for k,v in ROSTER.items():monkeypatch.setenv(admission._ROSTER_CREDENTIALS[k],v)
+    result=owner.common_grant_off()
+    assert result=={"status":"grant_matches","both_lanes_verified":True,"provider_calls":0,"publication_allowed":False}
+    monkeypatch.setenv(admission._CREDENTIALS["clientSecret"],"fixture-wrong-sales")
+    result=owner.common_grant_off()
+    assert result["status"]=="account_unqualified" and not result["both_lanes_verified"]
+    assert not admission.enabled() and not admission.company_key_mode()
+
+def test_operator_tls_preflight_refuses_unapproved_dsn_without_connect(tmp_path,monkeypatch):
+    from hashlib import sha256
+    from utils import iiko_stoplists_owner_preflight as owner
+    from utils import iiko_stoplists_cloud as cloud
+    for name in (admission.FLAG,admission.COMPANY_MODE,admission.CREATOR_MODE,cloud.FLAG):monkeypatch.setenv(name,"0")
+    project="abcdefghijklmnopqrst"
+    host="aws-7-eu-west-1.pooler.supabase.com"
+    cert=tmp_path/"fixture-ca.crt"
+    cert.write_bytes(b"fixture certificate bytes")
+    for k,v in ((admission.POOLER_PROJECT,project),(admission.POOLER_HOST,host),
+        ("WOKKER_IIKO_SHARED_ADMISSION_CA_FILE",str(cert)),
+        ("WOKKER_IIKO_SHARED_ADMISSION_CA_SHA256",sha256(cert.read_bytes()).hexdigest()),
+        ("WOKKER_IIKO_SHARED_ADMISSION_DB","postgres")):monkeypatch.setenv(k,v)
+    calls=[]
+    def reject_connect(*a,**kw):
+        calls.append(True)
+        raise ValueError("fixture-only")
+    monkeypatch.setattr(admission.psycopg2,"connect",reject_connect)
+    base=f"host={host} port=5432 dbname=postgres user=postgres.{project} sslmode=verify-full sslrootcert={cert}"
+    for wrong in (base.replace("verify-full","require"),base.replace("5432","6543"),
+                  base.replace(host,"evil.example"),base.replace(project,"z"*20)):
+        assert not owner.operator_transport_off(wrong)["dsn_matches"]
+    assert not calls
+    monkeypatch.setenv("WOKKER_IIKO_SHARED_ADMISSION_CA_SHA256","f"*64)
+    result=owner.operator_transport_off(base)
+    assert result["dsn_matches"] and not result["ca_matches"] and not calls
+    monkeypatch.setenv("WOKKER_IIKO_SHARED_ADMISSION_CA_SHA256",sha256(cert.read_bytes()).hexdigest())
+    result=owner.operator_transport_off(base)
+    assert result["dsn_matches"] and result["ca_matches"] and not result["tls_verified"] and calls==[True]
+    assert set(result)=={"dsn_matches","ca_matches","tls_verified","operator_role_verified","provider_calls","publication_allowed"}

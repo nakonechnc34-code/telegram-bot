@@ -519,6 +519,17 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                         k:v for k,v in base.items() if k!="restaurants"}
                     await api(1,{"restaurant":"beta","week":"current","snapshot_day_only":True},403)
                     assert [x["key"] for x in (await api(3,{"open_today":True,"restaurant":"beta"},200))["restaurants"]]==["alpha","beta"]
+                    with conn,conn.cursor() as cur:
+                        cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=4")
+                    try:
+                        owner=await api(4,{"open_today":True,"restaurant":"beta"},200)
+                        assert owner=={"restaurants":[{"key":"alpha","name":"Альфа"},{"key":"beta","name":"Бета"}],
+                                       "restaurant":"Бета","restaurant_key":"beta","today":"2026-12-21",
+                                       "day":{"date":"2026-12-21","shifts":[{"employee":"Посетитель",
+                                           "position":"Сотрудник","start":700,"end":800}]}}
+                    finally:
+                        with conn,conn.cursor() as cur:
+                            cur.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=4")
                     await api(5,{"open_today":True},403)
                     await api(7,{"open_today":True},401)
                     await api(None,{"open_today":True},401)

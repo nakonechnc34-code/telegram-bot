@@ -1451,6 +1451,23 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                     new_raw=periodic_publish(source_fd,pins,new_obs,newstamp)
                                     server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),
                                         lambda stamp:(VENDOR,(pins,end,False,b"fixture")),lambda:clock_ref[0])
+                                    # A prior deferred secondary row with old proof
+                                    # epoch is not accepted as an absent witness under
+                                    # the new epoch, despite being in the route union.
+                                    cut.setenv(rollover_queue.MISSING_PRIOR_FLAG,"1")
+                                    absent_rows=[x for x in new_rows if not x["order"].endswith("-0000085")]
+                                    assert len(absent_rows)==len(new_rows)-1
+                                    absence=pack_observation(VENDOR,absent_rows,len(absent_rows),newstamp,quiet_day,newday)
+                                    periodic_publish(source_fd,pins,absence,newstamp)
+                                    server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),
+                                        lambda stamp:(VENDOR,(pins,end,False,b"fixture")),lambda:clock_ref[0])
+                                    with pytest.raises(v.Conflict):v.action(session,own,"territories",{"operation":"preview_rollover_queue"})
+                                    assert history()==before and sender.call_count==calls
+                                    newstamp+=timedelta(seconds=30);clock_ref[0]=newstamp
+                                    new_obs=pack_observation(VENDOR,new_rows,len(new_rows),newstamp,quiet_day,newday)
+                                    new_raw=periodic_publish(source_fd,pins,new_obs,newstamp)
+                                    server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),
+                                        lambda stamp:(VENDOR,(pins,end,False,b"fixture")),lambda:clock_ref[0])
                                     preview=v.action(session,own,"territories",{"operation":"preview_rollover_queue"})
                                     assert preview["ready"] and preview["pending"]==1
                                     commit_roll={"operation":"commit_rollover_queue","decision_digest":preview["decision_digest"],"confirm":True}
@@ -1854,6 +1871,63 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 assert missed["ready"] and missed["pending"]==2
                                 assert missed["missing_prior"]==1 and missed["missing_prior_counts"]["sent"]==1
                                 assert missed["decision_digest"]!=preview["decision_digest"]
+                                # A missing sent secondary row is also in the already
+                                # validated disjoint route union. No route widening.
+                                secondary_missing=[x for x in new_rows if not x["order"].endswith("-0000082")]
+                                assert len(secondary_missing)==len(new_rows)-1
+                                clock_ref[0]+=timedelta(seconds=30)
+                                new_source(secondary_missing,clock_ref[0])
+                                sec=v.action(session,own,"territories",op)
+                                assert sec["missing_prior_counts"]["sent"]==1 and sec["missing_prior"]==1
+                                assert sec["pending"]==2
+                                # Tamper the fixture's secondary sent route pin; exact
+                                # destination qualification must still reject.
+                                route_table="wokker_vendor_reviews.order_observation_route"
+                                seen_table="wokker_vendor_reviews.order_observation_seen"
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT observation_hash,topic_id FROM "+route_table+
+                                        " WHERE observation_hash IN(SELECT observation_hash FROM "+seen_table+
+                                        " WHERE restaurant_key='point1' AND display_day=%s AND rating=5 AND state='sent')",(quiet_day,))
+                                    prior_pins=cur.fetchall();assert prior_pins
+                                    for ident,topic in prior_pins:
+                                        cur.execute("UPDATE "+route_table+" SET topic_id=%s WHERE observation_hash=%s",(topic+1,ident))
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                with conn,conn.cursor() as cur:
+                                    for ident,topic in prior_pins:
+                                        cur.execute("UPDATE "+route_table+" SET topic_id=%s WHERE observation_hash=%s",(topic,ident))
+                                    cur.execute("SELECT observation_hash,receipt FROM "+seen_table+
+                                        " WHERE restaurant_key='point1' AND display_day=%s AND rating=5 AND state='sent'",(quiet_day,))
+                                    sent_receipts=cur.fetchall();assert sent_receipts and all(x[1]>0 for x in sent_receipts)
+                                    for ident,receipt in sent_receipts:
+                                        cur.execute("UPDATE "+seen_table+" SET state='unconfirmed',receipt=NULL WHERE observation_hash=%s",(ident,))
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                with conn,conn.cursor() as cur:
+                                    for ident,receipt in sent_receipts:
+                                        cur.execute("UPDATE "+seen_table+" SET state='sent',receipt=%s WHERE observation_hash=%s",(receipt,ident))
+                                # Actual isolated DB witnesses outside both territories
+                                # or beyond the reviewed ten-row bound remain refused.
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("INSERT INTO "+seen_table+
+                                        "(observation_hash,restaurant_key,display_day,rating,first_seen,visible,state) VALUES(%s,'fixture-outside',%s,3,%s,true,'baseline')",
+                                        ("f"*64,quiet_day,next_stamp))
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("DELETE FROM "+seen_table+" WHERE observation_hash=%s",("f"*64,))
+                                    artificial=[("%064x"%i) for i in range(1,12)]
+                                    for ident in artificial:
+                                        cur.execute("INSERT INTO "+seen_table+
+                                            "(observation_hash,restaurant_key,display_day,rating,first_seen,visible,state) VALUES(%s,'point2',%s,3,%s,true,'baseline')",
+                                            (ident,quiet_day,next_stamp))
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("DELETE FROM "+seen_table+" WHERE observation_hash=ANY(%s::text[])",(artificial,))
+                                # Restore the original primary-missing snapshot with a
+                                # new timestamp; previous approval digest is invalid.
+                                clock_ref[0]+=timedelta(seconds=30)
+                                next_raw=new_source(missing_rows,clock_ref[0])
+                                missed=v.action(session,own,"territories",op)
+                                assert missed["ready"] and missed["missing_prior_counts"]["sent"]==1
+                                assert history()==before and sender.call_count==calls
                                 with pytest.raises(v.Conflict):v.action(session,own,"territories",commit_op)
                                 commit_op=dict(commit_op,decision_digest=missed["decision_digest"])
                                 cut.setenv(rollover_queue.MISSING_PRIOR_FLAG,"0")

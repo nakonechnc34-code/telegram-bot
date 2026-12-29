@@ -22,6 +22,8 @@ from utils.iiko_shared_admission_core import Authority, GateCore, METHODS
 FLAG="WOKKER_IIKO_SHARED_ADMISSION_ENABLED"
 ROLE="wokker_iiko_gate_runtime"
 OWNER="wokker_iiko_gate_owner"
+CREATOR_MODE="WOKKER_IIKO_SHARED_ADMISSION_CREATOR_ADMIN_ONLY"
+COMPANY_MODE="WOKKER_IIKO_SHARED_ADMISSION_COMPANY_KEY_MODE"
 SCHEMA="wokker_iiko_admission"
 _CREDENTIALS={"appId":"IIKO_CLOUD_APP_ID","clientSecret":"IIKO_CLOUD_CLIENT_SECRET","apiKey":"IIKO_CLOUD_API_KEY"}
 _ROSTER_CREDENTIALS={"appId":"WOKKER_IIKO_ROSTER_ATTENDANCE_APP_ID","clientSecret":"WOKKER_IIKO_ROSTER_ATTENDANCE_CLIENT_SECRET","apiKey":"WOKKER_IIKO_ROSTER_ATTENDANCE_API_KEY"}
@@ -36,6 +38,21 @@ class AdmissionBlocked(ValueError):
 
 def enabled():
     return os.getenv(FLAG)=="1"
+
+
+def company_key_mode():
+    value=os.getenv(COMPANY_MODE,"0")
+    if value not in ("0","","1"):
+        raise AdmissionBlocked("company_key_unqualified")
+    return value=="1"
+
+
+def company_key_fingerprint(value,key):
+    if (type(key) is not str or len(key)<32 or type(value) is not str or not value
+            or len(value)>4096 or not value.isascii()
+            or any(c.isspace() or ord(c)<33 or ord(c)==127 for c in value)):
+        raise AdmissionBlocked("company_key_unqualified")
+    return hmac.new(key.encode(),b"iiko-company-key-v1\0"+value.encode(),sha256).hexdigest()
 
 
 def _id(name):
@@ -85,7 +102,7 @@ def _bind_token(token,scope,*,remember=False):
 
 
 class Store:
-    def __init__(self,dsn,database,authority,fingerprint,*,cloud_plan=None):
+    def __init__(self,dsn,database,authority,fingerprint,*,cloud_plan=None,lane=None,company_key=None,reused_roster=None):
         try:
             cfg=parse_dsn(dsn)
             if (not database or cfg.get("dbname")!=database or cfg.get("user")!=ROLE
@@ -97,6 +114,7 @@ class Store:
         self.dsn,self.database,self.authority,self.fingerprint=dsn,database,authority,fingerprint
         self.limits=None
         self.cloud_plan=cloud_plan
+        self.lane,self.company_key,self.reused_roster=lane,company_key,reused_roster
 
     @contextmanager
     def transaction(self):
@@ -117,23 +135,131 @@ class Store:
         except Exception:
             raise AdmissionBlocked("coordination_unavailable") from None
 
-    def _verify(self,cur):
+    def inspect_cloud_grant_off(self):
+        """Operator inspection, no provider permit, row lock or data mutation.
+        The observation is not permission to start any source or worker.
+        """
+        stopflag="WOKKER_IIKO_STOPLIST_CLOUD_READ"
+        if self.cloud_plan is None or os.getenv(stopflag,"0") not in ("0",""):
+            raise AdmissionBlocked("source_must_be_off")
+        try:
+            conn=psycopg2.connect(self.dsn,connect_timeout=3)
+            try:
+                conn.set_session(readonly=True,isolation_level="REPEATABLE READ",autocommit=False)
+                with conn,conn.cursor() as cur:
+                    cur.execute("SET LOCAL statement_timeout='1000ms'")
+                    cur.execute("SET LOCAL lock_timeout='500ms'")
+                    cur.execute("SHOW transaction_read_only")
+                    if cur.fetchone()!=("on",):
+                        raise AdmissionBlocked("readonly_unqualified")
+                    cur.execute("SHOW transaction_isolation")
+                    if cur.fetchone()!=("repeatable read",):
+                        raise AdmissionBlocked("readonly_unqualified")
+                    self._verify(cur,lock_account=False)
+                    cur.execute("""SELECT active,owner IS NOT NULL,held,
+                        not_before>clock_timestamp() FROM wokker_iiko_admission.account
+                        WHERE account=%s AND revision=%s""",
+                        (str(self.authority.account),str(self.authority.revision)))
+                    row=cur.fetchone()
+                    if row is None or any(type(v) is not bool for v in row):
+                        raise AdmissionBlocked("account_unqualified")
+                    if os.getenv(stopflag,"0") not in ("0",""):
+                        raise AdmissionBlocked("source_must_be_off")
+                    active,busy,held,cooldown=row
+                    return ("grant_inactive" if not active else "grant_held" if held else
+                            "grant_busy" if busy else "grant_cooldown" if cooldown else "grant_matches")
+            finally:
+                conn.close()
+        except AdmissionBlocked:
+            raise
+        except Exception:
+            raise AdmissionBlocked("coordination_unavailable") from None
+
+    def _verify_membership(self,cur,role,creator_mode):
+        if not creator_mode:
+            cur.execute("""SELECT NOT EXISTS(SELECT 1 FROM pg_auth_members m JOIN pg_roles r
+                ON m.member=r.oid OR m.roleid=r.oid WHERE r.rolname=%s)""",(role,))
+            if cur.fetchone()!=(True,):
+                raise AdmissionBlocked("role_unqualified")
+            return
+        # PG16+ non-super role creator receives one automatic ADMIN-only grant
+        # from bootstrap superuser. No SET/INHERIT, transitive membership or
+        # additional edges are accepted. Strict zero-membership remains default.
+        cur.execute("""SELECT m.roleid=r.oid,m.member=(SELECT oid FROM pg_roles WHERE rolname='postgres'),
+            m.admin_option,m.inherit_option,m.set_option,m.grantor=10
+            FROM pg_auth_members m JOIN pg_roles r ON (m.roleid=r.oid OR m.member=r.oid)
+            WHERE r.rolname=%s""",(role,))
+        if cur.fetchall()!=[(True,True,True,False,False,True)]:
+            raise AdmissionBlocked("role_unqualified")
+
+    def _verify_creator_scope(self,cur):
+        cur.execute("""SELECT r.rolcanlogin AND r.rolcreaterole AND NOT r.rolsuper
+            AND d.datdba=r.oid AND current_setting('server_version_num')::int>=160000
+            FROM pg_roles r JOIN pg_database d ON d.datname=current_database()
+            WHERE r.rolname='postgres'""")
+        if cur.fetchone()!=(True,):
+            raise AdmissionBlocked("creator_unqualified")
+        # No direct gate access for legacy postgres, notwithstanding its
+        # deliberately retained ADMIN option and ability to obtain future SET.
+        cur.execute("""SELECT has_schema_privilege('postgres',%s,'USAGE,CREATE') OR EXISTS(
+            SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname=%s AND c.relkind IN ('r','p','v','m','f')
+              AND (has_table_privilege('postgres',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                   OR has_any_column_privilege('postgres',c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))""",(SCHEMA,SCHEMA))
+        if cur.fetchone()!=(False,):
+            raise AdmissionBlocked("creator_unqualified")
+        # Both new roles must lack legacy app/private relation access, schema
+        # creation and callable external SECURITY DEFINER functions. Never
+        # revoke unrelated ACLs automatically to satisfy this precondition.
+        for role in (OWNER,ROLE):
+            cur.execute("""SELECT EXISTS(SELECT 1 FROM pg_namespace n
+                WHERE n.nspname<>%s AND n.nspname<>'information_schema' AND n.nspname NOT LIKE 'pg_%%'
+                  AND has_schema_privilege(%s,n.oid,'CREATE')) OR EXISTS(
+                SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname<>%s AND n.nspname<>'information_schema' AND n.nspname NOT LIKE 'pg_%%'
+                  AND c.relkind IN ('r','p','v','m','f')
+                  AND (has_table_privilege(%s,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                       OR has_any_column_privilege(%s,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))) OR EXISTS(
+                SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                WHERE n.nspname<>%s AND n.nspname<>'information_schema' AND n.nspname NOT LIKE 'pg_%%'
+                  AND p.prosecdef AND has_function_privilege(%s,p.oid,'EXECUTE'))""",
+                (SCHEMA,role,SCHEMA,role,role,SCHEMA,role))
+            if cur.fetchone()!=(False,):
+                raise AdmissionBlocked("legacy_acl_unqualified")
+
+    def _verify(self,cur,*,lock_account=True):
+        configured=os.getenv(CREATOR_MODE,"0")
+        if configured not in ("0","","1"):
+            raise AdmissionBlocked("creator_unqualified")
+        creator_mode=configured=="1"
+        company_mode=company_key_mode()
+        if self.reused_roster is not None and (not company_mode or self.lane!="stoplists" or type(self.reused_roster) is not str):
+            raise AdmissionBlocked("company_key_unqualified")
+        if company_mode and (self.lane not in ("sales","roster","stoplists")
+                or (self.lane=="stoplists")!=(self.cloud_plan is not None)
+                or type(self.company_key) is not str or not re.fullmatch(r"[0-9a-f]{64}",self.company_key)):
+            raise AdmissionBlocked("company_key_unqualified")
         cur.execute("""SELECT current_database(),current_user,session_user,
              NOT r.rolsuper AND NOT r.rolbypassrls AND NOT r.rolcreaterole AND NOT r.rolcreatedb
-             AND NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid),
+             AND NOT r.rolreplication AND r.rolcanlogin AND (NOT %s OR NOT r.rolinherit),
              has_schema_privilege(current_user,%s,'USAGE'),
              has_schema_privilege(current_user,%s,'CREATE')
-             FROM pg_roles r WHERE r.rolname=current_user""",(SCHEMA,SCHEMA))
+             FROM pg_roles r WHERE r.rolname=current_user""",(creator_mode,SCHEMA,SCHEMA))
         if cur.fetchone()!=(self.database,ROLE,ROLE,True,True,False):
             raise AdmissionBlocked("role_unqualified")
+        self._verify_membership(cur,ROLE,creator_mode)
         cur.execute("""SELECT NOT o.rolcanlogin AND NOT o.rolsuper AND NOT o.rolbypassrls
-               AND NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=o.oid OR m.roleid=o.oid),
+               AND NOT o.rolcreaterole AND NOT o.rolcreatedb AND NOT o.rolreplication
+               AND (NOT %s OR NOT o.rolinherit),
                pg_get_userbyid(n.nspowner),
                NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) a
-                          WHERE a.grantee=0 OR a.grantee IN (SELECT oid FROM pg_roles WHERE rolname IN ('anon','authenticated')))
-             FROM pg_namespace n JOIN pg_roles o ON o.oid=n.nspowner WHERE n.nspname=%s""",(SCHEMA,))
+                          WHERE a.grantee=0 OR a.grantee IN (SELECT oid FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role')))
+             FROM pg_namespace n JOIN pg_roles o ON o.oid=n.nspowner WHERE n.nspname=%s""",(creator_mode,SCHEMA))
         if cur.fetchone()!=(True,OWNER,True):
             raise AdmissionBlocked("acl_unqualified")
+        self._verify_membership(cur,OWNER,creator_mode)
+        if creator_mode:
+            self._verify_creator_scope(cur)
         cur.execute("""SELECT tablename,policyname,roles::text,cmd,permissive,qual,with_check
             FROM pg_policies WHERE schemaname=%s ORDER BY tablename,policyname""",(SCHEMA,))
         expected_policies=[(table,table+"_"+suffix,"{"+role+"}","ALL","PERMISSIVE","true","true")
@@ -148,7 +274,7 @@ class Store:
                has_table_privilege(current_user,t.oid,'TRUNCATE'),
                EXISTS(SELECT 1 FROM aclexplode(coalesce(t.relacl,acldefault('r',t.relowner))) a
                       WHERE a.grantee=0 OR a.grantee IN (SELECT oid FROM pg_roles
-                                                        WHERE rolname IN ('anon','authenticated')))
+                                                        WHERE rolname IN ('anon','authenticated','service_role')))
              FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
              WHERE n.nspname=%s AND t.relkind='r' ORDER BY t.relname""",(SCHEMA,))
         expected=[("account",OWNER,True,True,True,False,False,False,False,False),
@@ -176,20 +302,55 @@ class Store:
         # row lock in one short transaction. No credential material is stored.
         cur.execute("""SELECT account::text,revision::text,credential_fingerprint,
             owner_verified,shared_verified,account_seconds,bucket_seconds,lease_seconds,ledger_limit
-            FROM wokker_iiko_admission.account FOR UPDATE""")
+            FROM wokker_iiko_admission.account"""+(" FOR UPDATE" if lock_account else ""))
         rows=cur.fetchall()
         if len(rows)!=1:
             raise AdmissionBlocked("account_unqualified")
         account,rev,fingerprint,owner,shared,gap,bucket,lease,cap=rows[0]
         if (account!=str(self.authority.account) or rev!=str(self.authority.revision)
-            or (self.cloud_plan is None and (type(fingerprint) is not str or not hmac.compare_digest(fingerprint,self.fingerprint)))
+            or (self.cloud_plan is None and (not company_mode or self.lane=="sales")
+                and (type(fingerprint) is not str or not hmac.compare_digest(fingerprint,self.fingerprint)))
             or owner is not True or shared is not True
             or not all(type(x) is int for x in (gap,bucket,lease,cap))
             or not 1<=gap<=300 or not 1<=bucket<=3600 or not 30<=lease<=300
             or not 1000<=cap<=1000000):
             raise AdmissionBlocked("account_unqualified")
         self.limits=(gap,bucket,lease,cap)
+        if creator_mode:
+            cur.execute("""SELECT creator_admin_only FROM wokker_iiko_admission.account
+                WHERE account=%s""",(account,))
+            if cur.fetchone()!=(True,):
+                raise AdmissionBlocked("creator_unqualified")
+        # New shared-company mode must be an explicit owner-written grant.
+        # Older strict installations without these columns remain strict.
+        cur.execute("""SELECT EXISTS(SELECT 1 FROM pg_attribute c JOIN pg_class t ON t.oid=c.attrelid
+            JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=%s AND t.relname='account'
+            AND c.attname='company_key_verified' AND c.attnum>0 AND NOT c.attisdropped)""",(SCHEMA,))
+        has_company=cur.fetchone()==(True,)
+        if company_mode and not has_company:
+            raise AdmissionBlocked("company_key_unqualified")
+        if has_company:
+            cur.execute("""SELECT company_key_verified,company_key_fingerprint,roster_credential_fingerprint
+                FROM wokker_iiko_admission.account WHERE account=%s""",(account,))
+            company=cur.fetchone()
+            if company is None or company[0] is not company_mode:
+                raise AdmissionBlocked("company_key_unqualified")
+            if company_mode and (type(company[1]) is not str or not hmac.compare_digest(company[1],self.company_key)
+                    or type(company[2]) is not str
+                    or (self.lane=="roster" and not hmac.compare_digest(company[2],self.fingerprint))
+                    or (self.reused_roster is not None and not hmac.compare_digest(company[2],self.reused_roster))):
+                raise AdmissionBlocked("company_key_unqualified")
         if self.cloud_plan is not None:
+            cur.execute("""SELECT EXISTS(SELECT 1 FROM pg_attribute c JOIN pg_class t ON t.oid=c.attrelid
+                JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=%s AND t.relname='account'
+                AND c.attname='cloud_reuses_roster_verified' AND c.attnum>0 AND NOT c.attisdropped)""",(SCHEMA,))
+            has_reuse=cur.fetchone()==(True,)
+            if self.reused_roster is not None and not has_reuse:
+                raise AdmissionBlocked("cloud_scope_unqualified")
+            if has_reuse:
+                cur.execute("SELECT cloud_reuses_roster_verified FROM wokker_iiko_admission.account WHERE account=%s",(account,))
+                if cur.fetchone()!=(self.reused_roster is not None,):
+                    raise AdmissionBlocked("cloud_scope_unqualified")
             cur.execute("""SELECT cloud_credential_fingerprint,cloud_plan_fingerprint,
                 cloud_owner_verified FROM wokker_iiko_admission.account WHERE account=%s""",
                         (account,))
@@ -206,7 +367,9 @@ def _prepare(lane,path,payload,token):
         raise AdmissionBlocked("unsupported")
     try:
         values=_credentials(lane)
-        fp=credential_fingerprint(values,os.getenv("WOKKER_IIKO_SHARED_ADMISSION_BINDING_KEY",""))
+        binding=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_BINDING_KEY","")
+        fp=credential_fingerprint(values,binding)
+        common=company_key_fingerprint(values["apiKey"],binding) if company_key_mode() else None
         a=Authority(_id("WOKKER_IIKO_SHARED_ADMISSION_SCOPE"),_id("WOKKER_IIKO_SHARED_ADMISSION_REVISION"),
                     False,True,True)
         scope=(a.account,a.revision,fp)
@@ -218,7 +381,7 @@ def _prepare(lane,path,payload,token):
         else:
             _bind_token(token,scope)
         store=Store(os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DSN",""),
-                    os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DB",""),a,fp)
+                    os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DB",""),a,fp,lane=lane,company_key=common)
         return GateCore(store,fixture_only=False,enabled=enabled),a,scope,auth
     except AdmissionBlocked:
         raise

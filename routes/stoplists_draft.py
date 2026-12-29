@@ -14,6 +14,7 @@ from utils.auth_helpers import denied, get_admin_user, portal_admin_request
 routes = web.RouteTableDef()
 FLAG = "WOKKER_STOPLIST_DRAFT_ADMIN"
 PERSIST_FLAG = "WOKKER_STOPLIST_DRAFT_PERSISTENCE"
+SOURCE_IDENTITY_FLAG = "WOKKER_STOPLIST_SOURCE_IDENTITY_DIAGNOSTIC"
 ACTIVE = """lower(btrim(COALESCE(r.force_status,'open'))) IN ('','open')
     AND lower(btrim(r.key)) NOT IN ('','office','офис')
     AND lower(btrim(r.name)) NOT IN ('','office','офис')"""
@@ -269,17 +270,36 @@ async def _runtime_identity(actor_id,pool):
     return await asyncio.wait_for(inspect_paths(),timeout=10)
 
 
+def _source_identity(actor_id):
+    # Re-check the current owner without reading any actual settings or
+    # credentials from the database. Only the local process compares them.
+    with get_conn() as db:
+        try:
+            with db.cursor() as cur:
+                cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                cur.execute("SET LOCAL statement_timeout = '2s'")
+                cur.execute("SET LOCAL lock_timeout = '1s'")
+                cur.execute(_ID_OWNER,(actor_id,))
+                if cur.fetchone() is None:
+                    raise PermissionError()
+                from utils.iiko_stoplists_owner_preflight import credential_relations
+                return credential_relations()
+        finally:
+            db.rollback()
+
+
 def response(data,status=200):
     return web.json_response(data,status=status,headers={"Cache-Control":"no-store"})
 
 
-@routes.post("/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness}")
+@routes.post("/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity}")
 async def handle_draft(request):
     if os.getenv(FLAG)!="1":
         return response({"error":"stoplists_draft_unavailable"},404)
     operation=request.match_info["operation"]
     persist=os.getenv(PERSIST_FLAG)=="1"
-    if (operation in ("list","save") and not persist) or (operation=="readiness" and persist):
+    diagnostic=persist and os.getenv(SOURCE_IDENTITY_FLAG)=="1"
+    if (operation in ("list","save") and not persist) or (operation=="readiness" and persist) or (operation=="source-identity" and not diagnostic):
         return response({"error":"stoplists_draft_unavailable"},404)
     if not portal_admin_request(request) or is_mobile_portal_session(request):
         return response({"error":"forbidden"},403)
@@ -297,6 +317,24 @@ async def handle_draft(request):
         if operation=="readiness":
             if body!={}: raise ValueError()
             return response({"data":await _runtime_identity(admin["user_id"],get_pool(request.app))})
+        if operation=="source-identity":
+            if body!={}:raise ValueError()
+            result=await asyncio.wait_for(_run(_source_identity,admin["user_id"]),timeout=6)
+            keys={"sales_configured","roster_configured","same_company_key","same_full_credential",
+                  "stoplist_permission_verified","provider_calls","publication_allowed"}
+            if (type(result) is not dict or set(result)!=keys
+                    or any(type(result[k]) is not bool for k in ("sales_configured","roster_configured"))
+                    or any(result[k] is not None and type(result[k]) is not bool
+                           for k in ("same_company_key","same_full_credential"))
+                    or result["stoplist_permission_verified"] is not False
+                    or type(result["provider_calls"]) is not int or result["provider_calls"]!=0
+                    or result["publication_allowed"] is not False):
+                raise RuntimeError("source identity unavailable")
+            # Flag withdrawal while the operator check runs prevents disclosure.
+            if (os.getenv(FLAG)!="1" or os.getenv(PERSIST_FLAG)!="1"
+                    or os.getenv(SOURCE_IDENTITY_FLAG)!="1"):
+                return response({"error":"stoplists_draft_unavailable"},404)
+            return response({"data":result})
         if operation=="save":
             return response({"data":await _run(save_draft,admin["user_id"],body)})
         if operation=="list":
@@ -307,7 +345,9 @@ async def handle_draft(request):
             return response({"data":validate_plan(body,points)})
         if body!={}:
             raise ValueError()
-        return response({"data":{"draft":True,"active":False,"points":points,"persistence":persist}})
+        data={"draft":True,"active":False,"points":points,"persistence":persist}
+        if diagnostic:data["source_identity_diagnostic"]=True
+        return response({"data":data})
     except (ValueError,TypeError):
         return response({"error":"invalid_plan"},400)
     except RevisionConflict:

@@ -1,0 +1,179 @@
+"""Isolated PG16/17 same-owner ADMIN-only gate rehearsal, no provider or live secrets."""
+import os
+from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
+
+import psycopg2
+from psycopg2 import sql
+from psycopg2.extensions import parse_dsn
+import pytest
+
+from utils import iiko_shared_admission as admission
+from utils.iiko_shared_admission_core import Authority,METHODS
+
+DSN=os.getenv("STOPLIST_DRAFT_TEST_DSN")
+pytestmark=pytest.mark.skipif(not DSN or os.getenv("STOPLIST_DRAFT_TEST_ISOLATED")!="1",
+                              reason="isolated PostgreSQL gate provisioning only")
+OWNER=admission.OWNER
+RUNTIME=admission.ROLE
+ROLES=("postgres",OWNER,RUNTIME,"anon","authenticated","service_role")
+PASSWORDS={"postgres":"fixture_creator_password","wokker_iiko_gate_runtime":"fixture_runtime_password"}
+MIGRATION=Path(__file__).resolve().parents[1]/"docs/sql/iiko-shared-admission-review-only.sql"
+KEY="fixture-only-common-company-key"
+BINDING="fixture-only-binding-not-production-12345"
+SALES={"appId":"fixture-sales-app","clientSecret":"fixture-sales-secret","apiKey":KEY}
+ROSTER={"appId":"fixture-roster-app","clientSecret":"fixture-roster-secret","apiKey":KEY}
+SOURCE="a"*64
+PLAN="b"*64
+
+
+@contextmanager
+def connection(role=None):
+    cfg=parse_dsn(DSN)
+    assert cfg.get("host") in ("127.0.0.1","localhost") and cfg.get("dbname")=="stoplists_draft_test" and cfg.get("user")=="stoplists_fixture"
+    if role is not None:
+        cfg={**cfg,"user":role,"password":PASSWORDS[role]}
+    db=psycopg2.connect(**cfg)
+    try:
+        with db:yield db
+    finally:
+        db.close()
+
+
+def install(db,a,rev):
+    with db.cursor() as cur:
+        assert db.get_dsn_parameters()["user"]=="postgres"
+        cur.execute("""CREATE ROLE wokker_iiko_gate_owner NOLOGIN NOINHERIT;
+            CREATE ROLE wokker_iiko_gate_runtime LOGIN NOINHERIT PASSWORD 'fixture_runtime_password';
+            GRANT wokker_iiko_gate_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
+            GRANT CREATE ON DATABASE stoplists_draft_test TO wokker_iiko_gate_owner;
+            SET LOCAL ROLE wokker_iiko_gate_owner;
+            ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO anon,authenticated,service_role;
+            ALTER DEFAULT PRIVILEGES GRANT ALL ON SCHEMAS TO anon,authenticated,service_role;
+            RESET ROLE;""")
+        cur.execute(MIGRATION.read_text())
+        cur.execute("SET LOCAL ROLE wokker_iiko_gate_owner")
+        # Synthetic known grant only. Actual installer must leave active FALSE
+        # until separately approved all-caller cutover and never use this data.
+        cur.execute("""INSERT INTO wokker_iiko_admission.account
+            (account,revision,active,credential_fingerprint,owner_verified,shared_verified,
+             account_seconds,bucket_seconds,lease_seconds,ledger_limit,creator_admin_only,
+             company_key_verified,company_key_fingerprint,roster_credential_fingerprint,
+             cloud_credential_fingerprint,cloud_plan_fingerprint,cloud_owner_verified)
+            VALUES(%s,%s,TRUE,%s,TRUE,TRUE,2,30,30,10000,TRUE,TRUE,%s,%s,%s,%s,TRUE)""",
+            (str(a),str(rev),admission.credential_fingerprint(SALES,BINDING),
+             admission.company_key_fingerprint(KEY,BINDING),admission.credential_fingerprint(ROSTER,BINDING),SOURCE,PLAN))
+        for bucket in set(METHODS.values()):
+            cur.execute("INSERT INTO wokker_iiko_admission.method(account,bucket) VALUES(%s,%s)",(str(a),bucket))
+        cur.execute("""RESET ROLE;
+            REVOKE CREATE ON DATABASE stoplists_draft_test FROM wokker_iiko_gate_owner;
+            REVOKE wokker_iiko_gate_owner FROM postgres GRANTED BY postgres;""")
+
+
+@pytest.fixture
+def created(monkeypatch):
+    a,rev=uuid4(),uuid4()
+    try:
+        with connection() as db,db.cursor() as cur:
+            cur.execute("SELECT count(*) FROM pg_roles WHERE rolname=ANY(%s)",(list(ROLES),))
+            assert cur.fetchone()==(0,)
+            cur.execute("""CREATE ROLE postgres LOGIN CREATEROLE CREATEDB BYPASSRLS NOINHERIT PASSWORD 'fixture_creator_password';
+                CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;
+                ALTER DATABASE stoplists_draft_test OWNER TO postgres;""")
+        with connection("postgres") as db,db.cursor() as cur:
+            cur.execute("""CREATE TABLE public.fixture_legacy_gate_secret(value text);
+                INSERT INTO public.fixture_legacy_gate_secret VALUES('synthetic private data');
+                CREATE SCHEMA fixture_legacy_private;
+                CREATE TABLE fixture_legacy_private.rows(value text);""")
+        with pytest.raises(RuntimeError,match="fixture rollback"),connection("postgres") as db:
+            install(db,a,rev)
+            raise RuntimeError("fixture rollback")
+        with connection() as db,db.cursor() as cur:
+            cur.execute("""SELECT to_regnamespace('wokker_iiko_admission') IS NULL,
+                count(*) FROM pg_roles WHERE rolname IN ('wokker_iiko_gate_owner','wokker_iiko_gate_runtime')""")
+            assert cur.fetchone()==(True,0)
+        with connection("postgres") as db:
+            install(db,a,rev)
+        with connection() as db,db.cursor() as cur:
+            cur.execute("""SELECT r.rolname,m.admin_option,m.inherit_option,m.set_option,m.grantor=10
+                FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid
+                JOIN pg_roles u ON u.oid=m.member WHERE r.rolname IN (%s,%s)
+                  AND u.rolname='postgres' ORDER BY r.rolname""",(OWNER,RUNTIME))
+            assert cur.fetchall()==[(OWNER,True,False,False,True),(RUNTIME,True,False,False,True)]
+            cur.execute("SELECT has_database_privilege(%s,current_database(),'CREATE'),has_database_privilege(%s,current_database(),'CREATE')",(OWNER,RUNTIME))
+            assert cur.fetchone()==(False,False)
+        cfg=parse_dsn(DSN)
+        local=f"host=127.0.0.1 port=5432 dbname={cfg['dbname']} user={RUNTIME} password=fixture_runtime_password"
+        tls=local+" sslmode=verify-full"
+        original=psycopg2.connect
+        monkeypatch.setattr(admission.psycopg2,"connect",
+            lambda *args,**kwargs:original(local,*args[1:],**kwargs) if args and args[0]==tls else original(*args,**kwargs))
+        monkeypatch.setenv(admission.FLAG,"1")
+        monkeypatch.setenv("WOKKER_IIKO_STOPLIST_CLOUD_READ","0")
+        monkeypatch.setenv(admission.COMPANY_MODE,"1")
+        authority=Authority(a,rev,False,True,True)
+        def store(fp=SOURCE):
+            return admission.Store(tls,cfg["dbname"],authority,fp,cloud_plan=PLAN,
+                lane="stoplists",company_key=admission.company_key_fingerprint(KEY,BINDING))
+        yield store
+    finally:
+        with connection() as db,db.cursor() as cur:
+            cur.execute("ALTER DATABASE stoplists_draft_test OWNER TO stoplists_fixture")
+            cur.execute("SELECT rolname FROM pg_roles WHERE rolname=ANY(%s)",(list(ROLES),))
+            present=[x[0] for x in cur.fetchall()]
+            if present:
+                names=sql.SQL(",").join(map(sql.Identifier,present))
+                cur.execute(sql.SQL("DROP OWNED BY {}").format(names))
+                cur.execute(sql.SQL("DROP ROLE {}").format(names))
+
+
+def test_opt_in_creator_mode_separate_runtime_and_checked_rotation(created,monkeypatch):
+    # Strict default does not silently accept the new membership shape.
+    with pytest.raises(admission.AdmissionBlocked,match="role_unqualified"):
+        created().inspect_cloud_grant_off()
+    monkeypatch.setenv(admission.CREATOR_MODE,"1")
+    assert created().inspect_cloud_grant_off()=="grant_matches"
+    with pytest.raises(psycopg2.errors.InsufficientPrivilege),connection("postgres") as db,db.cursor() as cur:
+        cur.execute("SELECT * FROM wokker_iiko_admission.account")
+    for stmt in ("SELECT * FROM public.fixture_legacy_gate_secret",
+                 "SELECT * FROM fixture_legacy_private.rows",
+                 "UPDATE wokker_iiko_admission.account SET company_key_verified=FALSE"):
+        with pytest.raises(psycopg2.errors.InsufficientPrivilege),connection(RUNTIME) as db,db.cursor() as cur:
+            cur.execute(stmt)
+
+    def rotate(db,value,clean=True):
+        with db.cursor() as cur:
+            cur.execute("GRANT wokker_iiko_gate_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres; SET LOCAL ROLE wokker_iiko_gate_owner")
+            cur.execute("UPDATE wokker_iiko_admission.account SET cloud_credential_fingerprint=%s WHERE owner IS NULL AND NOT held",(value,))
+            assert cur.rowcount==1
+            cur.execute("RESET ROLE")
+            if clean:
+                cur.execute("REVOKE wokker_iiko_gate_owner FROM postgres GRANTED BY postgres")
+    with pytest.raises(RuntimeError),connection("postgres") as db:
+        rotate(db,"c"*64)
+        raise RuntimeError("fixture rollback")
+    assert created().inspect_cloud_grant_off()=="grant_matches"
+    with connection("postgres") as db:
+        rotate(db,"c"*64)
+    with pytest.raises(admission.AdmissionBlocked,match="cloud_scope_unqualified"):
+        created().inspect_cloud_grant_off()
+    assert created("c"*64).inspect_cloud_grant_off()=="grant_matches"
+    # A committed outstanding SET grant is a fail-closed misconfiguration.
+    with connection("postgres") as db:
+        rotate(db,"c"*64,clean=False)
+    with pytest.raises(admission.AdmissionBlocked):
+        created("c"*64).inspect_cloud_grant_off()
+    with connection("postgres") as db,db.cursor() as cur:
+        cur.execute("REVOKE wokker_iiko_gate_owner FROM postgres GRANTED BY postgres")
+        cur.execute("GRANT SELECT ON fixture_legacy_private.rows TO wokker_iiko_gate_runtime")
+    with pytest.raises(admission.AdmissionBlocked,match="legacy_acl_unqualified"):
+        created("c"*64).inspect_cloud_grant_off()
+    with connection("postgres") as db,db.cursor() as cur:
+        cur.execute("REVOKE SELECT ON fixture_legacy_private.rows FROM wokker_iiko_gate_runtime")
+        cur.execute("CREATE FUNCTION public.fixture_gate_definer() RETURNS integer LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'")
+    with pytest.raises(admission.AdmissionBlocked,match="legacy_acl_unqualified"):
+        created("c"*64).inspect_cloud_grant_off()
+    with connection("postgres") as db,db.cursor() as cur:
+        cur.execute("DROP FUNCTION public.fixture_gate_definer()")
+    assert created("c"*64).inspect_cloud_grant_off()=="grant_matches"

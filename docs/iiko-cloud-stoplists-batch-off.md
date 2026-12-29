@@ -46,7 +46,7 @@ no HTTP, shared 429/unknown block Sales, no retry. Real provider not called.
 Official [authorization](https://api.iiko.help/docs/concepts/authorization/) uses
 three values; existing v1 apiLogin and v2 apiKey are the same type of provider
 key. In iikoWeb an authorized administrator must create or confirm a dedicated
-read-only key with the exact selected organizations and Data: stoplists access;
+read-only key with the exact selected organizations and Data: stoplists access; if provider issues only one company key, see the distinct opt-in below.
 application appId/clientSecret come from the approved developer portal app.
 No Enterprise change permission or webhook ownership is needed for reading.
 Do not share secret values in chat, logs, repo, screenshots or query strings.
@@ -81,3 +81,155 @@ Cloud groups. Stale locally received snapshots suppress even provider counts.
 No menu lookup or modifier-name inference; the exact product/size ID lookup and
 catalog authority are still separate qualification work. No route, send, source
 schedule, production migration or provider call is enabled by this release.
+
+
+## Owner preflight while source stays OFF
+
+For an already saved WOKKER route, the owner need not re-enter Telegram,
+restaurants or schedule. Use the saved authoritative restaurant keys; operator
+once exports the independently checked selected keys into
+WOKKER_IIKO_STOPLIST_OWNER_SELECTED_RESTAURANTS (a JSON list, not display
+names), and prepares the exact approved org/group plan. Selection equality is
+not a provider identity proof or a replacement for live owner role/route ACL.
+If selected restaurants change, the earlier approval is no longer sufficient;
+reconcile and review the exact mapping again (no silent auto-enrolment).
+
+1. Authorized iiko admin opens [developer portal](https://api.iiko.help/portal/)
+   and the approved application card for appId/clientSecret. In iikoWeb use
+   Administration → Integrations → Cloud API Settings → Add integration
+   (some versions: Integrations → API keys); restrict the dedicated key's
+   connected organizations and permitted terminal groups to the approved set.
+   See [authorization](https://api.iiko.help/docs/concepts/authorization/) and
+   [Cloud API settings navigation](https://howto.iiko.help/article/project-iikoweb/customer-screen).
+   Read permission only. Do not copy Sales/delivery keys or modify webhooks.
+2. Technical operator uses secure service environment, not this public repo or
+   chat. Preserve the existing shared gate schema and roles; configure dedicated
+   v2 secret variables and exact plan/selection, with source flag absent or 0.
+   No provider-call or schedule enablement is required for either check below.
+3. Run **only** the OFF helper from the exact deployed code with secure env:
+   python -m utils.iiko_stoplists_owner_preflight
+   It validates local format, expiry and exact selection. It prints only counts
+   and fixed statuses; no HMAC, IDs, DSN, credential or body; no DB connection.
+4. If the owner has separately verified the iiko key's actual scope and quota,
+   inspect the existing gate grant. Owner provisioning remains a separate
+   authorized operation, not a feature of this command. Under existing owner
+   role and explicit transaction, compute credential and plan HMACs using the
+   exact private values with fingerprints_v2. First lock and verify the one
+   exact account/revision row, owner/shared qualifiers and no active lease,
+   held or unknown claim. For a previously unprovisioned cloud grant only,
+   the owner may bind the two fingerprint columns and cloud_owner_verified=true
+   with a parameterized UPDATE guarded by that row identity and prior
+   cloud_owner_verified=false, checking exactly one affected row. Never overwrite
+   an existing verified grant, modify Sales/roster fingerprint or limits, or grant
+   runtime identity-column UPDATE; a change/rotation needs separate review and
+   revocation. No actual UPDATE is executed by this helper or this PR.
+5. Optional next command (one read-only DB inspection, no provider and no lock):
+   python -m utils.iiko_stoplists_owner_preflight --verify-grant
+   It reuses strict runtime role/ACL/RLS/owner and HMAC checks under verified TLS
+   DSN and a read-only repeatable-read transaction. The result grant_matches
+   means configuration matched at the instant of read, not authority to start.
+   grant_busy/held/cooldown/inactive require separate handling. Missing schema,
+   credential, wrong HMAC, extra ACL, role/DB error or source flag ON fails closed.
+   No account/method/attempt mutations and no provider, Telegram or worker I/O.
+6. Actual source permission, fresh complete POS evidence, product/size names,
+   and a controlled authorized first provider qualification remain separate
+   gates. Even a matching local/DB grant cannot enable sending, infer freshness
+   or promise a five-minute SLA. No user secret revelation or actual provider
+   operation was performed in this PR.
+
+
+## Explicit same-company-key and creator ADMIN-only review (OFF)
+
+The provider may issue only one organization/company API key. A separate
+WOKKER developer app is still useful (separate appId/clientSecret); it does not
+isolate provider per-key limits. Default remains strict: reuse of a locally
+known Sales/roster key is refused. No independent-key promise. Only after owner
+approval of the exact common-key scope and all known WOKKER consumers should
+WOKKER_IIKO_SHARED_ADMISSION_COMPANY_KEY_MODE=1 be considered. It requires the
+shared admission flag too; inconsistency refuses legacy Sales/roster HTTP.
+
+The owner grant is one account/revision with `credential_fingerprint` for the
+Sales full credential, `roster_credential_fingerprint` for roster full credential,
+and existing cloud full v2 fingerprint + exact plan hash. `company_key_fingerprint`
+is a domain-separated key-only HMAC under the same owner binding; all three
+lanes must match it, plus immutable owner `company_key_verified` true. Separate
+app credentials/token registries remain isolated. Existing strict installations
+without the new columns remain strict; an opted-in grant cannot be used by a
+strict-mode caller. Owner computes values inside authorized secret environment,
+never writes actual app secrets/keys to SQL, source or chat. All ordinary WOKKER
+Sales/roster processes and manual probes must be rolled to compatible shared
+admission and old direct callers stopped before a single source request. Public
+source audit found the existing Sales transport and roster transport: external
+integrations outside WOKKER cannot be fenced by this database. Use measured
+conservative budget; 429 holds all known lanes, no automatic retry after unknown,
+no load testing, no guaranteed five-minute polling. No source/caller mode ON in
+this PR.
+
+Same-owner Supabase PostgreSQL 16+ alternative to strict zero-role-membership:
+`WOKKER_IIKO_SHARED_ADMISSION_CREATOR_ADMIN_ONLY=1` and owner grant column
+`creator_admin_only=true` are separate explicit consent and default OFF. Requires
+exact non-super database-owner/CREATEROLE login postgres; two dedicated new
+roles, owner NOLOGIN NOINHERIT, runtime LOGIN NOINHERIT, both no elevated
+role flags. Each may retain exactly one bootstrap (OID 10) granted membership
+by postgres with ADMIN only, no SET or INHERIT, no extra or reverse edges. No
+direct creator gate USAGE/CREATE/table grants, no owner/runtime legacy table,
+column, schema CREATE or external SECURITY DEFINER access across non-system
+schemas, including PUBLIC grants. API role grants on the new gate objects are
+explicitly revoked. Strict default still rejects any memberships. Do not waive
+a reported unrelated legacy ACL or revoke it automatically.
+
+This is not isolation from the existing powerful postgres administrator: the
+retained ADMIN option permits future deliberate temporary SET grants. The owner
+and runtime are not orphaned. To first provision or rotate, the authorized
+creator grants itself temporary SET owner (ADMIN FALSE/INHERIT FALSE/SET TRUE,
+GRANTED BY postgres) in an explicit transaction, performs only exact approved
+grant changes, and revokes that exact grant before commit. An exposed temporary
+SET membership fails shared runtime attestation. Rollback restores prior grant
+and membership. No arbitrary data-role memberships; runtime connects as its
+own LOGIN (current_user=session_user), never via SET ROLE from the legacy app.
+The existing review-only SQL creates just the gate schema, three tables and
+exact policies, not role creation or a live grant. The separate synthetic
+PG16/17 test rehearses the sequence, rollback and hostile legacy permissions.
+Secure runtime password provisioning and separate TLS DSN require an authorized
+control plane; do not put real passwords in SQL Editor statements or tool logs.
+If the connector cannot furnish a separate login safely or actual role/ACL
+attestation fails, do not install/activate. No actual provider requests, DB
+mutation, app environment change, creation of roles or credentials occurred here.
+
+
+### Owner chooses existing attendance integration for stop-list reads
+
+No new app or key is assumed needed. In the actual existing service with
+source OFF, the operator may run the identity-only command
+python -m utils.iiko_stoplists_owner_preflight --credential-relations
+It returns only booleans/null for presence and equality of the existing Sales
+and roster credentials (same apiKey and same full app credential). It does not
+return values, hashes, IDs or provider claims; permission remains unknown.
+This command needs an authorized execution method in that service, not a
+Supabase SQL query or a new unauthenticated web endpoint.
+
+If both existing integrations use the same company key and the owner confirms
+read-only stop-list scope, choose explicit WOKKER_IIKO_STOPLIST_CLOUD_REUSE_ROSTER=1
+with AUTH_VERSION=v2 and COMPANY_KEY_MODE=1, no dedicated v2 or v1 login env.
+The separately approved cloud credential HMAC still binds the exact attendance
+credential and immutable stoplist plan; owner grant cloud_reuses_roster_verified
+must be true and its full credential must match the roster lane fingerprint.
+Every source batch gets its own gated token rather than reusing a cached roster
+token. A later attendance secret/key rotation or owner grant mismatch refuses
+before any provider call. If Sales uses a different key, this one-row common-key
+mode refuses rather than coerce it; a separately reviewed roster+stoplist-only
+account/lane and independent provider-limit qualification or confirmed retirement
+of attendance must precede further activation. No existing environment flags or
+credentials were changed and no identity check was run against real secrets.
+
+
+When no authorized runtime shell is available, a separately approved temporary
+WOKKER_STOPLIST_SOURCE_IDENTITY_DIAGNOSTIC=1 may expose the same identity-only
+report inside the existing stoplist admin screen (requires existing draft admin
+and saved-plan persistence flags, desktop portal same-origin superadmin session
+and current owner DB recheck in read-only transaction). The existing authenticated
+POST read operation needs only an empty body; no values or hashes accepted or
+returned, no-store, fixed booleans/null, permissions unknown. Flag OFF removes
+the capability and button; withdrawal during the check suppresses response.
+Never enable this diagnostic as a source-worker flag, and remove it after the
+approved check. Tests use synthetic values only.

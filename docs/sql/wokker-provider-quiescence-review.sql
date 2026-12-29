@@ -12,7 +12,7 @@ CREATE TABLE wokker_provider_quiescence_review.permit (
     scope uuid NOT NULL REFERENCES wokker_provider_quiescence_review.gate(scope),
     generation uuid NOT NULL,
     owner_id uuid NOT NULL,
-    lane text NOT NULL CHECK(lane IN ('fcm','ios','smtp')),
+    lane text NOT NULL CHECK(lane IN ('fcm','fcm_news','fcm_schedule','ios','smtp')),
     state text NOT NULL CHECK(state IN ('active','terminal','unknown'))
 );
 ALTER TABLE wokker_provider_quiescence_review.gate ENABLE ROW LEVEL SECURITY;

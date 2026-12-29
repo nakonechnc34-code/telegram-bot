@@ -27,7 +27,7 @@ RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS 
 BEGIN
   IF NOT EXISTS(SELECT 1 FROM wokker_provider_quiescence_review.news_binding
       WHERE singleton AND scope=s AND generation=g) THEN RETURN false; END IF;
-  RETURN wokker_provider_quiescence_review.reserve(s,g,o,t,'fcm');
+  RETURN wokker_provider_quiescence_review.reserve(s,g,o,t,'fcm_news');
 END $$;
 CREATE FUNCTION wokker_provider_quiescence_review.news_finish(s uuid,g uuid,o uuid,t uuid,outcome text)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
@@ -35,7 +35,7 @@ BEGIN
   IF NOT EXISTS(SELECT 1 FROM wokker_provider_quiescence_review.news_binding
       WHERE singleton AND scope=s AND generation=g) THEN RETURN false; END IF;
   IF NOT EXISTS(SELECT 1 FROM wokker_provider_quiescence_review.permit
-      WHERE scope=s AND generation=g AND owner_id=o AND token=t AND lane='fcm') THEN RETURN false; END IF;
+      WHERE scope=s AND generation=g AND owner_id=o AND token=t AND lane='fcm_news') THEN RETURN false; END IF;
   RETURN wokker_provider_quiescence_review.finish(s,g,o,t,outcome);
 END $$;
 ALTER FUNCTION wokker_provider_quiescence_review.news_reserve(uuid,uuid,uuid,uuid) OWNER TO wokker_provider_news_definer;

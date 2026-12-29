@@ -499,11 +499,53 @@ def test_rehearsal(query, restored, monkeypatch):
     for topic in (NEWS,SCHEDULE,"ios-news","ios-schedule"):
         assert not take_new(q,topic,day)
     active = "SET LOCAL wokker_work.staff='on'; "
-    android = [q(active+"SELECT outbox_id FROM wokker_work.android_news(NULL)",role=NEWS)[0][0],
-               q(active+"SELECT outbox_id FROM wokker_work.android_schedule(%s,NULL)",(day,),SCHEDULE)[0][0]]
+    # Both FCM authorities share one generation but have distinct permit lanes.
+    q((SQL/"wokker-provider-quiescence-review.sql").read_text(),role="ci")
+    q((SQL/"wokker-provider-quiescence-news-review.sql").read_text(),role="ci")
+    q((SQL/"wokker-provider-quiescence-schedule-review.sql").read_text(),role="ci")
+    shared,gen,who=map(str,(uuid4(),uuid4(),uuid4()))
+    q("INSERT INTO wokker_provider_quiescence_review.gate VALUES(%s,%s,'open')",(shared,gen),"ci")
+    q("INSERT INTO wokker_provider_quiescence_review.news_binding VALUES(true,%s,%s)",(shared,gen),"ci")
+    permits=[]
+    android=[]
+    for role,kind in ((NEWS,"news"),(SCHEDULE,"schedule")):
+        token=str(uuid4())
+        with q.actor(role) as c:
+            c.connection.autocommit=False
+            c.execute(f"SELECT wokker_provider_quiescence_review.{kind}_reserve(%s,%s,%s,%s)",
+                      (shared,gen,who,token))
+            assert c.fetchone()==(True,)
+            c.execute("SET LOCAL wokker_work.staff='on'")
+            if kind=="news":
+                c.execute("SELECT outbox_id,user_id,generation FROM wokker_work.android_news(NULL)")
+            else:
+                c.execute("SELECT outbox_id,user_id,generation FROM wokker_work.android_schedule(%s,NULL)",(day,))
+            row=c.fetchone()
+            assert row is not None
+            c.connection.commit()
+        permits.append((role,kind,token,row))
+        android.append(row[0])
+    # Even knowing a different lane's synthetic permit tuple cannot finish it.
+    assert q("SELECT wokker_provider_quiescence_review.schedule_finish(%s,%s,%s,%s,'terminal')",
+             (shared,gen,who,permits[0][2]),SCHEDULE)==[(False,)]
+    assert q("SELECT wokker_provider_quiescence_review.news_finish(%s,%s,%s,%s,'terminal')",
+             (shared,gen,who,permits[1][2]),NEWS)==[(False,)]
+    assert q("SELECT wokker_provider_quiescence_review.begin_drain(%s,%s)",(shared,gen),"ci")==[(True,)]
+    assert q("SELECT wokker_provider_quiescence_review.quiescent(%s,%s)",(shared,gen),"ci")==[(False,)]
     handles = [q(active+"SELECT handle FROM wokker_work.ios_take(%s,NULL,%s)",(kind,day),IOS)[0][0]
                for kind in ("news.published","schedule.published")]
-    finish_android(q,"accepted")
+    # Actual role-specific delivery finish and permit finish share commit.
+    for role,kind,token,row in permits:
+        with q.actor(role) as c:
+            c.connection.autocommit=False
+            name="wokker_push_runtime.finish_news" if kind=="news" else "wokker_push_schedule.finish_schedule"
+            c.execute(f"SELECT {name}(%s,%s,%s,'accepted')",row)
+            assert c.fetchone()==("accepted",)
+            c.execute(f"SELECT wokker_provider_quiescence_review.{kind}_finish(%s,%s,%s,%s,'terminal')",
+                      (shared,gen,who,token))
+            assert c.fetchone()==(True,)
+            c.connection.commit()
+    assert q("SELECT wokker_provider_quiescence_review.quiescent(%s,%s)",(shared,gen),"ci")==[(True,)]
     for event in android:
         assert q(active+"SELECT wokker_work.android_open(%s,78421,'a1')",(event,),PORTAL)==[(True,)]
     for handle in handles:
@@ -514,11 +556,10 @@ def test_rehearsal(query, restored, monkeypatch):
     publish(q,day,6,staff=True)
     # Exact actual News claim + permit commit in one transaction under
     # the existing restricted sender role.
-    q((SQL/"wokker-provider-quiescence-review.sql").read_text(),role="ci")
-    q((SQL/"wokker-provider-quiescence-news-review.sql").read_text(),role="ci")
     qs,qg,qo,qt,new_owner,new_token=map(str,(uuid4(),uuid4(),uuid4(),uuid4(),uuid4(),uuid4()))
     q("INSERT INTO wokker_provider_quiescence_review.gate VALUES(%s,%s,'open')",(qs,qg),"ci")
-    q("INSERT INTO wokker_provider_quiescence_review.news_binding VALUES(true,%s,%s)",(qs,qg),"ci")
+    # Fixture-only explicit new generation after proven terminal old state.
+    q("UPDATE wokker_provider_quiescence_review.news_binding SET scope=%s,generation=%s WHERE singleton",(qs,qg),"ci")
     with pytest.raises(InsufficientPrivilege):
         q("SELECT * FROM wokker_provider_quiescence_review.permit",role=NEWS)
     with pytest.raises(InsufficientPrivilege):
@@ -531,23 +572,26 @@ import os,sys,re,psycopg2
 from contextlib import closing
 dsn=os.environ["WOKKER_PROVIDER_REVIEW_FIXTURE"]
 assert re.fullmatch(r"postgresql://ci:ci@127\.0\.0\.1:5432/wk_after_[0-9a-f]{32}",dsn)
-scope,gen,owner,token=sys.argv[1:]
+scope,gen,owner,token,lane=sys.argv[1:]
+assert lane in ('news','schedule')
 with closing(psycopg2.connect(dsn)) as conn,conn,conn.cursor() as cur:
-    cur.execute("SET LOCAL ROLE wokker_push_news_sender")
-    cur.execute("SELECT wokker_provider_quiescence_review.news_reserve(%s,%s,%s,%s)",(scope,gen,owner,token))
+    cur.execute('SET LOCAL ROLE wokker_push_'+lane+'_sender')
+    cur.execute('SELECT wokker_provider_quiescence_review.'+lane+'_reserve(%s,%s,%s,%s)',(scope,gen,owner,token))
     allowed=cur.fetchone()[0]
     if allowed:
+        assert lane=="news", "new Schedule replica must be denied before claim"
         cur.execute("SET LOCAL wokker_work.staff='on'")
         cur.execute("SELECT outbox_id FROM wokker_work.android_news(NULL)")
         assert len(cur.fetchall())==1
 print("claimed" if allowed else "denied",flush=True)
 '''
-    def claim_process(owner,token):
-        return subprocess.check_output([sys.executable,"-c",script,qs,qg,owner,token],
+    def claim_process(owner,token,lane='news'):
+        return subprocess.check_output([sys.executable,"-c",script,qs,qg,owner,token,lane],
             env=dict(os.environ,WOKKER_PROVIDER_REVIEW_FIXTURE=restored),text=True,timeout=10).strip()
     assert claim_process(qo,qt)=="claimed"
     assert q("SELECT wokker_provider_quiescence_review.begin_drain(%s,%s)",(qs,qg),"ci")==[(True,)]
     assert claim_process(new_owner,new_token)=="denied"
+    assert claim_process(new_owner,str(uuid4()),"schedule")=="denied"
     assert q("SELECT wokker_provider_quiescence_review.quiescent(%s,%s)",(qs,qg),"ci")==[(False,)]
     assert q(active+"SELECT handle FROM wokker_work.ios_take('news.published',NULL,NULL)",role=IOS)
     # The actual independent SQL connections have committed both fences;
@@ -606,6 +650,7 @@ print("claimed" if allowed else "denied",flush=True)
     assert q("SELECT wokker_provider_quiescence_review.quiescent(%s,%s)",(qs,qg),"ci")==[(False,)]
     q("DROP SCHEMA wokker_provider_quiescence_review CASCADE",role="ci")
     q("DROP ROLE wokker_provider_news_definer",role="ci")
+    q("DROP ROLE wokker_provider_schedule_definer",role="ci")
     with pytest.raises(RaiseException, match="Drain active"):
         q(PAUSE)
     q("""UPDATE wokker_work.targets SET lease_until=now()-interval '1 second' WHERE state='sending';

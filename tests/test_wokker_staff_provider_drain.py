@@ -312,15 +312,19 @@ def test_actual_control_email_unknown_blocks_second_claim(monkeypatch):
 
 
 @pytest.mark.parametrize("outcome", ["accepted","uncertain","no_row"])
-def test_news_distributed_claim_and_finish_share_transactions(monkeypatch,outcome):
+@pytest.mark.parametrize("lane", ["news","schedule"])
+def test_fcm_distributed_claim_and_finish_share_transactions(monkeypatch,outcome,lane):
     from types import SimpleNamespace
     from uuid import uuid4
     from utils import wokker_news_provider_gate as gate
+    from utils import wokker_schedule_provider_gate as schedule_gate
+    from utils.wokker_notification_schedule_runtime import run_schedule_cycle
+    from datetime import date
     from utils.wokker_notification_news_runtime import run_news_cycle
     from utils.wokker_notification_delivery import ProviderOutcome
     for key,value in ((drain.FLAG,"1"),(gate.FLAG,"1"),(gate.SCOPE,str(uuid4())),
                       (gate.GENERATION,str(uuid4())),("WOKKER_NOTIFICATION_AUDIENCE","staff"),
-                      ("WOKKER_NOTIFICATION_UNIFIED","1")):
+                      ("WOKKER_NOTIFICATION_UNIFIED","1"),(schedule_gate.FLAG,"1" if lane=="schedule" else "0")):
         monkeypatch.setenv(key,value)
     ledger=drain.ProviderLedger()
     monkeypatch.setattr(drain,"ledger",ledger)
@@ -338,9 +342,9 @@ def test_news_distributed_claim_and_finish_share_transactions(monkeypatch,outcom
                 self.active=False
         async def fetchval(self,sql,*args,**kwargs):
             assert self.active
-            name=("reserve" if sql.startswith("SELECT wokker_provider_quiescence_review.news_reserve(")
-                  else "permit_finish" if sql.startswith("SELECT wokker_provider_quiescence_review.news_finish(")
-                  else "delivery_finish" if sql.startswith("SELECT wokker_push_runtime.finish_news(") else "contract")
+            name=("reserve" if sql.startswith(f"SELECT wokker_provider_quiescence_review.{lane}_reserve(")
+                  else "permit_finish" if sql.startswith(f"SELECT wokker_provider_quiescence_review.{lane}_finish(")
+                  else "delivery_finish" if sql.startswith("SELECT wokker_push_runtime.finish_news(" if lane=="news" else "SELECT wokker_push_schedule.finish_schedule(") else "contract")
             self.calls.append((self.tx,name,args))
             return args[-1] if name=="delivery_finish" else True
         async def fetchrow(self,*args,**kwargs):
@@ -355,7 +359,10 @@ def test_news_distributed_claim_and_finish_share_transactions(monkeypatch,outcom
             assert not pool.active and pool.tx==1
             sent.append(True)
             return SimpleNamespace(outcome=ProviderOutcome.ACCEPTED if outcome=="accepted" else ProviderOutcome.UNCERTAIN)
-        result=await run_news_cycle(pool,sender=sender,enabled=True,unified=True,staff=True,position_policy=True)
+        if lane=="news":
+            result=await run_news_cycle(pool,sender=sender,enabled=True,unified=True,staff=True,position_policy=True)
+        else:
+            result=await run_schedule_cycle(pool,sender=sender,enabled=True,unified=True,staff=True,first_day=date(2026,12,29))
         assert [x[:2] for x in pool.calls[:3]]==[(1,"contract"),(1,"reserve"),(1,"claim")]
         if outcome=="no_row":
             assert result is None and not sent

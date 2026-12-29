@@ -85,7 +85,8 @@ def can_claim(staff):
 
 def readiness_ok():
     from utils import wokker_news_provider_gate as news_gate
-    return news_gate.readiness_ok() and all(mode(flag) == "off" or (mode(flag) == "on" and ledger.ready)
+    from utils import wokker_schedule_provider_gate as schedule_gate
+    return news_gate.readiness_ok() and schedule_gate.readiness_ok() and all(mode(flag) == "off" or (mode(flag) == "on" and ledger.ready)
                for flag in (FLAG, SMTP_FLAG))
 
 

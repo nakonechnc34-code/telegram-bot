@@ -1,0 +1,22 @@
+-- Synthetic fixture only, not a production migration.
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+REVOKE TEMP ON DATABASE wokker_packaging_fixture FROM PUBLIC;
+CREATE ROLE fixture_core LOGIN PASSWORD 'fixture_core_only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+CREATE ROLE fixture_sales LOGIN PASSWORD 'fixture_sales_only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+CREATE ROLE fixture_control LOGIN PASSWORD 'fixture_control_only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+CREATE SCHEMA fixture_projection;
+REVOKE ALL ON SCHEMA fixture_projection FROM PUBLIC;
+CREATE TABLE fixture_projection.core_marker (label text NOT NULL);
+CREATE TABLE fixture_projection.sales_marker (label text NOT NULL);
+CREATE TABLE fixture_projection.control_marker (label text NOT NULL);
+CREATE TABLE fixture_projection.private_identity (label text NOT NULL);
+INSERT INTO fixture_projection.core_marker VALUES ('core');
+INSERT INTO fixture_projection.sales_marker VALUES ('sales');
+INSERT INTO fixture_projection.control_marker VALUES ('control');
+INSERT INTO fixture_projection.private_identity VALUES ('never-in-reader');
+GRANT USAGE ON SCHEMA fixture_projection TO fixture_core,fixture_sales,fixture_control;
+GRANT SELECT ON fixture_projection.core_marker TO fixture_core;
+GRANT SELECT ON fixture_projection.sales_marker TO fixture_sales;
+GRANT SELECT ON fixture_projection.control_marker TO fixture_control;
+ALTER ROLE fixture_sales SET default_transaction_read_only=on;
+ALTER ROLE fixture_control SET default_transaction_read_only=on;

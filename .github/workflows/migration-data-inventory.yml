@@ -1,0 +1,52 @@
+name: Migration data inventory read-only and owner-only
+on:
+  pull_request:
+    paths:
+      - 'app.py'
+      - 'routes/migration_data_inventory.py'
+      - 'utils/migration_data_inventory.py'
+      - 'tests/test_migration_data_inventory.py'
+      - '.github/workflows/migration-data-inventory.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated:
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [16,17]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:${{ matrix.version }}
+        env:
+          POSTGRES_DB: inventory_fixture
+          POSTGRES_USER: inventory_fixture
+          POSTGRES_PASSWORD: fixture_only_password
+        options: >-
+          --health-cmd "pg_isready -U inventory_fixture -d inventory_fixture"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+        ports:
+          - 5432:5432
+    env:
+      MIGRATION_DATA_INVENTORY_FIXTURE: '1'
+      DATABASE_URL: postgresql://inventory_fixture:fixture_only_password@127.0.0.1:5432/inventory_fixture
+      ADMIN_PASSWORD: synthetic_fixture_only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q -rs tests/test_migration_data_inventory.py --junitxml="$RUNNER_TEMP/inventory.xml"
+      - name: Require actual PostgreSQL owner/session test, no skips
+        run: |
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          tests=ET.parse(os.path.join(os.environ["RUNNER_TEMP"],"inventory.xml")).findall(".//testcase")
+          assert any(x.get("name")=="test_real_portal_cookie_owner_readonly_http_and_revocation" for x in tests)
+          assert all(x.find("skipped") is None for x in tests)
+          PY

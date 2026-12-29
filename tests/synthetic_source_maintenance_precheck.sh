@@ -10,7 +10,11 @@ cleanup(){ for cid in "$id" "$hold_id"; do [[ -z "$cid" ]] || docker rm -fv "$ci
 trap cleanup EXIT
 base="postgres@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8"
 docker pull "$base" >/dev/null
-docker build -f migration_preflight/Dockerfile -t synthetic-source-precheck . >/dev/null
+docker pull debian:13.8-slim >/dev/null
+client_base="$(docker image inspect debian:13.8-slim --format '{{index .RepoDigests 0}}')"
+[[ "$client_base" =~ @sha256:[a-f0-9]{64}$ ]]
+echo "CLIENT_BASE $client_base"
+docker build --build-arg "BASE_IMAGE=$client_base" -f migration_preflight/Dockerfile -t synthetic-source-precheck . >/dev/null
 mkdir -p "$tmp/data/uploads"
 printf 'fixture' > "$tmp/data/uploads/synthetic-x"
 chmod 0755 "$tmp/data" "$tmp/data/uploads"
@@ -22,7 +26,7 @@ for arg in "" --export; do
 done
 out="$(docker run --rm --network none --read-only --mount "type=bind,src=$tmp/data,dst=/data,readonly" \
     -e WOKKER_MIGRATION_SOURCE_PRECHECK=1 synthetic-source-precheck --internal-precheck)"
-printf '%s' "$out" | /usr/bin/python3 -c 'import json,sys;x=json.load(sys.stdin);assert x["phase"]=="HOLD" and not x["export_supported"];assert x["tools"]=={"pg_dump17":True,"age":True};assert x["inventory"]["mount_verified"] and x["inventory"]["complete"];assert x["inventory"]["counts"]["regular_files"]==1 and x["inventory"]["counts"]["logical_bytes"]==7;assert x["target_https"]=="not_requested" and x["database"]=="unverified";assert "synthetic-x" not in str(x)'
+printf '%s' "$out" | /usr/bin/python3 -c 'import json,sys;x=json.load(sys.stdin);assert x["phase"]=="HOLD" and not x["export_supported"];assert x["tools"]=={"python3":True,"psycopg2":True,"export_tools_present":False};assert x["inventory"]["mount_verified"] and x["inventory"]["complete"];assert x["inventory"]["counts"]["regular_files"]==1 and x["inventory"]["counts"]["logical_bytes"]==7;assert x["target_https"]=="not_requested" and x["database"]=="unverified";assert "synthetic-x" not in str(x)'
 docker run --rm --network none --read-only --entrypoint /usr/bin/python3 synthetic-source-precheck -I -c 'import importlib.util; assert importlib.util.find_spec("PIL") is None and importlib.util.find_spec("bleach") is None'
 docker image inspect synthetic-source-precheck --format 'IMAGE_ID {{.Id}}'
 echo 'PASS isolated image no-op and metadata-only precheck, zero external access, no Pillow/Bleach'
@@ -58,7 +62,7 @@ wait_pg
 for f in server.key server.crt ca.crt; do docker cp "$tmp/$f" "$id:/tmp/$f"; done
 docker exec -u root "$id" chown postgres:postgres /tmp/server.key /tmp/server.crt /tmp/ca.crt
 docker exec -u root "$id" chmod 0600 /tmp/server.key
-printf 'local all all trust\nhostnossl all all 0.0.0.0/0 reject\nhostssl all all 0.0.0.0/0 scram-sha-256\nhost all all ::0/0 reject\n' > "$tmp/hba"
+printf 'local all all trust\nhostnossl all all 0.0.0.0/0 reject\nhostssl all all 0.0.0.0/0 scram-sha-256\nhostssl all all ::1/128 scram-sha-256\nhost all all ::0/0 reject\n' > "$tmp/hba"
 docker cp "$tmp/hba" "$id:/tmp/fixture-hba"
 docker exec -u root "$id" chown postgres:postgres /tmp/fixture-hba
 for setting in "ssl=on" "ssl_cert_file='/tmp/server.crt'" "ssl_key_file='/tmp/server.key'" "hba_file='/tmp/fixture-hba'"; do admin -c "ALTER SYSTEM SET $setting" >/dev/null; done
@@ -94,4 +98,8 @@ port="$(docker port "$id" 5432/tcp | sed 's/^127.0.0.1://')"
 [[ "$port" =~ ^[0-9]+$ ]]
 FIXTURE_PW="$pw" FIXTURE_PORT="$port" FIXTURE_CA="$tmp/ca.crt" FIXTURE_WRONG_CA="$tmp/wrong.crt" /usr/bin/python3 tests/test_source_maintenance_precheck.py
 [[ "$(admin -Atc 'SELECT count(*) FROM public.synthetic')" == 1 ]]
-echo 'PASS actual PG17 TLS catalog scope, no data change'
+chmod 0644 "$tmp/ca.crt"
+FIXTURE_PW="$pw" docker run --rm --network "container:$id" --read-only \
+  --mount "type=bind,src=$tmp/ca.crt,dst=/tmp/fixture-ca.crt,readonly" \
+  -e FIXTURE_PW --entrypoint /usr/bin/python3 synthetic-source-precheck -I -c 'import importlib.util,os;s=importlib.util.spec_from_file_location("precheck","/opt/migration-preflight/precheck.py");m=importlib.util.module_from_spec(s);s.loader.exec_module(m);t=m.Target("localhost",5432,"postgres","fixture_owner",os.environ["FIXTURE_PW"],"/tmp/fixture-ca.crt","fixture_owner");r=m.read_catalog(t);assert r["scope_qualified"] and r["read_only"] and r["backend_tls"] and r["tables"]==1'
+echo 'PASS exact client-only image TLS catalog as nonsuper PG17 owner, no data change'

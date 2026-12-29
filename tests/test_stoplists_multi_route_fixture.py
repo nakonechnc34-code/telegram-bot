@@ -215,7 +215,8 @@ def test_coordinator_one_poll_no_proof_no_write_and_no_immediate_repeat(lab,monk
         step=start(source,broker.proof,enabled=True,clock=broker.clock)
         for _ in range(4):
             step=await broker.step(step.state)
-            broker.now+=timedelta(seconds=5)
+            broker.now+=timedelta(seconds=30)  # shared mock dictionary bucket pacing
+        assert step.status=="snapshot_ready"
         snapshot=step.state.snapshot
         now[0]=broker.now
         return Batch("freshness_unverified",len(SCOPES),len(snapshot.terminal_candidates),0,snapshot)

@@ -3117,6 +3117,26 @@ async def sales_restaurants(request: web.Request) -> web.Response:
     if isinstance(parsed, web.Response):
         return parsed
     directory_only, start, end = parsed
+    # Narrow current browser directory only; historical/metric/native paths
+    # retain the exact existing implementation. Never fallback after delegation.
+    if directory_only and set(body)=={"directory_only"} and "X-Wokker-Portal" in request.headers:
+        from utils import sales_portal_directory_bridge as bridge
+        try:
+            selected=bridge.enabled(bridge.CORE)
+        except RuntimeError:
+            return web.json_response({"error":"directory_unavailable"},status=503)
+        if selected:
+            if (request.raw_path!=bridge.PATH or request.method!="POST" or request.content_type!="application/json"
+                or bridge.TICKET in request.headers or "Authorization" in request.headers):
+                return web.json_response({"error":"forbidden"},status=403)
+            try:
+                raw=await request.read()
+                async with db.get_pool(request.app).acquire() as conn:
+                    allowed=await _sales_restaurant_scope(request,conn,active_only=True)
+                from utils.sales_portal_directory_client import read_directory
+                return web.json_response(await read_directory(allowed,raw))
+            except Exception:
+                return web.json_response({"error":"directory_unavailable"},status=503)
     pool = db.get_pool(request.app)
     async with pool.acquire() as conn:
         allowed = await _sales_restaurant_scope(request, conn, active_only=start is None,

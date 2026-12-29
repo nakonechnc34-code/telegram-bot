@@ -18,8 +18,10 @@ def init_pool():
     if _pool is None:
         with _pool_lock:
             if _pool is None:
-                from utils import legacy_pool_tls
-                if legacy_pool_tls.enabled():
+                from utils import direct_database_tls, legacy_pool_tls
+                if direct_database_tls.enabled():
+                    _pool = direct_database_tls.sync_pool(DB_URL,ThreadedConnectionPool)
+                elif legacy_pool_tls.enabled():
                     _pool = legacy_pool_tls.sync_pool(DB_URL,ThreadedConnectionPool)
                 else:
                     _pool = ThreadedConnectionPool(2, 20, DB_URL)
@@ -49,8 +51,10 @@ async def init_async_pool():
             if _async_pool is None:
                 import asyncpg
                 # statement_cache_size=0 необходимо, если используется PgBouncer (например, Supabase Pooler)
-                from utils import legacy_pool_tls
-                if legacy_pool_tls.enabled():
+                from utils import direct_database_tls, legacy_pool_tls
+                if direct_database_tls.enabled():
+                    _async_pool = await direct_database_tls.async_pool(DB_URL,asyncpg.create_pool)
+                elif legacy_pool_tls.enabled():
                     _async_pool = await legacy_pool_tls.async_pool(DB_URL,asyncpg.create_pool)
                 else:
                     _async_pool = await asyncpg.create_pool(

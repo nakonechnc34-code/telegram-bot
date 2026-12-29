@@ -1575,7 +1575,7 @@ time.sleep(60)
                                     next_rows=new_rows+later_current
                                     next_obs=pack_observation(VENDOR,next_rows,len(next_rows),next_stamp,quiet_day,newday)
                                     next_raw=periodic_publish(source_fd,pins,next_obs,next_stamp)
-                                    current_cards=[x for x in next_obs["rows"] if x["visible_order_number"] in {row["order"] for row in later_current}]
+                                    current_cards=[x for x in next_obs["rows"] if x["visible_order_number"] in {row["order"].removeprefix("Заказ № ") for row in later_current}]
                                     assert len(current_cards)==9
                                     stage.publish(source_fd,alert_proof.FILE,partial.build(next_raw,epoch3,[partial.evidence(x,next_stamp,next_stamp,None) for x in current_cards]))
                                     with cut.context() as failed:

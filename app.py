@@ -414,7 +414,7 @@ async def security_headers_middleware(request, handler):
         csp = ("default-src 'none'; script-src 'self' https://telegram.org; "
                "style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; "
                "form-action 'none'; frame-ancestors https://web.telegram.org;")
-    if request.path not in {"/", "/mobile", "/mobile/team", "/mobile/news", "/mobile/standards", "/mobile/directory", "/mobile/profile", "/portal-pilot", "/portal-pilot/sales", "/portal-pilot/control", "/sales/mobile"} or "Content-Security-Policy" not in response.headers:
+    if request.path not in {"/", "/mobile", "/mobile/team", "/mobile/news", "/mobile/standards", "/mobile/directory", "/mobile/profile", "/mobile/control", "/portal-pilot", "/portal-pilot/sales", "/portal-pilot/control", "/sales/mobile"} or "Content-Security-Policy" not in response.headers:
         response.headers["Content-Security-Policy"] = csp
     if response.content_type == "text/html":
         response.headers["Content-Security-Policy"] = with_favicon_source(response.headers["Content-Security-Policy"])
@@ -1035,7 +1035,8 @@ async def main():
     from utils import vendor_periodic_receiver
     if os.getenv(vendor_periodic_receiver.PREFIX+"HEALTH_MONITOR")=="1":
         workers.append(asyncio.create_task(vendor_periodic_receiver.monitor()))
-    if os.getenv(vendor_periodic_receiver.PREFIX+"AUTO_PREPARE")=="1":
+    from utils import vendor_worker_runtime
+    if vendor_worker_runtime.inline_enabled() and os.getenv(vendor_periodic_receiver.PREFIX+"AUTO_PREPARE")=="1":
         from utils import vendor_periodic_intake
         workers.append(asyncio.create_task(vendor_periodic_intake.run()))
     from utils import web_core_probe

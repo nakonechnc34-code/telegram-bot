@@ -132,7 +132,7 @@ for(const width of [320,390])test('mobile archive through current portal, native
 });
 
 for(const legacy of [false,true])test('archive original PDF is offered only for server-authorized concrete report, '+(legacy?'legacy mobile':'portal mobile'),async({page,browserName})=>{
- await page.setViewportSize({width:320,height:720});const tok='b'.repeat(64),calls=[];
+ await page.setViewportSize(legacy?{width:320,height:720}:{width:390,height:844});const tok='b'.repeat(64),calls=[];
  if(legacy)await page.addInitScript(t=>{sessionStorage.setItem('wokker_control_mobile_token',t);if(navigator.serviceWorker)Object.defineProperty(navigator.serviceWorker,'register',{configurable:true,value:()=>Promise.reject(new Error('Synthetic fixture'))});},tok);
  await page.route('http://control.test/**',async route=>{
   const req=route.request(),p=new URL(req.url()).pathname;
@@ -147,6 +147,14 @@ for(const legacy of [false,true])test('archive original PDF is offered only for 
     else{expect(req.headers()['x-wokker-portal']).toBe('control-mobile');expect(req.headers()['x-wokker-control-context']).toBe(context);}
     if(action==='me')return route.fulfill({json:{full_name:'Тестовый HR',position:'HR',client_kind:'mobile',mystery_guest:false,can_assign:false,can_self_start:false,mobile_archive:true,mobile_archive_network:true}});
     if(action==='checks/archive/list')return route.fulfill({json:{items:rows.slice(0,2),restaurants:[],more:false}});
+    if(action==='checks/report'){
+      expect(req.postDataJSON()).toEqual({id:127});
+      return route.fulfill({json:{report:{id:127,restaurant_name:rows[1].restaurant_name,completed_at:rows[1].completed_at,privacy_pending:false,review_required:false,sections:[{title:'Чистота и порядок',items:structuredSection.items.map((item,i)=>({type:item.kind,status:item.status,text:i===0?'Чистота рабочей поверхности':'Проверяемый пункт '+(i+1),comment:'Скрытый комментарий',photo_ids:i===0?['777']:[]}))}]}}});
+    }
+    if(action==='checks/report/photo'){
+      expect(req.postDataJSON()).toEqual({id:127,photo_id:'777'});
+      return route.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAALQAAAB4CAIAAADUhU+qAAAFNklEQVR4nO3df0iUdxzA8c+d16F/5EZa5q8ZZac5iU2bSawR1H6w/KO5FE8wZiuXyVpYsiycRLWtHbWFs99hbE23iogViwXB2I/KNYc0swikHPthsI2tBsLu1P3xxOHWfa57rru8u96v/zy+z4/z3vd9nhOf5yyXrt8QwBfrWO8AIhdxQEUcUBEHVMQBFXFARRxQEQdUxAEVcUBFHFARB1TEAZUtiGX6rl3/oP2wxzMUF2ddVbt8cHDQ9V7rDtcWi8UiIvWNb7y2smZtY7NjevaW5kZjEWf1io623ee/7Tpx6nMR6b1yNS/XISILn326Zc+Bjrbd3pUbI0WkrGqZI3uq8WBRYUHKpIl+lj195otTp88kJMTHx8evXF6dnDThHn4nuC2YOFp27W96vT4pacLZzgttH3Y0rK57JDPj63Odc+cUf/d9d2pKSlZmhm3cuOHhoZ7ey/l5M7wLFhcVFhcVioizesWW5vW317bngO89s9m8Y7yL+1y2+2LPl9+c27qpyW63d3Vf3LFz76amdUE8L/xPMIeVP2/e/MftFpHZswoWPrdARCoWLzpy7NORkZGjx09ULF5kDHOWlbYfPha6XVUdP/FZlbPMbreLSOFjMyenTBoaGroP2415wcRRVVHW2Ly5Zff+3itX83JzRCQjPS0rK7N1b9vE5OTMjHRj2Mz8PBH54dLlEO6uTz/+9PPUKVO8P9bVLI2Liwv3Rh8EwRxW5s+bO/uJgs4LXfsPHioumuUse0FEKl5cVFe/rnX726NHVpaXfvTJsbc2bvCzNo/Hs2Hjm6N/vPPxKmd5riNbW8Pw8HAQzwJ3ZTqOv27e+nVgINcxff68p2YVPL5q7XojjvS01ISEhPS01NGD8/NmWK3Wiz29/vbgv+cWzuoVPh/3Iy118rX+fkf2NBEZGRnZsXPf6roas88LdzJ9WLFY5J133//t9z9E5NatvycmJ/kfX1le2nEkvGcezz+z4NDHR91uj4h8dfa82+MO6+YeHKZnjsTx4+tqlm7d3mK32+Os1ldrl/kf/+iMHJvN5nGbfsFGH1ZyHNlLnOXayCfnzP5lYKB+XVNiYuLDDyW+8vISs9uCTxb++xwa/kIKFXFARRxQEQdUxAEVcUBFHFARB1TEARVxQEUcUBEHVMQBFXFARRxQEQdUxAEVcUBFHFARB1TEARVxQEUcUBEHVMQBlc3Vum+s9wERipkDKuKAijigIg6oiAMq4oCKOKAiDqiIAyrigIo4oArmDsYicqO/L7T7gXBLyZpmdhHTcZBFlDJeOFOJmIvDW0ZDwxpTC2LMuVzbRORGf1/gfVheatgc4FCjDLKIakYiAfYR6AkpZcQG4xUM8NyATytQBRQH00YsCXzyYOaAijigCvKPYA8g4zw/0oT1WE8cd2dkcbJ911jviA8llbUStkQ4rAQkMsuQMO9YiGeOyJx75R7eWy7Xtogtw3CyfVdJZW04Jo/QH1Yi8FdpzL0wi8MKVMQBFXFARRxQEQdUxAEVcUBFHFARB1TEARVxQEUcUBEHVMQBFXFARRxQEQdUxAEVcUBFHFARB1TEAVXoL02IsesAGhrWlFTWRuD1Fl5humhFQh5HrN6mIWL7COtbkWtl784oPjJnRC6kjgixOin6wQkpVMQBFXFAFVAcxm0rI/b2CjAl8FuRMnNAFWgcTB6xwdQdjE3c3lq493k0876xw3LvcwPfmhDVwvitCd61k0jUuR/ftxL0lhB1+LQCFXFARRxQEQdUxAEVcUBFHFARB1TEARVxQPUvAthsnwDY5GMAAAAASUVORK5CYII=','base64')});
+    }
     if(action==='checks/archive/detail'){
       const id=req.postDataJSON().id,row=rows.find(x=>x.id===id);
       expect(row).toBeTruthy();return route.fulfill({json:{report:{...row,author:'Учебный автор',items_available:true,
@@ -170,11 +178,18 @@ for(const legacy of [false,true])test('archive original PDF is offered only for 
  await expect(page.getByText('Учебный автор',{exact:true})).toBeVisible();
  await expect(page.getByRole('button',{name:'Скачать аудит'})).toHaveCount(1);
  await expect(page.locator('.control-archive-detail').first()).not.toContainText(rows[0].territory);
- expect(calls).not.toContain('original');
+ expect(calls).not.toContain('original');expect(calls).not.toContain('checks/report');expect(calls).not.toContain('checks/report/photo');
  await page.getByRole('button',{name:'‹ Назад'}).click();
  await page.getByRole('button',{name:'Открыть отчёт: Речной квартал',exact:true}).click();
- await expect(page.getByRole('button',{name:'Скачать аудит'})).toHaveCount(1);await noOverflow(page);
- await capture(page,legacy?'320-hr-legacy-original':'320-hr-portal-own-original');
+ await expect(page.getByRole('button',{name:'Скачать аудит'})).toHaveCount(1);
+ await expect(page.getByText('Чистота рабочей поверхности',{exact:true})).toBeVisible();
+ await expect(page.getByText('Чистота и порядок',{exact:true})).toBeVisible();
+ await expect(page.getByText('Скрытый комментарий',{exact:true})).toHaveCount(0);
+ expect(calls).not.toContain('checks/report/photo');
+ await page.getByRole('button',{name:'Показать фото',exact:true}).click();
+ await expect(page.getByRole('img',{name:'Фото пункта проверки'})).toBeVisible();
+ await expect.poll(()=>calls.filter(x=>x==='checks/report/photo').length).toBe(1);
+ await noOverflow(page);await capture(page,legacy?'320-hr-legacy-original':'390-hr-portal-own-original');
  const originalUrl=page.url();const [file]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Скачать аудит'}).click()]);
  expect(file.suggestedFilename()).toBe('WOKKER-Report-127.pdf');
  expect(fs.readFileSync(await file.path())).toEqual(simplePdf());expect(page.url()).toBe(originalUrl);

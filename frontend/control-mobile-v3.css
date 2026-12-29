@@ -749,3 +749,5 @@ body[data-portal-control-context] .self-start-catalog .self-start-template:activ
 .control-archive-item-status[data-status=passed]{color:#235942;background:#edf5ee}
 .control-archive-item-status[data-status=failed]{color:#a71732;background:#fff0f3}
 @media(max-width:350px){.control-archive-item{padding:9px 7px;gap:6px}.control-archive-item-status{font-size:10px;padding:4px 5px}}
+
+.control-archive-photo{margin-top:5px}.control-archive-photo-button{min-height:44px;font-size:11px;padding:5px 8px;margin:2px 0;white-space:normal}.control-archive-photo-thumb{display:block;width:100%;max-width:180px;max-height:150px;object-fit:contain;border-radius:6px;border:1px solid #e1dee2;margin-top:5px}

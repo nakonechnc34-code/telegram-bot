@@ -1154,6 +1154,27 @@ def test_incomplete_backoff_never_retries_corrupt_retained_proof():
     assert reader.incomplete_delay(reader.SourceIncomplete("proof_missing_rating"),**dict(normal,grant=(grant[0],grant[1],now+timedelta(seconds=30),grant[3]))) is None
 
 
+def test_incomplete_backoff_corrupt_retained_snapshot_stops_before_browser(tmp_path,monkeypatch):
+    from utils import vendor_order_standing_grant as standing,vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    monkeypatch.setenv(standing.FLAG,"1")
+    monkeypatch.setenv(partial.FLAG,"1")
+    monkeypatch.setenv(reader.INCOMPLETE_BACKOFF_FLAG,"1")
+    root,base,authority=standing_fixture()
+    cfg=lambda stamp:(M,stage.grant(root,M,stamp))
+    read_alert=lambda cfg,stamp:proof.permission(wire.encode(authority),cfg,stamp)
+    c=Clock(); b=Browser()
+    with directories(tmp_path) as (source,receipt):
+        old=observation(T,1);old["rows"][0]["rating"]=None
+        raw=publish(source,base[0],old,T)
+        stage.publish(source,partial.LEDGER,partial.ledger(raw,read_alert(base,T)[0],[]))
+        c.sleep(300)
+        assert reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,c.sleep,max_cycles=3,read_alert_config=read_alert)==2
+        assert b.reads==0 and b.comment_reads==0
+        h=stage.valid_health(stage.read_file(source,"health.json",4096,os.geteuid(),os.getegid()),c.now())
+        assert (h["state"],h["reason"])==("stopped","source_incomplete")
+        assert stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())==raw
+
+
 def test_standing_adjacent_day_retains_exact_previous_witness_only():
     from utils import vendor_order_standing_grant as standing,vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
     root,base,authority=standing_fixture()

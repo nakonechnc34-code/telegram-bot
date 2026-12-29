@@ -162,6 +162,7 @@ test.describe("Wokker iPhone role scoping and mobile-only titles",()=>{
  test.use(phone);
  const roleCases=[
    ["hr",{staff:"/employer",sales:"/sales",orders:"/orders",time:"/timesheet",admin:"/admin"},true,["Sales","Заказы","Control","Библиотека стандартов","Моя команда","Табель"]],
+   ["project_lead",{staff:"/employer",sales:"/sales",control:"/mobile/control",time:"/timesheet",academy:"/academy",schedule:"/schedule",medbooks:"/mobile/medbooks"},true,["Sales","Control","Медкнижки","Расписание","Библиотека стандартов","Моя команда","Табель","Академия"]],
    ["territory_manager",{staff:"/employer",sales:"/sales",orders:"/orders",schedule:"/schedule"},true,["Sales","Заказы","Control","Расписание","Библиотека стандартов","Моя команда"]],
    ["manager",{staff:"/employer",orders:"/orders",schedule:"/schedule",academy:"/academy"},false,["Sales","Заказы","Расписание","Библиотека стандартов","Моя команда","Табель","Академия"]],
    ["employee",{staff:"/employer"},false,["Библиотека стандартов"]],
@@ -171,13 +172,19 @@ test.describe("Wokker iPhone role scoping and mobile-only titles",()=>{
  for (const [role,grants,allowControl,tiles] of roleCases) {
    test("preserves authorized modules and portal destinations for "+role,async ({page})=>{
      await mockHome(page,{...ownerHome,workdesk_role:role,connected_modules:grants,preview_modules:role==="secret_guest"?["control_guest"]:[],
-       control_mobile:allowControl?"/control/mobile":undefined},{profile:true,can_see_team:true});
+       control_mobile:allowControl?(role==="project_lead"?"/mobile/control":"/control/mobile"):undefined},{profile:true,can_see_team:true});
      await page.goto("/mobile");
      await expect(page.locator("#sections .tile")).toHaveCount(tiles.length);
      expect(await page.locator("#sections .tile").evaluateAll(cards=>cards.map(card=>card.querySelector('b').textContent))).toEqual(tiles);
      await expect(page.locator("a[href='/admin'],a[href='/employer']")).toHaveCount(0);
      await expect(page.locator("#dock a")).toHaveCount(role==="secret_guest"||grants.staff?3:1);
      await expect(page.locator("#workspace .top a")).toHaveCount(0);
+     if (role==="project_lead"){
+       await expect(page.getByRole("link",{name:"Sales",exact:true})).toHaveAttribute("href","/sales/mobile");
+       await expect(page.getByRole("link",{name:"Wokker Control",exact:true})).toHaveAttribute("href","/mobile/control");
+       await expect(page.getByRole("link",{name:/Медкнижки/})).toHaveAttribute("href","/mobile/medbooks");
+       await expect(page.getByRole("link",{name:/Моя команда/})).toHaveAttribute("href","/mobile/team");
+     }
      if (role==="manager"){
        await expect(page.getByRole("button",{name:/^Sales/})).toBeDisabled();
        await expect(page.getByRole("button",{name:/^Табель/})).toBeDisabled();

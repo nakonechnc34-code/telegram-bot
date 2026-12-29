@@ -129,6 +129,7 @@ function appendTile(list, name, path, subtitle, iconName = name, action) {
   link.append(iconFor(iconName), text);
   tile.append(link);
   list.append(tile);
+  return tile;
 }
 const deskWeekApi = "/api/portal/desktop/personal-week";
 let deskWeek;
@@ -270,6 +271,17 @@ async function loadWorkdeskStaff(version, role) {
     if (!response.ok || version !== workspaceVersion) return;
     const staff = await response.json();
     if (version !== workspaceVersion || !staff.profile) return;
+    // The project lead's staff link is live only when the authenticated staff
+    // response confirms the existing network team capability. A title alone
+    // does not activate this link or any admin route.
+    if (role === "project_lead" && staff.can_see_team === true) {
+      const prior = node("resources").querySelector("[data-project-team]");
+      if (prior) {
+        const updated = appendTile(node("resources"), "Моя команда", "/employer?view=team", "Сотрудники");
+        updated.dataset.projectTeam = "";
+        prior.replaceWith(updated);
+      }
+    }
     if (releasePilot.personalSummary && staff.personal && ["employee", "other"].includes(role)) {
       const {shift, approved_minutes} = staff.personal;
       const clock = n => String(Math.floor(n / 60)).padStart(2, "0") + ":" + String(n % 60).padStart(2, "0");
@@ -355,7 +367,8 @@ async function loadWorkspace() {
       const [, name, originalTarget] = sections.find(item => item[0] === key);
       const target = standards ? standardsTargets[key] : originalTarget;
       const hasAccess = maybe[key] === target;
-      const ready = standards || full || key === "schedule" || key === "medbooks" || liveForRole[role]?.has(key);
+      const projectReady = role === "project_lead" && ["time", "academy"].includes(key);
+      const ready = standards || full || projectReady || key === "schedule" || key === "medbooks" || liveForRole[role]?.has(key);
       if (!standards && key === "control" && touchControl.matches) {
         if (ready && user.control_mobile === "/control/mobile") appendTile(node("sections"), name, "/control/mobile");
         continue;
@@ -385,11 +398,12 @@ async function loadWorkspace() {
     const resources = node("resources");
     if (maybe.staff === "/employer") {
       if (["manager", "territory_manager", "hr", "project_lead", "owner"].includes(role)) {
-        appendTile(resources, "Моя команда", full || releasePilot.team ? "/employer?view=team" : null,
+        const team = appendTile(resources, "Моя команда", full || releasePilot.team ? "/employer?view=team" : null,
           full || releasePilot.team ? "Сотрудники" : soon);
+        if (role === "project_lead") team.dataset.projectTeam = "";
       }
       appendTile(resources, "Библиотека стандартов", releasePilot.standards ? "/employer?view=standards" : null, releasePilot.standards ? "Инструкции для работы" : soon);
-      if (full || ["employee", "other", "manager"].includes(role)) {
+      if (full || ["employee", "other", "manager", "project_lead"].includes(role)) {
         appendTile(resources, "Рестораны", "/employer?view=directory", "Адреса и телефоны");
       }
       node("workdesk-resources").hidden = false;

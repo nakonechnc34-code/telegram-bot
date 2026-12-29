@@ -234,3 +234,37 @@ def test_even_approved_digest_cannot_change_platform_or_revision(fixture, commit
     approved = replace(approval, digest=dig, manifest_sha256=sha256(raw).hexdigest())
     with pytest.raises(gate.GateDenied):
         check(fixture, raw=raw, approval=approved, oci=oci, blobs=blobs)
+
+
+
+def test_first_release_uses_explicit_empty_state_not_bypass(fixture):
+    value = deepcopy(fixture[2])
+    value["sequence"] = 1
+    value["previous_digest"] = None
+    plan = check(fixture, value, state=gate.LocalState(0, None, False))
+    assert plan.sequence == 1 and plan.deployment_allowed is False
+    # Merely omitting a previous digest cannot reset an established state.
+    with pytest.raises(gate.GateDenied):
+        check(fixture, value)
+
+
+def test_same_signed_image_digest_with_inconsistent_uncompressed_layer_refused(fixture):
+    _, _, original, approval, _, old_oci, old_blobs = fixture
+    manifest = json.loads(old_oci)
+    old_config_digest = manifest["config"]["digest"]
+    config = json.loads(old_blobs[old_config_digest])
+    config["rootfs"]["diff_ids"] = ["sha256:" + "f"*64]
+    conf = gate.canonical(config)
+    manifest["config"] = descriptor(gate.OCI_CONFIG, conf)
+    oci = gate.canonical(manifest)
+    blobs = dict(old_blobs)
+    blobs.pop(old_config_digest)
+    blobs[digest(conf)] = conf
+    value = deepcopy(original)
+    dig = digest(oci)
+    value["image_digest"] = dig
+    value["image"] = gate.IMAGE + "@" + dig
+    raw = gate.canonical(value)
+    approved = replace(approval, digest=dig, manifest_sha256=sha256(raw).hexdigest())
+    with pytest.raises(gate.GateDenied):
+        check(fixture, raw=raw, approval=approved, oci=oci, blobs=blobs)

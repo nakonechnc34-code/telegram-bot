@@ -200,3 +200,90 @@ def test_one_durable_poll_claim_across_all_routes_no_immediate_retry(lab,monkeyp
     assert not multi.finish_poll(next_claim,source,STAMP+timedelta(minutes=16))
     assert multi.claim_poll(routes,points,source,STAMP+timedelta(minutes=20)) is None
     assert multi.claim_poll(routes,points,source,STAMP+timedelta(minutes=21)) is not None
+
+
+def test_coordinator_one_poll_no_proof_no_write_and_no_immediate_repeat(lab,monkeypatch):
+    from utils.stoplists_cycle_fixture import poll_once,Result
+    multi,source,routes,points,broker=lab
+    calls=[]
+    now=[STAMP]
+    async def read_once():
+        calls.append("read")
+        # Existing mock adapter builds a synthetic snapshot observed during the poll.
+        from utils.iiko_stoplists_adapter import start
+        broker.now=now[0]
+        step=start(source,broker.proof,enabled=True,clock=broker.clock)
+        for _ in range(4):
+            step=await broker.step(step.state)
+            broker.now+=timedelta(seconds=30)  # shared mock dictionary bucket pacing
+        assert step.status=="snapshot_ready"
+        snapshot=step.state.snapshot
+        now[0]=broker.now
+        return Batch("freshness_unverified",len(SCOPES),len(snapshot.terminal_candidates),0,snapshot)
+    async def no_proof(snapshot):
+        calls.append("verify")
+        return ()
+    async def qualified(snapshot):
+        calls.append("verify")
+        return tuple(proof(snapshot,s) for s in SCOPES)
+    def run(verifier):
+        return asyncio.run(poll_once(multi,routes,points,source,LABELS,read_batch=read_once,
+                                    verify_snapshot=verifier,clock=lambda:now[0]))
+    assert run(no_proof)==Result("disabled") and not calls
+    enable(monkeypatch)
+    assert run(no_proof)==Result("freshness_unverified")
+    assert calls==["read","verify"] and len(broker.calls)==4
+    assert rows(multi.store)==[]
+    with multi.store.transaction() as cur:
+        cur.execute("SELECT count(*) FROM public.stoplists_multi_fixture_state")
+        assert cur.fetchone()==(0,)
+    assert run(qualified)==Result("not_due") and len(calls)==2
+    now[0]+=timedelta(minutes=5)
+    assert run(qualified).confirmed_groups==18
+    with multi.store.transaction() as cur:
+        cur.execute("SELECT count(*) FROM public.stoplists_multi_fixture_state")
+        assert cur.fetchone()==(18,)
+    assert len(broker.calls)==8
+
+
+def test_coordinator_stale_and_replaced_claim_cannot_publish(lab,monkeypatch):
+    from utils.stoplists_cycle_fixture import poll_once,Result
+    multi,source,routes,points,broker=lab
+    enable(monkeypatch)
+    stale,p=read(broker,source)
+    calls=[]
+    async def old():return stale
+    async def verifier(snapshot):
+        calls.append(snapshot)
+        return p
+    now=[stale.snapshot.observed_at+timedelta(seconds=30)]
+    result=asyncio.run(poll_once(multi,routes,points,source,LABELS,read_batch=old,
+                               verify_snapshot=verifier,clock=lambda:now[0]))
+    assert result==Result("snapshot_outside_poll") and not calls
+    now[0]+=timedelta(minutes=5)
+    claim=multi.claim_poll(routes,points,source,now[0]);assert claim is not None
+    broker.now=now[0]
+    current,proofs=read(broker,source)
+    assert multi.finish_poll(claim,source,broker.now)
+    with pytest.raises(OutboxError,match="claim_expired"):
+        multi.publish(routes,points,source,current,proofs,LABELS,broker.now,poll_claim=claim)
+    assert rows(multi.store)==[]
+
+
+def test_coordinator_cancelled_source_retains_full_poll_interval(lab,monkeypatch):
+    from utils.stoplists_cycle_fixture import poll_once,Result
+    multi,source,routes,points,broker=lab
+    enable(monkeypatch)
+    calls=[]
+    async def cancel():
+        calls.append("read")
+        raise asyncio.CancelledError()
+    async def verifier(snapshot):
+        calls.append("verify")
+        return ()
+    def run():
+        return asyncio.run(poll_once(multi,routes,points,source,LABELS,read_batch=cancel,
+                                    verify_snapshot=verifier,clock=lambda:STAMP))
+    with pytest.raises(asyncio.CancelledError):run()
+    assert run()==Result("not_due")
+    assert calls==["read"] and rows(multi.store)==[]

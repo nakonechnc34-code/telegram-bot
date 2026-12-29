@@ -27,7 +27,7 @@ Every new physical connection independently attests current/session principal,
 database, major, primary backend, negotiated backend TLS via `pg_stat_ssl`,
 and read-only attestation transaction. The exact runtime login may not be a
 database owner, superuser, role/database creator, replication or BYPASSRLS
-principal, nor a member of any other role. No role is granted by this module.
+principal, have database-level CREATE, nor have any incoming or outgoing\nrole membership. Existing minimum object-level grants are separately rehearsed.\nNo role is granted by this module.
 A different migration/bootstrap login must be operated separately. Direct mode\nrequires the existing explicit `RUN_MIGRATIONS=false` startup switch; absent,\ntrue or malformed values forbid direct connections. Other modes are unchanged.\nThe operator must bootstrap the exact schema and upload paths separately. A verified
 connection does not prove complete application object ownership or ACL/RLS,
 nor the behavior of startup DDL. It must remain OFF until an actual isolated

@@ -394,7 +394,7 @@ def service_eligible_ids(point):
 
 
 def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapshot, entry=None, private_only=False,
-                      final=None, coverage_hint=False, native_week=None, link_context=False):
+                      final=None, coverage_hint=False, native_week=None, link_context=False, entry_plan_only=False):
     """Bounded private projection for web today or an explicit native date."""
     from utils import iiko_roster_sync_store as store
     from utils.iiko_roster_network import NetworkPoint, load_network_point
@@ -447,7 +447,7 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
                 return ({"restaurants":[]},False,None,{},None,None)
             restaurant=next((r for r in choices if r["key"]==key),choices[0])
             key=restaurant["key"]
-            point=load_network_point(key,now) if entry and actor["is_super_admin"] is True else None
+            point=load_network_point(key,now) if entry and not entry_plan_only and actor["is_super_admin"] is True else None
         else:
             restaurant=_read_restaurant(cur,key,schedule_role(actor)!=Role.TERRITORY,actor["user_id"])
         if restaurant is None:
@@ -473,7 +473,7 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
         value=_projection(restaurant["name"],roster_monday(day,"current"),today,rows,
                           private_ids=private_ids,fact_date=day,allow_no_plan=True,
                           allow_split=actor["is_super_admin"] is True, allow_detached=actor["is_super_admin"] is True,
-                          mapping_context=None if native_week is not None else _mapping_context(actor,key,session_key,today))
+                          mapping_context=None if native_week is not None or entry_plan_only else _mapping_context(actor,key,session_key,today))
         scope,people,hit=None,{},None
         if private_ids:
             week,indexes=value
@@ -509,7 +509,7 @@ def snapshot_day_view(account, session_key, key, day, point, now, *, read_snapsh
                 return final(payload,viewer,scope,people,hit,result_cur,*((link,) if link_context else ()))
         if choices is not None:
             payload["restaurants"]=choices
-            return payload,viewer,scope,people,hit,base_point,actor["is_super_admin"] is True and entry
+            return payload,viewer,scope,people,hit,base_point,actor["is_super_admin"] is True and entry and not entry_plan_only
         return (payload,viewer,scope,people,hit)+((link,) if link_context else ())
 
 

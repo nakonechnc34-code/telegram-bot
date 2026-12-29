@@ -487,6 +487,37 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                     cur.execute("DELETE FROM restaurants WHERE key LIKE 'bench-%'")
                 monkeypatch.delenv("WOKKER_SCHEDULE_ROSTER_V7_ENABLED")
                 monkeypatch.delenv("WOKKER_SCHEDULE_ROSTER_V7_MANAGER_PLAN_ENABLED")
+                # A retired attendance source must never break the compact
+                # authenticated legacy web schedule advertised by the portal.
+                with monkeypatch.context() as retired:
+                    for flag in ("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED",
+                                 "WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED",
+                                 "WOKKER_IIKO_ROSTER_WARMUP_ENABLED",
+                                 "WOKKER_IIKO_ROSTER_REFRESH_DAY_ENABLED"):
+                        retired.setenv(flag,"0")
+                    from routes import schedule_iiko_network as net
+                    from utils import iiko_roster_network as source, iiko_roster_sync_store as cache
+                    retired.setattr(net,"_now",lambda:datetime(2026,12,21,12,tzinfo=net._MOSCOW))
+                    def forbidden(*args,**kwargs):
+                        pytest.fail("plan-only compact entry touched iiko source/map/cache")
+                    for module,name in ((net,"load_network_point"),(source,"load_network_point"),
+                                        (net,"read_network_attendance"),(net,"_snapshot"),(cache,"read")):
+                        retired.setattr(module,name,forbidden)
+                    base=await api(1,{"open_today":True},200)
+                    assert base=={"restaurants":[{"key":"alpha","name":"Альфа"}],
+                                  "restaurant":"Альфа","restaurant_key":"alpha","today":"2026-12-21",
+                                  "day":{"date":"2026-12-21","shifts":[{"employee":"Сотрудник",
+                                      "position":"Сотрудник","start":600,"end":660}]}}
+                    assert await api(1,{"open_today":True,"restaurant":"beta"},200)==base
+                    assert await api(1,{"open_today":True,"restaurant":"closed"},200)==base
+                    assert await api(1,{"restaurant":"alpha","week":"current","snapshot_day_only":True},200)=={
+                        k:v for k,v in base.items() if k!="restaurants"}
+                    await api(1,{"restaurant":"beta","week":"current","snapshot_day_only":True},403)
+                    assert [x["key"] for x in (await api(3,{"open_today":True,"restaurant":"beta"},200))["restaurants"]]==["alpha","beta"]
+                    await api(5,{"open_today":True},403)
+                    await api(7,{"open_today":True},401)
+                    await api(None,{"open_today":True},401)
+                    await api(1,{"open_today":True},403,origin="https://elsewhere.invalid")
                 assert (await api(1, {}, 200))["restaurants"] == [{"key": "alpha", "name": "Альфа"}]
                 assert (await api(2, {}, 200))["restaurants"] == [{"key": "beta", "name": "Бета"}]
                 for uid in (3, 4):

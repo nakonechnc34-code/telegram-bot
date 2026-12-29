@@ -381,10 +381,13 @@ def _retry_margin(initial,snapshot,permit,stamp):
 
 async def drain(initial,ctx,snapshot,raw_snapshot,permit,clock):
     """No provider call without a freshly fetched exact proof both before/after claim."""
+    from utils import vendor_periodic_intake as auto
     while True:
         stamp=clock()
         if not authorized(initial,permit,stamp):block("configuration_changed")
-        raw=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",proof.PATH)
+        # Before any new durable claim only. The post-claim exchange below
+        # must still fail closed, never align/retry an uncertain send.
+        raw=await auto.checking_exchange(initial,ctx,"GET",proof.PATH,clock,permit=permit)
         proofs=validate_proofs(raw,snapshot,raw_snapshot,permit,clock())
         claimed=await asyncio.to_thread(claim_one,initial,snapshot,proofs,permit,clock())
         if claimed is None:return

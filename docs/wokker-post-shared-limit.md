@@ -1,5 +1,7 @@
 # Shared POST limit (OFF candidate)
 
+**Guarded installation:** старые raw DDL файлы являются каноническими определениями, но не самостоятельной безопасной установкой. Сначала пройти [общую защищённую fresh-install репетицию четырёх таблиц](wokker-shared-quota-install.md) с фактическими ролями обоих пулов и явным согласованием. Не выполнять raw DDL по отдельности.
+
 This removes one overlap gate without enabling overlap: the existing per-IP,
 cross-route POST window is kept (configured API_RATE_LIMIT_PER_MINUTE, 60s),
 but can be reserved atomically on PostgreSQL. All methods except POST keep

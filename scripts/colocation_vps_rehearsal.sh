@@ -4,9 +4,12 @@ set -Eeuo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 readonly SOURCE_SHA='523831e222bcdc7f97afb4c20f709c1b99aed1ef'
+readonly SOURCE_TREE='b5be03dcab919617dfa1b4fc9dd4e586445876e1'
+readonly PY_LOCK_SHA256='5dfca3495f7e01435b07aea2bfb634f9c83e9e06d8c705bf7f9728fd5ac8ca51'
 readonly PROJECT='wokker-colocation-vps-fixture'
 readonly APP_IMAGE='wokker-colocation-vps-fixture:ci'
 readonly PG_IMAGE='postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57'
+readonly NGINX_IMAGE='nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce'
 die() { printf 'HOLD: %s\n' "$*" >&2; exit 1; }
 [[ $# == 3 && $1 == --test-only && $2 == --source-repo ]] || die 'usage: sudo bash scripts/colocation_vps_rehearsal.sh --test-only --source-repo /trusted/git/repo'
 [[ $(id -u) == 0 ]] || die 'local rootful Docker operator required'
@@ -92,6 +95,7 @@ dock ps --format '{{.Ports}}' > "$work/published-ports"
 # Read only the pinned Git object in the explicitly supplied repository.
 git_read() { env -i PATH="$PATH" HOME="$work" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c safe.directory="$repo" -C "$repo" "$@"; }
 [[ $(git_read rev-parse --verify "$SOURCE_SHA^{commit}") == "$SOURCE_SHA" ]] || die 'pinned #885 commit missing'
+[[ $(git_read rev-parse "$SOURCE_SHA^{tree}") == "$SOURCE_TREE" ]] || die 'pinned source tree mismatch'
 git_read archive --format=tar "$SOURCE_SHA" > "$work/source.tar"
 printf 'FIXTURE_SOURCE_COMMIT=%s\n' "$SOURCE_SHA"
 printf 'FIXTURE_SOURCE_TREE=%s\n' "$(git_read rev-parse "$SOURCE_SHA^{tree}")"
@@ -144,12 +148,12 @@ urllib3==2.8.1
 webencodings==0.6.1
 yarl==1.25.1
 LOCK
-printf 'FIXTURE_PYTHON_LOCK_SHA256=%s\n' "$(sha256sum requirements.txt | cut -d' ' -f1)"
-# Same public nginx tag as #885 was not recorded by digest. Resolve once, pin
-# immutable digest for this entire test, print it; never claim historical image equality.
-dock pull nginx:stable-alpine >/dev/null
-NGINX_IMAGE=$(dock image inspect nginx:stable-alpine --format '{{index .RepoDigests 0}}')
-[[ $NGINX_IMAGE =~ ^(docker\.io/library/)?nginx@sha256:[0-9a-f]{64}$ ]] || die 'nginx digest unqualified'
+actual_lock=$(sha256sum requirements.txt | cut -d' ' -f1)
+[[ $actual_lock == "$PY_LOCK_SHA256" ]] || die 'Python dependency lock mismatch'
+printf 'FIXTURE_PYTHON_LOCK_SHA256=%s\n' "$actual_lock"
+# #885 did not record nginx digest; this is the immutable digest from the
+# successful zero-port wrapper CI run 52623285871. No mutable tag fallback.
+dock pull "$NGINX_IMAGE" >/dev/null
 export NGINX_IMAGE PG_IMAGE PROJECT APP_IMAGE
 printf 'FIXTURE_NGINX_IMAGE=%s\n' "$NGINX_IMAGE"
 printf 'FIXTURE_PG_IMAGE=%s\n' "$PG_IMAGE"

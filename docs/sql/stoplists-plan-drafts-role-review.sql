@@ -7,7 +7,7 @@
 DO $$
 DECLARE
     app_name text := current_setting('wokker.stoplist_app_role',true);
-    r record;
+    role_row record;
 BEGIN
     IF current_setting('wokker.stoplist_install_intent',true) IS DISTINCT FROM 'reviewed_off_plan_v1'
        OR current_setting('server_version_num')::integer < 160000
@@ -20,9 +20,9 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname=app_name AND rolcanlogin AND NOT rolsuper) THEN
         RAISE EXCEPTION 'application identity not qualified';
     END IF;
-    FOR r IN SELECT * FROM pg_roles WHERE rolname IN ('wokker_stoplist_plan_owner','wokker_stoplist_plan_writer') LOOP
-        IF r.rolsuper OR r.rolbypassrls OR r.rolcanlogin OR r.rolinherit OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication
-           OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member=r.oid) THEN
+    FOR role_row IN SELECT * FROM pg_roles WHERE rolname IN ('wokker_stoplist_plan_owner','wokker_stoplist_plan_writer') LOOP
+        IF role_row.rolsuper OR role_row.rolbypassrls OR role_row.rolcanlogin OR role_row.rolinherit OR role_row.rolcreaterole OR role_row.rolcreatedb OR role_row.rolreplication
+           OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member=role_row.oid) THEN
             RAISE EXCEPTION 'feature role not qualified';
         END IF;
     END LOOP;

@@ -15,6 +15,10 @@ def test_custom_default_off_and_configuration_fences(monkeypatch, tmp_path):
     for key in (*pool._DIRECT_PINS, pool.DIRECT):
         monkeypatch.delenv(key, raising=False)
     assert not pool._direct_mode()
+    with monkeypatch.context() as mp:
+        mp.setenv(primary.MODE,"1")
+        with pytest.raises(pool.Unavailable):
+            pool._direct_mode()
     monkeypatch.setenv(pool.DIRECT_HOST, "db.employee.fixture.test")
     with pytest.raises(pool.Unavailable):
         pool._direct_mode()

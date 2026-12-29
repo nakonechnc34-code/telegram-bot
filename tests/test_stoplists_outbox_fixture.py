@@ -168,7 +168,7 @@ def runtime_store(store):
 
 def test_runtime_atomic_baseline_event_summary_and_dispatch(runtime_store,monkeypatch):
     from dataclasses import replace
-    from test_iiko_stoplists_adapter import MockBroker, PLAN as SOURCE, PROOF, proof, LABELS, SCOPES, PRODUCT
+    from tests.test_iiko_stoplists_adapter import MockBroker, PLAN as SOURCE, PROOF, proof, LABELS, SCOPES, PRODUCT
     from utils.iiko_stoplists_adapter import start, Method
     from utils.stoplists_runtime_fixture import READ_FLAG, DISPATCH_FLAG
     import asyncio
@@ -220,7 +220,7 @@ def test_runtime_atomic_baseline_event_summary_and_dispatch(runtime_store,monkey
 
 def test_runtime_atomic_rollback_and_unqualified_hold(runtime_store,monkeypatch):
     from dataclasses import replace
-    from test_iiko_stoplists_adapter import MockBroker, PLAN as SOURCE, PROOF, proof, LABELS, SCOPES, Method
+    from tests.test_iiko_stoplists_adapter import MockBroker, PLAN as SOURCE, PROOF, proof, LABELS, SCOPES, Method
     from utils.stoplists_runtime_fixture import READ_FLAG
     import asyncio
     broker=MockBroker()

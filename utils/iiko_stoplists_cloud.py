@@ -71,13 +71,13 @@ def fingerprints_v2(values, serialized_plan, binding):
     return _digest("cloud-v2-credential",canonical,binding), _digest("cloud-plan-v1",serialized_plan,binding)
 
 
-def _auth_config(raw, binding):
+def _auth_config(raw, binding,*,inspection_company=False):
     # Existing unversioned configuration remains legacy v1; new integrations
     # explicitly select v2 and never fall back to v1 on a provider error.
     version=os.getenv(AUTH_MODE_ENV,"v1")
     legacy=os.getenv(KEY_ENV,"")
     values={k:os.getenv(name,"") for k,name in V2_ENV.items()}
-    shared_company=shared.company_key_mode()
+    shared_company=shared.company_key_mode() or inspection_company
     reuse=os.getenv(REUSE_ROSTER_ENV,"0")
     if reuse not in ("0","","1"):
         raise Refused("cloud_scope_unqualified")
@@ -114,7 +114,7 @@ def _unique_plan_object(pairs):
     return result
 
 
-def _scope_config(now):
+def _scope_config(now,*,inspection_company=False):
     """Validate immutable local configuration, no database or provider I/O."""
     raw=os.getenv(PLAN_ENV,"")
     if len(raw.encode())>65536:
@@ -132,7 +132,7 @@ def _scope_config(now):
             or set(dict(plan.organizations))!={s.organization_id for s in plan.expected_scopes}
             or len(set(dict(plan.organizations).values()))!=len(plan.organizations)):
             raise ValueError()
-        authorization,fp,plan_fp=_auth_config(raw,os.getenv("WOKKER_IIKO_SHARED_ADMISSION_BINDING_KEY",""))
+        authorization,fp,plan_fp=_auth_config(raw,os.getenv("WOKKER_IIKO_SHARED_ADMISSION_BINDING_KEY",""),inspection_company=inspection_company)
         return a,plan,authorization,fp,plan_fp
     except Exception:
         raise Refused("cloud_scope_unqualified") from None

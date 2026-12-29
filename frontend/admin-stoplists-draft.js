@@ -38,6 +38,7 @@ async function loadStoplistsDraft() {
         content.innerHTML='<section class="card" aria-label="Стоп-листы"><h3>Стоп-листы</h3>'+
           '<p><strong>В разработке · выключено</strong></p><p id="sl-storage-note">Учебная настройка маршрута. Данные не сохраняются, iiko и Telegram не подключены.</p>'+
           '<div id="sl-readiness-panel" class="form-group" hidden><button id="sl-readiness" class="btn btn--outline" type="button">Проверить подключение БД</button><p id="sl-readiness-status" role="status" style="overflow-wrap:anywhere">Только сверка роли в рабочих соединениях. Ничего не сохраняется и не отправляется.</p></div>'+
+          '<div id="sl-common-gate-panel" class="form-group" hidden><button id="sl-common-gate" class="btn btn--outline" type="button">Сверить общий шлюз iiko</button><p id="sl-common-gate-status" role="status">Проверка обоих источников без запросов в iiko.</p></div>'+
           '<div id="sl-source-identity-panel" class="form-group" hidden><button id="sl-source-identity" class="btn btn--outline" type="button">Сверить источник iiko</button><p id="sl-source-identity-status" role="status">Только сравнение настроенных данных входа, без запроса в iiko.</p></div>'+
           '<div id="sl-drafts-panel" class="form-group" hidden><label for="sl-draft-select">Сохранённые черновики</label><select id="sl-draft-select" class="form-input"><option value="">Новый черновик</option></select></div>'+
           '<form id="stoplists-draft-form" autocomplete="off">'+
@@ -111,6 +112,26 @@ async function loadStoplistsDraft() {
                         '. Ключ компании совпадает: '+tri(result.same_company_key)+
                         '. Приложение и ключ полностью совпадают: '+tri(result.same_full_credential)+
                         '. Право чтения стоп-листов ещё не проверено. Запросов в iiko не было.';
+                }catch(_){if(current())output.textContent='Сверка недоступна. Настройки не изменены.';}
+                finally{if(current())button.disabled=false;}
+            });
+        }
+
+        if(data.persistence===true && data.common_gate_off_diagnostic===true){
+            const panel=$('sl-common-gate-panel'),button=$('sl-common-gate'),output=$('sl-common-gate-status');
+            panel.hidden=false;
+            button.addEventListener('click',async()=>{
+                if(!current()||button.disabled)return;
+                button.disabled=true;
+                output.textContent='Проверяется общий шлюз…';
+                try{
+                    const {data:result}=await api('/api/admin/stoplists-draft/common-gate-off',{});
+                    if(!current())return;
+                    if(!result||Object.keys(result).length!==4||typeof result.both_lanes_verified!=='boolean'||
+                        typeof result.status!=='string'||result.provider_calls!==0||result.publication_allowed!==false)throw Error('unavailable');
+                    output.textContent=(result.both_lanes_verified?'Оба источника сверены. ':'Оба источника ещё не подтверждены. ')+
+                        (result.status==='grant_matches'?'Шлюз готов к отдельному согласованию. ':result.status==='grant_inactive'?'Шлюз выключен. ':'Шлюз пока не готов. ')+
+                        'Запросов в iiko не было. Настройки не изменены.';
                 }catch(_){if(current())output.textContent='Сверка недоступна. Настройки не изменены.';}
                 finally{if(current())button.disabled=false;}
             });

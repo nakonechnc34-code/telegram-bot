@@ -90,6 +90,55 @@ def inspect(*, verify_grant=False, clock=lambda:datetime.now(timezone.utc)):
     return result
 
 
+def common_grant_off(clock=lambda:datetime.now(timezone.utc)):
+    """Read both full lane grants in a single repeatable-read runtime session.
+    The proposed creator/company mode is inspection-only; never modifies env,
+    never claims a permit, and cannot start source or interfere with legacy Sales.
+    """
+    result={"status":"unqualified","both_lanes_verified":False,
+            "provider_calls":0,"publication_allowed":False}
+    if (os.getenv(cloud.FLAG,"0") not in ("0","") or shared.enabled()
+            or os.getenv(shared.COMPANY_MODE,"0") not in ("0","")
+            or os.getenv(shared.CREATOR_MODE,"0") not in ("0","")):
+        result["status"]="source_must_be_off"
+        return result
+    try:
+        # This specific preflight is only for the existing attendance app reused
+        # on the same company key and the explicitly reviewed creator model.
+        if os.getenv(cloud.REUSE_ROSTER_ENV)!="1" or os.getenv(cloud.AUTH_MODE_ENV)!="v2":
+            raise ValueError()
+        selected=_selection()
+        a,plan,authorization,fp,plan_fp=cloud._scope_config(cloud.source._aware(clock()),inspection_company=True)
+        if selected!=frozenset(key for _,key in plan.organizations):
+            result["status"]="selection_mismatch"
+            return result
+        binding=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_BINDING_KEY","")
+        sales=shared._credentials("sales")
+        roster=shared._credentials("roster")
+        if authorization!=(cloud.AUTH_V2,roster) or not hmac.compare_digest(sales["apiKey"].encode(),roster["apiKey"].encode()):
+            raise ValueError()
+        common=shared.company_key_fingerprint(roster["apiKey"],binding)
+        dsn=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DSN","")
+        db=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DB","")
+        stop_store=shared.Store(dsn,db,a,fp,cloud_plan=plan_fp,lane="stoplists",
+            company_key=common,reused_roster=shared.credential_fingerprint(roster,binding))
+        sales_store=shared.Store(dsn,db,a,shared.credential_fingerprint(sales,binding),lane="sales",company_key=common)
+        code=stop_store._inspect_grant_off(inspection_modes=(True,True),second_store=sales_store)
+        if code not in _GRANT_CODES:
+            raise ValueError()
+        if (os.getenv(cloud.FLAG,"0") not in ("0","") or shared.enabled()
+                or os.getenv(shared.COMPANY_MODE,"0") not in ("0","")
+                or os.getenv(shared.CREATOR_MODE,"0") not in ("0","")):
+            result["status"]="source_must_be_off"
+            return result
+        result.update(status=code,both_lanes_verified=True)
+    except shared.AdmissionBlocked as exc:
+        result["status"]=str(exc) if str(exc) in _FIXED_FAILURES else "grant_unqualified"
+    except Exception:
+        result["status"]="grant_unqualified"
+    return result
+
+
 def credential_relations():
     """Local identity-only check. No credential material or hashes returned."""
     sales=roster=None
@@ -109,9 +158,9 @@ def credential_relations():
 if __name__=="__main__":
     # No argparse error echoing, no credential CLI options or arbitrary paths.
     args=sys.argv[1:]
-    if args not in ([],["--verify-grant"],["--credential-relations"]):
+    if args not in ([],["--verify-grant"],["--credential-relations"],["--common-grant-off"]):
         print(json.dumps({"status":"invalid_arguments","provider_calls":0,
                           "publication_allowed":False},sort_keys=True))
         raise SystemExit(2)
     print(json.dumps(credential_relations() if args==["--credential-relations"] else
-                     inspect(verify_grant=bool(args)),sort_keys=True))
+                     common_grant_off() if args==["--common-grant-off"] else inspect(verify_grant=bool(args)),sort_keys=True))

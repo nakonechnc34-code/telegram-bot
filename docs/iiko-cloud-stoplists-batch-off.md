@@ -363,3 +363,32 @@ TLS proof, and operator role mismatch. A pooler frontend TLS connection does
 not prove backend TLS; explicit false remains a hard stop, not permission to
 change global SSL enforcement or legacy connection. No provider/DDL calls.
 The original operator transport diagnostic remains unchanged.
+
+### Standalone direct transport feasibility (separately OFF)
+
+If the existing shared pooler reports backend `pg_stat_ssl=false`, do not
+toggle global SSL enforcement (it disconnects all shared-pooler clients),
+alter DATABASE_URL, buy IPv4 or weaken verification. The official direct
+endpoint is IPv6 by default; Amvera egress compatibility must be proved
+from its own runtime, not inferred from another computer.
+
+After separate approval only, exact pinned
+`WOKKER_IIKO_SHARED_ADMISSION_DIRECT_HOST=db.<approved project ref>.supabase.co`
+and `WOKKER_STOPLIST_DIRECT_TLS_DIAGNOSTIC=1` expose an owner-only button.
+The existing project ref and approved CA pins remain required. It resolves
+only that exact direct hostname/5432, chooses one public address (prefers IPv6),
+and attempts one bounded TCP connection, fixed PostgreSQL SSLRequest and
+hostname-verifying TLS handshake. It never sends a StartupMessage, username,
+password or SQL and does not read DATABASE_URL. No fallback or automatic retry.
+Only fixed reasons, address-family and booleans are returned; no raw host/IP,
+error, credential or certificate values. A successful TLS handshake is just
+network feasibility: it does not prove a PostgreSQL login/role, backend
+authorization, grant, iiko permissions, or publication readiness.
+
+Official sources: [Supabase SSL enforcement](https://supabase.com/docs/guides/platform/ssl-enforcement),
+[pooler backend TLS behavior](https://supabase.com/kb/troubleshooting/pg_stat_ssl-shows-ssl-false-when-connecting-via-the-connection-pooler-59edc3),
+[direct connections](https://supabase.com/docs/guides/database/connecting-to-postgres),
+[PostgreSQL SSLRequest protocol](https://www.postgresql.org/docs/17/protocol-flow.html).
+The separate direct operator/runtime login and staged provisioning path stays
+out of this draft and requires a distinct reviewed authorization; no live
+direct test, provider request or DDL was performed here.

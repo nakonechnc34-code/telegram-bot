@@ -1,0 +1,29 @@
+name: PostgreSQL 17 migration synthetic rehearsal
+on:
+  pull_request:
+    paths:
+      - 'tests/synthetic_pg17_migration.sh'
+      - 'tests/synthetic_pg17_scope_extension.sh'
+      - 'tests/pg17_migration_fixture_policy.py'
+      - 'tests/fixtures/pg17_migration_*'
+      - 'docs/pg17-migration-scope-rehearsal.md'
+      - '.github/workflows/pg17-migration-synthetic.yml'
+  workflow_dispatch:
+jobs:
+  fresh-clusters:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      PG_MIGRATION_SYNTHETIC: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install authenticated encryption tool on disposable runner
+        run: |
+          if ! command -v age >/dev/null || ! command -v age-keygen >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends age
+          fi
+      - name: Rehearse fresh isolated PG17 TLS, role/RLS and encrypted migration
+        run: bash tests/synthetic_pg17_migration.sh

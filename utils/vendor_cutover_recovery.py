@@ -32,6 +32,7 @@ TABLE="wokker_vendor_reviews.order_observation_cutover_recovery"
 CLAIMS="wokker_vendor_reviews.order_observation_cutover_claim"
 ALERT_CLAIMS="wokker_vendor_reviews.order_observation_alert_claim"
 GAP="WOKKER_VENDOR_CURRENT_GAP_RECOVERY"
+OLDER_DEFERRED_FLAG="WOKKER_VENDOR_CURRENT_GAP_PRESERVE_OLDER_DEFERRED"
 
 
 class ReadRejected(obs.Reject):
@@ -88,6 +89,65 @@ def _digest(cfg,domain,value):
     return hmac.new(cfg[4],domain+b"\x00"+raw,sha256).hexdigest()
 
 
+def _older_deferred(cur,cfg,uid,b,allowed,feed,plan,routes,origin,stamp):
+    """Prove exact older, already deferred identities, never a send authority."""
+    from utils import vendor_deferred_comment as deferred
+    from utils import vendor_prior_day_fence as prior_fence
+    mode=os.getenv(OLDER_DEFERRED_FLAG,"0")
+    if mode in ("","0"):
+        if deferred.any_pending(cur):raise obs.Reject
+        return None
+    if mode!="1" or not origin or os.getenv(GAP)!="1" or not deferred.enabled():
+        raise obs.Reject
+    # This alternative requires an existing staged current receipt. Historical
+    # rows remain pending; every actual older deferred row must be proven.
+    records=deferred.records(cur,cfg,uid)
+    cur.execute("SELECT s.* FROM "+deferred.TABLE+" d JOIN "+deferred.SEEN+
+                " s USING(observation_hash) WHERE s.state='pending' ORDER BY observation_hash LIMIT 1000 FOR UPDATE OF s")
+    rows=list(cur.fetchall())
+    if len(rows)>=1000 or set(records)!={x["observation_hash"] for x in rows}:raise obs.Reject
+    # An independently live prior-day approval or any durable prior-day claim
+    # must not be mixed into this current receipt.
+    approval_table="wokker_vendor_reviews.order_observation_prior_day_approval"
+    cur.execute("SELECT to_regclass(%s) AS relation",(approval_table,))
+    if cur.fetchone()["relation"]:
+        cur.execute("SELECT 1 FROM "+approval_table+" WHERE owner_id=%s AND until>%s LIMIT 1",(uid,stamp))
+        if cur.fetchone():raise obs.Reject
+    saved={x["observation_hash"]:x for x in rows}
+    by_epoch={}
+    for row in rows:
+        ident=row["observation_hash"];record=records[ident]
+        if (row["display_day"]>=feed["display_day"] or row["first_seen"]>=feed["observed_at"]
+                or row["receipt"] is not None or not obs.v.valid_order_number(row["order_number"])):
+            raise obs.Reject
+        prior_fence.guard(cur,ident)
+        by_epoch.setdefault(str(record["proof_epoch"]),set()).add(ident)
+    # Bind each exact original epoch, original receipt and pinned route; this
+    # never upgrades or reuses an older proof as current evidence.
+    witnesses=[]
+    for epoch,ids in sorted(by_epoch.items()):
+        witnesses.extend(deferred.missing_witnesses(cur,b,allowed,plan,saved,records,ids,routes,epoch))
+    cur.execute("SELECT 1 FROM "+deferred.SEEN+" WHERE state='pending' AND NOT(observation_hash=ANY(%s::text[])) "
+                "AND (display_day<>%s OR first_seen<>%s OR NOT visible OR receipt IS NOT NULL OR order_number IS NULL) LIMIT 1",
+                (sorted(saved),feed["display_day"],feed["observed_at"]))
+    if cur.fetchone():raise obs.Reject
+    evidence={"deferred":witnesses,"rows":[[r["observation_hash"],r["restaurant_key"],
+        r["display_day"].isoformat(),r["rating"],r["first_seen"].isoformat(),r["visible"],
+        r["state"],r["order_number"]] for r in rows]}
+    return sorted(saved),_digest(cfg,b"vendor-current-gap-historical-deferred-v1",evidence)
+
+
+def _historical_receipt(state,initial,authorized_at):
+    # A deterministic opaque UUID under the existing secret binds the precise
+    # older-deferred witness set to the current receipt without new DDL. It is
+    # verified on every proof check/claim/delivery. Legacy receipts unchanged.
+    cfg,_,_,_,_,_,feed,_,routes,origin,historical=state
+    if historical is None:return None
+    value=_digest(cfg,b"vendor-current-gap-historical-receipt-v1",
+        [origin,historical[1],routes,initial[1],feed["observed_at"].astimezone(timezone.utc).isoformat(),authorized_at.astimezone(timezone.utc).isoformat()])
+    return str(UUID(bytes=bytes.fromhex(value)[:16],version=5))
+
+
 def locked(cur,key,uid,snapshot,initial,stamp,send=False,claimed_hash=None):
     if not authorized(initial,stamp,send):raise obs.Reject
     cfg,b,mapping,names,allowed,p,feed=review._context(cur,header(),key,uid,snapshot,stamp,
@@ -133,20 +193,22 @@ def locked(cur,key,uid,snapshot,initial,stamp,send=False,claimed_hash=None):
         if not cur.fetchone():raise obs.Reject
     cur.execute("SELECT to_regclass(%s) AS receipt,to_regclass(%s) AS claims,to_regclass(%s) AS alert_claims",(TABLE,CLAIMS,ALERT_CLAIMS))
     if not all(cur.fetchone().values()):raise obs.Reject
-    from utils import vendor_deferred_comment as deferred
-    if deferred.any_pending(cur):raise obs.Reject
+    historical=_older_deferred(cur,cfg,uid,b,allowed,feed,plan,routes,origin,stamp)
     legacy=obs._legacy_counts(cur,uid)
     if legacy["pending"] or legacy["uncertain"]:raise obs.Reject
     excluded=quarantine.hashes(cur,cfg,uid)
     cur.execute("SELECT observation_hash,state FROM wokker_vendor_reviews.order_observation_seen WHERE state IN('attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[])) LIMIT 2",(excluded,))
     attempts=[(x["observation_hash"],x["state"]) for x in cur.fetchall()]
     if attempts!=([(claimed_hash,"attempted")] if claimed_hash else []):raise obs.Reject
-    return cfg,b,mapping,names,allowed,p,feed,plan,routes,origin
+    return cfg,b,mapping,names,allowed,p,feed,plan,routes,origin,historical
 
 
 def pending(cur,state,snapshot):
-    cfg,b,mapping,names,allowed,p,feed,plan,routes,origin=state
-    cur.execute("SELECT * FROM wokker_vendor_reviews.order_observation_seen WHERE state='pending' ORDER BY first_seen,observation_hash LIMIT 200 FOR UPDATE")
+    cfg,b,mapping,names,allowed,p,feed,plan,routes,origin,historical=state
+    if historical is None:
+        cur.execute("SELECT * FROM wokker_vendor_reviews.order_observation_seen WHERE state='pending' ORDER BY first_seen,observation_hash LIMIT 200 FOR UPDATE")
+    else:
+        cur.execute("SELECT * FROM wokker_vendor_reviews.order_observation_seen WHERE state='pending' AND NOT(observation_hash=ANY(%s::text[])) ORDER BY first_seen,observation_hash LIMIT 200 FOR UPDATE",(historical[0],))
     rows=cur.fetchall()
     if len(rows)>=200:raise obs.Reject
     exact={(x["restaurant_key"],x["visible_order_number"]):x for x in snapshot.observation["rows"]}
@@ -177,12 +239,12 @@ def _counts(entries,state):
 
 def _decision(cur,key,uid,snapshot,initial,stamp):
     state=locked(cur,key,uid,snapshot,initial,stamp)
-    cfg,b,mapping,names,allowed,p,feed,plan,routes,origin=state
+    cfg,b,mapping,names,allowed,p,feed,plan,routes,origin,historical=state
     rows=pending(cur,state,snapshot)
     if not rows:raise obs.Reject
     # Existing owner proof detects missing/changed visible witnesses and stale
     # categories; no historical recovery or synthetic session.
-    base,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,snapshot.observation,stamp)
+    base,_=review.plan_locked(cur,cfg,uid,b,mapping,allowed,p,feed,snapshot.observation,stamp,reviewed_deferred=historical is not None)
     if base["changed"] or base["not_visible_now"] or base["pending_current_recoverable"]!=len(rows):raise obs.Reject
     cur.execute("SELECT 1 FROM "+TABLE+" WHERE owner_id=%s AND feed_observed_at=%s AND until>%s LIMIT 1",(uid,feed["observed_at"],stamp))
     if cur.fetchone():raise obs.Reject
@@ -191,6 +253,7 @@ def _decision(cur,key,uid,snapshot,initial,stamp):
              "epoch":initial[1],"permission_start":initial[2].isoformat(),"permission_end":initial[3].isoformat(),
              "items":[[r["observation_hash"],item,target] for r,item,target in rows]}
     if origin:evidence["auto_origin"]=origin
+    if historical is not None:evidence["older_deferred_sha256"]=historical[1]
     return state,rows,counts,_digest(cfg,b"vendor-cutover-recovery-read-v1",evidence)
 
 
@@ -208,11 +271,11 @@ def authorize_read(key,uid,snapshot,initial,expected,stamp):
         except obs.Reject:raise ReadRejected("recovery_decision_not_ready") from None
         try:review._digest(expected,digest)
         except obs.Reject:raise ReadRejected("recovery_decision_changed") from None
-        cfg,b,mapping,names,allowed,p,feed,plan,routes,origin=state
+        cfg,b,mapping,names,allowed,p,feed,plan,routes,origin,historical=state
         tomorrow=datetime.combine(feed["display_day"]+timedelta(days=1),datetime.min.time(),health.MOSCOW).astimezone(timezone.utc)
         until=min(stamp+timedelta(minutes=30),initial[3],tomorrow-timedelta(seconds=1))
         if until<=stamp+timedelta(minutes=2):raise ReadRejected("recovery_window_too_short")
-        manifest={"version":recovery.VERSION,"receipt":str(uuid4()),"epoch":initial[1],
+        manifest={"version":recovery.VERSION,"receipt":_historical_receipt(state,initial,stamp) or str(uuid4()),"epoch":initial[1],
                   "not_before":stamp.isoformat(),"until":until.isoformat(),
                   "feed_observed_at":feed["observed_at"].astimezone(timezone.utc).isoformat(),"pins":list(cfg[:3]),"route_sha256":routes,
                   "items":sorted((item for _,item,_ in rows),key=recovery.order.key)}
@@ -229,7 +292,7 @@ def authorize_read(key,uid,snapshot,initial,expected,stamp):
 
 
 def _receipt(cur,uid,state,initial,ident,stamp):
-    cfg,b,mapping,names,allowed,p,feed,plan,routes,origin=state
+    cfg,b,mapping,names,allowed,p,feed,plan,routes,origin,historical=state
     cur.execute("SELECT * FROM "+TABLE+" WHERE receipt_id=%s FOR UPDATE",(ident,))
     r=cur.fetchone()
     if (not r or r["owner_id"]!=uid or tuple(str(r[x]) for x in ("generation","binding_revision","mapping_revision"))!=cfg[:3]
@@ -237,6 +300,9 @@ def _receipt(cur,uid,state,initial,ident,stamp):
             or r["feed_observed_at"]!=feed["observed_at"] or r["activation_at"]!=plan["secondary"]["binding"]["activated_at"]
             or r["route_sha256"]!=routes or r.get("auto_snapshot_sha256")!=origin or str(r["epoch"])!=initial[1]
             or not initial[2]<=r["authorized_at"]<=stamp<r["until"]<=initial[3]):raise obs.Reject
+    if historical is None:
+        if UUID(str(r["receipt_id"])).version==5:raise obs.Reject
+    elif _historical_receipt(state,initial,r["authorized_at"])!=str(r["receipt_id"]):raise obs.Reject
     return r
 
 
@@ -274,7 +340,7 @@ def _check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp,send=
     if any(recovery.order.key(item) not in proofs for _,item,_ in entries):pending_rejected()
     # Each manifest member must still be pending or sent by this receipt, not
     # silently closed, redirected, or sent by a separate path.
-    cfg,b,mapping,names,allowed,p,feed,plan,routes,origin=state
+    cfg,b,mapping,names,allowed,p,feed,plan,routes,origin,historical=state
     prior=0
     exact={(x["restaurant_key"],x["visible_order_number"]):x for x in snapshot.observation["rows"]}
     pending_ids={row["observation_hash"] for row,_,_ in entries}
@@ -290,6 +356,7 @@ def _check(cur,key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,stamp,send=
     counts=_counts(entries,state)
     evidence={"receipt":str(r["receipt_id"]),"source":snapshot.digest,"proof":sha256(raw_proof).hexdigest(),
               "pending":[[row["observation_hash"],target] for row,_,target in entries],"routes":routes}
+    if historical is not None:evidence["older_deferred_sha256"]=historical[1]
     digest=_digest(cfg,b"vendor-cutover-recovery-send-v1",evidence)
     return state,r,proofs,entries,counts,digest
 
@@ -368,7 +435,7 @@ def deliver(key,uid,snapshot,raw_snapshot,raw_proof,initial,ident,claimed,stamp)
     row,target,digest=claimed
     with obs.get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         state=locked(cur,key,uid,snapshot,initial,stamp,True,row["observation_hash"])
-        cfg,b,mapping,names,allowed,p,feed,plan,routes,origin=state
+        cfg,b,mapping,names,allowed,p,feed,plan,routes,origin,historical=state
         r=_receipt(cur,uid,state,initial,ident,stamp)
         _approved(r,snapshot,raw_proof,stamp)
         proofs=_proof(state,snapshot,raw_snapshot,raw_proof,r,initial,stamp)

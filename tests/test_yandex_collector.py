@@ -5,7 +5,7 @@ import asyncio
 import copy
 import os
 from unittest.mock import Mock
-from uuid import uuid4
+from uuid import uuid4,UUID
 
 import pytest
 import psycopg2
@@ -144,7 +144,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","missing_deferred","ordinary_quarantine","attempt_hold_stale","attempt_hold_late","presend_lock","postsend_lock",True,False])
+@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","missing_deferred","gap_older_deferred","ordinary_quarantine","attempt_hold_stale","attempt_hold_late","presend_lock","postsend_lock",True,False])
 def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
@@ -1894,6 +1894,143 @@ time.sleep(60)
                                 assert sender.call_count==calls+1 and "Только новый отзыв" in sender.call_args.args[3]
                                 assert sender.call_args.args[1:3]==(-1001234567890,8)
                                 assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty" and sender.call_count==calls+1
+                                return
+                            if quarantine_case=="gap_older_deferred":
+                                from utils import vendor_rollover_queue as rollover_queue,vendor_partial_order_proof as partial,vendor_deferred_comment as deferred
+                                with conn,conn.cursor() as cur:
+                                    ddl=(ROOT/"docs/sql/wokker-vendor-deferred-comment.sql").read_text()
+                                    cur.execute(ddl[ddl.index("CREATE TABLE "+deferred.TABLE):ddl.index("ALTER TABLE "+deferred.TABLE)])
+                                cut.setenv(partial.FLAG,"1")
+                                # Create an actual independent historical deferred batch through
+                                # normal partial-proof intake, without a provider invocation.
+                                oldstamp=next_stamp+timedelta(seconds=15);clock_ref[0]=oldstamp
+                                old_rows=next_rows+[cut_order(i,"point1" if i%2 else "point2",1) for i in range(400,436)]
+                                old_obs=pack_observation(VENDOR,old_rows,len(old_rows),oldstamp,quiet_day-timedelta(days=1),quiet_day)
+                                old_raw=periodic_publish(source_fd,pins,old_obs,oldstamp)
+                                old_cards=[x for x in old_obs["rows"] if 400<=int(x["visible_order_number"][-7:])<436]
+                                assert len(old_cards)==36
+                                stage.publish(source_fd,alert_proof.FILE,partial.build(old_raw,epoch2,
+                                    [partial.evidence(x,oldstamp,oldstamp,reason="layout_unverified") for x in old_cards]))
+                                server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
+                                    lambda:clock_ref[0],lambda base,stamp:grant_proof)
+                                calls=sender.call_count
+                                assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                assert state_counts()["pending"]==36 and sender.call_count==calls
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT * FROM "+deferred.TABLE+" ORDER BY observation_hash")
+                                    old_def=cur.fetchall();assert len(old_def)==36
+                                    cur.execute("SELECT s.* FROM "+deferred.SEEN+" s JOIN "+deferred.TABLE+" d USING(observation_hash) ORDER BY observation_hash")
+                                    old_saved=cur.fetchall()
+                                # Current day is independently staged through full #852 proof
+                                # guard, *not* an alternative if the ordinary marker is absent.
+                                newday=quiet_day+timedelta(days=1)
+                                boundary=datetime.combine(newday,datetime.min.time(),v.MOSCOW).astimezone(timezone.utc)
+                                assert oldstamp<boundary
+                                fresh=boundary+timedelta(seconds=1);clock_ref[0]=fresh
+                                end=min(oldstamp+timedelta(hours=24),fresh+timedelta(minutes=8))
+                                assert fresh+timedelta(minutes=2)<end
+                                epoch3=str(uuid4());grant3=(epoch3,oldstamp,end,b"fixture")
+                                wire_cfg=worker.Config(str(uuid4()),"127.0.0.1",end,pins,b"test-gap-old-hold")
+                                cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",epoch3)
+                                cut.setenv(alert_sender.PREFIX+"ORDER_FROM",oldstamp.isoformat())
+                                cut.setenv(alert_sender.PREFIX+"ORDER_UNTIL",end.isoformat())
+                                cut.setenv(auto.PREFIX+"AUTO_PREPARE","0");cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","0")
+                                cut.setenv(drain.READ,"1");cut.setenv(drain.GAP,"1");cut.setenv(drain.SEND,"0")
+                                cut.setenv(rollover_queue.FLAG,"1");cut.setenv(rollover_queue.PROOF_PREFLIGHT_FLAG,"1")
+                                current_rows=[dict(x,day="Вчера") for x in old_rows if x["day"]=="Сегодня"]+[
+                                    dict(cut_order(303,"point2",1,newday),day="Сегодня"),
+                                    dict(cut_order(304,"point1",5,newday),day="Сегодня")]
+                                current_obs=pack_observation(VENDOR,current_rows,len(current_rows),fresh,quiet_day,newday)
+                                current_raw=periodic_publish(source_fd,pins,current_obs,fresh)
+                                current_cards=[x for x in current_obs["rows"] if x["visible_order_number"].endswith(("0000303","0000304"))]
+                                stage.publish(source_fd,alert_proof.FILE,partial.build(current_raw,epoch3,
+                                    [partial.evidence(x,fresh,fresh,None) for x in current_cards]))
+                                server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),
+                                    lambda stamp:(VENDOR,(pins,end,False,b"fixture")),lambda:clock_ref[0],lambda base,stamp:grant3)
+                                staged=v.action(session,own,"territories",{"operation":"preview_rollover_queue"})
+                                assert staged["ready"] and staged["pending"]==2
+                                assert staged["ordinary_proof"]=={"eligible":2,"visible":0,"absent":2,"unverified":0,"missing":0}
+                                assert v.action(session,own,"territories",{"operation":"commit_rollover_queue",
+                                    "decision_digest":staged["decision_digest"],"confirm":True})["pending"]==2
+                                assert sender.call_count==calls and state_counts()["pending"]==38
+                                prior_ack=server.slot.acknowledged()
+                                preview_op={"operation":"recovery_preview"}
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",preview_op)
+                                cut.setenv(drain.OLDER_DEFERRED_FLAG,"1")
+                                # An ordinary nondeferred old pending still blocks, as does a
+                                # changed pinned route. Never treat age alone as evidence.
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("INSERT INTO "+deferred.SEEN+"(observation_hash,restaurant_key,display_day,rating,first_seen,visible,state,order_number) VALUES(%s,'point2',%s,1,%s,true,'pending',%s)",
+                                        ("e"*64,quiet_day,oldstamp,quiet_day.strftime("%y%m%d")+"-0000999"))
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",preview_op)
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("DELETE FROM "+deferred.SEEN+" WHERE observation_hash=%s",("e"*64,))
+                                    cur.execute("SELECT r.observation_hash,r.topic_id FROM "+deferred.ROUTES+" r JOIN "+deferred.TABLE+" d USING(observation_hash) ORDER BY r.observation_hash LIMIT 1")
+                                    old_id,old_topic=cur.fetchone()
+                                    cur.execute("UPDATE "+deferred.ROUTES+" SET topic_id=%s WHERE observation_hash=%s",(old_topic+1,old_id))
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",preview_op)
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("UPDATE "+deferred.ROUTES+" SET topic_id=%s WHERE observation_hash=%s",(old_topic,old_id))
+                                    cur.execute("SELECT s.observation_hash,r.binding_revision FROM "+deferred.SEEN+" s JOIN "+deferred.ROUTES+" r USING(observation_hash) WHERE s.display_day=%s AND s.state='pending' LIMIT 1",(newday,))
+                                    current_id,current_binding=cur.fetchone()
+                                    cur.execute("SELECT route_sha256 FROM "+auto.TABLE+" WHERE observed_at=%s AND kind='current'",(fresh,))
+                                    current_route=cur.fetchone()[0]
+                                    cur.execute("INSERT INTO "+deferred.TABLE+"(observation_hash,origin_snapshot_sha256,proof_epoch,source_first_seen,route_sha256,binding_revision,proof_sha256,proof_state,reason,checked_at,deferred_at) VALUES(%s,%s,%s,%s,%s,%s,%s,'unverified','layout_unverified',%s,%s)",
+                                        (current_id,hashlib.sha256(current_raw).hexdigest(),epoch3,fresh,current_route,current_binding,"a"*64,fresh,fresh))
+                                # Current-day explicit deferred is not eligible for this fallback.
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",preview_op)
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("DELETE FROM "+deferred.TABLE+" WHERE observation_hash=%s",(current_id,))
+                                candidate=v.action(session,own,"territories",preview_op)
+                                assert candidate["origin"]=="auto_current" and candidate["pending"]==2
+                                assert candidate["primary"]==candidate["secondary"]==1
+                                auth=v.action(session,own,"territories",{"operation":"recovery_authorize",
+                                    "decision_digest":candidate["decision_digest"],"confirm":True})
+                                rec_id=auth["receipt"]
+                                assert UUID(rec_id).version==5 and len(auth["manifest"]["items"])==2
+                                assert all(x["display_group_day"]==newday.isoformat() for x in auth["manifest"]["items"])
+                                reread=fresh+timedelta(seconds=10);clock_ref[0]=reread
+                                reread_obs=pack_observation(VENDOR,current_rows,len(current_rows),reread,quiet_day,newday)
+                                reread_raw=periodic_publish(source_fd,pins,reread_obs,reread)
+                                manifest=drain_wire.manifest(auth["manifest_json"].encode("ascii"),(pins,),grant3,reread)
+                                proofs=[]
+                                for card,revision in drain_wire.exact_rows(reread_obs,manifest):
+                                    item=alert_proof.evidence(card,"Только текущий" if card["rating"]==1 else None,reread)
+                                    item["verified_at"]=item.pop("first_seen");item["binding_revision"]=revision;proofs.append(item)
+                                assert len(proofs)==2
+                                stage.publish(source_fd,drain_wire.FILE,drain_wire.build(reread_raw,manifest,proofs))
+                                server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),
+                                    lambda stamp:(VENDOR,(pins,end,False,b"fixture")),lambda:clock_ref[0],lambda base,stamp:grant3,
+                                    lambda base,grant,stamp:manifest,serve_alerts=False)
+                                check={"operation":"recovery_check","receipt":rec_id}
+                                # The receipt binds old witness visibility/history and mode.
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("UPDATE "+deferred.SEEN+" SET visible=false WHERE observation_hash=%s",(old_id,))
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",check)
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("UPDATE "+deferred.SEEN+" SET visible=true WHERE observation_hash=%s",(old_id,))
+                                cut.setenv(drain.OLDER_DEFERRED_FLAG,"0")
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",check)
+                                cut.setenv(drain.OLDER_DEFERRED_FLAG,"1")
+                                checked=v.action(session,own,"territories",check)
+                                assert checked["pending"]==2 and checked["visible"]==checked["absent"]==1
+                                cut.setenv(drain.SEND,"1")
+                                batch={"operation":"recovery_send","receipt":rec_id,"decision_digest":checked["decision_digest"],"confirm":True}
+                                assert v.action(session,own,"territories",batch)=={"state":"continue","sent":1}
+                                assert v.action(session,own,"territories",dict(batch,operation="recovery_continue"))=={"state":"continue","sent":1}
+                                assert v.action(session,own,"territories",dict(batch,operation="recovery_continue"))=={"state":"sent","sent":0}
+                                assert sender.call_count==calls+2 and state_counts()["pending"]==36
+                                assert "Только текущий" in repr(sender.call_args_list[-2:])
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT * FROM "+deferred.TABLE+" ORDER BY observation_hash")
+                                    assert cur.fetchall()==old_def
+                                    cur.execute("SELECT s.* FROM "+deferred.SEEN+" s JOIN "+deferred.TABLE+" d USING(observation_hash) ORDER BY observation_hash")
+                                    assert cur.fetchall()==old_saved
+                                    cur.execute("SELECT count(*) FROM "+drain.CLAIMS+" c JOIN "+deferred.TABLE+" d USING(observation_hash)")
+                                    assert cur.fetchone()[0]==0
+                                assert server.slot.acknowledged()==prior_ack
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",batch)
+                                assert sender.call_count==calls+2
                                 return
                             if quarantine_case=="rollover":
                                 from utils import vendor_rollover_queue as rollover_queue

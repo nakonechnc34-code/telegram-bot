@@ -1,0 +1,82 @@
+name: Sales portal directory private UID and verified TLS
+on:
+  pull_request:
+    paths:
+      - 'utils/sales_portal_directory_bridge.py'
+      - 'utils/sales_portal_directory_client.py'
+      - 'utils/sales_portal_directory_db.py'
+      - 'scripts/sales_portal_directory_reader.py'
+      - 'routes/sales.py'
+      - 'docs/sql/sales-portal-directory-projection-review-only.sql'
+      - 'tests/test_sales_portal_directory_tls.py'
+      - 'tests/test_sales_portal_directory_protocol.py'
+      - '.github/workflows/sales-portal-directory-tls.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: [16, 17]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_DB: wokker_sales_portal_directory_fixture
+          POSTGRES_USER: wokker_fixture_admin
+          POSTGRES_PASSWORD: fixture_admin_only
+        options: >-
+          --health-cmd "pg_isready -U wokker_fixture_admin -d wokker_sales_portal_directory_fixture"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+        ports:
+          - 5432:5432
+    env:
+      SALES_PORTAL_DIRECTORY_TLS_FIXTURE: "1"
+      SALES_PORTAL_TLS_MAJOR: ${{ matrix.postgres }}
+      ADMIN_PASSWORD: "synthetic_app_fixture_only"
+      DATABASE_URL: "postgresql://wokker_fixture_core:fixture_core_only@127.0.0.1:5432/wokker_sales_portal_directory_fixture"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pytest
+      - name: Configure only the disposable PostgreSQL TLS fixture
+        env:
+          SERVICE_ID: ${{ job.services.postgres.id }}
+        run: |
+          set -eu
+          d=$(mktemp -d)
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=isolated-ca \
+            -keyout "$d/ca.key" -out "$d/ca.crt" >/dev/null 2>&1
+          openssl req -new -newkey rsa:2048 -nodes -subj /CN=localhost \
+            -keyout "$d/server.key" -out "$d/server.csr" >/dev/null 2>&1
+          printf 'subjectAltName=DNS:localhost,DNS:pg-fixture.wokker.test\nextendedKeyUsage=serverAuth\n' > "$d/extensions"
+          openssl x509 -req -in "$d/server.csr" -CA "$d/ca.crt" -CAkey "$d/ca.key" -CAcreateserial \
+            -days 1 -extfile "$d/extensions" -out "$d/server.crt" >/dev/null 2>&1
+          docker cp "$d/server.key" "$SERVICE_ID:/tmp/legacy-fixture-server.key"
+          docker cp "$d/server.crt" "$SERVICE_ID:/tmp/legacy-fixture-server.crt"
+          docker exec -u root "$SERVICE_ID" chown postgres:postgres /tmp/legacy-fixture-server.key /tmp/legacy-fixture-server.crt
+          docker exec -u root "$SERVICE_ID" chmod 0600 /tmp/legacy-fixture-server.key
+          docker exec "$SERVICE_ID" psql -U wokker_fixture_admin -d wokker_sales_portal_directory_fixture -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET ssl_cert_file='/tmp/legacy-fixture-server.crt'"
+          docker exec "$SERVICE_ID" psql -U wokker_fixture_admin -d wokker_sales_portal_directory_fixture -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET ssl_key_file='/tmp/legacy-fixture-server.key'"
+          docker exec "$SERVICE_ID" psql -U wokker_fixture_admin -d wokker_sales_portal_directory_fixture -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET ssl=on"
+          docker exec "$SERVICE_ID" psql -U wokker_fixture_admin -d wokker_sales_portal_directory_fixture -v ON_ERROR_STOP=1 -c "SELECT pg_reload_conf()"
+          for i in $(seq 1 10); do
+            if docker exec "$SERVICE_ID" psql -U wokker_fixture_admin -d wokker_sales_portal_directory_fixture -Atc "SHOW ssl" | grep -qx on; then break; fi
+            sleep 1
+          done
+          docker exec "$SERVICE_ID" psql -U wokker_fixture_admin -d wokker_sales_portal_directory_fixture -Atc "SHOW ssl" | grep -qx on
+          echo "SALES_PORTAL_TLS_CA=$d/ca.crt" >> "$GITHUB_ENV"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=isolated-wrong-ca \
+            -keyout "$d/wrong-ca.key" -out "$d/wrong-ca.crt" >/dev/null 2>&1
+          echo "SALES_PORTAL_TLS_WRONG_CA=$d/wrong-ca.crt" >> "$GITHUB_ENV"
+          printf '127.0.0.1 pg-fixture.wokker.test other-fixture.wokker.test\n' | sudo tee -a /etc/hosts >/dev/null
+      - run: python -m pytest -q tests/test_sales_portal_directory_tls.py tests/test_sales_portal_directory_protocol.py

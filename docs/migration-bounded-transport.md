@@ -40,7 +40,7 @@ filesystem inspection.
    run:
      persistenceMount: /data
      command: /opt/migration/one-shot
-     args: []
+     args: ""
    ```
 
    Confirm current Amvera syntax and singleton/termination behavior, volume
@@ -49,6 +49,10 @@ filesystem inspection.
    start WOKKER, workers, scheduled senders, migrations or old application
    endpoints. Fixed phase/health status is allowed only if required by the
    provider; no credentials, filenames, source rows or file manifest in logs.
+   After success or failure, hold a terminal maintenance state with no further
+   export attempts (or explicitly stop via owner); do not rely on process exit
+   as a scheduler, which could trigger automatic restart. Check the durable
+   opaque attempt marker before any work.
    Do not execute this sample: the entrypoint does not exist in this branch.
 4. After explicit owner-approved outage, freeze all relevant writes and wait
    for actual worker shutdown and durable receipt/attempt reconciliation.

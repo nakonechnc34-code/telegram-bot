@@ -25,8 +25,9 @@ Two implementation options after an explicitly approved maintenance plan:
    and terminate web TLS at a controlled HTTPS reverse proxy. The actual
    systemd unit, host firewall and certificate provisioning are not tested.
 2. Container alternative below uses one private internal bridge for app
-   and PG containers, no database host port and app published only on
-   loopback for a reverse proxy. If reusing native PG with an app container,
+   and PG containers, no database or app host port, a separate reverse proxy
+   edge published only on loopback in the test. The proxy also has an ingress
+   bridge; the app and DB never join it. If reusing native PG with an app container,
    do not publish PostgreSQL: use native processes or a dedicated private
    bridge after separate listener/HBA/security review. Do not silently
    replace or duplicate the installed PostgreSQL cluster.
@@ -50,7 +51,8 @@ Yandex and iiko review each have bounded 2 slots; shared admission and
 other dedicated sessions are additional. Reconcile all actual pools before
 a max_connections or memory choice. Do not copy a provider's limits blindly.
  
-Initial *test* constraints: app 2 GiB and 2 CPUs, PostgreSQL 3 GiB and 2 CPUs,
+Initial *test* constraints: app 2 GiB and 1.75 CPUs, PostgreSQL 3 GiB and 2 CPUs,
+HTTP edge proxy 128 MiB and 0.25 CPU,
 shared_buffers 512 MB, work_mem 4 MB, maintenance_work_mem 128 MB,
 max_connections 80. The nominal 3 GiB remaining on the 8 GB host is a
 margin for OS/proxy, filesystem/cache, maintenance and other overhead
@@ -83,9 +85,11 @@ runs existing migrations twice with a distinct fixture login; runtime
 nonowner has only selected admin/session and empty-fixture worker ACL,
 RUN_MIGRATIONS=false, no operator credential. Runtime is nonroot, read-only
 root filesystem with only synthetic /data volume writable, 2/3 GiB caps
-and 2 CPU each. No database host port; app host port binds 127.0.0.1 only.
-No external runtime network or provider credentials. The app's actual
-main startup/HTTP readiness and selected admin write/read/logout are
+and total 4 CPU quotas including separate 128 MiB ingress edge. No database
+or app host port; only edge proxy binds 127.0.0.1, and its own ingress bridge
+never attaches to DB/app. No external app/DB runtime network or provider
+credentials. Actual public HTTPS ingress remains a separate setup. The app's actual
+main startup and HTTP readiness via fixed local proxy and selected admin write/read/logout are
 tested, plaintext DB connection rejected, backend TLS and role confirmed,
 then containers are recreated while both database and uploads volumes
 persist. The fixture prints aggregate database bytes and resource sample;

@@ -7,14 +7,15 @@ import logging
 import os
 
 FLAG = "WOKKER_STAFF_PROVIDER_DRAIN"
+SMTP_FLAG = "WOKKER_CONTROL_SMTP_DRAIN"
 
 
 class AdmissionClosed(RuntimeError):
     pass
 
 
-def mode():
-    raw = os.getenv(FLAG, "0")
+def mode(flag=FLAG):
+    raw = os.getenv(flag, "0")
     return "off" if raw in ("", "0") else "on" if raw == "1" else "invalid"
 
 
@@ -83,7 +84,8 @@ def can_claim(staff):
 
 
 def readiness_ok():
-    return mode() == "off" or (mode() == "on" and ledger.ready)
+    return all(mode(flag) == "off" or (mode(flag) == "on" and ledger.ready)
+               for flag in (FLAG, SMTP_FLAG))
 
 
 def uncertain_finish(staff):
@@ -100,8 +102,28 @@ async def provider_call(staff, make_call, *, timeout, terminal):
     return await ledger.run(make_call, timeout=timeout, terminal=terminal)
 
 
+def smtp_can_claim():
+    return mode(SMTP_FLAG) == "off" or (mode(SMTP_FLAG) == "on" and ledger.ready)
+
+
+async def smtp_call(make_call):
+    if mode(SMTP_FLAG) == "off":
+        return await make_call()
+    if mode(SMTP_FLAG) != "on":
+        raise AdmissionClosed("SMTP provider configuration invalid")
+    # Existing SMTP code has per-socket timeouts, not a whole-send deadline.
+    # Preserve that behavior; shutdown observes the shielded task separately.
+    return await ledger.run(make_call, timeout=None,
+                            terminal=lambda result: result[0] in ("sent", "retry", "failed"))
+
+
+def smtp_uncertain_finish():
+    if mode(SMTP_FLAG) == "on":
+        ledger.mark_unknown()
+
+
 async def begin_shutdown(app):
-    if mode() == "on":
+    if any(mode(flag) == "on" for flag in (FLAG, SMTP_FLAG)):
         ledger.begin_shutdown()
 
 
@@ -109,7 +131,7 @@ async def cleanup_context(app):
     try:
         yield
     finally:
-        if mode() == "on":
+        if any(mode(flag) == "on" for flag in (FLAG, SMTP_FLAG)):
             completed = await ledger.drain(timeout=12)
             # Counts only; no tokens, recipients, claim identity or exception text.
             logging.getLogger(__name__).info(

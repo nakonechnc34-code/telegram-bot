@@ -721,3 +721,84 @@ def _publish_as_staff(q, restored, monkeypatch, day):
     finish_android(q,"accepted")
     for handle, in q("SELECT handle FROM wokker_work.targets WHERE state='sending' AND channel='ios'"):
         assert q("SELECT wokker_work.ios_finish(%s,'accepted')",(handle,),IOS)==[("accepted",)]
+
+
+def test_provider_quiescence_review_uses_independent_processes(query, restored):
+    """Review-only fence. Both subprocesses use the exact disposable DSN."""
+    import re
+    assert re.fullmatch(r"postgresql://ci:ci@127\.0\.0\.1:5432/wk_after_[0-9a-f]{32}",restored)
+    q=query
+    q((SQL/"wokker-provider-quiescence-review.sql").read_text(),role="ci")
+    try:
+        # No default privilege for a pre-existing worker role.
+        assert q("SELECT has_schema_privilege('wokker_push_news_sender','wokker_provider_quiescence_review','USAGE')",role="ci")==[(False,)]
+        child = r'''
+import os,sys,psycopg2,re
+from contextlib import closing
+dsn=os.environ["WOKKER_PROVIDER_REVIEW_FIXTURE"]
+assert re.fullmatch(r"postgresql://ci:ci@127\.0\.0\.1:5432/wk_after_[0-9a-f]{32}",dsn)
+scope,generation,owner,token,lane=sys.argv[1:]
+with closing(psycopg2.connect(dsn)) as conn,conn,conn.cursor() as cur:
+    cur.execute("SELECT wokker_provider_quiescence_review.reserve(%s,%s,%s,%s,%s)",
+                (scope,generation,owner,token,lane))
+    allowed=cur.fetchone()[0]
+print("reserved" if allowed else "denied",flush=True)
+if not allowed:
+    sys.exit(0)
+# Mock provider stays in flight until the test releases it; no network.
+outcome=sys.stdin.readline().strip()
+assert outcome in ("terminal","unknown")
+with closing(psycopg2.connect(dsn)) as conn,conn,conn.cursor() as cur:
+    cur.execute("SELECT wokker_provider_quiescence_review.finish(%s,%s,%s,%s,%s)",
+                (scope,generation,owner,token,outcome))
+    assert cur.fetchone()==(True,)
+print("fake-" + outcome,flush=True)
+'''
+        env=dict(os.environ,WOKKER_PROVIDER_REVIEW_FIXTURE=restored)
+        # subprocess timeout for initial pipe receive (portable via thread).
+        def until_line(proc):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future=pool.submit(proc.stdout.readline)
+                try:
+                    return future.result(timeout=10).strip()
+                except BaseException:
+                    proc.kill()
+                    raise
+        def start(*args):
+            return subprocess.Popen([sys.executable,"-c",child,*args],env=env,
+                    stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        for outcome in ("terminal","unknown","killed"):
+            s,g,o,t,other,other_token=map(str,(uuid4(),uuid4(),uuid4(),uuid4(),uuid4(),uuid4()))
+            q("INSERT INTO wokker_provider_quiescence_review.gate VALUES(%s,%s,'open')",(s,g),"ci")
+            old=start(s,g,o,t,"ios")
+            try:
+                assert until_line(old)=="reserved"
+                assert q("SELECT wokker_provider_quiescence_review.begin_drain(%s,%s)",(s,g),"ci")==[(True,)]
+                assert q("SELECT wokker_provider_quiescence_review.quiescent(%s,%s)",(s,g),"ci")==[(False,)]
+                new=start(s,g,other,other_token,"smtp")
+                try:
+                    assert until_line(new)=="denied"
+                    assert new.wait(timeout=10)==0
+                finally:
+                    if new.poll() is None:new.kill()
+                    new.wait(timeout=10)
+                # Wrong owner cannot release the old permit.
+                assert q("SELECT wokker_provider_quiescence_review.finish(%s,%s,%s,%s,'terminal')",
+                         (s,g,other,t),"ci")==[(False,)]
+                if outcome=="killed":
+                    old.kill()
+                    old.wait(timeout=10)
+                else:
+                    old.stdin.write(outcome+"\n")
+                    old.stdin.flush()
+                    assert until_line(old)=="fake-"+outcome
+                    assert old.wait(timeout=10)==0
+                assert q("SELECT wokker_provider_quiescence_review.quiescent(%s,%s)",(s,g),"ci")==[(outcome=="terminal",)]
+                # Even terminal quiescence never automatically reopens admission.
+                assert q("SELECT wokker_provider_quiescence_review.reserve(%s,%s,%s,%s,'fcm')",
+                         (s,g,other,other_token),"ci")==[(False,)]
+            finally:
+                if old.poll() is None:old.kill()
+                old.wait(timeout=10)
+    finally:
+        q("DROP SCHEMA wokker_provider_quiescence_review CASCADE",role="ci")

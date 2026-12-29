@@ -512,7 +512,43 @@ def test_rehearsal(query, restored, monkeypatch):
     # A shutdown after provider I/O but before recording a result must not
     # require restarting a sender or admitting another delivery to recover.
     publish(q,day,6,staff=True)
-    assert q(active+"SELECT outbox_id FROM wokker_work.android_news(NULL)",role=NEWS)
+    # Exact actual News claim + permit commit in one transaction under
+    # the existing restricted sender role.
+    q((SQL/"wokker-provider-quiescence-review.sql").read_text(),role="ci")
+    q((SQL/"wokker-provider-quiescence-news-review.sql").read_text(),role="ci")
+    qs,qg,qo,qt,new_owner,new_token=map(str,(uuid4(),uuid4(),uuid4(),uuid4(),uuid4(),uuid4()))
+    q("INSERT INTO wokker_provider_quiescence_review.gate VALUES(%s,%s,'open')",(qs,qg),"ci")
+    q("INSERT INTO wokker_provider_quiescence_review.news_binding VALUES(true,%s,%s)",(qs,qg),"ci")
+    with pytest.raises(InsufficientPrivilege):
+        q("SELECT * FROM wokker_provider_quiescence_review.permit",role=NEWS)
+    with pytest.raises(InsufficientPrivilege):
+        q("SELECT wokker_provider_quiescence_review.reserve(%s,%s,%s,%s,'smtp')",
+          (qs,qg,qo,qt),NEWS)
+    assert q("SELECT wokker_provider_quiescence_review.news_reserve(%s,%s,%s,%s)",
+             (qs,str(uuid4()),qo,qt),NEWS)==[(False,)]
+    script=r'''
+import os,sys,re,psycopg2
+from contextlib import closing
+dsn=os.environ["WOKKER_PROVIDER_REVIEW_FIXTURE"]
+assert re.fullmatch(r"postgresql://ci:ci@127\.0\.0\.1:5432/wk_after_[0-9a-f]{32}",dsn)
+scope,gen,owner,token=sys.argv[1:]
+with closing(psycopg2.connect(dsn)) as conn,conn,conn.cursor() as cur:
+    cur.execute("SET LOCAL ROLE wokker_push_news_sender")
+    cur.execute("SELECT wokker_provider_quiescence_review.news_reserve(%s,%s,%s,%s)",(scope,gen,owner,token))
+    allowed=cur.fetchone()[0]
+    if allowed:
+        cur.execute("SET LOCAL wokker_work.staff='on'")
+        cur.execute("SELECT outbox_id FROM wokker_work.android_news(NULL)")
+        assert len(cur.fetchall())==1
+print("claimed" if allowed else "denied",flush=True)
+'''
+    def claim_process(owner,token):
+        return subprocess.check_output([sys.executable,"-c",script,qs,qg,owner,token],
+            env=dict(os.environ,WOKKER_PROVIDER_REVIEW_FIXTURE=restored),text=True,timeout=10).strip()
+    assert claim_process(qo,qt)=="claimed"
+    assert q("SELECT wokker_provider_quiescence_review.begin_drain(%s,%s)",(qs,qg),"ci")==[(True,)]
+    assert claim_process(new_owner,new_token)=="denied"
+    assert q("SELECT wokker_provider_quiescence_review.quiescent(%s,%s)",(qs,qg),"ci")==[(False,)]
     assert q(active+"SELECT handle FROM wokker_work.ios_take('news.published',NULL,NULL)",role=IOS)
     # The actual independent SQL connections have committed both fences;
     # simulate an old worker whose async FCM / blocking iOS await is cancelled,
@@ -566,6 +602,10 @@ def test_rehearsal(query, restored, monkeypatch):
         assert not q(active+"SELECT handle FROM wokker_work.ios_take('news.published',NULL,NULL)",role=IOS)
 
     asyncio.run(cancel_after_claim())
+    assert q("SELECT wokker_provider_quiescence_review.news_finish(%s,%s,%s,%s,'unknown')",(qs,qg,qo,qt),NEWS)==[(True,)]
+    assert q("SELECT wokker_provider_quiescence_review.quiescent(%s,%s)",(qs,qg),"ci")==[(False,)]
+    q("DROP SCHEMA wokker_provider_quiescence_review CASCADE",role="ci")
+    q("DROP ROLE wokker_provider_news_definer",role="ci")
     with pytest.raises(RaiseException, match="Drain active"):
         q(PAUSE)
     q("""UPDATE wokker_work.targets SET lease_until=now()-interval '1 second' WHERE state='sending';

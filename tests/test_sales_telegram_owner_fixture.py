@@ -99,6 +99,17 @@ class Fixture:
                 await task
                 raise
 
+    async def wait_released(self):
+        # A terminated client socket is not itself proof the PG backend has
+        # released the session lock. Observe the actual lock before handover.
+        for _ in range(100):
+            busy=await self.admin.fetchval("""SELECT EXISTS(SELECT FROM pg_locks
+                WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND granted)""",*self.lock)
+            if not busy:return
+            await asyncio.sleep(.02)
+        raise AssertionError("fixture lease not released")
+
     async def claims(self):
         return [tuple(x) for x in await self.admin.fetch(
             "SELECT scheduled_at,state FROM sales_telegram_dispatches ORDER BY scheduled_at")]
@@ -236,6 +247,7 @@ def test_owner_connection_loss_before_claim_blocks_old_preflight(monkeypatch):
                 release.set()
                 with pytest.raises(OwnerDenied):await task
             assert publish.call_count==0 and await f.claims()==[]
+            await f.wait_released()
             await f.switch(inline,external);await f.run(external,now)
             assert publish.call_count==1
             assert [x[1] for x in await f.claims()]==["sent"]
@@ -253,6 +265,7 @@ def test_attempted_slot_survives_dead_owner_without_false_delivery(monkeypatch):
                     (chat_id,topic_id,scheduled_at,territory_id,state)
                     VALUES(-10012345,3,$1,1,'attempted')""",now.replace(minute=0))
                 lease.conn.terminate()
+            await f.wait_released()
             await f.switch(inline,external)
             await f.run(external,now)
             verify.assert_not_called();publish.assert_not_called()

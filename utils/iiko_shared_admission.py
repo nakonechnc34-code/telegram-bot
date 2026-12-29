@@ -108,7 +108,9 @@ def _dsn_role_matches(cfg):
     host=os.getenv(POOLER_HOST,"")
     project=os.getenv(POOLER_PROJECT,"")
     if cfg.get("user")==ROLE:
-        return not host and not project and not cfg.get("host","").endswith(".pooler.supabase.com")
+        return (not host and not cfg.get("host","").endswith(".pooler.supabase.com")
+                and (not project or (bool(re.fullmatch(r"[a-z0-9]{20}",project))
+                    and cfg.get("host")=="db."+project+".supabase.co")))
     return (bool(re.fullmatch(r"[a-z0-9]{20}",project))
             and bool(re.fullmatch(r"[a-z0-9-]+\.pooler\.supabase\.com",host))
             and cfg.get("host")==host and cfg.get("user")==ROLE+"."+project

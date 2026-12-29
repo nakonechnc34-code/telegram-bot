@@ -16,6 +16,7 @@ FLAG = "WOKKER_STOPLIST_DRAFT_ADMIN"
 PERSIST_FLAG = "WOKKER_STOPLIST_DRAFT_PERSISTENCE"
 SOURCE_IDENTITY_FLAG = "WOKKER_STOPLIST_SOURCE_IDENTITY_DIAGNOSTIC"
 GATE_PREFLIGHT_FLAG = "WOKKER_STOPLIST_COMMON_GATE_OFF_DIAGNOSTIC"
+OPERATOR_TLS_FLAG = "WOKKER_STOPLIST_OPERATOR_TLS_DIAGNOSTIC"
 ACTIVE = """lower(btrim(COALESCE(r.force_status,'open'))) IN ('','open')
     AND lower(btrim(r.key)) NOT IN ('','office','офис')
     AND lower(btrim(r.name)) NOT IN ('','office','офис')"""
@@ -271,7 +272,7 @@ async def _runtime_identity(actor_id,pool):
     return await asyncio.wait_for(inspect_paths(),timeout=10)
 
 
-def _source_identity(actor_id,*,common_gate=False):
+def _source_identity(actor_id,*,common_gate=False,operator_tls=False):
     # Re-check the current owner without reading any actual settings or
     # credentials from the database. Only the local process compares them.
     with get_conn() as db:
@@ -283,7 +284,10 @@ def _source_identity(actor_id,*,common_gate=False):
                 cur.execute(_ID_OWNER,(actor_id,))
                 if cur.fetchone() is None:
                     raise PermissionError()
-                from utils.iiko_stoplists_owner_preflight import credential_relations,common_grant_off
+                from utils.iiko_stoplists_owner_preflight import credential_relations,common_grant_off,operator_transport_off
+                if operator_tls:
+                    from config import DB_URL
+                    return operator_transport_off(DB_URL)
                 return common_grant_off() if common_gate else credential_relations()
         finally:
             db.rollback()
@@ -293,7 +297,7 @@ def response(data,status=200):
     return web.json_response(data,status=status,headers={"Cache-Control":"no-store"})
 
 
-@routes.post("/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off}")
+@routes.post("/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport}")
 async def handle_draft(request):
     if os.getenv(FLAG)!="1":
         return response({"error":"stoplists_draft_unavailable"},404)
@@ -301,6 +305,9 @@ async def handle_draft(request):
     persist=os.getenv(PERSIST_FLAG)=="1"
     diagnostic=persist and os.getenv(SOURCE_IDENTITY_FLAG)=="1"
     common_gate=persist and os.getenv(GATE_PREFLIGHT_FLAG)=="1"
+    operator_tls=persist and os.getenv(OPERATOR_TLS_FLAG)=="1"
+    if operation=="operator-transport" and not operator_tls:
+        return response({"error":"stoplists_draft_unavailable"},404)
     if (operation=="common-gate-off" and not common_gate):
         return response({"error":"stoplists_draft_unavailable"},404)
     if (operation in ("list","save") and not persist) or (operation=="readiness" and persist) or (operation=="source-identity" and not diagnostic):
@@ -321,6 +328,18 @@ async def handle_draft(request):
         if operation=="readiness":
             if body!={}: raise ValueError()
             return response({"data":await _runtime_identity(admin["user_id"],get_pool(request.app))})
+        if operation=="operator-transport":
+            if body!={}:raise ValueError()
+            result=await asyncio.wait_for(_run(lambda:_source_identity(admin["user_id"],operator_tls=True)),timeout=8)
+            booleans={"dsn_matches","ca_matches","tls_verified","operator_role_verified"}
+            if (type(result) is not dict or set(result)!=booleans|{"provider_calls","publication_allowed"}
+                    or any(type(result[k]) is not bool for k in booleans)
+                    or type(result["provider_calls"]) is not int or result["provider_calls"]!=0
+                    or result["publication_allowed"] is not False):
+                raise RuntimeError("operator proof unavailable")
+            if (os.getenv(FLAG)!="1" or os.getenv(PERSIST_FLAG)!="1" or os.getenv(OPERATOR_TLS_FLAG)!="1"):
+                return response({"error":"stoplists_draft_unavailable"},404)
+            return response({"data":result})
         if operation=="common-gate-off":
             if body!={}:raise ValueError()
             result=await asyncio.wait_for(_run(lambda:_source_identity(admin["user_id"],common_gate=True)),timeout=8)
@@ -367,6 +386,7 @@ async def handle_draft(request):
         data={"draft":True,"active":False,"points":points,"persistence":persist}
         if diagnostic:data["source_identity_diagnostic"]=True
         if common_gate:data["common_gate_off_diagnostic"]=True
+        if operator_tls:data["operator_tls_diagnostic"]=True
         return response({"data":data})
     except (ValueError,TypeError):
         return response({"error":"invalid_plan"},400)

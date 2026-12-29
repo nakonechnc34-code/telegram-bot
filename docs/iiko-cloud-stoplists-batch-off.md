@@ -267,3 +267,16 @@ Do not put SQL with a plaintext password or sensitive SCRAM verifier in
 the SQL Editor, issue tracker, chat or logs. Secure one-time privileged
 provisioning must be separately reviewed and authorized; this patch
 adds no credential entry, startup hook, DDL, or write route.
+
+Optional independently OFF `WOKKER_STOPLIST_OPERATOR_TLS_DIAGNOSTIC=1`
+in the same owner page checks actual `DATABASE_URL` without exposing it.
+It will not connect unless exact approved project/host (direct db host or
+session pooler only), port 5432, database, postgres identity, verify-full and
+trusted CA file + separately approved SHA256 match. Configure the nonsecret
+`WOKKER_IIKO_SHARED_ADMISSION_CA_FILE` and `WOKKER_IIKO_SHARED_ADMISSION_CA_SHA256`
+only after copying the official Supabase CA and verifying its fingerprint.
+One fresh read-only connection checks both libpq and server-side TLS plus
+current/session role, PostgreSQL version and exact database owner/CREATEROLE.
+It returns booleans only. A transaction-pooler, absent CA, wrong role, or
+unreachable endpoint is a hard operator blocker; no fallback or legacy DSN
+change. Do not treat successful read-only transport check as DDL authorization.

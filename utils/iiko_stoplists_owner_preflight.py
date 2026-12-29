@@ -9,6 +9,9 @@ import hmac
 import json
 import os
 import sys
+from hashlib import sha256
+from pathlib import Path
+import re
 from datetime import datetime, timezone
 
 from utils import iiko_shared_admission as shared
@@ -136,6 +139,70 @@ def common_grant_off(clock=lambda:datetime.now(timezone.utc)):
         result["status"]=str(exc) if str(exc) in _FIXED_FAILURES else "grant_unqualified"
     except Exception:
         result["status"]="grant_unqualified"
+    return result
+
+
+def operator_transport_off(dsn):
+    """Fixed read-only actual legacy operator transport qualification.
+    No plaintext or host/cert/role details are returned. No fallback connection.
+    """
+    result={"dsn_matches":False,"ca_matches":False,"tls_verified":False,
+            "operator_role_verified":False,"provider_calls":0,"publication_allowed":False}
+    if (os.getenv(cloud.FLAG,"0") not in ("0","") or shared.enabled()
+            or os.getenv(shared.COMPANY_MODE,"0") not in ("0","")
+            or os.getenv(shared.CREATOR_MODE,"0") not in ("0","")):
+        return result
+    try:
+        cfg=shared.parse_dsn(dsn)
+        project=os.getenv(shared.POOLER_PROJECT,"")
+        host=os.getenv(shared.POOLER_HOST,"")
+        ca=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_CA_FILE","")
+        ca_digest=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_CA_SHA256","")
+        if (not re.fullmatch(r"[a-z0-9]{20}",project) or not re.fullmatch(r"[0-9a-f]{64}",ca_digest)
+                or not ca or cfg.get("sslrootcert")!=ca or cfg.get("sslmode")!="verify-full"
+                or cfg.get("port","5432")!="5432" or cfg.get("options") or cfg.get("service")
+                or cfg.get("hostaddr") or cfg.get("dbname")!=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DB","")):
+            return result
+        direct=(not host and cfg.get("host")=="db."+project+".supabase.co" and cfg.get("user")=="postgres")
+        pooler=(bool(re.fullmatch(r"[a-z0-9-]+\.pooler\.supabase\.com",host)) and cfg.get("host")==host
+                and cfg.get("user")=="postgres."+project)
+        if not (direct or pooler):
+            return result
+        result["dsn_matches"]=True
+        p=Path(ca)
+        if not p.is_absolute() or p.is_symlink() or not p.is_file() or p.stat().st_mode&0o022:
+            return result
+        with p.open("rb") as file:
+            body=file.read(65537)
+        if not body or len(body)>65536 or not hmac.compare_digest(sha256(body).hexdigest(),ca_digest):
+            return result
+        result["ca_matches"]=True
+        # The SSL parameters above are verified before opening the connection.
+        conn=shared.psycopg2.connect(dsn,connect_timeout=3)
+        try:
+            if conn.info.ssl_in_use is not True:
+                return result
+            conn.set_session(readonly=True,isolation_level="REPEATABLE READ",autocommit=False)
+            with conn,conn.cursor() as cur:
+                cur.execute("SET LOCAL statement_timeout='1000ms'")
+                cur.execute("SET LOCAL lock_timeout='500ms'")
+                cur.execute("SHOW transaction_read_only")
+                if cur.fetchone()!=("on",):
+                    return result
+                cur.execute("SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()")
+                if cur.fetchone()!=(True,):
+                    return result
+                result["tls_verified"]=True
+                cur.execute("""SELECT current_user='postgres' AND session_user='postgres'
+                   AND r.rolcanlogin AND r.rolcreaterole AND NOT r.rolsuper
+                   AND d.datdba=r.oid AND current_setting('server_version_num')::int>=160000
+                   FROM pg_roles r JOIN pg_database d ON d.datname=current_database()
+                   WHERE r.rolname='postgres'""")
+                result["operator_role_verified"]=cur.fetchone()==(True,)
+        finally:
+            conn.close()
+    except Exception:
+        pass
     return result
 
 

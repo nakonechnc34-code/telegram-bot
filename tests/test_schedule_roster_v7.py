@@ -32,3 +32,20 @@ def test_v7_dates_and_default_gates(monkeypatch):
             v7.parse_body(body,today)
     monkeypatch.delenv("WOKKER_SCHEDULE_ROSTER_V7_ENABLED",raising=False)
     assert not v7.enabled()
+
+
+def test_no_plan_reports_only_known_positive_actual_count():
+    point={"key":"a","name":"A"}
+    now=datetime(2026,12,23,12,tzinfo=timezone.utc)
+    people={1:([],{}),2:([],{}),3:(None,{})}
+    result=Result("ready",now,(Fact(1,now),Fact(2,now)),(2,2))
+    actual=v7._summary(point,None,None,people,result,True)
+    assert actual["planned_count"] is None and actual["confirmed_count"] is None
+    assert actual["attendance_state"]=="partial"
+    assert actual["confirmed_actual_count"]==2
+    for hit,wanted in ((Result("empty",now,(),(0,0)),True),
+                       (Result("stale",now,(Fact(1,now),)),True),
+                       (None,True),(result,False)):
+        summary=v7._summary(point,None,None,people,hit,wanted)
+        assert "confirmed_actual_count" not in summary
+    assert "confirmed_actual_count" not in v7._summary(point,None,{1},people,result,True)

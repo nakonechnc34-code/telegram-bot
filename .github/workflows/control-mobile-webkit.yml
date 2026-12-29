@@ -27,7 +27,7 @@ jobs:
           node-version: '22'
       - run: npm install --no-audit --no-fund
       - run: npx playwright install --with-deps webkit
-      - run: npx playwright test ios-news-push.spec.js admin-notification-positions.spec.js control-mobile-5.spec.js control-territory-journal.spec.js control-v3-workspaces.spec.js control-pwa.spec.js sales-mobile.spec.js procurement-mobile.spec.js portal-staff-mobile.spec.js medbooks-mobile.spec.js portal-vitrine.spec.js mobile-roster-v7.spec.js mobile-week.spec.js --browser=webkit
+      - run: npx playwright test ios-news-push.spec.js admin-notification-positions.spec.js control-mobile-5.spec.js control-mobile-archive.spec.js control-territory-journal.spec.js control-v3-workspaces.spec.js control-pwa.spec.js sales-mobile.spec.js procurement-mobile.spec.js portal-staff-mobile.spec.js medbooks-mobile.spec.js portal-vitrine.spec.js mobile-roster-v7.spec.js mobile-week.spec.js --browser=webkit
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -42,4 +42,12 @@ jobs:
         with:
           name: control-webkit-visual-review
           path: tests/browser/control-visual-review/
+          if-no-files-found: warn
+
+      # These videos contain only synthetic fixtures, never live photos or production credentials.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: control-draft-photo-removal-videos
+          path: tests/browser/test-results/**/video.webm
           if-no-files-found: warn

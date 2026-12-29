@@ -100,7 +100,7 @@ jobs:
       - name: Install application dependencies
         run: python -m pip install -r requirements.txt
       - name: Install report fonts for PostgreSQL integration
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-core
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-core poppler-utils
       - name: Apply actual application startup migrations twice
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/control_ci
@@ -335,7 +335,7 @@ jobs:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/control_ci
           CONTROL_TEST_DSN: postgresql://ci:ci@127.0.0.1:5432/control_ci
           ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
-        run: python -m pytest tests/test_control_lifecycle_postgres.py tests/test_control_email.py -q
+        run: python -m pytest tests/test_control_lifecycle_postgres.py tests/test_control_email.py tests/test_control_mobile_archive.py -q
       - name: Benchmark CONTROL analytics on synthetic network data
         run: |
           python - <<'PY'

@@ -1,0 +1,9 @@
+# Staff iOS distributed admission (OFF)
+
+This candidate adds only existing unified staff iOS sender, both News and Schedule. All flags remain absent/empty/0 by default; WOKKER_PROVIDER_IOS_GATE=1 needs exact News scope and generation, existing staff mode and local drain. Scope is a conservative common deployment generation, not a claim that FCM and iOS share a provider credential. No actual provider, credentials, production DB, startup migration or flags changed.
+
+The existing ios_take and a distinct ios permit reserve commit together before provider I/O; no-row terminal shares that transaction. Existing ios_finish plus exact permit finish commit together; accepted/rejected only when the durable state matches. Lost result, cancellation or failed commit leaves active or unknown, never clears uncertainty/replays. Both delivery topics share the dedicated restricted existing iOS sender role. Review-only wrappers pin lane ios; a separate NOLOGIN definer has explicit review schema privileges only, FORCE RLS and exact two EXECUTEs to sender. No binding/role installed in production.
+
+Synthetic in-memory actual adapter tests passed accepted, uncertain, no-row, prior OFF scenario (4/4). Restored PostgreSQL fixture extends prior FCM claims and two iOS topic claims with matching permits atomically, cross-lane finish denial, old iOS independent subprocess, new iOS/FCM denied after drain, cancelled fake old providers remain fenced after late acceptance. Exact CI required before considering merge; no local real PostgreSQL in this turn.
+
+Still OFF. SMTP distributed + legacy/nonstaff FCM, other scheduled workers, actual platform grace, actual remote completion, backup/restore, verified production DB scope/roles/ACL and initial old unguarded image stopped remain open. No activation of #774 or zeroDowntime.

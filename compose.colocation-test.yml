@@ -26,7 +26,7 @@ services:
       - -c
       - max_connections=80
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U wokker_fixture_admin -d wokker_colocation_fixture"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U wokker_fixture_admin -d wokker_colocation_fixture"]
       interval: 3s
       timeout: 3s
       retries: 30

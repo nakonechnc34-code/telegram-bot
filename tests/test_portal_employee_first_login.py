@@ -12,6 +12,24 @@ import psycopg2
 from psycopg2 import sql
 import pytest
 
+@pytest.fixture(autouse=True)
+def _isolated_behavior_connections(monkeypatch):
+    # These pre-existing behavior tests supply disposable/fake legacy factories.
+    # Dedicated production routing/role assertions live in the separate
+    # test_portal_employee_auth_pool.py contract; no runtime bypass is present.
+    from utils import employee_auth_pool
+    from contextlib import asynccontextmanager
+
+    monkeypatch.setattr(employee_auth_pool, "sync_connection", lambda factory: factory())
+
+    @asynccontextmanager
+    async def supplied_connection(pool):
+        async with pool.acquire() as conn:
+            yield conn
+
+    monkeypatch.setattr(employee_auth_pool, "async_connection", supplied_connection)
+
+
 from routes import employee_first_login as route, portal_session as portal, users
 from utils import employee_first_login as setup
 from utils.security import hash_password, verify_password

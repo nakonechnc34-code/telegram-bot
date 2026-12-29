@@ -6,6 +6,7 @@ from psycopg2.extras import RealDictCursor
 from db import get_conn, _run
 from config import SESSION_TTL_DAYS
 from utils import employee_first_login as first
+from utils import employee_auth_pool
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +33,7 @@ def _sync_get_session_user(token):
 
 def _sync_create_session(user_id, expected_password_hash):
     token = secrets.token_urlsafe(32)
-    with get_conn() as conn:
+    with employee_auth_pool.sync_connection(get_conn) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT 1 FROM users WHERE user_id=%s AND password_hash=%s AND NOT is_fired FOR UPDATE",
                         (user_id, expected_password_hash))

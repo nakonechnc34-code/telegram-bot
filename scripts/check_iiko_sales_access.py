@@ -343,6 +343,30 @@ def credentials(*, interactive: bool = True) -> dict[str, str]:
 
 
 def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = None, *, timeout: int = 15):
+    # OFF preserves the original exact transport and every existing caller.
+    if os.getenv("WOKKER_IIKO_SHARED_ADMISSION_ENABLED") != "1":
+        return _iiko_request_legacy(opener, idx, payload, token, timeout=timeout)
+    from utils import iiko_shared_admission as admission
+
+    def classify(error):
+        if isinstance(error, ProbeHTTPError):
+            if error.status == 429:
+                return "limited", error.retry_after_seconds
+            if error.status in (401, 403):
+                return "denied", None
+            return "complete", None
+        return "unknown", None
+
+    try:
+        return admission.sales_boundary(
+            CHECKS[idx][0], payload, token,
+            lambda: _iiko_request_legacy(opener, idx, payload, token, timeout=timeout),
+            classify, report_token)
+    except admission.AdmissionBlocked:
+        raise ProbeError("Недоступен согласованный общий допуск iiko.") from None
+
+
+def _iiko_request_legacy(opener, idx: int, payload: dict[str, Any], token: str | None = None, *, timeout: int = 15):
     path, stage = CHECKS[idx]
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if token is not None:

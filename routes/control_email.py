@@ -277,6 +277,9 @@ async def claim(conn):
 
 async def process_one(app,config):
     from routes.control_operational_pdf import render_operational_pdf
+    from utils import wokker_staff_provider_drain as provider_drain
+    if not provider_drain.smtp_can_claim():
+        return False
     async with db.get_pool(app).acquire() as conn:
         async with conn.transaction():
             job=await claim(conn)
@@ -309,23 +312,33 @@ async def process_one(app,config):
                     status,error="failed","pdf_generation"
                 else:
                     send_started=time.monotonic()
-                    status,error=await asyncio.to_thread(send_mail,config,message,job["recipient"])
+                    status,error=await provider_drain.smtp_call(
+                        lambda: asyncio.to_thread(send_mail,config,message,job["recipient"]))
                     logging.info('CONTROL email SMTP: status=%s elapsed_ms=%d',status,round((time.monotonic()-send_started)*1000))
             if status=="retry" and job["attempts"]>=MAX_ATTEMPTS:
                 status,error="failed","attempt_limit"
-            await conn.execute("""UPDATE control_email_outbox SET status=$2,error_code=$3,updated_at=NOW(),
-                sent_at=CASE WHEN $2='sent' THEN NOW() ELSE sent_at END,
-                next_attempt_at=NOW()+($4::integer*INTERVAL '1 second') WHERE id=$1""",
-                job["id"],status,error,min(3600,30*2**job["attempts"]))
+            try:
+                await conn.execute("""UPDATE control_email_outbox SET status=$2,error_code=$3,updated_at=NOW(),
+                    sent_at=CASE WHEN $2='sent' THEN NOW() ELSE sent_at END,
+                    next_attempt_at=NOW()+($4::integer*INTERVAL '1 second') WHERE id=$1""",
+                    job["id"],status,error,min(3600,30*2**job["attempts"]))
+            except BaseException:
+                provider_drain.smtp_uncertain_finish()
+                raise
     return True
 
 
 async def email_worker(app):
+    from utils import wokker_staff_provider_drain as provider_drain
     while True:
         try:
             config=smtp_config()
             processed=await process_one(app,config) if config else False
+        except asyncio.CancelledError:
+            provider_drain.smtp_uncertain_finish()
+            raise
         except Exception:
+            provider_drain.smtp_uncertain_finish()
             # Do not log recipients, credentials, SMTP response text or PDF bytes.
             logging.error("CONTROL email worker failed; interrupted deliveries require review")
             processed=False

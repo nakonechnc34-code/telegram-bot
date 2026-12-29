@@ -10,11 +10,10 @@ cleanup(){ for cid in "$id" "$hold_id"; do [[ -z "$cid" ]] || docker rm -fv "$ci
 trap cleanup EXIT
 base="postgres@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8"
 docker pull "$base" >/dev/null
-docker pull debian:13.8-slim >/dev/null
-client_base="$(docker image inspect debian:13.8-slim --format '{{index .RepoDigests 0}}')"
-[[ "$client_base" =~ @sha256:[a-f0-9]{64}$ ]]
+client_base="debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979"
+docker pull "$client_base" >/dev/null
 echo "CLIENT_BASE $client_base"
-docker build --build-arg "BASE_IMAGE=$client_base" -f migration_preflight/Dockerfile -t synthetic-source-precheck . >/dev/null
+docker build -f migration_preflight/Dockerfile -t synthetic-source-precheck . >/dev/null
 mkdir -p "$tmp/data/uploads"
 printf 'fixture' > "$tmp/data/uploads/synthetic-x"
 chmod 0755 "$tmp/data" "$tmp/data/uploads"

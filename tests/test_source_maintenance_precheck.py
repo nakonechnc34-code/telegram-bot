@@ -35,6 +35,9 @@ class PrecheckTest(unittest.TestCase):
         self.assertTrue(result["backend_tls"] and result["read_only"] and result["scope_qualified"])
         self.assertEqual((result["schemas"],result["managed_schemas"],result["tables"],result["managed_dependencies"]),(9,9,1,0))
         self.assertEqual((result["unknown_non_system_schemas"],result["namespace_owner_mismatches"]),(0,0))
+        owner=dataclasses.replace(target,user="fixture_owner",role="fixture_owner")
+        owner_result=mod.read_catalog(owner)
+        self.assertTrue(owner_result["scope_qualified"] and owner_result["read_only"])
         import psycopg2
         with psycopg2.connect(host=target.host,port=target.port,dbname=target.database,user=target.user,
                 password=target.password,sslmode="verify-full",sslrootcert=target.ca) as fixture_admin:

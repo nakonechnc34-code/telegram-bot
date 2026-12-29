@@ -14,7 +14,8 @@ for(const actor of clients) test('Мобильные медкнижки: ' + act
   const ctx=await browser.newContext({viewport:{width:actor.width,height:844},serviceWorkers:'block',
     isMobile:true,hasTouch:true,deviceScaleFactor:1,locale:"ru-RU"});
   const page=await ctx.newPage(), requests=[], homeReads=[];
-  let date='2026-06-07', workspaceReads=0;
+  let date='2026-06-07', workspaceReads=0, releaseReadback, denyReadback=false;
+  const readbackGate=new Promise(resolve=>{releaseReadback=resolve;});
   const grants={...(!actor.editable?{staff:'/employer'}:{}),medbooks:'/mobile/medbooks'};
   const persons=[{id:1,name:'Сотрудник 01',restaurant:'Демо А',status:'expiring'}];
   if(actor.siteB)persons.push({id:2,name:'Сотрудник 02',restaurant:'Демо Б',status:'ok'});
@@ -40,6 +41,10 @@ for(const actor of clients) test('Мобильные медкнижки: ' + act
     if(pathname===prefix+'get'){
       requests.push('get');let who=persons.find(item=>item.id===r.request().postDataJSON().id);
       if(!who)return r.fulfill({status:404,json:{error:'not_found'}});
+      if(requests.includes('date')){
+        await readbackGate;
+        if(denyReadback)return r.fulfill({status:403,json:{error:'forbidden'}});
+      }
       return json({id:who.id,name:who.name,restaurant:who.restaurant,editable:actor.editable,entries:[
         {section:'doctors',reference:10,label:'Синтетический осмотр',status:'expiring',date},
       ]});
@@ -48,7 +53,7 @@ for(const actor of clients) test('Мобильные медкнижки: ' + act
       requests.push('date');
       expect(actor.editable).toBe(true);
       const body=r.request().postDataJSON();
-      expect(body).toEqual({id:1,section:'doctors',reference:10,expected:'2026-06-07',date:'2026-06-08'});
+      expect(body).toEqual({id:1,section:'doctors',reference:10,expected:date,date:date==='2026-06-07'?'2026-06-08':'2026-06-09'});
       date=body.date;return json({ok:true});
     }
     if(pathname.startsWith('/api/'))return r.fulfill({status:404,json:{error:'not_found'}});
@@ -119,9 +124,28 @@ for(const actor of clients) test('Мобильные медкнижки: ' + act
     await shot('card');
     if(actor.editable){
       await page.locator('input[type=date]').fill('2026-06-08');
+      const navigations=[];
+      page.on('framenavigated',frame=>{if(frame===page.mainFrame())navigations.push(frame.url());});
       await page.getByRole('button',{name:'Сохранить дату'}).click();
+      await expect(page.locator('#contents')).toHaveAttribute('aria-busy','true');
+      await expect(page.locator('.medbook-record-name')).toHaveText('Сотрудник 01');
+      await expect(page.locator('input[type=date]')).toHaveValue('2026-06-08');
+      await expect(page.getByRole('status')).toContainText('Проверяем обновлённую карточку');
+      await expect(page.locator('#contents article')).toHaveAttribute('inert','');
+      expect(navigations).toEqual([]);
+      releaseReadback();
       await expect(page.getByText('Дата сохранена.')).toBeVisible();
       await expect(page.locator('input[type=date]')).toHaveValue('2026-06-08');
+      expect(navigations).toEqual([]);
+      denyReadback=true; // access revoked before the next card read; must not retain old dates
+      await page.locator('input[type=date]').fill('2026-06-09');
+      await page.getByRole('button',{name:'Сохранить дату'}).click();
+      await expect(page.getByRole('status')).toHaveText('Нет доступа или запись больше недоступна.');
+      await expect(page.locator('.medbook-record-name,input[type=date]')).toHaveCount(0);
+      denyReadback=false;
+      await page.getByRole('button',{name:'К списку'}).click();
+      await page.getByRole('button',{name:'Сотрудник 01'}).click();
+      await expect(page.locator('input[type=date]')).toHaveValue('2026-06-09');
     }else{
       await expect(page.getByText('07.06.2026',{exact:true})).toBeVisible();
       expect(requests.at(-1)).toBe('get');
@@ -131,7 +155,7 @@ for(const actor of clients) test('Мобильные медкнижки: ' + act
     await page.getByRole("button",{name:"К списку"}).click();
     await expect(page.getByRole("heading",{name:"Сотрудники",exact:true})).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(actor.width);
-  } finally {await ctx.close();}
+  } finally {releaseReadback();await ctx.close();}
 });
 
 test('ПК: «Медкнижки» открываются с портала ТУ без админки', async ({page}) => {

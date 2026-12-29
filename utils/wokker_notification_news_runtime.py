@@ -6,6 +6,8 @@ import re
 from utils.wokker_notification_db_audit import audit_notification_role
 from utils.wokker_notification_contract import STAFF_TRANSACTION, valid_target
 from utils.wokker_notification_delivery import ProviderOutcome
+from utils import wokker_staff_provider_drain as provider_drain
+from utils import wokker_news_provider_gate as news_gate
 
 
 _ROLE = "wokker_push_news_sender"
@@ -93,17 +95,35 @@ async def run_news_cycle(pool, *, sender, enabled=False, position_policy=False, 
     if (enabled is not True or not valid_target(unified, pilot_uid, staff)
             or (unified and position_policy is not True)):
         return None
-    async with pool.acquire(timeout=3) as conn, conn.transaction(isolation="read_committed"):
-        if staff:
-            await conn.execute(STAFF_TRANSACTION, timeout=3)
-        statement = ("SELECT * FROM wokker_push_runtime.take_news_with_position_policy()" if position_policy
-                     else "SELECT * FROM wokker_push_runtime.take_news()")
-        if unified:
-            statement = "SELECT * FROM wokker_work.android_news($1)"
-        args = (pilot_uid,) if unified else ()
-        row = await conn.fetchrow(statement, *args, timeout=3)
-        if unified and not staff and row is not None and row["user_id"] != pilot_uid:
-            raise RuntimeError("Unexpected Android recipient")
+    if not provider_drain.can_claim(staff):
+        return None
+    try:
+        permit=news_gate.new_permit(staff)
+    except provider_drain.AdmissionClosed:
+        provider_drain.ledger.mark_unknown()
+        return None
+    try:
+        async with pool.acquire(timeout=3) as conn, conn.transaction(isolation="read_committed"):
+            if permit and not await permit.reserve(conn):
+                provider_drain.ledger.mark_unknown()
+                return None
+            if staff:
+                await conn.execute(STAFF_TRANSACTION, timeout=3)
+            statement = ("SELECT * FROM wokker_push_runtime.take_news_with_position_policy()" if position_policy
+                         else "SELECT * FROM wokker_push_runtime.take_news()")
+            if unified:
+                statement = "SELECT * FROM wokker_work.android_news($1)"
+            args = (pilot_uid,) if unified else ()
+            row = await conn.fetchrow(statement, *args, timeout=3)
+            if unified and not staff and row is not None and row["user_id"] != pilot_uid:
+                raise RuntimeError("Unexpected Android recipient")
+            if row is None and permit:
+                # No provider was called and no durable delivery was claimed.
+                await permit.finish(conn,"terminal")
+    except BaseException:
+        if permit:
+            provider_drain.ledger.mark_unknown()
+        raise
     if row is None:
         return None
     fence = tuple(row[name] for name in ("outbox_id", "user_id", "generation"))
@@ -112,7 +132,12 @@ async def run_news_cycle(pool, *, sender, enabled=False, position_policy=False, 
     state = "uncertain"
     try:
         if isinstance(token,str) and re.fullmatch(r"[A-Za-z0-9_:.-]{20,4096}",token):
-            result = await asyncio.wait_for(sender(token), timeout=8)
+            result = await provider_drain.provider_call(
+                staff, lambda: sender(token), timeout=8,
+                terminal=lambda value: value.outcome in (
+                    ProviderOutcome.ACCEPTED, ProviderOutcome.REJECTED,
+                    ProviderOutcome.EXPLICIT_RETRYABLE_REJECTION),
+            )
             if result.outcome is ProviderOutcome.ACCEPTED:
                 state = "accepted"
             elif result.outcome in (ProviderOutcome.REJECTED, ProviderOutcome.EXPLICIT_RETRYABLE_REJECTION):
@@ -122,7 +147,23 @@ async def run_news_cycle(pool, *, sender, enabled=False, position_policy=False, 
         pass
     finally:
         del token
-    async with pool.acquire(timeout=3) as conn:
-        return await conn.fetchval(
-            "SELECT wokker_push_runtime.finish_news($1,$2,$3,$4)", *fence, state, timeout=3,
-        )
+    try:
+        async with pool.acquire(timeout=3) as conn:
+            if permit:
+                async with conn.transaction(isolation="read_committed"):
+                    result=await conn.fetchval(
+                        "SELECT wokker_push_runtime.finish_news($1,$2,$3,$4)", *fence, state, timeout=3,
+                    )
+                    # Preserve unknown if the durable delivery result did not
+                    # confirm the exact provider classification.
+                    terminal=state in ("accepted","rejected") and result==state
+                    await permit.finish(conn,"terminal" if terminal else "unknown")
+                    if not terminal:
+                        provider_drain.ledger.mark_unknown()
+                    return result
+            return await conn.fetchval(
+                "SELECT wokker_push_runtime.finish_news($1,$2,$3,$4)", *fence, state, timeout=3,
+            )
+    except BaseException:
+        provider_drain.uncertain_finish(staff)
+        raise

@@ -142,25 +142,28 @@ class FixtureStore:
         if len(keys)!=len(transitions):
             raise OutboxError("duplicate_transition")
         with self.transaction() as cur:
-            # Serialize overlapping batches for this recipient. Collisions only
-            # serialize extra recipients; exact unique keys remain authoritative.
-            cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s),hashtext(%s))",(chat,topic))
-            cur.execute("""SELECT event_key FROM public.stoplists_outbox_event_keys
-                WHERE chat=%s AND topic=%s AND event_key=ANY(%s)""",(chat,topic,list(keys)))
-            prior={row[0] for row in cur.fetchall()}
-            pending={key:t for key,t in keys.items() if key not in prior}
-            if not pending:
-                return None
-            body=event_preview(tuple(pending.values()),name)
-            uid=str(uuid4())
-            dedupe=_identity(sorted(pending))
-            cur.execute("""INSERT INTO public.stoplists_outbox_draft
-                (id,chat,topic,kind,dedupe_key,body) VALUES(%s,%s,%s,'event',%s,%s)""",
-                (uid,chat,topic,dedupe,body))
-            for key in pending:
-                cur.execute("""INSERT INTO public.stoplists_outbox_event_keys
-                    (chat,topic,event_key,outbox_id) VALUES(%s,%s,%s,%s)""",(chat,topic,key,uid))
-            return uid
+            return self._reserve_events(cur,chat,topic,name,keys)
+
+    def _reserve_events(self,cur,chat,topic,name,keys):
+        # Serialize overlapping batches for this recipient. Collisions only
+        # serialize extra recipients; exact unique keys remain authoritative.
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s),hashtext(%s))",(chat,topic))
+        cur.execute("""SELECT event_key FROM public.stoplists_outbox_event_keys
+            WHERE chat=%s AND topic=%s AND event_key=ANY(%s)""",(chat,topic,list(keys)))
+        prior={row[0] for row in cur.fetchall()}
+        pending={key:t for key,t in keys.items() if key not in prior}
+        if not pending:
+            return None
+        body=event_preview(tuple(pending.values()),name)
+        uid=str(uuid4())
+        dedupe=_identity(sorted(pending))
+        cur.execute("""INSERT INTO public.stoplists_outbox_draft
+            (id,chat,topic,kind,dedupe_key,body) VALUES(%s,%s,%s,'event',%s,%s)""",
+            (uid,chat,topic,dedupe,body))
+        for key in pending:
+            cur.execute("""INSERT INTO public.stoplists_outbox_event_keys
+                (chat,topic,event_key,outbox_id) VALUES(%s,%s,%s,%s)""",(chat,topic,key,uid))
+        return uid
 
     def enqueue_summary(self,grant,route_id,plan,points,now,snapshots):
         chat,topic=_recipient(grant,plan)
@@ -171,31 +174,37 @@ class FixtureStore:
         key=_identity(slot.key)
         uid=str(uuid4())
         with self.transaction() as cur:
-            cur.execute("""INSERT INTO public.stoplists_outbox_draft
-                (id,chat,topic,kind,dedupe_key,body) VALUES(%s,%s,%s,'summary',%s,%s)
-                ON CONFLICT(chat,topic,kind,dedupe_key) DO NOTHING RETURNING id::text""",
-                (uid,chat,topic,key,body))
-            row=cur.fetchone()
-            return row[0] if row else None
+            return self._reserve_summary(cur,chat,topic,key,body,uid)
+
+    def _reserve_summary(self,cur,chat,topic,key,body,uid):
+        cur.execute("""INSERT INTO public.stoplists_outbox_draft
+            (id,chat,topic,kind,dedupe_key,body) VALUES(%s,%s,%s,'summary',%s,%s)
+            ON CONFLICT(chat,topic,kind,dedupe_key) DO NOTHING RETURNING id::text""",
+            (uid,chat,topic,key,body))
+        row=cur.fetchone()
+        return row[0] if row else None
 
     def claim(self,grant,now,lease_seconds=60):
         chat,topic=_recipient(grant);now=_utc(now)
         if type(lease_seconds) is not int or not 1<=lease_seconds<=300:
             raise OutboxError("invalid_lease")
-        token=str(uuid4())
         with self.transaction() as cur:
-            cur.execute("""SELECT id::text,body,attempts FROM public.stoplists_outbox_draft
-                WHERE chat=%s AND topic=%s AND state='ready' AND attempts<%s
-                ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED""",(chat,topic,MAX_ATTEMPTS))
-            row=cur.fetchone()
-            if row is None:return None
-            uid,body,attempts=row
-            cur.execute("""UPDATE public.stoplists_outbox_draft SET state='claimed',attempts=attempts+1,
-                claim_token=%s,lease_until=%s,diagnostic_code=NULL
-                WHERE id=%s AND state='ready' RETURNING attempts""",(token,now+timedelta(seconds=lease_seconds),uid))
-            updated=cur.fetchone()
-            if updated is None:raise OutboxError("claim_conflict")
-            return Claim(uid,token,chat,topic,body,updated[0])
+            return self._claim(cur,chat,topic,now,lease_seconds)
+
+    def _claim(self,cur,chat,topic,now,lease_seconds):
+        token=str(uuid4())
+        cur.execute("""SELECT id::text,body,attempts FROM public.stoplists_outbox_draft
+            WHERE chat=%s AND topic=%s AND state='ready' AND attempts<%s
+            ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED""",(chat,topic,MAX_ATTEMPTS))
+        row=cur.fetchone()
+        if row is None:return None
+        uid,body,attempts=row
+        cur.execute("""UPDATE public.stoplists_outbox_draft SET state='claimed',attempts=attempts+1,
+            claim_token=%s,lease_until=%s,diagnostic_code=NULL
+            WHERE id=%s AND state='ready' RETURNING attempts""",(token,now+timedelta(seconds=lease_seconds),uid))
+        updated=cur.fetchone()
+        if updated is None:raise OutboxError("claim_conflict")
+        return Claim(uid,token,chat,topic,body,updated[0])
 
     def complete(self,grant,claim,outcome):
         chat,topic=_recipient(grant)
@@ -220,10 +229,13 @@ class FixtureStore:
     def quarantine_expired(self,grant,now):
         chat,topic=_recipient(grant);now=_utc(now)
         with self.transaction() as cur:
-            cur.execute("""UPDATE public.stoplists_outbox_draft SET state='uncertain',
-                diagnostic_code='mock_claim_expired',claim_token=NULL,lease_until=NULL
-                WHERE chat=%s AND topic=%s AND state='claimed' AND lease_until<=%s""",(chat,topic,now))
-            return cur.rowcount
+            return self._quarantine(cur,chat,topic,now)
+
+    def _quarantine(self,cur,chat,topic,now):
+        cur.execute("""UPDATE public.stoplists_outbox_draft SET state='uncertain',
+            diagnostic_code='mock_claim_expired',claim_token=NULL,lease_until=NULL
+            WHERE chat=%s AND topic=%s AND state='claimed' AND lease_until<=%s""",(chat,topic,now))
+        return cur.rowcount
 
 
 def dispatch_one(store,grant,sender,now):

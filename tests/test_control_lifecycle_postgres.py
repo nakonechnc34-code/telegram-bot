@@ -1140,6 +1140,7 @@ def test_portal_mobile_owner_runs_control_without_legacy_password(monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
     from routes import portal_control_mobile as bridge, portal_launch, portal_pilot, portal_session
     from routes.portal_original import retire_pilot_documents
+    from app import security_headers_middleware
     import re
 
     dsn = os.getenv("CONTROL_TEST_DSN")
@@ -1201,7 +1202,7 @@ def test_portal_mobile_owner_runs_control_without_legacy_password(monkeypatch):
                 template = await control.save_template(req)
                 assert template.status == 200, template.body
                 t = json.loads(template.text)
-                app = web.Application(middlewares=[portal_launch.browser_portal_gate,retire_pilot_documents])
+                app = web.Application(middlewares=[security_headers_middleware,portal_launch.browser_portal_gate,retire_pilot_documents])
                 app.router.add_post("/api/portal/launch",portal_launch.launch_module)
                 assert portal_pilot.register_portal_pilot(app)
                 app.add_routes(control.routes)
@@ -1217,7 +1218,10 @@ def test_portal_mobile_owner_runs_control_without_legacy_password(monkeypatch):
                     page = await client.get(bridge.PATH,headers={
                         **portal,"Cookie":session_cookie + f"; {portal_launch._COOKIE}={launch_cookie}"
                     },allow_redirects=False)
-                    assert page.status == 200 and page.headers["Cache-Control"] == "no-store"
+                    assert page.status == 200 and "no-store" in page.headers["Cache-Control"]
+                    directives=dict(part.strip().split(maxsplit=1) for part in page.headers["Content-Security-Policy"].split(";") if part.strip())
+                    assert directives["default-src"]=="'none'" and directives["script-src"]=="'self'"
+                    assert "blob:" in directives["img-src"].split() and all("blob:" not in v for k,v in directives.items() if k!="img-src")
                     assert page.cookies[bridge.COOKIE]["httponly"] and page.cookies[bridge.COOKIE]["secure"]
                     assert page.cookies[bridge.COOKIE]["path"] == "/api/control"
                     doc = await page.text()

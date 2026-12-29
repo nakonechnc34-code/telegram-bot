@@ -1223,21 +1223,46 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                         contention.setattr(alert_sender,"claim_one",claim_with_holder)
                                         contention.setattr(alert_sender,"deliver",deliver_with_holder)
                                         if quarantine_case=="postsend_lock":
-                                            with holder.cursor() as held:
-                                                held.execute("UPDATE public.web_sessions SET last_used_at=last_used_at WHERE token=%s",(session,))
-                                                assert held.rowcount==1
-                                            contention.setattr(obs,"deliver_claimed",provider_then_lock)
-                                            with pytest.raises(psycopg2.Error) as failure:
-                                                asyncio.run(auto.cycle(lambda:clock_ref[0]))
-                                            assert failure.value.pgcode=="55P03"
-                                            assert sender.call_count==calls_before+1 and len(claims)==len(deliveries)==1
-                                            holder.rollback()
-                                            assert state_counts()["attempted"]==2
-                                            assert slot.acknowledged()!=hashlib.sha256(alert_raw).hexdigest()
-                                            with pytest.raises(auto.Blocked,match="delivery_uncertain"):
-                                                asyncio.run(auto.cycle(lambda:clock_ref[0]))
-                                            assert sender.call_count==calls_before+1 and len(claims)==len(deliveries)==1
-                                            return
+                                            from utils import vendor_worker_runtime as runtime
+                                            epoch_worker=str(uuid4())
+                                            with conn,conn.cursor() as cur:
+                                                cur.execute("""CREATE TABLE wokker_vendor_reviews.worker_control(
+                                                  singleton boolean PRIMARY KEY CHECK(singleton),contract_version integer NOT NULL,
+                                                  owner_id bigint NOT NULL,mode text NOT NULL,epoch uuid NOT NULL,
+                                                  last_result text,last_attempt timestamptz);
+                                                  INSERT INTO wokker_vendor_reviews.worker_control VALUES(true,1,%s,'external',%s,NULL,NULL)""",(own,epoch_worker))
+                                            try:
+                                                contention.setenv(runtime.MODE,"external")
+                                                contention.setenv(runtime.EPOCH,epoch_worker)
+                                                with holder.cursor() as held:
+                                                    held.execute("UPDATE public.web_sessions SET last_used_at=last_used_at WHERE token=%s",(session,))
+                                                    assert held.rowcount==1
+                                                def provider_then_lose_lease(*args,**kwargs):
+                                                    result=original_provider(*args,**kwargs)
+                                                    lease=runtime.ACTIVE.get()
+                                                    assert lease is not None
+                                                    # After a mocked external delivery result, the
+                                                    # admission session dies and a second PG lock
+                                                    # prevents the receipt transaction committing.
+                                                    with pool() as killer,killer.cursor() as cur:
+                                                        cur.execute("SELECT pg_terminate_backend(%s)",(lease[2],))
+                                                        assert cur.fetchone()==(True,)
+                                                    args[0].execute("SELECT 1 FROM public.web_sessions WHERE token=%s FOR SHARE",(session,))
+                                                    return result
+                                                contention.setattr(obs,"deliver_claimed",provider_then_lose_lease)
+                                                with pytest.raises((psycopg2.Error,runtime.Denied)):
+                                                    asyncio.run(runtime.guarded_cycle("external",lambda:auto.cycle(lambda:clock_ref[0])))
+                                                assert sender.call_count==calls_before+1 and len(claims)==len(deliveries)==1
+                                                holder.rollback()
+                                                assert state_counts()["attempted"]==2
+                                                assert slot.acknowledged()!=hashlib.sha256(alert_raw).hexdigest()
+                                                with pytest.raises(auto.Blocked,match="delivery_uncertain"):
+                                                    asyncio.run(runtime.guarded_cycle("external",lambda:auto.cycle(lambda:clock_ref[0])))
+                                                assert sender.call_count==calls_before+1 and len(claims)==len(deliveries)==1
+                                                return
+                                            finally:
+                                                with conn,conn.cursor() as cur:
+                                                    cur.execute("DROP TABLE wokker_vendor_reviews.worker_control")
                                         assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
                                         assert sender.call_count==calls_before+1 and len(claims)==1 and len(deliveries)==2
                                         assert deliveries[0] is deliveries[1]
@@ -1246,6 +1271,57 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                             assert cur.fetchone()[0]==1
                                 finally:
                                     holder.rollback();holder.close()
+                            elif quarantine_case is True:
+                                # Actual existing PostgreSQL claim + mTLS fixture
+                                # under independent worker admission, while an
+                                # independent read-only core process is stopped.
+                                from utils import vendor_worker_runtime as runtime
+                                import subprocess,sys
+                                epoch_worker=str(uuid4())
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("""CREATE TABLE wokker_vendor_reviews.worker_control(
+                                      singleton boolean PRIMARY KEY CHECK(singleton),contract_version integer NOT NULL,
+                                      owner_id bigint NOT NULL,mode text NOT NULL,epoch uuid NOT NULL,
+                                      last_result text,last_attempt timestamptz);
+                                      INSERT INTO wokker_vendor_reviews.worker_control VALUES(true,1,%s,'external',%s,NULL,NULL)""",(own,epoch_worker))
+                                core_code="""import os,psycopg2,time
+with psycopg2.connect(os.environ['YANDEX_COLLECTOR_TEST_DSN']) as db,db.cursor() as cur:
+ cur.execute('SET TRANSACTION READ ONLY')
+ cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_seen WHERE state='sent'")
+ print(cur.fetchone()[0],flush=True)
+time.sleep(60)
+"""
+                                def core_count():
+                                    process=subprocess.Popen([sys.executable,"-c",core_code],stdout=subprocess.PIPE,text=True)
+                                    try: return int(process.stdout.readline())
+                                    finally:process.terminate();process.wait(timeout=5);process.stdout.close()
+                                try:
+                                    old_count=core_count()
+                                    with cut.context() as external:
+                                        external.setenv(runtime.MODE,"external")
+                                        external.setenv(runtime.EPOCH,epoch_worker)
+                                        assert not runtime.inline_enabled()
+                                        with runtime.admission("external"):
+                                            with pytest.raises(runtime.Denied,match="worker_busy"):
+                                                with runtime.admission("external"): pass
+                                        with external.context() as inline:
+                                            inline.setenv(runtime.MODE,"inline")
+                                            with pytest.raises(runtime.Denied,match="worker_fence_lost"):
+                                                with runtime.admission("inline"):pass
+                                        with external.context() as wrong:
+                                            wrong.setenv(runtime.EPOCH,str(uuid4()))
+                                            with pytest.raises(runtime.Denied,match="worker_fence_lost"):
+                                                with runtime.admission("external"):pass
+                                        assert asyncio.run(runtime.guarded_cycle("external",lambda:auto.cycle(lambda:clock_ref[0])))=="snapshot_acknowledged"
+                                        assert core_count()==old_count+1
+                                        status=v.action(session,own,"read",{"auto_intake_status":True})["auto_intake_status"]
+                                        assert status["external_worker"]["last_result"]=="snapshot_acknowledged"
+                                        assert status["external_worker"]["contract_version"]==1
+                                        with pytest.raises(PermissionError):v.action("other_session",own,"read",{"auto_intake_status":True})
+                                        assert asyncio.run(runtime.guarded_cycle("external",lambda:auto.cycle(lambda:clock_ref[0])))=="empty"
+                                finally:
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("DROP TABLE wokker_vendor_reviews.worker_control")
                             else:
                                 assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
                             assert sender.call_count==before_calls+5
@@ -3279,6 +3355,28 @@ def test_claim_revalidation_is_bounded_and_never_reclaims(monkeypatch,scenario):
         assert claim.call_count==1
         assert len(events)==(1+sender._MAX_PRE_SEND_LOCK_RETRIES if scenario=="exhausted" else 1)
         assert exchange.await_count==(4 if scenario=="exhausted" else (3 if scenario=="proof_lost" else 2))
+
+
+def test_standalone_worker_default_off_and_configuration_fails_closed(monkeypatch):
+    from scripts import vendor_worker as entry
+    from utils import vendor_worker_runtime as runtime
+    from utils import vendor_periodic_intake as auto
+    import db
+    monkeypatch.setattr(db,"close_pool",Mock())
+    guard=Mock(side_effect=runtime.Denied("worker_witness_role_required"))
+    monkeypatch.setattr(entry,"primary_witness_guard",guard)
+    monkeypatch.setattr(auto,"config",Mock(side_effect=AssertionError("source must not be read")))
+    monkeypatch.delenv(runtime.MODE,raising=False)
+    monkeypatch.setenv(auto.PREFIX+"AUTO_PREPARE","1")
+    assert asyncio.run(entry.main())==0 and not guard.called
+    monkeypatch.setenv(runtime.MODE,"invalid")
+    assert asyncio.run(entry.main())==0 and not guard.called
+    monkeypatch.setenv(runtime.MODE,"external")
+    assert asyncio.run(entry.main())==1 and guard.call_count==1
+    monkeypatch.delenv(runtime.EPOCH,raising=False)
+    with pytest.raises(runtime.Denied,match="epoch_required"):runtime.epoch()
+    monkeypatch.setenv(runtime.EPOCH,"missing")
+    with pytest.raises(runtime.Denied,match="epoch_required"):runtime.epoch()
 
 
 def test_vendor_rollover_failure_diagnostic_is_fixed_and_aggregate_only(monkeypatch):

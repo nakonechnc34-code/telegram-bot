@@ -6,6 +6,7 @@ provision roles, grant privileges, migrate schema or start a campaign here.
 """
 import asyncio
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass
 import hashlib
 import json
 import logging
@@ -17,11 +18,21 @@ from urllib.parse import urlsplit, parse_qsl, unquote
 
 import psycopg2
 from psycopg2.pool import ThreadedConnectionPool
+from psycopg2.extensions import connection, make_dsn
+
+from utils import dedicated_direct_pg as direct, direct_database_tls as primary_direct
 
 LOG = logging.getLogger(__name__)
 ENABLE = "WOKKER_EMPLOYEE_AUTH_POOL_ENABLED"
 DSN = "WOKKER_EMPLOYEE_AUTH_DATABASE_URL"
 CAMPAIGN = "WOKKER_EMPLOYEE_PASSWORD_CAMPAIGN"
+DIRECT = "WOKKER_EMPLOYEE_AUTH_DIRECT_ENABLED"
+DIRECT_HOST = "WOKKER_EMPLOYEE_AUTH_DIRECT_HOST"
+DIRECT_DB = "WOKKER_EMPLOYEE_AUTH_DIRECT_DB"
+DIRECT_ROLE = "WOKKER_EMPLOYEE_AUTH_DIRECT_ROLE"
+DIRECT_CA = "WOKKER_EMPLOYEE_AUTH_DIRECT_CA_FILE"
+DIRECT_PIN = "WOKKER_EMPLOYEE_AUTH_DIRECT_CA_SHA256"
+_DIRECT_PINS = (DIRECT_HOST, DIRECT_DB, DIRECT_ROLE, DIRECT_CA, DIRECT_PIN)
 MIXED = ("WOKKER_EMPLOYEE_FIRST_LOGIN", "WOKKER_EMPLOYEE_DELEGATED_RESETS")
 ROOT = Path(__file__).resolve().parents[1]
 SQL = ROOT / "ops/employee_password_campaign/dedicated_pool_audit.sql"
@@ -53,6 +64,7 @@ _async_pool = None
 _identity = None
 _audit_sql = None
 _trigger_hash = None
+_direct_transport = None
 
 
 class Unavailable(RuntimeError):
@@ -100,6 +112,103 @@ def _trusted_ca():
     if not context.check_hostname or context.verify_mode != ssl.CERT_REQUIRED:
         raise Unavailable("employee auth TLS unavailable")
     return context
+
+
+@dataclass(frozen=True, repr=False)
+class _DirectTarget:
+    host: str
+    database: str
+    role: str
+    major: int
+    ca_file: str
+    ca_sha256: str
+    dsn_digest: bytes
+
+
+def _direct_mode():
+    value = os.getenv(DIRECT)
+    if value not in (None, "", "0", "1") or (
+        value != "1" and any(os.getenv(key) for key in _DIRECT_PINS)
+    ):
+        raise Unavailable("employee auth direct configuration blocked")
+    return value == "1"
+
+
+def _custom_target(raw, parameters):
+    if not _direct_mode():
+        return None
+    try:
+        # The auth lane may never independently switch to a different
+        # database. Require the exact co-located primary direct target.
+        if not primary_direct.enabled() or any(
+            key.startswith("PG") and value for key, value in os.environ.items()
+        ):
+            raise ValueError()
+        primary = primary_direct._target(os.getenv("DATABASE_URL", ""))
+        host, database, role, ca_file, digest = (
+            os.getenv(key, "") for key in _DIRECT_PINS
+        )
+        direct.validate_pins(host, database, digest, actual_host=parameters["host"],
+                             actual_db=parameters["database"])
+        if (not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", role)
+                or parameters["user"] != role or role == primary.user
+                or primary.host != host or primary.database != database
+                or primary.port != parameters["port"] or primary.ca_digest != digest
+                or not ca_file.startswith("/") or len(ca_file) > 512
+                or not raw or any(ord(char) < 32 or ord(char) == 127 for char in raw)):
+            raise ValueError()
+        return _DirectTarget(host, database, role, primary.major, ca_file, digest,
+                             hashlib.sha256(raw.encode("utf-8")).digest())
+    except Exception:
+        raise Unavailable("employee auth direct configuration blocked") from None
+
+
+def _direct_unchanged(expected):
+    try:
+        if expected is None:
+            return not _direct_mode()
+        raw = os.getenv(DSN, "")
+        return _custom_target(raw, _connection_parameters(raw)) == expected
+    except Exception:
+        return False
+
+
+def _custom_tls(target):
+    # Load only the pinned bytes, never the default public trust bundle.
+    with direct.pinned_ca(target.ca_file, target.ca_sha256) as snapshot:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        tls.load_verify_locations(cafile=snapshot)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    if not tls.check_hostname or tls.verify_mode != ssl.CERT_REQUIRED:
+        raise Unavailable("employee auth TLS unavailable")
+    return tls
+
+
+_DIRECT_IDENTITY_SQL = """SELECT current_database()::text,current_user::text,
+    session_user::text,current_setting('server_version_num')::integer / 10000,
+    NOT pg_catalog.pg_is_in_recovery()"""
+
+
+def _direct_identity(target, row):
+    return row is not None and tuple(row) == (
+        target.database, target.role, target.role, target.major, True
+    )
+
+
+def _sync_transport(conn, cur, target):
+    if conn.info.ssl_in_use is not True:
+        raise Unavailable("employee auth TLS unavailable")
+    direct.require_backend_tls(cur)
+    cur.execute(_DIRECT_IDENTITY_SQL)
+    if not _direct_identity(target, cur.fetchone()):
+        raise Unavailable("employee auth identity changed")
+
+
+async def _async_transport(conn, target):
+    if await conn.fetchval(direct.TLS_SQL, timeout=3) is not True:
+        raise Unavailable("employee auth TLS unavailable")
+    if not _direct_identity(target, await conn.fetchrow(_DIRECT_IDENTITY_SQL, timeout=3)):
+        raise Unavailable("employee auth identity changed")
 
 
 def _trigger_source_hash():
@@ -174,10 +283,12 @@ def validate_audit(raw, trigger_hash):
         raise Unavailable("employee auth privilege preflight blocked") from None
 
 
-def _sync_audit(conn, statement, trigger_hash):
+def _sync_audit(conn, statement, trigger_hash, target=None):
     with conn.cursor() as cur:
         cur.execute("SET LOCAL search_path TO public")
         cur.execute("SET LOCAL statement_timeout = '2s'")
+        if target is not None:
+            _sync_transport(conn, cur, target)
         cur.execute(statement)
         row = cur.fetchone()
         result = validate_audit(row[0] if row else None, trigger_hash)
@@ -185,28 +296,55 @@ def _sync_audit(conn, statement, trigger_hash):
         return result
 
 
-async def _async_audit(conn, statement, trigger_hash):
+async def _async_audit(conn, statement, trigger_hash, target=None):
     await conn.execute("SET LOCAL search_path TO public")
     await conn.execute("SET LOCAL statement_timeout = '2s'")
+    if target is not None:
+        await _async_transport(conn, target)
     raw = await conn.fetchval(statement, timeout=3)
     result = validate_audit(raw, trigger_hash)
     await conn.execute("SET LOCAL statement_timeout TO DEFAULT")
     return result
 
 
-def _open_sync(parameters, statement, trigger_hash):
+def _open_sync(parameters, statement, trigger_hash, target=None):
     pool = None
     try:
         kwargs = dict(parameters)
         kwargs["dbname"] = kwargs.pop("database")
-        pool = ThreadedConnectionPool(1, 4, **kwargs, connect_timeout=3,
-                                      sslmode="verify-full", sslrootcert=str(CA))
+        if target is None:
+            pool = ThreadedConnectionPool(1, 4, **kwargs, connect_timeout=3,
+                                          sslmode="verify-full", sslrootcert=str(CA))
+        else:
+            class VerifiedConnection(connection):
+                def __init__(self, dsn, *args, **kwargs):
+                    try:
+                        if not _direct_unchanged(target):
+                            raise Unavailable("employee auth direct configuration blocked")
+                        # A snapshot per physical connection keeps pin checking
+                        # valid even when the pool expands long after startup.
+                        with direct.pinned_ca(target.ca_file, target.ca_sha256) as snapshot:
+                            super().__init__(make_dsn(dsn, sslrootcert=snapshot,
+                                                     ssl_min_protocol_version="TLSv1.2",
+                                                     gssencmode="disable"), *args, **kwargs)
+                        with self, self.cursor() as cur:
+                            cur.execute("SET TRANSACTION READ ONLY")
+                            _sync_transport(self, cur, target)
+                    except Exception:
+                        try:
+                            self.close()
+                        except Exception:
+                            pass
+                        raise Unavailable("employee auth startup blocked") from None
+            pool = ThreadedConnectionPool(1, 4, **kwargs, connect_timeout=3,
+                                          sslmode="verify-full",
+                                          connection_factory=VerifiedConnection)
         conn = pool.getconn()
         try:
             with conn:
                 with conn.cursor() as cur:
                     cur.execute("SET TRANSACTION READ ONLY")
-                identity = _sync_audit(conn, statement, trigger_hash)
+                identity = _sync_audit(conn, statement, trigger_hash, target)
         finally:
             pool.putconn(conn)
         return pool, identity
@@ -218,28 +356,52 @@ def _open_sync(parameters, statement, trigger_hash):
 
 async def start():
     """Initialize/verify both actual roles; no role/ACL writes, even on failure."""
-    global _sync_pool, _async_pool, _identity, _audit_sql, _trigger_hash
+    global _sync_pool, _async_pool, _identity, _audit_sql, _trigger_hash, _direct_transport
     if not _mode_valid():
         return False
     if _identity is not None:
-        return True
+        return _direct_unchanged(_direct_transport)
     pool = async_pool = None
     try:
-        parameters = _connection_parameters(os.getenv(DSN, ""))
-        tls = _trusted_ca()
+        raw = os.getenv(DSN, "")
+        parameters = _connection_parameters(raw)
+        target = _custom_target(raw, parameters)
+        tls = _trusted_ca() if target is None else _custom_tls(target)
         statement = SQL.read_text(encoding="utf-8")
         trigger_hash = _trigger_source_hash()
-        pool, sync_identity = await asyncio.to_thread(_open_sync, parameters, statement, trigger_hash)
+        if target is None:
+            pool, sync_identity = await asyncio.to_thread(_open_sync, parameters, statement, trigger_hash)
+        else:
+            opening = asyncio.create_task(asyncio.to_thread(
+                _open_sync, parameters, statement, trigger_hash, target))
+            try:
+                pool, sync_identity = await asyncio.shield(opening)
+            except asyncio.CancelledError:
+                # A cancelled caller must not orphan a still-opening sync pool.
+                try:
+                    pool, _ = await opening
+                except Exception:
+                    pass
+                raise
         import asyncpg
+        extra = {}
+        if target is not None:
+            async def verify(conn):
+                if not _direct_unchanged(target):
+                    raise Unavailable("employee auth direct configuration blocked")
+                await _async_transport(conn, target)
+            extra["init"] = verify
         async_pool = await asyncpg.create_pool(**parameters, ssl=tls, timeout=5,
-                                              min_size=1, max_size=4, statement_cache_size=0)
+                                              min_size=1, max_size=4, statement_cache_size=0,
+                                              **extra)
         async with async_pool.acquire(timeout=3) as conn:
             async with conn.transaction(readonly=True):
-                async_identity = await _async_audit(conn, statement, trigger_hash)
-        if sync_identity != async_identity:
+                async_identity = await _async_audit(conn, statement, trigger_hash, target)
+        if sync_identity != async_identity or not _direct_unchanged(target):
             raise Unavailable("employee auth identities differ")
         _sync_pool, _async_pool = pool, async_pool
         _identity, _audit_sql, _trigger_hash = sync_identity, statement, trigger_hash
+        _direct_transport = target
         LOG.info("Employee auth dedicated pool: ready")
         return True
     except asyncio.CancelledError:
@@ -258,9 +420,9 @@ async def start():
 
 
 async def stop():
-    global _sync_pool, _async_pool, _identity, _audit_sql, _trigger_hash
+    global _sync_pool, _async_pool, _identity, _audit_sql, _trigger_hash, _direct_transport
     sync_pool, async_pool = _sync_pool, _async_pool
-    _sync_pool = _async_pool = _identity = _audit_sql = _trigger_hash = None
+    _sync_pool = _async_pool = _identity = _audit_sql = _trigger_hash = _direct_transport = None
     if async_pool is not None:
         async_pool.terminate()
     if sync_pool is not None:
@@ -282,7 +444,8 @@ async def context(_app):
 
 def _ready():
     return (_mode_valid() and _identity is not None and _sync_pool is not None
-            and _async_pool is not None and _audit_sql is not None and _trigger_hash is not None)
+            and _async_pool is not None and _audit_sql is not None and _trigger_hash is not None
+            and _direct_unchanged(_direct_transport))
 
 
 @contextmanager
@@ -299,7 +462,7 @@ def sync_connection(legacy_factory):
     try:
         conn = pool.getconn()
         with conn:
-            if _sync_audit(conn, _audit_sql, _trigger_hash) != _identity:
+            if _sync_audit(conn, _audit_sql, _trigger_hash, _direct_transport) != _identity:
                 raise Unavailable("employee auth identity changed")
             yield conn
     except (psycopg2.Error, OSError):
@@ -321,7 +484,7 @@ async def async_connection(legacy_pool):
     try:
         async with _async_pool.acquire(timeout=3) as conn:
             async with conn.transaction():
-                if await _async_audit(conn, _audit_sql, _trigger_hash) != _identity:
+                if await _async_audit(conn, _audit_sql, _trigger_hash, _direct_transport) != _identity:
                     raise Unavailable("employee auth identity changed")
                 yield conn
     except (asyncpg.PostgresError, asyncio.TimeoutError, OSError):

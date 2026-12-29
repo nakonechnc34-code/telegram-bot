@@ -195,6 +195,14 @@ function archiveSwitcher(parent,inArchive){
 }
 const archiveKind=k=>k==='guest'?'Гостевой визит':'Операционное совершенствование';
 const archiveScore=n=>n==null?'—':Number(n).toLocaleString('ru-RU',{maximumFractionDigits:2})+'%';
+// Archive badges follow the displayed rounding, not the hidden precision.
+const archiveCardScore=n=>{
+ if(typeof n!=='number'&&(typeof n!=='string'||!n.trim()))return {text:'—',tier:'neutral'};
+ const value=Number(n);if(!Number.isFinite(value)||value<0||value>100)return {text:'—',tier:'neutral'};
+ const text=value.toLocaleString('ru-RU',{maximumFractionDigits:2,useGrouping:false});
+ const shown=Number(text.replace(',','.'));
+ return {text:text+'%',tier:shown>=90?'green':shown>=80?'yellow':shown>=70?'orange':'red'};
+};
 const archiveDate=v=>new Date(v).toLocaleDateString('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'long',year:'numeric'});
 const archiveTime=v=>new Date(v).toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'});
 function archiveIcon(parent,name){
@@ -271,8 +279,8 @@ async function archive(g){
    b.setAttribute('aria-label','Открыть отчёт: '+row.restaurant_name);
    const copy=add(b,'span','','control-archive-copy');add(copy,'strong',row.restaurant_name);
    add(copy,'span',archiveKind(row.kind),'control-archive-kind '+row.kind);
-   add(copy,'small',row.territory+' · '+archiveTime(row.completed_at));
-   add(b,'span',archiveScore(row.score),'control-archive-score'+(row.score!=null&&row.score<90?' mid':''));
+   const score=archiveCardScore(row.score);
+   add(b,'span',score.text,'control-archive-score').dataset.tier=score.tier;
    const arrow=add(b,'span','','control-archive-arrow');archiveIcon(arrow,'arrow');
   }
   if(more&&offset<=10000)btn(list,'Показать ещё',async()=>{

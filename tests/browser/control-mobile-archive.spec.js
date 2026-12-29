@@ -6,8 +6,11 @@ const context='a'.repeat(32);
 const rows=[
  {id:'128',restaurant_name:'Северный бульвар',restaurant_key:'north',territory:'Территория · Северный бульвар',kind:'guest',completed_at:'2026-12-28T15:10:00Z',score:94},
  {id:'127',restaurant_name:'Речной квартал',restaurant_key:'west',territory:'Территория · Речной квартал',kind:'op',completed_at:'2026-12-28T13:25:00Z',score:88},
- {id:'126',restaurant_name:'Южная площадь',restaurant_key:'south',territory:'Территория · Южная площадь',kind:'op',completed_at:'2026-12-28T07:40:00Z',score:96},
- {id:'125',restaurant_name:'Речной квартал',restaurant_key:'west',territory:'Территория · Речной квартал',kind:'guest',completed_at:'2026-12-27T12:20:00Z',score:92}
+ {id:'126',restaurant_name:'Южная площадь',restaurant_key:'south',territory:'Территория · Южная площадь',kind:'op',completed_at:'2026-12-28T07:40:00Z',score:76},
+ {id:'125',restaurant_name:'Речной квартал',restaurant_key:'west',territory:'Территория · Речной квартал',kind:'guest',completed_at:'2026-12-27T12:20:00Z',score:62}
+];
+const boundaryCases=[
+ [100,'100%','green'],[90,'90%','green'],[89.999,'90%','green'],[89.99,'89,99%','yellow'],[80,'80%','yellow'],[79.999,'80%','yellow'],[79.99,'79,99%','orange'],[70,'70%','orange'],[69.999,'70%','orange'],[69.99,'69,99%','red'],[0,'0%','red'],['85.5','85,5%','yellow'],[null,'—','neutral'],['','—','neutral'],['bad','—','neutral'],[-1,'—','neutral'],[100.01,'—','neutral']
 ];
 const structuredSection={number:1,score:94,passed:1,failed:2,items:[
  {number:1,kind:'yes_no_na',status:'passed',answer:'yes'},
@@ -34,7 +37,7 @@ async function noOverflow(page){expect(await page.evaluate(()=>document.document
 for(const width of [320,390])test('mobile archive through current portal, native file, filters on '+width,async({page,browserName})=>{
  await page.setViewportSize({width,height:width===320?720:844});
  await page.clock.setFixedTime(new Date('2026-12-28T15:00:00Z'));
- const calls=[];let launch=false;
+ const calls=[];let launch=false,boundaryPreview=false;
  await page.route('http://control.test/**',async route=>{
   const request=route.request(),p=new URL(request.url()).pathname;
   if(p==='/api/portal/launch'){
@@ -59,7 +62,8 @@ for(const width of [320,390])test('mobile archive through current portal, native
     if(action==='me')return route.fulfill({json:{full_name:'Тестовый ТУ',position:'Территориальный управляющий',client_kind:'mobile',mystery_guest:false,can_assign:false,can_self_start:true,mobile_archive:true,mobile_archive_network:true}});
     if(action==='checks/archive/list'){
       const b=request.postDataJSON();
-      const items=rows.filter(r=>(b.kind==='all'||r.kind===b.kind)&&(!b.territory||r.territory===b.territory)&&(!b.restaurant||r.restaurant_key===b.restaurant)&&(!b.from||r.completed_at.slice(0,10)>=b.from)&&(!b.to||r.completed_at.slice(0,10)<=b.to));
+      const source=boundaryPreview?boundaryCases.map(([score],i)=>({...rows[0],id:String(300+i),restaurant_name:'Учебный ресторан '+(i+1),score,author:'Скрытый автор',territory:'Не показывать',completed_at:'2026-12-28T15:10:00Z'})):rows;
+      const items=source.filter(r=>(b.kind==='all'||r.kind===b.kind)&&(!b.territory||r.territory===b.territory)&&(!b.restaurant||r.restaurant_key===b.restaurant)&&(!b.from||r.completed_at.slice(0,10)>=b.from)&&(!b.to||r.completed_at.slice(0,10)<=b.to));
       return route.fulfill({json:{items,restaurants:[...new Map(rows.map(r=>[r.restaurant_key,{key:r.restaurant_key,name:r.restaurant_name,territory:r.territory}])).values()],more:false}});
     }
     if(action==='checks/archive/detail'){
@@ -84,7 +88,11 @@ for(const width of [320,390])test('mobile archive through current portal, native
  });
  await page.goto('http://control.test/mobile');
  const tile=page.getByRole('link',{name:'Wokker Control',exact:true});await expect(tile).toBeVisible();await noOverflow(page);await capture(page,width+'-portal');await tile.click();
- await expect(page.locator('.control-archive-entry')).toHaveCount(4);await expect(page.locator('#view h1')).toHaveCount(0);await noOverflow(page);await capture(page,width+'-archive');
+ await expect(page.locator('.control-archive-entry')).toHaveCount(4);await expect(page.locator('#view h1')).toHaveCount(0);await noOverflow(page);
+ await expect(page.locator('.control-archive-entry .control-archive-copy small')).toHaveCount(0);
+ await expect(page.locator('.control-archive-entry .control-archive-score')).toHaveText(['94%','88%','76%','62%']);
+ for(const [i,tier] of ['green','yellow','orange','red'].entries())await expect(page.locator('.control-archive-entry .control-archive-score').nth(i)).toHaveAttribute('data-tier',tier);
+ await expect(page.locator('.control-archive-date')).toHaveCount(2);await capture(page,width+'-archive');
  await page.getByRole('button',{name:'Гостевые',exact:true}).click();
  await expect(page.locator('.control-archive-entry')).toHaveCount(2);
  await page.getByRole('button',{name:'Фильтры',exact:true}).click();
@@ -114,6 +122,14 @@ for(const width of [320,390])test('mobile archive through current portal, native
  await page.getByRole('button',{name:'В работе',exact:true}).click();await expect(page.getByText('Новая учебная проверка',{exact:true})).toBeVisible();await noOverflow(page);await capture(page,width+'-work');
  await page.getByRole('button',{name:'Архив',exact:true}).click();await expect(page.locator('.control-archive-entry')).toHaveCount(2);
  expect(calls).not.toContain('checks/assign');expect(calls).not.toContain('checks/report');
+ boundaryPreview=true;await page.getByRole('button',{name:'Все',exact:true}).click();
+ const badges=page.locator('.control-archive-entry .control-archive-score');await expect(badges).toHaveCount(boundaryCases.length);
+ for(const [i,[,label,tier]] of boundaryCases.entries()){await expect(badges.nth(i)).toHaveText(label);await expect(badges.nth(i)).toHaveAttribute('data-tier',tier)}
+ await expect(page.locator('.control-archive-list')).not.toContainText('Не показывать');
+ await expect(page.locator('.control-archive-list')).not.toContainText('Скрытый автор');
+ await expect(page.locator('.control-archive-entry .control-archive-copy small')).toHaveCount(0);
+ await expect(page.locator('.control-archive-date')).toHaveCount(1);
+ const colors=await badges.evaluateAll(nodes=>Object.fromEntries(nodes.map(el=>[el.dataset.tier,[getComputedStyle(el).color,getComputedStyle(el).backgroundColor].join('|')])));expect(new Set(Object.values(colors)).size).toBe(5);await noOverflow(page);
 });
 
 for(const legacy of [false,true])test('archive original PDF is offered only for server-authorized concrete report, '+(legacy?'legacy mobile':'portal mobile'),async({page,browserName})=>{

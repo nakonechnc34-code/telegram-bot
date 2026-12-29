@@ -483,3 +483,75 @@ def test_provider_observation_stale_snapshot_all_hold():
     assert stale["status"]=="provider_observation_unavailable"
     assert stale["provider_observed_at"] is None and stale["provider_empty_groups"]==0
     assert stale["provider_unverified_groups"]==18 and not stale["publication_allowed"]
+
+
+
+def test_cloud_owner_preflight_off_dry_and_readonly_exact_grant(live_lab,monkeypatch):
+    from utils import iiko_stoplists_cloud as cloud
+    from utils import iiko_stoplists_owner_preflight as owner
+    from tests.test_iiko_stoplists_adapter import ORGS
+    _,now=_cloud_env(live_lab,monkeypatch)
+    raw=os.getenv(cloud.PLAN_ENV)
+    values={"appId":"fixture-operator-app","clientSecret":"fixture-operator-secret",
+            "apiKey":"fixture-operator-key"}
+    monkeypatch.delenv(cloud.KEY_ENV)
+    monkeypatch.setenv(cloud.AUTH_MODE_ENV,"v2")
+    monkeypatch.setenv(cloud.FLAG,"0")
+    for k,name in cloud.V2_ENV.items():monkeypatch.setenv(name,values[k])
+    selected=[key for _,key in ORGS]
+    monkeypatch.setenv(owner.SELECTION_ENV,json.dumps(selected))
+    def impossible(*args,**kwargs):pytest.fail("provider or database reached")
+    monkeypatch.setattr(cloud,"acquire",impossible)
+    with monkeypatch.context() as m:
+        m.setattr(admission.psycopg2,"connect",impossible)
+        local=owner.inspect(clock=lambda:now)
+        assert local=={"status":"local_plan_matches_selection","selected_restaurants":18,
+            "planned_groups":18,"local_plan_matches_selection":True,"grant_verified":False,
+            "provider_permissions_verified":False,"provider_calls":0,"pos_freshness_proven":0,
+            "publication_allowed":False}
+        assert not any(v in json.dumps(local) for v in values.values())
+        for selection,status in ((selected[:-1],"selection_mismatch"),
+                                 (selected+[selected[0]],"selection_unqualified"),
+                                 ([" "+selected[0]]+selected[1:],"selection_unqualified")):
+            with monkeypatch.context() as narrower:
+                narrower.setenv(owner.SELECTION_ENV,json.dumps(selection))
+                assert owner.inspect(verify_grant=True,clock=lambda:now)["status"]==status
+        with monkeypatch.context() as narrower:
+            narrower.setenv(cloud.FLAG,"1")
+            assert owner.inspect(verify_grant=True,clock=lambda:now)["status"]=="source_must_be_off"
+        with monkeypatch.context() as narrower:
+            narrower.setenv(cloud.PLAN_ENV,raw[:-1]+',"organizations":[]}')
+            assert owner.inspect(verify_grant=True,clock=lambda:now)["status"]=="local_scope_unqualified"
+    # Legacy credential grant must not authorize the dedicated v2 inspection.
+    wrong=owner.inspect(verify_grant=True,clock=lambda:now)
+    assert wrong["status"]=="cloud_scope_unqualified" and not wrong["grant_verified"]
+    fp,pfp=cloud.fingerprints_v2(values,raw,KEY)
+    with live_lab.transaction() as cur:
+        cur.execute("""UPDATE wokker_iiko_admission.account
+            SET cloud_credential_fingerprint=%s,cloud_plan_fingerprint=%s,
+                cloud_owner_verified=TRUE""",(fp,pfp))
+    def snapshot(cur):
+        cur.execute("SELECT * FROM wokker_iiko_admission.account")
+        account=cur.fetchall()
+        cur.execute("SELECT * FROM wokker_iiko_admission.method ORDER BY bucket")
+        methods=cur.fetchall()
+        cur.execute("SELECT * FROM wokker_iiko_admission.attempt")
+        return account,methods,cur.fetchall()
+    # Read-only inspection must not acquire the live gate's account row lock.
+    # A disposable owner transaction holds FOR UPDATE while the runtime reads.
+    with live_lab.transaction() as cur:
+        before=snapshot(cur)
+        cur.execute("SELECT account FROM wokker_iiko_admission.account FOR UPDATE")
+        verified=owner.inspect(verify_grant=True,clock=lambda:now)
+        assert verified["status"]=="grant_matches" and verified["grant_verified"]
+        assert verified["provider_calls"]==0 and not verified["publication_allowed"]
+        assert snapshot(cur)==before
+    with live_lab.transaction() as cur:
+        assert snapshot(cur)==before
+    with monkeypatch.context() as m:
+        m.setenv(cloud.PLAN_ENV,raw+" ")
+        bad=owner.inspect(verify_grant=True,clock=lambda:now)
+        assert bad["status"]=="cloud_scope_unqualified" and not bad["grant_verified"]
+    with live_lab.transaction() as cur:
+        cur.execute("GRANT UPDATE(cloud_owner_verified) ON wokker_iiko_admission.account TO wokker_iiko_gate_runtime")
+    assert owner.inspect(verify_grant=True,clock=lambda:now)["status"]=="acl_unqualified"

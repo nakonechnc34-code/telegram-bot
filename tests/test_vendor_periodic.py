@@ -1048,6 +1048,111 @@ def test_standing_reader_stops_without_new_provider_read_or_retry(tmp_path,monke
         assert h["state"]=="stopped" and h["reason"]==failure
 
 
+@pytest.mark.parametrize("case,reads,success,reason",[
+    ("recover",3,True,"healthy"),
+    ("exhaust",4,False,"source_incomplete"),
+    ("off",2,False,"source_incomplete"),
+    ("unknown",2,False,"source_incomplete"),
+    ("blocked",2,False,"activity_blocked"),
+    ("auth",2,False,"auth_or_origin_changed"),
+    ("scope",2,False,"source_incomplete"),
+    ("identity",2,False,"observation_changed"),
+    ("revoke",2,False,"permission_changed"),
+    ("growth_shared",4,False,"source_incomplete"),
+])
+def test_incomplete_capture_backoff_is_bounded_and_never_publishes_invalid_input(tmp_path,monkeypatch,capsys,case,reads,success,reason):
+    from utils import vendor_order_standing_grant as standing,vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
+    from utils import vendor_visible_robot as ui
+    monkeypatch.setenv(standing.FLAG,"1")
+    monkeypatch.setenv(partial.FLAG,"1")
+    for flag in standing.INCOMPATIBLE:monkeypatch.setenv(flag,"0")
+    monkeypatch.setenv(reader.INCOMPLETE_BACKOFF_FLAG,"0" if case=="off" else "1")
+    c=Clock();root,base,authority=standing_fixture();cfg=lambda stamp:(M,stage.grant(root,M,stamp))
+    def read_alert(base,stamp):
+        if case=="revoke" and c.seconds>300:raise stage.Stop("permission_changed")
+        return proof.permission(wire.encode(authority),base,stamp)
+    class IncompleteBrowser(Browser):
+        confirmations=0
+        def read(self,mapping,clock,authorize):
+            assert authorize();self.reads+=1
+            if self.reads==1:return observation(clock(),1)
+            if case=="blocked":raise stage.Stop("activity_blocked")
+            if case=="auth":raise ui.RobotError("login_or_origin_changed")
+            if case=="scope":raise ui.RobotError("point_scope_changed")
+            if case=="unknown":raise stage.Stop("source_incomplete")
+            if case=="identity":return observation(clock(),2,rating=2)
+            if case=="growth_shared" and self.reads==2:raise ui.VisibleTotalIncreased()
+            if self.reads==2 or case in ("exhaust","growth_shared"):
+                # Synthetic malformed new capture; real source never passes
+                # this to a published snapshot. Do not repair or infer rating.
+                current=observation(clock(),2)
+                current["rows"][-1]["rating"]=None
+                return current
+            return observation(clock(),3)
+        def confirm_transient(self,clock,authorize):
+            assert authorize();self.confirmations+=1
+        def verify_snapshot(self,mapping,snapshot,clock,authorize):assert authorize()
+        def comment_evidence(self,mapping,snapshot,row,first):
+            self.comment_reads+=1
+            return proof.evidence(row,None,first)
+    b=IncompleteBrowser()
+    with directories(tmp_path) as (source,receipt):
+        old={}
+        def sleep(delay):
+            if not old:
+                old["snapshot"]=stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())
+                old["ledger"]=stage.read_file(source,partial.LEDGER,wire.MAX_BODY,os.geteuid(),os.getegid())
+            if b.reads>=2:
+                # The actual listener refuses even an older complete lease
+                # throughout incomplete backoff; no ACK or new proof leaves.
+                slot=listener.Slot(source,receipt,os.geteuid(),os.getegid(),cfg,c.now,read_alert)
+                with pytest.raises(stage.Stop):slot.get()
+                assert stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())==old["snapshot"]
+                assert stage.read_file(source,partial.LEDGER,wire.MAX_BODY,os.geteuid(),os.getegid())==old["ledger"]
+            c.sleep(delay)
+        result=reader.run_cycles(b,source,os.geteuid(),os.getegid(),cfg,c.now,c.mono,sleep,
+                                max_cycles=3 if success else 4,read_alert_config=read_alert)
+        assert result==(0 if success else 2) and b.reads==reads
+        h=stage.valid_health(stage.read_file(source,"health.json",4096,os.geteuid(),os.getegid()),c.now())
+        assert (h["state"],h["reason"])==("healthy" if success else "stopped",reason)
+        raw=stage.read_file(source,"latest.json",wire.MAX_BODY,os.geteuid(),os.getegid())
+        snap=wire.parse(raw,base[0]).observation
+        grant=proof.permission(wire.encode(authority),base,T)
+        ledger=partial.parse_ledger(stage.read_file(source,partial.LEDGER,wire.MAX_BODY,os.geteuid(),os.getegid()),
+                                    snap,raw,grant,c.now())
+        printed=capsys.readouterr().out
+        if success:
+            assert c.seconds==600 and b.confirmations==1 and h["last_success"]==c.now().isoformat()
+            assert snap["visible_total"]==3 and len(ledger)==2 and b.comment_reads==2
+            assert all(x["first_seen"]==c.now().isoformat() for x in ledger.values())
+            assert "reason=proof_missing_rating attempt=1 next_cycle_s=300" in printed
+        else:
+            assert h["last_success"]==T.isoformat() and raw==old["snapshot"] and not ledger and b.comment_reads==0
+            if case=="exhaust":
+                assert c.seconds==1200 and b.confirmations==2
+                assert "attempt=2 next_cycle_s=600" in printed
+            elif case=="growth_shared":
+                assert c.seconds==1200 and b.confirmations==2
+                assert "attempt=1 next_cycle_s=600" in printed
+            elif case=="revoke":assert c.seconds==315 and b.confirmations==1
+            else:assert c.seconds==300 and b.confirmations==0
+        assert "Synthetic point" not in printed and "Заказ №" not in printed
+
+
+def test_incomplete_backoff_never_retries_corrupt_retained_proof():
+    from utils import vendor_order_standing_grant as standing,vendor_order_alert_proof as proof
+    root,base,authority=standing_fixture()
+    grant=proof.permission(wire.encode(authority),base,T,env={standing.FLAG:"1",standing.PREFIX+"PARTIAL_PROOF":"1"})
+    now=T+timedelta(minutes=5)
+    normal=dict(enabled=True,previous=observation(T),last=T,grant=grant,now=now,consecutive=0)
+    # A previous staged proof failure is not a new incomplete capture.
+    assert reader.incomplete_delay(stage.ProofIncomplete("proof_missing_rating"),**normal) is None
+    assert reader.incomplete_delay(reader.SourceIncomplete("proof_missing_rating"),**normal)==300
+    assert reader.incomplete_delay(reader.SourceIncomplete("proof_missing_rating"),**dict(normal,consecutive=2)) is None
+    assert reader.incomplete_delay(reader.SourceIncomplete("proof_missing_rating"),**dict(normal,now=T+timedelta(minutes=31))) is None
+    assert reader.incomplete_delay(reader.SourceIncomplete("proof_missing_rating"),**dict(normal,grant=(grant[0],grant[1],now+timedelta(seconds=30),grant[3]))) is None
+
+
 def test_standing_adjacent_day_retains_exact_previous_witness_only():
     from utils import vendor_order_standing_grant as standing,vendor_order_alert_proof as proof,vendor_partial_order_proof as partial
     root,base,authority=standing_fixture()

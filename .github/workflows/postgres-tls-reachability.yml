@@ -1,0 +1,18 @@
+name: PostgreSQL no-auth TLS reachability (synthetic)
+on:
+  pull_request:
+    paths:
+      - 'scripts/postgres-tls-reachability.py'
+      - 'tests/test_postgres_tls_reachability.py'
+      - '.github/workflows/postgres-tls-reachability.yml'
+      - 'certs/supabase-prod-ca-2021.crt'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -B tests/test_postgres_tls_reachability.py

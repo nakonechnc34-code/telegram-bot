@@ -42,7 +42,7 @@ class ReceiverProcess(unittest.TestCase):
         if account.pw_uid == 0 or account.pw_gid == 0:
             raise RuntimeError("no unprivileged test identity")
         cls.uid, cls.gid = account.pw_uid, account.pw_gid
-        cls.top = tempfile.TemporaryDirectory(prefix="wokker-transfer-test-", dir="/opt")
+        cls.top = tempfile.TemporaryDirectory(prefix="wokker-transfer-test-", dir="/var/lib")
         cls.base = Path(cls.top.name)
         os.chown(cls.base, 0, cls.gid)
         cls.base.chmod(0o750)
@@ -128,7 +128,20 @@ class ReceiverProcess(unittest.TestCase):
     def start(self):
         self.process = self.invoke()
         self.assertTrue(select.select([self.process.stdout],[],[],5)[0])
-        ready = json.loads(self.process.stdout.readline())
+        line = self.process.stdout.readline()
+        if not line.startswith("{"):
+            out, err = self.process.communicate(timeout=5)
+            diagnostic = subprocess.run(
+                [sys.executable,"-I","-B","-c",
+                 "import runpy,sys; from pathlib import Path; "
+                 "m=runpy.run_path(sys.argv[1]); "
+                 "m['load_plan'](Path(sys.argv[2]))",
+                 str(self.script),str(self.directory)],
+                user=self.uid,group=self.gid,extra_groups=[],
+                stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,
+                timeout=5,env={"PATH":"/usr/bin:/bin","LANG":"C"})
+            self.fail(f"synthetic start: {line}{out}{err}; plan check: {diagnostic.stderr}")
+        ready = json.loads(line)
         self.assertEqual(ready["state"],"ready")
         self.port = ready["port"]
         self.assertGreater(self.port,1023)

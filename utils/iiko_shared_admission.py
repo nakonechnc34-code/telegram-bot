@@ -109,12 +109,14 @@ def _bind_token(token,scope,*,remember=False):
             raise AdmissionBlocked("token_unqualified")
 
 
-def _dsn_role_matches(cfg):
+def _dsn_role_matches(cfg,*,custom=False):
     """Exact owner-configured Supabase session pooler or direct dedicated login."""
     host=os.getenv(POOLER_HOST,"")
     project=os.getenv(POOLER_PROJECT,"")
+    if custom:
+        return cfg.get("user")==ROLE and not host and not project
     if cfg.get("user")==ROLE:
-        return (not host and not cfg.get("host","").endswith(".pooler.supabase.com")
+        return (not host and bool(re.fullmatch(r"db\.[a-z0-9]{20}\.supabase\.co",cfg.get("host","")))
                 and (not project or (bool(re.fullmatch(r"[a-z0-9]{20}",project))
                     and cfg.get("host")=="db."+project+".supabase.co")))
     return (bool(re.fullmatch(r"[a-z0-9]{20}",project))
@@ -155,7 +157,7 @@ class Store:
                     raise ValueError()
             elif cfg.get("sslrootcert")=="bundled":
                 raise ValueError()
-            if (not database or cfg.get("dbname")!=database or not _dsn_role_matches(cfg)
+            if (not database or cfg.get("dbname")!=database or not _dsn_role_matches(cfg,custom=self.custom_pins is not None)
                 or cfg.get("service") or cfg.get("options") or cfg.get("hostaddr") or cfg.get("sslmode")!="verify-full"
                 or not cfg.get("host") or "," in cfg.get("host","")):
                 raise ValueError()

@@ -71,6 +71,9 @@ def test_gate_direct_requires_explicit_pins(monkeypatch):
                 gate.DIRECT_FLAG,gate.HOST_PIN,gate.DB_PIN,gate.CA_PIN):
         monkeypatch.delenv(key,raising=False)
     assert gate._custom_pins(cfg) is None
+    assert not gate._dsn_role_matches(cfg)
+    with pytest.raises(gate.AdmissionBlocked):
+        gate.Store(psycopg2.extensions.make_dsn(**cfg),cfg["dbname"],None,None)
     monkeypatch.setenv(gate.HOST_PIN,cfg["host"])
     with pytest.raises(ValueError):
         gate._custom_pins(cfg)

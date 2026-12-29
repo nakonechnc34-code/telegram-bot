@@ -1,0 +1,38 @@
+name: Source maintenance precheck synthetic-only
+on:
+  pull_request:
+    paths:
+      - 'migration_preflight/**'
+      - 'tests/synthetic_source_maintenance_precheck.sh'
+      - 'tests/test_source_maintenance_precheck.py'
+      - '.github/workflows/source-maintenance-precheck.yml'
+  workflow_dispatch:
+jobs:
+  isolated-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      WOKKER_SOURCE_PREFLIGHT_SYNTHETIC: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install fixture PostgreSQL driver
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-psycopg2
+      - name: Check reviewed scanner byte identity
+        run: test "$(git hash-object migration_preflight/migration_data_inventory.py)" = 804bbb169cdd572f7c4377fa495eeb5b2179926b
+      - name: Rehearse source precheck only
+        run: bash tests/synthetic_source_maintenance_precheck.sh
+      - name: Scan standalone synthetic image OS and dependencies
+        if: always()
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          docker save -o "$tmp/image.tar" synthetic-source-precheck
+          docker run --rm --mount "type=bind,src=$tmp/image.tar,dst=/scan/image.tar,readonly" \
+            ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --input /scan/image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1 \
+            --detection-priority comprehensive --timeout 5m

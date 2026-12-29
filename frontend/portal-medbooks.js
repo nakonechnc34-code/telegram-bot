@@ -42,6 +42,7 @@ async function list(offset=0) {
   const run=++generation;
   if (mobile) shell.classList.remove("medbooks-detail");
   offsetCurrent=offset;
+  box.removeAttribute("aria-busy");
   const chosen={...filters};
   box.replaceChildren(); notice.textContent = "Загружаем список…";
   const data = await request("list", {offset,...chosen}, run);
@@ -101,15 +102,25 @@ function detailStatus(entries) {
 async function detail(id,saved=false) {
   const run=++generation;
   if (mobile) shell.classList.add("medbooks-detail");
-  box.replaceChildren();
-  const back=button("‹ К списку",()=>void list(offsetCurrent),box);
-  notice.textContent="Открываем карточку…";
+  // A confirmed save must not blank the current card during the read-back.
+  // Old values are not editable while the server rechecks the record and access.
+  let back;
+  if (saved && box.firstElementChild?.matches("button")) {
+    back=box.firstElementChild;
+    for (const child of [...box.children].slice(1)) child.inert=true;
+    box.setAttribute("aria-busy","true");
+    notice.textContent="Дата принята. Проверяем обновлённую карточку…";
+  } else {
+    box.replaceChildren();
+    back=button("‹ К списку",()=>void list(offsetCurrent),box);
+    notice.textContent="Открываем карточку…";
+  }
   const data=await request("get",{id},run);
   if (run!==generation) return;
-  if (!data) {
-    if (mobile && !back.isConnected) box.append(back);
-    return;
-  }
+  box.removeAttribute("aria-busy");
+  // On denial/offline, never keep previous sensitive dates accessible.
+  box.replaceChildren(back);
+  if (!data) return;
   notice.textContent=saved?"Дата сохранена.":"";
   el("h2",data.name,box).className="medbook-record-name";
   el("p",data.restaurant,box).className="medbook-record-place";
@@ -154,7 +165,7 @@ async function detail(id,saved=false) {
 }
 function clear(){
   generation++;filters={query:"",restaurant:""};offsetCurrent=0;
-  box.replaceChildren();notice.textContent="";
+  box.replaceChildren();box.removeAttribute("aria-busy");notice.textContent="";
 }
 document.addEventListener("visibilitychange",()=>{
   if(document.hidden)clear();else void list();

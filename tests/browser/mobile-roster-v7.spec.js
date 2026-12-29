@@ -94,3 +94,52 @@ for(const role of ['territory_manager','manager','owner'])test('V7: '+role+' ros
     expect(reports).toEqual([{cache_coverage:true}]);
   }
 });
+
+
+test('V7: confirmed actual arrivals stay visible without a published plan',async({page})=>{
+  const calls=[];
+  await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.resolve(__dirname,'../../frontend/portal-mobile.html')}));
+  await page.route('**/api/portal/mobile/workspace',r=>r.fulfill({json:{
+    workdesk_role:'territory_manager',connected_modules:{staff:'/employer',team_schedule_v7:api}
+  }}));
+  await page.route('**/api/portal/employee/**',r=>r.fulfill({json:{}}));
+  await page.route('**'+api,r=>{
+    const body=r.request().postDataJSON();calls.push(body);
+    const fresh=body.date===calls[0].date;
+    const summary={key:'alpha',name:'Альфа',planned_count:null,confirmed_count:null,
+      attendance_state:fresh?'partial':'unavailable',observed_at:fresh?new Date().toISOString():null,
+      ...(fresh?{confirmed_actual_count:2}:{})};
+    const result={date:body.date,today:calls[0].date};
+    if(body.restaurant)return r.fulfill({json:{...result,restaurant_key:'alpha',summary,shifts:null,
+      attendance:fresh?{state:'ready',mapped_only:true,events:[
+        {kind:'actual_only',name:'Сотрудник А',position:'Повар',arrived_minute:541},
+        {kind:'actual_only',name:'Сотрудник Б',position:'Кассир',arrived_minute:550}
+      ]}:{state:'unavailable'}}});
+    return r.fulfill({json:{...result,restaurants:[summary,{key:'beta',name:'Бета',planned_count:null,
+      confirmed_count:null,attendance_state:'unavailable',observed_at:null}]}});
+  });
+  await page.goto('/mobile');
+  await page.locator('[data-module="team-schedule"]').click();
+  const panel=page.getByRole('dialog',{name:'Wokker расписание'});
+  const alpha=panel.getByRole('button',{name:/Альфа/});
+  await expect(alpha.getByText(/2 \/ —/)).toBeVisible();
+  await expect(alpha.getByText(/Не менее 2 подтверждено без расписания/)).toBeVisible();
+  await expect(alpha.locator('progress')).toHaveCount(0);
+  await expect(panel.getByRole('button',{name:/Бета/}).getByText(/— \/ —/)).toBeVisible();
+  await alpha.click();
+  await expect(panel.getByText('2 с подтверждённой явкой')).toBeVisible();
+  await expect(panel.getByText('Расписание не опубликовано')).toBeVisible();
+  const actual=panel.locator('details').filter({hasText:'Подтверждённые явки без расписания'});
+  await expect(actual).toHaveAttribute('open','');
+  await expect(actual.getByText('Сотрудник А')).toBeVisible();
+  await expect(actual.getByText('Приход 09:01')).toBeVisible();
+  await expect(actual.getByText('Сотрудник Б')).toBeVisible();
+  await expect(actual.getByText('Приход 09:10')).toBeVisible();
+  await expect(panel.getByText('Диагностика iiko',{exact:true})).toHaveCount(0);
+  await panel.getByRole('button',{name:'Предыдущий день'}).click();
+  await expect(panel.getByText('Сотрудник А')).toHaveCount(0);
+  await expect(panel.getByText('Сотрудник Б')).toHaveCount(0);
+  await expect(panel.getByText(/2 с подтверждённой явкой/)).toHaveCount(0);
+  await expect(panel.getByText('Явки пока недоступны')).toBeVisible();
+  expect(calls).toHaveLength(3);
+});

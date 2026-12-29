@@ -778,7 +778,7 @@ test('Mobile gallery confirms uncertain upload, restores thirteen photos and rep
    if(last&&body.request_id===last.request_id){expect(body).toEqual(last.body);return last.result}
    expect(body.revision).toBe(revision);expect(body.request_id).toMatch(/^[a-f0-9]{32}$/);
    const slot=body.gallery_slot;let item=photos.find(p=>p.gallery_slot===slot);
-   if(!item){item={id:String(nextId++),question_key:body.question_key,gallery_slot:slot};photos.push(item)}
+   if(!item){item={id:String(nextId++),question_key:body.question_key,gallery_slot:slot,can_delete:true};photos.push(item)}
    const result={id:item.id,revision:++revision};last={request_id:body.request_id,body,result};
    if(loseResponse){loseResponse=false;return{__abort:true}}return result;
   }
@@ -850,8 +850,13 @@ test('Mobile gallery confirms uncertain upload, restores thirteen photos and rep
  expect(photos.map(p=>p.id)).toEqual(before);
  expect(attempts.at(-1).gallery_slot).toBe(12);
  await evidence.locator('.audit-photo-thumb').nth(12).click();
- page.once('dialog',d=>d.accept());
  await dialog.getByRole('button',{name:'Удалить фото'}).click();
+ const confirmation=page.getByRole('dialog',{name:'Удалить фотографию?'});
+ await expect(confirmation).toBeVisible();
+ await confirmation.getByRole('button',{name:'Отмена'}).click();
+ await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(13);
+ await evidence.getByRole('button',{name:'Удалить фото 13',exact:true}).click();
+ await confirmation.getByRole('button',{name:'Удалить фото',exact:true}).click();
  await expect(evidence.locator('summary')).toContainText('Фото · 12');
  await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(12);
  await expect.poll(()=>evidence.locator('.audit-photo-thumb img').evaluateAll(imgs=>imgs.every(img=>img.complete&&img.naturalWidth===96))).toBe(true);
@@ -1405,4 +1410,75 @@ test('guest Control Profile returns to the portal without logging out and offers
   await expect(page).toHaveURL(origin+'/');
   // The actual revoked-cookie redirect is exercised by test_portal_guest_entry.py.
   // This synthetic origin verifies only the click, not browser caching of mock redirects.
+});
+
+test.describe('Synthetic photo deletion evidence',()=>{
+for(const [role,width] of [['Аудитор',1280],['Тайный гость',390]]){
+test('Draft photo direct removal and confirmation — '+role,async({browser,nativePDF},testInfo)=>{
+ const context=await browser.newContext({viewport:{width,height:844},recordVideo:{dir:testInfo.outputPath('recording'),size:{width,height:844}}});
+ const page=await context.newPage();
+ try{
+ const guest=role==='Тайный гость';
+ const definition={title:'Учебный визит · '+role,category:guest?'mystery_guest':'audit',sections:[{title:'Проверка зала',questions:[{text:'Фотография состояния зала',type:'yes_no_na',weight:1,photo_required:true,required:true}]}]};
+ let revision=0,draft=null,nextId=1,removed=0;
+ const photos=[];
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAGAAAABICAIAAACGBWc0AAABF0lEQVR4nO3csUnEYBiAYU8cxwUcwgmsT7DWQhzgsNBa8GoncAgXEARbF7E7gpx5vCK5Q96nCkkgPy8ff/WTxcfX51F+d7zvBRy6AkGBoEBQICgQFAgKBAWCAkGBoEBwsvXu4/PTzOs4ENeXVz/uNEFQICgQFAi2b9JDD8uLGdaxRzfrl5GnTRAUCAoE3oOG3taridaxcba821zfv75P8Ynb89O/v9wEQYGgQFAgKBAUCAoEBYICQYGgQFAgKBAUCAoEBYICQYGgQFAgKBAUCAoEBYICQYGgQFAg2O3wwvBkwQx2OmUwkSYICgQFAu9B42cc/70mCAoEBYJFv6YY1wRBgaBAUCAoEBQICgQFggJBgaBAUCD4BjrUFX6JSjaZAAAAAElFTkSuQmCC','base64');
+ const handler=(key,req)=>{
+  const body=auditUploadBody(key,req);
+  if(key==='me')return{full_name:role,position:role,mystery_guest:guest,can_assign:false,client_kind:'mobile'};
+  if(key==='checks')return{checks:[{id:7,definition,restaurant_name:'Учебный ресторан',restaurant_key:'a',can_complete:true,completed_at:null,due_at:'2090-01-01T10:00:00Z'}]};
+  if(key==='tasks')return{tasks:[],user_id:2};
+  if(key==='checks/draft')return{draft,revision,photo_keys:photos.length?['0:0']:[],photos:photos.slice()};
+  if(key==='checks/draft/save'){expect(body.revision).toBe(revision);draft=body.draft;return{revision:++revision}}
+  if(key==='checks/photo'){expect(body.revision).toBe(revision);const item={id:String(nextId++),question_key:body.question_key,gallery_slot:body.gallery_slot,can_delete:true};photos.push(item);return{id:item.id,revision:++revision}}
+  if(key==='checks/draft/photo'){
+   expect(photos.some(p=>p.id===body.photo_id)).toBeTruthy();
+   const bytes=body.photo_id==='2'&&guest?Buffer.from('bad thumbnail'):png;
+   return{__response:{contentType:'image/png',body:bytes}}
+  }
+  if(key==='checks/draft/photo/delete'){expect(body.revision).toBe(revision);expect(body.photo_id).toBe('2');removed++;photos.splice(1,1);return{revision:++revision,question_key:'0:0',remaining:1}}
+  return {};
+ };
+ nativePDF.setUploadHandler(handler);
+ await mount(page,handler,nativePDF.origin);
+ await page.addInitScript(()=>{sessionStorage.setItem('wokker_control_mobile_token','test');if(navigator.serviceWorker)Object.defineProperty(navigator.serviceWorker,'register',{configurable:true,value:()=>Promise.reject(new Error('Fixture'))});});
+ await page.goto(nativePDF.origin+'/control/mobile');
+ if(!guest)await page.getByRole('button',{name:'Мои проверки',exact:true}).click();
+ await page.getByRole('button',{name:'Начать проверку'}).click();
+ const evidence=page.locator('.audit-evidence');
+ await page.getByRole('button',{name:'Да',exact:true}).click();
+ const choose=()=>choosePhoto(page,evidence.getByRole('button',{name:'Добавить фото',exact:true}),{name:'учебное-фото.png',mimeType:'image/png',buffer:png},'gallery');
+ await choose();await expect(evidence.locator('summary')).toHaveText('Фото · 1');
+ await page.waitForTimeout(1000);
+ await choose();await expect(evidence.locator('summary')).toHaveText('Фото · 2');
+ await page.waitForTimeout(1400);
+ if(guest)await expect(evidence.getByText('Не удалось показать фото')).toBeVisible();else await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(2);
+ const trigger=evidence.getByRole('button',{name:'Удалить фото 2',exact:true});
+ await expect(trigger).toBeVisible();
+ await trigger.click();
+ const confirmation=page.getByRole('dialog',{name:'Удалить фотографию?'});
+ await expect(confirmation).toBeVisible();
+ await page.waitForTimeout(1400);
+ await confirmation.getByRole('button',{name:'Отмена',exact:true}).click();
+ expect(removed).toBe(0);
+ await trigger.click();
+ await page.waitForTimeout(1800);
+ await confirmation.getByRole('button',{name:'Удалить фото',exact:true}).click();
+ await expect(evidence.locator('summary')).toHaveText('Фото · 1');
+ await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(1);
+ expect(removed).toBe(1);
+ await expect(page.getByRole('button',{name:'Да',exact:true})).toHaveAttribute('aria-pressed','true');
+ await page.getByRole('button',{name:'Сохранить и выйти',exact:true}).click();
+ await page.getByRole('button',{name:'Начать проверку'}).click();
+ if(!(await evidence.evaluate(el=>el.open)))await evidence.locator('summary').click();
+ await expect(evidence.locator('summary')).toHaveText('Фото · 1');
+ await expect(page.getByRole('button',{name:'Да',exact:true})).toHaveAttribute('aria-pressed','true');
+ expect(photos.map(p=>p.id)).toEqual(['1']);
+ await fitsViewport(page);
+ await page.waitForTimeout(1600);
+ }finally{
+  const video=page.video();await context.close();if(video)await video.saveAs(testInfo.outputPath('video.webm'));
+ }
+});
+}
 });

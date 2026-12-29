@@ -78,6 +78,7 @@ from routes.timesheet_payments import routes as timesheet_payment_routes
 from routes.content import routes as content_routes
 from routes.core import routes as core_routes
 from routes.notification_positions import routes as notification_position_routes
+from routes.stoplists_draft import routes as stoplists_draft_routes
 from routes.academy import routes as academy_routes
 from routes.sales import _recalc_summary as sales_recalc_summary, _save_records as sales_save_records
 from routes.sales import routes as sales_routes, IIKO_CHECK_HISTORY, close_iiko_check_history
@@ -539,6 +540,10 @@ async def handle_admin_js(request):
     )
 
 
+async def handle_admin_stoplists_draft_js(request):
+    return await _send_static_file("admin-stoplists-draft.js", "application/javascript")
+
+
 async def handle_admin_soft_depth_css(request):
     return await _send_static_file("admin-soft-depth.css", "text/css")
 
@@ -765,6 +770,7 @@ app.add_routes(timesheet_payment_routes)
 app.add_routes(content_routes)
 app.add_routes(core_routes)
 app.add_routes(notification_position_routes)
+app.add_routes(stoplists_draft_routes)
 app.add_routes(academy_routes)
 init_catalogue(app)
 app[IIKO_CHECK_HISTORY] = iiko_sales_check_history.Job()
@@ -844,6 +850,7 @@ app.router.add_get("/admin", handle_admin_page)
 app.router.add_get("/admin/", handle_admin_page)
 app.router.add_get("/admin.css", handle_admin_css)
 app.router.add_get("/admin.js", handle_admin_js)
+app.router.add_get("/admin-stoplists-draft.js", handle_admin_stoplists_draft_js)
 app.router.add_get("/admin-soft-depth.css", handle_admin_soft_depth_css)
 app.router.add_get("/admin-dashboard-soft-depth.js", handle_admin_dashboard_soft_depth_js)
 app.router.add_get("/admin-iiko-same-point-review.js", handle_admin_iiko_same_point_js, allow_head=False)

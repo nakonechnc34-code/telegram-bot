@@ -212,7 +212,9 @@ def load_network_point(restaurant_key, now, environ: Mapping[str, str] | None = 
                 if type(worker) is not dict or set(worker) != {"wokker_user_id", "iiko_employee_id"}:
                     return reject(reason)
                 user_id, remote = worker["wokker_user_id"], _identifier(worker["iiko_employee_id"])
-                if type(user_id) is not int or user_id < 1 or user_id in assigned or remote in linked:
+                # WOKKER IDs flow into PostgreSQL bigint, eligibility and snapshot scopes.
+                if (type(user_id) is not int or not 1 <= user_id <= 2**63-1
+                        or user_id in assigned or remote in linked):
                     return reject(reason)
                 assigned.add(user_id)
                 linked.add(remote)

@@ -610,11 +610,17 @@ function showOverview(data) {
       const partialChecks=c?.confirmed_partial_checks;
       const hasPartial=Number.isSafeInteger(partialChecks)&&partialChecks>=0;
       const hasConfirmed=Number.isSafeInteger(confirmed)&&confirmed>=0;
+      const unassessed=Number.isSafeInteger(c?.unassessed_points)&&c.unassessed_points>0?c.unassessed_points:0;
       const partial=counts&&!knownCheck(item.amount)&&c&&Number.isSafeInteger(c.confirmed_points)&&
-        Number.isSafeInteger(c.points_with_rows)&&c.confirmed_points>=0&&c.confirmed_points<c.points_with_rows&&
+        Number.isSafeInteger(c.points_with_rows)&&c.confirmed_points>=0&&c.confirmed_points<=c.points_with_rows&&
+        (c.confirmed_points<c.points_with_rows||unassessed>0)&&
         ((hasConfirmed&&c.confirmed_points>0)||hasPartial);
+      const pointWord=unassessed%10===1&&unassessed%100!==11?"точка":
+        [2,3,4].includes(unassessed%10)&&![12,13,14].includes(unassessed%100)?"точки":"точек";
+      const extra=unassessed?" · ещё "+unassessed+" "+pointWord+" без полной сверки канала":"";
       const note=partial?"Подтверждено "+checksText((hasConfirmed?confirmed:0)+(hasPartial?partialChecks:0))+
-        (hasPartial?" · полностью "+c.confirmed_points+" из "+c.points_with_rows+" точек":" · "+c.confirmed_points+" из "+c.points_with_rows+" точек с записями"):null;
+        (hasPartial?" · полностью "+c.confirmed_points+" из "+c.points_with_rows+" точек":" · "+c.confirmed_points+" из "+c.points_with_rows+" точек с записями")+extra:
+        counts&&!knownCheck(item.amount)&&unassessed?"Без полной сверки канала: ещё "+unassessed+" "+pointWord:null;
       const b=rowButton(channelNames[item.key],format(item.amount),note,()=>channelDetail(item.key),false);
       b.classList.add("channel-row");b.dataset.channel=item.key;
       b.setAttribute("aria-haspopup","dialog");

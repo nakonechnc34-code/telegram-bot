@@ -729,6 +729,48 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
                 assert channel_rows[name]["checks_coverage"] == dict(
                     confirmed_checks=None, confirmed_points=0, points_with_rows=1, confirmed_partial_checks=1)
 
+            # Point a has no Kiosk or unmapped rows but has an incomplete iiko
+            # hour. Point empty has a truly confirmed zero Hall count and
+            # complete Kiosk/unmapped counts. The network cannot claim these
+            # existing channels are complete or invent activity for point a.
+            await conn.execute("""
+                INSERT INTO sales_records (import_id,restaurant_key,sale_date,quantity,total_amount,payment_method,extra_data)
+                VALUES
+                (1,'empty','2026-10-10',NULL,80,'Kiosk','{"opening_hour":10,"check_count":2,"iiko_hour_checks_contribution":3,"iiko_hour_discount_contribution":"0"}'),
+                (1,'empty','2026-10-10',NULL,20,'Mystery','{"opening_hour":10,"check_count":1,"iiko_hour_checks_contribution":0,"iiko_hour_discount_contribution":"0"}'),
+                (1,'empty','2026-10-10',NULL,10,'Cash','{"opening_hour":10,"check_count":0,"iiko_hour_checks_contribution":0,"iiko_hour_discount_contribution":"0"}')
+            """)
+            both=dict(period="custom",date_from="2026-10-10",date_to="2026-10-10",restaurant_keys=["a","empty"])
+            network=await mobile(**both)
+            assert network["turnover"]==410 and network["metrics"]["checks"]==8
+            ch={x["key"]:x for x in network["channels"]}
+            for name,count in (("kiosk",2),("other",1)):
+                assert ch[name]["checks"] is None
+                assert ch[name]["checks_coverage"]==dict(confirmed_checks=count,confirmed_points=1,
+                                                         points_with_rows=1,unassessed_points=1)
+            assert ch["hall"]["checks"] is None
+            assert ch["hall"]["checks_coverage"]==dict(confirmed_checks=0,confirmed_points=1,
+                                                        points_with_rows=2,confirmed_partial_checks=1)
+            rows={x["key"]:x["current"] for x in network["comparisons"]}
+            assert rows["a"]["checks"]==5 and rows["a"]["kiosk_checks"] is None and rows["a"]["other_checks"] is None
+            assert rows["empty"]["hall_checks"]==0 and rows["empty"]["kiosk_checks"]==2
+            selected=await mobile(**both,channel="kiosk")
+            assert selected["turnover"]==80 and selected["metrics"]["checks"] is None
+            assert next(x for x in selected["channels"] if x["key"]=="kiosk")["checks_coverage"]==ch["kiosk"]["checks_coverage"]
+            full=await mobile(**{**both,"restaurant_keys":["empty"]},channel="kiosk")
+            assert full["turnover"]==80 and full["metrics"]["checks"]==2
+
+            desktop=await call(sales.sales_dashboard,both)
+            assert desktop["overview"]["total_sales"]==410 and desktop["overview"]["checks"]==8
+            exe={x["key"]:x["current"] for x in desktop["executive_restaurants"]}
+            assert exe["a"]["checks"]==5 and exe["a"]["kiosk_checks"] is None and exe["a"]["other_checks"] is None
+            assert exe["a"]["iiko_check_coverage_incomplete"] is True and not exe["a"].get("kiosk_has_activity")
+            assert exe["empty"]["hall_checks"]==0 and exe["empty"]["kiosk_checks"]==2
+            desktop_selected=await call(sales.sales_dashboard,{**both,"channel":"kiosk"})
+            assert desktop_selected["overview"]["total_sales"]==80 and desktop_selected["overview"]["checks"] is None
+            desktop_full=await call(sales.sales_dashboard,{**both,"restaurant_keys":["empty"],"channel":"kiosk"})
+            assert desktop_full["overview"]["total_sales"]==80 and desktop_full["overview"]["checks"]==2
+
             # A corrupted/older saved iiko hour must never look confirmed:
             # +1 check in hour 11 and -1 in hour 12 balance at day level,
             # but cannot be moved between hours or distributed by revenue.
@@ -1605,6 +1647,49 @@ def test_order_evidence_reads_only_owned_point_day_in_postgres(monkeypatch):
             assert rows["Cash"]["total_checks"] == 3 and rows["Cash"]["payment_checks"] == 2
             assert rows["App"]["total_checks"] == 0 and rows["App"]["payment_checks"] is None
             assert await conn.fetchval("SELECT COUNT(*) FROM sales_records") == 4
+            expected={(10,"Cash"):{"total_amount":40},(10,"App"):{"total_amount":60}}
+            baseline={10:(100,3)}
+            compare=sales.iiko_sales_order_evidence._stored_comparison
+            # Explicit check_count must not stand in for absent independent data;
+            # even a legacy quantity from an iiko-owned row is not payment proof.
+            await conn.execute("""
+                UPDATE sales_records SET extra_data='{"opening_hour":10,"check_count":3}'
+                WHERE restaurant_key='a' AND sale_date='2026-12-22' AND payment_method='Cash';
+                UPDATE sales_records SET quantity=0,
+                    extra_data='{"opening_hour":10,"iiko_hour_checks_contribution":0,"source_restaurant":"legacy"}'
+                WHERE restaurant_key='a' AND sale_date='2026-12-22' AND payment_method='App';
+            """)
+            monkeypatch.setattr(sales, "_iiko_next_check", 0)
+            missing = (await call())[4]
+            groups={r["payment_method"]:dict(r) for r in missing}
+            assert groups["Cash"]["total_check_rows"] == 0 and groups["Cash"]["total_checks"] is None
+            assert groups["App"]["payment_check_rows"] == 0 and groups["App"]["payment_checks"] is None
+            assert compare(missing,expected,baseline) == {"state":"saved_baseline_mismatch"}
+            await conn.execute("""
+                UPDATE sales_records SET extra_data='{"opening_hour":10,"iiko_hour_checks_contribution":3,"check_count":3}'
+                WHERE restaurant_key='a' AND sale_date='2026-12-22' AND payment_method='Cash';
+            """)
+            monkeypatch.setattr(sales, "_iiko_next_check", 0)
+            assert compare((await call())[4],expected,baseline) == dict(
+                state="compared",covered_hours=0,observed_hours=1,confirmed_checks=0)
+            # True explicit payment zero can certify a complete independent hour.
+            await conn.execute("""
+                UPDATE sales_records SET extra_data='{"opening_hour":10,"iiko_hour_checks_contribution":0,"check_count":0}'
+                WHERE restaurant_key='a' AND sale_date='2026-12-22' AND payment_method='App';
+            """)
+            monkeypatch.setattr(sales, "_iiko_next_check", 0)
+            assert compare((await call())[4],expected,baseline) == dict(
+                state="compared",covered_hours=1,observed_hours=1,confirmed_checks=3)
+            # A duplicate row whose amount/count contribution is zero keeps all
+            # grouped totals identical, but cannot certify the saved snapshot.
+            await conn.execute("""
+                INSERT INTO sales_records VALUES
+                (1,'a','2026-12-22','Cash',123,0,
+                 '{"opening_hour":10,"iiko_hour_checks_contribution":0,"check_count":0}');
+            """)
+            monkeypatch.setattr(sales, "_iiko_next_check", 0)
+            assert compare((await call())[4],expected,baseline) == {"state":"saved_baseline_mismatch"}
+            await conn.execute("DELETE FROM sales_records WHERE quantity=123")
             # A foreign row on the exact point/day blocks snapshot comparison;
             # it is never silently included, overwritten or removed.
             await conn.execute("""
@@ -1617,5 +1702,383 @@ def test_order_evidence_reads_only_owned_point_day_in_postgres(monkeypatch):
         finally:
             await conn.execute("RESET search_path")
             await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await conn.close()
+    asyncio.run(scenario())
+
+
+def test_bounded_sales_executive_compact_benchmark_and_parity(monkeypatch, capsys):
+    """Diagnostic, not a latency gate. Compact SQL vs exact #802 reference.
+    
+    Only existing disposable Sales PG16 CI. No external source or installed
+    database: 14 points x 42 days x 12 hours x 4 payment rows = 28,224 rows.
+    Complete and incomplete fixtures must give equivalent #802 results;
+    separate differential cases below cover the uncertainty contract.
+    """
+    import math
+    import statistics
+    import time
+    from datetime import date, timedelta
+    from urllib.parse import urlsplit
+    
+    parsed = urlsplit(DSN)
+    if (parsed.scheme != "postgresql" or parsed.hostname != "127.0.0.1"
+            or parsed.path != "/sales_test" or parsed.query or parsed.fragment):
+        pytest.skip("benchmark is confined to the existing disposable Sales CI database")
+    start = date(2026, 9, 1)
+    end = start + timedelta(days=42)
+    keys = [f"synthetic-perf-{i:02}" for i in range(14)]
+    mapping = {"Cash": "Зал", "Delivery": "Доставка", "App": "Приложение", "Kiosk": "Киоск"}
+    row_count = 14 * 42 * 12 * 4
+    warm_runs = 7
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = datetime(2026, 12, 28, 16, 0, tzinfo=ZoneInfo("Europe/Moscow"))
+            return value.astimezone(tz) if tz else value.replace(tzinfo=None)
+
+    class Request(dict):
+        app = None
+        async def json(self):
+            return self["body"]
+
+    # Verbatim #802 full-hour executive projection. It is an isolated
+    # reference only; the candidate handler uses the compact query.
+    def reference_sql(where, channel):
+        total = sales.ALL_CHECKS if not channel else sales.PAYMENT_CHECKS
+        discounts = "(sr.extra_data::jsonb->>'reported_discount')::numeric"
+        if not channel:
+            discounts = f"COALESCE({discounts}, (sr.extra_data::jsonb->>'iiko_hour_discount_contribution')::numeric)"
+        return f"""
+                SELECT sr.restaurant_key, sr.payment_method, sr.sale_date AS day,
+                       CASE WHEN (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
+                            THEN (sr.extra_data::jsonb->>'opening_hour')::int END AS hour,
+                       COUNT(*) AS row_count, SUM(sr.total_amount) AS sales,
+                       COUNT({total}) AS check_rows, SUM({total}) AS checks,
+                       COUNT({discounts}) AS discount_rows, SUM({discounts}) AS discounts,
+                       COUNT({sales.PAYMENT_CHECKS}) AS payment_check_rows, SUM({sales.PAYMENT_CHECKS}) AS payment_checks,
+                       COUNT(*) FILTER (WHERE snap.import_id IS NOT NULL OR
+                           sr.extra_data::jsonb ? 'iiko_hour_checks_contribution') AS iiko_rows,
+                       COUNT({sales.IIKO_HOUR_CHECKS}) AS independent_rows,
+                       SUM({sales.IIKO_HOUR_CHECKS}) AS independent_checks,
+                       BOOL_OR(sr.total_amount <> 0 OR COALESCE({sales.PAYMENT_CHECKS}, 0) > 0) AS payment_activity
+                FROM sales_records sr LEFT JOIN sales_iiko_snapshots snap
+                  ON snap.restaurant_key=sr.restaurant_key AND snap.sale_date=sr.sale_date AND snap.import_id=sr.import_id
+                {where} GROUP BY 1, 2, 3, 4
+            """
+
+    def reference_metrics(rows, methods, other=False):
+        whole=sales.reconcile_stored_channel_groups(rows)
+        incomplete=sales._incomplete_iiko_points(whole)
+        selected=whole if methods is None else sales.reconcile_stored_channel_groups(rows,methods,other=other)
+        return (sales._executive_restaurant_metrics(selected,mapping,incomplete_points=incomplete,
+                                                   channel_filtered=methods is not None),incomplete)
+
+    def compact_metrics(rows, methods):
+        from utils.sales_executive_compact import executive_compact_rows
+        selected,incomplete=executive_compact_rows(rows)
+        return (sales._executive_restaurant_metrics(selected,mapping,incomplete_points=incomplete,
+                                                   channel_filtered=methods is not None),incomplete)
+
+    def assert_parity(reference,compact):
+        a,ai=reference
+        b,bi=compact
+        assert ai==bi and a.keys()==b.keys()
+        for key in a:
+            assert a[key].keys()==b[key].keys()
+            for field,value in a[key].items():
+                actual=b[key][field]
+                # Compact sums preserve Decimal until the existing presentation
+                # helper; sub-cent floating accumulation order is not data loss.
+                if type(value) is float and "checks" not in field:
+                    assert actual==pytest.approx(value,rel=1e-12,abs=1e-8), (key,field)
+                else:
+                    assert actual==value,(key,field)
+
+    def timing(values):
+        ordered = sorted(values)
+        return {"median_ms": round(statistics.median(ordered), 2),
+                "p95_nearest_rank_ms": round(ordered[math.ceil(.95 * len(ordered)) - 1], 2)}
+
+    def plan_summary(document):
+        top = document[0]
+        root = top["Plan"]
+        nodes = []
+        record_scan_rows = 0
+        record_filter_rows = 0
+        def visit(node):
+            nonlocal record_scan_rows, record_filter_rows
+            nodes.append(node["Node Type"])
+            if node.get("Relation Name") == "sales_records":
+                loops = node.get("Actual Loops", 0)
+                record_scan_rows += node.get("Actual Rows", 0) * loops
+                record_filter_rows += node.get("Rows Removed by Filter", 0) * loops
+            for child in node.get("Plans", []):
+                visit(child)
+        visit(root)
+        return {"node_types": nodes, "record_scan_rows": record_scan_rows,
+                "record_filter_rows": record_filter_rows,
+                "root_shared_hit_blocks": root.get("Shared Hit Blocks", 0),
+                "root_shared_read_blocks": root.get("Shared Read Blocks", 0),
+                "execution_ms": top.get("Execution Time")}
+
+    async def scenario():
+        conn = await asyncpg.connect(DSN)
+        schema = "sales_perf_ci_" + uuid4().hex
+        created = False
+        try:
+            # Validate target before creating anything; no real source/client.
+            target = await conn.fetchrow("""SELECT current_database() AS database,
+                         current_setting('server_version_num')::int AS version""")
+            assert target["database"] == "sales_test" and 160000 <= target["version"] < 170000
+            await conn.execute(f'CREATE SCHEMA "{schema}"')
+            created = True
+            await conn.execute(f'SET search_path TO "{schema}"')
+            await conn.execute("""
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text NOT NULL,
+                    address text, sort integer, territory_manager_id bigint, force_status text DEFAULT 'open');
+                CREATE TABLE users (user_id bigint PRIMARY KEY, full_name text, position text);
+                CREATE TABLE control_guest_identity_history (user_id bigint NOT NULL, full_name text NOT NULL,
+                    login text NOT NULL, PRIMARY KEY(user_id,full_name,login));
+            """)
+            for filename in ("002_create_sales_tables.sql", "004_sales_order_type_settings.sql",
+                             "023_sales_daily_plans.sql", "036_sales_iiko_pilot.sql", "040_sales_iiko_unknown_metrics.sql",
+                             "041_sales_hall_plans.sql", "049_sales_plan_hall_methods.sql"):
+                await conn.execute((ROOT / "database" / filename).read_text(encoding="utf-8"))
+            await conn.executemany("INSERT INTO restaurants(key,name) VALUES($1,$1)", [(k,) for k in keys])
+            await conn.execute("INSERT INTO sales_order_type_settings(id,mapping) VALUES(1,$1::jsonb)",
+                               json.dumps(mapping, ensure_ascii=False))
+            await conn.execute("""
+                INSERT INTO sales_imports(restaurant_key,filename,file_path,status,processed_at)
+                SELECT r.key,d::date::text,'synthetic','completed',now()
+                FROM restaurants r CROSS JOIN generate_series($1::date,$2::date-1,interval '1 day') d
+            """, start,end)
+            await conn.execute("""
+                INSERT INTO sales_iiko_snapshots(restaurant_key,sale_date,import_id,fingerprint,observed_at)
+                SELECT restaurant_key,filename::date,id,repeat('a',64)||':'||repeat('b',64)||':'||repeat('c',64),now()
+                FROM sales_imports
+            """)
+            await conn.execute("""
+                INSERT INTO sales_records(import_id,restaurant_key,sale_date,quantity,total_amount,payment_method,extra_data)
+                SELECT i.id,i.restaurant_key,i.filename::date,NULL,
+                       (h*10+p*25)::numeric, (ARRAY['Cash','Delivery','App','Kiosk'])[p],
+                       jsonb_build_object('opening_hour',h,'check_count',p,
+                           'iiko_hour_checks_contribution',CASE WHEN p=1 THEN 10 ELSE 0 END,
+                           'iiko_hour_discount_contribution',CASE WHEN p=1 THEN '1.00' ELSE '0.00' END)
+                FROM sales_imports i CROSS JOIN generate_series(9,20) h CROSS JOIN generate_series(1,4) p
+            """)
+            assert row_count == await conn.fetchval("SELECT count(*) FROM sales_records")
+            assert row_count <= 100000
+            await conn.execute("ANALYZE sales_records")
+            await conn.execute("ANALYZE sales_iiko_snapshots")
+            await conn.execute("SET statement_timeout='5s'")
+
+            class Pool:
+                @asynccontextmanager
+                async def acquire(self):
+                    yield conn
+            async def allowed(user):
+                return None
+            monkeypatch.setattr(sales.db,"get_pool",lambda app:Pool())
+            monkeypatch.setattr(sales,"_allowed_rests",allowed)
+            monkeypatch.setattr(sales,"datetime",Clock)
+            report = {}
+            for channel in (None,"kiosk"):
+                captured=[]
+                body={"period":"custom","date_from":start.isoformat(),
+                      "date_to":(end-timedelta(days=1)).isoformat(),"restaurant_keys":keys}
+                if channel:
+                    body["channel"]=channel
+                with conn.query_logger(captured.append):
+                    response=await sales.sales_dashboard.__wrapped__(
+                        Request(body=body,admin={"user_id":1,"is_super_admin":True}))
+                    await asyncio.sleep(0)
+                assert response.status==200,response.text
+                executive=[q for q in captured if "AS payment_activity" in q.query
+                           and "AS iiko_rows" in q.query]
+                assert len(executive)==2  # Current and comparison, no N+1.
+                current=[q for q in executive if tuple(q.args[:2])==(start,end)]
+                assert len(current)==1
+                candidate=current[0]
+                assert len(candidate.args)==(4 if channel else 3) and set(candidate.args[2])==set(keys)
+                methods=["Kiosk"] if channel else None
+                if channel:
+                    assert list(candidate.args[3])==methods
+                prior_args=candidate.args[:3]
+                where="WHERE sr.sale_date >= $1 AND sr.sale_date < $2 AND sr.restaurant_key = ANY($3)"
+                query_base=reference_sql(where,channel)
+                variants={"reference_802":(query_base,prior_args,lambda rows:reference_metrics(rows,methods)),
+                          "compact":(candidate.query,candidate.args,lambda rows:compact_metrics(rows,methods))}
+                metrics={}
+                sizes={}
+                async def measure(label):
+                    query,args,aggregate=variants[label]
+                    ts=time.perf_counter()
+                    rows=await conn.fetch(query,*args)
+                    sql_ms=(time.perf_counter()-ts)*1000
+                    ts=time.perf_counter()
+                    result=aggregate(rows)
+                    python_ms=(time.perf_counter()-ts)*1000
+                    return sql_ms,python_ms,len(rows),result
+                for _ in range(2):
+                    for label in variants:
+                        _,_,sizes[label],metrics[label]=await measure(label)
+                assert_parity(metrics["reference_802"],metrics["compact"])
+                assert all(item["checks"]==(42*12*(4 if channel else 10))
+                           for item in metrics["compact"][0].values())
+                assert sizes["reference_802"]==row_count
+                assert sizes["compact"]==14*(1 if channel else 4)
+                samples={label:[] for label in variants}
+                for index in range(warm_runs):
+                    order=("reference_802","compact") if index%2==0 else ("compact","reference_802")
+                    for label in order:
+                        sql_ms,python_ms,n,result=await measure(label)
+                        assert n==sizes[label] and result==metrics[label]
+                        samples[label].append((sql_ms,python_ms))
+                mode={"actual_handler_executive_queries":len(executive)}
+                for label,(query,args,_) in variants.items():
+                    raw=await conn.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+query,*args)
+                    doc=json.loads(raw) if isinstance(raw,str) else raw
+                    values=samples[label]
+                    mode[label]={"result_rows":sizes[label],
+                                 "query_and_transfer":timing([s for s,_ in values]),
+                                 "python_representation":timing([p for _,p in values]),
+                                 "total":timing([s+p for s,p in values]),
+                                 "plan":plan_summary(doc)}
+                report[channel or "all"]=mode
+            # Differential cases: synthetic evidence only, exact #802
+            # reference and compact query under identical date/point filters.
+            from decimal import Decimal
+            from utils.sales_executive_compact import executive_compact_sql
+
+            case_day=end+timedelta(days=2)
+            async def add_case(point,day,entries,*,iiko=True,suffix="main"):
+                import_id=await conn.fetchval("""
+                    INSERT INTO sales_imports(restaurant_key,filename,file_path,status,processed_at)
+                    VALUES($1,$2,'synthetic','completed',now()) RETURNING id
+                """, keys[point],day.isoformat()+"-"+suffix)
+                if iiko:
+                    await conn.execute("""
+                        INSERT INTO sales_iiko_snapshots(restaurant_key,sale_date,import_id,fingerprint,observed_at)
+                        VALUES($1,$2,$3,repeat('a',64),now())
+                    """, keys[point],day,import_id)
+                await conn.executemany("""
+                    INSERT INTO sales_records(import_id,restaurant_key,sale_date,payment_method,quantity,total_amount,extra_data)
+                    VALUES($1,$2,$3,$4,$5,$6,$7::jsonb)
+                """,[(import_id,keys[point],day,method,qty,Decimal(str(amount)),json.dumps(extra))
+                     for method,qty,amount,extra in entries])
+
+            def bucket(method,h,amount,ind=None,pay=None,*,qty=None,legacy=False,discount="0.00"):
+                extra={"opening_hour":h,"iiko_hour_discount_contribution":discount,
+                       "reported_discount":discount}
+                if ind is not None:
+                    extra["iiko_hour_checks_contribution"]=ind
+                if pay is not None:
+                    extra["check_count"]=pay
+                if legacy:
+                    extra["source_restaurant"]="synthetic"
+                return method,qty,amount,extra
+
+            # Complete true zero, raw NULL/empty/unmapped methods, exact cents.
+            await add_case(0,case_day,[
+                bucket("Cash",10,"12.34",4,0,discount="1.25"),
+                bucket("Kiosk",10,"0.00",0,2),
+                bucket(None,10,"3.21",0,1),
+                bucket("",10,"4.56",0,1),
+                bucket("Unmapped",11,"0.00",0,0)])
+            # Four whole missing-payment hours, 94 independent checks, all
+            # known totals remain; no selected Kiosk row on this point/day.
+            await add_case(1,case_day,[
+                bucket("Cash",10,"1.01",5,3),
+                bucket("Delivery",10,"2.02",0,2),
+                *[bucket(m,h,"3.03",n if m=="Cash" else 0)
+                   for h,n in ((11,20),(12,24),(13,25),(14,25)) for m in ("Cash","Delivery")]])
+            # Duplicate bucket despite equal totals and amount/discount
+            # cancellations; independent activity remains true.
+            await add_case(2,case_day,[
+                bucket("Cash",10,"5.01",2,1,discount="1.00"),
+                bucket("Cash",10,"-5.01",0,1,discount="-1.00")])
+            # Validated numeric parsing must reject all malformed values.
+            await add_case(3,case_day,[
+                bucket("Cash",10,"1.00","NaN","NaN"),
+                bucket("Delivery",11,"2.00",-1,-1),
+                bucket("App",12,"3.00",1.5,1.5),
+                bucket("Kiosk",13,"4.00",2147483648,2147483648),
+                bucket("Cash",14,"5.00","bad","bad")])
+            await add_case(4,case_day,[bucket("Kiosk","bad","6.00",1,1)])
+            # Excel-only legacy quantity fallback and explicit zero stay valid.
+            await add_case(5,case_day,[
+                bucket("Cash",10,"8.00",qty=4,legacy=True),
+                bucket(None,11,"0.00",pay=0)],iiko=False)
+            # Mixed point/day: one iiko hour and one Excel-only hour.
+            await add_case(6,case_day,[bucket("Cash",10,"9.00",2,2)])
+            await add_case(6,case_day,[bucket("Delivery",11,"3.00",qty=2,legacy=True)],
+                           iiko=False,suffix="excel")
+            # Cross-hour cancellation cannot verify each mismatching hour.
+            await add_case(7,case_day,[
+                bucket("Cash",10,"3.00",3,4),bucket("Delivery",10,"1.00",0,0),
+                bucket("Cash",11,"2.00",3,2),bucket("Delivery",11,"1.00",0,0)])
+            marker=bucket(None,0,"0.00",0,0)
+            marker[3]["iiko_confirmed_empty"]=True
+            await add_case(8,case_day,[marker])
+            # Existing legacy fallback semantics in an iiko-labelled bucket
+            # are preserved exactly, not broadened or silently changed.
+            await add_case(9,case_day,[bucket("Cash",10,"7.00",2,qty=2,legacy=True)])
+            # Three additional whole missing hours (12+15+17), and a complete
+            # Kiosk day at the same point later: selected-period uncertainty persists.
+            await add_case(10,case_day,[
+                bucket("Cash",9,"1.00",2,2),
+                *[bucket(m,h,"2.00",n if m=="Cash" else 0)
+                   for h,n in ((10,12),(11,15),(12,17)) for m in ("Cash","Delivery")]])
+            await add_case(10,case_day+timedelta(days=1),[bucket("Kiosk",10,"10.00",2,2)])
+            # The excluded point and out-of-window date must never enter output.
+            await add_case(11,case_day,[bucket("Kiosk",10,"999999.00",99,99)])
+            await add_case(0,case_day-timedelta(days=1),[bucket("Kiosk",10,"999999.00",99,99)])
+
+            async def differential(first,last,scope,methods=None,other=False,cutoff=None):
+                where="WHERE sr.sale_date >= $1 AND sr.sale_date < $2 AND sr.restaurant_key = ANY($3)"
+                if cutoff is not None:
+                    where+=" AND "+sales._sales_completed_hour_condition(cutoff)
+                args=[first,last,scope]
+                filtered=methods is not None
+                discounts="(sr.extra_data::jsonb->>'reported_discount')::numeric"
+                if not filtered:
+                    discounts=f"COALESCE({discounts}, (sr.extra_data::jsonb->>'iiko_hour_discount_contribution')::numeric)"
+                ref=await conn.fetch(reference_sql(where,filtered),*args)
+                compact=await conn.fetch(executive_compact_sql(
+                    where,discounts_value=discounts,channel_filtered=filtered,other=other,
+                    method_index=len(args)+1 if filtered else None),*([*args,methods] if filtered else args))
+                outcome=reference_metrics(ref,methods,other)
+                assert_parity(outcome,compact_metrics(compact,methods))
+                assert keys[11] not in outcome[0] and keys[11] not in outcome[1]
+                return outcome
+
+            scopes=keys[:11]
+            full,unknown=await differential(case_day,case_day+timedelta(days=2),scopes)
+            assert full[keys[0]]["checks"]==4 and full[keys[8]]["checks"]==0 and full[keys[5]]["checks"]==4
+            assert full[keys[1]]["checks"]==99 and full[keys[10]]["checks"]==48
+            assert {keys[i] for i in (1,2,3,4,6,7,10)} <= unknown
+            assert keys[0] not in unknown and keys[5] not in unknown and keys[8] not in unknown
+            kiosk,unknown_kiosk=await differential(case_day,case_day+timedelta(days=2),scopes,["Kiosk"])
+            assert kiosk[keys[10]]["checks"] is None and keys[1] in unknown_kiosk
+            assert keys[1] not in kiosk  # separate uncertainty, no invented channel
+            await differential(case_day,case_day+timedelta(days=2),scopes,["Cash"])
+            await differential(case_day,case_day+timedelta(days=2),scopes,list(mapping),other=True)
+            await differential(case_day,case_day+timedelta(days=2),scopes,cutoff=11)
+            later,unknown_later=await differential(case_day+timedelta(days=1),
+                                                   case_day+timedelta(days=2),scopes,["Kiosk"])
+            assert later[keys[10]]["checks"]==2 and not unknown_later
+
+            # Deliberately visible in CI stdout; no timing threshold or claims
+            # about actual production latency or 367-day scaling.
+            with capsys.disabled():
+                print("SALES_EXECUTIVE_COMPACT_BENCHMARK="+json.dumps(
+                    {"rows":row_count,"days":42,"points":14,"runs":warm_runs,"modes":report},
+                    sort_keys=True))
+        finally:
+            if created:
+                await conn.execute("RESET statement_timeout")
+                await conn.execute("RESET search_path")
+                await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             await conn.close()
     asyncio.run(scenario())

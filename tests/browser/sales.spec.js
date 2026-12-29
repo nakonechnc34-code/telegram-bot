@@ -734,6 +734,19 @@ test('channel cards label confirmed checks as partial without a fabricated avera
   await expect(hall.getByText('Подтверждено 7 шт. · 1 из 2 точек с активностью',{exact:true})).toBeVisible();
 });
 
+test('channel card cannot call absent activity at an incomplete point a confirmed zero',async ({page})=>{
+  await openSales(page);
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{channel:'all'},imports:[],executive_restaurants:[
+    {key:'a',name:'Альфа',current:{sales:700,hall:700,hall_checks:7,hall_has_activity:true}},
+    {key:'b',name:'Бета',current:{sales:200,hall:0,hall_checks:null,iiko_check_coverage_incomplete:true}},
+  ]}}}));
+  await openAnalyticsReport(page,'channels');
+  const hall=page.locator('.v47-channel-card').filter({has:page.getByRole('heading',{name:'Зал',exact:true})});
+  await expect(hall.locator('.v47-channel-mini strong').nth(0)).toHaveText('—');
+  await expect(hall.locator('.v47-channel-mini strong').nth(1)).toHaveText('—');
+  await expect(hall.getByText('Подтверждено 7 шт. · 1 из 1 точек с активностью · ещё 1 точка без полной сверки канала',{exact:true})).toBeVisible();
+});
+
 test('Management pages expose only relevant filters',async ({page})=>{
   await openSales(page);
   const requests=[];

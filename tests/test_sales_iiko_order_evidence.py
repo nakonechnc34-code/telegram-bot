@@ -124,6 +124,13 @@ def test_saved_comparison_requires_same_payment_groups_and_total():
                    payment_check_rows=0,payment_checks=None) for (hour,label),rec in EXPECTED.items()]
     result = run(stored=stored)
     assert result["stored_comparison"] == dict(state="compared",covered_hours=0,observed_hours=1,confirmed_checks=0)
+    # A missing independent contribution or two saved rows with the same
+    # aggregate can never certify a canonical baseline.
+    stored[0]["total_check_rows"] = 0
+    assert run(stored=stored)["stored_comparison"] == {"state":"saved_baseline_mismatch"}
+    stored[0]["total_check_rows"] = stored[0]["row_count"] = 2
+    assert run(stored=stored)["stored_comparison"] == {"state":"saved_baseline_mismatch"}
+    stored[0]["total_check_rows"] = stored[0]["row_count"] = 1
     stored[0]["sales"] += 1
     assert run(stored=stored)["stored_comparison"] == {"state":"saved_baseline_mismatch"}
 

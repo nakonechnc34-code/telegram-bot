@@ -130,6 +130,8 @@ def token_hash(request):
         return None
     return hashlib.sha256(token.encode()).hexdigest()
 
+from routes.control_mobile_archive import PATHS as MOBILE_ARCHIVE_PATHS
+
 MOBILE_PATHS = frozenset({
     "/api/control/me", "/api/control/checks", "/api/control/checks/complete",
     "/api/control/checks/photo", "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/operational/download", "/api/control/checks/operational/evidence",
@@ -138,7 +140,7 @@ MOBILE_PATHS = frozenset({
     "/api/control/tasks", "/api/control/tasks/change", "/api/control/tasks/evidence", "/api/control/tasks/evidence/photo",
     "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete",
     "/api/control/checks/draft/receipt",
-})
+}) | MOBILE_ARCHIVE_PATHS
 
 
 EXECUTION_PATHS = frozenset({
@@ -215,7 +217,7 @@ async def control_user(request, *, session_digest=None):
         return None
     if desktop_session(user) and request.path in EXECUTION_PATHS:
         return None
-    if is_mystery_guest(user) and request.path not in (
+    if is_mystery_guest(user) and request.path not in MOBILE_ARCHIVE_PATHS and request.path not in (
         "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo",
         "/api/control/checks/self-catalog","/api/control/checks/self-start",
         "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/operational/download", "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete", "/api/control/checks/draft/receipt"
@@ -383,12 +385,22 @@ async def logout(request):
         clear_resume_cookie(response, kind)
     return response
 
+@routes.post("/api/control/checks/archive/list")
+@routes.post("/api/control/checks/archive/detail")
+@routes.post("/api/control/checks/archive/download")
+async def mobile_archive(request):
+    from routes.control_mobile_archive import handler
+    return await handler(request)
+
+
 @routes.post("/api/control/me")
 async def me(request):
     user = await control_user(request)
     if not user:
         return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
-    response = web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop"),"can_manage_reports":report_manager(user),"can_self_start":can_self_start(user),"can_view_receipts":receipt_viewer(user),"can_delete_receipts":receipt_manager(user)}, headers=NO_STORE)
+    from routes.control_mobile_archive import policy as mobile_archive_policy
+    archive_access = mobile_archive_policy(user)
+    response = web.json_response({**({"mobile_archive": True, "mobile_archive_network": archive_access[0] == "network"} if archive_access else {}), "full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop"),"can_manage_reports":report_manager(user),"can_self_start":can_self_start(user),"can_view_receipts":receipt_viewer(user),"can_delete_receipts":receipt_manager(user)}, headers=NO_STORE)
     if browser_session_kind(request):
         kind = user["control_client_kind"]
         token = request.headers["Authorization"][7:].strip()
@@ -1313,7 +1325,7 @@ async def check_draft(request):
                     row["id"],user["user_id"],revision,json.dumps(draft,ensure_ascii=False))
                 return web.json_response({"revision": revision}, headers=NO_STORE)
             draft = await private_check_draft(conn,row["id"],user["user_id"])
-            photos = await conn.fetch("SELECT id,question_key,gallery_slot FROM control_check_photos WHERE check_id=$1 ORDER BY question_key,gallery_slot", row["id"])
+            photos = await conn.fetch("SELECT id,question_key,gallery_slot,uploaded_by FROM control_check_photos WHERE check_id=$1 ORDER BY question_key,gallery_slot", row["id"])
             retained_receipt = row.get("report_state") == "rework" and await conn.fetchval("SELECT EXISTS(SELECT 1 FROM control_check_receipts WHERE check_id=$1)",row["id"])
             staged_key = None
             definition = json.loads(row["definition"]) if isinstance(row["definition"], str) else row["definition"]
@@ -1322,7 +1334,7 @@ async def check_draft(request):
             return web.json_response({"revision": revision, "draft": draft, **({"retained_receipt": True} if retained_receipt else {}),
                                       **({"receipt_key": staged_key} if staged_key else {}),
                                       "photo_keys": list(dict.fromkeys(p["question_key"] for p in photos)),
-                                      "photos": [{"id": str(p["id"]), "question_key": p["question_key"], "gallery_slot": p["gallery_slot"]} for p in photos]}, headers=NO_STORE)
+                                      "photos": [{"id": str(p["id"]), "question_key": p["question_key"], "gallery_slot": p["gallery_slot"], "can_delete": p["uploaded_by"] == user["user_id"]} for p in photos]}, headers=NO_STORE)
 
 
 def valid_receipt_key(value):
@@ -2475,7 +2487,7 @@ async def delete_draft_check_photo(request):
                 return web.json_response({"error": "already_completed"}, status=409, headers=NO_STORE)
             if revision != check["draft_revision"]:
                 return web.json_response({"error": "draft_conflict"}, status=409, headers=NO_STORE)
-            removed = await conn.fetchval("DELETE FROM control_check_photos WHERE check_id=$1 AND id=$2 RETURNING question_key", cid, int(raw))
+            removed = await conn.fetchval("DELETE FROM control_check_photos WHERE check_id=$1 AND id=$2 AND uploaded_by=$3 RETURNING question_key", cid, int(raw), user["user_id"])
             if removed is None:
                 return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
             remaining = await conn.fetchval("SELECT count(*) FROM control_check_photos WHERE check_id=$1 AND question_key=$2", cid, removed)

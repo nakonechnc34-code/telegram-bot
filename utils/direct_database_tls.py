@@ -27,7 +27,8 @@ _ALLOWED = frozenset(("host", "port", "dbname", "user", "password", "sslmode", "
 def enabled():
     value = os.getenv(MODE)
     if value not in (None, "", "0", "1") or (
-        value == "1" and os.getenv(supabase.MODE) not in (None, "", "0")
+        value == "1" and (os.getenv(supabase.MODE) not in (None, "", "0")
+                          or os.getenv("RUN_MIGRATIONS") != "false")
     ):
         raise RuntimeError(ERROR)
     return value == "1"

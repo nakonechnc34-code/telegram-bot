@@ -17,26 +17,54 @@ def isolated(monkeypatch):
     cfg=parse_dsn(DSN)
     assert cfg.get("host") in ("127.0.0.1","localhost") and cfg.get("dbname")=="stoplists_draft_test" and cfg.get("user")=="stoplists_fixture"
     @contextmanager
-    def connect():
+    def operator():
         conn=psycopg2.connect(DSN)
         try:
             with conn: yield conn
         finally:
             conn.close()
-    with connect() as db,db.cursor() as cur:
-        cur.execute("""CREATE TABLE public.users(user_id bigint PRIMARY KEY,is_super_admin boolean,is_fired boolean,
+
+    @contextmanager
+    def connect():
+        # Actual non-super application identity, not merely SET ROLE on a
+        # superuser session. Only fixture operator can change SESSION AUTH.
+        with operator() as db:
+            with db.cursor() as cur:
+                cur.execute("SET SESSION AUTHORIZATION stoplists_app_fixture")
+            yield db
+
+    with operator() as db,db.cursor() as cur:
+        cur.execute("""CREATE ROLE stoplists_app_fixture LOGIN NOSUPERUSER NOINHERIT NOBYPASSRLS;
+            CREATE ROLE wokker_stoplist_plan_owner NOLOGIN NOSUPERUSER NOINHERIT NOBYPASSRLS;
+            CREATE ROLE wokker_stoplist_plan_writer NOLOGIN NOSUPERUSER NOINHERIT NOBYPASSRLS;
+            CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;
+            CREATE TABLE public.users(user_id bigint PRIMARY KEY,is_super_admin boolean,is_fired boolean,
             position text,full_name text);
             CREATE TABLE public.restaurants(key text PRIMARY KEY,name text,force_status text,sort integer,territory_manager_id bigint);
             INSERT INTO public.users VALUES (91,true,false,'Владелец','A'),(92,true,false,'Владелец','B'),
               (10,false,false,'ТУ','Территория A'),(20,false,false,'ТУ','Территория B'),
-              (93,false,false,'HR','HR'),(94,true,true,'Владелец','Уволен');
+              (93,false,false,'HR','HR'),(94,true,true,'Владелец','Уволен'),(95,true,false,'тайный гость','Guest');
             INSERT INTO public.restaurants VALUES ('city','Москва-Сити','open',1,10),('other','Океания','open',2,20),
-              ('closed','Закрыт','closed',3,10),('office','Офис','open',4,10);""")
-        cur.execute((Path(__file__).resolve().parents[1]/"docs/sql/stoplists-plan-drafts-review-only.sql").read_text())
+              ('closed','Закрыт','closed',3,10),('office','Офис','open',4,10);
+            GRANT USAGE ON SCHEMA public TO stoplists_app_fixture;
+            GRANT SELECT,UPDATE ON public.users,public.restaurants TO stoplists_app_fixture;
+            ALTER DEFAULT PRIVILEGES FOR ROLE wokker_stoplist_plan_owner GRANT ALL ON TABLES TO anon,authenticated,service_role;
+            ALTER DEFAULT PRIVILEGES FOR ROLE wokker_stoplist_plan_owner GRANT ALL ON SCHEMAS TO anon,authenticated,service_role;
+            SET LOCAL wokker.stoplist_install_intent='reviewed_off_plan_v1';
+            SET LOCAL wokker.stoplist_app_role='stoplists_app_fixture';""")
+        cur.execute((Path(__file__).resolve().parents[1]/"docs/sql/stoplists-plan-drafts-role-review.sql").read_text())
     monkeypatch.setattr(draft,"get_conn",connect)
-    yield connect
-    with connect() as db,db.cursor() as cur:
-        cur.execute("DROP TABLE IF EXISTS public.stoplists_plan_drafts,public.restaurants,public.users")
+    try:
+        yield operator
+    finally:
+        with operator() as db,db.cursor() as cur:
+            cur.execute("""DROP SCHEMA IF EXISTS wokker_stoplists_plan CASCADE;
+                DROP TABLE IF EXISTS public.restaurants,public.users;
+                ALTER DEFAULT PRIVILEGES FOR ROLE wokker_stoplist_plan_owner REVOKE ALL ON TABLES FROM anon,authenticated,service_role;
+                ALTER DEFAULT PRIVILEGES FOR ROLE wokker_stoplist_plan_owner REVOKE ALL ON SCHEMAS FROM anon,authenticated,service_role;
+                REVOKE USAGE ON SCHEMA public FROM stoplists_app_fixture;
+                REVOKE wokker_stoplist_plan_writer FROM stoplists_app_fixture;
+                DROP ROLE stoplists_app_fixture,wokker_stoplist_plan_owner,wokker_stoplist_plan_writer,anon,authenticated,service_role;""")
 
 
 def test_actual_scope_revision_idempotency_and_missing_table(isolated):
@@ -45,7 +73,7 @@ def test_actual_scope_revision_idempotency_and_missing_table(isolated):
     uid="55555555-5555-5555-5555-555555555555"
     body={"id":uid,"revision":0,"plan":plan}
     assert [p["key"] for p in draft.catalog(91)]==["city","other"]
-    for actor in (93,94):
+    for actor in (93,94,95):
         with pytest.raises(PermissionError): draft.save_draft(actor,body)
     for restaurant in ("closed","office","other"):
         with pytest.raises(ValueError): draft.save_draft(91,{**body,"plan":{**plan,"restaurants":[restaurant]}})
@@ -67,5 +95,105 @@ def test_actual_scope_revision_idempotency_and_missing_table(isolated):
         cur.execute("UPDATE public.users SET is_super_admin=FALSE WHERE user_id=91")
     with pytest.raises(PermissionError): draft.list_drafts(91)
     with isolated() as db,db.cursor() as cur:
-        cur.execute("DROP TABLE public.stoplists_plan_drafts")
-    with pytest.raises(psycopg2.DatabaseError): draft.list_drafts(92)
+        cur.execute("DROP TABLE wokker_stoplists_plan.plan_drafts")
+    with pytest.raises(RuntimeError): draft.list_drafts(92)
+
+
+def _seed():
+    plan={"territory":"10","restaurants":["city"],"chat":"-100123","topic":"42","time":"15:30",
+          "days":[1,3,7],"report":True,"monitor":True}
+    uid="22222222-2222-2222-2222-222222222222"
+    body={"id":uid,"revision":0,"plan":plan}
+    assert draft.save_draft(91,body)["saved"]
+    return uid, body
+
+
+def test_actual_rls_acl_and_local_scope_reset(isolated):
+    uid,body=_seed()
+    # Existing app has no inherited access to feature table.
+    with pytest.raises(psycopg2.errors.InsufficientPrivilege),draft.get_conn() as db,db.cursor() as cur:
+        cur.execute("SELECT id FROM wokker_stoplists_plan.plan_drafts")
+    # Row-level protection: deliberate broad read/write under another owner.
+    with draft.get_conn() as db,db.cursor() as cur:
+        draft._plan_scope(cur,92)
+        cur.execute("SELECT count(*) FROM wokker_stoplists_plan.plan_drafts")
+        assert cur.fetchone()==(0,)
+        cur.execute("UPDATE wokker_stoplists_plan.plan_drafts SET revision=revision+1")
+        assert cur.rowcount==0
+        # Reset happens at transaction commit, not by returning an elevated conn.
+        db.commit()
+        cur.execute("SELECT current_user::text,COALESCE(current_setting('wokker.stoplists_actor',true),'')")
+        assert cur.fetchone()==("stoplists_app_fixture","")
+    with draft.get_conn() as db,db.cursor() as cur:
+        cur.execute("SET LOCAL ROLE wokker_stoplist_plan_writer")
+        cur.execute("SELECT count(*) FROM wokker_stoplists_plan.plan_drafts")
+        assert cur.fetchone()==(0,)
+    with pytest.raises(psycopg2.errors.InsufficientPrivilege),draft.get_conn() as db,db.cursor() as cur:
+        draft._plan_scope(cur,92)
+        cur.execute("INSERT INTO wokker_stoplists_plan.plan_drafts(id,owner_user_id,revision,plan) VALUES (%s,91,1,'{}')",
+                    ("33333333-3333-3333-3333-333333333333",))
+    for sql in ("UPDATE wokker_stoplists_plan.plan_drafts SET owner_user_id=92",
+                "UPDATE wokker_stoplists_plan.plan_drafts SET id='44444444-4444-4444-4444-444444444444'",
+                "DELETE FROM wokker_stoplists_plan.plan_drafts",
+                "TRUNCATE wokker_stoplists_plan.plan_drafts",
+                "ALTER TABLE wokker_stoplists_plan.plan_drafts ADD COLUMN invalid text",
+                "CREATE TABLE wokker_stoplists_plan.invalid(id int)",
+                "SELECT full_name FROM public.users",
+                "UPDATE public.users SET is_super_admin=TRUE",
+                "UPDATE public.restaurants SET force_status='closed'"):
+        with pytest.raises(psycopg2.errors.InsufficientPrivilege),draft.get_conn() as db,db.cursor() as cur:
+            draft._plan_scope(cur,91)
+            cur.execute(sql)
+    # Hostile Supabase-like default ACLs were removed; no anon/auth/service path.
+    for role in ("anon","authenticated","service_role"):
+        with pytest.raises(psycopg2.errors.InsufficientPrivilege),isolated() as db,db.cursor() as cur:
+            cur.execute(f"SET LOCAL ROLE {role}")
+            cur.execute("SELECT id FROM wokker_stoplists_plan.plan_drafts")
+    with isolated() as db,db.cursor() as cur:
+        cur.execute("ALTER ROLE wokker_stoplist_plan_writer LOGIN")
+    with pytest.raises(RuntimeError):draft.list_drafts(91)
+    with isolated() as db,db.cursor() as cur:
+        cur.execute("ALTER ROLE wokker_stoplist_plan_writer NOLOGIN")
+    assert draft.list_drafts(91)["drafts"]==[{"id":uid,"revision":1,"plan":body["plan"],"needs_recheck":False}]
+
+
+def test_real_admin_http_persistence_off_then_owner_save(isolated,monkeypatch):
+    import asyncio
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient,TestServer
+    uid="77777777-7777-7777-7777-777777777777"
+    plan={"territory":"10","restaurants":["city"],"chat":"-100123","topic":"42","time":"15:30",
+          "days":[1,3,7],"report":True,"monitor":True}
+    async def auth(request):
+        actor=int(request.headers.get("X-Fixture-Actor","91"))
+        return {"user_id":actor,"is_super_admin":actor in (91,92,94)},None
+    monkeypatch.setattr(draft,"get_admin_user",auth)
+    monkeypatch.setattr(draft,"is_mobile_portal_session",lambda _:False)
+    monkeypatch.delenv(draft.FLAG,raising=False)
+    monkeypatch.delenv(draft.PERSIST_FLAG,raising=False)
+    async def run():
+        app=web.Application()
+        app.add_routes(draft.routes)
+        async with TestClient(TestServer(app)) as client:
+            headers={"X-Wokker-Portal":"admin"}
+            async def post(op,body,replace=None):
+                return await client.post("/api/admin/stoplists-draft/"+op,json=body,
+                                         headers=headers if replace is None else replace)
+            assert (await post("read",{})).status==404
+            monkeypatch.setenv(draft.FLAG,"1")
+            read=await post("read",{})
+            assert read.status==200 and (await read.json())["data"]["persistence"] is False
+            assert (await post("list",{})).status==404
+            monkeypatch.setenv(draft.PERSIST_FLAG,"1")
+            assert (await post("save",{"id":uid,"revision":0,"plan":plan},{})).status==403
+            assert (await post("save",{"id":uid,"revision":0,"plan":plan},{**headers,"X-Fixture-Actor":"93"})).status==403
+            assert (await post("save",{"id":uid,"revision":0,"plan":plan},{**headers,"X-Fixture-Actor":"94"})).status==403
+            saved=await post("save",{"id":uid,"revision":0,"plan":plan})
+            assert saved.status==200 and (await saved.json())["data"]=={"id":uid,"revision":1,"saved":True,"active":False}
+            own=await post("list",{})
+            assert own.status==200 and (await own.json())["data"]["drafts"][0]["plan"]==plan
+            other=await post("list",{},{**headers,"X-Fixture-Actor":"92"})
+            assert other.status==200 and (await other.json())["data"]=={"drafts":[],"active":False}
+            monkeypatch.delenv(draft.PERSIST_FLAG)
+            assert (await post("list",{})).status==404
+    asyncio.run(run())

@@ -69,6 +69,44 @@ def validate_plan(body, points):
     return {"valid":True,"saved":False,"active":False,"restaurants":len(restaurants)}
 
 
+# Storage uses an explicitly provisioned NOLOGIN role only after the existing
+# authenticated owner/scope query and row locks. SET LOCAL retains those locks,
+# and is reset by the same transaction's commit/rollback and pooled connection.
+# This constrains new storage DML; the pre-existing app credential is still
+# privileged and is not an independent DB identity for each portal owner.
+PLAN_ROLE = "wokker_stoplist_plan_writer"
+PLAN_OWNER = "wokker_stoplist_plan_owner"
+
+
+def _plan_scope(cur, actor_id):
+    if type(actor_id) is not int or not -(2**63) <= actor_id < 2**63 or actor_id == 0:
+        raise PermissionError()
+    cur.execute("SET LOCAL ROLE wokker_stoplist_plan_writer")
+    cur.execute("""SELECT set_config('wokker.stoplists_actor', %s, true),
+        current_user::text, session_user::text""", (str(actor_id),))
+    actor, role, caller = cur.fetchone()
+    if actor != str(actor_id) or role != PLAN_ROLE or caller == role:
+        raise RuntimeError("draft storage role unavailable")
+    cur.execute("""SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+      JOIN pg_roles writer ON writer.rolname=%s JOIN pg_roles owner ON owner.rolname=%s
+      JOIN pg_roles caller ON caller.rolname=session_user
+      JOIN pg_auth_members m ON m.roleid=writer.oid AND m.member=caller.oid
+      WHERE n.nspname='wokker_stoplists_plan' AND c.relname='plan_drafts' AND c.relkind='r'
+        AND n.nspowner=owner.oid AND c.relowner=owner.oid
+        AND c.relrowsecurity AND c.relforcerowsecurity AND row_security_active(c.oid)
+        AND NOT (writer.rolsuper OR writer.rolbypassrls OR writer.rolcanlogin OR writer.rolinherit
+                 OR writer.rolcreaterole OR writer.rolcreatedb OR writer.rolreplication)
+        AND NOT (owner.rolsuper OR owner.rolbypassrls OR owner.rolcanlogin OR owner.rolinherit
+                 OR owner.rolcreaterole OR owner.rolcreatedb OR owner.rolreplication)
+        AND NOT m.inherit_option AND m.set_option AND NOT m.admin_option
+        AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member=writer.oid OR member=owner.oid)
+        AND NOT has_schema_privilege(n.oid,'CREATE')
+        AND NOT has_table_privilege(c.oid,'DELETE,TRUNCATE,TRIGGER,REFERENCES')
+        AND NOT has_column_privilege(c.oid,'owner_user_id','UPDATE')
+        AND NOT has_column_privilege(c.oid,'id','UPDATE')""", (PLAN_ROLE, PLAN_OWNER))
+    if cur.fetchone() is None:
+        raise RuntimeError("draft storage role unavailable")
+
 
 class RevisionConflict(Exception):
     pass
@@ -86,7 +124,8 @@ def _route_id(value):
 def list_drafts(actor_id):
     with get_conn() as db, db.cursor() as cur:
         points=catalog_rows(cur,actor_id)
-        cur.execute("""SELECT id::text,revision,plan FROM public.stoplists_plan_drafts
+        _plan_scope(cur,actor_id)
+        cur.execute("""SELECT id::text,revision,plan FROM wokker_stoplists_plan.plan_drafts
             WHERE owner_user_id=%s ORDER BY updated_at DESC,id LIMIT 101""",(actor_id,))
         rows=cur.fetchall()
         if len(rows)>100:
@@ -115,23 +154,24 @@ def save_draft(actor_id,body):
         # Keep the owner and live restaurant scope stable through the write.
         points=catalog_rows(cur,actor_id,lock=True)
         validate_plan(plan,points)
+        _plan_scope(cur,actor_id)
         if revision==0:
             # Serialize cap checks / creates for this owner without upgrading
             # the shared role lock. Stable client ID makes an exact retry safe.
             cur.execute("SELECT pg_advisory_xact_lock(794810,%s)",(int(actor_id)%2147483647,))
-            cur.execute("SELECT revision,plan FROM public.stoplists_plan_drafts WHERE id=%s AND owner_user_id=%s",(new_id,actor_id))
+            cur.execute("SELECT revision,plan FROM wokker_stoplists_plan.plan_drafts WHERE id=%s AND owner_user_id=%s",(new_id,actor_id))
             prior=cur.fetchone()
             if prior is not None:
                 if prior[0]==1 and prior[1]==plan:
                     return {"id":new_id,"revision":1,"saved":True,"active":False}
                 raise RevisionConflict()
-            cur.execute("SELECT count(*) FROM public.stoplists_plan_drafts WHERE owner_user_id=%s",(actor_id,))
+            cur.execute("SELECT count(*) FROM wokker_stoplists_plan.plan_drafts WHERE owner_user_id=%s",(actor_id,))
             if cur.fetchone()[0]>=100:
                 raise RuntimeError("draft limit")
-            cur.execute("""INSERT INTO public.stoplists_plan_drafts(id,owner_user_id,revision,plan)
+            cur.execute("""INSERT INTO wokker_stoplists_plan.plan_drafts(id,owner_user_id,revision,plan)
                 VALUES(%s,%s,1,%s) ON CONFLICT(id) DO NOTHING RETURNING revision""",(new_id,actor_id,Json(plan)))
         else:
-            cur.execute("""UPDATE public.stoplists_plan_drafts SET revision=revision+1,plan=%s,
+            cur.execute("""UPDATE wokker_stoplists_plan.plan_drafts SET revision=revision+1,plan=%s,
                 updated_at=clock_timestamp() WHERE id=%s AND owner_user_id=%s AND revision=%s
                 RETURNING revision""",(Json(plan),new_id,actor_id,revision))
         row=cur.fetchone()

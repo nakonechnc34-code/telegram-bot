@@ -6,15 +6,19 @@ on:
       - 'utils/stoplists_*'
       - 'tests/test_stoplists_*'
       - 'docs/sql/stoplists-plan-drafts-review-only.sql'
+      - 'docs/sql/stoplists-plan-drafts-role-review.sql'
       - '.github/workflows/stoplists-draft-postgres.yml'
   workflow_dispatch:
 jobs:
   isolated:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      matrix:
+        postgres: [16, 17]
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_DB: stoplists_draft_test
           POSTGRES_USER: stoplists_fixture

@@ -37,7 +37,7 @@ async function noOverflow(page){expect(await page.evaluate(()=>document.document
 for(const width of [320,390])test('mobile archive through current portal, native file, filters on '+width,async({page,browserName})=>{
  await page.setViewportSize({width,height:width===320?720:844});
  await page.clock.setFixedTime(new Date('2026-12-28T15:00:00Z'));
- const calls=[];let launch=false,boundaryPreview=false;
+ const calls=[];let launch=false,boundaryPreview=false,transitionPreview=false,failNext=false;
  await page.route('http://control.test/**',async route=>{
   const request=route.request(),p=new URL(request.url()).pathname;
   if(p==='/api/portal/launch'){
@@ -61,6 +61,10 @@ for(const width of [320,390])test('mobile archive through current portal, native
     if(action==='me')return route.fulfill({json:{full_name:'Тестовый ТУ',position:'Территориальный управляющий',client_kind:'mobile',mystery_guest:false,can_assign:false,can_self_start:true,mobile_archive:true,mobile_archive_network:true}});
     if(action==='checks/archive/list'){
       const b=request.postDataJSON();
+      if(transitionPreview){
+        await new Promise(resolve=>setTimeout(resolve,b.kind==='guest'?950:200));
+        if(failNext&&b.kind==='all'){failNext=false;return route.fulfill({status:503,json:{error:'Временная ошибка'}})}
+      }
       const source=boundaryPreview?boundaryCases.map(([score],i)=>({...rows[0],id:String(300+i),restaurant_name:'Учебный ресторан '+(i+1),score,author:'Скрытый автор',territory:'Не показывать',completed_at:'2026-12-28T15:10:00Z'})):rows;
       const items=source.filter(r=>(b.kind==='all'||r.kind===b.kind)&&(!b.territory||r.territory===b.territory)&&(!b.restaurant||r.restaurant_key===b.restaurant)&&(!b.from||r.completed_at.slice(0,10)>=b.from)&&(!b.to||r.completed_at.slice(0,10)<=b.to));
       return route.fulfill({json:{items,restaurants:[...new Map(rows.map(r=>[r.restaurant_key,{key:r.restaurant_key,name:r.restaurant_name,territory:r.territory}])).values()],more:false}});
@@ -92,6 +96,30 @@ for(const width of [320,390])test('mobile archive through current portal, native
  await expect(page.locator('.control-archive-entry .control-archive-score')).toHaveText(['94%','88%','76%','62%']);
  for(const [i,tier] of ['green','yellow','orange','red'].entries())await expect(page.locator('.control-archive-entry .control-archive-score').nth(i)).toHaveAttribute('data-tier',tier);
  await expect(page.locator('.control-archive-date')).toHaveCount(2);await capture(page,width+'-archive');
+ // Slow and out-of-order fixture responses must never remove the shell.
+ transitionPreview=true;
+ await page.evaluate(()=>window.archiveTabIdentity=document.querySelector('.control-archive-tabs'));
+ await page.getByRole('button',{name:'Гостевые',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Гостевые',exact:true})).toHaveAttribute('aria-pressed','true');
+ await expect(page.locator('.control-archive-entry')).toHaveCount(4);
+ await expect(page.locator('.control-archive-progress')).toContainText('показаны прежние результаты');
+ await capture(page,width+'-transition-pending');
+ await page.getByRole('button',{name:'Операционные',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Операционные',exact:true})).toHaveAttribute('aria-pressed','true');
+ await expect(page.locator('.control-archive-entry')).toHaveCount(2);
+ await expect(page.locator('.control-archive-kind.guest')).toHaveCount(0);
+ await page.waitForTimeout(1000);
+ await expect(page.locator('.control-archive-kind.guest')).toHaveCount(0);
+ expect(await page.evaluate(()=>window.archiveTabIdentity===document.querySelector('.control-archive-tabs'))).toBe(true);
+ failNext=true;await page.getByRole('button',{name:'Все',exact:true}).click();
+ await expect(page.locator('.control-archive-progress')).toContainText('Не удалось обновить');
+ await expect(page.locator('.control-archive-entry')).toHaveCount(2);
+ await page.locator('.control-archive-progress').getByRole('button',{name:'Повторить'}).click();
+ await expect(page.locator('.control-archive-entry')).toHaveCount(4);
+ await expect(page.locator('.control-archive-list')).toHaveAttribute('aria-busy','false');
+ expect(await page.evaluate(()=>window.archiveTabIdentity===document.querySelector('.control-archive-tabs'))).toBe(true);
+ await capture(page,width+'-transition-complete');
+ transitionPreview=false;
  await page.getByRole('button',{name:'Гостевые',exact:true}).click();
  await expect(page.locator('.control-archive-entry')).toHaveCount(2);
  await page.getByRole('button',{name:'Фильтры',exact:true}).click();

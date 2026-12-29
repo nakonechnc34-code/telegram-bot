@@ -62,6 +62,34 @@ def test_real_roles_guards_witness_and_drift():
             cur.execute("SELECT user_id FROM wokker_yandex_acl.territories()")
             assert cur.fetchall()==[(21,)]
             cur.execute("INSERT INTO wokker_vendor_reviews.source_proof_gate(source,observed_at) VALUES('vendor',NOW())")
+        # Standalone status/control is optional and operator-provisioned. The
+        # exact scoped role may update heartbeat only, never mode/owner/epoch.
+        with admin,admin.cursor() as cur:
+            cur.execute("""CREATE TABLE wokker_vendor_reviews.worker_control(
+                singleton boolean PRIMARY KEY CHECK(singleton),contract_version integer NOT NULL CHECK(contract_version=1),
+                owner_id bigint NOT NULL,mode text NOT NULL CHECK(mode IN('off','inline','external')),
+                epoch uuid NOT NULL,last_result text,last_attempt timestamptz);
+                INSERT INTO wokker_vendor_reviews.worker_control VALUES(true,1,11,'off','00000000-0000-4000-8000-000000000001',NULL,NULL);
+                ALTER TABLE wokker_vendor_reviews.worker_control OWNER TO wokker_yandex_storage;
+                ALTER TABLE wokker_vendor_reviews.worker_control ENABLE ROW LEVEL SECURITY;
+                ALTER TABLE wokker_vendor_reviews.worker_control FORCE ROW LEVEL SECURITY;
+                CREATE POLICY scoped_runtime ON wokker_vendor_reviews.worker_control FOR ALL TO wokker_yandex_runtime USING(true) WITH CHECK(true);
+                GRANT SELECT ON wokker_vendor_reviews.worker_control TO wokker_yandex_runtime;
+                GRANT UPDATE(last_result,last_attempt) ON wokker_vendor_reviews.worker_control TO wokker_yandex_runtime""")
+        with connection() as conn,conn.cursor() as cur:
+            cur.execute("SELECT mode FROM wokker_vendor_reviews.worker_control WHERE singleton FOR SHARE")
+            assert cur.fetchone()==("off",)
+            cur.execute("UPDATE wokker_vendor_reviews.worker_control SET last_result='blocked',last_attempt=NOW() WHERE singleton")
+        with admin,admin.cursor() as cur:
+            cur.execute("GRANT UPDATE(mode) ON wokker_vendor_reviews.worker_control TO wokker_yandex_runtime")
+        with pytest.raises(scope.Unavailable),connection():pass
+        with admin,admin.cursor() as cur:
+            cur.execute("REVOKE UPDATE(mode) ON wokker_vendor_reviews.worker_control FROM wokker_yandex_runtime")
+        with connection() as conn,conn.cursor() as cur:
+            cur.execute("SELECT mode,last_result FROM wokker_vendor_reviews.worker_control")
+            assert cur.fetchone()==("off","blocked")
+        with admin,admin.cursor() as cur:
+            cur.execute("DROP TABLE wokker_vendor_reviews.worker_control")
         # Optional correction migration must attest exactly the new relation
         # and permit only terminal state/receipt updates, never delete or re-key.
         with admin, admin.cursor() as cur:

@@ -126,6 +126,8 @@ class RosterLimited(ValueError):
 
 async def _json_post(session, path, body, token=None):
     if os.getenv("WOKKER_IIKO_SHARED_ADMISSION_ENABLED") != "1":
+        if os.getenv("WOKKER_IIKO_SHARED_ADMISSION_COMPANY_KEY_MODE","0") not in ("0",""):
+            raise ValueError("iiko shared admission required for company key")
         return await _json_post_legacy(session,path,body,token)
     from utils import iiko_shared_admission as admission
 

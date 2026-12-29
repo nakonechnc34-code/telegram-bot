@@ -10,6 +10,13 @@ CREATE TABLE wokker_iiko_admission.account (
  cloud_credential_fingerprint text CHECK(cloud_credential_fingerprint ~ '^[0-9a-f]{64}$'),
  cloud_plan_fingerprint text CHECK(cloud_plan_fingerprint ~ '^[0-9a-f]{64}$'),
  cloud_owner_verified boolean NOT NULL DEFAULT FALSE,
+ creator_admin_only boolean NOT NULL DEFAULT FALSE,
+ company_key_fingerprint text CHECK(company_key_fingerprint ~ '^[0-9a-f]{64}$'),
+ roster_credential_fingerprint text CHECK(roster_credential_fingerprint ~ '^[0-9a-f]{64}$'),
+ company_key_verified boolean NOT NULL DEFAULT FALSE,
+ cloud_reuses_roster_verified boolean NOT NULL DEFAULT FALSE,
+ CHECK(NOT cloud_reuses_roster_verified OR (company_key_verified AND cloud_owner_verified)),
+ CHECK(NOT company_key_verified OR (company_key_fingerprint IS NOT NULL AND roster_credential_fingerprint IS NOT NULL)),
  CHECK(NOT cloud_owner_verified OR (cloud_credential_fingerprint IS NOT NULL AND cloud_plan_fingerprint IS NOT NULL)),
  owner_verified boolean NOT NULL DEFAULT FALSE,shared_verified boolean NOT NULL DEFAULT FALSE,
  account_seconds integer NOT NULL CHECK(account_seconds BETWEEN 1 AND 300),
@@ -48,6 +55,17 @@ CREATE POLICY account_runtime ON wokker_iiko_admission.account TO wokker_iiko_ga
 CREATE POLICY method_runtime ON wokker_iiko_admission.method TO wokker_iiko_gate_runtime USING(true) WITH CHECK(true);
 CREATE POLICY attempt_runtime ON wokker_iiko_admission.attempt TO wokker_iiko_gate_runtime USING(true) WITH CHECK(true);
 REVOKE ALL ON ALL TABLES IN SCHEMA wokker_iiko_admission FROM PUBLIC;
+-- Remove any host-specific default API-role grants on these new objects only.
+DO $$
+DECLARE role_name text;
+BEGIN
+    FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+        IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname=role_name) THEN
+            EXECUTE format('REVOKE ALL ON SCHEMA wokker_iiko_admission FROM %I',role_name);
+            EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA wokker_iiko_admission FROM %I',role_name);
+        END IF;
+    END LOOP;
+END $$;
 GRANT USAGE ON SCHEMA wokker_iiko_admission TO wokker_iiko_gate_runtime;
 GRANT SELECT ON ALL TABLES IN SCHEMA wokker_iiko_admission TO wokker_iiko_gate_runtime;
 GRANT UPDATE(owner,request,lease_until,observed_at,not_before,held) ON wokker_iiko_admission.account TO wokker_iiko_gate_runtime;

@@ -38,6 +38,7 @@ async function loadStoplistsDraft() {
         content.innerHTML='<section class="card" aria-label="Стоп-листы"><h3>Стоп-листы</h3>'+
           '<p><strong>В разработке · выключено</strong></p><p id="sl-storage-note">Учебная настройка маршрута. Данные не сохраняются, iiko и Telegram не подключены.</p>'+
           '<div id="sl-readiness-panel" class="form-group" hidden><button id="sl-readiness" class="btn btn--outline" type="button">Проверить подключение БД</button><p id="sl-readiness-status" role="status" style="overflow-wrap:anywhere">Только сверка роли в рабочих соединениях. Ничего не сохраняется и не отправляется.</p></div>'+
+          '<div id="sl-source-identity-panel" class="form-group" hidden><button id="sl-source-identity" class="btn btn--outline" type="button">Сверить источник iiko</button><p id="sl-source-identity-status" role="status">Только сравнение настроенных данных входа, без запроса в iiko.</p></div>'+
           '<div id="sl-drafts-panel" class="form-group" hidden><label for="sl-draft-select">Сохранённые черновики</label><select id="sl-draft-select" class="form-input"><option value="">Новый черновик</option></select></div>'+
           '<form id="stoplists-draft-form" autocomplete="off">'+
           '<div class="form-group"><label for="sl-territory">Территория</label><select id="sl-territory" class="form-input" required></select></div>'+
@@ -87,6 +88,31 @@ async function loadStoplistsDraft() {
                 }catch(_){
                     if(current())readinessStatus.textContent='Проверка недоступна. Настройки не изменены.';
                 }finally{if(current())readinessButton.disabled=false;}
+            });
+        }
+
+        if(data.persistence===true && data.source_identity_diagnostic===true){
+            const panel=$('sl-source-identity-panel'),button=$('sl-source-identity'),output=$('sl-source-identity-status');
+            panel.hidden=false;
+            button.addEventListener('click',async()=>{
+                if(!current()||button.disabled)return;
+                button.disabled=true;
+                output.textContent='Сверяются настройки…';
+                try{
+                    const {data:result}=await api('/api/admin/stoplists-draft/source-identity',{});
+                    if(!current())return;
+                    const tri=value=>value===true?'да':value===false?'нет':'неизвестно';
+                    if(!result||Object.keys(result).length!==7||
+                        typeof result.sales_configured!=='boolean'||typeof result.roster_configured!=='boolean'||
+                        ![true,false,null].includes(result.same_company_key)||![true,false,null].includes(result.same_full_credential)||
+                        result.stoplist_permission_verified!==false||result.provider_calls!==0||result.publication_allowed!==false)throw Error('unavailable');
+                    output.textContent='Sales настроен: '+tri(result.sales_configured)+
+                        '. Явки настроены: '+tri(result.roster_configured)+
+                        '. Ключ компании совпадает: '+tri(result.same_company_key)+
+                        '. Приложение и ключ полностью совпадают: '+tri(result.same_full_credential)+
+                        '. Право чтения стоп-листов ещё не проверено. Запросов в iiko не было.';
+                }catch(_){if(current())output.textContent='Сверка недоступна. Настройки не изменены.';}
+                finally{if(current())button.disabled=false;}
             });
         }
 

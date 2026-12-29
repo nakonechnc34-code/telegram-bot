@@ -165,3 +165,69 @@ def test_readiness_route_only_preview_superadmin_and_fixed_body(monkeypatch):
         monkeypatch.setattr(draft,"_runtime_identity",unavailable)
         assert (await draft.handle_draft(request)).status==503
     asyncio.run(case())
+
+
+
+def test_source_identity_only_explicit_owner_and_no_leaks(monkeypatch):
+    async def case():
+        from utils import iiko_shared_admission as admission
+        from utils.iiko_stoplists_owner_preflight import credential_relations
+        body_value={}
+        async def body():return body_value
+        request=SimpleNamespace(content_type="application/json",content_length=2,
+                            match_info={"operation":"source-identity"},json=body)
+        async def owner(_):return {"user_id":91,"is_super_admin":True},None
+        async def unauth(_):return None,401
+        async def ordinary(_):return {"user_id":93,"is_super_admin":False},None
+        calls=[]
+        async def run(fn,*args):
+            assert fn is draft._source_identity and args==(91,)
+            calls.append(args)
+            return credential_relations()
+        monkeypatch.setattr(draft,"portal_admin_request",lambda _:True)
+        monkeypatch.setattr(draft,"is_mobile_portal_session",lambda _:False)
+        monkeypatch.setattr(draft,"get_admin_user",owner)
+        monkeypatch.setattr(draft,"_run",run)
+        monkeypatch.setenv(draft.FLAG,"1")
+        monkeypatch.setenv(draft.PERSIST_FLAG,"1")
+        monkeypatch.delenv(draft.SOURCE_IDENTITY_FLAG,raising=False)
+        assert (await draft.handle_draft(request)).status==404
+        monkeypatch.setenv(draft.SOURCE_IDENTITY_FLAG,"1")
+        monkeypatch.delenv(draft.PERSIST_FLAG)
+        assert (await draft.handle_draft(request)).status==404
+        monkeypatch.setenv(draft.PERSIST_FLAG,"1")
+        monkeypatch.setattr(draft,"portal_admin_request",lambda _:False)
+        assert (await draft.handle_draft(request)).status==403
+        monkeypatch.setattr(draft,"portal_admin_request",lambda _:True)
+        monkeypatch.setattr(draft,"is_mobile_portal_session",lambda _:True)
+        assert (await draft.handle_draft(request)).status==403
+        monkeypatch.setattr(draft,"is_mobile_portal_session",lambda _:False)
+        monkeypatch.setattr(draft,"get_admin_user",unauth)
+        assert (await draft.handle_draft(request)).status==401
+        monkeypatch.setattr(draft,"get_admin_user",ordinary)
+        assert (await draft.handle_draft(request)).status==403
+        monkeypatch.setattr(draft,"get_admin_user",owner)
+        body_value={"credential":"untrusted"}
+        assert (await draft.handle_draft(request)).status==400 and not calls
+        body_value={}
+        for names in (admission._CREDENTIALS,admission._ROSTER_CREDENTIALS):
+            for k,name in names.items():monkeypatch.setenv(name,"SYNTHETIC-"+k)
+        response=await draft.handle_draft(request)
+        assert response.status==200 and response.headers["Cache-Control"]=="no-store"
+        assert json.loads(response.text)["data"]=={"sales_configured":True,"roster_configured":True,
+            "same_company_key":True,"same_full_credential":True,"stoplist_permission_verified":False,
+            "provider_calls":0,"publication_allowed":False}
+        assert "SYNTHETIC" not in response.text
+        async def invalid(*_):return {**credential_relations(),"credential":"SYNTHETIC_SECRET"}
+        monkeypatch.setattr(draft,"_run",invalid)
+        response=await draft.handle_draft(request)
+        assert response.status==503 and "SYNTHETIC" not in response.text
+        async def revoked(*_):raise PermissionError()
+        monkeypatch.setattr(draft,"_run",revoked)
+        assert (await draft.handle_draft(request)).status==403
+        async def flag_revoked(*_):
+            monkeypatch.delenv(draft.SOURCE_IDENTITY_FLAG)
+            return credential_relations()
+        monkeypatch.setattr(draft,"_run",flag_revoked)
+        assert (await draft.handle_draft(request)).status==404
+    asyncio.run(case())

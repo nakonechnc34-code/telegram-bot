@@ -7,8 +7,8 @@ const shell=readFileSync(join(__dirname,'../../frontend/admin.html'),'utf8')
 const readinessProof={status:'identity_confirmed',identity_confirmed:true,active:false,runtime_role:'fixture_app',postgres_version_num:170011,
  role:{can_login:true,superuser:false,bypass_rls:false,create_role:false,create_database:false,replication:false,
    database_create:false,database_create_grantable:false,database_owner:false,has_direct_memberships:false}};
-async function launch(page,{owner=true,enabled=true,persistence=false,storageMissing=false,readiness=readinessProof,readinessError=false,readinessGate=null}={}){
- const calls=[],checks=[],saves=[],readinessCalls=[],drafts=new Map();
+async function launch(page,{owner=true,enabled=true,persistence=false,storageMissing=false,readiness=readinessProof,readinessError=false,readinessGate=null,sourceIdentity=false}={}){
+ const calls=[],checks=[],saves=[],readinessCalls=[],identityCalls=[],drafts=new Map();
  const points=[
   {key:'a',name:'Ресторан А',territory:'10',territory_name:'Территория А'},
   {key:'b',name:'Ресторан Б',territory:'20',territory_name:'Территория Б'}];
@@ -18,8 +18,14 @@ async function launch(page,{owner=true,enabled=true,persistence=false,storageMis
   const url=new URL(route.request().url()).pathname;calls.push(url);
   if(url.endsWith('/me'))return route.fulfill({json:{profile:{user_id:91,full_name:'Тестовый',login:'tst91',
     position:owner?'Владелец':'HR',is_admin:true,is_super_admin:owner,is_hr:!owner}}});
-  if(url.endsWith('/stoplists-draft/read'))return enabled?route.fulfill({json:{data:{draft:true,active:false,points,persistence}}}):
+  if(url.endsWith('/stoplists-draft/read'))return enabled?route.fulfill({json:{data:{draft:true,active:false,points,persistence,...(sourceIdentity?{source_identity_diagnostic:true}:{})}}}):
     route.fulfill({status:404,json:{error:'unavailable'}});
+  if(url.endsWith('/stoplists-draft/source-identity')){
+    identityCalls.push(route.request().postDataJSON());
+    return route.fulfill({json:{data:{sales_configured:true,roster_configured:true,
+       same_company_key:true,same_full_credential:false,
+       stoplist_permission_verified:false,provider_calls:0,publication_allowed:false}}});
+  }
   if(url.endsWith('/stoplists-draft/readiness')){
     readinessCalls.push(route.request().postDataJSON());
     if(readinessGate)await readinessGate;
@@ -41,7 +47,7 @@ async function launch(page,{owner=true,enabled=true,persistence=false,storageMis
  });
  await page.goto('/admin.html');
  await expect(page.locator('#users-search')).toBeVisible();
- return {calls,checks,saves,drafts,readinessCalls};
+ return {calls,checks,saves,drafts,readinessCalls,identityCalls};
 }
 test('owner plans restricted restaurants, schedule and monitoring without persistence',async({page},testInfo)=>{
  const {checks}=await launch(page);
@@ -240,4 +246,24 @@ test('late readiness reply cannot alter a different or reopened admin page',asyn
  await expect(page.locator('#sl-readiness-status')).toContainText('Только сверка роли');
  await expect(page.locator('#sl-readiness-status')).not.toContainText('fixture_app');
  expect(readinessCalls).toEqual([{}]);
+});
+
+
+test('source identity stays hidden by default and explicit owner check never saves',async({page})=>{
+ const result=await launch(page,{persistence:true,sourceIdentity:true});
+ await page.getByRole('button',{name:'Стоп-листы',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Сверить источник iiko'})).toBeVisible();
+ expect(result.identityCalls).toEqual([]);
+ await page.getByRole('button',{name:'Сверить источник iiko'}).click();
+ await expect(page.locator('#sl-source-identity-status')).toContainText('Ключ компании совпадает: да');
+ await expect(page.locator('#sl-source-identity-status')).toContainText('Приложение и ключ полностью совпадают: нет');
+ await expect(page.locator('#sl-source-identity-status')).toContainText('Право чтения стоп-листов ещё не проверено');
+ expect(result.identityCalls).toEqual([{}]);
+ expect(result.saves).toEqual([]);
+});
+test('source identity button absent when diagnostic not advertised',async({page})=>{
+ const result=await launch(page,{persistence:true});
+ await page.getByRole('button',{name:'Стоп-листы',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Сверить источник iiko'})).toBeHidden();
+ expect(result.identityCalls).toEqual([]);
 });

@@ -1,0 +1,136 @@
+name: Co-located lean app + private PG17 (synthetic)
+on:
+  pull_request:
+    paths:
+      - 'compose.colocation-test.yml'
+      - 'tests/colocation_http_fixture.py'
+      - '.github/workflows/colocation-rehearsal.yml'
+      - 'docs/colocation-private-pg17-rehearsal.md'
+      - 'Dockerfile.lean'
+      - 'db.py'
+      - 'utils/direct_database_tls.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      COLOCATION_TEST_ONLY: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate disposable TLS and host authentication fixture
+        run: |
+          set -eu
+          d="$RUNNER_TEMP/wokker-colocation-fixture-tls"
+          mkdir -m 755 "$d"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=fixture-ca -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout "$d/ca.key" -out "$d/ca.crt" >/dev/null 2>&1
+          openssl req -new -newkey rsa:2048 -nodes -subj /CN=pg-fixture.wokker.test -keyout "$d/server.key" -out "$d/server.csr" >/dev/null 2>&1
+          printf 'subjectAltName=DNS:pg-fixture.wokker.test\nextendedKeyUsage=serverAuth\n' > "$d/extensions"
+          openssl x509 -req -in "$d/server.csr" -CA "$d/ca.crt" -CAkey "$d/ca.key" -CAcreateserial -days 1 -extfile "$d/extensions" -out "$d/server.crt" >/dev/null 2>&1
+          docker pull postgres:17
+          pguid=$(docker run --rm --entrypoint id postgres:17 -u postgres)
+          pggid=$(docker run --rm --entrypoint id postgres:17 -g postgres)
+          sudo chown "$pguid:$pggid" "$d/server.key"
+          sudo chmod 0600 "$d/server.key"
+          chmod 0644 "$d/ca.crt" "$d/server.crt"
+          printf '%s\n' 'local all all trust' 'hostnossl all all 0.0.0.0/0 reject' 'hostnossl all all ::/0 reject' 'hostssl all all 0.0.0.0/0 scram-sha-256' 'hostssl all all ::/0 scram-sha-256' > "$d/pg_hba.conf"
+          chmod 0644 "$d/pg_hba.conf"
+          echo "COLOCATION_TLS_DIR=$d" >> "$GITHUB_ENV"
+          echo "COLOCATION_CA_SHA256=$(sha256sum "$d/ca.crt" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - name: Validate fixture and build actual lean image
+        run: |
+          docker compose -f compose.colocation-test.yml config --quiet
+          docker compose -f compose.colocation-test.yml build app
+          docker image inspect wokker-colocation-fixture:ci --format='synthetic_lean_image_bytes={{.Size}}'
+      - name: Bootstrap empty fixture as distinct operator
+        run: |
+          set -eu
+          docker compose -f compose.colocation-test.yml up -d --wait --wait-timeout 120 db
+          docker compose -f compose.colocation-test.yml exec -T db psql -v ON_ERROR_STOP=1 -U wokker_fixture_admin -d wokker_colocation_fixture <<'SQL'
+          CREATE ROLE wokker_fixture_migrator LOGIN PASSWORD 'fixture_operator_only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+          CREATE ROLE wokker_legacy_runtime LOGIN PASSWORD 'fixture_runtime_only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+          REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+          GRANT CONNECT ON DATABASE wokker_colocation_fixture TO wokker_fixture_migrator,wokker_legacy_runtime;
+          GRANT USAGE,CREATE ON SCHEMA public TO wokker_fixture_migrator;
+          GRANT USAGE ON SCHEMA public TO wokker_legacy_runtime;
+          SQL
+          docker compose -f compose.colocation-test.yml --profile bootstrap run --rm --no-deps bootstrap
+          docker compose -f compose.colocation-test.yml exec -T db psql -v ON_ERROR_STOP=1 -U wokker_fixture_admin -d wokker_colocation_fixture <<'SQL'
+          SET ROLE wokker_fixture_migrator;
+          REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
+          GRANT SELECT ON users,restaurants,control_guest_identity_history,web_sessions TO wokker_legacy_runtime;
+          GRANT SELECT(restaurant_key,window_text) ON procurement_receiving TO wokker_legacy_runtime;
+          GRANT UPDATE(last_seen_at) ON users TO wokker_legacy_runtime;
+          GRANT UPDATE(last_used_at) ON web_sessions TO wokker_legacy_runtime;
+          GRANT INSERT ON restaurants,admin_audit,web_sessions TO wokker_legacy_runtime;
+          GRANT DELETE ON web_sessions TO wokker_legacy_runtime;
+          GRANT USAGE ON SEQUENCE admin_audit_id_seq TO wokker_legacy_runtime;
+          -- Only empty-fixture background loop queries; not production ACL.
+          GRANT SELECT ON control_schedules,sales_telegram_schedules TO wokker_legacy_runtime;
+          GRANT UPDATE(next_due) ON control_schedules TO wokker_legacy_runtime;
+          GRANT SELECT(check_id,user_id,updated_at),UPDATE(updated_at) ON control_receipt_uploads TO wokker_legacy_runtime;
+          GRANT DELETE ON control_receipt_uploads TO wokker_legacy_runtime;
+          RESET ROLE;
+          SQL
+      - name: Start constrained non-root app, check network and DB role
+        run: |
+          set -eu
+          docker compose -f compose.colocation-test.yml up -d --wait --no-build --wait-timeout 120 app
+          dbid=$(docker compose -f compose.colocation-test.yml ps -q db)
+          appid=$(docker compose -f compose.colocation-test.yml ps -q app)
+          export dbid appid
+          python - <<'PY'
+          import json,os,subprocess
+          db,app=json.loads(subprocess.check_output(['docker','inspect',os.environ['dbid'],os.environ['appid']]))
+          assert not db['HostConfig']['PortBindings']
+          assert app['HostConfig']['PortBindings']=={'8080/tcp':[{'HostIp':'127.0.0.1','HostPort':'18084'}]}
+          for container, ram in ((db,3),(app,2)):
+              assert container['HostConfig']['Memory']==ram*1024**3 and container['HostConfig']['NanoCpus']==2*10**9
+              assert len(container['NetworkSettings']['Networks'])==1
+          name=next(iter(app['NetworkSettings']['Networks']))
+          network=json.loads(subprocess.check_output(['docker','network','inspect',name]))[0]
+          assert network['Internal'] is True
+          assert app['Config']['User']=='10001:10001' and app['HostConfig']['ReadonlyRootfs'] is True
+          print('INTERNAL_NETWORK_NO_DB_PORT_RESOURCE_CAPS_OK')
+          PY
+          result=$(docker compose -f compose.colocation-test.yml exec -T db psql -At -U wokker_fixture_admin -d wokker_colocation_fixture -v ON_ERROR_STOP=1 -c "SELECT (count(*)>=4 AND bool_and(s.ssl))::text FROM pg_stat_activity a JOIN pg_stat_ssl s USING(pid) WHERE a.usename='wokker_legacy_runtime' AND a.datname=current_database()")
+          test "$result" = 'true'
+          result=$(docker compose -f compose.colocation-test.yml exec -T db psql -At -U wokker_fixture_admin -d wokker_colocation_fixture -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM pg_stat_activity WHERE usename='wokker_fixture_migrator'")
+          test "$result" = '0'
+          docker compose -f compose.colocation-test.yml exec -T app python - <<'PY'
+          import os,psycopg2
+          from pathlib import Path
+          assert os.geteuid()==10001
+          p=Path('/data/uploads/colocation-fixture.txt'); p.write_text('synthetic only')
+          assert p.read_text()=='synthetic only'
+          try:
+              psycopg2.connect(host='pg-fixture.wokker.test',port=5432,dbname='wokker_colocation_fixture',user='wokker_legacy_runtime',password='fixture_runtime_only',sslmode='disable',connect_timeout=3)
+          except psycopg2.OperationalError as e:
+              assert 'pg_hba.conf rejects connection' in str(e)
+          else:
+              raise AssertionError('plaintext accepted')
+          print('NONROOT_UPLOAD_AND_PLAINTEXT_REJECTED_OK')
+          PY
+          python tests/colocation_http_fixture.py initial
+          docker stats --no-stream --format 'synthetic_resource {{.Name}} {{.MemUsage}} {{.CPUPerc}}' "$dbid" "$appid"
+          docker compose -f compose.colocation-test.yml exec -T db psql -At -U wokker_fixture_admin -d wokker_colocation_fixture -c "SELECT 'synthetic_database_bytes='||pg_database_size(current_database())"
+          sleep 16
+          if docker compose -f compose.colocation-test.yml logs app | grep -Eq 'CONTROL schedule generation failed|CONTROL expired receipt upload cleanup failed|Sales Telegram schedule failed|CONTROL email worker failed'; then exit 1; fi
+      - name: Recreate containers, preserve both fixture volumes
+        run: |
+          set -eu
+          docker compose -f compose.colocation-test.yml down
+          docker compose -f compose.colocation-test.yml up -d --wait --no-build --wait-timeout 120 db app
+          python tests/colocation_http_fixture.py restart
+          docker compose -f compose.colocation-test.yml exec -T app python -c "from pathlib import Path; assert Path('/data/uploads/colocation-fixture.txt').read_text()=='synthetic only'"
+          sleep 16
+          if docker compose -f compose.colocation-test.yml logs app | grep -Eq 'CONTROL schedule generation failed|CONTROL expired receipt upload cleanup failed|Sales Telegram schedule failed|CONTROL email worker failed'; then exit 1; fi
+      - name: Cleanup disposable fixture only
+        if: always()
+        run: |
+          if [ -n "${COLOCATION_TLS_DIR:-}" ]; then
+              docker compose -f compose.colocation-test.yml --profile bootstrap down -v --remove-orphans
+          fi
+          sudo rm -rf "$RUNNER_TEMP/wokker-colocation-fixture-tls"

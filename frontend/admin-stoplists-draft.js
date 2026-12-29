@@ -38,6 +38,8 @@ async function loadStoplistsDraft() {
         content.innerHTML='<section class="card" aria-label="Стоп-листы"><h3>Стоп-листы</h3>'+
           '<p><strong>В разработке · выключено</strong></p><p id="sl-storage-note">Учебная настройка маршрута. Данные не сохраняются, iiko и Telegram не подключены.</p>'+
           '<div id="sl-readiness-panel" class="form-group" hidden><button id="sl-readiness" class="btn btn--outline" type="button">Проверить подключение БД</button><p id="sl-readiness-status" role="status" style="overflow-wrap:anywhere">Только сверка роли в рабочих соединениях. Ничего не сохраняется и не отправляется.</p></div>'+
+          '<div id="sl-legacy-tls-panel" class="form-group" hidden><button id="sl-legacy-tls" class="btn btn--outline" type="button">Проверить рабочие соединения перед обслуживанием</button><p id="sl-legacy-tls-status" role="status">Только проверка действующих подключений. Настройки не изменяются.</p></div>'+
+          '<div id="sl-direct-tls-panel" class="form-group" hidden><button id="sl-direct-tls" class="btn btn--outline" type="button">Проверить прямое TLS-соединение</button><p id="sl-direct-tls-status" role="status">Проверка сети без входа в базу и без запросов к iiko.</p></div>'+
           '<div id="sl-derived-operator-panel" class="form-group" hidden><button id="sl-derived-operator" class="btn btn--outline" type="button">Сверить отдельное защищённое соединение</button><p id="sl-derived-operator-status" role="status">Только сверка того же проекта; рабочее подключение не меняется.</p></div>'+
           '<div id="sl-operator-tls-panel" class="form-group" hidden><button id="sl-operator-tls" class="btn btn--outline" type="button">Сверить защищённое подключение администратора</button><p id="sl-operator-tls-status" role="status">Только чтение параметров защищённого соединения.</p></div>'+
           '<div id="sl-common-gate-panel" class="form-group" hidden><button id="sl-common-gate" class="btn btn--outline" type="button">Сверить общий шлюз iiko</button><p id="sl-common-gate-status" role="status">Проверка обоих источников без запросов в iiko.</p></div>'+
@@ -201,6 +203,87 @@ async function loadStoplistsDraft() {
                         '. TLS: '+yesNo(result.tls_verified)+
                         '. Роль: '+yesNo(result.operator_role_verified)+
                         '. Рабочие настройки не изменены.';
+                }catch(_){if(current())output.textContent='Сверка недоступна. Настройки не изменены.';}
+                finally{if(current())button.disabled=false;}
+            });
+        }
+
+
+        if(data.persistence===true && data.legacy_tls_diagnostic===true){
+            const panel=$('sl-legacy-tls-panel'),button=$('sl-legacy-tls'),output=$('sl-legacy-tls-status');
+            panel.hidden=false;
+            button.addEventListener('click',async()=>{
+                if(!current()||button.disabled)return;
+                button.disabled=true;
+                output.textContent='Проверяются рабочие соединения…';
+                try{
+                    const {data:result}=await api('/api/admin/stoplists-draft/legacy-tls-compatibility',{});
+                    if(!current())return;
+                    const modes=['disable','allow','prefer','require','verify-ca','verify-full','unspecified','unverified'];
+                    const states=['yes','no','unverified'];
+                    const stateKeys=['sync_client_tls','async_client_tls','sync_backend_tls','async_backend_tls'];
+                    if(!result||Object.keys(result).length!==10||
+                       !modes.includes(result.configured_sslmode)||!modes.includes(result.sync_effective_sslmode)||
+                       stateKeys.some(k=>!states.includes(result[k]))||result.async_client_tls!=='unverified'||
+                       typeof result.database_names_match!=='boolean'||typeof result.principal_names_match!=='boolean'||
+                       result.provider_calls!==0||result.publication_allowed!==false)throw Error('unavailable');
+                    const label=v=>v==='yes'?'да':v==='no'?'нет':'не подтверждено';
+                    const mode=v=>v==='unspecified'?'не задан':v==='unverified'?'не подтверждён':v;
+                    output.textContent='Режим: '+mode(result.configured_sslmode)+'. Синхронный клиент: '+mode(result.sync_effective_sslmode)+
+                        ', TLS: '+label(result.sync_client_tls)+'. Асинхронный клиент: TLS не подтверждён через публичный интерфейс драйвера.'+
+                        ' Серверный TLS: синхронный '+label(result.sync_backend_tls)+', асинхронный '+label(result.async_backend_tls)+
+                        '. Имена базы: '+(result.database_names_match?'совпадают':'различаются')+
+                        '. Роли: '+(result.principal_names_match?'совпадают':'не подтверждены')+
+                        '. Проверка не гарантирует готовность к обслуживанию. Настройки не изменены.';
+                }catch(_){if(current())output.textContent='Проверка недоступна. Настройки не изменены.';}
+                finally{if(current())button.disabled=false;}
+            });
+        }
+
+        if(data.persistence===true && data.direct_tls_diagnostic===true){
+            const panel=$('sl-direct-tls-panel'),button=$('sl-direct-tls'),output=$('sl-direct-tls-status');
+            panel.hidden=false;
+            button.addEventListener('click',async()=>{
+                if(!current()||button.disabled)return;
+                button.disabled=true;
+                output.textContent='Проверяется прямое TLS-соединение…';
+                try{
+                    const {data:result}=await api('/api/admin/stoplists-draft/direct-tls-probe',{});
+                    if(!current())return;
+                    const reasons={
+                        disabled:'Диагностика выключена.',
+                        flags_not_off:'Проверка разрешена только при выключенных источнике и шлюзе.',
+                        pins_unqualified:'Точный прямой адрес проекта не подтверждён.',
+                        ca_unqualified:'Утверждённый сертификат не подтверждён.',
+                        dns_timeout:'DNS не ответил вовремя.',
+                        dns_unavailable:'Не удалось получить прямой адрес.',
+                        address_unqualified:'Нет подтверждённого публичного адреса.',
+                        network_unavailable:'Сеть приложения не поддерживает или не достигает выбранный адрес.',
+                        tcp_timeout:'Прямое соединение не открылось вовремя.',
+                        tcp_unavailable:'Не удалось установить прямое соединение.',
+                        ssl_request_timeout:'База не ответила на запрос TLS вовремя.',
+                        ssl_request_unavailable:'Запрос TLS не завершён.',
+                        server_tls_refused:'База отказалась от TLS.',
+                        ssl_negotiation_unqualified:'Ответ на запрос TLS не подтверждён.',
+                        certificate_unverified:'Подлинность сертификата прямого сервера не подтверждена.',
+                        tls_timeout:'TLS не согласован вовремя.',
+                        tls_unavailable:'Не удалось подтвердить TLS.',
+                        tls_verified:'Прямой защищённый канал подтверждён. Права входа в базу ещё не проверялись.',
+                        inspection_unavailable:'Техническая проверка недоступна.'
+                    };
+                    const keys=['dns_resolved','tcp_connected','ssl_negotiation_accepted','tls_verified','credentials_sent','publication_allowed'];
+                    if(!result||Object.keys(result).length!==10||keys.some(k=>typeof result[k]!=='boolean')||
+                       !Object.prototype.hasOwnProperty.call(reasons,result.reason)||!['none','ipv4','ipv6'].includes(result.address_family)||
+                       result.credentials_sent!==false||result.publication_allowed!==false||
+                       result.database_queries!==0||result.provider_calls!==0||
+                       (result.reason==='tls_verified')!==result.tls_verified)throw Error('unavailable');
+                    const yesNo=value=>value?'да':'нет';
+                    output.textContent=reasons[result.reason]+
+                        ' Сеть: '+(result.address_family==='none'?'нет адреса':result.address_family.toUpperCase())+
+                        '. DNS: '+yesNo(result.dns_resolved)+
+                        '. TCP: '+yesNo(result.tcp_connected)+
+                        '. TLS: '+yesNo(result.tls_verified)+
+                        '. Без входа в базу, без запросов к iiko.';
                 }catch(_){if(current())output.textContent='Сверка недоступна. Настройки не изменены.';}
                 finally{if(current())button.disabled=false;}
             });

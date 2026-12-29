@@ -18,6 +18,8 @@ SOURCE_IDENTITY_FLAG = "WOKKER_STOPLIST_SOURCE_IDENTITY_DIAGNOSTIC"
 GATE_PREFLIGHT_FLAG = "WOKKER_STOPLIST_COMMON_GATE_OFF_DIAGNOSTIC"
 OPERATOR_TLS_FLAG = "WOKKER_STOPLIST_OPERATOR_TLS_DIAGNOSTIC"
 DERIVED_OPERATOR_TLS_FLAG = "WOKKER_STOPLIST_DERIVED_OPERATOR_TLS_DIAGNOSTIC"
+DIRECT_TLS_FLAG = "WOKKER_STOPLIST_DIRECT_TLS_DIAGNOSTIC"
+LEGACY_TLS_FLAG = "WOKKER_STOPLIST_LEGACY_TLS_DIAGNOSTIC"
 ACTIVE = """lower(btrim(COALESCE(r.force_status,'open'))) IN ('','open')
     AND lower(btrim(r.key)) NOT IN ('','office','офис')
     AND lower(btrim(r.name)) NOT IN ('','office','офис')"""
@@ -297,11 +299,101 @@ def _source_identity(actor_id,*,common_gate=False,operator_tls=False,derived_ope
             db.rollback()
 
 
+def _direct_tls_owner(actor_id):
+    """Same owner recheck as other diagnostics; no new DB credential access."""
+    with get_conn() as db:
+        try:
+            with db.cursor() as cur:
+                cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                cur.execute("SET LOCAL statement_timeout = '2s'")
+                cur.execute("SET LOCAL lock_timeout = '1s'")
+                cur.execute(_ID_OWNER,(actor_id,))
+                if cur.fetchone() is None:
+                    raise PermissionError()
+                return True
+        finally:
+            db.rollback()
+
+
+
+# Legacy pools are inspected in place, never reconfigured or restarted.
+# asyncpg has no supported public negotiated-TLS accessor; report unverified.
+_LEGACY_TLS_MODES=frozenset(("disable","allow","prefer","require","verify-ca","verify-full","unspecified","unverified"))
+_LEGACY_TLS_QUERY="""SELECT current_database()::text,current_user::text,session_user::text,
+    (SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid=pg_backend_pid()),
+    current_setting('transaction_read_only')='on'"""
+
+def _legacy_mode():
+    try:
+        from config import DB_URL
+        from psycopg2.extensions import parse_dsn
+        mode=parse_dsn(DB_URL).get("sslmode","unspecified")
+        return mode if mode in _LEGACY_TLS_MODES else "unverified"
+    except Exception:
+        return "unverified"
+
+def _legacy_tls_state(value):
+    return "yes" if value is True else "no" if value is False else "unverified"
+
+def _legacy_tls_sync(actor_id):
+    with get_conn() as db:
+        try:
+            with db.cursor() as cur:
+                cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                cur.execute("SET LOCAL statement_timeout = '2s'")
+                cur.execute("SET LOCAL lock_timeout = '1s'")
+                cur.execute(_ID_OWNER,(actor_id,))
+                if cur.fetchone() is None:raise PermissionError()
+                cur.execute(_LEGACY_TLS_QUERY)
+                row=cur.fetchone()
+                try:
+                    client=_legacy_tls_state(db.info.ssl_in_use)
+                    mode=db.info.dsn_parameters.get("sslmode","unspecified")
+                    if mode not in _LEGACY_TLS_MODES:mode="unverified"
+                except Exception:
+                    client=mode="unverified"
+                return row,client,mode
+        finally:
+            db.rollback()
+
+async def _legacy_tls_async(actor_id,pool):
+    if pool is None:raise RuntimeError("legacy TLS unavailable")
+    async with pool.acquire(timeout=3) as conn, conn.transaction(isolation="repeatable_read",readonly=True):
+        await conn.execute("SET LOCAL statement_timeout = '2s'",timeout=3)
+        await conn.execute("SET LOCAL lock_timeout = '1s'",timeout=3)
+        if await conn.fetchval(_ID_OWNER.replace("%s","$1"),actor_id,timeout=3) is None:
+            raise PermissionError()
+        row=await conn.fetchrow(_LEGACY_TLS_QUERY,timeout=3)
+        return tuple(row) if row is not None else None
+
+def _legacy_tls_result(sync,asynchronous,configured):
+    row,client,effective=sync
+    def valid(value):
+        return (type(value) in (tuple,list) and len(value)==5 and
+                all(type(x) is str and 0<len(x)<=128 for x in value[:3]) and
+                (value[3] is None or type(value[3]) is bool) and value[4] is True)
+    if not valid(row) or not valid(asynchronous):
+        raise RuntimeError("legacy TLS unavailable")
+    return {"configured_sslmode":configured,"sync_effective_sslmode":effective,
+            "sync_client_tls":client,"async_client_tls":"unverified",
+            "sync_backend_tls":_legacy_tls_state(row[3]),
+            "async_backend_tls":_legacy_tls_state(asynchronous[3]),
+            "database_names_match":row[0]==asynchronous[0],
+            "principal_names_match":row[1]==row[2]==asynchronous[1]==asynchronous[2],
+            "provider_calls":0,"publication_allowed":False}
+
+async def _legacy_tls_compatibility(actor_id,pool):
+    async def inspect_paths():
+        sync=await _run(_legacy_tls_sync,actor_id)
+        asynchronous=await _legacy_tls_async(actor_id,pool)
+        return _legacy_tls_result(sync,asynchronous,_legacy_mode())
+    return await asyncio.wait_for(inspect_paths(),timeout=10)
+
 def response(data,status=200):
     return web.json_response(data,status=status,headers={"Cache-Control":"no-store"})
 
 
-@routes.post("/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport}")
+@routes.post("/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport|direct-tls-probe|legacy-tls-compatibility}")
 async def handle_draft(request):
     if os.getenv(FLAG)!="1":
         return response({"error":"stoplists_draft_unavailable"},404)
@@ -311,6 +403,12 @@ async def handle_draft(request):
     common_gate=persist and os.getenv(GATE_PREFLIGHT_FLAG)=="1"
     operator_tls=persist and os.getenv(OPERATOR_TLS_FLAG)=="1"
     derived_tls=persist and os.getenv(DERIVED_OPERATOR_TLS_FLAG)=="1"
+    direct_tls=persist and os.getenv(DIRECT_TLS_FLAG)=="1"
+    legacy_tls=persist and os.getenv(LEGACY_TLS_FLAG)=="1"
+    if operation=="legacy-tls-compatibility" and not legacy_tls:
+        return response({"error":"stoplists_draft_unavailable"},404)
+    if operation=="direct-tls-probe" and not direct_tls:
+        return response({"error":"stoplists_draft_unavailable"},404)
     if operation=="derived-operator-transport" and not derived_tls:
         return response({"error":"stoplists_draft_unavailable"},404)
     if operation=="operator-transport" and not operator_tls:
@@ -335,6 +433,44 @@ async def handle_draft(request):
         if operation=="readiness":
             if body!={}: raise ValueError()
             return response({"data":await _runtime_identity(admin["user_id"],get_pool(request.app))})
+        if operation=="legacy-tls-compatibility":
+            if body!={}:raise ValueError()
+            result=await _legacy_tls_compatibility(admin["user_id"],get_pool(request.app))
+            mode_keys={"configured_sslmode","sync_effective_sslmode"}
+            state_keys={"sync_client_tls","async_client_tls","sync_backend_tls","async_backend_tls"}
+            bool_keys={"database_names_match","principal_names_match"}
+            if (type(result) is not dict or set(result)!=mode_keys|state_keys|bool_keys|{"provider_calls","publication_allowed"}
+                    or any(type(result[k]) is not str or result[k] not in _LEGACY_TLS_MODES for k in mode_keys)
+                    or any(result[k] not in ("yes","no","unverified") for k in state_keys)
+                    or any(type(result[k]) is not bool for k in bool_keys)
+                    or result["async_client_tls"]!="unverified"
+                    or type(result["provider_calls"]) is not int or result["provider_calls"]!=0
+                    or result["publication_allowed"] is not False):
+                raise RuntimeError("legacy TLS unavailable")
+            if os.getenv(FLAG)!="1" or os.getenv(PERSIST_FLAG)!="1" or os.getenv(LEGACY_TLS_FLAG)!="1":
+                return response({"error":"stoplists_draft_unavailable"},404)
+            return response({"data":result})
+        if operation=="direct-tls-probe":
+            if body!={}:raise ValueError()
+            if await asyncio.wait_for(_run(_direct_tls_owner,admin["user_id"]),timeout=4) is not True:
+                raise PermissionError()
+            from utils.iiko_direct_tls_probe import direct_tls_probe,REASONS
+            result=await asyncio.wait_for(direct_tls_probe(),timeout=13)
+            booleans={"dns_resolved","tcp_connected","ssl_negotiation_accepted","tls_verified","credentials_sent","publication_allowed"}
+            if (type(result) is not dict or set(result)!=booleans|{"reason","address_family","database_queries","provider_calls"}
+                    or any(type(result[k]) is not bool for k in booleans)
+                    or result["credentials_sent"] is not False or result["publication_allowed"] is not False
+                    or any(type(result[k]) is not int or result[k]!=0 for k in ("database_queries","provider_calls"))
+                    or type(result["reason"]) is not str or result["reason"] not in REASONS
+                    or result["address_family"] not in ("none","ipv4","ipv6")
+                    or (result["reason"]=="tls_verified")!=result["tls_verified"]
+                    or (result["tls_verified"] and not result["ssl_negotiation_accepted"])
+                    or (result["ssl_negotiation_accepted"] and not result["tcp_connected"])
+                    or (result["tcp_connected"] and not result["dns_resolved"])):
+                raise RuntimeError("direct TLS proof unavailable")
+            if (os.getenv(FLAG)!="1" or os.getenv(PERSIST_FLAG)!="1" or os.getenv(DIRECT_TLS_FLAG)!="1"):
+                return response({"error":"stoplists_draft_unavailable"},404)
+            return response({"data":result})
         if operation in ("operator-transport","derived-operator-transport"):
             if body!={}:raise ValueError()
             derived=operation=="derived-operator-transport"
@@ -403,6 +539,8 @@ async def handle_draft(request):
         if common_gate:data["common_gate_off_diagnostic"]=True
         if operator_tls:data["operator_tls_diagnostic"]=True
         if derived_tls:data["derived_operator_tls_diagnostic"]=True
+        if direct_tls:data["direct_tls_diagnostic"]=True
+        if legacy_tls:data["legacy_tls_diagnostic"]=True
         return response({"data":data})
     except (ValueError,TypeError):
         return response({"error":"invalid_plan"},400)

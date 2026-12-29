@@ -1,5 +1,6 @@
 """Root-controlled fixture; receiver is a separate unprivileged Linux process."""
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,8 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
 SOURCE = Path(__file__).with_name("receiver.py").resolve()
 
@@ -191,6 +194,20 @@ class ReceiverProcess(unittest.TestCase):
         self.assertEqual(size,len(data))
         return int(head.split(b" ")[1]),bytes(data)
 
+    def test_capacity_boundary(self):
+        spec = importlib.util.spec_from_file_location("receiver_capacity_fixture",SOURCE)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        need = 10
+        with patch.object(module.os,"statvfs",return_value=SimpleNamespace(
+                f_bavail=need+module.RESERVE-1,f_frsize=1)):
+            with self.assertRaises(module.Reject) as err:
+                module.capacity(self.root,need)
+            self.assertEqual(err.exception.status,507)
+        with patch.object(module.os,"statvfs",return_value=SimpleNamespace(
+                f_bavail=need+module.RESERVE,f_frsize=1)):
+            module.capacity(self.root,need)
+
     def test_default_off_and_root_refused(self):
         for enabled,root,expected,out in ((False,False,0,"OFF"),(True,True,2,"HOLD")):
             proc = self.invoke(enabled,root)
@@ -201,7 +218,7 @@ class ReceiverProcess(unittest.TestCase):
 
     def test_plan_fail_closed(self):
         original = dict(self.plan)
-        for key,value in (("enabled",False),("uid",0),("max_bytes",1),
+        for key,value in (("enabled",False),("uid",0),("max_bytes",1),("max_bytes",8*1024**3+1),
                           ("expires",int(time.time())-1),("server_sha256","0"*64),
                           ("ca_sha256","0"*64),("reader_sha256",self.plan["writer_sha256"]),
                           ("artifacts",{"../evil":{"size":1,"sha256":"a"*64}})):
@@ -219,6 +236,21 @@ class ReceiverProcess(unittest.TestCase):
         self.assertEqual((proc.returncode,out.strip()),(2,"HOLD"))
         self.write_plan()
         (self.directory / "plan.json").chmod(0o660)
+        proc = self.invoke()
+        out,_ = proc.communicate(timeout=5)
+        self.assertEqual((proc.returncode,out.strip()),(2,"HOLD"))
+        self.assertFalse(any(self.spool.iterdir()))
+        self.write_plan()
+        target = self.directory / "plan.json"
+        moved = self.directory / "renamed-plan.json"
+        target.rename(moved)
+        target.symlink_to(moved.name)
+        proc = self.invoke()
+        out,_ = proc.communicate(timeout=5)
+        self.assertEqual((proc.returncode,out.strip()),(2,"HOLD"))
+        target.unlink()
+        moved.rename(target)
+        os.chown(target,self.uid,self.gid)
         proc = self.invoke()
         out,_ = proc.communicate(timeout=5)
         self.assertEqual((proc.returncode,out.strip()),(2,"HOLD"))

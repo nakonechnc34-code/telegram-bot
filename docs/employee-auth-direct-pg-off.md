@@ -19,7 +19,10 @@ The primary `WOKKER_DIRECT_DATABASE_VERIFY_FULL=1` target must independently
 qualify, including `RUN_MIGRATIONS=false`; hostname, database, port and CA digest
 must match. The new mode never opens a public database port and does not provide
 a tunnel. Use a private local DNS alias covered by the server certificate. The
-existing provider branch remains the default; partial custom pins fail closed.
+existing provider branch remains the default while the primary is not in its direct mode;
+partial custom pins fail closed. Once the primary is direct, enabled employee auth
+must explicitly qualify its own direct mode; the old provider must not receive
+campaign traffic for the restored database.
 
 Custom sync physical connections use verified temporary CA snapshots and disable
 GSS replacement for TLS. The async SSL context trusts only the pinned CA. Both

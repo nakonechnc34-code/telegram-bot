@@ -25,6 +25,7 @@ def config(monkeypatch, tmp_path):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.delenv(supabase.MODE, raising=False)
     monkeypatch.delenv(direct.MODE, raising=False)
+    monkeypatch.setenv("RUN_MIGRATIONS", "false")
     for k, v in (("HOST", HOST), ("PORT", "5432"), ("DB", DB), ("MAJOR", "17")):
         monkeypatch.setenv(direct.PREFIX+k, v)
     p = tmp_path / "ca.pem"
@@ -43,6 +44,13 @@ def test_default_off_and_mutually_exclusive(config, monkeypatch):
     assert target.sync_kwargs()["sslmode"] == "verify-full"
     monkeypatch.setenv(direct.MODE, "1")
     assert direct.enabled()
+    monkeypatch.delenv("RUN_MIGRATIONS")
+    with pytest.raises(RuntimeError, match="^verified direct pool unavailable$"):
+        direct.enabled()
+    monkeypatch.setenv("RUN_MIGRATIONS", "true")
+    with pytest.raises(RuntimeError, match="^verified direct pool unavailable$"):
+        direct.enabled()
+    monkeypatch.setenv("RUN_MIGRATIONS", "false")
     monkeypatch.setenv(supabase.MODE, "1")
     with pytest.raises(RuntimeError, match="^verified direct pool unavailable$"):
         direct.enabled()

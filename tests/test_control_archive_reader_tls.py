@@ -300,11 +300,11 @@ def test_private_reader_actual_portal_and_tls(tmp_path):
         # Same shape but different reviewed logic must also fail closed.
         with psycopg2.connect(ADMIN) as conn,conn.cursor() as cur:
             cur.execute("SET LOCAL ROLE wokker_control_archive_storage")
-            cur.execute("CREATE OR REPLACE VIEW wokker_control_archive_v1.visible_checks AS SELECT * FROM ("+view_defs["visible_checks"].rstrip(";")+ ") AS q WHERE false")
+            cur.execute("CREATE OR REPLACE VIEW wokker_control_archive_v1.visible_checks WITH(security_barrier=true) AS SELECT * FROM ("+view_defs["visible_checks"].rstrip().rstrip(";")+ ") AS q WHERE false")
         request("gateway",PATH,{},headers=tu,status=503)
         with psycopg2.connect(ADMIN) as conn,conn.cursor() as cur:
             cur.execute("SET LOCAL ROLE wokker_control_archive_storage")
-            cur.execute("CREATE OR REPLACE VIEW wokker_control_archive_v1.visible_checks AS "+view_defs["visible_checks"])
+            cur.execute("CREATE OR REPLACE VIEW wokker_control_archive_v1.visible_checks WITH(security_barrier=true) AS "+view_defs["visible_checks"])
         assert request("gateway",PATH,{},headers=tu)==request("baseline",PATH,{},headers=tu)
         stop(reader);assert not sock.exists()
         assert request("gateway","/readyz")=={"status":"ready"}

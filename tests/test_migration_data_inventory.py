@@ -99,7 +99,8 @@ def test_mount_no_symlink_root_bounds_and_dynamic_mount(tmp_path,monkeypatch):
         return orig_open(path,flags,*a,**kw)
     monkeypatch.setattr(os,"open",unreadable)
     bad=inv.scan(root,require_mount=False)
-    assert bad["status"]=="incomplete" and bad["counts"]["unreadable"]==1
+    assert bad["status"]=="incomplete" and bad["counts"]["unreadable"]==2
+    assert bad["classes"]["uploads"]["regular_files"]==0 and bad["classes"]["sales_uploads"]["regular_files"]==0
     assert "private-path" not in json.dumps(bad)
 
 

@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'utils/stoplists_outbox_fixture.py'
+      - 'utils/stoplists_runtime_fixture.py'
+      - 'docs/sql/stoplists-runtime-fixture-only.sql'
       - 'tests/test_stoplists_outbox_fixture.py'
       - 'docs/sql/stoplists-outbox-review-only.sql'
       - '.github/workflows/stoplists-outbox-postgres.yml'

@@ -85,7 +85,8 @@ def process(mode,tmp_path,env_extra=None):
 
 def reader_process(env):
     # Actual distinct non-root UID in hosted fixture, same private socket group.
-    args=["sudo","-n","-u","#65534","-g","#"+str(os.getgid()),"--","/usr/bin/env","-i",
+    args=["sudo","-n","--","/usr/bin/setpriv","--reuid=65534","--regid="+str(os.getgid()),"--clear-groups",
+          "/usr/bin/env","-i",
           "PATH=/usr/bin:/bin","HOME=/tmp","PYTHONPATH="+str(ROOT),"PYTHONDONTWRITEBYTECODE=1"]
     args.extend(k+"="+v for k,v in env.items())
     args.extend([sys.executable,"-m","scripts.control_archive_reader"])
@@ -230,7 +231,8 @@ def test_private_reader_actual_portal_and_tls(tmp_path):
         cur.execute("SET LOCAL search_path=pg_catalog")
         cur.execute("""SELECT c.relname,pg_get_viewdef(c.oid,false) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
             WHERE n.nspname='wokker_control_archive_v1' ORDER BY c.relname""")
-        view_hashes={name:hashlib.sha256(defn.encode()).hexdigest() for name,defn in cur.fetchall()}
+        view_defs=dict(cur.fetchall())
+        view_hashes={name:hashlib.sha256(defn.encode()).hexdigest() for name,defn in view_defs.items()}
         assert len(view_hashes)==2
         print("CONTROL_ARCHIVE_VIEW_HASHES",major,view_hashes)
     with psycopg2.connect(READER,sslrootcert=os.environ["CONTROL_ARCHIVE_TLS_CA"]) as conn,conn.cursor() as cur:
@@ -268,6 +270,9 @@ def test_private_reader_actual_portal_and_tls(tmp_path):
     try:
         assert wait_core("baseline",baseline)=={"status":"ready"} and wait_core("gateway",gateway)=={"status":"ready"}
         reader=reader_process(reader_env);wait_reader(reader,sock)
+        # Same socket file owner is not the trusted Core peer UID.
+        subprocess.run(["sudo","-n","--","/usr/bin/setpriv","--reuid=65534","--regid="+str(os.getgid()),"--clear-groups",
+            sys.executable,"-c",r"import socket,sys; s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1]);s.sendall(b'GET /readyz HTTP/1.1\r\nHost: wokker-internal\r\nConnection: close\r\n\r\n');assert b'403' in s.recv(256)",str(sock)],check=True)
         for who,login in (("owner","adm01"),("tu","tuu01"),("hr","hrr01"),("project","prj01"),("admin","net01"),("local","loc01")):
             h=context(login)
             filt={"from":"2090-01-02","to":"2090-01-02"}
@@ -291,6 +296,15 @@ def test_private_reader_actual_portal_and_tls(tmp_path):
         request("gateway",PATH,{},headers=tu,status=503)
         with psycopg2.connect(ADMIN) as conn,conn.cursor() as cur:
             cur.execute("REVOKE SELECT(guest_id) ON public.control_checks FROM wokker_control_archive_runtime")
+        assert request("gateway",PATH,{},headers=tu)==request("baseline",PATH,{},headers=tu)
+        # Same shape but different reviewed logic must also fail closed.
+        with psycopg2.connect(ADMIN) as conn,conn.cursor() as cur:
+            cur.execute("SET LOCAL ROLE wokker_control_archive_storage")
+            cur.execute("CREATE OR REPLACE VIEW wokker_control_archive_v1.visible_checks AS SELECT * FROM ("+view_defs["visible_checks"].rstrip(";")+ ") AS q WHERE false")
+        request("gateway",PATH,{},headers=tu,status=503)
+        with psycopg2.connect(ADMIN) as conn,conn.cursor() as cur:
+            cur.execute("SET LOCAL ROLE wokker_control_archive_storage")
+            cur.execute("CREATE OR REPLACE VIEW wokker_control_archive_v1.visible_checks AS "+view_defs["visible_checks"])
         assert request("gateway",PATH,{},headers=tu)==request("baseline",PATH,{},headers=tu)
         stop(reader);assert not sock.exists()
         assert request("gateway","/readyz")=={"status":"ready"}

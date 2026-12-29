@@ -18,6 +18,7 @@ METHODS = {
     ("roster", "/api/v2/access_token"): "auth",
     ("roster", "/api/employees/v1/attendance/list"): "attendance",
     ("stoplists", "/api/1/access_token"): "auth",
+    ("stoplists", "/api/v2/access_token"): "auth",
     ("stoplists", "/api/1/organizations"): "dictionary",
     ("stoplists", "/api/1/terminal_groups"): "dictionary",
     ("stoplists", "/api/1/terminal_groups/is_alive"): "availability",

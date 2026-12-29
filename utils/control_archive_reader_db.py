@@ -23,8 +23,8 @@ VIEWS={"visible_checks":("id","restaurant_key","completed_at","score","guest"),
 # Canonical pg_get_viewdef(search_path=pg_catalog) verified on PG16 and PG17
 # from the exact review-only SQL. Independently configured pins must agree.
 REVIEWED_VIEW_HASHES=(
-    ("visible_checks","2ad6f722c8a1539134a4ff24d5c575e35e8895c7b186542c09ab973317e94968"),
-    ("visible_restaurants","f5ecf896a4adc48c98fffadbc21729200e1f1a24562e4a6f61bc588f292431be"),
+    ("visible_checks","cb3be7736c44b79889ad04fadc15690948e6136f1ffedce2f00005e955414312"),
+    ("visible_restaurants","58982de217b5a76953240b44989567a69f5030d8b814ba00740e7ab057656fd5"),
 )
 BASE_COLUMNS={"restaurants":{"key","name","force_status","territory_manager_id"},
               "control_checks":{"id","restaurant_key","completed_at","score","guest_id","report_state","version_id"},

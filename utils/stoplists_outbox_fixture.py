@@ -142,25 +142,28 @@ class FixtureStore:
         if len(keys)!=len(transitions):
             raise OutboxError("duplicate_transition")
         with self.transaction() as cur:
-            # Serialize overlapping batches for this recipient. Collisions only
-            # serialize extra recipients; exact unique keys remain authoritative.
-            cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s),hashtext(%s))",(chat,topic))
-            cur.execute("""SELECT event_key FROM public.stoplists_outbox_event_keys
-                WHERE chat=%s AND topic=%s AND event_key=ANY(%s)""",(chat,topic,list(keys)))
-            prior={row[0] for row in cur.fetchall()}
-            pending={key:t for key,t in keys.items() if key not in prior}
-            if not pending:
-                return None
-            body=event_preview(tuple(pending.values()),name)
-            uid=str(uuid4())
-            dedupe=_identity(sorted(pending))
-            cur.execute("""INSERT INTO public.stoplists_outbox_draft
-                (id,chat,topic,kind,dedupe_key,body) VALUES(%s,%s,%s,'event',%s,%s)""",
-                (uid,chat,topic,dedupe,body))
-            for key in pending:
-                cur.execute("""INSERT INTO public.stoplists_outbox_event_keys
-                    (chat,topic,event_key,outbox_id) VALUES(%s,%s,%s,%s)""",(chat,topic,key,uid))
-            return uid
+            return self._reserve_events(cur,chat,topic,name,keys)
+
+    def _reserve_events(self,cur,chat,topic,name,keys):
+        # Serialize overlapping batches for this recipient. Collisions only
+        # serialize extra recipients; exact unique keys remain authoritative.
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s),hashtext(%s))",(chat,topic))
+        cur.execute("""SELECT event_key FROM public.stoplists_outbox_event_keys
+            WHERE chat=%s AND topic=%s AND event_key=ANY(%s)""",(chat,topic,list(keys)))
+        prior={row[0] for row in cur.fetchall()}
+        pending={key:t for key,t in keys.items() if key not in prior}
+        if not pending:
+            return None
+        body=event_preview(tuple(pending.values()),name)
+        uid=str(uuid4())
+        dedupe=_identity(sorted(pending))
+        cur.execute("""INSERT INTO public.stoplists_outbox_draft
+            (id,chat,topic,kind,dedupe_key,body) VALUES(%s,%s,%s,'event',%s,%s)""",
+            (uid,chat,topic,dedupe,body))
+        for key in pending:
+            cur.execute("""INSERT INTO public.stoplists_outbox_event_keys
+                (chat,topic,event_key,outbox_id) VALUES(%s,%s,%s,%s)""",(chat,topic,key,uid))
+        return uid
 
     def enqueue_summary(self,grant,route_id,plan,points,now,snapshots):
         chat,topic=_recipient(grant,plan)
@@ -171,12 +174,15 @@ class FixtureStore:
         key=_identity(slot.key)
         uid=str(uuid4())
         with self.transaction() as cur:
-            cur.execute("""INSERT INTO public.stoplists_outbox_draft
-                (id,chat,topic,kind,dedupe_key,body) VALUES(%s,%s,%s,'summary',%s,%s)
-                ON CONFLICT(chat,topic,kind,dedupe_key) DO NOTHING RETURNING id::text""",
-                (uid,chat,topic,key,body))
-            row=cur.fetchone()
-            return row[0] if row else None
+            return self._reserve_summary(cur,chat,topic,key,body,uid)
+
+    def _reserve_summary(self,cur,chat,topic,key,body,uid):
+        cur.execute("""INSERT INTO public.stoplists_outbox_draft
+            (id,chat,topic,kind,dedupe_key,body) VALUES(%s,%s,%s,'summary',%s,%s)
+            ON CONFLICT(chat,topic,kind,dedupe_key) DO NOTHING RETURNING id::text""",
+            (uid,chat,topic,key,body))
+        row=cur.fetchone()
+        return row[0] if row else None
 
     def claim(self,grant,now,lease_seconds=60):
         chat,topic=_recipient(grant);now=_utc(now)

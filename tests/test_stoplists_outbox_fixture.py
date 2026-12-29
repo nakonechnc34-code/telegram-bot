@@ -154,3 +154,107 @@ def test_rollback_of_event_reservation_and_receipt_commit_failure(store):
     assert store.quarantine_expired(GRANT,STAMP+timedelta(seconds=60))==1
     assert dispatch_one(store,GRANT,sender,STAMP+timedelta(seconds=60))=="empty"
     assert len(sender.calls)==1 and rows(store)[0][1]=="uncertain"
+
+# Integrated fixture: all network responses remain synthetic, database is local.
+@pytest.fixture
+def runtime_store(store):
+    from utils.stoplists_runtime_fixture import FixtureScheduler
+    with store.transaction() as cur:
+        cur.execute((Path(__file__).resolve().parents[1]/"docs/sql/stoplists-runtime-fixture-only.sql").read_text())
+    yield FixtureScheduler(store)
+    with store.transaction() as cur:
+        cur.execute("DROP TABLE public.stoplists_runtime_fixture_state,public.stoplists_runtime_fixture_owner")
+
+
+def test_runtime_atomic_baseline_event_summary_and_dispatch(runtime_store,monkeypatch):
+    from dataclasses import replace
+    from test_iiko_stoplists_adapter import MockBroker, PLAN as SOURCE, PROOF, proof, LABELS, SCOPES, PRODUCT
+    from utils.iiko_stoplists_adapter import start, Method
+    from utils.stoplists_runtime_fixture import READ_FLAG, DISPATCH_FLAG
+    import asyncio
+    broker=MockBroker()
+    broker.now=STAMP-timedelta(minutes=2)
+    source=replace(SOURCE,valid_until=STAMP+timedelta(days=1))
+    broker.proof=replace(PROOF,authorized_plan=source)
+    points=[{"key":key,"name":key,"territory":"10"} for _,key in source.organizations]
+    route={**PLAN,"restaurants":[p["key"] for p in points]}
+    assert runtime_store.begin(source,broker.proof,clock=broker.clock).status=="disabled"
+    monkeypatch.setenv(READ_FLAG,"1")
+
+    async def read():
+        step=runtime_store.begin(source,broker.proof,clock=broker.clock)
+        for _ in range(4):
+            step=await runtime_store.tick(step.state,resolve_proof=broker.resolve,
+                 check_account=broker.check_account,record_account_hold=broker.hold,
+                 claim=broker.claim,finish=broker.finish,transport=broker.transport,clock=broker.clock)
+            broker.now+=timedelta(seconds=30)
+        assert step.status=="snapshot_ready"
+        snapshot=step.state.snapshot
+        return snapshot,tuple(proof(snapshot,s) for s in SCOPES)
+
+    # Silent baseline before scheduled slot. Following read removes one exact stop.
+    first,p1=asyncio.run(read())
+    assert len(broker.calls)==4
+    before=first.observed_at  # 14:31 Moscow
+    assert runtime_store.publish(GRANT,ROUTE,route,points,source,first,p1,LABELS,before)==()
+    broker.responses[Method.STOP_LISTS]["terminalGroupStopLists"][0]["items"][0]["items"]=[]
+    second,p2=asyncio.run(read())
+    assert len(broker.calls)==8
+    now=second.observed_at
+    ids=runtime_store.publish(GRANT,ROUTE,route,points,source,second,p2,LABELS,now)
+    assert len(ids)==2
+    assert runtime_store.publish(GRANT,ROUTE,route,points,source,second,p2,LABELS,now)==()
+    actual=rows(runtime_store.store)
+    assert len(actual)==2 and any("Снято со стопа" in r[4] for r in actual)
+    assert any("Стоп-листы" in r[4] for r in actual)
+    sender=ScriptedMockSender([MockOutcome("accepted",RECEIPT)])
+    assert runtime_store.dispatch_tick(GRANT,sender,now)=="disabled"
+    assert not sender.calls
+    monkeypatch.setenv(DISPATCH_FLAG,"1")
+    assert runtime_store.dispatch_tick(GRANT,sender,now)=="sent"
+    assert len(sender.calls)==1
+    # Authority changes may not reset generations or route.
+    with pytest.raises(OutboxError,match="authority_changed"):
+        runtime_store.publish(GRANT,ROUTE,{**route,"monitor":False},points,source,second,p2,LABELS,now)
+
+
+def test_runtime_atomic_rollback_and_unqualified_hold(runtime_store,monkeypatch):
+    from dataclasses import replace
+    from test_iiko_stoplists_adapter import MockBroker, PLAN as SOURCE, PROOF, proof, LABELS, SCOPES, Method
+    from utils.stoplists_runtime_fixture import READ_FLAG
+    import asyncio
+    broker=MockBroker()
+    broker.now=STAMP-timedelta(minutes=4)
+    source=replace(SOURCE,valid_until=STAMP+timedelta(days=1))
+    broker.proof=replace(PROOF,authorized_plan=source)
+    points=[{"key":key,"name":key,"territory":"10"} for _,key in source.organizations]
+    route={**PLAN,"restaurants":[p["key"] for p in points],"report":False}
+    monkeypatch.setenv(READ_FLAG,"1")
+    async def read():
+        step=runtime_store.begin(source,broker.proof,clock=broker.clock)
+        for _ in range(4):
+            step=await runtime_store.tick(step.state,resolve_proof=broker.resolve,
+                 check_account=broker.check_account,record_account_hold=broker.hold,
+                 claim=broker.claim,finish=broker.finish,transport=broker.transport,clock=broker.clock)
+            broker.now+=timedelta(seconds=30)
+        assert step.status=="snapshot_ready"
+        snap=step.state.snapshot
+        return snap,tuple(proof(snap,s) for s in SCOPES)
+    first,proofs=asyncio.run(read())
+    assert runtime_store.publish(GRANT,ROUTE,route,points,source,first,(),LABELS,first.observed_at)==()
+    assert runtime_store.publish(GRANT,ROUTE,route,points,source,first,proofs,LABELS,first.observed_at)==()
+    broker.responses[Method.STOP_LISTS]["terminalGroupStopLists"][0]["items"][0]["items"]=[]
+    second,proofs=asyncio.run(read())
+    with runtime_store.store.transaction() as cur:
+        cur.execute("""CREATE FUNCTION public.fixture_fail_runtime() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN RAISE EXCEPTION 'fixture rollback'; END $$;
+             CREATE TRIGGER fixture_fail_runtime BEFORE UPDATE ON public.stoplists_runtime_fixture_state
+             FOR EACH ROW EXECUTE FUNCTION public.fixture_fail_runtime()""")
+    try:
+        with pytest.raises(psycopg2.Error):
+            runtime_store.publish(GRANT,ROUTE,route,points,source,second,proofs,LABELS,second.observed_at)
+        assert rows(runtime_store.store)==[]
+    finally:
+        with runtime_store.store.transaction() as cur:
+            cur.execute("DROP TRIGGER fixture_fail_runtime ON public.stoplists_runtime_fixture_state; DROP FUNCTION public.fixture_fail_runtime()")
+    assert len(runtime_store.publish(GRANT,ROUTE,route,points,source,second,proofs,LABELS,second.observed_at))==1

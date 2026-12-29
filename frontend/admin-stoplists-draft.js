@@ -171,11 +171,36 @@ async function loadStoplistsDraft() {
                     const {data:result}=await api('/api/admin/stoplists-draft/derived-operator-transport',{});
                     if(!current())return;
                     const keys=['dsn_matches','ca_matches','tls_verified','operator_role_verified'];
-                    if(!result||Object.keys(result).length!==6||keys.some(k=>typeof result[k]!=='boolean')||
-                       result.provider_calls!==0||result.publication_allowed!==false)throw Error('unavailable');
-                    output.textContent=keys.every(k=>result[k])?
-                        'Проверены тот же проект, сертификат, TLS и отдельное соединение. Рабочие настройки не изменены.':
-                        'Отдельное защищённое соединение не подтверждено. Рабочие настройки не изменены.';
+                    if(!result||Object.keys(result).length!==7||keys.some(k=>typeof result[k]!=='boolean')||
+                       result.provider_calls!==0||result.publication_allowed!==false||typeof result.reason!=='string')throw Error('unavailable');
+                    const reasons={
+                        flags_not_off:'Проверка разрешена только при выключенном источнике и шлюзе.',
+                        legacy_dsn_unparseable:'Формат существующего подключения не распознан.',
+                        legacy_pins_unqualified:'Не подтверждены точные настройки проекта.',
+                        legacy_credential_unqualified:'Не совпадают база данных или данные входа отсутствуют.',
+                        legacy_parameters_unqualified:'Существующее подключение содержит параметры, которые нельзя переносить.',
+                        legacy_endpoint_unqualified:'Адрес, проект, порт или роль существующего подключения не совпадают с утверждёнными.',
+                        ca_unqualified:'Сертификат не соответствует утверждённой проверке.',
+                        strict_config_unqualified:'Параметры отдельного защищённого подключения не подтверждены.',
+                        strict_endpoint_unqualified:'Отдельное подключение не соответствует утверждённому проекту.',
+                        connection_unavailable:'Не удалось установить отдельное TLS-соединение: сеть, сертификат или авторизация не подтверждены.',
+                        client_tls_unqualified:'TLS между приложением и сервером подключения не подтверждён.',
+                        readonly_unqualified:'Не подтверждён режим чтения без записи.',
+                        backend_tls_false:'Сервер базы подтвердил отсутствие TLS на своём соединении. Продолжение заблокировано.',
+                        backend_tls_unqualified:'Не удалось подтвердить TLS на соединении сервера базы.',
+                        role_unqualified:'TLS подтверждён, но роль администратора или права не прошли проверку.',
+                        inspection_unavailable:'Не удалось закончить техническую сверку.',
+                        verified:'Проверены тот же проект, сертификат, TLS и роль администратора.'
+                    };
+                    if(!Object.prototype.hasOwnProperty.call(reasons,result.reason)||
+                       (result.reason==='verified')!==keys.every(k=>result[k]))throw Error('unavailable');
+                    const yesNo=value=>value?'да':'нет';
+                    output.textContent=reasons[result.reason]+
+                        ' Адрес: '+yesNo(result.dsn_matches)+
+                        '. Сертификат: '+yesNo(result.ca_matches)+
+                        '. TLS: '+yesNo(result.tls_verified)+
+                        '. Роль: '+yesNo(result.operator_role_verified)+
+                        '. Рабочие настройки не изменены.';
                 }catch(_){if(current())output.textContent='Сверка недоступна. Настройки не изменены.';}
                 finally{if(current())button.disabled=false;}
             });

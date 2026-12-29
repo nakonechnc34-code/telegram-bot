@@ -352,3 +352,14 @@ use `sslrootcert=bundled`, resolved privately to this validated immutable file
 before connection. No guessed container path, no startup CA fetch, no fallback.
 Wrong hash, selector, missing or writable file, or other DSN CA path refuses.
 Certificate rotation requires separate reviewed replacement and explicit pin.
+
+The derived owner diagnostic reports only a fixed allowlisted reason and the
+existing four boolean stages; no raw host, DSN, role name, exception message,
+credential, certificate path, value, SQL or token. It distinguishes rejected
+legacy parameters, nonmatching pinned endpoint, unqualified CA, inability to
+establish TLS/auth/network (not guessing which), client TLS verification,
+read-only transaction, explicit backend pg_stat_ssl=false, unavailable backend
+TLS proof, and operator role mismatch. A pooler frontend TLS connection does
+not prove backend TLS; explicit false remains a hard stop, not permission to
+change global SSL enforcement or legacy connection. No provider/DDL calls.
+The original operator transport diagnostic remains unchanged.

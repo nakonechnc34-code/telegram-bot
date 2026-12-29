@@ -560,3 +560,25 @@ separate exception admin view displays the automatic terminal uncertainty for
 manual review; it cannot send or confirm delivery. If the policy is switched
 OFF, unresolved terminal rows block intake again; no automatic replay is
 possible. No provider permission or route scope is expanded.
+
+
+### Bounded incomplete-capture recovery (OFF)
+
+`WOKKER_VENDOR_PERIODIC_INCOMPLETE_BACKOFF=1` is a separate reader-only
+opt-in, under the same existing standing/partial proof authority. A known
+incomplete **new** capture (e.g. missing rating, count/layout mismatch) may
+wait to the next regular five-minute cycle, then at most one ten-minute
+backoff. Both retries share the existing maximum of two consecutive growth/
+incomplete deferrals. The passive current-page origin, blocker, filter and
+permission check must succeed before waiting; permission is checked during
+the wait. Same-day previous complete snapshot and unexpired unchanged grant
+are mandatory. No retry across midnight or beyond the 30-minute last-good
+window. Complete list/current proof and the final full guard remain mandatory.
+No incomplete snapshot/ledger/proof is published, no new baseline/history
+is fabricated, no send is possible in the reader, and the listener remains
+unavailable while checking. Unknown or local retained-proof failure, identity
+change, auth/CAPTCHA, permission, scope/filter, activity/rate limit, or cap stops
+immediately; repeated incompleteness stops after the bounded retries. Fixed
+source proof detail codes contain no source IDs/order/card/comment data.
+Deploying cloud code does not install this source reader package; separately
+review and authorize its guarded update and activation. Default OFF.

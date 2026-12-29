@@ -110,6 +110,9 @@ class FixtureScheduler:
             # One writer across the fixture. The permanent one-route identity
             # prevents duplicate generations arising from a second route.
             cur.execute("SELECT pg_advisory_xact_lock(1904821)")
+            cur.execute("SELECT to_regclass('public.stoplists_multi_fixture_source')")
+            if cur.fetchone()[0] is not None:
+                raise OutboxError("multi_fixture_present")
             cur.execute("SELECT route_id::text,authority FROM public.stoplists_runtime_fixture_owner")
             owner = cur.fetchone()
             if owner is None:

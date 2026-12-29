@@ -188,20 +188,23 @@ class FixtureStore:
         chat,topic=_recipient(grant);now=_utc(now)
         if type(lease_seconds) is not int or not 1<=lease_seconds<=300:
             raise OutboxError("invalid_lease")
-        token=str(uuid4())
         with self.transaction() as cur:
-            cur.execute("""SELECT id::text,body,attempts FROM public.stoplists_outbox_draft
-                WHERE chat=%s AND topic=%s AND state='ready' AND attempts<%s
-                ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED""",(chat,topic,MAX_ATTEMPTS))
-            row=cur.fetchone()
-            if row is None:return None
-            uid,body,attempts=row
-            cur.execute("""UPDATE public.stoplists_outbox_draft SET state='claimed',attempts=attempts+1,
-                claim_token=%s,lease_until=%s,diagnostic_code=NULL
-                WHERE id=%s AND state='ready' RETURNING attempts""",(token,now+timedelta(seconds=lease_seconds),uid))
-            updated=cur.fetchone()
-            if updated is None:raise OutboxError("claim_conflict")
-            return Claim(uid,token,chat,topic,body,updated[0])
+            return self._claim(cur,chat,topic,now,lease_seconds)
+
+    def _claim(self,cur,chat,topic,now,lease_seconds):
+        token=str(uuid4())
+        cur.execute("""SELECT id::text,body,attempts FROM public.stoplists_outbox_draft
+            WHERE chat=%s AND topic=%s AND state='ready' AND attempts<%s
+            ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED""",(chat,topic,MAX_ATTEMPTS))
+        row=cur.fetchone()
+        if row is None:return None
+        uid,body,attempts=row
+        cur.execute("""UPDATE public.stoplists_outbox_draft SET state='claimed',attempts=attempts+1,
+            claim_token=%s,lease_until=%s,diagnostic_code=NULL
+            WHERE id=%s AND state='ready' RETURNING attempts""",(token,now+timedelta(seconds=lease_seconds),uid))
+        updated=cur.fetchone()
+        if updated is None:raise OutboxError("claim_conflict")
+        return Claim(uid,token,chat,topic,body,updated[0])
 
     def complete(self,grant,claim,outcome):
         chat,topic=_recipient(grant)
@@ -226,10 +229,13 @@ class FixtureStore:
     def quarantine_expired(self,grant,now):
         chat,topic=_recipient(grant);now=_utc(now)
         with self.transaction() as cur:
-            cur.execute("""UPDATE public.stoplists_outbox_draft SET state='uncertain',
-                diagnostic_code='mock_claim_expired',claim_token=NULL,lease_until=NULL
-                WHERE chat=%s AND topic=%s AND state='claimed' AND lease_until<=%s""",(chat,topic,now))
-            return cur.rowcount
+            return self._quarantine(cur,chat,topic,now)
+
+    def _quarantine(self,cur,chat,topic,now):
+        cur.execute("""UPDATE public.stoplists_outbox_draft SET state='uncertain',
+            diagnostic_code='mock_claim_expired',claim_token=NULL,lease_until=NULL
+            WHERE chat=%s AND topic=%s AND state='claimed' AND lease_until<=%s""",(chat,topic,now))
+        return cur.rowcount
 
 
 def dispatch_one(store,grant,sender,now):

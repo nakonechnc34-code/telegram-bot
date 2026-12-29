@@ -231,10 +231,82 @@ def qualify_save(parsed,bridges,legacy=False):
                 fail()
         elif any(r not in valid[table] for r in data["rules"]):
             fail()
+def match(op,left,right):
+    return {"match":{"op":op,"left":left,"right":right}}
+def meta(key):
+    return {"meta":{"key":key}}
+def payload(family,field):
+    return {"payload":{"protocol":family,"field":field}}
+def prefix(value):
+    n=ipaddress.ip_network(value)
+    return {"prefix":{"addr":str(n.network_address),"len":n.prefixlen}}
+def xt(kind,name):
+    return {"xt":{"type":kind,"name":name}}
+def jump(target):
+    return {"jump":{"target":target}}
+def verdict(target):
+    return {target.lower():None}
+COUNTER={"counter":{"packets":0,"bytes":0}}
+def expected_expr(rule,family):
+    """Exact native expression shape of the already-qualified iptables rule.
+    Opaque xt arguments are verified by the allowlisted textual save before
+    AND after the native snapshot; no unknown native expression is accepted.
+    """
+    t=list(rule[2:])
+    out=[]
+    while t and t[0]!="-j":
+        neg=t[0]=="!"
+        if neg:
+            t.pop(0)
+        if len(t)<2:
+            fail()
+        op="!=" if neg else "=="
+        flag,value=t[:2]
+        del t[:2]
+        if flag in ("-i","-o"):
+            out.append(match(op,meta("iifname" if flag=="-i" else "oifname"),value))
+        elif flag in ("-s","-d"):
+            out.append(match(op,payload(family,"saddr" if flag=="-s" else "daddr"),prefix(value)))
+        elif not neg and flag=="-m" and value=="addrtype" and t[:2]==["--dst-type","LOCAL"]:
+            del t[:2]
+            out.append(xt("match","addrtype"))
+        elif not neg and flag=="-m" and value=="conntrack" and len(t)>=2 and t[0]=="--ctstate" and t[1] in ("RELATED,ESTABLISHED","ESTABLISHED,RELATED"):
+            del t[:2]
+            out.append(xt("match","conntrack"))
+        else:
+            fail()
+    if len(t)!=2 or t[0]!="-j":
+        fail()
+    out.append(COUNTER)
+    target=t[1]
+    if target=="MASQUERADE":
+        out.append(xt("target","MASQUERADE"))
+    elif target in DOCKER_CHAINS:
+        out.append(jump(target))
+    elif target in ("ACCEPT","DROP","RETURN"):
+        out.append(verdict(target))
+    else:
+        fail()
+    return out
+def normal_expr(expr):
+    if type(expr) is not list:
+        fail()
+    result=[]
+    for statement in expr:
+        if type(statement) is not dict or len(statement)!=1:
+            fail()
+        if "counter" in statement:
+            c=statement["counter"]
+            if type(c) is not dict or set(c)!={"packets","bytes"} or any(type(v) is not int or v<0 for v in c.values()):
+                fail()
+            result.append(COUNTER)
+        else:
+            result.append(statement)
+    return result
 def qualify_nft(nft,saves):
     tables=set()
     chains={}
-    counts=collections.Counter()
+    actual_rules=collections.defaultdict(list)
     hooks={"INPUT":"input","OUTPUT":"output","FORWARD":"forward",
            "PREROUTING":"prerouting","POSTROUTING":"postrouting"}
     for obj in nft["nftables"]:
@@ -245,7 +317,7 @@ def qualify_nft(nft,saves):
         kind,value=next(iter(obj.items()))
         if kind=="table":
             key=(value["family"],value["name"])
-            if key[0] not in saves or key[1] not in saves[key[0]] or key in tables:
+            if key[0] not in saves or key[1] not in saves[key[0]] or key in tables or value.get("flags"):
                 fail()
             tables.add(key)
         elif kind=="chain":
@@ -267,15 +339,28 @@ def qualify_nft(nft,saves):
             key=(value["family"],value["table"],value["chain"])
             if key not in chains:
                 fail()
-            counts[key]+=1
+            actual_rules[key].append(normal_expr(value["expr"]))
         else:
-            # Native nft sets/maps/flowtables or unrecognized constructs are
-            # not provably equivalent to the exact iptables allowlist.
             fail()
     expected_tables={(f,t) for f,v in saves.items() for t in v}
     expected_chains={(f,t,c):p for f,v in saves.items() for t,d in v.items() for c,p in d["chains"].items()}
-    expected_counts=collections.Counter((f,t,r[1]) for f,v in saves.items() for t,d in v.items() for r in d["rules"])
-    if tables!=expected_tables or chains!=expected_chains or counts!=expected_counts:
+    expected_rules=collections.defaultdict(list)
+    for f,v in saves.items():
+        for t,d in v.items():
+            for r in d["rules"]:
+                expected_rules[(f,t,r[1])].append(expected_expr(r,f))
+    # iptables-nft-save synthesizes empty ACCEPT base chains for compatibility
+    # even where no native hook exists. Actual Docker26/nft1.1.3 evidence:
+    # filter INPUT, filter OUTPUT and nat INPUT only. Their absence cannot
+    # block ingress, provided they have ACCEPT policy, zero saved rules,
+    # no unexpected native tables/chains and no legacy blocking rules.
+    implicit={("filter","INPUT"),("filter","OUTPUT"),("nat","INPUT")}
+    missing=set(expected_chains)-set(chains)
+    if any((key[1],key[2]) not in implicit or expected_chains[key]!="ACCEPT" or expected_rules.get(key)
+           for key in missing):
+        fail()
+    represented={k:v for k,v in expected_chains.items() if k not in missing}
+    if tables!=expected_tables or chains!=represented or actual_rules!=expected_rules:
         fail()
 def get_bridges(path):
     out={}
@@ -303,36 +388,136 @@ def services_inactive():
         if p.returncode==0 or (p.stdout.decode().strip()+" "+p.stderr.decode().strip()).strip()!="not running":
             fail()
 def selftest():
-    b={"docker0":["172.17.0.0/16"]}
-    basic="*filter\n:INPUT ACCEPT [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT ACCEPT [0:0]\n:DOCKER-USER - [0:0]\n-A FORWARD -j DOCKER-USER\n-A DOCKER-USER -j RETURN\nCOMMIT\n"
+    import copy
+    bridges={"docker0":["172.17.0.0/16"]}
+    # Sanitized actual Docker26/iptables-nft 1.8.11/nft1.1.3 neutral host shape.
+    basic="""*filter
+:INPUT ACCEPT [0:0]
+:FORWARD DROP [0:0]
+:OUTPUT ACCEPT [0:0]
+:DOCKER - [0:0]
+:DOCKER-ISOLATION-STAGE-1 - [0:0]
+:DOCKER-ISOLATION-STAGE-2 - [0:0]
+:DOCKER-USER - [0:0]
+-A FORWARD -j DOCKER-USER
+-A FORWARD -j DOCKER-ISOLATION-STAGE-1
+-A FORWARD -o docker0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A FORWARD -o docker0 -j DOCKER
+-A FORWARD -i docker0 ! -o docker0 -j ACCEPT
+-A FORWARD -i docker0 -o docker0 -j ACCEPT
+-A DOCKER-ISOLATION-STAGE-1 -i docker0 ! -o docker0 -j DOCKER-ISOLATION-STAGE-2
+-A DOCKER-ISOLATION-STAGE-1 -j RETURN
+-A DOCKER-ISOLATION-STAGE-2 -o docker0 -j DROP
+-A DOCKER-ISOLATION-STAGE-2 -j RETURN
+-A DOCKER-USER -j RETURN
+COMMIT
+*nat
+:PREROUTING ACCEPT [0:0]
+:INPUT ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:POSTROUTING ACCEPT [0:0]
+:DOCKER - [0:0]
+-A PREROUTING -m addrtype --dst-type LOCAL -j DOCKER
+-A OUTPUT ! -d 127.0.0.0/8 -m addrtype --dst-type LOCAL -j DOCKER
+-A POSTROUTING -s 172.17.0.0/16 ! -o docker0 -j MASQUERADE
+-A DOCKER -i docker0 -j RETURN
+COMMIT
+"""
     parsed=parse_save(basic)
-    qualify_save(parsed,b)
+    qualify_save(parsed,bridges)
+    def denied(fn):
+        try: fn()
+        except ValueError: return
+        raise AssertionError("blocking or ambiguous policy accepted")
     for invalid in (
         basic.replace(":INPUT ACCEPT",":INPUT DROP"),
         basic.replace("-A DOCKER-USER -j RETURN","-A DOCKER-USER -j DROP"),
         basic.replace("-A FORWARD -j DOCKER-USER","-A INPUT -j DROP"),
         basic.replace(":DOCKER-USER -",":ufw-before-input -"),
         basic.replace("-A DOCKER-USER -j RETURN","-A DOCKER-USER -s 203.0.113.1/32 -j RETURN"),
+        basic.replace("--ctstate RELATED,ESTABLISHED","--ctstate NEW"),
+        basic.replace("--dst-type LOCAL","--dst-type UNICAST"),
     ):
-        try: qualify_save(parse_save(invalid),b)
-        except ValueError: pass
-        else: raise AssertionError("blocking or ambiguous policy accepted")
-    try: qualify_save(parsed,b,legacy=True)
-    except ValueError: pass
-    else: raise AssertionError("legacy blocking policy accepted")
-    nft={"nftables":[{"table":{"family":"ip","name":"filter"}}]}
-    for c,policy in parsed["filter"]["chains"].items():
-        v={"family":"ip","table":"filter","name":c}
-        if policy!="-":
-            v.update(hook=c.lower(),policy=policy.lower(),type="filter",prio=0)
-        nft["nftables"].append({"chain":v})
-    for r in parsed["filter"]["rules"]:
-        nft["nftables"].append({"rule":{"family":"ip","table":"filter","chain":r[1]}})
-    qualify_nft(nft,{"ip":parsed,"ip6":{}})
-    nft["nftables"].append({"table":{"family":"inet","name":"custom"}})
-    try: qualify_nft(nft,{"ip":parsed,"ip6":{}})
-    except ValueError: pass
-    else: raise AssertionError("native nft table accepted")
+        denied(lambda:qualify_save(parse_save(invalid),bridges))
+    denied(lambda:qualify_save(parsed,bridges,legacy=True))
+    # Native expressions below are independent observed fixture literals,
+    # not generated by expected_expr, including opaque xt compatibility.
+    C={"counter":{"packets":17,"bytes":228}}
+    i=meta("iifname");o=meta("oifname");d="docker0"
+    native={
+        ("filter","FORWARD"):[
+            [C,jump("DOCKER-USER")],
+            [C,jump("DOCKER-ISOLATION-STAGE-1")],
+            [match("==",o,d),xt("match","conntrack"),C,verdict("ACCEPT")],
+            [match("==",o,d),C,jump("DOCKER")],
+            [match("==",i,d),match("!=",o,d),C,verdict("ACCEPT")],
+            [match("==",i,d),match("==",o,d),C,verdict("ACCEPT")],
+        ],
+        ("filter","DOCKER-ISOLATION-STAGE-1"):[
+            [match("==",i,d),match("!=",o,d),C,jump("DOCKER-ISOLATION-STAGE-2")],
+            [C,verdict("RETURN")],
+        ],
+        ("filter","DOCKER-ISOLATION-STAGE-2"):[
+            [match("==",o,d),C,verdict("DROP")],[C,verdict("RETURN")],
+        ],
+        ("filter","DOCKER-USER"):[[C,verdict("RETURN")]],
+        ("nat","DOCKER"):[[match("==",i,d),C,verdict("RETURN")]],
+        ("nat","POSTROUTING"):[
+            [match("==",payload("ip","saddr"),{"prefix":{"addr":"172.17.0.0","len":16}}),
+             match("!=",o,d),C,xt("target","MASQUERADE")]
+        ],
+        ("nat","PREROUTING"):[[xt("match","addrtype"),C,jump("DOCKER")]],
+        ("nat","OUTPUT"):[
+            [match("!=",payload("ip","daddr"),{"prefix":{"addr":"127.0.0.0","len":8}}),
+             xt("match","addrtype"),C,jump("DOCKER")]
+        ],
+    }
+    implicit={("filter","INPUT"),("filter","OUTPUT"),("nat","INPUT")}
+    nft={"nftables":[{"metainfo":{"json_schema_version":1}}]}
+    for table,data in parsed.items():
+        nft["nftables"].append({"table":{"family":"ip","name":table}})
+        for c,policy in data["chains"].items():
+            if (table,c) in implicit:
+                continue
+            v={"family":"ip","table":table,"name":c}
+            if policy!="-":
+                v.update(hook=c.lower(),policy=policy.lower(),type=table,
+                  prio=0 if table=="filter" else (-100 if c in ("PREROUTING","OUTPUT") else 100))
+            nft["nftables"].append({"chain":v})
+        for (t,c),exprs in native.items():
+            if t==table:
+                for expr in exprs:
+                    nft["nftables"].append({"rule":{"family":"ip","table":t,"chain":c,"expr":expr}})
+    saves={"ip":parsed,"ip6":{}}
+    qualify_nft(nft,saves)
+    # Full explicit empty ACCEPT hooks remain legitimate as well.
+    full=copy.deepcopy(nft)
+    for t,c in implicit:
+        idx=next(j for j,v in enumerate(full["nftables"]) if v.get("table",{}).get("name")==t)+1
+        full["nftables"].insert(idx,{"chain":{"family":"ip","table":t,"name":c,"hook":c.lower(),
+            "policy":"accept","type":t,"prio":0 if t=="filter" else 100}})
+    qualify_nft(full,saves)
+    # Same counts but changed native rule/expr order, opaque xt name,
+    # missing DROP or nonempty hook, new native/custom table all fail.
+    bad=copy.deepcopy(nft)
+    next(v["rule"] for v in bad["nftables"] if v.get("rule",{}).get("chain")=="FORWARD")["expr"][-1]={"drop":None}
+    denied(lambda:qualify_nft(bad,saves))
+    bad=copy.deepcopy(nft)
+    next(v["rule"] for v in bad["nftables"] if v.get("rule",{}).get("chain")=="PREROUTING")["expr"][0]={"xt":{"type":"match","name":"unknown"}}
+    denied(lambda:qualify_nft(bad,saves))
+    bad=copy.deepcopy(nft)
+    bad["nftables"]=[v for v in bad["nftables"] if not (v.get("chain",{}).get("name")=="FORWARD")]
+    denied(lambda:qualify_nft(bad,saves))
+    bad=copy.deepcopy(nft)
+    bad["nftables"].append({"table":{"family":"inet","name":"custom"}})
+    denied(lambda:qualify_nft(bad,saves))
+    bad=copy.deepcopy(nft)
+    r=next(v["rule"] for v in bad["nftables"] if v.get("rule",{}).get("chain")=="POSTROUTING")
+    r["expr"][1]={"match":{"op":"==","left":o,"right":d}}
+    denied(lambda:qualify_nft(bad,saves))
+    bad=copy.deepcopy(nft)
+    bad["nftables"].append({"rule":{"family":"ip","table":"filter","chain":"INPUT","expr":[C,verdict("DROP")]}})
+    denied(lambda:qualify_nft(bad,saves))
     print("HOST_POLICY_SYNTHETIC_GUARDS_OK")
 if sys.argv[1]=="--self-test":
     selftest()
@@ -340,12 +525,22 @@ else:
     try:
         services_inactive()
         bridges=get_bridges(sys.argv[1])
-        saves={}
-        for family,prefix in (("ip","iptables"),("ip6","ip6tables")):
-            saves[family]=parse_save(run([prefix+"-nft-save"]))
-            qualify_save(saves[family],bridges)
-            qualify_save(parse_save(run([prefix+"-legacy-save"])),bridges,legacy=True)
-        qualify_nft(json.loads(run(["nft","-j","list","ruleset"])),saves)
+        def snapshot():
+            nft_saves={}
+            legacy_saves={}
+            for family,command in (("ip","iptables"),("ip6","ip6tables")):
+                nft_saves[family]=parse_save(run([command+"-nft-save"]))
+                qualify_save(nft_saves[family],bridges)
+                legacy_saves[family]=parse_save(run([command+"-legacy-save"]))
+                qualify_save(legacy_saves[family],bridges,legacy=True)
+            return nft_saves,legacy_saves
+        first=snapshot()
+        # Actual JSON mode emitted no compatibility warning. Keep strict
+        # stderr refusal; text-mode warning is irrelevant to this command.
+        qualify_nft(json.loads(run(["nft","-j","list","ruleset"])),first[0])
+        if snapshot()!=first:
+            fail()
+        services_inactive()
     except Exception:
         print("HOLD: neutral non-Docker host firewall cannot be proven; no publish",file=sys.stderr)
         sys.exit(1)

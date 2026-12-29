@@ -141,6 +141,8 @@ def route_digest(cur,cfg,b,names,allowed):
 
 
 def locked(cur,initial,stamp):
+    from utils import vendor_worker_runtime as runtime
+    runtime.fence(cur)
     cfg=obs.config()
     obs.authenticate(header(),cfg)
     if cfg[:3]!=initial[0].pins or not authorized(initial):raise Blocked("configuration_changed")
@@ -228,6 +230,8 @@ def prepare(initial,snapshot,kind,expected,stamp):
     missing_gate=missing_mode()
     deferred_permit=deferred_missing_permit(initial,stamp)
     def authorize(cur):
+        from utils import vendor_worker_runtime as runtime
+        runtime.fence(cur)
         if (not authorized(initial) or missing_mode()!=missing_gate
                 or deferred_missing_permit(initial,stamp)!=deferred_permit):return False
         obs.r.owner_current(cur,initial[1])
@@ -238,6 +242,8 @@ def prepare(initial,snapshot,kind,expected,stamp):
         return authorized(initial)
     def authorize_snapshot(cur,cfg,uid,b,mapping,allowed,p,feed,raw,now):
         nonlocal expected_route
+        from utils import vendor_worker_runtime as runtime
+        runtime.fence(cur)
         if not authorized(initial) or uid!=initial[1]:raise Blocked("configuration_changed")
         # No human session or attestation is manufactured here. The explicit
         # automatic order-observation preparation gate is separate.
@@ -398,18 +404,22 @@ async def cycle(clock=health.now):
     return "snapshot_acknowledged"
 
 
-async def run():
+async def run(*,execution="inline"):
     # Separate startup opt-in. mTLS polls only our protected staging listener,
     # never the source provider. Optional order-alert sender uses durable claims;
     # a later fresh source snapshot may be rechecked, never retry a claim.
     global LAST_RUN
+    from utils import vendor_worker_runtime as runtime
+    if runtime.mode()!=execution:return
     await asyncio.sleep(10)
-    while os.getenv(PREFIX+"AUTO_PREPARE")=="1":
+    while os.getenv(PREFIX+"AUTO_PREPARE")=="1" and runtime.mode()==execution:
         started=asyncio.get_running_loop().time();result=None
         try:
-            result=await cycle()
+            result=await runtime.guarded_cycle(execution,cycle)
             LOG.info("Vendor automatic intake: %s",result)
         except asyncio.CancelledError:raise
+        except runtime.Denied:
+            result="worker_admission_blocked";LOG.warning("Vendor automatic intake: %s",result)
         except Blocked as exc:
             result=str(exc);LOG.warning("Vendor automatic intake: %s",result)
             LOG.warning("Vendor intake diagnostic: phase=%s category=%s",*failure_diagnostic(exc))
@@ -427,6 +437,10 @@ def owner_status(key,uid):
         obs.v.actor(cur,key,uid)
         result={"automatic_order_alerts":order_alerts.enabled(), "enabled":os.getenv(PREFIX+"AUTO_PREPARE")=="1","automatic_review_dispatch":False,
                 "pending":None,"uncertain":None,"last_prepared":None,"last_acknowledged":None,"last_attempt":None,"last_result":None,"state":"off"}
+        from utils import vendor_worker_runtime as runtime
+        if runtime.mode()=="external":
+            try:result["external_worker"]=runtime.owner_status(cur,uid)
+            except runtime.Denied:result["external_worker"]=None
         if not result["enabled"]:return result
         loop=LAST_RUN
         if loop and loop[0]==str(uid) and loop[1]==status_pins()[1]:

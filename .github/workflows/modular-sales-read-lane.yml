@@ -1,0 +1,40 @@
+name: Modular Sales lane (synthetic)
+on:
+  pull_request:
+    paths:
+      - 'tests/test_modular_sales_read_lane.py'
+      - '.github/workflows/modular-sales-read-lane.yml'
+      - 'docs/modular-service-boundaries.md'
+      - 'routes/sales.py'
+      - 'app.py'
+      - 'db.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: wokker_modular_fixture
+          POSTGRES_USER: wokker_fixture_admin
+          POSTGRES_PASSWORD: fixture_admin_only
+        options: >-
+          --health-cmd "pg_isready -U wokker_fixture_admin -d wokker_modular_fixture"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+        ports:
+          - 5432:5432
+    env:
+      WOKKER_MODULAR_SALES_FIXTURE: '1'
+      DATABASE_URL: postgresql://wokker_fixture_core:fixture_core_only@127.0.0.1:5432/wokker_modular_fixture
+      ADMIN_PASSWORD: synthetic_app_fixture_only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q -s tests/test_modular_sales_read_lane.py

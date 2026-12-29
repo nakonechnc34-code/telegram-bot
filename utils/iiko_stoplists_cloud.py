@@ -92,15 +92,23 @@ def _auth_config(raw, binding):
     raise Refused("cloud_scope_unqualified")
 
 
-def _config(now):
-    if not enabled():
-        raise Refused("disabled")
+def _unique_plan_object(pairs):
+    result={}
+    for key,value in pairs:
+        if key in result:
+            raise ValueError()
+        result[key]=value
+    return result
+
+
+def _scope_config(now):
+    """Validate immutable local configuration, no database or provider I/O."""
     raw=os.getenv(PLAN_ENV,"")
     if len(raw.encode())>65536:
         raise Refused("cloud_scope_unqualified")
     try:
         # Exact grant hashes raw config bytes: no caller-supplied plan accepted.
-        value=json.loads(raw)
+        value=json.loads(raw,object_pairs_hook=_unique_plan_object)
         if set(value)!={"organizations","groups","valid_until"}:
             raise ValueError()
         a=Authority(shared._id("WOKKER_IIKO_SHARED_ADMISSION_SCOPE"),shared._id("WOKKER_IIKO_SHARED_ADMISSION_REVISION"),False,True,True)
@@ -112,6 +120,16 @@ def _config(now):
             or len(set(dict(plan.organizations).values()))!=len(plan.organizations)):
             raise ValueError()
         authorization,fp,plan_fp=_auth_config(raw,os.getenv("WOKKER_IIKO_SHARED_ADMISSION_BINDING_KEY",""))
+        return a,plan,authorization,fp,plan_fp
+    except Exception:
+        raise Refused("cloud_scope_unqualified") from None
+
+
+def _config(now):
+    if not enabled():
+        raise Refused("disabled")
+    try:
+        a,plan,authorization,fp,plan_fp=_scope_config(now)
         store=shared.Store(os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DSN",""),
             os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DB",""),a,fp,cloud_plan=plan_fp)
         gate=GateCore(store,fixture_only=False,enabled=enabled)

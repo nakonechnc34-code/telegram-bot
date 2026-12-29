@@ -1,5 +1,5 @@
 """Dedicated, opt-in connection for verified iiko links only, never general DB fallback."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass,field
 import hashlib
 import hmac
@@ -13,11 +13,15 @@ from urllib.parse import urlsplit,unquote,parse_qsl
 
 import psycopg2
 from psycopg2.extras import RealDictCursor
+from utils import dedicated_direct_pg as direct
 
 URL_KEY="WOKKER_IIKO_REVIEW_DATABASE_URL"
 MODE_KEY="WOKKER_IIKO_REVIEW_DB_MODE"
 CA_KEY="WOKKER_IIKO_REVIEW_DB_CA_FILE"
 ROLE_KEY="WOKKER_IIKO_REVIEW_DB_ROLE"
+HOST_PIN="WOKKER_IIKO_REVIEW_DB_DIRECT_HOST"
+DB_PIN="WOKKER_IIKO_REVIEW_DB_DIRECT_DATABASE"
+CA_PIN="WOKKER_IIKO_REVIEW_DB_DIRECT_CA_SHA256"
 VERDICTS=frozenset({"not_configured","dedicated_candidate","dedicated_ready","operator_review"})
 _pepper=secrets.token_bytes(32)
 _slots=BoundedSemaphore(2)
@@ -44,10 +48,11 @@ class Config:
     mode:str
     ca_file:str
     role:str
+    ca_sha256:str|None=None
 
     def fingerprint(self):
         return hmac.new(_pepper,json.dumps([self.host,self.port,self.dbname,self.username,self.password,
-                    self.mode,self.ca_file,self.role],ensure_ascii=True,separators=(",",":")).encode("ascii"),
+                    self.mode,self.ca_file,self.role,self.ca_sha256],ensure_ascii=True,separators=(",",":")).encode("ascii"),
                         hashlib.sha256).digest()
 
 
@@ -55,13 +60,13 @@ def configuration(environ=None):
     """No connection/file read; accepts only one explicit TLS-verified endpoint."""
     env=os.environ if environ is None else environ
     url=env.get(URL_KEY)
-    if not url and not any(env.get(k) for k in (MODE_KEY,CA_KEY,ROLE_KEY)):
+    if not url and not any(env.get(k) for k in (MODE_KEY,CA_KEY,ROLE_KEY,HOST_PIN,DB_PIN,CA_PIN)):
         return None
     try:
         mode,ca,role=env.get(MODE_KEY),env.get(CA_KEY),env.get(ROLE_KEY)
         if type(url) is not str or len(url)>4096 or any(ord(c)<32 or ord(c)==127 for c in url):
             raise ValueError
-        if mode not in ("direct","session") or not isinstance(ca,str) or not ca.startswith("/") or len(ca)>512 or any(ord(c)<32 or ord(c)==127 for c in ca):
+        if mode not in ("direct","session","direct-custom") or not isinstance(ca,str) or not ca.startswith("/") or len(ca)>512 or any(ord(c)<32 or ord(c)==127 for c in ca):
             raise ValueError
         if not isinstance(role,str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}",role):
             raise ValueError
@@ -76,7 +81,7 @@ def configuration(environ=None):
             raise ValueError
         if mode=="session" and not re.fullmatch(r"aws-[0-9]{1,3}-[a-z]{2}(?:-gov)?-[a-z]+-[0-9]\.pooler\.supabase\.com",u.hostname):
             raise ValueError
-        if u.query and parse_qsl(u.query,strict_parsing=True)!=[("sslmode","verify-full")]:
+        if (u.query or mode=="direct-custom") and parse_qsl(u.query,strict_parsing=True)!=[("sslmode","verify-full")]:
             raise ValueError
         raw=(u.username,u.password,u.path[1:])
         if any(re.search(r"%(?![0-9a-fA-F]{2})",v) for v in raw):raise ValueError
@@ -86,9 +91,15 @@ def configuration(environ=None):
         user,pwd,db=vals
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",user) or not re.fullmatch(r"[A-Za-z0-9_-]{1,63}",db):
             raise ValueError
-        if (mode=="direct" and user!=role) or (mode=="session" and not re.fullmatch(re.escape(role)+r"\.[a-z0-9]{20}",user)):
+        if (mode in ("direct","direct-custom") and user!=role) or (mode=="session" and not re.fullmatch(re.escape(role)+r"\.[a-z0-9]{20}",user)):
             raise ValueError
-        return Config(u.hostname,5432,db,user,pwd,mode,ca,role)
+        digest=None
+        if mode=="direct-custom":
+            digest=env.get(CA_PIN)
+            direct.validate_pins(env.get(HOST_PIN),env.get(DB_PIN),digest,actual_host=u.hostname,actual_db=db)
+        elif any(env.get(k) for k in (HOST_PIN,DB_PIN,CA_PIN)):
+            raise ValueError
+        return Config(u.hostname,5432,db,user,pwd,mode,ca,role,digest)
     except (TypeError,ValueError,UnicodeError,AttributeError):
         raise InvalidConfiguration() from None
 
@@ -215,9 +226,12 @@ def _open(config,*,read_only,serializable,opener):
     try:
         fn=psycopg2.connect if opener is None else opener
         # All libpq parameters fixed, no arbitrary URI options or shared DSN fallback.
-        connection=fn(host=config.host,port=config.port,dbname=config.dbname,user=config.username,
-                      password=config.password,sslmode="verify-full",sslrootcert=config.ca_file,
-                      connect_timeout=3,application_name="wokker-iiko-review",options="")
+        custom=config.mode=="direct-custom"
+        with (direct.pinned_ca(config.ca_file,config.ca_sha256) if custom else nullcontext(config.ca_file)) as rootcert:
+            connection=fn(host=config.host,port=config.port,dbname=config.dbname,user=config.username,
+                          password=config.password,sslmode="verify-full",sslrootcert=rootcert,
+                          connect_timeout=3,application_name="wokker-iiko-review",options="",
+                          **({"gssencmode":"disable"} if custom else {}))
         connection.set_session(readonly=read_only,
                                isolation_level="SERIALIZABLE" if serializable else "REPEATABLE READ",
                                autocommit=False)
@@ -225,6 +239,8 @@ def _open(config,*,read_only,serializable,opener):
             cur.execute("SET LOCAL search_path=pg_catalog")
             cur.execute("SET LOCAL statement_timeout='2s'")
             cur.execute("SET LOCAL lock_timeout='500ms'")
+            if custom:
+                direct.require_backend_tls(cur,mapping=True)
             yield cur
         connection.commit()
     except (psycopg2.Error,OSError) as exc:

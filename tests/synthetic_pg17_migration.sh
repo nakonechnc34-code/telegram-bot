@@ -174,6 +174,9 @@ must_fail age -d -i "$tmp/wrong.key" "$tmp/fixture.dump.age"
 age -d -i "$tmp/restore.key" "$tmp/fixture.dump.age" | docker exec -i -u postgres "$target_id" pg_restore -U fixture_admin -d fixture_restore --exit-on-error --single-transaction
 acl_checks "$target_id" fixture_restore
 echo 'PASS authenticated encrypted backup, wrong key rejection, separate restore with role/owner/RLS/ACL/sequence verification'
+# Extend the same two authenticated, network-none fixture clusters with the
+# exact WOKKER namespace/role migration rehearsal; still synthetic only.
+source tests/synthetic_pg17_scope_extension.sh
 trap - EXIT
 cleanup
 echo 'PASS synthetic local network-none clusters only; no production endpoint accessed'

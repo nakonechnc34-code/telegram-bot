@@ -1,0 +1,74 @@
+name: Stop-list plan direct TLS and owner locks (synthetic)
+on:
+  pull_request:
+    paths:
+      - 'routes/stoplists_draft.py'
+      - 'utils/stoplists_plan_direct.py'
+      - 'utils/direct_database_tls.py'
+      - 'docs/sql/stoplists-plan-direct-runtime-review.sql'
+      - 'tests/test_stoplists_plan_direct_pg.py'
+      - '.github/workflows/stoplists-plan-direct-postgres.yml'
+permissions:
+  contents: read
+jobs:
+  direct:
+    strategy:
+      matrix:
+        version: [16, 17]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:${{ matrix.version }}
+        env:
+          POSTGRES_USER: portal
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: portal_test
+        ports: ['127.0.0.1:5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U portal -d portal_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://portal:ci-only@127.0.0.1:5432/portal_test
+      PORTAL_TEST_DSN: postgresql://portal:ci-only@127.0.0.1:5432/portal_test
+      ADMIN_PASSWORD: ci-only-not-used-for-login
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - name: Configure disposable local server TLS
+        env:
+          CID: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          echo '127.0.0.1 db.employee.fixture.test wrong.employee.fixture.test' | sudo tee -a /etc/hosts
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=db.employee.fixture.test' -addext 'subjectAltName=DNS:db.employee.fixture.test' -keyout /tmp/employee-fixture.key -out /tmp/employee-fixture.crt
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=untrusted.fixture.test' -keyout /tmp/employee-wrong.key -out /tmp/employee-wrong.crt
+          docker cp /tmp/employee-fixture.crt "$CID":/tmp/employee-fixture.crt
+          docker cp /tmp/employee-fixture.key "$CID":/tmp/employee-fixture.key
+          docker exec "$CID" chown postgres:postgres /tmp/employee-fixture.key /tmp/employee-fixture.crt
+          docker exec "$CID" chmod 600 /tmp/employee-fixture.key
+          docker exec "$CID" psql -v ON_ERROR_STOP=1 -U portal -d portal_test -c "ALTER SYSTEM SET ssl='on'"
+          docker exec "$CID" psql -v ON_ERROR_STOP=1 -U portal -d portal_test -c "ALTER SYSTEM SET ssl_cert_file='/tmp/employee-fixture.crt'"
+          docker exec "$CID" psql -v ON_ERROR_STOP=1 -U portal -d portal_test -c "ALTER SYSTEM SET ssl_key_file='/tmp/employee-fixture.key'"
+          docker exec "$CID" psql -U portal -d portal_test -c 'SELECT pg_reload_conf()'
+          sleep 2
+          test "$(docker exec "$CID" psql -U portal -d portal_test -Atc 'SHOW ssl')" = on
+      - name: Require actual custom TLS, single-transaction scope and role regression
+        env:
+          WOKKER_EMPLOYEE_AUTH_TLS_FIXTURE_CA: /tmp/employee-fixture.crt
+          STOPLIST_DIRECT_TLS_FIXTURE: '1'
+        run: |
+          python -m pytest -q -rs tests/test_stoplists_plan_direct_pg.py --junitxml="$RUNNER_TEMP/stoplist-plan-direct.xml"
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          root = ET.parse(os.path.join(os.environ["RUNNER_TEMP"], "stoplist-plan-direct.xml"))
+          cases = root.findall(".//testcase")
+          assert any(c.get("name") == "test_direct_scope_save_and_acl" for c in cases)
+          assert all(c.find("skipped") is None for c in cases)
+          PY

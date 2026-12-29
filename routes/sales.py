@@ -46,6 +46,9 @@ from scripts import check_iiko_sales_access as iiko_probe, check_iiko_sales_rati
 from utils import iiko_rating_cash_check, iiko_rating_preview, iiko_sales, iiko_sales_check_history, iiko_sales_resync, iiko_sales_order_evidence
 from utils.sales_monthly_plan import allocate_month
 from utils.auth_helpers import operations_admin
+from utils.sales_directory import (is_ordinary_standards_specialist, standards_sales_read_allowed, _sales_allowed,
+                                   is_sales_office as _is_sales_office, scope_query, filter_scope,
+                                   parse_directory, directory_response)
 from utils.sales_restaurant_status import active_sql
 from utils.sales_hourly_plan import goal_through, hourly_goals, reference_dates
 from utils.iiko_sales_worker import ACTIVE_CARD_RESTAURANTS, CARD_IDENTITY, RESTAURANT_ACTIVE
@@ -54,35 +57,6 @@ routes = web.RouteTableDef()
 
 
 # ==================== ХЕЛПЕРЫ ====================
-
-def is_ordinary_standards_specialist(user):
-    position = user.get("position") if user else None
-    return (isinstance(position, str) and user.get("is_super_admin") is not True
-            and " ".join(position.casefold().split()) == "специалист по стандартам")
-
-
-def standards_sales_read_allowed(user):
-    return bool(is_ordinary_standards_specialist(user) and user.get("login") and not user.get("is_fired"))
-
-
-def _sales_allowed(user):
-    """Owner and operations delegates inherit Sales; other admins need a grant."""
-    if not user or user.get("is_fired") or (user.get("position") or "").strip().casefold()=="тайный гость":
-        return False
-    if is_ordinary_standards_specialist(user):
-        return False
-    if operations_admin(user):
-        return True
-    if not user.get("is_admin"):
-        return False
-    perms = user.get("permissions") or {}
-    if isinstance(perms, str):
-        try:
-            perms = json.loads(perms)
-        except (ValueError, TypeError):
-            return False
-    return isinstance(perms, dict) and perms.get("sales_access") is True
-
 
 def _sales_token(request):
     auth = request.headers.get("Authorization", "")
@@ -1043,11 +1017,6 @@ async def _allowed_rests(user):
     return await db._run(_sync_get_tu_rests, user["user_id"]) if _is_tu(user) else None
 
 
-def _is_sales_office(name, key=None):
-    return (str(key or "").strip().casefold() == "office"
-            or str(name or "").strip().casefold() == "офис")
-
-
 async def _sales_restaurant_scope(request, conn=None, *, active_only=False, period=None, user=None, portal_read=False):
     """Use the Sales directory, not the presence of revenue, to choose points.
 
@@ -1062,26 +1031,14 @@ async def _sales_restaurant_scope(request, conn=None, *, active_only=False, peri
                   and _sales_allowed(user) and _explicit_permission(user, "sales_access"))
     network_standards = portal_read and standards_sales_read_allowed(user)
     allowed = None if network_tu or network_standards else await _allowed_rests(request["admin"] if user is None else user)
-    clause, params = "", []
-    if active_only:
-        clause = " WHERE " + active_sql("r.force_status")
-    elif period is not None:
-        start, end = period
-        clause = " WHERE " + active_sql("r.force_status")
-        if end < datetime.now(ZoneInfo("Europe/Moscow")).date():
-            clause += """
-                OR EXISTS (SELECT 1 FROM sales_records sr WHERE sr.restaurant_key=r.key
-                           AND sr.sale_date BETWEEN $1 AND $2)
-            """
-            params = [start, end]
-    query = "SELECT r.key, r.name FROM restaurants r" + clause
+    query, params = scope_query(active_only=active_only, period=period,
+                                today=datetime.now(ZoneInfo("Europe/Moscow")).date())
     if conn is None:
         async with db.get_pool(request.app).acquire() as connection:
             rows = await connection.fetch(query, *params)
     else:
         rows = await conn.fetch(query, *params)
-    return [r["key"] for r in rows if not _is_sales_office(r["name"], r["key"])
-            and (allowed is None or r["key"] in allowed)]
+    return filter_scope(rows, allowed)
 
 
 # Imported employee names are not reliable identifiers. Suppress exact historical
@@ -3156,56 +3113,15 @@ def _rec_to_json(r):
 @sales_required
 async def sales_restaurants(request: web.Request) -> web.Response:
     body = await request.json()
-    start = end = None
-    if not isinstance(body, dict):
-        return web.json_response({"error": "Некорректный запрос"}, status=400)
-    directory_only = body.get("directory_only") is True
-    if "date_from" in body or "date_to" in body:
-        try:
-            start, end = date.fromisoformat(body["date_from"]), date.fromisoformat(body["date_to"])
-            if not 0 <= (end-start).days <= 366:
-                raise ValueError()
-        except (KeyError, TypeError, ValueError):
-            return web.json_response({"error": "Некорректный период"}, status=400)
+    parsed = parse_directory(body)
+    if isinstance(parsed, web.Response):
+        return parsed
+    directory_only, start, end = parsed
     pool = db.get_pool(request.app)
     async with pool.acquire() as conn:
         allowed = await _sales_restaurant_scope(request, conn, active_only=start is None,
                                                period=(start, end) if start is not None else None)
-        # Period filters need only the directory. Avoid three correlated,
-        # all-history sales scans per restaurant unless requested by a legacy caller.
-        directory_fields = """
-            r.key, r.name, r.address,
-            CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL
-                 ELSE r.territory_manager_id END AS territory_manager_id,
-            CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL
-                 ELSE u.full_name END AS territory_manager_name
-        """
-        metrics_fields = """
-            , (SELECT COUNT(*) FROM sales_records sr WHERE sr.restaurant_key = r.key) total_records
-            , (SELECT COALESCE(SUM(total_amount),0) FROM sales_records sr WHERE sr.restaurant_key = r.key) total_sales
-            , (SELECT MAX(sale_date) FROM sales_records sr WHERE sr.restaurant_key = r.key) last_sale_date
-        """ if not directory_only else ""
-        restriction = "WHERE r.key = ANY($1::text[])" if allowed is not None else ""
-        rows = await conn.fetch(f"""
-            SELECT {directory_fields} {metrics_fields}
-            FROM restaurants r LEFT JOIN users u ON u.user_id = r.territory_manager_id
-            {restriction} ORDER BY r.sort NULLS FIRST, r.name
-        """, *([allowed] if allowed is not None else []))
-    data = []
-    for row in rows:
-        item = {
-            "key": row["key"], "name": row["name"], "address": row["address"],
-            "territory_manager_id": str(row["territory_manager_id"]) if row["territory_manager_id"] is not None else None,
-            "territory_manager_name": row["territory_manager_name"],
-        }
-        if not directory_only:
-            item.update(
-                total_records=int(row["total_records"] or 0),
-                total_sales=float(row["total_sales"] or 0),
-                last_sale_date=str(row["last_sale_date"]) if row["last_sale_date"] else None,
-            )
-        data.append(item)
-    return web.json_response({"success": True, "data": data})
+        return await directory_response(conn, allowed, directory_only)
 
 
 @routes.post("/api/sales/export")

@@ -3,12 +3,16 @@ on:
   pull_request:
     paths:
       - 'tests/synthetic_pg17_migration.sh'
+      - 'tests/synthetic_pg17_scope_extension.sh'
+      - 'tests/pg17_migration_fixture_policy.py'
+      - 'tests/fixtures/pg17_migration_*'
+      - 'docs/pg17-migration-scope-rehearsal.md'
       - '.github/workflows/pg17-migration-synthetic.yml'
   workflow_dispatch:
 jobs:
   fresh-clusters:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 15
     permissions:
       contents: read
     env:

@@ -14,6 +14,7 @@ from utils.wokker_notification_contract import (
     AUDIENCE, IOS_PILOT, STAFF_TRANSACTION, v7_point_transaction, v7_point_enabled, cancellations_enabled, staff_audience,
 )
 from utils.wokker_notification_db_preflight import _verified_tls
+from utils import wokker_notification_direct_tls as direct
 from utils.wokker_notification_schedule_startup import _target
 
 _ROLE = "wokker_push_ios_sender"
@@ -142,6 +143,20 @@ SELECT current_user='wokker_push_ios_sender' AND session_user=current_user AND c
 """
 
 
+async def _open_pool(dsn,database,env):
+    import asyncpg
+    ca_pem=env.get("WOKKER_IOS_NOTIFICATION_DB_CA_PEM")
+    ca_b64=env.get("WOKKER_IOS_NOTIFICATION_DB_CA_B64")
+    if direct.direct_mode(env):
+        args=direct.pool_options(direct.direct_config(
+            dsn,database,expected_role=_ROLE,env=env,ca_pem=ca_pem,ca_b64=ca_b64))
+    else:
+        args=dict(_target(dsn,database,expected_role=_ROLE),ssl=_verified_tls({
+            "WOKKER_WORK_NOTIFICATION_DB_CA_PEM":ca_pem,"WOKKER_PUSH_DB_CA_B64":ca_b64}))
+    return await asyncpg.create_pool(**args,min_size=1,max_size=1,
+        timeout=3,command_timeout=3,statement_cache_size=0)
+
+
 def ios_notification_startup(*, env=None, wait=asyncio.sleep):
     env = os.environ if env is None else env
 
@@ -153,20 +168,13 @@ def ios_notification_startup(*, env=None, wait=asyncio.sleep):
             return
 
         async def loop():
-            import asyncpg
             pool = None
             try:
                 while topics(env):
                     await wait(15)
                     try:
                         if pool is None:
-                            args = _target(dsn, database, expected_role=_ROLE)
-                            tls = _verified_tls({
-                                "WOKKER_WORK_NOTIFICATION_DB_CA_PEM": env.get("WOKKER_IOS_NOTIFICATION_DB_CA_PEM"),
-                                "WOKKER_PUSH_DB_CA_B64": env.get("WOKKER_IOS_NOTIFICATION_DB_CA_B64"),
-                            })
-                            pool = await asyncpg.create_pool(**args, ssl=tls, min_size=1, max_size=1,
-                                                             timeout=3, command_timeout=3, statement_cache_size=0)
+                            pool = await _open_pool(dsn,database,env)
                         async with pool.acquire(timeout=3) as conn:
                             if await conn.fetchval(_ADMIT, database, timeout=3) is not True:
                                 continue

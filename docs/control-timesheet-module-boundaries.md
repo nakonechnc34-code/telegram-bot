@@ -39,24 +39,25 @@ No live migration, VPS changes, keys, deployment or provider effects here.
   Leave detail/PDF/attachment access with Core until a separate reviewed
   privacy projection and historical guest masking qualification. Never copy
   original photos, author or free-text answers into an unprivileged box.
+  Existing checks/operational/review is retired (410), do not revive its mutation.
 - Candidate read-only after review: restaurants, settings, templates,
   assignment-catalog, guests (sensitive; privilege gate), checks list,
   registry, reports/manage/list|get|version|photo, checks/report,
-  checks/operational and /review, tasks/history|assignees|evidence, receipts
+  checks/operational, tasks list/history|assignees|evidence, documents list/read, receipts
   and /file, schedules, HACCP equipment/readings, academy/statistics,
   analytics/trends/corrections/rating, notifications. Every name is a
   *classification candidate*, not a grant. Some reporting routes contain
   private evidence, author/history or management-only state.
 - Mixed/write execution lane: templates/save|delete, checks/assign,
-  checks/self-start, draft|draft/save|draft/photo|draft/photo/delete|
+  checks/self-start (self-catalog is execution-scoped read), draft|draft/save|draft/photo|draft/photo/delete|
   draft/receipt, checks/photo|complete, receipts/delete, task/change,
-  operational/evidence, HACCP equipment/save|readings/add, schedule/save|pause,
-  documents/save|acknowledge (documents/read can record receipt; review),
+  HACCP equipment/save|readings/add, schedule/save|pause,
+  documents/save|acknowledge,
   notifications/read, reports/manage/change. Preserve revision/locking,
   audit immutability, author/evidence publication, snapshot and photo
   history, receipt deletion protection; no broad path forwarding.
 - Photos/PDF: checks/report/photo, checks/operational/pdf|download,
-  checks/photos, /photos/{id}, tasks/photos, /task-photos/{id},
+  checks/photos, checks/operational/evidence, /photos/{id}, tasks/photos, /task-photos/{id},
   archive/download, task evidence/photo. Exact MIME/private no-store,
   download disposition, session-scoped access, guest evidence revision,
   image byte limits/resource isolation. Photos/PDF/receipt content is

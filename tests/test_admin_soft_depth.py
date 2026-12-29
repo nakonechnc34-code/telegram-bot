@@ -8,7 +8,9 @@ def test_soft_depth_assets_are_wired():
     assert 'href="/admin-soft-depth.css?v=admin-stoplists-storage-20261229"' in html
     assert 'src="/admin-dashboard-soft-depth.js?v=admin-desktop-20261215"' in html
     main_script = html.index('src="/admin.js?v=admin-retired-attendance-20261229"')
-    assert html.index('src="/admin-iiko-identity-review.js?v=identity-review-5"') < main_script
+    assert html.index('src="/admin-stoplists-draft.js?v=4"') < main_script
+    assert "admin-iiko-identity-review.js" not in html
+    assert "admin-iiko-same-point-review.js" not in html
     assert main_script < html.index('src="/admin-dashboard-soft-depth.js?v=admin-desktop-20261215"')
 
 def test_dashboard_preserves_existing_endpoint_and_router():

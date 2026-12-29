@@ -72,7 +72,7 @@ def live_lab(monkeypatch):
         for bucket in set(METHODS.values()):
             cur.execute("INSERT INTO wokker_iiko_admission.method(account,bucket) VALUES(%s,%s)",(str(a),bucket))
     dsn=f"host=127.0.0.1 port=5432 dbname={cfg['dbname']} user=wokker_iiko_gate_runtime password=fixture_only_gate_password"
-    verified_dsn=dsn+" sslmode=verify-full"
+    verified_dsn=dsn.replace("host=127.0.0.1","host=db.abcdefghijklmnopqrst.supabase.co")+" sslmode=verify-full"
     real_connect=psycopg2.connect
     # CI PG service has no configured TLS authority. Only this exact disposable
     # role DSN is substituted inside the mocked driver connection; real API never called.

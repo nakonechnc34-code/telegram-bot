@@ -105,7 +105,7 @@ def created(monkeypatch):
             assert cur.fetchone()==(False,False)
         cfg=parse_dsn(DSN)
         local=f"host=127.0.0.1 port=5432 dbname={cfg['dbname']} user={RUNTIME} password=fixture_runtime_password"
-        tls=local+" sslmode=verify-full"
+        tls=local.replace("host=127.0.0.1","host=db.abcdefghijklmnopqrst.supabase.co")+" sslmode=verify-full"
         original=psycopg2.connect
         monkeypatch.setattr(admission.psycopg2,"connect",
             lambda *args,**kwargs:original(local,*args[1:],**kwargs) if args and args[0]==tls else original(*args,**kwargs))
@@ -304,7 +304,7 @@ def test_staged_nologin_and_once_transition_real_pg(monkeypatch,tmp_path):
             assert cur.fetchall()==[(OWNER,False),(RUNTIME,False)]
             cur.execute("SELECT count(*) FROM wokker_iiko_admission.account")
             assert cur.fetchone()==(0,)
-        local=f"host=127.0.0.1 port=5432 dbname=stoplists_draft_test user={RUNTIME} password={password} sslmode=verify-full"
+        local=f"host=db.abcdefghijklmnopqrst.supabase.co port=5432 dbname=stoplists_draft_test user={RUNTIME} password={password} sslmode=verify-full"
         st=admission.Store(local,"stoplists_draft_test",Authority(a,rev,False,True,True),SOURCE,cloud_plan=PLAN,
             lane="stoplists",company_key=admission.company_key_fingerprint(KEY,BINDING),
             reused_roster=admission.credential_fingerprint(ROSTER,BINDING))

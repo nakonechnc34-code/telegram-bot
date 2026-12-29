@@ -4,6 +4,7 @@ from datetime import date, datetime
 from io import BytesIO
 import json
 import math
+import os
 import re
 from zoneinfo import ZoneInfo
 from aiohttp import web
@@ -356,6 +357,22 @@ async def handler(request):
     access = policy(user)
     if access is None:
         return err("forbidden", 403)
+    # The existing bound mobile portal is always the only public authenticator.
+    # Legacy clients and every other archive/detail/PDF route stay local.
+    if (op == "list" and user.get("control_portal_bound") is True
+            and os.getenv("WOKKER_CONTROL_ARCHIVE_CORE_ENABLED") not in (None, "", "0")):
+        from utils import control_archive_bridge as bridge
+        from utils.control_archive_bridge_client import read_list
+        if bridge.TICKET in request.headers:
+            return err("forbidden", 403)
+        try:
+            validated_list(body)
+        except (ValueError,TypeError,RecursionError):
+            return err("invalid_request",400)
+        try:
+            return web.json_response(await read_list(user,access,await request.read()),headers=HEADERS)
+        except Exception:
+            return err("archive_unavailable",503)
     try:
         async with db.get_pool(request.app).acquire() as conn:
             async with conn.transaction(isolation="repeatable_read", readonly=True):

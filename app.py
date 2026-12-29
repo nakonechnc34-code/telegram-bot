@@ -1026,7 +1026,8 @@ async def main():
     from utils import vendor_periodic_receiver
     if os.getenv(vendor_periodic_receiver.PREFIX+"HEALTH_MONITOR")=="1":
         workers.append(asyncio.create_task(vendor_periodic_receiver.monitor()))
-    if os.getenv(vendor_periodic_receiver.PREFIX+"AUTO_PREPARE")=="1":
+    from utils import vendor_worker_runtime
+    if vendor_worker_runtime.inline_enabled() and os.getenv(vendor_periodic_receiver.PREFIX+"AUTO_PREPARE")=="1":
         from utils import vendor_periodic_intake
         workers.append(asyncio.create_task(vendor_periodic_intake.run()))
     from utils import web_core_probe

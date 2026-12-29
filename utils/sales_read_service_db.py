@@ -109,15 +109,15 @@ async def attest(conn, cfg):
             raise ValueError()
         if not await conn.fetchval("""SELECT NOT has_database_privilege(current_database(),'TEMP')
             AND NOT EXISTS (
-              SELECT FROM pg_namespace n WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema'
+              SELECT FROM pg_namespace n WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
               AND (n.nspowner=(SELECT oid FROM pg_roles WHERE rolname=current_user) OR has_schema_privilege(n.oid,'CREATE')))
             AND NOT EXISTS (
               SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-              WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema'
+              WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
               AND (p.proowner=(SELECT oid FROM pg_roles WHERE rolname=current_user) OR has_function_privilege(p.oid,'EXECUTE')))
             AND NOT EXISTS (
               SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-              WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema'
+              WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
               AND (c.relowner=(SELECT oid FROM pg_roles WHERE rolname=current_user)
                 OR CASE WHEN c.relkind='S' THEN has_sequence_privilege(c.oid,'USAGE,SELECT,UPDATE')
                    WHEN c.relkind IN ('r','p','v','m','f') THEN has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
@@ -128,7 +128,7 @@ async def attest(conn, cfg):
              has_column_privilege(c.oid,a.attnum,'INSERT,UPDATE,REFERENCES') AS write
              FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
              JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
-             WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema'
+             WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
              AND c.relkind IN ('r','p','v','m','f')
              AND has_any_column_privilege(c.oid,'SELECT,INSERT,UPDATE,REFERENCES')""")
         expected={( "public", table, col) for table, cols in COLUMNS.items() for col in cols}

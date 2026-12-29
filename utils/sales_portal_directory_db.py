@@ -19,9 +19,9 @@ ROLE="wokker_sales_portal_directory_runtime"
 OWNER="wokker_sales_portal_directory_storage"
 SCHEMA="wokker_sales_portal_directory_v1"
 VIEWS={"visible_restaurants":("key","name","address","territory_manager_id","territory_manager_name","sort")}
-# Exact canonical PG16/17 hash is qualified by fixture before release.
-# Unqualified pin is not a valid SHA256 and cannot activate this draft.
-REVIEWED_VIEW_HASHES=(("visible_restaurants","not-yet-qualified"),)
+# Independently verified by admin and restricted reader on actual PG16/17,
+# canonical pg_get_viewdef with search_path=pg_catalog, exact review-only SQL.
+REVIEWED_VIEW_HASHES=(("visible_restaurants","4d495a9ef4e030d7b67a9f4a9945cee18d450d84a8c6b0566d2b4f50e6338312"),)
 BASE_COLUMNS={"restaurants":{"key","name","address","force_status","territory_manager_id","sort"},
               "users":{"user_id","position","full_name"}}
 

@@ -24,7 +24,7 @@ class DiagnosticTests(unittest.TestCase):
         logger.return_value.warning.assert_called_once_with("Yandex DB unavailable phase=%s reason=%s","configuration","unavailable")
 
     def test_connect_authentication_no_raw_exception(self):
-        config=SimpleNamespace(host="host",port=5432,dbname="postgres",username="test",password="TEST_SECRET",ca_file="/test")
+        config=SimpleNamespace(host="host",port=5432,dbname="postgres",username="test",password="TEST_SECRET",ca_file="/test",mode="direct")
         @contextmanager
         def primary():
             @contextmanager

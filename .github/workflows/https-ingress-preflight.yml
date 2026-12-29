@@ -1,0 +1,58 @@
+name: Temporary HTTPS ingress preflight (local synthetic)
+on:
+  pull_request:
+    paths:
+      - 'scripts/https-ingress-preflight.sh'
+      - 'docs/https-ingress-preflight.md'
+      - '.github/workflows/https-ingress-preflight.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Explicit flag and assigned-address refusal
+        run: |
+          set -eu
+          bash -n scripts/https-ingress-preflight.sh
+          if bash scripts/https-ingress-preflight.sh > /tmp/https-guard.log 2>&1; then exit 1; fi
+          grep -q '^HOLD: explicit --test-only required$' /tmp/https-guard.log
+          if sudo bash scripts/https-ingress-preflight.sh --test-only --public-ingress --ip 192.0.2.1 --allow 198.51.100.1 > /tmp/https-guard.log 2>&1; then exit 1; fi
+          grep -q '^HOLD: exact assigned public IPv4' /tmp/https-guard.log
+      - name: Occupied native listener remains untouched
+        run: |
+          sudo python3 - <<'PY'
+          import socket,subprocess
+          with socket.socket() as listener:
+              listener.bind(("127.0.0.1",443))
+              listener.listen()
+              result=subprocess.run(["bash","scripts/https-ingress-preflight.sh","--test-only","--local-fixture"],
+                    capture_output=True,text=True,timeout=30)
+              print(result.stdout,result.stderr)
+              assert result.returncode!=0 and "HOLD: existing host 443 listener" in result.stderr
+              assert listener.getsockname()==("127.0.0.1",443)
+          PY
+      - name: Existing network remains untouched
+        run: |
+          set -eu
+          if docker network inspect wokker-https-preflight >/dev/null 2>&1; then exit 1; fi
+          docker network create --internal wokker-https-preflight >/dev/null
+          trap 'docker network rm wokker-https-preflight >/dev/null' EXIT
+          if sudo bash scripts/https-ingress-preflight.sh --test-only --local-fixture > /tmp/https-guard.log 2>&1; then exit 1; fi
+          cat /tmp/https-guard.log
+          grep -q '^HOLD: existing HTTPS fixture network$' /tmp/https-guard.log
+          docker network inspect wokker-https-preflight >/dev/null
+      - name: Nonroot TLS, correct SAN/fingerprint/challenge, raw peer denial, TTL and exact cleanup
+        run: |
+          set -euo pipefail
+          sudo bash scripts/https-ingress-preflight.sh --test-only --local-fixture | tee /tmp/https-fixture.log
+          grep -q '^ALLOWED_TLS_FINGERPRINT_SAN_CHALLENGE_OK$' /tmp/https-fixture.log
+          grep -q '^UNAPPROVED_PEER_REFUSED_BEFORE_TLS$' /tmp/https-fixture.log
+          grep -q '^LOCAL_FIXTURE_ZERO_HOST_PORT_OK$' /tmp/https-fixture.log
+          grep -q '^HTTPS_PREFLIGHT_TTL_EXIT_OK$' /tmp/https-fixture.log
+          grep -q '^HTTPS_PREFLIGHT_CLEANED:' /tmp/https-fixture.log
+          test -z "$(docker ps -a --filter name=wokker-https-preflight -q)"
+          if docker network inspect wokker-https-preflight >/dev/null 2>&1; then exit 1; fi

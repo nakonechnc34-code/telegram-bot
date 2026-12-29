@@ -25,6 +25,8 @@ OWNER="wokker_iiko_gate_owner"
 CREATOR_MODE="WOKKER_IIKO_SHARED_ADMISSION_CREATOR_ADMIN_ONLY"
 COMPANY_MODE="WOKKER_IIKO_SHARED_ADMISSION_COMPANY_KEY_MODE"
 SCHEMA="wokker_iiko_admission"
+POOLER_HOST="WOKKER_IIKO_SHARED_ADMISSION_POOLER_HOST"
+POOLER_PROJECT="WOKKER_IIKO_SHARED_ADMISSION_POOLER_PROJECT_REF"
 _CREDENTIALS={"appId":"IIKO_CLOUD_APP_ID","clientSecret":"IIKO_CLOUD_CLIENT_SECRET","apiKey":"IIKO_CLOUD_API_KEY"}
 _ROSTER_CREDENTIALS={"appId":"WOKKER_IIKO_ROSTER_ATTENDANCE_APP_ID","clientSecret":"WOKKER_IIKO_ROSTER_ATTENDANCE_CLIENT_SECRET","apiKey":"WOKKER_IIKO_ROSTER_ATTENDANCE_API_KEY"}
 _TOKEN_SECRET=os.urandom(32)
@@ -101,12 +103,27 @@ def _bind_token(token,scope,*,remember=False):
             raise AdmissionBlocked("token_unqualified")
 
 
+def _dsn_role_matches(cfg):
+    """Exact owner-configured Supabase session pooler or direct dedicated login."""
+    host=os.getenv(POOLER_HOST,"")
+    project=os.getenv(POOLER_PROJECT,"")
+    if cfg.get("user")==ROLE:
+        return (not host and not cfg.get("host","").endswith(".pooler.supabase.com")
+                and (not project or (bool(re.fullmatch(r"[a-z0-9]{20}",project))
+                    and cfg.get("host")=="db."+project+".supabase.co")))
+    return (bool(re.fullmatch(r"[a-z0-9]{20}",project))
+            and bool(re.fullmatch(r"[a-z0-9-]+\.pooler\.supabase\.com",host))
+            and cfg.get("host")==host and cfg.get("user")==ROLE+"."+project
+            and cfg.get("port","5432")=="5432" and bool(cfg.get("sslrootcert"))
+            and not cfg.get("hostaddr"))
+
+
 class Store:
     def __init__(self,dsn,database,authority,fingerprint,*,cloud_plan=None,lane=None,company_key=None,reused_roster=None):
         try:
             cfg=parse_dsn(dsn)
-            if (not database or cfg.get("dbname")!=database or cfg.get("user")!=ROLE
-                or cfg.get("service") or cfg.get("options") or cfg.get("sslmode")!="verify-full"
+            if (not database or cfg.get("dbname")!=database or not _dsn_role_matches(cfg)
+                or cfg.get("service") or cfg.get("options") or cfg.get("hostaddr") or cfg.get("sslmode")!="verify-full"
                 or not cfg.get("host") or "," in cfg.get("host","")):
                 raise ValueError()
         except Exception:
@@ -136,11 +153,16 @@ class Store:
             raise AdmissionBlocked("coordination_unavailable") from None
 
     def inspect_cloud_grant_off(self):
+        if self.cloud_plan is None:
+            raise AdmissionBlocked("source_must_be_off")
+        return self._inspect_grant_off()
+
+    def _inspect_grant_off(self,*,inspection_modes=None,second_store=None):
         """Operator inspection, no provider permit, row lock or data mutation.
         The observation is not permission to start any source or worker.
         """
         stopflag="WOKKER_IIKO_STOPLIST_CLOUD_READ"
-        if self.cloud_plan is None or os.getenv(stopflag,"0") not in ("0",""):
+        if os.getenv(stopflag,"0") not in ("0",""):
             raise AdmissionBlocked("source_must_be_off")
         try:
             conn=psycopg2.connect(self.dsn,connect_timeout=3)
@@ -155,7 +177,12 @@ class Store:
                     cur.execute("SHOW transaction_isolation")
                     if cur.fetchone()!=("repeatable read",):
                         raise AdmissionBlocked("readonly_unqualified")
-                    self._verify(cur,lock_account=False)
+                    self._verify(cur,lock_account=False,inspection_modes=inspection_modes)
+                    if second_store is not None:
+                        if (inspection_modes!=(True,True) or self.lane!="stoplists" or second_store.lane!="sales"
+                                or self.dsn!=second_store.dsn or self.authority!=second_store.authority):
+                            raise AdmissionBlocked("readonly_unqualified")
+                        second_store._verify(cur,lock_account=False,inspection_modes=inspection_modes)
                     cur.execute("""SELECT active,owner IS NOT NULL,held,
                         not_before>clock_timestamp() FROM wokker_iiko_admission.account
                         WHERE account=%s AND revision=%s""",
@@ -227,12 +254,16 @@ class Store:
             if cur.fetchone()!=(False,):
                 raise AdmissionBlocked("legacy_acl_unqualified")
 
-    def _verify(self,cur,*,lock_account=True):
+    def _verify(self,cur,*,lock_account=True,inspection_modes=None):
         configured=os.getenv(CREATOR_MODE,"0")
         if configured not in ("0","","1"):
             raise AdmissionBlocked("creator_unqualified")
         creator_mode=configured=="1"
         company_mode=company_key_mode()
+        if inspection_modes is not None:
+            if lock_account or inspection_modes!=(True,True):
+                raise AdmissionBlocked("readonly_unqualified")
+            creator_mode,company_mode=inspection_modes
         if self.reused_roster is not None and (not company_mode or self.lane!="stoplists" or type(self.reused_roster) is not str):
             raise AdmissionBlocked("company_key_unqualified")
         if company_mode and (self.lane not in ("sales","roster","stoplists")

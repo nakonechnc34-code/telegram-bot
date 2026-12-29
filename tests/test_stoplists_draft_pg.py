@@ -297,3 +297,82 @@ def test_actual_source_identity_rechecks_current_owner_without_write(isolated,mo
     with isolated() as db,db.cursor() as cur:
         cur.execute("SELECT count(*) FROM wokker_stoplists_plan.plan_drafts")
         assert cur.fetchone()==before
+
+def test_actual_common_gate_diagnostic_is_owner_only_and_off_by_default(isolated,monkeypatch):
+    import asyncio
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient,TestServer
+    from utils import iiko_stoplists_owner_preflight as owner
+    async def auth(request):
+        actor=int(request.headers.get("X-Fixture-Actor","91"))
+        return {"user_id":actor,"is_super_admin":actor in (91,94)},None
+    monkeypatch.setattr(draft,"get_admin_user",auth)
+    monkeypatch.setattr(draft,"is_mobile_portal_session",lambda _:False)
+    monkeypatch.setenv(draft.FLAG,"1")
+    monkeypatch.setenv(draft.PERSIST_FLAG,"1")
+    calls=[]
+    def proof():
+        calls.append(True)
+        return {"status":"grant_inactive","both_lanes_verified":True,"provider_calls":0,"publication_allowed":False}
+    monkeypatch.setattr(owner,"common_grant_off",proof)
+    async def run():
+        app=web.Application()
+        app.add_routes(draft.routes)
+        async with TestClient(TestServer(app)) as client:
+            url="/api/admin/stoplists-draft/common-gate-off"
+            async def post(actor=91,body=None):
+                return await client.post(url,json={} if body is None else body,
+                        headers={"X-Wokker-Portal":"admin","X-Fixture-Actor":str(actor)})
+            assert (await post()).status==404
+            monkeypatch.setenv(draft.GATE_PREFLIGHT_FLAG,"1")
+            assert (await post(93)).status==403
+            assert (await post(94)).status==403
+            assert (await post(body={"extra":True})).status==400
+            assert not calls
+            result=await post()
+            assert result.status==200 and result.headers["Cache-Control"]=="no-store"
+            assert (await result.json())["data"]==proof()
+            assert len(calls)==2
+            monkeypatch.delenv(draft.GATE_PREFLIGHT_FLAG)
+            assert (await post()).status==404
+    asyncio.run(run())
+
+def test_actual_operator_tls_diagnostic_is_separate_and_owner_only(isolated,monkeypatch):
+    import asyncio
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient,TestServer
+    from utils import iiko_stoplists_owner_preflight as owner
+    async def auth(request):
+        actor=int(request.headers.get("X-Fixture-Actor","91"))
+        return {"user_id":actor,"is_super_admin":actor in (91,94)},None
+    monkeypatch.setattr(draft,"get_admin_user",auth)
+    monkeypatch.setattr(draft,"is_mobile_portal_session",lambda _:False)
+    monkeypatch.setenv(draft.FLAG,"1")
+    monkeypatch.setenv(draft.PERSIST_FLAG,"1")
+    calls=[]
+    def proof(_dsn):
+        calls.append(True)
+        return {"dsn_matches":True,"ca_matches":True,"tls_verified":False,
+                "operator_role_verified":False,"provider_calls":0,"publication_allowed":False}
+    monkeypatch.setattr(owner,"operator_transport_off",proof)
+    async def run():
+        app=web.Application()
+        app.add_routes(draft.routes)
+        async with TestClient(TestServer(app)) as client:
+            url="/api/admin/stoplists-draft/operator-transport"
+            async def post(actor=91,body=None):
+                return await client.post(url,json={} if body is None else body,
+                        headers={"X-Wokker-Portal":"admin","X-Fixture-Actor":str(actor)})
+            assert (await post()).status==404
+            monkeypatch.setenv(draft.OPERATOR_TLS_FLAG,"1")
+            assert (await post(93)).status==403
+            assert (await post(94)).status==403
+            assert (await post(body={"dsn":"fixture-not-accepted"})).status==400
+            assert not calls
+            result=await post()
+            assert result.status==200 and result.headers["Cache-Control"]=="no-store"
+            assert (await result.json())["data"]==proof(None)
+            assert len(calls)==2
+            monkeypatch.delenv(draft.OPERATOR_TLS_FLAG)
+            assert (await post()).status==404
+    asyncio.run(run())

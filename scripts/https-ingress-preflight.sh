@@ -10,7 +10,9 @@ die() { printf 'HOLD: %s\n' "$*" >&2; exit 1; }
 case "$2" in
     --public-ingress)
         shift 2
-        [[ $# -ge 4 && $1 == --ip ]] || die 'usage: --test-only --public-ingress --ip PUBLIC-IP --allow CLIENT-IP [--allow CLIENT-IP]'
+        [[ $# -ge 5 && $1 == --approved-web-only ]] || die 'separate owner web-publish approval flag required'
+        shift
+        [[ $# -ge 4 && $1 == --ip ]] || die 'usage: --test-only --public-ingress --approved-web-only --ip PUBLIC-IP --allow CLIENT-IP [--allow CLIENT-IP]'
         public=1
         server_ip=$2
         shift 2
@@ -99,6 +101,7 @@ cleanup() {
         printf 'HOLD: owned fixture cleanup incomplete; workspace retained: %s\n' "$work" >&2
         exit 1
     fi
+    if [[ -n ${waiter:-} ]]; then wait "$waiter" 2>/dev/null || true; fi
     rm -rf -- "$work"
     if (( rc==0 )); then
         printf 'HTTPS_PREFLIGHT_CLEANED: exact temporary fixture removed\n'
@@ -110,6 +113,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 ver=$(dock version --format '{{.Server.Version}}')
 [[ $(printf '%s\n' 26.0.0 "$ver" | sort -V | head -n1) == 26.0.0 ]] || die 'Docker server 26+ required'
 [[ $(dock info --format '{{.OSType}} {{.Architecture}}') == 'linux x86_64' ]] || die 'local linux amd64 Docker required'
@@ -118,6 +122,10 @@ dock ps -a --format '{{.Names}}' > "$work/container-names"
 dock network ls --format '{{.Name}}' > "$work/network-names"
 ! grep -Eq "^$NAME($|-|_)" "$work/container-names" || die 'existing HTTPS fixture container'
 ! grep -Fxq "$NAME" "$work/network-names" || die 'existing HTTPS fixture network'
+if (( public )); then
+    [[ ! -s "$work/container-names" ]] || die 'public test requires empty Docker host'
+    [[ $(sort "$work/network-names") == "$(printf 'bridge\nhost\nnone')" ]] || die 'public test requires only default Docker networks'
+fi
 port_guard() {
     tcp=$(ss -H -ltn 'sport = :443')
     udp=$(ss -H -lun 'sport = :443')
@@ -126,6 +134,235 @@ port_guard() {
     ! grep -Eq '(^|[ :])443->' "$work/published-ports" || die 'existing Docker 443 binding'
 }
 port_guard
+cat > "$work/policy.py" <<'POLICY'
+# Read-only proof of an empty Docker host's neutral inbound host policy.
+import collections,ipaddress,json,os,re,shlex,shutil,subprocess,sys
+from pathlib import Path
+DOCKER_CHAINS={"DOCKER","DOCKER-USER","DOCKER-FORWARD","DOCKER-BRIDGE","DOCKER-CT",
+               "DOCKER-ISOLATION-STAGE-1","DOCKER-ISOLATION-STAGE-2"}
+BASE={"filter":{"INPUT","FORWARD","OUTPUT"},"nat":{"PREROUTING","INPUT","OUTPUT","POSTROUTING"}}
+def fail():
+    raise ValueError("unqualified host firewall")
+def run(argv):
+    p=subprocess.run(argv,env={"PATH":os.environ["PATH"],"LC_ALL":"C"},capture_output=True,timeout=8)
+    if p.returncode or p.stderr or len(p.stdout)>1024*1024:
+        fail()
+    return p.stdout.decode("utf-8")
+def parse_save(source):
+    parsed={}
+    table=None
+    for line in source.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("*"):
+            if table is not None or line[1:] not in BASE or line[1:] in parsed:
+                fail()
+            table=line[1:]
+            parsed[table]={"chains":{},"rules":[]}
+        elif line=="COMMIT":
+            if table is None:
+                fail()
+            table=None
+        elif table is not None and line.startswith(":"):
+            parts=line[1:].split()
+            if len(parts)!=3 or parts[0] in parsed[table]["chains"]:
+                fail()
+            parsed[table]["chains"][parts[0]]=parts[1]
+        elif table is not None and line.startswith("-A "):
+            parts=tuple(shlex.split(line))
+            if len(parts)<4 or parts[1] not in parsed[table]["chains"]:
+                fail()
+            parsed[table]["rules"].append(parts)
+        else:
+            fail()
+    if table is not None:
+        fail()
+    return parsed
+def valid_rules(bridges):
+    rules={"filter":set(),"nat":set()}
+    def add(table,chain,tail):
+        rules[table].add(tuple(("-A "+chain+" "+tail).split()))
+    for chain in ("DOCKER-USER","DOCKER-FORWARD","DOCKER-ISOLATION-STAGE-1"):
+        add("filter","FORWARD","-j "+chain)
+    for chain in ("DOCKER-CT","DOCKER-ISOLATION-STAGE-1","DOCKER-BRIDGE"):
+        add("filter","DOCKER-FORWARD","-j "+chain)
+    for chain in ("DOCKER-USER","DOCKER-ISOLATION-STAGE-1","DOCKER-ISOLATION-STAGE-2"):
+        add("filter",chain,"-j RETURN")
+    add("nat","PREROUTING","-m addrtype --dst-type LOCAL -j DOCKER")
+    for excluded in ("","! -d 127.0.0.0/8 ","! -d ::1/128 "):
+        add("nat","OUTPUT",excluded+"-m addrtype --dst-type LOCAL -j DOCKER")
+    for b,subnets in bridges.items():
+        for states in ("RELATED,ESTABLISHED","ESTABLISHED,RELATED"):
+            for chain in ("FORWARD","DOCKER-CT"):
+                add("filter",chain,f"-o {b} -m conntrack --ctstate {states} -j ACCEPT")
+        for chain in ("FORWARD","DOCKER-BRIDGE"):
+            add("filter",chain,f"-o {b} -j DOCKER")
+        for chain in ("FORWARD","DOCKER-FORWARD"):
+            for tail in (f"-i {b} ! -o {b} -j ACCEPT",f"-i {b} -o {b} -j ACCEPT",f"-i {b} -j ACCEPT"):
+                add("filter",chain,tail)
+        add("filter","DOCKER-ISOLATION-STAGE-1",f"-i {b} ! -o {b} -j DOCKER-ISOLATION-STAGE-2")
+        add("filter","DOCKER-ISOLATION-STAGE-2",f"-o {b} -j DROP")
+        add("filter","DOCKER",f"! -i {b} -o {b} -j DROP")
+        add("nat","DOCKER",f"-i {b} -j RETURN")
+        for subnet in subnets:
+            add("nat","POSTROUTING",f"-s {subnet} ! -o {b} -j MASQUERADE")
+    return rules
+def qualify_save(parsed,bridges,legacy=False):
+    valid=valid_rules(bridges)
+    for table,data in parsed.items():
+        chains=data["chains"]
+        if set(BASE[table])-set(chains):
+            fail()
+        if set(chains)-BASE[table]-DOCKER_CHAINS:
+            fail()
+        for chain,policy in chains.items():
+            if chain in BASE[table]:
+                if policy=="ACCEPT":
+                    continue
+                if (legacy or table!="filter" or chain!="FORWARD" or policy!="DROP"
+                    or not any(r in (("-A","FORWARD","-j","DOCKER-USER"),("-A","FORWARD","-j","DOCKER-FORWARD")) for r in data["rules"])):
+                    fail()
+            elif policy!="-":
+                fail()
+        # Legacy tables must be neutral and entirely rule-free. Any native
+        # iptables-legacy rule could precede nftables and is not qualified.
+        if legacy:
+            if data["rules"] or set(chains)!=BASE[table]:
+                fail()
+        elif any(r not in valid[table] for r in data["rules"]):
+            fail()
+def qualify_nft(nft,saves):
+    tables=set()
+    chains={}
+    counts=collections.Counter()
+    hooks={"INPUT":"input","OUTPUT":"output","FORWARD":"forward",
+           "PREROUTING":"prerouting","POSTROUTING":"postrouting"}
+    for obj in nft["nftables"]:
+        if set(obj)=={"metainfo"}:
+            continue
+        if len(obj)!=1:
+            fail()
+        kind,value=next(iter(obj.items()))
+        if kind=="table":
+            key=(value["family"],value["name"])
+            if key[0] not in saves or key[1] not in saves[key[0]] or key in tables:
+                fail()
+            tables.add(key)
+        elif kind=="chain":
+            key=(value["family"],value["table"],value["name"])
+            if key in chains or key[:2] not in tables:
+                fail()
+            policy=saves[key[0]][key[1]]["chains"].get(key[2])
+            if policy is None:
+                fail()
+            if policy=="-":
+                if "hook" in value or "policy" in value:
+                    fail()
+            elif (value.get("hook")!=hooks[key[2]] or value.get("policy")!=policy.lower()
+                    or value.get("type")!=key[1]
+                    or value.get("prio")!=(0 if key[1]=="filter" else (-100 if key[2] in ("PREROUTING","OUTPUT") else 100))):
+                fail()
+            chains[key]=policy
+        elif kind=="rule":
+            key=(value["family"],value["table"],value["chain"])
+            if key not in chains:
+                fail()
+            counts[key]+=1
+        else:
+            # Native nft sets/maps/flowtables or unrecognized constructs are
+            # not provably equivalent to the exact iptables allowlist.
+            fail()
+    expected_tables={(f,t) for f,v in saves.items() for t in v}
+    expected_chains={(f,t,c):p for f,v in saves.items() for t,d in v.items() for c,p in d["chains"].items()}
+    expected_counts=collections.Counter((f,t,r[1]) for f,v in saves.items() for t,d in v.items() for r in d["rules"])
+    if tables!=expected_tables or chains!=expected_chains or counts!=expected_counts:
+        fail()
+def get_bridges(path):
+    out={}
+    for n in json.loads(Path(path).read_text()):
+        if n.get("Driver")!="bridge" or n.get("Internal") or n.get("Scope")!="local":
+            fail()
+        name=n.get("Options",{}).get("com.docker.network.bridge.name") or "br-"+n["Id"][:12]
+        if not re.fullmatch(r"docker0|br-[0-9a-f]{12}",name) or name in out:
+            fail()
+        out[name]=[str(ipaddress.ip_network(c["Subnet"])) for c in n["IPAM"]["Config"]]
+    if "docker0" not in out or not (1<=len(out)<=2):
+        fail()
+    return out
+def services_inactive():
+    for svc in ("ufw","firewalld"):
+        p=subprocess.run(["systemctl","is-active",svc],env={"PATH":os.environ["PATH"],"LC_ALL":"C"},capture_output=True,timeout=8)
+        if p.returncode not in (3,4) or p.stdout.decode().strip() not in ("inactive","unknown","failed"):
+            fail()
+    if shutil.which("ufw") and run(["ufw","status"]).splitlines()[0]!="Status: inactive":
+        fail()
+    if Path("/etc/ufw/ufw.conf").exists() and re.search(r"(?im)^\s*ENABLED\s*=\s*(?!no\s*$)\S+",Path("/etc/ufw/ufw.conf").read_text()):
+        fail()
+    if shutil.which("firewall-cmd"):
+        p=subprocess.run(["firewall-cmd","--state"],env={"PATH":os.environ["PATH"],"LC_ALL":"C"},capture_output=True,timeout=8)
+        if p.returncode==0 or (p.stdout.decode().strip()+" "+p.stderr.decode().strip()).strip()!="not running":
+            fail()
+def selftest():
+    b={"docker0":["172.17.0.0/16"]}
+    basic="*filter\n:INPUT ACCEPT [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT ACCEPT [0:0]\n:DOCKER-USER - [0:0]\n-A FORWARD -j DOCKER-USER\n-A DOCKER-USER -j RETURN\nCOMMIT\n"
+    parsed=parse_save(basic)
+    qualify_save(parsed,b)
+    for invalid in (
+        basic.replace(":INPUT ACCEPT",":INPUT DROP"),
+        basic.replace("-A DOCKER-USER -j RETURN","-A DOCKER-USER -j DROP"),
+        basic.replace("-A FORWARD -j DOCKER-USER","-A INPUT -j DROP"),
+        basic.replace(":DOCKER-USER -",":ufw-before-input -"),
+        basic.replace("-A DOCKER-USER -j RETURN","-A DOCKER-USER -s 203.0.113.1/32 -j RETURN"),
+    ):
+        try: qualify_save(parse_save(invalid),b)
+        except ValueError: pass
+        else: raise AssertionError("blocking or ambiguous policy accepted")
+    try: qualify_save(parsed,b,legacy=True)
+    except ValueError: pass
+    else: raise AssertionError("legacy blocking policy accepted")
+    nft={"nftables":[{"table":{"family":"ip","name":"filter"}}]}
+    for c,policy in parsed["filter"]["chains"].items():
+        v={"family":"ip","table":"filter","name":c}
+        if policy!="-":
+            v.update(hook=c.lower(),policy=policy.lower(),type="filter",prio=0)
+        nft["nftables"].append({"chain":v})
+    for r in parsed["filter"]["rules"]:
+        nft["nftables"].append({"rule":{"family":"ip","table":"filter","chain":r[1]}})
+    qualify_nft(nft,{"ip":parsed,"ip6":{}})
+    nft["nftables"].append({"table":{"family":"inet","name":"custom"}})
+    try: qualify_nft(nft,{"ip":parsed,"ip6":{}})
+    except ValueError: pass
+    else: raise AssertionError("native nft table accepted")
+    print("HOST_POLICY_SYNTHETIC_GUARDS_OK")
+if sys.argv[1]=="--self-test":
+    selftest()
+else:
+    try:
+        services_inactive()
+        bridges=get_bridges(sys.argv[1])
+        saves={}
+        for family,prefix in (("ip","iptables"),("ip6","ip6tables")):
+            saves[family]=parse_save(run([prefix+"-nft-save"]))
+            qualify_save(saves[family],bridges)
+            qualify_save(parse_save(run([prefix+"-legacy-save"])),bridges,legacy=True)
+        qualify_nft(json.loads(run(["nft","-j","list","ruleset"])),saves)
+    except Exception:
+        print("HOLD: neutral non-Docker host firewall cannot be proven; no publish",file=sys.stderr)
+        sys.exit(1)
+    print("HOST_POLICY_NEUTRAL_READONLY_OK")
+POLICY
+host_policy() {
+    dock network inspect bridge "$@" > "$work/bridges.json"
+    python3 "$work/policy.py" "$work/bridges.json"
+}
+if (( public )); then
+    for c in systemctl nft iptables-nft-save ip6tables-nft-save iptables-legacy-save ip6tables-legacy-save; do
+        command -v "$c" >/dev/null || die "cannot verify host firewall: missing $c"
+    done
+    host_policy
+else
+    python3 "$work/policy.py" --self-test
+fi
 dock pull "$IMAGE" >/dev/null
 # Own a unique bridge; only the local CI fixture is internal (no host ports).
 armed=1
@@ -231,6 +468,7 @@ with Server(("0.0.0.0",8443),Handler) as server:
 PY
 chmod 0444 "$work/config.json" "$work/server.py"
 port_guard
+if (( public )); then host_policy "$NAME"; fi
 cid=$(dock run -d --rm --name "$NAME" --label "wokker.https-preflight=$nonce" \
     --network "$NAME" "${static_ip[@]}" "${publish[@]}" \
     --user 10001:10001 --read-only --cap-drop ALL --security-opt no-new-privileges:true \
@@ -315,7 +553,10 @@ PY
 fi
 # Container's independent alarm exits even if this shell is killed. Wait is
 # bounded by the fixed TTL; --rm removes only this container on exit.
-code=$(dock wait "$cid")
+dock wait "$cid" > "$work/exit-code" &
+waiter=$!
+wait "$waiter"
+code=$(cat "$work/exit-code")
 [[ $code == 0 ]] || die 'temporary TLS process failed'
 for i in {1..20}; do
     remains=$(dock ps -aq --filter "label=wokker.https-preflight=$nonce")

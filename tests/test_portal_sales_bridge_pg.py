@@ -344,6 +344,16 @@ def test_portal_core_reader_exact_session_scope_and_replay(tmp_path):
         request("core",PATH,body,headers=territory,status=401)
         territory=portal_login("tuu01")
         with psycopg2.connect(OPERATOR) as opdb,opdb.cursor() as cur:
+            cur.execute("UPDATE users SET permissions='{}' WHERE user_id=%s",(tu,))
+        request("bridge",PATH,body,headers=territory,status=403)
+        request("core",PATH,body,headers=territory,status=403)
+        with psycopg2.connect(OPERATOR) as opdb,opdb.cursor() as cur:
+            cur.execute("UPDATE users SET permissions='{\"sales_access\":true}' WHERE user_id=%s",(tu,))
+            cur.execute("UPDATE web_sessions SET last_used_at=NOW()-INTERVAL '31 days' WHERE user_id=%s",(tu,))
+        request("bridge",PATH,body,headers=territory,status=401)
+        request("core",PATH,body,headers=territory,status=401)
+        territory=portal_login("tuu01")
+        with psycopg2.connect(OPERATOR) as opdb,opdb.cursor() as cur:
             cur.execute("UPDATE users SET is_fired=true WHERE user_id=%s",(tu,))
         request("bridge",PATH,body,headers=territory,status=401)
         request("core",PATH,body,headers=territory,status=401)

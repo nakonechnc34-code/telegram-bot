@@ -184,6 +184,7 @@ def test_disposable_full_operator_bootstrap_and_representative_runtime(tmp_path)
             cur.execute("""GRANT SELECT ON users,restaurants,control_guest_identity_history,
                             web_sessions,control_sessions,sales_sessions,control_templates,control_template_versions
                             TO wokker_legacy_runtime""")
+            cur.execute("GRANT SELECT(restaurant_key,window_text) ON procurement_receiving TO wokker_legacy_runtime")
             cur.execute("GRANT UPDATE(last_seen_at) ON users TO wokker_legacy_runtime")
             cur.execute("GRANT UPDATE(last_used_at) ON web_sessions TO wokker_legacy_runtime")
             cur.execute("GRANT UPDATE(title) ON control_templates TO wokker_legacy_runtime")

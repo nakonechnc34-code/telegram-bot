@@ -145,7 +145,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
 @pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","missing_deferred","ordinary_quarantine","attempt_hold_stale","attempt_hold_late","presend_lock","postsend_lock",True,False])
-def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
+def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case,caplog):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
     now=datetime.now(timezone.utc)
@@ -1849,6 +1849,9 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 clock_ref[0]+=timedelta(seconds=30)
                                 next_raw=new_source(missing_rows,clock_ref[0])
                                 with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                diagnostic=[r.getMessage() for r in caplog.records if r.name==rollover_queue.__name__]
+                                assert diagnostic[-1]=="Vendor rollover diagnostic: reason=missing_prior_disabled counters="+str({"missing_prior":1,"prior_visible":len(old),"unseen_previous":0})
+                                assert all("0000303" not in msg and "0000304" not in msg for msg in diagnostic)
                                 cut.setenv(rollover_queue.MISSING_PRIOR_FLAG,"1")
                                 missed=v.action(session,own,"territories",op)
                                 assert missed["ready"] and missed["pending"]==2
@@ -3201,3 +3204,24 @@ def test_claim_revalidation_is_bounded_and_never_reclaims(monkeypatch,scenario):
         assert claim.call_count==1
         assert len(events)==(1+sender._MAX_PRE_SEND_LOCK_RETRIES if scenario=="exhausted" else 1)
         assert exchange.await_count==(4 if scenario=="exhausted" else (3 if scenario=="proof_lost" else 2))
+
+
+def test_vendor_rollover_failure_diagnostic_is_fixed_and_aggregate_only(caplog):
+    from utils import vendor_rollover_queue as rollover
+    from utils import vendor_observation_transport as obs
+    with pytest.raises(obs.Reject):
+        rollover._reject("pending_fence",True,{
+            "pending_total":35,"uncertain":3,"deferred_pending":1,
+            "legacy_pending":0,"legacy_uncertain":0,"changed":True,
+            "source":"SENSITIVE-SOURCE","order_number":"SENSITIVE-ORDER",
+            "missing_prior":-1,"prior_visible":200001,
+        })
+    records=[r.getMessage() for r in caplog.records if r.name==rollover.__name__]
+    assert records==["Vendor rollover diagnostic: reason=pending_fence counters="+str(
+        {"pending_total":35,"uncertain":3,"legacy_pending":0,"legacy_uncertain":0,"deferred_pending":1})]
+    with pytest.raises(obs.Reject):
+        rollover._reject("SENSITIVE-REASON",True,{"pending_total":"SENSITIVE-COUNT"})
+    assert caplog.records[-1].getMessage()=="Vendor rollover diagnostic: reason=unexpected_rejection counters={}"
+    size=len(caplog.records)
+    with pytest.raises(obs.Reject):rollover._reject("pending_fence",False,{"pending_total":35})
+    assert len(caplog.records)==size

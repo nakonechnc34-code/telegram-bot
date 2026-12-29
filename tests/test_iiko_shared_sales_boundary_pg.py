@@ -5,7 +5,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
-from threading import Lock
+from threading import Lock,Event
 from urllib.error import HTTPError
 from uuid import uuid4
 
@@ -115,9 +115,25 @@ def test_sales_off_preserves_legacy_and_enabled_role_path(live_lab,monkeypatch):
     def call(_):
         try:return access.iiko_request(opener,1,{},TOKEN)
         except access.ProbeError:return None
+    # Keep one HTTP explicitly in flight: short *post-completion* cooldown
+    # waiting is allowed, but simultaneous contender must not start HTTP.
+    started,release=Event(),Event()
+    original=opener.open
+    def bounded_open(request,timeout):
+        started.set()
+        if not release.wait(10):
+            raise RuntimeError("fixture timeout")
+        return original(request,timeout)
+    opener.open=bounded_open
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results=list(pool.map(call,range(12)))
-    assert results.count({"ok":True})==1
+        first=pool.submit(call,0)
+        assert started.wait(5)
+        try:
+            contenders=list(pool.map(call,range(1,12)))
+            assert contenders==[None]*11
+        finally:
+            release.set()
+        assert first.result()=={"ok":True}
     assert opener.paths==["/api/1/organizations","/api/v2/access_token","/api/1/organizations"]
     with live_lab.transaction() as cur:
         cur.execute("SELECT state,count(*) FROM wokker_iiko_admission.attempt GROUP BY state")
@@ -145,3 +161,90 @@ def test_sales_429_global_and_acl_fail_closed(live_lab):
     with pytest.raises(access.ProbeError):
         access.iiko_request(opener,1,{},TOKEN)
     assert len(opener.paths)==2
+
+
+def _roster_env(monkeypatch,source):
+    from tests.test_iiko_roster_pilot import ENV
+    values={"WOKKER_IIKO_ROSTER_ATTENDANCE_APP_ID":VALUES["appId"],
+            "WOKKER_IIKO_ROSTER_ATTENDANCE_CLIENT_SECRET":VALUES["clientSecret"],
+            "WOKKER_IIKO_ROSTER_ATTENDANCE_API_KEY":VALUES["apiKey"]}
+    for k,v in values.items():
+        monkeypatch.setenv(k,v)
+    return {**ENV,**source,**values}
+
+
+def test_async_pilot_network_actual_entries_and_off(live_lab,monkeypatch):
+    import asyncio
+    from tests.test_iiko_roster_pilot import NOW,FakeSession,auth,page,attendance,_network_env
+    from utils.iiko_roster_pilot import read_pilot_attendance
+    from utils.iiko_roster_network import read_network_attendance
+    env=_roster_env(monkeypatch,_network_env())
+    with monkeypatch.context() as m:
+        m.delenv(admission.FLAG)
+        fake=FakeSession(auth(),page())
+        assert asyncio.run(read_pilot_attendance(restaurant_key="alpha",employee_user_id=41,
+                        environ=env,clock=lambda:NOW,_session_factory=fake)).state(NOW)=="empty"
+        assert len(fake.calls)==2
+    # Real guarded auth→attendance uses bounded non-blocking preclaim pacing.
+    p=FakeSession(auth(),page([attendance()]))
+    snapshot=asyncio.run(read_pilot_attendance(restaurant_key="alpha",employee_user_id=41,
+                    environ=env,clock=lambda:NOW,_session_factory=p))
+    assert snapshot is not None and snapshot.state(NOW)=="ready" and len(p.calls)==2
+    reset_budget(live_lab)
+    n=FakeSession(auth(),page([attendance()]))
+    snapshot=asyncio.run(read_network_attendance(restaurant_key="alpha",authorized_user_ids=(41,),
+                    environ=env,clock=lambda:NOW,_session_factory=n))
+    assert snapshot is not None and snapshot.state(NOW)=="ready" and len(n.calls)==2
+    assert n.calls[1][1]["json"]["employeeIds"]==[attendance()["employeeId"]]
+    reset_budget(live_lab)
+    # Distinct credentials are not assumed to be the same account.
+    monkeypatch.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_API_KEY","other-account")
+    bad=FakeSession()
+    assert asyncio.run(read_pilot_attendance(restaurant_key="alpha",employee_user_id=41,
+                    environ={**env,"WOKKER_IIKO_ROSTER_ATTENDANCE_API_KEY":"other-account"},
+                    clock=lambda:NOW,_session_factory=bad)) is None
+    assert not bad.calls
+    with live_lab.transaction() as cur:
+        cur.execute("SELECT lane,count(*) FROM wokker_iiko_admission.attempt GROUP BY lane")
+        assert cur.fetchall()==[("roster",4)]
+
+
+def test_sync_async_single_lease_and_cancel_holds(live_lab,monkeypatch):
+    import asyncio
+    from tests.test_iiko_roster_pilot import FakeSession,FakeResponse,page
+    from utils.iiko_roster_pilot import _json_post,_ATTENDANCE_PATH
+    _roster_env(monkeypatch,{})
+    opener=Opener()
+    assert access.report_token(access.iiko_request(opener,0,VALUES))==TOKEN
+    reset_budget(live_lab)
+
+    async def concurrent():
+        started=asyncio.Event()
+        release=asyncio.Event()
+        class BlockingResponse(FakeResponse):
+            async def __aenter__(self):
+                started.set()
+                await release.wait()
+                return self
+        fake=FakeSession(BlockingResponse({"totalCount":0,"offset":0,"items":[]}))
+        task=asyncio.create_task(_json_post(fake,_ATTENDANCE_PATH,{},TOKEN))
+        await asyncio.wait_for(started.wait(),5)
+        try:
+            # Existing synchronous Sales transport must observe same PG lease.
+            with pytest.raises(access.ProbeError):
+                await asyncio.to_thread(access.iiko_request,opener,1,{},TOKEN)
+            assert len(opener.paths)==1 and len(fake.calls)==1
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+    asyncio.run(concurrent())
+    with live_lab.transaction() as cur:
+        cur.execute("SELECT held, owner IS NOT NULL FROM wokker_iiko_admission.account")
+        assert cur.fetchone()==(True,True)
+        cur.execute("SELECT lane,state FROM wokker_iiko_admission.attempt ORDER BY lane")
+        assert cur.fetchall()==[("roster","uncertain"),("sales","complete")]
+    with pytest.raises(access.ProbeError):
+        access.iiko_request(opener,1,{},TOKEN)
+    assert len(opener.paths)==1

@@ -125,6 +125,31 @@ class RosterLimited(ValueError):
 
 
 async def _json_post(session, path, body, token=None):
+    if os.getenv("WOKKER_IIKO_SHARED_ADMISSION_ENABLED") != "1":
+        return await _json_post_legacy(session,path,body,token)
+    from utils import iiko_shared_admission as admission
+
+    def classify(error):
+        if isinstance(error,RosterLimited):
+            return "limited",error.retry_after
+        # The existing transport deliberately hides non-429 status and
+        # protocol failures. Do not claim quiescence from such an error.
+        return "unknown",None
+
+    def extract_token(auth):
+        value=auth.get("token") if type(auth) is dict else None
+        if not isinstance(value,str) or not _TOKEN.fullmatch(value):
+            raise ValueError("Invalid iiko token")
+        return value
+
+    try:
+        return await admission.roster_boundary(path,body,token,
+                    lambda: _json_post_legacy(session,path,body,token),classify,extract_token)
+    except admission.AdmissionBlocked:
+        raise ValueError("iiko shared admission unavailable") from None
+
+
+async def _json_post_legacy(session, path, body, token=None):
     if path not in (_TOKEN_PATH, _ATTENDANCE_PATH):
         raise ValueError("Unapproved iiko operation")
     headers = {"Accept": "application/json", "Accept-Encoding": "identity"}

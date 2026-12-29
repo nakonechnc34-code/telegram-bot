@@ -189,7 +189,7 @@ class MultiRouteScheduler:
                 (now+POLL_INTERVAL,claim.token,now))
             return cur.rowcount==1
 
-    def publish(self, routes, points, source_plan, batch, proofs, labels, now):
+    def publish(self, routes, points, source_plan, batch, proofs, labels, now, *, poll_claim=None):
         """One global writer for all authorized destinations. Source fetch is
         upstream (#828), exactly once; no network call per route or restaurant.
         """
@@ -205,6 +205,14 @@ class MultiRouteScheduler:
         with self.store.transaction() as cur:
             # Singleton and multi-route cannot publish into one outbox.
             _lock_store(cur)
+            if poll_claim is not None:
+                if (type(poll_claim) is not PollClaim
+                        or poll_claim.authority!=source_authority(source_plan)
+                        or not poll_claim.started_at<=batch.snapshot.observed_at<=now):
+                    raise OutboxError("claim_scope_mismatch")
+                cur.execute("SELECT 1 FROM public.stoplists_multi_fixture_poll WHERE singleton AND claim_token=%s AND lease_until>%s FOR UPDATE",(poll_claim.token,now))
+                if cur.fetchone() is None:
+                    raise OutboxError("claim_expired")
             active=_authority_rows(cur,source_plan,authorities,now)
             if not active:
                 return ()

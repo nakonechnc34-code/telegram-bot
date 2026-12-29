@@ -38,3 +38,29 @@ and no-replay behavior, controlled pilot and startup/shutdown orchestration.
 The operator should ultimately enter a single Telegram group/topic for each
 desired route; no 18 point-by-point manual qualification. This fixture does
 not prove production readiness.
+
+## Bounded coordinator rehearsal
+
+`utils.stoplists_cycle_fixture.poll_once` connects one durable poll claim to
+one synthetic batch read, an independent exact verifier and atomic multi-route
+publication. No default provider or verifier is wired. The existing fixture
+flags and disposable concrete store still gate the whole cycle. Each published
+snapshot must be observed within its claimed poll interval, and publication
+checks the exact unexpired durable token in the same transaction. Source
+failure, no trusted freshness proofs, expired token or cancellation cannot
+start an immediate reread, overwrite last-good, or reserve Telegram alerts.
+The standalone fixture publication API is retained for existing synthetic
+rehearsals; the coordinator always supplies a claim. No Telegram dispatcher,
+app startup, real source or production adapter is added.
+
+Official iiko documents: [stop-list reading](https://api.iiko.help/docs/en/guides/stop-lists/)
+explains the item-added timestamp and explicit empty group; [diagnostics](https://api.iiko.help/docs/en/concepts/cloud-api-diagnostics/)
+explains that `isAlive` proves a front check-in, not fresh stop-list contents.
+[Webhooks](https://api.iiko.help/docs/guides/webhooks/) describe StopListUpdate as
+an invalidation signal only; a single URL per organization must not be changed.
+None establishes an authoritative live snapshot age bound. Current
+[authorization guidance](https://api.iiko.help/docs/concepts/authorization/)
+describes v2 appId/clientSecret/apiKey; the dedicated v1 preflight is not a
+universal credential requirement. Key-specific shared limits, owner-authorized
+credentials, identity map, verifier and independent production ACL/store all
+still require qualification. No credentials or real provider calls were made.

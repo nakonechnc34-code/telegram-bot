@@ -9,6 +9,7 @@ from psycopg2.extras import RealDictCursor
 from utils import dedicated_direct_pg as helper
 from utils import iiko_review_connection as review
 from utils import iiko_shared_admission as gate
+from utils import yandex_db as yandex
 
 
 def settings(ca_file, digest):
@@ -28,6 +29,18 @@ def test_review_rejects_bad_endpoint(changes):
     cfg.update(changes)
     with pytest.raises(review.InvalidConfiguration):
         review.configuration(cfg)
+
+
+def test_yandex_pins_are_independent():
+    cfg={yandex._ENABLED:"1",yandex.ROLE_KEY:yandex._ROLE,
+         yandex.URL_KEY:"postgresql://wokker_yandex_runtime:ci-only@db.fixture.test:5432/direct_test?sslmode=verify-full",
+         yandex.MODE_KEY:"direct-custom",yandex.CA_KEY:"/fixture/ca.crt",
+         yandex.HOST_PIN:"db.fixture.test",yandex.DB_PIN:"direct_test",yandex.CA_PIN:"0"*64}
+    assert yandex.configuration(cfg).role==yandex._ROLE
+    with pytest.raises(yandex.Unavailable):
+        yandex.configuration(dict(cfg,**{yandex.HOST_PIN:"wrong.fixture.test"}))
+    with pytest.raises(yandex.Unavailable):
+        yandex.configuration(dict(cfg,**{yandex._ENABLED:"0"}))
 
 
 def test_pinned_ca_snapshot_and_refusal(monkeypatch,tmp_path):
@@ -96,3 +109,33 @@ def test_actual_tls_and_plaintext_backend(monkeypatch):
                           sslrootcert=path,gssencmode="disable") as conn:
         with conn.cursor() as cur:
             helper.require_backend_tls(cur)
+
+    # The same explicitly pinned route is exercised via the shared gate's
+    # actual constructor and connector, without provisioning a source grant.
+    admin=psycopg2.connect(host="db.fixture.test",port=5432,dbname="direct_test",
+        user="fixture",password="ci-only",sslmode="verify-full",sslrootcert=path)
+    admin.autocommit=True
+    try:
+        with admin.cursor() as cur:
+            cur.execute("CREATE ROLE wokker_iiko_gate_runtime LOGIN PASSWORD 'ci-only'")
+        for key,value in ((gate.DIRECT_FLAG,"1"),(gate.HOST_PIN,"db.fixture.test"),
+                          (gate.DB_PIN,"direct_test"),(gate.CA_PIN,config.ca_sha256)):
+            monkeypatch.setenv(key,value)
+        dsn=psycopg2.extensions.make_dsn(host="db.fixture.test",port=5432,dbname="direct_test",
+            user=gate.ROLE,password="ci-only",sslmode="verify-full",sslrootcert=path)
+        store=gate.Store(dsn,"direct_test",None,None)
+        conn=store._connect()
+        try:
+            with conn.cursor() as cur:
+                helper.require_backend_tls(cur)
+                cur.execute("SELECT current_user")
+                assert cur.fetchone()==(gate.ROLE,)
+        finally:
+            conn.close()
+        monkeypatch.setenv(gate.HOST_PIN,"wrong.fixture.test")
+        with pytest.raises(ValueError):
+            store._connect()
+    finally:
+        with admin.cursor() as cur:
+            cur.execute("DROP ROLE IF EXISTS wokker_iiko_gate_runtime")
+        admin.close()

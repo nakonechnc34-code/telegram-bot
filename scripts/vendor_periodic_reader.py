@@ -406,6 +406,10 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             else:raise stage.Stop("stage_unavailable")
         if previous is not None:
             last=stage.timestamp(previous["observed_at"])
+            if incomplete_mode:
+                # A canonical file/valid ledger alone is not full previous
+                # source coverage. Validate it before any recovery attempt.
+                stage.proof(mapping,previous,last)
             if partial_mode:
                 previous_raw=wire.envelope(pins,previous)
                 # A new grant starts only from the existing visible baseline;

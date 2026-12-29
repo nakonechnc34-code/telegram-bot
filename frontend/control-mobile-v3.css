@@ -720,6 +720,8 @@ body[data-portal-control-context] .self-start-catalog .self-start-template:activ
 .control-archive-info strong{overflow-wrap:anywhere;min-width:0;text-align:right}
 .control-archive-info span{color:#756d75}
 .control-archive-download{display:flex;gap:8px;justify-content:center;align-items:center;background:#bb1937;color:white;min-height:48px}
+.control-archive-download-note{font-size:11px;line-height:1.45;color:#625b63;margin:6px 0 0}.control-archive-download-note:empty{display:none}
+.control-archive-files-fallback{display:block;width:100%;margin-top:5px;border:0;background:transparent;color:#7a3446;text-decoration:underline;font-size:12px;padding:5px;min-height:40px}
 .control-archive-section{display:flex;justify-content:space-between;gap:8px;font-size:12px;margin:8px 0 3px}
 .control-archive-detail progress{width:100%;height:4px;accent-color:#ae999e}
 .audit-photo-preview{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -737,16 +739,12 @@ body[data-portal-control-context] .self-start-catalog .self-start-template:activ
 .control-mobile-role{flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:650;border:1px solid #e1dee2;border-radius:20px;padding:5px 9px;background:#fff;color:#5d5159;margin-left:auto}
 
 /* Archive per-item results: compact, no free text or raw numeric values. */
-.control-archive-source{display:flex;align-items:center;justify-content:center;gap:8px;color:#7a3446;border:1px solid #e1dee2;background:#fff;margin-top:8px;min-height:44px}
-.control-archive-source svg{width:17px;height:17px;flex:none}
-.control-archive-detail>.control-archive-source+.muted{margin:6px 0 0;font-size:11px;line-height:1.45}
 .control-archive-items{border:1px solid #e6e2e4;border-radius:10px;margin:9px 0 13px;background:#fafafb;overflow:hidden}
 .control-archive-items summary{padding:10px 11px;font-size:12px;font-weight:650;cursor:pointer;color:#665d65}
 .control-archive-items summary:focus-visible{outline:2px solid #bb1937;outline-offset:-2px}
 .control-archive-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 10px;background:#fff;border-top:1px solid #efeced}
 .control-archive-item>div{min-width:0;overflow-wrap:anywhere}
 .control-archive-item strong{font-size:12px;font-weight:720;color:#29232a}
-.control-archive-item .muted{margin:3px 0 0;font-size:11px;line-height:1.3}
 .control-archive-item-status{flex:0 1 auto;min-width:0;max-width:45%;overflow-wrap:anywhere;font-size:10px;line-height:1.3;padding:5px 7px;border-radius:7px;background:#f0edef;color:#625b63;text-align:center;font-weight:650}
 .control-archive-item-status[data-status=passed]{color:#235942;background:#edf5ee}
 .control-archive-item-status[data-status=failed]{color:#a71732;background:#fff0f3}

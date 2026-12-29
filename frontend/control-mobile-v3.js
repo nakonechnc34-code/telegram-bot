@@ -292,22 +292,33 @@ async function archive(g){
  }
  draw();
 }
-function archiveDownload(id,g,session){
- if(!current(g)||session!==token)return;
- id=String(id);if(!/^[1-9][0-9]{0,18}$/.test(id))throw Error('Некорректный номер отчёта.');
+async function archiveDownloadFile(id,g,session,sourceAllowed,live){
+ if(!live()||!current(g)||session!==token)return null;
+ id=String(id);if(!/^[1-9][0-9]{0,18}$/.test(id)||BigInt(id)>=(1n<<63n))throw Error('Некорректный номер отчёта.');
  if(portal?!/^[a-f0-9]{32}$/.test(portalContext):!session||session.length<32)throw Error('Сессия завершена. Войдите повторно.');
- const form=document.createElement('form');form.method='POST';form.action='/api/control/checks/archive/download';form.hidden=true;form.autocomplete='off';
- for(const [name,value] of Object.entries({id,kind:portal?'control-mobile':'mobile',session_hint:portal?portalContext:session.slice(-16)})){
-   const f=document.createElement('input');f.type='hidden';f.name=name;f.value=value;form.append(f);
- }
- document.body.append(form);try{form.submit()}finally{setTimeout(()=>form.remove(),1000)}
+ const endpoint=sourceAllowed?'/api/control/checks/operational/download':'/api/control/checks/archive/download';
+ const body=new URLSearchParams({id,kind:portal?'control-mobile':'mobile',session_hint:portal?portalContext:session.slice(-16)});
+ const response=await fetch(endpoint,{method:'POST',body,credentials:'same-origin',cache:'no-store',redirect:'error'});
+ if(!live())return null;
+ if(!response.ok)throw Error(response.status===401||response.status===403?'Доступ запрещён. Войдите повторно.':response.status===404?'Отчёт недоступен.':response.status===413?'Отчёт превышает допустимый объём.':'Не удалось сформировать PDF.');
+ const disposition=response.headers.get('Content-Disposition')||'';
+ if(!/^attachment(?:;|$)/i.test(disposition)||!/^application\/pdf(?:;|$)/i.test(response.headers.get('Content-Type')||''))throw Error('Сервер не вернул файл PDF.');
+ const blob=await response.blob();if(!live())return null;
+ if(await blob.slice(0,5).text()!=='%PDF-')throw Error('Сервер вернул повреждённый PDF.');
+ if(!live())return null;
+ let filename=(sourceAllowed?'WOKKER-Report-':'WOKKER-Control-')+id+'.pdf';
+ const valid=name=>typeof name==='string'&&name.length<=240&&!/[\\/\x00-\x1f\x7f]/.test(name)&&/\.pdf$/i.test(name);
+ try{
+   const encoded=/filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
+   const plain=/filename="([^"]+)"/i.exec(disposition)?.[1];
+   const proposed=encoded?decodeURIComponent(encoded):plain;
+   if(valid(proposed))filename=proposed;
+ }catch{}
+ return new File([blob],filename,{type:'application/pdf'});
 }
 // The server exposes fixed result enums only. Do not render arbitrary values
 // received from storage as labels or numeric identifiers.
-const archiveItemTypes={yes_no_na:'Да / Нет',number:'Числовой ответ',temperature:'Температура',text:'Текст скрыт',photo:'Фото не включено',unknown:'Тип недоступен'};
 const archiveItemStatus={passed:'Соответствует',failed:'Нарушение',excluded:'Не применимо',evidence:'Подтверждение',unanswered:'Без ответа',unknown:'Нет оценки'};
-const archiveAnswers={yes:'Да',no:'Нет',na:'Пропуск'};
-const archiveNumbers={below:'Ниже нормы',within:'В пределах нормы',above:'Выше нормы'};
 const archiveEnum=(map,key)=>typeof key==='string'&&Object.prototype.hasOwnProperty.call(map,key)?map[key]:'';
 function archiveItemList(parent,section,open){
  if(!Array.isArray(section.items)||!section.items.length)return;
@@ -317,9 +328,6 @@ function archiveItemList(parent,section,open){
    if(!Number.isInteger(item.number)||item.number<1||item.number>500)continue;
    const box=add(items,'div','','control-archive-item');
    const copy=add(box,'div');add(copy,'strong','Пункт '+section.number+'.'+item.number);
-   const label=archiveEnum(archiveItemTypes,item.kind)||archiveItemTypes.unknown;
-   const answer=archiveEnum(archiveAnswers,item.answer)||archiveEnum(archiveNumbers,item.numeric_result);
-   note(copy,answer?label+' · '+answer:label);
    const status=archiveEnum(archiveItemStatus,item.status)?item.status:'unknown';
    const mark=add(box,'span',archiveItemStatus[status],'control-archive-item-status');mark.dataset.status=status;
  }
@@ -334,22 +342,33 @@ async function archiveDetail(id){
  add(top,'span',archiveKind(r.kind),'control-archive-kind '+r.kind);
  const line=add(top,'div','','control-archive-detail-title');
  add(line,'h2',r.restaurant_name);add(line,'span',archiveScore(r.score),'control-archive-score'+(r.score!=null&&r.score<90?' mid':''));
- note(top,r.territory);
  const info=add(top,'div','','control-archive-info');
  for(const [label,value] of [['Дата проверки',archiveDate(r.completed_at)+' · '+archiveTime(r.completed_at)],['Проверку провёл',r.author||'Скрыто']]){
    const row=add(info,'div');add(row,'span',label);add(row,'strong',value);
  }
- const dl=btn(top,'Скачать PDF по пунктам',()=>archiveDownload(r.id,g,session),'primary control-archive-download');archiveIcon(dl,'download');
- const original=portal?window.ControlReport?.downloadPortal:window.ControlReport?.downloadNative;
- if(r.source_pdf_available===true&&typeof original==='function'){
-   const source=btn(top,'PDF исходного аудита',()=>{
-     const live=()=>current(g)&&session===token&&top.isConnected;
+ const sourceAllowed=r.source_pdf_available===true;
+ const live=()=>current(g)&&session===token&&top.isConnected;
+ let prepared=null,preparing=false;
+ const dl=btn(top,'Скачать аудит',async()=>{
+   if(!live()||preparing)return;
+   try{
+     if(!prepared){
+       preparing=true;dl.disabled=true;notice.textContent='Готовим файл PDF…';
+       prepared=await archiveDownloadFile(r.id,g,session,sourceAllowed,live);
+       if(!live()||!prepared)return;
+     }
      if(!live())return;
-     if(portal)window.ControlReport.downloadPortal(r.id,portalContext,live);
-     else window.ControlReport.downloadNative(r.id,session,'mobile',live);
-   },'secondary control-archive-source');archiveIcon(source,'download');
-   note(top,'Исходный PDF по ранее разрешённому доступу к этому аудиту.');
- }
+     window.ControlReport.downloadFile(prepared);
+     notice.textContent='PDF передан браузеру для скачивания. Если файл не сохранился, нажмите ещё раз.';
+     share.hidden=!window.ControlReport.fileShareSupported(prepared);
+   }catch(e){if(live())notice.textContent=e.message||'Не удалось скачать PDF.'}
+   finally{preparing=false;if(live())dl.disabled=false}
+ },'primary control-archive-download');archiveIcon(dl,'download');
+ const notice=add(top,'p','','control-archive-download-note');notice.setAttribute('role','status');
+ const share=btn(top,'Сохранить в «Файлы»',async()=>{
+   if(!live()||!prepared||!window.ControlReport.fileShareSupported(prepared))return;
+   try{await navigator.share({files:[prepared]})}catch(e){if(live()&&e.name!=='AbortError')notice.textContent='Не удалось открыть «Файлы». Повторите скачивание.'}
+ },'control-archive-files-fallback');share.hidden=true;
  if(r.sections.length){
   const sections=add(view,'article','','control-archive-detail');
   add(sections,'h2','Результаты по разделам');

@@ -52,7 +52,6 @@ for(const width of [320,390])test('mobile archive through current portal, native
   if(p==='/api/control/checks/archive/download'){
     const form=new URLSearchParams(request.postData());expect(form.get('id')).toBe('128');expect(form.get('kind')).toBe('control-mobile');expect(form.get('session_hint')).toBe(context);
     calls.push('download');
-    if(browserName!=='chromium')return route.fulfill({status:204});
     return route.fulfill({headers:{'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="WOKKER-Control-128.pdf"'},body:simplePdf()});
   }
   if(p.startsWith('/api/control/')){
@@ -102,19 +101,19 @@ for(const width of [320,390])test('mobile archive through current portal, native
  await expect(page.locator('.control-archive-entry')).toHaveCount(1);await capture(page,width+'-result');
  await page.getByRole('button',{name:'Открыть отчёт: Северный бульвар',exact:true}).click();
  await expect(page.getByText('Скрыто',{exact:true})).toBeVisible();
- await expect(page.getByRole('button',{name:'Скачать PDF по пунктам'})).toBeVisible();
- await expect(page.getByRole('button',{name:'PDF исходного аудита'})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Скачать аудит'})).toBeVisible();
+ await expect(page.locator('.control-archive-download')).toHaveCount(1);
+ await expect(page.locator('.control-archive-detail').first()).not.toContainText(rows[0].territory);
+ await expect(page.getByText('Дата проверки',{exact:true})).toBeVisible();
  await expect(page.locator('.control-archive-item')).toHaveCount(7);
  await expect(page.getByText('Пункт 1.4',{exact:true})).toBeVisible();
- await expect(page.getByText('Числовой ответ · Выше нормы',{exact:true})).toBeVisible();
- await expect(page.getByText('Текст скрыт',{exact:true})).toBeVisible();
+ await expect(page.locator('.control-archive-item .muted')).toHaveCount(0);
+ await expect(page.locator('.control-archive-item-status')).toHaveCount(7);
  await expect(page.locator('.control-archive-item-status[data-status=failed]')).toHaveCount(2);
  await noOverflow(page);await capture(page,width+'-detail-points');
- if(browserName==='chromium'){
-    const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Скачать PDF по пунктам'}).click()]);
-    expect(download.suggestedFilename()).toBe('WOKKER-Control-128.pdf');
-    expect(fs.readFileSync(await download.path()).subarray(0,5).toString()).toBe('%PDF-');
- }else await page.getByRole('button',{name:'Скачать PDF по пунктам'}).click();
+ const originalUrl=page.url();const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Скачать аудит'}).click()]);
+ expect(download.suggestedFilename()).toBe('WOKKER-Control-128.pdf');
+ expect(fs.readFileSync(await download.path())).toEqual(simplePdf());expect(page.url()).toBe(originalUrl);
  await expect.poll(()=>calls.filter(x=>x==='download').length).toBe(1);
  await page.getByRole('button',{name:'‹ Назад'}).click();await expect(page.locator('.control-archive-entry')).toHaveCount(1);
  await page.getByRole('button',{name:'Очистить',exact:true}).click();await expect(page.locator('.control-archive-entry')).toHaveCount(2);
@@ -140,7 +139,6 @@ for(const legacy of [false,true])test('archive original PDF is offered only for 
   if(p==='/api/control/checks/operational/download'){
     const form=new URLSearchParams(req.postData());expect(form.get('id')).toBe('127');expect(form.get('kind')).toBe(legacy?'mobile':'control-mobile');expect(form.get('session_hint')).toBe(legacy?tok.slice(-16):context);
     expect([...form.keys()].sort()).toEqual(['id','kind','session_hint']);calls.push('original');
-    if(browserName!=='chromium')return route.fulfill({status:204});
     return route.fulfill({headers:{'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="WOKKER-Report-127.pdf"'},body:simplePdf()});
   }
   if(p.startsWith('/api/control/')){
@@ -170,17 +168,16 @@ for(const legacy of [false,true])test('archive original PDF is offered only for 
  await expect(page.locator('.control-archive-entry')).toHaveCount(2);
  await page.getByRole('button',{name:'Открыть отчёт: Северный бульвар',exact:true}).click();
  await expect(page.getByText('Учебный автор',{exact:true})).toBeVisible();
- await expect(page.getByRole('button',{name:'PDF исходного аудита'})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Скачать аудит'})).toHaveCount(1);
+ await expect(page.locator('.control-archive-detail').first()).not.toContainText(rows[0].territory);
  expect(calls).not.toContain('original');
  await page.getByRole('button',{name:'‹ Назад'}).click();
  await page.getByRole('button',{name:'Открыть отчёт: Речной квартал',exact:true}).click();
- await expect(page.getByRole('button',{name:'PDF исходного аудита'})).toBeVisible();await noOverflow(page);
+ await expect(page.getByRole('button',{name:'Скачать аудит'})).toHaveCount(1);await noOverflow(page);
  await capture(page,legacy?'320-hr-legacy-original':'320-hr-portal-own-original');
- if(browserName==='chromium'){
-   const [file]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'PDF исходного аудита'}).click()]);
-   expect(file.suggestedFilename()).toBe('WOKKER-Report-127.pdf');
-   expect(fs.readFileSync(await file.path()).subarray(0,5).toString()).toBe('%PDF-');
- }else await page.getByRole('button',{name:'PDF исходного аудита'}).click();
+ const originalUrl=page.url();const [file]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Скачать аудит'}).click()]);
+ expect(file.suggestedFilename()).toBe('WOKKER-Report-127.pdf');
+ expect(fs.readFileSync(await file.path())).toEqual(simplePdf());expect(page.url()).toBe(originalUrl);
  await expect.poll(()=>calls.filter(x=>x==='original').length).toBe(1);
  expect(calls).not.toContain('checks/assign');expect(calls).not.toContain('checks/draft');
 });

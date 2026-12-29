@@ -319,8 +319,8 @@ def test_control_archive_projection_separate_process(tmp_path):
             ("trash","archive-a","audit","aud","trash",True,False),("closed","archive-closed","audit","aud","active",True,False),
             ("office","archive-office","audit","aud","active",True,False),("unknown","archive-a","unknown","aud","active",True,False)):
             cur.execute("""INSERT INTO control_checks(restaurant_key,version_id,assigned_by,due_at,completed_at,completed_by,score,answers,report_state,guest_id)
-                VALUES(%s,%s,%s,TIMESTAMPTZ '2090-01-01 22:10+00',CASE WHEN %s THEN TIMESTAMPTZ '2090-01-01 22:10+00' END,%s,94,%s::jsonb,%s,%s) RETURNING id""",
-                (rest,defs[cat],users["owner"],complete,users[who] if complete else None,json.dumps({"0:0":{"value":"yes","comment":"SECRET-COMMENT"}}),state,users["guest"] if guest else None))
+                VALUES(%s,%s,%s,TIMESTAMPTZ '2090-01-01 22:10+00'+%s*INTERVAL '1 minute',CASE WHEN %s THEN TIMESTAMPTZ '2090-01-01 22:10+00'+%s*INTERVAL '1 minute' END,%s,94,%s::jsonb,%s,%s) RETURNING id""",
+                (rest,defs[cat],users["owner"],len(ids),complete,len(ids),users[who] if complete else None,json.dumps({"0:0":{"value":"yes","comment":"SECRET-COMMENT"}}),state,users["guest"] if guest else None))
             ids[name]=cur.fetchone()[0]
         # Do not expose guest_id, completed_by, raw definition/answers, photos or
         # territory_manager_id to reader. Opaque grouping is equivalent for list.

@@ -1246,6 +1246,57 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                             assert cur.fetchone()[0]==1
                                 finally:
                                     holder.rollback();holder.close()
+                            elif quarantine_case is True:
+                                # Actual existing PostgreSQL claim + mTLS fixture
+                                # under independent worker admission, while an
+                                # independent read-only core process is stopped.
+                                from utils import vendor_worker_runtime as runtime
+                                import subprocess,sys
+                                epoch_worker=str(uuid4())
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("""CREATE TABLE wokker_vendor_reviews.worker_control(
+                                      singleton boolean PRIMARY KEY CHECK(singleton),contract_version integer NOT NULL,
+                                      owner_id bigint NOT NULL,mode text NOT NULL,epoch uuid NOT NULL,
+                                      last_result text,last_attempt timestamptz);
+                                      INSERT INTO wokker_vendor_reviews.worker_control VALUES(true,1,%s,'external',%s,NULL,NULL)""",(own,epoch_worker))
+                                core_code="""import os,psycopg2,time
+with psycopg2.connect(os.environ['YANDEX_COLLECTOR_TEST_DSN']) as db,db.cursor() as cur:
+ cur.execute('SET TRANSACTION READ ONLY')
+ cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_seen WHERE state='sent'")
+ print(cur.fetchone()[0],flush=True)
+time.sleep(60)
+"""
+                                def core_count():
+                                    process=subprocess.Popen([sys.executable,"-c",core_code],stdout=subprocess.PIPE,text=True)
+                                    try: return int(process.stdout.readline())
+                                    finally:process.terminate();process.wait(timeout=5);process.stdout.close()
+                                try:
+                                    old_count=core_count()
+                                    with cut.context() as external:
+                                        external.setenv(runtime.MODE,"external")
+                                        external.setenv(runtime.EPOCH,epoch_worker)
+                                        assert not runtime.inline_enabled()
+                                        with runtime.admission("external"):
+                                            with pytest.raises(runtime.Denied,match="worker_busy"):
+                                                with runtime.admission("external"): pass
+                                        with external.context() as inline:
+                                            inline.setenv(runtime.MODE,"inline")
+                                            with pytest.raises(runtime.Denied,match="worker_fence_lost"):
+                                                with runtime.admission("inline"):pass
+                                        with external.context() as wrong:
+                                            wrong.setenv(runtime.EPOCH,str(uuid4()))
+                                            with pytest.raises(runtime.Denied,match="worker_fence_lost"):
+                                                with runtime.admission("external"):pass
+                                        assert asyncio.run(runtime.guarded_cycle("external",lambda:auto.cycle(lambda:clock_ref[0])))=="snapshot_acknowledged"
+                                        assert core_count()==old_count+1
+                                        status=v.action(session,own,"read",{"auto_intake_status":True})["auto_intake_status"]
+                                        assert status["external_worker"]["last_result"]=="snapshot_acknowledged"
+                                        assert status["external_worker"]["contract_version"]==1
+                                        with pytest.raises(PermissionError):v.action("other_session",own,"read",{"auto_intake_status":True})
+                                        assert asyncio.run(runtime.guarded_cycle("external",lambda:auto.cycle(lambda:clock_ref[0])))=="empty"
+                                finally:
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("DROP TABLE wokker_vendor_reviews.worker_control")
                             else:
                                 assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
                             assert sender.call_count==before_calls+5

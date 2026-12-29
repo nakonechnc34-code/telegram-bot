@@ -91,6 +91,8 @@ def stage(initial,snapshot,raw,raw_proof,permit,expected,clock):
     proofs=sender.validate_proofs(raw_proof,snapshot,raw,permit,stamp)
     deferred_permit=auto.deferred_missing_permit(initial,stamp)
     def authorize(cur):
+        from utils import vendor_worker_runtime as runtime
+        runtime.fence(cur)
         when=clock()
         if not checked(initial,permit,when) or auto.deferred_missing_permit(initial,when)!=deferred_permit:return False
         obs.r.owner_current(cur,initial[1])

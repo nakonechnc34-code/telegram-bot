@@ -1,0 +1,65 @@
+name: Modular private packaging fixture
+on:
+  pull_request:
+    paths:
+      - 'tests/modular_packaging/**'
+      - '.github/workflows/modular-private-packaging.yml'
+      - 'Dockerfile.lean'
+      - 'requirements.txt'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compose-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare disposable TLS and UID-isolated sockets
+        shell: bash
+        run: |
+          set -euo pipefail
+          p="$(mktemp -d)"
+          chmod 755 "$p"
+          mkdir "$p"/{db-tls,edge-tls,sales-ipc,control-ipc}
+          chmod 755 "$p"/{db-tls,edge-tls}
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Wokker CI Fixture CA' -keyout "$p/ca.key" -out "$p/ca.crt" >/dev/null 2>&1
+          for pair in 'db-tls pg-fixture.wokker.test' 'edge-tls wokker-fixture.test'; do
+            read -r dir name <<< "$pair"
+            openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$name" -keyout "$p/$dir/server.key" -out "$p/$dir/server.csr" >/dev/null 2>&1
+            printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\n' "$name" > "$p/$dir/ext"
+            openssl x509 -req -in "$p/$dir/server.csr" -CA "$p/ca.crt" -CAkey "$p/ca.key" -CAcreateserial -days 1 -extfile "$p/$dir/ext" -out "$p/$dir/server.crt" >/dev/null 2>&1
+            rm "$p/$dir/server.csr" "$p/$dir/ext"
+          done
+          rm "$p/ca.key"
+          chmod 644 "$p/ca.crt" "$p"/{db-tls,edge-tls}/server.crt
+          chmod 600 "$p"/{db-tls,edge-tls}/server.key
+          sudo chown 999:999 "$p/db-tls/server.key"
+          sudo chown 10002:11002 "$p/sales-ipc"
+          sudo chown 10003:11003 "$p/control-ipc"
+          sudo chmod 2750 "$p"/{sales-ipc,control-ipc}
+          printf 'local all all trust\nhostssl all all 0.0.0.0/0 scram-sha-256\nhostssl all all ::/0 scram-sha-256\nhostnossl all all 0.0.0.0/0 reject\nhostnossl all all ::/0 reject\n' > "$p/db-tls/pg_hba.conf"
+          echo "MODULAR_FIXTURE_DIR=$p" >> "$GITHUB_ENV"
+          echo "MODULAR_FIXTURE_CA_SHA256=$(sha256sum "$p/ca.crt" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - name: Build and verify private Compose runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          f=tests/modular_packaging/compose.yml
+          d() { docker compose -f "$f" --profile fixture "$@"; }
+          docker compose -f "$f" --profile fixture config --format json > /tmp/modular-config.json
+          python tests/modular_packaging/check_config.py /tmp/modular-config.json
+          d build core
+          d up -d --no-build --wait --wait-timeout 120
+          export COMPOSE_FILE="$f" COMPOSE_PROFILES=fixture
+          bash tests/modular_packaging/smoke.sh
+      - name: Fixture diagnostics
+        if: failure()
+        run: docker compose -f tests/modular_packaging/compose.yml --profile fixture ps -a
+      - name: Remove disposable stack
+        if: always()
+        run: |
+          if [ -n "${MODULAR_FIXTURE_DIR:-}" ]; then
+            docker compose -f tests/modular_packaging/compose.yml --profile fixture down --volumes --remove-orphans
+            sudo rm -rf -- "$MODULAR_FIXTURE_DIR"
+          fi

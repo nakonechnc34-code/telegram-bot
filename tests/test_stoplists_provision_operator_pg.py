@@ -157,6 +157,11 @@ def commissioned(monkeypatch):
             cur.execute("SELECT rolname FROM pg_roles WHERE rolname=ANY(%s)",(list(ROLES),))
             present=[x[0] for x in cur.fetchall()]
             if present:
+                # Explicitly remove the intentional cross-role default ACLs
+                # before DROP OWNED BY multiple roles (PG16/17 catalog issue).
+                if "wokker_stoplist_plan_owner" in present and all(r in present for r in ("anon","authenticated","service_role")):
+                    cur.execute("ALTER DEFAULT PRIVILEGES FOR ROLE wokker_stoplist_plan_owner REVOKE ALL ON TABLES FROM anon,authenticated,service_role")
+                    cur.execute("ALTER DEFAULT PRIVILEGES FOR ROLE wokker_stoplist_plan_owner REVOKE ALL ON SCHEMAS FROM anon,authenticated,service_role")
                 names=sql.SQL(",").join(map(sql.Identifier,present))
                 cur.execute(sql.SQL("DROP OWNED BY {}").format(names))
                 cur.execute(sql.SQL("DROP ROLE {}").format(names))

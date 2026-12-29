@@ -280,3 +280,75 @@ current/session role, PostgreSQL version and exact database owner/CREATEROLE.
 It returns booleans only. A transaction-pooler, absent CA, wrong role, or
 unreachable endpoint is a hard operator blocker; no fallback or legacy DSN
 change. Do not treat successful read-only transport check as DDL authorization.
+
+### Separately approved stage/one-attempt provisioning candidate
+
+Do not enable this merely because the common-key identity matches. Exact
+`docs/sql/iiko-shared-admission-stage-review-only.sql` is an explicit transaction
+for the reviewed non-super postgres DB owner. It creates only the three gate
+tables, two NOLOGIN roles and immutable stage schema digest. It refuses existing
+objects, unsafe public/legacy permissions or extra membership; no passwords or
+grant rows. Stage and subsequent transition need separate owner approval.
+
+One-time deployment approval identifier, exact revision and <=20 minute expiry:
+`WOKKER_IIKO_GATE_PROVISION_ONCE` (new operation UUID),
+`WOKKER_IIKO_GATE_PROVISION_APPROVED_REVISION`,
+`WOKKER_IIKO_GATE_PROVISION_APPROVED_PLAN_SHA256` (exact separately approved raw plan bytes),
+`WOKKER_IIKO_GATE_PROVISION_UNTIL`. Set explicit measured safe
+`WOKKER_IIKO_GATE_PROVISION_ACCOUNT_SECONDS`, `_BUCKET_SECONDS`,
+`_LEASE_SECONDS`, `_LEDGER_LIMIT` only with owner-approved quota evidence.
+Use the same runtime DSN secret (random >32 character password) and independently
+validated plan/key/binding/CA. The installed actual DATABASE_URL must already
+pass owner transport qualification; never replace/simplify legacy Sales DSN
+to make it pass. No source/shared/creator/company flag may be ON.
+
+The optional startup context is OFF absent an explicit operation UUID and does
+not block app readiness. It reserves a nonsecret persistent /data marker by
+exclusive create and fsync before DB connection, then uses a fixed advisory
+lock and exact staged catalog digest/role/membership/legacy ACL checks. It
+creates one inactive grant and exact buckets in a single transaction with
+the runtime role LOGIN transition using libpq's SCRAM verifier (no plaintext
+SQL). It will not proceed with obvious statement/DDL logging enabled. Hosted
+database audit policy is not proved by the app; the verifier remains sensitive.
+No raw error, verifier, HMAC, IDs or secret are printed. On any attempted
+failure or uncertain commit, the marker prevents automatic replay; reconcile
+owner-side before separately authorizing a new UUID. Successful attempt is
+not activation; independently verify runtime TLS/ACL and both grants, then
+remove provisioning flag, expiry, approval and quota inputs. Keep nonsecret
+attempt marker only as required for reconciliation/audit, remove it only
+after the operation is closed and no retry can occur. Password rotation,
+recovery, existing account modifications and enabling either source are
+not in this candidate and require separate reviewed owner action.
+
+If current DATABASE_URL fails strict operator proof (for example it uses
+transaction port 6543 or sslmode=require), do not edit the existing variable.
+After explicit separate approval to reuse the existing postgres credential
+for the same pinned project, the owner may enable only
+`WOKKER_STOPLIST_DERIVED_OPERATOR_TLS_DIAGNOSTIC=1` for one read-only proposal.
+This separate button constructs an ephemeral DSN internally from the existing
+credential, only on the exact same pinned host/project/db/user: direct
+host/project with port 5432, or exact same Supabase session-pooler host and
+project-suffixed postgres login. Existing pooler port 6543 may be explicitly
+converted to 5432. The derived connection requires verify-full and the
+separately approved CA; no fallback or different host, no hostaddr/options/
+service/multi-host/credential export. Legacy env and ordinary app connection
+remain unchanged. The owner-only result is booleans, not the derived DSN.
+
+For the one approved provisioning attempt only, explicit
+`WOKKER_IIKO_GATE_PROVISION_DERIVED_OWNER=1` selects that strict derived connection;
+absence means the already-qualified existing strict DATABASE_URL only. Invalid
+mode or derivation never tries the other route. The separate diagnostic
+does not authorize provisioning. After completion remove both flags and the
+provisioning inputs. If exact current host/project cannot be proved, stop;
+manual separately approved operator DSN is a different security review.
+
+For the official public Supabase root certificate, no Data upload is required.
+The current installed repository already bundles only the public CA obtained from the official Supabase
+[connection guide](https://supabase.com/docs/guides/integrations/build-a-supabase-oauth-integration/database-token-access-for-trusted-partners)
+and official download URL. Explicit `WOKKER_IIKO_SHARED_ADMISSION_CA_FILE=bundled`
+and `WOKKER_IIKO_SHARED_ADMISSION_CA_SHA256=700723581420dd1ac98fd7e9ac529f0ef210eadcaf87fc868a3ad7d114c2f3b7`
+select its existing fixed module-relative `certs/supabase-prod-ca-2021.crt` path (production Docker build already verifies the same hash and chmods 0444); the separate runtime DSN may explicitly
+use `sslrootcert=bundled`, resolved privately to this validated immutable file
+before connection. No guessed container path, no startup CA fetch, no fallback.
+Wrong hash, selector, missing or writable file, or other DSN CA path refuses.
+Certificate rotation requires separate reviewed replacement and explicit pin.

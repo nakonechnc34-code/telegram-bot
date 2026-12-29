@@ -31,6 +31,15 @@ REASONS={"starting","healthy","permission_required","permission_expired","permis
 
 class Stop(RuntimeError):pass
 
+# No raw source exception or row is emitted. A current-capture caller may
+# distinguish this one known invalid-rating case from local history corruption.
+PROOF_DETAILS=frozenset({"proof_missing_rating","proof_source_unverified","proof_coverage_unverified",
+                       "proof_order_evidence_unverified","proof_ambiguous_order_comment","proof_invalid"})
+class ProofIncomplete(Stop):
+    def __init__(self,detail):
+        super().__init__("source_incomplete")
+        self.detail=detail if detail in PROOF_DETAILS else "proof_invalid"
+
 def now():return datetime.now(timezone.utc)
 
 def timestamp(value):
@@ -171,9 +180,14 @@ def valid_health(raw,stamp):
 def proof(mapping,snapshot,stamp):
     try:
         p=vendor_all_order_window(mapping,snapshot,stamp,b"\x00"*32)
-        if any(row[2] is None for row in p["order_observations"].values()):raise ValueError
+        if any(row[2] is None for row in p["order_observations"].values()):raise ProofIncomplete("proof_missing_rating")
         return p
-    except Exception:raise Stop("source_incomplete") from None
+    except ProofIncomplete:raise
+    except ValueError as exc:
+        # Only known fixed validation names, not arbitrary exception text.
+        code="proof_"+str(exc)
+        raise ProofIncomplete(code if code in PROOF_DETAILS else "proof_invalid") from None
+    except Exception:raise ProofIncomplete("proof_invalid") from None
 
 def compare(mapping,previous,current,stamp):
     """First run/new Moscow day is silent. Same-day drift cannot mimic new orders."""

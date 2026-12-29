@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import socket
 import ssl
+import stat
 import time
 
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}\Z")
@@ -179,13 +180,24 @@ class Run:
         final = self.root / (artifact + ".committed")
         if not final.is_dir():
             raise Rejected(404)
-        manifest = json.loads((final / "manifest.json").read_bytes())
-        data = (final / "archive.enc").read_bytes()
-        if manifest != {"run": self.run_id, "artifact": artifact,
-                        "size": size, "sha256": declared} or \
-                len(data) != size or digest(data) != declared:
+        try:
+            def read_fixed(path, bound):
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+                with os.fdopen(fd, "rb") as stream:
+                    info = os.fstat(stream.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_size > bound or \
+                            info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                        raise ValueError("invalid private fixture file")
+                    return stream.read(bound + 1)
+            manifest = json.loads(read_fixed(final / "manifest.json", 1024))
+            data = read_fixed(final / "archive.enc", size)
+            if manifest != {"run": self.run_id, "artifact": artifact,
+                            "size": size, "sha256": declared} or \
+                    len(data) != size or digest(data) != declared:
+                raise ValueError("receipt mismatch")
+        except (OSError, ValueError):
             self.abort()
-            raise Rejected(409)
+            raise Rejected(409) from None
         self.response(conn, 200, data, "application/octet-stream")
 
     def serve_connection(self, raw, context):

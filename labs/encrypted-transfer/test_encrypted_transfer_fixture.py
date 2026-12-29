@@ -204,6 +204,30 @@ class Transfer(unittest.TestCase):
                 Run(self.root.parent / "other", "test-run", plan,
                     self.run.writer, self.run.reader)
 
+    def test_unknown_completion_is_not_replayed(self):
+        original = self.run.response
+        def lose_receipt(conn, status, *args, **kwargs):
+            if status == 201:
+                raise OSError("synthetic transport loss after durable commit")
+            return original(conn, status, *args, **kwargs)
+        self.run.response = lose_receipt
+        self.assertEqual(self.request()[0], 0)
+        self.thread.join(3)
+        final = self.root / "archive.committed"
+        self.assertTrue((self.root / "aborted").exists())
+        self.assertTrue((self.root / "archive.attempted").exists())
+        self.assertEqual(digest((final / "archive.enc").read_bytes()), digest(self.ciphertext))
+        self.assertTrue((final / "manifest.json").is_file())
+        self.assertFalse(self.thread.is_alive())
+
+    def test_corrupt_manifest_is_not_downloaded(self):
+        self.assertEqual(self.request()[0], 201)
+        (self.root / "archive.committed" / "manifest.json").write_bytes(b"corrupt")
+        self.assertEqual(self.request("reader", "GET")[0], 0)
+        self.thread.join(3)
+        self.assertTrue((self.root / "aborted").exists())
+        self.assertFalse(self.thread.is_alive())
+
     def test_expired_run(self):
         self.run.deadline = time.monotonic() - 1
         self.thread.join(3)

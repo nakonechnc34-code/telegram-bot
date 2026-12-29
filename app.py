@@ -71,7 +71,6 @@ web.json_response = _safe_json_response
 # ============= ИМПОРТ ВСЕХ РОУТОВ =============
 from routes.auth import routes as auth_routes
 from routes.users import routes as users_routes
-from routes.iiko_identity_review import register_iiko_identity_review
 from routes.employee_first_login import routes as employee_first_login_routes
 from routes.medbooks import routes as medbooks_routes
 from routes.mobile_medbook_grants import routes as mobile_medbook_grant_routes
@@ -557,14 +556,6 @@ async def handle_admin_dashboard_soft_depth_js(request):
     return await _send_static_file("admin-dashboard-soft-depth.js", "application/javascript")
 
 
-async def handle_admin_iiko_same_point_js(request):
-    return await _send_static_file("admin-iiko-same-point-review.js", "application/javascript")
-
-
-async def handle_admin_iiko_identity_js(request):
-    return await _send_static_file("admin-iiko-identity-review.js", "application/javascript")
-
-
 async def handle_sales_css(request):
     data, mtime = _serve_file(
         "sales.css",
@@ -767,7 +758,6 @@ app = web.Application(
 
 app.add_routes(auth_routes)
 app.add_routes(users_routes)
-register_iiko_identity_review(app)
 app.add_routes(employee_first_login_routes)
 app.add_routes(medbooks_routes)
 app.add_routes(mobile_medbook_grant_routes)
@@ -788,8 +778,6 @@ app.on_shutdown.append(staff_provider_drain.begin_shutdown)
 app.cleanup_ctx.append(notification_startup())
 app.cleanup_ctx.append(schedule_notification_startup())
 app.cleanup_ctx.append(ios_notification_startup())
-from routes.schedule_iiko_network import roster_warm_context
-app.cleanup_ctx.append(roster_warm_context)
 from utils.iiko_gate_provision_once import provision_once_context
 app.cleanup_ctx.append(provision_once_context)
 app.on_cleanup.append(close_iiko_check_history)
@@ -864,8 +852,6 @@ app.router.add_get("/admin.js", handle_admin_js)
 app.router.add_get("/admin-stoplists-draft.js", handle_admin_stoplists_draft_js)
 app.router.add_get("/admin-soft-depth.css", handle_admin_soft_depth_css)
 app.router.add_get("/admin-dashboard-soft-depth.js", handle_admin_dashboard_soft_depth_js)
-app.router.add_get("/admin-iiko-same-point-review.js", handle_admin_iiko_same_point_js, allow_head=False)
-app.router.add_get("/admin-iiko-identity-review.js", handle_admin_iiko_identity_js, allow_head=False)
 app.router.add_get("/academy", handle_academy_page)
 app.router.add_get("/academy/", handle_academy_page)
 app.router.add_get("/timesheet", handle_timesheet_page)

@@ -195,13 +195,11 @@ async def workspace(request):
         modules.append("team")
     from routes import schedule_roster_v7 as v7
     v7_allowed = False
-    v7_facts = False
     if v7.candidate(account, native=True) and session_key:
         try:
             actor = await _run(schedule_roster.native_session_account, session_key)
             v7_allowed = (v7.candidate(actor, native=True) and actor['user_id']==account['user_id']
                           and actor['login']==account.get('login') and _pilot_login_allowed(actor['login']))
-            v7_facts = bool(v7_allowed and v7.facts_enabled(actor,True,schedule_roster._today(),schedule_roster._today(),False))
         except DatabaseError:
             pass
     if v7_allowed or await _team_schedule_advertised(account, session_key):
@@ -211,7 +209,7 @@ async def workspace(request):
         modules.append("medbooks")
     return _json({"name": account.get("full_name") or "Сотрудник",
                   "role": role_for(account.get("position"), account.get("is_super_admin") is True).value,
-                  "modules": modules, "home": home, **({"team_schedule_v7": True, **({"team_schedule_v7_single_restaurant": True} if v7.is_manager(account) else {}), **({"team_schedule_v7_facts": True} if v7_facts else {})} if v7_allowed else {})})
+                  "modules": modules, "home": home, **({"team_schedule_v7": True, **({"team_schedule_v7_single_restaurant": True} if v7.is_manager(account) else {})} if v7_allowed else {})})
 
 
 def _can_order(account, home):
@@ -335,17 +333,8 @@ async def _roster_body(request):
 
 
 async def native_attendance_day(request):
-    from routes.native_roster_day_adapter import enabled, read_native_selected_day
-    if not enabled(request):
-        return _json({"error": "native_unavailable"}, 404)
-    body = await _roster_body(request)
-    if body is None:
-        return _json({"error": "invalid_request"}, 400)
-    status, data = await read_native_selected_day(request, body)
-    if status == 200:
-        return _json(data)
-    errors = {400: "invalid_request", 401: "unauthorized", 403: "forbidden", 404: "native_unavailable"}
-    return _json({"error": errors.get(status, "attendance_unavailable")}, status)
+    # Old clients keep a stable unavailable response; no source or cache lookup.
+    return _json({"error":"native_unavailable"},404)
 
 
 async def team_schedule(request):
@@ -372,11 +361,7 @@ async def team_schedule(request):
             rows = await _run(partial(schedule_roster.restaurants, native=True), account, key)
             if rows is None:
                 return _json({"error": "forbidden"}, 403)
-            from routes.native_roster_day_adapter import advertised
-            result = {"restaurants": rows}
-            if await advertised(request, account, key):
-                result["explicit_iiko_day"] = True
-            return _json(result)
+            return _json({"restaurants":rows})
         if (set(body) != {"restaurant", "week"} or type(body["restaurant"]) is not str
                 or not 1 <= len(body["restaurant"]) <= 200
                 or any(ord(char) < 32 or ord(char) == 127 or 0xd800 <= ord(char) <= 0xdfff

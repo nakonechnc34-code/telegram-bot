@@ -463,3 +463,165 @@ def test_actual_direct_tls_probe_is_owner_only_off_and_credential_free(isolated,
             monkeypatch.delenv(draft.DIRECT_TLS_FLAG)
             assert (await post()).status==404
     asyncio.run(run())
+
+def test_actual_legacy_tls_compatibility_owner_only_and_no_secret(isolated,monkeypatch):
+    import asyncio
+    import asyncpg
+    import config
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient,TestServer
+    async def auth(request):
+        actor=int(request.headers.get("X-Fixture-Actor","91"))
+        return {"user_id":actor,"is_super_admin":actor in (91,94)},None
+    monkeypatch.setattr(draft,"get_admin_user",auth)
+    monkeypatch.setattr(draft,"is_mobile_portal_session",lambda _:False)
+    monkeypatch.setenv(draft.FLAG,"1")
+    monkeypatch.setenv(draft.PERSIST_FLAG,"1")
+    monkeypatch.delenv(draft.LEGACY_TLS_FLAG,raising=False)
+    monkeypatch.setattr(config,"DB_URL","postgresql://fixture:synthetic-secret@localhost/test?sslmode=verify-full")
+    cfg=parse_dsn(DSN)
+    async def run():
+        pool=await asyncpg.create_pool(host=cfg["host"],port=int(cfg.get("port","5432")),
+            database=cfg["dbname"],user="stoplists_app_fixture",password="stoplists_actor_fixture_password",
+            ssl=False,min_size=1,max_size=1)
+        monkeypatch.setattr(draft,"get_pool",lambda _:pool)
+        try:
+            app=web.Application()
+            app.add_routes(draft.routes)
+            async with TestClient(TestServer(app)) as client:
+                url="/api/admin/stoplists-draft/legacy-tls-compatibility"
+                async def post(actor=91,body=None):
+                    return await client.post(url,json={} if body is None else body,
+                        headers={"X-Wokker-Portal":"admin","X-Fixture-Actor":str(actor)})
+                assert (await post()).status==404
+                monkeypatch.setenv(draft.LEGACY_TLS_FLAG,"1")
+                assert (await post(93)).status==403
+                assert (await post(94)).status==403
+                assert (await post(body={"password":"fixture-secret"})).status==400
+                result=await post()
+                assert result.status==200 and result.headers["Cache-Control"]=="no-store"
+                payload=await result.json()
+                d=payload["data"]
+                assert d["configured_sslmode"]=="verify-full"
+                assert d["database_names_match"] and d["principal_names_match"]
+                assert d["async_client_tls"]=="unverified" and d["async_backend_tls"]=="no"
+                assert d["sync_effective_sslmode"] in draft._LEGACY_TLS_MODES
+                assert d["sync_client_tls"] in ("yes","no")
+                assert d["provider_calls"]==0 and d["publication_allowed"] is False
+                assert not any(value in str(payload) for value in ("synthetic-secret","fixture-secret","stoplists_app_fixture","stoplists_draft_test","localhost"))
+                monkeypatch.delenv(draft.LEGACY_TLS_FLAG)
+                assert (await post()).status==404
+        finally:
+            await pool.close()
+    asyncio.run(run())
+
+def test_legacy_mode_unknown_and_result_rejects_nonreadonly(monkeypatch):
+    import config
+    monkeypatch.setattr(config,"DB_URL","malformed-credential-fixture")
+    assert draft._legacy_mode()=="unverified"
+    with pytest.raises(RuntimeError):
+        draft._legacy_tls_result((("fixture","x","x",False,False),"yes","prefer"),
+            ("fixture","x","x",False,True),"prefer")
+
+def test_actual_legacy_sync_pool_reconnect_after_backend_termination(isolated,monkeypatch):
+    # Only the disposable PostgreSQL backend created below is terminated.
+    import db as legacy
+    from psycopg2.pool import ThreadedConnectionPool
+    cfg=parse_dsn(DSN)
+    pool=ThreadedConnectionPool(1,1,**{**cfg,"user":"stoplists_app_fixture","password":"stoplists_actor_fixture_password"})
+    monkeypatch.setattr(legacy,"_pool",pool)
+    try:
+        with legacy.get_conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT pg_backend_pid()")
+            pid=cur.fetchone()[0]
+        with isolated() as conn,conn.cursor() as cur:
+            cur.execute("SELECT pg_terminate_backend(%s,5000)",(pid,))
+            assert cur.fetchone()[0]
+        # The first request may fail on the stale connection; retry of a
+        # safe read only (never a side-effecting operation) must recover.
+        try:
+            with legacy.get_conn() as conn,conn.cursor() as cur:
+                cur.execute("SELECT 1")
+                assert cur.fetchone()[0]==1
+        except psycopg2.Error:
+            pass
+        with legacy.get_conn() as conn,conn.cursor() as cur:
+            cur.execute("SELECT 1")
+            assert cur.fetchone()[0]==1
+    finally:
+        pool.closeall()
+
+def test_actual_legacy_async_pool_reconnect_after_backend_termination(isolated,monkeypatch):
+    import asyncio
+    import asyncpg
+    import db as legacy
+    cfg=parse_dsn(DSN)
+    async def run():
+        pool=await asyncpg.create_pool(host=cfg["host"],port=int(cfg.get("port","5432")),
+            database=cfg["dbname"],user="stoplists_app_fixture",password="stoplists_actor_fixture_password",
+            ssl=False,min_size=1,max_size=1,statement_cache_size=0)
+        monkeypatch.setattr(legacy,"_async_pool",pool)
+        try:
+            async with legacy.get_pool().acquire() as conn:
+                pid=await conn.fetchval("SELECT pg_backend_pid()")
+            with isolated() as conn,conn.cursor() as cur:
+                cur.execute("SELECT pg_terminate_backend(%s,5000)",(pid,))
+                assert cur.fetchone()[0]
+            try:
+                async with legacy.get_pool().acquire(timeout=3) as conn:
+                    assert await conn.fetchval("SELECT 1")==1
+            except (asyncpg.PostgresError,asyncpg.InterfaceError,ConnectionError):
+                pass
+            async with legacy.get_pool().acquire(timeout=3) as conn:
+                assert await conn.fetchval("SELECT 1")==1
+        finally:
+            await pool.close()
+    asyncio.run(run())
+
+def test_actual_strict_legacy_preflight_owner_only_and_separate_flag(isolated,monkeypatch):
+    import asyncio
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient,TestServer
+    from utils import legacy_pool_tls as strict
+    async def auth(request):
+        actor=int(request.headers.get("X-Fixture-Actor","91"))
+        return {"user_id":actor,"is_super_admin":actor in (91,94)},None
+    monkeypatch.setattr(draft,"get_admin_user",auth)
+    monkeypatch.setattr(draft,"is_mobile_portal_session",lambda _:False)
+    monkeypatch.setenv(draft.FLAG,"1")
+    monkeypatch.setenv(draft.PERSIST_FLAG,"1")
+    monkeypatch.setenv(draft.LEGACY_TLS_FLAG,"1")
+    monkeypatch.delenv(draft.STRICT_TLS_FLAG,raising=False)
+    monkeypatch.delenv(strict.MODE,raising=False)
+    calls=[]
+    async def proof(raw,actor,sql):
+        assert actor==91 and sql==draft._ID_OWNER
+        calls.append(True)
+        return strict._result("verified",qualified=True,sync=True,asynchronous=True,
+            sync_backend="no",async_backend="no",identity=True)
+    monkeypatch.setattr(strict,"preflight",proof)
+    async def run():
+        app=web.Application()
+        app.add_routes(draft.routes)
+        async with TestClient(TestServer(app)) as client:
+            url="/api/admin/stoplists-draft/legacy-tls-strict-preflight"
+            async def post(actor=91,body=None):
+                return await client.post(url,json={} if body is None else body,
+                    headers={"X-Wokker-Portal":"admin","X-Fixture-Actor":str(actor)})
+            assert (await post()).status==404
+            monkeypatch.setenv(draft.STRICT_TLS_FLAG,"1")
+            assert (await post(93)).status==403
+            assert (await post(94)).status==403
+            assert (await post(body={"password":"fixture-secret"})).status==400
+            assert not calls
+            result=await post()
+            assert result.status==200 and result.headers["Cache-Control"]=="no-store"
+            assert (await result.json())["data"]==strict._result("verified",qualified=True,sync=True,asynchronous=True,
+                sync_backend="no",async_backend="no",identity=True)
+            assert len(calls)==1 and not strict.enabled()
+            monkeypatch.setenv(strict.MODE,"1")
+            assert (await post()).status==404 and len(calls)==1
+            monkeypatch.delenv(strict.MODE)
+            monkeypatch.delenv(draft.STRICT_TLS_FLAG)
+            assert (await post()).status==404
+    asyncio.run(run())

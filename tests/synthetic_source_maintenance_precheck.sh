@@ -22,7 +22,7 @@ for arg in "" --export; do
 done
 out="$(docker run --rm --network none --read-only --mount "type=bind,src=$tmp/data,dst=/data,readonly" \
     -e WOKKER_MIGRATION_SOURCE_PRECHECK=1 synthetic-source-precheck --internal-precheck)"
-printf '%s' "$out" | /usr/bin/python3 -c 'import json,sys;x=json.load(sys.stdin);assert x["phase"]=="HOLD" and not x["export_supported"];assert x["tools"]=={"pg_dump17":True,"age":True};assert x["inventory"]["mount_verified"] and x["inventory"]["complete"];assert x["inventory"]["counts"]["regular_files"]==1 and x["inventory"]["counts"]["logical_bytes"]==7;assert x["storage_https"]=="unverified" and x["database"]=="unverified";assert "synthetic-x" not in str(x)'
+printf '%s' "$out" | /usr/bin/python3 -c 'import json,sys;x=json.load(sys.stdin);assert x["phase"]=="HOLD" and not x["export_supported"];assert x["tools"]=={"pg_dump17":True,"age":True};assert x["inventory"]["mount_verified"] and x["inventory"]["complete"];assert x["inventory"]["counts"]["regular_files"]==1 and x["inventory"]["counts"]["logical_bytes"]==7;assert x["target_https"]=="not_requested" and x["database"]=="unverified";assert "synthetic-x" not in str(x)'
 docker run --rm --network none --read-only --entrypoint /usr/bin/python3 synthetic-source-precheck -I -c 'import importlib.util; assert importlib.util.find_spec("PIL") is None and importlib.util.find_spec("bleach") is None'
 docker image inspect synthetic-source-precheck --format 'IMAGE_ID {{.Id}}'
 echo 'PASS isolated image no-op and metadata-only precheck, zero external access, no Pillow/Bleach'

@@ -19,6 +19,10 @@ PAYMENT_CHECKS = (
     + " WHEN sr.extra_data::jsonb ? 'source_restaurant' AND sr.quantity >= 0 THEN sr.quantity END"
 )
 
+# Strict saved iiko payment evidence for the manual order diagnostic only.
+# The legacy quantity fallback remains unchanged in dashboards and imports.
+IIKO_PAYMENT_CHECKS = _validated_count("sr.extra_data::jsonb->>'check_count'")
+
 # Unlike ALL_CHECKS, this is strictly the independent total contribution
 # from iiko, not the legacy Excel/payment count fallback.
 IIKO_HOUR_CHECKS = _validated_count("sr.extra_data::jsonb->>'iiko_hour_checks_contribution'")

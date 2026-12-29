@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from hashlib import sha256
 import hmac
+import logging
 import os
 from pathlib import Path
 import re
@@ -99,6 +100,7 @@ def target():
 
 
 async def attest(conn,cfg):
+    phase="identity"
     try:
         cfg.ca()
         await conn.execute("SET LOCAL statement_timeout='2s'")
@@ -106,6 +108,7 @@ async def attest(conn,cfg):
         await conn.execute("SET LOCAL search_path=pg_catalog")
         if not direct._identity(cfg,await conn.fetchrow(direct._QUERY)):
             raise ValueError()
+        phase="owner"
         owner=await conn.fetchrow("""SELECT r.oid,r.rolcanlogin,r.rolsuper,r.rolcreaterole,r.rolcreatedb,r.rolreplication,r.rolbypassrls,
             NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid),
             d.datdba<>r.oid AND NOT has_database_privilege(r.oid,d.oid,'CREATE')
@@ -113,6 +116,7 @@ async def attest(conn,cfg):
         if owner is None or tuple(owner)[1:]!=(False,False,False,False,False,False,True,True):
             raise ValueError()
         owner_oid=owner[0]
+        phase="schema_acl"
         if not await conn.fetchval("""SELECT NOT has_database_privilege(current_database(),'TEMP')
             AND NOT EXISTS(SELECT FROM pg_namespace n WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
                 AND (n.nspowner=(SELECT oid FROM pg_roles WHERE rolname=current_user) OR has_schema_privilege(n.oid,'CREATE')))
@@ -124,6 +128,7 @@ async def attest(conn,cfg):
                 AND (p.proowner IN ($1,(SELECT oid FROM pg_roles WHERE rolname=current_user))
                      OR has_function_privilege(p.oid,'EXECUTE') OR has_function_privilege($1,p.oid,'EXECUTE')))""",owner_oid,SCHEMA):
             raise ValueError()
+        phase="view_acl"
         rows=await conn.fetch("""SELECT c.oid,n.nspname,c.relname,c.relkind,c.relowner,c.reloptions,
             has_table_privilege(c.oid,'SELECT') AS read,
             has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') AS write
@@ -135,6 +140,7 @@ async def attest(conn,cfg):
         own_objects={(r["nspname"],r["relname"]) for r in rows if r["relowner"]==owner_oid}
         if actual!=expected or own_objects!=expected or any(r["write"] for r in rows):
             raise ValueError()
+        phase="view_definition"
         hashes=dict(cfg.views)
         for r in rows:
             if (r["nspname"],r["relname"]) not in expected:
@@ -145,6 +151,7 @@ async def attest(conn,cfg):
             definition=await conn.fetchval("SELECT pg_get_viewdef($1::oid,false)",r["oid"])
             if tuple(c["attname"] for c in cols)!=VIEWS[r["relname"]] or any(not c["read"] or c["write"] for c in cols) or not hmac.compare_digest(sha256(definition.encode()).hexdigest(),hashes[r["relname"]]):
                 raise ValueError()
+        phase="base_columns"
         cols=await conn.fetch("""SELECT n.nspname,c.relname,a.attname,
             has_column_privilege(c.oid,a.attnum,'SELECT') AS read,
             has_column_privilege(c.oid,a.attnum,'INSERT,UPDATE,REFERENCES') AS write,
@@ -158,6 +165,7 @@ async def attest(conn,cfg):
             raise ValueError()
         if {(r["nspname"],r["relname"],r["attname"]) for r in cols if r["owner_read"]}!={("public",t,c) for t,cs in BASE_COLUMNS.items() for c in cs}:
             raise ValueError()
+        phase="broad_acl"
         if not await conn.fetchval("""SELECT NOT EXISTS(SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
             WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
             AND ((c.relkind='S' AND (has_sequence_privilege(c.oid,'USAGE,SELECT,UPDATE') OR has_sequence_privilege($1,c.oid,'USAGE,SELECT,UPDATE')))
@@ -165,7 +173,9 @@ async def attest(conn,cfg):
                  AND has_table_privilege($1,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
              OR c.relowner=(SELECT oid FROM pg_roles WHERE rolname=current_user)))""",owner_oid,SCHEMA):
             raise ValueError()
-    except Exception:
+    except Exception as exc:
+        state=getattr(exc,"sqlstate",None)
+        logging.getLogger(__name__).warning("Control archive attestation refused: phase=%s sqlstate=%s",phase,state if state in {"42501","42883","42804","42P01","42703","55P03","57014","22023","42P08"} else "unverified")
         raise RuntimeError(ERROR) from None
 
 

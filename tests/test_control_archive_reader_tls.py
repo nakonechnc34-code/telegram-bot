@@ -228,7 +228,8 @@ def test_private_reader_actual_portal_and_tls(tmp_path):
         cur.execute((ROOT/"docs/sql/control-archive-projection-review-only.sql").read_text())
         cur.execute("ALTER ROLE wokker_control_archive_runtime LOGIN PASSWORD 'fixture_reader_only'")
         cur.execute("ALTER ROLE wokker_control_archive_runtime SET default_transaction_read_only=on")
-        cur.execute("SET LOCAL search_path=pg_catalog")
+        cur.execute("SET search_path=pg_catalog")
+        cur.execute("SHOW search_path");assert cur.fetchone()==("pg_catalog",)
         cur.execute("""SELECT c.relname,pg_get_viewdef(c.oid,false) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
             WHERE n.nspname='wokker_control_archive_v1' ORDER BY c.relname""")
         view_defs=dict(cur.fetchall())
@@ -244,6 +245,13 @@ def test_private_reader_actual_portal_and_tls(tmp_path):
             has_table_privilege('public.control_sessions','SELECT'),has_table_privilege('public.control_check_photos','SELECT'),
             has_table_privilege('wokker_control_archive_v1.visible_checks','INSERT,UPDATE,DELETE')""")
         assert cur.fetchone()==(False,)*8
+        cur.execute("SET LOCAL search_path=pg_catalog")
+        cur.execute("SHOW search_path");assert cur.fetchone()==("pg_catalog",)
+        cur.execute("""SELECT c.relname,pg_get_viewdef(c.oid,false) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='wokker_control_archive_v1' ORDER BY c.relname""")
+        reader_hashes={name:hashlib.sha256(defn.encode()).hexdigest() for name,defn in cur.fetchall()}
+        print("CONTROL_ARCHIVE_READER_HASHES",major,reader_hashes)
+        assert reader_hashes==view_hashes
         cur.execute("SELECT guest FROM wokker_control_archive_v1.visible_checks")
         assert sorted(x[0] for x in cur.fetchall())==[False,True]
     shared=Path(tempfile.mkdtemp(prefix="wokker-ca-",dir="/tmp"));shared.chmod(0o755)

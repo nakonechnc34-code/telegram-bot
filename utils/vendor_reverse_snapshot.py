@@ -27,6 +27,11 @@ class PullError(RuntimeError):
     """Fixed error categories only; never carry snapshot contents."""
 
 
+class PeerConflict(PullError):
+    """Exact authenticated staging HTTP409 with its fixed empty body."""
+    def __init__(self):super().__init__("invalid_response")
+
+
 def _pairs(pairs):
     value = {}
     for key, item in pairs:

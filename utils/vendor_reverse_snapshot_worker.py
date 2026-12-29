@@ -89,7 +89,8 @@ async def _exchange(address, port, context, method, path, body=None, max_body=wi
             await writer.drain()
             header=await reader.readuntil(b"\r\n\r\n")
             lines=header[:-4].split(b"\r\n")
-            if lines[0] not in (b"HTTP/1.1 200 OK",b"HTTP/1.0 200 OK"):raise wire.PullError("invalid_response")
+            conflict=lines[0] in (b"HTTP/1.1 409 Conflict",b"HTTP/1.0 409 Conflict")
+            if not conflict and lines[0] not in (b"HTTP/1.1 200 OK",b"HTTP/1.0 200 OK"):raise wire.PullError("invalid_response")
             seen={}
             for line in lines[1:]:
                 name,sep,value=line.partition(b":")
@@ -103,6 +104,11 @@ async def _exchange(address, port, context, method, path, body=None, max_body=wi
                 raise wire.PullError("invalid_response")
             raw=await reader.readexactly(int(length))
             if await reader.read(1)!=b"":raise wire.PullError("invalid_response")
+            if conflict:
+                # The exact private listener conflict frame may permit a
+                # health-only check. Never classify arbitrary HTTP errors.
+                if raw!=b"{}":raise wire.PullError("invalid_response")
+                raise wire.PeerConflict()
             return raw
     except wire.PullError:
         raise

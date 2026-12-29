@@ -55,7 +55,9 @@ jobs:
           bash tests/modular_packaging/smoke.sh
       - name: Fixture diagnostics
         if: failure()
-        run: docker compose -f tests/modular_packaging/compose.yml --profile fixture ps -a
+        run: |
+          docker compose -f tests/modular_packaging/compose.yml --profile fixture ps -a
+          docker compose -f tests/modular_packaging/compose.yml --profile fixture logs --tail 60
       - name: Remove disposable stack
         if: always()
         run: |

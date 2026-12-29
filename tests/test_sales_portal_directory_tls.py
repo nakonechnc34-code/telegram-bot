@@ -189,7 +189,7 @@ def test_private_current_directory_actual_portal_and_tls(tmp_path):
                   ('office','Офис','O','open',989100,3),
                   ('fixture_guest','Fixture Guest Manager','G','open',989101,4),
                   ('fixture_other','Fixture Other','B','open',%s,5)""",(owner,))
-        cur.execute("INSERT INTO sales_sessions(token_hash,user_id) VALUES(%s,989100)",(hashlib.sha256(b't'*43).hexdigest(),))
+        cur.execute("INSERT INTO sales_sessions(token_hash,user_id) VALUES(%s,989100),(%s,989101)",(hashlib.sha256(b't'*43).hexdigest(),hashlib.sha256(b'g'*43).hexdigest()))
     with psycopg2.connect(ADMIN) as conn,conn.cursor() as cur:
         cur.execute((ROOT/"docs/sql/sales-portal-directory-projection-review-only.sql").read_text())
         cur.execute("ALTER ROLE wokker_sales_portal_directory_runtime LOGIN PASSWORD 'fixture_reader_only'")
@@ -256,6 +256,8 @@ def test_private_current_directory_actual_portal_and_tls(tmp_path):
             assert request("gateway",PATH,data,headers=tu_headers)==request("baseline",PATH,data,headers=tu_headers)
         legacy={"Authorization":"Bearer "+"t"*43}
         assert request("gateway",PATH,body,headers=legacy)==original_tu
+        request("gateway",PATH,body,headers={"Authorization":"Bearer "+"g"*43},status=403)
+        request("gateway",PATH,body,headers=context("emp01"),status=403)
         reader=reader_process(reader_env);wait_reader(reader,sock)
         assert request("gateway",PATH,body,headers=owner_headers)==original
         assert request("gateway",PATH,body,headers=tu_headers)==original_tu
@@ -272,6 +274,23 @@ def test_private_current_directory_actual_portal_and_tls(tmp_path):
         out=subprocess.check_output(["sudo","-n","--","/usr/bin/setpriv","--reuid=65534","--regid="+str(os.getgid()),"--clear-groups",
             "/usr/bin/curl","-sS","--unix-socket",str(sock),"-X","POST","-o","/dev/null","-w","%{http_code}","http://wokker-internal/challenge"],text=True)
         assert out=="403"
+        # Same actual Core UID with a fixture-generated signing key still needs
+        # exact request-bound proof. Public clients never see this socket.
+        from aiohttp import ClientSession,UnixConnector
+        from utils import sales_portal_directory_bridge as protocol
+        raw=b'{"directory_only":true}'
+        async def socket_request(path,raw=None,headers=None,status=200):
+            async with ClientSession(connector=UnixConnector(path=str(sock))) as client:
+                async with client.post("http://wokker-internal"+path,data=raw,headers=headers) as response:
+                    assert response.status==status
+                    return await response.json()
+        challenge=asyncio.run(socket_request("/challenge"))
+        ticket=protocol.make_ticket(key,challenge,["fixture_tu"],raw)
+        h={protocol.TICKET:ticket,"Content-Type":"application/json"}
+        asyncio.run(socket_request(PATH,b'{"directory_only": true}',h,403))
+        assert asyncio.run(socket_request(PATH,raw,h))==original_tu
+        asyncio.run(socket_request(PATH,raw,h,403))
+        stale=protocol.make_ticket(key,asyncio.run(socket_request("/challenge")),["fixture_tu"],raw)
         # Drift in actual PG grants is rejected by selected route, not retried.
         with psycopg2.connect(OPERATOR) as conn,conn.cursor() as cur:
             cur.execute("GRANT SELECT(user_id) ON users TO wokker_sales_portal_directory_runtime")
@@ -291,6 +310,7 @@ def test_private_current_directory_actual_portal_and_tls(tmp_path):
         request("gateway",PATH,body,headers=owner_headers,status=503)
         assert request("gateway",PATH,{"directory_only":False},headers=owner_headers)==request("baseline",PATH,{"directory_only":False},headers=owner_headers)
         reader=reader_process(reader_env);wait_reader(reader,sock)
+        asyncio.run(socket_request(PATH,raw,{protocol.TICKET:stale,"Content-Type":"application/json"},403))
         assert request("gateway",PATH,body,headers=tu_headers)==original_tu
         request("baseline","/api/portal/logout",{},headers=tu_headers)
         request("gateway",PATH,body,headers=tu_headers,status=401)

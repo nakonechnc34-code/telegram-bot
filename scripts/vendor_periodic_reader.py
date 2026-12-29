@@ -61,7 +61,9 @@ class SourceIncomplete(stage.Stop):
         self.detail=detail
 
 def stop_detail(exc):
-    if isinstance(exc,SourceIncomplete) and exc.detail in {"heading_unavailable","snapshot_card_count","snapshot_card_layout"}:
+    if isinstance(exc,SourceIncomplete) and exc.detail in {"heading_unavailable","snapshot_card_count","snapshot_card_layout"}|stage.PROOF_DETAILS:
+        return exc.detail
+    if isinstance(exc,stage.ProofIncomplete) and exc.detail in stage.PROOF_DETAILS:
         return exc.detail
     if isinstance(exc,ui.RobotError) and str(exc) in UI_DIAGNOSTICS:
         return str(exc)
@@ -189,8 +191,8 @@ class Chrome:
             raise
 
 
-def wait_until_next(begun,mono,sleep,allowed):
-    deadline=begun+stage.INTERVAL
+def wait_until_next(begun,mono,sleep,allowed,interval=stage.INTERVAL):
+    deadline=begun+interval
     if mono()>=deadline:raise stage.Stop("cycle_timeout")
     while mono()<deadline:
         sleep(max(0,min(15,deadline-mono())))
@@ -334,6 +336,37 @@ class EarlyPublication:
         print(f"VENDOR_PERIODIC_EARLY_PUBLICATION: checks={self.checks} age_s={math.ceil(age)} final_s={math.ceil(duration)} next_final_reserve_s={self.final_reserve}",flush=True)
 
 
+INCOMPLETE_BACKOFF_FLAG="WOKKER_VENDOR_PERIODIC_INCOMPLETE_BACKOFF"
+# Known evidence-damaged captures only. No auth, rate-limit, origin, grant,
+# scope/filter, changed-identity, capacity or unknown transport failure.
+_RETRYABLE_INCOMPLETE=frozenset({"snapshot_card_count","snapshot_card_layout","pagination_incomplete",
+                                "card_layout_changed","list_changed_during_read","unverified_card",
+                                "proof_missing_rating","proof_ambiguous_order_comment"})
+
+
+def incomplete_backoff_enabled():
+    value=os.getenv(INCOMPLETE_BACKOFF_FLAG)
+    if value not in (None,"","0","1"):raise stage.Stop("permission_required")
+    return value=="1"
+
+
+def incomplete_delay(exc,*,enabled,previous,last,grant,now,consecutive):
+    if (not enabled or previous is None or last is None or grant is None or consecutive>=2
+            or not grant[1]<=last<=now<grant[2] or now-last>=timedelta(minutes=30)
+            or last.astimezone(MOSCOW).date()!=now.astimezone(MOSCOW).date()):
+        return None
+    reason=stop_detail(exc)
+    if stop_reason(exc)!="source_incomplete" or reason not in _RETRYABLE_INCOMPLETE:
+        return None
+    # Stage.ProofIncomplete alone could be corrupted retained evidence, not
+    # the current capture. Only an explicitly wrapped current proof is safe.
+    if isinstance(exc,stage.ProofIncomplete):return None
+    delay=stage.INTERVAL*(2**consecutive)
+    end=now+timedelta(seconds=delay)
+    if end>=grant[2] or end.astimezone(MOSCOW).date()!=now.astimezone(MOSCOW).date():return None
+    return delay
+
+
 def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotonic,sleep=time.sleep,
                max_cycles=None,previous=None,last=None,read_alert_config=None,read_recovery_config=None,
                capture_alert_proofs=True,read_mailbox_config=None):
@@ -358,6 +391,9 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             raise stage.Stop("permission_required")
         early_mode=early_publish_enabled()
         if early_mode and (not standing.enabled() or not partial_mode or recovery_config or read_mailbox_config):
+            raise stage.Stop("permission_required")
+        incomplete_mode=incomplete_backoff_enabled()
+        if incomplete_mode and (not standing.enabled() or not partial_mode or recovery_config or read_mailbox_config):
             raise stage.Stop("permission_required")
         tombs={}
         if previous is None:
@@ -392,7 +428,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             tombs=missing.load(fd,uid,gid,wire.envelope(pins,previous),alert_grant)
         early=EarlyPublication(prior_proofs) if early_mode else None
         notify("READY=1")
-        cycles=0;deferred_increases=0
+        cycles=0;deferred_increases=0;incomplete_retries=0
         while max_cycles is None or cycles<max_cycles:
             begun=mono();stamp=clock()
             if read_config(stamp)!=(mapping,config):raise stage.Stop("permission_changed")
@@ -427,6 +463,11 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             try:
                 observation=browser.read(mapping,clock,allowed)
                 checked=clock();captured_mono=mono() if early else None
+                if incomplete_mode:
+                    # Explicitly qualify the new capture before comparing
+                    # retained evidence; previous snapshot errors still stop.
+                    try:stage.proof(mapping,observation,checked)
+                    except stage.ProofIncomplete as exc:raise SourceIncomplete(exc.detail) from None
                 group_archive=None;group_markers=None;withdrawn=set();reappeared=set();candidate_tombs=tombs
                 try:
                     if missing_mode:
@@ -578,6 +619,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                 # may defer at most twice; static exact recovery stays strict.
                 now=clock()
                 if (not partial_mode or recovery_config or deferred_increases>=2 or previous is None
+                        or (incomplete_mode and deferred_increases+incomplete_retries>=2)
                         or last is None or last<alert_grant[1]
                         or last.astimezone(MOSCOW).date()!=now.astimezone(MOSCOW).date()
                         or now-last>=timedelta(seconds=stage.INTERVAL*3)):
@@ -590,6 +632,19 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
                 deferred_increases+=1
                 cycles+=1
                 wait_until_next(begun,mono,sleep,allowed)
+                continue
+            except (SourceIncomplete,ui.RobotError) as exc:
+                delay=incomplete_delay(exc,enabled=incomplete_mode,previous=previous,last=last,
+                    grant=alert_grant,now=clock(),consecutive=deferred_increases+incomplete_retries)
+                if delay is None:raise
+                # A passive DOM confirmation checks origin/blockers/filters and
+                # grant without a new provider request. Never publish/serve an
+                # incomplete observation or mutate retained witness files.
+                browser.confirm_transient(clock,allowed)
+                if mono()-begun>=stage.INTERVAL-20:raise stage.Stop("cycle_timeout")
+                incomplete_retries+=1;cycles+=1
+                print(f"VENDOR_PERIODIC_DEFER: source_incomplete reason={stop_detail(exc)} attempt={incomplete_retries} next_cycle_s={delay}",flush=True)
+                wait_until_next(begun,mono,sleep,allowed,interval=delay)
                 continue
             # Health and snapshot match exact digest; no other raw payload is retained.
             if partial_mode:
@@ -633,7 +688,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
             print(wire.encode({"state":"healthy","visible_count":observation["visible_total"],"silent_baseline":baseline,
                               "new_order_observations":len(fresh),"comment_states":counts,"telegram_sent":False}).decode(),flush=True)
             notify("WATCHDOG=1")
-            previous=observation;cycles+=1;deferred_increases=0
+            previous=observation;cycles+=1;deferred_increases=0;incomplete_retries=0
             if max_cycles is not None and cycles>=max_cycles:break
             wait_until_next(begun,mono,sleep,allowed)
         return 0

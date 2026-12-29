@@ -374,12 +374,16 @@ def test_provision_plan_approval_exact_bytes(monkeypatch):
     monkeypatch.setenv(cloud.PLAN_ENV,raw+" ")
     with pytest.raises(ValueError):provision._approved_plan_hash()
 
-def test_derived_operator_dsn_same_project_no_fallback(monkeypatch):
+def test_derived_operator_dsn_same_project_no_fallback(monkeypatch,tmp_path):
     from utils import iiko_gate_provision_once as provision,iiko_stoplists_cloud as cloud
+    from hashlib import sha256
+    cert=tmp_path/"fixture-ca.crt"
+    cert.write_bytes(b"fixture certificate bytes")
     project="abcdefghijklmnopqrst"
     host="aws-7-eu-west-1.pooler.supabase.com"
     for k,v in ((admission.POOLER_PROJECT,project),(admission.POOLER_HOST,host),
-        ("WOKKER_IIKO_SHARED_ADMISSION_CA_FILE","/fixture/ca.crt"),
+        ("WOKKER_IIKO_SHARED_ADMISSION_CA_FILE",str(cert)),
+        ("WOKKER_IIKO_SHARED_ADMISSION_CA_SHA256",sha256(cert.read_bytes()).hexdigest()),
         ("WOKKER_IIKO_SHARED_ADMISSION_DB","postgres"),(admission.FLAG,"0"),(admission.COMPANY_MODE,"0"),
         (admission.CREATOR_MODE,"0"),(cloud.FLAG,"0")):monkeypatch.setenv(k,v)
     legacy=f"host={host} port=6543 dbname=postgres user=postgres.{project} password=fixture_secret sslmode=require"
@@ -387,7 +391,7 @@ def test_derived_operator_dsn_same_project_no_fallback(monkeypatch):
     derived=provision._derive_operator_dsn(legacy)
     cfg=parse_dsn(derived)
     assert cfg=={"host":host,"port":"5432","dbname":"postgres","user":"postgres."+project,
-                 "password":"fixture_secret","sslmode":"verify-full","sslrootcert":"/fixture/ca.crt"}
+                 "password":"fixture_secret","sslmode":"verify-full","sslrootcert":str(cert)}
     assert os.getenv("DATABASE_URL")==legacy
     for wrong in (legacy.replace(host,"evil.example"),legacy.replace(project,"z"*20),
                   legacy.replace("postgres."+project,RUNTIME+"."+project),legacy.replace("dbname=postgres","dbname=other"),
@@ -409,3 +413,29 @@ def test_derived_operator_dsn_same_project_no_fallback(monkeypatch):
     assert "fixture_secret" not in str(result) and os.getenv("DATABASE_URL")==legacy and calls==[True]
     monkeypatch.setenv(admission.FLAG,"1")
     assert not provision.derived_operator_transport_off(legacy)["dsn_matches"] and calls==[True]
+
+def test_exact_official_bundled_ca_selector_and_runtime_dsn(monkeypatch):
+    from hashlib import sha256
+    import ssl
+    from utils import iiko_supabase_ca as ca
+    monkeypatch.setenv(ca.FILE_ENV,ca.BUNDLE_SELECTOR)
+    monkeypatch.setenv(ca.HASH_ENV,ca.BUNDLE_SHA256)
+    path=Path(ca.validated_path())
+    assert path.name=="supabase-prod-ca-2021.crt"
+    assert sha256(path.read_bytes()).hexdigest()==ca.BUNDLE_SHA256
+    assert sha256(ssl.PEM_cert_to_DER_cert(path.read_text())).hexdigest()=="807025ad50d4ed219d2c9c7d299c004f824eb00cf7f65afef607d07b72e6cafa"
+    project="abcdefghijklmnopqrst"
+    host="aws-7-eu-west-1.pooler.supabase.com"
+    monkeypatch.setenv(admission.POOLER_HOST,host)
+    monkeypatch.setenv(admission.POOLER_PROJECT,project)
+    authority=Authority(uuid4(),uuid4(),False,True,True)
+    base=f"host={host} port=5432 dbname=postgres user={RUNTIME}.{project} sslmode=verify-full sslrootcert=bundled"
+    runtime=admission.Store(base,"postgres",authority,SOURCE)
+    assert parse_dsn(runtime.dsn)["sslrootcert"]==str(path)
+    monkeypatch.setenv(ca.HASH_ENV,"a"*64)
+    with pytest.raises(ValueError):ca.validated_path()
+    with pytest.raises(admission.AdmissionBlocked,match="store_unqualified"):admission.Store(base,"postgres",authority,SOURCE)
+    monkeypatch.delenv(ca.FILE_ENV)
+    with pytest.raises(admission.AdmissionBlocked,match="store_unqualified"):admission.Store(base,"postgres",authority,SOURCE)
+    monkeypatch.setenv(ca.FILE_ENV,"bundled-near-match")
+    with pytest.raises(ValueError):ca.validated_path()

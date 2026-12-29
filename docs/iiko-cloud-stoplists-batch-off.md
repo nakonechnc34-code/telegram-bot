@@ -341,3 +341,14 @@ mode or derivation never tries the other route. The separate diagnostic
 does not authorize provisioning. After completion remove both flags and the
 provisioning inputs. If exact current host/project cannot be proved, stop;
 manual separately approved operator DSN is a different security review.
+
+For the official public Supabase root certificate, no Data upload is required.
+The current installed repository already bundles only the public CA obtained from the official Supabase
+[connection guide](https://supabase.com/docs/guides/integrations/build-a-supabase-oauth-integration/database-token-access-for-trusted-partners)
+and official download URL. Explicit `WOKKER_IIKO_SHARED_ADMISSION_CA_FILE=bundled`
+and `WOKKER_IIKO_SHARED_ADMISSION_CA_SHA256=700723581420dd1ac98fd7e9ac529f0ef210eadcaf87fc868a3ad7d114c2f3b7`
+select its existing fixed module-relative `certs/supabase-prod-ca-2021.crt` path (production Docker build already verifies the same hash and chmods 0444); the separate runtime DSN may explicitly
+use `sslrootcert=bundled`, resolved privately to this validated immutable file
+before connection. No guessed container path, no startup CA fetch, no fallback.
+Wrong hash, selector, missing or writable file, or other DSN CA path refuses.
+Certificate rotation requires separate reviewed replacement and explicit pin.

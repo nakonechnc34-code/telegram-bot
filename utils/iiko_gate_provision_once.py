@@ -13,6 +13,7 @@ from uuid import UUID
 from psycopg2.extensions import encrypt_password,make_dsn
 from utils import iiko_shared_admission as gate,iiko_stoplists_cloud as cloud
 from utils import iiko_stoplists_owner_preflight as owner
+from utils import iiko_supabase_ca as ca_bundle
 from utils.iiko_shared_admission_core import METHODS
 
 FLAG="WOKKER_IIKO_GATE_PROVISION_ONCE"
@@ -206,7 +207,7 @@ def _derive_operator_dsn(legacy_dsn):
     project=os.getenv(gate.POOLER_PROJECT,"")
     host=os.getenv(gate.POOLER_HOST,"")
     database=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DB","")
-    ca=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_CA_FILE","")
+    ca=ca_bundle.validated_path()
     if (not re.fullmatch(r"[a-z0-9]{20}",project) or not database or not ca
             or cfg.get("dbname")!=database or not cfg.get("password")
             or any(cfg.get(k) for k in ("hostaddr","service","options","passfile","sslcert","sslkey","sslpassword"))

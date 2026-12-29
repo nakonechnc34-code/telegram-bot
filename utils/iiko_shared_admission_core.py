@@ -15,6 +15,8 @@ METHODS = {
     ("sales", "/api/inventory/v2/organizations/tree"): "dictionary",
     ("sales", "/api/reporting/v1/olap/presets/list"): "metadata",
     ("sales", "/api/nomenclature/v2/product/list"): "dictionary",
+    ("roster", "/api/v2/access_token"): "auth",
+    ("roster", "/api/employees/v1/attendance/list"): "attendance",
     ("stoplists", "/api/1/organizations"): "dictionary",
     ("stoplists", "/api/1/terminal_groups"): "dictionary",
     ("stoplists", "/api/1/terminal_groups/is_alive"): "availability",
@@ -76,7 +78,7 @@ class GateCore:
         cur.execute("SELECT clock_timestamp()")
         return (*row,cur.fetchone()[0])
 
-    def claim(self,authority,lane,method,request):
+    def claim(self,authority,lane,method,request,*,short_wait=False):
         """Commit a single permit before HTTP. Unknown/expired owner never auto-releases."""
         if not self.enabled():
             return "disabled", None
@@ -104,6 +106,9 @@ class GateCore:
                     return "uncertain", None
                 return "busy", None
             if held or not_before>db_now:
+                if (short_wait is True and not held and db_now<not_before
+                        and not_before-db_now<=timedelta(seconds=3)):
+                    return "cooldown",None
                 return "held", None
             # One account lock for both lanes before bucket checks. No independent
             # secondary route around this admission point.
@@ -113,6 +118,8 @@ class GateCore:
             if m is None:
                 return "unqualified",None
             if m[0]>db_now:
+                if short_wait is True and m[0]-db_now<=timedelta(seconds=3):
+                    return "cooldown",None
                 return "waiting",None
             cur.execute(f"SELECT count(*) FROM {self.attempt_table} WHERE account=%s",(account,))
             if cur.fetchone()[0]>=self.store.limits[3]:

@@ -3,6 +3,7 @@
 No network client or token acquisition here. Existing approved paths only.
 Dedicated DSN and reviewed, owner-provisioned grant are mandatory when ON.
 """
+import asyncio
 from contextlib import contextmanager
 from hashlib import sha256
 import hmac
@@ -10,7 +11,7 @@ import json
 import os
 import re
 from threading import Lock
-from time import monotonic
+from time import monotonic, sleep
 from uuid import UUID, uuid4
 
 import psycopg2
@@ -23,6 +24,7 @@ ROLE="wokker_iiko_gate_runtime"
 OWNER="wokker_iiko_gate_owner"
 SCHEMA="wokker_iiko_admission"
 _CREDENTIALS={"appId":"IIKO_CLOUD_APP_ID","clientSecret":"IIKO_CLOUD_CLIENT_SECRET","apiKey":"IIKO_CLOUD_API_KEY"}
+_ROSTER_CREDENTIALS={"appId":"WOKKER_IIKO_ROSTER_ATTENDANCE_APP_ID","clientSecret":"WOKKER_IIKO_ROSTER_ATTENDANCE_CLIENT_SECRET","apiKey":"WOKKER_IIKO_ROSTER_ATTENDANCE_API_KEY"}
 _TOKEN_SECRET=os.urandom(32)
 _TOKENS={}
 _LOCK=Lock()
@@ -43,8 +45,9 @@ def _id(name):
     return value
 
 
-def _credentials():
-    values={k:os.getenv(v,"").strip() for k,v in _CREDENTIALS.items()}
+def _credentials(lane):
+    names=_CREDENTIALS if lane=="sales" else _ROSTER_CREDENTIALS
+    values={k:os.getenv(v,"").strip() for k,v in names.items()}
     if not all(values.values()):
         raise AdmissionBlocked("credential_scope_unqualified")
     return values
@@ -187,18 +190,11 @@ class Store:
         self.limits=(gap,bucket,lease,cap)
 
 
-def sales_boundary(path,payload,token,call,classify,extract_token):
-    """One exact legacy call after committed lease; return only after fenced finish.
-
-    classify is the existing transport's fixed error classification. No
-    arbitrary URL/endpoint registration or new provider requests here.
-    """
-    if not enabled():
-        return call()
-    if type(path) is not str or ("sales",path) not in METHODS:
+def _prepare(lane,path,payload,token):
+    if lane not in ("sales","roster") or type(path) is not str or (lane,path) not in METHODS:
         raise AdmissionBlocked("unsupported")
     try:
-        values=_credentials()
+        values=_credentials(lane)
         fp=credential_fingerprint(values,os.getenv("WOKKER_IIKO_SHARED_ADMISSION_BINDING_KEY",""))
         a=Authority(_id("WOKKER_IIKO_SHARED_ADMISSION_SCOPE"),_id("WOKKER_IIKO_SHARED_ADMISSION_REVISION"),
                     False,True,True)
@@ -212,14 +208,64 @@ def sales_boundary(path,payload,token,call,classify,extract_token):
             _bind_token(token,scope)
         store=Store(os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DSN",""),
                     os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DB",""),a,fp)
-        gate=GateCore(store,fixture_only=False,enabled=enabled)
-        status,p=gate.claim(a,"sales",path,uuid4())
-        if status!="granted" or p is None:
-            raise AdmissionBlocked(status)
+        return GateCore(store,fixture_only=False,enabled=enabled),a,scope,auth
     except AdmissionBlocked:
         raise
     except Exception:
         raise AdmissionBlocked("admission_unqualified") from None
+
+
+def _claim_sync(gate,a,lane,path):
+    request=uuid4()
+    deadline=monotonic()+3
+    for _ in range(7):
+        status,p=gate.claim(a,lane,path,request,short_wait=True)
+        if status=="granted" and p is not None:
+            return p
+        # Wait only for a short proven *pre-claim* cooldown. No retries on
+        # busy/uncertain/long hold/DB errors or on any provider outcome.
+        remaining=deadline-monotonic()
+        if status!="cooldown" or remaining<=0:
+            raise AdmissionBlocked(status)
+        sleep(min(.5,remaining))
+    raise AdmissionBlocked("cooldown")
+
+
+async def _claim_async(gate,a,lane,path):
+    request=uuid4()
+    deadline=monotonic()+3
+    for _ in range(7):
+        # If cancelled while the DB thread is in-flight its permit may be
+        # committed, but this coroutine never starts HTTP. The lease remains
+        # fenced and expires into held/uncertain; never assume rollback.
+        status,p=await asyncio.to_thread(gate.claim,a,lane,path,request,short_wait=True)
+        if status=="granted" and p is not None:
+            return p
+        remaining=deadline-monotonic()
+        if status!="cooldown" or remaining<=0:
+            raise AdmissionBlocked(status)
+        await asyncio.sleep(min(.5,remaining))
+    raise AdmissionBlocked("cooldown")
+
+
+def roster_token_known(token):
+    """Only for preserving the existing in-process cache with the new grant."""
+    try:
+        values=_credentials("roster")
+        fp=credential_fingerprint(values,os.getenv("WOKKER_IIKO_SHARED_ADMISSION_BINDING_KEY",""))
+        scope=(_id("WOKKER_IIKO_SHARED_ADMISSION_SCOPE"),_id("WOKKER_IIKO_SHARED_ADMISSION_REVISION"),fp)
+        _bind_token(token,scope)
+        return True
+    except (AdmissionBlocked,ValueError):
+        return False
+
+
+def sales_boundary(path,payload,token,call,classify,extract_token):
+    """One exact legacy call after committed lease; return only after fenced finish."""
+    if not enabled():
+        return call()
+    gate,a,scope,auth=_prepare("sales",path,payload,token)
+    p=_claim_sync(gate,a,"sales",path)
     try:
         result=call()
     except BaseException as error:
@@ -235,6 +281,35 @@ def sales_boundary(path,payload,token,call,classify,extract_token):
             raise AdmissionBlocked("completion_unconfirmed") from None
         raise
     done=gate.finish(a,p,"complete")
+    if done!="complete":
+        raise AdmissionBlocked("completion_unconfirmed")
+    if auth:
+        _bind_token(extract_token(result),scope,remember=True)
+    return result
+
+
+async def roster_boundary(path,payload,token,call,classify,extract_token):
+    """Actual async read transport: DB work in threads, no loop blocking.
+
+    Cancellation while awaiting the provider records unknown outcome if
+    possible; a lost/cancelled completion never frees ownership.
+    """
+    if not enabled():
+        return await call()
+    gate,a,scope,auth=_prepare("roster",path,payload,token)
+    p=await _claim_async(gate,a,"roster",path)
+    try:
+        result=await call()
+    except BaseException as error:
+        try:
+            outcome,retry=classify(error)
+            done=await asyncio.shield(asyncio.to_thread(gate.finish,a,p,outcome,retry_after=retry))
+            if done not in ("complete","limited","uncertain"):
+                raise AdmissionBlocked("completion_unconfirmed")
+        except Exception:
+            raise AdmissionBlocked("completion_unconfirmed") from None
+        raise
+    done=await asyncio.to_thread(gate.finish,a,p,"complete")
     if done!="complete":
         raise AdmissionBlocked("completion_unconfirmed")
     if auth:

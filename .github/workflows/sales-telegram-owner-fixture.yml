@@ -32,6 +32,10 @@ jobs:
     env:
       WOKKER_SALES_OWNER_FIXTURE: '1'
       SALES_OWNER_TEST_DSN: 'postgresql://fixture_admin:fixture_only@127.0.0.1:5432/sales_test'
+      DATABASE_URL: 'postgresql://fixture_admin:fixture_only@127.0.0.1:5432/sales_test'
+      ADMIN_PASSWORD: 'synthetic-only'
+      RUN_MIGRATIONS: 'false'
+      BOT_TOKEN: ''
     steps:
       - uses: actions/checkout@v4
         with:

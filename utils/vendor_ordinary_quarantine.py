@@ -62,7 +62,7 @@ def action(key,uid,operation,expected=None,checked_at=None,clock=None):
     from utils import vendor_reverse_snapshot_review as review
     from utils import vendor_periodic_intake as auto
     from utils import vendor_observation_territories as territorial
-    from utils import vendor_cutover_quarantine as quarantine
+    from utils import vendor_attempted_hold as hold
     from utils import vendor_periodic_stage as stage
     obs.v.verify_identity(key,uid)
     if not stopped():raise obs.v.Conflict
@@ -82,7 +82,10 @@ def action(key,uid,operation,expected=None,checked_at=None,clock=None):
             else:raise obs.Reject
             feed=obs._feed(cur);obs.check_feed(feed,uid,cfg,obs.expected_scope(mapping,cfg[4]))
             routes=auto.route_digest(cur,cfg,b,names,allowed)
-            excluded=quarantine.hashes(cur,cfg,uid)
+            # Match the automatic sender's immutable no-repeat fence. A previously
+            # approved and still exactly validated hold is not a new uncertainty.
+            # Invalid/stale holds remain blockers; a held row cannot be converted.
+            excluded=hold.automatic_hashes(cur,cfg,uid)
             cur.execute("""SELECT s.*,c.snapshot_sha256,c.proof_epoch,c.proof_sha256,c.proof_state,
                     c.source_observed_at,c.route_sha256,c.binding_revision AS claim_binding,c.claimed_at,
                     a.owner_id AS receipt_owner,a.generation,a.binding_revision AS receipt_binding,

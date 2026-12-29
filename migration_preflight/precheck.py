@@ -111,13 +111,15 @@ def read_catalog(target):
     conn = psycopg2.connect(host=target.host, port=target.port, dbname=target.database,
         user=target.user, password=target.password, sslmode="verify-full",
         sslrootcert=target.ca, ssl_min_protocol_version="TLSv1.2",
-        gssencmode="disable", connect_timeout=3,
-        options="-c statement_timeout=2500 -c lock_timeout=1000 -c default_transaction_read_only=on -c search_path=pg_catalog")
+        gssencmode="disable", connect_timeout=3)
     try:
         if conn.info.ssl_in_use is not True:
             raise ValueError()
         with conn.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            cur.execute("SET LOCAL statement_timeout=2500")
+            cur.execute("SET LOCAL lock_timeout=1000")
+            cur.execute("SET LOCAL search_path=pg_catalog")
             cur.execute("""SELECT current_database(),current_user,session_user,
                 current_setting('server_version_num')::int,
                 current_setting('transaction_read_only')='on',

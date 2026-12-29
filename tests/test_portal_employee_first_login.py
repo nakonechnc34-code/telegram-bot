@@ -697,3 +697,192 @@ def test_runtime_employee_preflight_is_default_off_and_once(monkeypatch, tmp_pat
     assert pool.calls == 1
     assert "blocked_role" in caplog.text
     assert "already_attempted_or_invalid_marker" in caplog.text
+
+
+@pytest.mark.skipif(not os.getenv("PORTAL_TEST_DSN"), reason="isolated PostgreSQL required")
+def test_legacy_admin_password_fire_restore_revoke_all_bearers_atomically(monkeypatch):
+    """Existing admin mutation endpoints; no new password schema or production data."""
+    import hashlib
+    from types import SimpleNamespace
+    from psycopg2.extensions import parse_dsn
+    import asyncpg
+    from routes import sales, timesheet
+
+    dsn = os.environ["PORTAL_TEST_DSN"]
+    spec = parse_dsn(dsn)
+    if spec.get("host") not in {"127.0.0.1", "localhost", "::1"} or spec.get("dbname") != "portal_test":
+        pytest.skip("isolated loopback portal_test required")
+    root = Path(__file__).resolve().parents[1]
+    schema = "legacy_revoke_" + uuid.uuid4().hex
+    original = "synthetic-old-password"
+    next_password = "synthetic-new-password"
+    old_hash = hash_password(original)
+    actor = {"user_id": 9, "login": "adm09", "position": "HR",
+             "is_admin": True, "is_super_admin": True, "is_fired": False, "permissions": {}}
+    stores = ("web_sessions", "sales_sessions", "timesheet_sessions", "control_sessions")
+
+    @contextmanager
+    def connect():
+        conn = psycopg2.connect(dsn, options=f"-c search_path={schema}")
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    def bearer(uid):
+        return "synthetic-legacy-bearer-" + ("x" * 24) + str(uid)
+
+    def digest(uid):
+        return hashlib.sha256(bearer(uid).encode()).hexdigest()
+
+    def user(uid, *_):
+        # Authentication and directory lookup are separate from the actual
+        # mutation transaction. Return only synthetic authorization fields.
+        with connect() as db, db.cursor() as cur:
+            cur.execute("SELECT user_id,login,position,is_admin,is_super_admin,is_fired,permissions FROM users WHERE user_id=%s", (uid,))
+            row = cur.fetchone()
+            return dict(zip([x.name for x in cur.description], row)) if row else None
+
+    def state(uid):
+        with connect() as db, db.cursor() as cur:
+            cur.execute("SELECT password_hash,is_fired,is_admin,permissions FROM users WHERE user_id=%s", (uid,))
+            return cur.fetchone()
+
+    def sessions(uid):
+        with connect() as db, db.cursor() as cur:
+            result = []
+            for table in stores:
+                cur.execute(sql.SQL("SELECT count(*) FROM {} WHERE user_id=%s").format(sql.Identifier(table)), (uid,))
+                result.append(cur.fetchone()[0])
+            return result
+
+    def audit_count(uid, action):
+        with connect() as db, db.cursor() as cur:
+            cur.execute("SELECT count(*) FROM admin_audit WHERE target_id=%s AND action=%s", (str(uid), action))
+            return cur.fetchone()[0]
+
+    for flag in ("WOKKER_EMPLOYEE_FIRST_LOGIN", "WOKKER_EMPLOYEE_PASSWORD_CAMPAIGN",
+                 "WOKKER_EMPLOYEE_BROWSER_CHALLENGE", "WOKKER_EMPLOYEE_DELEGATED_RESETS"):
+        monkeypatch.delenv(flag, raising=False)
+    monkeypatch.setattr(users, "get_conn", connect)
+    monkeypatch.setattr(timesheet, "get_conn", connect)
+    monkeypatch.setattr(users, "_sync_get_user_by_id", user)
+
+    async def get_admin(_request):
+        return actor, None
+
+    async def manage(_actor, _uid):
+        return True
+
+    async def run(fn, *args):
+        return fn(*args)
+
+    monkeypatch.setattr(users, "get_admin_user", get_admin)
+    monkeypatch.setattr(users, "_check_admin_can_manage_user", manage)
+    monkeypatch.setattr(users, "_run", run)
+
+    with connect() as db, db.cursor() as cur:
+        cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        cur.execute("""CREATE TABLE users(user_id bigint PRIMARY KEY, login text UNIQUE, password_hash text,
+                       position text, is_admin boolean NOT NULL, is_super_admin boolean NOT NULL,
+                       is_fired boolean NOT NULL, permissions jsonb NOT NULL DEFAULT '{}',
+                       restaurant_key text, fired_at timestamptz, fired_by text);
+                       CREATE TABLE web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
+                       CREATE TABLE admin_audit(admin_id bigint,action text,target_type text,target_id text,details text);""")
+        for filename in ("005_sales_sessions.sql","006_timesheet_sessions.sql","007_control_sessions.sql",
+                         "020_control_mobile_sessions.sql","022_control_session_revocation.sql"):
+            cur.execute((root / "database" / filename).read_text())
+        for uid in (1, 2, 3, 4, 5, 9):
+            cur.execute("""INSERT INTO users(user_id,login,password_hash,position,is_admin,is_super_admin,is_fired,permissions)
+                           VALUES(%s,%s,%s,'Управляющий смены',true,%s,%s,'{"sales_access":true,"timesheet_access":true}')""",
+                        (uid, f"emp0{uid}", old_hash, uid==9, uid==3))
+            cur.execute("INSERT INTO web_sessions VALUES(%s,%s,now())", (bearer(uid),uid))
+            for table in stores[1:]:
+                cur.execute(sql.SQL("INSERT INTO {}(token_hash,user_id) VALUES(%s,%s)").format(sql.Identifier(table)),(digest(uid),uid))
+        cur.execute("""SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                       WHERE n.nspname=%s AND c.relname IN ('wokker_employee_first_login','wokker_employee_password_campaign',
+                       'wokker_employee_password_campaign_members','wokker_employee_browser_challenge')""", (schema,))
+        assert cur.fetchone()==(0,)
+
+    async def scenario():
+        ap = await asyncpg.create_pool(dsn=dsn, server_settings={"search_path":schema},min_size=1,max_size=2)
+        monkeypatch.setattr(sales.db,"get_pool",lambda app:ap)
+        def sales_request(uid):
+            return SimpleNamespace(headers={"Authorization":"Bearer "+bearer(uid)},app={})
+        async def old_bearers(uid):
+            return (bool(await sales._sales_user(sales_request(uid))),
+                    timesheet.timesheet_allowed(timesheet._sync_timesheet_session(bearer(uid))))
+        app = web.Application()
+        for path,fn in (("/edit",users.handle_admin_user_update),("/fire",users.handle_admin_user_fire),
+                        ("/restore",users.handle_admin_user_restore)):
+            app.router.add_post(path,fn)
+        try:
+            async with TestClient(TestServer(app)) as client:
+                # The actual independent legacy auth readers accept these
+                # synthetic tokens before the operator changes anything.
+                for uid in (1,2,4,5):
+                    assert await old_bearers(uid)==(True,True)
+                    assert sessions(uid)==[1,1,1,1]
+                # Card legacy edit (the path used while FIRST_LOGIN is OFF).
+                r=await client.post("/edit",json={"user_id":1,"updates":{"password":next_password}})
+                assert r.status==200
+                assert verify_password(next_password,state(1)[0])
+                assert not verify_password(original,state(1)[0])
+                assert sessions(1)==[0,0,0,0]
+                assert await old_bearers(1)==(False,False)
+
+                # Firing must revoke the real independent bearer stores;
+                # restoration and re-granting rights cannot revive old tokens.
+                assert (await client.post("/fire",json={"user_id":2})).status==200
+                assert state(2)[1] is True and sessions(2)==[0,0,0,0]
+                assert await old_bearers(2)==(False,False)
+                assert audit_count(2,"user_fire")==1
+                assert (await client.post("/restore",json={"user_id":2})).status==200
+                with connect() as db,db.cursor() as cur:
+                    cur.execute("""UPDATE users SET is_admin=true,permissions='{"sales_access":true,"timesheet_access":true}' WHERE user_id=2""")
+                assert state(2)[1] is False and sessions(2)==[0,0,0,0]
+                assert await old_bearers(2)==(False,False)
+                assert audit_count(2,"user_restore")==1
+
+                # Pre-existing fired employees may still have old bearer rows
+                # from before this change. Restoration must revoke those too.
+                assert state(3)[1] is True and sessions(3)==[1,1,1,1]
+                assert await old_bearers(3)==(False,False)
+
+                # Force a failure in one of the four revocation stores.
+                # Password/fire/restore changes and earlier deletes must roll
+                # back together rather than report success with some old tokens.
+                with connect() as db,db.cursor() as cur:
+                    cur.execute("""CREATE FUNCTION reject_synthetic_revocation() RETURNS trigger LANGUAGE plpgsql
+                        AS $$BEGIN IF OLD.user_id IN (3,4) THEN RAISE EXCEPTION 'synthetic rollback'; END IF; RETURN OLD; END$$;
+                        CREATE TRIGGER reject_synthetic_revocation BEFORE DELETE ON timesheet_sessions FOR EACH ROW
+                        EXECUTE FUNCTION reject_synthetic_revocation();""")
+                before4=state(4)
+                assert (await client.post("/edit",json={"user_id":4,"updates":{"password":next_password}})).status==500
+                assert state(4)==before4 and sessions(4)==[1,1,1,1]
+                assert (await client.post("/fire",json={"user_id":4})).status==500
+                assert state(4)==before4 and sessions(4)==[1,1,1,1] and audit_count(4,"user_fire")==0
+                before3=state(3)
+                assert (await client.post("/restore",json={"user_id":3})).status==500
+                assert state(3)==before3 and sessions(3)==[1,1,1,1] and audit_count(3,"user_restore")==0
+                with connect() as db,db.cursor() as cur:
+                    cur.execute("DROP TRIGGER reject_synthetic_revocation ON timesheet_sessions")
+                assert (await client.post("/restore",json={"user_id":3})).status==200
+                assert state(3)[1] is False and sessions(3)==[0,0,0,0]
+                assert await old_bearers(3)==(False,False)
+
+                # Idempotent restore of an already active account does not
+                # revoke its legitimate sessions. Superadmin fire is forbidden.
+                assert (await client.post("/restore",json={"user_id":5})).status==200
+                assert sessions(5)==[1,1,1,1] and await old_bearers(5)==(True,True)
+                assert (await client.post("/fire",json={"user_id":9})).status==403
+                assert state(9)[1] is False and sessions(9)==[1,1,1,1]
+        finally:
+            await ap.close()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        with connect() as db,db.cursor() as cur:
+            cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))

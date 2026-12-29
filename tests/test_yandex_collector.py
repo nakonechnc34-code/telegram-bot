@@ -1841,6 +1841,25 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 commit_op={"operation":"commit_rollover_queue","decision_digest":preview["decision_digest"],"confirm":True}
                                 with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(commit_op,decision_digest="0"*64))
                                 assert history()==before
+                                # Last old row was the later automatically delivered order.
+                                # Its disappearance is not proof of dispute; only its
+                                # stored receipt/pin makes the reviewed absence safe.
+                                assert len(old)>1
+                                missing_rows=[*old[:-1],*new_rows[len(old):]]
+                                clock_ref[0]+=timedelta(seconds=30)
+                                next_raw=new_source(missing_rows,clock_ref[0])
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                cut.setenv(rollover_queue.MISSING_PRIOR_FLAG,"1")
+                                missed=v.action(session,own,"territories",op)
+                                assert missed["ready"] and missed["pending"]==2
+                                assert missed["missing_prior"]==1 and missed["missing_prior_counts"]["sent"]==1
+                                assert missed["decision_digest"]!=preview["decision_digest"]
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",commit_op)
+                                commit_op=dict(commit_op,decision_digest=missed["decision_digest"])
+                                cut.setenv(rollover_queue.MISSING_PRIOR_FLAG,"0")
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",commit_op)
+                                cut.setenv(rollover_queue.MISSING_PRIOR_FLAG,"1")
+                                assert history()==before
                                 assert v.action(session,own,"territories",commit_op)=={"state":"new_day_staged_without_send","pending":2,"primary":1,"secondary":1}
                                 after=history()
                                 assert set(before)<=set(after) and all(after[k]==x for k,x in before.items())

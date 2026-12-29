@@ -348,3 +348,50 @@ def test_cloud_error_holds_all_consumers_and_no_retry(live_lab,monkeypatch,statu
     with pytest.raises(access.ProbeError):
         access.iiko_request(opener,0,VALUES)
     assert not opener.paths
+
+
+def test_cloud_one_five_call_batch_feeds_multi_route_publication(live_lab,monkeypatch):
+    import asyncio
+    from datetime import timedelta
+    from dataclasses import replace
+    from tests.test_iiko_stoplists_adapter import LABELS, SCOPES, proof
+    from tests.test_stoplists_multi_route_fixture import route_set, provision, cleanup
+    from utils import iiko_stoplists_cloud as cloud
+    from utils.stoplists_multi_route_fixture import MultiRouteScheduler, MULTI_FLAG
+    from utils.stoplists_runtime_fixture import READ_FLAG
+    _,now=_cloud_env(live_lab,monkeypatch)
+    fake=CloudSession()
+    _,source,_,_,_,_,_=cloud._config(now)
+    routes,points=route_set(source,now+timedelta(hours=12))
+    routes=tuple(replace(r,plan={**r.plan,"time":"00:00","days":list(range(1,8))}) for r in routes)
+    with live_lab.transaction() as cur:
+        cur.execute((Path(__file__).resolve().parents[1]/"docs/sql/stoplists-outbox-review-only.sql").read_text())
+    provision(live_lab,source,routes,points)
+    try:
+        monkeypatch.setenv(MULTI_FLAG,"1")
+        monkeypatch.setenv(READ_FLAG,"1")
+        scheduler=MultiRouteScheduler(live_lab)
+        claim=scheduler.claim_poll(routes,points,source,now)
+        assert claim is not None
+        assert scheduler.claim_poll(routes,points,source,now) is None
+        batch=asyncio.run(cloud.acquire(clock=lambda:now,_session_factory=fake))
+        assert batch.status=="freshness_unverified" and batch.freshness_proven==0
+        assert batch.snapshot.authority_plan==source
+        # One provider batch for all 18 points, 2 independently configured
+        # destination routes. No assumed freshness: summaries say unknown.
+        assert len(scheduler.publish(routes,points,source,batch,(),LABELS,now))==2
+        assert len(fake.calls)==5
+        with live_lab.transaction() as cur:
+            cur.execute("SELECT count(*) FROM public.stoplists_multi_fixture_state")
+            assert cur.fetchone()==(0,)
+        assert scheduler.publish(routes,points,source,batch,tuple(proof(batch.snapshot,s) for s in SCOPES),LABELS,now)==()
+        with live_lab.transaction() as cur:
+            cur.execute("SELECT count(*) FROM public.stoplists_multi_fixture_state")
+            assert cur.fetchone()==(18,)
+        assert len(fake.calls)==5
+        assert scheduler.finish_poll(claim,source,now)
+        assert scheduler.claim_poll(routes,points,source,now) is None
+    finally:
+        cleanup(live_lab)
+        with live_lab.transaction() as cur:
+            cur.execute("DROP TABLE public.stoplists_outbox_event_keys,public.stoplists_outbox_draft")

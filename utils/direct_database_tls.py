@@ -119,8 +119,8 @@ _QUERY = """SELECT current_database()::text,current_user::text,session_user::tex
     COALESCE((SELECT ssl AND version IN ('TLSv1.2','TLSv1.3')
               FROM pg_catalog.pg_stat_ssl WHERE pid=pg_backend_pid()),false),
     r.rolcanlogin AND NOT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls),
-    NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid),
-    d.datdba<>r.oid,
+    NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid),
+    d.datdba<>r.oid AND NOT has_database_privilege(r.oid,d.oid,'CREATE'),
     current_setting('transaction_read_only')='on',
     NOT pg_catalog.pg_is_in_recovery()
     FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()

@@ -530,3 +530,7 @@ deferred row remains pending through the existing quiet next-day baseline,
 without replay. All other manual, prior-day and uncertain fences unchanged.
 No schema or production configuration changes are required or performed by
 this code draft.
+
+### Optional reviewed prior-day absence (OFF)
+
+`WOKKER_VENDOR_ROLLOVER_REVIEWED_MISSING_PRIOR=1` is separate from all collection and send flags. Only the already authorized paused owner rollout preview may accept up to ten absent prior-day visible rows, with at least one unchanged prior-day witness. Exact immutable current scope, routes, unchanged ratings/points, no unseen historical identity, no unresolved non-deferred/held states or active receipt remain mandatory. A sent row needs receipt and matching route; baseline/suppressed rows require no order number or receipt; deferred rows require the exact verified original receipt/route/epoch, held attempts the exact existing approved no-retry hold. Neither absence nor a hold proves a dispute, cancellation or delivery. Preview and HMAC bind the counts and exact witnesses, and owner confirmation stages only the three-day source's unseen eligible current orders without sending. Existing history and old pending deferrals are retained; only visibility follows full source capture. This does not resolve separate current-gap proof or authorize dispatch. Flag OFF retains the strict overlap rule.

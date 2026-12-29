@@ -270,6 +270,39 @@ test('document center filters by server status and restaurant, with reset',async
  await page.locator('#med-search').fill('Третий');
  await expect(page.locator('#med-count')).toHaveText('Показано 1 из 3');
 });
+test('document center refresh keeps filtered rows visible and fails closed on revoked access',async({page})=>{
+ await login(page);
+ let release,gate=null,denied=false,users=workspaceMedUsers;
+ await page.route('**/api/admin/medbooks',async route=>{
+   if(gate)await gate;
+   if(denied)return route.fulfill({status:403,json:{error:'forbidden'}});
+   return route.fulfill({json:{users,doctors:[],tests:[],vaccines:[]}});
+ });
+ await page.locator('.nav-item[data-page="medbooks"]').click();
+ await page.locator('#med-search').fill('Первый');
+ await page.locator('#med-restaurant').selectOption('Ресторан Тест 1');
+ await expect(page.locator('#med-users-table')).toContainText('Тест Первый');
+ gate=new Promise(resolve=>{release=resolve;});
+ const navigations=[];page.on('framenavigated',frame=>{if(frame===page.mainFrame())navigations.push(frame.url());});
+ try{
+   await page.locator('#med-refresh').click();
+   await expect(page.locator('#med-refresh-status')).toContainText('показаны предыдущие данные');
+   await expect(page.locator('#med-users-table')).toContainText('Тест Первый');
+   await expect(page.locator('#med-search')).toHaveValue('Первый');
+   await expect(page.locator('#med-restaurant')).toHaveValue('Ресторан Тест 1');
+   await expect(page.locator('#med-content .table-wrap')).toHaveAttribute('inert','');
+   expect(navigations).toEqual([]);
+   users=workspaceMedUsers.map(u=>u.user_id===11?{...u,medbook_status:'ok'}:u);
+ }finally{release();gate=null;}
+ await expect(page.locator('#med-refresh-status')).toHaveText('Список обновлён');
+ await expect(page.locator('#med-users-table')).toContainText('Действительна');
+ await expect(page.locator('#med-search')).toHaveValue('Первый');
+ await expect(page.locator('#med-restaurant')).toHaveValue('Ресторан Тест 1');
+ denied=true;await page.locator('#med-refresh').click();
+ await expect(page.locator('#page-content')).toContainText('Нет доступа к медицинским книжкам');
+ await expect(page.locator('#med-users-table')).toHaveCount(0);
+ expect(navigations).toEqual([]);
+});
 test('employee link uses fresh authorized document list and never opens missing record',async({page})=>{
  await login(page);
  await page.route('**/api/admin/users',route=>route.fulfill({json:{users:[{...workspaceUsers[0],medbook_status:'invalid'}]}}));
@@ -537,8 +570,11 @@ test('workspace launcher fails closed if the server permission summary is absent
 
 test('workspace batch moderation sends only selected pending items',async({page})=>{
     await login(page);
-    let submitted;
-    await page.route('**/api/admin/news',route=>route.fulfill({json:{news:submitted?[]:[{id:1,title:'Новость A',status:'pending'},{id:2,title:'Новость B',status:'pending'},{id:3,title:'Опубликованная',status:'published'}]}}));
+    let submitted,release;const gate=new Promise(resolve=>{release=resolve;});
+    await page.route('**/api/admin/news',async route=>{
+        if(submitted)await gate;
+        return route.fulfill({json:{news:submitted?[]:[{id:1,title:'Новость A',status:'pending'},{id:2,title:'Новость B',status:'pending'},{id:3,title:'Опубликованная',status:'published'}]}});
+    });
     await page.route('**/api/admin/content/moderate-batch',route=>{
         submitted=route.request().postDataJSON();return route.fulfill({json:{ok:true,updated:1}});
     });
@@ -547,7 +583,13 @@ test('workspace batch moderation sends only selected pending items',async({page}
     await page.locator('[data-wk-batch-id="2"]').check();
     page.once('dialog',d=>d.accept());
     await page.locator('[data-wk-batch-action="approve"]').click();
-    await expect.poll(()=>submitted).toEqual({kind:'news',action:'approve',ids:[2]});
+    try{
+        await expect.poll(()=>submitted).toEqual({kind:'news',action:'approve',ids:[2]});
+        await expect(page.locator('#wk-batch-status')).toContainText('показаны предыдущие данные');
+        await expect(page.locator('#news-table')).toContainText('Опубликованная');
+        await expect(page.locator('[data-wk-batch-id]')).toHaveCount(2);
+        await expect(page.locator('[data-wk-batch-action="approve"]')).toBeDisabled();
+    }finally{release();}
     await expect(page.locator('[data-wk-batch-id]')).toHaveCount(0);
 });
 test('workspace batch conflict requires refresh and does not retry',async({page})=>{

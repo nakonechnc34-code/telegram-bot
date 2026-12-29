@@ -1,5 +1,7 @@
 # Provider local SMTP drain and distributed quiescence review
 
+Historical stage evidence. For the combined stack's current scope and remaining activation prerequisites, see [Staff Schedule FCM distributed admission](wokker-provider-schedule-gate-review.md).
+
 Stacked on #824 exact e5f7b6a. **Both runtime switches default OFF, and the
 distributed primitive is review-only and unwired.** No production DB calls,
 schema install, permissions, providers, recipient changes or deployment.

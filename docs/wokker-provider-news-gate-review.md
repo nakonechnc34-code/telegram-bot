@@ -1,5 +1,7 @@
 # Staff News FCM distributed admission (OFF)
 
+Historical stage evidence. For the combined stack's current scope and remaining activation prerequisites, see [Staff Schedule FCM distributed admission](wokker-provider-schedule-gate-review.md).
+
 Stacked on #835 7c2171d0. **Only one real sender** is wired: existing unified
 staff News FCM. No other provider, no real calls, production flags/DB or release.
 Absent/empty/0 `WOKKER_PROVIDER_NEWS_GATE` leaves existing path unchanged.

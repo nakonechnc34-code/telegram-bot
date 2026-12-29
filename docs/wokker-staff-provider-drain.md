@@ -1,5 +1,7 @@
 # Staff provider drain evidence (OFF)
 
+Historical stage evidence. For the combined stack's current scope and remaining activation prerequisites, see [Staff Schedule FCM distributed admission](wokker-provider-schedule-gate-review.md).
+
 Separate candidate following #821 on main 7bc5067d. Does not enable overlap,
 change database claims, roles, routes, recipients, provider settings, worker
 schedules, retries or Amvera configuration. `WOKKER_STAFF_PROVIDER_DRAIN`

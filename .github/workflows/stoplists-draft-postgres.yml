@@ -8,6 +8,8 @@ on:
       - 'docs/sql/stoplists-plan-drafts-review-only.sql'
       - 'docs/sql/stoplists-plan-drafts-role-review.sql'
       - 'docs/sql/iiko-shared-admission-review-only.sql'
+      - 'docs/sql/iiko-shared-admission-stage-review-only.sql'
+      - 'utils/iiko_gate_provision_once.py'
       - 'tests/test_iiko_gate_creator_operator_pg.py'
       - '.github/workflows/stoplists-draft-postgres.yml'
   workflow_dispatch:

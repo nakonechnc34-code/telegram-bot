@@ -130,6 +130,7 @@ def created(monkeypatch):
                     cur.execute("ALTER DEFAULT PRIVILEGES FOR ROLE wokker_iiko_gate_owner REVOKE ALL ON SCHEMAS FROM anon,authenticated,service_role")
                 names=sql.SQL(",").join(map(sql.Identifier,present))
                 cur.execute(sql.SQL("DROP OWNED BY {}").format(names))
+
                 cur.execute(sql.SQL("DROP ROLE {}").format(names))
 
 
@@ -273,3 +274,92 @@ def test_operator_tls_preflight_refuses_unapproved_dsn_without_connect(tmp_path,
     result=owner.operator_transport_off(base)
     assert result["dsn_matches"] and result["ca_matches"] and not result["tls_verified"] and calls==[True]
     assert set(result)=={"dsn_matches","ca_matches","tls_verified","operator_role_verified","provider_calls","publication_allowed"}
+
+def test_staged_nologin_and_once_transition_real_pg(monkeypatch,tmp_path):
+    from utils import iiko_gate_provision_once as provision
+    stage=Path(__file__).resolve().parents[1]/"docs/sql/iiko-shared-admission-stage-review-only.sql"
+    assert provision._STAGE_FINGERPRINT in stage.read_text()
+    assert MIGRATION.read_text() in stage.read_text()
+    a,rev=uuid4(),uuid4()
+    password="fixture_only_runtime_password_32_or_more"
+    try:
+        with connection() as db,db.cursor() as cur:
+            cur.execute("SELECT count(*) FROM pg_roles WHERE rolname=ANY(%s)",(list(ROLES),))
+            assert cur.fetchone()==(0,)
+            cur.execute("""CREATE ROLE postgres LOGIN CREATEROLE CREATEDB BYPASSRLS NOINHERIT PASSWORD 'fixture_creator_password';
+                CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;
+                ALTER DATABASE stoplists_draft_test OWNER TO postgres;""")
+        with connection("postgres") as db,db.cursor() as cur:
+            cur.execute("CREATE TABLE public.fixture_stage_legacy(value text); GRANT SELECT ON public.fixture_stage_legacy TO PUBLIC")
+        with pytest.raises(psycopg2.Error),connection("postgres") as db,db.cursor() as cur:
+            cur.execute(stage.read_text())
+        with connection() as db,db.cursor() as cur:
+            cur.execute("SELECT to_regnamespace('wokker_iiko_admission') IS NULL,count(*) FROM pg_roles WHERE rolname IN (%s,%s)",(OWNER,RUNTIME))
+            assert cur.fetchone()==(True,0)
+        with connection("postgres") as db,db.cursor() as cur:
+            cur.execute("REVOKE ALL ON public.fixture_stage_legacy FROM PUBLIC")
+            cur.execute(stage.read_text())
+        with connection() as db,db.cursor() as cur:
+            cur.execute("SELECT rolname,rolcanlogin FROM pg_roles WHERE rolname IN (%s,%s) ORDER BY rolname",(OWNER,RUNTIME))
+            assert cur.fetchall()==[(OWNER,False),(RUNTIME,False)]
+            cur.execute("SELECT count(*) FROM wokker_iiko_admission.account")
+            assert cur.fetchone()==(0,)
+        local=f"host=127.0.0.1 port=5432 dbname=stoplists_draft_test user={RUNTIME} password={password} sslmode=verify-full"
+        st=admission.Store(local,"stoplists_draft_test",Authority(a,rev,False,True,True),SOURCE,cloud_plan=PLAN,
+            lane="stoplists",company_key=admission.company_key_fingerprint(KEY,BINDING),
+            reused_roster=admission.credential_fingerprint(ROSTER,BINDING))
+        args=(st,admission.credential_fingerprint(SALES,BINDING),password,(2,30,30,10000))
+        with pytest.raises(RuntimeError,match="fixture rollback"),connection("postgres") as db,db.cursor() as cur:
+            provision._transition(cur,*args)
+            raise RuntimeError("fixture rollback")
+        with connection() as db,db.cursor() as cur:
+            cur.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname=%s",(RUNTIME,))
+            assert cur.fetchone()==(False,)
+            cur.execute("SELECT count(*) FROM wokker_iiko_admission.account")
+            assert cur.fetchone()==(0,)
+        with connection("postgres") as db,db.cursor() as cur:
+            provision._transition(cur,*args)
+        with connection() as db,db.cursor() as cur:
+            cur.execute("SELECT active,cloud_reuses_roster_verified FROM wokker_iiko_admission.account")
+            assert cur.fetchall()==[(False,True)]
+            cur.execute("SELECT count(*) FROM wokker_iiko_admission.method")
+            assert cur.fetchone()==(len(set(METHODS.values())),)
+        cfg=parse_dsn(DSN)
+        cfg.update(user=RUNTIME,password=password)
+        runtime=psycopg2.connect(**cfg)
+        try:
+            with runtime,runtime.cursor() as cur:
+                cur.execute("SELECT current_user,session_user")
+                assert cur.fetchone()==(RUNTIME,RUNTIME)
+                monkeypatch.setenv(admission.COMPANY_MODE,"0")
+                monkeypatch.setenv(admission.CREATOR_MODE,"0")
+                st._verify(cur,lock_account=False,inspection_modes=(True,True))
+        finally:
+            runtime.close()
+        with pytest.raises(ValueError),connection("postgres") as db,db.cursor() as cur:
+            provision._transition(cur,*args)
+        attempt=uuid4()
+        provision._reserve(attempt,tmp_path)
+        with pytest.raises(FileExistsError):provision._reserve(attempt,tmp_path)
+        marker=next(tmp_path.iterdir())
+        assert password not in marker.read_text()
+    finally:
+        with connection() as db,db.cursor() as cur:
+            cur.execute("ALTER DATABASE stoplists_draft_test OWNER TO stoplists_fixture")
+            cur.execute("SELECT rolname FROM pg_roles WHERE rolname=ANY(%s)",(list(ROLES),))
+            present=[x[0] for x in cur.fetchall()]
+            if present:
+                names=sql.SQL(",").join(map(sql.Identifier,present))
+                cur.execute(sql.SQL("DROP OWNED BY {}").format(names))
+                cur.execute(sql.SQL("DROP ROLE {}").format(names))
+
+
+def test_provision_default_off_and_expired_no_attempt(monkeypatch):
+    from utils import iiko_gate_provision_once as provision
+    from datetime import datetime,timezone,timedelta
+    for name in (admission.FLAG,admission.COMPANY_MODE,admission.CREATOR_MODE):monkeypatch.setenv(name,"0")
+    monkeypatch.delenv(provision.FLAG,raising=False)
+    assert provision.run_once("not-a-dsn")=="off"
+    monkeypatch.setenv(provision.FLAG,str(uuid4()))
+    monkeypatch.setenv(provision.UNTIL,(datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat())
+    assert provision.run_once("not-a-dsn")=="unqualified"

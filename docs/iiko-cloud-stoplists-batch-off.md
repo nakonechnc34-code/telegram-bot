@@ -280,3 +280,41 @@ current/session role, PostgreSQL version and exact database owner/CREATEROLE.
 It returns booleans only. A transaction-pooler, absent CA, wrong role, or
 unreachable endpoint is a hard operator blocker; no fallback or legacy DSN
 change. Do not treat successful read-only transport check as DDL authorization.
+
+### Separately approved stage/one-attempt provisioning candidate
+
+Do not enable this merely because the common-key identity matches. Exact
+`docs/sql/iiko-shared-admission-stage-review-only.sql` is an explicit transaction
+for the reviewed non-super postgres DB owner. It creates only the three gate
+tables, two NOLOGIN roles and immutable stage schema digest. It refuses existing
+objects, unsafe public/legacy permissions or extra membership; no passwords or
+grant rows. Stage and subsequent transition need separate owner approval.
+
+One-time deployment approval identifier, exact revision and <=20 minute expiry:
+`WOKKER_IIKO_GATE_PROVISION_ONCE` (new operation UUID),
+`WOKKER_IIKO_GATE_PROVISION_APPROVED_REVISION`,
+`WOKKER_IIKO_GATE_PROVISION_UNTIL`. Set explicit measured safe
+`WOKKER_IIKO_GATE_PROVISION_ACCOUNT_SECONDS`, `_BUCKET_SECONDS`,
+`_LEASE_SECONDS`, `_LEDGER_LIMIT` only with owner-approved quota evidence.
+Use the same runtime DSN secret (random >32 character password) and independently
+validated plan/key/binding/CA. The installed actual DATABASE_URL must already
+pass owner transport qualification; never replace/simplify legacy Sales DSN
+to make it pass. No source/shared/creator/company flag may be ON.
+
+The optional startup context is OFF absent an explicit operation UUID and does
+not block app readiness. It reserves a nonsecret persistent /data marker by
+exclusive create and fsync before DB connection, then uses a fixed advisory
+lock and exact staged catalog digest/role/membership/legacy ACL checks. It
+creates one inactive grant and exact buckets in a single transaction with
+the runtime role LOGIN transition using libpq's SCRAM verifier (no plaintext
+SQL). It will not proceed with obvious statement/DDL logging enabled. Hosted
+database audit policy is not proved by the app; the verifier remains sensitive.
+No raw error, verifier, HMAC, IDs or secret are printed. On any attempted
+failure or uncertain commit, the marker prevents automatic replay; reconcile
+owner-side before separately authorizing a new UUID. Successful attempt is
+not activation; independently verify runtime TLS/ACL and both grants, then
+remove provisioning flag, expiry, approval and quota inputs. Keep nonsecret
+attempt marker only as required for reconciliation/audit, remove it only
+after the operation is closed and no retry can occur. Password rotation,
+recovery, existing account modifications and enabling either source are
+not in this candidate and require separate reviewed owner action.

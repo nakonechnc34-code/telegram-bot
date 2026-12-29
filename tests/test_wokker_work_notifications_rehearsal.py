@@ -499,11 +499,53 @@ def test_rehearsal(query, restored, monkeypatch):
     for topic in (NEWS,SCHEDULE,"ios-news","ios-schedule"):
         assert not take_new(q,topic,day)
     active = "SET LOCAL wokker_work.staff='on'; "
-    android = [q(active+"SELECT outbox_id FROM wokker_work.android_news(NULL)",role=NEWS)[0][0],
-               q(active+"SELECT outbox_id FROM wokker_work.android_schedule(%s,NULL)",(day,),SCHEDULE)[0][0]]
+    # Both FCM authorities share one generation but have distinct permit lanes.
+    q((SQL/"wokker-provider-quiescence-review.sql").read_text(),role="ci")
+    q((SQL/"wokker-provider-quiescence-news-review.sql").read_text(),role="ci")
+    q((SQL/"wokker-provider-quiescence-schedule-review.sql").read_text(),role="ci")
+    shared,gen,who=map(str,(uuid4(),uuid4(),uuid4()))
+    q("INSERT INTO wokker_provider_quiescence_review.gate VALUES(%s,%s,'open')",(shared,gen),"ci")
+    q("INSERT INTO wokker_provider_quiescence_review.news_binding VALUES(true,%s,%s)",(shared,gen),"ci")
+    permits=[]
+    android=[]
+    for role,kind in ((NEWS,"news"),(SCHEDULE,"schedule")):
+        token=str(uuid4())
+        with q.actor(role) as c:
+            c.connection.autocommit=False
+            c.execute(f"SELECT wokker_provider_quiescence_review.{kind}_reserve(%s,%s,%s,%s)",
+                      (shared,gen,who,token))
+            assert c.fetchone()==(True,)
+            c.execute("SET LOCAL wokker_work.staff='on'")
+            if kind=="news":
+                c.execute("SELECT outbox_id,user_id,generation FROM wokker_work.android_news(NULL)")
+            else:
+                c.execute("SELECT outbox_id,user_id,generation FROM wokker_work.android_schedule(%s,NULL)",(day,))
+            row=c.fetchone()
+            assert row is not None
+            c.connection.commit()
+        permits.append((role,kind,token,row))
+        android.append(row[0])
+    # Even knowing a different lane's synthetic permit tuple cannot finish it.
+    assert q("SELECT wokker_provider_quiescence_review.schedule_finish(%s,%s,%s,%s,'terminal')",
+             (shared,gen,who,permits[0][2]),SCHEDULE)==[(False,)]
+    assert q("SELECT wokker_provider_quiescence_review.news_finish(%s,%s,%s,%s,'terminal')",
+             (shared,gen,who,permits[1][2]),NEWS)==[(False,)]
+    assert q("SELECT wokker_provider_quiescence_review.begin_drain(%s,%s)",(shared,gen),"ci")==[(True,)]
+    assert q("SELECT wokker_provider_quiescence_review.quiescent(%s,%s)",(shared,gen),"ci")==[(False,)]
     handles = [q(active+"SELECT handle FROM wokker_work.ios_take(%s,NULL,%s)",(kind,day),IOS)[0][0]
                for kind in ("news.published","schedule.published")]
-    finish_android(q,"accepted")
+    # Actual role-specific delivery finish and permit finish share commit.
+    for role,kind,token,row in permits:
+        with q.actor(role) as c:
+            c.connection.autocommit=False
+            name="wokker_push_runtime.finish_news" if kind=="news" else "wokker_push_schedule.finish_schedule"
+            c.execute(f"SELECT {name}(%s,%s,%s,'accepted')",row)
+            assert c.fetchone()==("accepted",)
+            c.execute(f"SELECT wokker_provider_quiescence_review.{kind}_finish(%s,%s,%s,%s,'terminal')",
+                      (shared,gen,who,token))
+            assert c.fetchone()==(True,)
+            c.connection.commit()
+    assert q("SELECT wokker_provider_quiescence_review.quiescent(%s,%s)",(shared,gen),"ci")==[(True,)]
     for event in android:
         assert q(active+"SELECT wokker_work.android_open(%s,78421,'a1')",(event,),PORTAL)==[(True,)]
     for handle in handles:
@@ -512,8 +554,103 @@ def test_rehearsal(query, restored, monkeypatch):
     # A shutdown after provider I/O but before recording a result must not
     # require restarting a sender or admitting another delivery to recover.
     publish(q,day,6,staff=True)
-    assert q(active+"SELECT outbox_id FROM wokker_work.android_news(NULL)",role=NEWS)
+    # Exact actual News claim + permit commit in one transaction under
+    # the existing restricted sender role.
+    qs,qg,qo,qt,new_owner,new_token=map(str,(uuid4(),uuid4(),uuid4(),uuid4(),uuid4(),uuid4()))
+    q("INSERT INTO wokker_provider_quiescence_review.gate VALUES(%s,%s,'open')",(qs,qg),"ci")
+    # Fixture-only explicit new generation after proven terminal old state.
+    q("UPDATE wokker_provider_quiescence_review.news_binding SET scope=%s,generation=%s WHERE singleton",(qs,qg),"ci")
+    with pytest.raises(InsufficientPrivilege):
+        q("SELECT * FROM wokker_provider_quiescence_review.permit",role=NEWS)
+    with pytest.raises(InsufficientPrivilege):
+        q("SELECT wokker_provider_quiescence_review.reserve(%s,%s,%s,%s,'smtp')",
+          (qs,qg,qo,qt),NEWS)
+    assert q("SELECT wokker_provider_quiescence_review.news_reserve(%s,%s,%s,%s)",
+             (qs,str(uuid4()),qo,qt),NEWS)==[(False,)]
+    script=r'''
+import os,sys,re,psycopg2
+from contextlib import closing
+dsn=os.environ["WOKKER_PROVIDER_REVIEW_FIXTURE"]
+assert re.fullmatch(r"postgresql://ci:ci@127\.0\.0\.1:5432/wk_after_[0-9a-f]{32}",dsn)
+scope,gen,owner,token,lane=sys.argv[1:]
+assert lane in ('news','schedule')
+with closing(psycopg2.connect(dsn)) as conn,conn,conn.cursor() as cur:
+    cur.execute('SET LOCAL ROLE wokker_push_'+lane+'_sender')
+    cur.execute('SELECT wokker_provider_quiescence_review.'+lane+'_reserve(%s,%s,%s,%s)',(scope,gen,owner,token))
+    allowed=cur.fetchone()[0]
+    if allowed:
+        assert lane=="news", "new Schedule replica must be denied before claim"
+        cur.execute("SET LOCAL wokker_work.staff='on'")
+        cur.execute("SELECT outbox_id FROM wokker_work.android_news(NULL)")
+        assert len(cur.fetchall())==1
+print("claimed" if allowed else "denied",flush=True)
+'''
+    def claim_process(owner,token,lane='news'):
+        return subprocess.check_output([sys.executable,"-c",script,qs,qg,owner,token,lane],
+            env=dict(os.environ,WOKKER_PROVIDER_REVIEW_FIXTURE=restored),text=True,timeout=10).strip()
+    assert claim_process(qo,qt)=="claimed"
+    assert q("SELECT wokker_provider_quiescence_review.begin_drain(%s,%s)",(qs,qg),"ci")==[(True,)]
+    assert claim_process(new_owner,new_token)=="denied"
+    assert claim_process(new_owner,str(uuid4()),"schedule")=="denied"
+    assert q("SELECT wokker_provider_quiescence_review.quiescent(%s,%s)",(qs,qg),"ci")==[(False,)]
     assert q(active+"SELECT handle FROM wokker_work.ios_take('news.published',NULL,NULL)",role=IOS)
+    # The actual independent SQL connections have committed both fences;
+    # simulate an old worker whose async FCM / blocking iOS await is cancelled,
+    # then let new connections race the same deliveries before local completion.
+    import asyncio
+    import threading
+    from utils.wokker_staff_provider_drain import ProviderLedger
+
+    async def cancel_after_claim():
+        ledger = ProviderLedger()
+        fcm_entered, fcm_release = asyncio.Event(), asyncio.Event()
+        ios_entered, ios_release = threading.Event(), threading.Event()
+        accepted = []
+        async def fake_fcm():
+            fcm_entered.set()
+            await fcm_release.wait()
+            accepted.append("fcm")
+            return "accepted"
+        def fake_ios():
+            ios_entered.set()
+            assert ios_release.wait(5)
+            accepted.append("ios")
+            return "accepted"
+        jobs = [asyncio.create_task(ledger.run(fake_fcm, timeout=4, terminal=lambda x: x=="accepted")),
+                asyncio.create_task(ledger.run(lambda: asyncio.to_thread(fake_ios), timeout=4,
+                                               terminal=lambda x: x=="accepted"))]
+        try:
+            await asyncio.wait_for(fcm_entered.wait(), timeout=2)
+            assert await asyncio.to_thread(ios_entered.wait, 2)
+            for job in jobs:
+                job.cancel()
+            for job in jobs:
+                with pytest.raises(asyncio.CancelledError):
+                    await job
+            assert not ledger.ready and ledger.active_count == 2
+            assert not await ledger.drain(timeout=.01)
+            # q opens a distinct real PostgreSQL connection for every call.
+            assert not q(active+"SELECT outbox_id FROM wokker_work.android_news(NULL)",role=NEWS)
+            assert not q(active+"SELECT handle FROM wokker_work.ios_take('news.published',NULL,NULL)",role=IOS)
+            with pytest.raises(RaiseException, match="Drain active"):
+                q(PAUSE)
+        finally:
+            fcm_release.set()
+            ios_release.set()
+            await asyncio.gather(*jobs, return_exceptions=True)
+        assert await ledger.drain(timeout=2) and sorted(accepted)==["fcm","ios"]
+        assert not ledger.ready and ledger.uncertain
+        # The abandoned receipt has not been rewritten: preserve the existing
+        # explicit expiry and pause/reconciliation test below.
+        assert not q(active+"SELECT outbox_id FROM wokker_work.android_news(NULL)",role=NEWS)
+        assert not q(active+"SELECT handle FROM wokker_work.ios_take('news.published',NULL,NULL)",role=IOS)
+
+    asyncio.run(cancel_after_claim())
+    assert q("SELECT wokker_provider_quiescence_review.news_finish(%s,%s,%s,%s,'unknown')",(qs,qg,qo,qt),NEWS)==[(True,)]
+    assert q("SELECT wokker_provider_quiescence_review.quiescent(%s,%s)",(qs,qg),"ci")==[(False,)]
+    q("DROP SCHEMA wokker_provider_quiescence_review CASCADE",role="ci")
+    q("DROP ROLE wokker_provider_news_definer",role="ci")
+    q("DROP ROLE wokker_provider_schedule_definer",role="ci")
     with pytest.raises(RaiseException, match="Drain active"):
         q(PAUSE)
     q("""UPDATE wokker_work.targets SET lease_until=now()-interval '1 second' WHERE state='sending';
@@ -669,3 +806,84 @@ def _publish_as_staff(q, restored, monkeypatch, day):
     finish_android(q,"accepted")
     for handle, in q("SELECT handle FROM wokker_work.targets WHERE state='sending' AND channel='ios'"):
         assert q("SELECT wokker_work.ios_finish(%s,'accepted')",(handle,),IOS)==[("accepted",)]
+
+
+def test_provider_quiescence_review_uses_independent_processes(query, restored):
+    """Review-only fence. Both subprocesses use the exact disposable DSN."""
+    import re
+    assert re.fullmatch(r"postgresql://ci:ci@127\.0\.0\.1:5432/wk_after_[0-9a-f]{32}",restored)
+    q=query
+    q((SQL/"wokker-provider-quiescence-review.sql").read_text(),role="ci")
+    try:
+        # No default privilege for a pre-existing worker role.
+        assert q("SELECT has_schema_privilege('wokker_push_news_sender','wokker_provider_quiescence_review','USAGE')",role="ci")==[(False,)]
+        child = r'''
+import os,sys,psycopg2,re
+from contextlib import closing
+dsn=os.environ["WOKKER_PROVIDER_REVIEW_FIXTURE"]
+assert re.fullmatch(r"postgresql://ci:ci@127\.0\.0\.1:5432/wk_after_[0-9a-f]{32}",dsn)
+scope,generation,owner,token,lane=sys.argv[1:]
+with closing(psycopg2.connect(dsn)) as conn,conn,conn.cursor() as cur:
+    cur.execute("SELECT wokker_provider_quiescence_review.reserve(%s,%s,%s,%s,%s)",
+                (scope,generation,owner,token,lane))
+    allowed=cur.fetchone()[0]
+print("reserved" if allowed else "denied",flush=True)
+if not allowed:
+    sys.exit(0)
+# Mock provider stays in flight until the test releases it; no network.
+outcome=sys.stdin.readline().strip()
+assert outcome in ("terminal","unknown")
+with closing(psycopg2.connect(dsn)) as conn,conn,conn.cursor() as cur:
+    cur.execute("SELECT wokker_provider_quiescence_review.finish(%s,%s,%s,%s,%s)",
+                (scope,generation,owner,token,outcome))
+    assert cur.fetchone()==(True,)
+print("fake-" + outcome,flush=True)
+'''
+        env=dict(os.environ,WOKKER_PROVIDER_REVIEW_FIXTURE=restored)
+        # subprocess timeout for initial pipe receive (portable via thread).
+        def until_line(proc):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future=pool.submit(proc.stdout.readline)
+                try:
+                    return future.result(timeout=10).strip()
+                except BaseException:
+                    proc.kill()
+                    raise
+        def start(*args):
+            return subprocess.Popen([sys.executable,"-c",child,*args],env=env,
+                    stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        for outcome in ("terminal","unknown","killed"):
+            s,g,o,t,other,other_token=map(str,(uuid4(),uuid4(),uuid4(),uuid4(),uuid4(),uuid4()))
+            q("INSERT INTO wokker_provider_quiescence_review.gate VALUES(%s,%s,'open')",(s,g),"ci")
+            old=start(s,g,o,t,"ios")
+            try:
+                assert until_line(old)=="reserved"
+                assert q("SELECT wokker_provider_quiescence_review.begin_drain(%s,%s)",(s,g),"ci")==[(True,)]
+                assert q("SELECT wokker_provider_quiescence_review.quiescent(%s,%s)",(s,g),"ci")==[(False,)]
+                new=start(s,g,other,other_token,"smtp")
+                try:
+                    assert until_line(new)=="denied"
+                    assert new.wait(timeout=10)==0
+                finally:
+                    if new.poll() is None:new.kill()
+                    new.wait(timeout=10)
+                # Wrong owner cannot release the old permit.
+                assert q("SELECT wokker_provider_quiescence_review.finish(%s,%s,%s,%s,'terminal')",
+                         (s,g,other,t),"ci")==[(False,)]
+                if outcome=="killed":
+                    old.kill()
+                    old.wait(timeout=10)
+                else:
+                    old.stdin.write(outcome+"\n")
+                    old.stdin.flush()
+                    assert until_line(old)=="fake-"+outcome
+                    assert old.wait(timeout=10)==0
+                assert q("SELECT wokker_provider_quiescence_review.quiescent(%s,%s)",(s,g),"ci")==[(outcome=="terminal",)]
+                # Even terminal quiescence never automatically reopens admission.
+                assert q("SELECT wokker_provider_quiescence_review.reserve(%s,%s,%s,%s,'fcm')",
+                         (s,g,other,other_token),"ci")==[(False,)]
+            finally:
+                if old.poll() is None:old.kill()
+                old.wait(timeout=10)
+    finally:
+        q("DROP SCHEMA wokker_provider_quiescence_review CASCADE",role="ci")

@@ -3415,6 +3415,49 @@ def test_periodic_intake_diagnostic_phase_is_fixed_and_preserves_failure(monkeyp
     assert calls==[auto.health.HEALTH_PATH,wire.GET_PATH] # no ACK or replay after failure
 
 
+def test_periodic_worker_diagnostic_child_task_does_not_lose_phase():
+    from utils import vendor_periodic_intake as auto
+    from psycopg2 import OperationalError
+    async def scenario():
+        diagnostic=auto.WorkerDiagnostic()
+        admission=OperationalError("private admission text")
+        assert diagnostic.describe(admission)==("worker_admission","database_error","unknown")
+        async def fail():
+            auto.phase("stale_refresh")
+            raise auto.Blocked("fixed_blocker")
+        with pytest.raises(auto.Blocked) as exc:
+            await asyncio.create_task(diagnostic.capture(fail))
+        assert diagnostic.describe(exc.value)==("stale_refresh","blocked","not_database")
+        # A cleanup/heartbeat exception replacing a child failure is not
+        # misreported as the original query or assigned a stale phase.
+        finalize=OperationalError("private cleanup text")
+        assert diagnostic.describe(finalize)==("worker_finalize","database_error","unknown")
+        assert auto.failure_diagnostic(exc.value)[0]=="configuration"
+        assert "private" not in repr(diagnostic.describe(finalize))
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not DSN,reason="isolated PostgreSQL only")
+def test_periodic_worker_diagnostic_actual_pg_sqlstate_is_whitelisted():
+    from utils import vendor_periodic_intake as auto
+    conn=psycopg2.connect(DSN)
+    assert conn.info.dbname=="yandex_collector_test"
+    try:
+        diagnostic=auto.WorkerDiagnostic()
+        async def fail():
+            auto.phase("prepare")
+            with conn,conn.cursor() as cur:
+                cur.execute("CREATE TEMP TABLE diagnostic_fixture (id integer PRIMARY KEY)")
+                cur.execute("INSERT INTO diagnostic_fixture VALUES(1),(1)")
+        async def scenario():
+            with pytest.raises(psycopg2.Error) as exc:
+                await asyncio.create_task(diagnostic.capture(fail))
+            assert diagnostic.describe(exc.value)==("prepare","database_error","23505")
+            assert "diagnostic_fixture" not in repr(diagnostic.describe(exc.value))
+        asyncio.run(scenario())
+    finally:conn.close()
+
+
 def test_periodic_ack_diagnostic_keeps_exact_network_failure_and_no_mark(monkeypatch):
     import asyncio
     from types import SimpleNamespace

@@ -60,6 +60,44 @@ def failure_diagnostic(exc):
     current=_PHASE.get()
     return (current if current in _PHASES else "configuration",failure_category(exc))
 
+# The guarded worker runs cycle() as a separate task. ContextVar updates stay
+# in that child, so capture the phase before the exception unwinds across it.
+# Admission/finalization errors have a separate phase and cannot borrow a
+# previously caught child exception's location.
+_SQLSTATES=frozenset({"08000","08001","08003","08004","08006","08007","08P01",
+    "22000","22001","22003","22007","22008","22012","22P02",
+    "23502","23503","23505","23514","23P01","25P02","40001","40P01",
+    "42501","42P01","42703","42883","53300","55000","55P03",
+    "57014","57P01","57P02","57P03"})
+
+
+def failure_sqlstate(exc):
+    if not isinstance(exc,DatabaseError):return "not_database"
+    code=exc.pgcode
+    return code if type(code) is str and code in _SQLSTATES else "unknown"
+
+
+class WorkerDiagnostic:
+    def __init__(self):
+        self.phase="worker_admission"
+        self.error=None
+        self.error_phase=None
+
+    async def capture(self,runner):
+        self.phase="worker_finalize"
+        # Ensure a cycle that fails before its first phase starts at config.
+        phase("configuration")
+        try:return await runner()
+        except Exception as exc:
+            self.error=exc
+            self.error_phase=failure_diagnostic(exc)[0]
+            raise
+
+    def describe(self,exc):
+        current=self.error_phase if self.error is exc else self.phase
+        return current,failure_category(exc),failure_sqlstate(exc)
+
+
 class Blocked(RuntimeError):pass
 
 
@@ -421,19 +459,21 @@ async def run(*,execution="inline"):
     await asyncio.sleep(10)
     while os.getenv(PREFIX+"AUTO_PREPARE")=="1" and runtime.mode()==execution:
         started=asyncio.get_running_loop().time();result=None
+        diagnostic=WorkerDiagnostic()
         try:
-            result=await runtime.guarded_cycle(execution,cycle)
+            result=await runtime.guarded_cycle(execution,lambda:diagnostic.capture(cycle))
             LOG.info("Vendor automatic intake: %s",result)
         except asyncio.CancelledError:raise
         except runtime.Denied:
             result="worker_admission_blocked";LOG.warning("Vendor automatic intake: %s",result)
         except Blocked as exc:
             result=str(exc);LOG.warning("Vendor automatic intake: %s",result)
-            LOG.warning("Vendor intake diagnostic: phase=%s category=%s",*failure_diagnostic(exc))
+            LOG.warning("Vendor intake diagnostic: phase=%s category=%s sqlstate=%s",*diagnostic.describe(exc))
         except Exception as exc:
             result="unavailable_or_unconfirmed";LOG.warning("Vendor automatic intake: %s",result)
-            LOG.warning("Vendor intake diagnostic: phase=%s category=%s",*failure_diagnostic(exc))
+            LOG.warning("Vendor intake diagnostic: phase=%s category=%s sqlstate=%s",*diagnostic.describe(exc))
         LAST_RUN=(*status_pins(),health.now(),result)
+        diagnostic=None # do not retain exception/traceback while sleeping
         await asyncio.sleep(max(1,poll_interval(result)-(asyncio.get_running_loop().time()-started)))
 
 

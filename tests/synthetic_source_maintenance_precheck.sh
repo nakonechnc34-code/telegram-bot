@@ -87,7 +87,7 @@ INSERT INTO public.synthetic VALUES (1);
 SQL
 admin -c "CREATE ROLE fixture_owner LOGIN INHERIT CREATEROLE CREATEDB REPLICATION BYPASSRLS NOSUPERUSER PASSWORD '$pw'" >/dev/null
 admin -c 'ALTER DATABASE postgres OWNER TO fixture_owner' >/dev/null
-[[ "$(admin -Atc \"SELECT NOT rolsuper AND rolcreaterole AND rolcreatedb AND rolreplication AND rolbypassrls FROM pg_roles WHERE rolname='fixture_owner'\")" == t ]]
+[[ "$(admin -Atc "SELECT NOT rolsuper AND rolcreaterole AND rolcreatedb AND rolreplication AND rolbypassrls FROM pg_roles WHERE rolname='fixture_owner'")" == t ]]
 docker restart "$id" >/dev/null
 wait_pg
 port="$(docker port "$id" 5432/tcp | sed 's/^127.0.0.1://')"

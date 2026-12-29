@@ -1,0 +1,26 @@
+name: Encrypted migration transport synthetic rehearsal
+on:
+  pull_request:
+    paths:
+      - 'tests/synthetic_migration_transport.py'
+      - 'docs/migration-bounded-transport.md'
+      - '.github/workflows/migration-bounded-transport.yml'
+  workflow_dispatch:
+jobs:
+  synthetic-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    env:
+      WOKKER_MIGRATION_TRANSPORT_SYNTHETIC: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install authenticated encryption on disposable runner
+        run: |
+          if ! command -v age >/dev/null || ! command -v age-keygen >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends age
+          fi
+      - name: Rehearse PG17 custom dump and bounded ciphertext transport
+        run: python3 tests/synthetic_migration_transport.py -v

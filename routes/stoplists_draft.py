@@ -123,8 +123,17 @@ def _route_id(value):
     return uid
 
 
+def _plan_transaction(cur):
+    # Hold the existing legacy scope locks and restricted writer role in one
+    # connection/transaction. No network calls, waits/retries or separate commit.
+    cur.execute("SET LOCAL lock_timeout = '1s'")
+    cur.execute("SET LOCAL statement_timeout = '4s'")
+    cur.execute("SET LOCAL idle_in_transaction_session_timeout = '8s'")
+
+
 def list_drafts(actor_id):
     with get_conn() as db, db.cursor() as cur:
+        _plan_transaction(cur)
         points=catalog_rows(cur,actor_id)
         _plan_scope(cur,actor_id)
         cur.execute("""SELECT id::text,revision,plan FROM wokker_stoplists_plan.plan_drafts
@@ -154,6 +163,7 @@ def save_draft(actor_id,body):
     plan=body["plan"]
     with get_conn() as db, db.cursor() as cur:
         # Keep the owner and live restaurant scope stable through the write.
+        _plan_transaction(cur)
         points=catalog_rows(cur,actor_id,lock=True)
         validate_plan(plan,points)
         _plan_scope(cur,actor_id)

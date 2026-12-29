@@ -5,7 +5,8 @@ umask 077
 [[ "${GITHUB_ACTIONS:-}" == true && "${WOKKER_SOURCE_PREFLIGHT_SYNTHETIC:-}" == 1 && $# == 0 ]]
 tmp="$(mktemp -d)"
 id=""
-cleanup(){ [[ -z "$id" ]] || docker rm -fv "$id" >/dev/null 2>&1; rm -rf "$tmp"; }
+hold_id=""
+cleanup(){ for cid in "$id" "$hold_id"; do [[ -z "$cid" ]] || docker rm -fv "$cid" >/dev/null 2>&1 || true; done; rm -rf "$tmp"; }
 trap cleanup EXIT
 docker pull postgres:17-bookworm >/dev/null
 base="$(docker image inspect postgres:17-bookworm --format '{{index .RepoDigests 0}}')"
@@ -33,6 +34,7 @@ done
 [[ "$(docker inspect --format '{{.State.Running}}' "$hold_id")" == true ]]
 [[ "$(docker logs "$hold_id" 2>/dev/null | wc -l)" == 1 ]]
 docker rm -f "$hold_id" >/dev/null
+hold_id=""
 echo 'PASS terminal HOLD remains inert; no second precheck'
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=fixture-ca -keyout "$tmp/ca.key" -out "$tmp/ca.crt" >/dev/null 2>&1
@@ -59,14 +61,25 @@ docker cp "$tmp/hba" "$id:/tmp/fixture-hba"
 docker exec -u root "$id" chown postgres:postgres /tmp/fixture-hba
 for setting in "ssl=on" "ssl_cert_file='/tmp/server.crt'" "ssl_key_file='/tmp/server.key'" "hba_file='/tmp/fixture-hba'"; do admin -c "ALTER SYSTEM SET $setting" >/dev/null; done
 admin >/dev/null <<'SQL'
+CREATE ROLE wokker_fixture NOLOGIN;
+CREATE ROLE supabase_fixture NOLOGIN;
+CREATE SCHEMA auth AUTHORIZATION supabase_fixture;
+CREATE SCHEMA extensions;
+CREATE SCHEMA graphql AUTHORIZATION supabase_fixture;
+CREATE SCHEMA graphql_public AUTHORIZATION supabase_fixture;
+CREATE SCHEMA pgbouncer AUTHORIZATION supabase_fixture;
+CREATE SCHEMA realtime AUTHORIZATION supabase_fixture;
+CREATE SCHEMA storage AUTHORIZATION supabase_fixture;
+CREATE SCHEMA supabase_migrations;
+CREATE SCHEMA vault AUTHORIZATION supabase_fixture;
 CREATE SCHEMA wokker_push_policy;
 CREATE SCHEMA wokker_push_runtime;
-CREATE SCHEMA wokker_stoplists_plan;
-CREATE SCHEMA wokker_vendor_reviews;
-CREATE SCHEMA wokker_yandex_acl;
-CREATE SCHEMA wokker_yandex_collector;
-CREATE SCHEMA wokker_yandex_health;
-CREATE SCHEMA wokker_yandex_ratings;
+CREATE SCHEMA wokker_stoplists_plan AUTHORIZATION wokker_fixture;
+CREATE SCHEMA wokker_vendor_reviews AUTHORIZATION wokker_fixture;
+CREATE SCHEMA wokker_yandex_acl AUTHORIZATION wokker_fixture;
+CREATE SCHEMA wokker_yandex_collector AUTHORIZATION wokker_fixture;
+CREATE SCHEMA wokker_yandex_health AUTHORIZATION wokker_fixture;
+CREATE SCHEMA wokker_yandex_ratings AUTHORIZATION wokker_fixture;
 CREATE TABLE public.synthetic(id int primary key);
 INSERT INTO public.synthetic VALUES (1);
 SQL

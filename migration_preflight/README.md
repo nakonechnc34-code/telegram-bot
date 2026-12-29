@@ -1,9 +1,10 @@
 # Source maintenance precheck (draft; no application deployment)
 
 This isolated image is intentionally excluded from the root Dockerfile,
-Amvera configuration and app startup. The client-only Dockerfile requires an explicit Debian 13 base digest in
-synthetic CI. Pin the verified base and complete OS manifest after audit,
-then recheck exact CI. The previous Debian12/age image is rejected by audit. It does NOT implement a dump/export, storage credentials, object
+Amvera configuration and app startup. The client-only Dockerfile pins the actual Debian13.8 base digest and
+complete OS package manifest SHA256. The previous Debian12/age image is
+rejected by audit. The minimal client alternative remains HOLD on unsuppressed
+OS high advisories; profile fixture success is not security approval. It does NOT implement a dump/export, storage credentials, object
 write, DB write, migration, file-content read or worker. The copied inventory
 scanner is the exact reviewed #896 blob
 `804bbb169cdd572f7c4377fa495eeb5b2179926b`. Only fixed aggregate codes/counts
@@ -12,8 +13,10 @@ are emitted. It uses no app imports. #880 proves synthetic ACL/restore and
 
 ## Invocation only after actual owner approval
 
-For a disposable synthetic environment build this Dockerfile with the verified
-Debian13 base digest. It contains only Python, psycopg2 and CA dependencies;
+For a disposable synthetic environment build this Dockerfile with its literal
+Debian13 base digest (sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979).
+The exact installed dpkg manifest is checked against
+sha256:d7a1845849c62ed6306833b426cd919c0ca32aa6efe4ba6a1998503088fd9abc. It contains only Python, psycopg2 and CA dependencies;
 no PostgreSQL server/client executable, gosu, age, Pillow or Bleach.
 The current root configuration is not changed here. Amvera's documented
 Docker config uses a path to a Dockerfile and a scalar args string. Before a
@@ -124,3 +127,18 @@ Official branch/rollback docs:
 - https://docs.amvera.ru/applications/git/webhooks.html
 - https://docs.amvera.ru/applications/git/secondary-origin.html
 - https://docs.amvera.ru/applications/version-control.html
+
+## Image audit gate
+
+The first exact minimal Debian13.8 fixture (91884598, workflow 52640943944)
+proved actual client image metadata scan, inert health, and nonsuper PG17
+TLS/catalog. Trivy 0.77.0 comprehensive unsuppressed HIGH/CRITICAL scan
+reported 90 HIGH, 0 CRITICAL, no fixed version supplied in the scan
+(affected/fix_deferred Debian advisories). This is a hard release blocker,
+not a claim that the findings are harmless. The image omits PostgreSQL
+executables, age/gosu, WOKKER/Pillow/Bleach and avoids HTML/XML/tar/SQLite,
+Kerberos negotiation and mount-helper operations in the precheck; transitive
+runtime reachability and generic OS issues still require security review.
+Do not approve or deploy this image solely from the profile tests. Further
+migration remains HOLD until safe access, verified source mode/rollback,
+and explicit risk resolution/approval.

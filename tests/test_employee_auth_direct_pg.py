@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from test_portal_employee_auth_pool import (
+from tests.test_portal_employee_auth_pool import (
     test_employee_auth_pool_direct_role_and_fail_closed_routing as _role_rehearsal,
 )
 from utils import direct_database_tls as primary, employee_auth_pool as pool

@@ -168,6 +168,8 @@ _ATTEST="""WITH runtime AS (
  WHERE to_regclass('wokker_vendor_reviews.order_observation_alert_quarantine') IS NOT NULL
  UNION ALL SELECT 'wokker_vendor_reviews','order_observation_attempt_hold',true,true,false,false
  WHERE to_regclass('wokker_vendor_reviews.order_observation_attempt_hold') IS NOT NULL
+ UNION ALL SELECT 'wokker_vendor_reviews','order_observation_terminal_unknown',true,true,false,false
+ WHERE to_regclass('wokker_vendor_reviews.order_observation_terminal_unknown') IS NOT NULL
  UNION ALL SELECT * FROM (VALUES
  ('wokker_vendor_reviews','order_observation_prior_day_approval',true,true,false,false),
  ('wokker_vendor_reviews','order_observation_prior_day_claim',true,true,false,false)

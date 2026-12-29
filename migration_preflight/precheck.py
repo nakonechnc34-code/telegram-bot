@@ -87,7 +87,7 @@ def source_target(env):
     return Target(host, 5432, db, cfg["user"], cfg["password"], pinned_ca(), "postgres")
 
 
-DEPENDENCIES = """
+DEPENDENCIES = r"""
 WITH app AS (SELECT oid FROM pg_namespace WHERE nspname=ANY(%s)),
 obj AS (
  SELECT 'pg_class'::regclass::oid classid,c.oid FROM pg_class c WHERE c.relnamespace IN(SELECT oid FROM app)
@@ -102,7 +102,7 @@ obj AS (
 SELECT
  (SELECT count(*) FROM obj o JOIN pg_depend d ON d.classid=o.classid AND d.objid=o.oid
    CROSS JOIN LATERAL pg_identify_object(d.refclassid,d.refobjid,d.refobjsubid) i
-   WHERE i.schema IS NOT NULL AND i.schema NOT LIKE 'pg_%' AND i.schema<>'information_schema'
+   WHERE i.schema IS NOT NULL AND left(i.schema,3)<>'pg_' AND i.schema<>'information_schema'
       AND i.schema NOT IN(SELECT nspname FROM pg_namespace WHERE oid IN(SELECT oid FROM app))) +
  (SELECT count(*) FROM pg_proc p WHERE p.pronamespace IN(SELECT oid FROM app)
    AND p.prosrc ~* '(^|[^a-z_])"?(auth|storage|vault|realtime|graphql|graphql_public|cron|supabase_migrations)"?[[:space:]]*\.') +

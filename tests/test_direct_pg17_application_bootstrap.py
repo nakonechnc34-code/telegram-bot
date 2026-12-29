@@ -40,6 +40,12 @@ def _guard_child(mode):
                 raise RuntimeError("external transport disabled")
             return _fn(sock, address)
         setattr(socket.socket, name, local_only)
+    original_lookup = socket.getaddrinfo
+    def local_lookup(host, *args, **kwargs):
+        if host not in (None, "127.0.0.1", "::1", "localhost"):
+            raise RuntimeError("external DNS disabled")
+        return original_lookup(host, *args, **kwargs)
+    socket.getaddrinfo = local_lookup
 
 
 def _child(mode):

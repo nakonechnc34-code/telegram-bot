@@ -1540,9 +1540,20 @@ const pageNames = ['Главная','Табели','Начисления','От�
 const approvalLabels = {draft:'Подготовлен',tu_approved:'Утверждён ТУ',pending:'На согласовании HR',approved:'Утверждён HR',returned:'Возвращён на доработку'};
 let approvalVersion = 0;
 let approvalOverviewVersion = 0;
+let approvalContext = null, approvalOverviewContext = null;
+function clearApprovalDetail(){
+    for (const id of ['approval-detail-flow','approval-actions','approval-history','approval-badge']) byId(id).replaceChildren();
+    byId('approval-actions').inert=false;
+    byId('approval-comment-field').inert=false;
+    byId('approval-comment-field').hidden=true;
+    byId('approval-history-section').hidden=true;byId('approval-history-empty').hidden=true;
+    approvalContext=null;
+}
 function resetApproval(){
     approvalVersion++;
     approvalOverviewVersion++;
+    approvalContext=null;approvalOverviewContext=null;
+    byId('approval-cards').inert=false;byId('approval-actions').inert=false;byId('approval-comment-field').inert=false;
     for (const id of ['approval-cards','approval-detail-flow','approval-actions','approval-history','approval-overview-status','approval-status','approval-restaurant-name','approval-badge']) byId(id).replaceChildren();
     byId('approval-comment').value = '';
     byId('approval-details').hidden = true;
@@ -1580,13 +1591,17 @@ function approvalOptions(data){
 async function loadApprovalOverview() {
     const list = byId('approval-cards'), version = ++approvalOverviewVersion;
     const month = byId('approval-month').value, selected = byId('approval-restaurant').value;
-    list.replaceChildren();
+    const context=JSON.stringify([sessionRevision,month,selected,byId('approval-territory').value]);
+    const retained=!!month&&context===approvalOverviewContext&&list.childElementCount>0;
+    list.inert=retained;
+    if(!retained){list.replaceChildren();approvalOverviewContext=null;}
     const message = byId('approval-overview-status');
-    message.textContent = month ? 'Загрузка статусов…' : 'Выберите месяц';
+    message.textContent = retained?'Обновляем статусы · показаны предыдущие данные':month?'Загрузка статусов…':'Выберите месяц';
     if (!month) return;
     try {
         const response = await api('/api/timesheet/approval/overview?' + new URLSearchParams({month:month+'-01'}),{method:'GET'});
         if (version !== approvalOverviewVersion || byId('approval-panel').hidden) return;
+        list.replaceChildren();list.inert=false;approvalOverviewContext=context;
         for (const item of response.restaurants || []) {
             if (!territoryMatches(item.key,'approval-territory') || (selected && selected !== item.key)) continue;
             const card = document.createElement('article');
@@ -1634,26 +1649,30 @@ async function loadApprovalOverview() {
         }
         message.textContent = list.children.length ? '' : 'Нет ресторанов по выбранным условиям';
     } catch (error) {
-        if (version === approvalOverviewVersion) message.textContent = error.message;
+        if (version === approvalOverviewVersion) {list.replaceChildren();list.inert=false;approvalOverviewContext=null;message.textContent = error.message;}
     }
 }
 
 async function loadApproval(){
     const version=++approvalVersion, key=byId('approval-restaurant').value, month=byId('approval-month').value;
     const status=byId('approval-status'), actions=byId('approval-actions'), history=byId('approval-history');
-    actions.replaceChildren();history.replaceChildren();byId('approval-detail-flow').replaceChildren();status.textContent='Загрузка…';
-    byId('approval-comment-field').hidden=true;byId('approval-history-section').hidden=true;byId('approval-history-empty').hidden=true;
+    const context=JSON.stringify([sessionRevision,key,month,byId('approval-territory').value]);
+    const retained=!!key&&!!month&&context===approvalContext;
+    if(retained){
+        actions.inert=true;byId('approval-comment-field').inert=true;
+        status.textContent='Обновляем согласование · показаны предыдущие данные';
+    }else{clearApprovalDetail();status.textContent='Загрузка…';}
     byId('approval-detail-context').textContent='';
     byId('approval-details').hidden = !key || !month;
     loadApprovalOverview();
     if(!key||!month) return;
     byId('approval-restaurant-name').textContent = restaurantNames.get(key) || key;
     byId('approval-detail-context').textContent=staffTerritory(key)+' · '+month.slice(5)+'.'+month.slice(0,4);
-    byId('approval-badge').textContent = '';
     const payload={restaurant_key:key,month_start:month+'-01'};
     try{
         const data=await api('/api/timesheet/approval/status',{body:JSON.stringify(payload)});
         if(version!==approvalVersion)return;
+        clearApprovalDetail();approvalContext=context;
         status.textContent='';
         byId('approval-badge').className='badge '+({approved:'ok',pending:'warn',returned:'err'}[data.status]||'info');
         byId('approval-badge').textContent=approvalLabels[data.status]||data.status;
@@ -1701,7 +1720,7 @@ async function loadApproval(){
             });
             actions.append(button);
         }
-    }catch(e){if(version===approvalVersion)status.textContent=e.message;}
+    }catch(e){if(version===approvalVersion){clearApprovalDetail();status.textContent=e.message;}}
 }
 function openApproval(){
     refreshTerritoryRestaurants('approval-territory','approval-restaurant');
@@ -2248,7 +2267,7 @@ function showPage(index) {
     if(index===5 && token)loadRounding();else resetRounding();
     byId('approval-panel').hidden = index !== 4;
     if(index === 4 && token) openApproval();
-    else {approvalVersion++;approvalOverviewVersion++;}
+    else {resetApproval();}
     byId('reports-panel').hidden = ![3,12].includes(index);
     byId('reports-hours').hidden = index !== 3;
     byId('reports-kol').hidden = index !== 12;

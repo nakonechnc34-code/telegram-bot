@@ -1,0 +1,72 @@
+name: Restricted notification direct TLS isolated rehearsal
+on:
+  pull_request:
+    paths:
+      - 'utils/wokker_notification_direct_tls.py'
+      - 'utils/wokker_notification_startup.py'
+      - 'utils/wokker_notification_schedule_startup.py'
+      - 'utils/wokker_notification_ios_runtime.py'
+      - 'utils/wokker_notification_db_preflight.py'
+      - 'tests/test_notification_direct_tls.py'
+      - '.github/workflows/notification-direct-tls.yml'
+  workflow_dispatch:
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: [16, 17]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_DB: legacy_tls_fixture
+          POSTGRES_USER: legacy_tls_fixture
+          POSTGRES_PASSWORD: fixture_only_password
+        options: >-
+          --health-cmd "pg_isready -U legacy_tls_fixture -d legacy_tls_fixture"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+        ports:
+          - 5432:5432
+    env:
+      NOTIFICATION_DIRECT_TLS_TEST_ISOLATED: "1"
+      ADMIN_PASSWORD: "synthetic_fixture_only"
+      DATABASE_URL: "postgresql://legacy_tls_fixture:fixture_only_password@localhost:5432/legacy_tls_fixture"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pytest
+      - name: Configure only the disposable PostgreSQL TLS fixture
+        env:
+          SERVICE_ID: ${{ job.services.postgres.id }}
+        run: |
+          set -eu
+          d=$(mktemp -d)
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=isolated-ca \
+            -keyout "$d/ca.key" -out "$d/ca.crt" >/dev/null 2>&1
+          openssl req -new -newkey rsa:2048 -nodes -subj /CN=localhost \
+            -keyout "$d/server.key" -out "$d/server.csr" >/dev/null 2>&1
+          printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n' > "$d/extensions"
+          openssl x509 -req -in "$d/server.csr" -CA "$d/ca.crt" -CAkey "$d/ca.key" -CAcreateserial \
+            -days 1 -extfile "$d/extensions" -out "$d/server.crt" >/dev/null 2>&1
+          docker cp "$d/server.key" "$SERVICE_ID:/tmp/legacy-fixture-server.key"
+          docker cp "$d/server.crt" "$SERVICE_ID:/tmp/legacy-fixture-server.crt"
+          docker exec -u root "$SERVICE_ID" chown postgres:postgres /tmp/legacy-fixture-server.key /tmp/legacy-fixture-server.crt
+          docker exec -u root "$SERVICE_ID" chmod 0600 /tmp/legacy-fixture-server.key
+          docker exec "$SERVICE_ID" psql -U legacy_tls_fixture -d legacy_tls_fixture -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET ssl_cert_file='/tmp/legacy-fixture-server.crt'"
+          docker exec "$SERVICE_ID" psql -U legacy_tls_fixture -d legacy_tls_fixture -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET ssl_key_file='/tmp/legacy-fixture-server.key'"
+          docker exec "$SERVICE_ID" psql -U legacy_tls_fixture -d legacy_tls_fixture -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET ssl=on"
+          docker exec "$SERVICE_ID" psql -U legacy_tls_fixture -d legacy_tls_fixture -v ON_ERROR_STOP=1 -c "SELECT pg_reload_conf()"
+          for i in $(seq 1 10); do
+            if docker exec "$SERVICE_ID" psql -U legacy_tls_fixture -d legacy_tls_fixture -Atc "SHOW ssl" | grep -qx on; then break; fi
+            sleep 1
+          done
+          docker exec "$SERVICE_ID" psql -U legacy_tls_fixture -d legacy_tls_fixture -Atc "SHOW ssl" | grep -qx on
+          echo "LEGACY_POOL_TLS_TEST_CA=$d/ca.crt" >> "$GITHUB_ENV"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=untrusted-ca -keyout "$d/wrong.key" -out "$d/wrong.crt" >/dev/null 2>&1
+          echo "NOTIFICATION_DIRECT_WRONG_CA=$d/wrong.crt" >> "$GITHUB_ENV"
+      - run: python -m pytest -q tests/test_notification_direct_tls.py tests/test_wokker_push_database_tls.py

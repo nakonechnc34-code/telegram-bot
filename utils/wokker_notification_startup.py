@@ -9,6 +9,7 @@ from utils.wokker_notification_batch import drain_staff
 from utils.wokker_notification_contract import android_mode_valid, android_pilot_uid, staff_audience
 from utils.wokker_notification_firebase_assembly import build_firebase_cleanup_context
 from utils.wokker_notification_db_preflight import _target, _verified_tls
+from utils import wokker_notification_direct_tls as direct
 from utils.wokker_notification_news_runtime import (
     admit_news_runtime, position_policy_enabled, run_news_cycle,
 )
@@ -17,8 +18,15 @@ from utils.wokker_notification_news_runtime import (
 async def _open_pool(dsn, database, env):
     import asyncpg
 
+    if direct.direct_mode(env):
+        args=direct.pool_options(direct.direct_config(
+            dsn,database,expected_role="wokker_push_news_sender",env=env,
+            ca_pem=env.get("WOKKER_WORK_NOTIFICATION_DB_CA_PEM"),
+            ca_b64=env.get("WOKKER_PUSH_DB_CA_B64")))
+    else:
+        args=dict(_target(dsn,database),ssl=_verified_tls(env))
     return await asyncpg.create_pool(
-        **_target(dsn, database), ssl=_verified_tls(env),
+        **args,
         min_size=1, max_size=2, timeout=3, command_timeout=3, statement_cache_size=0,
     )
 

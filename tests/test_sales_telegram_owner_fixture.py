@@ -107,7 +107,7 @@ class Fixture:
 @asynccontextmanager
 async def fixture():
     if os.getenv(MARKER)!="1":pytest.skip("disposable PostgreSQL only")
-    if os.getenv("SALES_OWNER_TEST_DSN")!=DSN:
+    if os.getenv("SALES_OWNER_TEST_DSN")!=DSN or os.getenv("DATABASE_URL")!=DSN or os.getenv("BOT_TOKEN"):
         pytest.fail("unexpected fixture target")
     name="sales_owner_"+uuid4().hex
     lock=(int(uuid4().hex[:7],16),int(uuid4().hex[:7],16))

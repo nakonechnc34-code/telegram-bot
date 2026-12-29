@@ -366,6 +366,7 @@ async function archiveDownloadFile(id,g,session,sourceAllowed,live){
 // The server exposes fixed result enums only. Do not render arbitrary values
 // received from storage as labels or numeric identifiers.
 const archiveItemStatus={passed:'Соответствует',failed:'Нарушение',excluded:'Не применимо',evidence:'Подтверждение',unanswered:'Без ответа',unknown:'Нет оценки'};
+const archiveStatusIcon={passed:'✓',failed:'✕',excluded:'–',evidence:'•',unanswered:'?',unknown:'?'};
 const archiveEnum=(map,key)=>typeof key==='string'&&Object.prototype.hasOwnProperty.call(map,key)?map[key]:'';
 // An archive projection never contains raw titles or pictures. Only a separate
 // successful existing report read of the same, independently authorized audit
@@ -410,12 +411,17 @@ function archiveItemList(parent,section,open,originalSection,id,g,session){
  for(const item of section.items){
    if(!Number.isInteger(item.number)||item.number<1||item.number>500)continue;
    const box=add(items,'div','','control-archive-item');
-   const copy=add(box,'div');const candidate=originalSection?.items?.[item.number-1];
+   const candidate=originalSection?.items?.[item.number-1];
    const original=candidate&&candidate.type===item.kind&&candidate.status===item.status?candidate:null;
-   add(copy,'strong',typeof original?.text==='string'&&original.text.trim()&&original.text.length<=4000?original.text:'Пункт '+section.number+'.'+item.number);
-   if(original&&Array.isArray(original.photo_ids)&&original.photo_ids.length<=200)for(const pid of original.photo_ids)archivePhotoPreview(copy,id,pid,g,session);
+   add(box,'strong',typeof original?.text==='string'&&original.text.trim()&&original.text.length<=4000?original.text:'Пункт '+section.number+'.'+item.number,'control-archive-item-title');
    const status=archiveEnum(archiveItemStatus,item.status)?item.status:'unknown';
-   const mark=add(box,'span',archiveItemStatus[status],'control-archive-item-status');mark.dataset.status=status;
+   const mark=add(box,'span','','control-archive-item-status');mark.dataset.status=status;
+   add(mark,'span',archiveStatusIcon[status],'control-archive-status-icon').setAttribute('aria-hidden','true');
+   add(mark,'span',archiveItemStatus[status],'control-archive-status-label');
+   if(original&&Array.isArray(original.photo_ids)&&original.photo_ids.length<=200){
+     const gallery=add(box,'div','','control-archive-item-photos');
+     for(const pid of original.photo_ids)archivePhotoPreview(gallery,id,pid,g,session);
+   }
  }
 }
 async function archiveDetail(id,archiveReturn=null){

@@ -14,11 +14,11 @@ ordersReducedMotion.addEventListener("change",()=>{
   if(ordersReducedMotion.matches)for(const animation of desktopOrderAnimations.values())animation.cancel();
 });
 function orderMotion(node,kind="view"){
-  if(!orderDesktop.matches||ordersReducedMotion.matches||!node.isConnected||!node.animate)return;
+  if((!orderDesktop.matches&&kind!=="status")||ordersReducedMotion.matches||!node.isConnected||!node.animate)return;
   desktopOrderAnimations.get(node)?.cancel();
   const amount=kind==="amount";
   const frames=amount?[{backgroundColor:"#f8dfe5"},{backgroundColor:getComputedStyle(node).backgroundColor}]:[{opacity:.8},{opacity:1}];
-  const animation=node.animate(frames,{duration:amount?310:145,easing:"cubic-bezier(.22,.62,.33,1)"});
+  const animation=node.animate(frames,{duration:amount?310:kind==="status"?175:145,easing:"cubic-bezier(.22,.62,.33,1)"});
   desktopOrderAnimations.set(node,animation);
   const clear=()=>{if(desktopOrderAnimations.get(node)===animation)desktopOrderAnimations.delete(node);};
   animation.addEventListener("finish",clear,{once:true});animation.addEventListener("cancel",clear,{once:true});
@@ -646,7 +646,7 @@ function tuPrice(value){
   const n=String(value).replace(/[\s\u00a0]/g,"").replace(",",".");
   return /^\d{1,9}(\.\d{1,2})?$/.test(n)?Math.round(Number(n)*100):null;
 }
-function territoryMatrix(s,pick,args){
+function territoryMatrix(s,pick,args,viewState=null){
   const original=new Map(s.orders.map(o=>[o.key,o]));
   const scope=new Set(model.territory.map(r=>r.key));
   const restaurants=[...s.orders,...s.missing].sort((a,b)=>a.name.localeCompare(b.name,"ru"));
@@ -654,9 +654,10 @@ function territoryMatrix(s,pick,args){
   const dirty=new Set(), manual=new Set();
   const addable=new Map((s.addable_restaurants||[]).map(r=>[r.key,r]));
   const catalog=s.catalog;
-  const editable=!!s.editable;
+  let editable=!!s.editable;
   const rowsByRestaurant=new Map(),restHeader=new Map();
-  let selectedRestaurant=null,onlyWaiting=false;
+  let selectedRestaurant=null,onlyWaiting=!!viewState?.onlyWaiting;
+  let refreshRequired=false;
   const layout=el("div",undefined,"tu-branch-layout");
   const feedback=el("div",undefined,"tu-order-feedback");
   function syncMatrixViewport(){
@@ -698,8 +699,8 @@ function territoryMatrix(s,pick,args){
   const top=el("div",undefined,"tu-matrix-head");
   const info=el("div",undefined,"tu-context"), actions=el("div",undefined,"tu-actions");
   const title=el("strong",pick.name,"tu-matrix-title");title.setAttribute("aria-hidden","true");
-  const back=button("← К заказам",()=>{if(!allowMatrixLeave())return;matrixSelection=null;matrixDirty=false;load()},"plain tu-back");
-  const onlyCancelled=s.orders.length>0&&s.orders.every(r=>r.cancelled);
+  const back=button("← К заказам",()=>{if(pending||!allowMatrixLeave())return;matrixSelection=null;matrixDirty=false;load()},"plain tu-back");
+  let onlyCancelled=s.orders.length>0&&s.orders.every(r=>r.cancelled);
   const state=s.sent?"Отправлен":s.shared?"Передано":onlyCancelled?"Заказы отменены":s.finalized?"К отправке":s.missing.length?"Ждём рестораны":"К согласованию";
   const dateLabel="Поставка "+quickDate(pick.date);
   const date=editable&&(s.movable??s.has_batch)?button(dateLabel,()=>moveDialog(),"outline tu-date"):el("span",dateLabel);
@@ -718,13 +719,13 @@ function territoryMatrix(s,pick,args){
   const lookup=labeled("input","Найти товар");lookup.type="search";lookup.placeholder="Найти товар";
   const tools=el("div",undefined,"tu-banner-tools");
   if(addable.size&&editable)tools.append(button("+ Добавить ресторан",()=>addRestaurantDialog(),"outline tu-add-restaurant"));
-  const cancellable=s.orders.filter(r=>!r.cancelled&&scope.has(r.key));
+  let cancellable=s.orders.filter(r=>!r.cancelled&&scope.has(r.key));
   const cancel=cancellable.length?button("Отменить заказ",()=>cancelOrderDialog(),"outline tu-cancel-order"):null;
   if(cancel)tools.append(cancel);
   if(catalog.length<=12)lookup.classList.add("tu-branch-desktop-only");
   tools.append(lookup);
-  const missingText=s.missing.length?el("span","Не ответили: "+s.missing.map(r=>r.name).join(", "),"tu-matrix-missing"):null;
-  if(missingText)tools.prepend(missingText);
+  const missingText=el("span","Не ответили: "+s.missing.map(r=>r.name).join(", "),"tu-matrix-missing");missingText.hidden=!s.missing.length;
+  tools.prepend(missingText);
   const density=button(tuCompact?"Обычные строки":"Компактные строки",()=>{
     tuCompact=!tuCompact;
     table.classList.toggle("tu-compact",tuCompact);
@@ -886,10 +887,10 @@ function territoryMatrix(s,pick,args){
     matrixDirty=!!dirty.size;
     save.hidden=!matrixDirty;saveTop.hidden=!matrixDirty;
     summaryText.textContent=matrixDirty?"Есть несохранённые правки.":editable?(s.finalized?"Правка вернёт бланк на согласование.":"Заказы ресторанов сохранены."):"";
-    approve.disabled=!editable||s.finalized||matrixDirty||!amountExists();
-    send.disabled=!s.finalized||s.sent||s.shared||!editable||matrixDirty;
-    excel.disabled=!s.finalized||matrixDirty;
-    if(cancel){cancel.disabled=matrixDirty;cancel.title=matrixDirty?"Сначала сохрани правки":"";}
+    approve.disabled=refreshRequired||!editable||s.finalized||matrixDirty||!amountExists();
+    send.disabled=refreshRequired||!s.finalized||s.sent||s.shared||!editable||matrixDirty;
+    excel.disabled=refreshRequired||!s.finalized||matrixDirty;
+    if(cancel){cancel.disabled=refreshRequired||matrixDirty;cancel.title=matrixDirty?"Сначала сохрани правки":"";}
   }
   function updateTotals(highlight=false){
     let all=0, unknown=0;
@@ -950,7 +951,7 @@ function territoryMatrix(s,pick,args){
     return cell;
   }
   function addRestaurantDialog(){
-    if(pending)return;
+    if(pending||refreshRequired)return;
     const {dialog,body,footer}=dialogOpen("Добавить ресторан",
       "Только в этот бланк и на эту дату. Поставщик в настройках ресторана не изменится.");
     const select=labeled("select","Ресторан");
@@ -986,7 +987,7 @@ function territoryMatrix(s,pick,args){
     return true;
   }
   function reviewChanges(){
-    if(pending||!matrixDirty||!orderDesktop.matches)return;
+    if(pending||refreshRequired||!matrixDirty||!orderDesktop.matches)return;
     const {dialog,body,footer}=dialogOpen("Проверить правки","Изменения по ресторанам. До сохранения можно отменить отдельную правку.");
     const table=el("table"), head=el("thead"), headings=el("tr"), rows=el("tbody");
     for(const label of ["Ресторан и товар","Было","Стало","Действие"])headings.append(header(label,""));
@@ -1030,13 +1031,14 @@ function territoryMatrix(s,pick,args){
     draw();
   }
   async function saveChanges(){
-    if(!matrixDirty||!valid())return;
+    if(pending||refreshRequired||!matrixDirty||!valid())return;
     const changes=Object.fromEntries([...dirty].map(key=>[key,valuesFor(key)]));
     const manual_restaurants=[...dirty].filter(key=>manual.has(key));
-    await mutate(save,async()=>{await api("matrix_save",{...args,revision:s.revision,changes,manual_restaurants});matrixDirty=false;},"Правки сохранены.");
+    await matrixWrite(save,()=>api("matrix_save",{...args,revision:s.revision,changes,manual_restaurants}),
+      "Правки сохранены.",result=>result?.ok===true&&Number.isInteger(result.revision));
   }
   function cancelOrderDialog(){
-    if(pending||matrixDirty)return;
+    if(pending||refreshRequired||matrixDirty)return;
     const transmitted=s.sent||s.shared;
     const {dialog,body,footer}=dialogOpen("Отменить заказ ресторана",
       transmitted?"Бланк уже передали. Отмена будет только в WOKKER. Чтобы остановить поставку, свяжись с поставщиком отдельно.":
@@ -1050,7 +1052,7 @@ function territoryMatrix(s,pick,args){
     commit.disabled=true;select.onchange=()=>{commit.disabled=!select.value;};footer.append(commit);select.focus();
   }
   function moveDialog(){
-    if(pending||!allowMatrixLeave())return;
+    if(pending||refreshRequired||!editable||!allowMatrixLeave())return;
     const {dialog,body,footer}=dialogOpen("Изменить дату поставки",
       "Дата изменится во всём бланке. "+(s.finalized?"После этого бланк потребуется согласовать заново.":"Состав заказа не изменится."));
     const input=labeled("input","Новая дата поставки");input.type="date";input.lang="ru";input.required=true;
@@ -1067,27 +1069,19 @@ function territoryMatrix(s,pick,args){
     },"primary");footer.append(submit);input.focus();
   }
   const approve=button("Согласовать",()=>{
-    if(pending||matrixDirty||s.finalized)return;
+    if(pending||refreshRequired||matrixDirty||s.finalized)return;
     const {dialog,body,footer}=dialogOpen("Согласовать бланк?","Поставщик пока не получит этот заказ.");
     const warning=el("p",undefined,"error");warning.setAttribute("role","alert");
     if(s.missing.length)body.append(el("p","Не ответили: "+s.missing.map(r=>r.name).join(", ")+"."));
     if(s.unmapped?.length)body.append(el("p","Рестораны без настроенной колонки будут выгружены отдельно: "+s.unmapped.join(", ")+"."));
     body.append(warning);
-    const commit=button("Согласовать",()=>dialogSave(commit,warning,dialog,
-      ()=>api("finalize",{...args,revision:s.revision,allow_incomplete:true,allow_unmapped:true,matrix:true}),"Бланк согласован.",false,result=>{
-        // Approval changes only the batch state; the server increments the revision
-        // exactly once (including when this client reaches an older server).
-        s.revision=result?.revision??s.revision+1;
-        s.finalized=true;
-        stateChip.textContent="К отправке";
-        stateChip.className="state-chip ops-chip "+(s.missing.length?"waiting":"ready approved");
-        renderApprovalState();
-        excel.focus({preventScroll:true});
-      }),"primary");
+    const commit=button("Согласовать",()=>matrixWrite(commit,
+      ()=>api("finalize",{...args,revision:s.revision,allow_incomplete:true,allow_unmapped:true,matrix:true}),
+      "Бланк согласован.",result=>result?.ok===true&&Number.isInteger(result.revision),{dialog,warning}),"primary");
     footer.append(commit);
   },"primary");
-  const send=button("Отметить отправку",()=>mutate(send,()=>api("mark_sent",args),
-    "Заказ отмечен как отправленный. WOKKER не отправляет письмо."));
+  const send=button("Отметить отправку",()=>matrixWrite(send,()=>api("mark_sent",args),
+    "Заказ отмечен как отправленный. WOKKER не отправляет письмо.",result=>result?.ok===true));
   const sendHelp=el("small","Отправь Excel по почте вручную. Кнопка только отмечает отправку в WOKKER.","muted tu-send-help");
   sendHelp.id="manual-dispatch-help";
   top.append(sendHelp);
@@ -1098,18 +1092,135 @@ function territoryMatrix(s,pick,args){
     sendHelp.hidden=!s.finalized||s.sent||s.shared||!editable;
     send.classList.toggle("tu-action-desktop-hidden",!s.finalized||s.sent||s.shared);
     approve.classList.toggle("tu-action-desktop-hidden",s.finalized);
-    approve.disabled=!editable||s.finalized||matrixDirty||!amountExists();
-    send.disabled=!s.finalized||s.sent||s.shared||!editable||matrixDirty;
-    excel.disabled=!s.finalized||matrixDirty;
+    approve.disabled=refreshRequired||!editable||s.finalized||matrixDirty||!amountExists();
+    send.disabled=refreshRequired||!s.finalized||s.sent||s.shared||!editable||matrixDirty;
+    excel.disabled=refreshRequired||!s.finalized||matrixDirty;
     summaryText.textContent=matrixDirty?"Есть несохранённые правки.":(s.sent||s.shared)&&s.orders.some(r=>r.cancelled)?
       "Excel содержит исходный переданный бланк. Поставщик не получает отмену автоматически.":
       s.finalized?"Excel по бланку поставщика, без сумм заказа.":onlyCancelled?"Отменённые заказы остались в истории.":"Excel станет доступен после согласования.";
+  }
+  // Keep the open form visible and stable while mutations and their read-back run.
+  // Never resend an uncertain request until the authoritative revision has been checked.
+  const retryRefresh=button("Проверить состояние",()=>refreshAfterWrite());
+  retryRefresh.hidden=true;actions.append(retryRefresh);
+  let outstandingNotice="", confirmedWrite=false, uncertainState=null, expectedRead=null;
+  function readMatches(next){
+    return next&&(!expectedRead||(!Number.isInteger(expectedRead.revision)||next.revision>=expectedRead.revision)&&
+      (!expectedRead.sent||next.sent===true)&&(!expectedRead.finalized||next.finalized===true));
+  }
+  function viewSnapshot(){
+    return {onlyWaiting,search:lookup.value,scrollTop:scroller.scrollTop,scrollLeft:scroller.scrollLeft,
+      listScroll:sideRows.scrollTop,x:window.scrollX,y:window.scrollY,focus:document.activeElement?.getAttribute("aria-label")};
+  }
+  function blockMatrix(on){
+    layout.inert=on;actions.setAttribute("aria-busy",String(on));
+    if(date.tagName==="BUTTON")date.disabled=on||!editable;
+    back.disabled=on;saveTop.disabled=on||refreshRequired;save.disabled=on||refreshRequired;
+    if(on){approve.disabled=send.disabled=excel.disabled=true;}
+    else renderApprovalState();
+  }
+  function reconcile(next,view){
+    if(!next||!Array.isArray(next.orders)||!Array.isArray(next.missing)||!Array.isArray(next.catalog)||!Number.isInteger(next.revision))throw Error("Не удалось проверить состояние бланка.");
+    const keys=new Set([...next.orders,...next.missing].map(r=>r.key));
+    const same=keys.size===restaurants.length&&restaurants.every(r=>keys.has(r.key))&&
+      (!!cancel===next.orders.some(o=>!o.cancelled&&scope.has(o.key)))&&
+      JSON.stringify(next.catalog)===JSON.stringify(catalog);
+    matrixDirty=false;
+    if(!same){
+      // A server-side catalog or membership change needs a new matrix, but not a
+      // new screen: replace only the already-loaded order content once, atomically.
+      restoreOrderFeedback();panel.replaceChildren();
+      territoryMatrix(next,pick,args,view);return;
+    }
+    Object.assign(s,next);editable=!!s.editable;onlyCancelled=s.orders.length>0&&s.orders.every(r=>r.cancelled);
+    original.clear();for(const o of s.orders)original.set(o.key,o);
+    cancellable=s.orders.filter(r=>!r.cancelled&&scope.has(r.key));
+    dirty.clear();manual.clear();addable.clear();for(const r of s.addable_restaurants||[])addable.set(r.key,r);
+    for(const r of restaurants){
+      const o=original.get(r.key),h=restHeader.get(r.key);
+      h.classList.toggle("tu-no-response",!o);
+      h.querySelector("small").textContent=o?.cancelled?"Отменён ТУ":o?(o.created_by_territory?"Заказ от ТУ":o.adjusted_at?"Изменено ТУ":"Заказ ресторана"):"Нет заказа";
+      for(const rec of memory.get(r.key).values()){
+        const [q,u]=String(o?.quantities?.[rec.item.sku]||"").split(" ");
+        rec.input.value=q;rec.input.setCustomValidity("");rec.cell.classList.toggle("tu-no-response",!o);
+        rec.input.readOnly=!editable||!scope.has(r.key)||!!o?.cancelled||!!rec.item.blocked&&!q;
+        if(rec.select){rec.select.value=u||"";rec.select.disabled=rec.input.readOnly||!!rec.item.blocked;}
+      }
+    }
+    banner.firstElementChild.textContent=editable?"Количество правится в колонке ресторана. Пусто или 0 убирает позицию.":"Бланк доступен только для просмотра.";
+    missingText.textContent="Не ответили: "+s.missing.map(r=>r.name).join(", ");missingText.hidden=!s.missing.length;
+    const add=tools.querySelector(".tu-add-restaurant");if(add)add.hidden=!editable||!addable.size;
+    if(cancel){cancel.disabled=false;cancel.title="";cancel.hidden=!s.orders.some(o=>!o.cancelled&&scope.has(o.key));}
+    stateChip.textContent=s.sent?"Отправлен":s.shared?"Передано":onlyCancelled?"Заказы отменены":s.finalized?"К отправке":s.missing.length?"Ждём рестораны":"К согласованию";
+    stateChip.className="state-chip ops-chip "+(s.sent||s.shared?"sent":s.missing.length?"waiting":s.finalized?"ready approved":"approved");
+    save.hidden=saveTop.hidden=true;
+    drawRestaurants();syncMatrixViewport();updateTotals(true);renderApprovalState();
+    scroller.scrollTop=view.scrollTop;scroller.scrollLeft=view.scrollLeft;sideRows.scrollTop=view.listScroll;
+    window.scrollTo(view.x,view.y);
+    orderMotion(stateChip,"status");
+    if(view.focus){const target=[...layout.querySelectorAll("[aria-label]")].find(n=>n.getAttribute("aria-label")===view.focus);target?.focus({preventScroll:true});}
+    if(!document.activeElement||document.activeElement===document.body)excel.disabled?back.focus({preventScroll:true}):excel.focus({preventScroll:true});
+  }
+  async function refreshAfterWrite(){
+    if(pending)return;
+    pending=true;blockMatrix(true);
+    try{
+      const next=await api("summary",args);
+      if(!readMatches(next))throw Error("Состояние ещё не подтверждено.");
+      refreshRequired=false;retryRefresh.hidden=true;
+      const unchanged=!confirmedWrite&&uncertainState&&next.revision===uncertainState.revision&&next.sent===uncertainState.sent&&next.finalized===uncertainState.finalized;
+      if(!unchanged)reconcile(next,viewSnapshot());
+      msg(confirmedWrite?outstandingNotice:"Состояние бланка проверено.");$("error").textContent="";
+      confirmedWrite=false;outstandingNotice="";uncertainState=null;expectedRead=null;
+    }catch(e){refreshRequired=true;retryRefresh.hidden=false;err(e);}
+    finally{pending=false;blockMatrix(false);if(refreshRequired)layout.inert=true;}
+  }
+  async function matrixWrite(b,write,notice,validResult,{dialog,warning}={}){
+    if(pending||refreshRequired)return;
+    const view=viewSnapshot(),beforeRevision=s.revision;
+    uncertainState={revision:beforeRevision,sent:s.sent,finalized:s.finalized};
+    pending=true;b.disabled=true;blockMatrix(true);$("error").textContent="";if(warning)warning.textContent="";
+    let acknowledged=false;
+    try{
+      const result=await write();
+      if(!validResult(result))throw Error("Ответ сервера не подтверждает действие.");
+      acknowledged=true;confirmedWrite=true;outstandingNotice=notice;
+      expectedRead={revision:result.revision,sent:b===send,finalized:!!dialog};
+      if(dialog?.open)dialog.close();
+      const next=await api("summary",args);
+      if(!readMatches(next))throw Error("Состояние ещё не подтверждено.");
+      reconcile(next,view);msg(notice);if(dialog&&excel.isConnected)excel.focus({preventScroll:true});confirmedWrite=false;outstandingNotice="";expectedRead=null;
+    }catch(e){
+      if(!acknowledged){
+        // A transport failure can happen after commit. Read only; retry is safe
+        // solely if the saved revision and dispatch state have not changed.
+        try{
+          const next=await api("summary",args);
+          if(next.revision===beforeRevision&&next.sent===s.sent&&next.finalized===s.finalized){
+            uncertainState=null;if(warning)warning.textContent=e.message;else err(e);
+          }else{
+            refreshRequired=true;retryRefresh.hidden=false;if(dialog?.open)dialog.close();
+            err(Error("Состояние заказа изменилось. Проверь бланк перед повторным действием."));
+          }
+        }catch{refreshRequired=true;retryRefresh.hidden=false;if(dialog?.open)dialog.close();err(Error("Не удалось проверить результат. Повторная отправка заблокирована."));}
+      }else{
+        refreshRequired=true;retryRefresh.hidden=false;err(Error("Действие подтверждено сервером, но бланк не обновился. Проверь состояние без повторной отправки."));
+      }
+    }finally{
+      pending=false;b.disabled=false;blockMatrix(false);
+      if(refreshRequired){layout.inert=true;retryRefresh.focus({preventScroll:true});}
+    }
   }
   renderApprovalState();
   table.append(tb,foot);scroller.append(table);card.append(banner,scroller,statusText,saveBar);
   layout.append(side,card);panel.append(top,ledger,feedback,layout);
   refreshMatrixUnits=syncMatrixViewport;drawRestaurants();syncMatrixViewport();updateTotals();
-  orderMotion(layout);
+  if(viewState){
+    lookup.value=viewState.search;lookup.oninput();scroller.scrollTop=viewState.scrollTop;scroller.scrollLeft=viewState.scrollLeft;
+    sideRows.scrollTop=viewState.listScroll;window.scrollTo(viewState.x,viewState.y);
+    const target=[...layout.querySelectorAll("[aria-label]")].find(n=>n.getAttribute("aria-label")===viewState.focus);
+    (target||back).focus({preventScroll:true});
+  }else orderMotion(layout);
 }
 const unitLabels={
   к:"коробка",п:"пачка",б:"б · из бланка",шт:"штука",уп:"упаковка",

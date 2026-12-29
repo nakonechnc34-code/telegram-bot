@@ -391,10 +391,11 @@ def test_actual_derived_owner_transport_diagnostic_separate_off_and_no_input(iso
     monkeypatch.setenv(draft.PERSIST_FLAG,"1")
     monkeypatch.setenv(draft.OPERATOR_TLS_FLAG,"1")
     calls=[]
-    def proof(_dsn):
+    def proof(_dsn,*,detailed=False):
+        assert detailed is True
         calls.append(True)
         return {"dsn_matches":True,"ca_matches":True,"tls_verified":False,
-                "operator_role_verified":False,"provider_calls":0,"publication_allowed":False}
+                "operator_role_verified":False,"provider_calls":0,"publication_allowed":False,"reason":"backend_tls_false"}
     monkeypatch.setattr(provision,"derived_operator_transport_off",proof)
     async def run():
         app=web.Application()
@@ -412,8 +413,11 @@ def test_actual_derived_owner_transport_diagnostic_separate_off_and_no_input(iso
             assert not calls
             result=await post()
             assert result.status==200 and result.headers["Cache-Control"]=="no-store"
-            assert (await result.json())["data"]==proof(None)
+            assert (await result.json())["data"]==proof(None,detailed=True)
             assert len(calls)==2
+            monkeypatch.setattr(provision,"derived_operator_transport_off",lambda _dsn,**kw:{**proof(None,detailed=True),"reason":"fixture-secret-raw-error"})
+            bad=await post()
+            assert bad.status==503 and "fixture-secret-raw-error" not in await bad.text()
             monkeypatch.delenv(draft.DERIVED_OPERATOR_TLS_FLAG)
             assert (await post()).status==404
     asyncio.run(run())

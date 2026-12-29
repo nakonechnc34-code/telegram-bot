@@ -363,7 +363,7 @@ def incomplete_delay(exc,*,enabled,previous,last,grant,now,consecutive):
     if isinstance(exc,stage.ProofIncomplete):return None
     delay=stage.INTERVAL*(2**consecutive)
     end=now+timedelta(seconds=delay)
-    if end>=grant[2] or end.astimezone(MOSCOW).date()!=now.astimezone(MOSCOW).date():return None
+    if end>=grant[2] or end-last>=timedelta(minutes=30) or end.astimezone(MOSCOW).date()!=now.astimezone(MOSCOW).date():return None
     return delay
 
 

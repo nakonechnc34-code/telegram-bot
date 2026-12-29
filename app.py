@@ -790,6 +790,8 @@ app.cleanup_ctx.append(schedule_notification_startup())
 app.cleanup_ctx.append(ios_notification_startup())
 from routes.schedule_iiko_network import roster_warm_context
 app.cleanup_ctx.append(roster_warm_context)
+from utils.iiko_gate_provision_once import provision_once_context
+app.cleanup_ctx.append(provision_once_context)
 app.on_cleanup.append(close_iiko_check_history)
 app.cleanup_ctx.append(employee_auth_pool.context)
 app.add_routes(sales_routes)

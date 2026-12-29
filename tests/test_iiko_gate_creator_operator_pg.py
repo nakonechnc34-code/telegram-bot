@@ -130,6 +130,7 @@ def created(monkeypatch):
                     cur.execute("ALTER DEFAULT PRIVILEGES FOR ROLE wokker_iiko_gate_owner REVOKE ALL ON SCHEMAS FROM anon,authenticated,service_role")
                 names=sql.SQL(",").join(map(sql.Identifier,present))
                 cur.execute(sql.SQL("DROP OWNED BY {}").format(names))
+
                 cur.execute(sql.SQL("DROP ROLE {}").format(names))
 
 
@@ -273,3 +274,168 @@ def test_operator_tls_preflight_refuses_unapproved_dsn_without_connect(tmp_path,
     result=owner.operator_transport_off(base)
     assert result["dsn_matches"] and result["ca_matches"] and not result["tls_verified"] and calls==[True]
     assert set(result)=={"dsn_matches","ca_matches","tls_verified","operator_role_verified","provider_calls","publication_allowed"}
+
+def test_staged_nologin_and_once_transition_real_pg(monkeypatch,tmp_path):
+    from utils import iiko_gate_provision_once as provision
+    stage=Path(__file__).resolve().parents[1]/"docs/sql/iiko-shared-admission-stage-review-only.sql"
+    assert provision._STAGE_FINGERPRINT in stage.read_text()
+    assert MIGRATION.read_text() in stage.read_text()
+    a,rev=uuid4(),uuid4()
+    password="fixture_only_runtime_password_32_or_more"
+    try:
+        with connection() as db,db.cursor() as cur:
+            cur.execute("SELECT count(*) FROM pg_roles WHERE rolname=ANY(%s)",(list(ROLES),))
+            assert cur.fetchone()==(0,)
+            cur.execute("""CREATE ROLE postgres LOGIN CREATEROLE CREATEDB BYPASSRLS NOINHERIT PASSWORD 'fixture_creator_password';
+                CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;
+                ALTER DATABASE stoplists_draft_test OWNER TO postgres;""")
+        with connection("postgres") as db,db.cursor() as cur:
+            cur.execute("CREATE TABLE public.fixture_stage_legacy(value text); GRANT SELECT ON public.fixture_stage_legacy TO PUBLIC")
+        with pytest.raises(psycopg2.Error),connection("postgres") as db,db.cursor() as cur:
+            cur.execute(stage.read_text())
+        with connection() as db,db.cursor() as cur:
+            cur.execute("SELECT to_regnamespace('wokker_iiko_admission') IS NULL,count(*) FROM pg_roles WHERE rolname IN (%s,%s)",(OWNER,RUNTIME))
+            assert cur.fetchone()==(True,0)
+        with connection("postgres") as db,db.cursor() as cur:
+            cur.execute("REVOKE ALL ON public.fixture_stage_legacy FROM PUBLIC")
+            cur.execute(stage.read_text())
+        with connection() as db,db.cursor() as cur:
+            cur.execute("SELECT rolname,rolcanlogin FROM pg_roles WHERE rolname IN (%s,%s) ORDER BY rolname",(OWNER,RUNTIME))
+            assert cur.fetchall()==[(OWNER,False),(RUNTIME,False)]
+            cur.execute("SELECT count(*) FROM wokker_iiko_admission.account")
+            assert cur.fetchone()==(0,)
+        local=f"host=127.0.0.1 port=5432 dbname=stoplists_draft_test user={RUNTIME} password={password} sslmode=verify-full"
+        st=admission.Store(local,"stoplists_draft_test",Authority(a,rev,False,True,True),SOURCE,cloud_plan=PLAN,
+            lane="stoplists",company_key=admission.company_key_fingerprint(KEY,BINDING),
+            reused_roster=admission.credential_fingerprint(ROSTER,BINDING))
+        args=(st,admission.credential_fingerprint(SALES,BINDING),password,(2,30,30,10000))
+        with pytest.raises(RuntimeError,match="fixture rollback"),connection("postgres") as db,db.cursor() as cur:
+            provision._transition(cur,*args)
+            raise RuntimeError("fixture rollback")
+        with connection() as db,db.cursor() as cur:
+            cur.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname=%s",(RUNTIME,))
+            assert cur.fetchone()==(False,)
+            cur.execute("SELECT count(*) FROM wokker_iiko_admission.account")
+            assert cur.fetchone()==(0,)
+        with connection("postgres") as db,db.cursor() as cur:
+            provision._transition(cur,*args)
+        with connection() as db,db.cursor() as cur:
+            cur.execute("SELECT active,cloud_reuses_roster_verified FROM wokker_iiko_admission.account")
+            assert cur.fetchall()==[(False,True)]
+            cur.execute("SELECT count(*) FROM wokker_iiko_admission.method")
+            assert cur.fetchone()==(len(set(METHODS.values())),)
+        cfg=parse_dsn(DSN)
+        cfg.update(user=RUNTIME,password=password)
+        runtime=psycopg2.connect(**cfg)
+        try:
+            with runtime,runtime.cursor() as cur:
+                cur.execute("SELECT current_user,session_user")
+                assert cur.fetchone()==(RUNTIME,RUNTIME)
+                monkeypatch.setenv(admission.COMPANY_MODE,"0")
+                monkeypatch.setenv(admission.CREATOR_MODE,"0")
+                st._verify(cur,lock_account=False,inspection_modes=(True,True))
+        finally:
+            runtime.close()
+        with pytest.raises(ValueError),connection("postgres") as db,db.cursor() as cur:
+            provision._transition(cur,*args)
+        attempt=uuid4()
+        provision._reserve(attempt,tmp_path)
+        with pytest.raises(FileExistsError):provision._reserve(attempt,tmp_path)
+        marker=next(tmp_path.iterdir())
+        assert password not in marker.read_text()
+    finally:
+        with connection() as db,db.cursor() as cur:
+            cur.execute("ALTER DATABASE stoplists_draft_test OWNER TO stoplists_fixture")
+            cur.execute("SELECT rolname FROM pg_roles WHERE rolname=ANY(%s)",(list(ROLES),))
+            present=[x[0] for x in cur.fetchall()]
+            if present:
+                names=sql.SQL(",").join(map(sql.Identifier,present))
+                cur.execute(sql.SQL("DROP OWNED BY {}").format(names))
+                cur.execute(sql.SQL("DROP ROLE {}").format(names))
+
+
+def test_provision_default_off_and_expired_no_attempt(monkeypatch):
+    from utils import iiko_gate_provision_once as provision
+    from datetime import datetime,timezone,timedelta
+    for name in (admission.FLAG,admission.COMPANY_MODE,admission.CREATOR_MODE):monkeypatch.setenv(name,"0")
+    monkeypatch.delenv(provision.FLAG,raising=False)
+    assert provision.run_once("not-a-dsn")=="off"
+    monkeypatch.setenv(provision.FLAG,str(uuid4()))
+    monkeypatch.setenv(provision.UNTIL,(datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat())
+    assert provision.run_once("not-a-dsn")=="unqualified"
+
+def test_provision_plan_approval_exact_bytes(monkeypatch):
+    from hashlib import sha256
+    from utils import iiko_gate_provision_once as provision,iiko_stoplists_cloud as cloud
+    raw='{"fixture":true}'
+    monkeypatch.setenv(cloud.PLAN_ENV,raw)
+    monkeypatch.setenv(provision.PLAN_APPROVAL,sha256(raw.encode()).hexdigest())
+    assert provision._approved_plan_hash()==sha256(raw.encode()).hexdigest()
+    monkeypatch.setenv(cloud.PLAN_ENV,raw+" ")
+    with pytest.raises(ValueError):provision._approved_plan_hash()
+
+def test_derived_operator_dsn_same_project_no_fallback(monkeypatch,tmp_path):
+    from utils import iiko_gate_provision_once as provision,iiko_stoplists_cloud as cloud
+    from hashlib import sha256
+    cert=tmp_path/"fixture-ca.crt"
+    cert.write_bytes(b"fixture certificate bytes")
+    project="abcdefghijklmnopqrst"
+    host="aws-7-eu-west-1.pooler.supabase.com"
+    for k,v in ((admission.POOLER_PROJECT,project),(admission.POOLER_HOST,host),
+        ("WOKKER_IIKO_SHARED_ADMISSION_CA_FILE",str(cert)),
+        ("WOKKER_IIKO_SHARED_ADMISSION_CA_SHA256",sha256(cert.read_bytes()).hexdigest()),
+        ("WOKKER_IIKO_SHARED_ADMISSION_DB","postgres"),(admission.FLAG,"0"),(admission.COMPANY_MODE,"0"),
+        (admission.CREATOR_MODE,"0"),(cloud.FLAG,"0")):monkeypatch.setenv(k,v)
+    legacy=f"host={host} port=6543 dbname=postgres user=postgres.{project} password=fixture_secret sslmode=require"
+    monkeypatch.setenv("DATABASE_URL",legacy)
+    derived=provision._derive_operator_dsn(legacy)
+    cfg=parse_dsn(derived)
+    assert cfg=={"host":host,"port":"5432","dbname":"postgres","user":"postgres."+project,
+                 "password":"fixture_secret","sslmode":"verify-full","sslrootcert":str(cert)}
+    assert os.getenv("DATABASE_URL")==legacy
+    for wrong in (legacy.replace(host,"evil.example"),legacy.replace(project,"z"*20),
+                  legacy.replace("postgres."+project,RUNTIME+"."+project),legacy.replace("dbname=postgres","dbname=other"),
+                  legacy.replace("6543","1111"),legacy.replace(host,host+",evil.example"),
+                  legacy+" hostaddr=127.0.0.1",legacy+" options='-c role=other'",legacy+" service=other",
+                  legacy+" passfile=/fixture/passfile"):
+        with pytest.raises(ValueError):provision._derive_operator_dsn(wrong)
+        assert not provision.derived_operator_transport_off(wrong)["dsn_matches"]
+    calls=[]
+    def proof(value):
+        assert parse_dsn(value)==cfg
+        calls.append(True)
+        return {"dsn_matches":True,"ca_matches":True,"tls_verified":False,
+                "operator_role_verified":False,"provider_calls":0,"publication_allowed":False}
+    monkeypatch.setattr(provision.owner,"operator_transport_off",proof)
+    result=provision.derived_operator_transport_off(legacy)
+    assert result=={"dsn_matches":True,"ca_matches":True,"tls_verified":False,
+                   "operator_role_verified":False,"provider_calls":0,"publication_allowed":False}
+    assert "fixture_secret" not in str(result) and os.getenv("DATABASE_URL")==legacy and calls==[True]
+    monkeypatch.setenv(admission.FLAG,"1")
+    assert not provision.derived_operator_transport_off(legacy)["dsn_matches"] and calls==[True]
+
+def test_exact_official_bundled_ca_selector_and_runtime_dsn(monkeypatch):
+    from hashlib import sha256
+    import ssl
+    from utils import iiko_supabase_ca as ca
+    monkeypatch.setenv(ca.FILE_ENV,ca.BUNDLE_SELECTOR)
+    monkeypatch.setenv(ca.HASH_ENV,ca.BUNDLE_SHA256)
+    path=Path(ca.validated_path())
+    assert path.name=="supabase-prod-ca-2021.crt"
+    assert sha256(path.read_bytes()).hexdigest()==ca.BUNDLE_SHA256
+    assert sha256(ssl.PEM_cert_to_DER_cert(path.read_text())).hexdigest()=="807025ad50d4ed219d2c9c7d299c004f824eb00cf7f65afef607d07b72e6cafa"
+    project="abcdefghijklmnopqrst"
+    host="aws-7-eu-west-1.pooler.supabase.com"
+    monkeypatch.setenv(admission.POOLER_HOST,host)
+    monkeypatch.setenv(admission.POOLER_PROJECT,project)
+    authority=Authority(uuid4(),uuid4(),False,True,True)
+    base=f"host={host} port=5432 dbname=postgres user={RUNTIME}.{project} sslmode=verify-full sslrootcert=bundled"
+    runtime=admission.Store(base,"postgres",authority,SOURCE)
+    assert parse_dsn(runtime.dsn)["sslrootcert"]==str(path)
+    monkeypatch.setenv(ca.HASH_ENV,"a"*64)
+    with pytest.raises(ValueError):ca.validated_path()
+    with pytest.raises(admission.AdmissionBlocked,match="store_unqualified"):admission.Store(base,"postgres",authority,SOURCE)
+    monkeypatch.delenv(ca.FILE_ENV)
+    with pytest.raises(admission.AdmissionBlocked,match="store_unqualified"):admission.Store(base,"postgres",authority,SOURCE)
+    monkeypatch.setenv(ca.FILE_ENV,"bundled-near-match")
+    with pytest.raises(ValueError):ca.validated_path()

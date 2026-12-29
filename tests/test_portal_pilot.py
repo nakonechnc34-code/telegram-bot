@@ -605,8 +605,31 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                 denied = await client.get(mobile_page, headers=app_headers, allow_redirects=False)
                 assert denied.status == 303 and denied.headers["Location"] == "/"
                 assert (await client.post(sales_api, headers=app_headers, json=sales_filter)).status == 403
+
+                # Incident reproduction, using the existing authenticated mobile
+                # session and real synthetic PostgreSQL account; no role alias.
                 with connect() as db, db.cursor() as cur:
-                    cur.execute("""UPDATE users SET permissions='{"sales_access": true}' WHERE user_id=1""")
+                    cur.execute("UPDATE users SET position='Руководитель проекта',is_admin=true,permissions='{}' WHERE user_id=1")
+                empty_project = (await (await client.get("/api/portal/mobile/workspace", headers=app_headers)).json())["connected_modules"]
+                assert "sales" not in empty_project and empty_project["control"] == "/mobile/control"
+                assert (await client.post(sales_api, headers=app_headers, json=sales_filter)).status == 403
+                with connect() as db, db.cursor() as cur:
+                    cur.execute("""UPDATE users SET permissions='{"sales_access":true,"control_access":true}' WHERE user_id=1""")
+                project = (await (await client.get("/api/portal/mobile/workspace", headers=app_headers)).json())["connected_modules"]
+                assert {k:project[k] for k in ("staff","sales","control","schedule","time","academy")} == {
+                    "staff":"/employer","sales":"/sales","control":"/mobile/control","schedule":"/schedule","time":"/timesheet","academy":"/academy"}
+                assert "admin" not in project and "orders" not in project
+                response = await client.post(sales_api,headers=app_headers,json={**sales_filter,"mobile_summary":True,"restaurant_keys":["other"]})
+                assert response.status == 200 and (await response.json())["turnover"] == 800
+                assert (await client.post(control_api + "/registry",headers=app_headers,json={"mode":"completed"})).status == 200
+                with connect() as db, db.cursor() as cur:
+                    cur.execute("UPDATE users SET position='HR' WHERE user_id=1")
+                hr_modules = (await (await client.get("/api/portal/mobile/workspace", headers=app_headers)).json())["connected_modules"]
+                assert {k:hr_modules[k] for k in ("staff","sales","control","schedule","time","academy")} == {
+                    k:project[k] for k in ("staff","sales","control","schedule","time","academy")}
+                assert "admin" not in hr_modules
+                with connect() as db, db.cursor() as cur:
+                    cur.execute("""UPDATE users SET position='Территориальный управляющий',permissions='{"sales_access":true}' WHERE user_id=1""")
                 assert (await client.post("/api/portal/logout", headers=app_headers)).status == 200
                 assert (await client.get("/api/portal/mobile/workspace", headers=app_headers)).status == 401
 
@@ -849,7 +872,21 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert {r["id"] for r in reports["checks"]} == {"70", "71"}
             assert (await post_native("/control/report", {"id":"71"})).status == 200
             assert (await post_native("/control/report", {"id":"72"})).status == 404
+            # Existing native bearer rechecks live role and explicit Sales
+            # permission. HR and project lead both keep the narrower native
+            # Control/Team adapters; a card flag cannot unlock those APIs.
+            for role in ("Руководитель проекта", "HR"):
+                with connect() as db, db.cursor() as cur:
+                    cur.execute("""UPDATE users SET position=%s,is_admin=true,permissions='{"sales_access":true,"control_access":true}' WHERE user_id=1""",(role,))
+                native_role = await (await client.get(native + "/workspace", headers=native_auth)).json()
+                assert "sales" in native_role["modules"]
+                assert "control" not in native_role["modules"] and "team" not in native_role["modules"]
+                response = await client.post(native + "/sales/overview",headers=native_auth,json=sales_filter)
+                assert response.status == 200 and (await response.json())["turnover"] == 950.75
+                assert (await post_native("/control/registry")).status == 403
+                assert (await client.get(native + "/team",headers=native_auth)).status == 403
             with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='Территориальный управляющий',is_admin=false,permissions='{}' WHERE user_id=1")
                 cur.execute("UPDATE restaurants SET territory_manager_id=2 WHERE territory_manager_id=1")
             assert (await (await client.get(native + "/team", headers=native_auth)).json())["items"] == []
             empty = await (await post_native("/orders/owner_queue")).json()

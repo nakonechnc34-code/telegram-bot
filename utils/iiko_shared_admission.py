@@ -15,7 +15,8 @@ from time import monotonic, sleep
 from uuid import UUID, uuid4
 
 import psycopg2
-from psycopg2.extensions import parse_dsn
+from psycopg2.extensions import parse_dsn,make_dsn
+from utils import iiko_supabase_ca as ca
 
 from utils.iiko_shared_admission_core import Authority, GateCore, METHODS
 
@@ -122,6 +123,15 @@ class Store:
     def __init__(self,dsn,database,authority,fingerprint,*,cloud_plan=None,lane=None,company_key=None,reused_roster=None):
         try:
             cfg=parse_dsn(dsn)
+            if os.getenv(ca.FILE_ENV):
+                approved=ca.validated_path()
+                if cfg.get("sslrootcert")=="bundled" and os.getenv(ca.FILE_ENV)==ca.BUNDLE_SELECTOR:
+                    dsn=make_dsn(dsn,sslrootcert=approved)
+                    cfg=parse_dsn(dsn)
+                elif cfg.get("sslrootcert")!=approved:
+                    raise ValueError()
+            elif cfg.get("sslrootcert")=="bundled":
+                raise ValueError()
             if (not database or cfg.get("dbname")!=database or not _dsn_role_matches(cfg)
                 or cfg.get("service") or cfg.get("options") or cfg.get("hostaddr") or cfg.get("sslmode")!="verify-full"
                 or not cfg.get("host") or "," in cfg.get("host","")):

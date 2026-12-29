@@ -236,7 +236,7 @@ test('compact desktop login fits a short viewport without wrapping the title', a
 
 const readyModules = {
   employee:[], other:[], manager:["orders"], territory_manager:["sales","control","orders","schedule"],
-  project_lead:["sales","control","orders","schedule"],
+  project_lead:["sales","control","orders","schedule","time","academy"],
 };
 for (const [role, title] of [
   ['employee','Сотрудник'], ['other','Повар холодного цеха'], ['manager','Управляющий сменой'],
@@ -279,13 +279,13 @@ for (const [role, title] of [
     if (!allowed.includes('schedule')) {
       await expect(page.locator('#sections').getByText('Расписание',{exact:true})).toHaveCount(0);
     }
-    if (!full) {
+    if (!full && role!=="project_lead") {
       await expect(page.getByRole('button',{name:/Академия/})).toContainText('Скоро здесь появятся данные');
     }
     if (role==='territory_manager') await expect(page.getByRole('button',{name:/Табель/})).toBeVisible();
     await expect(page.getByRole('link',{name:'Админ-панель'})).toHaveCount(connected.admin?1:0);
     await expect(page.getByRole('heading',{name:'На смене'})).toHaveCount(role==='manager'?1:0);
-    await expect(page.getByRole('link',{name:/Рестораны/})).toHaveCount(full||['manager','employee','other'].includes(role)?1:0);
+    await expect(page.getByRole('link',{name:/Рестораны/})).toHaveCount(full||['manager','employee','other','project_lead'].includes(role)?1:0);
     await expect(page.getByRole('heading',{name:'Новости Wokker'})).toBeVisible();
     await expect(page.getByRole('heading',{name:'Уведомления'})).toHaveCount(0);
     expect(suspendedRequests.every(path=>new URL(path).pathname==='/api/portal/employee/workdesk')).toBe(true);
@@ -485,4 +485,26 @@ test('desktop password renewal uses only new password twice and opens workspace 
   await expect(page.getByRole('status')).toContainText('Время для обновления пароля истекло');
   await expect(page.getByRole('heading',{name:'Пароль обновлён'})).toBeHidden();
   await expect(page.locator('#first-login')).toBeHidden();
+});
+
+
+test("Project lead desktop displays only current server grants and confirms team before opening", async ({page})=>{
+  await page.setViewportSize({width:1120,height:800});
+  let grants={staff:"/employer",time:"/timesheet",academy:"/academy",schedule:"/schedule",sales:"/sales"},canSeeTeam=true;
+  await page.route(url=>url.pathname==="/",route=>route.fulfill({path:path.join(frontend,"portal-pilot.html"),headers:{"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":csp}}));
+  await page.route("**/api/portal/workspace",route=>route.fulfill({json:{name:"Тест РП",position:"Руководитель проекта",workdesk_role:"project_lead",connected_modules:grants}}));
+  await page.route("**/api/portal/employee/workdesk",route=>route.fulfill({json:{profile:true,can_see_team:canSeeTeam,news:[]}}));
+  await page.goto("/");
+  for (const [label,target] of [["Sales","/sales"],["Табель","/timesheet"],["Академия","/academy"],["Расписание","/schedule"]])
+    await expect(page.locator("#sections").getByRole("link",{name:label,exact:true})).toHaveAttribute("href",target);
+  await expect(page.getByRole("link",{name:/Моя команда/})).toHaveAttribute("href","/employer?view=team");
+  await expect(page.getByRole("link",{name:/Рестораны/})).toHaveAttribute("href","/employer?view=directory");
+  await expect(page.locator("#sections a[href='/control'],#sections a[href='/orders'],a[href='/admin']")).toHaveCount(0);
+  grants={staff:"/employer"};canSeeTeam=false;
+  await page.reload();
+  await expect(page.getByRole("heading",{name:"Рабочий стол"})).toBeVisible();
+  await expect(page.locator("#sections a")).toHaveCount(0);
+  await expect(page.getByRole("link",{name:/Моя команда/})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:/Моя команда/})).toBeVisible();
+  await expect(page.locator("a[href='/admin']")).toHaveCount(0);
 });

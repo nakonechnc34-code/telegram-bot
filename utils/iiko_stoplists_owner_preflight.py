@@ -9,13 +9,12 @@ import hmac
 import json
 import os
 import sys
-from hashlib import sha256
-from pathlib import Path
 import re
 from datetime import datetime, timezone
 
 from utils import iiko_shared_admission as shared
 from utils import iiko_stoplists_cloud as cloud
+from utils import iiko_supabase_ca as ca_bundle
 
 
 SELECTION_ENV="WOKKER_IIKO_STOPLIST_OWNER_SELECTED_RESTAURANTS"
@@ -156,10 +155,9 @@ def operator_transport_off(dsn):
         cfg=shared.parse_dsn(dsn)
         project=os.getenv(shared.POOLER_PROJECT,"")
         host=os.getenv(shared.POOLER_HOST,"")
-        ca=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_CA_FILE","")
-        ca_digest=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_CA_SHA256","")
-        if (not re.fullmatch(r"[a-z0-9]{20}",project) or not re.fullmatch(r"[0-9a-f]{64}",ca_digest)
-                or not ca or cfg.get("sslrootcert")!=ca or cfg.get("sslmode")!="verify-full"
+        ca=str(ca_bundle.candidate_path())
+        if (not re.fullmatch(r"[a-z0-9]{20}",project)
+                or cfg.get("sslrootcert")!=ca or cfg.get("sslmode")!="verify-full"
                 or cfg.get("port","5432")!="5432" or cfg.get("options") or cfg.get("service")
                 or cfg.get("hostaddr") or cfg.get("dbname")!=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DB","")):
             return result
@@ -169,12 +167,7 @@ def operator_transport_off(dsn):
         if not (direct or pooler):
             return result
         result["dsn_matches"]=True
-        p=Path(ca)
-        if not p.is_absolute() or p.is_symlink() or not p.is_file() or p.stat().st_mode&0o022:
-            return result
-        with p.open("rb") as file:
-            body=file.read(65537)
-        if not body or len(body)>65536 or not hmac.compare_digest(sha256(body).hexdigest(),ca_digest):
+        if ca_bundle.validated_path()!=ca:
             return result
         result["ca_matches"]=True
         # The SSL parameters above are verified before opening the connection.

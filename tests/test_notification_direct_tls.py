@@ -1,6 +1,7 @@
 """No production connections: real disposable PostgreSQL16/17 TLS and sender ACL."""
 import asyncio
 import base64
+import hashlib
 import os
 from pathlib import Path
 import ssl
@@ -66,7 +67,8 @@ def test_real_3_sender_entrypoints_and_acl():
                 await admin.execute(f"GRANT USAGE ON SCHEMA {schema} TO {role}; GRANT EXECUTE ON FUNCTION {schema}.{fn} TO {role}")
             for role,opener,key in ROLES:
                 dsn=f"postgresql://{role}:fixture_sender_only@localhost:5432/{DB}?sslmode=verify-full"
-                env={direct.FLAG:"1",direct.HOST:"localhost",key:ca}
+                env={direct.FLAG:"1",direct.HOST:"localhost",key:ca,
+                     direct.CA_SHA256:hashlib.sha256(ca.encode("ascii")).hexdigest()}
                 opts=direct.direct_config(dsn,DB,expected_role=role,env=env,ca_pem=ca,ca_b64=None)
                 assert opts["ssl"].check_hostname and opts["ssl"].verify_mode==ssl.CERT_REQUIRED
                 assert opts["ssl"].cert_store_stats()["x509_ca"]==1
@@ -80,6 +82,9 @@ def test_real_3_sender_entrypoints_and_acl():
                     direct.direct_config(dsn,DB,expected_role=role,env=env,ca_pem=ca,
                         ca_b64=base64.b64encode(ca.encode()).decode())
                 badenv=dict(env); badenv[key]=wrong_ca
+                with pytest.raises(ValueError):
+                    await opener(dsn,DB,badenv)
+                badenv[direct.CA_SHA256]=hashlib.sha256(wrong_ca.encode("ascii")).hexdigest()
                 with pytest.raises((ssl.SSLError,RuntimeError,asyncpg.PostgresError)):
                     await opener(dsn,DB,badenv)
                 badenv=dict(env); badenv[direct.HOST]="127.0.0.1"

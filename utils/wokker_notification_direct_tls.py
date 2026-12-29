@@ -4,6 +4,8 @@ No fallback to legacy DATABASE_URL or the Supabase pooler. No topology change,
 delivery enablement, provisioning, or migration is performed here.
 """
 import base64
+import hashlib
+import hmac
 import os
 import re
 import ssl
@@ -11,6 +13,7 @@ from urllib.parse import unquote, urlsplit
 
 FLAG = "WOKKER_NOTIFICATION_DB_DIRECT_ENABLED"
 HOST = "WOKKER_NOTIFICATION_DB_DIRECT_HOST"
+CA_SHA256 = "WOKKER_NOTIFICATION_DB_DIRECT_CA_SHA256"
 ROLES = {
     "wokker_push_news_sender": (
         "wokker_push_runtime.take_news()",
@@ -63,8 +66,8 @@ SELECT current_user=$1 AND session_user=$1 AND current_database()=$2
     WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_'
       AND p.prosecdef AND pg_catalog.has_schema_privilege(n.oid,'USAGE')
       AND pg_catalog.has_function_privilege(p.oid,'EXECUTE')
-      AND (NOT EXISTS(SELECT FROM unnest($3::text[]) f(sig)
-                 WHERE pg_catalog.to_regprocedure(f.sig)=p.oid)
+      AND (NOT (pg_catalog.format('%I.%I(%s)',n.nspname,p.proname,
+                   pg_catalog.replace(pg_catalog.oidvectortypes(p.proargtypes),', ',','))=ANY($3::text[]))
         OR p.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog']
         OR EXISTS(SELECT FROM pg_catalog.aclexplode(
               COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
@@ -107,7 +110,10 @@ def direct_config(dsn, database, *, expected_role, env, ca_pem, ca_b64):
             if len(ca_b64)>43692:
                 raise ValueError()
             ca_pem=base64.b64decode(ca_b64,validate=True).decode("ascii")
-        if len(ca_pem)>32768:
+        pin=env.get(CA_SHA256)
+        if (len(ca_pem)>32768 or not isinstance(pin,str)
+                or not re.fullmatch(r"[a-f0-9]{64}",pin)
+                or not hmac.compare_digest(hashlib.sha256(ca_pem.encode("ascii")).hexdigest(),pin)):
             raise ValueError()
         # Do not load public/system roots: trust only the supplied dedicated CA.
         tls=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)

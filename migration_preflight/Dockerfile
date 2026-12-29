@@ -7,7 +7,9 @@ COPY migration_preflight/precheck.py migration_preflight/migration_data_inventor
 COPY certs/supabase-prod-ca-2021.crt ./
 RUN echo '700723581420dd1ac98fd7e9ac529f0ef210eadcaf87fc868a3ad7d114c2f3b7  /opt/migration-preflight/supabase-prod-ca-2021.crt' | sha256sum --check --strict \
     && chmod 0444 /opt/migration-preflight/*.py /opt/migration-preflight/*.crt
-RUN LC_ALL=C dpkg-query -W -f='${Package}\t${Version}\n' | LC_ALL=C sort | sha256sum
+RUN manifest="$(LC_ALL=C dpkg-query -W -f='${Package}\t${Version}\n' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)" \
+    && echo "PACKAGE_MANIFEST_SHA256 $manifest" \
+    && test "$manifest" = b9cc60e332697e83d148f01f3de2fd7e6472eca2d5abe125bc5515064aca1504
 EXPOSE 8080
 USER postgres
 ENTRYPOINT ["/usr/bin/python3", "-I", "/opt/migration-preflight/precheck.py"]

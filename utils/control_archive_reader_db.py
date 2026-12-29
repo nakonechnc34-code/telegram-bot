@@ -135,9 +135,9 @@ async def attest(conn,cfg):
                 continue
             if r["relkind"]!="v" or r["relowner"]!=owner_oid or (r["reloptions"] or [])!=["security_barrier=true"]:
                 raise ValueError()
-            cols=await conn.fetch("""SELECT attname FROM pg_attribute WHERE attrelid=$1 AND attnum>0 AND NOT attisdropped ORDER BY attnum""",r["oid"])
+            cols=await conn.fetch("""SELECT attname,has_column_privilege(attrelid,attnum,'SELECT') AS read,has_column_privilege(attrelid,attnum,'INSERT,UPDATE,REFERENCES') AS write FROM pg_attribute WHERE attrelid=$1 AND attnum>0 AND NOT attisdropped ORDER BY attnum""",r["oid"])
             definition=await conn.fetchval("SELECT pg_get_viewdef($1::oid,false)",r["oid"])
-            if tuple(c["attname"] for c in cols)!=VIEWS[r["relname"]] or not hmac.compare_digest(sha256(definition.encode()).hexdigest(),hashes[r["relname"]]):
+            if tuple(c["attname"] for c in cols)!=VIEWS[r["relname"]] or any(not c["read"] or c["write"] for c in cols) or not hmac.compare_digest(sha256(definition.encode()).hexdigest(),hashes[r["relname"]]):
                 raise ValueError()
         cols=await conn.fetch("""SELECT n.nspname,c.relname,a.attname,
             has_column_privilege(c.oid,a.attnum,'SELECT') AS read,

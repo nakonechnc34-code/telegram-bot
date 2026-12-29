@@ -392,3 +392,9 @@ Official sources: [Supabase SSL enforcement](https://supabase.com/docs/guides/pl
 The separate direct operator/runtime login and staged provisioning path stays
 out of this draft and requires a distinct reviewed authorization; no live
 direct test, provider request or DDL was performed here.
+
+### Existing-pool TLS maintenance compatibility diagnostic (OFF)
+
+The optional owner-only `WOKKER_STOPLIST_LEGACY_TLS_DIAGNOSTIC=1` checks the existing primary sync/async pools in read-only transactions; it does not open a new DSN, print credentials, send data to iiko, change a setting, or enable this integration. The configured and libpq effective SSL modes are restricted to fixed enumerations. `ConnectionInfo.ssl_in_use` reports the existing libpq client TLS state; asyncpg's public interface does not expose a negotiated client TLS indicator, so that field is explicitly unverified. PostgreSQL `pg_stat_ssl` is the server-side leg; names of database/principal are compared internally but not disclosed. Matching names do not prove physical cluster identity. Do not equate TLS encryption with certificate/hostname verification or assume graceful reconnect.
+
+Supabase shared-pooler enforcement affects both legs and disconnects all pooled sessions. A planned window independently requires inventory of all clients, explicit compatible SSL mode and CA verification, provider token-access status (rollback dependency), current service health and review-send receipts, and a tested recovery/rollback plan. No global setting changed by this PR. Disposable PG tests terminate only their own exact fixture connections; a safe read can recover after a possible stale checkout error, but this proves no automatic replay of interrupted mutations and no actual Amvera/provider reconnect. A maintenance decision and activation remain separate.

@@ -1,0 +1,134 @@
+# CI-only packaging fixture. Never deploy this file on a real VPS.
+name: wokker-modular-packaging-fixture
+x-app: &app
+  image: wokker-modular-packaging-fixture:ci
+  build:
+    context: ../..
+    dockerfile: Dockerfile.lean
+  profiles: [fixture]
+  read_only: true
+  tmpfs: [/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 96
+  stop_grace_period: 15s
+  environment: &env
+    WOKKER_MODULE_FIXTURE: '1'
+    RUN_MIGRATIONS: 'false'
+    PYTHONDONTWRITEBYTECODE: '1'
+    HOME: /tmp
+  command: [python, /fixture.py]
+services:
+  db:
+    image: postgres:17
+    profiles: [fixture]
+    environment:
+      POSTGRES_DB: wokker_packaging_fixture
+      POSTGRES_USER: fixture_admin
+      POSTGRES_PASSWORD: fixture_admin_only
+    command: [postgres, -c, ssl=on, -c, ssl_cert_file=/tls/server.crt, -c, ssl_key_file=/tls/server.key, -c, hba_file=/tls/pg_hba.conf, -c, max_connections=30, -c, shared_buffers=256MB]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -h 127.0.0.1 -U fixture_admin -d wokker_packaging_fixture]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    mem_limit: 3g
+    cpus: 1.5
+    pids_limit: 128
+    volumes:
+      - db_fixture:/var/lib/postgresql/data
+      - ${MODULAR_FIXTURE_DIR:?synthetic dir}/db-tls:/tls:ro
+      - ./fixture.sql:/docker-entrypoint-initdb.d/10-fixture.sql:ro
+    networks:
+      core_db:
+        aliases: [pg-fixture.wokker.test]
+      sales_db:
+        aliases: [pg-fixture.wokker.test]
+      control_db:
+        aliases: [pg-fixture.wokker.test]
+  core:
+    <<: *app
+    user: '10001:10001'
+    group_add: ['11002', '11003']
+    environment:
+      <<: *env
+      FIXTURE_LANE: core
+      FIXTURE_CA_SHA256: ${MODULAR_FIXTURE_CA_SHA256:?fixture CA hash}
+    volumes:
+      - ${MODULAR_FIXTURE_DIR:?synthetic dir}/sales-ipc:/ipc/sales:ro
+      - ${MODULAR_FIXTURE_DIR:?synthetic dir}/control-ipc:/ipc/control:ro
+      - ${MODULAR_FIXTURE_DIR:?synthetic dir}/ca.crt:/fixture-ca.crt:ro
+      - ./fixture.py:/fixture.py:ro
+    networks: [core_db, gateway_core]
+    depends_on:
+      db: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:8080/readyz]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    mem_limit: 1536m
+    cpus: 1.5
+  sales:
+    <<: *app
+    user: '10002:11002'
+    environment:
+      <<: *env
+      FIXTURE_LANE: sales
+      FIXTURE_CA_SHA256: ${MODULAR_FIXTURE_CA_SHA256:?fixture CA hash}
+    volumes:
+      - ${MODULAR_FIXTURE_DIR:?synthetic dir}/sales-ipc:/ipc/sales
+      - ${MODULAR_FIXTURE_DIR:?synthetic dir}/ca.crt:/fixture-ca.crt:ro
+      - ./fixture.py:/fixture.py:ro
+    networks: [sales_db]
+    depends_on:
+      db: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, curl, -fsS, --unix-socket, /ipc/sales/reader.sock, http://fixture-internal/readyz]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    mem_limit: 512m
+    cpus: 0.375
+  control:
+    <<: *app
+    user: '10003:11003'
+    environment:
+      <<: *env
+      FIXTURE_LANE: control
+      FIXTURE_CA_SHA256: ${MODULAR_FIXTURE_CA_SHA256:?fixture CA hash}
+    volumes:
+      - ${MODULAR_FIXTURE_DIR:?synthetic dir}/control-ipc:/ipc/control
+      - ${MODULAR_FIXTURE_DIR:?synthetic dir}/ca.crt:/fixture-ca.crt:ro
+      - ./fixture.py:/fixture.py:ro
+    networks: [control_db]
+    depends_on:
+      db: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, curl, -fsS, --unix-socket, /ipc/control/reader.sock, http://fixture-internal/readyz]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    mem_limit: 512m
+    cpus: 0.375
+  gateway:
+    image: nginx:stable-alpine
+    profiles: [fixture]
+    depends_on:
+      core: {condition: service_healthy}
+    ports: ['127.0.0.1:18443:8443']
+    networks: [gateway_core, ingress]
+    volumes:
+      - ./gateway.conf:/etc/nginx/nginx.conf:ro
+      - ${MODULAR_FIXTURE_DIR:?synthetic dir}/edge-tls:/tls:ro
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+networks:
+  gateway_core: {internal: true}
+  core_db: {internal: true}
+  sales_db: {internal: true}
+  control_db: {internal: true}
+  ingress: {driver: bridge}
+volumes:
+  db_fixture:

@@ -37,6 +37,7 @@ async function loadStoplistsDraft() {
         const territories=new Map(points.map(p=>[p.territory,p.territory_name||'Без территории']));
         content.innerHTML='<section class="card" aria-label="Стоп-листы"><h3>Стоп-листы</h3>'+
           '<p><strong>В разработке · выключено</strong></p><p id="sl-storage-note">Учебная настройка маршрута. Данные не сохраняются, iiko и Telegram не подключены.</p>'+
+          '<div id="sl-readiness-panel" class="form-group" hidden><button id="sl-readiness" class="btn btn--outline" type="button">Проверить подключение БД</button><p id="sl-readiness-status" role="status" style="overflow-wrap:anywhere">Только сверка роли в рабочих соединениях. Ничего не сохраняется и не отправляется.</p></div>'+
           '<div id="sl-drafts-panel" class="form-group" hidden><label for="sl-draft-select">Сохранённые черновики</label><select id="sl-draft-select" class="form-input"><option value="">Новый черновик</option></select></div>'+
           '<form id="stoplists-draft-form" autocomplete="off">'+
           '<div class="form-group"><label for="sl-territory">Территория</label><select id="sl-territory" class="form-input" required></select></div>'+
@@ -53,6 +54,42 @@ async function loadStoplistsDraft() {
           '<p id="sl-status" role="status">Выключено · черновик не сохранён</p></form></section>';
         const selector=$('sl-territory'),form=$('stoplists-draft-form'),status=$('sl-status');
         const current=()=>active()&&form.isConnected;
+        // Explicit owner action in preview only; not a save, source or send.
+        if(data.persistence===false){
+            const readinessPanel=$('sl-readiness-panel'),readinessButton=$('sl-readiness'),readinessStatus=$('sl-readiness-status');
+            readinessPanel.hidden=false;
+            readinessButton.addEventListener('click',async()=>{
+                if(!current()||readinessButton.disabled)return;
+                readinessButton.disabled=true;
+                readinessStatus.textContent='Проверяется роль в рабочих соединениях…';
+                try{
+                    const {data:result}=await api('/api/admin/stoplists-draft/readiness',{});
+                    if(!current())return;
+                    if(result?.status==='identity_unverified'&&result?.identity_confirmed===false&&result?.active===false){
+                        readinessStatus.textContent='Роль не подтверждена. Настройки не изменены.';
+                        return;
+                    }
+                    const labels={can_login:'Вход',superuser:'Superuser',bypass_rls:'Обход RLS',
+                        create_role:'Создание ролей',create_database:'Создание БД',replication:'Репликация',
+                        database_create:'CREATE в БД',database_create_grantable:'Выдача CREATE',
+                        database_owner:'Владелец БД',has_direct_memberships:'Прямые членства'};
+                    const flags=result?.role,keys=Object.keys(labels),version=result?.postgres_version_num;
+                    if(result?.status!=='identity_confirmed'||result?.identity_confirmed!==true||result?.active!==false||
+                        typeof result.runtime_role!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$/.test(result.runtime_role)||
+                        !Number.isInteger(version)||version<100000||version>999999||
+                        !flags||typeof flags!=='object'||Array.isArray(flags)||Object.keys(flags).length!==keys.length||
+                        !keys.every(k=>typeof flags[k]==='boolean'))throw Error('unavailable');
+                    const pg=Math.floor(version/10000)+'.'+(version%10000);
+                    readinessStatus.textContent='Роль приложения подтверждена: '+result.runtime_role+
+                        '. PostgreSQL '+pg+'. Совпадает в sync/async. '+
+                        keys.map(k=>labels[k]+': '+(flags[k]?'да':'нет')).join('; ')+
+                        '. Сохранение и отправка по-прежнему выключены.';
+                }catch(_){
+                    if(current())readinessStatus.textContent='Проверка недоступна. Настройки не изменены.';
+                }finally{if(current())readinessButton.disabled=false;}
+            });
+        }
+
         const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Выберите территорию';placeholder.disabled=true;placeholder.selected=true;selector.append(placeholder);
         // Unassigned active points have an explicit, distinct selection.
         const selection=new Map();

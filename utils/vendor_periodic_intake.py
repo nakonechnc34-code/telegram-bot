@@ -470,7 +470,9 @@ def owner_status(key,uid):
         if quarantine.enabled() or ordinary.enabled():
             result["quarantined"]=len(quarantine.hashes(cur,cfg,uid))
         if hold.enabled():result["held_unknown"]=len(hold.hashes(cur,cfg,uid))
-        unresolved=result["uncertain"]-result.get("quarantined",0)-result.get("held_unknown",0)
+        from utils import vendor_terminal_unknown as terminal
+        if terminal.enabled():result["auto_terminal_unknown"]=len(terminal.hashes(cur,cfg,uid))
+        unresolved=result["uncertain"]-result.get("quarantined",0)-result.get("held_unknown",0)-result.get("auto_terminal_unknown",0)
         from utils import vendor_deferred_comment as deferred
         if deferred.enabled():
             waiting=deferred.hashes(cur,cfg,uid)

@@ -132,6 +132,40 @@ def test_real_roles_guards_witness_and_drift():
             cur.execute("DELETE FROM wokker_vendor_reviews.daily_snapshot_all")
             cur.execute("SELECT count(*) FROM wokker_vendor_reviews.daily_counts")
             assert cur.fetchone()==(0,)
+        # Actual terminal-unknown DDL/ACL body under the restricted storage
+        # owner; minimal FK target fixtures intentionally expose only expected
+        # rights. The full mTLS and claim schema is in the collector PG test.
+        with admin,admin.cursor() as cur:
+            cur.execute("""SET LOCAL ROLE wokker_yandex_storage;
+                CREATE TABLE wokker_vendor_reviews.order_observation_auto_receipt(snapshot_sha256 text PRIMARY KEY,state text,acknowledged_at timestamptz);
+                CREATE TABLE wokker_vendor_reviews.order_observation_alert_claim(observation_hash text PRIMARY KEY);
+                ALTER TABLE wokker_vendor_reviews.order_observation_auto_receipt ENABLE ROW LEVEL SECURITY;
+                ALTER TABLE wokker_vendor_reviews.order_observation_auto_receipt FORCE ROW LEVEL SECURITY;
+                ALTER TABLE wokker_vendor_reviews.order_observation_alert_claim ENABLE ROW LEVEL SECURITY;
+                ALTER TABLE wokker_vendor_reviews.order_observation_alert_claim FORCE ROW LEVEL SECURITY;
+                CREATE POLICY scoped_runtime ON wokker_vendor_reviews.order_observation_auto_receipt TO wokker_yandex_runtime USING(true) WITH CHECK(true);
+                CREATE POLICY scoped_runtime ON wokker_vendor_reviews.order_observation_alert_claim TO wokker_yandex_runtime USING(true) WITH CHECK(true);
+                GRANT SELECT,INSERT ON wokker_vendor_reviews.order_observation_auto_receipt,wokker_vendor_reviews.order_observation_alert_claim TO wokker_yandex_runtime;
+                GRANT UPDATE(state,acknowledged_at) ON wokker_vendor_reviews.order_observation_auto_receipt TO wokker_yandex_runtime;""")
+            migration=(ROOT/"docs/sql/wokker-vendor-terminal-unknown.sql").read_text()
+            table="CREATE TABLE wokker_vendor_reviews.order_observation_terminal_unknown"+migration.split("CREATE TABLE wokker_vendor_reviews.order_observation_terminal_unknown",1)[1].split("RESET ROLE;",1)[0]
+            cur.execute(table);cur.execute("RESET ROLE")
+        with connection() as conn,conn.cursor() as cur:
+            cur.execute("""SELECT has_table_privilege(current_user,'wokker_vendor_reviews.order_observation_terminal_unknown','SELECT'),
+                has_table_privilege(current_user,'wokker_vendor_reviews.order_observation_terminal_unknown','INSERT'),
+                has_any_column_privilege(current_user,'wokker_vendor_reviews.order_observation_terminal_unknown','UPDATE'),
+                has_table_privilege(current_user,'wokker_vendor_reviews.order_observation_terminal_unknown','DELETE')""")
+            assert cur.fetchone()==(True,True,False,False)
+        with admin,admin.cursor() as cur:
+            cur.execute("GRANT UPDATE(decision_digest) ON wokker_vendor_reviews.order_observation_terminal_unknown TO wokker_yandex_runtime")
+        with pytest.raises(scope.Unavailable),connection():pass
+        with admin,admin.cursor() as cur:
+            cur.execute("REVOKE UPDATE(decision_digest) ON wokker_vendor_reviews.order_observation_terminal_unknown FROM wokker_yandex_runtime")
+        with connection() as conn,conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM wokker_vendor_reviews.order_observation_terminal_unknown")
+            assert cur.fetchone()==(0,)
+        with admin,admin.cursor() as cur:
+            cur.execute("DROP TABLE wokker_vendor_reviews.order_observation_terminal_unknown,wokker_vendor_reviews.order_observation_alert_claim,wokker_vendor_reviews.order_observation_auto_receipt")
         # Exact production #754 prior-day table/ACL body, under the same storage
         # owner. Actual isolated runtime connection executes the full _ATTEST,
         # not a mocked/minimal schema. Operator pre/post guard is separately

@@ -98,11 +98,13 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
     deferred_fence=not (reviewed_deferred and deferred.enabled()) and deferred.any_pending(cur)
     from utils import vendor_attempted_hold as hold
     held=set(hold.hashes(cur,cfg,uid)) if reviewed_hold and reviewed_quarantine else set()
+    from utils import vendor_terminal_unknown as terminal
+    auto_unknown=set(terminal.hashes(cur,cfg,uid)) if reviewed_hold and reviewed_quarantine else set()
     if reviewed_hold and not reviewed_quarantine:raise obs.Reject
     uncertain=counts.get("attempted",0)+counts.get("unconfirmed",0)
     if reviewed_quarantine:
         from utils import vendor_cutover_quarantine as quarantine
-        excluded=set(quarantine.hashes(cur,cfg,uid))|held
+        excluded=set(quarantine.hashes(cur,cfg,uid))|held|auto_unknown
         uncertain-=len(excluded)
         if uncertain<0:raise obs.Reject
     # Independent age metric: the exclusive missing/changed categories do
@@ -146,7 +148,7 @@ def plan_locked(cur,cfg,uid,b,mapping,allowed,snapshot,feed,observation,now,clai
                             and not uncertain and legacy_clear)
     missing_ids=visible.keys()-rows.keys()
     from utils import vendor_ordinary_quarantine as ordinary
-    closed_ordinary=set(ordinary.hashes(cur,cfg,uid)) if reviewed_quarantine else set()
+    closed_ordinary=(set(ordinary.hashes(cur,cfg,uid))|auto_unknown) if reviewed_quarantine else set()
     missing_terminal=sum((saved[k]["state"] in ("baseline","sent","suppressed") or (saved[k]["state"]=="unconfirmed" and k in closed_ordinary))
                          and saved[k]["order_number"] is None
                          and (saved[k]["state"]!="sent" or bool(saved[k]["receipt"])) for k in missing_ids)

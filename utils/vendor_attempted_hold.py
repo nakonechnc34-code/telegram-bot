@@ -63,7 +63,8 @@ def hashes(cur,cfg,uid):
 
 def automatic_hashes(cur,cfg,uid):
     from utils import vendor_cutover_quarantine as quarantine
-    return sorted(set(quarantine.hashes(cur,cfg,uid))|set(hashes(cur,cfg,uid)))
+    from utils import vendor_terminal_unknown as terminal
+    return sorted(set(quarantine.hashes(cur,cfg,uid))|set(hashes(cur,cfg,uid))|set(terminal.hashes(cur,cfg,uid)))
 
 
 def guard(cur,ident):
@@ -99,7 +100,7 @@ def action(key,uid,operation,expected=None,checked_at=None,clock=None):
             else:raise obs.Reject
             feed=obs._feed(cur);obs.check_feed(feed,uid,cfg,obs.expected_scope(mapping,cfg[4]))
             routes=auto.route_digest(cur,cfg,b,names,allowed)
-            excluded=quarantine.hashes(cur,cfg,uid)+hashes(cur,cfg,uid)
+            excluded=automatic_hashes(cur,cfg,uid)
             cur.execute("""SELECT s.*,c.snapshot_sha256,c.proof_epoch,c.proof_sha256,c.proof_state,
                     c.source_observed_at,c.route_sha256,c.binding_revision AS claim_binding,c.claimed_at,
                     a.owner_id AS receipt_owner,a.generation,a.binding_revision AS receipt_binding,

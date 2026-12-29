@@ -167,7 +167,8 @@ def decision(cur,cfg,uid,b,mapping,names,points,p,feed,snapshot,initial,stamp,*,
         from utils import vendor_deferred_comment as deferred
         from utils import vendor_attempted_hold as hold
         records=deferred.records(cur,cfg,uid)
-        held=set(hold.hashes(cur,cfg,uid))
+        from utils import vendor_terminal_unknown as terminal
+        held=set(hold.hashes(cur,cfg,uid))|set(terminal.hashes(cur,cfg,uid))
         deferred_ids=set()
         saved={x["observation_hash"]:x for x in missing}
         routed_points=plan["primary"]["points"]|plan["secondary"]["points"]

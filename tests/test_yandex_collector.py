@@ -144,7 +144,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","missing_deferred","ordinary_quarantine","attempt_hold_stale","attempt_hold_late","presend_lock","postsend_lock",True,False])
+@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","missing_deferred","ordinary_quarantine","auto_terminal_unknown","attempt_hold_stale","attempt_hold_late","presend_lock","postsend_lock",True,False])
 def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
@@ -1615,6 +1615,83 @@ time.sleep(60)
                                         assert cur.fetchall()==[(newday,"unconfirmed",None,None)]
                                         cur.execute("SELECT count(*) FROM "+hold.SEEN+" WHERE state='pending' AND display_day=%s",(newday,))
                                         assert cur.fetchone()==(8,)
+                                return
+                            if quarantine_case=="auto_terminal_unknown":
+                                from utils import vendor_terminal_unknown as terminal,vendor_partial_order_proof as partial
+                                from utils import vendor_attempted_hold as hold,vendor_ordinary_quarantine as ordinary,vendor_deferred_comment as deferred
+                                cut.setenv(partial.FLAG,"1")
+                                # The source and receiver remain real local mTLS and
+                                # PG; only the provider is mocked. Nine fresh exact
+                                # proof rows, one terminal missing provider receipt.
+                                stamp=alert_stamp+timedelta(seconds=20);clock_ref[0]=stamp
+                                rows=alert_rows+[cut_order(n,"point2",5) for n in range(91,100)]
+                                snapshot=pack_observation(VENDOR,rows,len(rows),stamp,quiet_day-timedelta(days=1),quiet_day)
+                                raw=periodic_publish(source_fd,pins,snapshot,stamp)
+                                markers=[x for x in snapshot["rows"] if x["visible_order_number"] in {row["order"].removeprefix("Заказ № ") for row in rows[-9:]}]
+                                assert len(markers)==9
+                                stage.publish(source_fd,alert_proof.FILE,partial.build(raw,epoch2,[partial.evidence(x,stamp,stamp,None) for x in markers]))
+                                server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),slot.config,
+                                    lambda:clock_ref[0],lambda base,stamp:grant_proof)
+                                with conn,conn.cursor() as cur:
+                                    for filename,table in (("wokker-vendor-ordinary-quarantine.sql",ordinary.TABLE),("wokker-vendor-attempt-hold.sql",hold.TABLE),("wokker-vendor-deferred-comment.sql",deferred.TABLE)):
+                                        ddl=(ROOT/"docs/sql"/filename).read_text()
+                                        cur.execute(ddl[ddl.index("CREATE TABLE "+table):ddl.index("ALTER TABLE "+table)])
+                                cut.setenv(terminal.FLAG,"1")
+                                before=history()
+                                with pytest.raises(obs.Reject):asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                assert history()==before and sender.call_count==before_calls+5
+                                with conn,conn.cursor() as cur:
+                                    ddl=(ROOT/"docs/sql/wokker-vendor-terminal-unknown.sql").read_text()
+                                    cur.execute(ddl[ddl.index("CREATE TABLE "+terminal.TABLE):ddl.index("ALTER TABLE "+terminal.TABLE)])
+                                with cut.context() as failed:
+                                    failed.setattr(sender,"side_effect",[None]+[101]*8)
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                assert sender.call_count==before_calls+14 and state_counts()["unconfirmed"]==1 and not state_counts().get("pending")
+                                assert all(history()[i]==old for i,old in before.items())
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT q.observation_hash,q.decision_digest,s.state,s.receipt,s.order_number FROM "+terminal.TABLE+" q JOIN "+hold.SEEN+" s USING(observation_hash)")
+                                    ident,digest,state,receipt,number=cur.fetchone()
+                                    assert (state,receipt,number)==("unconfirmed",None,None)
+                                    cur.execute("SELECT count(*) FROM "+ordinary.TABLE)
+                                    assert cur.fetchone()==(0,)
+                                # Admin review is read-only and discloses no order
+                                # number, source ID, provider destination or hash.
+                                from routes import vendor_exceptions_v1 as exception_view
+                                cut.setenv(exception_view.FLAG,"1")
+                                view=exception_view.read(session,own,{"route":None,"state":None,"limit":100},stamp)
+                                shown=[x for x in view["rows"] if x["reason"]=="auto_terminal_unknown"]
+                                assert len(shown)==1 and shown[0]["state"]=="unconfirmed" and shown[0]["never_retry"]
+                                assert not shown[0]["manual_claim_allowed"] and ident not in repr(view)
+                                # New source card; changing an immutable auto digest
+                                # or disabling the policy cannot authorize the next
+                                # claim and never turns the unknown into delivered.
+                                stamp2=stamp+timedelta(seconds=20);clock_ref[0]=stamp2
+                                rows2=rows+[cut_order(100,"point2",4)]
+                                snapshot2=pack_observation(VENDOR,rows2,len(rows2),stamp2,quiet_day-timedelta(days=1),quiet_day)
+                                raw2=periodic_publish(source_fd,pins,snapshot2,stamp2)
+                                item=next(x for x in snapshot2["rows"] if x["visible_order_number"].endswith("0000100"))
+                                stage.publish(source_fd,alert_proof.FILE,partial.build(raw2,epoch2,[partial.evidence(item,stamp2,stamp2,None)]))
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("UPDATE "+terminal.TABLE+" SET decision_digest=%s WHERE observation_hash=%s",("0"*64,ident))
+                                with pytest.raises(auto.Blocked,match="delivery_uncertain"):asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("UPDATE "+terminal.TABLE+" SET decision_digest=%s WHERE observation_hash=%s",(digest,ident))
+                                cut.setenv(terminal.FLAG,"0")
+                                with pytest.raises(auto.Blocked,match="delivery_uncertain"):asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                assert sender.call_count==before_calls+14
+                                cut.setenv(terminal.FLAG,"1")
+                                def interrupted(*args,**kwargs):raise RuntimeError("fixture interrupted before provider")
+                                with cut.context() as paused:
+                                    paused.setattr(alert_sender,"deliver",interrupted)
+                                    with pytest.raises(RuntimeError,match="fixture interrupted before provider"):
+                                        asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                with pytest.raises(auto.Blocked,match="delivery_uncertain"):asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                assert sender.call_count==before_calls+14 and state_counts()["unconfirmed"]==1
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT state,receipt FROM "+hold.SEEN+" WHERE state='attempted'")
+                                    assert all(x==("attempted",None) for x in cur.fetchall())
+                                    cur.execute("SELECT count(*) FROM "+terminal.TABLE)
+                                    assert cur.fetchone()==(1,)
                                 return
                             if quarantine_case=="ordinary_quarantine":
                                 from utils import vendor_ordinary_quarantine as ordinary

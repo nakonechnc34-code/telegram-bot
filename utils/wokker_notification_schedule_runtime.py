@@ -5,6 +5,7 @@ import os
 
 from utils.wokker_notification_contract import STAFF_TRANSACTION, v7_point_transaction, v7_point_enabled, valid_target
 from utils.wokker_notification_delivery import ProviderOutcome
+from utils import wokker_staff_provider_drain as provider_drain
 
 
 async def run_schedule_cycle(pool, *, sender, enabled=False, unified=False, first_day=None, pilot_uid=None,
@@ -12,6 +13,8 @@ async def run_schedule_cycle(pool, *, sender, enabled=False, unified=False, firs
     """Claim only via the restricted SQL boundary, commit, then send once."""
     if (enabled is not True or not valid_target(unified, pilot_uid, staff)
             or (unified and first_day is None)):
+        return None
+    if not provider_drain.can_claim(staff):
         return None
     async with pool.acquire(timeout=3) as conn, conn.transaction(isolation="read_committed"):
         if staff:
@@ -34,7 +37,12 @@ async def run_schedule_cycle(pool, *, sender, enabled=False, unified=False, firs
     state = "uncertain"
     try:
         if isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_:.-]{20,4096}", token):
-            result = await asyncio.wait_for(sender(token), timeout=8)
+            result = await provider_drain.provider_call(
+                staff, lambda: sender(token), timeout=8,
+                terminal=lambda value: value.outcome in (
+                    ProviderOutcome.ACCEPTED, ProviderOutcome.REJECTED,
+                    ProviderOutcome.EXPLICIT_RETRYABLE_REJECTION),
+            )
             if result.outcome is ProviderOutcome.ACCEPTED:
                 state = "accepted"
             elif result.outcome in (ProviderOutcome.REJECTED, ProviderOutcome.EXPLICIT_RETRYABLE_REJECTION):
@@ -43,7 +51,11 @@ async def run_schedule_cycle(pool, *, sender, enabled=False, unified=False, firs
         pass  # There is no retry after a transport ambiguity.
     finally:
         del token
-    async with pool.acquire(timeout=3) as conn:
-        return await conn.fetchval(
-            "SELECT wokker_push_schedule.finish_schedule($1,$2,$3,$4)", *fence, state, timeout=3,
-        )
+    try:
+        async with pool.acquire(timeout=3) as conn:
+            return await conn.fetchval(
+                "SELECT wokker_push_schedule.finish_schedule($1,$2,$3,$4)", *fence, state, timeout=3,
+            )
+    except BaseException:
+        provider_drain.uncertain_finish(staff)
+        raise

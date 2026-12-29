@@ -22,6 +22,7 @@ from utils.wokker_fcm_preflight import firebase_preflight_context
 from utils.wokker_owner_news_server_test import owner_news_test_context
 from utils.wokker_notification_db_preflight import news_db_preflight_context
 from utils.wokker_notification_startup import notification_startup
+from utils import wokker_staff_provider_drain as staff_provider_drain
 from utils.wokker_notification_schedule_startup import schedule_notification_startup
 from utils.wokker_notification_ios_runtime import ios_notification_startup
 
@@ -687,7 +688,7 @@ async def handle_readiness(request):
     """Bounded HTTP/async PostgreSQL readiness; not worker/provider readiness."""
     pool = get_pool(request.app)
     ready = False
-    if pool is not None:
+    if pool is not None and staff_provider_drain.readiness_ok():
         try:
             # Pool release inherits the acquisition timeout. Avoid blocking
             # the event loop (the legacy /api/health contract is unchanged).
@@ -696,6 +697,7 @@ async def handle_readiness(request):
         except Exception:
             # No exception, DB address or credentials in the public probe.
             ready = False
+    ready = ready and staff_provider_drain.readiness_ok()
     return web.json_response({"status": "ready" if ready else "not_ready"},
                              status=200 if ready else 503,
                              headers={"Cache-Control": "no-store"})
@@ -777,6 +779,8 @@ app[IIKO_CHECK_HISTORY] = iiko_sales_check_history.Job()
 app.cleanup_ctx.append(firebase_preflight_context())
 app.cleanup_ctx.append(owner_news_test_context())
 app.cleanup_ctx.append(news_db_preflight_context())
+app.cleanup_ctx.append(staff_provider_drain.cleanup_context)
+app.on_shutdown.append(staff_provider_drain.begin_shutdown)
 app.cleanup_ctx.append(notification_startup())
 app.cleanup_ctx.append(schedule_notification_startup())
 app.cleanup_ctx.append(ios_notification_startup())

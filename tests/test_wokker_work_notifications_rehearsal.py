@@ -514,6 +514,58 @@ def test_rehearsal(query, restored, monkeypatch):
     publish(q,day,6,staff=True)
     assert q(active+"SELECT outbox_id FROM wokker_work.android_news(NULL)",role=NEWS)
     assert q(active+"SELECT handle FROM wokker_work.ios_take('news.published',NULL,NULL)",role=IOS)
+    # The actual independent SQL connections have committed both fences;
+    # simulate an old worker whose async FCM / blocking iOS await is cancelled,
+    # then let new connections race the same deliveries before local completion.
+    import asyncio
+    import threading
+    from utils.wokker_staff_provider_drain import ProviderLedger
+
+    async def cancel_after_claim():
+        ledger = ProviderLedger()
+        fcm_entered, fcm_release = asyncio.Event(), asyncio.Event()
+        ios_entered, ios_release = threading.Event(), threading.Event()
+        accepted = []
+        async def fake_fcm():
+            fcm_entered.set()
+            await fcm_release.wait()
+            accepted.append("fcm")
+            return "accepted"
+        def fake_ios():
+            ios_entered.set()
+            assert ios_release.wait(5)
+            accepted.append("ios")
+            return "accepted"
+        jobs = [asyncio.create_task(ledger.run(fake_fcm, timeout=4, terminal=lambda x: x=="accepted")),
+                asyncio.create_task(ledger.run(lambda: asyncio.to_thread(fake_ios), timeout=4,
+                                               terminal=lambda x: x=="accepted"))]
+        try:
+            await asyncio.wait_for(fcm_entered.wait(), timeout=2)
+            assert await asyncio.to_thread(ios_entered.wait, 2)
+            for job in jobs:
+                job.cancel()
+            for job in jobs:
+                with pytest.raises(asyncio.CancelledError):
+                    await job
+            assert not ledger.ready and ledger.active_count == 2
+            assert not await ledger.drain(timeout=.01)
+            # q opens a distinct real PostgreSQL connection for every call.
+            assert not q(active+"SELECT outbox_id FROM wokker_work.android_news(NULL)",role=NEWS)
+            assert not q(active+"SELECT handle FROM wokker_work.ios_take('news.published',NULL,NULL)",role=IOS)
+            with pytest.raises(RaiseException, match="Drain active"):
+                q(PAUSE)
+        finally:
+            fcm_release.set()
+            ios_release.set()
+            await asyncio.gather(*jobs, return_exceptions=True)
+        assert await ledger.drain(timeout=2) and sorted(accepted)==["fcm","ios"]
+        assert not ledger.ready and ledger.uncertain
+        # The abandoned receipt has not been rewritten: preserve the existing
+        # explicit expiry and pause/reconciliation test below.
+        assert not q(active+"SELECT outbox_id FROM wokker_work.android_news(NULL)",role=NEWS)
+        assert not q(active+"SELECT handle FROM wokker_work.ios_take('news.published',NULL,NULL)",role=IOS)
+
+    asyncio.run(cancel_after_claim())
     with pytest.raises(RaiseException, match="Drain active"):
         q(PAUSE)
     q("""UPDATE wokker_work.targets SET lease_until=now()-interval '1 second' WHERE state='sending';

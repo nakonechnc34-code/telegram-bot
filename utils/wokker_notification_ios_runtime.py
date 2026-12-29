@@ -8,6 +8,8 @@ from aiohttp import web
 
 from utils.schedule_access import publication_start
 from utils.wokker_notification_batch import drain_staff
+from utils import wokker_staff_provider_drain as provider_drain
+from utils import wokker_ios_provider_gate as ios_gate
 from utils.wokker_notification_contract import (
     AUDIENCE, IOS_PILOT, STAFF_TRANSACTION, v7_point_transaction, v7_point_enabled, cancellations_enabled, staff_audience,
 )
@@ -49,17 +51,34 @@ async def run_ios_cycle(pool, topic, env, *, transport_factory=None):
     if signer is None:
         return None
     staff = staff_audience(env)
+    if not provider_drain.can_claim(staff):
+        return None
     pilot = None if staff else env[IOS_PILOT].strip().lower()
-    async with pool.acquire(timeout=3) as conn, conn.transaction(isolation="read_committed"):
-        if staff:
-            await conn.execute(STAFF_TRANSACTION, timeout=3)
-            if topic == 'schedule' and v7_point_enabled(env):
-                await conn.execute(v7_point_transaction(env), timeout=3)
-        if (topic == "schedule" and cancellations_enabled(env)
-                and env.get("WOKKER_IOS_SCHEDULE_CANCELLATION_SENDER") == "1"):
-            await conn.execute("SET LOCAL wokker_work.allow_cancellation = 'on'", timeout=3)
-        row = await conn.fetchrow("SELECT * FROM wokker_work.ios_take($1,$2,$3)",
-                                  topic + ".published", pilot, publication_start(env), timeout=3)
+    try:
+        permit=ios_gate.new_permit(staff)
+    except provider_drain.AdmissionClosed:
+        provider_drain.ledger.mark_unknown()
+        return None
+    try:
+        async with pool.acquire(timeout=3) as conn, conn.transaction(isolation="read_committed"):
+            if permit and not await permit.reserve(conn):
+                provider_drain.ledger.mark_unknown()
+                return None
+            if staff:
+                await conn.execute(STAFF_TRANSACTION, timeout=3)
+                if topic == 'schedule' and v7_point_enabled(env):
+                    await conn.execute(v7_point_transaction(env), timeout=3)
+            if (topic == "schedule" and cancellations_enabled(env)
+                    and env.get("WOKKER_IOS_SCHEDULE_CANCELLATION_SENDER") == "1"):
+                await conn.execute("SET LOCAL wokker_work.allow_cancellation = 'on'", timeout=3)
+            row = await conn.fetchrow("SELECT * FROM wokker_work.ios_take($1,$2,$3)",
+                                      topic + ".published", pilot, publication_start(env), timeout=3)
+            if row is None and permit:
+                await permit.finish(conn,"terminal")
+    except BaseException:
+        if permit:
+            provider_drain.ledger.mark_unknown()
+        raise
     if row is None:
         return None
     # The attempt is durable before provider I/O. A lost receipt is never retried.
@@ -75,15 +94,31 @@ async def run_ios_cycle(pool, topic, env, *, transport_factory=None):
                 transport.clear()
 
         try:
-            result = await asyncio.wait_for(asyncio.to_thread(send), timeout=10)
+            result = await provider_drain.provider_call(
+                staff, lambda: asyncio.to_thread(send), timeout=10,
+                terminal=lambda value: value in (Outcome.ACCEPTED, Outcome.EXPIRED,
+                                                  Outcome.REJECTED, Outcome.INVALID, Outcome.RATE_LIMITED),
+            )
             if result is Outcome.ACCEPTED:
                 state = "accepted"
             elif result in (Outcome.EXPIRED, Outcome.REJECTED, Outcome.INVALID, Outcome.RATE_LIMITED):
                 state = "rejected"
         except Exception:
             pass
-    async with pool.acquire(timeout=3) as conn:
-        return await conn.fetchval("SELECT wokker_work.ios_finish($1,$2)", row["handle"], state, timeout=3)
+    try:
+        async with pool.acquire(timeout=3) as conn:
+            if permit:
+                async with conn.transaction(isolation="read_committed"):
+                    result=await conn.fetchval("SELECT wokker_work.ios_finish($1,$2)", row["handle"], state, timeout=3)
+                    terminal=state in ("accepted","rejected") and result==state
+                    await permit.finish(conn,"terminal" if terminal else "unknown")
+                    if not terminal:
+                        provider_drain.ledger.mark_unknown()
+                    return result
+            return await conn.fetchval("SELECT wokker_work.ios_finish($1,$2)", row["handle"], state, timeout=3)
+    except BaseException:
+        provider_drain.uncertain_finish(staff)
+        raise
 
 
 _ADMIT = """

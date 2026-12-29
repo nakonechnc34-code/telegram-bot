@@ -4,8 +4,9 @@ This draft is not deployable. It does not contain a production uploader,
 provider credential, live source endpoint, app startup hook, or permission to
 export. It adds a disk-backed mock multipart contract around actual age and
 disposable PostgreSQL 17 streams. Fixture chunks are deliberately scaled to
-64 KiB; the real S3 minimum nonfinal part is 5 MiB. The endpoint and certificate
-pin checks are synthetic comparisons, **not real TLS or IAM verification**.
+64 KiB; the real S3 minimum nonfinal part is 5 MiB. The multipart endpoint and credential-scope checks are synthetic comparisons.
+Separate loopback HTTPS tests verify actual TLS CA, hostname and peer pin
+before a request; **real provider TLS and IAM are not verified**.
 No app schema/ACL restore claims are made here: the separate #880 rehearsal
 covers the exact schema/ACL contract, and #896 covers metadata-only source
 filesystem inspection.

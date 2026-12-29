@@ -133,6 +133,8 @@ def postgres(config, monkeypatch):
         with admin.cursor() as cur:
             cur.execute("ALTER DATABASE legacy_tls_fixture OWNER TO legacy_tls_fixture")
             cur.execute("REVOKE wokker_fixture_parent FROM wokker_legacy_runtime")
+            cur.execute("REVOKE wokker_legacy_runtime FROM wokker_fixture_parent")
+            cur.execute("REVOKE CREATE ON DATABASE legacy_tls_fixture FROM wokker_legacy_runtime")
             cur.execute("REVOKE CONNECT ON DATABASE legacy_tls_fixture FROM wokker_legacy_runtime")
             cur.execute("DROP ROLE IF EXISTS wokker_legacy_runtime")
             cur.execute("DROP ROLE IF EXISTS wokker_fixture_parent")
@@ -194,7 +196,7 @@ def test_actual_pools_and_startup_entrypoint(postgres, monkeypatch):
         db.close_pool()
 
 
-@pytest.mark.parametrize("failure", ["wrong_ca", "wrong_hostname", "wrong_major", "elevated", "membership", "owner"])
+@pytest.mark.parametrize("failure", ["wrong_ca", "wrong_hostname", "wrong_major", "elevated", "membership", "inbound_membership", "database_create", "owner"])
 def test_actual_reject_both_drivers(postgres, monkeypatch, failure):
     raw = RAW
     if failure == "wrong_ca":
@@ -210,6 +212,8 @@ def test_actual_reject_both_drivers(postgres, monkeypatch, failure):
     else:
         sql = {"elevated": "ALTER ROLE wokker_legacy_runtime CREATEDB",
                "membership": "GRANT wokker_fixture_parent TO wokker_legacy_runtime",
+               "inbound_membership": "GRANT wokker_legacy_runtime TO wokker_fixture_parent",
+               "database_create": "GRANT CREATE ON DATABASE legacy_tls_fixture TO wokker_legacy_runtime",
                "owner": "ALTER DATABASE legacy_tls_fixture OWNER TO wokker_legacy_runtime"}
         with postgres.cursor() as cur:
             cur.execute(sql[failure])

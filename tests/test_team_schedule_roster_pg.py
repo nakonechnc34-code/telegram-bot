@@ -495,6 +495,11 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                                  "WOKKER_IIKO_ROSTER_WARMUP_ENABLED",
                                  "WOKKER_IIKO_ROSTER_REFRESH_DAY_ENABLED"):
                         retired.setenv(flag,"0")
+                    # Shared settings remain ON: stop only attendance, not Sales/stoplists.
+                    for flag in ("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED",
+                                 "WOKKER_IIKO_ROSTER_OPERATION_GATE_ENABLED",
+                                 "WOKKER_IIKO_ACCOUNT_HOLD_ENABLED"):
+                        retired.setenv(flag,"1")
                     from routes import schedule_iiko_network as net
                     from utils import iiko_roster_network as source, iiko_roster_sync_store as cache
                     retired.setattr(net,"_now",lambda:datetime(2026,12,21,12,tzinfo=net._MOSCOW))

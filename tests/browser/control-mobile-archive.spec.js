@@ -1,0 +1,170 @@
+const {test,expect}=require('@playwright/test');
+const fs=require('node:fs');
+const path=require('node:path');
+const FRONT=path.resolve(__dirname,'../../frontend');
+const context='a'.repeat(32);
+const rows=[
+ {id:'128',restaurant_name:'Северный бульвар',restaurant_key:'north',territory:'Территория · Северный бульвар',kind:'guest',completed_at:'2026-12-28T15:10:00Z',score:94},
+ {id:'127',restaurant_name:'Речной квартал',restaurant_key:'west',territory:'Территория · Речной квартал',kind:'op',completed_at:'2026-12-28T13:25:00Z',score:88},
+ {id:'126',restaurant_name:'Южная площадь',restaurant_key:'south',territory:'Территория · Южная площадь',kind:'op',completed_at:'2026-12-28T07:40:00Z',score:96},
+ {id:'125',restaurant_name:'Речной квартал',restaurant_key:'west',territory:'Территория · Речной квартал',kind:'guest',completed_at:'2026-12-27T12:20:00Z',score:92}
+];
+const structuredSection={number:1,score:94,passed:1,failed:2,items:[
+ {number:1,kind:'yes_no_na',status:'passed',answer:'yes'},
+ {number:2,kind:'yes_no_na',status:'failed',answer:'no'},
+ {number:3,kind:'yes_no_na',status:'excluded',answer:'na'},
+ {number:4,kind:'number',status:'failed',numeric_result:'above'},
+ {number:5,kind:'temperature',status:'passed',numeric_result:'within'},
+ {number:6,kind:'text',status:'evidence'},
+ {number:7,kind:'photo',status:'evidence'}
+]};
+
+function simplePdf(){
+ // Minimal real PDF with correct xref, no source content or personal data.
+ const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>','<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 841] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+ const stream='BT /F1 18 Tf 40 780 Td (WOKKER CONTROL - Synthetic archive) Tj ET';
+ objects.push('<< /Length '+stream.length+' >>\nstream\n'+stream+'\nendstream');
+ let pdf='%PDF-1.4\n',offset=[0];for(let i=0;i<objects.length;i++){offset.push(Buffer.byteLength(pdf));pdf+=(i+1)+' 0 obj\n'+objects[i]+'\nendobj\n'}
+ const xref=Buffer.byteLength(pdf);pdf+='xref\n0 6\n0000000000 65535 f \n'+offset.slice(1).map(o=>String(o).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n';return Buffer.from(pdf);
+}
+async function capture(page,file){
+ const out=process.env.CONTROL_ARCHIVE_EVIDENCE;if(out){fs.mkdirSync(out,{recursive:true});await page.screenshot({path:path.join(out,file+'.png'),animations:'disabled'})}
+}
+async function noOverflow(page){expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width)}
+for(const width of [320,390])test('mobile archive through current portal, native file, filters on '+width,async({page,browserName})=>{
+ await page.setViewportSize({width,height:width===320?720:844});
+ await page.clock.setFixedTime(new Date('2026-12-28T15:00:00Z'));
+ const calls=[];let launch=false;
+ await page.route('http://control.test/**',async route=>{
+  const request=route.request(),p=new URL(request.url()).pathname;
+  if(p==='/api/portal/launch'){
+   expect(new URLSearchParams(request.postData()).get('destination')).toBe('/mobile/control');
+   launch=true;return route.fulfill({contentType:'text/html',body:"<script>location.replace('/mobile/control')</script>"});
+  }
+  if(p==='/api/portal/mobile/workspace')return route.fulfill({json:{workdesk_role:'territory_manager',position:'Территориальный управляющий',connected_modules:{staff:'/employer',sales:'/sales',orders:'/orders',control:'/mobile/control',schedule:'/schedule',team_schedule:'/api/portal/employee/mobile/team-schedule'},control_mobile:'/mobile/control'}});
+  if(p==='/api/portal/sales/home-preview')return route.fulfill({json:{date_from:'2026-12-28',date_to:'2026-12-28',has_data:true,turnover:120000,cutoff_hour:18,previous_turnover:112500,previous_date_from:'2026-12-21',previous_date_to:'2026-12-21'}});
+  if(p==='/api/portal/employee/workdesk')return route.fulfill({json:{profile:true,can_see_team:true}});
+  if(p==='/api/portal/employee/mobile/news')return route.fulfill({json:{items:[]}});
+  if(p==='/api/portal/employee/mobile/team')return route.fulfill({json:{items:[]}});
+  if(p==='/api/control/checks/archive/download'){
+    const form=new URLSearchParams(request.postData());expect(form.get('id')).toBe('128');expect(form.get('kind')).toBe('control-mobile');expect(form.get('session_hint')).toBe(context);
+    calls.push('download');
+    if(browserName!=='chromium')return route.fulfill({status:204});
+    return route.fulfill({headers:{'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="WOKKER-Control-128.pdf"'},body:simplePdf()});
+  }
+  if(p.startsWith('/api/control/')){
+    const action=p.slice(13);calls.push(action);expect(request.headers()['x-wokker-portal']).toBe('control-mobile');
+    expect(request.headers()['x-wokker-control-context']).toBe(context);
+    expect(request.headers().authorization).toBeUndefined();
+    if(action==='me')return route.fulfill({json:{full_name:'Тестовый ТУ',position:'Территориальный управляющий',client_kind:'mobile',mystery_guest:false,can_assign:false,can_self_start:true,mobile_archive:true,mobile_archive_network:true}});
+    if(action==='checks/archive/list'){
+      const b=request.postDataJSON();
+      const items=rows.filter(r=>(b.kind==='all'||r.kind===b.kind)&&(!b.territory||r.territory===b.territory)&&(!b.restaurant||r.restaurant_key===b.restaurant)&&(!b.from||r.completed_at.slice(0,10)>=b.from)&&(!b.to||r.completed_at.slice(0,10)<=b.to));
+      return route.fulfill({json:{items,restaurants:[...new Map(rows.map(r=>[r.restaurant_key,{key:r.restaurant_key,name:r.restaurant_name,territory:r.territory}])).values()],more:false}});
+    }
+    if(action==='checks/archive/detail'){
+      expect(request.postDataJSON()).toEqual({id:'128'});
+      return route.fulfill({json:{report:{...rows[0],items_available:true,source_pdf_available:false,sections:[structuredSection]}}});
+    }
+    if(action==='checks')return route.fulfill({json:{checks:[{id:201,restaurant_key:'north',restaurant_name:'Северный бульвар',definition:{title:'Контроль чистоты',sections:[{title:'Гостевая зона',questions:[{type:'yes_no_na',text:'Чистота гостевой зоны',weight:1}]}]},due_at:'2026-12-28T19:00:00Z',can_complete:true}]}});
+    if(action==='checks/self-catalog')return route.fulfill({json:{restaurants:[{key:'north',name:'Северный бульвар'}],templates:[{id:2,version:1,title:'Новая учебная проверка',question_count:1}]}});
+    return route.fulfill({status:403,json:{error:'forbidden'}});
+  }
+  if(p==='/mobile/control'){
+    expect(launch).toBe(true);
+    const raw=fs.readFileSync(path.join(FRONT,'control-mobile-v3.html'),'utf8').replace('<body>','<body data-portal-control-context="'+context+'" data-portal-control-audit-only="" data-portal-control-shared-reports="">')
+      .replace('</header>','<a id="portalReturn" class="quiet" href="/mobile">На портал</a></header>')
+      .replace(/<section id="login">[\s\S]*?<\/section>/,'<section id="login" hidden></section>').replace('<script defer src="/control-mobile-pwa.js"></script>','');
+    return route.fulfill({contentType:'text/html; charset=utf-8',body:raw});
+  }
+  if(p.startsWith('/api/'))return route.fulfill({status:404,json:{error:'fixture'}});
+  const file=path.join(FRONT,p==='/mobile'?'portal-mobile.html':p.slice(1));
+  if(!fs.existsSync(file))return route.fulfill({status:404});
+  return route.fulfill({path:file});
+ });
+ await page.goto('http://control.test/mobile');
+ const tile=page.getByRole('link',{name:'Wokker Control',exact:true});await expect(tile).toBeVisible();await noOverflow(page);await capture(page,width+'-portal');await tile.click();
+ await expect(page.locator('.control-archive-entry')).toHaveCount(4);await expect(page.locator('#view h1')).toHaveCount(0);await noOverflow(page);await capture(page,width+'-archive');
+ await page.getByRole('button',{name:'Гостевые',exact:true}).click();
+ await expect(page.locator('.control-archive-entry')).toHaveCount(2);
+ await page.getByRole('button',{name:'Фильтры',exact:true}).click();
+ const dlg=page.getByRole('dialog',{name:'Фильтры'});await dlg.getByLabel('Территория').selectOption({label:rows[0].territory});
+ await dlg.getByLabel('Ресторан').selectOption('north');await dlg.getByLabel('С даты').fill('2026-12-28');await dlg.getByLabel('По дату').fill('2026-12-28');
+ await noOverflow(page);await capture(page,width+'-filter');await dlg.getByRole('button',{name:'Показать',exact:true}).click();
+ await expect(page.locator('.control-archive-entry')).toHaveCount(1);await capture(page,width+'-result');
+ await page.getByRole('button',{name:'Открыть отчёт: Северный бульвар',exact:true}).click();
+ await expect(page.getByText('Скрыто',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Скачать PDF по пунктам'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'PDF исходного аудита'})).toHaveCount(0);
+ await expect(page.locator('.control-archive-item')).toHaveCount(7);
+ await expect(page.getByText('Пункт 1.4',{exact:true})).toBeVisible();
+ await expect(page.getByText('Числовой ответ · Выше нормы',{exact:true})).toBeVisible();
+ await expect(page.getByText('Текст скрыт',{exact:true})).toBeVisible();
+ await expect(page.locator('.control-archive-item-status[data-status=failed]')).toHaveCount(2);
+ await noOverflow(page);await capture(page,width+'-detail-points');
+ if(browserName==='chromium'){
+    const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Скачать PDF по пунктам'}).click()]);
+    expect(download.suggestedFilename()).toBe('WOKKER-Control-128.pdf');
+    expect(fs.readFileSync(await download.path()).subarray(0,5).toString()).toBe('%PDF-');
+ }else await page.getByRole('button',{name:'Скачать PDF по пунктам'}).click();
+ await expect.poll(()=>calls.filter(x=>x==='download').length).toBe(1);
+ await page.getByRole('button',{name:'‹ Назад'}).click();await expect(page.locator('.control-archive-entry')).toHaveCount(1);
+ await page.getByRole('button',{name:'Очистить',exact:true}).click();await expect(page.locator('.control-archive-entry')).toHaveCount(2);
+ // Existing work mode remains independent and uses only the existing execution API.
+ await page.getByRole('button',{name:'В работе',exact:true}).click();await expect(page.getByText('Новая учебная проверка',{exact:true})).toBeVisible();await noOverflow(page);await capture(page,width+'-work');
+ await page.getByRole('button',{name:'Архив',exact:true}).click();await expect(page.locator('.control-archive-entry')).toHaveCount(2);
+ expect(calls).not.toContain('checks/assign');expect(calls).not.toContain('checks/report');
+});
+
+for(const legacy of [false,true])test('archive original PDF is offered only for server-authorized concrete report, '+(legacy?'legacy mobile':'portal mobile'),async({page,browserName})=>{
+ await page.setViewportSize({width:320,height:720});const tok='b'.repeat(64),calls=[];
+ if(legacy)await page.addInitScript(t=>{sessionStorage.setItem('wokker_control_mobile_token',t);if(navigator.serviceWorker)Object.defineProperty(navigator.serviceWorker,'register',{configurable:true,value:()=>Promise.reject(new Error('Synthetic fixture'))});},tok);
+ await page.route('http://control.test/**',async route=>{
+  const req=route.request(),p=new URL(req.url()).pathname;
+  if(p==='/api/control/checks/operational/download'){
+    const form=new URLSearchParams(req.postData());expect(form.get('id')).toBe('127');expect(form.get('kind')).toBe(legacy?'mobile':'control-mobile');expect(form.get('session_hint')).toBe(legacy?tok.slice(-16):context);
+    expect([...form.keys()].sort()).toEqual(['id','kind','session_hint']);calls.push('original');
+    if(browserName!=='chromium')return route.fulfill({status:204});
+    return route.fulfill({headers:{'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="WOKKER-Report-127.pdf"'},body:simplePdf()});
+  }
+  if(p.startsWith('/api/control/')){
+    const action=p.slice(13);calls.push(action);
+    if(legacy)expect(req.headers().authorization).toBe('Bearer '+tok);
+    else{expect(req.headers()['x-wokker-portal']).toBe('control-mobile');expect(req.headers()['x-wokker-control-context']).toBe(context);}
+    if(action==='me')return route.fulfill({json:{full_name:'Тестовый HR',position:'HR',client_kind:'mobile',mystery_guest:false,can_assign:false,can_self_start:false,mobile_archive:true,mobile_archive_network:true}});
+    if(action==='checks/archive/list')return route.fulfill({json:{items:rows.slice(0,2),restaurants:[],more:false}});
+    if(action==='checks/archive/detail'){
+      const id=req.postDataJSON().id,row=rows.find(x=>x.id===id);
+      expect(row).toBeTruthy();return route.fulfill({json:{report:{...row,author:'Учебный автор',items_available:true,
+        source_pdf_available:id==='127',sections:[structuredSection]}}});
+    }
+    return route.fulfill({status:403,json:{error:'forbidden'}});
+  }
+  if(p==='/mobile/control'||p==='/control/mobile'){
+    let raw=fs.readFileSync(path.join(FRONT,'control-mobile-v3.html'),'utf8');
+    if(!legacy)raw=raw.replace('<body>','<body data-portal-control-context="'+context+'" data-portal-control-audit-only="" data-portal-control-shared-reports="">')
+      .replace('</header>','<a id="portalReturn" class="quiet" href="/mobile">На портал</a></header>')
+      .replace(/<section id="login">[\s\S]*?<\/section>/,'<section id="login" hidden></section>').replace('<script defer src="/control-mobile-pwa.js"></script>','');
+    return route.fulfill({contentType:'text/html; charset=utf-8',body:raw});
+  }
+  const file=path.join(FRONT,p.slice(1));if(!fs.existsSync(file))return route.fulfill({status:404});
+  return route.fulfill({path:file});
+ });
+ await page.goto(legacy?'http://control.test/control/mobile':'http://control.test/mobile/control');
+ await expect(page.locator('.control-archive-entry')).toHaveCount(2);
+ await page.getByRole('button',{name:'Открыть отчёт: Северный бульвар',exact:true}).click();
+ await expect(page.getByText('Учебный автор',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'PDF исходного аудита'})).toHaveCount(0);
+ expect(calls).not.toContain('original');
+ await page.getByRole('button',{name:'‹ Назад'}).click();
+ await page.getByRole('button',{name:'Открыть отчёт: Речной квартал',exact:true}).click();
+ await expect(page.getByRole('button',{name:'PDF исходного аудита'})).toBeVisible();await noOverflow(page);
+ await capture(page,legacy?'320-hr-legacy-original':'320-hr-portal-own-original');
+ if(browserName==='chromium'){
+   const [file]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'PDF исходного аудита'}).click()]);
+   expect(file.suggestedFilename()).toBe('WOKKER-Report-127.pdf');
+   expect(fs.readFileSync(await file.path()).subarray(0,5).toString()).toBe('%PDF-');
+ }else await page.getByRole('button',{name:'PDF исходного аудита'}).click();
+ await expect.poll(()=>calls.filter(x=>x==='original').length).toBe(1);
+ expect(calls).not.toContain('checks/assign');expect(calls).not.toContain('checks/draft');
+});

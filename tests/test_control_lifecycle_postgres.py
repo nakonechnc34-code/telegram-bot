@@ -125,6 +125,9 @@ def test_audit_correction_lifecycle():
                 assert restored["photo_keys"] == ["0:0"]
                 assert [item["id"] for item in restored["photos"]] == ids
                 assert [item["gallery_slot"] for item in restored["photos"]] == list(range(13))
+                assert all(item["can_delete"] is True for item in restored["photos"])
+                foreign_owner = await call(control.check_draft,"checks/draft",tokens["mobile"],{"id":cid})
+                assert all(item["can_delete"] is False for item in foreign_owner["photos"])
                 preview = {"id":cid,"photo_id":ids[12]}
                 original = await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],preview)
                 assert original.content_type == "image/png"
@@ -150,6 +153,7 @@ def test_audit_correction_lifecycle():
                 await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["foreign"],removal,404)
                 await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["guest"],removal,404)
                 await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["admin"],removal,403)
+                await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["mobile"],removal,404)
                 await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["worker"],dict(removal,revision=revision-1),409)
                 removed = await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["worker"],removal)
                 revision += 1
@@ -290,7 +294,17 @@ def test_audit_correction_lifecycle():
                 ganswers={"0:0":{"value":"no","comment":"Проверка сервиса"}}
                 gdraft={"answers":ganswers,"comments":{"0:0":"Проверка сервиса"},"index":0}
                 gs=await call(control.check_draft,"checks/draft/save",tokens["guest"],{"id":gid,"revision":0,"draft":gdraft})
-                await call(control.complete_check,"checks/complete",tokens["guest"],{"id":gid,"revision":gs["revision"],"answers":ganswers})
+                g1=await call(control.upload_check_photo,"checks/photo",tokens["guest"],{"id":gid,"revision":gs["revision"],"question_key":"0:0","photo":photo,"gallery_slot":0})
+                g2=await call(control.upload_check_photo,"checks/photo",tokens["guest"],{"id":gid,"revision":g1["revision"],"question_key":"0:0","photo":other_photo,"gallery_slot":1})
+                gp={"id":gid,"photo_id":str(g2["id"]),"revision":g2["revision"]}
+                await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["worker"],gp,404)
+                guest_meta=await call(control.check_draft,"checks/draft",tokens["guest"],{"id":gid})
+                assert len(guest_meta["photos"])==2 and all(item["can_delete"] is True for item in guest_meta["photos"])
+                gdel=await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["guest"],gp)
+                assert gdel["remaining"]==1
+                await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["guest"],gp,409)
+                await call(control.complete_check,"checks/complete",tokens["guest"],{"id":gid,"revision":gdel["revision"],"answers":ganswers})
+                await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["guest"],{"id":gid,"photo_id":str(g1["id"]),"revision":gdel["revision"]},409)
                 gr=await call(control.manage_report_change,change_path,hr_token,
                     {"id":gid,"revision":0,"action":"rework","reason":"Уточните приветствие"})
                 assert gr["state"]=="rework"

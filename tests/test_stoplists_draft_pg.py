@@ -421,3 +421,45 @@ def test_actual_derived_owner_transport_diagnostic_separate_off_and_no_input(iso
             monkeypatch.delenv(draft.DERIVED_OPERATOR_TLS_FLAG)
             assert (await post()).status==404
     asyncio.run(run())
+
+def test_actual_direct_tls_probe_is_owner_only_off_and_credential_free(isolated,monkeypatch):
+    import asyncio
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient,TestServer
+    from utils import iiko_direct_tls_probe as probe
+    async def auth(request):
+        actor=int(request.headers.get("X-Fixture-Actor","91"))
+        return {"user_id":actor,"is_super_admin":actor in (91,94)},None
+    monkeypatch.setattr(draft,"get_admin_user",auth)
+    monkeypatch.setattr(draft,"is_mobile_portal_session",lambda _:False)
+    monkeypatch.setenv(draft.FLAG,"1")
+    monkeypatch.setenv(draft.PERSIST_FLAG,"1")
+    monkeypatch.setenv(draft.DERIVED_OPERATOR_TLS_FLAG,"1")
+    calls=[]
+    async def proof():
+        calls.append(True)
+        return {"reason":"network_unavailable","dns_resolved":True,"address_family":"ipv6",
+                "tcp_connected":False,"ssl_negotiation_accepted":False,"tls_verified":False,
+                "credentials_sent":False,"database_queries":0,"provider_calls":0,"publication_allowed":False}
+    monkeypatch.setattr(probe,"direct_tls_probe",proof)
+    async def run():
+        app=web.Application()
+        app.add_routes(draft.routes)
+        async with TestClient(TestServer(app)) as client:
+            url="/api/admin/stoplists-draft/direct-tls-probe"
+            async def post(actor=91,body=None):
+                return await client.post(url,json={} if body is None else body,
+                        headers={"X-Wokker-Portal":"admin","X-Fixture-Actor":str(actor)})
+            assert (await post()).status==404
+            monkeypatch.setenv(draft.DIRECT_TLS_FLAG,"1")
+            assert (await post(93)).status==403
+            assert (await post(94)).status==403
+            assert (await post(body={"host":"fixture-not-accepted","password":"fixture-secret"})).status==400
+            assert not calls
+            result=await post()
+            assert result.status==200 and result.headers["Cache-Control"]=="no-store"
+            assert (await result.json())["data"]==await proof()
+            assert len(calls)==2
+            monkeypatch.delenv(draft.DIRECT_TLS_FLAG)
+            assert (await post()).status==404
+    asyncio.run(run())

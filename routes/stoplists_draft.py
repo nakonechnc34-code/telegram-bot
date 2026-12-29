@@ -18,6 +18,7 @@ SOURCE_IDENTITY_FLAG = "WOKKER_STOPLIST_SOURCE_IDENTITY_DIAGNOSTIC"
 GATE_PREFLIGHT_FLAG = "WOKKER_STOPLIST_COMMON_GATE_OFF_DIAGNOSTIC"
 OPERATOR_TLS_FLAG = "WOKKER_STOPLIST_OPERATOR_TLS_DIAGNOSTIC"
 DERIVED_OPERATOR_TLS_FLAG = "WOKKER_STOPLIST_DERIVED_OPERATOR_TLS_DIAGNOSTIC"
+DIRECT_TLS_FLAG = "WOKKER_STOPLIST_DIRECT_TLS_DIAGNOSTIC"
 ACTIVE = """lower(btrim(COALESCE(r.force_status,'open'))) IN ('','open')
     AND lower(btrim(r.key)) NOT IN ('','office','офис')
     AND lower(btrim(r.name)) NOT IN ('','office','офис')"""
@@ -297,11 +298,27 @@ def _source_identity(actor_id,*,common_gate=False,operator_tls=False,derived_ope
             db.rollback()
 
 
+def _direct_tls_owner(actor_id):
+    """Same owner recheck as other diagnostics; no new DB credential access."""
+    with get_conn() as db:
+        try:
+            with db.cursor() as cur:
+                cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                cur.execute("SET LOCAL statement_timeout = '2s'")
+                cur.execute("SET LOCAL lock_timeout = '1s'")
+                cur.execute(_ID_OWNER,(actor_id,))
+                if cur.fetchone() is None:
+                    raise PermissionError()
+                return True
+        finally:
+            db.rollback()
+
+
 def response(data,status=200):
     return web.json_response(data,status=status,headers={"Cache-Control":"no-store"})
 
 
-@routes.post("/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport}")
+@routes.post("/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport|direct-tls-probe}")
 async def handle_draft(request):
     if os.getenv(FLAG)!="1":
         return response({"error":"stoplists_draft_unavailable"},404)
@@ -311,6 +328,9 @@ async def handle_draft(request):
     common_gate=persist and os.getenv(GATE_PREFLIGHT_FLAG)=="1"
     operator_tls=persist and os.getenv(OPERATOR_TLS_FLAG)=="1"
     derived_tls=persist and os.getenv(DERIVED_OPERATOR_TLS_FLAG)=="1"
+    direct_tls=persist and os.getenv(DIRECT_TLS_FLAG)=="1"
+    if operation=="direct-tls-probe" and not direct_tls:
+        return response({"error":"stoplists_draft_unavailable"},404)
     if operation=="derived-operator-transport" and not derived_tls:
         return response({"error":"stoplists_draft_unavailable"},404)
     if operation=="operator-transport" and not operator_tls:
@@ -335,6 +355,27 @@ async def handle_draft(request):
         if operation=="readiness":
             if body!={}: raise ValueError()
             return response({"data":await _runtime_identity(admin["user_id"],get_pool(request.app))})
+        if operation=="direct-tls-probe":
+            if body!={}:raise ValueError()
+            if await asyncio.wait_for(_run(_direct_tls_owner,admin["user_id"]),timeout=4) is not True:
+                raise PermissionError()
+            from utils.iiko_direct_tls_probe import direct_tls_probe,REASONS
+            result=await asyncio.wait_for(direct_tls_probe(),timeout=13)
+            booleans={"dns_resolved","tcp_connected","ssl_negotiation_accepted","tls_verified","credentials_sent","publication_allowed"}
+            if (type(result) is not dict or set(result)!=booleans|{"reason","address_family","database_queries","provider_calls"}
+                    or any(type(result[k]) is not bool for k in booleans)
+                    or result["credentials_sent"] is not False or result["publication_allowed"] is not False
+                    or any(type(result[k]) is not int or result[k]!=0 for k in ("database_queries","provider_calls"))
+                    or type(result["reason"]) is not str or result["reason"] not in REASONS
+                    or result["address_family"] not in ("none","ipv4","ipv6")
+                    or (result["reason"]=="tls_verified")!=result["tls_verified"]
+                    or (result["tls_verified"] and not result["ssl_negotiation_accepted"])
+                    or (result["ssl_negotiation_accepted"] and not result["tcp_connected"])
+                    or (result["tcp_connected"] and not result["dns_resolved"])):
+                raise RuntimeError("direct TLS proof unavailable")
+            if (os.getenv(FLAG)!="1" or os.getenv(PERSIST_FLAG)!="1" or os.getenv(DIRECT_TLS_FLAG)!="1"):
+                return response({"error":"stoplists_draft_unavailable"},404)
+            return response({"data":result})
         if operation in ("operator-transport","derived-operator-transport"):
             if body!={}:raise ValueError()
             derived=operation=="derived-operator-transport"
@@ -403,6 +444,7 @@ async def handle_draft(request):
         if common_gate:data["common_gate_off_diagnostic"]=True
         if operator_tls:data["operator_tls_diagnostic"]=True
         if derived_tls:data["derived_operator_tls_diagnostic"]=True
+        if direct_tls:data["direct_tls_diagnostic"]=True
         return response({"data":data})
     except (ValueError,TypeError):
         return response({"error":"invalid_plan"},400)

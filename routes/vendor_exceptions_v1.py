@@ -66,6 +66,8 @@ def read(key,uid,filters,now=None):
         if selected is not None and selected not in plan:raise ValueError
         held=set(hold.hashes(cur,cfg,uid))
         quarantined=set(quarantine.hashes(cur,cfg,uid))
+        from utils import vendor_terminal_unknown as terminal
+        auto_unknown=set(terminal.hashes(cur,cfg,uid))
         # Query only state, point, rating, date/observation proof metadata plus
         # internal opaque identity and exact route binding. Never select order,
         # comment, receipt value, source token, chat/topic or external ID for output.
@@ -103,7 +105,7 @@ def read(key,uid,filters,now=None):
             if x["has_receipt"] or (state=="pending" and x["claimed"]):
                 state="inconsistent";reason="inconsistent_evidence_stop"
             elif state in ("attempted","unconfirmed"):
-                reason="owner_hold_unknown" if ident in held else "owner_quarantine_unknown" if ident in quarantined else "previous_delivery_unknown_never_retry"
+                reason="owner_hold_unknown" if ident in held else "owner_quarantine_unknown" if ident in quarantined else "auto_terminal_unknown" if ident in auto_unknown else "previous_delivery_unknown_never_retry"
             else:
                 state="pending_unclaimed"
                 if not x["visible"]:reason="current_presence_missing"

@@ -307,7 +307,7 @@ def _ingest(header,observation,now,pull_pins=None,baseline_authorize=None,rollov
             if reviewed_hold:
                 if not reviewed_quarantine:raise Reject
                 from utils import vendor_attempted_hold as hold
-                excluded=sorted(set(excluded)|set(hold.hashes(cur,cfg,uid)))
+                excluded=sorted(set(excluded)|set(hold.automatic_hashes(cur,cfg,uid)))
             cur.execute("SELECT 1 FROM wokker_vendor_reviews.order_observation_seen WHERE state IN('pending','attempted','unconfirmed') AND NOT(observation_hash=ANY(%s::text[])) LIMIT 1",(excluded,))
             if (cur.fetchone() or legacy["pending"] or legacy["uncertain"]
                 or not _review_cutover() or authorize(cur) is not True):raise Reject

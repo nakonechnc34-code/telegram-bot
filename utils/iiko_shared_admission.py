@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 import psycopg2
 from psycopg2.extensions import parse_dsn,make_dsn
 from utils import iiko_supabase_ca as ca
+from utils import dedicated_direct_pg as direct
 
 from utils.iiko_shared_admission_core import Authority, GateCore, METHODS
 
@@ -28,6 +29,10 @@ COMPANY_MODE="WOKKER_IIKO_SHARED_ADMISSION_COMPANY_KEY_MODE"
 SCHEMA="wokker_iiko_admission"
 POOLER_HOST="WOKKER_IIKO_SHARED_ADMISSION_POOLER_HOST"
 POOLER_PROJECT="WOKKER_IIKO_SHARED_ADMISSION_POOLER_PROJECT_REF"
+DIRECT_FLAG="WOKKER_IIKO_SHARED_ADMISSION_DIRECT_ENABLED"
+HOST_PIN="WOKKER_IIKO_SHARED_ADMISSION_DIRECT_HOST"
+DB_PIN="WOKKER_IIKO_SHARED_ADMISSION_DIRECT_DATABASE"
+CA_PIN="WOKKER_IIKO_SHARED_ADMISSION_DIRECT_CA_SHA256"
 _CREDENTIALS={"appId":"IIKO_CLOUD_APP_ID","clientSecret":"IIKO_CLOUD_CLIENT_SECRET","apiKey":"IIKO_CLOUD_API_KEY"}
 _ROSTER_CREDENTIALS={"appId":"WOKKER_IIKO_ROSTER_ATTENDANCE_APP_ID","clientSecret":"WOKKER_IIKO_ROSTER_ATTENDANCE_CLIENT_SECRET","apiKey":"WOKKER_IIKO_ROSTER_ATTENDANCE_API_KEY"}
 _TOKEN_SECRET=os.urandom(32)
@@ -119,10 +124,28 @@ def _dsn_role_matches(cfg):
             and not cfg.get("hostaddr"))
 
 
+def _custom_pins(cfg):
+    flag=os.getenv(DIRECT_FLAG,"0")
+    pins=tuple(os.getenv(k,"") for k in (HOST_PIN,DB_PIN,CA_PIN))
+    if flag not in ("0","","1") or (flag!="1" and any(pins)):
+        raise ValueError()
+    if flag!="1":
+        return None
+    if (os.getenv(POOLER_HOST) or os.getenv(POOLER_PROJECT) or os.getenv(ca.FILE_ENV)
+            or os.getenv(CREATOR_MODE,"0") not in ("","0") or cfg.get("user")!=ROLE
+            or cfg.get("port")!="5432" or not cfg.get("sslrootcert","").startswith("/")
+            or set(cfg)-{"host","port","dbname","user","password","sslmode","sslrootcert"}
+            or not cfg.get("password")):
+        raise ValueError()
+    direct.validate_pins(*pins,actual_host=cfg.get("host"),actual_db=cfg.get("dbname"))
+    return pins
+
+
 class Store:
     def __init__(self,dsn,database,authority,fingerprint,*,cloud_plan=None,lane=None,company_key=None,reused_roster=None):
         try:
             cfg=parse_dsn(dsn)
+            self.custom_pins=_custom_pins(cfg)
             if os.getenv(ca.FILE_ENV):
                 approved=ca.validated_path()
                 if cfg.get("sslrootcert")=="bundled" and os.getenv(ca.FILE_ENV)==ca.BUNDLE_SELECTOR:
@@ -143,18 +166,31 @@ class Store:
         self.cloud_plan=cloud_plan
         self.lane,self.company_key,self.reused_roster=lane,company_key,reused_roster
 
+    def _connect(self):
+        if _custom_pins(parse_dsn(self.dsn))!=self.custom_pins:
+            raise AdmissionBlocked("store_unqualified")
+        if self.custom_pins is None:
+            return psycopg2.connect(self.dsn,connect_timeout=3)
+        cfg=parse_dsn(self.dsn)
+        with direct.pinned_ca(cfg["sslrootcert"],self.custom_pins[2]) as rootcert:
+            return psycopg2.connect(self.dsn,sslrootcert=rootcert,gssencmode="disable",connect_timeout=3)
+
     @contextmanager
     def transaction(self):
         if not enabled() or (self.cloud_plan is not None and os.getenv("WOKKER_IIKO_STOPLIST_CLOUD_READ")!="1"):
             raise AdmissionBlocked("admission_off")
         try:
-            conn=psycopg2.connect(self.dsn,connect_timeout=3)
+            conn=self._connect()
             try:
                 with conn,conn.cursor() as cur:
                     cur.execute("SET LOCAL statement_timeout='1000ms'")
                     cur.execute("SET LOCAL lock_timeout='500ms'")
+                    if self.custom_pins is not None:
+                        direct.require_backend_tls(cur)
                     self._verify(cur)
                     yield cur
+                    if _custom_pins(parse_dsn(self.dsn))!=self.custom_pins:
+                        raise AdmissionBlocked("store_unqualified")
             finally:
                 conn.close()
         except AdmissionBlocked:
@@ -175,12 +211,14 @@ class Store:
         if os.getenv(stopflag,"0") not in ("0",""):
             raise AdmissionBlocked("source_must_be_off")
         try:
-            conn=psycopg2.connect(self.dsn,connect_timeout=3)
+            conn=self._connect()
             try:
                 conn.set_session(readonly=True,isolation_level="REPEATABLE READ",autocommit=False)
                 with conn,conn.cursor() as cur:
                     cur.execute("SET LOCAL statement_timeout='1000ms'")
                     cur.execute("SET LOCAL lock_timeout='500ms'")
+                    if self.custom_pins is not None:
+                        direct.require_backend_tls(cur)
                     cur.execute("SHOW transaction_read_only")
                     if cur.fetchone()!=("on",):
                         raise AdmissionBlocked("readonly_unqualified")

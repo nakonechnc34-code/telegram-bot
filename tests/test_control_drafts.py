@@ -35,7 +35,7 @@ def setup(monkeypatch):
                                           "draft_revision": 5, "definition": DEF})
     conn.fetchval = AsyncMock(return_value=6)
     conn.execute = AsyncMock()
-    conn.fetch = AsyncMock(return_value=[{"id": 11, "question_key": "0:0", "gallery_slot": 0}, {"id": 12, "question_key": "0:0", "gallery_slot": 1}])
+    conn.fetch = AsyncMock(return_value=[{"id": 11, "question_key": "0:0", "gallery_slot": 0, "uploaded_by":123}, {"id": 12, "question_key": "0:0", "gallery_slot": 1, "uploaded_by":456}])
     monkeypatch.setattr(control.db, "get_pool", lambda app: pool)
     return conn
 
@@ -48,7 +48,7 @@ def test_restore_is_scoped_and_includes_photos(setup):
     setup.fetchrow.side_effect = [setup.fetchrow.return_value, {"answers": {}, "draft_payload": DRAFT}]
     r = asyncio.run(control.check_draft(request("", {"id": 42})))
     assert r.status == 200
-    assert json.loads(r.text) == {"revision": 5, "draft": DRAFT, "photo_keys": ["0:0"], "photos": [{"id": "11", "question_key": "0:0", "gallery_slot": 0}, {"id": "12", "question_key": "0:0", "gallery_slot": 1}]}
+    assert json.loads(r.text) == {"revision": 5, "draft": DRAFT, "photo_keys": ["0:0"], "photos": [{"id": "11", "question_key": "0:0", "gallery_slot": 0, "can_delete": True}, {"id": "12", "question_key": "0:0", "gallery_slot": 1, "can_delete": False}]}
     assert setup.fetchrow.call_args_list[0].args[1:] == (42, [], 123, 123)
     assert "c.rework_by=$4" in setup.fetchrow.call_args_list[0].args[0]
     assert "FOR UPDATE OF c" in setup.fetchrow.call_args_list[0].args[0]

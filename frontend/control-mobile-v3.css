@@ -742,19 +742,19 @@ body[data-portal-control-context] .self-start-catalog .self-start-template:activ
 .control-archive-items{border:1px solid #e6e2e4;border-radius:10px;margin:9px 0 13px;background:#fafafb;overflow:hidden}
 .control-archive-items summary{padding:10px 11px;font-size:12px;font-weight:650;cursor:pointer;color:#665d65}
 .control-archive-items summary:focus-visible{outline:2px solid #bb1937;outline-offset:-2px}
-.control-archive-item{display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:7px;padding:11px 12px;background:#fff;border-top:1px solid #efeced}
-.control-archive-item-title{display:block;min-width:0;font-size:.8125rem;line-height:1.48;font-weight:700;color:#29232a;overflow-wrap:anywhere}
-.control-archive-item-status{display:inline-flex;align-items:center;justify-self:start;gap:5px;max-width:100%;font-size:.6875rem;line-height:1.35;padding:5px 8px;border-radius:7px;background:#f0edef;color:#514951;font-weight:700}
-.control-archive-status-icon{display:inline-grid;place-items:center;flex:none;width:1em;font-size:1.05em;line-height:1}
-.control-archive-status-label{min-width:0;word-break:normal;overflow-wrap:normal;white-space:nowrap}
-.control-archive-item-status[data-status=passed]{color:#235942;background:#edf5ee}
-.control-archive-item-status[data-status=failed]{color:#a71732;background:#fff0f3}
-.control-archive-item-photos{display:flex;flex-wrap:wrap;gap:8px;min-width:0;align-items:flex-start}
+.control-archive-item{display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:4px;padding:10px 12px;background:#fff;border-top:1px solid #efeced}
+.control-archive-item-title{display:block;min-width:0;font-size:.8125rem;line-height:1.45;font-weight:600;color:#29232a;overflow-wrap:anywhere}
+.control-archive-item-status{display:inline-flex;align-items:center;justify-self:start;gap:4px;max-width:100%;min-width:0;font-size:.6875rem;line-height:1.35;padding:0;background:transparent;color:#514951;font-weight:600}
+.control-archive-status-icon{display:inline-grid;place-items:center;flex:none;width:1em;font-size:1.1em;font-weight:750;line-height:1}
+.control-archive-status-label{display:block;min-width:0;word-break:normal;overflow-wrap:normal;white-space:normal}
+.control-archive-item-status[data-status=passed]{color:#235942}
+.control-archive-item-status[data-status=failed]{color:#a71732}
+.control-archive-item-photos{display:flex;flex-wrap:wrap;gap:8px;min-width:0;align-items:flex-start;margin-top:4px}
 .control-archive-item-photos:empty{display:none}
-.control-archive-item-photos .control-archive-photo{margin-top:0;flex:0 1 180px;max-width:100%;min-width:0}
-@media(max-width:350px){.control-archive-item{padding:10px 9px;gap:6px}}
+.control-archive-item-photos .control-archive-photo{margin-top:0;flex:0 1 144px;max-width:100%;min-width:0}
+@media(max-width:350px){.control-archive-item{padding:10px 9px;gap:4px}}
 
-.control-archive-photo{margin-top:5px}.control-archive-photo-button{min-height:44px;font-size:11px;padding:5px 8px;margin:2px 0;white-space:normal}.control-archive-photo-thumb{display:block;width:100%;max-width:180px;max-height:150px;object-fit:contain;border-radius:6px;border:1px solid #e1dee2;margin-top:5px}
+.control-archive-photo{margin-top:5px}.control-archive-photo-button{min-height:44px;font-size:11px;padding:5px 8px;margin:2px 0;white-space:normal}.control-archive-photo-thumb{display:block;width:100%;max-width:144px;max-height:108px;object-fit:contain;border-radius:6px;border:1px solid #e1dee2;margin-top:5px}
 /* Archive filters update only the result list. Keep the controls stable. */
 .control-archive-progress{min-height:20px;display:flex;align-items:center;justify-content:space-between;gap:6px;color:#625b63;font-size:11px;margin:-4px 0 5px}
 .control-archive-progress button{min-height:30px;border:0;background:transparent;color:#9a1b36;padding:3px 6px;font-size:11px}

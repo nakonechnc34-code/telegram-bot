@@ -6,11 +6,24 @@ const context='a'.repeat(32);
 const longAuditTitles=["Проверка рабочего пространства: все поверхности должны быть чистыми, исправными и готовыми к безопасной работе.","Проверяется соответствие всех элементов оформления, хранения и маркировки действующим стандартам качества."];
 async function assertItemLayout(page){
  const sizes=await page.locator('.control-archive-item').evaluateAll(nodes=>nodes.map(el=>{
-  const title=el.querySelector('.control-archive-item-title'),status=el.querySelector('.control-archive-item-status'),label=status.querySelector('.control-archive-status-label');
-  const t=title.getBoundingClientRect(),s=status.getBoundingClientRect(),l=label.getBoundingClientRect(),box=el.getBoundingClientRect(),style=getComputedStyle(label),photos=el.querySelector('.control-archive-item-photos'),p=photos&&!photos.matches(':empty')?photos.getBoundingClientRect():null;
-  return {titleWithin:t.left>=box.left-1&&t.right<=box.right+1,statusWithin:s.left>=box.left-1&&s.right<=box.right+1,labelFits:label.scrollWidth<=label.clientWidth+1&&label.scrollHeight<=label.clientHeight+1&&l.height<=parseFloat(style.lineHeight)+1,statusBelow:s.top>=t.bottom-1,photosBelow:!p||p.top>=s.bottom-1,fullText:title.scrollHeight<=title.clientHeight+1&&title.scrollWidth<=title.clientWidth+1,visibleIcon:status.querySelector('.control-archive-status-icon').getAttribute('aria-hidden')==='true'};
+  const title=el.querySelector('.control-archive-item-title'),status=el.querySelector('.control-archive-item-status'),label=status.querySelector('.control-archive-status-label'),icon=status.querySelector('.control-archive-status-icon');
+  const t=title.getBoundingClientRect(),s=status.getBoundingClientRect(),box=el.getBoundingClientRect(),photos=el.querySelector('.control-archive-item-photos'),p=photos&&!photos.matches(':empty')?photos.getBoundingClientRect():null;
+  const textRects=node=>{const r=document.createRange();r.selectNodeContents(node);return [...r.getClientRects()].filter(x=>x.width>0&&x.height>0)};
+  const titleRects=textRects(title),labelRects=textRects(label),i=icon.getBoundingClientRect();
+  const inside=(r,b)=>r.left>=b.left-2&&r.right<=b.right+2;
+  const levels=new Set(labelRects.map(r=>Math.round(r.top)));
+  return {label:label.textContent, checks:{
+   titleWithin:inside(t,box)&&titleRects.length>0&&titleRects.every(r=>inside(r,t)),
+   statusWithin:inside(s,box)&&inside(i,s)&&labelRects.every(r=>inside(r,s)),
+   labelSingleLine:labelRects.length>0&&levels.size===1,
+   labelAfterIcon:labelRects.every(r=>r.left>=i.right-1),
+   statusBelow:s.top>=t.bottom-1,photosBelow:!p||p.top>=s.bottom-1,
+   fullText:title.scrollHeight<=title.clientHeight+1&&title.scrollWidth<=title.clientWidth+1&&label.scrollWidth<=label.clientWidth+1&&label.scrollHeight<=label.clientHeight+1,
+   visibleIcon:icon.getAttribute('aria-hidden')==='true'&&i.width>0&&i.height>0},
+   geometry:{box:[box.width,box.height],title:[t.width,t.height],label:labelRects.map(r=>[r.x,r.y,r.width,r.height]),status:[s.width,s.height],icon:[i.width,i.height],font:getComputedStyle(label).fontSize}};
  }));
- expect(sizes.length).toBeGreaterThan(0);for(const item of sizes)expect(Object.values(item).every(Boolean)).toBe(true);
+ expect(sizes.length).toBeGreaterThan(0);
+ for(const item of sizes)for(const [key,value] of Object.entries(item.checks))expect(value,`${key}: ${item.label} ${JSON.stringify(item.geometry)}`).toBe(true);
  await noOverflow(page);
 }
 const rows=[

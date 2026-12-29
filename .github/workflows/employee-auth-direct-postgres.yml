@@ -1,0 +1,75 @@
+name: Employee auth custom direct TLS (synthetic)
+on:
+  pull_request:
+    paths:
+      - 'utils/employee_auth_pool.py'
+      - 'utils/dedicated_direct_pg.py'
+      - 'utils/direct_database_tls.py'
+      - 'tests/test_employee_auth_direct_pg.py'
+      - 'tests/test_portal_employee_auth_pool.py'
+      - '.github/workflows/employee-auth-direct-postgres.yml'
+permissions:
+  contents: read
+jobs:
+  direct:
+    strategy:
+      matrix:
+        version: [16, 17]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:${{ matrix.version }}
+        env:
+          POSTGRES_USER: portal
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: portal_test
+        ports: ['127.0.0.1:5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U portal -d portal_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://portal:ci-only@127.0.0.1:5432/portal_test
+      PORTAL_TEST_DSN: postgresql://portal:ci-only@127.0.0.1:5432/portal_test
+      ADMIN_PASSWORD: ci-only-not-used-for-login
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - name: Configure disposable local server TLS
+        env:
+          CID: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          echo '127.0.0.1 db.employee.fixture.test wrong.employee.fixture.test' | sudo tee -a /etc/hosts
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=db.employee.fixture.test' -addext 'subjectAltName=DNS:db.employee.fixture.test' -keyout /tmp/employee-fixture.key -out /tmp/employee-fixture.crt
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=untrusted.fixture.test' -keyout /tmp/employee-wrong.key -out /tmp/employee-wrong.crt
+          docker cp /tmp/employee-fixture.crt "$CID":/tmp/employee-fixture.crt
+          docker cp /tmp/employee-fixture.key "$CID":/tmp/employee-fixture.key
+          docker exec "$CID" chown postgres:postgres /tmp/employee-fixture.key /tmp/employee-fixture.crt
+          docker exec "$CID" chmod 600 /tmp/employee-fixture.key
+          docker exec "$CID" psql -v ON_ERROR_STOP=1 -U portal -d portal_test -c "ALTER SYSTEM SET ssl='on'"
+          docker exec "$CID" psql -v ON_ERROR_STOP=1 -U portal -d portal_test -c "ALTER SYSTEM SET ssl_cert_file='/tmp/employee-fixture.crt'"
+          docker exec "$CID" psql -v ON_ERROR_STOP=1 -U portal -d portal_test -c "ALTER SYSTEM SET ssl_key_file='/tmp/employee-fixture.key'"
+          docker exec "$CID" psql -U portal -d portal_test -c 'SELECT pg_reload_conf()'
+          sleep 2
+          test "$(docker exec "$CID" psql -U portal -d portal_test -Atc 'SHOW ssl')" = on
+      - name: Require actual custom TLS and old-role regression
+        env:
+          WOKKER_EMPLOYEE_AUTH_TLS_FIXTURE_CA: /tmp/employee-fixture.crt
+          WOKKER_EMPLOYEE_AUTH_TLS_FIXTURE_WRONG_CA: /tmp/employee-wrong.crt
+        run: |
+          python -m pytest -q -rs tests/test_employee_auth_direct_pg.py tests/test_portal_employee_auth_pool.py --junitxml="$RUNNER_TEMP/employee-auth-direct.xml"
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          root = ET.parse(os.path.join(os.environ["RUNNER_TEMP"], "employee-auth-direct.xml"))
+          cases = root.findall(".//testcase")
+          assert any(c.get("name") == "test_custom_tls_actual_employee_auth_role_and_routing" for c in cases)
+          assert any(c.get("name") == "test_employee_auth_pool_direct_role_and_fail_closed_routing" for c in cases)
+          assert all(c.find("skipped") is None for c in cases)
+          PY

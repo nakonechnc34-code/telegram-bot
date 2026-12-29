@@ -1,0 +1,17 @@
+name: Encrypted transfer synthetic fixture
+on:
+  pull_request:
+    paths:
+      - 'labs/encrypted-transfer/**'
+      - '.github/workflows/encrypted-transfer-fixture.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 --version && openssl version
+      - run: python3 -B -m unittest discover -s labs/encrypted-transfer -p 'test_*.py' -v

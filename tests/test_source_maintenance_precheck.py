@@ -33,7 +33,24 @@ class PrecheckTest(unittest.TestCase):
             os.environ["FIXTURE_PW"],os.environ["FIXTURE_CA"],"postgres")
         result=mod.read_catalog(target)
         self.assertTrue(result["backend_tls"] and result["read_only"] and result["scope_qualified"])
-        self.assertEqual((result["schemas"],result["tables"],result["managed_dependencies"]),(9,1,0))
+        self.assertEqual((result["schemas"],result["managed_schemas"],result["tables"],result["managed_dependencies"]),(9,9,1,0))
+        self.assertEqual((result["unknown_non_system_schemas"],result["namespace_owner_mismatches"]),(0,0))
+        import psycopg2
+        with psycopg2.connect(host=target.host,port=target.port,dbname=target.database,user=target.user,
+                password=target.password,sslmode="verify-full",sslrootcert=target.ca) as fixture_admin:
+            with fixture_admin.cursor() as cur:
+                cur.execute("CREATE SCHEMA synthetic_unreviewed")
+                cur.execute("ALTER SCHEMA auth OWNER TO postgres")
+            fixture_admin.commit()
+            try:
+                drift=mod.read_catalog(target)
+                self.assertFalse(drift["scope_qualified"])
+                self.assertEqual((drift["unknown_non_system_schemas"],drift["namespace_owner_mismatches"]),(1,1))
+            finally:
+                with fixture_admin.cursor() as cur:
+                    cur.execute("DROP SCHEMA synthetic_unreviewed")
+                    cur.execute("ALTER SCHEMA auth OWNER TO supabase_fixture")
+        fixture_admin.close()
         for bad in (dataclasses.replace(target,ca=os.environ["FIXTURE_WRONG_CA"]),
                     dataclasses.replace(target,host="127.0.0.1"),
                     dataclasses.replace(target,role="wrong")):

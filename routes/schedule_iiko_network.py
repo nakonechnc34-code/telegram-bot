@@ -276,7 +276,7 @@ async def cached_day_only(account,session_key,restaurant_key,*,entry=False):
         return await _run(partial(schedule_roster.snapshot_day_view,account,session_key,
                                   restaurant_key,day,point,_now(),read_snapshot=read_snapshot,
                                   coverage_hint=flags[0] and flags[2],
-                                  **({"entry":True, **({"entry_plan_only":True} if not (flags[0] and flags[2]) else {})} if entry else {})))
+                                  **({"entry":flags[0] and flags[2]} if entry else {})))
     def hint(payload,viewer,scope=None):
         fact_state=(payload.get('day',{}).get('attendance') or {}).get('state')
         if viewer and scope is not None and fact_state not in ('ready','empty') and os.getenv('WOKKER_IIKO_ROSTER_REFRESH_DAY_ENABLED')=='1':

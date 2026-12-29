@@ -97,7 +97,7 @@ printf 'FIXTURE_SOURCE_COMMIT=%s\n' "$SOURCE_SHA"
 printf 'FIXTURE_SOURCE_TREE=%s\n' "$(git_read rev-parse "$SOURCE_SHA^{tree}")"
 printf 'FIXTURE_SOURCE_TAR_SHA256=%s\n' "$(sha256sum "$work/source.tar" | cut -d' ' -f1)"
 mkdir -m 700 "$work/src"
-tar -xf "$work/source.tar" -C "$work/src" --no-same-owner --no-same-permissions
+tar -xf "$work/source.tar" -C "$work/src" --no-same-owner --same-permissions
 cd "$work/src"
 # Pin the exact Python package resolution and Debian amd64 package versions
 # reported by successful #885 run 52620498571. Any unavailable pin fails closed.

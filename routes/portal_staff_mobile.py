@@ -1,5 +1,5 @@
 """Mobile staff views reuse the established staff ACL and scoped media routes."""
-import os
+from functools import partial
 
 from aiohttp import web
 from psycopg2.extras import RealDictCursor
@@ -233,63 +233,20 @@ def register_mobile_content(app, frontend, can_open):
             return _json({"error": "invalid_request"}, 400)
         if type(body) is not dict:
             return _json({"error": "invalid_request"}, 400)
-        if "check_shift_mapping" in body:
-            from datetime import date
-            from psycopg2 import Error as DatabaseError
-
-            if (set(body)!={"check_shift_mapping","restaurant","work_date","mapping_plan"}
-                    or body["check_shift_mapping"] is not True
-                    or type(body["restaurant"]) is not str or not 1<=len(body["restaurant"])<=200
-                    or any(ord(c)<32 or ord(c)==127 or 0xd800<=ord(c)<=0xdfff for c in body["restaurant"])
-                    or type(body["work_date"]) is not str or len(body["work_date"])!=10
-                    or type(body["mapping_plan"]) is not str or len(body["mapping_plan"])!=64
-                    or any(c not in "0123456789abcdef" for c in body["mapping_plan"])):
-                return _json({"error":"invalid_request"},400)
-            try:
-                day=date.fromisoformat(body["work_date"])
-            except ValueError:
-                return _json({"error":"invalid_request"},400)
-            if day.isoformat()!=body["work_date"] or not 0<=(schedule_roster._today()-day).days<=7:
-                return _json({"error":"invalid_request"},400)
-            try:
-                status,result=await _run(schedule_roster.shift_mapping,user,key,body["restaurant"],day,body["mapping_plan"])
-            except (DatabaseError,ValueError):
-                return _json({"error":"temporarily_unavailable"},503)
-            return _json(result,status)
-        if "cache_coverage" in body:
-            if set(body)!={"cache_coverage"} or body["cache_coverage"] is not True:
-                return _json({"error":"invalid_request"},400)
-            from routes.roster_cache_coverage import report
-            coverage=await report(user,key)
-            return _json(coverage) if coverage is not None else _json({"error":"forbidden"},403)
-        if "refresh_today_only" in body:
-            from datetime import date
-            from routes.schedule_iiko_refresh_day import refresh_day, enabled as refresh_enabled
-            from routes.schedule_iiko_network import CachedDayUnavailable
-            if (set(body)!={"restaurant","week","refresh_today_only","work_date"}
-                    or body["refresh_today_only"] is not True or body["week"]!="current"
-                    or type(body["restaurant"]) is not str or not 1<=len(body["restaurant"])<=200
-                    or any(ord(c)<32 or ord(c)==127 for c in body["restaurant"])
-                    or type(body["work_date"]) is not str or len(body["work_date"])!=10):
-                return _json({"error":"invalid_request"},400)
-            try:day=date.fromisoformat(body["work_date"])
-            except ValueError:return _json({"error":"invalid_request"},400)
-            if day.isoformat()!=body["work_date"] or day!=schedule_roster._today():
-                return _json({"error":"invalid_request"},400)
-            if not refresh_enabled():return _json({"error":"not_found"},404)
-            try:result=await refresh_day(user,key,body["restaurant"],day)
-            except CachedDayUnavailable:return _json({"error":"temporarily_unavailable"},503)
-            return _json(result) if result is not None else _json({"error":"forbidden"},403)
+        from psycopg2 import Error as DatabaseError
+        # The old iiko-only actions are retired; stale clients cannot fetch,
+        # publish, inspect or mutate attendance-derived data.
+        if set(body)&{"check_shift_mapping","cache_coverage","refresh_today_only","attendance_date"}:
+            return _json({"error":"not_found"},404)
         if "open_today" in body:
             preferred=body.get("restaurant")
             if (set(body) not in ({"open_today"},{"open_today","restaurant"}) or body["open_today"] is not True
                     or ("restaurant" in body and (type(preferred) is not str or not 1<=len(preferred)<=200
                                                     or any(ord(char)<32 for char in preferred)))):
                 return _json({"error":"invalid_request"},400)
-            from routes.schedule_iiko_network import cached_day_only, CachedDayUnavailable
             try:
-                entry=await cached_day_only(user,key,preferred,entry=True)
-            except CachedDayUnavailable:
+                entry=await _run(partial(schedule_roster.compact_plan,entry=True),user,key,preferred)
+            except (DatabaseError,ValueError):
                 return _json({"error":"temporarily_unavailable"},503)
             return _json(entry) if entry is not None else _json({"error":"forbidden"},403)
         if not body:
@@ -297,7 +254,7 @@ def register_mobile_content(app, frontend, can_open):
             if rows is None:
                 return _json({"error": "forbidden"}, 403)
             return _json({"restaurants": rows})
-        if (set(body) not in ({"restaurant", "week"}, {"restaurant", "week", "attendance_date"}, {"restaurant", "week", "plan_only"}, {"restaurant", "week", "snapshot_only"}, {"restaurant", "week", "refresh_snapshot"}, {"restaurant", "week", "snapshot_day_only"})
+        if (set(body) not in ({"restaurant", "week"}, {"restaurant", "week", "plan_only"}, {"restaurant", "week", "snapshot_only"}, {"restaurant", "week", "refresh_snapshot"}, {"restaurant", "week", "snapshot_day_only"})
                 or type(body["restaurant"]) is not str
                 or not 1 <= len(body["restaurant"]) <= 200 or any(ord(char) < 32 or ord(char) == 127 for char in body["restaurant"])
                 or body["week"] not in ("previous", "current", "next")):
@@ -312,46 +269,18 @@ def register_mobile_content(app, frontend, can_open):
         if "snapshot_day_only" in body:
             if body["week"] != "current" or body["snapshot_day_only"] is not True:
                 return _json({"error":"invalid_request"},400)
-            from routes.schedule_iiko_network import cached_day_only, CachedDayUnavailable
             try:
-                result = await cached_day_only(user,key,body["restaurant"])
-            except CachedDayUnavailable:
+                result=await _run(schedule_roster.compact_plan,user,key,body["restaurant"])
+            except (DatabaseError,ValueError):
                 return _json({"error":"temporarily_unavailable"},503)
             return _json(result) if result is not None else _json({"error":"forbidden"},403)
-        previous = body["week"] == "previous"
-        if previous and (os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") != "1"
-                         or not await _run(schedule_roster.private_iiko_viewer, user, key)):
-            return _json({"error":"forbidden"}, 403)
-        fact_date = None
-        if "attendance_date" in body:
-            try:
-                fact_date = schedule_roster.parse_attendance_date(body["attendance_date"], body["week"])
-            except ValueError:
-                return _json({"error":"invalid_request"}, 400)
-        week = await _run(schedule_roster.week, user, key, body["restaurant"], body["week"])
+        if body["week"]=="previous":
+            # The legacy previous-attendance view was only offered for iiko.
+            # Published past plans remain available through the V7 date view.
+            return _json({"error":"forbidden"},403)
+        week=await _run(schedule_roster.week,user,key,body["restaurant"],body["week"])
         if week is None:
-            return _json({"error": "forbidden"}, 403)
-        if not plan_only and (body["week"] == "current" or fact_date is not None):
-            from routes.schedule_iiko_pilot import annotate_current_week
-
-            week = await annotate_current_week(user, key, body["restaurant"], week,
-                                               attendance_date=fact_date, which=body["week"],
-                                               **({"snapshot_only":True} if snapshot_only else {}),
-                                               **({"allow_stale":True} if allow_stale else {}))
-        if week is None:
-            return _json({"error": "forbidden"}, 403)
-        if plan_only:
-            network_enabled = os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") == "1"
-            pilot_enabled = os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED") == "1"
-            if (network_enabled or pilot_enabled) and await _run(schedule_roster.private_iiko_viewer, user, key):
-                week["attendance_available"] = True
-                if network_enabled:
-                    week["history_available"] = True
-        if previous:
-            if (os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") != "1"
-                    or not await _run(schedule_roster.private_iiko_viewer, user, key)):
-                return _json({"error":"forbidden"}, 403)
-            week["history_available"] = True
+            return _json({"error":"forbidden"},403)
         return _json(week)
 
     from routes import schedule_roster_v7 as v7

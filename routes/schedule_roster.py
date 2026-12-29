@@ -243,6 +243,53 @@ def week(account, session_key, key, which, *, native=False):
     return _read_week(account, session_key, key, which, native=native)
 
 
+def compact_plan(account,session_key,key,*,entry=False):
+    """Authenticated current-day published plan, no iiko map, cache or provider."""
+    if (not candidate(account) or not session_key
+            or not ((entry and key is None) or (isinstance(key,str) and 1<=len(key)<=200))):
+        return None
+    today=_today()
+    start=publication_start()
+    if start is None:
+        return None
+    with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        cur.execute("SET LOCAL statement_timeout = '500ms'")
+        cur.execute("SET LOCAL lock_timeout = '100ms'")
+        actor=_actor(cur,account["user_id"],session_key)
+        if not _same_supplied_acl(actor,account,False) or actor["is_fired"]:
+            return None
+        choices=None
+        if entry:
+            cur.execute(f"""SELECT r.key,r.name FROM restaurants r
+                            WHERE {_ACTIVE} AND (%s OR r.territory_manager_id=%s)
+                            ORDER BY r.sort,r.name,r.key LIMIT 101 FOR SHARE OF r""",
+                        (schedule_role(actor)!=Role.TERRITORY,actor["user_id"]))
+            raw=cur.fetchall()
+            if len(raw)>100:
+                return {"entry_fallback":True}
+            choices=[{"key":r["key"],"name":r["name"]} for r in raw
+                     if _norm(r["key"]) not in ("","office","офис") and
+                        _norm(r["name"]) not in ("","office","офис")]
+            if not choices:
+                return {"restaurants":[]}
+            restaurant=next((r for r in choices if r["key"]==key),choices[0])
+            key=restaurant["key"]
+        else:
+            restaurant=_read_restaurant(cur,key,schedule_role(actor)!=Role.TERRITORY,actor["user_id"])
+        if restaurant is None:
+            return None
+        rows=_read_published_rows(cur,key,max(start,today),today)
+        value=_projection(restaurant["name"],roster_monday(today,"current"),today,rows)
+        if today!=_today() or not enabled() or start!=publication_start():
+            return None
+        selected=next(item for item in value["days"] if item["date"]==today.isoformat())
+        result={"restaurant":restaurant["name"],"restaurant_key":key,"today":today.isoformat(),"day":selected}
+        if choices is not None:
+            result["restaurants"]=choices
+        return result
+
+
 def pilot_week(account, session_key, key, who):
     """Internal, same locked scope; return private approved mapping separately."""
     if type(who) is not int or who < 1:
@@ -291,7 +338,7 @@ def _read_week(account, session_key, key, which, *, private_ids=(), fact_date=No
         result = _projection(restaurant["name"],monday,today,rows, private_ids=private_ids, fact_date=fact_date,
                              allow_no_plan=allow_no_plan, allow_split=allow_no_plan and actor["is_super_admin"] is True,
                              allow_detached=allow_no_plan and actor["is_super_admin"] is True,
-                             mapping_context=None if native else _mapping_context(actor,key,session_key,today))
+                             mapping_context=None if native or not private_ids else _mapping_context(actor,key,session_key,today))
         if not private_ids:
             return result
         payload, indexes = result

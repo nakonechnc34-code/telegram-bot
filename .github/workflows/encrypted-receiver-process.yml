@@ -1,0 +1,19 @@
+name: Encrypted receiver process rehearsal
+on:
+  pull_request:
+    paths:
+      - 'tools/backup-transfer/**'
+      - '.github/workflows/encrypted-receiver-process.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  receiver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 --version && openssl version
+      - run: sudo -n "$(command -v python3)" -I -B tools/backup-transfer/test_receiver_process.py -v

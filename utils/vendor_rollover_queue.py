@@ -118,10 +118,11 @@ def decision(cur,cfg,uid,b,mapping,names,points,p,feed,snapshot,initial,stamp,*,
         held=set(hold.hashes(cur,cfg,uid))
         deferred_ids=set()
         saved={x["observation_hash"]:x for x in missing}
+        routed_points=plan["primary"]["points"]|plan["secondary"]["points"]
         for row in missing:
             ident=row["observation_hash"]
             state=row["state"]
-            if row["restaurant_key"] not in points:reject("missing_prior_outside_scope",prior_counts)
+            if row["restaurant_key"] not in routed_points:reject("missing_prior_outside_scope",prior_counts)
             if (state=="sent" and row["receipt"] is not None and row["receipt"]>0
                     and row["order_number"] is None and territorial.pinned(cur,plan,b,points,row) is not None):
                 kind="sent"

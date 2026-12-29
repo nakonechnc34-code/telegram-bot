@@ -1,20 +1,14 @@
-"""V7 private mobile roster. Single bounded plan and exact-generation cache reads.
-No direct provider calls, writes, inferred matches, or desktop grants.
-"""
+"""V7 private mobile roster, published plans only; no iiko attendance integration."""
 from collections import defaultdict
 from datetime import date, timedelta
 import os
 
-from psycopg2 import Error as DatabaseError
 from psycopg2.extras import RealDictCursor
 from db import get_conn
 from routes import schedule_roster as roster
-from routes import schedule_iiko_network as network
-from utils import iiko_roster_sync_store as store
 from utils.native_roster_day import selected_projection
 from utils.schedule_access import publication_start, schedule_role
 from utils.portal_policy import Role
-from utils import iiko_roster_link_read as reviewed
 
 API_PATH = roster.API_PATH + "-v7"
 
@@ -54,19 +48,6 @@ def parse_body(body, today):
     if "plan_only" in body and body["plan_only"] is not True:
         raise ValueError("Invalid plan_only")
     return day,key,body.get("plan_only") is True
-
-
-def facts_enabled(actor, native, target, today, plan_only):
-    if plan_only or target>today or not network._shared_on():
-        return False
-    if os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED") != "1":
-        return False
-    if native and os.getenv("WOKKER_NATIVE_ANDROID_IIKO_FACTS_ENABLED") != "1":
-        return False
-    if schedule_role(actor) is Role.MANAGER:
-        return False
-    return actor.get("is_super_admin") is True or (schedule_role(actor) in
-        {Role.TERRITORY,Role.HR,Role.PROJECT} and os.getenv("WOKKER_SCHEDULE_ROSTER_V7_SUPERVISOR_FACTS_ENABLED")=="1")
 
 
 def _read_published_rows_batch(cur, keys, day, cross):
@@ -117,40 +98,18 @@ def _visible_uid(row):
         return row["worker_id"]
 
 
-def _summary(point, day, planned, people, hit, wanted):
-    result={"key":point["key"],"name":point["name"],"planned_count":None if planned is None else len(planned),
-            "confirmed_count":None,"attendance_state":"unavailable" if wanted else "plan_only","observed_at":None}
-    if not wanted or hit is None or hit.state not in ("ready","empty"):
-        return result
-    result["observed_at"]=hit.observed_at.isoformat()
-    # Only identities with exact current plan links count toward the denominator.
-    # Split shifts are one employee. Outside/detached never inflate this count.
-    if planned is None:
-        result["attendance_state"]="partial"
-        # A missing publication has no plan denominator. Preserve the known
-        # positive actual count separately; never claim an empty/complete day.
-        actual=len({f.user_id for f in hit.facts if f.user_id in people
-                    and people[f.user_id][0] is not None})
-        if actual:
-            result["confirmed_actual_count"]=actual
-        return result
-    eligible={uid for uid,(indexes,_) in people.items() if isinstance(indexes,list) and indexes}
-    confirmed=len({f.user_id for f in hit.facts} & planned & eligible)
-    # A complete provider read over all visible planned IDs, with reconciled
-    # source counts, is required to claim a numeric zero/full coverage.
-    complete=(planned<=eligible and hit.source_counts is not None
-              and hit.source_counts[1]==len(hit.facts))
-    result["attendance_state"]=("ready" if confirmed else "empty") if complete else "partial"
-    result["confirmed_count"]=confirmed if complete or confirmed else None
-    return result
+def _summary(point,planned):
+    # A retired source is unknown, never a measured zero. Keep the stable DTO
+    # shape needed by existing web/native clients.
+    return {"key":point["key"],"name":point["name"],"planned_count":None if planned is None else len(planned),
+            "confirmed_count":None,"attendance_state":"plan_only","observed_at":None}
 
 
 def read(account, session_key, body, *, native=False):
     if not candidate(account,native) or not session_key:
         return 403,None
     today=roster._today()
-    day,key,plan_only=parse_body(body,today)
-    now=network._now()
+    day,key,_=parse_body(body,today)
     start=publication_start()
     cross=roster.cross_assignments_enabled()
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
@@ -178,89 +137,28 @@ def read(account, session_key, body, *, native=False):
                 return 403,None
             key=choices[0]['key']
         keys=[r["key"] for r in choices]
-        wanted=facts_enabled(actor,native,day,today,plan_only)
-        overlay=reviewed.enabled()
-        def point_for(k, when):
-            p=network.load_network_point(k,when,attendance_date=day)
-            return p if p is not None and p.restaurant_key==k and p.date==day and p.valid_through is not None else None
-        points={k:point_for(k,now) for k in keys} if wanted and not overlay else {}
-        points={k:p for k,p in points.items() if p is not None}
-        ids=sorted({uid for p in points.values() for uid,_ in p.employees})
-        workers={}
-        if ids:
-            cur.execute("""SELECT u.user_id,u.restaurant_key,u.full_name,u.position FROM users u
-                           WHERE u.user_id=ANY(%s) AND u.restaurant_key=ANY(%s)
-                             AND NOT COALESCE(u.is_fired,FALSE)
-                             AND NOT COALESCE(u.office_employee,FALSE)
-                             AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
-                           FOR SHARE OF u""",(ids,keys))
-            workers={(r["restaurant_key"],r["user_id"]):r for r in cur.fetchall() if r["full_name"]
-                     and roster._norm(r["position"]) not in ("","тайный гость","специалист по стандартам")}
         rows=defaultdict(list)
         if keys and start<=day:
             for row in _read_published_rows_batch(cur,keys,day,cross):
                 rows[row["restaurant_key"]].append(row)
                 if len(rows[row["restaurant_key"]])>200:
                     return 503,None
-        values={}
-        scopes={}
+        if (today!=roster._today() or not candidate(actor,native) or start!=publication_start()
+                or cross!=roster.cross_assignments_enabled()):
+            return 503,None
+        result={"date":day.isoformat(),"today":today.isoformat(),
+                "scope":"territory" if role is Role.TERRITORY else "network","restaurants":[]}
         for choice in choices:
             k=choice["key"]
-            mapped=tuple(uid for uid,_ in points[k].employees) if k in points else ()
-            value=roster._projection(choice["name"],roster.roster_monday(day,"current"),today,rows[k],
-                                     private_ids=mapped,fact_date=day,allow_no_plan=True,
-                                     allow_split=True,allow_detached=True)
-            week,indexes=value if mapped else (value,{})
-            people={uid:(indexes[uid],workers[(k,uid)]) for uid in mapped if (k,uid) in workers}
-            allowed=tuple(sorted(uid for uid,(matches,_) in people.items() if matches is not None))
-            if allowed:
-                scopes[k]=store.scope_from_point(points[k],allowed)
+            week=roster._projection(choice["name"],roster.roster_monday(day,"current"),today,rows[k])
             selected=next(d for d in week["days"] if d["date"]==day.isoformat())
             planned=None if selected["shifts"] is None else {uid for row in rows[k] if (uid:=_visible_uid(row)) is not None}
-            values[k]=(selected,planned,people)
-        hits={}
-        if scopes:
-            # Cached facts are optional; an unavailable/old schema or timeout must
-            # not discard the already-authorized published plan or trigger provider I/O.
-            cur.execute('SAVEPOINT v7_cached_facts')
-            try:
-                with db.cursor() as snapshot_cur:
-                    hits=store.read_many(snapshot_cur,list(scopes.values()),now)
-            except (DatabaseError,ValueError):
-                cur.execute('ROLLBACK TO SAVEPOINT v7_cached_facts')
-            finally:
-                cur.execute('RELEASE SAVEPOINT v7_cached_facts')
-        clock=network._now()
-        if (today!=roster._today() or not candidate(actor,native) or start!=publication_start()
-                or cross!=roster.cross_assignments_enabled()
-                or wanted!=facts_enabled(actor,native,day,today,plan_only)
-                or overlay!=reviewed.enabled()
-                or any(point_for(k,clock)!=points.get(k) for k in keys if wanted and not overlay)):
-            return 503,None
-        # Reuse the same locked actor/session grant as the legacy web roster.
-        # The explicit report independently repeats the authorization check.
-        coverage_hint={"attendance_cache_coverage_allowed":True} if (not native
-            and account.get("is_super_admin") is True
-            and roster._private_actor(cur,actor,require_superadmin=True)) else {}
-        result={"date":day.isoformat(),"today":today.isoformat(),"scope":"territory" if role is Role.TERRITORY else "network","restaurants":[],**coverage_hint}
-        for choice in choices:
-            k=choice["key"]
-            selected,planned,people=values[k]
-            hit=hits.get(scopes[k].db_key()) if k in scopes else None
-            if hit is not None and (hit.observed_at is None or not timedelta(0)<=clock-hit.observed_at<store.FRESH):
-                hit=None
-            summary=_summary(choice,selected,planned,people,hit,wanted)
+            summary=_summary(choice,planned)
             result["restaurants"].append(summary)
             if key:
-                if hit is not None and hit.state in ("ready","empty"):
-                    selected["attendance"]=network._cached_fact(selected,k,people,hit)
                 detail=selected_projection({"days":[selected]},k,day.isoformat())
-                # A partial map is never labelled verified empty in the detail.
-                if summary["attendance_state"]=="partial" and detail["attendance"]["state"]=="empty":
-                    detail["attendance"]={"state":"unavailable"}
                 detail["summary"]=summary
                 detail["today"]=today.isoformat()
-                detail.update(coverage_hint)
                 if role is Role.MANAGER:
                     detail["scope"]="own"
                 return 200,detail

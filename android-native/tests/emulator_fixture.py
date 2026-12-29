@@ -665,22 +665,17 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         sign_in('dem01');tap('Wokker расписание',scroll_login=True)
         lookup('Моя территория · 1');lookup('Точка А');lookup('План: 1')
         assert not any(n.get('text')=='Точка Б' for n in nodes())
-        # The real V7 fixture explicitly enables supervisor facts. Initial read must
-        # stay plan-only, then an intentional action reveals the scoped snapshot.
+        # The real fixture retains historical source marks and deliberately
+        # sets stale feature flags ON. The retired server must not advertise
+        # or render the old measured attendance controls.
         tap('Точка А');lookup('Тестовый повар А',scroll_login=True)
-        assert not any(n.get('text') in ('Приход 00:00','Явки без привязки к смене') for n in nodes())
-        tap('Показать явки за эту дату',scroll_login=True)
-        lookup('Явки без привязки к смене',scroll_login=True)
-        lookup('Приход 00:00',scroll_login=True)
+        assert not any(n.get('text') in ('Показать явки за эту дату','Приход 00:00','Явки без привязки к смене') for n in nodes())
         shell('input','keyevent','4');lookup('Моя территория · 1')
         shell('input','keyevent','4');sign_out()
         sign_in('dem03');tap('Wokker расписание',scroll_login=True)
         lookup('Точка А');plan_start=time.monotonic();tap('Точка А');lookup('Тестовый повар А',scroll_login=True)
         print('Isolated emulator plan observed ms:', round((time.monotonic()-plan_start)*1000))
-        facts_start=time.monotonic();tap('Показать явки за эту дату',scroll_login=True)
-        lookup('Явки без привязки к смене',scroll_login=True)
-        print('Isolated emulator fact observed ms:',round((time.monotonic()-facts_start)*1000),'(scroll/ADB included; not physical p95)')
-        lookup('Приход 00:00',scroll_login=True)
+        assert not any(n.get('text') in ('Показать явки за эту дату','Приход 00:00','Явки без привязки к смене') for n in nodes())
         shell('input','keyevent','4');lookup('Точка А');shell('input','keyevent','4');sign_out()
         sign_in('dem04');tap('Wokker расписание',scroll_login=True);lookup('Мой ресторан');lookup('Ресторан Икс')
         lookup('Тестовый повар Икс',scroll_login=True)
@@ -689,7 +684,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         sign_in('dem02')
         assert not any(n.get('text')=='Wokker расписание' for n in nodes())
         sign_out()
-        print('PASS: V7 native actual API + PostgreSQL, TU scoped plan and explicit facts, superadmin facts, own manager, employee denial')
+        print('PASS: V7 native actual API + PostgreSQL, TU and superadmin scoped plans with retired iiko controls, own manager, employee denial')
         return
     if schedule_v7:
         assert not real
@@ -748,21 +743,9 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         tap('Точка А')
         lookup('Тестовый повар А')
         assert not any(n.get('text') == 'Подтверждённые отметки iiko' for n in nodes())
-        tap('Явки iiko · выбрать дату')
-        for _ in range(5):
-            confirm = next((n for n in nodes() if n.get('resource-id') == 'android:id/button1'), None)
-            if confirm is not None:
-                break
-        assert confirm is not None, 'Не открылся выбор даты явок'
-        left, top, right, bottom = bounds(confirm)
-        shell('input', 'tap', str((left + right) // 2), str((top + bottom) // 2))
-        lookup('Тестовый повар А · отметка за день, несколько смен', scroll_login=True)
-        lookup('Приход 00:00', scroll_login=True)
-        # A confirmed mark survives a role change without a false "вне графика" label.
-        lookup('Тест В · Кассир', scroll_login=True)
-        tap('Вернуться к плану', scroll_login=True)
-        lookup('Тестовый повар А')
-        print('PASS: Android 1.0.5 (16), выбор ресторана и даты, матрица ТУ/суперадмин, явки PostgreSQL при нескольких сменах и смене должности')
+        assert not any(n.get('text') in ('Явки iiko · выбрать дату','Приход 00:00',
+            'Тестовый повар А · отметка за день, несколько смен','Подтверждённые отметки iiko') for n in nodes())
+        print('PASS: Android 1.0.5 (16), выбор ресторана, матрица ТУ/суперадмин, план PostgreSQL без устаревших явок iiko')
         return
 
     def home_layout(width):

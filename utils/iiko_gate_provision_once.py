@@ -198,42 +198,68 @@ def _transition(cur,store,sales_fp,password,limits,verify_approval=lambda:None):
     verify_approval()
 
 
+class DerivedOperatorRefused(ValueError):
+    """Fixed internal rejection code, never a DSN or exception text."""
+
+
 def _derive_operator_dsn(legacy_dsn):
     """Same exact existing pinned endpoint/project/user only. No fallback.
     This private return value is never returned by a route or printed.
     """
     import re
-    cfg=gate.parse_dsn(legacy_dsn)
+    try:
+        cfg=gate.parse_dsn(legacy_dsn)
+    except Exception:
+        raise DerivedOperatorRefused("legacy_dsn_unparseable") from None
     project=os.getenv(gate.POOLER_PROJECT,"")
     host=os.getenv(gate.POOLER_HOST,"")
     database=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DB","")
-    ca=ca_bundle.validated_path()
-    if (not re.fullmatch(r"[a-z0-9]{20}",project) or not database or not ca
-            or cfg.get("dbname")!=database or not cfg.get("password")
-            or any(cfg.get(k) for k in ("hostaddr","service","options","passfile","sslcert","sslkey","sslpassword"))
+    if (not re.fullmatch(r"[a-z0-9]{20}",project) or not database
+            or (host and not re.fullmatch(r"[a-z0-9-]+\.pooler\.supabase\.com",host))):
+        raise DerivedOperatorRefused("legacy_pins_unqualified")
+    if cfg.get("dbname")!=database or not cfg.get("password"):
+        raise DerivedOperatorRefused("legacy_credential_unqualified")
+    if (any(cfg.get(k) for k in ("hostaddr","service","options","passfile","sslcert","sslkey","sslpassword"))
             or cfg.get("target_session_attrs","any")!="any"
             or "," in cfg.get("host","") or "," in cfg.get("port","")):
-        raise ValueError()
+        raise DerivedOperatorRefused("legacy_parameters_unqualified")
     direct=(not host and cfg.get("host")=="db."+project+".supabase.co" and cfg.get("user")=="postgres"
             and cfg.get("port","5432")=="5432")
     pooler=(bool(re.fullmatch(r"[a-z0-9-]+\.pooler\.supabase\.com",host)) and cfg.get("host")==host
             and cfg.get("user")=="postgres."+project and cfg.get("port","5432") in ("5432","6543"))
     if not (direct or pooler):
-        raise ValueError()
-    return make_dsn(host=cfg["host"],port=5432,dbname=database,user=cfg["user"],
-                    password=cfg["password"],sslmode="verify-full",sslrootcert=ca)
-
-
-def derived_operator_transport_off(legacy_dsn):
-    """Distinct read-only proposed strict operator proof; no environment edits."""
+        raise DerivedOperatorRefused("legacy_endpoint_unqualified")
     try:
-        if not _off():
-            raise ValueError()
-        dsn=_derive_operator_dsn(legacy_dsn)
+        ca=ca_bundle.validated_path()
     except Exception:
-        return {"dsn_matches":False,"ca_matches":False,"tls_verified":False,
+        raise DerivedOperatorRefused("ca_unqualified") from None
+    try:
+        return make_dsn(host=cfg["host"],port=5432,dbname=database,user=cfg["user"],
+                        password=cfg["password"],sslmode="verify-full",sslrootcert=ca)
+    except Exception:
+        raise DerivedOperatorRefused("strict_config_unqualified") from None
+
+
+_DERIVED_REASONS=frozenset({"legacy_dsn_unparseable","legacy_pins_unqualified","legacy_credential_unqualified",
+    "legacy_parameters_unqualified","legacy_endpoint_unqualified","ca_unqualified","strict_config_unqualified"})
+
+
+def derived_operator_transport_off(legacy_dsn,*,detailed=False):
+    """Distinct read-only proposed strict operator proof; no environment edits."""
+    def refused(reason):
+        result={"dsn_matches":False,"ca_matches":False,"tls_verified":False,
                 "operator_role_verified":False,"provider_calls":0,"publication_allowed":False}
-    return owner.operator_transport_off(dsn)
+        if detailed:result["reason"]=reason
+        return result
+    if not _off():
+        return refused("flags_not_off")
+    try:
+        dsn=_derive_operator_dsn(legacy_dsn)
+    except DerivedOperatorRefused as exc:
+        return refused(str(exc) if str(exc) in _DERIVED_REASONS else "inspection_unavailable")
+    except Exception:
+        return refused("inspection_unavailable")
+    return owner.operator_transport_off(dsn,detailed=True) if detailed else owner.operator_transport_off(dsn)
 
 
 def run_once(dsn):

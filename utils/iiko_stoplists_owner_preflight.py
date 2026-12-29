@@ -141,16 +141,19 @@ def common_grant_off(clock=lambda:datetime.now(timezone.utc)):
     return result
 
 
-def operator_transport_off(dsn):
+def operator_transport_off(dsn,*,detailed=False):
     """Fixed read-only actual legacy operator transport qualification.
     No plaintext or host/cert/role details are returned. No fallback connection.
     """
     result={"dsn_matches":False,"ca_matches":False,"tls_verified":False,
             "operator_role_verified":False,"provider_calls":0,"publication_allowed":False}
+    def finish(reason):
+        if detailed:result["reason"]=reason
+        return result
     if (os.getenv(cloud.FLAG,"0") not in ("0","") or shared.enabled()
             or os.getenv(shared.COMPANY_MODE,"0") not in ("0","")
             or os.getenv(shared.CREATOR_MODE,"0") not in ("0","")):
-        return result
+        return finish("flags_not_off")
     try:
         cfg=shared.parse_dsn(dsn)
         project=os.getenv(shared.POOLER_PROJECT,"")
@@ -160,31 +163,40 @@ def operator_transport_off(dsn):
                 or cfg.get("sslrootcert")!=ca or cfg.get("sslmode")!="verify-full"
                 or cfg.get("port","5432")!="5432" or cfg.get("options") or cfg.get("service")
                 or cfg.get("hostaddr") or cfg.get("dbname")!=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DB","")):
-            return result
+            return finish("strict_config_unqualified")
         direct=(not host and cfg.get("host")=="db."+project+".supabase.co" and cfg.get("user")=="postgres")
         pooler=(bool(re.fullmatch(r"[a-z0-9-]+\.pooler\.supabase\.com",host)) and cfg.get("host")==host
                 and cfg.get("user")=="postgres."+project)
         if not (direct or pooler):
-            return result
+            return finish("strict_endpoint_unqualified")
         result["dsn_matches"]=True
-        if ca_bundle.validated_path()!=ca:
-            return result
+        try:
+            if ca_bundle.validated_path()!=ca:
+                raise ValueError()
+        except Exception:
+            return finish("ca_unqualified")
         result["ca_matches"]=True
         # The SSL parameters above are verified before opening the connection.
-        conn=shared.psycopg2.connect(dsn,connect_timeout=3)
+        try:
+            conn=shared.psycopg2.connect(dsn,connect_timeout=3)
+        except Exception:
+            return finish("connection_unavailable")
         try:
             if conn.info.ssl_in_use is not True:
-                return result
+                return finish("client_tls_unqualified")
             conn.set_session(readonly=True,isolation_level="REPEATABLE READ",autocommit=False)
             with conn,conn.cursor() as cur:
                 cur.execute("SET LOCAL statement_timeout='1000ms'")
                 cur.execute("SET LOCAL lock_timeout='500ms'")
                 cur.execute("SHOW transaction_read_only")
                 if cur.fetchone()!=("on",):
-                    return result
+                    return finish("readonly_unqualified")
                 cur.execute("SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()")
-                if cur.fetchone()!=(True,):
-                    return result
+                row=cur.fetchone()
+                if row==(False,):
+                    return finish("backend_tls_false")
+                if row!=(True,):
+                    return finish("backend_tls_unqualified")
                 result["tls_verified"]=True
                 cur.execute("""SELECT current_user='postgres' AND session_user='postgres'
                    AND r.rolcanlogin AND r.rolcreaterole AND NOT r.rolsuper
@@ -192,11 +204,11 @@ def operator_transport_off(dsn):
                    FROM pg_roles r JOIN pg_database d ON d.datname=current_database()
                    WHERE r.rolname='postgres'""")
                 result["operator_role_verified"]=cur.fetchone()==(True,)
+                return finish("verified" if result["operator_role_verified"] else "role_unqualified")
         finally:
             conn.close()
     except Exception:
-        pass
-    return result
+        return finish("inspection_unavailable")
 
 
 def credential_relations():

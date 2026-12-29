@@ -439,3 +439,70 @@ def test_exact_official_bundled_ca_selector_and_runtime_dsn(monkeypatch):
     with pytest.raises(admission.AdmissionBlocked,match="store_unqualified"):admission.Store(base,"postgres",authority,SOURCE)
     monkeypatch.setenv(ca.FILE_ENV,"bundled-near-match")
     with pytest.raises(ValueError):ca.validated_path()
+
+def test_detailed_derived_operator_tls_reason_stages(monkeypatch,tmp_path):
+    from hashlib import sha256
+    from types import SimpleNamespace
+    from utils import iiko_gate_provision_once as provision,iiko_stoplists_cloud as cloud
+    cert=tmp_path/"fixture-ca.crt"
+    cert.write_bytes(b"fixture certificate bytes")
+    project="abcdefghijklmnopqrst"
+    host="aws-7-eu-west-1.pooler.supabase.com"
+    for k,v in ((admission.POOLER_PROJECT,project),(admission.POOLER_HOST,host),
+        ("WOKKER_IIKO_SHARED_ADMISSION_CA_FILE",str(cert)),
+        ("WOKKER_IIKO_SHARED_ADMISSION_CA_SHA256",sha256(cert.read_bytes()).hexdigest()),
+        ("WOKKER_IIKO_SHARED_ADMISSION_DB","postgres"),(admission.FLAG,"0"),(admission.COMPANY_MODE,"0"),
+        (admission.CREATOR_MODE,"0"),(cloud.FLAG,"0")):monkeypatch.setenv(k,v)
+    legacy=f"host={host} port=6543 dbname=postgres user=postgres.{project} password=fixture_secret sslmode=require"
+    calls=[]
+    def connect(*args,**kwargs):
+        calls.append(True)
+        raise ValueError("private fixture_secret error must not escape")
+    monkeypatch.setattr(admission.psycopg2,"connect",connect)
+    def result(dsn=legacy):
+        value=provision.derived_operator_transport_off(dsn,detailed=True)
+        assert set(value)=={"dsn_matches","ca_matches","tls_verified","operator_role_verified","provider_calls","publication_allowed","reason"}
+        assert value["provider_calls"]==0 and value["publication_allowed"] is False
+        assert "fixture_secret" not in str(value) and host not in str(value)
+        return value
+    assert result("not-a-dsn")["reason"]=="legacy_dsn_unparseable"
+    assert result(legacy.replace(host,"evil.example"))["reason"]=="legacy_endpoint_unqualified"
+    assert result(legacy.replace(" password=fixture_secret",""))["reason"]=="legacy_credential_unqualified"
+    assert result(legacy+" hostaddr=127.0.0.1")["reason"]=="legacy_parameters_unqualified"
+    monkeypatch.setenv("WOKKER_IIKO_SHARED_ADMISSION_CA_SHA256","f"*64)
+    assert result()["reason"]=="ca_unqualified"
+    assert calls==[]
+    monkeypatch.setenv("WOKKER_IIKO_SHARED_ADMISSION_CA_SHA256",sha256(cert.read_bytes()).hexdigest())
+    r=result()
+    assert r["reason"]=="connection_unavailable" and r["dsn_matches"] and r["ca_matches"] and not r["tls_verified"]
+    assert calls==[True]
+    class Fake:
+        def __init__(self,client=True,backend=True,role=True,readonly="on"):
+            self.info=SimpleNamespace(ssl_in_use=client)
+            self.backend,self.role,self.readonly=backend,role,readonly
+            self.query=""
+        def __enter__(self):return self
+        def __exit__(self,*args):return False
+        def close(self):pass
+        def set_session(self,**kwargs):assert kwargs["readonly"] is True
+        def cursor(self):return self
+        def execute(self,query,*args):self.query=query
+        def fetchone(self):
+            if "transaction_read_only" in self.query:return (self.readonly,)
+            if "pg_stat_ssl" in self.query:return (self.backend,)
+            if "current_user" in self.query:return (self.role,)
+            raise AssertionError("unexpected diagnostic query")
+    for fake,reason in ((Fake(client=False),"client_tls_unqualified"),
+                        (Fake(readonly="off"),"readonly_unqualified"),
+                        (Fake(backend=False),"backend_tls_false"),
+                        (Fake(backend=None),"backend_tls_unqualified"),
+                        (Fake(role=False),"role_unqualified"),
+                        (Fake(),"verified")):
+        monkeypatch.setattr(admission.psycopg2,"connect",lambda *a,**kw:fake)
+        r=result()
+        assert r["reason"]==reason
+        assert r["operator_role_verified"] is (reason=="verified")
+        if reason=="backend_tls_false":assert r["dsn_matches"] and r["ca_matches"] and not r["tls_verified"]
+        if reason=="role_unqualified":assert r["tls_verified"] and not r["operator_role_verified"]
+    monkeypatch.setenv(admission.FLAG,"1")
+    assert result()["reason"]=="flags_not_off"

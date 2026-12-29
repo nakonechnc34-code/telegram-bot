@@ -1785,24 +1785,59 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         for _ in range(4):
             shell('input','swipe','155','599','155','225','300')
         lookup('Точка 15'); lookup('—'); tap('Закрыть')
-        shell('input','swipe','150','560','150','250','350')
-        title=lookup('Структура продаж')
+        # Hosted emulator gestures do not always move a fixed number of pixels.
+        # Keep the actual accessibility assertion: bounded, small scrolls inside
+        # the vertical content, never tap the fixed dock or accept a clipped node.
+        def sales_reveal(label):
+            visible=[]
+            for attempt in range(7):
+                visible=nodes()
+                scrollers=[bounds(n) for n in visible if n.get('class')=='android.widget.ScrollView']
+                assert scrollers, ('Sales vertical scroll container missing',label)
+                left,top,right,bottom=max(scrollers,key=lambda box:(box[2]-box[0])*(box[3]-box[1]))
+                dock=[bounds(n)[1] for n in visible if n.get('text') in ('Сводка','Рейтинг','Ещё')
+                      and bounds(n)[1]>top+2*(bottom-top)//3]
+                if dock:bottom=min(bottom,min(dock))
+                assert bottom-top>=120, ('Sales scroll viewport too small', (left,top,right,bottom))
+                clipped_above=False
+                for n in visible:
+                    if label.casefold() in (n.get('text','').casefold(),n.get('content-desc','').casefold()):
+                        a,b,c,d=bounds(n)
+                        if 0<=a<c<=viewport and top<=b<d<=bottom:
+                            return n
+                        clipped_above|=b<top
+                if attempt==6:break
+                x=(left+right)//2
+                start=bottom-35
+                end=max(top+35,start-120)
+                if clipped_above:start,end=end,start
+                shell('input','swipe',str(x),str(start),str(x),str(end),'400')
+                time.sleep(.5)
+            raise AssertionError(('Sales control not fully visible after bounded scroll',label,
+                [(n.get('text'),n.get('bounds')) for n in visible if n.get('text')]))
+
+        def sales_tap(label):
+            a,b,c,d=bounds(sales_reveal(label))
+            shell('input','tap',str((a+c)//2),str((b+d)//2))
+            time.sleep(.35)
+
+        title=sales_reveal('Структура продаж')
         compact_summary('normal')
         snapshot('android-320-today-kpis')
         assert title.get('clickable') == 'false', title.attrib
         before_checks = check_reads()
-        snapshot('android-320-reference-channels'); tap('Показать чеки по каналам'); lookup('Касса'); lookup('20 шт.'); lookup('100%')
+        snapshot('android-320-reference-channels'); sales_tap('Показать чеки по каналам')
+        sales_reveal('Касса'); sales_reveal('20 шт.'); sales_reveal('100%')
         assert check_reads() == before_checks, 'Switching to known counts caused a full report request'
-        tap('Касса'); lookup('Касса по ресторанам')
+        sales_tap('Касса'); lookup('Касса по ресторанам')
         tap('Сравнить товарооборот канала'); lookup('Касса по ресторанам')
         tap('Сравнить чеки канала'); lookup('Касса по ресторанам'); lookup('Ресторан'); snapshot('android-320-channel'); tap('Закрыть')
         tap('Ещё'); lookup('Аккаунт'); tap('Сводка'); tap('Вчера'); amount(62000)
-        shell('input','swipe','150','560','150','250','350')
         before_checks = check_reads()
-        tap('Показать товарооборот по каналам')
-        tap('Показать чеки по каналам')
-        lookup('Нет данных о числе чеков по каналам.', scroll_login=True)
-        lookup('20 шт.', scroll_login=True)
+        sales_tap('Показать товарооборот по каналам')
+        sales_tap('Показать чеки по каналам')
+        sales_reveal('Нет данных о числе чеков по каналам.')
+        sales_reveal('20 шт.')
         assert not any(n.get('text') == '0 шт.' for n in nodes()), 'Missing channel counts became zero'
         assert check_reads() == before_checks, 'Switching missing counts caused a full report request'
         print('PASS: channel toggle uses current snapshot; missing breakdown retains known total without zero')

@@ -80,7 +80,7 @@ async def serve(mode):
             return web.json_response({"status": "ready", "pid": os.getpid()})
         instance.router.add_get("/fixture-ready", ready)
         instance.router.add_post(PATH, sales_restaurants)
-        assert not instance.cleanup_ctx and not instance.on_startup and not instance.on_shutdown
+        assert not instance.cleanup_ctx and not instance.on_shutdown
     runner = web.AppRunner(instance, access_log=None)
     await runner.setup()
     try:

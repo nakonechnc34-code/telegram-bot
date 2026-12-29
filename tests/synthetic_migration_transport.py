@@ -1,5 +1,9 @@
 """Synthetic migration transport only. No provider SDK, URL, credentials or runtime imports."""
 import hashlib
+import http.client
+import http.server
+import ssl
+import threading
 import io
 import json
 import os
@@ -40,9 +44,7 @@ class MockStore:
         self._scope(endpoint, pin, role, key, "write")
         if key in self.objects or key in self.pending:
             raise FileExistsError("immutable key")
-        ident = str(len(list(self.path.iterdir())))
-        temp = self.path / ident
-        temp.mkdir()
+        temp = Path(tempfile.mkdtemp(prefix="version-", dir=self.path))
         self.pending[key] = (temp, [])
 
     def part(self, endpoint, pin, role, key, number, content):
@@ -170,6 +172,50 @@ class TestTransport(unittest.TestCase):
         (temp / "2").write_bytes(b"tamper")
         with self.assertRaises(ValueError):
             self.store.download(ENDPOINT, PIN, "read", key, version, io.BytesIO())
+
+    def test_actual_local_tls_and_pin(self):
+        # Loopback only. No DNS/provider request or credential is used.
+        key, cert = self.root / "tls.key", self.root / "tls.crt"
+        run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+            "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+            "-keyout", str(key), "-out", str(cert))
+        class Handler(http.server.BaseHTTPRequestHandler):
+            calls = 0
+            def do_HEAD(self):
+                type(self).calls += 1
+                self.send_response(200)
+                self.end_headers()
+            def log_message(self, *_):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        context = ssl.create_default_context(cafile=str(cert))
+        expected = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
+        def verify(host, ctx, pin):
+            client = http.client.HTTPSConnection(host, server.server_port, context=ctx, timeout=3)
+            try:
+                client.connect()
+                peer = hashlib.sha256(client.sock.getpeercert(binary_form=True)).hexdigest()
+                if peer != pin:
+                    raise ValueError("certificate pin mismatch")
+                client.request("HEAD", "/fixture-only")
+                self.assertEqual(client.getresponse().status, 200)
+            finally:
+                client.close()
+        verify("localhost", context, expected)
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            verify("127.0.0.1", context, expected)
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            verify("localhost", ssl.create_default_context(), expected)
+        with self.assertRaises(ValueError):
+            verify("localhost", context, "0" * 64)
+        self.assertEqual(Handler.calls, 1)
 
     def test_abort_and_unknown_completion(self):
         key = PREFIX + "aborted.age"

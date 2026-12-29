@@ -2022,18 +2022,61 @@ time.sleep(60)
                                     ddl=(ROOT/"docs/sql/wokker-vendor-deferred-comment.sql").read_text()
                                     cur.execute(ddl[ddl.index("CREATE TABLE "+deferred.TABLE):ddl.index("ALTER TABLE "+deferred.TABLE)])
                                 cut.setenv(partial.FLAG,"1")
+                                from utils import vendor_order_standing_grant as standing
+                                # Standing route is the exact previous durable own receipt.
+                                # The reviewed receiver must NOT disable it just to permit
+                                # paused READ; the source has its separate standing environment.
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT route_sha256 FROM "+auto.TABLE+" WHERE observed_at=%s AND kind='current'",(next_stamp,))
+                                    route_pin=cur.fetchone()[0]
+                                scope_sha="d"*64
+                                cut.setenv(standing.FLAG,"1")
+                                cut.setenv(standing.SCOPE_SHA,scope_sha)
+                                cut.setenv(standing.ROUTE_SHA,route_pin)
+                                epoch=standing.effective_epoch(scope_sha,route_pin)
+                                cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",epoch)
+                                # Ordinary validation is unchanged: standing+READ remains
+                                # incompatible outside the specifically guarded review.
+                                with pytest.raises(ValueError):standing.enabled()
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
                                 cut.setenv(rollover_queue.PROOF_PREFLIGHT_FLAG,"1")
-                                epoch=os.environ[alert_sender.PREFIX+"ORDER_EPOCH"]
                                 grant=(epoch,next_stamp,end,b"fixture")
                                 snap=wire.parse(next_raw,pins)
                                 items=[x for x in snap.observation["rows"] if x["visible_order_number"].endswith(("0000303","0000304"))]
                                 assert len(items)==2
                                 def lease_proof(proofs):
                                     stage.publish(source_fd,alert_proof.FILE,partial.build(next_raw,epoch,proofs))
-                                    server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),
-                                         lambda stamp:(VENDOR,(pins,end,False,b"fixture")),lambda:clock_ref[0],lambda base,stamp:grant)
+                                    # Two process environments: source standing never has receiver
+                                    # CUTOVER_RECOVERY_READ. Construct source with ordinary strict
+                                    # standing validation, restore receiver's READ before action.
+                                    cut.setenv(drain.READ,"0")
+                                    try:
+                                        server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),
+                                             lambda stamp:(VENDOR,(pins,end,False,b"fixture")),lambda:clock_ref[0],lambda base,stamp:grant)
+                                    finally:cut.setenv(drain.READ,"1")
                                 visible=partial.evidence(items[0],clock_ref[0],clock_ref[0],"synthetic-private-comment")
                                 absent=partial.evidence(items[1],clock_ref[0],clock_ref[0],None)
+                                lease_proof([visible,absent])
+                                # Exact route compare: a syntactically valid wrong pin plus
+                                # matching wrong epoch is still refused under locked DB route.
+                                wrong_route="0"*64
+                                assert route_pin!=wrong_route
+                                cut.setenv(standing.ROUTE_SHA,wrong_route)
+                                epoch=standing.effective_epoch(scope_sha,wrong_route)
+                                grant=(epoch,next_stamp,end,b"fixture")
+                                cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",epoch)
+                                lease_proof([visible,absent])
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                cut.setenv(standing.ROUTE_SHA,route_pin)
+                                epoch=standing.effective_epoch(scope_sha,route_pin)
+                                grant=(epoch,next_stamp,end,b"fixture")
+                                cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",epoch)
+                                lease_proof([visible,absent])
+                                for flag in (standing.PREFIX+"GROUP_RECOVERY",auto.PREFIX+"ORDER_ALERTS",drain.SEND):
+                                    cut.setenv(flag,"1")
+                                    with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                    cut.setenv(flag,"0")
+                                assert history()==before and sender.call_count==calls
                                 lease_proof([visible])
                                 pre=v.action(session,own,"territories",op)
                                 assert pre["ordinary_proof"]=={"eligible":2,"visible":1,"absent":0,"unverified":0,"missing":1}

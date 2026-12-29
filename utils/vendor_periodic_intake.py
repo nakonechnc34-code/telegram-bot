@@ -124,7 +124,7 @@ def header():
     return "WokkerVendorObservation "+os.environ[PREFIX+"TOKEN"]
 
 
-def route_digest(cur,cfg,b,names,allowed):
+def route_digest(cur,cfg,b,names,allowed,*,reviewed_rollover=None):
     plan=territorial.routing(cur,b,allowed)
     # This first automatic intake is explicitly for both configured territories.
     # Do not silently drop newly active/unassigned points or broaden a target.
@@ -134,7 +134,14 @@ def route_digest(cur,cfg,b,names,allowed):
     raw=json.dumps(territorial.evidence(plan),sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
     digest=hmac.new(cfg[4],b"vendor-auto-route-v1\x00"+raw,sha256).hexdigest()
     try:
-        if standing.enabled() and not hmac.compare_digest(digest,standing.expected_route()):
+        if reviewed_rollover is None:
+            scoped=standing.enabled()
+        else:
+            # Only the paused, owner-reviewed rollover may bridge the READ
+            # flag; the ordinary runtime always uses the unchanged guard.
+            from utils import vendor_rollover_queue as rollover
+            scoped=rollover.reviewed_standing_enabled(*reviewed_rollover)
+        if scoped and not hmac.compare_digest(digest,standing.expected_route()):
             raise Blocked("order_alert_route_unverified")
     except ValueError:raise Blocked("order_alert_permission_required") from None
     return digest

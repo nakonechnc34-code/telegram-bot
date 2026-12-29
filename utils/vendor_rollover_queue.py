@@ -22,6 +22,7 @@ from utils import vendor_periodic_stage as health
 from utils import vendor_cutover_recovery as recovery
 from utils import vendor_cutover_quarantine as quarantine
 from utils import vendor_order_alert_proof as ordinary_proof
+from utils import vendor_order_standing_grant as standing
 from utils import vendor_partial_order_proof as partial
 from utils.yandex_collector_contract import stable_hash
 
@@ -74,6 +75,26 @@ def proof_mode():
     return "off" if raw in ("","0") else "on" if raw=="1" else "invalid"
 
 
+def reviewed_standing_enabled(initial,stamp):
+    """Only #852 paused owner review; never alter ordinary standing flags."""
+    if (proof_mode()!="on" or not allowed(initial,stamp)
+            or os.getenv(recovery.READ)!="1" or os.getenv("WOKKER_VENDOR_OBSERVATION_SEND")!="0"
+            or any(os.getenv(auto.PREFIX+k) not in (None,"","0")
+                   for k in ("AUTO_PREPARE","ORDER_ALERTS","AUTO_DISPATCH"))):
+        raise ValueError("reviewed_standing_not_authorized")
+    flag=os.getenv(standing.FLAG)
+    if flag!="1":
+        return standing.enabled()
+    # Do not toggle, copy-and-strip or bypass standing authority. Only the
+    # receiver's no-send READ flag is compatible inside this bounded review.
+    if (not partial.enabled() or any(os.getenv(k) not in (None,"","0")
+            for k in standing.INCOMPATIBLE if k!=recovery.READ)):
+        raise ValueError("standing_scope_incompatible")
+    if standing.effective_epoch(os.getenv(standing.SCOPE_SHA),standing.expected_route())!=initial[1]:
+        raise ValueError("invalid_standing_epoch")
+    return True
+
+
 def proof_counts(cfg,snapshot,eligible,proofs):
     # Only current, route-eligible unseen identities from the locked plan.
     # No proof comments or order identifiers are returned or logged.
@@ -110,7 +131,8 @@ def decision(cur,cfg,uid,b,mapping,names,points,p,feed,snapshot,initial,stamp,*,
     if (not second["baseline_observed_at"] or not second["activated_at"]
             or not second["baseline_observed_at"]<feed["observed_at"] or at<=second["activated_at"]):
         reject("route_boundary")
-    try:routes=auto.route_digest(cur,cfg,b,names,points)
+    try:routes=auto.route_digest(cur,cfg,b,names,points,
+                                 reviewed_rollover=(initial,stamp) if proof_mode()=="on" else None)
     except auto.Blocked:
         if diagnose:_diagnostic("route_digest")
         raise

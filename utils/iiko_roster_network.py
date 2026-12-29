@@ -268,7 +268,13 @@ async def _access(session, point, *, reuse):
     started = monotonic()
     cached = _access_cache
     if reuse and cached is not None and cached.credentials == credentials and started < cached.expires:
-        return cached
+        if os.getenv("WOKKER_IIKO_SHARED_ADMISSION_ENABLED") != "1":
+            return cached
+        from utils import iiko_shared_admission as admission
+        if admission.roster_token_known(cached.token):
+            return cached
+        # Guarded token registry has a shorter bounded lifetime; refresh on
+        # the ordinary authorized read, not an independent extra loop.
     if reuse:
         _access_cache = None
     auth = await _json_post(session, _TOKEN_PATH, {"appId":credentials[0],

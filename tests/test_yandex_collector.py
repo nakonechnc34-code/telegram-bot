@@ -1566,6 +1566,55 @@ time.sleep(60)
                                     assert sender.call_count==calls+1 and state_counts()["pending"]==1 and state_counts()["attempted"]==2
                                     assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="empty"
                                     assert sender.call_count==calls+1
+                                    # Regression: retain the exact older attempted hold, previous
+                                    # cutover quarantine and deferred witness, while isolating a
+                                    # new ordinary unconfirmed claim amid eight current pending.
+                                    # All source/DB/provider interactions are the synthetic fixture.
+                                    next_stamp=newstamp+timedelta(seconds=20);clock_ref[0]=next_stamp
+                                    later_current=[dict(cut_order(n,"point2",5,newday),day="Сегодня") for n in range(304,313)]
+                                    next_rows=new_rows+later_current
+                                    next_obs=pack_observation(VENDOR,next_rows,len(next_rows),next_stamp,quiet_day,newday)
+                                    next_raw=periodic_publish(source_fd,pins,next_obs,next_stamp)
+                                    current_cards=[x for x in next_obs["rows"] if x["visible_order_number"] in {row["order"].removeprefix("Заказ № ") for row in later_current}]
+                                    assert len(current_cards)==9
+                                    stage.publish(source_fd,alert_proof.FILE,partial.build(next_raw,epoch3,[partial.evidence(x,next_stamp,next_stamp,None) for x in current_cards]))
+                                    with cut.context() as failed:
+                                        failed.setattr(sender,"return_value",None)
+                                        with pytest.raises(auto.Blocked,match="delivery_uncertain"):
+                                            asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                    assert sender.call_count==calls+2 and state_counts()["pending"]==9 and state_counts()["unconfirmed"]==1
+                                    cut.setenv(auto.PREFIX+"AUTO_PREPARE","0");cut.setenv(alert_sender.PREFIX+"ORDER_ALERTS","0")
+                                    cut.setenv(ordinary.FLAG,"1")
+                                    def immutable_rows():
+                                        with conn,conn.cursor() as cur:
+                                            out={}
+                                            for table in (hold.SEEN,hold.TABLE,hold.CLAIMS,hold.RECEIPTS,hold.ROUTES,quarantine.TABLE,deferred.TABLE):
+                                                cur.execute("SELECT row_to_json(t)::text FROM "+table+" t ORDER BY 1")
+                                                out[table]=cur.fetchall()
+                                            return out
+                                    immutable=immutable_rows()
+                                    op={"operation":"ordinary_quarantine_preview"}
+                                    # A damaged hold must not silently exclude an unresolved claim.
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("UPDATE "+hold.TABLE+" SET proof_sha256=%s WHERE observation_hash=%s RETURNING observation_hash",("f"*64,held_ident))
+                                        assert cur.fetchone()==(held_ident,)
+                                    with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("UPDATE "+hold.TABLE+" h SET proof_sha256=c.proof_sha256 FROM "+hold.CLAIMS+" c WHERE h.observation_hash=c.observation_hash AND h.observation_hash=%s",(held_ident,))
+                                    assert immutable_rows()==immutable
+                                    q=v.action(session,own,"territories",op)
+                                    assert q["ready"] and q["uncertain"]==1 and q["proof_state"]=="absent"
+                                    commit_q={"operation":"ordinary_quarantine_commit","decision_digest":q["decision_digest"],"checked_at":q["checked_at"],"confirm":True}
+                                    with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(commit_q,decision_digest="0"*64))
+                                    assert immutable_rows()==immutable and sender.call_count==calls+2
+                                    assert v.action(session,own,"territories",commit_q)=={"state":"ordinary_quarantined_no_retry","uncertain":1}
+                                    with pytest.raises(v.Conflict):v.action(session,own,"territories",commit_q)
+                                    assert immutable_rows()==immutable and sender.call_count==calls+2
+                                    with conn,conn.cursor() as cur:
+                                        cur.execute("SELECT s.display_day,s.state,s.receipt,s.order_number FROM "+ordinary.TABLE+" q JOIN "+hold.SEEN+" s USING(observation_hash)")
+                                        assert cur.fetchall()==[(newday,"unconfirmed",None,None)]
+                                        cur.execute("SELECT count(*) FROM "+hold.SEEN+" WHERE state='pending' AND display_day=%s",(newday,))
+                                        assert cur.fetchone()==(8,)
                                 return
                             if quarantine_case=="ordinary_quarantine":
                                 from utils import vendor_ordinary_quarantine as ordinary

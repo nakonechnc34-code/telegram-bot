@@ -3283,6 +3283,8 @@ def test_standalone_worker_default_off_and_configuration_fails_closed(monkeypatc
     from scripts import vendor_worker as entry
     from utils import vendor_worker_runtime as runtime
     from utils import vendor_periodic_intake as auto
+    import db
+    monkeypatch.setattr(db,"close_pool",Mock())
     guard=Mock(side_effect=runtime.Denied("worker_witness_role_required"))
     monkeypatch.setattr(entry,"primary_witness_guard",guard)
     monkeypatch.setattr(auto,"config",Mock(side_effect=AssertionError("source must not be read")))

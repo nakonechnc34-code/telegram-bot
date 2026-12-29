@@ -2013,7 +2013,47 @@ time.sleep(60)
                                 cut.setenv(rollover_queue.MISSING_PRIOR_FLAG,"0")
                                 with pytest.raises(v.Conflict):v.action(session,own,"territories",commit_op)
                                 cut.setenv(rollover_queue.MISSING_PRIOR_FLAG,"1")
-                                assert history()==before
+                                # Separate owner proof preflight is OFF by default. When armed,
+                                # a valid partial payload missing one current identity is never
+                                # mistaken for comment absence, nor allowed to stage. The real
+                                # pinned listener leases the same exact snapshot and proof.
+                                from utils import vendor_partial_order_proof as partial,vendor_deferred_comment as deferred
+                                with conn,conn.cursor() as cur:
+                                    ddl=(ROOT/"docs/sql/wokker-vendor-deferred-comment.sql").read_text()
+                                    cur.execute(ddl[ddl.index("CREATE TABLE "+deferred.TABLE):ddl.index("ALTER TABLE "+deferred.TABLE)])
+                                cut.setenv(partial.FLAG,"1")
+                                cut.setenv(rollover_queue.PROOF_PREFLIGHT_FLAG,"1")
+                                epoch=os.environ[alert_sender.PREFIX+"ORDER_EPOCH"]
+                                grant=(epoch,next_stamp,end,b"fixture")
+                                snap=wire.parse(next_raw,pins)
+                                items=[x for x in snap.observation["rows"] if x["visible_order_number"].endswith(("0000303","0000304"))]
+                                assert len(items)==2
+                                def lease_proof(proofs):
+                                    stage.publish(source_fd,alert_proof.FILE,partial.build(next_raw,epoch,proofs))
+                                    server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),
+                                         lambda stamp:(VENDOR,(pins,end,False,b"fixture")),lambda:clock_ref[0],lambda base,stamp:grant)
+                                visible=partial.evidence(items[0],clock_ref[0],clock_ref[0],"synthetic-private-comment")
+                                absent=partial.evidence(items[1],clock_ref[0],clock_ref[0],None)
+                                lease_proof([visible])
+                                pre=v.action(session,own,"territories",op)
+                                assert pre["ordinary_proof"]=={"eligible":2,"visible":1,"absent":0,"unverified":0,"missing":1}
+                                assert pre["ready"] is False and pre["pending"]==2
+                                assert "synthetic-private-comment" not in repr(pre)
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(commit_op,decision_digest=pre["decision_digest"]))
+                                assert history()==before and sender.call_count==calls
+                                assert server.slot.acknowledged()==prior_ack
+                                lease_proof([visible,absent])
+                                guarded=v.action(session,own,"territories",op)
+                                assert guarded["ready"] and guarded["ordinary_proof"]=={"eligible":2,"visible":1,"absent":1,"unverified":0,"missing":0}
+                                # The old unguarded approval and changed same-snapshot proof cannot
+                                # authorize the protected staging transaction.
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",commit_op)
+                                lease_proof([visible,partial.evidence(items[1],clock_ref[0],clock_ref[0],reason="layout_unverified")])
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(commit_op,decision_digest=guarded["decision_digest"]))
+                                unverified=v.action(session,own,"territories",op)
+                                assert unverified["ready"] and unverified["ordinary_proof"]=={"eligible":2,"visible":1,"absent":0,"unverified":1,"missing":0}
+                                assert history()==before and sender.call_count==calls
+                                commit_op=dict(commit_op,decision_digest=unverified["decision_digest"])
                                 assert v.action(session,own,"territories",commit_op)=={"state":"new_day_staged_without_send","pending":2,"primary":1,"secondary":1}
                                 after=history()
                                 assert set(before)<=set(after) and all(after[k]==x for k,x in before.items())

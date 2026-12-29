@@ -1,0 +1,43 @@
+name: VPS synthetic zero-host-port rehearsal
+on:
+  pull_request:
+    paths:
+      - 'scripts/colocation-vps-rehearsal.sh'
+      - '.github/workflows/colocation-vps-rehearsal.yml'
+      - 'docs/colocation-vps-rehearsal.md'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify explicit test-only and occupied-volume guards
+        run: |
+          set -eu
+          bash -n scripts/colocation-vps-rehearsal.sh
+          if bash scripts/colocation-vps-rehearsal.sh > /tmp/fixture-guard.log 2>&1; then exit 1; fi
+          grep -q '^HOLD: usage:' /tmp/fixture-guard.log
+          volume=wokker-colocation-vps-fixture_fixture_db
+          if docker volume inspect "$volume" >/dev/null 2>&1; then exit 1; fi
+          docker volume create "$volume" >/dev/null
+          trap 'docker volume rm "$volume" >/dev/null' EXIT
+          if sudo bash scripts/colocation-vps-rehearsal.sh --test-only --fetch-source > /tmp/fixture-guard.log 2>&1; then exit 1; fi
+          cat /tmp/fixture-guard.log
+          grep -q '^HOLD: existing fixture volume name$' /tmp/fixture-guard.log
+          docker volume inspect "$volume" >/dev/null
+      - name: Run exact test-only wrapper (no host ports)
+        run: |
+          set -eu
+          sudo bash scripts/colocation-vps-rehearsal.sh --test-only --fetch-source | tee /tmp/fixture-result.log
+          grep -q '^COLOCATION_HTTP_INITIAL_OK$' /tmp/fixture-result.log
+          grep -q '^COLOCATION_HTTP_RESTART_OK$' /tmp/fixture-result.log
+          grep -q '^FIXTURE_SUCCESS:' /tmp/fixture-result.log
+      - name: Verify fixture cleanup without global prune
+        run: |
+          set -eu
+          test -z "$(docker ps -aq --filter label=com.docker.compose.project=wokker-colocation-vps-fixture)"
+          test -z "$(docker volume ls -q --filter label=com.docker.compose.project=wokker-colocation-vps-fixture)"
+          test -z "$(docker network ls -q --filter label=com.docker.compose.project=wokker-colocation-vps-fixture)"

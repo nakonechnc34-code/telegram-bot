@@ -160,12 +160,12 @@ async def attest(conn,cfg):
         cols=await conn.fetch("""SELECT n.nspname,c.relname,a.attname,
             has_column_privilege(c.oid,a.attnum,'SELECT') AS read,
             has_column_privilege(c.oid,a.attnum,'INSERT,UPDATE,REFERENCES') AS write,
-            has_column_privilege($1,c.oid,a.attnum,'SELECT') AS owner_read,
-            has_column_privilege($1,c.oid,a.attnum,'INSERT,UPDATE,REFERENCES') AS owner_write
+            has_column_privilege($1::oid,c.oid,a.attnum,'SELECT') AS owner_read,
+            has_column_privilege($1::oid,c.oid,a.attnum,'INSERT,UPDATE,REFERENCES') AS owner_write
             FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
             JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
             WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema' AND c.relkind IN ('r','p','v','m','f')
-            AND NOT (n.nspname=$2 AND c.relowner=$1)""",owner_oid,SCHEMA)
+            AND NOT (n.nspname=$2 AND c.relowner=$1::oid)""",owner_oid,SCHEMA)
         if any(r["read"] or r["write"] or r["owner_write"] for r in cols):
             raise ValueError()
         if {(r["nspname"],r["relname"],r["attname"]) for r in cols if r["owner_read"]}!={("public",t,c) for t,cs in BASE_COLUMNS.items() for c in cs}:
@@ -173,9 +173,9 @@ async def attest(conn,cfg):
         phase="broad_acl"
         if not await conn.fetchval("""SELECT NOT EXISTS(SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
             WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
-            AND ((c.relkind='S' AND (has_sequence_privilege(c.oid,'USAGE,SELECT,UPDATE') OR has_sequence_privilege($1,c.oid,'USAGE,SELECT,UPDATE')))
-             OR (c.relkind IN ('r','p','v','m','f') AND NOT (n.nspname=$2 AND c.relowner=$1)
-                 AND has_table_privilege($1,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+            AND ((c.relkind='S' AND (has_sequence_privilege(c.oid,'USAGE,SELECT,UPDATE') OR has_sequence_privilege($1::oid,c.oid,'USAGE,SELECT,UPDATE')))
+             OR (c.relkind IN ('r','p','v','m','f') AND NOT (n.nspname=$2 AND c.relowner=$1::oid)
+                 AND has_table_privilege($1::oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
              OR c.relowner=(SELECT oid FROM pg_roles WHERE rolname=current_user)))""",owner_oid,SCHEMA):
             raise ValueError()
     except Exception as exc:

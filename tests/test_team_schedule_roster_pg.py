@@ -80,6 +80,21 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                   ('alpha','2026-12-28',1,'[{"employee_id":5,"role_id":42,"start":900,"end":960}]'),
                   ('beta','2026-12-21',1,'[{"employee_id":8,"role_id":42,"start":700,"end":800}]');
                 """)
+            # Existing historical iiko facts survive retirement, without reads
+            # or writes through the newly plan-only API.
+            cur.execute(Path("database/iiko_sync_core.sql").read_text())
+            cur.execute("""INSERT INTO wokker_schedule_snapshot(point_key,work_date,scope_rev,ticket,
+                    observed_at,expires_at,verified_empty,covered_count,source_counts)
+                VALUES ('beta','2026-12-20',%s,1,'2026-12-20 12:00+03','2026-12-20 12:10+03',false,1,ARRAY[1,1,1]);
+                INSERT INTO wokker_schedule_fact VALUES ('beta','2026-12-20',%s,8,
+                    '2026-12-20 10:00+03','2026-12-20 12:00+03');""",("a"*64,"a"*64))
+            def historical():
+                cur.execute("SELECT row_to_json(t)::text FROM wokker_schedule_snapshot t ORDER BY 1")
+                snapshots=cur.fetchall()
+                cur.execute("SELECT row_to_json(t)::text FROM wokker_schedule_fact t ORDER BY 1")
+                return snapshots,cur.fetchall()
+            # Capture explicit tuple values via a fresh cursor later.
+            historical_before=historical()
             for uid, cookie in cookies.items():
                 cur.execute("UPDATE users SET login=%s WHERE user_id=%s", (f"dem{uid:02d}", uid))
                 cur.execute("INSERT INTO web_sessions VALUES (%s,%s,NOW()),(%s,%s,NOW())",
@@ -136,276 +151,25 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                 fact_path="/team-attendance-day"
                 query={"restaurant":"alpha","week":"current","attendance_date":"2026-12-21"}
                 await android(4,query,404,path=fact_path)
-                with monkeypatch.context() as pilot:
-                    pilot.setenv("WOKKER_NATIVE_ANDROID_IIKO_FACTS_ENABLED","1")
-                    pilot.setenv("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED","1")
-                    pilot.setenv("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED","1")
-                    from routes import schedule_iiko_network
-                    pilot.setattr(schedule_iiko_network, "_now",
-                                  lambda: datetime(2026, 12, 21, 12, tzinfo=schedule_iiko_network._MOSCOW))
-                    # No map is deliberately different from a verified zero. Never call upstream.
-                    pilot.setattr(schedule_iiko_network,"load_network_point",lambda *a,**kw:None)
-                    await android(4,query,401,path=fact_path,cookie=True)
+                # Even stale feature flags cannot revive the retired native
+                # attendance-only endpoint or advertise its old capability.
+                with monkeypatch.context() as retired:
+                    for flag in ("WOKKER_NATIVE_ANDROID_IIKO_FACTS_ENABLED",
+                                 "WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED",
+                                 "WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED",
+                                 "WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED",
+                                 "WOKKER_IIKO_ROSTER_WARMUP_ENABLED",
+                                 "WOKKER_IIKO_ROSTER_REFRESH_DAY_ENABLED"):
+                        retired.setenv(flag,"1")
+                    from routes import native_roster_day_adapter, schedule_iiko_network
+                    def forbidden(*args,**kwargs):
+                        pytest.fail("retired native attendance path invoked")
+                    retired.setattr(native_roster_day_adapter,"read_native_selected_day",forbidden)
+                    retired.setattr(native_roster_day_adapter,"enabled",forbidden)
+                    retired.setattr(schedule_iiko_network,"load_network_point",forbidden)
                     for uid in (1,3,4,5,6,7):
-                        await android(uid,query,403,path=fact_path)
-                    assert "explicit_iiko_day" not in await android(1,{},200)
-                    with conn,conn.cursor() as cur:
-                        cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=4")
-                    try:
-                        # Exercise the switches independently with a valid owner and every other gate open.
-                        for flag in ("WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED",
-                                     "WOKKER_NATIVE_ANDROID_IIKO_FACTS_ENABLED"):
-                            with pilot.context() as disabled:
-                                for value in (None, "0", "true"):
-                                    if value is None:
-                                        disabled.delenv(flag)
-                                    else:
-                                        disabled.setenv(flag, value)
-                                    await android(4, query, 404, path=fact_path)
-                                    if flag == "WOKKER_NATIVE_ANDROID_TEAM_SCHEDULE_ENABLED":
-                                        await android(4, {}, 404)
-                                    else:
-                                        assert "explicit_iiko_day" not in await android(4, {}, 200)
-                        with pilot.context() as restricted:
-                            restricted.setenv("WOKKER_NATIVE_ANDROID_ALL_STAFF", "0")
-                            restricted.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS", "dem01")
-                            await android(4, {}, 401)
-                            await android(4, query, 403, path=fact_path)
-                        with conn, conn.cursor() as cur:
-                            cur.execute("INSERT INTO control_guest_identity_history VALUES (4)")
-                        await android(4, {}, 401)
-                        await android(4, query, 403, path=fact_path)
-                        with conn, conn.cursor() as cur:
-                            cur.execute("DELETE FROM control_guest_identity_history WHERE user_id=4")
-                            cur.execute("UPDATE users SET is_fired=TRUE WHERE user_id=4")
-                        await android(4, {}, 401)
-                        await android(4, query, 403, path=fact_path)
-                        with conn, conn.cursor() as cur:
-                            cur.execute("UPDATE users SET is_fired=FALSE WHERE user_id=4")
-                        assert (await android(4,{},200))["explicit_iiko_day"] is True
-                        # #542 is deliberately web-only, even for an actual native owner.
-                        native_week=await android(4,{"restaurant":"alpha","week":"current"},200)
-                        assert all("mapping_plan" not in row for row in native_week["days"])
-
-                        day=await android(4,query,200,path=fact_path)
-                        assert day["attendance"]=={"state":"unavailable"} and day["shifts"][0]["employee"]=="Сотрудник"
-                        await android(4,dict(query,attendance_date="2026-12-22"),400,path=fact_path)
-                        await android(4,dict(query,restaurant="closed"),403,path=fact_path)
-                        await android(4,dict(query,week="next"),400,path=fact_path)
-                        await android(4,dict(query,login="adm01"),400,path=fact_path)
-                        # Validate the production cache reader and projection on real PostgreSQL.
-                        from utils import iiko_roster_sync_store as store
-                        from utils.iiko_roster_network import NetworkPoint
-
-                        clock = datetime.now(schedule_iiko_network._MOSCOW)
-                        day = clock.date() - timedelta(days=1)
-                        if day in {date(2026, 12, 21), date(2026, 12, 22), date(2026, 12, 28)}:
-                            day -= timedelta(days=3)
-
-                        def selected_for(reference_clock):
-                            monday = reference_clock.date() - timedelta(days=reference_clock.weekday())
-                            which = "previous" if day < monday else "current"
-                            return dict(query, attendance_date=day.isoformat(), week=which)
-
-                        selected = selected_for(clock)
-                        point = NetworkPoint("alpha", "synthetic-org", ("synthetic-type",),
-                                             ((5, "synthetic-worker"),), day,
-                                             "synthetic-app", "synthetic-secret", "synthetic-key", day + timedelta(days=7))
-                        pilot.setattr(schedule_iiko_network, "load_network_point", lambda *a, **kw: point)
-                        pilot.setattr(schedule_iiko_network, "_now", lambda: clock)
-                        pilot.setattr(schedule_roster, "_today", lambda: clock.date())
-                        pilot.setenv("WOKKER_SCHEDULE_PUBLICATION_START", "2026-01-01")
-                        scope = store.scope_from_point(point, (5,))
-                        arrival = datetime.combine(day, wall_time(10, 10), tzinfo=clock.tzinfo)
-                        close = arrival + timedelta(hours=8)
-
-                        def publish(facts):
-                            nonlocal clock, selected
-                            with conn, conn.cursor() as cur:
-                                ticket, observed = store.issue_ticket(cur)
-                                assert store.publish(cur, scope, ticket, observed, observed,
-                                                     observed + timedelta(days=1), facts,
-                                                     complete=True, verified_empty=not facts)
-                            # Match the synthetic app clock to the actual DB witness
-                            # instead of guessing that a future wall-clock offset
-                            # is enough. Both date callbacks share that clock.
-                            clock = observed.astimezone(schedule_iiko_network._MOSCOW)
-                            selected = selected_for(clock)
-
-                        with conn, conn.cursor() as cur:
-                            cur.execute(Path("database/iiko_sync_core.sql").read_text())
-                            cur.execute("""INSERT INTO schedule_day_publications VALUES
-                                ('alpha',%s,3,'[{"employee_id":5,"role_id":42,"start":600,"end":660},
-                                                {"employee_id":5,"role_id":42,"start":900,"end":1000}]')""", (day,))
-                        assert (await android(4, selected, 200, path=fact_path))["attendance"] == {"state": "unavailable"}
-                        publish((store.Fact(5, arrival, close),))
-                        scoped = await android(4, selected, 200, path=fact_path)
-                        assert scoped["attendance"] == {"state": "ready", "mapped_only": True, "events": [
-                            {"kind": "split_day", "shift_indexes": [0, 1], "arrived_minute": 610, "closed_minute": 1090},
-                        ]}
-                        assert set(scoped) == {"date", "restaurant_key", "shifts", "attendance"}
-                        with pilot.context() as v7:
-                            v7.setenv("WOKKER_SCHEDULE_ROSTER_V7_ENABLED","1")
-                            summary=await android(4,{"date":day.isoformat()},200,path="/team-schedule-v7")
-                            alpha=next(p for p in summary["restaurants"] if p["key"]=="alpha")
-                            assert alpha["planned_count"]==1 and alpha["confirmed_count"]==1
-                            assert alpha["attendance_state"]=="partial" # source count unavailable in legacy snapshot
-                            actual=await android(4,{"date":day.isoformat(),"restaurant":"alpha"},200,path="/team-schedule-v7")
-                            assert actual["attendance"]["events"]==scoped["attendance"]["events"]
-                            unprivileged=await android(1,{"date":day.isoformat()},200,path="/team-schedule-v7")
-                            assert unprivileged["restaurants"][0]["confirmed_count"] is None
-                            v7.setenv("WOKKER_SCHEDULE_ROSTER_V7_SUPERVISOR_FACTS_ENABLED","1")
-                            authorized=await android(1,{"date":day.isoformat()},200,path="/team-schedule-v7")
-                            assert [p["key"] for p in authorized["restaurants"]]==["alpha"]
-                            assert authorized["restaurants"][0]["confirmed_count"]==1
-                            await android(1,{"date":day.isoformat(),"restaurant":"beta"},403,path="/team-schedule-v7")
-                            hr=await android(3,{"date":day.isoformat()},200,path="/team-schedule-v7")
-                            assert [p["key"] for p in hr["restaurants"]]==["alpha","beta"]
-                            assert hr["restaurants"][0]["confirmed_count"]==1
-                            assert hr["restaurants"][1]["confirmed_count"] is None
-                            # The project-manager fixture was separately promoted to superadmin
-                            # for the legacy pilot. Remove elevation temporarily to verify the
-                            # ordinary project-manager grant, then restore for legacy assertions.
-                            with conn,conn.cursor() as cur:
-                                cur.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=4")
-                            try:
-                                project=await android(4,{"date":day.isoformat()},200,path="/team-schedule-v7")
-                                assert [p["key"] for p in project["restaurants"]]==["alpha","beta"]
-                                assert project["restaurants"][0]["confirmed_count"]==1
-                                assert project["restaurants"][1]["confirmed_count"] is None
-                            finally:
-                                with conn,conn.cursor() as cur:
-                                    cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=4")
-
-                        assert "synthetic-worker" not in repr(scoped)
-                        # Test stale cached evidence and an explicit Moscow date
-                        # rollover at any real runner time. Crossing Sunday into
-                        # Monday changes the selected week, NOT the selected day.
-                        midnight = datetime.combine(clock.date() + timedelta(days=1),
-                                                    wall_time.min, tzinfo=clock.tzinfo)
-                        for stale_clock in (clock + timedelta(minutes=6), midnight):
-                            with pilot.context() as stale:
-                                stale.setattr(schedule_iiko_network, "_now", lambda: stale_clock)
-                                stale.setattr(schedule_roster, "_today", lambda: stale_clock.date())
-                                assert (await android(4, selected_for(stale_clock), 200,
-                                                      path=fact_path))["attendance"] == {"state": "unavailable"}
-                        with conn, conn.cursor() as cur:
-                            cur.execute("INSERT INTO positions (id,name) VALUES (43,'Прежняя должность')")
-                            cur.execute("""INSERT INTO schedule_day_publications VALUES
-                                ('alpha',%s,4,'[{"employee_id":5,"role_id":43,"start":600,"end":660}]')""", (day,))
-                        detached = await android(4, selected, 200, path=fact_path)
-                        assert detached["shifts"] == []
-                        assert detached["attendance"]["events"] == [
-                            {"kind": "actual_only", "name": "Сотрудник", "position": "Сотрудник",
-                             "arrived_minute": 610, "closed_minute": 1090},
-                        ]
-                        with conn, conn.cursor() as cur:
-                            cur.execute("DELETE FROM schedule_day_publications WHERE restaurant_key='alpha' AND work_date=%s", (day,))
-                        actual = await android(4, selected, 200, path=fact_path)
-                        assert actual["shifts"] is None
-                        assert actual["attendance"]["events"] == [
-                            {"kind": "actual_only", "name": "Сотрудник", "position": "Сотрудник",
-                             "arrived_minute": 610, "closed_minute": 1090},
-                        ]
-                        # V7 independently exposes the known positive actual
-                        # count when the publication is absent; still no plan
-                        # denominator, no asserted zero or complete coverage.
-                        with pilot.context() as no_plan_v7:
-                            no_plan_v7.setenv("WOKKER_SCHEDULE_ROSTER_V7_ENABLED","1")
-                            path_v7="/team-schedule-v7"
-                            query_v7={"date":day.isoformat()}
-                            listing=await android(4,query_v7,200,path=path_v7)
-                            alpha=next(p for p in listing["restaurants"] if p["key"]=="alpha")
-                            assert alpha["planned_count"] is None and alpha["confirmed_count"] is None
-                            assert alpha["attendance_state"]=="partial" and alpha["confirmed_actual_count"]==1
-                            detail=await android(4,{**query_v7,"restaurant":"alpha"},200,path=path_v7)
-                            assert detail["summary"]==alpha and detail["shifts"] is None
-                            assert detail["attendance"]["events"]==actual["attendance"]["events"]
-                            denied_facts=await android(1,query_v7,200,path=path_v7)
-                            assert "confirmed_actual_count" not in denied_facts["restaurants"][0]
-                            no_plan_v7.setenv("WOKKER_SCHEDULE_ROSTER_V7_SUPERVISOR_FACTS_ENABLED","1")
-                            territory=await android(1,query_v7,200,path=path_v7)
-                            assert [p["key"] for p in territory["restaurants"]]==["alpha"]
-                            assert territory["restaurants"][0]["confirmed_actual_count"]==1
-                            await android(1,{**query_v7,"restaurant":"beta"},403,path=path_v7)
-                            hr=await android(3,query_v7,200,path=path_v7)
-                            assert next(p for p in hr["restaurants"] if p["key"]=="alpha")["confirmed_actual_count"]==1
-                            assert "confirmed_actual_count" not in next(p for p in hr["restaurants"] if p["key"]=="beta")
-                            # Stale and previous observation date remain
-                            # unavailable even when the exact old cache exists.
-                            for stale_clock in (clock+timedelta(minutes=6),midnight):
-                                with no_plan_v7.context() as stale:
-                                    stale.setattr(schedule_iiko_network,"_now",lambda:stale_clock)
-                                    stale.setattr(schedule_roster,"_today",lambda:stale_clock.date())
-                                    old=await android(4,{**query_v7,"restaurant":"alpha"},200,path=path_v7)
-                                    assert "confirmed_actual_count" not in old["summary"]
-                                    assert old["attendance"]=={"state":"unavailable"}
-                            # Bind a second saved generation to the actual
-                            # map parser with legal synthetic UUIDs. Expiring
-                            # that map must hide the still-fresh cached fact;
-                            # no mocked "point=None" or provider call.
-                            import json
-                            from utils import iiko_roster_network as map_reader
-                            doc={"version":1,"source":"iiko_cloud_attendance",
-                                 "valid_from":day.isoformat(),
-                                 "restaurants":[{"restaurant_key":"alpha",
-                                    "organization_id":"00000000-0000-4000-8000-000000000001",
-                                    "attendance_type_ids":["00000000-0000-4000-8000-000000000002"],
-                                    "employees":[{"wokker_user_id":5,
-                                      "iiko_employee_id":"00000000-0000-4000-8000-000000000003"}]}]}
-                            map_env={map_reader._ENABLED:"1",map_reader._PREFIX+"APP_ID":"synthetic-app",
-                                     map_reader._PREFIX+"CLIENT_SECRET":"synthetic-secret",
-                                     map_reader._PREFIX+"API_KEY":"synthetic-key"}
-                            with conn,conn.cursor() as cur:
-                                ticket,observed=store.issue_ticket(cur)
-                                map_at=observed.astimezone(schedule_iiko_network._MOSCOW)
-                                doc["valid_until"]=map_at.date().isoformat()
-                                map_env[map_reader._MAP]=json.dumps(doc)
-                                verified=map_reader.load_network_point("alpha",map_at,map_env,attendance_date=day)
-                                assert verified is not None
-                                mapped_scope=store.scope_from_point(verified,(5,))
-                                pilot_end=datetime.combine(map_at.date()+timedelta(days=1),wall_time.min,tzinfo=map_at.tzinfo)
-                                assert store.publish(cur,mapped_scope,ticket,observed,observed,pilot_end,
-                                  (store.Fact(5,arrival,close),),complete=True,source_counts=(1,1))
-                            with no_plan_v7.context() as exact_map:
-                                exact_map.setattr(schedule_iiko_network,"_now",lambda:map_at)
-                                exact_map.setattr(schedule_roster,"_today",lambda:map_at.date())
-                                exact_map.setattr(schedule_iiko_network,"load_network_point",
-                                    lambda k,when,**kw:map_reader.load_network_point(k,when,map_env,**kw))
-                                valid=await android(4,{**query_v7,"restaurant":"alpha"},200,path=path_v7)
-                                assert valid["summary"]["confirmed_actual_count"]==1
-                                doc["valid_until"]=(map_at.date()-timedelta(days=1)).isoformat()
-                                map_env[map_reader._MAP]=json.dumps(doc)
-                                assert map_reader.map_window_metadata(map_at,map_env)["state"]=="expired"
-                                old=await android(4,{**query_v7,"restaurant":"alpha"},200,path=path_v7)
-                                assert "confirmed_actual_count" not in old["summary"]
-                                assert old["attendance"]=={"state":"unavailable"}
-                            plan_only=await android(4,{**query_v7,"restaurant":"alpha","plan_only":True},200,path=path_v7)
-                            assert "confirmed_actual_count" not in plan_only["summary"]
-                            assert plan_only["attendance"]=={"state":"unavailable"}
-                        publish(())
-                        assert (await android(4, selected, 200, path=fact_path))["attendance"] == {
-                            "state": "empty", "mapped_only": True,
-                        }
-                        with pilot.context() as no_plan_empty:
-                            no_plan_empty.setenv("WOKKER_SCHEDULE_ROSTER_V7_ENABLED","1")
-                            empty_v7=await android(4,{"date":day.isoformat(),"restaurant":"alpha"},200,path="/team-schedule-v7")
-                            assert empty_v7["summary"]["confirmed_count"] is None
-                            assert "confirmed_actual_count" not in empty_v7["summary"]
-                            assert empty_v7["attendance"]=={"state":"unavailable"}
-                        from dataclasses import replace
-                        pilot.setattr(schedule_iiko_network, "load_network_point",
-                                      lambda *a, **kw: replace(point, employees=((5, "changed-worker"),)))
-                        assert (await android(4, selected, 200, path=fact_path))["attendance"] == {"state": "unavailable"}
-                        with conn, conn.cursor() as cur:
-                            cur.execute("SELECT COUNT(*) FROM wokker_iiko_budget")
-                            assert cur.fetchone() == (0,)
-                            cur.execute("SELECT last_value FROM wokker_sync_ticket")
-                            assert cur.fetchone() == (3,)
-                    finally:
-                        with conn,conn.cursor() as cur:
-                            cur.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=4")
-                    await android(4,query,403,path=fact_path)
+                        await android(uid,query,404,path=fact_path)
+                    assert "explicit_iiko_day" not in await android(4,{},200)
                 v7path="/team-schedule-v7"
                 day="2026-12-21"
                 await android(1,{"date":day},404,path=v7path)
@@ -425,8 +189,8 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                 with conn,conn.cursor() as cur:
                     cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=4")
                 try:
-                    assert (await api(4,{"date":day},200,path=v7web))[coverage_key] is True
-                    assert (await api(4,{"date":day,"restaurant":"alpha","plan_only":True},200,path=v7web))[coverage_key] is True
+                    assert coverage_key not in await api(4,{"date":day},200,path=v7web)
+                    assert coverage_key not in await api(4,{"date":day,"restaurant":"alpha","plan_only":True},200,path=v7web)
                     assert coverage_key not in await android(4,{"date":day},200,path=v7path)
                 finally:
                     with conn,conn.cursor() as cur:
@@ -487,6 +251,72 @@ def test_team_roster_role_scope_and_latest_publication(monkeypatch):
                     cur.execute("DELETE FROM restaurants WHERE key LIKE 'bench-%'")
                 monkeypatch.delenv("WOKKER_SCHEDULE_ROSTER_V7_ENABLED")
                 monkeypatch.delenv("WOKKER_SCHEDULE_ROSTER_V7_MANAGER_PLAN_ENABLED")
+                # A retired attendance source must never break the compact
+                # authenticated legacy web schedule advertised by the portal.
+                for flag_value in ("0","1"):
+                    with monkeypatch.context() as retired:
+                        for flag in ("WOKKER_IIKO_ROSTER_ATTENDANCE_NETWORK_ENABLED",
+                                     "WOKKER_IIKO_ROSTER_ATTENDANCE_ENABLED",
+                                     "WOKKER_IIKO_ROSTER_WARMUP_ENABLED",
+                                     "WOKKER_IIKO_ROSTER_REFRESH_DAY_ENABLED"):
+                            retired.setenv(flag,flag_value)
+                        # Shared settings remain ON: stop only attendance, not Sales/stoplists.
+                        for flag in ("WOKKER_IIKO_ROSTER_SHARED_FRESH_ENABLED",
+                                     "WOKKER_IIKO_ROSTER_OPERATION_GATE_ENABLED",
+                                     "WOKKER_IIKO_ACCOUNT_HOLD_ENABLED"):
+                            retired.setenv(flag,"1")
+                        from routes import schedule_iiko_network as net
+                        from utils import iiko_roster_network as source, iiko_roster_sync_store as cache
+                        retired.setattr(net,"_now",lambda:datetime(2026,12,21,12,tzinfo=net._MOSCOW))
+                        def forbidden(*args,**kwargs):
+                            pytest.fail("plan-only compact entry touched iiko source/map/cache")
+                        for module,name in ((net,"load_network_point"),(source,"load_network_point"),
+                                            (net,"read_network_attendance"),(net,"_snapshot"),(cache,"read")):
+                            retired.setattr(module,name,forbidden)
+                        base=await api(1,{"open_today":True},200)
+                        assert base=={"restaurants":[{"key":"alpha","name":"Альфа"}],
+                                      "restaurant":"Альфа","restaurant_key":"alpha","today":"2026-12-21",
+                                      "day":{"date":"2026-12-21","shifts":[{"employee":"Сотрудник",
+                                          "position":"Сотрудник","start":600,"end":660}]}}
+                        assert await api(1,{"open_today":True,"restaurant":"beta"},200)==base
+                        assert await api(1,{"open_today":True,"restaurant":"closed"},200)==base
+                        assert await api(1,{"restaurant":"alpha","week":"current","snapshot_day_only":True},200)=={
+                            k:v for k,v in base.items() if k!="restaurants"}
+                        await api(1,{"restaurant":"beta","week":"current","snapshot_day_only":True},403)
+                        assert [x["key"] for x in (await api(3,{"open_today":True,"restaurant":"beta"},200))["restaurants"]]==["alpha","beta"]
+                        with conn,conn.cursor() as cur:
+                            cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=4")
+                        try:
+                            owner=await api(4,{"open_today":True,"restaurant":"beta"},200)
+                            assert owner=={"restaurants":[{"key":"alpha","name":"Альфа"},{"key":"beta","name":"Бета"}],
+                                           "restaurant":"Бета","restaurant_key":"beta","today":"2026-12-21",
+                                           "day":{"date":"2026-12-21","shifts":[{"employee":"Посетитель",
+                                               "position":"Сотрудник","start":700,"end":800}]}}
+                        finally:
+                            with conn,conn.cursor() as cur:
+                                cur.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=4")
+                        await api(5,{"open_today":True},403)
+                        await api(7,{"open_today":True},401)
+                        await api(None,{"open_today":True},401)
+                        await api(1,{"open_today":True},403,origin="https://elsewhere.invalid")
+                        for retired_action in ({"check_shift_mapping":True},{"cache_coverage":True},
+                                {"refresh_today_only":True},{"restaurant":"alpha","week":"current","attendance_date":"2026-12-21"}):
+                            await api(4,retired_action,404)
+                        retired.setenv("WOKKER_SCHEDULE_ROSTER_V7_ENABLED","1")
+                        planned=await api(4,{"date":"2026-12-21","restaurant":"beta"},200,path=v7web)
+                        assert planned["summary"]["confirmed_count"] is None
+                        assert planned["summary"]["attendance_state"]=="plan_only"
+                        assert planned["attendance"]=={"state":"unavailable"}
+                        assert "confirmed_actual_count" not in planned["summary"]
+                        assert coverage_key not in planned
+                        await api(1,{"date":"2026-12-21","restaurant":"beta"},403,path=v7web)
+                        native_planned=await android(4,{"date":"2026-12-21","restaurant":"beta"},200,path=v7path)
+                        assert native_planned["summary"]==planned["summary"]
+                with conn,conn.cursor() as historical_cur:
+                    historical_cur.execute("SELECT row_to_json(t)::text FROM wokker_schedule_snapshot t ORDER BY 1")
+                    snapshots=historical_cur.fetchall()
+                    historical_cur.execute("SELECT row_to_json(t)::text FROM wokker_schedule_fact t ORDER BY 1")
+                    assert (snapshots,historical_cur.fetchall())==historical_before
                 assert (await api(1, {}, 200))["restaurants"] == [{"key": "alpha", "name": "Альфа"}]
                 assert (await api(2, {}, 200))["restaurants"] == [{"key": "beta", "name": "Бета"}]
                 for uid in (3, 4):

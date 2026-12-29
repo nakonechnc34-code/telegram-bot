@@ -1,0 +1,43 @@
+name: Control archive independent privacy projection (synthetic)
+on:
+  pull_request:
+    paths:
+      - 'tests/test_control_archive_projection_lane.py'
+      - '.github/workflows/control-archive-projection-lane.yml'
+      - 'docs/control-timesheet-module-boundaries.md'
+      - 'routes/control_mobile_archive.py'
+      - 'routes/control.py'
+      - 'app.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: wokker_control_split_fixture
+          POSTGRES_USER: wokker_fixture_admin
+          POSTGRES_PASSWORD: fixture_admin_only
+        options: >-
+          --health-cmd "pg_isready -U wokker_fixture_admin -d wokker_control_split_fixture"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+        ports:
+          - 5432:5432
+    env:
+      WOKKER_CONTROL_PROJECTION_FIXTURE: '1'
+      DATABASE_URL: postgresql://wokker_fixture_core:fixture_core_only@127.0.0.1:5432/wokker_control_split_fixture
+      ADMIN_PASSWORD: synthetic_app_fixture_only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q -s tests/test_control_archive_projection_lane.py

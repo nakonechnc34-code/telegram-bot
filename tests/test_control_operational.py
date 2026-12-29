@@ -366,3 +366,27 @@ def test_only_control_mobile_page_allows_blob_images():
             assert "no-store" in response.headers["Cache-Control"]
 
     asyncio.run(run())
+
+
+def test_portal_mobile_control_preserves_strict_blob_image_policy():
+    from aiohttp import web
+    from app import security_headers_middleware
+    from routes.portal_control_mobile import _HEADERS
+
+    async def page(_request):
+        return web.Response(text='<html></html>',content_type='text/html',headers=_HEADERS)
+
+    async def run():
+        response=await security_headers_middleware(SimpleNamespace(path='/mobile/control'),page)
+        directives=dict(item.strip().split(maxsplit=1) for item in response.headers['Content-Security-Policy'].split(';') if item.strip())
+        assert directives['default-src']=="'none'"
+        assert directives['script-src']=="'self'"
+        assert directives['connect-src']=="'self'"
+        assert directives['base-uri']=="'none'"
+        assert 'blob:' in directives['img-src'].split()
+        assert all('blob:' not in v for k,v in directives.items() if k!='img-src')
+        assert 'no-store' in response.headers['Cache-Control']
+        # Unrelated pages do not gain blob access even if a handler supplies this header.
+        unrelated=await security_headers_middleware(SimpleNamespace(path='/unrelated'),page)
+        assert 'blob:' not in unrelated.headers['Content-Security-Policy']
+    asyncio.run(run())

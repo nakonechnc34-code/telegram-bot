@@ -7,6 +7,8 @@ from db import get_conn, _run
 from config import SESSION_TTL_DAYS
 from utils import employee_first_login as first
 from utils import employee_auth_pool
+from utils.operations_roles import (_HR_POSITIONS, _PROJECT_POSITIONS, _position_name, is_operations_position,
+                                    operations_delegate, operations_admin, _is_hr_position, _is_hr_or_super, _is_tu)
 
 logger = logging.getLogger(__name__)
 
@@ -55,36 +57,12 @@ PLATFORM_GRANTS = frozenset({"admin_access", "academy_access", "academy_edit", "
 
 
 # Closed list: a job title by itself never grants administrative access.
-_HR_POSITIONS = frozenset({"hr", "hr-специалист", "hr специалист"})
-_PROJECT_POSITIONS = frozenset({"руководитель проекта"})
 _OPERATIONS_PERMISSIONS = PLATFORM_GRANTS | frozenset({
     "users_create", "users_edit", "users_fire", "medbook_edit", "standards_edit",
     "checklist_create", "checklist_edit", "news_write", "news_edit", "news_suggest",
     "faq_edit", "questions_reply", "certification_edit",
     "sales_access", "control_access", "control_view_all", "control_manage", "control_receipts_view",
 })
-
-
-def _position_name(position):
-    if not isinstance(position, str):
-        return ""
-    return " ".join(position.casefold().split()).replace("‑", "-").replace("–", "-")
-
-
-def is_operations_position(position):
-    return _position_name(position) in _HR_POSITIONS | _PROJECT_POSITIONS
-
-
-def operations_delegate(user):
-    return bool(user and user.get("is_admin") is True and not user.get("is_fired")
-                and user.get("is_super_admin") is not True
-                and is_operations_position(user.get("position")))
-
-
-def operations_admin(user):
-    return bool(user and not user.get("is_fired")
-                and (user.get("position") or "").strip().casefold() != "тайный гость"
-                and (user.get("is_super_admin") is True or operations_delegate(user)))
 
 
 def can_enter_sales_turnover(user):
@@ -138,24 +116,6 @@ def academy_allowed(user):
 def academy_manage_allowed(user):
     return bool(_admin_role_allowed(user) and academy_allowed(user)
                 and _sync_user_has_perm(user, "academy_edit"))
-
-
-def _is_hr_position(position):
-    return _position_name(position) in _HR_POSITIONS
-
-
-def _is_hr_or_super(user):
-    return bool(user and (
-        user.get("is_super_admin") or (user.get("is_admin") and _is_hr_position(user.get("position")))
-    ))
-
-
-def _is_tu(user):
-    if not user:
-        return False
-    if _is_hr_or_super(user):
-        return False
-    return "территориальный" in (user.get("position") or "").lower()
 
 
 def _sync_get_tu_rests(user_id):

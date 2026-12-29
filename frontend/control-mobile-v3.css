@@ -749,3 +749,14 @@ body[data-portal-control-context] .self-start-catalog .self-start-template:activ
 .control-archive-item-status[data-status=passed]{color:#235942;background:#edf5ee}
 .control-archive-item-status[data-status=failed]{color:#a71732;background:#fff0f3}
 @media(max-width:350px){.control-archive-item{padding:9px 7px;gap:6px}.control-archive-item-status{font-size:10px;padding:4px 5px}}
+
+/* Archive filters update only the result list. Keep the controls stable. */
+.control-archive-progress{min-height:20px;display:flex;align-items:center;justify-content:space-between;gap:6px;color:#625b63;font-size:11px;margin:-4px 0 5px}
+.control-archive-progress button{min-height:30px;border:0;background:transparent;color:#9a1b36;padding:3px 6px;font-size:11px}
+.control-archive-progress button[hidden],.control-archive-applied[hidden]{display:none}
+.control-archive-progress[data-pending=true]::before{content:'';flex:none;width:9px;height:9px;border:2px solid #e1d7dc;border-top-color:#a51b36;border-radius:50%;animation:control-archive-spin .8s linear infinite}
+.control-archive-progress span{flex:1}
+.control-archive-list[data-stale=true]{opacity:.78}
+.control-archive-list[data-stale=true] button:disabled{opacity:1;cursor:default}
+@keyframes control-archive-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.control-archive-progress[data-pending=true]::before{animation:none}}

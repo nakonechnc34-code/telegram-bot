@@ -126,7 +126,7 @@ function photoPicker(parent,label,onSelect,{className='secondary',hiddenTrigger=
 }
 function note(parent,text){return add(parent,'p',text,'muted')}
 function current(g){return g===generation&&!!me}
-async function navigate(dest,{force=false,completion=null}={}){if(!me||!['overview','profile','checks','reports','assign','corrections'].includes(dest))return;const session=token;const previous=active;if(dest==='assign'&&!me.can_assign||['corrections','overview'].includes(dest)&&me.mystery_guest||completedOnly&&dest==='checks'||auditOnly&&['assign','corrections'].includes(dest))return;if(active&&!force){if(active.finishing){message('Дождитесь подтверждения сохранения проверки.');return}if(photoPending(active)){message('Сначала завершите сохранение фотографий.');return}try{await saveDraft(active)}catch(e){if(!window.confirm(describe(e)+' Покинуть проверку без сохранения последних изменений?'))return}}if(!me||session!==token||active!==previous)return;if(active)clearTimeout(active.timer);active=null;$('navigation').hidden=false;page=dest;const g=++generation;message();for(const b of $('navigation').querySelectorAll('button')){if(b.dataset.page===dest||(b.dataset.page==='reports'&&['checks','assign'].includes(dest)))b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')}title({checks:'Проверки',assign:'Назначить проверку',reports:'Отчёты',corrections:'Задачи',overview:'Обзор',profile:'Профиль'}[dest],completion?'Проверка сохранена. Загружаем историю…':'Загрузка…');if(completion){message('Проверка завершена. Отчёт сохранён.','success');btn(card(),'Открыть сохранённый отчёт',()=>report(completion.id));window.scrollTo(0,0)}try{if(dest==='assign')await assignment(g);else if(dest==='corrections')await corrections(g);else if(dest==='overview')await overview(g);else if(dest==='profile')profilePage();else await checks(g,dest==='reports')}catch(e){if(current(g)){title('Не удалось загрузить раздел',describe(e));btn(card(),'Повторить',()=>navigate(dest,{force:true}))}}}
+async function navigate(dest,{force=false,completion=null,archiveReturn=null}={}){if(!me||!['overview','profile','checks','reports','assign','corrections'].includes(dest))return;const session=token;const previous=active;if(dest==='assign'&&!me.can_assign||['corrections','overview'].includes(dest)&&me.mystery_guest||completedOnly&&dest==='checks'||auditOnly&&['assign','corrections'].includes(dest))return;if(active&&!force){if(active.finishing){message('Дождитесь подтверждения сохранения проверки.');return}if(photoPending(active)){message('Сначала завершите сохранение фотографий.');return}try{await saveDraft(active)}catch(e){if(!window.confirm(describe(e)+' Покинуть проверку без сохранения последних изменений?'))return}}if(!me||session!==token||active!==previous)return;if(active)clearTimeout(active.timer);active=null;$('navigation').hidden=false;page=dest;const g=++generation;message();for(const b of $('navigation').querySelectorAll('button')){if(b.dataset.page===dest||(b.dataset.page==='reports'&&['checks','assign'].includes(dest)))b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')}if(!(dest==='reports'&&mobileArchive()&&!completion))title({checks:'Проверки',assign:'Назначить проверку',reports:'Отчёты',corrections:'Задачи',overview:'Обзор',profile:'Профиль'}[dest],completion?'Проверка сохранена. Загружаем историю…':'Загрузка…');if(completion){message('Проверка завершена. Отчёт сохранён.','success');btn(card(),'Открыть сохранённый отчёт',()=>report(completion.id));window.scrollTo(0,0)}try{if(dest==='assign')await assignment(g);else if(dest==='corrections')await corrections(g);else if(dest==='overview')await overview(g);else if(dest==='profile')profilePage();else if(dest==='reports'&&mobileArchive())await archive(g,archiveReturn);else await checks(g,dest==='reports')}catch(e){if(current(g)){title('Не удалось загрузить раздел',describe(e));btn(card(),'Повторить',()=>navigate(dest,{force:true}))}}}
 async function overview(g){const data=await api('checks');if(!current(g))return;title('Обзор',portal?'':'Рабочее пространство');if(portal)view.firstChild.nextSibling.hidden=true;const rows=data.checks;if(me.can_self_start===true){const entry=card();entry.classList.add('self-start-entry');if(portal){const b=btn(entry,'Начать проверку',()=>navigate('checks'));b.setAttribute('aria-label','Начать проверку');b.replaceChildren();const mark=add(b,'span','+','control-start-mark');mark.setAttribute('aria-hidden','true');const copy=add(b,'span','','control-entry-copy');add(copy,'b','Начать проверку');add(copy,'span','Ресторан и чек-лист','control-entry-caption')}else{add(entry,'h2','Новая проверка');note(entry,'Выберите ресторан и чек-лист для своего аудита.');btn(entry,'Начать аудит',()=>navigate('checks'))}}const filters=add(view,'details','','card mobile-compact-filters');add(filters,'summary','Период и ресторан');const period=select(filters,'Период',[[7,'7 дней'],[30,'30 дней'],[90,'90 дней']]);period.value='30';const restaurants=new Map(rows.map(c=>[String(c.restaurant_key),c.restaurant_name||c.restaurant_key]));const restaurant=select(filters,'Ресторан',[['','Все доступные рестораны'],...restaurants]);const metrics=card();metrics.classList.add('mobile-overview-results');const content=portal?add(metrics,'div'):metrics;
  if(portal){
   const summary=add(metrics,'div','','control-results-title');add(summary,'h2','Результаты');summary.append(filters);
@@ -212,7 +212,7 @@ function archiveIcon(parent,name){
  for(const [key,value] of Object.entries({viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'1.8','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(key,value);
  const path=document.createElementNS('http://www.w3.org/2000/svg','path');path.setAttribute('d',paths[name]);svg.append(path);parent.prepend(svg);
 }
-function archiveFilter(directory,g){
+function archiveFilter(directory,g,apply){
  if(!current(g))return;
  const saved={...archiveState};
  const dialog=add(view,'dialog','','control-archive-filter');
@@ -236,47 +236,66 @@ function archiveFilter(directory,g){
  const issue=note(dialog,'');issue.setAttribute('role','alert');
  btn(dialog,'Показать',async()=>{
    if(from.value&&to.value&&from.value>to.value){issue.textContent='Начальная дата позже конечной.';return}
-   archiveState={...saved,territory:territory.value,restaurant:restaurant.value,from:from.value,to:to.value};
-   dialog.close();if(current(g))await navigate('reports',{force:true});
+   dialog.close();if(current(g))apply({territory:territory.value,restaurant:restaurant.value,from:from.value,to:to.value});
  });
  btn(dialog,'Сбросить фильтры',async()=>{
-   archiveState={...saved,restaurant:'',territory:'',from:'',to:''};dialog.close();
-   if(current(g))await navigate('reports',{force:true});
+   dialog.close();if(current(g))apply({restaurant:'',territory:'',from:'',to:''});
  },'secondary');
  dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.showModal();
 }
-async function archive(g){
- const data=await api('checks/archive/list',{...archiveState,offset:0});
+async function archive(g,restore=null){
  if(!current(g))return;
+ const session=token;
  title('','');view.replaceChildren();view.classList.add('control-archive-view');
  archiveSwitcher(view,true);
  const h=add(view,'div','','control-archive-toolbar');
  note(h,me.mobile_archive_network?'Завершённые визиты всей сети':'Завершённые визиты ресторана');
- const activeCount=Object.entries(archiveState).filter(([k,v])=>k!=='kind'&&v).length;
- const filter=btn(h,'Фильтры'+(activeCount?' · '+activeCount:''),()=>archiveFilter(data.restaurants,g),'control-archive-filter-btn');
+ let directory=restore?.directory||[],rows=restore?.rows||[],offset=restore?.offset||0,more=restore?.more===true;
+ let request=0,stale=false,hasData=!!restore,loading=false;
+ const live=()=>current(g)&&session===token&&list.isConnected;
+ const filter=btn(h,'Фильтры',()=>archiveFilter(directory,g,apply),'control-archive-filter-btn');
  filter.setAttribute('aria-haspopup','dialog');archiveIcon(filter,'filter');
+ const filterLabel=filter.lastChild; // SVG is prepended, text stays in place.
  const tabs=add(view,'div','','control-archive-tabs');tabs.setAttribute('role','group');tabs.setAttribute('aria-label','Вид проверки');
+ const buttons=[];
  for(const [kind,text] of [['all','Все'],['guest','Гостевые'],['op','Операционные']]){
-   const b=btn(tabs,text,async()=>{archiveState={...archiveState,kind};await navigate('reports',{force:true})},'');
-   b.setAttribute('aria-pressed',String(kind===archiveState.kind));
+   const b=btn(tabs,text,()=>apply({kind}),'');buttons.push([kind,b]);
  }
- if(activeCount){
-   const filters=add(view,'div','','control-archive-applied');
-   const restaurant=data.restaurants.find(r=>r.key===archiveState.restaurant);
-   add(filters,'span',[archiveState.territory,restaurant?.name,archiveState.from,archiveState.to].filter(Boolean).join(' · '));
-   btn(filters,'Очистить',async()=>{archiveState={...archiveState,territory:'',restaurant:'',from:'',to:''};await navigate('reports',{force:true})},'');
- }
+ const filters=add(view,'div','','control-archive-applied');
+ const summary=add(filters,'span','');
+ btn(filters,'Очистить',()=>apply({territory:'',restaurant:'',from:'',to:''}),'');
+ const progress=add(view,'div','','control-archive-progress');
+ progress.setAttribute('role','status');progress.setAttribute('aria-live','polite');
+ const progressText=add(progress,'span','');
+ const retry=btn(progress,'Повторить',()=>{void refresh()},'');retry.hidden=true;
  const list=add(view,'div','','control-archive-list');
- let rows=data.items.slice(),offset=data.items.length,more=data.more===true,loading=false;
- function draw(){
+ function syncFilters(){
+   const count=Object.entries(archiveState).filter(([k,v])=>k!=='kind'&&v).length;
+   filterLabel.textContent='Фильтры'+(count?' · '+count:'');
+   filter.disabled=!directory.length;
+   for(const [kind,b] of buttons)b.setAttribute('aria-pressed',String(kind===archiveState.kind));
+   filters.hidden=!count;
+   const restaurant=directory.find(r=>r.key===archiveState.restaurant);
+   summary.textContent=[archiveState.territory,restaurant?.name,archiveState.from,archiveState.to].filter(Boolean).join(' · ');
+ }
+ function status(text='',pending=false,failed=false){
+   progressText.textContent=text;progress.dataset.pending=String(pending);retry.hidden=!failed;
+   list.setAttribute('aria-busy',String(pending));
+   list.dataset.stale=String(stale);
+   for(const b of list.querySelectorAll('button'))b.disabled=stale;
+ }
+ function snapshot(){return {directory:directory.slice(),rows:rows.slice(),offset,more,scroll:window.scrollY,focus:document.activeElement?.dataset.archiveId}}
+ function draw(animate=false){
+  const scrollY=window.scrollY;
+  const focused=document.activeElement?.dataset.archiveId;
   list.replaceChildren();let last='';
-  if(!rows.length){note(list,'По этим фильтрам проверок нет.');return}
-  note(list,'Сначала новые');
+  if(!rows.length&&hasData)note(list,'По этим фильтрам проверок нет.');
+  if(rows.length)note(list,'Сначала новые');
   for(const row of rows){
    const day=archiveDate(row.completed_at);
    if(day!==last){add(list,'div',day,'control-archive-date');last=day}
-   const b=btn(list,'',()=>archiveDetail(row.id),'control-archive-entry');
-   b.setAttribute('aria-label','Открыть отчёт: '+row.restaurant_name);
+   const b=btn(list,'',()=>archiveDetail(row.id,snapshot()),'control-archive-entry');
+   b.dataset.archiveId=String(row.id);b.setAttribute('aria-label','Открыть отчёт: '+row.restaurant_name);
    const copy=add(b,'span','','control-archive-copy');add(copy,'strong',row.restaurant_name);
    add(copy,'span',archiveKind(row.kind),'control-archive-kind '+row.kind);
    const score=archiveCardScore(row.score);
@@ -284,13 +303,41 @@ async function archive(g){
    const arrow=add(b,'span','','control-archive-arrow');archiveIcon(arrow,'arrow');
   }
   if(more&&offset<=10000)btn(list,'Показать ещё',async()=>{
-    if(loading||!current(g))return;loading=true;
-    try{const next=await api('checks/archive/list',{...archiveState,offset});
-      if(!current(g))return;offset+=next.items.length;rows=[...rows,...next.items.filter(r=>!rows.some(x=>x.id===r.id))];more=next.more&&next.items.length>0;draw();
-    }finally{loading=false}
+    if(loading||stale||!live())return;loading=true;
+    const seq=request,selected={...archiveState};
+    try{const next=await api('checks/archive/list',{...selected,offset},15000);
+      if(!live()||seq!==request)return;offset+=next.items.length;rows=[...rows,...next.items.filter(r=>!rows.some(x=>x.id===r.id))];more=next.more&&next.items.length>0;draw();
+    }catch(e){if(live()&&seq===request){if(e.status===401||e.status===403){rows=[];directory=[];hasData=false;more=false;draw();syncFilters()}status(describe(e),false,true)}}
+    finally{if(seq===request)loading=false}
   },'secondary');
+  if(animate&&typeof list.animate==='function'&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+   list.animate([{opacity:0.65,transform:'translateY(3px)'},{opacity:1,transform:'none'}],{duration:170,easing:'ease-out'});
+  if(focused)Array.from(list.querySelectorAll('[data-archive-id]')).find(x=>x.dataset.archiveId===focused)?.focus({preventScroll:true});
+  if(window.scrollY!==scrollY)window.scrollTo(0,scrollY);
  }
- draw();
+ function apply(patch){
+   if(!live())return;
+   archiveState={...archiveState,...patch};
+   syncFilters();void refresh();
+ }
+ async function refresh(){
+   const seq=++request, selected={...archiveState};
+   loading=false;stale=hasData;
+   status(stale?'Обновляем список · показаны прежние результаты':'Загружаем отчёты…',true);
+   try{
+     const data=await api('checks/archive/list',{...selected,offset:0},15000);
+     if(!live()||seq!==request)return;
+     directory=data.restaurants;rows=data.items.slice();offset=rows.length;more=data.more===true;
+     hasData=true;stale=false;syncFilters();draw(true);status();
+   }catch(e){
+     if(!live()||seq!==request)return;
+     if(e.status===401||e.status===403){rows=[];directory=[];hasData=false;more=false;stale=false;draw();syncFilters()}
+     status((hasData?'Не удалось обновить · показаны прежние результаты. ':'')+describe(e),false,true);
+   }
+ }
+ syncFilters();
+ if(restore){draw();status();Array.from(list.querySelectorAll('[data-archive-id]')).find(x=>x.dataset.archiveId===restore.focus)?.focus({preventScroll:true});window.scrollTo(0,restore.scroll||0)}
+ else await refresh();
 }
 async function archiveDownloadFile(id,g,session,sourceAllowed,live){
  if(!live()||!current(g)||session!==token)return null;
@@ -332,12 +379,12 @@ function archiveItemList(parent,section,open){
    const mark=add(box,'span',archiveItemStatus[status],'control-archive-item-status');mark.dataset.status=status;
  }
 }
-async function archiveDetail(id){
+async function archiveDetail(id,archiveReturn=null){
  const g=++generation,session=token;
- const {report:r}=await api('checks/archive/detail',{id:String(id)});
+ let r;try{({report:r}=await api('checks/archive/detail',{id:String(id)},15000))}catch(e){if(current(g)&&session===token&&archiveReturn){await navigate('reports',{force:true,archiveReturn:e.status===401||e.status===403?null:archiveReturn});message(describe(e));return}throw e}
  if(!current(g)||session!==token)return;
  title('','');view.replaceChildren();view.classList.add('control-archive-view');
- btn(view,'‹ Назад',()=>navigate('reports',{force:true}),'control-archive-back');
+ btn(view,'‹ Назад',()=>navigate('reports',{force:true,archiveReturn}),'control-archive-back');
  const top=add(view,'article','','control-archive-detail');
  add(top,'span',archiveKind(r.kind),'control-archive-kind '+r.kind);
  const line=add(top,'div','','control-archive-detail-title');

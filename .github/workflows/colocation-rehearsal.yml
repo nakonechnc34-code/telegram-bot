@@ -4,6 +4,7 @@ on:
     paths:
       - 'compose.colocation-test.yml'
       - 'tests/colocation_http_fixture.py'
+      - 'tests/colocation-proxy.conf'
       - '.github/workflows/colocation-rehearsal.yml'
       - 'docs/colocation-private-pg17-rehearsal.md'
       - 'Dockerfile.lean'
@@ -77,21 +78,27 @@ jobs:
       - name: Start constrained non-root app, check network and DB role
         run: |
           set -eu
-          docker compose -f compose.colocation-test.yml up -d --wait --no-build --wait-timeout 120 app
+          docker compose -f compose.colocation-test.yml up -d --wait --no-build --wait-timeout 120 proxy
           dbid=$(docker compose -f compose.colocation-test.yml ps -q db)
           appid=$(docker compose -f compose.colocation-test.yml ps -q app)
-          export dbid appid
+          proxyid=$(docker compose -f compose.colocation-test.yml ps -q proxy)
+          export dbid appid proxyid
           python - <<'PY'
           import json,os,subprocess
-          db,app=json.loads(subprocess.check_output(['docker','inspect',os.environ['dbid'],os.environ['appid']]))
-          assert not db['HostConfig']['PortBindings']
-          assert app['HostConfig']['PortBindings']=={'8080/tcp':[{'HostIp':'127.0.0.1','HostPort':'18084'}]}
-          for container, ram in ((db,3),(app,2)):
-              assert container['HostConfig']['Memory']==ram*1024**3 and container['HostConfig']['NanoCpus']==2*10**9
-              assert len(container['NetworkSettings']['Networks'])==1
-          name=next(iter(app['NetworkSettings']['Networks']))
+          db,app,proxy=json.loads(subprocess.check_output(['docker','inspect',os.environ['dbid'],os.environ['appid'],os.environ['proxyid']]))
+          assert not db['HostConfig']['PortBindings'] and not app['HostConfig']['PortBindings']
+          assert proxy['HostConfig']['PortBindings']=={'8081/tcp':[{'HostIp':'127.0.0.1','HostPort':'18084'}]}
+          for container, ram, cpu in ((db,3*1024**3,2),(app,2*1024**3,1.75),(proxy,128*1024**2,0.25)):
+              assert container['HostConfig']['Memory']==ram and container['HostConfig']['NanoCpus']==int(cpu*10**9)
+          private=set(app['NetworkSettings']['Networks'])
+          assert len(private)==1 and set(db['NetworkSettings']['Networks'])==private
+          ingress=set(proxy['NetworkSettings']['Networks'])-private
+          assert len(ingress)==1 and private.issubset(proxy['NetworkSettings']['Networks'])
+          name=next(iter(private))
           network=json.loads(subprocess.check_output(['docker','network','inspect',name]))[0]
           assert network['Internal'] is True
+          edge=json.loads(subprocess.check_output(['docker','network','inspect',next(iter(ingress))]))[0]
+          assert edge['Internal'] is False
           assert app['Config']['User']=='10001:10001' and app['HostConfig']['ReadonlyRootfs'] is True
           print('INTERNAL_NETWORK_NO_DB_PORT_RESOURCE_CAPS_OK')
           PY
@@ -114,7 +121,7 @@ jobs:
           print('NONROOT_UPLOAD_AND_PLAINTEXT_REJECTED_OK')
           PY
           python tests/colocation_http_fixture.py initial
-          docker stats --no-stream --format 'synthetic_resource {{.Name}} {{.MemUsage}} {{.CPUPerc}}' "$dbid" "$appid"
+          docker stats --no-stream --format 'synthetic_resource {{.Name}} {{.MemUsage}} {{.CPUPerc}}' "$dbid" "$appid" "$proxyid"
           docker compose -f compose.colocation-test.yml exec -T db psql -At -U wokker_fixture_admin -d wokker_colocation_fixture -c "SELECT 'synthetic_database_bytes='||pg_database_size(current_database())"
           sleep 16
           if docker compose -f compose.colocation-test.yml logs app | grep -Eq 'CONTROL schedule generation failed|CONTROL expired receipt upload cleanup failed|Sales Telegram schedule failed|CONTROL email worker failed'; then exit 1; fi
@@ -122,7 +129,7 @@ jobs:
         run: |
           set -eu
           docker compose -f compose.colocation-test.yml down
-          docker compose -f compose.colocation-test.yml up -d --wait --no-build --wait-timeout 120 db app
+          docker compose -f compose.colocation-test.yml up -d --wait --no-build --wait-timeout 120 db app proxy
           python tests/colocation_http_fixture.py restart
           docker compose -f compose.colocation-test.yml exec -T app python -c "from pathlib import Path; assert Path('/data/uploads/colocation-fixture.txt').read_text()=='synthetic only'"
           sleep 16

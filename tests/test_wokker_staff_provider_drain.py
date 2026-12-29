@@ -309,3 +309,61 @@ def test_actual_control_email_unknown_blocks_second_claim(monkeypatch):
         assert not await mail.process_one(None,[None]*6)
         assert pool.claims==1 and seen==[True]
     asyncio.run(case())
+
+
+@pytest.mark.parametrize("outcome", ["accepted","uncertain","no_row"])
+def test_news_distributed_claim_and_finish_share_transactions(monkeypatch,outcome):
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from utils import wokker_news_provider_gate as gate
+    from utils.wokker_notification_news_runtime import run_news_cycle
+    from utils.wokker_notification_delivery import ProviderOutcome
+    for key,value in ((drain.FLAG,"1"),(gate.FLAG,"1"),(gate.SCOPE,str(uuid4())),
+                      (gate.GENERATION,str(uuid4())),("WOKKER_NOTIFICATION_AUDIENCE","staff"),
+                      ("WOKKER_NOTIFICATION_UNIFIED","1")):
+        monkeypatch.setenv(key,value)
+    ledger=drain.ProviderLedger()
+    monkeypatch.setattr(drain,"ledger",ledger)
+    class Pool(_FakePool):
+        calls=[]
+        tx=0
+        active=False
+        @__import__("contextlib").asynccontextmanager
+        async def transaction(self, **kwargs):
+            self.tx+=1
+            self.active=True
+            try:
+                yield
+            finally:
+                self.active=False
+        async def fetchval(self,sql,*args,**kwargs):
+            assert self.active
+            name=("reserve" if sql.startswith("SELECT wokker_provider_quiescence_review.news_reserve(")
+                  else "permit_finish" if sql.startswith("SELECT wokker_provider_quiescence_review.news_finish(")
+                  else "delivery_finish" if sql.startswith("SELECT wokker_push_runtime.finish_news(") else "contract")
+            self.calls.append((self.tx,name,args))
+            return args[-1] if name=="delivery_finish" else True
+        async def fetchrow(self,*args,**kwargs):
+            assert self.active
+            self.calls.append((self.tx,"claim",()))
+            return self.row
+    async def case():
+        pool=Pool(None if outcome=="no_row" else
+                  {"outbox_id":1,"user_id":2,"generation":3,"provider_token":"synthetic-token-000000000"})
+        sent=[]
+        async def sender(_):
+            assert not pool.active and pool.tx==1
+            sent.append(True)
+            return SimpleNamespace(outcome=ProviderOutcome.ACCEPTED if outcome=="accepted" else ProviderOutcome.UNCERTAIN)
+        result=await run_news_cycle(pool,sender=sender,enabled=True,unified=True,staff=True,position_policy=True)
+        assert [x[:2] for x in pool.calls[:3]]==[(1,"contract"),(1,"reserve"),(1,"claim")]
+        if outcome=="no_row":
+            assert result is None and not sent
+            assert pool.calls[-1][:2]==(1,"permit_finish") and pool.calls[-1][2][-1]=="terminal"
+        else:
+            assert sent==[True] and result==outcome
+            assert [x[:2] for x in pool.calls[-2:]]==[(2,"delivery_finish"),(2,"permit_finish")]
+            assert pool.calls[-1][2][:-1]==pool.calls[1][2]
+            assert pool.calls[-1][2][-1]==("terminal" if outcome=="accepted" else "unknown")
+            assert ledger.ready==(outcome=="accepted")
+    asyncio.run(case())

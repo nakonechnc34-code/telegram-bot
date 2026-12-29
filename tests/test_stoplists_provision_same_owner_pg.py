@@ -132,6 +132,11 @@ def commissioned(monkeypatch):
             cur.execute("ALTER DATABASE stoplists_draft_test OWNER TO stoplists_fixture")
             cur.execute("SELECT rolname FROM pg_roles WHERE rolname=ANY(%s)",(list(ROLES),))
             present=[x[0] for x in cur.fetchall()]
+            if all(x in present for x in (LEGACY,*API_ROLES)):
+                # Remove synthetic default grants explicitly before bulk DROP OWNED;
+                # PG16/17 otherwise can process the same default-ACL tuple twice.
+                cur.execute("""ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE ALL ON TABLES FROM anon,authenticated,service_role;
+                    ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE ALL ON SCHEMAS FROM anon,authenticated,service_role;""")
             if present:
                 names=sql.SQL(",").join(map(sql.Identifier,present))
                 cur.execute(sql.SQL("DROP OWNED BY {}").format(names))

@@ -25,7 +25,7 @@ def test_employee_auth_dsn_requires_verified_tls():
             pool._connection_parameters(invalid)
 
 @pytest.mark.skipif(not os.getenv("PORTAL_TEST_DSN"), reason="isolated PostgreSQL required")
-def test_employee_auth_pool_direct_role_and_fail_closed_routing(monkeypatch):
+def test_employee_auth_pool_direct_role_and_fail_closed_routing(monkeypatch, custom=False):
     from routes import control, portal_session, timesheet, wokker_native, sales
     from utils import auth_helpers, employee_browser_challenge as challenge
     from utils import employee_first_login as first, employee_auth_pool as pool
@@ -124,21 +124,110 @@ def test_employee_auth_pool_direct_role_and_fail_closed_routing(monkeypatch):
             set_role(cur,legacy)
         statement=pool.SQL.read_text()
         trigger_hash=pool._trigger_source_hash()
-        sync_pool=ThreadedConnectionPool(1,2,dsn,dbname=database,user=feature,password=feature_password)
-        con=sync_pool.getconn()
-        try:
-            with con:
-                identity=pool._sync_audit(con,statement,trigger_hash)
-        finally:
-            sync_pool.putconn(con)
+        identity=None
+        if not custom:
+            sync_pool=ThreadedConnectionPool(1,2,dsn,dbname=database,user=feature,password=feature_password)
+            con=sync_pool.getconn()
+            try:
+                with con:
+                    identity=pool._sync_audit(con,statement,trigger_hash)
+            finally:
+                sync_pool.putconn(con)
         async def exercise():
-            ap=await asyncpg.create_pool(dsn=dsn,database=database,user=feature,password=feature_password,ssl=False,min_size=1,max_size=2)
+            nonlocal sync_pool, identity
+            if custom:
+                import hashlib
+                from utils import direct_database_tls as primary
+                path=os.environ["WOKKER_EMPLOYEE_AUTH_TLS_FIXTURE_CA"]
+                wrong_ca=os.environ["WOKKER_EMPLOYEE_AUTH_TLS_FIXTURE_WRONG_CA"]
+                digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
+                for key in tuple(os.environ):
+                    if key.startswith("PG"):
+                        monkeypatch.delenv(key)
+                for key in pool.MIXED:
+                    monkeypatch.delenv(key,raising=False)
+                raw=f"postgresql://{feature}:{feature_password}@db.employee.fixture.test:5432/{database}?sslmode=verify-full"
+                primary_raw=f"postgresql://{primary.ROLE}:fixture-only@db.employee.fixture.test:5432/{database}?sslmode=verify-full"
+                with conn.cursor() as cur:
+                    cur.execute("SHOW server_version_num")
+                    major=str(int(cur.fetchone()[0])//10000)
+                settings={pool.ENABLE:"1",pool.CAMPAIGN:"1",pool.DIRECT:"1",pool.DSN:raw,
+                          pool.DIRECT_HOST:"db.employee.fixture.test",pool.DIRECT_DB:database,
+                          pool.DIRECT_ROLE:feature,pool.DIRECT_CA:path,pool.DIRECT_PIN:digest,
+                          primary.MODE:"1","RUN_MIGRATIONS":"false","DATABASE_URL":primary_raw,
+                          primary.PREFIX+"HOST":"db.employee.fixture.test",primary.PREFIX+"DB":database,
+                          primary.PREFIX+"PORT":"5432",primary.PREFIX+"MAJOR":major,
+                          primary.PREFIX+"CA_FILE":path,primary.PREFIX+"CA_SHA256":digest}
+                for key,value in settings.items():
+                    monkeypatch.setenv(key,value)
+                wrong_digest=hashlib.sha256(Path(wrong_ca).read_bytes()).hexdigest()
+                # Invalid configurations fail before granting a lease or falling back.
+                for changes in ({pool.DIRECT:"0"},{pool.DIRECT_HOST:"wrong.employee.fixture.test"},
+                                {pool.DIRECT_DB:"wrong_db"},{pool.DIRECT_ROLE:"other"},
+                                {pool.DIRECT_PIN:"0"*64},{"PGHOSTADDR":"127.0.0.2"},
+                                {primary.MODE:"0"},{"RUN_MIGRATIONS":"true"},
+                                {pool.DIRECT_CA:wrong_ca,pool.DIRECT_PIN:wrong_digest,
+                                 primary.PREFIX+"CA_FILE":wrong_ca,primary.PREFIX+"CA_SHA256":wrong_digest},
+                                {pool.DIRECT_HOST:"wrong.employee.fixture.test",
+                                 pool.DSN:raw.replace("db.employee","wrong.employee"),
+                                 primary.PREFIX+"HOST":"wrong.employee.fixture.test",
+                                 "DATABASE_URL":primary_raw.replace("db.employee","wrong.employee")}):
+                    with monkeypatch.context() as mp:
+                        for key,value in changes.items():
+                            mp.setenv(key,value)
+                        assert not await pool.start()
+                        with pytest.raises(pool.Unavailable):
+                            with pool.sync_connection(bomb):
+                                pytest.fail("unsafe sync lease")
+                        with pytest.raises(pool.Unavailable):
+                            async with pool.async_connection(Legacy()):
+                                pytest.fail("unsafe async lease")
+                assert await pool.start()
+                sync_pool, ap, identity=pool._sync_pool,pool._async_pool,pool._identity
+                target=pool._direct_transport
+                assert target is not None
+                # Prove expansion beyond the startup connection uses the CA snapshot.
+                first_conn, second_conn=sync_pool.getconn(),sync_pool.getconn()
+                try:
+                    for lease in (first_conn,second_conn):
+                        with lease,lease.cursor() as cur:
+                            pool._sync_transport(lease,cur,target)
+                finally:
+                    sync_pool.putconn(second_conn)
+                    sync_pool.putconn(first_conn)
+                # Same backend role and database on an actual plaintext transport is not enough.
+                plain=psycopg2.connect(dsn,dbname=database,user=feature,password=feature_password,sslmode="disable")
+                try:
+                    with plain,plain.cursor() as cur,pytest.raises(pool.Unavailable):
+                        pool._sync_transport(plain,cur,target)
+                finally:
+                    plain.close()
+                plain_async=await asyncpg.connect(dsn=dsn,database=database,user=feature,password=feature_password,ssl=False)
+                try:
+                    with pytest.raises(pool.Unavailable):
+                        await pool._async_transport(plain_async,target)
+                finally:
+                    await plain_async.close()
+                async with ap.acquire() as a, ap.acquire() as b:
+                    await pool._async_transport(a,target)
+                    await pool._async_transport(b,target)
+                with monkeypatch.context() as mp:
+                    mp.setenv(pool.DIRECT_ROLE,"changed")
+                    with pytest.raises(pool.Unavailable):
+                        with pool.sync_connection(bomb):
+                            pytest.fail("drift sync lease")
+                    with pytest.raises(pool.Unavailable):
+                        async with pool.async_connection(Legacy()):
+                            pytest.fail("drift async lease")
+            else:
+                ap=await asyncpg.create_pool(dsn=dsn,database=database,user=feature,password=feature_password,ssl=False,min_size=1,max_size=2)
             try:
                 async with ap.acquire() as ac:
                     async with ac.transaction(readonly=True):
-                        assert await pool._async_audit(ac,statement,trigger_hash)==identity
-                for name,val in (("_sync_pool",sync_pool),("_async_pool",ap),("_identity",identity),("_audit_sql",statement),("_trigger_hash",trigger_hash)):
-                    monkeypatch.setattr(pool,name,val)
+                        assert await pool._async_audit(ac,statement,trigger_hash,pool._direct_transport if custom else None)==identity
+                if not custom:
+                    for name,val in (("_sync_pool",sync_pool),("_async_pool",ap),("_identity",identity),("_audit_sql",statement),("_trigger_hash",trigger_hash)):
+                        monkeypatch.setattr(pool,name,val)
                 monkeypatch.setenv(pool.ENABLE,"1")
                 monkeypatch.setenv(pool.CAMPAIGN,"1")
                 monkeypatch.setenv("WOKKER_EMPLOYEE_BROWSER_CHALLENGE","1")
@@ -201,7 +290,10 @@ def test_employee_auth_pool_direct_role_and_fail_closed_routing(monkeypatch):
                 assert pending_cookie and challenge.available(pending_cookie,secret)
                 assert auth_helpers._sync_create_session(5,old_hash) is None
                 assert (await sales.sales_login(req(old,"emp05"))).status==409
-                monkeypatch.setattr(pool,"_identity",None)
+                if custom:
+                    pool._identity=None
+                else:
+                    monkeypatch.setattr(pool,"_identity",None)
                 with pytest.raises(pool.Unavailable):
                     auth_helpers._sync_create_session(1,hashed)
                 # OFF: a full restart of the deployment must set all three
@@ -277,7 +369,10 @@ def test_employee_auth_pool_direct_role_and_fail_closed_routing(monkeypatch):
                 monkeypatch.setenv(pool.CAMPAIGN,"1")
                 monkeypatch.setenv(pool.ENABLE,"1")
                 monkeypatch.setenv("WOKKER_EMPLOYEE_BROWSER_CHALLENGE","1")
-                monkeypatch.setattr(pool,"_identity",identity)
+                if custom:
+                    pool._identity=identity
+                else:
+                    monkeypatch.setattr(pool,"_identity",identity)
                 for module in (first,challenge,auth_helpers,portal_session,timesheet,wokker_native):
                     monkeypatch.setattr(module,"get_conn",bomb)
                 monkeypatch.setattr(sales.db,"get_pool",lambda app:Legacy())
@@ -287,7 +382,11 @@ def test_employee_auth_pool_direct_role_and_fail_closed_routing(monkeypatch):
                 assert auth_helpers._sync_create_session(5,old_hash) is None
                 assert auth_helpers._sync_create_session(1,hashed)
             finally:
-                await ap.close()
+                if custom:
+                    await pool.stop()
+                    sync_pool=None
+                else:
+                    await ap.close()
         asyncio.run(exercise())
     finally:
         if sync_pool is not None: sync_pool.closeall()

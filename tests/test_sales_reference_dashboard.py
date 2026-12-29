@@ -123,7 +123,11 @@ def test_sales_office_scope_preserves_existing_permissions():
     class Connection:
         async def fetch(self, query):
             return [{"key": "office", "name": " ОФИС "}, {"key": "a", "name": "Беляево"}, {"key": "b", "name": "Вернадка"}]
-    ns = {"_allowed_rests": allowed}
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from utils.sales_directory import scope_query, filter_scope
+    ns = {"_allowed_rests": allowed, "scope_query": scope_query, "filter_scope": filter_scope,
+          "datetime": datetime, "ZoneInfo": ZoneInfo}
     exec(compile(ast.Module(body=funcs, type_ignores=[]), "<scope>", "exec"), ns)
     for permissions, expected in [(None, ["a", "b"]), (["office", "a"], ["a"]), (["office"], []), ([], [])]:
         request = Request(admin={"allowed": permissions})

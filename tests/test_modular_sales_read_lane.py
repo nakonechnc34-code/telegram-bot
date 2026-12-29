@@ -1,6 +1,7 @@
 """Test-only separate real Sales HTTP route against disposable shared PostgreSQL17."""
 import asyncio
 import json
+import hashlib
 import os
 from pathlib import Path
 import socket
@@ -178,6 +179,17 @@ def test_separate_sales_http_restart_and_shared_revocation(tmp_path):
         cur.execute("GRANT DELETE ON web_sessions,sales_sessions TO wokker_fixture_core")
         cur.execute("GRANT USAGE ON SEQUENCE admin_audit_id_seq TO wokker_fixture_core")
         cur.execute("GRANT SELECT ON users,restaurants,sales_sessions,sales_records TO wokker_fixture_sales")
+        cur.execute("""INSERT INTO users(login,full_name,position,is_admin,permissions)
+                       VALUES('test_tu','Synthetic TU','Территориальный управляющий',true,'{"sales_access":true}')
+                       RETURNING user_id""")
+        tu = cur.fetchone()[0]
+        cur.execute("INSERT INTO users(login,full_name,position) VALUES('test_guest','Synthetic Guest','Тайный гость') RETURNING user_id")
+        guest = cur.fetchone()[0]
+        cur.execute("INSERT INTO sales_sessions(token_hash,user_id) VALUES(%s,%s),(%s,%s)",
+                    (hashlib.sha256(b't'*43).hexdigest(),tu,hashlib.sha256(b'g'*43).hexdigest(),guest))
+        cur.execute("""INSERT INTO restaurants(key,name,territory_manager_id,force_status)
+                       VALUES('fixture_tu','TU point',%s,'open'),('fixture_closed','Closed point',%s,'closed'),
+                             ('office','Офис',%s,'open')""",(tu,tu,tu))
     with psycopg2.connect(SALES) as conn, conn.cursor() as cur:
         cur.execute("SELECT current_setting('default_transaction_read_only'),has_table_privilege('restaurants','INSERT,UPDATE,DELETE'),has_table_privilege('sales_sessions','INSERT,UPDATE,DELETE'),has_table_privilege('medbook_doctors','SELECT'),has_schema_privilege('public','CREATE')")
         assert cur.fetchone() == ("on", False, False, False, False)
@@ -193,6 +205,11 @@ def test_separate_sales_http_restart_and_shared_revocation(tmp_path):
         sales = process("sales", tmp_path)
         first = wait_ready("sales", sales)
         assert request("sales", PATH, {"directory_only":True}, token) == original
+        # Real scope and role checks against synthetic assigned / closed / office points.
+        tu_original = request("core", PATH, {"directory_only":True}, "t"*43)
+        assert [p["key"] for p in tu_original["data"]] == ["fixture_tu"]
+        assert request("sales", PATH, {"directory_only":True}, "t"*43) == tu_original
+        request("sales", PATH, {}, "g"*43, status=403)
         request("sales", PATH, {}, "a"*43, status=403)
         request("sales", PATH, {}, token, status=403, headers={"X-Wokker-Portal":"sales"})
         request("sales", PATH, {}, token, status=403, headers={"Cookie":"x=y"})

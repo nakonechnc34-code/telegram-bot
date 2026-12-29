@@ -665,22 +665,17 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         sign_in('dem01');tap('Wokker расписание',scroll_login=True)
         lookup('Моя территория · 1');lookup('Точка А');lookup('План: 1')
         assert not any(n.get('text')=='Точка Б' for n in nodes())
-        # The real V7 fixture explicitly enables supervisor facts. Initial read must
-        # stay plan-only, then an intentional action reveals the scoped snapshot.
+        # The real fixture retains historical source marks and deliberately
+        # sets stale feature flags ON. The retired server must not advertise
+        # or render the old measured attendance controls.
         tap('Точка А');lookup('Тестовый повар А',scroll_login=True)
-        assert not any(n.get('text') in ('Приход 00:00','Явки без привязки к смене') for n in nodes())
-        tap('Показать явки за эту дату',scroll_login=True)
-        lookup('Явки без привязки к смене',scroll_login=True)
-        lookup('Приход 00:00',scroll_login=True)
+        assert not any(n.get('text') in ('Показать явки за эту дату','Приход 00:00','Явки без привязки к смене') for n in nodes())
         shell('input','keyevent','4');lookup('Моя территория · 1')
         shell('input','keyevent','4');sign_out()
         sign_in('dem03');tap('Wokker расписание',scroll_login=True)
         lookup('Точка А');plan_start=time.monotonic();tap('Точка А');lookup('Тестовый повар А',scroll_login=True)
         print('Isolated emulator plan observed ms:', round((time.monotonic()-plan_start)*1000))
-        facts_start=time.monotonic();tap('Показать явки за эту дату',scroll_login=True)
-        lookup('Явки без привязки к смене',scroll_login=True)
-        print('Isolated emulator fact observed ms:',round((time.monotonic()-facts_start)*1000),'(scroll/ADB included; not physical p95)')
-        lookup('Приход 00:00',scroll_login=True)
+        assert not any(n.get('text') in ('Показать явки за эту дату','Приход 00:00','Явки без привязки к смене') for n in nodes())
         shell('input','keyevent','4');lookup('Точка А');shell('input','keyevent','4');sign_out()
         sign_in('dem04');tap('Wokker расписание',scroll_login=True);lookup('Мой ресторан');lookup('Ресторан Икс')
         lookup('Тестовый повар Икс',scroll_login=True)
@@ -689,7 +684,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         sign_in('dem02')
         assert not any(n.get('text')=='Wokker расписание' for n in nodes())
         sign_out()
-        print('PASS: V7 native actual API + PostgreSQL, TU scoped plan and explicit facts, superadmin facts, own manager, employee denial')
+        print('PASS: V7 native actual API + PostgreSQL, TU and superadmin scoped plans with retired iiko controls, own manager, employee denial')
         return
     if schedule_v7:
         assert not real
@@ -748,21 +743,9 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         tap('Точка А')
         lookup('Тестовый повар А')
         assert not any(n.get('text') == 'Подтверждённые отметки iiko' for n in nodes())
-        tap('Явки iiko · выбрать дату')
-        for _ in range(5):
-            confirm = next((n for n in nodes() if n.get('resource-id') == 'android:id/button1'), None)
-            if confirm is not None:
-                break
-        assert confirm is not None, 'Не открылся выбор даты явок'
-        left, top, right, bottom = bounds(confirm)
-        shell('input', 'tap', str((left + right) // 2), str((top + bottom) // 2))
-        lookup('Тестовый повар А · отметка за день, несколько смен', scroll_login=True)
-        lookup('Приход 00:00', scroll_login=True)
-        # A confirmed mark survives a role change without a false "вне графика" label.
-        lookup('Тест В · Кассир', scroll_login=True)
-        tap('Вернуться к плану', scroll_login=True)
-        lookup('Тестовый повар А')
-        print('PASS: Android 1.0.5 (16), выбор ресторана и даты, матрица ТУ/суперадмин, явки PostgreSQL при нескольких сменах и смене должности')
+        assert not any(n.get('text') in ('Явки iiko · выбрать дату','Приход 00:00',
+            'Тестовый повар А · отметка за день, несколько смен','Подтверждённые отметки iiko') for n in nodes())
+        print('PASS: Android 1.0.5 (16), выбор ресторана, матрица ТУ/суперадмин, план PostgreSQL без устаревших явок iiko')
         return
 
     def home_layout(width):
@@ -1802,24 +1785,59 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         for _ in range(4):
             shell('input','swipe','155','599','155','225','300')
         lookup('Точка 15'); lookup('—'); tap('Закрыть')
-        shell('input','swipe','150','560','150','250','350')
-        title=lookup('Структура продаж')
+        # Hosted emulator gestures do not always move a fixed number of pixels.
+        # Keep the actual accessibility assertion: bounded, small scrolls inside
+        # the vertical content, never tap the fixed dock or accept a clipped node.
+        def sales_reveal(label):
+            visible=[]
+            for attempt in range(7):
+                visible=nodes()
+                scrollers=[bounds(n) for n in visible if n.get('class')=='android.widget.ScrollView']
+                assert scrollers, ('Sales vertical scroll container missing',label)
+                left,top,right,bottom=max(scrollers,key=lambda box:(box[2]-box[0])*(box[3]-box[1]))
+                dock=[bounds(n)[1] for n in visible if n.get('text') in ('Сводка','Рейтинг','Ещё')
+                      and bounds(n)[1]>top+2*(bottom-top)//3]
+                if dock:bottom=min(bottom,min(dock))
+                assert bottom-top>=120, ('Sales scroll viewport too small', (left,top,right,bottom))
+                clipped_above=False
+                for n in visible:
+                    if label.casefold() in (n.get('text','').casefold(),n.get('content-desc','').casefold()):
+                        a,b,c,d=bounds(n)
+                        if 0<=a<c<=viewport and top<=b<d<=bottom:
+                            return n
+                        clipped_above|=b<top
+                if attempt==6:break
+                x=(left+right)//2
+                start=bottom-35
+                end=max(top+35,start-120)
+                if clipped_above:start,end=end,start
+                shell('input','swipe',str(x),str(start),str(x),str(end),'400')
+                time.sleep(.5)
+            raise AssertionError(('Sales control not fully visible after bounded scroll',label,
+                [(n.get('text'),n.get('bounds')) for n in visible if n.get('text')]))
+
+        def sales_tap(label):
+            a,b,c,d=bounds(sales_reveal(label))
+            shell('input','tap',str((a+c)//2),str((b+d)//2))
+            time.sleep(.35)
+
+        title=sales_reveal('Структура продаж')
         compact_summary('normal')
         snapshot('android-320-today-kpis')
         assert title.get('clickable') == 'false', title.attrib
         before_checks = check_reads()
-        snapshot('android-320-reference-channels'); tap('Показать чеки по каналам'); lookup('Касса'); lookup('20 шт.'); lookup('100%')
+        snapshot('android-320-reference-channels'); sales_tap('Показать чеки по каналам')
+        sales_reveal('Касса'); sales_reveal('20 шт.'); sales_reveal('100%')
         assert check_reads() == before_checks, 'Switching to known counts caused a full report request'
-        tap('Касса'); lookup('Касса по ресторанам')
+        sales_tap('Касса'); lookup('Касса по ресторанам')
         tap('Сравнить товарооборот канала'); lookup('Касса по ресторанам')
         tap('Сравнить чеки канала'); lookup('Касса по ресторанам'); lookup('Ресторан'); snapshot('android-320-channel'); tap('Закрыть')
         tap('Ещё'); lookup('Аккаунт'); tap('Сводка'); tap('Вчера'); amount(62000)
-        shell('input','swipe','150','560','150','250','350')
         before_checks = check_reads()
-        tap('Показать товарооборот по каналам')
-        tap('Показать чеки по каналам')
-        lookup('Нет данных о числе чеков по каналам.', scroll_login=True)
-        lookup('20 шт.', scroll_login=True)
+        sales_tap('Показать товарооборот по каналам')
+        sales_tap('Показать чеки по каналам')
+        sales_reveal('Нет данных о числе чеков по каналам.')
+        sales_reveal('20 шт.')
         assert not any(n.get('text') == '0 шт.' for n in nodes()), 'Missing channel counts became zero'
         assert check_reads() == before_checks, 'Switching missing counts caused a full report request'
         print('PASS: channel toggle uses current snapshot; missing breakdown retains known total without zero')

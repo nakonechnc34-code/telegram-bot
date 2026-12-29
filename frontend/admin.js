@@ -296,7 +296,6 @@ function closeModal() {
 }
 
 function showLogin() {
-    if (typeof clearIikoIdentityView === 'function') clearIikoIdentityView();
     ME = null;
     desktopPermissionDraft = null;
     clearPortalPreviews();
@@ -384,7 +383,6 @@ async function checkAdminAndLoad() {
                 adminsNav.after(button);
             }).catch(() => {});
         }
-        if (typeof refreshIikoIdentityNav === 'function') void refreshIikoIdentityNav();
         if (typeof refreshStoplistsDraftNav === 'function') void refreshStoplistsDraftNav();
         $('nav-medbook-grant-diagnostics')?.remove();
         if (PORTAL_ADMIN && ME.is_super_admin === true && adminsNav) {
@@ -430,10 +428,10 @@ const PAGE_TITLES = {
     restaurants: 'Рестораны', positions: 'Должности', citizenships: 'Гражданства',
     questions: 'Вопросы',
     admins: 'Администраторы', notificationPositions: 'Уведомления по должностям',
-    iikoIdentityReview: 'Сверка с iiko', stoplistsDraft: 'Стоп-листы', reports: 'Отчёты', audit: 'История'
+    stoplistsDraft: 'Стоп-листы', reports: 'Отчёты', audit: 'История'
 };
 
-const DESKTOP_ADMIN_PAGES = ['users', 'medbooks', 'admins', 'notificationPositions', 'iikoIdentityReview', 'stoplistsDraft', 'restaurants', 'positions', 'citizenships', 'audit'];
+const DESKTOP_ADMIN_PAGES = ['users', 'medbooks', 'admins', 'notificationPositions', 'stoplistsDraft', 'restaurants', 'positions', 'citizenships', 'audit'];
 function setupDesktopAdmin() {
     const nav = $('nav');
     const pages = Object.fromEntries([...nav.querySelectorAll('[data-page]')].map(button => [button.dataset.page,button]));
@@ -466,14 +464,12 @@ function navigate(page, options) {
     if (!ME || !getToken() || (page === 'admins' && !isSuperAdmin()) || !Object.hasOwn(PAGE_LOADERS, page)) return;
     if (page === 'notificationPositions' && (!PORTAL_ADMIN || !isSuperAdmin())) return;
     if (page === 'stoplistsDraft' && (!PORTAL_ADMIN || !isSuperAdmin() || !$('nav-stoplists-draft'))) return;
-    if (page === 'iikoIdentityReview' && (!PORTAL_ADMIN || !$('nav-iiko-identity-review'))) return;
     if (PORTAL_ADMIN) {
         if (!DESKTOP_ADMIN_PAGES.includes(page)) return;
         if (desktopPermissionDraft?.isSaving()) return;
         if (desktopPermissionDraft?.isDirty() && !window.confirm('Сбросить несохранённые изменения прав?')) return;
         desktopPermissionDraft = null;
     }
-    if (typeof closeIikoIdentityForm === 'function') closeIikoIdentityForm();
     document.querySelectorAll('.nav-item').forEach(item => {
         item.classList.toggle('nav-item--active', item.dataset.page === page);
         if (item.dataset.page === page) item.setAttribute('aria-current','page');
@@ -3663,7 +3659,6 @@ const PAGE_LOADERS = {
     admins: loadAdmins,
     notificationPositions: loadNotificationPositions,
     stoplistsDraft: async () => { if (typeof loadStoplistsDraft === 'function') await loadStoplistsDraft(); },
-    iikoIdentityReview: async () => { if (typeof loadIikoIdentityReview === 'function') await loadIikoIdentityReview(); },
     reports: loadReports,
     audit: loadAudit,
 };
@@ -3707,7 +3702,6 @@ document.addEventListener('DOMContentLoaded', () => {
             portalSession = Symbol('portal-admin-return');
             clearCache();
             clearPortalPreviews();
-            if (typeof clearIikoIdentityView === 'function') clearIikoIdentityView();
         });
         window.addEventListener('pageshow', event => {
             if (event.persisted && !portalNavigating) checkAdminAndLoad();

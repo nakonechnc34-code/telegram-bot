@@ -359,6 +359,12 @@ def deliver(initial,snapshot,proofs,permit,claimed,stamp,*,retry_clock=None):
                 block("delivery_uncertain")
             provider_started=True
             result=obs.deliver_claimed(cur,route["binding"],names,row,item["comment"])
+            from utils import vendor_terminal_unknown as terminal
+            if result["state"]=="unconfirmed" and terminal.enabled():
+                cfg=obs.config()
+                if cfg[:3]!=initial[0].pins:raise obs.Reject
+                terminal.record(cur,cfg,initial[1],snapshot,claimed,stamp)
+                return "unconfirmed_isolated"
             return result["state"]
     except _PreSendLock:
         if provider_started:raise
@@ -396,7 +402,9 @@ async def drain(initial,ctx,snapshot,raw_snapshot,permit,clock):
             outcome=await asyncio.to_thread(deliver,initial,snapshot,fresh,permit,claimed,stamp,
                                             **({"retry_clock":clock} if retries else {}))
             if outcome is not _PRE_SEND_LOCK_RETRY:
-                if outcome!="sent":block("delivery_uncertain")
+                if outcome=="unconfirmed_isolated":
+                    LOG.warning("Vendor terminal unknown isolated; no retry or receipt")
+                elif outcome!="sent":block("delivery_uncertain")
                 break
             if retries>=_MAX_PRE_SEND_LOCK_RETRIES or not _retry_margin(initial,snapshot,permit,clock()):
                 block("delivery_uncertain")

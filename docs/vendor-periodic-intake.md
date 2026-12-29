@@ -541,3 +541,22 @@ this code draft.
 `WOKKER_VENDOR_ROLLOVER_QUEUE_PROOF_PREFLIGHT=1` is an independent opt-in for the paused `preview_rollover_queue` / `commit_rollover_queue` owner route. Requires already authorized current ordinary partial-proof transport; no source permission expansion. Under the same exact mTLS lease, GET only the snapshot and `/vendor-periodic/order-alert-proof`; validate the canonical exact snapshot digest, epoch, current-day proof timestamps and states. Match every eligible unseen current identity under the existing locked owner/routing decision. Preview exposes aggregate visible, absent, explicit unverified and missing markers, never raw IDs, comments or digests of individual proofs. Missing proof blocks staging; an explicit unverified marker is not a comment absence and may later become an existing ordinary deferred hold, never a send. Exact whole proof digest and counts bind the existing decision HMAC; commit reacquires and validates the same proof and snapshot before any durable update. No ACK, sender activation or production permission changes. The proof is time-bounded and a later normal send still requires independent fresh ordinary proof and all existing claim, route, fencing and provider checks.
 
 Receiver standing authority remains ON during this bounded owner review. The ordinary runtime continues to reject standing plus recovery READ. Only the guarded paused rollover route may validate its own READ flag, with every other incompatible flag and sender OFF, exact partial proof grant/matching derived epoch, and the same HMAC-pinned complete two-territory route comparison. No standing permission is disabled, extended or inferred; invalid flags, route pin or epoch fail closed.
+
+
+### Terminal ordinary uncertainty isolation (OFF)
+
+`WOKKER_VENDOR_ORDER_TERMINAL_UNKNOWN=1` is a separate, explicitly enabled
+policy. Install and attest `docs/sql/wokker-vendor-terminal-unknown.sql`
+under the existing dedicated PostgreSQL role procedure first; no startup DDL.
+Only the same ordinary live invocation that receives a terminal unconfirmed
+provider outcome may insert the immutable, HMAC-bound exception in the
+transaction that records the outcome. It is not owner approval or a receipt.
+No past row is retroactively converted. A crashed/in-flight attempted claim,
+missing table, invalid join, altered HMAC or conflicting disposition remains a
+batch blocker, never eligible for a repeat. The original state remains
+unconfirmed, with null receipt and order number. Existing owner hold/quarantine
+semantics and the sender's proof/route/claim/time fences are unchanged. The
+separate exception admin view displays the automatic terminal uncertainty for
+manual review; it cannot send or confirm delivery. If the policy is switched
+OFF, unresolved terminal rows block intake again; no automatic replay is
+possible. No provider permission or route scope is expanded.

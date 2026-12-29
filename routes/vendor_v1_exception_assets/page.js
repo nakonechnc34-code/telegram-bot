@@ -7,6 +7,7 @@ const reasonText={
   previous_delivery_unknown_never_retry:"Результат попытки не подтверждён",
   owner_hold_unknown:"Остановлена владельцем; результат неизвестен",
   owner_quarantine_unknown:"Закрыта без повтора; результат неизвестен",
+  auto_terminal_unknown:"Автоматически отложена без повтора; доставка не подтверждена",
   inconsistent_evidence_stop:"Состояние не подтверждено",
   first_seen_evidence_unqualified:"Нет подтверждённого первого наблюдения",
   legacy_lane_unresolved_or_untransferred:"Есть прежние записи, ожидающие отдельной сверки",

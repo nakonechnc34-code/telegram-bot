@@ -21,9 +21,14 @@ from utils import iiko_stoplists_adapter as source
 
 FLAG = "WOKKER_IIKO_STOPLIST_CLOUD_READ"
 ROOT = "https://api-ru.iiko.services"
-AUTH = "/api/1/access_token"
+AUTH = "/api/1/access_token"  # existing legacy boundary
+AUTH_V2 = "/api/v2/access_token"
 PLAN_ENV = "WOKKER_IIKO_STOPLIST_CLOUD_PLAN"
 KEY_ENV = "WOKKER_IIKO_STOPLIST_CLOUD_API_LOGIN"
+AUTH_MODE_ENV = "WOKKER_IIKO_STOPLIST_CLOUD_AUTH_VERSION"
+V2_ENV = {"appId":"WOKKER_IIKO_STOPLIST_CLOUD_APP_ID",
+          "clientSecret":"WOKKER_IIKO_STOPLIST_CLOUD_CLIENT_SECRET",
+          "apiKey":"WOKKER_IIKO_STOPLIST_CLOUD_API_KEY"}
 
 
 def enabled():
@@ -52,11 +57,45 @@ def fingerprints(login, serialized_plan, binding):
     return _digest("cloud-login-v1",login,binding), _digest("cloud-plan-v1",serialized_plan,binding)
 
 
+def fingerprints_v2(values, serialized_plan, binding):
+    """Owner-only HMAC; the complete dedicated v2 credential is bound.
+    v1 hashes cannot authorize v2, even if apiLogin and apiKey are identical.
+    """
+    if (type(values) is not dict or set(values) != set(V2_ENV)
+            or any(type(v) is not str or not v or len(v)>4096 or not v.isascii()
+                   or any(c.isspace() or ord(c)<33 or ord(c)==127 for c in v)
+                   for v in values.values())):
+        raise Refused("cloud_scope_unqualified")
+    canonical=json.dumps(values,sort_keys=True,separators=(",",":"))
+    return _digest("cloud-v2-credential",canonical,binding), _digest("cloud-plan-v1",serialized_plan,binding)
+
+
+def _auth_config(raw, binding):
+    # Existing unversioned configuration remains legacy v1; new integrations
+    # explicitly select v2 and never fall back to v1 on a provider error.
+    version=os.getenv(AUTH_MODE_ENV,"v1")
+    legacy=os.getenv(KEY_ENV,"")
+    values={k:os.getenv(name,"") for k,name in V2_ENV.items()}
+    if version=="v1" and not any(values.values()):
+        fp,plan_fp=fingerprints(legacy,raw,binding)
+        return (AUTH,{"apiLogin":legacy}),fp,plan_fp
+    if version=="v2" and not legacy:
+        # Do not silently duplicate the active Sales/roster key. An isolated
+        # service may not have those credentials; its separate owner grant
+        # still has to attest the actual independent key and quota.
+        if any(values["apiKey"] and hmac.compare_digest(values["apiKey"].encode(),other.encode())
+               for other in (os.getenv("IIKO_CLOUD_API_KEY","").strip(),
+                             os.getenv("WOKKER_IIKO_ROSTER_ATTENDANCE_API_KEY","").strip()) if other):
+            raise Refused("cloud_scope_unqualified")
+        fp,plan_fp=fingerprints_v2(values,raw,binding)
+        return (AUTH_V2,values),fp,plan_fp
+    raise Refused("cloud_scope_unqualified")
+
+
 def _config(now):
     if not enabled():
         raise Refused("disabled")
     raw=os.getenv(PLAN_ENV,"")
-    login=os.getenv(KEY_ENV,"")
     if len(raw.encode())>65536:
         raise Refused("cloud_scope_unqualified")
     try:
@@ -72,13 +111,13 @@ def _config(now):
             or set(dict(plan.organizations))!={s.organization_id for s in plan.expected_scopes}
             or len(set(dict(plan.organizations).values()))!=len(plan.organizations)):
             raise ValueError()
-        fp,plan_fp=fingerprints(login,raw,os.getenv("WOKKER_IIKO_SHARED_ADMISSION_BINDING_KEY",""))
+        authorization,fp,plan_fp=_auth_config(raw,os.getenv("WOKKER_IIKO_SHARED_ADMISSION_BINDING_KEY",""))
         store=shared.Store(os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DSN",""),
             os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DB",""),a,fp,cloud_plan=plan_fp)
         gate=GateCore(store,fixture_only=False,enabled=enabled)
         proof=source.BrokerProof(a.account,*(uuid5(a.account,x) for x in ("dictionaries","pos_availability","stoplists")),
                                  plan,True,True)
-        return a,plan,proof,login,fp,plan_fp,gate
+        return a,plan,proof,authorization,fp,plan_fp,gate
     except Exception:
         raise Refused("cloud_scope_unqualified") from None
 
@@ -148,7 +187,7 @@ async def acquire(*, clock=lambda:datetime.now(timezone.utc), _session_factory=a
     if not enabled():
         return Batch("disabled")
     try:
-        a,plan,proof,login,fp,pfp,gate=_config(source._aware(clock()))
+        a,plan,proof,authorization,fp,pfp,gate=_config(source._aware(clock()))
         async with _session_factory(timeout=aiohttp.ClientTimeout(total=15),trust_env=False,
                                     auto_decompress=False) as session:
             def ensure_current():
@@ -156,7 +195,8 @@ async def acquire(*, clock=lambda:datetime.now(timezone.utc), _session_factory=a
                 if (aa,pp,f,p)!=(a,plan,fp,pfp):
                     raise Refused("authority_changed")
             ensure_current()
-            auth=await _admitted(gate,a,AUTH,{"apiLogin":login},None,session)
+            auth_path,auth_payload=authorization
+            auth=await _admitted(gate,a,auth_path,auth_payload,None,session)
             token=auth.get("token")
             shared._token_digest(token)
             # Dedicated auth token only; never reuse Sales or roster token.
@@ -199,7 +239,50 @@ async def preflight(**kwargs):
     return {"status":b.status,"expected_groups":b.expected,
             "candidate_groups":b.candidates,"freshness_proven":b.freshness_proven}
 
+
+def provider_observation(batch, *, now):
+    """Aggregate observation of the returned provider snapshot only.
+    No source proof, event, last-good state or publication may be inferred.
+    """
+    result={"status":batch.status,"expected_groups":batch.expected,
+            "provider_observed_at":None,"provider_empty_groups":0,
+            "provider_nonempty_groups":0,"provider_stop_entries":0,
+            "provider_limited_entries":0,"provider_unverified_groups":batch.expected,
+            "pos_freshness_proven":0,"pos_freshness_hold_groups":batch.expected,
+            "publication_allowed":False}
+    if (batch.status!="freshness_unverified" or type(batch.snapshot) is not source.Snapshot
+            or batch.freshness_proven!=0):
+        return result
+    snapshot=batch.snapshot
+    try:
+        # Age here constrains this received response, not the age of POS data.
+        source.reconcile_inputs(snapshot,(),current_plan=snapshot.authority_plan,now=now)
+        groups=dict(snapshot.groups)
+        candidates=set(snapshot.terminal_candidates)
+        expected=set(snapshot.authority_plan.expected_scopes)
+        if (len(groups)!=len(snapshot.groups) or len(expected)!=batch.expected
+                or len(candidates)!=batch.candidates or candidates-expected
+                or candidates-set(groups) or any(groups[scope] is None for scope in candidates)):
+            raise ValueError()
+        entries=[entry for scope in candidates for entry in groups[scope]]
+        empty=sum(not groups[scope] for scope in candidates)
+        result.update(provider_observed_at=snapshot.observed_at.isoformat(),
+            provider_empty_groups=empty,provider_nonempty_groups=len(candidates)-empty,
+            provider_stop_entries=sum(e.status=="STOP" for e in entries),
+            provider_limited_entries=sum(e.status=="LIMITED" for e in entries),
+            provider_unverified_groups=len(expected-candidates))
+    except Exception:
+        # A stale/malformed snapshot cannot even qualify the provider display.
+        result["status"]="provider_observation_unavailable"
+    return result
+
+
+async def qualification(*, clock=lambda:datetime.now(timezone.utc), _session_factory=aiohttp.ClientSession):
+    batch=await acquire(clock=clock,_session_factory=_session_factory)
+    return provider_observation(batch,now=source._aware(clock()))
+
+
 if __name__=="__main__":
     # Explicit invocation only. The operator must supply the independently
     # authorized immutable grant and flags; no scheduled registration.
-    print(json.dumps(asyncio.run(preflight()),sort_keys=True))
+    print(json.dumps(asyncio.run(qualification()),sort_keys=True))

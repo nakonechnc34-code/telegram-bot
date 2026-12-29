@@ -70,13 +70,16 @@ class Gate:
 
     def _lock(self,cur,authority):
         cur.execute("""SELECT revision::text,active,owner::text,request::text,lease_until,
-            observed_at,not_before,held,clock_timestamp()
+            observed_at,not_before,held
             FROM public.iiko_shared_fixture_account WHERE account=%s FOR UPDATE""",
                     (str(authority.account),))
         row=cur.fetchone()
         if row is None or row[0]!=str(authority.revision):
             return None
-        return row
+        # Read DB clock after row lock: a queued SELECT may have evaluated
+        # projected timestamps before blocking on the previous owner.
+        cur.execute("SELECT clock_timestamp()")
+        return (*row,cur.fetchone()[0])
 
     def claim(self,authority,lane,method,request):
         """Commit a single permit before HTTP. Unknown/expired owner never auto-releases."""

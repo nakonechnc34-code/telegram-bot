@@ -104,3 +104,103 @@ def test_normal_and_shutdown_admission(monkeypatch):
         await drain.begin_shutdown(None)
         assert ledger.closing and await ledger.drain(timeout=.1)
     asyncio.run(case())
+
+
+class _FakePool:
+    """Only SQL-call ordering, never a substitute for restored PG rehearsal."""
+    def __init__(self, row):
+        self.row = row
+        self.claims = 0
+        self.finishes = []
+        self.committed = False
+        self.fail_finish = False
+
+    def acquire(self, **kwargs):
+        from contextlib import asynccontextmanager
+        @asynccontextmanager
+        async def context():
+            yield self
+        return context()
+
+    def transaction(self, **kwargs):
+        from contextlib import asynccontextmanager
+        @asynccontextmanager
+        async def context():
+            yield
+            self.committed = True
+        return context()
+
+    async def execute(self, *args, **kwargs):
+        pass
+
+    async def fetchrow(self, *args, **kwargs):
+        self.claims += 1
+        return self.row
+
+    async def fetchval(self, sql, *args, **kwargs):
+        if self.fail_finish:
+            raise RuntimeError("offline finish loss")
+        self.finishes.append(args)
+        return args[-1]
+
+
+@pytest.mark.parametrize("kind", ["news", "schedule"])
+def test_actual_fcm_worker_blocks_after_unknown(monkeypatch, kind):
+    from types import SimpleNamespace
+    from utils.wokker_notification_delivery import ProviderOutcome
+    from utils.wokker_notification_news_runtime import run_news_cycle
+    from utils.wokker_notification_schedule_runtime import run_schedule_cycle
+    monkeypatch.setenv(drain.FLAG, "1")
+    ledger = drain.ProviderLedger()
+    monkeypatch.setattr(drain, "ledger", ledger)
+    async def case():
+        pool = _FakePool({"outbox_id": 1, "user_id": 2, "generation": 3,
+                          "provider_token": "synthetic-token-000000000"})
+        entered = []
+        async def sender(_):
+            assert pool.committed
+            entered.append(True)
+            return SimpleNamespace(outcome=ProviderOutcome.UNCERTAIN)
+        kwargs = dict(sender=sender, enabled=True, unified=True, staff=True)
+        if kind == "news":
+            call = run_news_cycle
+            kwargs["position_policy"] = True
+        else:
+            call = run_schedule_cycle
+            from datetime import date
+            kwargs["first_day"] = date(2026, 12, 29)
+        assert await call(pool, **kwargs) == "uncertain"
+        assert not ledger.ready and pool.finishes == [(1, 2, 3, "uncertain")]
+        assert await call(pool, **kwargs) is None
+        assert entered == [True] and pool.claims == 1
+    asyncio.run(case())
+
+
+def test_actual_ios_worker_failed_finish_closes_gate(monkeypatch):
+    from utils import ios_news_transport
+    from utils.wokker_notification_ios_runtime import run_ios_cycle
+    monkeypatch.setenv(drain.FLAG, "1")
+    ledger = drain.ProviderLedger()
+    monkeypatch.setattr(drain, "ledger", ledger)
+    pool = _FakePool({"endpoint":"synthetic", "p256dh":"synthetic", "auth":"synthetic",
+                      "handle":"synthetic"})
+    pool.fail_finish = True
+    entered = []
+    class Transport:
+        def clear(self): pass
+    def send_once(*args, **kwargs):
+        assert pool.committed
+        entered.append(True)
+        return ios_news_transport.Outcome.ACCEPTED
+    monkeypatch.setattr(ios_news_transport, "build_vapid", lambda *args: object())
+    monkeypatch.setattr(ios_news_transport, "send_once", send_once)
+    env = {"WOKKER_NOTIFICATION_AUDIENCE": "staff", "WOKKER_NOTIFICATION_UNIFIED":"1",
+           "WOKKER_IOS_NEWS_ENROLLMENT": "1", "WOKKER_IOS_NEWS_SENDER":"1",
+           "WOKKER_NOTIFICATION_OUTBOX_NEWS":"1", "WOKKER_IOS_NEWS_PRIVATE_PEM":"synthetic"}
+    async def case():
+        with pytest.raises(RuntimeError, match="offline finish loss"):
+            await run_ios_cycle(pool, "news", env, transport_factory=Transport)
+        assert not ledger.ready and ledger.active_count == 0
+        assert await run_ios_cycle(pool, "news", env, transport_factory=Transport) is None
+        assert entered == [True] and pool.claims == 1
+    asyncio.run(case())

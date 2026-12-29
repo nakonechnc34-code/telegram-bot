@@ -185,8 +185,8 @@ def _custom_tls(target):
     return tls
 
 
-_DIRECT_IDENTITY_SQL = """SELECT current_database()::text,current_user::text,
-    session_user::text,current_setting('server_version_num')::integer / 10000,
+_DIRECT_IDENTITY_SQL = """SELECT pg_catalog.current_database()::text,current_user::text,
+    session_user::text,pg_catalog.current_setting('server_version_num')::integer / 10000,
     NOT pg_catalog.pg_is_in_recovery()"""
 
 

@@ -248,3 +248,103 @@ def test_sync_async_single_lease_and_cancel_holds(live_lab,monkeypatch):
     with pytest.raises(access.ProbeError):
         access.iiko_request(opener,1,{},TOKEN)
     assert len(opener.paths)==1
+
+def _cloud_env(fixture,monkeypatch):
+    from utils import iiko_stoplists_cloud as cloud
+    from tests.test_iiko_stoplists_adapter import ORGS,SCOPES,T
+    from datetime import timedelta
+    raw=json.dumps({"organizations":ORGS,"groups":[[x.organization_id,x.terminal_group_id] for x in SCOPES],
+                    "valid_until":(T+timedelta(days=1)).isoformat()})
+    login="fixture-distinct-cloud-login"
+    fp,pfp=cloud.fingerprints(login,raw,KEY)
+    with fixture.transaction() as cur:
+        cur.execute("""UPDATE wokker_iiko_admission.account
+             SET cloud_credential_fingerprint=%s,cloud_plan_fingerprint=%s,cloud_owner_verified=TRUE,
+                 account_seconds=1,bucket_seconds=1""",(fp,pfp))
+    monkeypatch.setenv(cloud.FLAG,"1")
+    monkeypatch.setenv(cloud.PLAN_ENV,raw)
+    monkeypatch.setenv(cloud.KEY_ENV,login)
+    return login,T
+
+
+class CloudResponse:
+    def __init__(self,status,body=None):
+        self.status=status
+        self.headers={"Content-Type":"application/json","Retry-After":"70"}
+        self.body=json.dumps(body).encode()
+        self.content=self
+    async def __aenter__(self):return self
+    async def __aexit__(self,*args):return False
+    async def iter_chunked(self,n):
+        yield self.body
+
+
+class CloudSession:
+    def __init__(self,fail=None):
+        self.calls=[]
+        self.fail=fail
+    def __call__(self,**kwargs):
+        assert kwargs["trust_env"] is False and kwargs["auto_decompress"] is False
+        return self
+    async def __aenter__(self):return self
+    async def __aexit__(self,*args):return False
+    def post(self,url,**kwargs):
+        from utils import iiko_stoplists_cloud as cloud
+        from tests.test_iiko_stoplists_adapter import org_response,group_response,alive_response,stops_response
+        path=url.removeprefix(cloud.ROOT)
+        assert kwargs["allow_redirects"] is False
+        self.calls.append((path,kwargs))
+        if self.fail and path==self.fail[0]:
+            return CloudResponse(self.fail[1],{})
+        mapping={cloud.AUTH:{"token":"cloud-token"},
+                 "/api/1/organizations":org_response(),
+                 "/api/1/terminal_groups":group_response(),
+                 "/api/1/terminal_groups/is_alive":alive_response(),
+                 "/api/1/stop_lists":stops_response()}
+        return CloudResponse(200,mapping[path])
+
+
+def test_cloud_one_batch_eighteen_and_owner_scope(live_lab,monkeypatch):
+    import asyncio
+    from utils import iiko_stoplists_cloud as cloud
+    login,now=_cloud_env(live_lab,monkeypatch)
+    fake=CloudSession()
+    with monkeypatch.context() as m:
+        m.delenv(cloud.FLAG)
+        assert asyncio.run(cloud.preflight(clock=lambda:now,_session_factory=fake))["status"]=="disabled"
+    assert not fake.calls
+    with monkeypatch.context() as m:
+        m.setenv(cloud.KEY_ENV,"different-cloud-login")
+        assert asyncio.run(cloud.preflight(clock=lambda:now,_session_factory=fake))["status"]=="cloud_scope_unqualified"
+    with monkeypatch.context() as m:
+        m.setenv(cloud.PLAN_ENV,os.getenv(cloud.PLAN_ENV)+" ")
+        assert asyncio.run(cloud.preflight(clock=lambda:now,_session_factory=fake))["status"]=="cloud_scope_unqualified"
+    assert not fake.calls
+    report=asyncio.run(cloud.preflight(clock=lambda:now,_session_factory=fake))
+    assert report=={"status":"freshness_unverified","expected_groups":18,"candidate_groups":18,"freshness_proven":0}
+    assert [p for p,k in fake.calls]==[cloud.AUTH]+[m.value for m in cloud.source.Method]
+    assert fake.calls[0][1]["json"]=={"apiLogin":login}
+    assert "Authorization" not in fake.calls[0][1]["headers"]
+    assert all(k["headers"]["Authorization"]=="Bearer cloud-token" for p,k in fake.calls[1:])
+    assert len(fake.calls[-1][1]["json"]["terminalGroupsIds"])==18
+    with live_lab.transaction() as cur:
+        cur.execute("SELECT lane,state,count(*) FROM wokker_iiko_admission.attempt GROUP BY lane,state")
+        assert cur.fetchall()==[("stoplists","complete",5)]
+
+
+@pytest.mark.parametrize("status,expected,held",[(429,"rate_limited",False),(500,"unavailable",True)])
+def test_cloud_error_holds_all_consumers_and_no_retry(live_lab,monkeypatch,status,expected,held):
+    import asyncio
+    from utils import iiko_stoplists_cloud as cloud
+    _,now=_cloud_env(live_lab,monkeypatch)
+    fake=CloudSession(("/api/1/organizations",status))
+    report=asyncio.run(cloud.preflight(clock=lambda:now,_session_factory=fake))
+    assert report["status"]==expected
+    assert len(fake.calls)==2
+    with live_lab.transaction() as cur:
+        cur.execute("SELECT held, owner IS NOT NULL,not_before>clock_timestamp() FROM wokker_iiko_admission.account")
+        assert cur.fetchone()==(held,held,True)
+    opener=Opener()
+    with pytest.raises(access.ProbeError):
+        access.iiko_request(opener,0,VALUES)
+    assert not opener.paths

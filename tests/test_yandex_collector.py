@@ -144,7 +144,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
-@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","missing_deferred","ordinary_quarantine","auto_terminal_unknown","attempt_hold_stale","attempt_hold_late","presend_lock","postsend_lock",True,False])
+@pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","missing_deferred","ordinary_quarantine","auto_terminal_unknown","checking_alignment","attempt_hold_stale","attempt_hold_late","presend_lock","postsend_lock",True,False])
 def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
@@ -1615,6 +1615,120 @@ time.sleep(60)
                                         assert cur.fetchall()==[(newday,"unconfirmed",None,None)]
                                         cur.execute("SELECT count(*) FROM "+hold.SEEN+" WHERE state='pending' AND display_day=%s",(newday,))
                                         assert cur.fetchone()==(8,)
+                                return
+                            if quarantine_case=="checking_alignment":
+                                from utils import vendor_order_standing_grant as standing,vendor_partial_order_proof as partial,vendor_deferred_comment as deferred
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT route_sha256 FROM "+auto.TABLE+" WHERE observed_at=%s",(alert_stamp,))
+                                    route_pin=cur.fetchone()[0]
+                                    ddl=(ROOT/"docs/sql/wokker-vendor-deferred-comment.sql").read_text()
+                                    cur.execute(ddl[ddl.index("CREATE TABLE "+deferred.TABLE):ddl.index("ALTER TABLE "+deferred.TABLE)])
+                                for flag in standing.INCOMPATIBLE:cut.setenv(flag,"0")
+                                source_sha="c"*64;epoch=standing.effective_epoch(source_sha,route_pin)
+                                cut.setenv(standing.FLAG,"1")
+                                cut.setenv(standing.SCOPE_SHA,source_sha);cut.setenv(standing.ROUTE_SHA,route_pin)
+                                cut.setenv(partial.FLAG,"1");cut.setenv(auto.PREFIX+"FAST_PULL","1")
+                                cut.setenv(auto.CHECKING_ALIGNMENT_FLAG,"1")
+                                cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",epoch)
+                                grant=(epoch,stamp2,permit_end2,b"fixture-align")
+                                source_config=slot.config
+                                auth=lambda base,stamp:grant
+                                paths=[];exchange=auto.peer._exchange
+                                async def recorded(*args,**kwargs):
+                                    paths.append(args[4])
+                                    return await exchange(*args,**kwargs)
+                                def staged(rows,stamp,number):
+                                    obs=pack_observation(VENDOR,rows,len(rows),stamp,quiet_day-timedelta(days=1),quiet_day)
+                                    raw=periodic_publish(source_fd,pins,obs,stamp)
+                                    item=next(x for x in obs["rows"] if x["visible_order_number"].endswith(number))
+                                    stage.publish(source_fd,alert_proof.FILE,partial.build(raw,epoch,[partial.evidence(item,stamp,stamp,None)]))
+                                    server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),source_config,lambda:clock_ref[0],auth)
+                                    return obs,raw,server.slot
+                                def checking(stamp):
+                                    stage.publish(source_fd,"health.json",wire.encode(stage.health("checking","checking",clock_ref[0],stamp)))
+                                def healthy(obs,stamp):periodic_publish(source_fd,pins,obs,stamp)
+                                stamp=alert_stamp+timedelta(seconds=20);clock_ref[0]=stamp
+                                rows=alert_rows+[cut_order(91,"point2",5)]
+                                snap,raw,slot=staged(rows,stamp,"0000091")
+                                original_get=slot.get;before=history();calls=sender.call_count
+                                def race_get():
+                                    checking(stamp)
+                                    return original_get()
+                                with cut.context() as checks:
+                                    checks.setattr(auto.peer,"_exchange",recorded)
+                                    # Real private HTTP409 while source still healthy: no
+                                    # alignment, no retry, no provider or DB mutation.
+                                    def healthy_conflict():raise stage.Stop("stage_unavailable")
+                                    with checks.context() as fault:
+                                        fault.setattr(slot,"get",healthy_conflict)
+                                        with pytest.raises(wire.PeerConflict):asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                    assert paths==[stage.HEALTH_PATH,wire.GET_PATH,stage.HEALTH_PATH]
+                                    assert sender.call_count==calls and history()==before
+                                    paths.clear()
+                                    # Malformed conflict body is never upgraded, even if the
+                                    # same private source subsequently becomes checking.
+                                    original_respond=periodic_listener.Handler.respond
+                                    def other_body(handler,status,body):
+                                        return original_respond(handler,status,b'{"unexpected":1}' if status==409 else body)
+                                    with checks.context() as malformed:
+                                        malformed.setattr(periodic_listener.Handler,"respond",other_body)
+                                        malformed.setattr(slot,"get",race_get)
+                                        with pytest.raises(wire.PullError) as error:asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                        assert not isinstance(error.value,wire.PeerConflict)
+                                    assert paths==[stage.HEALTH_PATH,wire.GET_PATH] and history()==before
+                                    healthy(snap,stamp);paths.clear()
+                                    with checks.context() as disabled:
+                                        disabled.setenv(auto.CHECKING_ALIGNMENT_FLAG,"0")
+                                        disabled.setattr(slot,"get",race_get)
+                                        with pytest.raises(wire.PeerConflict):asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                    assert paths==[stage.HEALTH_PATH,wire.GET_PATH] and sender.call_count==calls
+                                    healthy(snap,stamp);paths.clear()
+                                    with checks.context() as race:
+                                        race.setattr(slot,"get",race_get)
+                                        assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="source_checking"
+                                    assert paths==[stage.HEALTH_PATH,wire.GET_PATH,stage.HEALTH_PATH]
+                                    assert auto.poll_interval("source_checking")==30 and history()==before and sender.call_count==calls
+                                    healthy(snap,stamp);paths.clear()
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                    assert sender.call_count==calls+1 and slot.acknowledged()==hashlib.sha256(raw).hexdigest()
+                                    # Exact drained ACK can lose a source lease without
+                                    # re-sending a confirmed provider message.
+                                    stamp2a=stamp+timedelta(seconds=20);clock_ref[0]=stamp2a
+                                    rows2=rows+[cut_order(92,"point1",4)]
+                                    snap2,raw2,slot2=staged(rows2,stamp2a,"0000092")
+                                    original_ack=slot2.ack
+                                    def race_ack(digest):
+                                        checking(stamp2a)
+                                        return original_ack(digest)
+                                    paths.clear()
+                                    with checks.context() as race:
+                                        race.setattr(slot2,"ack",race_ack)
+                                        assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="source_checking"
+                                    assert paths[-2:]==[wire.ACK_PATH,stage.HEALTH_PATH]
+                                    assert sender.call_count==calls+2 and slot2.acknowledged()!=hashlib.sha256(raw2).hexdigest()
+                                    healthy(snap2,stamp2a);paths.clear()
+                                    assert asyncio.run(auto.cycle(lambda:clock_ref[0]))=="snapshot_acknowledged"
+                                    assert sender.call_count==calls+2 and slot2.acknowledged()==hashlib.sha256(raw2).hexdigest()
+                                    # After the durable claim the identical conflict
+                                    # is not eligible for accelerated alignment.
+                                    stamp3=stamp2a+timedelta(seconds=20);clock_ref[0]=stamp3
+                                    rows3=rows2+[cut_order(93,"point2",5)]
+                                    snap3,raw3,slot3=staged(rows3,stamp3,"0000093")
+                                    original_proof=slot3.get_alerts;proof_calls=[]
+                                    def postclaim_conflict():
+                                        proof_calls.append(1)
+                                        if len(proof_calls)==2:checking(stamp3)
+                                        return original_proof()
+                                    paths.clear()
+                                    with checks.context() as race:
+                                        race.setattr(slot3,"get_alerts",postclaim_conflict)
+                                        with pytest.raises(wire.PeerConflict):asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                    assert paths[-2:]==[alert_proof.PATH,alert_proof.PATH]
+                                    assert sender.call_count==calls+2 and state_counts()["attempted"]==2
+                                    healthy(snap3,stamp3)
+                                    with pytest.raises(auto.Blocked,match="delivery_uncertain"):
+                                        asyncio.run(auto.cycle(lambda:clock_ref[0]))
+                                    assert sender.call_count==calls+2
                                 return
                             if quarantine_case=="auto_terminal_unknown":
                                 from utils import vendor_terminal_unknown as terminal,vendor_partial_order_proof as partial
@@ -3490,6 +3604,49 @@ def test_periodic_intake_diagnostic_phase_is_fixed_and_preserves_failure(monkeyp
         assert auto.failure_diagnostic(exc.value)==(expected,"pull_error" if failure=="snapshot_get" else "db_rejected")
     asyncio.run(scenario())
     assert calls==[auto.health.HEALTH_PATH,wire.GET_PATH] # no ACK or replay after failure
+
+
+def test_periodic_worker_diagnostic_child_task_does_not_lose_phase():
+    from utils import vendor_periodic_intake as auto
+    from psycopg2 import OperationalError
+    async def scenario():
+        diagnostic=auto.WorkerDiagnostic()
+        admission=OperationalError("private admission text")
+        assert diagnostic.describe(admission)==("worker_admission","database_error","unknown")
+        async def fail():
+            auto.phase("stale_refresh")
+            raise auto.Blocked("fixed_blocker")
+        with pytest.raises(auto.Blocked) as exc:
+            await asyncio.create_task(diagnostic.capture(fail))
+        assert diagnostic.describe(exc.value)==("stale_refresh","blocked","not_database")
+        # A cleanup/heartbeat exception replacing a child failure is not
+        # misreported as the original query or assigned a stale phase.
+        finalize=OperationalError("private cleanup text")
+        assert diagnostic.describe(finalize)==("worker_finalize","database_error","unknown")
+        assert auto.failure_diagnostic(exc.value)[0]=="configuration"
+        assert "private" not in repr(diagnostic.describe(finalize))
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not DSN,reason="isolated PostgreSQL only")
+def test_periodic_worker_diagnostic_actual_pg_sqlstate_is_whitelisted():
+    from utils import vendor_periodic_intake as auto
+    conn=psycopg2.connect(DSN)
+    assert conn.info.dbname=="yandex_collector_test"
+    try:
+        diagnostic=auto.WorkerDiagnostic()
+        async def fail():
+            auto.phase("prepare")
+            with conn,conn.cursor() as cur:
+                cur.execute("CREATE TEMP TABLE diagnostic_fixture (id integer PRIMARY KEY)")
+                cur.execute("INSERT INTO diagnostic_fixture VALUES(1),(1)")
+        async def scenario():
+            with pytest.raises(psycopg2.Error) as exc:
+                await asyncio.create_task(diagnostic.capture(fail))
+            assert diagnostic.describe(exc.value)==("prepare","database_error","23505")
+            assert "diagnostic_fixture" not in repr(diagnostic.describe(exc.value))
+        asyncio.run(scenario())
+    finally:conn.close()
 
 
 def test_periodic_ack_diagnostic_keeps_exact_network_failure_and_no_mark(monkeypatch):

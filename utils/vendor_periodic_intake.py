@@ -60,6 +60,44 @@ def failure_diagnostic(exc):
     current=_PHASE.get()
     return (current if current in _PHASES else "configuration",failure_category(exc))
 
+# The guarded worker runs cycle() as a separate task. ContextVar updates stay
+# in that child, so capture the phase before the exception unwinds across it.
+# Admission/finalization errors have a separate phase and cannot borrow a
+# previously caught child exception's location.
+_SQLSTATES=frozenset({"08000","08001","08003","08004","08006","08007","08P01",
+    "22000","22001","22003","22007","22008","22012","22P02",
+    "23502","23503","23505","23514","23P01","25P02","40001","40P01",
+    "42501","42P01","42703","42883","53300","55000","55P03",
+    "57014","57P01","57P02","57P03"})
+
+
+def failure_sqlstate(exc):
+    if not isinstance(exc,DatabaseError):return "not_database"
+    code=exc.pgcode
+    return code if type(code) is str and code in _SQLSTATES else "unknown"
+
+
+class WorkerDiagnostic:
+    def __init__(self):
+        self.phase="worker_admission"
+        self.error=None
+        self.error_phase=None
+
+    async def capture(self,runner):
+        self.phase="worker_finalize"
+        # Ensure a cycle that fails before its first phase starts at config.
+        phase("configuration")
+        try:return await runner()
+        except Exception as exc:
+            self.error=exc
+            self.error_phase=failure_diagnostic(exc)[0]
+            raise
+
+    def describe(self,exc):
+        current=self.error_phase if self.error is exc else self.phase
+        return current,failure_category(exc),failure_sqlstate(exc)
+
+
 class Blocked(RuntimeError):pass
 
 
@@ -314,6 +352,51 @@ def mark_ack(initial,digest,stamp):
             cur.execute("UPDATE "+TABLE+" SET state='acknowledged',acknowledged_at=%s WHERE snapshot_sha256=%s AND state IN('prepared','superseded_unconfirmed')",(stamp,digest))
 
 
+CHECKING_ALIGNMENT_FLAG=PREFIX+"CHECKING_ALIGN"
+
+
+class _ConfirmedSourceChecking(Exception):
+    """A fixed ready-to-poll-health result, never a delivery retry."""
+
+
+def checking_alignment_permitted(initial,stamp,permit=None):
+    if (os.getenv(CHECKING_ALIGNMENT_FLAG)!="1"
+            or any(os.getenv(PREFIX+k)!="1" for k in ("FAST_PULL","ORDER_ALERTS","ORDER_SOURCE_OK","PARTIAL_PROOF"))):
+        return False
+    from utils import vendor_order_alert_sender as sender
+    try:
+        if not standing.enabled():return False
+        current=sender.config(stamp)
+        return (permit is None or permit==current) and sender.authorized(initial,current,stamp)
+    except (Blocked,ValueError):return False
+
+
+async def checking_exchange(initial,ctx,method,path,clock,body=None,max_body=wire.MAX_BODY,*,permit=None,drained=False):
+    """Only before a new claim, or after exact drained ACK readiness.
+
+    Never used for a post-claim proof or provider outcome. One exact private
+    HTTP409 can trigger one health-only GET. The original request is never
+    retried, and only explicit authenticated checking uses existing 30s poll.
+    """
+    from utils import vendor_order_alert_proof as ordinary_proof
+    if (drained and (method,path)!=("POST",wire.ACK_PATH)) or (
+            not drained and (method,path) not in (("GET",wire.GET_PATH),("GET",ordinary_proof.PATH))):
+        raise ValueError("unqualified_alignment_path")
+    try:
+        if body is None:return await peer._exchange(initial[0].address,peer.PORT,ctx,method,path,max_body=max_body)
+        return await peer._exchange(initial[0].address,peer.PORT,ctx,method,path,body,max_body=max_body)
+    except wire.PeerConflict as original:
+        if not checking_alignment_permitted(initial,clock(),permit):raise
+        try:
+            raw=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",health.HEALTH_PATH,max_body=4096)
+            h=health.valid_health(raw,clock())
+            checking=(h["state"]=="checking" and h["reason"]=="checking"
+                      and checking_alignment_permitted(initial,clock(),permit))
+        except (wire.PullError,health.Stop,ValueError,OSError):checking=False
+        if not checking:raise original from None
+        raise _ConfirmedSourceChecking from None
+
+
 async def confirm_ack(initial,ctx,digest,clock):
     # Revalidate the exact drained receipt and live owner again immediately
     # before the provider-side transfer receipt; never hold DB lock over TLS.
@@ -321,13 +404,18 @@ async def confirm_ack(initial,ctx,digest,clock):
     if await asyncio.to_thread(ack_ready,initial,digest,clock())!=digest:raise Blocked("exact_receipt_mismatch")
     if not authorized(initial):raise Blocked("configuration_changed")
     phase("ack_post")
-    reply=await peer._exchange(initial[0].address,peer.PORT,ctx,"POST",wire.ACK_PATH,wire.encode({"sha256":digest}),max_body=128)
+    reply=await checking_exchange(initial,ctx,"POST",wire.ACK_PATH,clock,wire.encode({"sha256":digest}),max_body=128,drained=True)
     if reply!=wire.ACK_BODY or not authorized(initial):raise Blocked("ack_unconfirmed")
     phase("ack_mark")
     await asyncio.to_thread(mark_ack,initial,digest,clock())
 
 
 async def cycle(clock=health.now):
+    try:return await _cycle(clock)
+    except _ConfirmedSourceChecking:return "source_checking"
+
+
+async def _cycle(clock):
     """Real mTLS pull; optional separate order-only alert path is OFF by default."""
     phase("configuration")
     initial=config()
@@ -344,7 +432,7 @@ async def cycle(clock=health.now):
     if h["state"]!="healthy":raise Blocked("source_not_healthy")
     if not authorized(initial):raise Blocked("configuration_changed")
     phase("snapshot_get")
-    raw=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",wire.GET_PATH)
+    raw=await checking_exchange(initial,ctx,"GET",wire.GET_PATH,clock,permit=permit)
     if not authorized(initial):raise Blocked("configuration_changed")
     if raw==wire.EMPTY_BODY:
         # The source may have applied the exact ACK before a response was
@@ -363,7 +451,7 @@ async def cycle(clock=health.now):
         phase("stale_refresh_check")
         if permit and await asyncio.to_thread(order_alerts.stale_refresh_needed,initial,snapshot,permit,clock()):
             phase("stale_proof_get")
-            raw_proof=await peer._exchange(initial[0].address,peer.PORT,ctx,"GET",order_alerts.proof.PATH)
+            raw_proof=await checking_exchange(initial,ctx,"GET",order_alerts.proof.PATH,clock,permit=permit)
             phase("stale_refresh")
             refreshed=await asyncio.to_thread(order_alerts.defer_stale_refresh,initial,snapshot,raw,raw_proof,permit,clock)
             LOG.info("Vendor stale pending refreshed: %d",refreshed)
@@ -421,19 +509,21 @@ async def run(*,execution="inline"):
     await asyncio.sleep(10)
     while os.getenv(PREFIX+"AUTO_PREPARE")=="1" and runtime.mode()==execution:
         started=asyncio.get_running_loop().time();result=None
+        diagnostic=WorkerDiagnostic()
         try:
-            result=await runtime.guarded_cycle(execution,cycle)
+            result=await runtime.guarded_cycle(execution,lambda:diagnostic.capture(cycle))
             LOG.info("Vendor automatic intake: %s",result)
         except asyncio.CancelledError:raise
         except runtime.Denied:
             result="worker_admission_blocked";LOG.warning("Vendor automatic intake: %s",result)
         except Blocked as exc:
             result=str(exc);LOG.warning("Vendor automatic intake: %s",result)
-            LOG.warning("Vendor intake diagnostic: phase=%s category=%s",*failure_diagnostic(exc))
+            LOG.warning("Vendor intake diagnostic: phase=%s category=%s sqlstate=%s",*diagnostic.describe(exc))
         except Exception as exc:
             result="unavailable_or_unconfirmed";LOG.warning("Vendor automatic intake: %s",result)
-            LOG.warning("Vendor intake diagnostic: phase=%s category=%s",*failure_diagnostic(exc))
+            LOG.warning("Vendor intake diagnostic: phase=%s category=%s sqlstate=%s",*diagnostic.describe(exc))
         LAST_RUN=(*status_pins(),health.now(),result)
+        diagnostic=None # do not retain exception/traceback while sleeping
         await asyncio.sleep(max(1,poll_interval(result)-(asyncio.get_running_loop().time()-started)))
 
 

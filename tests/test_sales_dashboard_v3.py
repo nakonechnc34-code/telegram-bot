@@ -67,8 +67,11 @@ def test_executive_restaurant_metrics_aggregate_and_preserve_missing_values():
 
 def test_executive_metrics_share_dashboard_scope_and_comparison_dates():
     api = (ROOT / "routes/sales.py").read_text(encoding="utf-8")
-    assert "executive_current = await executive_metrics(w, params)" in api
-    assert "executive_previous = await executive_metrics(chart_previous_where, chart_previous_params)" in api
+    assert "executive_current, executive_incomplete = await executive_metrics(conditions, params)" in api
+    assert "executive_previous, previous_incomplete = await executive_metrics(previous_conditions, chart_previous_params)" in api
+    assert "full_conditions = [condition for condition in group_conditions if condition != channel_condition]" in api
+    assert "executive_compact_sql(where" in api
+    assert "selected, incomplete = executive_compact_rows(rows)" in api
     assert '"executive_restaurants": executive_restaurants' in api
     assert "executive_current.get(r[\"key\"])" in api
     assert "executive_previous.get(r[\"key\"])" in api

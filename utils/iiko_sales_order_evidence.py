@@ -48,7 +48,9 @@ def _stored_comparison(stored, expected, baseline):
             key = row["hour"], row["payment_method"]
             if key in by_bucket or key not in expected or sales._amount(row["sales"]) != expected[key]["total_amount"]:
                 return {"state": "saved_baseline_mismatch"}
-            if row["row_count"] != row["total_check_rows"]:
+            # The iiko-owned saved snapshot has exactly one canonical row per
+            # hour/payment bucket. Aggregation must not hide duplicate rows.
+            if row["row_count"] != 1 or row["total_check_rows"] != 1:
                 return {"state": "saved_baseline_mismatch"}
             total = row["total_checks"]
             if total is None or total < 0 or int(total) != total:

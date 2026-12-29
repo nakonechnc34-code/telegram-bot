@@ -21,6 +21,8 @@ from utils import vendor_cutover_recovery as recovery
 from utils import vendor_cutover_quarantine as quarantine
 
 FLAG="WOKKER_VENDOR_ROLLOVER_QUEUE"
+MISSING_PRIOR_FLAG="WOKKER_VENDOR_ROLLOVER_REVIEWED_MISSING_PRIOR"
+MAX_MISSING_PRIOR=10
 
 
 def enabled():
@@ -54,8 +56,42 @@ def decision(cur,cfg,uid,b,mapping,names,points,p,feed,snapshot,initial,stamp):
     if not result["day_transition"] or not result["rollover_ready"] or result["changed"]:raise obs.Reject
     # Prior current-day cards still fall within the new window. A disappearance
     # there is not explained by rolling off the oldest day.
-    cur.execute("SELECT observation_hash,restaurant_key,display_day,rating FROM wokker_vendor_reviews.order_observation_seen WHERE visible AND display_day=%s",(feed["display_day"],))
-    if any(p["order_observations"].get(x["observation_hash"])!=(x["restaurant_key"],x["display_day"].isoformat(),x["rating"]) for x in cur.fetchall()):raise obs.Reject
+    cur.execute("SELECT observation_hash,restaurant_key,display_day,rating,state,receipt,order_number FROM wokker_vendor_reviews.order_observation_seen WHERE visible AND display_day=%s ORDER BY observation_hash",(feed["display_day"],))
+    prior=list(cur.fetchall())
+    missing=[x for x in prior if x["observation_hash"] not in p["order_observations"]]
+    if any(p["order_observations"][x["observation_hash"]]!=(x["restaurant_key"],x["display_day"].isoformat(),x["rating"]) for x in prior if x["observation_hash"] in p["order_observations"]):raise obs.Reject
+    absence={"sent":0,"terminal":0,"deferred":0,"held":0}
+    absence_witness=[]
+    # Explicit reviewed exception, bounded to no more than ten absent prior-day
+    # identities and never an empty overlap. Absence isn't a dispute or receipt.
+    if missing:
+        if (os.getenv(MISSING_PRIOR_FLAG)!="1" or len(missing)>MAX_MISSING_PRIOR
+                or len(missing)>=len(prior) or result["unseen_previous"]):raise obs.Reject
+        from utils import vendor_deferred_comment as deferred
+        from utils import vendor_attempted_hold as hold
+        records=deferred.records(cur,cfg,uid)
+        held=set(hold.hashes(cur,cfg,uid))
+        deferred_ids=set()
+        saved={x["observation_hash"]:x for x in missing}
+        for row in missing:
+            ident=row["observation_hash"]
+            state=row["state"]
+            if row["restaurant_key"] not in points:raise obs.Reject
+            if (state=="sent" and row["receipt"] is not None and row["receipt"]>0
+                    and row["order_number"] is None and territorial.pinned(cur,plan,b,points,row) is not None):
+                kind="sent"
+            elif state in ("baseline","suppressed") and row["receipt"] is None and row["order_number"] is None:
+                kind="terminal"
+            elif state=="pending" and ident in records:
+                deferred_ids.add(ident);kind="deferred"
+            elif (state in ("attempted","unconfirmed") and ident in held
+                    and row["receipt"] is None and row["order_number"] is None
+                    and territorial.pinned(cur,plan,b,points,row) is not None):
+                kind="held"
+            else:raise obs.Reject
+            absence[kind]+=1
+            absence_witness.append([ident,kind])
+        absence_witness.extend(deferred.missing_witnesses(cur,b,points,plan,saved,records,deferred_ids,routes,initial[1]))
     cur.execute("SELECT 1 FROM "+recovery.TABLE+" WHERE owner_id=%s AND until>%s LIMIT 1",(uid,stamp))
     if cur.fetchone():raise obs.Reject
     cur.execute("SELECT to_regclass(%s) AS relation",(auto.TABLE,))
@@ -71,9 +107,10 @@ def decision(cur,cfg,uid,b,mapping,names,points,p,feed,snapshot,initial,stamp):
     if count!=result["unseen_current_potentially_eligible"]:raise obs.Reject
     evidence={"source":snapshot.digest,"decision":result["decision_digest"],"route":routes,
               "epoch":initial[1],"permission_start":initial[2].isoformat(),"permission_end":initial[3].isoformat(),
-              "counts":counts,"day":day.isoformat()}
+              "counts":counts,"day":day.isoformat(),"missing_prior_mode":os.getenv(MISSING_PRIOR_FLAG)=="1",
+              "missing_prior":absence,"missing_prior_witnesses":absence_witness}
     digest=recovery._digest(cfg,b"vendor-rollover-stage-v1",evidence)
-    return routes,{"ready":count>0,"pending":count,**counts,"day":day.isoformat(),"decision_digest":digest}
+    return routes,{"ready":count>0,"pending":count,**counts,"day":day.isoformat(),"decision_digest":digest,"missing_prior":sum(absence.values()),"missing_prior_counts":absence}
 
 
 def preview(key,uid,snapshot,initial,stamp):

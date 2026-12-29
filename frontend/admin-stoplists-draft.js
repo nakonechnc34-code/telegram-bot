@@ -1,0 +1,195 @@
+"use strict";
+// Configuration rehearsal only. No provider access or delivery.
+// Parse only self-contained private Telegram links, never request the URL.
+function parseStoplistsTelegramLink(value){
+    let u;try{u=new URL(value.trim());}catch(_){return null;}
+    if(u.protocol!=='https:'||u.hostname!=='t.me'||u.port||u.username||u.password||u.search||u.hash)return null;
+    const match=u.pathname.match(/^\/c\/([1-9][0-9]{0,12})(?:\/([1-9][0-9]{0,9}))?(?:\/([1-9][0-9]{0,9}))?\/?$/);
+    if(!match)return null;
+    return {chat:'-100'+match[1],topic:match[3]?match[2]:'',ambiguous:match[2]&&!match[3]?match[2]:''};
+}
+
+
+async function refreshStoplistsDraftNav() {
+    $('nav-stoplists-draft')?.remove();
+    const marker=$('nav-admins'),session=getToken();
+    if (!PORTAL_ADMIN || !isSuperAdmin() || !marker || !session) return;
+    try {
+        const {data}=await api('/api/admin/stoplists-draft/read',{});
+        if (session!==getToken() || !isSuperAdmin() || !marker.isConnected ||
+            data?.draft!==true || data?.active!==false || !Array.isArray(data.points) || $('nav-stoplists-draft')) return;
+        const button=document.createElement('button');
+        button.id='nav-stoplists-draft';button.type='button';button.className='nav-item';
+        button.dataset.page='stoplistsDraft';button.textContent='Стоп-листы';
+        button.addEventListener('click',()=>{navigate('stoplistsDraft');closeSidebar();});
+        marker.after(button);
+    } catch (_) {}
+}
+
+async function loadStoplistsDraft() {
+    const content=$('page-content'),session=getToken();
+    const active=()=>session===getToken() && isSuperAdmin() && content.dataset.page==='stoplistsDraft';
+    try {
+        const {data}=await api('/api/admin/stoplists-draft/read',{});
+        if (!active()) return;
+        if(data?.draft!==true || data?.active!==false || !Array.isArray(data.points)) throw Error('unavailable');
+        const points=data.points;
+        const territories=new Map(points.map(p=>[p.territory,p.territory_name||'Без территории']));
+        content.innerHTML='<section class="card" aria-label="Стоп-листы"><h3>Стоп-листы</h3>'+
+          '<p><strong>В разработке · выключено</strong></p><p id="sl-storage-note">Учебная настройка маршрута. Данные не сохраняются, iiko и Telegram не подключены.</p>'+
+          '<div id="sl-drafts-panel" class="form-group" hidden><label for="sl-draft-select">Сохранённые черновики</label><select id="sl-draft-select" class="form-input"><option value="">Новый черновик</option></select></div>'+
+          '<form id="stoplists-draft-form" autocomplete="off">'+
+          '<div class="form-group"><label for="sl-territory">Территория</label><select id="sl-territory" class="form-input" required></select></div>'+
+          '<fieldset class="form-group"><legend>Рестораны</legend><div id="sl-points"></div></fieldset>'+
+          '<div class="form-group"><label for="sl-link">Ссылка Telegram (необязательно)</label><input id="sl-link" class="form-input" type="text" inputmode="url" placeholder="https://t.me/c/…"><button id="sl-parse-link" class="btn btn--outline" type="button">Разобрать ссылку</button><button id="sl-confirm-topic" class="btn btn--outline" type="button" hidden>Подтвердить ID темы</button><button id="sl-confirm-group" class="btn btn--outline" type="button" hidden>Подтвердить только группу</button><p id="sl-link-status" role="status"></p></div>'+
+          '<div class="form-group"><label for="sl-chat">ID группы Telegram</label><input id="sl-chat" class="form-input" type="text" inputmode="text" maxlength="17" pattern="-[1-9][0-9]{0,15}" required placeholder="-100…"></div>'+
+          '<div class="form-group"><label for="sl-topic">ID темы (необязательно)</label><input id="sl-topic" class="form-input" inputmode="numeric" maxlength="10" pattern="[1-9][0-9]{0,9}"></div>'+
+          '<p><label><input id="sl-monitor" type="checkbox"> Мгновенные уведомления (план)</label></p><p>Постановка и снятие стопа по выбранным ресторанам.</p>'+
+          '<p><label><input id="sl-report" type="checkbox"> Сводный стоп-лист по расписанию (план)</label></p><p>Одна общая сводка текущих стоп-листов всех выбранных ресторанов.</p>'+
+          '<div class="form-group"><label for="sl-time">Время отчёта, МСК</label><input id="sl-time" type="time" class="form-input" value="10:00"></div>'+
+          '<fieldset class="form-group"><legend>Дни отчёта</legend><div id="sl-days"></div></fieldset>'+
+          '<p>Желаемая резервная сверка источника: каждые 5 минут, не интервал отправки. Возможность и лимиты iiko ещё проверяются; мгновенная доставка не подтверждена.</p>'+
+          '<button class="btn btn--primary" type="submit">Проверить черновик</button> <button id="sl-save" class="btn btn--outline" type="button" hidden>Сохранить черновик</button>'+
+          '<p id="sl-status" role="status">Выключено · черновик не сохранён</p></form></section>';
+        const selector=$('sl-territory'),form=$('stoplists-draft-form'),status=$('sl-status');
+        const current=()=>active()&&form.isConnected;
+        const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Выберите территорию';placeholder.disabled=true;placeholder.selected=true;selector.append(placeholder);
+        // Unassigned active points have an explicit, distinct selection.
+        const selection=new Map();
+        for(const [id,name] of territories){const option=document.createElement('option');option.value='t:'+id;option.textContent=name;selector.append(option);selection.set(option.value,id);}
+        function checks(wrapper,values,prefix){
+            wrapper.replaceChildren();
+            for(const [key,name] of values){const label=document.createElement('label'),input=document.createElement('input');
+                input.type='checkbox';input.value=String(key);input.dataset.kind=prefix;label.style.display='block';
+                label.append(input,document.createTextNode(' '+name));wrapper.append(label);}
+        }
+        selector.addEventListener('change',()=>checks($('sl-points'),points.filter(p=>p.territory===selection.get(selector.value)).map(p=>[p.key,p.name]),'restaurant'));
+        checks($('sl-days'),['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map((name,i)=>[i+1,name]),'day');
+        let revision=0,draftId=null,draftVersion=0,drafts=new Map(),storageReady=false;
+        const draftSelect=$('sl-draft-select'),saveButton=$('sl-save');
+        const draftOption=(entry)=>{
+            const option=document.createElement('option');
+            option.value=entry.id;
+            option.textContent=(territories.get(entry.plan.territory)||'Территория на сверку')+' · '+entry.plan.restaurants.length+' рест.';
+            draftSelect.append(option);
+        };
+        function changed(){revision++;status.textContent='Выключено · изменения не сохранены';}
+        form.addEventListener('change',changed);
+        form.addEventListener('input',changed);
+        let ambiguousTopic='',ambiguousChat='',linkNeedsReview=false,linkDerived=false;
+        const confirmTopic=$('sl-confirm-topic'),confirmGroup=$('sl-confirm-group'),linkInput=$('sl-link'),linkStatus=$('sl-link-status');
+        const clearAmbiguity=()=>{ambiguousTopic='';ambiguousChat='';confirmTopic.hidden=true;confirmGroup.hidden=true;linkStatus.textContent='';};
+        linkInput.addEventListener('input',()=>{
+            if(linkDerived){$('sl-chat').value='';$('sl-topic').value='';linkDerived=false;}
+            linkNeedsReview=!!linkInput.value.trim();clearAmbiguity();
+            linkStatus.textContent=linkNeedsReview?'Ссылка изменена. Разберите её или очистите поле.':'Ссылка очищена; используются числовые ID.';
+        });
+        function useManual(){
+            linkInput.value='';linkNeedsReview=false;linkDerived=false;clearAmbiguity();
+            linkStatus.textContent='Используется ручной числовой маршрут. Telegram не проверялся.';
+        }
+        $('sl-chat').addEventListener('input',()=>{if(ambiguousTopic&&$('sl-chat').value.trim()===ambiguousChat)return;useManual();$('sl-topic').value='';});
+        $('sl-topic').addEventListener('input',()=>{if($('sl-topic').value.trim())useManual();});
+        $('sl-parse-link').addEventListener('click',()=>{
+            const parsed=parseStoplistsTelegramLink(linkInput.value);
+            if(!parsed){linkNeedsReview=true;linkStatus.textContent='В ссылке нет однозначного ID группы. Введите числовые ID вручную; внешний Telegram не открывался.';return;}
+            linkNeedsReview=false;linkDerived=true;clearAmbiguity();
+            $('sl-chat').value=parsed.chat;$('sl-topic').value=parsed.topic;changed();
+            if(parsed.ambiguous){
+                ambiguousTopic=parsed.ambiguous;ambiguousChat=parsed.chat;confirmTopic.hidden=false;confirmGroup.hidden=false;
+                linkStatus.textContent='Группа: '+parsed.chat+'. Число '+parsed.ambiguous+' может быть сообщением или темой. Подтвердите только если это ID темы.';
+            }else linkStatus.textContent='Группа: '+parsed.chat+(parsed.topic?'; тема: '+parsed.topic:'. Без темы.');
+        });
+        confirmTopic.addEventListener('click',()=>{
+            if(!ambiguousTopic||linkNeedsReview||$('sl-chat').value!==ambiguousChat)return;
+            const id=ambiguousTopic;clearAmbiguity();$('sl-topic').value=id;changed();
+            linkStatus.textContent='ID темы подтверждён вручную: '+id+'. Telegram не проверялся.';
+        });
+        confirmGroup.addEventListener('click',()=>{
+            if(!ambiguousTopic||linkNeedsReview||$('sl-chat').value!==ambiguousChat)return;clearAmbiguity();$('sl-topic').value='';changed();
+            linkStatus.textContent='Подтверждена только группа, без темы. Telegram не проверялся.';
+        });
+        const selected=kind=>Array.from(form.querySelectorAll('input[data-kind="'+kind+'"]:checked'),el=>el.value);
+        const readPlan=()=>({territory:selection.get(selector.value),restaurants:selected('restaurant'),
+            chat:$('sl-chat').value.trim(),topic:$('sl-topic').value.trim(),time:$('sl-time').value,
+            days:selected('day').map(Number),report:$('sl-report').checked,monitor:$('sl-monitor').checked});
+        function checkedPlan(){
+            const body=readPlan();
+            if(linkNeedsReview){status.textContent='Разберите ссылку или очистите её перед проверкой.';return null;}
+            if(ambiguousTopic){status.textContent='Подтвердите ID темы или только группу.';return null;}
+            if(!body.restaurants.length||body.territory===undefined){
+                status.textContent='Выберите территорию и рестораны.';return null;
+            }
+            if(body.report&&(!body.days.length||!body.time)){
+                status.textContent='Для сводки выберите дни и время отчёта.';return null;
+            }
+            if(!form.reportValidity())return null;
+            return body;
+        }
+        draftSelect.addEventListener('change',()=>{
+            if(!storageReady)return;
+            const entry=drafts.get(draftSelect.value);
+            draftId=entry?.id||null;draftVersion=entry?.revision||0;
+            form.reset();linkNeedsReview=false;linkDerived=false;clearAmbiguity();
+            const p=entry?.plan;
+            selector.value=p&&selection.has('t:'+p.territory)?'t:'+p.territory:'';
+            selector.dispatchEvent(new Event('change'));
+            if(p){
+                for(const input of form.querySelectorAll('input[data-kind="restaurant"]'))input.checked=p.restaurants.includes(input.value);
+                for(const input of form.querySelectorAll('input[data-kind="day"]'))input.checked=p.days.includes(Number(input.value));
+                $('sl-chat').value=p.chat;$('sl-topic').value=p.topic;$('sl-time').value=p.time;
+                $('sl-report').checked=p.report;$('sl-monitor').checked=p.monitor;
+            }
+            status.textContent=entry?(entry.needs_recheck?'Черновик требует сверки территории и ресторанов · выключено':'Черновик сохранён · выключено'):'Выключено · черновик не сохранён';
+        });
+        if(data.persistence===true){
+            try{
+                const {data:stored}=await api('/api/admin/stoplists-draft/list',{});
+                if(!current())return;
+                if(stored?.active!==false||!Array.isArray(stored.drafts)||stored.drafts.length>100)throw Error('invalid_drafts');
+                for(const entry of stored.drafts){
+                    if(typeof entry.id!=='string'||!Number.isInteger(entry.revision)||entry.revision<1||!Array.isArray(entry.plan?.restaurants)||!Array.isArray(entry.plan?.days)||drafts.has(entry.id))throw Error('invalid_draft');
+                    drafts.set(entry.id,entry);draftOption(entry);
+                }
+                storageReady=true;
+                $('sl-drafts-panel').hidden=false;saveButton.hidden=false;
+                $('sl-storage-note').textContent='Можно сохранить черновик. iiko, мониторинг и Telegram-отправка выключены.';
+            }catch(_){if(current())$('sl-storage-note').textContent='Хранилище черновиков недоступно. Данные не сохраняются, iiko и Telegram выключены.';}
+        }
+        form.addEventListener('submit',async e=>{
+            e.preventDefault();if(!current())return;
+            const body=checkedPlan();if(!body)return;
+            const started=++revision,button=form.querySelector('button[type="submit"]');button.disabled=true;
+            try{
+                const {data:result}=await api('/api/admin/stoplists-draft/validate',body);
+                if(!current()||started!==revision)return;
+                if(result?.valid!==true||result?.saved!==false||result?.active!==false)throw Error('invalid_result');
+                status.textContent='Черновик проверен · не сохранён · мониторинг и отправка выключены.';
+            }catch(_){if(current()&&started===revision)status.textContent='Черновик не проверен. Обновите список ресторанов.';}
+            finally{if(current())button.disabled=false;}
+        });
+        saveButton.addEventListener('click',async()=>{
+            if(!current()||!storageReady||saveButton.disabled)return;
+            const plan=checkedPlan();if(!plan)return;
+            if(!draftId){
+                if(typeof crypto.randomUUID!=='function'){status.textContent='Сохранение недоступно в этом браузере.';return;}
+                draftId=crypto.randomUUID();
+            }
+            const started=revision,id=draftId,version=draftVersion;
+            saveButton.disabled=true;draftSelect.disabled=true;
+            try{
+                const {data:result}=await api('/api/admin/stoplists-draft/save',{id,revision:version,plan});
+                if(!current())return;
+                if(result?.saved!==true||result?.active!==false||result.id!==id||result.revision!==version+1)throw Error('invalid_save');
+                draftVersion=result.revision;
+                const entry={id,revision:draftVersion,plan,needs_recheck:false};
+                const old=Array.from(draftSelect.options).find(o=>o.value===id);if(old)old.remove();
+                drafts.set(id,entry);draftOption(entry);draftSelect.value=id;
+                status.textContent=started===revision?'Черновик сохранён · мониторинг и отправка выключены.':'Предыдущая версия сохранена · текущие изменения не сохранены.';
+            }catch(_){if(current())status.textContent='Сохранение не подтверждено. Повторите без изменения или обновите список черновиков.';}
+            finally{if(current()){saveButton.disabled=false;draftSelect.disabled=false;}}
+        });
+    } catch (_) {
+        if(active())content.textContent='Стоп-листы пока недоступны.';
+    }
+}

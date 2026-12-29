@@ -984,7 +984,13 @@ function showTeamV7(resume=null,single=false) {
   dialog.addEventListener("cancel",e=>{e.preventDefault();if(restaurant&&!single)open(null);else returnFromRoster();});
   const fmt=n=>Number.isSafeInteger(n)&&n>=0&&n<=1440?String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0"):"—";
   const count=n=>Number.isSafeInteger(n)&&n>=0?n:"—";
+  function actualCount(s) {
+    return s.planned_count===null&&s.attendance_state==="partial"&&Number.isSafeInteger(s.confirmed_actual_count)&&s.confirmed_actual_count>0
+      ?s.confirmed_actual_count:null;
+  }
   function status(s) {
+    const actual=actualCount(s);
+    if(actual!==null)return "Не менее "+actual+" подтверждено без расписания · неполные данные";
     if(s.attendance_state==="partial")return s.confirmed_count===null?"Покрытие явок неполное":"Не менее "+s.confirmed_count+" подтверждено · неполные данные";
     if(s.attendance_state==="ready"||s.attendance_state==="empty")
       return s.planned_count-s.confirmed_count+" не подтверждено";
@@ -992,6 +998,7 @@ function showTeamV7(resume=null,single=false) {
     return "Явки пока недоступны";
   }
   function progress(s) {
+    if(s.planned_count===null)return null;
     const bar=document.createElement("progress");
     bar.className="v7-progress";
     bar.max=Math.max(1,s.planned_count||0);
@@ -1008,8 +1015,10 @@ function showTeamV7(resume=null,single=false) {
     for(const s of data.restaurants) {
       const row=weekButton("",()=>open(s.key));row.className="v7-restaurant-row";
       const head=weekNode("div","","v7-row-head");
-      head.append(weekNode("strong",s.name),weekNode("b",count(s.confirmed_count)+" / "+count(s.planned_count)+"  ›"));
-      row.append(head,progress(s),weekNode("small",status(s)));
+      head.append(weekNode("strong",s.name),weekNode("b",count(actualCount(s)??s.confirmed_count)+" / "+count(s.planned_count)+"  ›"));
+      row.append(head);
+      const bar=progress(s);if(bar)row.append(bar);
+      row.append(weekNode("small",status(s)));
       list.append(row);
     }
     if(!data.restaurants.length)list.append(weekNode("p","Нет доступных ресторанов"));
@@ -1052,8 +1061,12 @@ function showTeamV7(resume=null,single=false) {
     pointButton.textContent=s.name+(single?" · Мой ресторан":"  ▾");
     const card=weekNode("div","","v7-card v7-summary");
     const heading=weekNode("div","","v7-row-head");
-    heading.append(weekNode("strong",count(s.planned_count)+" в плане"),weekNode("strong",count(s.confirmed_count)+" с явкой"));
-    card.append(heading,progress(s),weekNode("small",status(s)));
+    const actual=actualCount(s);
+    heading.append(weekNode("strong",count(s.planned_count)+" в плане"),
+      weekNode("strong",actual===null?count(s.confirmed_count)+" с явкой":actual+" с подтверждённой явкой"));
+    card.append(heading);
+    const bar=progress(s);if(bar)card.append(bar);
+    card.append(weekNode("small",status(s)));
     if(s.observed_at)card.append(weekNode("small","Снимок "+new Intl.DateTimeFormat("ru-RU",{timeZone:"Europe/Moscow",hour:"2-digit",minute:"2-digit"}).format(new Date(s.observed_at))));
     const shiftHead=weekNode("div","","v7-list-head");shiftHead.append(weekNode("b","Смены"),weekNode("small",single?count(s.planned_count)+" сотрудников":"План · Факт"));
     const list=weekNode("div","","v7-card");
@@ -1069,7 +1082,12 @@ function showTeamV7(resume=null,single=false) {
     const outside=events.filter(e=>e.kind==="outside");
     area.replaceChildren(...(single?[]:[card]),shiftHead,list);
     if(single){area.append(weekNode("p","Только опубликованные смены"));return;}
-    if(detached.length){const d=weekNode("details","","v7-card");d.append(weekNode("summary","Явки без привязки к смене"));for(const e of detached){const linked=e.kind==="split_day"?data.shifts?.[e.shift_indexes?.[0]]:null;d.append(shiftRow(null,linked?{...e,name:linked.employee,position:"Раздельные смены"}:e));}area.append(d);}
+    if(detached.length){const d=weekNode("details","","v7-card");
+      const noPlan=data.shifts===null;d.open=noPlan;
+      d.append(weekNode("summary",noPlan?"Подтверждённые явки без расписания":"Явки без привязки к смене"));
+      for(const e of detached){const linked=e.kind==="split_day"?data.shifts?.[e.shift_indexes?.[0]]:null;d.append(shiftRow(null,linked?{...e,name:linked.employee,position:"Раздельные смены"}:e));}
+      area.append(d);
+    }
     if(outside.length){const d=weekNode("details","","v7-card");d.append(weekNode("summary","Вне расписания · "+outside.length));for(const e of outside)d.append(shiftRow(null,e,true));area.append(d);}
   }
   async function fetchView() {
@@ -1499,11 +1517,11 @@ function mountIosNewsPush(grant, parent, live, schedule = false) {
     if (key.length !== 65 || key[0] !== 4) return;
   } catch { return; }
   const panel = weekNode("section", "", "ios-news-settings");
-  const notice = weekNode("p", "");
+  const notice = weekNode("p", "Подготовка уведомлений…");
   notice.setAttribute("role", "status");
   const endpoint = schedule ? "/api/portal/mobile/ios-schedule/subscription" : "/api/portal/mobile/ios-news/subscription";
   const active = () => live() && panel.isConnected;
-  let busy = false, registration;
+  let busy = false, registration, workerNotice = true, workerSettled = false;
   function setBusy(value) {
     busy = value;
     enable.disabled = value || !registration;
@@ -1546,17 +1564,31 @@ function mountIosNewsPush(grant, parent, live, schedule = false) {
   });
   const disable = weekButton(schedule ? "Выключить уведомления о моих сменах" : "Выключить уведомления о новостях", () => {
     if (!active() || busy) return;
+    workerNotice = false;
     setBusy(true);
     void save({action: "unsubscribe"}, schedule ? "Подписка на свои смены удалена." : "Подписка на новости удалена.");
   });
   panel.append(enable, disable, notice);
   setBusy(false);
   parent.append(panel);
-  void navigator.serviceWorker.ready.then(reg => {
-    if (!active() || new URL(reg.scope).href !== new URL("/", location.href).href || !reg.pushManager) return;
-    registration = reg;
+  function finishWorker(reg) {
+    if (workerSettled) return;
+    workerSettled = true;
+    clearTimeout(workerTimer);
+    if (!active()) return;
+    try {
+      if (reg && new URL(reg.scope).href === new URL("/", location.href).href &&
+          typeof reg.pushManager?.subscribe === "function") registration = reg;
+    } catch { /* Invalid worker registration is not ready. */ }
+    if (workerNotice) notice.textContent = registration ? "" :
+      "Не удалось подготовить уведомления. Открой приложение заново и попробуй ещё раз.";
     if (!busy) setBusy(false);
-  }).catch(() => {});
+  }
+  const workerTimer = setTimeout(() => {
+    if (!workerSettled && active() && workerNotice) notice.textContent =
+      "Уведомления пока не готовы. Если ожидание продолжается, открой приложение заново.";
+  }, 5000);
+  void navigator.serviceWorker.ready.then(finishWorker).catch(() => finishWorker(null));
 }
 
 function clearWorkspace() {

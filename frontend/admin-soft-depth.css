@@ -902,3 +902,27 @@ button.btn:is(.btn--primary,.btn--outline,.btn--ghost,.btn--outline-danger,.btn-
 .employee-reset-secret-password input{min-width:0;width:100%;border:0;background:transparent;color:#3d333a;font:600 14px system-ui}
 .employee-reset-reveal{border:0;background:transparent;color:#b2193d;font:650 12px system-ui;padding:4px;cursor:pointer}
 @media(max-width:480px){.employee-reset-card{flex-wrap:wrap}.employee-reset-card .employee-reset-info{flex-basis:calc(100% - 60px)}.employee-reset-action{margin-left:54px}.employee-reset-dialog{padding:21px 19px}.employee-reset-dialog h2{font-size:24px}.employee-reset-buttons button{padding-inline:15px}}
+
+/* Stop-list rehearsal: retain the existing shell, but allow long route labels
+   and native inputs to shrink instead of widening the viewport. */
+#app #page-content[data-page="stoplistsDraft"] {min-width:0;max-width:100%;overflow-wrap:anywhere}
+#app #page-content[data-page="stoplistsDraft"] :is(.card,form,fieldset,.form-group) {box-sizing:border-box;min-width:0;max-width:100%}
+#app #page-content[data-page="stoplistsDraft"] fieldset {margin-inline:0;padding:10px 12px;border:1px solid var(--border);border-radius:8px}
+#app #page-content[data-page="stoplistsDraft"] :is(.form-input,button) {box-sizing:border-box;min-width:0;max-width:100%}
+#app #page-content[data-page="stoplistsDraft"] select {width:100%}
+@media(max-width:480px){
+  html:has(#page-content[data-page="stoplistsDraft"]) .desktop-admin-width {min-width:0;flex-wrap:wrap;gap:8px;padding-block:10px}
+  html:has(#page-content[data-page="stoplistsDraft"]) .desktop-admin-brand {min-width:0;gap:6px;flex-wrap:wrap}
+  html:has(#page-content[data-page="stoplistsDraft"]) .desktop-admin-brand strong {font-size:19px}
+  html:has(#page-content[data-page="stoplistsDraft"]) .desktop-admin-brand span {font-size:13px;padding-left:6px}
+  #app #page-content[data-page="stoplistsDraft"] button {white-space:normal}
+}
+
+/* On narrow desktop-portal viewports the ordinary mobile transform must not
+   hide the capability-probed stop-list navigation (desktop hamburger is hidden). */
+@media(max-width:768px){
+  html:has(.desktop-admin-header:not([hidden])) #app .sidebar:has(#nav-stoplists-draft){transform:none;min-width:0;max-width:100%}
+  html:has(.desktop-admin-header:not([hidden])) #app .sidebar:has(#nav-stoplists-draft) #nav{min-width:0;max-width:100%}
+}
+
+#app #page-content[data-page="stoplistsDraft"] :is(#sl-save,#sl-drafts-panel,#sl-confirm-topic,#sl-confirm-group)[hidden]{display:none!important}

@@ -373,3 +373,39 @@ def test_provision_plan_approval_exact_bytes(monkeypatch):
     assert provision._approved_plan_hash()==sha256(raw.encode()).hexdigest()
     monkeypatch.setenv(cloud.PLAN_ENV,raw+" ")
     with pytest.raises(ValueError):provision._approved_plan_hash()
+
+def test_derived_operator_dsn_same_project_no_fallback(monkeypatch):
+    from utils import iiko_gate_provision_once as provision,iiko_stoplists_cloud as cloud
+    project="abcdefghijklmnopqrst"
+    host="aws-7-eu-west-1.pooler.supabase.com"
+    for k,v in ((admission.POOLER_PROJECT,project),(admission.POOLER_HOST,host),
+        ("WOKKER_IIKO_SHARED_ADMISSION_CA_FILE","/fixture/ca.crt"),
+        ("WOKKER_IIKO_SHARED_ADMISSION_DB","postgres"),(admission.FLAG,"0"),(admission.COMPANY_MODE,"0"),
+        (admission.CREATOR_MODE,"0"),(cloud.FLAG,"0")):monkeypatch.setenv(k,v)
+    legacy=f"host={host} port=6543 dbname=postgres user=postgres.{project} password=fixture_secret sslmode=require"
+    monkeypatch.setenv("DATABASE_URL",legacy)
+    derived=provision._derive_operator_dsn(legacy)
+    cfg=parse_dsn(derived)
+    assert cfg=={"host":host,"port":"5432","dbname":"postgres","user":"postgres."+project,
+                 "password":"fixture_secret","sslmode":"verify-full","sslrootcert":"/fixture/ca.crt"}
+    assert os.getenv("DATABASE_URL")==legacy
+    for wrong in (legacy.replace(host,"evil.example"),legacy.replace(project,"z"*20),
+                  legacy.replace("postgres."+project,RUNTIME+"."+project),legacy.replace("dbname=postgres","dbname=other"),
+                  legacy.replace("6543","1111"),legacy.replace(host,host+",evil.example"),
+                  legacy+" hostaddr=127.0.0.1",legacy+" options='-c role=other'",legacy+" service=other",
+                  legacy+" passfile=/fixture/passfile"):
+        with pytest.raises(ValueError):provision._derive_operator_dsn(wrong)
+        assert not provision.derived_operator_transport_off(wrong)["dsn_matches"]
+    calls=[]
+    def proof(value):
+        assert parse_dsn(value)==cfg
+        calls.append(True)
+        return {"dsn_matches":True,"ca_matches":True,"tls_verified":False,
+                "operator_role_verified":False,"provider_calls":0,"publication_allowed":False}
+    monkeypatch.setattr(provision.owner,"operator_transport_off",proof)
+    result=provision.derived_operator_transport_off(legacy)
+    assert result=={"dsn_matches":True,"ca_matches":True,"tls_verified":False,
+                   "operator_role_verified":False,"provider_calls":0,"publication_allowed":False}
+    assert "fixture_secret" not in str(result) and os.getenv("DATABASE_URL")==legacy and calls==[True]
+    monkeypatch.setenv(admission.FLAG,"1")
+    assert not provision.derived_operator_transport_off(legacy)["dsn_matches"] and calls==[True]

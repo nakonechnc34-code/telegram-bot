@@ -319,3 +319,25 @@ attempt marker only as required for reconciliation/audit, remove it only
 after the operation is closed and no retry can occur. Password rotation,
 recovery, existing account modifications and enabling either source are
 not in this candidate and require separate reviewed owner action.
+
+If current DATABASE_URL fails strict operator proof (for example it uses
+transaction port 6543 or sslmode=require), do not edit the existing variable.
+After explicit separate approval to reuse the existing postgres credential
+for the same pinned project, the owner may enable only
+`WOKKER_STOPLIST_DERIVED_OPERATOR_TLS_DIAGNOSTIC=1` for one read-only proposal.
+This separate button constructs an ephemeral DSN internally from the existing
+credential, only on the exact same pinned host/project/db/user: direct
+host/project with port 5432, or exact same Supabase session-pooler host and
+project-suffixed postgres login. Existing pooler port 6543 may be explicitly
+converted to 5432. The derived connection requires verify-full and the
+separately approved CA; no fallback or different host, no hostaddr/options/
+service/multi-host/credential export. Legacy env and ordinary app connection
+remain unchanged. The owner-only result is booleans, not the derived DSN.
+
+For the one approved provisioning attempt only, explicit
+`WOKKER_IIKO_GATE_PROVISION_DERIVED_OWNER=1` selects that strict derived connection;
+absence means the already-qualified existing strict DATABASE_URL only. Invalid
+mode or derivation never tries the other route. The separate diagnostic
+does not authorize provisioning. After completion remove both flags and the
+provisioning inputs. If exact current host/project cannot be proved, stop;
+manual separately approved operator DSN is a different security review.

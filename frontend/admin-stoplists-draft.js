@@ -38,6 +38,7 @@ async function loadStoplistsDraft() {
         content.innerHTML='<section class="card" aria-label="Стоп-листы"><h3>Стоп-листы</h3>'+
           '<p><strong>В разработке · выключено</strong></p><p id="sl-storage-note">Учебная настройка маршрута. Данные не сохраняются, iiko и Telegram не подключены.</p>'+
           '<div id="sl-readiness-panel" class="form-group" hidden><button id="sl-readiness" class="btn btn--outline" type="button">Проверить подключение БД</button><p id="sl-readiness-status" role="status" style="overflow-wrap:anywhere">Только сверка роли в рабочих соединениях. Ничего не сохраняется и не отправляется.</p></div>'+
+          '<div id="sl-derived-operator-panel" class="form-group" hidden><button id="sl-derived-operator" class="btn btn--outline" type="button">Сверить отдельное защищённое соединение</button><p id="sl-derived-operator-status" role="status">Только сверка того же проекта; рабочее подключение не меняется.</p></div>'+
           '<div id="sl-operator-tls-panel" class="form-group" hidden><button id="sl-operator-tls" class="btn btn--outline" type="button">Сверить защищённое подключение администратора</button><p id="sl-operator-tls-status" role="status">Только чтение параметров защищённого соединения.</p></div>'+
           '<div id="sl-common-gate-panel" class="form-group" hidden><button id="sl-common-gate" class="btn btn--outline" type="button">Сверить общий шлюз iiko</button><p id="sl-common-gate-status" role="status">Проверка обоих источников без запросов в iiko.</p></div>'+
           '<div id="sl-source-identity-panel" class="form-group" hidden><button id="sl-source-identity" class="btn btn--outline" type="button">Сверить источник iiko</button><p id="sl-source-identity-status" role="status">Только сравнение настроенных данных входа, без запроса в iiko.</p></div>'+
@@ -154,6 +155,27 @@ async function loadStoplistsDraft() {
                     output.textContent=keys.every(k=>result[k])?
                         'Проверены адрес, сертификат, TLS и роль. Настройки не изменены.':
                         'Защищённое подключение администратора не подтверждено. Настройки не изменены.';
+                }catch(_){if(current())output.textContent='Сверка недоступна. Настройки не изменены.';}
+                finally{if(current())button.disabled=false;}
+            });
+        }
+
+        if(data.persistence===true && data.derived_operator_tls_diagnostic===true){
+            const panel=$('sl-derived-operator-panel'),button=$('sl-derived-operator'),output=$('sl-derived-operator-status');
+            panel.hidden=false;
+            button.addEventListener('click',async()=>{
+                if(!current()||button.disabled)return;
+                button.disabled=true;
+                output.textContent='Проверяется отдельное защищённое соединение…';
+                try{
+                    const {data:result}=await api('/api/admin/stoplists-draft/derived-operator-transport',{});
+                    if(!current())return;
+                    const keys=['dsn_matches','ca_matches','tls_verified','operator_role_verified'];
+                    if(!result||Object.keys(result).length!==6||keys.some(k=>typeof result[k]!=='boolean')||
+                       result.provider_calls!==0||result.publication_allowed!==false)throw Error('unavailable');
+                    output.textContent=keys.every(k=>result[k])?
+                        'Проверены тот же проект, сертификат, TLS и отдельное соединение. Рабочие настройки не изменены.':
+                        'Отдельное защищённое соединение не подтверждено. Рабочие настройки не изменены.';
                 }catch(_){if(current())output.textContent='Сверка недоступна. Настройки не изменены.';}
                 finally{if(current())button.disabled=false;}
             });

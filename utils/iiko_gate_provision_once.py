@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 from uuid import UUID
 
-from psycopg2.extensions import encrypt_password
+from psycopg2.extensions import encrypt_password,make_dsn
 from utils import iiko_shared_admission as gate,iiko_stoplists_cloud as cloud
 from utils import iiko_stoplists_owner_preflight as owner
 from utils.iiko_shared_admission_core import METHODS
@@ -19,6 +19,7 @@ FLAG="WOKKER_IIKO_GATE_PROVISION_ONCE"
 UNTIL="WOKKER_IIKO_GATE_PROVISION_UNTIL"
 REVISION="WOKKER_IIKO_GATE_PROVISION_APPROVED_REVISION"
 PLAN_APPROVAL="WOKKER_IIKO_GATE_PROVISION_APPROVED_PLAN_SHA256"
+DERIVED_OWNER_MODE="WOKKER_IIKO_GATE_PROVISION_DERIVED_OWNER"
 _MARKER_DIRECTORY=Path("/data")
 _STAGE="wokker-iiko-stage-v1:"
 _STAGE_FINGERPRINT=r"""WITH records AS (
@@ -196,12 +197,55 @@ def _transition(cur,store,sales_fp,password,limits,verify_approval=lambda:None):
     verify_approval()
 
 
+def _derive_operator_dsn(legacy_dsn):
+    """Same exact existing pinned endpoint/project/user only. No fallback.
+    This private return value is never returned by a route or printed.
+    """
+    import re
+    cfg=gate.parse_dsn(legacy_dsn)
+    project=os.getenv(gate.POOLER_PROJECT,"")
+    host=os.getenv(gate.POOLER_HOST,"")
+    database=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_DB","")
+    ca=os.getenv("WOKKER_IIKO_SHARED_ADMISSION_CA_FILE","")
+    if (not re.fullmatch(r"[a-z0-9]{20}",project) or not database or not ca
+            or cfg.get("dbname")!=database or not cfg.get("password")
+            or any(cfg.get(k) for k in ("hostaddr","service","options","passfile","sslcert","sslkey","sslpassword"))
+            or cfg.get("target_session_attrs","any")!="any"
+            or "," in cfg.get("host","") or "," in cfg.get("port","")):
+        raise ValueError()
+    direct=(not host and cfg.get("host")=="db."+project+".supabase.co" and cfg.get("user")=="postgres"
+            and cfg.get("port","5432")=="5432")
+    pooler=(bool(re.fullmatch(r"[a-z0-9-]+\.pooler\.supabase\.com",host)) and cfg.get("host")==host
+            and cfg.get("user")=="postgres."+project and cfg.get("port","5432") in ("5432","6543"))
+    if not (direct or pooler):
+        raise ValueError()
+    return make_dsn(host=cfg["host"],port=5432,dbname=database,user=cfg["user"],
+                    password=cfg["password"],sslmode="verify-full",sslrootcert=ca)
+
+
+def derived_operator_transport_off(legacy_dsn):
+    """Distinct read-only proposed strict operator proof; no environment edits."""
+    try:
+        if not _off():
+            raise ValueError()
+        dsn=_derive_operator_dsn(legacy_dsn)
+    except Exception:
+        return {"dsn_matches":False,"ca_matches":False,"tls_verified":False,
+                "operator_role_verified":False,"provider_calls":0,"publication_allowed":False}
+    return owner.operator_transport_off(dsn)
+
+
 def run_once(dsn):
     if not os.getenv(FLAG):
         return "off"
     try:
         prepared=_prepare(datetime.now(timezone.utc))
         attempt,expiry,store,sales_fp,password,limits,plan_hash=prepared
+        derived=os.getenv(DERIVED_OWNER_MODE,"0")
+        if derived not in ("0","","1"):
+            raise ValueError()
+        if derived=="1":
+            dsn=_derive_operator_dsn(dsn)
         # The provisioner requires the real Amvera persistent mount, not a local
         # scratch folder that could disappear on the next restart.
         if not os.path.ismount(_MARKER_DIRECTORY):
@@ -214,7 +258,8 @@ def run_once(dsn):
     def verify():
         if (_approval(datetime.now(timezone.utc))!=(attempt,expiry)
                 or UUID(os.getenv(REVISION,""))!=store.authority.revision
-                or _approved_plan_hash()!=plan_hash):
+                or _approved_plan_hash()!=plan_hash
+                or os.getenv(DERIVED_OWNER_MODE,"0")!=derived):
             raise ValueError()
     try:
         proof=owner.operator_transport_off(dsn)

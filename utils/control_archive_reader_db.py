@@ -129,7 +129,7 @@ async def attest(conn,cfg):
                      OR has_function_privilege(p.oid,'EXECUTE') OR has_function_privilege($1,p.oid,'EXECUTE')))""",owner_oid,SCHEMA):
             raise ValueError()
         phase="view_acl"
-        rows=await conn.fetch("""SELECT c.oid,n.nspname,c.relname,c.relkind,c.relowner,c.reloptions,
+        rows=await conn.fetch("""SELECT c.oid,n.nspname,c.relname,c.relkind::text AS relkind,c.relowner,c.reloptions,
             has_table_privilege(c.oid,'SELECT') AS read,
             has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') AS write
             FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace

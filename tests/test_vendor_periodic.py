@@ -1150,6 +1150,7 @@ def test_incomplete_backoff_never_retries_corrupt_retained_proof():
     assert reader.incomplete_delay(reader.SourceIncomplete("proof_missing_rating"),**normal)==300
     assert reader.incomplete_delay(reader.SourceIncomplete("proof_missing_rating"),**dict(normal,consecutive=2)) is None
     assert reader.incomplete_delay(reader.SourceIncomplete("proof_missing_rating"),**dict(normal,now=T+timedelta(minutes=31))) is None
+    assert reader.incomplete_delay(reader.SourceIncomplete("proof_missing_rating"),**dict(normal,now=T+timedelta(minutes=29))) is None
     assert reader.incomplete_delay(reader.SourceIncomplete("proof_missing_rating"),**dict(normal,grant=(grant[0],grant[1],now+timedelta(seconds=30),grant[3]))) is None
 
 

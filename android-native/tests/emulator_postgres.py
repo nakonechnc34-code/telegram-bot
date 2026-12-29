@@ -202,9 +202,8 @@ def main():
     # The canonical production Host guard is covered in the web integration tests.
     # Here only the deliberately isolated emulator loopback ingress is accepted.
     loopback_host = lambda request: request.host == f"127.0.0.1:{PORT}"
-    def fixture_point(restaurant, now, *, attendance_date):
-        point = app.get(ROSTER_POINT)
-        return point if point and point.restaurant_key == restaurant and point.date == attendance_date else None
+    def fixture_point(*args, **kwargs):
+        raise AssertionError("Retired iiko map lookup attempted by native plan")
 
     with patch("routes.wokker_native.is_portal_host", loopback_host), \
             patch("routes.portal_pilot.is_portal_host", loopback_host), \

@@ -6,19 +6,23 @@ a random transaction advisory-lock witness, never Yandex data or authorization.
 import hmac
 import logging
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from threading import BoundedSemaphore, Lock
 from time import monotonic
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from db import get_conn as primary_conn
 from utils import iiko_review_connection as witness
+from utils import dedicated_direct_pg as direct
 
 _ENABLED="WOKKER_YANDEX_SCOPED_DB_ENABLED"
 URL_KEY="WOKKER_YANDEX_DATABASE_URL"
 MODE_KEY="WOKKER_YANDEX_DB_MODE"
 CA_KEY="WOKKER_YANDEX_DB_CA_FILE"
 ROLE_KEY="WOKKER_YANDEX_DB_ROLE"
+HOST_PIN="WOKKER_YANDEX_DB_DIRECT_HOST"
+DB_PIN="WOKKER_YANDEX_DB_DIRECT_DATABASE"
+CA_PIN="WOKKER_YANDEX_DB_DIRECT_CA_SHA256"
 _ROLE="wokker_yandex_runtime"
 _slots=BoundedSemaphore(2)
 _diagnostic_lock=Lock()
@@ -78,7 +82,8 @@ def configuration(environ=None):
         # separate env keys, fixed role, no shared config/connection.
         config=witness.configuration({
             witness.URL_KEY:env.get(URL_KEY),witness.MODE_KEY:env.get(MODE_KEY),
-            witness.CA_KEY:env.get(CA_KEY),witness.ROLE_KEY:env.get(ROLE_KEY)})
+            witness.CA_KEY:env.get(CA_KEY),witness.ROLE_KEY:env.get(ROLE_KEY),
+            witness.HOST_PIN:env.get(HOST_PIN),witness.DB_PIN:env.get(DB_PIN),witness.CA_PIN:env.get(CA_PIN)})
     except witness.DedicatedUnavailable:
         raise Unavailable() from None
     if config is None:
@@ -340,9 +345,12 @@ def get_conn(*,environ=None,opener=None,primary_factory=None):
                 raise Unavailable()
             phase="connect"
             fn=psycopg2.connect if opener is None else opener
-            connection=fn(host=config.host,port=config.port,dbname=config.dbname,user=config.username,
-                          password=config.password,sslmode="verify-full",sslrootcert=config.ca_file,
-                          connect_timeout=3,application_name="wokker-yandex",options="")
+            custom=config.mode=="direct-custom"
+            with (direct.pinned_ca(config.ca_file,config.ca_sha256) if custom else nullcontext(config.ca_file)) as rootcert:
+                connection=fn(host=config.host,port=config.port,dbname=config.dbname,user=config.username,
+                              password=config.password,sslmode="verify-full",sslrootcert=rootcert,
+                              connect_timeout=3,application_name="wokker-yandex",options="",
+                              **({"gssencmode":"disable"} if custom else {}))
             phase="dedicated_witness"
             connection.set_session(readonly=False,isolation_level="READ COMMITTED",autocommit=False)
             with connection:
@@ -350,6 +358,8 @@ def get_conn(*,environ=None,opener=None,primary_factory=None):
                     cur.execute("SET LOCAL search_path=pg_catalog")
                     cur.execute("SET LOCAL statement_timeout='5s'")
                     cur.execute("SET LOCAL lock_timeout='500ms'")
+                    if custom:
+                        direct.require_backend_tls(cur,mapping=True)
                     if not witness._dedicated_witness(cur,lock):
                         raise Unavailable()
                     phase="role_attestation"

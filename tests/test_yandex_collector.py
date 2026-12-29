@@ -2013,7 +2013,90 @@ time.sleep(60)
                                 cut.setenv(rollover_queue.MISSING_PRIOR_FLAG,"0")
                                 with pytest.raises(v.Conflict):v.action(session,own,"territories",commit_op)
                                 cut.setenv(rollover_queue.MISSING_PRIOR_FLAG,"1")
-                                assert history()==before
+                                # Separate owner proof preflight is OFF by default. When armed,
+                                # a valid partial payload missing one current identity is never
+                                # mistaken for comment absence, nor allowed to stage. The real
+                                # pinned listener leases the same exact snapshot and proof.
+                                from utils import vendor_partial_order_proof as partial,vendor_deferred_comment as deferred
+                                with conn,conn.cursor() as cur:
+                                    ddl=(ROOT/"docs/sql/wokker-vendor-deferred-comment.sql").read_text()
+                                    cur.execute(ddl[ddl.index("CREATE TABLE "+deferred.TABLE):ddl.index("ALTER TABLE "+deferred.TABLE)])
+                                cut.setenv(partial.FLAG,"1")
+                                from utils import vendor_order_standing_grant as standing
+                                # Standing route is the exact previous durable own receipt.
+                                # The reviewed receiver must NOT disable it just to permit
+                                # paused READ; the source has its separate standing environment.
+                                with conn,conn.cursor() as cur:
+                                    cur.execute("SELECT route_sha256 FROM "+auto.TABLE+" WHERE observed_at=%s AND kind='current'",(next_stamp,))
+                                    route_pin=cur.fetchone()[0]
+                                scope_sha="d"*64
+                                cut.setenv(standing.FLAG,"1")
+                                cut.setenv(standing.SCOPE_SHA,scope_sha)
+                                cut.setenv(standing.ROUTE_SHA,route_pin)
+                                epoch=standing.effective_epoch(scope_sha,route_pin)
+                                cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",epoch)
+                                # Ordinary validation is unchanged: standing+READ remains
+                                # incompatible outside the specifically guarded review.
+                                with pytest.raises(ValueError):standing.enabled()
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                cut.setenv(rollover_queue.PROOF_PREFLIGHT_FLAG,"1")
+                                grant=(epoch,next_stamp,end,b"fixture")
+                                snap=wire.parse(next_raw,pins)
+                                items=[x for x in snap.observation["rows"] if x["visible_order_number"].endswith(("0000303","0000304"))]
+                                assert len(items)==2
+                                def lease_proof(proofs):
+                                    stage.publish(source_fd,alert_proof.FILE,partial.build(next_raw,epoch,proofs))
+                                    # Two process environments: source standing never has receiver
+                                    # CUTOVER_RECOVERY_READ. Construct source with ordinary strict
+                                    # standing validation, restore receiver's READ before action.
+                                    cut.setenv(drain.READ,"0")
+                                    try:
+                                        server.slot=periodic_listener.Slot(source_fd,receipt_fd,os.geteuid(),os.getegid(),
+                                             lambda stamp:(VENDOR,(pins,end,False,b"fixture")),lambda:clock_ref[0],lambda base,stamp:grant)
+                                    finally:cut.setenv(drain.READ,"1")
+                                visible=partial.evidence(items[0],clock_ref[0],clock_ref[0],"synthetic-private-comment")
+                                absent=partial.evidence(items[1],clock_ref[0],clock_ref[0],None)
+                                lease_proof([visible,absent])
+                                # Exact route compare: a syntactically valid wrong pin plus
+                                # matching wrong epoch is still refused under locked DB route.
+                                wrong_route="0"*64
+                                assert route_pin!=wrong_route
+                                cut.setenv(standing.ROUTE_SHA,wrong_route)
+                                epoch=standing.effective_epoch(scope_sha,wrong_route)
+                                grant=(epoch,next_stamp,end,b"fixture")
+                                cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",epoch)
+                                lease_proof([visible,absent])
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                cut.setenv(standing.ROUTE_SHA,route_pin)
+                                epoch=standing.effective_epoch(scope_sha,route_pin)
+                                grant=(epoch,next_stamp,end,b"fixture")
+                                cut.setenv(alert_sender.PREFIX+"ORDER_EPOCH",epoch)
+                                lease_proof([visible,absent])
+                                for flag in (standing.PREFIX+"GROUP_RECOVERY",auto.PREFIX+"ORDER_ALERTS",drain.SEND):
+                                    cut.setenv(flag,"1")
+                                    with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
+                                    cut.setenv(flag,"0")
+                                assert history()==before and sender.call_count==calls
+                                lease_proof([visible])
+                                pre=v.action(session,own,"territories",op)
+                                assert pre["ordinary_proof"]=={"eligible":2,"visible":1,"absent":0,"unverified":0,"missing":1}
+                                assert pre["ready"] is False and pre["pending"]==2
+                                assert "synthetic-private-comment" not in repr(pre)
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(commit_op,decision_digest=pre["decision_digest"]))
+                                assert history()==before and sender.call_count==calls
+                                assert server.slot.acknowledged()==prior_ack
+                                lease_proof([visible,absent])
+                                guarded=v.action(session,own,"territories",op)
+                                assert guarded["ready"] and guarded["ordinary_proof"]=={"eligible":2,"visible":1,"absent":1,"unverified":0,"missing":0}
+                                # The old unguarded approval and changed same-snapshot proof cannot
+                                # authorize the protected staging transaction.
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",commit_op)
+                                lease_proof([visible,partial.evidence(items[1],clock_ref[0],clock_ref[0],reason="layout_unverified")])
+                                with pytest.raises(v.Conflict):v.action(session,own,"territories",dict(commit_op,decision_digest=guarded["decision_digest"]))
+                                unverified=v.action(session,own,"territories",op)
+                                assert unverified["ready"] and unverified["ordinary_proof"]=={"eligible":2,"visible":1,"absent":0,"unverified":1,"missing":0}
+                                assert history()==before and sender.call_count==calls
+                                commit_op=dict(commit_op,decision_digest=unverified["decision_digest"])
                                 assert v.action(session,own,"territories",commit_op)=={"state":"new_day_staged_without_send","pending":2,"primary":1,"secondary":1}
                                 after=history()
                                 assert set(before)<=set(after) and all(after[k]==x for k,x in before.items())

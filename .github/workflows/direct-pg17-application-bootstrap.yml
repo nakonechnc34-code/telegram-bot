@@ -1,0 +1,38 @@
+name: Direct PG17 application bootstrap rehearsal (isolated)
+on:
+  pull_request:
+    paths:
+      - 'tests/test_direct_pg17_application_bootstrap.py'
+      - '.github/workflows/direct-pg17-application-bootstrap.yml'
+      - 'docs/direct-pg17-application-bootstrap.md'
+      - 'database/**'
+      - 'app.py'
+      - 'db.py'
+  workflow_dispatch:
+jobs:
+  bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: wokker_migration_fixture
+          POSTGRES_USER: wokker_rehearsal_admin
+          POSTGRES_PASSWORD: fixture_admin_only
+        options: >-
+          --health-cmd "pg_isready -U wokker_rehearsal_admin -d wokker_migration_fixture"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+        ports:
+          - 5432:5432
+    env:
+      WOKKER_DIRECT_MIGRATION_REHEARSAL: "1"
+      DATABASE_URL: "postgresql://wokker_legacy_runtime:fixture_runtime_only@127.0.0.1:5432/wokker_migration_fixture"
+      ADMIN_PASSWORD: "synthetic_app_fixture_only"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q -s tests/test_direct_pg17_application_bootstrap.py

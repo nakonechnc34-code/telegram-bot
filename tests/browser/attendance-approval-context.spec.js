@@ -6,9 +6,11 @@ for(const width of [1440,390]){
     await page.addInitScript(()=>sessionStorage.setItem('wokker_timesheet_token','test-token'));
     const restaurants=[{key:'a',name:'Ресторан А'},{key:'b',name:'Ресторан Б'}];
     const requests=[];
-    let current='pending';
+    let current='pending',gate=null,release,deny=false;
     await page.route('**/api/timesheet/**',async route=>{
       const url=new URL(route.request().url()), key=url.pathname.split('/').pop();
+      if(['status','overview'].includes(key)&&gate)await gate;
+      if(['status','overview'].includes(key)&&deny)return route.fulfill({status:403,json:{error:'forbidden'}});
       if(key==='status'){
         requests.push(route.request().postDataJSON());
         return route.fulfill({json:{status:current,revision:1,history:current==='returned'?[{created_at:'2026-10-28T12:30:00Z',actor_name:'HR',previous_status:'pending',new_status:'returned',comment:'Проверить часы'}]:[],can_review:true,can_approve:true}});
@@ -45,7 +47,17 @@ for(const width of [1440,390]){
     expect(requests).toContainEqual({restaurant_key:'b',month_start:'2026-10-01'});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     current='returned';
-    await page.locator('#approval-form button[type=submit]').click();
+    gate=new Promise(resolve=>{release=resolve;});
+    const navigations=[];page.on('framenavigated',frame=>{if(frame===page.mainFrame())navigations.push(frame.url());});
+    try{
+      await page.locator('#approval-form button[type=submit]').click();
+      await expect(page.locator('#approval-status')).toContainText('показаны предыдущие данные');
+      await expect(page.locator('#approval-detail-flow [aria-current=step]')).toHaveText('На согласовании HR');
+      await expect(page.locator('#approval-cards [aria-current=step]')).toHaveText('На согласовании HR');
+      await expect(page.locator('#approval-actions')).toHaveAttribute('inert','');
+      await expect(page.locator('#approval-cards')).toHaveAttribute('inert','');
+      expect(navigations).toEqual([]);
+    }finally{release();gate=null;}
     await expect(page.locator('#approval-detail-flow [aria-current=step]')).toHaveText('Возвращён на доработку');
     await expect(page.locator('#approval-cards [aria-current=step]')).toHaveText('Возвращён на доработку');
     await expect(page.locator('#approval-history-empty')).toBeHidden();
@@ -54,13 +66,20 @@ for(const width of [1440,390]){
     await expect(page.locator('#approval-history')).toContainText('Проверить часы');
     await expect(page.locator('#approval-comment-field')).toBeHidden();
     await expect(page.locator('#approval-actions button')).toHaveCount(0);
+    expect(navigations).toEqual([]);
+    deny=true;
+    await page.locator('#approval-form button[type=submit]').click();
+    await expect(page.locator('#approval-status')).toHaveText('Нет доступа к этой операции');
+    await expect(page.locator('#approval-history .approval-event')).toHaveCount(0);
+    await expect(page.locator('#approval-detail-flow [aria-current=step]')).toHaveCount(0);
+    await expect(page.locator('#approval-cards article')).toHaveCount(0);
   });
 }
 
 
 test('TU confirmation and HR submission are separate server transitions',async({page})=>{
   await page.addInitScript(()=>sessionStorage.setItem('wokker_timesheet_token','test-token'));
-  let current='draft',revision=0;
+  let current='draft',revision=0,readBack=null,releaseReadBack;
   const transitions=[];
   const restaurants=[{key:'a',name:'Ресторан А'}];
   await page.route('**/api/timesheet/**',async route=>{
@@ -73,6 +92,7 @@ test('TU confirmation and HR submission are separate server transitions',async({
       revision++;
       return route.fulfill({json:{status:current,revision}});
     }
+    if(['status','overview'].includes(key)&&readBack&&transitions.length===1)await readBack;
     const data={restaurants:{restaurants},matrix:{employees:[]},accounts:{accounts:[]},overview:{restaurants:[{...restaurants[0],status:current,worked_minutes:480,can_confirm_tu:current==='draft',can_submit:current==='tu_approved',can_review:false,can_approve:false}]},status:{status:current,revision,history:[],can_review:false,can_approve:false,can_confirm_tu:current==='draft',can_submit:current==='tu_approved'}};
     await route.fulfill({json:data[key]||{}});
   });
@@ -91,7 +111,14 @@ test('TU confirmation and HR submission are separate server transitions',async({
   await expect(actions.getByRole('button',{name:'Утвердить от имени ТУ'})).toBeFocused();
   expect(transitions).toHaveLength(0);
   page.once('dialog',d=>d.accept());
-  await actions.getByRole('button',{name:'Утвердить от имени ТУ'}).click();
+  readBack=new Promise(resolve=>{releaseReadBack=resolve;});
+  try{
+    await actions.getByRole('button',{name:'Утвердить от имени ТУ'}).click();
+    await expect(page.locator('#approval-status')).toContainText('показаны предыдущие данные');
+    await expect(page.locator('#approval-detail-flow [aria-current=step]')).toHaveText('Подготовлен');
+    await expect(actions).toHaveAttribute('inert','');
+    expect(transitions).toHaveLength(1);
+  }finally{releaseReadBack();readBack=null;}
   await expect(page.locator('#approval-detail-flow [aria-current=step]')).toHaveText('Утверждён ТУ');
   await card.getByRole('button',{name:'Отправить HR',exact:true}).click();
   await expect(actions.getByRole('button',{name:'Отправить HR'})).toBeFocused();

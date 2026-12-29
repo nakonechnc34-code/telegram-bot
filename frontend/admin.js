@@ -1415,7 +1415,7 @@ async function loadMedbooks(options = {}) {
             const reasonLabels={missing:'Не заполнено',expired:'Просрочено',invalid_date:'Некорректная дата'};
             const restaurants = [...new Set(users.map(u => u.restaurant_name || ''))].filter(Boolean).sort((a,b)=>a.localeCompare(b,'ru'));
             $('med-content').innerHTML = `
-                <div class="workspace-doc-header"><div><h3>Контроль медицинских книжек</h3><p>Статусы рассчитаны сервером. В выборке — доступные вам сотрудники.</p></div><button type="button" class="btn btn--outline" id="med-refresh">Обновить</button></div>
+                <div class="workspace-doc-header"><div><h3>Контроль медицинских книжек</h3><p>Статусы рассчитаны сервером. В выборке — доступные вам сотрудники.</p></div><button type="button" class="btn btn--outline" id="med-refresh">Обновить</button></div><p id="med-refresh-status" role="status" class="workspace-batch-status"></p>
                 <div class="workspace-doc-stats" aria-label="Фильтр по состоянию">
                     ${[['all','Все сотрудники',users.length],['invalid','Недействительны',inv],['expiring','Скоро истекают',exp],['ok','Действительны',ok]].map(([key,label,count])=>`<button type="button" class="workspace-doc-stat" data-med-status="${key}" aria-pressed="${statusFilter===key}"><span>${label}</span><strong>${count}</strong></button>`).join('')}
                 </div>
@@ -1468,7 +1468,35 @@ async function loadMedbooks(options = {}) {
                 selectedUid=null;statusFilter='all';search='';restaurantFilter='';priority=false;reasonFilter='';$('med-reason').value='';
                 $('med-search').value='';$('med-restaurant').value='';$('med-priority').checked=false;renderRows();
             });
-            $('med-refresh').addEventListener('click',()=>navigate('medbooks',{userId:selectedUid,status:statusFilter}));
+            const refresh=$('med-refresh');
+            refresh.addEventListener('click',async()=>{
+                if(refresh.disabled||!body.isConnected||token!==getToken())return;
+                const tabs=root.querySelector('.subtabs');
+                const sections=[tabs,root.querySelector('.workspace-doc-stats'),root.querySelector('.workspace-doc-toolbar'),body.closest('.table-wrap')].filter(Boolean);
+                refresh.disabled=true;sections.forEach(section=>{section.inert=true;});
+                $('med-refresh-status').textContent='Обновляем список · показаны предыдущие данные';
+                try{
+                    const fresh=await api('/api/admin/medbooks',{});
+                    if(!body.isConnected||token!==getToken())return;
+                    data=fresh;
+                    // A removed restaurant must never remain as a hidden, misleading filter.
+                    if(restaurantFilter&&!fresh.users?.some(u=>u.restaurant_name===restaurantFilter))restaurantFilter='';
+                    tabs.inert=false;
+                    renderMedContent(data);
+                    $('med-refresh-status').textContent='Список обновлён';
+                    $('med-refresh').focus();
+                }catch(e){
+                    if(body.isConnected&&token===getToken()){
+                        // Fail closed on any unverifiable refresh of personal data.
+                        root.replaceChildren();
+                        const error=document.createElement('div');error.className='empty';
+                        error.textContent=e.message==='forbidden'?'Нет доступа к медицинским книжкам':'Не удалось обновить медицинские книжки';
+                        const retry=document.createElement('button');retry.type='button';retry.className='btn btn--outline';retry.textContent='Повторить';
+                        retry.addEventListener('click',()=>navigate('medbooks',{userId:selectedUid,status:statusFilter}));
+                        root.append(error,retry);
+                    }
+                }
+            });
             renderRows();
         } else {
             const typeMap = { doctors: 'doctor', tests: 'test', vaccines: 'vaccine' };
@@ -1867,6 +1895,25 @@ function bindWorkspaceBatchModeration(kind) {
     const selected=()=>boxes.filter(b=>b.checked).map(b=>Number(b.dataset.wkBatchId));
     let busy=false;
     const active=()=>all.isConnected&&token===getToken()&&canPublish();
+    const readBack=async()=>{
+        if(!active())return;
+        clearCache();
+        notice.textContent='Обновляем список · показаны предыдущие данные';
+        const locked=[...root.querySelectorAll('button,input,select')];
+        locked.forEach(control=>{control.disabled=true;});
+        try{
+            await (kind==='news'?loadNews():loadStandards());
+            if(token===getToken()&&!PORTAL_ADMIN&&!isTerritoryAdmin())await refreshCounters();
+        }catch(e){
+            if(!active())return;
+            if(e.message==='forbidden'){
+                root.replaceChildren();const denied=document.createElement('div');denied.className='empty';denied.textContent='Нет доступа';root.append(denied);return;
+            }
+            notice.textContent='Не удалось обновить список. Повторите только получение списка.';
+            const retry=document.createElement('button');retry.type='button';retry.className='btn btn--sm btn--outline';retry.textContent='Обновить список';
+            retry.addEventListener('click',readBack);notice.append(document.createTextNode(' '),retry);
+        }
+    };
     const update=()=>{
         if(!active())return;
         const n=selected().length;
@@ -1892,13 +1939,13 @@ function bindWorkspaceBatchModeration(kind) {
             if(res.ok!==true||res.updated!==ids.length)throw Error('Неподтверждённый результат');
             clearCache();
             toast('Обработано: '+res.updated,'success');
-            navigate(kind==='news'?'news':'standards');
+            await readBack();
         }catch(e){
             if(active()){
                 notice.textContent='Не удалось подтвердить обработку. Обновите список перед повтором: '+e.message;
                 // Do not retry an uncertain request automatically.
                 const refresh=document.createElement('button');refresh.type='button';refresh.className='btn btn--sm btn--outline';refresh.textContent='Обновить список';
-                refresh.addEventListener('click',()=>{if(active()){clearCache();navigate(kind==='news'?'news':'standards');}});
+                refresh.addEventListener('click',readBack);
                 notice.append(document.createTextNode(' '),refresh);
             }
         }

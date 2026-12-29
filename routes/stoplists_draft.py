@@ -20,6 +20,7 @@ OPERATOR_TLS_FLAG = "WOKKER_STOPLIST_OPERATOR_TLS_DIAGNOSTIC"
 DERIVED_OPERATOR_TLS_FLAG = "WOKKER_STOPLIST_DERIVED_OPERATOR_TLS_DIAGNOSTIC"
 DIRECT_TLS_FLAG = "WOKKER_STOPLIST_DIRECT_TLS_DIAGNOSTIC"
 LEGACY_TLS_FLAG = "WOKKER_STOPLIST_LEGACY_TLS_DIAGNOSTIC"
+STRICT_TLS_FLAG = "WOKKER_STOPLIST_LEGACY_TLS_STRICT_PREFLIGHT"
 ACTIVE = """lower(btrim(COALESCE(r.force_status,'open'))) IN ('','open')
     AND lower(btrim(r.key)) NOT IN ('','office','офис')
     AND lower(btrim(r.name)) NOT IN ('','office','офис')"""
@@ -393,7 +394,7 @@ def response(data,status=200):
     return web.json_response(data,status=status,headers={"Cache-Control":"no-store"})
 
 
-@routes.post("/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport|direct-tls-probe|legacy-tls-compatibility}")
+@routes.post("/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport|direct-tls-probe|legacy-tls-compatibility|legacy-tls-strict-preflight}")
 async def handle_draft(request):
     if os.getenv(FLAG)!="1":
         return response({"error":"stoplists_draft_unavailable"},404)
@@ -405,6 +406,9 @@ async def handle_draft(request):
     derived_tls=persist and os.getenv(DERIVED_OPERATOR_TLS_FLAG)=="1"
     direct_tls=persist and os.getenv(DIRECT_TLS_FLAG)=="1"
     legacy_tls=persist and os.getenv(LEGACY_TLS_FLAG)=="1"
+    strict_tls=legacy_tls and os.getenv(STRICT_TLS_FLAG)=="1"
+    if operation=="legacy-tls-strict-preflight" and not strict_tls:
+        return response({"error":"stoplists_draft_unavailable"},404)
     if operation=="legacy-tls-compatibility" and not legacy_tls:
         return response({"error":"stoplists_draft_unavailable"},404)
     if operation=="direct-tls-probe" and not direct_tls:
@@ -433,6 +437,28 @@ async def handle_draft(request):
         if operation=="readiness":
             if body!={}: raise ValueError()
             return response({"data":await _runtime_identity(admin["user_id"],get_pool(request.app))})
+        if operation=="legacy-tls-strict-preflight":
+            if body!={}:raise ValueError()
+            if await asyncio.wait_for(_run(_direct_tls_owner,admin["user_id"]),timeout=4) is not True:
+                raise PermissionError()
+            from config import DB_URL
+            from utils import legacy_pool_tls as strict
+            if strict.enabled():return response({"error":"stoplists_draft_unavailable"},404)
+            result=await asyncio.wait_for(strict.preflight(DB_URL,admin["user_id"],_ID_OWNER),timeout=15)
+            booleans={"configuration_qualified","sync_verified","async_verified","principal_verified"}
+            states={"sync_backend_tls","async_backend_tls"}
+            if (type(result) is not dict or set(result)!=booleans|states|{"reason","provider_calls","publication_allowed"}
+                    or any(type(result[k]) is not bool for k in booleans)
+                    or any(result[k] not in ("yes","no","unverified") for k in states)
+                    or type(result["reason"]) is not str or result["reason"] not in strict._REASONS
+                    or (result["reason"]=="verified")!=all(result[k] for k in booleans)
+                    or type(result["provider_calls"]) is not int or result["provider_calls"]!=0
+                    or result["publication_allowed"] is not False):
+                raise RuntimeError("legacy TLS proof unavailable")
+            if (os.getenv(FLAG)!="1" or os.getenv(PERSIST_FLAG)!="1" or os.getenv(LEGACY_TLS_FLAG)!="1"
+                    or os.getenv(STRICT_TLS_FLAG)!="1" or strict.enabled()):
+                return response({"error":"stoplists_draft_unavailable"},404)
+            return response({"data":result})
         if operation=="legacy-tls-compatibility":
             if body!={}:raise ValueError()
             result=await _legacy_tls_compatibility(admin["user_id"],get_pool(request.app))
@@ -541,6 +567,7 @@ async def handle_draft(request):
         if derived_tls:data["derived_operator_tls_diagnostic"]=True
         if direct_tls:data["direct_tls_diagnostic"]=True
         if legacy_tls:data["legacy_tls_diagnostic"]=True
+        if strict_tls:data["legacy_tls_strict_preflight"]=True
         return response({"data":data})
     except (ValueError,TypeError):
         return response({"error":"invalid_plan"},400)

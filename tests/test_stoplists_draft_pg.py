@@ -577,3 +577,51 @@ def test_actual_legacy_async_pool_reconnect_after_backend_termination(isolated,m
         finally:
             await pool.close()
     asyncio.run(run())
+
+def test_actual_strict_legacy_preflight_owner_only_and_separate_flag(isolated,monkeypatch):
+    import asyncio
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient,TestServer
+    from utils import legacy_pool_tls as strict
+    async def auth(request):
+        actor=int(request.headers.get("X-Fixture-Actor","91"))
+        return {"user_id":actor,"is_super_admin":actor in (91,94)},None
+    monkeypatch.setattr(draft,"get_admin_user",auth)
+    monkeypatch.setattr(draft,"is_mobile_portal_session",lambda _:False)
+    monkeypatch.setenv(draft.FLAG,"1")
+    monkeypatch.setenv(draft.PERSIST_FLAG,"1")
+    monkeypatch.setenv(draft.LEGACY_TLS_FLAG,"1")
+    monkeypatch.delenv(draft.STRICT_TLS_FLAG,raising=False)
+    monkeypatch.delenv(strict.MODE,raising=False)
+    calls=[]
+    async def proof(raw,actor,sql):
+        assert actor==91 and sql==draft._ID_OWNER
+        calls.append(True)
+        return strict._result("verified",qualified=True,sync=True,asynchronous=True,
+            sync_backend="no",async_backend="no",identity=True)
+    monkeypatch.setattr(strict,"preflight",proof)
+    async def run():
+        app=web.Application()
+        app.add_routes(draft.routes)
+        async with TestClient(TestServer(app)) as client:
+            url="/api/admin/stoplists-draft/legacy-tls-strict-preflight"
+            async def post(actor=91,body=None):
+                return await client.post(url,json={} if body is None else body,
+                    headers={"X-Wokker-Portal":"admin","X-Fixture-Actor":str(actor)})
+            assert (await post()).status==404
+            monkeypatch.setenv(draft.STRICT_TLS_FLAG,"1")
+            assert (await post(93)).status==403
+            assert (await post(94)).status==403
+            assert (await post(body={"password":"fixture-secret"})).status==400
+            assert not calls
+            result=await post()
+            assert result.status==200 and result.headers["Cache-Control"]=="no-store"
+            assert (await result.json())["data"]==strict._result("verified",qualified=True,sync=True,asynchronous=True,
+                sync_backend="no",async_backend="no",identity=True)
+            assert len(calls)==1 and not strict.enabled()
+            monkeypatch.setenv(strict.MODE,"1")
+            assert (await post()).status==404 and len(calls)==1
+            monkeypatch.delenv(strict.MODE)
+            monkeypatch.delenv(draft.STRICT_TLS_FLAG)
+            assert (await post()).status==404
+    asyncio.run(run())

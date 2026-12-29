@@ -290,7 +290,7 @@ def _source_identity(actor_id,*,common_gate=False,operator_tls=False,derived_ope
                     from config import DB_URL
                     if derived_operator:
                         from utils.iiko_gate_provision_once import derived_operator_transport_off
-                        return derived_operator_transport_off(DB_URL)
+                        return derived_operator_transport_off(DB_URL,detailed=True)
                     return operator_transport_off(DB_URL)
                 return common_grant_off() if common_gate else credential_relations()
         finally:
@@ -340,10 +340,17 @@ async def handle_draft(request):
             derived=operation=="derived-operator-transport"
             result=await asyncio.wait_for(_run(lambda:_source_identity(admin["user_id"],operator_tls=not derived,derived_operator=derived)),timeout=8)
             booleans={"dsn_matches","ca_matches","tls_verified","operator_role_verified"}
-            if (type(result) is not dict or set(result)!=booleans|{"provider_calls","publication_allowed"}
+            keys=booleans|{"provider_calls","publication_allowed"}|({"reason"} if derived else set())
+            reasons={"flags_not_off","legacy_dsn_unparseable","legacy_pins_unqualified","legacy_credential_unqualified",
+                "legacy_parameters_unqualified","legacy_endpoint_unqualified","ca_unqualified","strict_config_unqualified",
+                "strict_endpoint_unqualified","connection_unavailable","client_tls_unqualified","readonly_unqualified",
+                "backend_tls_false","backend_tls_unqualified","role_unqualified","inspection_unavailable","verified"}
+            if (type(result) is not dict or set(result)!=keys
                     or any(type(result[k]) is not bool for k in booleans)
                     or type(result["provider_calls"]) is not int or result["provider_calls"]!=0
-                    or result["publication_allowed"] is not False):
+                    or result["publication_allowed"] is not False
+                    or (derived and (type(result["reason"]) is not str or result["reason"] not in reasons
+                        or (result["reason"]=="verified")!=all(result[k] for k in booleans)))):
                 raise RuntimeError("operator proof unavailable")
             if (os.getenv(FLAG)!="1" or os.getenv(PERSIST_FLAG)!="1" or os.getenv(DERIVED_OPERATOR_TLS_FLAG if derived else OPERATOR_TLS_FLAG)!="1"):
                 return response({"error":"stoplists_draft_unavailable"},404)

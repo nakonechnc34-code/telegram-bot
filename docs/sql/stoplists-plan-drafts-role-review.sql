@@ -101,8 +101,13 @@ DECLARE
     app_name text := current_setting('wokker.stoplist_app_role',true);
     owner_oid oid := 'wokker_stoplist_plan_owner'::regrole;
     writer_oid oid := 'wokker_stoplist_plan_writer'::regrole;
-    target_oid oid := 'wokker_stoplists_plan.plan_drafts'::regclass;
+    target_oid oid;
 BEGIN
+    -- A non-super independent operator intentionally lacks USAGE in this
+    -- private schema; catalogue-only lookup must not require target ACL.
+    SELECT c.oid INTO STRICT target_oid FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='wokker_stoplists_plan' AND c.relname='plan_drafts' AND c.relkind='r';
     EXECUTE format('REVOKE CREATE ON DATABASE %I FROM wokker_stoplist_plan_owner',current_database());
     EXECUTE format('GRANT wokker_stoplist_plan_writer TO %I WITH ADMIN FALSE, INHERIT FALSE, SET TRUE',app_name);
     IF has_database_privilege(owner_oid,current_database(),'CREATE')

@@ -19,7 +19,6 @@ MODE = "WOKKER_MIGRATION_SOURCE_PRECHECK"
 HERE = Path(__file__).resolve().parent
 CA_FILE = HERE / "supabase-prod-ca-2021.crt"
 CA_HASH = "700723581420dd1ac98fd7e9ac529f0ef210eadcaf87fc868a3ad7d114c2f3b7"
-PUBLIC_STORAGE = "storage.yandexcloud.net"
 APP_SCHEMAS = ("public", "wokker_push_policy", "wokker_push_runtime",
     "wokker_stoplists_plan", "wokker_vendor_reviews", "wokker_yandex_acl",
     "wokker_yandex_collector", "wokker_yandex_health", "wokker_yandex_ratings")
@@ -177,10 +176,9 @@ def read_catalog(target):
         conn.close()
 
 
-def storage_head(host=PUBLIC_STORAGE, port=443, context=None):
-    # The production caller supplies no arguments. Test injection is not exposed
-    # through command line/env; no URL, redirects, authorization or body reads.
-    context = context or ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")
+def storage_head(host, port, context):
+    # Loopback fixture only; not called by enabled source precheck.
+    # Direct target mTLS will require a separately reviewed and approved probe.
     context.minimum_version=ssl.TLSVersion.TLSv1_2
     if not context.check_hostname or context.verify_mode != ssl.CERT_REQUIRED:
         raise ValueError()
@@ -216,9 +214,8 @@ def scan_data():
 
 
 def precheck():
-    result={"phase":"HOLD","export_supported":False}
+    result={"phase":"HOLD","export_supported":False,"target_https":"not_requested"}
     for name,check in (("tools",tool_ready),("inventory",scan_data),
-                       ("storage_https",storage_head),
                        ("database",lambda:read_catalog(source_target(os.environ)))):
         try:
             result[name]=check()

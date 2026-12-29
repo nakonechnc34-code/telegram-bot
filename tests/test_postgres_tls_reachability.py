@@ -43,6 +43,9 @@ class Tests(unittest.TestCase):
     def fixture(self, *, host=HOST, trust="trusted", response=b"S", expected=None):
         seen = []
         server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        # Avoid post-handshake ticket writes racing the deliberate immediate
+        # no-auth disconnect; the assertion still requires clean zero payload.
+        server.num_tickets = 0
         server.load_cert_chain(self.base / "trusted.crt", self.base / "trusted.key")
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.bind(("127.0.0.1", 0))

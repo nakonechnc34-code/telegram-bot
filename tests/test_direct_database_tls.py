@@ -128,6 +128,9 @@ def postgres(config, monkeypatch):
             cur.execute("CREATE ROLE wokker_legacy_runtime LOGIN PASSWORD 'fixture_runtime_only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT")
             cur.execute("CREATE ROLE wokker_fixture_parent NOLOGIN")
             cur.execute("GRANT CONNECT ON DATABASE legacy_tls_fixture TO wokker_legacy_runtime")
+            cur.execute("CREATE TABLE public.direct_pool_fixture (id integer PRIMARY KEY)")
+            cur.execute("CREATE TABLE public.direct_pool_private_fixture (id integer PRIMARY KEY)")
+            cur.execute("GRANT SELECT,INSERT ON public.direct_pool_fixture TO wokker_legacy_runtime")
         yield admin
     finally:
         with admin.cursor() as cur:
@@ -135,6 +138,7 @@ def postgres(config, monkeypatch):
             cur.execute("REVOKE wokker_fixture_parent FROM wokker_legacy_runtime")
             cur.execute("REVOKE wokker_legacy_runtime FROM wokker_fixture_parent")
             cur.execute("REVOKE CREATE ON DATABASE legacy_tls_fixture FROM wokker_legacy_runtime")
+            cur.execute("DROP TABLE IF EXISTS public.direct_pool_fixture, public.direct_pool_private_fixture")
             cur.execute("REVOKE CONNECT ON DATABASE legacy_tls_fixture FROM wokker_legacy_runtime")
             cur.execute("DROP ROLE IF EXISTS wokker_legacy_runtime")
             cur.execute("DROP ROLE IF EXISTS wokker_fixture_parent")
@@ -184,11 +188,19 @@ def test_actual_pools_and_startup_entrypoint(postgres, monkeypatch):
         with db.get_conn() as conn, conn.cursor() as cur:
             cur.execute("SELECT current_user::text")
             assert cur.fetchone() == (direct.ROLE,)
+            cur.execute("INSERT INTO public.direct_pool_fixture VALUES (1)")
+        with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+            with db.get_conn() as conn, conn.cursor() as cur:
+                cur.execute("SELECT id FROM public.direct_pool_private_fixture")
         async def run():
             try:
                 await db.init_async_pool()
                 async with db.get_pool().acquire() as conn:
                     assert await conn.fetchval("SELECT current_user::text") == direct.ROLE
+                    assert await conn.fetchval("SELECT id FROM public.direct_pool_fixture") == 1
+                    await conn.execute("INSERT INTO public.direct_pool_fixture VALUES (2)")
+                    with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                        await conn.fetchval("SELECT id FROM public.direct_pool_private_fixture")
             finally:
                 await db.close_async_pool()
         asyncio.run(run())

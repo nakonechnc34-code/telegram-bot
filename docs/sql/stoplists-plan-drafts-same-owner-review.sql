@@ -1,6 +1,6 @@
 -- REVIEW ONLY: explicit SAME-OWNER fallback for Supabase SQL Editor. OFF.
 -- This is NOT independent provisioning. Existing postgres already owns DB,
--- has CREATEROLE/CREATEDB/BYPASSRLS, and retains that authority. No elevation,
+-- has CREATEROLE/CREATEDB/BYPASSRLS/REPLICATION/INHERIT, and retains that authority. No elevation,
 -- LOGIN, passwords, legacy ACL changes, or runtime enablement are performed.
 -- Run the whole file in one transaction; do not remove checks or retry partials.
 BEGIN;
@@ -16,7 +16,7 @@ BEGIN
        OR NOT EXISTS (SELECT 1 FROM pg_roles r JOIN pg_database d ON d.datdba=r.oid
                        WHERE d.datname=current_database() AND r.rolname='postgres'
                          AND r.rolcanlogin AND r.rolcreaterole AND r.rolcreatedb
-                         AND r.rolbypassrls AND NOT r.rolsuper AND NOT r.rolreplication)
+                         AND r.rolbypassrls AND r.rolreplication AND r.rolinherit AND NOT r.rolsuper)
        OR EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('wokker_stoplist_plan_owner','wokker_stoplist_plan_writer'))
        OR to_regnamespace('wokker_stoplists_plan') IS NOT NULL
        OR to_regclass('public.stoplists_plan_drafts') IS NOT NULL THEN

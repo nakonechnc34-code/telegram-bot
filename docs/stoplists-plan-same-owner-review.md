@@ -3,7 +3,7 @@
 Preferred independent operator procedure remains unchanged. This alternate
 procedure requires explicit owner acknowledgement that the SQL Editor and
 existing sync/async app share the same **non-superuser postgres database
-owner**, with CREATEROLE/CREATEDB/BYPASSRLS. No independent operator separation
+owner**, with CREATEROLE/CREATEDB/BYPASSRLS/REPLICATION/INHERIT. No independent operator separation
 can be asserted. Existing postgres authority includes ability to re-grant its
 intrinsic new-feature admin-only grants; this is not least-privilege for the
 entire application credential. The new route uses its existing one-transaction
@@ -19,7 +19,7 @@ read-only inspection. The script refuses existing storage/roles or unexpected
 legacy access. It only creates the two NOLOGIN roles and private schema/table,
 temporarily grants owner database CREATE and SET, then revokes both. The
 automatic PG16+ creator admin-only memberships remain, without SET or INHERIT.
-Writer's only effective feature membership is SET-only, no ADMIN or inheritance.
+Writer's data-access membership is SET-only, with ADMIN and INHERIT false; the separate implicit creator ADMIN-only grant remains as stated.
 The test's deliberate rollback demonstrates atomic additive DDL, not full
 production backup or restore. Operator and client are the same identity; the
 risk is explicit, never masked by this test.

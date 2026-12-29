@@ -74,7 +74,7 @@ def _legacy_state(db):
 def commissioned(monkeypatch):
     try:
         with _connection() as db,db.cursor() as cur:
-            cur.execute("""CREATE ROLE postgres LOGIN CREATEROLE CREATEDB BYPASSRLS
+            cur.execute("""CREATE ROLE postgres LOGIN INHERIT CREATEROLE CREATEDB BYPASSRLS REPLICATION
                            PASSWORD 'legacy_fixture_only_password';
                 CREATE ROLE stoplists_wrong_fixture LOGIN NOINHERIT PASSWORD 'wrong_fixture_only_password';
                 CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;

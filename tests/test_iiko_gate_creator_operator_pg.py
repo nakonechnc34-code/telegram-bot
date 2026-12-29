@@ -184,6 +184,51 @@ def test_opt_in_creator_mode_separate_runtime_and_checked_rotation(created,monke
         cur.execute("DROP FUNCTION public.fixture_gate_definer()")
     assert created("c"*64).inspect_cloud_grant_off()=="grant_matches"
 
+
+def install_fixture_stat_extension(cur):
+    # Actual extension catalog membership, not a forged pg_depend row or
+    # stand-in view. No extension view contents are read in this test.
+    cur.execute("""CREATE SCHEMA extensions;
+        REVOKE ALL ON SCHEMA extensions FROM PUBLIC;
+        CREATE EXTENSION pg_stat_statements WITH SCHEMA extensions;
+        GRANT SELECT ON extensions.pg_stat_statements,extensions.pg_stat_statements_info TO PUBLIC;
+        GRANT SELECT ON extensions.pg_stat_statements TO anon;""")
+
+
+def test_exact_extension_metadata_runtime_access_drift(created,monkeypatch):
+    monkeypatch.setenv(admission.CREATOR_MODE,"1")
+    try:
+        with connection() as db,db.cursor() as cur:
+            install_fixture_stat_extension(cur)
+        assert created().inspect_cloud_grant_off()=="grant_matches"
+        monkeypatch.setenv("WOKKER_IIKO_STOPLIST_CLOUD_READ","1")
+        with created().transaction():
+            pass
+        for grant,revoke in (
+            ("GRANT USAGE ON SCHEMA extensions TO wokker_iiko_gate_runtime",
+             "REVOKE USAGE ON SCHEMA extensions FROM wokker_iiko_gate_runtime"),
+            ("GRANT USAGE ON SCHEMA extensions TO wokker_iiko_gate_owner",
+             "REVOKE USAGE ON SCHEMA extensions FROM wokker_iiko_gate_owner"),
+            ("GRANT SELECT ON extensions.pg_stat_statements TO wokker_iiko_gate_owner",
+             "REVOKE SELECT ON extensions.pg_stat_statements FROM wokker_iiko_gate_owner"),
+            ("GRANT SELECT(queryid) ON extensions.pg_stat_statements TO wokker_iiko_gate_runtime",
+             "REVOKE SELECT(queryid) ON extensions.pg_stat_statements FROM wokker_iiko_gate_runtime"),
+            ("GRANT USAGE ON SCHEMA extensions TO PUBLIC","REVOKE USAGE ON SCHEMA extensions FROM PUBLIC"),
+        ):
+            with connection() as db,db.cursor() as cur:
+                cur.execute(grant)
+            with pytest.raises(admission.AdmissionBlocked,match="legacy_acl_unqualified"),created().transaction():
+                pytest.fail("extension ACL drift must block before a permit")
+            with connection() as db,db.cursor() as cur:
+                cur.execute(revoke)
+            monkeypatch.setenv("WOKKER_IIKO_STOPLIST_CLOUD_READ","0")
+            assert created().inspect_cloud_grant_off()=="grant_matches"
+            monkeypatch.setenv("WOKKER_IIKO_STOPLIST_CLOUD_READ","1")
+    finally:
+        with connection() as db,db.cursor() as cur:
+            cur.execute("DROP EXTENSION IF EXISTS pg_stat_statements; DROP SCHEMA IF EXISTS extensions")
+
+
 def test_off_common_gate_checks_both_exact_lanes_without_env_switch(created,monkeypatch):
     monkeypatch.setenv(admission.FLAG,"0")
     monkeypatch.setenv(admission.COMPANY_MODE,"0")
@@ -298,6 +343,25 @@ def test_staged_nologin_and_once_transition_real_pg(monkeypatch,tmp_path):
             assert cur.fetchone()==(True,0)
         with connection("postgres") as db,db.cursor() as cur:
             cur.execute("REVOKE ALL ON public.fixture_stage_legacy FROM PUBLIC")
+        with connection() as db,db.cursor() as cur:
+            cur.execute("""CREATE SCHEMA extensions; REVOKE ALL ON SCHEMA extensions FROM PUBLIC;
+                CREATE VIEW extensions.pg_stat_statements AS SELECT 1 AS fixture;
+                GRANT SELECT ON extensions.pg_stat_statements TO PUBLIC""")
+        with pytest.raises(psycopg2.Error,match="stage_acl_unqualified"),connection("postgres") as db,db.cursor() as cur:
+            cur.execute(stage.read_text())
+        with connection() as db,db.cursor() as cur:
+            cur.execute("SELECT to_regnamespace('wokker_iiko_admission') IS NULL,count(*) FROM pg_roles WHERE rolname IN (%s,%s)",(OWNER,RUNTIME))
+            assert cur.fetchone()==(True,0)
+            cur.execute("DROP VIEW extensions.pg_stat_statements; DROP SCHEMA extensions")
+            install_fixture_stat_extension(cur)
+            cur.execute("GRANT USAGE ON SCHEMA extensions TO PUBLIC")
+        with pytest.raises(psycopg2.Error,match="stage_acl_unqualified"),connection("postgres") as db,db.cursor() as cur:
+            cur.execute(stage.read_text())
+        with connection() as db,db.cursor() as cur:
+            cur.execute("SELECT to_regnamespace('wokker_iiko_admission') IS NULL,count(*) FROM pg_roles WHERE rolname IN (%s,%s)",(OWNER,RUNTIME))
+            assert cur.fetchone()==(True,0)
+            cur.execute("REVOKE USAGE ON SCHEMA extensions FROM PUBLIC")
+        with connection("postgres") as db,db.cursor() as cur:
             cur.execute(stage.read_text())
         with connection() as db,db.cursor() as cur:
             cur.execute("SELECT rolname,rolcanlogin FROM pg_roles WHERE rolname IN (%s,%s) ORDER BY rolname",(OWNER,RUNTIME))
@@ -345,6 +409,7 @@ def test_staged_nologin_and_once_transition_real_pg(monkeypatch,tmp_path):
         assert password not in marker.read_text()
     finally:
         with connection() as db,db.cursor() as cur:
+            cur.execute("DROP EXTENSION IF EXISTS pg_stat_statements; DROP SCHEMA IF EXISTS extensions CASCADE")
             cur.execute("ALTER DATABASE stoplists_draft_test OWNER TO stoplists_fixture")
             cur.execute("SELECT rolname FROM pg_roles WHERE rolname=ANY(%s)",(list(ROLES),))
             present=[x[0] for x in cur.fetchall()]

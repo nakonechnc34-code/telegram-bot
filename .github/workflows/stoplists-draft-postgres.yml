@@ -11,6 +11,7 @@ on:
       - 'docs/sql/iiko-shared-admission-review-only.sql'
       - 'docs/sql/iiko-shared-admission-stage-review-only.sql'
       - 'utils/iiko_gate_provision_once.py'
+      - 'utils/iiko_shared_admission.py'
       - 'utils/iiko_supabase_ca.py'
       - 'certs/supabase-prod-ca-2021.crt'
       - 'tests/test_iiko_gate_creator_operator_pg.py'

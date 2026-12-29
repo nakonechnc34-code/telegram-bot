@@ -143,7 +143,26 @@ BEGIN
    OR has_database_privilege(r,current_database(),'CREATE')
    OR EXISTS(SELECT 1 FROM pg_namespace n WHERE n.nspname<>'wokker_iiko_admission' AND n.nspname<>'information_schema' AND n.nspname NOT LIKE 'pg_%' AND has_schema_privilege(r,n.oid,'CREATE'))
    OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname<>'wokker_iiko_admission' AND n.nspname<>'information_schema' AND n.nspname NOT LIKE 'pg_%'
-     AND c.relkind IN ('r','p','v','m','f') AND (has_table_privilege(r,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(r,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
+     AND c.relkind IN ('r','p','v','m','f') AND (has_table_privilege(r,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(r,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
+     AND NOT (
+                    n.nspname='extensions' AND c.relkind='v'
+                    AND c.relname IN ('pg_stat_statements','pg_stat_statements_info')
+                    AND NOT has_schema_privilege(r,n.oid,'USAGE,CREATE')
+                    AND c.relowner<>(SELECT oid FROM pg_roles WHERE rolname=r)
+                    AND EXISTS(SELECT 1 FROM pg_depend d JOIN pg_extension e ON e.oid=d.refobjid
+                        WHERE d.classid='pg_class'::regclass AND d.objid=c.oid AND d.objsubid=0
+                          AND d.refclassid='pg_extension'::regclass AND d.refobjsubid=0 AND d.deptype='e'
+                          AND e.extname='pg_stat_statements' AND e.extnamespace=n.oid AND e.extowner=c.relowner)
+                    AND has_table_privilege(r,c.oid,'SELECT')
+                    AND NOT has_table_privilege(r,c.oid,'SELECT WITH GRANT OPTION,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                    AND EXISTS(SELECT 1 FROM aclexplode(COALESCE(c.relacl,acldefault('r',c.relowner))) a
+                        WHERE a.grantee=0 AND a.privilege_type='SELECT' AND NOT a.is_grantable AND a.grantor=c.relowner)
+                    AND NOT EXISTS(SELECT 1 FROM aclexplode(COALESCE(c.relacl,acldefault('r',c.relowner))) a
+                        WHERE (a.grantee=0 AND (a.privilege_type<>'SELECT' OR a.is_grantable OR a.grantor<>c.relowner))
+                            OR a.grantee=(SELECT oid FROM pg_roles WHERE rolname=r))
+                    AND NOT EXISTS(SELECT 1 FROM pg_attribute x
+                        WHERE x.attrelid=c.oid AND x.attnum>0 AND NOT x.attisdropped AND COALESCE(cardinality(x.attacl),0)>0)
+                  ))
    OR EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname<>'wokker_iiko_admission' AND n.nspname<>'information_schema' AND n.nspname NOT LIKE 'pg_%' AND p.prosecdef AND has_schema_privilege(r,n.oid,'USAGE') AND has_function_privilege(r,p.oid,'EXECUTE'))
   THEN RAISE EXCEPTION 'stage_acl_unqualified'; END IF;
  END LOOP;

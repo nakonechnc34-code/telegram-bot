@@ -1,6 +1,7 @@
 """Non-exporting source maintenance precheck. No application import or workers."""
 import hashlib
 import http.client
+import http.server
 import importlib.util
 import json
 import os
@@ -11,6 +12,7 @@ import stat
 import subprocess
 import sys
 import time
+import threading
 from dataclasses import dataclass
 
 MODE = "WOKKER_MIGRATION_SOURCE_PRECHECK"
@@ -225,6 +227,43 @@ def precheck():
     return result
 
 
+class _HealthHandler(http.server.BaseHTTPRequestHandler):
+    server_version="WokkerMaintenance"
+    sys_version=""
+    def log_message(self,*_):
+        pass
+    def _respond(self,head=False):
+        healthy=self.path=="/api/health"
+        body=(b'{"status":"maintenance","application":false}' if healthy
+              else b'{"status":"maintenance","available":false}')
+        self.send_response(200 if healthy else 503)
+        self.send_header("Content-Type","application/json")
+        self.send_header("Cache-Control","no-store")
+        self.send_header("Connection","close")
+        self.send_header("Content-Length",str(len(body)))
+        self.end_headers()
+        if not head:
+            self.wfile.write(body)
+    def do_GET(self):
+        self._respond()
+    def do_HEAD(self):
+        self._respond(head=True)
+
+
+class _HealthServer(http.server.HTTPServer):
+    # Fixed port/path, one bounded socket at a time; no request log or data.
+    def get_request(self):
+        sock,address=super().get_request()
+        sock.settimeout(2)
+        return sock,address
+
+
+def health_start():
+    server=_HealthServer(("0.0.0.0",8080),_HealthHandler)
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    return server
+
+
 def main(args):
     # No supported export path, no marker writes, no app imports.
     if os.getenv(MODE)!="1" or args not in (["--precheck-only"],["--internal-precheck"]):
@@ -233,6 +272,11 @@ def main(args):
     if args==["--internal-precheck"]:
         print(json.dumps(precheck(),separators=(",",":")),flush=True)
         return 0
+    try:
+        health_start()
+    except Exception:
+        print('{"phase":"HOLD","status":"health_unavailable","export_supported":false}',flush=True)
+        return 2
     try:
         # Keep a process-level deadline even if DNS or filesystem syscall hangs.
         r=subprocess.run([sys.executable,"-I",str(Path(__file__).resolve()),"--internal-precheck"],

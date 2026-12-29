@@ -91,12 +91,24 @@ def create_app(pool,cfg,db_cfg):
 async def main():
     if not protocol.enabled(protocol.READER):
         return 0
-    cfg=protocol.config(protocol.READER)
-    cfg.directory()
+    try:
+        cfg=protocol.config(protocol.READER)
+        cfg.directory()
+    except Exception:
+        logging.getLogger(__name__).error("Control archive startup refused: private_socket_config")
+        raise
     if cfg.path.exists() or cfg.path.is_symlink():
         raise RuntimeError(protocol.ERROR)  # never unlink another live/stale socket blindly
-    db_cfg=database.target()
-    pool=await database.open_pool(db_cfg)
+    try:
+        db_cfg=database.target()
+    except Exception:
+        logging.getLogger(__name__).error("Control archive startup refused: database_config")
+        raise
+    try:
+        pool=await database.open_pool(db_cfg)
+    except Exception:
+        logging.getLogger(__name__).error("Control archive startup refused: database_pool")
+        raise
     runner=web.AppRunner(create_app(pool,cfg,db_cfg),access_log=None,shutdown_timeout=8)
     inode=None
     try:

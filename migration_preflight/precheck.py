@@ -21,6 +21,13 @@ PUBLIC_STORAGE = "storage.yandexcloud.net"
 APP_SCHEMAS = ("public", "wokker_push_policy", "wokker_push_runtime",
     "wokker_stoplists_plan", "wokker_vendor_reviews", "wokker_yandex_acl",
     "wokker_yandex_collector", "wokker_yandex_health", "wokker_yandex_ratings")
+MANAGED_SCHEMAS = ("auth","extensions","graphql","graphql_public","pgbouncer",
+    "realtime","storage","supabase_migrations","vault")
+DATABASE_OWNER_SCHEMAS = {"public","wokker_push_policy","wokker_push_runtime",
+    "extensions","supabase_migrations"}
+EXPECTED_OWNERS = {name: ("database_owner" if name in DATABASE_OWNER_SCHEMAS
+    else "wokker_role" if name in APP_SCHEMAS else "managed_role")
+    for name in APP_SCHEMAS+MANAGED_SCHEMAS}
 HOST_ENV = "WOKKER_IIKO_SHARED_ADMISSION_POOLER_HOST"
 PROJECT_ENV = "WOKKER_IIKO_SHARED_ADMISSION_POOLER_PROJECT_REF"
 DB_ENV = "WOKKER_IIKO_SHARED_ADMISSION_DB"
@@ -127,10 +134,20 @@ def read_catalog(target):
             db,user,session,version,readonly,backend_tls = cur.fetchone()
             if (db,user,session)!=(target.database,target.role,target.role) or version//10000!=17 or readonly is not True or backend_tls is not True:
                 raise ValueError()
-            cur.execute("""SELECT count(*) FILTER(WHERE nspname=ANY(%s)),
-                count(*) FILTER(WHERE left(nspname,7)='wokker_' AND NOT nspname=ANY(%s))
-                FROM pg_namespace""",(list(APP_SCHEMAS),list(APP_SCHEMAS)))
-            found, unexpected = cur.fetchone()
+            cur.execute("""SELECT n.nspname,
+                CASE WHEN left(r.rolname,7)='wokker_' THEN 'wokker_role'
+                WHEN r.rolname IN ('postgres','pg_database_owner') THEN 'database_owner'
+                WHEN left(r.rolname,9)='supabase_' OR r.rolname IN
+                    ('authenticator','pgbouncer','anon','authenticated','service_role')
+                    THEN 'managed_role' ELSE 'other_role' END
+                FROM pg_namespace n JOIN pg_roles r ON r.oid=n.nspowner
+                WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'""")
+            owners=dict(cur.fetchall())
+            found=sum(name in owners for name in APP_SCHEMAS)
+            managed=sum(name in owners for name in MANAGED_SCHEMAS)
+            unexpected=len(set(owners)-set(EXPECTED_OWNERS))
+            owner_mismatch=sum(owners.get(name)!=category for name,category in EXPECTED_OWNERS.items())
+            unknown_wokker=sum(name.startswith("wokker_") and name not in APP_SCHEMAS for name in owners)
             cur.execute("""SELECT count(*) FILTER(WHERE relkind IN('r','p')),
                 count(*) FILTER(WHERE relkind='S') FROM pg_class c JOIN pg_namespace n
                 ON n.oid=c.relnamespace WHERE n.nspname=ANY(%s)""",(list(APP_SCHEMAS),))
@@ -145,11 +162,14 @@ def read_catalog(target):
                 (SELECT count(*) FROM pg_largeobject_metadata)""")
             size,foreign,large_objects = cur.fetchone()
             return dict(version=version,backend_tls=True,read_only=True,
-                database_bytes=size,schemas=found,unknown_wokker_schemas=unexpected,
+                database_bytes=size,schemas=found,managed_schemas=managed,
+                unknown_non_system_schemas=unexpected,unknown_wokker_schemas=unknown_wokker,
+                namespace_owner_mismatches=owner_mismatch,
                 tables=tables,sequences=sequences,routines=routines,
                 managed_dependencies=dependencies,foreign_servers=foreign,
                 large_objects=large_objects,scope_qualified=found==len(APP_SCHEMAS)
-                and unexpected==dependencies==foreign==large_objects==0)
+                and managed==len(MANAGED_SCHEMAS)
+                and unexpected==owner_mismatch==dependencies==foreign==large_objects==0)
     finally:
         conn.rollback()
         conn.close()

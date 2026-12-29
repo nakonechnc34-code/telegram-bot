@@ -26,15 +26,15 @@ def isolated(monkeypatch):
 
     @contextmanager
     def connect():
-        # Actual non-super application identity, not merely SET ROLE on a
-        # superuser session. Only fixture operator can change SESSION AUTH.
-        with operator() as db:
-            with db.cursor() as cur:
-                cur.execute("SET SESSION AUTHORIZATION stoplists_app_fixture")
-            yield db
+        # Actual distinct non-super login, not a superuser SET ROLE.
+        conn=psycopg2.connect(**{**cfg,"user":"stoplists_app_fixture","password":"stoplists_actor_fixture_password"})
+        try:
+            with conn: yield conn
+        finally:
+            conn.close()
 
     with operator() as db,db.cursor() as cur:
-        cur.execute("""CREATE ROLE stoplists_app_fixture LOGIN NOSUPERUSER NOINHERIT NOBYPASSRLS;
+        cur.execute("""CREATE ROLE stoplists_app_fixture LOGIN NOSUPERUSER NOINHERIT NOBYPASSRLS PASSWORD 'stoplists_actor_fixture_password';
             CREATE ROLE wokker_stoplist_plan_owner NOLOGIN NOSUPERUSER NOINHERIT NOBYPASSRLS;
             CREATE ROLE wokker_stoplist_plan_writer NOLOGIN NOSUPERUSER NOINHERIT NOBYPASSRLS;
             CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;
@@ -197,3 +197,58 @@ def test_real_admin_http_persistence_off_then_owner_save(isolated,monkeypatch):
             monkeypatch.delenv(draft.PERSIST_FLAG)
             assert (await post("list",{})).status==404
     asyncio.run(run())
+
+
+def test_actual_owner_readiness_matches_sync_async_without_feature_storage(isolated,monkeypatch):
+    import asyncio
+    import asyncpg
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient,TestServer
+    # Production may have no feature schema/roles; readiness must not rely
+    # on the plan table or its permissions, and cannot create it.
+    with isolated() as db,db.cursor() as cur:
+        cur.execute("DROP TABLE wokker_stoplists_plan.plan_drafts")
+    cfg=parse_dsn(DSN)
+    async def auth(request):
+        actor=int(request.headers.get("X-Fixture-Actor","91"))
+        return {"user_id":actor,"is_super_admin":actor in (91,92,94)},None
+    monkeypatch.setattr(draft,"get_admin_user",auth)
+    monkeypatch.setattr(draft,"is_mobile_portal_session",lambda _:False)
+    monkeypatch.setenv(draft.FLAG,"1")
+    monkeypatch.delenv(draft.PERSIST_FLAG,raising=False)
+    async def run():
+        pool=await asyncpg.create_pool(host=cfg["host"],port=int(cfg.get("port","5432")),
+            database=cfg["dbname"],user="stoplists_app_fixture",password="stoplists_actor_fixture_password",
+            min_size=1,max_size=1,timeout=3)
+        try:
+            monkeypatch.setattr(draft,"get_pool",lambda _:pool)
+            app=web.Application()
+            app.add_routes(draft.routes)
+            async with TestClient(TestServer(app)) as client:
+                headers={"X-Wokker-Portal":"admin"}
+                url="/api/admin/stoplists-draft/readiness"
+                async def post(actor=91):
+                    return await client.post(url,json={},headers={**headers,"X-Fixture-Actor":str(actor)})
+                result=await post()
+                body=(await result.json())["data"]
+                assert result.status==200 and result.headers["Cache-Control"]=="no-store"
+                assert set(body)=={"status","identity_confirmed","active","runtime_role","postgres_version_num","role"}
+                assert body["status"]=="identity_confirmed" and body["identity_confirmed"] is True
+                assert body["runtime_role"]=="stoplists_app_fixture" and body["active"] is False
+                assert body["postgres_version_num"]//10000 in (16,17)
+                assert body["role"]["can_login"] and not body["role"]["superuser"] and not body["role"]["bypass_rls"]
+                assert cfg["dbname"] not in str(body) and "stoplists_actor_fixture_password" not in str(body)
+                assert (await post(93)).status==403
+                assert (await post(94)).status==403
+                monkeypatch.setenv(draft.PERSIST_FLAG,"1")
+                assert (await post()).status==404
+                monkeypatch.delenv(draft.PERSIST_FLAG)
+                async with pool.acquire() as conn:
+                    assert await conn.fetchval("SELECT current_user::text")=="stoplists_app_fixture"
+                    assert await conn.fetchval("SHOW transaction_read_only")=="off"
+        finally:
+            await pool.close()
+    asyncio.run(run())
+    with isolated() as db,db.cursor() as cur:
+        cur.execute("SELECT to_regclass('wokker_stoplists_plan.plan_drafts')")
+        assert cur.fetchone()==(None,)

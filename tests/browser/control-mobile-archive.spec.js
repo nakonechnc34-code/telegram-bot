@@ -3,6 +3,16 @@ const fs=require('node:fs');
 const path=require('node:path');
 const FRONT=path.resolve(__dirname,'../../frontend');
 const context='a'.repeat(32);
+const longAuditTitles=["Проверка рабочего пространства: все поверхности должны быть чистыми, исправными и готовыми к безопасной работе.","Проверяется соответствие всех элементов оформления, хранения и маркировки действующим стандартам качества."];
+async function assertItemLayout(page){
+ const sizes=await page.locator('.control-archive-item').evaluateAll(nodes=>nodes.map(el=>{
+  const title=el.querySelector('.control-archive-item-title'),status=el.querySelector('.control-archive-item-status'),label=status.querySelector('.control-archive-status-label');
+  const t=title.getBoundingClientRect(),s=status.getBoundingClientRect(),l=label.getBoundingClientRect(),box=el.getBoundingClientRect(),style=getComputedStyle(label),photos=el.querySelector('.control-archive-item-photos'),p=photos&&!photos.matches(':empty')?photos.getBoundingClientRect():null;
+  return {titleWithin:t.left>=box.left-1&&t.right<=box.right+1,statusWithin:s.left>=box.left-1&&s.right<=box.right+1,labelFits:label.scrollWidth<=label.clientWidth+1&&label.scrollHeight<=label.clientHeight+1&&l.height<=parseFloat(style.lineHeight)+1,statusBelow:s.top>=t.bottom-1,photosBelow:!p||p.top>=s.bottom-1,fullText:title.scrollHeight<=title.clientHeight+1&&title.scrollWidth<=title.clientWidth+1,visibleIcon:status.querySelector('.control-archive-status-icon').getAttribute('aria-hidden')==='true'};
+ }));
+ expect(sizes.length).toBeGreaterThan(0);for(const item of sizes)expect(Object.values(item).every(Boolean)).toBe(true);
+ await noOverflow(page);
+}
 const rows=[
  {id:'128',restaurant_name:'Северный бульвар',restaurant_key:'north',territory:'Территория · Северный бульвар',kind:'guest',completed_at:'2026-12-28T15:10:00Z',score:94},
  {id:'127',restaurant_name:'Речной квартал',restaurant_key:'west',territory:'Территория · Речной квартал',kind:'op',completed_at:'2026-12-28T13:25:00Z',score:88},
@@ -177,7 +187,7 @@ for(const legacy of [false,true])test('archive original PDF is offered only for 
     if(action==='checks/archive/list')return route.fulfill({json:{items:rows.slice(0,2),restaurants:[],more:false}});
     if(action==='checks/report'){
       expect(req.postDataJSON()).toEqual({id:127});
-      return route.fulfill({json:{report:{id:127,restaurant_name:rows[1].restaurant_name,completed_at:rows[1].completed_at,privacy_pending:false,review_required:false,sections:[{title:'Чистота и порядок',items:structuredSection.items.map((item,i)=>({type:item.kind,status:item.status,text:i===0?'Чистота рабочей поверхности':'Проверяемый пункт '+(i+1),comment:'Скрытый комментарий',photo_ids:i===0?['777']:[]}))}]}}});
+      return route.fulfill({json:{report:{id:127,restaurant_name:rows[1].restaurant_name,completed_at:rows[1].completed_at,privacy_pending:false,review_required:false,sections:[{title:'Чистота и порядок',items:structuredSection.items.map((item,i)=>({type:item.kind,status:item.status,text:i<2?longAuditTitles[i]:'Проверяемый пункт '+(i+1),comment:'Скрытый комментарий',photo_ids:i===0?['777']:[]}))}]}}});
     }
     if(action==='checks/report/photo'){
       expect(req.postDataJSON()).toEqual({id:127,photo_id:'777'});
@@ -210,14 +220,18 @@ for(const legacy of [false,true])test('archive original PDF is offered only for 
  await page.getByRole('button',{name:'‹ Назад'}).click();
  await page.getByRole('button',{name:'Открыть отчёт: Речной квартал',exact:true}).click();
  await expect(page.getByRole('button',{name:'Скачать аудит'})).toHaveCount(1);
- await expect(page.getByText('Чистота рабочей поверхности',{exact:true})).toBeVisible();
+ await expect(page.getByText(longAuditTitles[0],{exact:true})).toBeVisible();
+ await expect(page.getByText(longAuditTitles[1],{exact:true})).toBeVisible();await assertItemLayout(page);
  await expect(page.getByText('Чистота и порядок',{exact:true})).toBeVisible();
  await expect(page.getByText('Скрытый комментарий',{exact:true})).toHaveCount(0);
  expect(calls).not.toContain('checks/report/photo');
  await page.getByRole('button',{name:'Показать фото',exact:true}).click();
  await expect(page.getByRole('img',{name:'Фото пункта проверки'})).toBeVisible();
  await expect.poll(()=>calls.filter(x=>x==='checks/report/photo').length).toBe(1);
- await noOverflow(page);await capture(page,legacy?'320-hr-legacy-original':'390-hr-portal-own-original');
+ await assertItemLayout(page);await capture(page,legacy?'320-hr-legacy-original':'390-hr-portal-own-original');
+ await page.locator('.control-archive-items').scrollIntoViewIfNeeded();await capture(page,legacy?'320-status-list':'390-status-list');
+ await page.evaluate(()=>document.documentElement.style.fontSize='32px');await assertItemLayout(page);
+ await capture(page,legacy?'320-status-zoom':'390-status-zoom');await page.evaluate(()=>document.documentElement.style.fontSize='');
  const originalUrl=page.url();const [file]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Скачать аудит'}).click()]);
  expect(file.suggestedFilename()).toBe('WOKKER-Report-127.pdf');
  expect(fs.readFileSync(await file.path())).toEqual(simplePdf());expect(page.url()).toBe(originalUrl);

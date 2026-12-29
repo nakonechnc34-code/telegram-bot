@@ -5,6 +5,11 @@ on:
       - 'utils/stoplists_outbox_fixture.py'
       - 'utils/stoplists_runtime_fixture.py'
       - 'utils/iiko_shared_admission_fixture.py'
+      - 'utils/iiko_shared_admission_core.py'
+      - 'utils/iiko_shared_admission.py'
+      - 'scripts/check_iiko_sales_access.py'
+      - 'tests/test_iiko_shared_sales_boundary_pg.py'
+      - 'docs/sql/iiko-shared-admission-review-only.sql'
       - 'tests/test_iiko_shared_admission_fixture.py'
       - 'docs/sql/iiko-shared-admission-fixture-only.sql'
       - 'docs/sql/stoplists-runtime-fixture-only.sql'
@@ -39,4 +44,4 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt pytest
-      - run: python -m pytest -q tests/test_stoplists_outbox_fixture.py tests/test_iiko_shared_admission_fixture.py
+      - run: python -m pytest -q tests/test_stoplists_outbox_fixture.py tests/test_iiko_shared_admission_fixture.py tests/test_iiko_shared_sales_boundary_pg.py

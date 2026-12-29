@@ -9,6 +9,7 @@ import secrets
 from psycopg2 import OperationalError
 from db import get_conn
 from utils import employee_first_login as first
+from utils import employee_auth_pool
 from utils.security import hash_password, verify_password
 
 TTL = 300
@@ -80,7 +81,7 @@ def issue(user_id, login, password, secret, previous_key):
         return None
     cookie = secrets.token_urlsafe(32)
     digest = token_digest(cookie, secret)
-    with get_conn() as db, db.cursor() as cur:
+    with employee_auth_pool.sync_connection(get_conn) as db, db.cursor() as cur:
         state = _locked_state(cur, user_id, secret)
         if not state or not verify_password(password, state[1]):
             return None
@@ -122,7 +123,7 @@ def available(cookie, secret):
     digest = token_digest(cookie, secret)
     if not enabled() or not digest:
         return False
-    with get_conn() as db, db.cursor() as cur:
+    with employee_auth_pool.sync_connection(get_conn) as db, db.cursor() as cur:
         return _find_locked(cur,digest,secret) is not None
 
 
@@ -131,7 +132,7 @@ def cancel(cookie, secret):
     digest = token_digest(cookie,secret)
     if not enabled() or not digest:
         return
-    with get_conn() as db, db.cursor() as cur:
+    with employee_auth_pool.sync_connection(get_conn) as db, db.cursor() as cur:
         _visible(cur, "wokker_employee_browser_challenge")
         cur.execute("DELETE FROM wokker_employee_browser_challenge WHERE token_digest=%s",(digest,))
 
@@ -144,7 +145,7 @@ def complete(cookie, permanent, secret, session_key):
     if not enabled() or not digest:
         return "invalid"
     password_hash = hash_password(permanent)
-    with get_conn() as db, db.cursor() as cur:
+    with employee_auth_pool.sync_connection(get_conn) as db, db.cursor() as cur:
         found = _find_locked(cur,digest,secret)
         if found is None:
             return "invalid"

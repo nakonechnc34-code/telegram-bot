@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from psycopg2 import OperationalError
 
 from db import get_conn
+from utils import employee_auth_pool
 from utils.security import hash_password, verify_password
 
 # Deliberately not a password hash. All existing login methods reject it.
@@ -48,7 +49,7 @@ def install(cur, user_id, login, temporary):
 def _matching_hash(user, temporary):
     if not eligible(user) or not isinstance(temporary, str) or len(temporary) != 24:
         return None
-    with get_conn() as db, db.cursor() as cur:
+    with employee_auth_pool.sync_connection(get_conn) as db, db.cursor() as cur:
         cur.execute(
             """SELECT temporary_hash FROM wokker_employee_first_login
                WHERE user_id=%s AND login=%s AND expires_at>clock_timestamp()""",
@@ -67,7 +68,7 @@ def activate(user, temporary, permanent):
     if matched_hash is None:
         return False
     password_hash = hash_password(permanent)
-    with get_conn() as db, db.cursor() as cur:
+    with employee_auth_pool.sync_connection(get_conn) as db, db.cursor() as cur:
         # Keep the same lock order as credential resets and native session issuance.
         cur.execute("SELECT user_id FROM users WHERE user_id=%s FOR UPDATE", (user["user_id"],))
         if cur.fetchone() is None:
@@ -141,7 +142,7 @@ def campaign_required(user):
     """Only call after authenticating the presented password."""
     if not campaign_enabled() or not user or user.get("is_fired") or user.get("is_super_admin"):
         return False
-    with get_conn() as db, db.cursor() as cur:
+    with employee_auth_pool.sync_connection(get_conn) as db, db.cursor() as cur:
         return campaign_pending_locked(cur, user["user_id"])
 
 
@@ -159,7 +160,7 @@ def activate_campaign(user, current, permanent):
     if not stored or not verify_password(current, stored):
         return False
     password_hash = hash_password(permanent)
-    with get_conn() as db, db.cursor() as cur:
+    with employee_auth_pool.sync_connection(get_conn) as db, db.cursor() as cur:
         cur.execute("""SELECT 1 FROM users WHERE user_id=%s AND login=%s AND password_hash=%s
                        AND NOT is_fired AND NOT is_super_admin FOR UPDATE""",
                     (user["user_id"], user["login"], stored))

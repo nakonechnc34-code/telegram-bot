@@ -32,6 +32,7 @@ from routes.wokker_native_update import UPDATE_SLOTS, serve_update
 from routes.wokker_native_orders import manager_position, queue_reader, serve_order
 from utils.auth_helpers import _sync_delete_session, _sync_get_session_user, _sync_get_user
 from utils import employee_first_login as first
+from utils import employee_auth_pool
 from utils.security import _check_rate_limit, _reset_rate_limit, validate_login_data, verify_password
 from utils import login_shared_limit as shared_limit
 from utils.wokker_native_token import TTL_SECONDS, from_authorization, issue, session_key
@@ -76,7 +77,7 @@ def _sync_issue_native(user_id, expected_login, expected_hash, secret, previous_
     now = int(time.time())
     token = issue(now)
     key = session_key(token, secret, now)
-    with get_conn() as conn:
+    with employee_auth_pool.sync_connection(get_conn) as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             # Populating the same revocable store keeps password-reset and HR
             # deactivation behavior the same without sharing credential syntax.

@@ -192,13 +192,14 @@ def storage_head(host, port, context):
 
 
 def tool_ready():
-    clean={"PATH":"/usr/bin:/bin:/usr/local/bin","LANG":"C","LC_ALL":"C"}
-    def version(command, pattern):
-        r=subprocess.run(command,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-            timeout=3,check=True,env=clean)
-        return bool(re.match(pattern,r.stdout.decode("ascii","strict")))
-    return {"pg_dump17":version(["/usr/lib/postgresql/17/bin/pg_dump","--version"],r"pg_dump \(PostgreSQL\) 17\."),
-            "age":version(["/usr/bin/age","--version"],r"v?[0-9]+\.[0-9]+\.[0-9]+")}
+    import psycopg2
+    # This image only performs Psycopg metadata reads. Do not carry dump,
+    # server, encryption or image-processing binaries into a live precheck.
+    return {"python3":sys.version_info.major==3,
+            "psycopg2":psycopg2.__version__.startswith("2."),
+            "export_tools_present":any(Path(path).exists() for path in
+                ("/usr/bin/age","/usr/bin/pg_dump","/usr/lib/postgresql/17/bin/pg_dump",
+                 "/usr/lib/postgresql/17/bin/postgres","/usr/local/bin/gosu"))}
 
 
 def scan_data():

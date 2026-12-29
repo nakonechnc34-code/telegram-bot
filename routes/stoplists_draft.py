@@ -410,7 +410,7 @@ async def handle_draft(request):
     if os.getenv(FLAG)!="1":
         return response({"error":"stoplists_draft_unavailable"},404)
     operation=request.match_info["operation"]
-    persist=os.getenv(PERSIST_FLAG)=="1"
+    persist=os.getenv(PERSIST_FLAG)=="1" and direct_plan.declared_ready()
     diagnostic=persist and os.getenv(SOURCE_IDENTITY_FLAG)=="1"
     common_gate=persist and os.getenv(GATE_PREFLIGHT_FLAG)=="1"
     operator_tls=persist and os.getenv(OPERATOR_TLS_FLAG)=="1"

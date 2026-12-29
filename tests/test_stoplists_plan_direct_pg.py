@@ -78,7 +78,9 @@ def test_direct_scope_save_and_acl(monkeypatch):
     body={"id":uid,"revision":0,"plan":plan}
     monkeypatch.delenv(direct.FLAG)
     with pytest.raises(RuntimeError):draft.save_draft(91,body)
+    assert direct.declared_ready() is False
     monkeypatch.setenv(direct.FLAG,"1")
+    assert direct.declared_ready() is True
     for bad in (feature.replace(HOST,"wrong.employee.fixture.test"),feature.replace(direct.RUNTIME,"postgres"),
                 feature.replace("fixture_feature","fixture_legacy"),feature.replace("verify-full","require")):
         monkeypatch.setenv(direct.DSN,bad)
@@ -123,6 +125,20 @@ def test_direct_scope_save_and_acl(monkeypatch):
         with operator() as db,db.cursor() as cur:cur.execute(grant)
         with pytest.raises(RuntimeError):draft.list_drafts(91)
         with operator() as db,db.cursor() as cur:cur.execute(revoke)
+    # Exact policy expressions and scope function body are independently pinned.
+    with operator() as db,db.cursor() as cur:
+        cur.execute("ALTER POLICY plan_select_actor ON wokker_stoplists_plan.plan_drafts USING (true)")
+    with pytest.raises(RuntimeError):draft.list_drafts(91)
+    with operator() as db,db.cursor() as cur:
+        cur.execute("ALTER POLICY plan_select_actor ON wokker_stoplists_plan.plan_drafts USING (owner_user_id = NULLIF(current_setting('wokker.stoplists_actor',true),'')::bigint)")
+        cur.execute("""CREATE OR REPLACE FUNCTION wokker_stoplists_plan.direct_catalog(actor bigint, lock_catalog boolean)
+            RETURNS TABLE(point_key text,point_name text,territory bigint,territory_name text)
+            LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS 'BEGIN RETURN; END;'""")
+    with pytest.raises(RuntimeError):draft.list_drafts(91)
+    with operator() as db,db.cursor() as cur:
+        cur.execute("""CREATE OR REPLACE FUNCTION wokker_stoplists_plan.direct_catalog(actor bigint, lock_catalog boolean)
+            RETURNS TABLE(point_key text,point_name text,territory bigint,territory_name text)
+            LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS %s""",(direct._SCOPE_BODY,))
     # Runtime cannot directly read data; writer cannot alter owner or delete.
     with pytest.raises(psycopg2.errors.InsufficientPrivilege),direct.connection() as db,db.cursor() as cur:
         cur.execute("SELECT private_note FROM public.users")
@@ -148,6 +164,19 @@ def test_direct_scope_save_and_acl(monkeypatch):
             assert other.status==200 and (await other.json())["data"]["drafts"]==[]
             denied=await client.post("/api/admin/stoplists-draft/list",json={},headers={**hdr,"X-Fixture-Actor":"94"})
             assert denied.status==403
+            monkeypatch.delenv(direct.FLAG)
+            assert (await client.post("/api/admin/stoplists-draft/list",json={},headers=hdr)).status==404
+            @contextmanager
+            def legacy_read():
+                conn=psycopg2.connect(dsn,sslrootcert=str(ca))
+                try:
+                    with conn:yield conn
+                finally:conn.close()
+            monkeypatch.setattr(draft,"get_conn",legacy_read)
+            preview=await client.post("/api/admin/stoplists-draft/read",json={},headers=hdr)
+            assert preview.status==200 and (await preview.json())["data"]["persistence"] is False
+            monkeypatch.setattr(draft,"get_conn",no_legacy)
+            monkeypatch.setenv(direct.FLAG,"1")
     asyncio.run(api())
     with operator() as db,db.cursor() as cur:
         cur.execute("UPDATE public.users SET is_super_admin=FALSE WHERE user_id=91")

@@ -153,6 +153,16 @@ def enabled():
     return raw=="1"
 
 
+def declared_ready():
+    """UI reports preview-only if the direct transport is not configured."""
+    try:
+        if enabled():
+            _target()  # local parse/pin checks only; no connection or provider
+        return True
+    except Exception:
+        return False
+
+
 def _target():
     if not enabled():
         raise RuntimeError(_ERROR)

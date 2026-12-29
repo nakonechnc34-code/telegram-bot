@@ -8,7 +8,7 @@ const vendors=[{id:1,name:'Лима'},{id:2,name:'Лидер'},{id:3,name:'Тр�
 const mockHistory={date:today,supplier:1,supplier_name:'Лима',restaurant:'tsdm',restaurant_name:'ЦДМ',status:'sent',positions:1,batch:'active'};
 const catalog=[{sku:'A-104',name:'Томаты',unit:'кг'},{sku:'A-203',name:'Салат айсберг',unit:'шт.'}];
 
-async function app(page, {restaurants=points.slice(0,1),territory=[],holdChoices,holdSubmit,history=[mockHistory],matrix=null,beforeStage2=false}={}){
+async function app(page, {restaurants=points.slice(0,1),territory=[],holdChoices,holdSubmit,history=[mockHistory],matrix=null,beforeStage2=false,failReadAfterFinalize=false}={}){
  const html=fs.readFileSync(path.join(frontend,'procurement.html'),'utf8').replace('<head>','<head><meta name="wokker-portal" content="orders">')
    .replace('<section id="login" class="card entry">','<section id="login" class="card entry" hidden>');
  await page.route(url=>url.pathname==='/orders',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}));
@@ -26,10 +26,14 @@ async function app(page, {restaurants=points.slice(0,1),territory=[],holdChoices
    if(action==='setup')data={restaurants,territory,suppliers:vendors,supplier_access:[],configure:false,today};
    if(action==='history')data={orders:history,next_offset:null};
    if(action==='territory_queue')data={orders:matrix?[{...mockHistory,name:'Лима',expected_count:1,received:1,missing_count:0,review_ready:true}]:[],next_offset:null,metrics:{}};
-   if(matrix&&action==='summary')data=matrix;
+   if(matrix&&action==='summary'){
+     if(failReadAfterFinalize&&matrix.finalized){failReadAfterFinalize=false;return r.fulfill({status:503,json:{error:'Временно недоступно'}});}
+     data=matrix;
+   }
    if(matrix&&action==='finalize'){
      expect(body.revision).toBe(matrix.revision);
-     data={ok:true,revision:matrix.revision+1};
+     matrix={...matrix,revision:matrix.revision+1,finalized:true};
+     data={ok:true,revision:matrix.revision};
    }
    if(action==='supplier_choices'){
      expect(restaurants.some(r=>r.key===body.restaurant)).toBe(true);
@@ -277,8 +281,33 @@ test('desktop Orders keep the original form and input while typing and after app
  await expect(page.locator('.tu-context .state-chip')).toHaveText('К отправке');
  await expect(page.getByRole('button',{name:'Скачать Excel'})).toBeFocused();
  expect(await node.evaluate(el=>el.isConnected)).toBe(true);
- expect(calls.slice(callCount).map(call=>call.action)).toEqual(['finalize']);
+ expect(calls.slice(callCount).map(call=>call.action)).toEqual(['finalize','summary']);
  expect(navigations).toBe(0);
+});
+
+test('confirmed approval with interrupted read-back can only be checked, never resent',async({page})=>{
+ await page.setViewportSize({width:1440,height:900});
+ const [restaurant]=points;
+ const {calls}=await app(page,{restaurants:[],territory:[restaurant],failReadAfterFinalize:true,matrix:{
+   catalog,orders:[{...restaurant,quantities:{'A-104':'10'}}],missing:[],unmapped:[],
+   editable:true,has_batch:true,revision:3,finalized:false,shared:false,sent:false
+ }});
+ await page.getByRole('button',{name:'Заказы',exact:true}).click();
+ await page.getByRole('button',{name:/Открыть бланк: Лима/}).dblclick();
+ const amount=page.getByLabel('Томаты — ЦДМ',{exact:true});
+ const node=await amount.elementHandle();
+ const approve=page.getByRole('button',{name:'Согласовать',exact:true});
+ await approve.click();
+ await page.getByRole('dialog',{name:'Согласовать бланк?'}).getByRole('button',{name:'Согласовать',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Проверить состояние'})).toBeVisible();
+ await expect(approve).toBeDisabled();
+ await expect(page.locator('.tu-order-loading')).toHaveCount(0);
+ expect(await node.evaluate(n=>n.isConnected)).toBe(true);
+ expect(calls.filter(c=>c.action==='finalize')).toHaveLength(1);
+ await page.getByRole('button',{name:'Проверить состояние'}).click();
+ await expect(page.locator('.tu-context .state-chip')).toHaveText('К отправке');
+ expect(calls.filter(c=>c.action==='finalize')).toHaveLength(1);
+ expect(await node.evaluate(n=>n.isConnected)).toBe(true);
 });
 
 // The two previously rejected action groups only. Uses the real page/stylesheet
@@ -361,7 +390,7 @@ for(const width of [1440,390,320])test('territory order action review '+width+'p
         await approve.click();
         await page.getByRole('dialog',{name:'Согласовать бланк?'}).getByRole('button',{name:'Согласовать',exact:true}).click();
         await expect(page.locator('.tu-context .state-chip')).toHaveText('К отправке');
-        expect(calls.slice(count).map(c=>c.action)).toEqual(['finalize']);
+        expect(calls.slice(count).map(c=>c.action)).toEqual(['finalize','summary']);
         const mark=page.getByRole('button',{name:'Отметить отправку',exact:true});
         await expect(mark).toBeEnabled();
         await expect(mark).toHaveAccessibleDescription(/Кнопка только отмечает отправку/);

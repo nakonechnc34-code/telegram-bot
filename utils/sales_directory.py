@@ -3,7 +3,7 @@ from datetime import date
 import json
 
 from aiohttp import web
-from utils.auth_helpers import operations_admin
+from utils.operations_roles import operations_admin
 from utils.sales_restaurant_status import active_sql
 
 def is_ordinary_standards_specialist(user):

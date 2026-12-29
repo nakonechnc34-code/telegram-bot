@@ -120,7 +120,7 @@ async def core():
     assert not os.getenv("FIXTURE_READER_PUBLIC")
     h={"Cache-Control":"no-store"}
     async def bridge(request):
-        if (request.raw_path!=PATH or "X-Wokker-Portal" in request.headers or "Cookie" in request.headers
+        if (request.raw_path!=PATH or request.host.lower()!="wokkeruser.ru" or "X-Wokker-Portal" in request.headers or "Cookie" in request.headers
             or "X-Fixture-Assertion" in request.headers or len(request.headers.getall("Authorization",[]))!=1
             or request.headers.getall("Origin",[]) not in ([],["https://wokkeruser.ru"])):
             return web.json_response({"error":"forbidden"},status=403,headers=h)
@@ -237,7 +237,8 @@ def process(mode,tmp_path,signer=None):
 
 
 def request(mode,path,body=None,token=None,status=200,headers=None,raw=None):
-    info=dict(headers or {})
+    info={"Host":"wokkeruser.ru"} if mode=="bridge" else {}
+    info.update(headers or {})
     if token:info["Authorization"]="Bearer "+token
     data=None
     if body is not None or raw is not None:
@@ -339,12 +340,12 @@ def test_control_archive_projection_separate_process(tmp_path):
     with psycopg2.connect(READER) as conn,conn.cursor() as cur:
         cur.execute("""SELECT current_setting('default_transaction_read_only'),
             has_schema_privilege('public','USAGE'),has_schema_privilege('fixture_archive','CREATE'),
-            has_table_privilege('public.users','SELECT'),has_table_privilege('public.control_sessions','SELECT'),
-            has_column_privilege('public.control_checks','guest_id','SELECT'),
-            has_column_privilege('public.control_checks','completed_by','SELECT'),
-            has_column_privilege('public.control_checks','answers','SELECT'),
-            has_column_privilege('public.control_template_versions','definition','SELECT'),
-            has_table_privilege('public.control_check_photos','SELECT'),
+            has_table_privilege((SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='users'),'SELECT'),has_table_privilege((SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='control_sessions'),'SELECT'),
+            has_column_privilege((SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='control_checks'),'guest_id','SELECT'),
+            has_column_privilege((SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='control_checks'),'completed_by','SELECT'),
+            has_column_privilege((SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='control_checks'),'answers','SELECT'),
+            has_column_privilege((SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='control_template_versions'),'definition','SELECT'),
+            has_table_privilege((SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='control_check_photos'),'SELECT'),
             has_table_privilege('fixture_archive.visible_checks','INSERT,UPDATE,DELETE')""")
         assert cur.fetchone()==("on",False,False,False,False,False,False,False,False,False,False)
         cur.execute("SELECT guest FROM fixture_archive.visible_checks ORDER BY id")
@@ -376,6 +377,7 @@ def test_control_archive_projection_separate_process(tmp_path):
         assert [int(x["id"]) for x in result["items"]]==[ids["guest"]]
         request("bridge",PATH,{"kind":"invalid"},tokens["tu"],status=400)
         request("bridge",PATH,body,tokens["tu"],status=403,headers={"X-Fixture-Assertion":"fake"})
+        request("bridge",PATH,body,tokens["tu"],status=403,headers={"Host":"not-wokker.invalid"})
         request("reader",PATH,body,tokens["tu"],status=403)
         request("reader",DETAIL,{"id":ids["guest"]},status=404)
         request("reader","/api/control/checks/archive/download",{"id":ids["guest"]},status=404)

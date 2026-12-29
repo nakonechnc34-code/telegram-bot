@@ -67,7 +67,7 @@ def filter_toc(src, dst):
             content = rest[:-1]
             if kind in ("ACL","COMMENT"):
                 require(content and content[0] in {"TABLE","SEQUENCE","FUNCTION","SCHEMA"})
-                require(" ".join(content[1:]) in SCHEMAS[ns])
+                require(" ".join(content[1:]) in SCHEMAS[ns], f"unexpected synthetic ACL object: {ns} {content!r}")
             elif kind == "DEFAULT ACL":
                 require(content in (["DEFAULT","PRIVILEGES","FOR","TABLES"],
                                    ["DEFAULT","PRIVILEGES","FOR","SEQUENCES"],

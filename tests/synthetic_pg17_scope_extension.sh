@@ -94,7 +94,10 @@ docker exec -u postgres "$source_id" pg_dump -U fixture_admin -d "$scope_source"
 [[ "$(head -c 21 "$tmp/scope.dump.age")" == 'age-encryption.org/v1' ]]
 must_fail age -d -i "$tmp/wrong.key" "$tmp/scope.dump.age"
 age -d -i "$tmp/restore.key" "$tmp/scope.dump.age" | docker exec -i -u postgres "$target_id" pg_restore --list > "$tmp/scope.toc"
-python "$policy" toc "$tmp/scope.toc" "$tmp/scope.restore.toc"
+if ! python "$policy" toc "$tmp/scope.toc" "$tmp/scope.restore.toc"; then
+ # Only synthetically generated TOC metadata, never real data/credentials.
+ cat "$tmp/scope.toc"; exit 2
+fi
 # Separate authentic archive containing an unexpected managed schema.
 docker exec -u postgres "$source_id" pg_dump -U fixture_admin -d "$scope_source" -Fc --strict-names "${scope_args[@]}" --schema=auth |
  age -r "$recipient" -o "$tmp/toobroad.dump.age"

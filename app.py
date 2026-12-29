@@ -80,6 +80,7 @@ from routes.content import routes as content_routes
 from routes.core import routes as core_routes
 from routes.notification_positions import routes as notification_position_routes
 from routes.stoplists_draft import routes as stoplists_draft_routes
+from routes.migration_data_inventory import routes as migration_data_inventory_routes
 from routes.academy import routes as academy_routes
 from routes.sales import _recalc_summary as sales_recalc_summary, _save_records as sales_save_records
 from routes.sales import routes as sales_routes, IIKO_CHECK_HISTORY, close_iiko_check_history
@@ -767,6 +768,7 @@ app.add_routes(content_routes)
 app.add_routes(core_routes)
 app.add_routes(notification_position_routes)
 app.add_routes(stoplists_draft_routes)
+app.add_routes(migration_data_inventory_routes)
 app.add_routes(academy_routes)
 init_catalogue(app)
 app[IIKO_CHECK_HISTORY] = iiko_sales_check_history.Job()

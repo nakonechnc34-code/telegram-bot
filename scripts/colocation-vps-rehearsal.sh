@@ -11,7 +11,13 @@ readonly APP_IMAGE='wokker-colocation-vps-fixture:ci'
 readonly PG_IMAGE='postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57'
 readonly NGINX_IMAGE='nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce'
 die() { printf 'HOLD: %s\n' "$*" >&2; exit 1; }
-[[ $# == 3 && $1 == --test-only && $2 == --source-repo ]] || die 'usage: sudo bash scripts/colocation_vps_rehearsal.sh --test-only --source-repo /trusted/git/repo'
+if [[ $# == 2 && $1 == --test-only && $2 == --fetch-source ]]; then
+    fetch_source=1
+elif [[ $# == 3 && $1 == --test-only && $2 == --source-repo ]]; then
+    fetch_source=0
+else
+    die 'usage: sudo bash scripts/colocation-vps-rehearsal.sh --test-only --fetch-source (or --source-repo /trusted/git/repo)'
+fi
 [[ $(id -u) == 0 ]] || die 'local rootful Docker operator required'
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || die 'locked linux amd64 fixture only'
 for c in docker git tar openssl sha256sum python3 ss flock realpath awk sort; do
@@ -19,8 +25,10 @@ for c in docker git tar openssl sha256sum python3 ss flock realpath awk sort; do
 done
 [[ -S /var/run/docker.sock ]] || die 'local Docker socket missing'
 [[ -z ${DOCKER_HOST:-} && -z ${DOCKER_CONTEXT:-} ]] || die 'ambient Docker endpoint refused'
-repo=$(realpath -e -- "$3")
-[[ -d $repo ]] || die 'trusted source repository required'
+if (( ! fetch_source )); then
+    repo=$(realpath -e -- "$3")
+    [[ -d $repo ]] || die 'trusted source repository required'
+fi
 # Same project may never run twice. No global pruning, host package installs,
 # native PostgreSQL actions, source credentials or remote Docker endpoint.
 exec 9>/run/lock/wokker-colocation-vps-fixture.lock
@@ -92,8 +100,22 @@ port_list=$(ss -H -ltn 'sport = :18084')
 [[ -z $port_list ]] || die 'port 18084 is occupied'
 dock ps --format '{{.Ports}}' > "$work/published-ports"
 ! grep -Eq '(^|[ :])18084->' "$work/published-ports" || die 'Docker port 18084 is occupied'
-# Read only the pinned Git object in the explicitly supplied repository.
-git_read() { env -i PATH="$PATH" HOME="$work" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c safe.directory="$repo" -C "$repo" "$@"; }
+# Public fetch mode creates only a fresh private bare Git repository. The
+# literal HTTPS source is fixed; no inherited Git credentials/proxy/helpers,
+# redirect, interactive prompt, SSH, file remote, or other protocol fallback.
+git_clean() {
+    env -i PATH="$PATH" HOME="$work" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+        git -c protocol.allow=never -c protocol.https.allow=always \
+        -c http.followRedirects=false -c http.sslVerify=true -c http.proxy= \
+        -c credential.helper= -c core.hooksPath=/dev/null "$@"
+}
+if (( fetch_source )); then
+    repo="$work/source.git"
+    git_clean init --bare -q "$repo"
+    git_clean -C "$repo" fetch --no-tags --depth=1 https://github.com/nakonechnc34-code/telegram-bot.git "$SOURCE_SHA"
+fi
+# Read only the pinned Git object, never build from a worktree or remote branch.
+git_read() { git_clean -c safe.directory="$repo" -C "$repo" "$@"; }
 [[ $(git_read rev-parse --verify "$SOURCE_SHA^{commit}") == "$SOURCE_SHA" ]] || die 'pinned #885 commit missing'
 [[ $(git_read rev-parse "$SOURCE_SHA^{tree}") == "$SOURCE_TREE" ]] || die 'pinned source tree mismatch'
 git_read archive --format=tar "$SOURCE_SHA" > "$work/source.tar"

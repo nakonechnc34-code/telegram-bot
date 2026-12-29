@@ -21,6 +21,7 @@ import secrets
 import hashlib
 from middleware.rate_limit import get_client_ip
 from utils import employee_first_login as first
+from utils import employee_auth_pool
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from utils import login_shared_limit as shared_limit
 from routes.auth import _sync_get_user_by_login
@@ -116,7 +117,7 @@ async def _timesheet_user(request):
     return user, None
 
 def _sync_timesheet_create(user_id, token, expected_password_hash):
-    with get_conn() as conn:
+    with employee_auth_pool.sync_connection(get_conn) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT 1 FROM users WHERE user_id=%s AND password_hash=%s AND NOT is_fired FOR UPDATE",
                         (user_id, expected_password_hash))

@@ -95,7 +95,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(docker exec "$POSTGRES_SERVICE_ID" psql -X -U portal -d portal_test -Atc 'SHOW server_version_num')" = 170011
-          python -m pytest -q -rs tests/test_portal_employee_first_login.py tests/test_portal_employee_browser_challenge.py tests/test_portal_employee_schema_install.py --junitxml="$RUNNER_TEMP/first-login-pg17.xml"
+          python -m pytest -q -rs tests/test_portal_employee_first_login.py tests/test_portal_employee_browser_challenge.py tests/test_portal_employee_schema_install.py tests/test_portal_employee_auth_pool.py --junitxml="$RUNNER_TEMP/first-login-pg17.xml"
           python - <<'PY'
           import os
           import xml.etree.ElementTree as ET
@@ -106,6 +106,7 @@ jobs:
           assert any(c.get("name") == "test_runtime_employee_preflight_is_default_off_and_once" for c in cases)
           assert any(c.get("name") == "test_browser_challenge_end_to_end_atomic_reload_expiry_roles_and_rollback" for c in cases)
           assert any(c.get("name") == "test_atomic_employee_install_supabase_default_acl_and_rollback" for c in cases)
+          assert any(c.get("name") == "test_employee_auth_pool_direct_role_and_fail_closed_routing" for c in cases)
           assert all(c.find("skipped") is None for c in cases)
           PY
 
@@ -130,4 +131,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
         working-directory: tests/browser
       - run: npx playwright test -c sales-workspace.config.js
+        working-directory: tests/browser
+      - name: Approved desktop password renewal (exact UI fixture)
+        run: npx playwright test portal-desktop-entry.spec.js --grep 'desktop password renewal uses only new password twice' --browser=chromium
         working-directory: tests/browser

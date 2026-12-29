@@ -5,7 +5,10 @@
 > без отдельно согласованного действия. Не переносить реальные данные в CI,
 > исходники, Library, чат, VPS или общую облачную среду.
 > Сам факт готовности кода не разрешает создание backup, DDL или активацию;
-> дождаться отдельно согласованного окна.
+> дождаться отдельно согласованного окна. Перенос базы отложен на январь;
+> в текущей работе никакие production backup/DDL/credentials не выполняются.
+> Эта редакция относится к **фазе кампании №773**, а не отдельной фазе
+> индивидуальных temporary credentials.
 
 ## 1. Точный охват и точки входа
 
@@ -26,8 +29,10 @@
   Android могут вручную открыть /first-login на wokkeruser.ru. Отдельные
   веб-входы также направляют туда. Тайный гость не получает staff-сессию.
 - Повтор start.sql не добавляет участников. Новые сотрудники используют
-  индивидуальный first-login; повторно принятые или появившиеся после
-  снимка не добавляются автоматически, их учитывать отдельным процессом.
+  индивидуальный first-login только после отдельного выпуска и проверки
+  фазы 2; в фазе кампании FIRST_LOGIN и DELEGATED_RESETS остаются OFF.
+  Повторно принятые или появившиеся после снимка не добавляются автоматически;
+  их учитывать отдельным процессом.
 
 ## 2. Защищённая резервная копия и проверка восстановления
 
@@ -65,103 +70,128 @@
 - Если экспорт/восстановление/ACL не подтверждены — STOP. Не заменять полную
   копию выгрузкой usernames/password_hash или SELECT * с персональными данными.
 
-## 3. Миграции и фактический runtime preflight
+## 3. Миграции и фактический runtime preflight — фаза №773
 
-- После подтверждённой копии и восстановления согласовать operator-only DDL
-  отдельно. Только свежая установка одним атомарным файлом
-  `ops/employee_password_campaign/install_four_tables.sql`
-  ([защищённый порядок](wokker-employee-ddl-install.md)), а не исторические
-  065/067/068 отдельно: default ACL Supabase может дать Data API доступ.
-  Схема соответствует фактическому runtime search_path (production public
-  нужно подтвердить). Любая частично установленная таблица — STOP.
-- Создавать таблицы с согласованным владельцем runtime. Не использовать
-  shared elevated SQL Editor как доказательство runtime доступа, не давать
-  superuser/BYPASSRLS, не менять DATABASE_URL, не отключать RLS. Роли
-  anon/authenticated/service_role не должны иметь привилегий на новые таблицы;
-  явные default ACL Supabase надо проверить. При расхождении — stop, только
-  отдельное узкое согласование исправлений новых таблиц, без blanket grants.
-- `ops/employee_password_campaign/preflight_four_tables.sql` — дополнение
-  к старому трёхтабличному отчёту. Выполнять фактической ролью приложения
-  через psql с ON_ERROR_STOP=1, после четырёх таблиц. Read-only snapshot,
-  statement_timeout 2s, lock_timeout 1s; row_security=off заставляет
-  PostgreSQL отказаться при фильтрующем RLS, не даёт обхода.
-- Строгие результаты: non-super/non-bypass, все 4 installed/owner,
-  RLS enabled, not forced, runtime visible, no PUBLIC/other ACL/policies,
-  0 Data API roles with access (including column and MAINTAIN), 0 owner-memberships, 0 non-owner column ACL, 0 linked sequences, ordinary tables only, CRUD true; users и четыре session stores
-  имеют необходимые права и полную runtime видимость, admin_audit INSERT.
-  Любое FALSE/NULL/error — STOP. Не выводить идентификаторы/хэши/токены.
-- В отчёте cohort: unknown flags/invalid login/collisions=0, already_started
-  false, enrolled=pending=completed=0, eligible_not_enrolled=eligible,
-  open invitations/challenge_rows/live_challenges=0.
-- Если прямой доступ runtime отсутствует, новый диагностический код может
-  выполнить тот же фиксированный SQL через фактический app pool, но только
-  после отдельного выпуска OFF и отдельного временного запуска с
-  `WOKKER_EMPLOYEE_PREFLIGHT_ENABLED=1` и новым каноническим UUID
-  `WOKKER_EMPLOYEE_PREFLIGHT_RUN_ID`. Логи содержат агрегаты/статус, не имена
-  роли или schema, не DB URL. При status database_preflight_ready готова
-  только БД, не backup/устройства/кампания. До установки таблиц тот же статус
-  missing_schema с installed=0 возвращает только две дополнительные булевы
-  величины: fresh_install_schema_ready (однозначная runtime schema, USAGE,
-  CREATE, REFERENCES на users.user_id) и existing_dependencies_ready (6
-  существующих хранилищ доступны по строгой metadata проверке и полной
-  видимости RLS). Частичная установка не считается fresh. TRUE в обоих
-  полях не разрешает DDL без backup/restore и отдельного согласования. После проверки снять флаг; не
-  использовать старый трёхтабличный статус как доказательство 068.
+Последняя подтверждённая production диагностика №762: **0 из 4** целевых
+таблиц, actual sync/async identity совпала, но legacy роль обладает
+BYPASSRLS, CREATEROLE, CREATEDB и REPLICATION. Это исторический read-only
+снимок, не подтверждение текущего каталога или разрешение на операцию.
+Перенос БД на январь; повторить metadata-only inventory целевой БД непосредственно
+перед будущим согласованным окном.
+
+1. **Перед DDL:** все feature flags OFF; backup/restore проверен в отдельном
+   согласованном окне. Подтвердить точные target DB/схему, 0/4 (любая
+   частичная установка — STOP), ordinary users + four session stores,
+   required columns, exact password trigger 022, RLS visibility, current
+   owner/ACL/default ACL. Проверить, что доступны независимые provisioning
+   permissions, позволяющие установить роль и переключить owner внутри
+   операционной транзакции. Не расширять existing app role.
+2. **Provisioning only:** независимая LOGIN NOINHERIT, non-super,
+   non-BYPASSRLS, NOCREATEROLE, NOCREATEDB, NOREPLICATION feature role,
+   отдельное TLS verify-full подключение к той же database. Не менять
+   общий DATABASE_URL, legacy ownership, global default ACL, Data API
+   roles, push flags. Модель минимальных прав — точная матрица
+   [dedicated role design](employee-password-dedicated-role-design.md).
+   PostgreSQL 16/17 несуперпользовательский CREATEROLE может автоматически
+   получить admin membership новой роли; снять временные memberships
+   после provisioning. Runtime audit требует **0 memberships в обе стороны**.
+   Если это невозможно средствами подтверждённого оператора — STOP.
+3. **Установка:** только после отдельного согласия временно разрешить
+   узкие schema USAGE/CREATE и REFERENCES(users.user_id), выполнить ровно
+   один защищённый атомарный файл `ops/employee_password_campaign/install_four_tables.sql`
+   с feature owner в подтверждённой схеме (обычно public). Не исторические
+   065/067/068 отдельно. Никаких данных когорты/паролей. После
+   установки отозвать CREATE, REFERENCES, временные memberships; schema
+   USAGE сохраняется. Проверить absence of PUBLIC/Data API/extra column ACL,
+   policies, linked sequences, force RLS; 4/4 owner-only, RLS on.
+4. **Read-only audit:** только после OFF релиза №773, согласованного
+   отдельного DSN и подтверждения credentials у владельца, включить
+   `WOKKER_EMPLOYEE_AUTH_POOL_ENABLED=1` при
+   `WOKKER_EMPLOYEE_PASSWORD_CAMPAIGN=0`,
+   `WOKKER_EMPLOYEE_FIRST_LOGIN=0`,
+   `WOKKER_EMPLOYEE_DELEGATED_RESETS=0`,
+   `WOKKER_EMPLOYEE_BROWSER_CHALLENGE=0`.
+   Dedicated sync/async audit uses actual separate direct identities,
+   verifies `ops/employee_password_campaign/dedicated_pool_audit.sql`;
+   при readiness blocked — STOP, без fallback и без увеличения grants.
+   Первый этап OFF не переключает legacy issuers. Credentials только
+   private deployment configuration, не выводить DSN/role names в логах.
+   Старый `preflight_four_tables.sql` и №762 one-shot проверяют legacy
+   профиль с broad table SELECT users/admin_audit INSERT; для новой role
+   они **не являются разрешением**. Не выдавать лишние права ради их green.
+5. **Агрегатно:** сверить eligibility, excluded superadmins, invalid
+   login/unknown flags/case collisions = 0, already_started=false,
+   enrolled=pending=completed=0, invitation/challenge rows=0. Не выводить
+   идентификаторы, хэши, логины, пароли или токены.
 
 ## 4. Smoke, физические устройства и включение
 
-1. На disposable PG17 с синтетическими сотрудниками: exact миграции,
-   runtime non-super роли и preflight, контроль guest/super/fired, RLS/ACL,
-   повтор start, reset→challenge→смена, concurrent/replay/expiry, отзыв
-   сеансов и отказ при ошибке транзакции. Выполнять тесты в loopback
-   portal_test: `python -m pytest -q tests/test_portal_employee_first_login.py tests/test_portal_employee_browser_challenge.py`.
-2. В production не начинать массовый старт ради пилота: start.sql
-   записывает ВСЮ когорту. После backup/DDL/preflight и отдельного согласия
-   на flags выполнить маленький smoke только на заранее согласованном
-   синтетическом активном аккаунте: включить индивидуальный first-login
-   и browser challenge, campaign ещё OFF, delegated resets OFF.
-   Проверить физический desktop/iPhone/current signed Android/старый Android
-   (у старого вручную legacy URL), а также отдельные веб-входы. Никаких
-   реальных работников, рассылок, тестовых паролей в чатах. Доступ к старому
-   паролю не должен дать рабочую сессию на новом входе; после смены новая
-   сессия и правильные роли; проверить отказ при отзыве/повторе и исчезновение
-   индивидуальной записи/шлюза. Если tenant/пилот нельзя изолировать — stop.
-3. Только после физического smoke согласовать флаг campaign и конкретное
-   окно; включить campaign после согласованного перезапуска, пока таблицы
-   пусты (без member ещё никого не блокирует). Сохранить `WOKKER_EMPLOYEE_DELEGATED_RESETS=0`. Убедиться, что
-   секрет портала установлен и валиден, не выводить значение. Проверить
-   рабочий health и свежий read-only preflight снова.
-4. Исключить конкурирующие операции создания/увольнения/смены ролей на
-   коротком окне. Запустить `ops/employee_password_campaign/start.sql`
-   один раз согласованной не-elevated ролью. SQL берёт блокировку users, повторно проверяет NULL-флаги/логины/коллизии и отсутствие ранее записанных участников до первого старта,
-   пишет только marker/members. До исполнения подтвердить exact число
-   eligible, excluded super и пустой cohort. После: already_started
-   до=false, enrolled=pending=eligible_before, completed=0, super/fired/unknown=0.
-   При неожиданном результате не повторять и не удалять записи; остановить
-   активацию и сверить причины. Проверить health и вход суперадмина.
-5. Рабочие флаги campaign/first-login/browser challenge включать только
-   явно. При обнаружении проблемы на одном клиенте остановить продвижение
-   и зафиксировать агрегаты без персональных данных.
+1. Disposable PG17/16: exact 065/067/068 combined install, operator lock,
+   actual direct LOGIN role и all seven issuer transactions, guest/super/fired,
+   RLS/ACL drift, replay/expiry, atomic challenge, partial rollback.
+   CI `tests/test_portal_employee_auth_pool.py` и exact portal workflow.
+   Это не замена backup/restore, реального TLS или physical clients.
+2. До массовой кампании — синтетические исключительные аккаунты в
+   отдельном staging, реальный desktop/iPhone/current signed Android/legacy
+   Android и отдельные веб-входы. Одно обычное подтверждённое login; approved
+   desktop `/first-login/change` показывает заголовок «Обновите пароль»,
+   только новое значение и подтверждение, не логин/старый пароль.
+   HTML/JS сохранены побайтно от approved №693. Legacy fallback
+   `/first-login` остаётся отдельным способом совместимости, его фактическая
+   способность на старых физических устройствах не подтверждена.
+   Проверить успешное завершение, отсутствие старых revoked sessions, права
+   guest, superadmin exemption и отказ при ошибке выдачи. Не проводить
+   массовый production start ради smoke.
+3. Фаза 1 не смешивается с индивидуальным FIRST_LOGIN/DELEGATED_RESETS;
+   не включать их ради production pilot. Если физический пилот требует
+   temporary credentials, это отдельная фаза 2 с отдельным ACL и approval.
+   Не начинать массовый запуск до выполнения физического сценария в
+   изолированной среде и согласования окна.
+4. **Однократный cohort start**, только после всех gates и отдельного
+   согласования: остановить конкурирующие user creation/role/firing
+   operations. Feature runtime не имеет сильного table LOCK и не получает
+   broad UPDATE. Подтверждённый оператор в **одном соединении/транзакции**
+   получает SHARE ROW EXCLUSIVE users lock под законным legacy owner,
+   переключается локально на feature owner, исполняет остальную часть exact
+   `start.sql` и делает COMMIT в той же transaction. No separated sessions.
+   Если требуется временная operator membership, применить и снять только
+   в согласованном закрытом окне до повторного direct-role audit и до
+   включения campaign; не оставлять permanent membership. Нет проверенного
+   оператора/возможности однотранзакционного перехода — STOP.
+   Сверить exact eligible / excluded, enrolled=pending=eligible_before,
+   completed=0, marker singleton, no super/fired/unknown. Не менять пароли
+   или существующие сессии. При неожиданном результате не повторять
+   start, сохранять историю и сверить причины.
+5. **Активация:** после нового direct sync/async audit ready без drift,
+   exact deployed commit + security audit resolution, подтверждённого
+   physical smoke и отдельной авторизации согласовать campaign=ON и
+   browser challenge=ON; dedicated pool ON, FIRST_LOGIN/DELEGATED_RESETS
+   остаются OFF. Не переключать global DB_URL. После перезапуска проверить
+   health/контрольный вход и агрегаты. Если любая реплика не совпала или
+   роль blocked — остановить, не fallback.
 
 ## 5. Откат и доказательство
 
-- До первого запуска: выключить диагностический/новые flags, не выполнять
-  start. Пустые таблицы не трогать без отдельно утверждённого DDL.
-- Если сломался только desktop challenge: выключить лишь
-  WOKKER_EMPLOYEE_BROWSER_CHALLENGE, legacy /first-login остаётся;
-  незавершённые попытки повторяют обычный вход.
-- Если campaign начата и incident требует приостановки: согласованно
-  выключить campaign flag, оставить member историю, завершённые новые
-  пароли и individual first-login/invitations. Не восстанавливать старые
-  хэши/отозванные сессии, не удалять marker/members. Индивидуальный доступ
-  восстанавливается узким authorised reset. Не выключать режим first-login
-  пока существуют выданные временные приглашения.
-- Полный restore production — отдельный disaster recovery план с проверкой
-  потери изменений и подтверждением владельца, не обычный откат flags.
-- Синтетическая проверка в test suite доказывает безопасный DROP четырёх
-  новых таблиц только в disposable schema, сохранение синтетических users
-  и sessions; это не является инструкцией для production и не доказывает
-  наличие реальной резервной копии.
+- До первого запуска: feature flags OFF, не стартовать. Не DROP пустые
+  таблицы без отдельного DDL согласования.
+- При сбое кампании остановка = все обслуживающие экземпляры
+  campaign OFF, browser challenge OFF и dedicated pool OFF, подтверждённо,
+  без старой ON реплики. Не удалять marker/members; completed новые
+  пароли и история остаются, pending используют прежние пароли. Не
+  восстанавливать revoked sessions/hashes. Живой challenge OFF не
+  завершится, но запись может остаться; перед повторным согласованным
+  включением выдержать полный TTL 300с после последней ON реплики и
+  агрегатно подтвердить отсутствие живых challenge. Запись новой когорты
+  не повторять. См. отдельную репетицию partial rollback №784.
+- Не включать индивидуальные temporary credentials для аварийного
+  восстановления без отдельной проверенной фазы 2/ACL. Full production
+  restore — отдельный disaster recovery с согласованием возможной потери
+  изменений; не обычный откат flags.
+- Синтетическая репетиция доказала сохранение исходного pending и
+  superadmin access, новых completed hashes, отсутствие resurrected tokens,
+  membership history при OFF и повторный pending guard после TTL.
+  Она не доказывает physical devices, все реальные реплики, TLS/role
+  provisioning, backup/restore. Ни одной production операции здесь нет.
 
 ## Минимальные согласования, которые фиксирует оператор
 

@@ -17,6 +17,7 @@ from db import init_pool, close_pool, get_conn, get_pool, init_async_pool, close
 from middleware.cache import clear_cache
 from utils.auth_helpers import _sync_get_session_user, _sync_get_user
 from utils.security import hash_password
+from utils import employee_auth_pool
 from utils.wokker_favicon import with_favicon_source
 from utils.wokker_fcm_preflight import firebase_preflight_context
 from utils.wokker_owner_news_server_test import owner_news_test_context
@@ -288,6 +289,9 @@ async def error_middleware(request, handler):
         return await handler(request)
     except web.HTTPException:
         raise
+    except employee_auth_pool.Unavailable:
+        return web.json_response({"error": "login_temporarily_unavailable"}, status=503,
+                                 headers={"Cache-Control": "no-store"})
     except Exception as e:
         if config.APP_ENV == "production":
             log_production_failure(request, e)
@@ -787,6 +791,7 @@ app.cleanup_ctx.append(ios_notification_startup())
 from routes.schedule_iiko_network import roster_warm_context
 app.cleanup_ctx.append(roster_warm_context)
 app.on_cleanup.append(close_iiko_check_history)
+app.cleanup_ctx.append(employee_auth_pool.context)
 app.add_routes(sales_routes)
 app.add_routes(telegram_reminder_routes.routes)
 app.add_routes(vendor_review_routes.routes)

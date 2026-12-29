@@ -1,5 +1,7 @@
 # Staff Schedule FCM distributed admission (OFF)
 
+**Combined provider OFF candidate:** this file is the current scope summary. Prior stage documents record the evidence at their original commits; statements there about unwired lanes reflect that stage, not the combined tree. The stack installs no DB schema or roles, adds no default runtime action, and does not change Amvera singleton/zeroDowntime. No production benefit or performance change is claimed while all switches are OFF. #799 OPEN projection remains separate and its actual restored PG tests must be retained if later combined.
+
 Stacked on #837, exact e2a8ddc6. Only the existing unified staff Schedule
 FCM sender is newly wired; News remains as previously wired. No production
 role, database, provider, configuration, migration, activation or release.

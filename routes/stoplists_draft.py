@@ -10,6 +10,7 @@ from psycopg2 import DatabaseError
 from db import get_conn, get_pool, _run
 from routes.portal_session import is_mobile_portal_session
 from utils.auth_helpers import denied, get_admin_user, portal_admin_request
+from utils import stoplists_plan_direct as direct_plan
 
 routes = web.RouteTableDef()
 FLAG = "WOKKER_STOPLIST_DRAFT_ADMIN"
@@ -138,10 +139,20 @@ def _plan_transaction(cur):
     cur.execute("SET LOCAL idle_in_transaction_session_timeout = '8s'")
 
 
+def _persistence_connection():
+    return direct_plan.connection() if direct_plan.enabled() else get_conn()
+
+
+def _persistence_catalog(cur,actor_id,lock=False):
+    if direct_plan.enabled():
+        return direct_plan.catalog_rows(cur,actor_id,lock)
+    return catalog_rows(cur,actor_id,lock)
+
+
 def list_drafts(actor_id):
-    with get_conn() as db, db.cursor() as cur:
+    with _persistence_connection() as db, db.cursor() as cur:
         _plan_transaction(cur)
-        points=catalog_rows(cur,actor_id)
+        points=_persistence_catalog(cur,actor_id)
         _plan_scope(cur,actor_id)
         cur.execute("""SELECT id::text,revision,plan FROM wokker_stoplists_plan.plan_drafts
             WHERE owner_user_id=%s ORDER BY updated_at DESC,id LIMIT 101""",(actor_id,))
@@ -168,10 +179,10 @@ def save_draft(actor_id,body):
         raise ValueError()
     new_id=str(_route_id(uid))
     plan=body["plan"]
-    with get_conn() as db, db.cursor() as cur:
+    with _persistence_connection() as db, db.cursor() as cur:
         # Keep the owner and live restaurant scope stable through the write.
         _plan_transaction(cur)
-        points=catalog_rows(cur,actor_id,lock=True)
+        points=_persistence_catalog(cur,actor_id,lock=True)
         validate_plan(plan,points)
         _plan_scope(cur,actor_id)
         if revision==0:

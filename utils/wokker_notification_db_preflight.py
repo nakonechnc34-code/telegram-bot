@@ -11,6 +11,7 @@ from asyncpg import PostgresError
 
 from utils.wokker_notification_aiohttp_lifecycle_draft import _GATES, _SOURCES
 from utils.wokker_notification_db_audit import audit_notification_role
+from utils import wokker_notification_direct_tls as direct
 from utils.wokker_notification_news_runtime import (
     _CONTRACT, _OWNER, _POSITION_CONTRACT, _ROLE, position_policy_enabled,
 )
@@ -99,16 +100,22 @@ def news_db_preflight_context(*, env=None, connect=_connect):
             return
         try:
             database = env.get(_DATABASE)
-            params = _target(env.get(_DSN), database)
-            tls = _verified_tls(env)
+            direct_on=direct.direct_mode(env)
+            if direct_on:
+                params=direct.direct_config(env.get(_DSN),database,expected_role=_ROLE,
+                    env=env,ca_pem=env.get(_CA),ca_b64=env.get(_CA_B64))
+            else:
+                params=dict(_target(env.get(_DSN),database),ssl=_verified_tls(env))
         except Exception:
             _LOG.warning("WOKKER news DB preflight: invalid configuration")
             return
         connection = None
         try:
-            connection = await asyncio.wait_for(connect(**params, ssl=tls), timeout=5)
+            connection = await asyncio.wait_for(connect(**params), timeout=5)
             if not enabled():
                 return
+            if direct_on:
+                await direct.attest(connection,_ROLE,database)
             async def audit():
                 async with connection.transaction(readonly=True, isolation="read_committed"):
                     grants = await audit_notification_role(

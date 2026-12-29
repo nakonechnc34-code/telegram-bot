@@ -38,6 +38,7 @@ async function loadStoplistsDraft() {
         content.innerHTML='<section class="card" aria-label="Стоп-листы"><h3>Стоп-листы</h3>'+
           '<p><strong>В разработке · выключено</strong></p><p id="sl-storage-note">Учебная настройка маршрута. Данные не сохраняются, iiko и Telegram не подключены.</p>'+
           '<div id="sl-readiness-panel" class="form-group" hidden><button id="sl-readiness" class="btn btn--outline" type="button">Проверить подключение БД</button><p id="sl-readiness-status" role="status" style="overflow-wrap:anywhere">Только сверка роли в рабочих соединениях. Ничего не сохраняется и не отправляется.</p></div>'+
+          '<div id="sl-strict-tls-panel" class="form-group" hidden><button id="sl-strict-tls" class="btn btn--outline" type="button">Проверить новый режим защиты базы</button><p id="sl-strict-tls-status" role="status">Рабочие подключения не переключаются. Проверка того же адреса и порта.</p></div>'+
           '<div id="sl-legacy-tls-panel" class="form-group" hidden><button id="sl-legacy-tls" class="btn btn--outline" type="button">Проверить рабочие соединения перед обслуживанием</button><p id="sl-legacy-tls-status" role="status">Только проверка действующих подключений. Настройки не изменяются.</p></div>'+
           '<div id="sl-direct-tls-panel" class="form-group" hidden><button id="sl-direct-tls" class="btn btn--outline" type="button">Проверить прямое TLS-соединение</button><p id="sl-direct-tls-status" role="status">Проверка сети без входа в базу и без запросов к iiko.</p></div>'+
           '<div id="sl-derived-operator-panel" class="form-group" hidden><button id="sl-derived-operator" class="btn btn--outline" type="button">Сверить отдельное защищённое соединение</button><p id="sl-derived-operator-status" role="status">Только сверка того же проекта; рабочее подключение не меняется.</p></div>'+
@@ -208,6 +209,41 @@ async function loadStoplistsDraft() {
             });
         }
 
+
+
+        if(data.persistence===true && data.legacy_tls_strict_preflight===true){
+            const panel=$('sl-strict-tls-panel'),button=$('sl-strict-tls'),output=$('sl-strict-tls-status');
+            panel.hidden=false;
+            button.addEventListener('click',async()=>{
+                if(!current()||button.disabled)return;
+                button.disabled=true;
+                output.textContent='Проверяется предложенный режим…';
+                try{
+                    const {data:result}=await api('/api/admin/stoplists-draft/legacy-tls-strict-preflight',{});
+                    if(!current())return;
+                    const reasons={
+                        configuration_unqualified:'Точное подключение или сертификат не подтверждены.',
+                        mode_active:'Новый режим уже включён.',
+                        sync_unavailable:'Синхронное защищённое соединение не подтверждено.',
+                        async_unavailable:'Асинхронное защищённое соединение не подтверждено.',
+                        identity_unqualified:'База, роль или режим чтения не подтверждены.',
+                        verified:'Оба новых клиентских соединения с проверкой сертификата и имени сервера подтверждены.'
+                    };
+                    const booleans=['configuration_qualified','sync_verified','async_verified','principal_verified'];
+                    const states=['yes','no','unverified'];
+                    if(!result||Object.keys(result).length!==9||booleans.some(k=>typeof result[k]!=='boolean')||
+                       !states.includes(result.sync_backend_tls)||!states.includes(result.async_backend_tls)||
+                       !Object.prototype.hasOwnProperty.call(reasons,result.reason)||
+                       result.provider_calls!==0||result.publication_allowed!==false||
+                       (result.reason==='verified')!==booleans.every(k=>result[k]))throw Error('unavailable');
+                    const label=v=>v==='yes'?'да':v==='no'?'нет':'не подтверждено';
+                    output.textContent=reasons[result.reason]+
+                        ' Серверный TLS: синхронный '+label(result.sync_backend_tls)+', асинхронный '+label(result.async_backend_tls)+
+                        '. Рабочие настройки не изменены. Это не разрешение на глобальное обслуживание.';
+                }catch(_){if(current())output.textContent='Проверка недоступна. Настройки не изменены.';}
+                finally{if(current())button.disabled=false;}
+            });
+        }
 
         if(data.persistence===true && data.legacy_tls_diagnostic===true){
             const panel=$('sl-legacy-tls-panel'),button=$('sl-legacy-tls'),output=$('sl-legacy-tls-status');

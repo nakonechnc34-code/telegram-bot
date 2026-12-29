@@ -363,3 +363,13 @@ def test_provision_default_off_and_expired_no_attempt(monkeypatch):
     monkeypatch.setenv(provision.FLAG,str(uuid4()))
     monkeypatch.setenv(provision.UNTIL,(datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat())
     assert provision.run_once("not-a-dsn")=="unqualified"
+
+def test_provision_plan_approval_exact_bytes(monkeypatch):
+    from hashlib import sha256
+    from utils import iiko_gate_provision_once as provision,iiko_stoplists_cloud as cloud
+    raw='{"fixture":true}'
+    monkeypatch.setenv(cloud.PLAN_ENV,raw)
+    monkeypatch.setenv(provision.PLAN_APPROVAL,sha256(raw.encode()).hexdigest())
+    assert provision._approved_plan_hash()==sha256(raw.encode()).hexdigest()
+    monkeypatch.setenv(cloud.PLAN_ENV,raw+" ")
+    with pytest.raises(ValueError):provision._approved_plan_hash()

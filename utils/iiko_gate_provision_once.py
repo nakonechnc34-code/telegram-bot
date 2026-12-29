@@ -3,6 +3,7 @@ Not a web route or a provider client. No business-data access. Never retries.
 """
 import asyncio
 from datetime import datetime,timezone,timedelta
+from hashlib import sha256
 import hmac
 import logging
 import os
@@ -17,6 +18,7 @@ from utils.iiko_shared_admission_core import METHODS
 FLAG="WOKKER_IIKO_GATE_PROVISION_ONCE"
 UNTIL="WOKKER_IIKO_GATE_PROVISION_UNTIL"
 REVISION="WOKKER_IIKO_GATE_PROVISION_APPROVED_REVISION"
+PLAN_APPROVAL="WOKKER_IIKO_GATE_PROVISION_APPROVED_PLAN_SHA256"
 _MARKER_DIRECTORY=Path("/data")
 _STAGE="wokker-iiko-stage-v1:"
 _STAGE_FINGERPRINT=r"""WITH records AS (
@@ -64,8 +66,18 @@ def _approval(now):
     return attempt,expiry
 
 
+def _approved_plan_hash():
+    raw=os.getenv(cloud.PLAN_ENV,"")
+    approved=os.getenv(PLAN_APPROVAL,"")
+    digest=sha256(raw.encode()).hexdigest()
+    if len(approved)!=64 or not hmac.compare_digest(approved,digest):
+        raise ValueError()
+    return digest
+
+
 def _prepare(now):
     attempt,expiry=_approval(now)
+    plan_hash=_approved_plan_hash()
     if os.getenv(cloud.REUSE_ROSTER_ENV)!="1" or os.getenv(cloud.AUTH_MODE_ENV)!="v2":
         raise ValueError()
     a,plan,authorization,cloud_fp,plan_fp=cloud._scope_config(cloud.source._aware(now),inspection_company=True)
@@ -87,7 +99,7 @@ def _prepare(now):
     limits=tuple(int(os.environ["WOKKER_IIKO_GATE_PROVISION_"+k]) for k in ("ACCOUNT_SECONDS","BUCKET_SECONDS","LEASE_SECONDS","LEDGER_LIMIT"))
     if not (1<=limits[0]<=300 and 1<=limits[1]<=3600 and 30<=limits[2]<=300 and 1000<=limits[3]<=1000000):
         raise ValueError()
-    return attempt,expiry,store,gate.credential_fingerprint(sales,binding),password,limits
+    return attempt,expiry,store,gate.credential_fingerprint(sales,binding),password,limits,plan_hash
 
 
 def _reserve(attempt,root):
@@ -189,7 +201,7 @@ def run_once(dsn):
         return "off"
     try:
         prepared=_prepare(datetime.now(timezone.utc))
-        attempt,expiry,store,sales_fp,password,limits=prepared
+        attempt,expiry,store,sales_fp,password,limits,plan_hash=prepared
         # The provisioner requires the real Amvera persistent mount, not a local
         # scratch folder that could disappear on the next restart.
         if not os.path.ismount(_MARKER_DIRECTORY):
@@ -200,7 +212,9 @@ def run_once(dsn):
     except Exception:
         return "unqualified"
     def verify():
-        if _approval(datetime.now(timezone.utc))!=(attempt,expiry) or UUID(os.getenv(REVISION,""))!=store.authority.revision:
+        if (_approval(datetime.now(timezone.utc))!=(attempt,expiry)
+                or UUID(os.getenv(REVISION,""))!=store.authority.revision
+                or _approved_plan_hash()!=plan_hash):
             raise ValueError()
     try:
         proof=owner.operator_transport_off(dsn)

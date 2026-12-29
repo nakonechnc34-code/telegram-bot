@@ -293,6 +293,7 @@ grant rows. Stage and subsequent transition need separate owner approval.
 One-time deployment approval identifier, exact revision and <=20 minute expiry:
 `WOKKER_IIKO_GATE_PROVISION_ONCE` (new operation UUID),
 `WOKKER_IIKO_GATE_PROVISION_APPROVED_REVISION`,
+`WOKKER_IIKO_GATE_PROVISION_APPROVED_PLAN_SHA256` (exact separately approved raw plan bytes),
 `WOKKER_IIKO_GATE_PROVISION_UNTIL`. Set explicit measured safe
 `WOKKER_IIKO_GATE_PROVISION_ACCOUNT_SECONDS`, `_BUCKET_SECONDS`,
 `_LEASE_SECONDS`, `_LEDGER_LIMIT` only with owner-approved quota evidence.

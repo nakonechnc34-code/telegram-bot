@@ -59,6 +59,30 @@ def test_default_off_and_mutually_exclusive(config, monkeypatch):
         direct.enabled()
 
 
+def test_no_pool_or_fallback_when_migrations_not_separate(config, monkeypatch):
+    import db
+    monkeypatch.setattr(db, "DB_URL", RAW)
+    monkeypatch.setattr(db, "_pool", None)
+    monkeypatch.setattr(db, "_async_pool", None)
+    monkeypatch.setenv(direct.MODE, "1")
+    monkeypatch.delenv("RUN_MIGRATIONS")
+    calls = []
+    def never(*args, **kwargs):
+        calls.append("called")
+        raise AssertionError("constructor was called")
+    monkeypatch.setattr(db, "ThreadedConnectionPool", never)
+    monkeypatch.setattr(asyncpg, "create_pool", never)
+    monkeypatch.setattr(supabase, "sync_pool", never)
+    monkeypatch.setattr(supabase, "async_pool", never)
+    with pytest.raises(RuntimeError, match="^verified direct pool unavailable$"):
+        db.init_pool()
+    async def reject():
+        with pytest.raises(RuntimeError, match="^verified direct pool unavailable$"):
+            await db.init_async_pool()
+    asyncio.run(reject())
+    assert calls == [] and db._pool is None and db._async_pool is None
+
+
 @pytest.mark.parametrize("raw", [
     RAW.replace(HOST, "other.wokker.test"), RAW.replace(HOST, "127.0.0.1"),
     RAW.replace(HOST, "x.pooler.supabase.com"), RAW.replace(HOST, "db.x.supabase.co"),

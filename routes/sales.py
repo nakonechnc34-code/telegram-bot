@@ -3119,7 +3119,7 @@ async def sales_restaurants(request: web.Request) -> web.Response:
     directory_only, start, end = parsed
     # Narrow current browser directory only; historical/metric/native paths
     # retain the exact existing implementation. Never fallback after delegation.
-    if directory_only and set(body)=={"directory_only"} and "X-Wokker-Portal" in request.headers:
+    if directory_only and set(body)=={"directory_only"} and "X-Wokker-Portal" in getattr(request,"headers",{}):
         from utils import sales_portal_directory_bridge as bridge
         try:
             selected=bridge.enabled(bridge.CORE)

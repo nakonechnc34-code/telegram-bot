@@ -252,3 +252,48 @@ def test_actual_owner_readiness_matches_sync_async_without_feature_storage(isola
     with isolated() as db,db.cursor() as cur:
         cur.execute("SELECT to_regclass('wokker_stoplists_plan.plan_drafts')")
         assert cur.fetchone()==(None,)
+
+
+
+def test_actual_source_identity_rechecks_current_owner_without_write(isolated,monkeypatch):
+    import asyncio
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient,TestServer
+    from utils import iiko_shared_admission as admission
+    async def auth(request):
+        actor=int(request.headers.get("X-Fixture-Actor","91"))
+        return {"user_id":actor,"is_super_admin":actor in (91,92,94)},None
+    monkeypatch.setattr(draft,"get_admin_user",auth)
+    monkeypatch.setattr(draft,"is_mobile_portal_session",lambda _:False)
+    monkeypatch.setenv(draft.FLAG,"1")
+    monkeypatch.setenv(draft.PERSIST_FLAG,"1")
+    monkeypatch.setenv(draft.SOURCE_IDENTITY_FLAG,"1")
+    for names in (admission._CREDENTIALS,admission._ROSTER_CREDENTIALS):
+        for k,name in names.items():monkeypatch.setenv(name,"SYNTHETIC-"+k)
+    monkeypatch.setenv(admission._ROSTER_CREDENTIALS["appId"],"SYNTHETIC-DIFFERENT-APP")
+    async def run():
+        app=web.Application()
+        app.add_routes(draft.routes)
+        async with TestClient(TestServer(app)) as client:
+            url="/api/admin/stoplists-draft/source-identity"
+            async def post(actor=91,body=None):
+                return await client.post(url,json={} if body is None else body,
+                        headers={"X-Wokker-Portal":"admin","X-Fixture-Actor":str(actor)})
+            result=await post()
+            assert result.status==200 and result.headers["Cache-Control"]=="no-store"
+            body=(await result.json())["data"]
+            assert body["same_company_key"] is True and body["same_full_credential"] is False
+            assert body["provider_calls"]==0 and not body["stoplist_permission_verified"]
+            assert "SYNTHETIC" not in str(body) and not body["publication_allowed"]
+            assert (await post(93)).status==403
+            assert (await post(94)).status==403
+            assert (await post(body={"extra":True})).status==400
+            monkeypatch.delenv(draft.SOURCE_IDENTITY_FLAG)
+            assert (await post()).status==404
+    with isolated() as db,db.cursor() as cur:
+        cur.execute("SELECT count(*) FROM wokker_stoplists_plan.plan_drafts")
+        before=cur.fetchone()
+    asyncio.run(run())
+    with isolated() as db,db.cursor() as cur:
+        cur.execute("SELECT count(*) FROM wokker_stoplists_plan.plan_drafts")
+        assert cur.fetchone()==before

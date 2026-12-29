@@ -221,3 +221,15 @@ mode refuses rather than coerce it; a separately reviewed roster+stoplist-only
 account/lane and independent provider-limit qualification or confirmed retirement
 of attendance must precede further activation. No existing environment flags or
 credentials were changed and no identity check was run against real secrets.
+
+
+When no authorized runtime shell is available, a separately approved temporary
+WOKKER_STOPLIST_SOURCE_IDENTITY_DIAGNOSTIC=1 may expose the same identity-only
+report inside the existing stoplist admin screen (requires existing draft admin
+and saved-plan persistence flags, desktop portal same-origin superadmin session
+and current owner DB recheck in read-only transaction). The existing authenticated
+POST read operation needs only an empty body; no values or hashes accepted or
+returned, no-store, fixed booleans/null, permissions unknown. Flag OFF removes
+the capability and button; withdrawal during the check suppresses response.
+Never enable this diagnostic as a source-worker flag, and remove it after the
+approved check. Tests use synthetic values only.

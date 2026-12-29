@@ -1,8 +1,9 @@
 # Source maintenance precheck (draft; no application deployment)
 
 This isolated image is intentionally excluded from the root Dockerfile,
-Amvera configuration and app startup. The Dockerfile pins the observed PostgreSQL 17 base digest and direct packages.
-A package manifest/audit must be checked before approval. It does NOT implement a dump/export, storage credentials, object
+Amvera configuration and app startup. The client-only Dockerfile requires an explicit Debian 13 base digest in
+synthetic CI. Pin the verified base and complete OS manifest after audit,
+then recheck exact CI. The previous Debian12/age image is rejected by audit. It does NOT implement a dump/export, storage credentials, object
 write, DB write, migration, file-content read or worker. The copied inventory
 scanner is the exact reviewed #896 blob
 `804bbb169cdd572f7c4377fa495eeb5b2179926b`. Only fixed aggregate codes/counts
@@ -11,8 +12,9 @@ are emitted. It uses no app imports. #880 proves synthetic ACL/restore and
 
 ## Invocation only after actual owner approval
 
-For a disposable synthetic environment build this Dockerfile (literal base
-sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8).
+For a disposable synthetic environment build this Dockerfile with the verified
+Debian13 base digest. It contains only Python, psycopg2 and CA dependencies;
+no PostgreSQL server/client executable, gosu, age, Pillow or Bleach.
 The current root configuration is not changed here. Amvera's documented
 Docker config uses a path to a Dockerfile and a scalar args string. Before a
 real source run verify independently reproduced package manifest and audit;
@@ -54,8 +56,7 @@ never data export. Future actual export needs a separate durable opaque
 attempt marker with atomic creation and no replay after uncertain completion.
 
 Precheck-only operations: fixed /data metadata via bounded scanner; filesystem
-available bytes if mount qualified; installed PG17 pg_dump and age versions
-only; no outbound HTTP at all (owner declined paid storage; direct target mTLS
+available bytes if mount qualified; installed Python/psycopg2 availability and absence of export tools; no outbound HTTP at all (owner declined paid storage; direct target mTLS
 is a separate approval/fixture); source existing DATABASE_URL in-memory only
 with exact approved Supabase host/project/db/port5432 and CA pin. Reject
 transaction-pooler port6543, alternate hosts, unsupported DSN options,

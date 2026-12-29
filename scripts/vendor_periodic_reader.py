@@ -568,7 +568,7 @@ def run_cycles(browser,fd,uid,gid,read_config,clock=stage.now,mono=time.monotoni
         if early_mode and (not standing.enabled() or not partial_mode or recovery_config or read_mailbox_config):
             raise stage.Stop("permission_required")
         incomplete_mode=incomplete_backoff_enabled()
-        if incomplete_mode and (not standing.enabled() or not partial_mode or recovery_config or read_mailbox_config or prior_source.enabled() or prior_hook is not None):
+        if incomplete_mode and (not standing.enabled() or not partial_mode or recovery_config or read_mailbox_config or os.getenv(prior_source.FLAG) not in (None,"","0") or prior_hook is not None):
             raise stage.Stop("permission_required")
         tombs={}
         if previous is None:

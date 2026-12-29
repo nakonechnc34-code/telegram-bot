@@ -145,7 +145,7 @@ def test_secure_ingest_route_no_legacy_auth_or_cookies(monkeypatch):
 
 @pytest.mark.skipif(not DSN,reason="dedicated isolated PostgreSQL")
 @pytest.mark.parametrize("quarantine_case",["dispose","starting_baseline","starting_baseline_growth","starting_baseline_group_shift","rollover","auto_rollover","stale_refresh","stale_refresh_late","missing_deferred","ordinary_quarantine","attempt_hold_stale","attempt_hold_late","presend_lock","postsend_lock",True,False])
-def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case,caplog):
+def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,tmp_path,quarantine_case):
     conn=psycopg2.connect(DSN)
     assert conn.info.dbname=="yandex_collector_test"
     now=datetime.now(timezone.utc)
@@ -1848,10 +1848,11 @@ def test_scoped_tokens_actual_snapshot_replay_revocation_and_owner(monkeypatch,t
                                 missing_rows=[*old[:-1],*new_rows[len(old):]]
                                 clock_ref[0]+=timedelta(seconds=30)
                                 next_raw=new_source(missing_rows,clock_ref[0])
+                                diagnostic_log=Mock()
+                                cut.setattr(rollover_queue._LOG,"warning",diagnostic_log)
                                 with pytest.raises(v.Conflict):v.action(session,own,"territories",op)
-                                diagnostic=[r.getMessage() for r in caplog.records if r.name==rollover_queue.__name__]
-                                assert diagnostic[-1]=="Vendor rollover diagnostic: reason=missing_prior_disabled counters="+str({"missing_prior":1,"prior_visible":len(old),"unseen_previous":0})
-                                assert all("0000303" not in msg and "0000304" not in msg for msg in diagnostic)
+                                diagnostic_log.assert_called_once_with("Vendor rollover diagnostic: reason=%s counters=%s",
+                                     "missing_prior_disabled",{"missing_prior":1,"prior_visible":len(old),"unseen_previous":0})
                                 cut.setenv(rollover_queue.MISSING_PRIOR_FLAG,"1")
                                 missed=v.action(session,own,"territories",op)
                                 assert missed["ready"] and missed["pending"]==2
@@ -3206,9 +3207,11 @@ def test_claim_revalidation_is_bounded_and_never_reclaims(monkeypatch,scenario):
         assert exchange.await_count==(4 if scenario=="exhausted" else (3 if scenario=="proof_lost" else 2))
 
 
-def test_vendor_rollover_failure_diagnostic_is_fixed_and_aggregate_only(caplog):
+def test_vendor_rollover_failure_diagnostic_is_fixed_and_aggregate_only(monkeypatch):
     from utils import vendor_rollover_queue as rollover
     from utils import vendor_observation_transport as obs
+    diagnostic_log=Mock()
+    monkeypatch.setattr(rollover._LOG,"warning",diagnostic_log)
     with pytest.raises(obs.Reject):
         rollover._reject("pending_fence",True,{
             "pending_total":35,"uncertain":3,"deferred_pending":1,
@@ -3216,12 +3219,11 @@ def test_vendor_rollover_failure_diagnostic_is_fixed_and_aggregate_only(caplog):
             "source":"SENSITIVE-SOURCE","order_number":"SENSITIVE-ORDER",
             "missing_prior":-1,"prior_visible":200001,
         })
-    records=[r.getMessage() for r in caplog.records if r.name==rollover.__name__]
-    assert records==["Vendor rollover diagnostic: reason=pending_fence counters="+str(
-        {"pending_total":35,"uncertain":3,"legacy_pending":0,"legacy_uncertain":0,"deferred_pending":1})]
+    diagnostic_log.assert_called_once_with("Vendor rollover diagnostic: reason=%s counters=%s",
+        "pending_fence",{"pending_total":35,"uncertain":3,"legacy_pending":0,"legacy_uncertain":0,"deferred_pending":1})
     with pytest.raises(obs.Reject):
         rollover._reject("SENSITIVE-REASON",True,{"pending_total":"SENSITIVE-COUNT"})
-    assert caplog.records[-1].getMessage()=="Vendor rollover diagnostic: reason=unexpected_rejection counters={}"
-    size=len(caplog.records)
+    assert diagnostic_log.call_args.args==("Vendor rollover diagnostic: reason=%s counters=%s","unexpected_rejection",{})
+    size=diagnostic_log.call_count
     with pytest.raises(obs.Reject):rollover._reject("pending_fence",False,{"pending_total":35})
-    assert len(caplog.records)==size
+    assert diagnostic_log.call_count==size

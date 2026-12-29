@@ -204,3 +204,108 @@ def test_actual_ios_worker_failed_finish_closes_gate(monkeypatch):
         assert await run_ios_cycle(pool, "news", env, transport_factory=Transport) is None
         assert entered == [True] and pool.claims == 1
     asyncio.run(case())
+
+
+def test_smtp_opt_in_cancelled_thread_never_reopens_admission(monkeypatch):
+    monkeypatch.setenv(drain.SMTP_FLAG,"1")
+    monkeypatch.setenv(drain.FLAG,"0")
+    ledger=drain.ProviderLedger()
+    monkeypatch.setattr(drain,"ledger",ledger)
+    async def case():
+        started,release=threading.Event(),threading.Event()
+        reached=[]
+        def fake():
+            started.set()
+            assert release.wait(5)
+            reached.append(True)
+            return "sent",None
+        job=asyncio.create_task(drain.smtp_call(lambda:asyncio.to_thread(fake)))
+        try:
+            assert await asyncio.to_thread(started.wait,1)
+            job.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await job
+            assert not drain.smtp_can_claim() and not drain.readiness_ok()
+            assert not await ledger.drain(timeout=.01)
+            with pytest.raises(drain.AdmissionClosed):
+                await drain.smtp_call(lambda:asyncio.to_thread(fake))
+        finally:
+            release.set()
+        assert await ledger.drain(timeout=2)
+        assert reached==[True] and not drain.readiness_ok()
+    asyncio.run(case())
+
+
+def test_smtp_off_keeps_explicit_retry_and_unknown_is_sticky_when_on(monkeypatch):
+    monkeypatch.setenv(drain.SMTP_FLAG,"0")
+    ledger=drain.ProviderLedger()
+    monkeypatch.setattr(drain,"ledger",ledger)
+    async def case():
+        async def retry():
+            return "retry","smtp_rejected"
+        async def unknown():
+            return "unknown","smtp_acceptance_unknown"
+        assert await drain.smtp_call(retry)==("retry","smtp_rejected")
+        assert ledger.ready
+        monkeypatch.setenv(drain.SMTP_FLAG,"1")
+        assert await drain.smtp_call(retry)==("retry","smtp_rejected")
+        assert ledger.ready
+        assert await drain.smtp_call(unknown)==("unknown","smtp_acceptance_unknown")
+        assert not drain.readiness_ok() and not drain.smtp_can_claim()
+    asyncio.run(case())
+
+
+
+def test_actual_control_email_unknown_blocks_second_claim(monkeypatch):
+    import os
+    if not os.getenv('DATABASE_URL'):
+        monkeypatch.setenv('DATABASE_URL','postgresql://offline:offline@127.0.0.1:1/offline')
+    if not os.getenv('ADMIN_PASSWORD'):
+        monkeypatch.setenv('ADMIN_PASSWORD','synthetic-offline')
+    from routes import control_email as mail
+    from routes import control_operational_pdf
+    from contextlib import asynccontextmanager
+    monkeypatch.setenv(drain.SMTP_FLAG,"1")
+    monkeypatch.setenv(drain.FLAG,"0")
+    ledger=drain.ProviderLedger()
+    monkeypatch.setattr(drain,"ledger",ledger)
+    class Pool:
+        claims=0
+        finished=[]
+        @asynccontextmanager
+        async def acquire(self):
+            yield self
+        @asynccontextmanager
+        async def transaction(self):
+            yield
+        async def execute(self,sql,*args):
+            if "SET status=$2" in sql:
+                self.finished.append(args)
+        async def fetchrow(self,sql,*args):
+            if "WITH candidate" in sql:
+                self.claims+=1
+                return dict(id=1,check_id=2,report_revision=3,resubmitted=False,
+                            recipient="synthetic",attempts=1)
+            if "SELECT status FROM" in sql:
+                return {"status":"sending"}
+            return {"synthetic":True}
+        async def fetchval(self,*args):
+            return True
+    pool=Pool()
+    async def report(*args):
+        return {"synthetic":True},{}
+    seen=[]
+    def fake_send(*args):
+        seen.append(True)
+        return "unknown","smtp_acceptance_unknown"
+    monkeypatch.setattr(mail.db,"get_pool",lambda _:pool)
+    monkeypatch.setattr(mail,"build_mail_report",report)
+    monkeypatch.setattr(control_operational_pdf,"render_operational_pdf",lambda *a: b"fake")
+    monkeypatch.setattr(mail,"make_message",lambda *a:object())
+    monkeypatch.setattr(mail,"send_mail",fake_send)
+    async def case():
+        assert await mail.process_one(None,[None]*6)
+        assert not ledger.ready and pool.finished[0][1:3]==("unknown","smtp_acceptance_unknown")
+        assert not await mail.process_one(None,[None]*6)
+        assert pool.claims==1 and seen==[True]
+    asyncio.run(case())

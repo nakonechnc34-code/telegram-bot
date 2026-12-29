@@ -1139,12 +1139,13 @@ def test_incomplete_capture_backoff_is_bounded_and_never_publishes_invalid_input
         assert "Synthetic point" not in printed and "Заказ №" not in printed
 
 
-def test_incomplete_backoff_cannot_enter_prior_day_lane(tmp_path,monkeypatch):
+@pytest.mark.parametrize("prior_value",["1","invalid"])
+def test_incomplete_backoff_cannot_enter_prior_day_lane(tmp_path,monkeypatch,prior_value):
     from utils import vendor_order_standing_grant as standing,vendor_order_alert_proof as proof,vendor_partial_order_proof as partial,vendor_prior_day_source as prior
     monkeypatch.setenv(standing.FLAG,"1")
     monkeypatch.setenv(partial.FLAG,"1")
     monkeypatch.setenv(reader.INCOMPLETE_BACKOFF_FLAG,"1")
-    monkeypatch.setenv(prior.FLAG,"1")
+    monkeypatch.setenv(prior.FLAG,prior_value)
     for flag in standing.INCOMPATIBLE:monkeypatch.setenv(flag,"0")
     root,base,authority=standing_fixture()
     cfg=lambda stamp:(M,stage.grant(root,M,stamp))

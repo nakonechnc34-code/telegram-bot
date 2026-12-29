@@ -14,6 +14,7 @@ from utils.wokker_notification_contract import (
     SCHEDULE_ENQUEUE_FLAG, android_mode_valid, android_pilot_uid, cancellations_enabled, staff_audience,
 )
 from utils.wokker_notification_db_preflight import _verified_tls
+from utils import wokker_notification_direct_tls as direct
 from utils.wokker_notification_schedule_runtime import run_schedule_cycle
 
 _TASK = web.AppKey("wokker_schedule_notification_task", asyncio.Task)
@@ -100,12 +101,16 @@ def _target(dsn, database, *, expected_role=_ROLE):
 async def _open_pool(dsn, database, env):
     import asyncpg
 
-    tls = _verified_tls({
-        "WOKKER_WORK_NOTIFICATION_DB_CA_PEM": env.get("WOKKER_SCHEDULE_NOTIFICATION_DB_CA_PEM"),
-        "WOKKER_PUSH_DB_CA_B64": env.get("WOKKER_SCHEDULE_NOTIFICATION_DB_CA_B64"),
-    })
+    ca_pem=env.get("WOKKER_SCHEDULE_NOTIFICATION_DB_CA_PEM")
+    ca_b64=env.get("WOKKER_SCHEDULE_NOTIFICATION_DB_CA_B64")
+    if direct.direct_mode(env):
+        args=direct.pool_options(direct.direct_config(
+            dsn,database,expected_role=_ROLE,env=env,ca_pem=ca_pem,ca_b64=ca_b64))
+    else:
+        args=dict(_target(dsn,database),ssl=_verified_tls({
+            "WOKKER_WORK_NOTIFICATION_DB_CA_PEM":ca_pem,"WOKKER_PUSH_DB_CA_B64":ca_b64}))
     return await asyncpg.create_pool(
-        **_target(dsn, database), ssl=tls, min_size=1, max_size=1,
+        **args, min_size=1, max_size=1,
         timeout=3, command_timeout=3, statement_cache_size=0,
     )
 

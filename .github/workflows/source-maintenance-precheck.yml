@@ -26,6 +26,7 @@ jobs:
       - name: Rehearse source precheck only
         run: bash tests/synthetic_source_maintenance_precheck.sh
       - name: Scan standalone synthetic image OS and dependencies
+        if: always()
         run: |
           set -euo pipefail
           tmp="$(mktemp -d)"

@@ -117,7 +117,47 @@ class Store:
         except Exception:
             raise AdmissionBlocked("coordination_unavailable") from None
 
-    def _verify(self,cur):
+    def inspect_cloud_grant_off(self):
+        """Operator inspection, no provider permit, row lock or data mutation.
+        The observation is not permission to start any source or worker.
+        """
+        stopflag="WOKKER_IIKO_STOPLIST_CLOUD_READ"
+        if self.cloud_plan is None or os.getenv(stopflag,"0") not in ("0",""):
+            raise AdmissionBlocked("source_must_be_off")
+        try:
+            conn=psycopg2.connect(self.dsn,connect_timeout=3)
+            try:
+                conn.set_session(readonly=True,isolation_level="REPEATABLE READ",autocommit=False)
+                with conn,conn.cursor() as cur:
+                    cur.execute("SET LOCAL statement_timeout='1000ms'")
+                    cur.execute("SET LOCAL lock_timeout='500ms'")
+                    cur.execute("SHOW transaction_read_only")
+                    if cur.fetchone()!=("on",):
+                        raise AdmissionBlocked("readonly_unqualified")
+                    cur.execute("SHOW transaction_isolation")
+                    if cur.fetchone()!=("repeatable read",):
+                        raise AdmissionBlocked("readonly_unqualified")
+                    self._verify(cur,lock_account=False)
+                    cur.execute("""SELECT active,owner IS NOT NULL,held,
+                        not_before>clock_timestamp() FROM wokker_iiko_admission.account
+                        WHERE account=%s AND revision=%s""",
+                        (str(self.authority.account),str(self.authority.revision)))
+                    row=cur.fetchone()
+                    if row is None or any(type(v) is not bool for v in row):
+                        raise AdmissionBlocked("account_unqualified")
+                    if os.getenv(stopflag,"0") not in ("0",""):
+                        raise AdmissionBlocked("source_must_be_off")
+                    active,busy,held,cooldown=row
+                    return ("grant_inactive" if not active else "grant_held" if held else
+                            "grant_busy" if busy else "grant_cooldown" if cooldown else "grant_matches")
+            finally:
+                conn.close()
+        except AdmissionBlocked:
+            raise
+        except Exception:
+            raise AdmissionBlocked("coordination_unavailable") from None
+
+    def _verify(self,cur,*,lock_account=True):
         cur.execute("""SELECT current_database(),current_user,session_user,
              NOT r.rolsuper AND NOT r.rolbypassrls AND NOT r.rolcreaterole AND NOT r.rolcreatedb
              AND NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid),
@@ -176,7 +216,7 @@ class Store:
         # row lock in one short transaction. No credential material is stored.
         cur.execute("""SELECT account::text,revision::text,credential_fingerprint,
             owner_verified,shared_verified,account_seconds,bucket_seconds,lease_seconds,ledger_limit
-            FROM wokker_iiko_admission.account FOR UPDATE""")
+            FROM wokker_iiko_admission.account"""+(" FOR UPDATE" if lock_account else ""))
         rows=cur.fetchall()
         if len(rows)!=1:
             raise AdmissionBlocked("account_unqualified")

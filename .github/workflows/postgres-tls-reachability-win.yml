@@ -1,0 +1,20 @@
+name: Windows PowerShell 5.1 PostgreSQL TLS-only (synthetic)
+on:
+  pull_request:
+    paths:
+      - 'scripts/postgres-tls-reachability-win.ps1'
+      - 'tests/test-postgres-tls-reachability-win.ps1'
+      - '.github/workflows/postgres-tls-reachability-win.yml'
+      - 'certs/supabase-prod-ca-2021.crt'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Actual Windows PowerShell 5.1 local TLS fixture
+        shell: powershell
+        run: .\tests\test-postgres-tls-reachability-win.ps1

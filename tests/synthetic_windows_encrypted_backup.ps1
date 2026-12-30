@@ -449,6 +449,41 @@ try {
     $null=Sql 'wokker_fixture_source' 'CREATE SCHEMA fixture_managed; CREATE TABLE fixture_managed.excluded(id int); INSERT INTO fixture_managed.excluded VALUES (7)'
     $null=Sql 'wokker_fixture_source' "CREATE TABLE wokker_stoplists_plan.fixture_rows(id int PRIMARY KEY, payload text); INSERT INTO wokker_stoplists_plan.fixture_rows SELECT i,md5(i::text) FROM generate_series(1,10000)i; ALTER TABLE wokker_stoplists_plan.fixture_rows OWNER TO wokker_fixture_owner; REVOKE ALL ON wokker_stoplists_plan.fixture_rows FROM PUBLIC; GRANT USAGE ON SCHEMA wokker_stoplists_plan TO wokker_fixture_reader; GRANT SELECT ON wokker_stoplists_plan.fixture_rows TO wokker_fixture_reader; ALTER TABLE wokker_stoplists_plan.fixture_rows ENABLE ROW LEVEL SECURITY; ALTER TABLE wokker_stoplists_plan.fixture_rows FORCE ROW LEVEL SECURITY; CREATE POLICY fixture_read ON wokker_stoplists_plan.fixture_rows FOR SELECT TO wokker_fixture_reader USING (id<5)"
     $null=Sql 'wokker_fixture_source' 'CREATE SEQUENCE wokker_stoplists_plan.fixture_seq; SELECT setval(''wokker_stoplists_plan.fixture_seq'',42,true)'
+    # Exact owner-stream wrapper, driven only by a separate synthetic console.
+    # Native age and pg_dump prompts must be sequential, no password in argv.
+    $backupScript=Join-Path $PSScriptRoot '..\scripts\windows-db-backup-stream.ps1'
+    git -c core.autocrlf=false checkout-index -f -- scripts/windows-db-backup-stream.ps1
+    Assert ($LASTEXITCODE -eq 0) 'backup exact checkout'
+    Write-Output ('OWNER_BACKUP_SCRIPT_SHA256 '+(Get-FileHash -LiteralPath $backupScript -Algorithm SHA256).Hash)
+    Assert-Failure { & $backupScript } (Join-Path $work 'never-default-backup')
+    Assert-Failure { & $backupScript -OwnerDbBackupOnly -SourceHost 'aws-0-eu-west-1.pooler.supabase.com' -SourceUser 'postgres.aaaaaaaaaaaaaaaaaaaa' -IdentityPreflightAccepted -CatalogScopeAccepted -PassphraseChallengeAccepted -ProviderInternalTlsRiskAccepted } (Join-Path $work 'never-owner-backup-ci')
+    $backupProc=$null
+    try {
+        $argsBackup='-NoProfile -File "'+$backupScript+'" -SyntheticDbBackup -SyntheticRoot "'+$work+'"'
+        $backupErr=Join-Path $work 'passphrase-db-backup-stderr.txt'
+        $backupProc=Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $argsBackup -WindowStyle Hidden -RedirectStandardError $backupErr -PassThru
+        $null=$backupProc.Handle
+        Assert ($backupProc.WaitForExit(360000)) 'native DB backup fixture timeout'
+        $backupProc.WaitForExit()
+        $backupFailure=Join-Path $work 'passphrase-db-backup-failure.txt'
+        if(Test-Path -LiteralPath $backupFailure){Write-Output ([IO.File]::ReadAllText($backupFailure))}
+        if($backupProc.ExitCode -ne 0 -and (Test-Path -LiteralPath $backupErr)){
+            $detail=[IO.File]::ReadAllText($backupErr).Replace($work,'<fixture>').Trim()
+            if($detail.Length -gt 1000){$detail=$detail.Substring(0,1000)}
+            Write-Output ("PUBLIC_FIXTURE_BACKUP_ERROR "+$detail)
+        }
+        Assert ($backupProc.ExitCode -eq 0) 'native DB backup fixture exit'
+        $fields=([IO.File]::ReadAllText((Join-Path $work 'passphrase-db-backup-receipt.txt'))).Split('|')
+        Assert ($fields.Count -eq 3 -and $fields[0] -ceq 'SYNTHETIC_DB_BACKUP_OK') 'native DB backup receipt'
+        Assert ($fields[1].StartsWith($work+'\',[StringComparison]::OrdinalIgnoreCase) -and (Get-FileHash -LiteralPath $fields[1] -Algorithm SHA256).Hash -ceq $fields[2]) 'native DB backup digest'
+    } finally { Kill-Proc $backupProc }
+    $nativeCheck="SELECT count(*),md5(string_agg(payload,',' ORDER BY id)) FROM wokker_stoplists_plan.fixture_rows"
+    Assert ((Sql 'wokker_fixture_source' $nativeCheck) -eq (Sql 'wokker_fixture_restore' $nativeCheck)) 'native passphrase restore data parity'
+    $nativeAcl="SELECT pg_get_userbyid(c.relowner),c.relrowsecurity,c.relforcerowsecurity,has_table_privilege('wokker_fixture_reader','wokker_stoplists_plan.fixture_rows','SELECT'),has_table_privilege('wokker_fixture_denied','wokker_stoplists_plan.fixture_rows','SELECT') FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='wokker_stoplists_plan' AND c.relname='fixture_rows'"
+    Assert ((Sql 'wokker_fixture_restore' $nativeAcl) -ceq 'wokker_fixture_owner|t|t|t|f') 'native passphrase restore ACL'
+    Assert ((Sql 'wokker_fixture_restore' "SELECT last_value,is_called FROM wokker_stoplists_plan.fixture_seq") -ceq '42|t') 'native passphrase restore sequence'
+    Assert ((Sql 'wokker_fixture_restore' "SELECT count(*) FROM pg_namespace WHERE nspname='fixture_managed'") -ceq '0') 'native passphrase excluded managed'
+    Write-Output 'PASS actual native age + pg_dump sequential prompts, encrypted-only archive and independent PG17 restore with data/ACL/RLS/sequence'
     $sourceEnv=$dbEnv.Clone();$sourceEnv['PGDATABASE']='wokker_fixture_source'
     $dumpArgs='-Fc -w --strict-names --lock-wait-timeout=5s '+(($schemas|ForEach-Object {'--schema='+$_}) -join ' ')
     $dump=New-PSI $pgDump $dumpArgs $sourceEnv $false $true

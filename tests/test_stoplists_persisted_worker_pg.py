@@ -145,5 +145,48 @@ def test_persisted_worker_exclusive_poll_daily_scope_and_receipt(worker_lab):
         assert multi.claim_poll(approved,points,source,later+timedelta(minutes=20))
 
 
+def test_same_point_two_terminal_groups_never_false_removal(worker_lab):
+    from utils.iiko_stoplists_source import Scope
+    from utils.stoplists_multi_route_fixture import source_authority
+    from tests.test_iiko_stoplists_adapter import group_response,alive_response,stops_response,proof,ITEM
+    multi,source,routes,points,broker,epoch=worker_lab
+    db=multi.store
+    extra=Scope(SCOPES[0].organization_id,str(uuid4()))
+    scopes=(*SCOPES,extra)
+    source=replace(source,expected_scopes=scopes)
+    broker.proof=replace(broker.proof,authorized_plan=source)
+    broker.responses[Method.GROUPS]=group_response(scopes)
+    broker.responses[Method.ALIVE]=alive_response(scopes)
+    broker.responses[Method.STOP_LISTS]=stops_response(scopes)
+    labels={**LABELS,(extra,ITEM):LABELS[(SCOPES[0],ITEM)]}
+    with db.transaction() as cur:
+        cur.execute("UPDATE public.stoplists_multi_fixture_source SET authority=%s",(source_authority(source),))
+    with runtime.admission(db,11,epoch):
+        approved=runtime.load_routes(db)
+        claim=multi.claim_poll(approved,points,source,broker.now)
+        baseline,proofs=read(broker,source)
+        baseline=replace(baseline,expected=len(scopes))
+        proofs=(*proofs,proof(baseline.snapshot,extra))
+        now=baseline.snapshot.observed_at
+        assert multi.publish(approved,points,source,baseline,proofs,labels,now,poll_claim=claim)==()
+        assert multi.finish_poll(claim,source,now)
+        broker.now=now+timedelta(minutes=5)
+        claim=multi.claim_poll(approved,points,source,broker.now)
+        broker.responses[Method.STOP_LISTS]["terminalGroupStopLists"][0]["items"][0]["items"]=[]
+        changed,proofs=read(broker,source)
+        changed=replace(changed,expected=len(scopes))
+        proofs=(*proofs,proof(changed.snapshot,extra))
+        now=changed.snapshot.observed_at
+        assert len(multi.publish(approved,points,source,changed,proofs,labels,now,poll_claim=claim))==2
+        with db.transaction() as cur:
+            cur.execute("SELECT kind,topic,body FROM public.stoplists_outbox_draft ORDER BY topic")
+            rows=cur.fetchall()
+            assert [(kind,topic) for kind,topic,_ in rows]==[("summary","42"),("summary","43")]
+            assert "Снято со стопа" not in rows[0][2]
+            assert "mock-0" in rows[0][2] and "Доп" in rows[0][2]
+            cur.execute("SELECT count(*) FROM public.stoplists_multi_fixture_state WHERE organization_id=%s",(extra.organization_id,))
+            assert cur.fetchone()==(2,)
+
+
 if __name__=="__main__":
     raise SystemExit(child())

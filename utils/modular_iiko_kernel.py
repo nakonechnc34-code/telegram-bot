@@ -126,7 +126,7 @@ class Kernel:
 
     def _claim(self, scope):
         def work(cur):
-            cur.execute("SELECT active,owner,held,not_before FROM "+SCHEMA+"account WHERE account=%s AND revision=%s FOR UPDATE",
+            cur.execute("SELECT active,owner,held,not_before,claimed_at FROM "+SCHEMA+"account WHERE account=%s AND revision=%s FOR UPDATE",
                         (str(scope.account),str(scope.revision)))
             account = cur.fetchone()
             if account is None or not account[0]:
@@ -134,7 +134,10 @@ class Kernel:
             cur.execute("SELECT clock_timestamp()")
             now=cur.fetchone()[0]
             if account[2] or account[1]:
-                return "hold" if account[2] else "busy",None,None
+                if account[2] or account[4] is None or now<account[4] or now-account[4]>timedelta(seconds=90):
+                    cur.execute("UPDATE "+SCHEMA+"account SET held=true WHERE account=%s",(str(scope.account),))
+                    return "hold",None,None
+                return "busy",None,None
             if account[3]>now:
                 return "cooldown",None,None
             cur.execute("SELECT active,next_due FROM "+SCHEMA+"plan WHERE account=%s AND revision=%s AND restaurant=%s AND mapping=%s",
@@ -177,11 +180,17 @@ class Kernel:
                     previous=cur.fetchone()[0]
                     if previous is not None and previous>=observed:
                         state="hold"
+            generations={}
             if state=="published":
-                for day,(payload,digest) in normalized.items():
+                for day in normalized:
                     cur.execute("SELECT coalesce(max(generation),0)+1 FROM "+SCHEMA+"snapshot WHERE account=%s AND revision=%s AND restaurant=%s AND business_day=%s",
                                 (str(scope.account),str(scope.revision),scope.restaurant,day))
-                    gen=cur.fetchone()[0]
+                    generations[day]=cur.fetchone()[0]
+                if max(generations.values())>2048:
+                    state="hold"
+            if state=="published":
+                for day,(payload,digest) in normalized.items():
+                    gen=generations[day]
                     cur.execute("INSERT INTO "+SCHEMA+"snapshot (account,revision,restaurant,business_day,generation,observed_at,payload,digest) VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s)",
                                 (str(scope.account),str(scope.revision),scope.restaurant,day,gen,observed,payload,digest))
                     cur.execute("INSERT INTO "+SCHEMA+"publication (account,revision,restaurant,business_day,generation) VALUES (%s,%s,%s,%s,%s) ON CONFLICT (account,revision,restaurant,business_day) DO UPDATE SET generation=EXCLUDED.generation",

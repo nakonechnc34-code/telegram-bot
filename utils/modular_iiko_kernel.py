@@ -200,8 +200,8 @@ class Kernel:
                 for day,(payload,digest) in normalized.items():
                     gen,changed=generations[day]
                     if changed:
-                        cur.execute("INSERT INTO "+SCHEMA+"snapshot (account,revision,restaurant,mapping,business_day,generation,observed_at,payload,digest) VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s)",
-                                    (str(scope.account),str(scope.revision),scope.restaurant,scope.mapping,day,gen,observed,payload,digest))
+                        cur.execute("INSERT INTO "+SCHEMA+"snapshot (account,revision,restaurant,mapping,business_day,generation,observed_at,payload,digest,canonical_bytes) VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s)",
+                                    (str(scope.account),str(scope.revision),scope.restaurant,scope.mapping,day,gen,observed,payload,digest,len(payload.encode())))
                     cur.execute("INSERT INTO "+SCHEMA+"publication (account,revision,restaurant,business_day,generation,observed_at) VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (account,revision,restaurant,business_day) DO UPDATE SET generation=EXCLUDED.generation,observed_at=EXCLUDED.observed_at",
                                 (str(scope.account),str(scope.revision),scope.restaurant,day,gen,observed))
             if state=="published":

@@ -22,7 +22,7 @@ jobs:
           POSTGRES_PASSWORD: fixture-only
         ports: [5432:5432]
         options: >-
-          --health-cmd 'pg_isready -U postgres -d wokker_sales_fence_lab'
+          --health-cmd "pg_isready -U postgres -d wokker_sales_fence_lab"
           --health-interval 3s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@v4

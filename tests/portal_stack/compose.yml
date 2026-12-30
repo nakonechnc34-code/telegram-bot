@@ -1,0 +1,11 @@
+# Overlay on deploy/vps13/compose.yml, never activates the synthetic profile.
+services:
+  portal:
+    network_mode: none
+    networks: !reset []
+    environment:
+      API_RATE_LIMIT_PER_MINUTE: "10000"
+      PYTHON_DOTENV_DISABLED: "1"
+  sales:
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /reader/mobile.sock && python health.py"]

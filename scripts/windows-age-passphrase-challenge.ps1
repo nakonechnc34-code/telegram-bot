@@ -22,7 +22,7 @@ if($OwnerPassphraseChallenge){
 trap {
  if($fixture){
   $code=$_.Exception.Message
-  if($code -notmatch '^HOLD [A-Z0-9_]+$'){$code='HOLD SYNTHETIC_CONSOLE_FAILURE'}
+  if($code -match 'fixture console (allocation|not isolated|initial echo|open|mode|input)'){$code='HOLD FIXTURE_CONSOLE_'+$Matches[1].ToUpperInvariant().Replace(' ','_')}elseif($code -notmatch '^HOLD [A-Z0-9_]+$'){$code='HOLD SYNTHETIC_CONSOLE_FAILURE'}
   $failure=Join-Path $root 'passphrase-console-failure.txt'
   try{[IO.File]::WriteAllText($failure,$code,[Text.Encoding]::ASCII)}catch{}
  }

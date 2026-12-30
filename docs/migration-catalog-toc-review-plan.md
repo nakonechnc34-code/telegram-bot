@@ -47,7 +47,7 @@ to execute on live source:
 python3 scripts/migration_toc_guard.py --manifest /private/source.json \
   --manifest-sha256 <approved-sha> --toc /private/source.toc \
   --toc-sha256 <approved-sha> --counts '<reviewed JSON counts>' \
-  --output /private/new-review-directory
+  --target-db wokker_restore_<approved_suffix> --output /private/new-review-directory
 ```
 
 The validator binds exact catalog OIDs, object names, structural owners and
@@ -81,7 +81,7 @@ Outputs are private new files, no overwrite:
   explicitly reviewed and granted narrowly, not silently widened.
 - summary.json, hashes and aggregate counts, no names/values in CLI output.
 
-SQL is a reviewed plan, not an automatic production migration command. New
+SQL is a reviewed plan, not an automatic production migration command. Every generated execution plan first checks the explicit dedicated wokker_restore_* database name, PostgreSQL17 / UTF8 ICU en-US with actual collation metadata, NOLOGIN non-elevated app owner, and refuses while another target client is connected. New
 target DB owner and NOLOGIN feature owners must be provisioned separately;
 only a separately authorized target restore operator executes the plan in
 a fresh isolated DB, no app runtime or worker connection. Do not copy source

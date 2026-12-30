@@ -49,7 +49,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - name: Build lab image only
-        run: docker build --pull --file deploy/collector-lab/Dockerfile --tag wokker-collector-lab .
+        run: docker build --pull --file deploy/collector-lab/Dockerfile --target lab --tag wokker-collector-lab .
       - name: Verify bounded entrypoint without network, mounts or elevated user
         shell: bash
         run: |
@@ -64,3 +64,22 @@ jobs:
           test "$rc" = 78
           test "$out" = HOLD_COLLECTOR_REAL_CUTOVER_NOT_QUALIFIED
           docker image inspect --format 'SYNTHETIC_LAB_IMAGE={{.Id}}' wokker-collector-lab
+      - name: Run actual PG17 + loopback HTTP suite inside no-egress namespace
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --file deploy/collector-lab/Dockerfile --target integration --tag wokker-collector-integration .
+          pg=wokker-collector-pg-fixture
+          trap 'docker rm -f "$pg" >/dev/null 2>&1 || true' EXIT
+          docker run --detach --name "$pg" --network none \
+            -e POSTGRES_DB=wokker_iiko_kernel_fixture -e POSTGRES_USER=fixture_admin \
+            -e POSTGRES_PASSWORD=synthetic_admin_only postgres:17.12 >/dev/null
+          for i in $(seq 1 50); do
+            if docker exec "$pg" pg_isready -h 127.0.0.1 -U fixture_admin -d wokker_iiko_kernel_fixture >/dev/null; then break; fi
+            sleep 1
+          done
+          docker exec "$pg" pg_isready -h 127.0.0.1 -U fixture_admin -d wokker_iiko_kernel_fixture
+          docker run --rm --network "container:$pg" --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --memory 128m --pids-limit 32 \
+            -e WOKKER_IIKO_KERNEL_PG17_FIXTURE=1 --entrypoint python wokker-collector-integration \
+            -m unittest discover -s tests -p test_modular_iiko_collector_pg17.py -v

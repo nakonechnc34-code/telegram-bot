@@ -15,15 +15,18 @@ export IW_FIXTURE_STAGE="$work/stage"
 mkdir "$IW_FIXTURE_DIR" "$IW_FIXTURE_STAGE"
 export IW_FIXTURE_CA_SHA256=unprepared
 d() { docker compose --file "$fixture/compose.yml" "$@"; }
+armed=0
 cleanup() {
   rc=$?
   trap - EXIT INT TERM
   set +e
-  d down -v --remove-orphans >/dev/null 2>&1
-  down=$?
-  if [ "$down" -ne 0 ] || [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$IW_RUN_ID")" ] || [ -n "$(docker volume ls -q --filter "label=com.docker.compose.project=$IW_RUN_ID")" ]; then
-    echo "OWNED_FIXTURE_CLEANUP_INCOMPLETE" >&2
-    exit 1
+  if [ "$armed" = 1 ]; then
+    d down -v --remove-orphans >/dev/null 2>&1
+    down=$?
+    if [ "$down" -ne 0 ] || [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$IW_RUN_ID")" ] || [ -n "$(docker volume ls -q --filter "label=com.docker.compose.project=$IW_RUN_ID")" ] || [ -n "$(docker network ls -q --filter "label=com.docker.compose.project=$IW_RUN_ID")" ]; then
+      echo "OWNED_FIXTURE_CLEANUP_INCOMPLETE" >&2
+      exit 1
+    fi
   fi
   sudo rm -rf -- "$work"
   test ! -e "$work" || exit 1
@@ -35,6 +38,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 test -z "$(docker ps -aq --filter "label=com.docker.compose.project=$IW_RUN_ID")"
 test -z "$(docker volume ls -q --filter "label=com.docker.compose.project=$IW_RUN_ID")"
+test -z "$(docker network ls -q --filter "label=com.docker.compose.project=$IW_RUN_ID")"
+armed=1
 bash "$fixture/stage.sh" "$IW_FIXTURE_STAGE"
 umask 077
 mkdir "$IW_FIXTURE_DIR/db-tls" "$IW_FIXTURE_DIR/edge-tls" "$IW_FIXTURE_DIR/sales-ipc"
@@ -89,7 +94,7 @@ d exec -T sales python sales_fixture.py self-denied
 d exec -T sales python -c 'import importlib.util,os; assert importlib.util.find_spec("utils.modular_iiko_collector") is None; assert importlib.util.find_spec("utils.iiko_sales") is None; assert not os.path.exists("/tmp/collector-fixture.sock")'
 d exec -T collector test ! -e /ipc/sales/reader.sock
 d exec -T portal python -c 'import importlib.util; assert importlib.util.find_spec("psycopg2") is None'
-d exec -T sales python -c 'from sales_fixture import reader; from fixture_common import query; assert query(reader,"SELECT NOT has_table_privilege('"'wokker_iiko_kernel_lab.account'"','"'SELECT,INSERT,UPDATE,DELETE'"') AND NOT has_table_privilege('"'public.iiko_shared_fixture_attempt'"','"'SELECT,INSERT,UPDATE,DELETE'"') AND NOT has_database_privilege(current_database(),'"'CREATE,TEMP'"')")==[(True,)]'
+d exec -T sales python -c "from sales_fixture import reader; from fixture_common import query; assert query(reader,\"SELECT NOT has_table_privilege('wokker_iiko_kernel_lab.account','SELECT,INSERT,UPDATE,DELETE') AND NOT has_table_privilege('public.iiko_shared_fixture_attempt','SELECT,INSERT,UPDATE,DELETE') AND NOT has_database_privilege(current_database(),'CREATE,TEMP')\")==[(True,)]"
 req() { d run --rm --no-deps -T smoke python smoke_client.py "$1"; }
 ctl() { d exec -T collector python collector_fixture.py "$1"; }
 sql() { d exec -T db psql -v ON_ERROR_STOP=1 -U fixture_admin -d wokker_iiko_kernel_fixture -qAtc "$1"; }

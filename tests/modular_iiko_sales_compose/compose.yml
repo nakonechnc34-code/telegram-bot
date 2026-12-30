@@ -21,7 +21,7 @@ services:
       POSTGRES_PASSWORD: synthetic_admin_only
     command: [postgres, -c, ssl=on, -c, ssl_cert_file=/tls/server.crt, -c, ssl_key_file=/tls/server.key, -c, hba_file=/tls/pg_hba.conf, -c, max_connections=30, -c, shared_buffers=64MB]
     healthcheck:
-      test: [CMD-SHELL, pg_isready -U fixture_admin -d wokker_iiko_kernel_fixture]
+      test: [CMD-SHELL, pg_isready -h 127.0.0.1 -U fixture_admin -d wokker_iiko_kernel_fixture]
       interval: 2s
       timeout: 3s
       retries: 50

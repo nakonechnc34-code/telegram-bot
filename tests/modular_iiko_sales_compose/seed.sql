@@ -16,4 +16,4 @@ INSERT INTO public.iiko_shared_fixture_account(account,revision,active)
 VALUES('11111111-2222-4333-8444-555555555555','22222222-3333-4444-8555-666666666666',true);
 INSERT INTO public.iiko_shared_fixture_method(account,bucket)
 SELECT '11111111-2222-4333-8444-555555555555',bucket
-FROM unnest(ARRAY['auth','dictionary','metadata','olap','attendance','availability','stoplists']) bucket;
+FROM unnest(ARRAY['auth','dictionary','metadata','olap','attendance','availability','stoplists']) AS t(bucket);

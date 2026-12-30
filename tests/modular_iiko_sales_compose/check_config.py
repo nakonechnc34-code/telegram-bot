@@ -13,7 +13,7 @@ for name,svc in s.items():
     if name!="db":
         assert svc["read_only"] is True and svc["user"] in ("10001:10001","10002:11002","10003:10003","10004:10004")
         assert svc["cap_drop"]==["ALL"] and "no-new-privileges:true" in svc["security_opt"]
-assert s["collector"]["scale"]==1 and s["collector"]["container_name"].endswith("-collector")
+assert (s["collector"].get("scale",s["collector"].get("deploy",{}).get("replicas"))==1) and s["collector"]["container_name"].endswith("-collector")
 for name in ("sales","portal","smoke"):
     assert not any(k in s[name].get("environment",{}) for k in ("IIKO_CLOUD_APP_ID","IIKO_CLOUD_API_KEY","IIKO_CLOUD_CLIENT_SECRET","DATABASE_URL"))
 print("PRIVATE_COMPOSE_CONFIG_OK")

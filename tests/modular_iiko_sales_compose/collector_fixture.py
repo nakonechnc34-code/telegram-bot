@@ -90,7 +90,7 @@ class Provider:
                             assert metrics in ([NET],[NET,CHECKS,DISCOUNT],[NET,CHECKS])
                             result={"data":[]}
                             # Current-day hour cannot exceed the actual Moscow clock (unlike a fixed 12:00 example).
-                            hour=min(12,datetime.now(CLOCK).hour)
+                            hour=outer.hour
                             cash=130 if outer.mode=="changed" else 103.4
                             for day in (first,first+timedelta(days=1)):
                                 if outer.mode=="partial" and day!=first: continue

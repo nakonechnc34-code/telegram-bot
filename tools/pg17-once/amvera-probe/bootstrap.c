@@ -209,9 +209,10 @@ int main(int argc,char **argv) {
     if(!pgpass(tmp,host,user,password)) goto end;
     explicit_bzero(password,sizeof(password));
     if(stopped) goto end;
+    pid_t parent=getpid();
     pid_t pid=fork();
     if(pid==0) {
-        if(setpgid(0,0)||prctl(PR_SET_PDEATHSIG,SIGKILL,0,0,0)||getppid()==1) _exit(1);
+        if(setpgid(0,0)||prctl(PR_SET_PDEATHSIG,SIGKILL,0,0,0)||getppid()!=parent) _exit(1);
         int null=open("/dev/null",O_RDWR|O_CLOEXEC);
         if(null<0||dup2(null,0)<0||dup2(null,1)<0||dup2(null,2)<0) _exit(1);
         close(null);

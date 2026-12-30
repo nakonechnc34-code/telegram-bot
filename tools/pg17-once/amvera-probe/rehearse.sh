@@ -5,7 +5,8 @@ root="$(mktemp -d)"
 trap 'sudo rm -rf "$root"' EXIT
 mkdir "$root/bundle" "$root/test"
 cp Dockerfile bootstrap.c probe_adapter.py ../once.py "$root/bundle/"
-cp fake_once.py rehearse.py "$root/test/"
+cp fake_once.py rehearse.py debug_adapter.py "$root/test/"
+cp probe_adapter.py "$root/test/real_adapter.py"
 chmod 0755 "$root/test"
 chmod 0444 "$root/test/"*.py
 docker build --tag wokker-amvera-probe-ci "$root/bundle"
@@ -24,7 +25,8 @@ PY
     sudo chmod 0600 "$root/$mode-state/armed" "$root/$mode-config/source.json" "$root/$mode-config/source.crt"
     fake=()
     if [ "$mode" != real-fail ]; then
-        fake=(--mount "type=bind,src=$root/test/fake_once.py,dst=/opt/probe/once.py,readonly")
+        fake=(--mount "type=bind,src=$root/test/fake_once.py,dst=/opt/probe/once.py,readonly"
+              --mount "type=bind,src=$root/test/debug_adapter.py,dst=/opt/probe/probe_adapter.py,readonly")
     fi
     docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
       --ulimit core=0 --tmpfs /run/wokker-probe:rw,nodev,nosuid,noexec,mode=0700,uid=10004,gid=10004 \

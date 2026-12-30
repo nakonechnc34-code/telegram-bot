@@ -206,6 +206,33 @@ os._exit(0)
             self.read(sales,self.c1)
         self.assertEqual(len(self.retained()),5)
 
+    def test_scope_revocation_serializes_with_authorized_read(self):
+        self.both()
+        conn=sales()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT generation FROM "+SCHEMA+"read_next(%s,%s,%s,%s,%s,%s)",
+                            (self.c1,*self.args,self.day))
+                self.assertEqual(cur.fetchall(),[(1,)])
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                event=threading.Event()
+                def revoke():
+                    event.set()
+                    query(admin,"UPDATE "+SCHEMA+"plan SET active=false")
+                f=pool.submit(revoke)
+                self.assertTrue(event.wait(2))
+                time.sleep(.15)
+                self.assertFalse(f.done())
+                conn.commit()
+                f.result(5)
+        finally:
+            conn.close()
+        with self.assertRaises(psycopg2.Error):
+            self.read(sales,self.c1)
+        with self.assertRaises(psycopg2.Error):
+            self.ack(sales,self.c1,1)
+        self.assertEqual(self.prune(),("scope_hold",0,0))
+
     def test_new_consumer_after_retirement_requires_baseline(self):
         self.register(self.c1,"wokker_iiko_kernel_sales")
         self.acknowledge(sales,self.c1,5)

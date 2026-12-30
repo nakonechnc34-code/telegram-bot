@@ -1,0 +1,10 @@
+**
+!requirements.txt
+!config.py
+!db.py
+!routes/*.py
+!utils/*.py
+!middleware/*.py
+!scripts/*.py
+!tests/sales_portal_lab/reader.py
+!utils/invoice_bridge/contract.py

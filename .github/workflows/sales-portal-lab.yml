@@ -1,0 +1,48 @@
+name: Sales through the central portal (synthetic PG17)
+on:
+  pull_request:
+    paths:
+      - 'routes/sales.py'
+      - 'routes/portal_sales.py'
+      - 'utils/sales_overview_bridge.py'
+      - 'tests/sales_portal_lab/**'
+      - '.github/workflows/sales-portal-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sales-portal-lab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: d08cdd764af097badd9908e3006499d9527893ca
+          path: _pinned/kernel
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 0e46cbd89fb7f6fc318a195bdc56a3633e246589
+          path: _pinned/sales
+          persist-credentials: false
+      - name: Portal auth, snapshot parity, independent restart and paired timings
+        env:
+          KERNEL_SOURCE: _pinned/kernel
+          SALES_SOURCE: _pinned/sales
+          SALES_LAB: "1"
+        run: bash tests/sales_portal_lab/run.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Render captured synthetic responses in both original screens
+        run: |
+          python -m pip install -q playwright
+          python tests/sales_portal_lab/browser.py tests/sales_portal_lab/pinned/screens.json

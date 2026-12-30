@@ -2217,7 +2217,12 @@ def _sales_completed_hour_condition(cutoff):
 @routes.post("/api/sales/dashboard")
 @sales_required
 async def sales_dashboard(request: web.Request) -> web.Response:
-    return await sales_dashboard_data(request, await request.json())
+    # sales_required has already authenticated this exact portal context.
+    reader = None
+    if "X-Wokker-Portal" in getattr(request, "headers", {}):
+        from routes.portal_sales import OVERVIEW_READER
+        reader = request.app.get(OVERVIEW_READER)
+    return await sales_dashboard_data(request, await request.json(), portal_reader=reader)
 
 
 async def _portal_home_sales_totals(conn, date_to, scoped_keys, cutoff, live, marker_only, confirmed_empty):
@@ -2253,7 +2258,7 @@ async def _portal_home_sales_totals(conn, date_to, scoped_keys, cutoff, live, ma
     })
 
 
-async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=False):
+async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=False, portal_reader=None):
     """Use the same revenue, channel and completed-hour definitions in both web readers."""
     if not isinstance(body, dict):
         return web.json_response({"error": "Некорректный запрос"}, status=400)
@@ -2302,6 +2307,30 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
         if allowed is not None and any(k not in allowed for k in selected):
             return web.json_response({"error": "Forbidden"}, status=403)
         scoped_keys = list(dict.fromkeys(selected))
+    if portal_reader is not None and not home_preview and period == "1d" and channel == "all" and scoped_keys:
+        if portal_user is not None:
+            view = "mobile" if mobile_summary else "pilot"
+            return await portal_reader(scoped_keys, now_moscow, view, live_turnover == "only")
+        # Desktop imports.can_delete also depends on the full grant. Only
+        # delegate unfiltered reads so that scope is sufficient for that policy.
+        if (live_turnover and key is None and body.get("restaurant_keys") is None
+                and not ({"comparison_date", "comparison_hour"} & body.keys())):
+            return await portal_reader(scoped_keys, now_moscow, "desktop", live_turnover == "only")
+
+    return await _dashboard_for_scope(
+        db.get_pool(request.app), body, portal=portal_user is not None, home_preview=home_preview,
+        now_moscow=now_moscow, date_from=date_from, date_to=date_to, allowed=allowed,
+        scoped_keys=scoped_keys, live_turnover=live_turnover,
+    )
+
+
+async def _dashboard_for_scope(pool, body, *, portal, home_preview, now_moscow, date_from,
+                               date_to, allowed, scoped_keys, live_turnover):
+    """Existing report calculation, after authorization and filter validation."""
+    period = body.get("period", "1d")
+    channel = body.get("channel", "all")
+    mobile_summary = portal and body.get("mobile_summary") is True
+    days = (date_to - date_from).days + 1
     end_exclusive = date_to + timedelta(days=1)
     conditions = ["sr.sale_date >= $1", "sr.sale_date < $2"]
     params = [date_from, end_exclusive]
@@ -2316,7 +2345,6 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
     if cutoff_condition is not None:
         conditions.append(cutoff_condition)
     summary_params = list(params)
-    pool = db.get_pool(request.app)
     async with pool.acquire() as conn:
         order_mapping = {} if home_preview else await _order_type_mapping(conn)
         channel_methods = None
@@ -2474,7 +2502,7 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
             }
             overview["history_coverage"] = history_coverage
 
-        if portal_user is not None:
+        if portal:
             mobile = {}
             if mobile_summary:
                 # Match the completed-hour comparison used by the desktop reader.

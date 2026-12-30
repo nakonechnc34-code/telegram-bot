@@ -13,6 +13,10 @@ from routes.sales_rating_board import board
 from utils.auth_helpers import _explicit_permission
 from utils.portal_policy import Role, Scope, action_scope
 
+# Explicit app wiring only. Neither a browser header nor an environment flag
+# can select the internal reader. The normal application registers no reader.
+OVERVIEW_READER = web.AppKey("portal_sales_overview_reader")
+
 PREFIX = "/portal-pilot/sales"
 API = "/api/portal/sales"
 ANDROID_API = "/api/sales/android-mobile"
@@ -111,7 +115,11 @@ async def _mobile_report(request, user):
         except (ValueError, TypeError, RecursionError):
             return response({"error": "Проверь фильтры Sales."}, 400)
         reader = sales_plans_data if operation == "plans" else sales_dashboard_data
-        result = await reader(request, body, portal_user=user)
+        bridge = request.app.get(OVERVIEW_READER) if request.path == API + "/overview" else None
+        if bridge is not None:
+            result = await reader(request, body, portal_user=user, portal_reader=bridge)
+        else:
+            result = await reader(request, body, portal_user=user)
     result.headers.update(_HEADERS)
     return result
 

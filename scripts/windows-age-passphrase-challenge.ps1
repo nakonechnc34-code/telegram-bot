@@ -32,7 +32,7 @@ trap {
  throw
 }
 if(-not $fixture){Assert (-not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected -and $Host.Name -eq 'ConsoleHost') 'DIRECT_CONSOLE_REQUIRED'}
-$age=Join-Path $root 'age\age.exe';$zipPath=Join-Path $root 'age.zip'
+$age=Join-Path $root 'age\age.exe';$zipPath=if($fixture){Join-Path $root 'age-v1.4.0-windows-amd64.zip'}else{Join-Path $root 'age.zip'}
 foreach($p in @($root,$age,$zipPath)){
  $acl=Get-Acl -LiteralPath $p
  $allowed=@([Security.Principal.WindowsIdentity]::GetCurrent().User.Value,'S-1-5-18')

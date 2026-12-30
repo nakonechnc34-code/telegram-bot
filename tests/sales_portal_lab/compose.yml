@@ -1,0 +1,52 @@
+x-app: &app
+  image: ${COMPOSE_PROJECT_NAME}-sales
+  profiles: [synthetic]
+  network_mode: none
+  read_only: true
+  tmpfs: ["/tmp:size=16m,mode=1777"]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  mem_limit: 512m
+  pids_limit: 64
+  cpus: 1
+  environment: {SALES_LAB: "1"}
+services:
+  db:
+    profiles: [synthetic]
+    image: postgres:17
+    network_mode: none
+    command: ["postgres", "-c", "listen_addresses=", "-c", "timezone=Europe/Moscow", "-c", "jit=off"]
+    environment:
+      POSTGRES_DB: wokker_iiko_kernel_fixture
+      POSTGRES_USER: fixture_admin
+      POSTGRES_PASSWORD: local_fixture_only
+      POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256
+    volumes: [pg:/var/run/postgresql]
+    tmpfs: [/var/lib/postgresql/data:size=512m]
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /var/lib/postgresql/data/postmaster.pid && test $$(head -1 /var/lib/postgresql/data/postmaster.pid) = 1 && pg_isready -U fixture_admin -d wokker_iiko_kernel_fixture"]
+      interval: 2s
+      timeout: 2s
+      retries: 45
+  seed:
+    <<: *app
+    user: "10004:10004"
+    working_dir: /seed
+    command: ["python", "/seed/seed.py"]
+    volumes: [pg:/var/run/postgresql:ro, ./pinned:/seed:ro]
+  sales:
+    <<: *app
+    volumes: [pg:/var/run/postgresql:ro, ipc:/reader]
+    healthcheck:
+      test: ["CMD", "test", "-S", "/reader/sales.sock"]
+      interval: 1s
+      retries: 30
+  portal:
+    <<: *app
+    user: "10003:11002"
+    command: ["python", "probe.py"]
+    volumes: [pg:/var/run/postgresql:ro, ipc:/reader:ro, ./pinned/probe.py:/lab/probe.py:ro, ./pinned/frontend:/lab/frontend:ro]
+volumes:
+  pg:
+  ipc:

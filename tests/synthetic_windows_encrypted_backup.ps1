@@ -101,7 +101,7 @@ function Invoke-BinaryPair($ProducerInfo,$ConsumerInfo,[IO.Stream]$Destination,[
             if ($watch.ElapsedMilliseconds -gt $TimeoutMs) { throw 'STOP binary timeout' }
             if ($p1.IsFaulted -or $p1.IsCanceled -or $p2.IsFaulted -or $p2.IsCanceled) { throw 'STOP binary pipe' }
             if (-not $inputClosed -and $p1.IsCompleted) {
-                $p1.GetAwaiter().GetResult()
+                [void]$p1.GetAwaiter().GetResult()
                 # Close raw stream, not text writer; no encoded material appended.
                 $b.StandardInput.BaseStream.Close()
                 $inputClosed=$true
@@ -111,7 +111,7 @@ function Invoke-BinaryPair($ProducerInfo,$ConsumerInfo,[IO.Stream]$Destination,[
             if ($a.HasExited -and $b.HasExited -and $inputClosed -and $p2.IsCompleted) { break }
             Start-Sleep -Milliseconds 50
         }
-        $p2.GetAwaiter().GetResult()
+        [void]$p2.GetAwaiter().GetResult()
         Assert ($e1.Wait(2000) -and $e2.Wait(2000)) 'diagnostic drain'
         Assert ($a.ExitCode -eq 0 -and $b.ExitCode -eq 0) 'process exit'
     } finally {
@@ -178,10 +178,17 @@ try {
         $archive=[IO.File]::OpenRead($ageZip)
         $copy=$archive.CopyToAsync($verifyProc.StandardInput.BaseStream,65536)
         Assert ($copy.Wait(30000)) 'Sigsum input timeout'
-        $copy.GetAwaiter().GetResult()
+        [void]$copy.GetAwaiter().GetResult()
         $verifyProc.StandardInput.BaseStream.Close()
         Assert ($verifyProc.WaitForExit(30000)) 'Sigsum verify timeout'
-        Assert ($verifyProc.ExitCode -eq 0 -and $verifyOut.Wait(2000) -and $verifyErr.Wait(2000)) 'Sigsum proof invalid'
+        Assert ($verifyOut.Wait(2000) -and $verifyErr.Wait(2000)) 'Sigsum diagnostics pipe'
+        if ($verifyProc.ExitCode -ne 0) {
+            # Public release verifier diagnostics only; never owner/runtime data.
+            $detail=$verifyErr.Result.Replace($work,'<fixture>').Trim()
+            if($detail.Length -gt 512){$detail=$detail.Substring(0,512)}
+            Write-Output ("PUBLIC_SIGSUM_EXIT " + $verifyProc.ExitCode + " " + $detail)
+            throw 'STOP Sigsum proof invalid'
+        }
     } finally { if($null -ne $archive){$archive.Dispose()}; Kill-Proc $verifyProc }
     Write-Output 'PASS official PostgreSQL archive hash and age publisher Sigsum proof'
     $pgRoot=Join-Path $work 'pg';$ageRoot=Join-Path $work 'age'

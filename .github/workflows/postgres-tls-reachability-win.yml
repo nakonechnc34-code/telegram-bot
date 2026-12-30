@@ -15,6 +15,13 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+      - name: Restore exact Git CA blob bytes (Windows checkout must not convert LF)
+        shell: powershell
+        run: |
+          git -c core.autocrlf=false checkout-index -f -- certs/supabase-prod-ca-2021.crt
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath 'certs/supabase-prod-ca-2021.crt').Hash
+          if ($hash -ne '700723581420DD1AC98FD7E9AC529F0EF210EADCAF87FC868A3AD7D114C2F3B7') { throw 'CA checkout bytes mismatch' }
       - name: Actual Windows PowerShell 5.1 local TLS fixture
         shell: powershell
         run: .\tests\test-postgres-tls-reachability-win.ps1

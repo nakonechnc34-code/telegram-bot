@@ -1,0 +1,20 @@
+name: Synthetic encrypted HTTPS edge
+on:
+  pull_request:
+    paths:
+      - 'labs/https-transfer-edge/**'
+      - '.github/workflows/synthetic-encrypted-https-edge.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-edge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 --version && openssl version
+      - run: python3 -I -B labs/https-transfer-edge/policy-891.py --self-test
+      - run: sudo -n "$(command -v python3)" -I -B labs/https-transfer-edge/test_launcher.py -v

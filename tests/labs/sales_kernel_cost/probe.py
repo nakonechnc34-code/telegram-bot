@@ -182,6 +182,10 @@ async def collect(checkout):
                     metrics["detail_queries"]+=1
                     metrics["detail_rows"]+=n
                     metrics["detail_ms"]+=duration
+                    if tuple(map(str,args[:2])) in {("2026-12-01","2026-12-29"),("2026-11-01","2026-11-29")}:
+                        metrics["month_queries"]+=1
+                        metrics["month_rows"]+=n
+                        metrics["month_ms"]+=duration
                 return data
             return wrapped
     class Pool:
@@ -209,7 +213,7 @@ async def collect(checkout):
                  patch.object(sales.db,"get_pool",return_value=Pool()),patch.object(sales,"datetime",Clock):
                 async def run(body,h=None,expected=200):
                     metrics.clear()
-                    metrics.update(Counter({k:0 for k in ("queries","db_rows","db_roundtrip_ms","detail_queries","detail_rows","detail_ms")}))
+                    metrics.update(Counter({k:0 for k in ("queries","db_rows","db_roundtrip_ms","detail_queries","detail_rows","detail_ms","month_queries","month_rows","month_ms")}))
                     before=time.perf_counter()
                     async with client.post(endpoint,json={"mobile_summary":True,"channel":"all",**body},
                                            headers=headers if h is None else h) as r:
@@ -266,6 +270,8 @@ def compare(inputs):
         assert aggregate["candidate"]["queries"]["p50"]==aggregate["base"]["queries"]["p50"]-2
         assert aggregate["base"]["detail_queries"]["p50"]==4
         assert aggregate["candidate"]["detail_rows"]["p50"]==aggregate["base"]["detail_rows"]["p50"]
+        assert aggregate["base"]["month_queries"]["p50"]==2
+        assert aggregate["base"]["month_rows"]["p50"]==((3 if case=="7d_selected" else 17)*56*6*4)
         assert aggregate["candidate"]["projection_rows"]["p95"] <= (3 if case=="7d_selected" else 18)
         aggregate["p95_reduction_pct"]=round(100*(1-aggregate["candidate"]["elapsed_ms"]["p95"]/aggregate["base"]["elapsed_ms"]["p95"]),1)
         final[case]=aggregate

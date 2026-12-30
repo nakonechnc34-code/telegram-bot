@@ -54,6 +54,19 @@ docker exec -u root "$id" chown postgres:postgres /tmp/restore.toc
 docker exec -u root "$id" chmod 0400 /tmp/restore.toc
 docker exec -u postgres "$id" pg_dump -U postgres -d postgres -Fc --strict-names "${args[@]}" |
  docker exec -i -u postgres "$id" pg_restore -U postgres -d wokker_restore_fixture --use-list=/tmp/restore.toc --exit-on-error --single-transaction
+# An additional synthetic app-like client must block the review plan before
+# any ownership change. It performs no data writes and exits on its own.
+docker exec -u postgres "$id" psql -X -qAt -U postgres -d wokker_restore_fixture -c 'SELECT pg_sleep(5)' >/dev/null &
+other=$!
+for _ in $(seq 1 20);do
+ [[ "$(admin -c "SELECT count(*) FROM pg_stat_activity WHERE datname='wokker_restore_fixture' AND backend_type='client backend'")" -ge 1 ]] && break
+ sleep .1
+done
+[[ "$(admin -c "SELECT count(*) FROM pg_stat_activity WHERE datname='wokker_restore_fixture' AND backend_type='client backend'")" -ge 1 ]]
+if target < "$tmp/plan/owner.review.sql" >/dev/null 2>&1;then echo 'HOLD plan accepted connected target';exit 2;fi
+wait "$other"
+[[ "$(target -c "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid='public.control_checks'::regclass")" == postgres ]]
+echo 'PASS target-bound plan refused another synthetic client'
 target < "$tmp/plan/owner.review.sql"
 target < "$tmp/plan/acl.review.sql"
 [[ "$(target -c "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid='public.control_checks'::regclass")" == wokker_app_owner ]]

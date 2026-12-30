@@ -32,8 +32,14 @@ jobs:
           ref: 0e46cbd89fb7f6fc318a195bdc56a3633e246589
           path: _pinned/sales
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 6aae4d8df8b695dc71fb1456bbf0d9aaa06367a5
+          path: _pinned/history
+          persist-credentials: false
       - name: Portal auth, snapshot parity, independent restart and paired timings
         env:
+          HISTORY_SOURCE: _pinned/history
           KERNEL_SOURCE: _pinned/kernel
           SALES_SOURCE: _pinned/sales
           SALES_LAB: "1"

@@ -35,8 +35,14 @@ services:
     working_dir: /seed
     command: ["python", "/seed/seed.py"]
     volumes: [pg:/var/run/postgresql:ro, ./pinned:/seed:ro]
+  projection:
+    <<: *app
+    user: "10004:10004"
+    command: ["python", "tests/sales_portal_lab/projection.py"]
+    volumes: [pg:/var/run/postgresql:ro]
   sales:
     <<: *app
+    environment: {SALES_LAB: "1", SALES_COLD_ARM: "${SALES_COLD_ARM:-projection}"}
     volumes: [pg:/var/run/postgresql:ro, ipc:/reader]
     healthcheck:
       test: ["CMD", "test", "-S", "/reader/sales.sock"]

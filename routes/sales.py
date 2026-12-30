@@ -2307,6 +2307,15 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
         if allowed is not None and any(k not in allowed for k in selected):
             return web.json_response({"error": "Forbidden"}, status=403)
         scoped_keys = list(dict.fromkeys(selected))
+    # Optional lab reader for the last 7/30/90 completed days. It is not
+    # installed by the application; selection is made after the usual scope check.
+    if (portal_reader is not None and mobile_summary and not home_preview and channel == "all"
+            and period == "custom" and scoped_keys
+            and date_to == now_moscow.date()-timedelta(days=1)):
+        from utils.sales_overview_bridge import HISTORY_WINDOWS
+        window = next((name for name, length in HISTORY_WINDOWS.items() if days == length), None)
+        if window is not None:
+            return await portal_reader(scoped_keys, now_moscow, window, False)
     if portal_reader is not None and not home_preview and period == "1d" and channel == "all" and scoped_keys:
         if portal_user is not None:
             view = "mobile" if mobile_summary else "pilot"

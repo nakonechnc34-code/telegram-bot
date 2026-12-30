@@ -16,6 +16,7 @@ from psycopg2.extras import RealDictCursor, Json
 from config import SESSION_TTL_DAYS
 from db import _run
 from utils.yandex_db import get_conn, Unavailable
+from utils import ratings_schedule_runtime as runtime
 from scripts.sales_telegram_demo import DemoError
 from routes.portal_session import _request_db_key, is_mobile_portal_session, is_portal_same_origin
 from utils.sales_telegram_schedule import api, parse_link, send, verify_group
@@ -728,7 +729,18 @@ def _dispatch_diagnostic(kind,phase,exc,provider="not_called"):
                    kind,phase,reason,provider)
 
 
-def tick(now,retry_after=None):
+def tick(now,retry_after=None,execution="inline"):
+    if not worker_enabled() or runtime.mode()!=execution:
+        return
+    try:
+        with runtime.admission(execution,get_conn,owner()) as db:
+            _tick(now,retry_after)
+            runtime.record(db,"cycle_complete")
+    except runtime.Denied:
+        return
+
+
+def _tick(now,retry_after=None):
     uid=owner()
     if not worker_enabled():
         return
@@ -739,6 +751,7 @@ def tick(now,retry_after=None):
             del retry_after[key]
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
         set_short_lock_timeout(cur)
+        runtime.fence(cur)
         owner_current(cur,uid)
         candidates=[(str(b["schedule_id"]),str(b["revision"]),kind) for b in all_schedules(cur,uid) if due(b,now)
             for kind in KINDS if kind=="ratings" or (b["include_overview"] and overview_available())]
@@ -752,17 +765,22 @@ def tick(now,retry_after=None):
         try:
             with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
                 set_short_lock_timeout(cur)
+                runtime.fence(cur)
                 b,at,png=check_due(cur,uid,sid,rev,now,kind)
                 if png is None:
                     continue
             budget-=1
             phase="provider_preflight"
-            client=api()
-            # Provider checks outside database locks; no external calls on request paths except explicit test.
-            private_topic(client,b["chat_id"])
+            # Only the operator-control row is locked during preflight, not business rows.
+            with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+                set_short_lock_timeout(cur)
+                runtime.fence(cur)
+                client=api()
+                private_topic(client,b["chat_id"])
             phase="claim_transaction"
             with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
                 set_short_lock_timeout(cur)
+                runtime.fence(cur)
                 locks(cur)
                 b,at,png=check_due(cur,uid,sid,rev,datetime.now(timezone.utc),kind,True)
                 if png is None:
@@ -776,6 +794,8 @@ def tick(now,retry_after=None):
             # Durable claim before upload, global target/date slot uniqueness. No retries after uncertain send.
             phase="finish_claimed"
             finish_day(uid,sid,rev,at,kind,client)
+        except runtime.Denied:
+            raise
         except (Conflict,PermissionError):
             continue
         except Exception as exc:
@@ -828,6 +848,7 @@ def _finish_day_once(uid,sid,rev,at,kind,client,*,no_send=False,retry_deadline=N
         with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
             phase="finish_setup"
             set_short_lock_timeout(cur)
+            runtime.fence(cur)
             outcome="skipped"
             receipt=None
             phase="revalidate"
@@ -881,6 +902,7 @@ def _finish_day_once(uid,sid,rev,at,kind,client,*,no_send=False,retry_deadline=N
                 if retry_deadline is not None and monotonic()>=retry_deadline:
                     no_send=True
                 if not no_send:
+                    runtime.fence(cur)
                     outcome="unconfirmed"
                     phase="send_photo"
                     provider="send_photo_called_unknown"
@@ -912,11 +934,11 @@ def _finish_day_once(uid,sid,rev,at,kind,client,*,no_send=False,retry_deadline=N
         raise
 
 
-async def worker():
+async def worker(execution="inline"):
     retry_after={}
-    while True:
+    while worker_enabled() and runtime.mode()==execution:
         try:
-            await _run(tick,datetime.now(timezone.utc),retry_after)
+            await _run(tick,datetime.now(timezone.utc),retry_after,execution)
         except Exception as exc:
             logger.warning("Yandex ratings schedule: %s",type(exc).__name__)
         await asyncio.sleep(60)

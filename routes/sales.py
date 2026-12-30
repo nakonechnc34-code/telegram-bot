@@ -2413,12 +2413,20 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
             if live_turnover == "only":
                 return web.json_response({"success": True, "data": {"live_today": live_today}},
                                          headers={"Cache-Control": "no-store"})
-        # iiko revenue buckets carry NULL quantities while file imports carry quantities.
-        row = await conn.fetchrow(
-            f"SELECT COALESCE(SUM(sr.total_amount), 0) AS s, COALESCE(SUM(sr.cost_amount), 0) AS c, "
-            f"COALESCE(SUM(sr.profit_amount), 0) AS p, COALESCE(SUM(sr.quantity), 0) AS i, COUNT(*) AS row_count, "
-            f"COALESCE(BOOL_OR(sr.quantity IS NULL), FALSE) AS has_iiko_revenue "
-            f"FROM sales_records sr {w}", *params)
+        # The portal never returns daily_trend; combine its overview and restaurant
+        # totals in one exact scoped read when the independent kernel is enabled.
+        from utils import sales_portal_aggregate as portal_aggregate
+        compact_portal = portal_user is not None and portal_aggregate.enabled()
+        if compact_portal:
+            row, by_rest = await portal_aggregate.aggregate(conn,w,params,
+                scoped=scoped_keys is not None,historical=historical_coverage)
+        else:
+            # iiko revenue buckets carry NULL quantities while file imports carry quantities.
+            row = await conn.fetchrow(
+                f"SELECT COALESCE(SUM(sr.total_amount), 0) AS s, COALESCE(SUM(sr.cost_amount), 0) AS c, "
+                f"COALESCE(SUM(sr.profit_amount), 0) AS p, COALESCE(SUM(sr.quantity), 0) AS i, COUNT(*) AS row_count, "
+                f"COALESCE(BOOL_OR(sr.quantity IS NULL), FALSE) AS has_iiko_revenue "
+                f"FROM sales_records sr {w}", *params)
         ts, tc, tp, ti = float(row["s"]), float(row["c"]), float(row["p"]), int(row["i"])
         overview = {
             "total_sales": ts, "total_cost": tc, "total_profit": tp,
@@ -2442,27 +2450,28 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
             )
             discounts_value = f"COALESCE({payment_discounts}, (sr.extra_data::jsonb->>'iiko_hour_discount_contribution')::numeric)"
 
-        daily_trend = await conn.fetch(
-            f"SELECT sr.sale_date, SUM(sr.total_amount) s, SUM(sr.cost_amount) c, "
-            f"SUM(sr.profit_amount) p, SUM(sr.quantity) q "
-            f"FROM sales_records sr {w} GROUP BY sr.sale_date ORDER BY sr.sale_date", *params)
+        if not compact_portal:
+            daily_trend = await conn.fetch(
+                f"SELECT sr.sale_date, SUM(sr.total_amount) s, SUM(sr.cost_amount) c, "
+                f"SUM(sr.profit_amount) p, SUM(sr.quantity) q "
+                f"FROM sales_records sr {w} GROUP BY sr.sale_date ORDER BY sr.sale_date", *params)
 
-        # Restrict both the LEFT JOIN and restaurant rows to the same scope.
-        rest_filter = "WHERE r.key = ANY($3)" if scoped_keys is not None else ""
-        join_filter = "AND sr.restaurant_key = ANY($3)" if scoped_keys is not None else ""
-        if cutoff is not None:
-            join_filter += " AND " + _sales_completed_hour_condition(cutoff)
-        if channel_condition is not None:
-            join_filter += " AND " + channel_condition
-        stored_dates_sql = "COUNT(DISTINCT sr.sale_date)" if historical_coverage else "0"
-        by_rest = await conn.fetch(f"""
-            SELECT r.name, r.key, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id,
-                   CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name, SUM(sr.total_amount) total,
-                   SUM(sr.profit_amount) profit, {stored_dates_sql} AS stored_days
-            FROM restaurants r LEFT JOIN users u ON u.user_id = r.territory_manager_id LEFT JOIN sales_records sr
-              ON sr.restaurant_key = r.key AND sr.sale_date >= $1 AND sr.sale_date < $2 {join_filter}
-            {rest_filter}
-            GROUP BY r.key, r.name, r.territory_manager_id, u.position, u.full_name ORDER BY total DESC NULLS LAST, r.name""", *params)
+            # Restrict both the LEFT JOIN and restaurant rows to the same scope.
+            rest_filter = "WHERE r.key = ANY($3)" if scoped_keys is not None else ""
+            join_filter = "AND sr.restaurant_key = ANY($3)" if scoped_keys is not None else ""
+            if cutoff is not None:
+                join_filter += " AND " + _sales_completed_hour_condition(cutoff)
+            if channel_condition is not None:
+                join_filter += " AND " + channel_condition
+            stored_dates_sql = "COUNT(DISTINCT sr.sale_date)" if historical_coverage else "0"
+            by_rest = await conn.fetch(f"""
+                SELECT r.name, r.key, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id,
+                       CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name, SUM(sr.total_amount) total,
+                       SUM(sr.profit_amount) profit, {stored_dates_sql} AS stored_days
+                FROM restaurants r LEFT JOIN users u ON u.user_id = r.territory_manager_id LEFT JOIN sales_records sr
+                  ON sr.restaurant_key = r.key AND sr.sale_date >= $1 AND sr.sale_date < $2 {join_filter}
+                {rest_filter}
+                GROUP BY r.key, r.name, r.territory_manager_id, u.position, u.full_name ORDER BY total DESC NULLS LAST, r.name""", *params)
 
         history_coverage = None
         if historical_coverage:

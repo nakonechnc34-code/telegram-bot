@@ -24,7 +24,10 @@ trap {
   $code=$_.Exception.Message
   if($code -match 'fixture console (allocation|not isolated|initial echo|open|mode|input)'){$code='HOLD FIXTURE_CONSOLE_'+$Matches[1].ToUpperInvariant().Replace(' ','_')}elseif($code -notmatch '^HOLD [A-Z0-9_]+$'){$code='HOLD SYNTHETIC_CONSOLE_FAILURE'}
   $failure=Join-Path $root 'passphrase-console-failure.txt'
-  try{[IO.File]::WriteAllText($failure,$code,[Text.Encoding]::ASCII)}catch{}
+  $detail=$_.Exception.Message.Replace($root,'<fixture>').Replace('FixtureOnlyPassphrase2026','<dummy>')
+  if($detail.Length -gt 800){$detail=$detail.Substring(0,800)}
+  $detail=$detail -replace '[^ -~]',' '
+  try{[IO.File]::WriteAllText($failure,($code+' line '+$_.InvocationInfo.ScriptLineNumber+' '+$detail),[Text.Encoding]::ASCII)}catch{}
  }
  throw
 }

@@ -115,7 +115,29 @@ class Plan:
         require(isinstance(m,dict) and m.get("format")==1,"manifest format")
         require(set(m)=={"format","database","namespaces","tables","columns","sequences","routines","indexes","constraints","triggers","policies","comments","default_acls","acl","roles","memberships","unsupported","extensions"},"manifest fields")
         self.m=m
+        row_fields={
+            "namespaces":"oid name owner category acl_explicit",
+            "tables":"oid schema name owner rls force_rls persistence acl_explicit",
+            "columns":"table_oid num name type_oid type_display notnull identity generated collation_oid default_oid default_hash acl_explicit",
+            "sequences":"oid name schema owner acl_explicit type_oid start increment maximum minimum cache cycle owned_by",
+            "routines":"oid name schema owner kind security_definer acl_explicit nontrivial_modes identity_args type_args input_types definition_hash config_hash locked_search_path",
+            "indexes":"oid schema name owner table_oid unique valid ready constraint_oid definition_hash",
+            "constraints":"oid schema name table_oid kind validated referenced_table_oid definition_hash",
+            "triggers":"oid name table_oid function_oid enabled definition_hash",
+            "policies":"oid name table_oid command permissive roles using_hash check_hash",
+            "comments":"classoid objoid objsubid description_hash",
+            "default_acls":"oid owner schema object_type",
+            "acl":"kind object_oid subid owner grantor grantee privilege grantable",
+            "roles":"name login inherit superuser createrole createdb replication bypassrls",
+            "memberships":"role member grantor admin_option inherit_option set_option",
+            "extensions":"name version schema",
+        }
+        for kind,fields in row_fields.items():
+            require(isinstance(m[kind],list),"manifest row list")
+            for row in m[kind]:
+                require(isinstance(row,dict) and set(row)==set(fields.split()),"unexpected manifest row fields")
         db=m["database"]
+        require(isinstance(db,dict) and set(db)==set("name server_version_num encoding locale_provider locale collation_version actual_collation_version size_bytes".split()),"database metadata fields")
         require(db["name"]=="postgres" and type(db["server_version_num"]) is int and 170000<=db["server_version_num"]<180000,"source PostgreSQL identity")
         require(db["encoding"]=="UTF8" and db["locale_provider"]=="i" and db["locale"]=="en-US","source locale")
         require(isinstance(db["collation_version"],str) and db["collation_version"] and db["collation_version"]==db["actual_collation_version"],"source collation mismatch")
@@ -176,7 +198,7 @@ class Plan:
             deps=row["owned_by"] or []
             require(isinstance(deps,list) and len(deps)<=1,"sequence ownership")
             if deps:
-                d=deps[0]; require(d["type"] in ("a","i"),"sequence dependency kind")
+                d=deps[0]; require(isinstance(d,dict) and set(d)=={"type","table_oid","column_num"},"sequence dependency fields"); require(d["type"] in ("a","i"),"sequence dependency kind")
                 c=self.columns.get((d["table_oid"],d["column_num"]))
                 require(c is not None,"sequence ownership column")
                 require(self.tables[d["table_oid"]]["owner"]==row["owner"],"owned sequence owner mismatch")
@@ -268,6 +290,7 @@ class Plan:
         args=[]
         require(isinstance(row["input_types"],list),"routine input types")
         for t in row["input_types"]:
+            require(isinstance(t,dict) and set(t)==set("schema name type_display row_relation element_schema element_name element_row_relation".split()),"routine type metadata fields")
             schema,name=t["schema"],t["name"]
             ident(schema);ident(name)
             elem=t["element_name"]

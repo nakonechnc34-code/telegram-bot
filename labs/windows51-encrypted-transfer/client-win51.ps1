@@ -185,6 +185,124 @@ public static class SyntheticTransfer51 {
             }
         } catch { return "store-check-error"; }
     }
+    // Narrow DER parser for the exact certreq PKCS#10 RSA/SHA256 fixture.
+    // No private key serialization or export. Public RSA parameters only.
+    sealed class DerNode {
+        public byte[] Raw, Value;
+        public DerNode(byte[] raw,byte[] value) { Raw=raw; Value=value; }
+    }
+    sealed class Der {
+        readonly byte[] b;
+        int p;
+        public Der(byte[] input) { b=input; }
+        public bool End { get { return p==b.Length; } }
+        public DerNode Take(int tag) {
+            int start=p; Check(p+2<=b.Length&&b[p++]==tag);
+            int length=b[p++];
+            if((length&128)!=0) {
+                int count=length&127; Check(count>=1&&count<=3&&p+count<=b.Length&&b[p]!=0);
+                length=0; for(int i=0;i<count;i++) length=(length<<8)|b[p++];
+                Check(length>=128);
+            }
+            Check(length>=0&&length<=b.Length-p);
+            byte[] value=new byte[length]; Buffer.BlockCopy(b,p,value,0,length); p+=length;
+            byte[] raw=new byte[p-start]; Buffer.BlockCopy(b,start,raw,0,raw.Length);
+            return new DerNode(raw,value);
+        }
+    }
+    static bool Same(byte[] a,byte[] b) { return a!=null&&b!=null&&Convert.ToBase64String(a)==Convert.ToBase64String(b); }
+    static byte[] Positive(byte[] v) {
+        Check(v.Length>0&&(v[0]&128)==0);
+        if(v[0]!=0) return v;
+        Check(v.Length>1&&(v[1]&128)!=0);
+        byte[] ans=new byte[v.Length-1]; Buffer.BlockCopy(v,1,ans,0,ans.Length); return ans;
+    }
+    static byte[] Bits(byte[] v) {
+        Check(v.Length>1&&v[0]==0); byte[] ans=new byte[v.Length-1]; Buffer.BlockCopy(v,1,ans,0,ans.Length); return ans;
+    }
+    static byte[] RequestDer(string path,string pin) {
+        byte[] file=ReadFixed(path,65536); Check(Hex(pin,64)&&Hash(file)==pin);
+        if(file[0]==0x30) return file;
+        string pem=Encoding.ASCII.GetString(file);
+        Match m=Regex.Match(pem,@"\A-----BEGIN (?<label>NEW CERTIFICATE REQUEST|CERTIFICATE REQUEST)-----\r?\n(?<body>[A-Za-z0-9+/=\r\n]+)-----END \k<label>-----\r?\n?\z");
+        Check(m.Success); return Convert.FromBase64String(m.Groups["body"].Value);
+    }
+    static bool CngPolicy(RSACng rsa) {
+        return rsa!=null&&!rsa.Key.IsMachineKey&&!rsa.Key.IsEphemeral&&rsa.Key.ExportPolicy==CngExportPolicies.None&&
+            rsa.Key.Provider.Provider=="Microsoft Software Key Storage Provider"&&!String.IsNullOrEmpty(rsa.Key.UniqueName);
+    }
+    static bool CsrMatches(byte[] request,X509Certificate2 pending,X509Certificate2 issued,RSACng local) {
+        Der top=new Der(request); Der outer=new Der(top.Take(0x30).Value); Check(top.End);
+        DerNode cri=outer.Take(0x30);
+        byte[] sha256Rsa={0x30,0x0d,0x06,0x09,0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x0b,0x05,0x00};
+        Check(Same(outer.Take(0x30).Raw,sha256Rsa));
+        byte[] signature=Bits(outer.Take(0x03).Value); Check(outer.End&&signature.Length==256);
+        Der info=new Der(cri.Value); Check(Same(info.Take(0x02).Value,new byte[]{0}));
+        byte[] subject=info.Take(0x30).Raw;
+        Check(Same(subject,pending.SubjectName.RawData)&&Same(subject,issued.SubjectName.RawData));
+        Der spki=new Der(info.Take(0x30).Value);
+        byte[] rsaAlg={0x30,0x0d,0x06,0x09,0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x01,0x05,0x00};
+        Check(Same(spki.Take(0x30).Raw,rsaAlg));
+        Der key=new Der(Bits(spki.Take(0x03).Value)); Check(spki.End);
+        Der numbers=new Der(key.Take(0x30).Value); Check(key.End);
+        byte[] modulus=Positive(numbers.Take(0x02).Value), exponent=Positive(numbers.Take(0x02).Value); Check(numbers.End);
+        Check(modulus.Length==256&&Same(exponent,new byte[]{1,0,1}));
+        info.Take(0xa0); Check(info.End); // signed attributes, no trust in their requested policy
+        RSAParameters localPub=local.ExportParameters(false);
+        using(RSA leaf=RSACertificateExtensions.GetRSAPublicKey(issued))
+        using(RSA requestPub=RSACertificateExtensions.GetRSAPublicKey(pending)) {
+            Check(leaf!=null&&requestPub!=null);
+            RSAParameters a=leaf.ExportParameters(false), b=requestPub.ExportParameters(false);
+            Check(Same(modulus,localPub.Modulus)&&Same(exponent,localPub.Exponent)&&Same(modulus,a.Modulus)&&Same(exponent,a.Exponent)&&Same(modulus,b.Modulus)&&Same(exponent,b.Exponent));
+            return local.VerifyData(cri.Raw,signature,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        }
+    }
+    public static string AssociatePinnedLeaf(string caPath,string caPin,string csrPath,string csrPin,string certPath,string certPin,string subject) {
+        string stage="issued-chain";
+        try {
+            using(X509Certificate2 root=Root(caPath,caPin))
+            using(X509Certificate2 leaf=new X509Certificate2(ReadFixed(certPath,65536))) {
+                Check(!leaf.HasPrivateKey&&Hex(certPin,64)&&Hash(leaf.RawData)==certPin&&leaf.Subject==subject&&Chain(leaf,root,"1.3.6.1.5.5.7.3.2"));
+                stage="csr";
+                byte[] csr=RequestDer(csrPath,csrPin);
+                using(X509Store requestStore=new X509Store("REQUEST",StoreLocation.CurrentUser)) {
+                    requestStore.Open(OpenFlags.ReadOnly|OpenFlags.OpenExistingOnly);
+                    X509Certificate2 selected=null;
+                    stage="pending-request";
+                    foreach(X509Certificate2 request in requestStore.Certificates) if(request.Subject==subject) {
+                        Check(selected==null&&request.HasPrivateKey); selected=request;
+                    }
+                    Check(selected!=null);
+                    using(RSA k=RSACertificateExtensions.GetRSAPrivateKey(selected)) {
+                        RSACng rsa=k as RSACng;
+                        stage="nonexportable-cng"; Check(CngPolicy(rsa));
+                        string keyIdentity=rsa.Key.UniqueName;
+                        stage="signed-csr-key-match"; Check(CsrMatches(csr,selected,leaf,rsa));
+                        stage="associate";
+                        using(X509Certificate2 associated=RSACertificateExtensions.CopyWithPrivateKey(leaf,rsa)) {
+                            Check(associated.HasPrivateKey&&Hash(associated.RawData)==certPin);
+                            using(RSA copied=RSACertificateExtensions.GetRSAPrivateKey(associated)) {
+                                RSACng same=copied as RSACng; Check(CngPolicy(same)&&same.Key.UniqueName==keyIdentity);
+                            }
+                            stage="personal-store";
+                            using(X509Store my=new X509Store(StoreName.My,StoreLocation.CurrentUser)) {
+                                my.Open(OpenFlags.ReadWrite|OpenFlags.OpenExistingOnly);
+                                foreach(X509Certificate2 existing in my.Certificates)
+                                    Check(existing.Subject!=subject&&!String.Equals(existing.Thumbprint,leaf.Thumbprint,StringComparison.OrdinalIgnoreCase));
+                                my.Add(associated);
+                            }
+                            stage="reopen-same-cng";
+                            using(X509Certificate2 installed=Client(leaf.Thumbprint.ToLowerInvariant(),certPin,root,subject))
+                            using(RSA saved=RSACertificateExtensions.GetRSAPrivateKey(installed)) {
+                                RSACng same=saved as RSACng; Check(CngPolicy(same)&&same.Key.UniqueName==keyIdentity);
+                            }
+                            return "PUBLIC_CERT_THUMBPRINT="+leaf.Thumbprint.ToLowerInvariant();
+                        }
+                    }
+                }
+            }
+        } catch { return "HOLD: ASSOCIATION_"+stage; }
+    }
     static bool PublicV4(IPAddress ip) {
         byte[] b=ip.GetAddressBytes();
         if(b.Length!=4||b[0]==0||b[0]==10||b[0]==127||b[0]>=224||b[0]==100&&b[1]>=64&&b[1]<=127||

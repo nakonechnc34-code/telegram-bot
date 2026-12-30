@@ -1,7 +1,7 @@
 #requires -Version 5.1
 param(
     [switch]$TestOnly,[switch]$PrivateFilesReviewed,
-    [switch]$CreateLocalRequest,[switch]$AcceptLocalResponse,
+    [switch]$CreateLocalRequest,[switch]$AssociateLocalResponse,
     [string]$Directory,[string]$RunId,[ValidateSet('writer','reader')][string]$Role,
     [string]$CsrSha256,[string]$CaSha256,[string]$IssuedSha256
 )
@@ -35,7 +35,7 @@ function Test-SyntheticPrivateFile51([string]$Path) {
     }
 }
 
-if (-not $TestOnly -or -not $PrivateFilesReviewed -or ($CreateLocalRequest -eq $AcceptLocalResponse) -or
+if (-not $TestOnly -or -not $PrivateFilesReviewed -or ($CreateLocalRequest -eq $AssociateLocalResponse) -or
     -not $Directory -or $RunId -cnotmatch '\A[0-9a-f]{32}\z' -or -not $Role) { Write-Output 'OFF'; exit 2 }
 $stage='load'
 try {
@@ -82,20 +82,11 @@ OID = 1.3.6.1.5.5.7.3.2
         $stage='issued-pin-chain'
         if ((Get-FileHash -LiteralPath $csr -Algorithm SHA256).Hash.ToLowerInvariant() -cne $CsrSha256 -or
             -not [SyntheticTransfer51]::VerifyIssued($ca,$CaSha256,$cer,$IssuedSha256,$subject)) { throw 'HOLD: issued cert chain' }
-        # Only accept locally issued/pinned public response, never submit to a remote CA.
-        $public=[Security.Cryptography.X509Certificates.X509Certificate2]::new($cer)
-        $thumb=$public.Thumbprint.ToLowerInvariant()
-        $public.Dispose()
-        if (Test-Path -LiteralPath "Cert:\CurrentUser\My\$thumb") { throw 'HOLD: cert already installed' }
-        $stage='accept-local-store'
-        & $certreq -accept -user -q $cer | Out-Null
-        $code=$LASTEXITCODE
-        if ($code -ne 0) { $stage="certreq-accept-exit-$code"; throw 'HOLD: local accept' }
-        $stage='installed-key-policy'
-        if (-not [SyntheticTransfer51]::VerifyInstalled($ca,$CaSha256,$thumb,$IssuedSha256,$subject)) {
-            $stage=[SyntheticTransfer51]::InstalledGate($ca,$CaSha256,$thumb,$IssuedSha256,$subject)
-            throw 'HOLD: local store/key policy'
-        }
-        Write-Output "PUBLIC_CERT_THUMBPRINT=$thumb"
+        $stage='explicit-local-association'
+        # Not a certreq acceptance retry or trust override: app-specific exact leaf association.
+        # Only CurrentUser My leaf can be added; Root/CA/other stores are never written.
+        $result=[SyntheticTransfer51]::AssociatePinnedLeaf($ca,$CaSha256,$csr,$CsrSha256,$cer,$IssuedSha256,$subject)
+        Write-Output $result
+        if ($result -cnotmatch '\APUBLIC_CERT_THUMBPRINT=[0-9a-f]{40}\z') { exit 2 }
     }
 } catch { Write-Output "HOLD: LOCAL_CERT_GATE_$stage"; exit 2 }

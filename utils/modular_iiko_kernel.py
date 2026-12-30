@@ -18,6 +18,9 @@ CLOCK = ZoneInfo("Europe/Moscow")
 SCHEMA = "wokker_iiko_kernel_lab."
 MAX_ROWS = 500
 MAX_BYTES = 256_000
+# Logical payload cap; not a physical disk/WAL estimate. No automatic GC.
+MAX_ACCOUNT_BYTES = 64 * 1024 * 1024
+MAX_ACCOUNT_VERSIONS = 8192
 _FRESH_SECONDS = 600
 
 
@@ -157,7 +160,7 @@ class Kernel:
 
     def _finish(self,scope,token,claimed,normalized,observed,outcome):
         def work(cur):
-            cur.execute("SELECT active,owner::text,held,claimed_at FROM "+SCHEMA+"account WHERE account=%s AND revision=%s FOR UPDATE",
+            cur.execute("SELECT active,owner::text,held,claimed_at,logical_bytes,version_count FROM "+SCHEMA+"account WHERE account=%s AND revision=%s FOR UPDATE",
                         (str(scope.account),str(scope.revision)))
             account=cur.fetchone()
             if account is None or account[1]!=token:
@@ -188,7 +191,10 @@ class Kernel:
                     previous=cur.fetchone()
                     changed=previous is None or previous[1]!=digest
                     generations[day]=(1 if previous is None else previous[0]+int(changed),changed)
-                if max(v[0] for v in generations.values())>2048:
+                added_bytes=sum(len(normalized[d][0].encode()) for d,(_,changed) in generations.items() if changed)
+                added_versions=sum(int(changed) for _,changed in generations.values())
+                if (max(v[0] for v in generations.values())>2048
+                        or account[4]+added_bytes>MAX_ACCOUNT_BYTES or account[5]+added_versions>MAX_ACCOUNT_VERSIONS):
                     state="hold"
             if state=="published":
                 for day,(payload,digest) in normalized.items():
@@ -198,6 +204,9 @@ class Kernel:
                                     (str(scope.account),str(scope.revision),scope.restaurant,scope.mapping,day,gen,observed,payload,digest))
                     cur.execute("INSERT INTO "+SCHEMA+"publication (account,revision,restaurant,business_day,generation,observed_at) VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (account,revision,restaurant,business_day) DO UPDATE SET generation=EXCLUDED.generation,observed_at=EXCLUDED.observed_at",
                                 (str(scope.account),str(scope.revision),scope.restaurant,day,gen,observed))
+            if state=="published":
+                cur.execute("UPDATE "+SCHEMA+"account SET logical_bytes=logical_bytes+%s,version_count=version_count+%s WHERE account=%s",
+                            (added_bytes,added_versions,str(scope.account)))
             if state=="hold":
                 cur.execute("UPDATE "+SCHEMA+"account SET held=true WHERE account=%s",(str(scope.account),))
             else:

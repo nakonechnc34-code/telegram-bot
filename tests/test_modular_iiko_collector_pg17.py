@@ -12,8 +12,6 @@ import sys
 import threading
 import unittest
 from unittest.mock import patch
-from urllib.request import build_opener, ProxyHandler, Request
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 from scripts import check_iiko_sales_access as access
@@ -134,15 +132,7 @@ class LocalProvider:
         self.server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True)
         self.thread.start()
-        self.opener=build_opener(ProxyHandler({}),access.NoRedirect())
-
-    def open(self,request,*,timeout):
-        path=urlsplit(request.full_url).path
-        if request.full_url!=access.ORIGIN+path or path not in (AUTH,META,OLAP,TREE):
-            raise AssertionError("not exact synthetic read path")
-        url="http://127.0.0.1:"+str(self.server.server_port)+path
-        safe=Request(url,request.data,dict(request.header_items()),method="POST")
-        return self.opener.open(safe,timeout=timeout)
+        self.port=self.server.server_port
 
     def close(self):
         self.server.shutdown()
@@ -203,7 +193,7 @@ class Collector(unittest.TestCase):
              patch.object(admission,"_prepare",side_effect=self.prepare), \
              patch.object(access,"_manual_fields_cache",None):
             return run_fixture_once(self.kernel,self.scope,self.card,proof or self.proof(),
-                                    delegate=self.provider,permit_active=self.permit_active)
+                                    port=self.provider.port,permit_active=self.permit_active)
 
     def current(self):
         return query(sales,"SELECT business_day,generation,payload,freshness FROM "+SCHEMA+"sales_current ORDER BY business_day")
@@ -241,6 +231,9 @@ class Collector(unittest.TestCase):
         self.assertEqual(self.execute(env={**ENV,"WOKKER_IIKO_SHARED_ADMISSION_ENABLED":"0"}),"unqualified")
         old=FixtureProof(self.scope,datetime.now(timezone.utc)-timedelta(seconds=31),True,True,True)
         self.assertEqual(self.execute(proof=old),"unqualified")
+        with patch.dict(os.environ,ENV,clear=True):
+            self.assertEqual(run_fixture_once(self.kernel,self.scope,self.card,self.proof(),
+                             port="https://invalid.example",permit_active=self.permit_active),"unqualified")
         self.assertEqual(self.provider.calls,[])
 
     def test_partial_or_wrong_scope_or_missing_metric_keeps_old(self):
@@ -274,7 +267,7 @@ class Collector(unittest.TestCase):
         def deny(*_):return False
         with patch.dict(os.environ,ENV,clear=True),patch.object(admission,"_prepare",side_effect=self.prepare):
             self.assertEqual(run_fixture_once(self.kernel,self.scope,self.card,self.proof(),
-                             delegate=self.provider,permit_active=deny),"hold")
+                             port=self.provider.port,permit_active=deny),"hold")
         self.assertEqual(self.provider.calls,[])
 
     def test_actual_process_exit_after_claim_is_not_replayed(self):

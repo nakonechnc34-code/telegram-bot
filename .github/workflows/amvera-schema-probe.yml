@@ -27,6 +27,7 @@ jobs:
           cp tools/pg17-once/once.py "$RUNNER_TEMP/amvera-probe-bundle/"
           cd "$RUNNER_TEMP/amvera-probe-bundle"
           sha256sum Dockerfile bootstrap.c probe_adapter.py once.py README.md > SHA256SUMS
+          cat SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: amvera-schema-probe-${{ github.event.pull_request.head.sha }}

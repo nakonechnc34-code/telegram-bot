@@ -70,6 +70,8 @@ static bool runtime(void) {
     gid_t groups[64]; int count=getgroups(64,groups);
     if(count<0) return false;
     for(int i=0;i<count;i++) if(groups[i]!=UID) return false;
+    struct statvfs root;
+    if(statvfs("/",&root) || !(root.f_flag&ST_RDONLY)) return false;
     /* tmpfs AND process memory must not swap. Provider isolation still required. */
     FILE *f=fopen("/proc/swaps","re");
     if(!f) return false;
@@ -105,7 +107,7 @@ static bool missing(int fd,const char *name) {
     struct stat s;
     return fstatat(fd,name,&s,AT_SYMLINK_NOFOLLOW)<0 && errno==ENOENT;
 }
-static bool consume(int fd,char run[34]) {
+static bool available_arm(int fd,char run[34]) {
     const char *must_not_exist[]={"schema.ok","export.attempted","upload.attempted","archive.age","probe.attempted"};
     for(size_t i=0;i<sizeof(must_not_exist)/sizeof(*must_not_exist);i++)
         if(!missing(fd,must_not_exist[i])) return false;
@@ -120,11 +122,45 @@ static bool consume(int fd,char run[34]) {
     if(n==33 && run[32]!='\n') return false;
     run[32]=0;
     for(int i=0;i<32;i++) if(!((run[i]>='a'&&run[i]<='f')||(run[i]>='0'&&run[i]<='9'))) return false;
+    return true;
+}
+static bool consume(int fd,char run[34]) {
+    if(!available_arm(fd,run)) return false;
+    bool ok;
     int mark=openat(fd,"probe.attempted",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
     if(mark<0) return false;
     ok=allwrite(mark,run,32)&&!fsync(mark);
     if(close(mark)) ok=false;
     return ok && !fsync(fd);
+}
+static bool config_file(int dirfd,const char *name) {
+    struct stat s;
+    return !fstatat(dirfd,name,&s,AT_SYMLINK_NOFOLLOW)&&S_ISREG(s.st_mode)&&s.st_uid==UID
+        &&s.st_nlink==1&&!(s.st_mode&0077)&&s.st_size>0&&s.st_size<=65536;
+}
+static bool readonly_config(void) {
+    int fd=open("/config",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0) return false;
+    struct stat s; struct statvfs v;
+    bool ok=!fstat(fd,&s)&&s.st_uid==UID&&s.st_gid==UID&&(s.st_mode&07777)==0700
+        &&!fstatvfs(fd,&v)&&(v.f_flag&ST_RDONLY)&&config_file(fd,"source.json")&&config_file(fd,"source.crt");
+    close(fd);
+    return ok;
+}
+static bool empty_tmp(int fd) {
+    return fd>=0 && missing(fd,"pgpass") && missing(fd,"source.json") && missing(fd,"source.crt");
+}
+static int preflight(bool ready,bool secret_absent) {
+    int tmp=dir(TMP,true),state=dir(STATE,false); char run[34]={0};
+    bool config=readonly_config(), empty=empty_tmp(tmp);
+    bool arm=state>=0&&available_arm(state,run);
+    bool ok=ready&&secret_absent&&tmp>=0&&state>=0&&config&&empty&&arm;
+    printf("RUNTIME=%d SECRET_ABSENT=%d TMPFS=%d STATE=%d CONFIG_RO=%d CLEAN_TMP=%d ARMED=%d\n",
+           ready,secret_absent,tmp>=0,state>=0,config,empty,arm);
+    if(tmp>=0) close(tmp);
+    if(state>=0) close(state);
+    puts(ok?"PREFLIGHT_OK":"HOLD");
+    return ok?0:1;
 }
 static bool pgpass(int dirfd,const char *host,const char *user,const char *pwd) {
     int fd=openat(dirfd,"pgpass",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
@@ -152,6 +188,9 @@ int main(int argc,char **argv) {
     /* Set nondumpable before touching the injected password. No child before wipe. */
     bool ready=runtime();
     bool probe=argc==2 && !strcmp(argv[1],"probe");
+    bool inspect=argc==2 && !strcmp(argv[1],"preflight");
+    bool secret_absent=!getenv(PASSWORD)&&!getenv("DATABASE_URL")&&!getenv("PGPASSWORD")&&
+        !getenv("PGPASSFILE")&&!getenv("PGSERVICE")&&!getenv("PGSERVICEFILE");
     bool valid=probe && ready && !getenv("DATABASE_URL") && !getenv("PGPASSWORD") &&
         !getenv("PGPASSFILE") && !getenv("PGSERVICE") && !getenv("PGSERVICEFILE") &&
         token(host,sizeof(host),"WOKKER_PROBE_HOST",false) &&
@@ -159,11 +198,12 @@ int main(int argc,char **argv) {
         token(password,sizeof(password),PASSWORD,true);
     erase_environment();
     if(argc==1) { explicit_bzero(password,sizeof(password)); puts("OFF"); return 0; }
+    if(inspect) { explicit_bzero(password,sizeof(password)); return preflight(ready,secret_absent); }
     if(!valid) goto end;
     struct sigaction sa={0}; sa.sa_handler=stop; sigemptyset(&sa.sa_mask);
     if(sigaction(SIGTERM,&sa,NULL)||sigaction(SIGINT,&sa,NULL)||sigaction(SIGHUP,&sa,NULL)) goto end;
     tmp=dir(TMP,true); state=dir(STATE,false);
-    if(tmp<0||state<0||stopped||!missing(tmp,"pgpass")||!missing(tmp,"source.json")||!missing(tmp,"source.crt")) goto end;
+    if(tmp<0||state<0||stopped||!readonly_config()||!empty_tmp(tmp)) goto end;
     if(!consume(state,run)) goto end;
     clean=true;
     if(!pgpass(tmp,host,user,password)) goto end;

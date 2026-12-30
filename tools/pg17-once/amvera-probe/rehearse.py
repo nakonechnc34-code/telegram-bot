@@ -20,6 +20,13 @@ def run(args, expected, *, injected=env):
     assert secret.encode() not in p.stdout+p.stderr
     assert not list(tmp.iterdir()), "credential or temp config remained"
 
+p=subprocess.run([bootstrap,"preflight"],env={},capture_output=True,timeout=10)
+assert p.returncode==0 and p.stdout==b"RUNTIME=1 SECRET_ABSENT=1 TMPFS=1 STATE=1 CONFIG_RO=1 CLEAN_TMP=1 ARMED=1\nPREFLIGHT_OK\n"
+assert not p.stderr and not (state/"probe.attempted").exists()
+p=subprocess.run([bootstrap,"preflight"],env=env,capture_output=True,timeout=10)
+assert p.returncode==1 and b"SECRET_ABSENT=0" in p.stdout and p.stdout.endswith(b"HOLD\n")
+assert not p.stderr and secret.encode() not in p.stdout
+assert not (state/"probe.attempted").exists()
 run([],b"OFF\n")
 run(["export-approved"],b"HOLD\n")
 run(["upload-approved"],b"HOLD\n")

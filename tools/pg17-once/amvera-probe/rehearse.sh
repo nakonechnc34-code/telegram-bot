@@ -21,7 +21,7 @@ PY
     printf 'synthetic CA never accepted by the real probe\n' > "$root/$mode-config/source.crt"
     sudo chown -R 10004:10004 "$root/$mode-state" "$root/$mode-config"
     sudo chmod 0700 "$root/$mode-state" "$root/$mode-config"
-    sudo chmod 0600 "$root/$mode-state/armed" "$root/$mode-config/"*
+    sudo chmod 0600 "$root/$mode-state/armed" "$root/$mode-config/source.json" "$root/$mode-config/source.crt"
     fake=()
     if [ "$mode" != real-fail ]; then
         fake=(--mount "type=bind,src=$root/test/fake_once.py,dst=/opt/probe/once.py,readonly")

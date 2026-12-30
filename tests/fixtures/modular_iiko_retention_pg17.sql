@@ -70,6 +70,9 @@ BEGIN
  IF TG_OP='DELETE' THEN RAISE EXCEPTION 'registration_retained'; END IF;
  PERFORM 1 FROM wokker_iiko_kernel_lab.account a WHERE a.account=NEW.account AND a.revision=NEW.revision FOR UPDATE;
  IF NOT FOUND THEN RAISE EXCEPTION 'registration_scope'; END IF;
+ PERFORM 1 FROM wokker_iiko_kernel_lab.plan p WHERE p.account=NEW.account AND p.revision=NEW.revision AND p.restaurant=NEW.restaurant AND p.mapping=NEW.mapping
+  AND (p.active OR NEW.state<>'active') FOR SHARE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'registration_scope'; END IF;
  IF TG_OP='UPDATE' AND (OLD.consumer,OLD.account,OLD.revision,OLD.restaurant,OLD.mapping,OLD.role_name)
  IS DISTINCT FROM (NEW.consumer,NEW.account,NEW.revision,NEW.restaurant,NEW.mapping,NEW.role_name)
  THEN RAISE EXCEPTION 'registration_immutable'; END IF;
@@ -106,8 +109,8 @@ DECLARE n bigint; current_gen bigint;
 BEGIN
  PERFORM 1 FROM wokker_iiko_kernel_lab.account a WHERE a.account=aid AND a.revision=rev AND a.active FOR SHARE;
  IF NOT FOUND THEN RAISE EXCEPTION 'scope_hold'; END IF;
- IF NOT EXISTS(SELECT 1 FROM wokker_iiko_kernel_lab.plan p WHERE p.account=aid AND p.revision=rev AND p.restaurant=rest AND p.mapping=map AND p.active)
- OR NOT EXISTS(SELECT 1 FROM wokker_iiko_kernel_lab.consumer c WHERE c.consumer=cid AND c.account=aid AND c.revision=rev AND c.restaurant=rest AND c.mapping=map AND c.role_name=session_user AND c.state='active')
+ PERFORM 1 FROM wokker_iiko_kernel_lab.plan p WHERE p.account=aid AND p.revision=rev AND p.restaurant=rest AND p.mapping=map AND p.active FOR SHARE;
+ IF NOT FOUND OR NOT EXISTS(SELECT 1 FROM wokker_iiko_kernel_lab.consumer c WHERE c.consumer=cid AND c.account=aid AND c.revision=rev AND c.restaurant=rest AND c.mapping=map AND c.role_name=session_user AND c.state='active')
  THEN RAISE EXCEPTION 'consumer_scope'; END IF;
  SELECT coalesce((SELECT k.generation FROM wokker_iiko_kernel_lab.checkpoint k WHERE k.consumer=cid AND k.business_day=day),0)+1 INTO n;
  SELECT l.generation INTO current_gen FROM wokker_iiko_kernel_lab.publication l WHERE l.account=aid AND l.revision=rev AND l.restaurant=rest AND l.business_day=day;
@@ -125,8 +128,8 @@ DECLARE old_gen bigint; src record;
 BEGIN
  PERFORM 1 FROM wokker_iiko_kernel_lab.account a WHERE a.account=aid AND a.revision=rev AND a.active FOR UPDATE;
  IF NOT FOUND THEN RAISE EXCEPTION 'scope_hold'; END IF;
- IF NOT EXISTS(SELECT 1 FROM wokker_iiko_kernel_lab.plan p WHERE p.account=aid AND p.revision=rev AND p.restaurant=rest AND p.mapping=map AND p.active)
- OR NOT EXISTS(SELECT 1 FROM wokker_iiko_kernel_lab.consumer c WHERE c.consumer=cid AND c.account=aid AND c.revision=rev AND c.restaurant=rest AND c.mapping=map AND c.role_name=session_user AND c.state='active')
+ PERFORM 1 FROM wokker_iiko_kernel_lab.plan p WHERE p.account=aid AND p.revision=rev AND p.restaurant=rest AND p.mapping=map AND p.active FOR UPDATE;
+ IF NOT FOUND OR NOT EXISTS(SELECT 1 FROM wokker_iiko_kernel_lab.consumer c WHERE c.consumer=cid AND c.account=aid AND c.revision=rev AND c.restaurant=rest AND c.mapping=map AND c.role_name=session_user AND c.state='active')
  THEN RAISE EXCEPTION 'consumer_scope'; END IF;
  SELECT coalesce((SELECT k.generation FROM wokker_iiko_kernel_lab.checkpoint k WHERE k.consumer=cid AND k.business_day=day),0) INTO old_gen;
  IF gen<=old_gen THEN
@@ -158,8 +161,9 @@ DECLARE current_gen bigint; min_ack bigint; n bigint; b bigint;
 BEGIN
  IF session_user<>'wokker_iiko_retention_gc' OR batch IS NULL OR batch<1 OR batch>50 THEN RAISE EXCEPTION 'gc_scope'; END IF;
  PERFORM 1 FROM wokker_iiko_kernel_lab.account a WHERE a.account=aid AND a.revision=rev AND a.active AND NOT a.held AND a.owner IS NULL FOR UPDATE;
- IF NOT FOUND OR NOT EXISTS(SELECT 1 FROM wokker_iiko_kernel_lab.plan p WHERE p.account=aid AND p.revision=rev AND p.restaurant=rest AND p.mapping=map AND p.active)
- THEN RETURN QUERY SELECT 'scope_hold'::text,0::bigint,0::bigint; RETURN; END IF;
+ IF NOT FOUND THEN RETURN QUERY SELECT 'scope_hold'::text,0::bigint,0::bigint; RETURN; END IF;
+ PERFORM 1 FROM wokker_iiko_kernel_lab.plan p WHERE p.account=aid AND p.revision=rev AND p.restaurant=rest AND p.mapping=map AND p.active FOR UPDATE;
+ IF NOT FOUND THEN RETURN QUERY SELECT 'scope_hold'::text,0::bigint,0::bigint; RETURN; END IF;
  IF NOT EXISTS(SELECT 1 FROM wokker_iiko_kernel_lab.consumer c WHERE c.account=aid AND c.revision=rev AND c.restaurant=rest AND c.mapping=map AND c.state='active')
  OR EXISTS(SELECT 1 FROM wokker_iiko_kernel_lab.consumer c WHERE c.account=aid AND c.revision=rev AND c.restaurant=rest AND c.mapping=map AND c.state<>'active')
  THEN RETURN QUERY SELECT 'consumer_hold'::text,0::bigint,0::bigint; RETURN; END IF;

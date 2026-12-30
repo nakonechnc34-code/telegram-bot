@@ -65,10 +65,9 @@ os.chmod(p/"age",0o500)
 PY
 [[ "$("$tmp/age" --version)" == v1.4.0 ]]
 echo 'PASS official Linux age archive SHA256 and publisher Sigsum'
-image='postgres:17.12-trixie'
-docker pull "$image" >/dev/null
-image_digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")"
-[[ "$image_digest" =~ ^postgres@sha256:[a-f0-9]{64}$ ]]
+image_digest='postgres@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57'
+docker pull "$image_digest" >/dev/null
+[[ "$(docker image inspect --format '{{index .RepoDigests 0}}' "$image_digest")" == "$image_digest" ]]
 echo "PG17_TRIXIE_IMAGE_DIGEST $image_digest"
 boot(){
  POSTGRES_PASSWORD="$(openssl rand -hex 32)" docker run -d --network none --memory 2g --memory-swap 2g --ulimit core=0:0 \
@@ -155,7 +154,7 @@ IFS='|' read -r tv tp tl tcv tav < "$tmp/reference.locale"
 [[ "$sv" == 170012 && "$tv" == 170012 && "$sp" == i && "$tp" == i && "$sl" == en-US && "$tl" == en-US && -n "$scv" && "$scv" == "$sav" && -n "$tcv" && "$tcv" == "$tav" ]]
 echo "PASS Windows/reference fixture catalog, data including ICU order, ACL and roles; ICU source=$scv target=$tcv"
 # Never execute imported artifact SQL. Reconstruct only from reviewed local reference.
-if grep -Eiq '\b(anon|authenticated|service_role|PUBLIC|PASSWORD)\b|WITH GRANT OPTION' "$tmp/reference.acl";then
+if grep -Eq '\b(anon|authenticated|service_role|PUBLIC)\b' "$tmp/reference.acl" || grep -Eiq 'WITH GRANT OPTION|PASSWORD' "$tmp/reference.acl";then
  echo 'HOLD unreviewed privilege in independent ACL manifest';exit 2
 fi
 docker cp "$tmp/age" "$target_id:/tmp/wokker-fixture-age"

@@ -8,6 +8,7 @@ import os
 from psycopg2.extras import RealDictCursor
 from db import _run
 from utils.yandex_db import get_conn
+from utils import review_alert_runtime as runtime
 from routes import vendor_reviews as v,yandex_collector as a,yandex_ratings as r
 
 LOG=logging.getLogger(__name__)
@@ -68,6 +69,7 @@ def valid_row(row,b,ss,now):
 def claim(now):
     if not worker_enabled():return None
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        runtime.fence(cur)
         a.limits(cur)
         if v.observe_gates_locked(cur):
             # Persist proof revocations; another cycle may process unaffected source.
@@ -122,6 +124,7 @@ def finish(claimed,now):
     if not claimed:return "none"
     source,h,rev,epoch,stamp,credential=claimed
     with get_conn() as db,db.cursor(cursor_factory=RealDictCursor) as cur:
+        runtime.fence(cur)
         a.limits(cur)
         changed=v.observe_gates_locked(cur)
         if changed:
@@ -130,6 +133,7 @@ def finish(claimed,now):
                 db.commit()
                 return outcome
             db.commit()
+            runtime.fence(cur)
             a.limits(cur)
         try:
             b=base_binding(cur)
@@ -154,8 +158,11 @@ def finish(claimed,now):
             client=v.api()
             group=v.verify_group(client,b["chat_id"])
             if group.get("username") or group.get("active_usernames"):return suppress(cur,claimed)
+            runtime.fence(cur)
             receipt=v.send(client,b["chat_id"],b["topic_id"],v.render(row))
             outcome="sent" if type(receipt) is int and receipt>0 else "unconfirmed"
+        except runtime.Denied:
+            raise
         except Exception:
             outcome="unconfirmed"
         cur.execute("""UPDATE wokker_vendor_reviews.seen SET state=%s,receipt=%s,visible_order_number=NULL
@@ -164,20 +171,27 @@ def finish(claimed,now):
         return outcome
 
 
-def tick(now=None):
-    if not worker_enabled():return "off"
+def tick(now=None, execution="inline"):
+    if not worker_enabled() or runtime.mode()!=execution:return "off"
     now=now or datetime.now(timezone.utc)
-    try:claimed=claim(now)
-    except (a.Reject,PermissionError,v.Conflict,r.Conflict):return "not_ready"
-    if not claimed:return "none"
-    return finish(claimed,datetime.now(timezone.utc))
+    try:
+        with runtime.admission(execution,get_conn,a.owner()) as db:
+            try:claimed=claim(now)
+            except (a.Reject,PermissionError,v.Conflict,r.Conflict):
+                result="not_ready"
+            else:
+                result=finish(claimed,datetime.now(timezone.utc)) if claimed else "none"
+            runtime.record(db,result)
+            return result
+    except runtime.Denied:
+        return "not_ready"
 
 
-async def worker():
-    while worker_enabled():
+async def worker(execution="inline"):
+    while worker_enabled() and runtime.mode()==execution:
         delay=5
         try:
-            await _run(tick)
+            await _run(tick,None,execution)
         except Exception:
             # No exception text, identifiers, payload, tokens or order numbers.
             LOG.warning("Yandex reviews worker step unavailable")

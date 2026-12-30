@@ -32,10 +32,24 @@ def serve():
         *("/" + name for name in static),
     }
 
+    # Only the original portal is an ingress. The legacy desktop Sales
+    # decorators otherwise accept bearer sessions when the context is omitted.
+    # This direct-TLS rehearsal trusts no intermediary forwarding headers.
+    desktop_sales = {"/api/sales/me", "/api/sales/restaurants", "/api/sales/dashboard"}
+
     @web.middleware
     async def boundary(request, handler):
-        if request.headers.getall("Host", []) != [PORTAL_HOST] or request.path not in allowed:
-            raise web.HTTPNotFound()
+        if (not request.secure or request.headers.getall("Host", []) != [PORTAL_HOST]
+                or request.path not in allowed
+                or request.raw_path.partition("?")[0] != request.path
+                or any(name.lower() == "forwarded" or name.lower().startswith("x-forwarded-")
+                       for name in request.headers)):
+            raise web.HTTPNotFound(headers={"Cache-Control": "no-store"})
+        if ("Authorization" in request.headers
+                or (request.path in desktop_sales
+                    and request.headers.getall("X-Wokker-Portal", []) != ["sales"])):
+            return web.json_response({"error": "Войди через рабочий портал."}, status=403,
+                                     headers={"Cache-Control": "no-store"})
         result = await handler(request)
         result.headers["X-Content-Type-Options"] = "nosniff"
         result.headers["X-Frame-Options"] = "DENY"

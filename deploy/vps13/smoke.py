@@ -15,7 +15,7 @@ SESSION = "__Host-wokker_portal"
 OVERVIEW = "/api/portal/sales/overview"
 
 
-def send(jar, path, body=None, *, status=200, origin=ORIGIN, desktop=False):
+def send(jar, path, body=None, *, status=200, origin=ORIGIN, desktop=False, extra_headers=None):
     headers = {"Host": HOST, "Cookie": "; ".join(k+"="+v for k,v in jar.items())}
     if desktop:
         headers["X-Wokker-Portal"] = "sales"
@@ -24,6 +24,7 @@ def send(jar, path, body=None, *, status=200, origin=ORIGIN, desktop=False):
         headers.update({"Origin": origin, "Sec-Fetch-Site": "same-origin",
                         "Content-Type": "application/x-www-form-urlencoded" if form else "application/json"})
         body = (urlencode(body) if form else json.dumps(body)).encode()
+    headers.update(extra_headers or {})
     c = https()
     c.timeout = 12
     try:
@@ -62,6 +63,21 @@ def login():
     send(jar, OVERVIEW, {}, status=401, origin="https://other.invalid")
     send(jar, OVERVIEW, {"restaurant_key":"closed"}, status=403)
     send(jar, "/api/sales/login", {}, status=404)
+    # A legitimate portal session never authorizes the legacy bearer path.
+    for path in ("/api/sales/me", "/api/sales/restaurants", "/api/sales/dashboard"):
+        send(jar, path, {}, status=403)
+        send(jar, path, {}, status=403, desktop=True,
+             extra_headers={"Authorization": "Bearer " + "x" * 43})
+        send(jar, path, {}, status=403, desktop=True,
+             extra_headers={"x-wokker-portal": "sales"})
+        send(jar, path, {}, status=403, extra_headers={"X-Wokker-Portal": "other"})
+        send({}, path, {}, status=401, desktop=True)
+    send(jar, OVERVIEW, {}, status=403, extra_headers={"Authorization": "Bearer " + "x" * 43})
+    send(jar, OVERVIEW, {}, status=404, extra_headers={"Host": "other.invalid"})
+    send(jar, OVERVIEW, {}, status=404, extra_headers={"Forwarded": "host=" + HOST})
+    send(jar, OVERVIEW, {}, status=404, extra_headers={"X-Forwarded-Host": HOST})
+    send(jar, "/api/portal/sales/%6fverview", {}, status=404)
+    assert send(jar, "/api/sales/me", {}, desktop=True)["success"]
     JAR.write_text(json.dumps(jar))
 
 
@@ -92,6 +108,7 @@ if __name__ == "__main__":
         old = dict(jar)
         send(jar, "/api/portal/logout", {})
         send(old, OVERVIEW, {}, status=401)
+        send(old, "/api/sales/me", {}, status=401, desktop=True)
         JAR.unlink()
     else:
         read(jar, mode == "down")

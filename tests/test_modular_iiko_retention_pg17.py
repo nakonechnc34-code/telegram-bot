@@ -12,7 +12,7 @@ import unittest
 from uuid import uuid4
 
 import psycopg2
-from utils.modular_iiko_kernel import Scope,_normalize
+from utils.modular_iiko_kernel import Scope,_normalize,Kernel,Observation
 from test_modular_iiko_kernel_pg17 import admin, writer, sales, query, SCHEMA, connect, fixture_row
 
 def consumer_b():
@@ -232,6 +232,22 @@ os._exit(0)
             self.ack(sales,self.c1,1)
         self.assertEqual(query(admin,"SELECT count(*) FROM "+SCHEMA+"consumer_facts"),[(0,)])
         self.assertEqual(query(admin,"SELECT count(*) FROM "+SCHEMA+"checkpoint"),[(0,)])
+
+    def test_kernel_budget_failure_holds_exact_owner_and_no_partial_publication(self):
+        query(admin,"UPDATE "+SCHEMA+"retention_budget SET logical_bytes=536870912")
+        kernel=Kernel(writer,enabled=True,fixture_only=True)
+        calls=[]
+        def adapter(scope,days):
+            calls.append(1)
+            return Observation(scope,datetime.now(timezone.utc),True,{d:[fixture_row()] for d in days})
+        self.assertEqual(kernel.run(self.scope,adapter),"hold")
+        self.assertEqual(calls,[1])
+        self.assertEqual(query(admin,"SELECT held,owner IS NOT NULL FROM "+SCHEMA+"account"),[(True,True)])
+        self.assertEqual(query(admin,"SELECT count(*) FROM "+SCHEMA+"snapshot"),[(5,)])
+        self.assertEqual(query(admin,"SELECT count(*) FROM "+SCHEMA+"lineage"),[(5,)])
+        self.assertEqual(query(admin,"SELECT count(*) FROM "+SCHEMA+"publication"),[(1,)])
+        self.assertEqual(kernel.run(self.scope,adapter),"hold")
+        self.assertEqual(calls,[1])
 
     def test_synthetic_physical_size_and_wal_probe(self):
         before=query(admin,"SELECT pg_current_wal_insert_lsn()::text")[0][0]

@@ -222,9 +222,15 @@ done
 [[ "$(admin "$target_id" -d wokker_target_fixture -c "SELECT count(*) FROM pg_namespace WHERE nspname IN ('auth','storage','vault')")" == 0 ]]
 [[ "$(admin "$target_id" -d wokker_target_fixture -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE (n.nspname='public' OR n.nspname LIKE 'wokker\\_%') AND a.grantee=0 AND privilege_type='EXECUTE'")" == 0 ]]
 [[ "$(admin "$target_id" -d wokker_target_fixture -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace CROSS JOIN LATERAL aclexplode(c.relacl) a WHERE (n.nspname='public' OR n.nspname LIKE 'wokker\\_%') AND a.grantee=0")" == 0 ]]
-[[ "$(admin "$target_id" -d wokker_target_fixture -c "SET ROLE wokker_stoplist_plan_writer; SET wokker.stoplists_actor='91'; SELECT count(*) FROM wokker_stoplists_plan.plan_drafts; RESET ROLE")" == 1 ]]
-[[ "$(admin "$target_id" -d wokker_target_fixture -c "SET ROLE wokker_yandex_runtime; SELECT wokker_yandex_acl.fixture_verify(1); RESET ROLE")" == t ]]
-[[ "$(admin "$target_id" -d wokker_target_fixture -c "SET ROLE wokker_push_news_sender; SELECT wokker_push_runtime.fixture_news_state(); RESET ROLE")" == uncertain ]]
+echo 'PASS exact normalized catalog/ACL/owner/data/roles and absent cloud PUBLIC grants'
+# Match the reviewed #880 RLS semantics. The news definer has no policy on
+# the claim table; its function must return NULL, not fabricate evidence.
+[[ "$(admin "$target_id" -d wokker_target_fixture -c "BEGIN; SET LOCAL ROLE wokker_stoplist_plan_writer; SELECT set_config('wokker.stoplists_actor','91',true); SELECT count(*) FROM wokker_stoplists_plan.plan_drafts; ROLLBACK;" | grep -x 1)" == 1 ]] || { echo 'HOLD stoplist actor RLS'; exit 2; }
+[[ "$(admin "$target_id" -d wokker_target_fixture -c "SET ROLE wokker_yandex_runtime; SELECT wokker_yandex_acl.fixture_verify(1); RESET ROLE")" == t ]] || { echo 'HOLD Yandex verifier'; exit 2; }
+[[ "$(admin "$target_id" -d wokker_target_fixture -c "SELECT state FROM wokker_push_runtime.fixture_news_claim WHERE id=1")" == uncertain ]] || { echo 'HOLD preserved uncertain source state'; exit 2; }
+[[ "$(admin "$target_id" -d wokker_target_fixture -c "SET ROLE wokker_push_news_sender; SELECT wokker_push_runtime.fixture_news_state() IS NULL; RESET ROLE")" == t ]] || { echo 'HOLD misleading news evidence'; exit 2; }
+if admin "$target_id" -d wokker_target_fixture -c 'SET ROLE wokker_push_news_sender; SELECT * FROM wokker_push_runtime.fixture_news_claim' >/dev/null 2>&1;then echo 'HOLD unauthorized direct claim read';exit 2;fi
+echo 'PASS actor RLS, verifier and unknown news evidence semantics'
 if admin "$target_id" -d wokker_target_fixture -c "INSERT INTO public.fixture_orders(id,label,restaurant_id) VALUES(3,'Москва-Сити',1)" >/dev/null 2>&1;then echo 'HOLD ICU duplicate unique index accepted';exit 2;fi
 echo 'PASS Windows age1.4 ciphertext -> native Linux age1.4 -> PG17.12 ICU target, exact normalized owner/ACL/RLS/sequence/data manifests; cloud roles absent'
 trap - EXIT

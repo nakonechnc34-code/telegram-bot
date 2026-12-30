@@ -33,6 +33,7 @@ CREATE TABLE wokker_iiko_kernel_lab.snapshot(
  observed_at timestamptz NOT NULL,payload jsonb NOT NULL CHECK(jsonb_typeof(payload)='array'
  AND jsonb_array_length(payload) BETWEEN 1 AND 500 AND octet_length(payload::text)<=300000),
  digest text NOT NULL CHECK(digest ~ '^[a-f0-9]{64}$'),
+ canonical_bytes integer NOT NULL CHECK(canonical_bytes BETWEEN 1 AND 256000),
  PRIMARY KEY(account,revision,restaurant,business_day,generation),
  FOREIGN KEY(account,revision,restaurant,mapping) REFERENCES wokker_iiko_kernel_lab.plan(account,revision,restaurant,mapping)
 );

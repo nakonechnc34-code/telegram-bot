@@ -200,8 +200,8 @@ class Kernel:
                 for day,(payload,digest) in normalized.items():
                     gen,changed=generations[day]
                     if changed:
-                        cur.execute("INSERT INTO "+SCHEMA+"snapshot (account,revision,restaurant,mapping,business_day,generation,observed_at,payload,digest) VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s)",
-                                    (str(scope.account),str(scope.revision),scope.restaurant,scope.mapping,day,gen,observed,payload,digest))
+                        cur.execute("INSERT INTO "+SCHEMA+"snapshot (account,revision,restaurant,mapping,business_day,generation,observed_at,payload,digest,canonical_bytes) VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s)",
+                                    (str(scope.account),str(scope.revision),scope.restaurant,scope.mapping,day,gen,observed,payload,digest,len(payload.encode())))
                     cur.execute("INSERT INTO "+SCHEMA+"publication (account,revision,restaurant,business_day,generation,observed_at) VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (account,revision,restaurant,business_day) DO UPDATE SET generation=EXCLUDED.generation,observed_at=EXCLUDED.observed_at",
                                 (str(scope.account),str(scope.revision),scope.restaurant,day,gen,observed))
             if state=="published":
@@ -220,12 +220,34 @@ class Kernel:
             return state
         return self._transaction(work)
 
+    def _complete(self,scope,token,claimed,normalized,observed,outcome):
+        try:
+            return self._finish(scope,token,claimed,normalized,observed,outcome)
+        except psycopg2.Error:
+            # A rolled back/unknown publication never permits provider replay.
+            # Best-effort exact owner HOLD; if DB is unavailable, the durable
+            # prior claim is still fenced and expires into HOLD, not a retry.
+            def mark(cur):
+                cur.execute("UPDATE "+SCHEMA+"account SET held=true WHERE account=%s AND revision=%s AND owner=%s RETURNING account",
+                            (str(scope.account),str(scope.revision),token))
+                if cur.fetchone():
+                    cur.execute("UPDATE "+SCHEMA+"plan SET state='hold' WHERE account=%s AND revision=%s AND restaurant=%s AND mapping=%s",
+                                (str(scope.account),str(scope.revision),scope.restaurant,scope.mapping))
+            try:
+                self._transaction(mark)
+            except psycopg2.Error:
+                pass
+            return "hold"
+
     def run(self, scope, adapter):
         if not self.enabled:
             return "disabled"
         if not _valid(scope) or not callable(adapter):
             return "unqualified"
-        state,token,claimed=self._claim(scope)
+        try:
+            state,token,claimed=self._claim(scope)
+        except psycopg2.Error:
+            return "hold"
         if state!="claimed":
             return state
         day=claimed.astimezone(CLOCK).date()
@@ -240,9 +262,9 @@ class Kernel:
                 raise ValueError
             normalized={d:_normalize(observation.rows[d]) for d in days}
         except KnownFailure as exc:
-            return self._finish(scope,token,claimed,{},None,"limited" if exc.limited else "failed")
+            return self._complete(scope,token,claimed,{},None,"limited" if exc.limited else "failed")
         except Exception:
             # Unknown or unqualified provider response: preserve existing data
             # and ownership; require explicit, separately verified quiescence.
-            return self._finish(scope,token,claimed,{},None,"hold")
-        return self._finish(scope,token,claimed,normalized,observation.observed_at,"published")
+            return self._complete(scope,token,claimed,{},None,"hold")
+        return self._complete(scope,token,claimed,normalized,observation.observed_at,"published")

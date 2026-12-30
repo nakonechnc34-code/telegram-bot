@@ -19,14 +19,14 @@ if($OwnerPassphraseChallenge){
  $root=[IO.Path]::GetFullPath($SyntheticRoot)
  Assert ($root.StartsWith($temp,[StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetDirectoryName($root).TrimEnd('\')+'\' -eq $temp -and [IO.Path]::GetFileName($root) -match '^wokker-win-fixture-[a-f0-9]{32}$') 'SYNTHETIC_ROOT'
 } else { throw 'HOLD EXPLICIT_OPT_IN_REQUIRED' }
-if($fixture){
- trap {
+trap {
+ if($fixture){
   $code=$_.Exception.Message
   if($code -notmatch '^HOLD [A-Z0-9_]+$'){$code='HOLD SYNTHETIC_CONSOLE_FAILURE'}
   $failure=Join-Path $root 'passphrase-console-failure.txt'
   try{[IO.File]::WriteAllText($failure,$code,[Text.Encoding]::ASCII)}catch{}
-  exit 1
  }
+ throw
 }
 Assert (-not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected -and $Host.Name -eq 'ConsoleHost') 'DIRECT_CONSOLE_REQUIRED'
 $age=Join-Path $root 'age\age.exe';$zipPath=Join-Path $root 'age.zip'

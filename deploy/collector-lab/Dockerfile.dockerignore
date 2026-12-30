@@ -1,8 +1,12 @@
 **
 !utils/
+utils/**
 !scripts/
+scripts/**
 !tests/
+tests/**
 !tests/fixtures/
+tests/fixtures/**
 !utils/modular_iiko_kernel.py
 !utils/modular_iiko_collector.py
 !utils/iiko_sales.py

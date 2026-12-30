@@ -1,0 +1,32 @@
+name: Sales mobile partial kernel contract fixture
+on:
+  pull_request:
+    paths:
+      - 'tests/browser/sales-kernel-contract.spec.js'
+      - '.github/workflows/sales-kernel-contract-fixture.yml'
+      - 'docs/sales-mobile-kernel-contract-hold.md'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    defaults:
+      run:
+        working-directory: tests/browser
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-audit --no-fund
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: |
+          test "$(git hash-object ../../frontend/sales-mobile.js)" = 5ec13aa55f10349667360ecc4c888716782453b9
+          test "$(git hash-object ../../frontend/sales-mobile.html)" = c9fbcbd666b126f983cf42de17fa1bf15a8d2020
+          test "$(git hash-object ../../frontend/sales-mobile.css)" = 1b8888521300d35405142cc8ab563fb1655a2635
+          npx playwright test sales-kernel-contract.spec.js --browser=${{ matrix.browser }} --workers=1 --retries=0

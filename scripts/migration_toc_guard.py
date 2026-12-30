@@ -244,8 +244,10 @@ class Plan:
         for r in m["memberships"]:
             require(r["role"] in ROLE_NAMES and r["member"] in ROLE_NAMES and r["grantor"] in ROLE_NAMES,"unknown membership")
             for key in ("admin_option","inherit_option","set_option"): boolval(r[key])
-            if r["member"] in FEATURES and self.roles[r["member"]]["login"]:
-                require(r["role"] not in OWNERS,"feature login owner membership")
+            # Current source has only creator postgres memberships into
+            # named feature roles. Never copy those grants; any other edge is
+            # an independent role redesign, including indirect escalation.
+            require(r["role"] in FEATURES and r["member"]=="postgres","unexpected feature membership edge")
         self.acl=[]
         self.omitted=Counter()
         self.normalized=[]

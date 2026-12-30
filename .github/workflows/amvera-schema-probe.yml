@@ -1,0 +1,33 @@
+name: Amvera schema-only bootstrap (synthetic)
+on:
+  pull_request:
+    paths:
+      - 'tools/pg17-once/amvera-probe/**'
+      - '.github/workflows/amvera-schema-probe.yml'
+permissions:
+  contents: read
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Synthetic runner only, no swap
+        run: sudo swapoff -a
+      - name: Compile static bootstrap and test isolated synthetic cases
+        run: bash tools/pg17-once/amvera-probe/rehearse.sh
+      - name: Assemble minimal secret-free upload bundle
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/amvera-probe-bundle"
+          cp tools/pg17-once/amvera-probe/{Dockerfile,bootstrap.c,probe_adapter.py,README.md} "$RUNNER_TEMP/amvera-probe-bundle/"
+          cp tools/pg17-once/once.py "$RUNNER_TEMP/amvera-probe-bundle/"
+          cd "$RUNNER_TEMP/amvera-probe-bundle"
+          sha256sum Dockerfile bootstrap.c probe_adapter.py once.py README.md > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amvera-schema-probe-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/amvera-probe-bundle/

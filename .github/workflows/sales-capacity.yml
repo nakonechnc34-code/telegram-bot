@@ -1,0 +1,101 @@
+name: Sales mixed mobile load (bounded synthetic PG17)
+on:
+  pull_request:
+    paths:
+      - 'tests/labs/sales_capacity/**'
+      - '.github/workflows/sales-capacity.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        concurrency: [1, 5, 10, 20]
+    services:
+      postgres:
+        image: postgres:17
+        ports: ['55433:5432']
+        env:
+          POSTGRES_USER: sales_capacity
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: sales_capacity_fixture
+        options: >-
+          --cpus 1 --memory 2g --memory-swap 2g
+          --health-cmd "pg_isready -U sales_capacity -d sales_capacity_fixture"
+          --health-interval 3s --health-timeout 4s --health-retries 20
+    env:
+      SALES_CAPACITY_FIXTURE: '1'
+      DATABASE_URL: postgresql://sales_capacity:fixture@127.0.0.1:55433/sales_capacity_fixture
+      ADMIN_PASSWORD: fixture-only-unused
+      WOKKER_PORTAL_SESSION_SECRET: abababababababababababababababababababababababababababababababab
+      PYTHONHASHSEED: '0'
+      MALLOC_ARENA_MAX: '2'
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 65f2deff806eac5ce31913ce66597437baf08af8
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 766b440821c095fafd444af0ae8b01ececfd2837
+          path: aggregate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 31a86e0799bf436c6afd95dc2a346334093254c1
+          path: discount
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: base/requirements.txt
+      - run: python -m pip install -r base/requirements.txt
+      - name: Restricted CPU and memory, same fixture and alternating arms
+        shell: bash
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+          CLIENTS: ${{ matrix.concurrency }}
+        run: |
+          set -euo pipefail
+          read -r dbcpu appcpu1 appcpu2 reserve < <(python -c 'import os; a=sorted(os.sched_getaffinity(0)); assert len(a)>=4; print(*a[:4])')
+          docker update --cpuset-cpus "$dbcpu" "$PG_CONTAINER"
+          echo "Fixture allocation: PG=$dbcpu app=$appcpu1,$appcpu2 reserve=$reserve"
+          docker inspect --format 'PostgreSQL cpus={{.HostConfig.NanoCpus}} memory={{.HostConfig.Memory}} cpuset={{.HostConfig.CpusetCpus}}' "$PG_CONTAINER"
+          probe=tests/labs/sales_capacity/probe.py
+          run_probe() { taskset -c "$appcpu1,$appcpu2" python "$probe" "$@"; }
+          run_probe seed base
+          pg_stat() {
+            docker exec "$PG_CONTAINER" cat /sys/fs/cgroup/cpu.stat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.peak
+          }
+          i=0
+          for arm in base aggregate discount discount aggregate base; do
+            i=$((i+1))
+            pg_stat > "pg-resource-$i-before.txt"
+            run_probe collect --concurrency "$CLIENTS" "$arm" "arm$i.json"
+            pg_stat > "pg-resource-$i-after.txt"
+            echo "PG resource arm=$arm repeat=$i"
+            awk 'FNR==NR {if ($1=="usage_usec") v=$2; next} $1=="usage_usec" {print "cgroup_CPU_seconds=" ($2-v)/1000000}' "pg-resource-$i-before.txt" "pg-resource-$i-after.txt"
+            tail -n 2 "pg-resource-$i-after.txt"
+          done
+          run_probe compare --concurrency "$CLIENTS" arm{1,2,3,4,5,6}.json | tee evidence.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sales-mixed-load-${{ matrix.concurrency }}
+          path: |
+            arm*.json
+            evidence.txt
+            pg-resource-*.txt
+          if-no-files-found: warn
+          retention-days: 7

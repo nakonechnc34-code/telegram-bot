@@ -1,5 +1,8 @@
 """Actual common PG17 writer + separate Sales calculation process, synthetic only."""
 from datetime import datetime,timezone,timedelta,date
+import math
+import statistics
+import time
 import json
 import os
 from pathlib import Path
@@ -129,6 +132,42 @@ def test_independent_sales_process_version_freshness_and_no_provider_reentry(iso
         Kernel(forbidden,scopes=scopes,channel_mapping=MAPPING,enabled=True,fixture_only=True).read(selected,["fixture_a"],days)
     with pytest.raises(ValueError):
         Kernel(admin,scopes=scopes,channel_mapping=MAPPING,enabled=True,fixture_only=True).read(selected,selected,days)
+
+    # Representative 18-point warm calculation over the common snapshot
+    # format. This is not a comparison against the legacy whole API.
+    sources=[SourceScope(a.account,a.revision,f"perf_{i:02}","c"*64) for i in range(18)]
+    points=[Scope(s.account,s.revision,s.restaurant,s.mapping) for s in sources]
+    for s in sources:
+        query(admin,"INSERT INTO "+SCHEMA+"plan(account,revision,restaurant,mapping,active) VALUES(%s,%s,%s,%s,true)",
+            (str(s.account),str(s.revision),s.restaurant,s.mapping))
+    hour=datetime.now(CLOCK).hour
+    def workload(s,window):
+        calls.append(s.restaurant)
+        payload={}
+        for d in window:
+            hours=range(min(12,hour+1)) if d==today else range(12)
+            payload[d]=[row(h,p,"10.00",1,"1.00",1) for h in hours for p in ("Cash","Kiosk","Delivery","App")]
+        return Observation(s,datetime.now(timezone.utc),True,payload)
+    for s in sources:
+        expire()
+        assert ingest.run(s,workload)=="published"
+    assert len(calls)==21
+    names=[s.restaurant for s in sources]
+    kernel=Kernel(reader,scopes=points,channel_mapping={**MAPPING,"App":"Приложение"},enabled=True,fixture_only=True)
+    reference=kernel.read(names,names,days)
+    assert reference["days"][0]["live"]["turnover"]=="8640.00"
+    expected=18*min(12,hour+1)*4
+    assert reference["days"][1]["live"]["checks"]==expected
+    samples=[]
+    for _ in range(7):
+        started=time.perf_counter()
+        assert kernel.read(names,names,days)==reference
+        samples.append(1000*(time.perf_counter()-started))
+    assert len(calls)==21
+    print("MODULAR_SALES_SNAPSHOT_BENCHMARK="+json.dumps({"points":18,"days":2,
+        "rows":18*48+expected,"runs":7,"p50_ms":round(statistics.median(samples),2),
+        "p95_ms":round(sorted(samples)[math.ceil(.95*len(samples))-1],2),"provider_mock_calls_during_reads":0},
+        sort_keys=True),flush=True)
 
 if __name__=="__main__":
     if sys.argv[1:]!=["child"]:raise RuntimeError("fixture only")

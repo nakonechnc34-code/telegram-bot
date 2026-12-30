@@ -1,0 +1,24 @@
+name: Catalog-only migration TOC synthetic-only
+on:
+  pull_request:
+    paths:
+      - 'scripts/migration_catalog_manifest.sql'
+      - 'scripts/migration_toc_guard.py'
+      - 'tests/fixtures/migration_catalog_toc_fixture.sql'
+      - 'tests/synthetic_migration_catalog_toc.sh'
+      - 'tests/test_migration_toc_guard.py'
+      - '.github/workflows/migration-catalog-toc-synthetic.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  manifest-toc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      WOKKER_TOC_SYNTHETIC: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Actual disposable PG17.12 catalog and TOC
+        shell: bash
+        run: bash tests/synthetic_migration_catalog_toc.sh

@@ -15,6 +15,8 @@ CREATE TABLE wokker_iiko_kernel_lab.account(
  account uuid PRIMARY KEY,revision uuid NOT NULL,active boolean NOT NULL,
  owner uuid,claimed_at timestamptz,held boolean NOT NULL DEFAULT false,
  not_before timestamptz NOT NULL DEFAULT '-infinity',
+ logical_bytes bigint NOT NULL DEFAULT 0 CHECK(logical_bytes BETWEEN 0 AND 67108864),
+ version_count bigint NOT NULL DEFAULT 0 CHECK(version_count BETWEEN 0 AND 8192),
  UNIQUE(account,revision),CHECK ((owner IS NULL)=(claimed_at IS NULL))
 );
 CREATE TABLE wokker_iiko_kernel_lab.plan(
@@ -63,7 +65,7 @@ CREATE VIEW wokker_iiko_kernel_lab.sales_versions WITH(security_barrier=true) AS
 REVOKE ALL ON ALL TABLES IN SCHEMA wokker_iiko_kernel_lab FROM PUBLIC;
 GRANT USAGE ON SCHEMA wokker_iiko_kernel_lab TO wokker_iiko_kernel_writer,wokker_iiko_kernel_sales;
 GRANT SELECT ON wokker_iiko_kernel_lab.account,wokker_iiko_kernel_lab.plan,wokker_iiko_kernel_lab.snapshot,wokker_iiko_kernel_lab.publication TO wokker_iiko_kernel_writer;
-GRANT UPDATE(owner,claimed_at,held,not_before) ON wokker_iiko_kernel_lab.account TO wokker_iiko_kernel_writer;
+GRANT UPDATE(owner,claimed_at,held,not_before,logical_bytes,version_count) ON wokker_iiko_kernel_lab.account TO wokker_iiko_kernel_writer;
 GRANT UPDATE(state,next_due) ON wokker_iiko_kernel_lab.plan TO wokker_iiko_kernel_writer;
 GRANT INSERT ON wokker_iiko_kernel_lab.snapshot,wokker_iiko_kernel_lab.publication TO wokker_iiko_kernel_writer;
 GRANT UPDATE(generation,observed_at) ON wokker_iiko_kernel_lab.publication TO wokker_iiko_kernel_writer;

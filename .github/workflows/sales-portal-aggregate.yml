@@ -38,3 +38,7 @@ jobs:
         with: {python-version: '3.11'}
       - run: pip install -r requirements.txt pytest
       - run: python -m pytest -q tests/test_sales_portal_aggregate.py
+      - name: Existing detailed mobile/legacy parity and current-day coverage with kernel ON
+        env:
+          WOKKER_SALES_PORTAL_AGGREGATE_KERNEL: '1'
+        run: python -m pytest -q tests/test_sales_postgres.py::test_sales_postgres_dashboard_plans_and_scope tests/test_sales_postgres.py::test_today_pace_uses_the_same_minute_but_separate_basis_per_channel

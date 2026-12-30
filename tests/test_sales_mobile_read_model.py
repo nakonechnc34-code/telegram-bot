@@ -1,5 +1,7 @@
 """Actual mobile portal API calculation parity and timing, disposable PG only."""
 import asyncio
+from collections import Counter
+from contextlib import nullcontext
 from contextlib import asynccontextmanager
 from datetime import datetime,date,timedelta
 import json
@@ -25,9 +27,13 @@ DSN="postgresql://sales_ci:ci-only@127.0.0.1:5432/sales_test"
 def test_immutable_compact_sales_model_actual_http(monkeypatch,capsys):
     if os.getenv("SALES_MOBILE_READ_MODEL_FIXTURE")!="1":
         pytest.skip("isolated PG17 only")
-    assert os.getenv("SALES_TEST_DSN")==DSN and os.getenv("DATABASE_URL")==DSN
+    fence=None; dsn=DSN
+    if os.getenv("SALES_HISTORY_FENCE_HTTP")=="1":
+        from tests.labs.sales_history_fence import http_fixture
+        dsn=http_fixture.DSN; fence=http_fixture.FencedHistory()
+    assert os.getenv("SALES_TEST_DSN")==dsn and os.getenv("DATABASE_URL")==dsn
     end=date(2026,12,29)
-    start=end-timedelta(days=180)
+    start=end-timedelta(days=60 if fence else 180)
     keys=[f"perf-{i:02}" for i in range(18)]
     owner={"user_id":1,"is_super_admin":True,"is_admin":True,"position":"Руководитель проекта"}
     class Clock(datetime):
@@ -53,14 +59,15 @@ def test_immutable_compact_sales_model_actual_http(monkeypatch,capsys):
         # tiny sub-cent/ratio precision. All integer counts compare exactly.
         assert equal_month(a[1],b[1])
     async def scenario():
-        conn=await asyncpg.connect(DSN)
-        schema="sales_agg_fixture_"+uuid4().hex
+        conn=await asyncpg.connect(dsn)
+        schema="public" if fence else "sales_agg_fixture_"+uuid4().hex
         client=None
         reader=None
         try:
             target=await conn.fetchrow("SELECT current_database() AS db,current_setting('server_version_num')::int AS version")
-            assert target["db"]=="sales_test" and 170000<=target["version"]<180000
-            await conn.execute(f'CREATE SCHEMA "{schema}"; SET search_path TO "{schema}"')
+            assert target["db"]==dsn.rsplit("/",1)[1] and 170000<=target["version"]<180000
+            if fence: await fence.setup(conn)
+            else: await conn.execute(f'CREATE SCHEMA "{schema}"; SET search_path TO "{schema}"')
             await conn.execute("""
                 CREATE TABLE restaurants (key text PRIMARY KEY, name text NOT NULL,
                     address text,sort integer,territory_manager_id bigint,force_status text DEFAULT 'open');
@@ -111,7 +118,7 @@ def test_immutable_compact_sales_model_actual_http(monkeypatch,capsys):
                   AND payment_method='Cash' AND extra_data->>'opening_hour'='12'
             """)
             count=await conn.fetchval("SELECT count(*) FROM sales_records")
-            assert count==20*181*48
+            assert count==20*((end-start).days+1)*48
             await conn.execute("ANALYZE sales_records; ANALYZE sales_iiko_snapshots; SET statement_timeout='10s'")
             # Build immutable disposable model from canonical persisted facts.
             # The fixture source revision is explicit; real writers must advance
@@ -128,6 +135,7 @@ def test_immutable_compact_sales_model_actual_http(monkeypatch,capsys):
                     iiko_day_incomplete boolean,confirmed_partial_checks numeric);
                 CREATE INDEX model_groups_scope ON model_groups(version,basis,day,restaurant_key)
             """)
+            if fence: await fence.install(conn)
             await conn.execute("INSERT INTO model_version VALUES($1,$2,$3,$4,$5,false)",version,revision,start,end,scope)
             normal_reconcile=sales.reconcile_stored_channel_groups
             normal_coverage=sales._channel_receipt_coverage
@@ -164,13 +172,16 @@ def test_immutable_compact_sales_model_actual_http(monkeypatch,capsys):
                         columns=("version","basis","restaurant_key","day","payment_method","row_count","sales","check_rows","checks",
                                  "discount_rows","discounts","payment_check_rows","payment_checks","iiko_day_incomplete","confirmed_partial_checks"))
                     del raw,projected,original
+                if fence: await fence.pin(conn,version)
                 await conn.execute("UPDATE model_version SET ready=true WHERE version=$1",version)
             build_ms=(time.perf_counter()-build_start)*1000
             await conn.execute("ANALYZE model_groups")
+            if fence: await conn.execute("RESET ROLE")
             await conn.execute("CREATE ROLE fixture_model_reader LOGIN PASSWORD 'fixture_model_only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT")
             await conn.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO fixture_model_reader')
             await conn.execute("GRANT SELECT ON model_version,model_groups TO fixture_model_reader")
-            reader=await asyncpg.connect("postgresql://fixture_model_reader:fixture_model_only@127.0.0.1:5432/sales_test",
+            if fence: await fence.grant(conn)
+            reader=await asyncpg.connect(dsn.replace("sales_ci:ci-only","fixture_model_reader:fixture_model_only"),
                 server_settings={"search_path":schema,"default_transaction_read_only":"on"})
             assert not await reader.fetchval("SELECT has_table_privilege('sales_records','SELECT')")
             assert not await reader.fetchval("SELECT has_table_privilege('model_groups','INSERT,UPDATE,DELETE')")
@@ -181,12 +192,16 @@ def test_immutable_compact_sales_model_actual_http(monkeypatch,capsys):
                 async with reader.transaction(isolation="repeatable_read",readonly=True):
                     v=await reader.fetchrow("SELECT source_revision,first_day,last_day,points,ready FROM model_version WHERE version=$1",version)
                     if v is None or v["source_revision"]!=revision or not v["ready"] or v["points"]!=scope or v["first_day"]!=start or v["last_day"]!=end:
+                        if fence: http_fixture.hold()
                         raise RuntimeError("model source revision changed")
+                    if fence: proof=await fence.verify(reader,version,basis,first,after,points)
                     rows=await reader.fetch("""SELECT restaurant_key,day,payment_method,NULL::int AS hour,row_count,sales,
                         check_rows,checks,discount_rows,discounts,0 AS guest_rows,NULL::numeric AS guests,
                         payment_check_rows,payment_checks,iiko_day_incomplete,confirmed_partial_checks
                         FROM model_groups WHERE version=$1 AND basis=$2 AND day >= $3 AND day < $4
                         AND restaurant_key=ANY($5::text[]) ORDER BY day,restaurant_key,payment_method""",version,basis,first,after,points)
+                    if fence and Counter((r["restaurant_key"],r["day"]) for r in rows)!=proof:
+                        http_fixture.hold()
                 served.append(len(rows))
                 return [{**dict(r),"_fixture_compact":True} for r in rows]
             class Proxy:
@@ -194,14 +209,18 @@ def test_immutable_compact_sales_model_actual_http(monkeypatch,capsys):
                 async def fetch(self,sql,*args,**kwargs):
                     # Only the existing exact summary-group SELECT in a full-day
                     # window. Single-day/cutoff and all other queries stay Core.
-                    if (active[0] and "AS independent_rows" in sql and "AS guest_rows" in sql
+                    if (active[0] and (not fence or fence.accepted) and "AS independent_rows" in sql and "AS guest_rows" in sql
                         and "GROUP BY 1, 2, 3, sr.restaurant_key" in sql
                         and len(args)==3 and type(args[0]) is date and (args[1]-args[0]).days>1):
                         basis="all" if f"COUNT({ALL_CHECKS}) AS check_rows" in sql else "payment"
                         expected=ALL_CHECKS if basis=="all" else PAYMENT_CHECKS
                         if f"COUNT({expected}) AS check_rows" not in sql:
                             raise RuntimeError("unqualified model query")
-                        return await read_model(basis,*args)
+                        try:
+                            return await read_model(basis,*args)
+                        except asyncpg.PostgresError:
+                            if fence: http_fixture.hold()
+                            raise
                     return await conn.fetch(sql,*args,**kwargs)
             class Pool:
                 @asynccontextmanager
@@ -234,12 +253,16 @@ def test_immutable_compact_sales_model_actual_http(monkeypatch,capsys):
                 served.clear()
                 captured=[]
                 ts=time.perf_counter()
-                with conn.query_logger(captured.append):
-                    async with client.post(path,json=body) as response:
-                        value=await response.json()
-                        status=response.status
-                    await asyncio.sleep(0)
+                async with fence.request(conn,reader,body,on,end) if fence else nullcontext():
+                    with conn.query_logger(captured.append):
+                        async with client.post(path,json=body) as response:
+                            value=await response.json()
+                            status=response.status
+                        await asyncio.sleep(0)
                 return status,value,(time.perf_counter()-ts)*1000,captured,list(served)
+            if fence:
+                await http_fixture.exercise(conn,run,end,keys,version,parity)
+                return
             report={}
             for days in (7,30,90):
                 body={"period":"custom","date_from":(end-timedelta(days=days)).isoformat(),
@@ -283,7 +306,9 @@ def test_immutable_compact_sales_model_actual_http(monkeypatch,capsys):
             if client:await client.close()
             if reader:await reader.close()
             await conn.execute("RESET statement_timeout; RESET search_path")
-            await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
-            await conn.execute("DROP ROLE IF EXISTS fixture_model_reader")
+            if not fence:
+                await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+                await conn.execute("DROP ROLE IF EXISTS fixture_model_reader")
+            # The entire fenced database belongs to the disposable service.
             await conn.close()
     asyncio.run(scenario())

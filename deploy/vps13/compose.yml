@@ -1,0 +1,106 @@
+x-base: &base
+  profiles: [synthetic]
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: local
+    options: {max-size: "10m", max-file: "3"}
+x-app: &app
+  <<: *base
+  read_only: true
+  tmpfs: ["/tmp:size=16m,mode=1777,noexec,nosuid"]
+  cap_drop: [ALL]
+  pids_limit: 64
+  environment: {SALES_LAB: "1", WOKKER_VPS_SYNTHETIC: "1"}
+  healthcheck:
+    test: ["CMD", "python", "health.py"]
+    interval: 10s
+    timeout: 5s
+    retries: 5
+    start_period: 10s
+services:
+  db:
+    <<: *base
+    image: ${DB_IMAGE:?}
+    network_mode: none
+    command: ["postgres", "-c", "listen_addresses=", "-c", "timezone=Europe/Moscow", "-c", "jit=off",
+              "-c", "shared_buffers=512MB", "-c", "max_connections=60", "-c", "work_mem=4MB",
+              "-c", "max_wal_size=1GB", "-c", "statement_timeout=30000", "-c", "lock_timeout=3000"]
+    environment:
+      POSTGRES_USER: fixture_admin
+      POSTGRES_DB: wokker_iiko_kernel_fixture
+      POSTGRES_PASSWORD_FILE: /keys/admin
+      POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --data-checksums
+    cpus: 1.5
+    mem_limit: 3g
+    pids_limit: 160
+    shm_size: 256m
+    volumes:
+      - data:/var/lib/postgresql/data
+      - pg:/var/run/postgresql
+      - ${SECRETS}/admin:/keys/admin:ro
+    healthcheck:
+      test: ["CMD-SHELL", "test $$(head -1 /var/lib/postgresql/data/postmaster.pid) = 1 && PGPASSWORD=$$(cat /keys/admin) psql -U fixture_admin -d wokker_iiko_kernel_fixture -XAtqc 'SELECT 1' | grep -qx 1"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+  init:
+    <<: *app
+    image: ${INIT_IMAGE:?}
+    restart: "no"
+    network_mode: none
+    command: ["init"]
+    cpus: 0.5
+    mem_limit: 384m
+    healthcheck: {disable: true}
+    volumes:
+      - pg:/var/run/postgresql:ro
+      - ${SECRETS}/admin:/keys/admin:ro
+      - ${SECRETS}/iiko:/keys/iiko:ro
+      - ${SECRETS}/sales:/keys/sales:ro
+      - ${SECRETS}/portal:/keys/portal:ro
+      - ${SECRETS}/login:/keys/login:ro
+  iiko:
+    <<: *app
+    image: ${IIKO_IMAGE:?}
+    user: "10001:10001"
+    network_mode: none
+    command: ["iiko"]
+    cpus: 0.5
+    mem_limit: 512m
+    volumes:
+      - pg:/var/run/postgresql:ro
+      - ${SECRETS}/iiko:/keys/iiko:ro
+  sales:
+    <<: *app
+    image: ${SALES_IMAGE:?}
+    user: "10002:11002"
+    network_mode: none
+    command: ["sales"]
+    cpus: 0.75
+    mem_limit: 1g
+    volumes:
+      - pg:/var/run/postgresql:ro
+      - ipc:/reader
+      - ${SECRETS}/sales:/keys/sales:ro
+  portal:
+    <<: *app
+    image: ${PORTAL_IMAGE:?}
+    user: "10003:11002"
+    command: ["portal"]
+    networks: [entry]
+    cpus: 0.75
+    mem_limit: 1g
+    volumes:
+      - pg:/var/run/postgresql:ro
+      - ipc:/reader:ro
+      - ${SECRETS}/portal:/keys/portal:ro
+      - ${SECRETS}/session:/keys/session:ro
+      - ${SECRETS}/tls.key:/keys/tls.key:ro
+      - ${SECRETS}/tls.crt:/keys/tls.crt:ro
+networks:
+  entry: {internal: true}
+volumes:
+  pg:
+  ipc:
+  data:

@@ -91,7 +91,7 @@ class Reader:
             writer.close()
 
 
-async def main():
+async def main(*, password="synthetic_reader_only"):
     if os.getenv("SALES_LAB") != "1":
         return
     path = Path(SOCKET)
@@ -105,7 +105,7 @@ async def main():
     from routes import sales  # noqa: F401
 
     pool = await asyncpg.create_pool(
-        host="/var/run/postgresql", user="wokker_iiko_kernel_sales", password="synthetic_reader_only",
+        host="/var/run/postgresql", user="wokker_iiko_kernel_sales", password=password,
         database="wokker_iiko_kernel_fixture", min_size=2, max_size=4, command_timeout=3,
         server_settings={"default_transaction_read_only": "on", "search_path": "pg_catalog,public"})
     if not await pool.fetchval("""

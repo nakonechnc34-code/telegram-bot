@@ -1,0 +1,51 @@
+name: WOKKER private VPS kit
+on:
+  pull_request:
+    paths:
+      - 'deploy/vps13/**'
+      - 'tests/sales_portal_lab/seed.py'
+      - 'tests/sales_portal_lab/reader.py'
+      - '.github/workflows/vps13-rehearsal.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vps13-rehearsal-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: d08cdd764af097badd9908e3006499d9527893ca
+          path: _pinned/kernel
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 0e46cbd89fb7f6fc318a195bdc56a3633e246589
+          path: _pinned/sales
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: e919b11975d5d0a14e2d9f26c08bc4ac566765cb
+          path: _pinned/collector
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: a4f3e49791221ea31516be964e37dbc0a253b5b3
+          path: _pinned/private
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Verify isolation, HTTPS login, restarts, cgroups, recovery and release rollback
+        run: |
+          python -m pip install -q cryptography
+          python deploy/vps13/kit.py test --synthetic

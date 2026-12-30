@@ -243,7 +243,13 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
                     Request(), {"period": "1d", "mobile_summary": True}, portal_user=manager)).text)
                 await asyncio.sleep(0)
             assert len(home_queries) == 3   # Directory, live turnover, two closed days.
-            assert len(full_queries) >= 9   # Includes the full multi-widget and monthly analytics.
+            from utils import sales_portal_aggregate as kernel
+            if kernel.enabled():
+                assert len(full_queries) >= 7  # Same widgets, two redundant queries removed.
+                assert len([q for q in full_queries if "GROUPING SETS" in q.query]) == 1
+                assert not any("GROUP BY sr.sale_date ORDER BY sr.sale_date" in q.query for q in full_queries)
+            else:
+                assert len(full_queries) >= 9   # Existing multi-widget and monthly analytics.
             assert set(compact) == {"date_from", "date_to", "turnover", "has_data", "cutoff_hour",
                                     "previous_date_from", "previous_date_to", "previous_turnover",
                                     "timeline", "live_today"}

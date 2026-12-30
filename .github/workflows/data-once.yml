@@ -1,0 +1,29 @@
+name: Isolated /data transfer (synthetic only)
+on:
+  pull_request:
+    paths:
+      - 'tools/data-once/**'
+      - '.github/workflows/data-once.yml'
+permissions:
+  contents: read
+concurrency:
+  group: files-once-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  files-offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Fetch pinned sender and receiver from the same repository
+        run: |
+          git fetch --no-tags --depth=1 origin \
+            5cae7215b0da1ae260d05d7c89f87689dc4c417f \
+            50ccbb6023c235a96eade9751705c26177958da8
+      - name: Encrypted files, loopback mTLS and no-clobber restore
+        working-directory: tools/data-once
+        run: |
+          bash build.sh
+          bash rehearse.sh

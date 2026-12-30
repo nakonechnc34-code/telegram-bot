@@ -24,6 +24,8 @@ CREATE TABLE wokker_iiko_kernel_lab.plan(
  next_due timestamptz NOT NULL DEFAULT '-infinity',
  PRIMARY KEY(account,revision,restaurant),FOREIGN KEY(account,revision) REFERENCES wokker_iiko_kernel_lab.account(account,revision)
 );
+-- Exactly one active source mapping for a restaurant; historical inactive versions remain.
+CREATE UNIQUE INDEX one_active_restaurant ON wokker_iiko_kernel_lab.plan(restaurant) WHERE active;
 CREATE TABLE wokker_iiko_kernel_lab.snapshot(
  account uuid,revision uuid,restaurant text,business_day date,generation bigint CHECK(generation BETWEEN 1 AND 2048),
  observed_at timestamptz NOT NULL,payload jsonb NOT NULL CHECK(jsonb_typeof(payload)='array'
@@ -42,16 +44,18 @@ CREATE TABLE wokker_iiko_kernel_lab.publication(
 -- No direct access to either the scheduler, role mapping or raw provider input.
 CREATE VIEW wokker_iiko_kernel_lab.sales_current WITH(security_barrier=true) AS
  SELECT s.restaurant,s.business_day,s.generation,s.observed_at,s.payload,s.digest,
- CASE WHEN a.held OR p.state IN ('failed','limited','hold') THEN 'stale'
+ CASE WHEN a.held OR p.state IN ('failed','limited','hold') OR
+      (p.state='running' AND (a.claimed_at IS NULL OR a.claimed_at>clock_timestamp() OR clock_timestamp()-a.claimed_at>interval '90 seconds')) THEN 'stale'
       WHEN s.observed_at>clock_timestamp() OR clock_timestamp()-s.observed_at>interval '10 minutes' THEN 'stale'
-      WHEN p.state='running' THEN 'refreshing' ELSE 'fresh' END AS freshness
+      WHEN p.state='running' THEN 'refreshing' ELSE 'fresh' END AS freshness,
+ s.account,s.revision,p.mapping
  FROM wokker_iiko_kernel_lab.publication l
  JOIN wokker_iiko_kernel_lab.snapshot s USING(account,revision,restaurant,business_day,generation)
  JOIN wokker_iiko_kernel_lab.plan p USING(account,revision,restaurant)
  JOIN wokker_iiko_kernel_lab.account a USING(account,revision)
  WHERE a.active AND p.active;
 CREATE VIEW wokker_iiko_kernel_lab.sales_versions WITH(security_barrier=true) AS
- SELECT s.restaurant,s.business_day,s.generation,s.observed_at,s.digest
+ SELECT s.restaurant,s.business_day,s.generation,s.observed_at,s.digest,s.account,s.revision,p.mapping
  FROM wokker_iiko_kernel_lab.snapshot s
  JOIN wokker_iiko_kernel_lab.plan p USING(account,revision,restaurant)
  JOIN wokker_iiko_kernel_lab.account a USING(account,revision)

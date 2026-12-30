@@ -120,7 +120,8 @@ def main(mode):
         finally:
             BASELINE.unlink()
         REFERENCE.write_text(json.dumps(expected))
-    ref = json.loads(REFERENCE.read_text())
+    if mode in ("read", "cold", "parity", "raw", "split"):
+        ref = json.loads(REFERENCE.read_text())
     if mode in ("read", "cold", "parity"):
         _, values = lane(jars[0], 0, ref, 1)
         if mode == "cold":

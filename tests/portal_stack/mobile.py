@@ -14,6 +14,7 @@ import db
 from projection import ConnectionView, version
 from reader import Reader
 from routes import portal_sales as api, sales
+from routes.portal_session import is_mobile_portal_session
 from utils.sales_overview_bridge import CLOCK, LIMIT
 
 BASELINE = Path("/tmp/original")
@@ -28,6 +29,10 @@ def peer(transport):
 
 async def forward(request, user):
     # Called only by the original cookie handler AFTER the current role check.
+    # The desktop portal owns its directory even while Sales is offline.
+    # This marker belongs to the already authenticated cookie, never the UA.
+    if request.path == api.API + "/restaurants" and not is_mobile_portal_session(request):
+        return await api._mobile_restaurants(request, user)
     keys = sorted(await sales._sales_restaurant_scope(request, user=user, active_only=True, portal_read=True))
     action = request.path.rsplit("/", 1)[-1]
     if action not in ENDPOINTS or not keys:

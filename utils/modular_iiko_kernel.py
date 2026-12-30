@@ -175,26 +175,29 @@ class Kernel:
                 if not claimed<=observed<=now:
                     state="hold"
                 else:
-                    cur.execute("SELECT max(observed_at) FROM "+SCHEMA+"snapshot WHERE account=%s AND revision=%s AND restaurant=%s AND business_day=ANY(%s::date[])",
+                    cur.execute("SELECT max(observed_at) FROM "+SCHEMA+"publication WHERE account=%s AND revision=%s AND restaurant=%s AND business_day=ANY(%s::date[])",
                                 (str(scope.account),str(scope.revision),scope.restaurant,list(normalized)))
                     previous=cur.fetchone()[0]
                     if previous is not None and previous>=observed:
                         state="hold"
             generations={}
             if state=="published":
-                for day in normalized:
-                    cur.execute("SELECT coalesce(max(generation),0)+1 FROM "+SCHEMA+"snapshot WHERE account=%s AND revision=%s AND restaurant=%s AND business_day=%s",
+                for day,(_,digest) in normalized.items():
+                    cur.execute("SELECT l.generation,s.digest FROM "+SCHEMA+"publication l JOIN "+SCHEMA+"snapshot s USING(account,revision,restaurant,business_day,generation) WHERE l.account=%s AND l.revision=%s AND l.restaurant=%s AND l.business_day=%s",
                                 (str(scope.account),str(scope.revision),scope.restaurant,day))
-                    generations[day]=cur.fetchone()[0]
-                if max(generations.values())>2048:
+                    previous=cur.fetchone()
+                    changed=previous is None or previous[1]!=digest
+                    generations[day]=(1 if previous is None else previous[0]+int(changed),changed)
+                if max(v[0] for v in generations.values())>2048:
                     state="hold"
             if state=="published":
                 for day,(payload,digest) in normalized.items():
-                    gen=generations[day]
-                    cur.execute("INSERT INTO "+SCHEMA+"snapshot (account,revision,restaurant,business_day,generation,observed_at,payload,digest) VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s)",
-                                (str(scope.account),str(scope.revision),scope.restaurant,day,gen,observed,payload,digest))
-                    cur.execute("INSERT INTO "+SCHEMA+"publication (account,revision,restaurant,business_day,generation) VALUES (%s,%s,%s,%s,%s) ON CONFLICT (account,revision,restaurant,business_day) DO UPDATE SET generation=EXCLUDED.generation",
-                                (str(scope.account),str(scope.revision),scope.restaurant,day,gen))
+                    gen,changed=generations[day]
+                    if changed:
+                        cur.execute("INSERT INTO "+SCHEMA+"snapshot (account,revision,restaurant,mapping,business_day,generation,observed_at,payload,digest) VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s)",
+                                    (str(scope.account),str(scope.revision),scope.restaurant,scope.mapping,day,gen,observed,payload,digest))
+                    cur.execute("INSERT INTO "+SCHEMA+"publication (account,revision,restaurant,business_day,generation,observed_at) VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (account,revision,restaurant,business_day) DO UPDATE SET generation=EXCLUDED.generation,observed_at=EXCLUDED.observed_at",
+                                (str(scope.account),str(scope.revision),scope.restaurant,day,gen,observed))
             if state=="hold":
                 cur.execute("UPDATE "+SCHEMA+"account SET held=true WHERE account=%s",(str(scope.account),))
             else:

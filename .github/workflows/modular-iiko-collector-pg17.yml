@@ -8,6 +8,7 @@ on:
       - 'tests/test_modular_iiko_collector_pg17.py'
       - 'tests/fixtures/modular_iiko_collector_gate_pg17.sql'
       - 'deploy/collector-lab/Dockerfile'
+      - 'deploy/collector-lab/Dockerfile.dockerignore'
       - 'docs/modular-iiko-collector-off.md'
       - '.github/workflows/modular-iiko-collector-pg17.yml'
 permissions:

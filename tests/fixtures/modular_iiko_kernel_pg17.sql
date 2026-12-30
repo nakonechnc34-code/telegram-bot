@@ -22,20 +22,20 @@ CREATE TABLE wokker_iiko_kernel_lab.plan(
  mapping text NOT NULL CHECK(mapping ~ '^[a-f0-9]{64}$'),active boolean NOT NULL,
  state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','running','published','limited','failed','hold')),
  next_due timestamptz NOT NULL DEFAULT '-infinity',
- PRIMARY KEY(account,revision,restaurant),FOREIGN KEY(account,revision) REFERENCES wokker_iiko_kernel_lab.account(account,revision)
+ PRIMARY KEY(account,revision,restaurant),UNIQUE(account,revision,restaurant,mapping),FOREIGN KEY(account,revision) REFERENCES wokker_iiko_kernel_lab.account(account,revision)
 );
 -- Exactly one active source mapping for a restaurant; historical inactive versions remain.
 CREATE UNIQUE INDEX one_active_restaurant ON wokker_iiko_kernel_lab.plan(restaurant) WHERE active;
 CREATE TABLE wokker_iiko_kernel_lab.snapshot(
- account uuid,revision uuid,restaurant text,business_day date,generation bigint CHECK(generation BETWEEN 1 AND 2048),
+ account uuid,revision uuid,restaurant text,mapping text NOT NULL,business_day date,generation bigint CHECK(generation BETWEEN 1 AND 2048),
  observed_at timestamptz NOT NULL,payload jsonb NOT NULL CHECK(jsonb_typeof(payload)='array'
  AND jsonb_array_length(payload) BETWEEN 1 AND 500 AND octet_length(payload::text)<=300000),
  digest text NOT NULL CHECK(digest ~ '^[a-f0-9]{64}$'),
  PRIMARY KEY(account,revision,restaurant,business_day,generation),
- FOREIGN KEY(account,revision,restaurant) REFERENCES wokker_iiko_kernel_lab.plan(account,revision,restaurant)
+ FOREIGN KEY(account,revision,restaurant,mapping) REFERENCES wokker_iiko_kernel_lab.plan(account,revision,restaurant,mapping)
 );
 CREATE TABLE wokker_iiko_kernel_lab.publication(
- account uuid,revision uuid,restaurant text,business_day date,generation bigint NOT NULL,
+ account uuid,revision uuid,restaurant text,business_day date,generation bigint NOT NULL,observed_at timestamptz NOT NULL,
  PRIMARY KEY(account,revision,restaurant,business_day),
  FOREIGN KEY(account,revision,restaurant,business_day,generation)
  REFERENCES wokker_iiko_kernel_lab.snapshot(account,revision,restaurant,business_day,generation)
@@ -43,12 +43,12 @@ CREATE TABLE wokker_iiko_kernel_lab.publication(
 -- Internal Sales service only. End-user restaurant ACL stays in Sales backend.
 -- No direct access to either the scheduler, role mapping or raw provider input.
 CREATE VIEW wokker_iiko_kernel_lab.sales_current WITH(security_barrier=true) AS
- SELECT s.restaurant,s.business_day,s.generation,s.observed_at,s.payload,s.digest,
+ SELECT s.restaurant,s.business_day,s.generation,l.observed_at,s.payload,s.digest,
  CASE WHEN a.held OR p.state IN ('failed','limited','hold') OR
       (p.state='running' AND (a.claimed_at IS NULL OR a.claimed_at>clock_timestamp() OR clock_timestamp()-a.claimed_at>interval '90 seconds')) THEN 'stale'
-      WHEN s.observed_at>clock_timestamp() OR clock_timestamp()-s.observed_at>interval '10 minutes' THEN 'stale'
+      WHEN l.observed_at>clock_timestamp() OR clock_timestamp()-l.observed_at>interval '10 minutes' THEN 'stale'
       WHEN p.state='running' THEN 'refreshing' ELSE 'fresh' END AS freshness,
- s.account,s.revision,p.mapping
+ s.account,s.revision,s.mapping
  FROM wokker_iiko_kernel_lab.publication l
  JOIN wokker_iiko_kernel_lab.snapshot s USING(account,revision,restaurant,business_day,generation)
  JOIN wokker_iiko_kernel_lab.plan p USING(account,revision,restaurant)
@@ -66,6 +66,6 @@ GRANT SELECT ON wokker_iiko_kernel_lab.account,wokker_iiko_kernel_lab.plan,wokke
 GRANT UPDATE(owner,claimed_at,held,not_before) ON wokker_iiko_kernel_lab.account TO wokker_iiko_kernel_writer;
 GRANT UPDATE(state,next_due) ON wokker_iiko_kernel_lab.plan TO wokker_iiko_kernel_writer;
 GRANT INSERT ON wokker_iiko_kernel_lab.snapshot,wokker_iiko_kernel_lab.publication TO wokker_iiko_kernel_writer;
-GRANT UPDATE(generation) ON wokker_iiko_kernel_lab.publication TO wokker_iiko_kernel_writer;
+GRANT UPDATE(generation,observed_at) ON wokker_iiko_kernel_lab.publication TO wokker_iiko_kernel_writer;
 GRANT SELECT ON wokker_iiko_kernel_lab.sales_current,wokker_iiko_kernel_lab.sales_versions TO wokker_iiko_kernel_sales;
 RESET ROLE;

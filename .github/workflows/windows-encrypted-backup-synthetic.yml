@@ -1,0 +1,23 @@
+name: Windows encrypted backup synthetic-only
+on:
+  pull_request:
+    paths:
+      - 'tests/synthetic_windows_encrypted_backup.ps1'
+      - 'docs/windows-encrypted-backup-synthetic.md'
+      - '.github/workflows/windows-encrypted-backup-synthetic.yml'
+  workflow_dispatch:
+jobs:
+  windows-powershell51:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      WOKKER_WINDOWS_BACKUP_SYNTHETIC: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify portable publisher artifacts and rehearse synthetic-only backup
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $PWD 'tests\synthetic_windows_encrypted_backup.ps1')

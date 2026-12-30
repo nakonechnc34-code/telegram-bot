@@ -14,7 +14,7 @@ g=importlib.util.module_from_spec(spec);spec.loader.exec_module(g)
 m=json.loads(Path(sys.argv[1]).read_text())
 toc=Path(sys.argv[2]).read_text()
 counts={"tables":9,"seqs":4,"funcs":5,"indexes":11,"constraints":12,"triggers":1,"policies":2}
-p=g.Plan(m,counts)
+p=g.Plan(m,counts,'wokker_restore_fixture')
 filtered,n,entries=p.filter_toc(toc)
 assert n>0 and entries>n
 assert all(line.startswith(";") for line in filtered.splitlines() if re.search(r"\s(?:ACL|DEFAULT ACL)\s",line))
@@ -37,7 +37,7 @@ def deny(fn,label):
     raise AssertionError("accepted mutation "+label)
 
 def edit_manifest(label,fn):
-    z=copy.deepcopy(m);fn(z);deny(lambda:g.Plan(z,counts),label)
+    z=copy.deepcopy(m);fn(z);deny(lambda:g.Plan(z,counts,'wokker_restore_fixture'),label)
 
 raw_lines=toc.splitlines()
 line=next(x for x in raw_lines if re.search(r";\s+1259\s+\d+\s+TABLE public control_checks ",x))
@@ -79,8 +79,9 @@ edit_manifest("feature-to-feature membership",lambda z:z["memberships"].append({
 edit_manifest("unexpected nested manifest field",lambda z:z["routines"][0].update(raw_body="not allowed"))
 creator=copy.deepcopy(m)
 creator["memberships"].append({"role":"wokker_yandex_storage","member":"postgres","grantor":"postgres","admin_option":True,"inherit_option":False,"set_option":False})
-creator_plan=g.Plan(creator,counts)
+creator_plan=g.Plan(creator,counts,'wokker_restore_fixture')
 assert creator_plan.owner_plan()==owner and creator_plan.acl_plan()==acl
-deny(lambda:g.Plan(m,{**counts,"tables":10}),"approved counts mismatch")
+deny(lambda:g.Plan(m,{**counts,"tables":10},'wokker_restore_fixture'),"approved counts mismatch")
+deny(lambda:g.Plan(m,counts,"postgres"),"source target name")
 deny(lambda:json.loads('{"x":1,"x":2}',object_pairs_hook=g.no_dupes),"duplicate JSON key")
-print("PASS actual TOC exact match, owner/ACL mapping and 32 fail-closed synthetic mutations")
+print("PASS actual TOC exact match, owner/ACL mapping and 33 fail-closed synthetic mutations")

@@ -14,7 +14,7 @@ def connect(user, password):
                             user=user, password=password, connect_timeout=3)
 
 
-def publish(cur):
+def publish(cur, *, first_point=1):
     def writer():
         return connect("wokker_iiko_kernel_writer", "synthetic_writer_only")
 
@@ -23,7 +23,7 @@ def publish(cur):
 
     kernel = core.Kernel(writer, enabled=True, fixture_only=True)
     scopes = []
-    for n in range(1, 19):
+    for n in range(first_point, 19):
         key = f"f{n:02}"
         pin = (uuid4(), uuid4(), key, hashlib.sha256(key.encode()).hexdigest())
         cur.execute("INSERT INTO wokker_iiko_kernel_lab.account(account,revision,active) VALUES(%s,%s,true)",
@@ -57,6 +57,16 @@ def main():
     conn = connect("fixture_admin", "local_fixture_only")
     conn.autocommit = True
     cur = conn.cursor()
+    create_schema(cur)
+    check = publish(cur)
+    assert check["state"] == "fresh"
+    load_reports(cur)
+    assert str(cur.fetchone()[0]) == check["live"]["turnover"]
+    print("PG17, 18 sources, #914 → #917, live", check["live"]["turnover"])
+    conn.close()
+
+
+def create_schema(cur):
     cur.execute(Path("kernel.sql").read_text())
     cur.execute("""
         RESET search_path;
@@ -81,8 +91,9 @@ def main():
     """)
     for number in ("002", "004", "036", "040"):
         cur.execute(next(Path("database").glob(number + "_*.sql")).read_text())
-    check = publish(cur)
-    assert check["state"] == "fresh"
+
+
+def load_reports(cur):
     # Immutable test input. The original renderer gets the same IDs, amounts
     # and timestamp as the separate reader. No historical worker or new DDL in app.
     cur.execute("""
@@ -118,9 +129,6 @@ def main():
         ANALYZE sales_records;
         SELECT sum(total_amount) FROM sales_records WHERE sale_date=current_date;
     """)
-    assert str(cur.fetchone()[0]) == check["live"]["turnover"]
-    print("PG17, 18 sources, #914 → #917, live", check["live"]["turnover"])
-    conn.close()
 
 
 if __name__ == "__main__":

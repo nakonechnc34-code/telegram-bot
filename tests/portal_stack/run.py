@@ -57,8 +57,8 @@ class Stack(kit.Kit):
             SELECT count(*),sum(total_amount) FROM sales_records;
             SELECT count(*) FROM wokker_iiko_kernel_lab.snapshot;
         """)
-        if not int(data.split(b"|")[0]):
-            raise RuntimeError("empty admission ledger")
+        if int(data.split(b"|")[0]) != 6:
+            raise RuntimeError("unexpected synthetic admission count (expected six)")
         return data
 
     def cgroups(self):
@@ -153,6 +153,8 @@ def summarize(results):
               "mean_vCPU", round(cores, 3), "peak_MiB", round(peak, 1))
         print("ENDPOINTS", name, {k: percentiles(t for key,t in rows if key == k) for k in counts[name]})
     assert counts["raw"] == counts["split"] and len(counts["raw"]) == 14
+    # Two ABBA blocks, four independent sessions, every form once per block.
+    assert all(n == 8 for n in counts["raw"].values()), counts["raw"]
     improvement = [round(100*(1-b/a), 2) for a,b in zip(times["raw"], times["split"])]
     print("LATENCY_REDUCTION_PCT", improvement, "TARGET", "PASS" if min(improvement) >= 50 else "HOLD")
 

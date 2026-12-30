@@ -2618,9 +2618,14 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
                         args = [first, after, *summary_params[2:]]
                         where, _ = _where([c for c in conditions if c != cutoff_condition], args)
                         return await summary_groups(where, args)
-                    month_rows = await monthly(month_start, today_end)
-                    prior_month_rows = await monthly(prior_month_start, prior_end)
-                    month_rest, prior_month_rest = breakdown(month_rows), breakdown(prior_month_rows)
+                    from utils import sales_portal_discount_month as discount_kernel
+                    if discount_kernel.enabled():
+                        month_rest, prior_month_rest = await discount_kernel.paired_months(
+                            conn,month_start,today_end,prior_month_start,prior_end,scoped_keys)
+                    else:
+                        month_rows = await monthly(month_start, today_end)
+                        prior_month_rows = await monthly(prior_month_start, prior_end)
+                        month_rest, prior_month_rest = breakdown(month_rows), breakdown(prior_month_rows)
                     def covered(item):
                         return item is not None and item["sales"] >= 0 and item["discounts"] is not None
                     paired = [key for key, item in month_rest.items()

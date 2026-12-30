@@ -278,3 +278,119 @@ def test_observed_off_on_boot_requires_explicit_new_baseline(env,monkeypatch):
     next_claim=claim();assert next_claim
     assert finish(next_claim)=="sent"
     send.assert_called_once()
+
+
+def _external_process():
+    """Only invoked by the disposable DB test, never a production entry."""
+    import sys
+    from utils import review_alert_runtime as runtime
+    if not DSN:
+        return 64
+
+    @contextmanager
+    def pool():
+        db=psycopg2.connect(DSN)
+        try:
+            assert db.info.dbname=="yandex_worker_test"
+            with db:yield db
+        finally:db.close()
+
+    for module in (a,w,v):
+        module.get_conn=pool
+    with runtime.admission("external",pool,OWNER):
+        claimed=w.claim(datetime.now(timezone.utc))
+        assert claimed
+        print("claimed",flush=True)
+        # Parent forcibly kills after the committed attempted claim.
+        sys.stdin.read()
+    return 0
+
+
+def test_external_process_competes_crashes_and_fences_old_claim(env,monkeypatch):
+    from utils import review_alert_runtime as runtime
+    import subprocess
+    import sys
+    import select
+
+    conn,mint,collect,claim,finish,send,group=env
+    token=mint("vendor")
+    collect("vendor",token,[1])
+    collect("vendor",token,[1,2])
+    epoch=str(uuid4())
+    with conn,conn.cursor() as cur:
+        cur.execute("""CREATE TABLE wokker_vendor_reviews.alert_worker_control(
+            singleton bool PRIMARY KEY,contract_version int,owner_id bigint,mode text,epoch uuid,
+            last_attempt timestamptz,last_result text);
+            INSERT INTO wokker_vendor_reviews.alert_worker_control VALUES(true,1,%s,'external',%s,NULL,NULL)""",(OWNER,epoch))
+    monkeypatch.setenv(runtime.MODE,"external")
+    monkeypatch.setenv(runtime.EPOCH,epoch)
+    with pytest.raises(runtime.Denied): claim()  # no lease, no claim
+    assert w.tick(execution="inline")=="off"
+    proc=subprocess.Popen([sys.executable,"-m","tests.test_yandex_alert_worker"],
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,
+                          env=os.environ.copy())
+    try:
+        assert select.select([proc.stdout],[],[],20)[0], "worker did not signal claim"
+        assert proc.stdout.readline().strip()=="claimed"
+        assert w.tick(execution="external")=="not_ready"  # competing process
+        with monkeypatch.context() as legacy:
+            legacy.setenv(runtime.MODE,"inline")
+            assert w.tick(execution="inline")=="not_ready"
+        send.assert_not_called()
+    finally:
+        proc.kill()
+        proc.communicate(timeout=10)
+    assert w.tick(execution="external")=="none"  # never replay attempted
+    send.assert_not_called()
+    collect("vendor",token,[1,2,3])
+    assert w.tick(execution="external")=="sent"
+    send.assert_called_once()
+
+    # Real PG wall-time expiry: no second authorization or claim with expired
+    # lease, no stealing a still-held advisory lock.
+    collect("vendor",token,[1,2,3,4])
+    with monkeypatch.context() as short:
+        short.setattr(runtime,"MAX_CYCLE",timedelta(seconds=1))
+        with runtime.admission("external",w.get_conn,OWNER):
+            pending=claim(); assert pending
+            with conn,conn.cursor() as cur:cur.execute("SELECT pg_sleep(1.05)")
+            with pytest.raises(runtime.Denied):finish(pending)
+    assert w.tick(execution="external")=="none"
+    assert send.call_count==1
+
+    collect("vendor",token,[1,2,3,4,5])
+    send.side_effect=TimeoutError
+    assert w.tick(execution="external")=="unconfirmed"
+    assert w.tick(execution="external")=="none"
+    assert send.call_count==2
+
+    # Durable operator epoch change invalidates even a live old session.
+    collect("vendor",token,[1,2,3,4,5,6])
+    with runtime.admission("external",w.get_conn,OWNER):
+        pending=claim();assert pending
+        with conn,conn.cursor() as cur:
+            cur.execute("UPDATE wokker_vendor_reviews.alert_worker_control SET epoch=%s",(str(uuid4()),))
+        with pytest.raises(runtime.Denied):finish(pending)
+    assert w.tick(execution="external")=="not_ready"
+    assert send.call_count==2
+    with conn,conn.cursor() as cur:
+        cur.execute("SELECT state,count(*) FROM wokker_vendor_reviews.seen GROUP BY state")
+        counts=dict(cur.fetchall())
+        assert counts["attempted"]==3 and counts["sent"]==1 and counts["unconfirmed"]==1
+        cur.execute("SELECT receipt FROM wokker_vendor_reviews.seen WHERE state='sent'")
+        assert cur.fetchone()==(12345,)
+        cur.execute("SELECT last_result FROM wokker_vendor_reviews.alert_worker_control")
+        assert cur.fetchone()==("none",)
+
+
+def test_external_entrypoint_off():
+    import subprocess
+    import sys
+    result=subprocess.run([sys.executable,"-m","scripts.review_alert_worker"],
+                          env={**os.environ,"WOKKER_REVIEW_ALERT_WORKER_MODE":"off"},
+                          capture_output=True,timeout=10)
+    assert result.returncode==0
+
+
+if __name__=="__main__":
+    raise SystemExit(_external_process())

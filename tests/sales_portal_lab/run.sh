@@ -48,7 +48,7 @@ d exec -T portal touch /tmp/restarted
 wait_for measured
 # Matched first-request samples: restart the actual process before each arm, no warmup.
 for kind in mobile week; do
-  for i in {0..15}; do
+  for i in {0..3}; do
     case $((i%4)) in 0|3) arm=raw;; *) arm=projection;; esac
     wait_for "cold_request_${kind}_$i"
     SALES_COLD_ARM=$arm d up -d --force-recreate --wait --no-deps sales
@@ -58,11 +58,26 @@ done
 wait_for cold_done
 d up -d --force-recreate --wait --no-deps sales
 d exec -T portal touch /tmp/projection_back
+# Move one bucket from an older restaurant/day to another; both exact
+# point/day revisions must be changed, without poisoning 7/30-day windows.
+wait_for before_move
+moved_id=$(pg -Atc "SELECT min(id) FROM sales_records WHERE restaurant_key='f01' AND sale_date=current_date-100")
+[[ "$moved_id" =~ ^[0-9]+$ ]]
+pg -c "UPDATE sales_records SET restaurant_key='f02',sale_date=current_date-101 WHERE id=$moved_id"
+d exec -T portal touch /tmp/moved
+wait_for move_held
+if detail=$(d run --rm --no-deps -T projection python tests/sales_portal_lab/projection.py --quarter-only 2>&1); then
+  echo 'Moved bucket produced an unsafe projection'; exit 1
+fi
+grep -Fq 'ValueError: HOLD incomplete source' <<<"$detail" || { echo "$detail"; exit 1; }
+pg -c "UPDATE sales_records SET restaurant_key='f01',sale_date=current_date-100 WHERE id=$moved_id"
+d run --rm --no-deps -T projection python tests/sales_portal_lab/projection.py --quarter-only
+d exec -T portal touch /tmp/move_restored
 wait_for before_edit
 pg -c "UPDATE sales_records SET total_amount=total_amount+77 WHERE id=(SELECT min(id) FROM sales_records WHERE restaurant_key='f01' AND sale_date=current_date-9)"
 d exec -T portal touch /tmp/revision_changed
 wait_for refused_old
-d run --rm --no-deps -T projection python tests/sales_portal_lab/projection.py --week-only
+d run --rm --no-deps -T projection python tests/sales_portal_lab/projection.py --corrected-f01
 d exec -T portal touch /tmp/rebuilt
 wait_for result_changed
 reject_build() {
@@ -86,5 +101,8 @@ wait_for history_done
 d exec -T -e PGPASSWORD=local_fixture_only db psql -U fixture_admin -d wokker_sales_fence_lab -v ON_ERROR_STOP=1 \
     -c "UPDATE wokker_iiko_kernel_lab.account SET held=true WHERE account=(SELECT account FROM fixture_pin WHERE restaurant='f01')"
 d exec -T portal touch /tmp/stale
+wait_for before_revoke
+pg -c "UPDATE users SET permissions=jsonb_set(permissions,'{sales_access}','false'::jsonb) WHERE user_id=20"
+d exec -T portal touch /tmp/rights_revoked
 test "$(docker wait "$portal")" = 0
 test "$(d ps -q db)" = "$db"

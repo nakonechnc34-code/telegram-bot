@@ -5,11 +5,17 @@ import os
 import time
 
 import asyncpg
-from utils.sales_overview_bridge import CLOCK, LIMIT
+from utils.sales_overview_bridge import CLOCK, LIMIT, HISTORY_WINDOWS
 
 DB = "wokker_sales_fence_lab"
 ALL = [f"f{n:02}" for n in range(1, 19)]
-DAYS = 63  # the seeded manifest includes both independently computed discount months
+SCOPES = (ALL, ["f01"], ["f01","f03"], ["f02","f04"])
+
+
+def horizon(view):
+    # 63 days include both monthly discount windows and today; 90-day
+    # comparisons need 180 completed days plus the current qualification.
+    return max(62, 2 * HISTORY_WINDOWS.get(view, 0))
 
 
 class ConnectionView:
@@ -23,20 +29,21 @@ class ConnectionView:
 
 def shape(keys, view, refresh):
     return not refresh and ((view == "mobile" and keys == ALL)
-                            or (view == "week" and keys in (ALL, ["f01"])))
+                            or (view in HISTORY_WINDOWS and keys in SCOPES))
 
 
 FENCE = """
  SELECT e.token, ARRAY(SELECT d.token FROM sales_history_lab.day_revision d
-             WHERE d.restaurant_key=ANY($1::text[]) AND d.sale_date BETWEEN $2::date-62 AND $2
+             WHERE d.restaurant_key=ANY($1::text[]) AND d.sale_date BETWEEN $2::date-$3::int AND $2
              ORDER BY d.restaurant_key,d.sale_date) AS pins
  FROM sales_history_lab.epoch e WHERE e.singleton
 """
 
 
-async def version(db, keys, day):
-    row = await db.fetchrow(FENCE, keys, day)
-    if row is None or len(row["pins"]) != DAYS * len(keys):
+async def version(db, keys, day, view):
+    days = horizon(view)
+    row = await db.fetchrow(FENCE, keys, day, days)
+    if row is None or len(row["pins"]) != (days + 1) * len(keys):
         raise ValueError("incomplete version")
     return row["token"], row["pins"]
 
@@ -46,9 +53,9 @@ async def saved(db, keys, day, hour, view):
     body = await db.fetchval("""
         WITH current_version AS (""" + FENCE + """)
         SELECT p.payload FROM public.fixture_mobile_projection p CROSS JOIN current_version c
-        WHERE p.keys=$1 AND p.day=$2 AND p.hour=$3 AND p.view=$4
-          AND p.epoch=c.token AND p.pins=c.pins AND cardinality(c.pins)=63*cardinality(p.keys)
-        """, keys, day, hour, view)
+        WHERE p.keys=$1 AND p.day=$2 AND p.hour=$4 AND p.view=$5
+          AND p.epoch=c.token AND p.pins=c.pins AND cardinality(c.pins)=($3+1)*cardinality(p.keys)
+        """, keys, day, horizon(view), hour, view)
     if body is None or not 1 <= len(body) <= LIMIT - 4096:
         raise ValueError("HOLD")
     return body
@@ -61,12 +68,12 @@ async def build(conn, keys, view):
     start = time.perf_counter()
     now = datetime.now(CLOCK)
     day = now.date()
-    first, last = (day, day) if view == "mobile" else (day-timedelta(days=7), day-timedelta(days=1))
+    first, last = (day, day) if view == "mobile" else (day-timedelta(days=HISTORY_WINDOWS[view]), day-timedelta(days=1))
     async with conn.transaction(isolation="repeatable_read"):
         if not await conn.fetchval("""SELECT current_database()='wokker_sales_fence_lab'
             AND current_user='fixture_projection_writer' AND current_setting('server_version_num')::int/10000=17"""):
             raise ValueError("fixture refused")
-        epoch, pins = await version(conn, keys, day)
+        epoch, pins = await version(conn, keys, day, view)
         # Compare actual source with the independent generator's expected bucket coordinates.
         # Missing or duplicated buckets, or missing payment/amount cannot certify zero.
         missing = await conn.fetchval("""
@@ -76,18 +83,18 @@ async def build(conn, keys, view):
                 count(*) FILTER(WHERE extra_data->>'check_count' IS NOT NULL
                   AND extra_data->>'iiko_hour_checks_contribution' IS NOT NULL
                   AND extra_data->>'iiko_hour_discount_contribution' IS NOT NULL) known
-              FROM sales_records WHERE restaurant_key=ANY($1::text[]) AND sale_date BETWEEN $2::date-62 AND $2
+              FROM sales_records WHERE restaurant_key=ANY($1::text[]) AND sale_date BETWEEN $2::date-$4::int AND $2
               GROUP BY 1,2,3,4
             ), expected AS (
               SELECT k,d,h,'P'||p AS p FROM unnest($1::text[]) k
-              CROSS JOIN LATERAL (SELECT $2::date-i AS d FROM generate_series(0,62) i) dates
+              CROSS JOIN LATERAL (SELECT $2::date-i AS d FROM generate_series(0,$4::int) i) dates
               CROSS JOIN generate_series(0,23) h CROSS JOIN generate_series(1,4) p
               WHERE (d=$2 AND h <= $3) OR (d<$2 AND h IN (9,11,13,15,17,19))
             )
             SELECT EXISTS(SELECT FROM expected e FULL JOIN actual a
                ON (a.restaurant_key,a.sale_date,a.h,a.p)=(e.k,e.d,e.h,e.p)
                WHERE e.k IS NULL OR a.n IS DISTINCT FROM 1 OR a.nonnull IS DISTINCT FROM 1 OR a.known IS DISTINCT FROM 1)
-        """, keys, day, now.hour)
+        """, keys, day, now.hour, horizon(view))
         if missing:
             raise ValueError("HOLD incomplete source")
         if not await conn.fetchval("""
@@ -137,9 +144,13 @@ async def main():
     conn=await asyncpg.connect(host="/var/run/postgresql",database=DB,user="fixture_projection_writer",
                               password="local_projection_only",command_timeout=8)
     try:
-        cases = [(ALL,"mobile"),(ALL,"week"),(["f01"],"week")]
+        cases = [(ALL,"mobile")] + [(keys,view) for keys in SCOPES for view in HISTORY_WINDOWS]
         if sys.argv[1:]==["--week-only"]:
-            cases = cases[2:]
+            cases = [(["f01"],"week")]
+        elif sys.argv[1:]==["--quarter-only"]:
+            cases = [(keys,"quarter") for keys in SCOPES]
+        elif sys.argv[1:]==["--corrected-f01"]:
+            cases = [(keys,view) for keys in SCOPES if "f01" in keys for view in HISTORY_WINDOWS]
         elif sys.argv[1:]:
             raise ValueError("unexpected option")
         for keys,view in cases:

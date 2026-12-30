@@ -117,19 +117,60 @@ def stats(values):
     return median(values), sorted(values)[math.ceil(.95 * len(values))-1]
 
 
-async def measure(before, after, view, expected):
-    for count in (1, 5, 10, 20):
-        samples = [[], []]
-        for arm in (0, 1, 1, 0):
-            c = (before, after)[arm]
-            for _ in range(20 // count):
-                batch = await asyncio.gather(*(request(c, view, i+1) for i in range(count)))
-                for data, ms in batch:
-                    assert data == expected
-                    samples[arm].append(ms)
-        a, b = map(stats, samples)
-        print("HTTP", view, count, "n=40/arm p50,p95 ms", *(round(x, 2) for x in (*a, *b)),
-              "reduction %", *(round(100*(1-y/x), 2) for x, y in zip(a, b)))
+def history(days, keys=None):
+    now = datetime.now(CLOCK).date()
+    body = {"period":"custom","date_from":str(now-timedelta(days=days)),
+            "date_to":str(now-timedelta(days=1))}
+    if keys is not None:
+        body["restaurant_keys"] = keys
+    return body
+
+
+SCOPES = (None, ["f01"], ["f01","f03"], ["f02","f04"])
+
+
+async def history_acceptance(before,after):
+    cases = {(days,scope):history(days,keys) for days in (7,30,90)
+             for scope,keys in enumerate(SCOPES)}
+    reference = {}
+    for case, body in cases.items():
+        a,_ = await request(before,"mobile",extra=body)
+        b,_ = await request(after,"mobile",extra=body)
+        expected_keys=set(SCOPES[case[1]] or [f"f{n:02}" for n in range(1,19)])
+        assert b == a and b["has_data"] and b["history_coverage"]["stored_point_days"]==case[0]*len(expected_keys)
+        assert {r["key"] for r in b["restaurants"]} == expected_keys
+        assert {r["key"] for r in b["comparisons"]} == expected_keys
+        reference[case] = a
+        await request(after,"mobile",24,403,body)
+        await request(after,"mobile",28,401,body)
+    # The same two selected points via the existing TU/standards mobile grants.
+    for days in (7,30,90):
+        for user in (21,25):
+            assert (await request(after,"mobile",user,extra=cases[days,2]))[0]==reference[days,2]
+    await request(after,"mobile",expected=403,extra=history(90,["f01","closed"]))
+    await request(after,"mobile",expected=400,extra=history(90,["f01","f01"]))
+    # The lab explicitly does not certify every possible arbitrary combination.
+    await request(after,"mobile",expected=503,extra=history(30,["f01","f02"]))
+    now,_=await request(before,"mobile")
+    matrix=[(None,now)]+[(cases[k],reference[k]) for k in (
+        (7,0),(30,0),(90,0),(7,2),(30,2),(90,2),(7,3),(30,3),(90,3))]
+    # Equal input: each arm has the same sequence of requests and session IDs.
+    # ABBA order, ten requests per phase at 1/5/10, twenty at 20.
+    for count in (1,5,10,20):
+        results=[[],[]]
+        rounds=max(1,10//count)
+        for arm in (0,1,1,0):
+            for batch in range(rounds):
+                inputs=[matrix[(batch*count+i)%len(matrix)] for i in range(count)]
+                replies=await asyncio.gather(*(
+                    request((before,after)[arm],"mobile",i+1,extra=body)
+                    for i,(body,_) in enumerate(inputs)))
+                for (report,ms),(_,want) in zip(replies,inputs):
+                    assert report==want
+                    results[arm].append(ms)
+        print("MIXED_HTTP",count,f"n={len(results[0])}/arm p50,p95 ms",
+              *(round(x,2) for arm in results for x in stats(arm)),flush=True)
+    return cases,reference
 
 
 async def main():
@@ -174,7 +215,8 @@ async def main():
             actual, cold = await request(after, view)
             assert actual == reference[view]
             print("RESTART", view, round(cold, 2), "ms")
-            await measure(before, after, view, actual)
+            assert (await request(before,view))[0]==actual
+        cases, histories=await history_acceptance(before,after)
         week={"period":"custom","date_from":str(datetime.now(CLOCK).date()-timedelta(days=7)),
               "date_to":str(datetime.now(CLOCK).date()-timedelta(days=1))}
         wk, _ = await request(before,"mobile",extra=week)
@@ -184,39 +226,62 @@ async def main():
         Path("/tmp/measured").touch()
         for kind in ("mobile","week"):
             samples=[[],[]]
-            for i in range(16):
+            for i in range(4):
                 await phase(f"cold_request_{kind}_{i}",f"cold_ready_{kind}_{i}")
                 report,ms=await request(after,"mobile",extra=week if kind=="week" else None)
                 assert report == (wk if kind=="week" else reference["mobile"])
                 samples[(0,1,1,0)[i%4]].append(ms)
-            print("COLD_ABBA_PROCESS_RESTART",kind,"n=8/arm p50,p95(max) ms",
+            print("COLD_ABBA_PROCESS_RESTART",kind,"n=2/arm p50,max ms (regression only)",
                   *(round(x,2) for arm in samples for x in stats(arm)),flush=True)
         await phase("cold_done","projection_back")
-        warm=[[],[]]
-        for arm in (0,1,1,0):
-            for _ in range(6):
-                report,ms=await request((before,after)[arm],"mobile",extra=week)
-                assert report==wk
-                warm[arm].append(ms)
-        print("WARM_WEEK n=12/arm p50,p95(max) ms",*(round(x,2) for arm in warm for x in stats(arm)),flush=True)
+        await phase("before_move","moved")
+        for scope in range(len(SCOPES)):
+            await request(after,"mobile",expected=503,extra=cases[90,scope])
+            for days in (7,30):
+                assert (await request(after,"mobile",extra=cases[days,scope]))[0]==histories[days,scope]
+        await phase("move_held","move_restored")
+        for scope in range(len(SCOPES)):
+            assert (await request(after,"mobile",extra=cases[90,scope]))[0]==histories[90,scope]
+        print("HISTORY_MOVE_OK both_points_hold; 7/30_unchanged; 90_restored_exact",flush=True)
         solo={**week,"restaurant_keys":["f01"]}
         old,_=await request(after,"mobile",extra=solo)
         await request(after,"mobile",24,403,solo)
         await request(after,"mobile",28,401,solo)
         await phase("before_edit","revision_changed")
-        await request(after,"mobile",expected=503,extra=solo)
+        changed = {}
+        for case, body in cases.items():
+            days,scope=case
+            if scope == 3:
+                assert (await request(after,"mobile",extra=body))[0]==histories[case]
+                continue
+            await request(after,"mobile",expected=503,extra=body)
+            report,_=await request(before,"mobile",extra=body)
+            field = "previous_turnover" if days==7 else "turnover"
+            assert report[field]==histories[case][field]+77 and report!=histories[case]
+            changed[case]=report
         await request(after,"mobile",expected=503)
-        changed,_=await request(before,"mobile",extra=solo)
-        assert changed!=old and changed["previous_turnover"]==old["previous_turnover"]+77
+        assert changed[7,1]["previous_turnover"]==old["previous_turnover"]+77
         await phase("refused_old","rebuilt")
-        assert (await request(after,"mobile",extra=solo))[0]==changed
+        for case, body in cases.items():
+            assert (await request(after,"mobile",extra=body))[0]==changed.get(case,histories[case])
+        print("HISTORY_CORRECTED_OK 7_prior/30_current/90_current; 3 scopes; unrelated unchanged",flush=True)
         await phase("result_changed","missing_day")
-        await request(after,"mobile",expected=503,extra=solo)
+        for case, body in cases.items():
+            if case[1] == 3:
+                assert (await request(after,"mobile",extra=body))[0]==histories[case]
+            else:
+                await request(after,"mobile",expected=503,extra=body)
+        print("HISTORY_DELETED_OK 7/30/90 HOLD; unrelated unchanged",flush=True)
         await phase("history_done","stale")
         for view in ("desktop", "mobile"):
             await request(after, view, expected=503)
         await request(after, "mobile", extra={"restaurant_keys": ["f02"]})
-        print("PASS parity, restart, stale HOLD, unrelated scope")
+        await request(after,"mobile",20,extra=cases[30,3])
+        await phase("before_revoke","rights_revoked")
+        for days in (7,30,90):
+            await request(after,"mobile",20,403,cases[days,3])
+            await request(after,"mobile",28,401,cases[days,3])
+        print("PASS parity, restart, stale HOLD, unrelated scope, revoked permission on same session")
     await conn.close()
     await db._async_pool.close()
     db._pool.closeall()

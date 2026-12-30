@@ -11,8 +11,8 @@ GRANT SELECT ON fixture_initial_days,fixture_initial_epoch TO wokker_iiko_kernel
 CREATE ROLE fixture_projection_writer LOGIN PASSWORD 'local_projection_only' NOINHERIT;
 CREATE TABLE fixture_mobile_projection (
  keys text[] NOT NULL CHECK(cardinality(keys) BETWEEN 1 AND 18), day date NOT NULL,
- hour smallint NOT NULL CHECK(hour BETWEEN 0 AND 23), view text NOT NULL CHECK(view IN ('week','mobile')),
- epoch uuid NOT NULL, pins uuid[] NOT NULL CHECK(cardinality(pins)=63*cardinality(keys)),
+ hour smallint NOT NULL CHECK(hour BETWEEN 0 AND 23), view text NOT NULL CHECK(view IN ('week','month','quarter','mobile')),
+ epoch uuid NOT NULL, pins uuid[] NOT NULL CHECK(cardinality(pins)=(CASE WHEN view='quarter' THEN 181 ELSE 63 END)*cardinality(keys)),
  payload bytea NOT NULL CHECK(octet_length(payload) BETWEEN 1 AND 520192),PRIMARY KEY(keys,view));
 GRANT USAGE ON SCHEMA sales_history_lab TO wokker_iiko_kernel_sales,fixture_projection_writer;
 GRANT SELECT ON sales_history_lab.epoch,sales_history_lab.day_revision,fixture_mobile_projection

@@ -12,6 +12,7 @@ from aiohttp import web
 SOCKET = "/reader/sales.sock"
 CLOCK = ZoneInfo("Europe/Moscow")
 LIMIT = 512 * 1024
+HISTORY_WINDOWS = {"week": 7, "month": 30, "quarter": 90}
 
 
 def peer_uid(writer):
@@ -31,9 +32,12 @@ def validate_scope(report, keys, view, refresh, day, hour):
     if refresh:
         if set(body) != {"live_today"} or body["live_today"]["date"] != day:
             raise ValueError()
-    elif view == "week":
+    elif view in HISTORY_WINDOWS:
         d = date.fromisoformat(day)
-        if (body["date_from"] != str(d-timedelta(days=7)) or body["date_to"] != str(d-timedelta(days=1))
+        days = HISTORY_WINDOWS[view]
+        if (body["date_from"] != str(d-timedelta(days=days)) or body["date_to"] != str(d-timedelta(days=1))
+                or body["previous_date_from"] != str(d-timedelta(days=2*days))
+                or body["previous_date_to"] != str(d-timedelta(days=days+1))
                 or body["cutoff_hour"] is not None or body["live_today"] is not None):
             raise ValueError()
         exact(body["restaurants"])

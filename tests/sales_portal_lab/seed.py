@@ -106,7 +106,7 @@ def main():
             SELECT i.id,i.restaurant_key,current_date-d,NULL,100*h+11*p+d,'P'||p,
                 jsonb_build_object('opening_hour',h,'iiko_hour_checks_contribution',CASE WHEN p=1 THEN 10 ELSE 0 END,
                     'iiko_hour_discount_contribution',CASE WHEN p=1 THEN 1 ELSE 0 END,'check_count',p)
-            FROM sales_imports i CROSS JOIN generate_series(1,62)d
+            FROM sales_imports i CROSS JOIN generate_series(1,180)d
                 CROSS JOIN generate_series(9,19,2)h CROSS JOIN generate_series(1,4)p;
         GRANT SELECT ON sales_records,sales_imports,sales_daily_summary,restaurants,
             sales_order_type_settings,sales_iiko_snapshots,control_guest_identity_history

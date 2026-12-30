@@ -10,8 +10,8 @@ import signal
 import stat
 
 import asyncpg
-from projection import DB, saved, shape, version, ConnectionView
-from utils.sales_overview_bridge import CLOCK, LIMIT, SOCKET, peer_uid
+from projection import DB, saved, shape, version, ConnectionView, horizon
+from utils.sales_overview_bridge import CLOCK, LIMIT, SOCKET, peer_uid, HISTORY_WINDOWS
 
 
 def check(query):
@@ -19,9 +19,9 @@ def check(query):
     keys = query["keys"]
     if (set(query) != {"keys", "id", "view", "refresh", "day", "hour"}
             or not re.fullmatch("[a-f0-9]{32}", query["id"])
-            or query["view"] not in ("mobile", "desktop", "pilot", "week")
+            or query["view"] not in ("mobile", "desktop", "pilot", *HISTORY_WINDOWS)
             or type(query["refresh"]) is not bool or query["refresh"] and query["view"] == "pilot"
-            or (query["view"] == "week" and query["refresh"])
+            or (query["view"] in HISTORY_WINDOWS and query["refresh"])
             or query["day"] != str(now.date()) or query["hour"] != now.hour
             or type(keys) is not list or not 1 <= len(keys) <= 18
             or any(not re.fullmatch("f(0[1-9]|1[0-8])", k) for k in keys)
@@ -59,31 +59,32 @@ class Reader:
         async with self.pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
             await self.qualified(conn, keys, now.date())
             eligible = shape(keys, view, q["refresh"])
-            if view == "week" and not eligible:
-                raise ValueError("unqualified week")
+            if view in HISTORY_WINDOWS and not eligible:
+                raise ValueError("unqualified history")
             arm = os.getenv("SALES_COLD_ARM", "projection")
             if eligible and arm == "projection":
                 result = await saved(conn, keys, now.date(), now.hour, view)
             else:
-                revision = await version(conn, keys, now.date())
+                revision = await version(conn, keys, now.date(), view)
                 # Raw branch is deliberately limited to the original immutable fixture.
                 # A changed or missing source cannot be treated as an empty result.
                 initial = await conn.fetchval("""
                     SELECT base.token=$3 AND ARRAY(SELECT d.token FROM fixture_initial_days d
-                        WHERE d.restaurant_key=ANY($1::text[]) AND d.sale_date BETWEEN $2::date-62 AND $2
+                        WHERE d.restaurant_key=ANY($1::text[]) AND d.sale_date BETWEEN $2::date-$5::int AND $2
                         ORDER BY d.restaurant_key,d.sale_date)=$4::uuid[] FROM fixture_initial_epoch base
-                    """, keys, now.date(), *revision)
+                    """, keys, now.date(), *revision, horizon(view))
                 if initial is not True:
                     raise ValueError("source changed")
                 cache_key = (tuple(keys), q["day"], q["hour"], view, q["refresh"])
                 async with self.cold:
                     if cache_key not in self.cache:
-                        first, last = ((now.date()-timedelta(days=7), now.date()-timedelta(days=1))
-                                       if view=="week" else (now.date(),now.date()))
-                        live = None if view in ("pilot","week") else "only" if q["refresh"] else "include"
+                        history = view in HISTORY_WINDOWS
+                        first, last = ((now.date()-timedelta(days=HISTORY_WINDOWS[view]), now.date()-timedelta(days=1))
+                                       if history else (now.date(),now.date()))
+                        live = None if history or view=="pilot" else "only" if q["refresh"] else "include"
                         response = await _dashboard_for_scope(
-                            ConnectionView(conn), {"period": "custom" if view=="week" else "1d",
-                            "mobile_summary": view in ("mobile","week")}, portal=view != "desktop",
+                            ConnectionView(conn), {"period": "custom" if history else "1d",
+                            "mobile_summary": view=="mobile" or history}, portal=view != "desktop",
                             home_preview=False, now_moscow=now, date_from=first,date_to=last,allowed=keys,
                             scoped_keys=keys,live_turnover=live)
                         if response.status != 200 or len(response.body)>LIMIT-4096:

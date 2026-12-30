@@ -28,8 +28,7 @@ types, unsafe security definer, grant chains/options, unsupported dependencies,
 invalid index, missing owner privilege or scope changes are HOLD. It does not
 assume an arbitrary schema or an arbitrary pg_dump archive is safe.
 
-The source is still serving writes. Freeze app schema changes while preparing
-the baseline; if catalog changes, regenerate and re-review the manifest.
+The source is still serving writes. Freeze app schema **and ACL/role/default-grant changes** while preparing the baseline; if any catalog or grant changes, regenerate and re-review the manifest. TOC ACL labels bind the object identity but do not reveal or prove the actual grant contents, so a TOC alone cannot distinguish stale ACLs. Capture the authoritative fresh catalog manifest closest to the approved archive and recheck catalog/ACL parity before promotion.
 Source data parity is not established by this metadata. Final cutover requires
 snapshot-aligned source/target row/sequence/semantic checks and separate /data
 transfer after approved quiescence. Catalog OID matching detects stale

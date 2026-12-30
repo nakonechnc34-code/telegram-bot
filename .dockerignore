@@ -18,3 +18,6 @@ uploads/
 # Test suites and Android build sources run from the checkout, not the web image.
 /tests/
 /android-native/
+
+# Separate, default-off PG17 utility
+/tools/pg17-once/

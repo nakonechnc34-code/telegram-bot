@@ -1,0 +1,44 @@
+name: Notification worker process isolation (OFF)
+on:
+  pull_request:
+    paths:
+      - 'scripts/stoplists_worker.py'
+      - 'scripts/vendor_worker.py'
+      - 'tests/test_notification_worker_restart_pg.py'
+      - 'utils/stoplists_multi_route_fixture.py'
+      - 'utils/stoplists_outbox_fixture.py'
+      - 'utils/vendor_worker_runtime.py'
+      - '.github/workflows/notification-worker-restart.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  process-restart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: stoplists_outbox_test
+          POSTGRES_USER: stoplists_fixture
+          POSTGRES_PASSWORD: fixture_only_password
+        options: >-
+          --health-cmd "pg_isready -U stoplists_fixture -d stoplists_outbox_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+        ports:
+          - 5432:5432
+    env:
+      WOKKER_STOPLIST_OUTBOX_FIXTURE: "1"
+      STOPLIST_OUTBOX_TEST_DSN: "host=127.0.0.1 port=5432 dbname=stoplists_outbox_test user=stoplists_fixture password=fixture_only_password"
+      ADMIN_PASSWORD: "synthetic_fixture_only"
+      DATABASE_URL: "postgresql://stoplists_fixture:fixture_only_password@127.0.0.1:5432/stoplists_outbox_test"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q tests/test_notification_worker_restart_pg.py tests/test_stoplists_outbox_fixture.py tests/test_stoplists_multi_route_fixture.py

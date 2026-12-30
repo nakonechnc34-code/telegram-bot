@@ -1,0 +1,22 @@
+name: Windows PowerShell 5.1 synthetic mTLS transfer
+on:
+  pull_request:
+    paths:
+      - 'labs/windows51-encrypted-transfer/**'
+      - '.github/workflows/windows51-synthetic-mtls.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows51:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: powershell
+        run: |
+          Write-Host $PSVersionTable.PSVersion
+          python.exe --version
+          & ./labs/windows51-encrypted-transfer/test-win51.ps1

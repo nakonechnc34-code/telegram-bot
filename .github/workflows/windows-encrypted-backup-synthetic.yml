@@ -21,3 +21,23 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           & (Join-Path $PWD 'tests\synthetic_windows_encrypted_backup.ps1')
+  independent-public-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Verify the exact Windows artifact independently on Linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          cd "$tmp"
+          curl -fsSL -o age.zip https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-windows-amd64.zip
+          curl -fsSL -o age.zip.proof https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-windows-amd64.zip.proof
+          printf '%s\n' '127128b0b996b289f83515cf623665c720260cbfbb3546fbf5954e5f50b7b45f  age.zip' 'b126e9c46afc129590843203abe6774d81a4e973fc4d46bc835a1b00f6a68737  age.zip.proof' | sha256sum --check --strict -
+          printf '%s\n' 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM1WpnEswJLPzvXJDiswowy48U+G+G1kmgwUE2eaRHZG' 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAz2WM5CyPLqiNjk7CLl4roDXwKhQ0QExXLebukZEZFS' > age.pub
+          GOBIN="$tmp" GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB='' GOPRIVATE='' GOFLAGS='' go install sigsum.org/sigsum-go/cmd/sigsum-verify@v0.13.1
+          ./sigsum-verify -k age.pub -P sigsum-generic-2025-1 age.zip.proof < age.zip
+          echo 'PASS independent publisher proof of exact Windows archive bytes; no Windows binary executed here'

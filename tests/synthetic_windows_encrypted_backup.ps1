@@ -46,12 +46,25 @@ function Expand-PortableClients([string]$Archive,[string]$Destination,[string[]]
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip=[IO.Compression.ZipFile]::OpenRead($Archive)
     try {
-        $first=@($zip.Entries | Where-Object { $_.Name -eq $Executables[0] })
+        # EDB includes other bundled PostgreSQL clients, e.g. pgAdmin.
+        # Select the actual top-level PostgreSQL bin only, never by recursive basename.
+        $prefixes=if($IncludeDlls){@('pgsql/bin/','bin/')}else{@('age/','')}
+        $first=@($zip.Entries | Where-Object {
+            $candidate=$_.FullName.Replace('\','/')
+            ($prefixes | ForEach-Object { $_ + $Executables[0] }) -ccontains $candidate
+        })
+        if($first.Count -ne 1){
+            foreach($known in @($zip.Entries | Where-Object { $_.Name -eq $Executables[0] })){
+                Write-Output ("OFFICIAL_ARCHIVE_CLIENT_LAYOUT " + $known.FullName)
+            }
+        }
         Assert ($first.Count -eq 1) 'portable archive layout'
-        $prefix=$first[0].FullName.Substring(0,$first[0].FullName.Length-$first[0].Name.Length)
+        $firstPath=$first[0].FullName.Replace('\','/')
+        $prefix=$firstPath.Substring(0,$firstPath.Length-$first[0].Name.Length)
         foreach($entry in $zip.Entries) {
-            if(-not $entry.FullName.StartsWith($prefix,[StringComparison]::Ordinal)){continue}
-            $name=$entry.FullName.Substring($prefix.Length)
+            $entryPath=$entry.FullName.Replace('\','/')
+            if(-not $entryPath.StartsWith($prefix,[StringComparison]::Ordinal)){continue}
+            $name=$entryPath.Substring($prefix.Length)
             if($name -notmatch '^[A-Za-z0-9_.-]+$'){continue}
             $allowed = ($Executables -contains $name) -or ($IncludeDlls -and $name.EndsWith('.dll',[StringComparison]::OrdinalIgnoreCase))
             if(-not $allowed){continue}

@@ -504,6 +504,7 @@ try {
     Assert ((Sql 'wokker_fixture_restore' "SELECT count(*) FROM pg_namespace WHERE nspname='fixture_managed'") -eq '0') 'managed schema copied'
     Verify-PrivateAcl $final
     Write-Output 'PASS actual portable Windows PG17 TLS custom dump -> age -> byte-safe independent database restore, owner/ACL/RLS/sequence/data'
+    if($env:WOKKER_TARGET_RESTORE_CROSS_PLATFORM -eq '1') { . (Join-Path $PSScriptRoot 'windows-target-restore-export.ps1') }
 } finally {
     # Runner-only cleanup; no source credentials or real data ever present.
     if($serviceStarted) { try { Stop-Service -Name 'postgresql-x64-17' -Force -ErrorAction Stop } catch {} }

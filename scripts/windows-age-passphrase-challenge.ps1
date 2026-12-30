@@ -175,3 +175,4 @@ try{
  }
  Write-Output 'PASSPHRASE_CHALLENGE_OK_NO_DB'
 }finally{Kill-Proc $p;$source.Dispose();$cipher.Dispose();$plain.Dispose()}
+if($fixture){exit 0} # explicit synthetic child exit after successful receipt and cleanup

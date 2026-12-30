@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'routes/yandex_ratings.py'
+      - 'utils/ratings_schedule_runtime.py'
+      - 'scripts/ratings_schedule_worker.py'
+      - 'docs/sql/wokker-ratings-schedule-worker-control-review.sql'
       - 'utils/yandex_rating_image.py'
       - 'utils/yandex_review_digest.py'
       - 'routes/vendor_reviews.py'
@@ -19,9 +22,13 @@ jobs:
   ratings:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: [16, 17]
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_USER: ratings_ci
           POSTGRES_PASSWORD: ci-only
@@ -39,6 +46,8 @@ jobs:
       ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'

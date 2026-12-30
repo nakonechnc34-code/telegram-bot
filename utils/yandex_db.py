@@ -173,6 +173,8 @@ _ATTEST="""WITH runtime AS (
  WHERE to_regclass('wokker_vendor_reviews.order_observation_alert_quarantine') IS NOT NULL
  UNION ALL SELECT 'wokker_vendor_reviews','order_observation_attempt_hold',true,true,false,false
  WHERE to_regclass('wokker_vendor_reviews.order_observation_attempt_hold') IS NOT NULL
+ UNION ALL SELECT 'wokker_yandex_ratings','schedule_worker_control',true,false,false,false
+ WHERE to_regclass('wokker_yandex_ratings.schedule_worker_control') IS NOT NULL
  UNION ALL SELECT 'wokker_vendor_reviews','alert_worker_control',true,false,false,false
  WHERE to_regclass('wokker_vendor_reviews.alert_worker_control') IS NOT NULL
  UNION ALL SELECT 'wokker_vendor_reviews','order_observation_terminal_unknown',true,true,false,false
@@ -262,7 +264,8 @@ SELECT r.rolname AS role,current_database() AS database,
           AND a.attname IN ('send_started_at','send_digest','send_snapshot_sha256','send_proof_sha256') AND has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE'))=4
       AND NOT EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
           AND a.attname NOT IN ('send_started_at','send_digest','send_snapshot_sha256','send_proof_sha256') AND has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE'))
-      WHEN e.schema_name='wokker_vendor_reviews' AND e.table_name IN ('worker_control','alert_worker_control') THEN
+      WHEN (e.schema_name='wokker_vendor_reviews' AND e.table_name IN ('worker_control','alert_worker_control'))
+         OR (e.schema_name='wokker_yandex_ratings' AND e.table_name='schedule_worker_control') THEN
       (SELECT count(*) FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
           AND a.attname IN ('last_result','last_attempt') AND has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE'))=2
       AND NOT EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped

@@ -262,14 +262,38 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
             digest.replace_snapshot(c,aggregate,ACTIVE,now)
             assert digest.read_overview(c,[ACTIVE[0]],now,start,end)["totals"][0]==(1,1,1,1)
             assert digest.read_overview(c,[ACTIVE[1]],now,start,end)["totals"][0]==(0,0,1,1)
+        # Provision disposable runtime row; real competing process owns lease.
+        from utils import ratings_schedule_runtime as runtime
+        import subprocess,sys,select as select_io
+        from uuid import uuid4
+        epoch=str(uuid4())
+        with conn,conn.cursor() as c:
+            c.execute("""CREATE TABLE wokker_yandex_ratings.schedule_worker_control(
+                singleton bool PRIMARY KEY,contract_version int,owner_id bigint,mode text,epoch uuid,
+                last_attempt timestamptz,last_result text);
+                INSERT INTO wokker_yandex_ratings.schedule_worker_control VALUES(true,1,11,'external',%s,NULL,NULL)""",(epoch,))
+        monkeypatch.setenv(runtime.MODE,"external")
+        monkeypatch.setenv(runtime.EPOCH,epoch)
+        def child_runner(action):
+            return subprocess.Popen([sys.executable,"-m","tests.test_yandex_ratings",action],
+                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=os.environ.copy())
+        proc=child_runner("hold")
+        try:
+            assert select_io.select([proc.stdout],[],[],25)[0]
+            assert proc.stdout.readline().strip()=="held"
+            r.tick(datetime.now(timezone.utc),{},execution="external")
+            r.tick(datetime.now(timezone.utc),{},execution="inline")
+            assert photo_sender.call_count==0
+        finally:
+            proc.kill();proc.communicate(timeout=10)
         seen_cards.clear()
-        r.tick(datetime.now(timezone.utc),{})
+        r.tick(datetime.now(timezone.utc),{},execution="external")
         assert photo_sender.call_count==3 # ratings A, overview A, ratings B
         assert seen_cards and all(x in (["Альфа"],["Бета"]) for x in seen_cards)
         assert overview_calls and all(x[0]==["a"] for x in overview_calls)
         last=select(act("read",{}),8)["last_dispatch"]
         assert last["ratings"]["state"]=="sent" and last["overview"]["state"]=="sent"
-        r.tick(datetime.now(timezone.utc),{}) # new process retry state
+        r.tick(datetime.now(timezone.utc),{},execution="external") # new process retry state
         assert photo_sender.call_count==3
         with conn,conn.cursor() as c:
             c.execute("SELECT kind,report_date,period_from,period_through FROM wokker_yandex_ratings.dispatch WHERE schedule_id=%s ORDER BY kind",(first["schedule_id"],))
@@ -326,7 +350,7 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
         assert revised["schedule_id"]==first["schedule_id"] and revised["test_state"]=="sent" and not revised["enabled"]
         act("enable",ref(revised))
         with conn,conn.cursor() as c:c.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NOW()-INTERVAL '2 days' WHERE schedule_id=%s",(first["schedule_id"],))
-        r.tick(datetime.now(timezone.utc),{})
+        r.tick(datetime.now(timezone.utc),{},execution="external")
         assert photo_sender.call_count==3 # same schedule/time/day/kind survives revision
         # A separate schedule has no ready source after stale snapshots, then recovers once.
         third=select(save(topic=10,territory="22",include=False),10)
@@ -335,22 +359,38 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
             c.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NOW()-INTERVAL '2 days' WHERE schedule_id=%s",(third["schedule_id"],))
             c.execute("""UPDATE wokker_yandex_ratings.snapshot SET observed_at=NOW()-INTERVAL '3 hours',
                 report_date=((NOW()-INTERVAL '3 hours') AT TIME ZONE 'Europe/Moscow')::date""")
-        r.tick(datetime.now(timezone.utc),{})
+        r.tick(datetime.now(timezone.utc),{},execution="external")
         assert photo_sender.call_count==3
         act("snapshot",{"mapping_revision":mapping_rev,"snapshot":snapshot("vendor")})
         act("snapshot",{"mapping_revision":mapping_rev,"snapshot":other|{"observed_at":datetime.now(timezone.utc).isoformat()}})
         photo_sender.side_effect=TimeoutError()
-        r.tick(datetime.now(timezone.utc),{})
+        r.tick(datetime.now(timezone.utc),{},execution="external")
         assert photo_sender.call_count==4
-        r.tick(datetime.now(timezone.utc),{})
+        r.tick(datetime.now(timezone.utc),{},execution="external")
         assert photo_sender.call_count==4
         assert select(act("read",{}),10)["last_dispatch"]["ratings"]["state"]=="unconfirmed"
+        # Kill actual scheduled child between committed claim and upload.
+        crash=select(save(topic=13,territory="21",include=False),13)
+        test_enable(crash)
+        with conn,conn.cursor() as c:
+            c.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NOW()-INTERVAL '2 days' WHERE schedule_id=%s",(crash["schedule_id"],))
+        proc=child_runner("claim")
+        try:
+            assert select_io.select([proc.stdout],[],[],25)[0]
+            assert proc.stdout.readline().strip()=="claimed"
+            with conn,conn.cursor() as c:
+                c.execute("SELECT state,receipt,topic_id,report_date FROM wokker_yandex_ratings.dispatch WHERE schedule_id=%s",(crash["schedule_id"],))
+                assert c.fetchone()==("attempted",None,13,datetime.now(r.MOSCOW).date())
+        finally:
+            proc.kill();proc.communicate(timeout=10)
+        r.tick(datetime.now(timezone.utc),{},execution="external")
+        assert photo_sender.call_count==4
         # Weekday omitted: no send; snapshot period follows immutable chosen slot.
         today=datetime.now(r.MOSCOW).weekday()
         fourth=select(save(topic=11,territory="21",days=[(today-1)%7],include=False),11)
         test_enable(fourth)
         with conn,conn.cursor() as c:c.execute("UPDATE wokker_yandex_ratings.binding SET enabled_at=NOW()-INTERVAL '2 days' WHERE schedule_id=%s",(fourth["schedule_id"],))
-        r.tick(datetime.now(timezone.utc),{})
+        r.tick(datetime.now(timezone.utc),{},execution="external")
         assert photo_sender.call_count==4
         assert select(act("read",{}),11)["missed_previous_day"]["ratings"]
         gap=select(save(topic=12,territory="21",days=[(today-3)%7],include=False),12)
@@ -359,7 +399,7 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
         missed=select(act("read",{}),12)
         assert missed["missed_previous_day"]["ratings"]
         assert missed["previous_scheduled_day"]==(datetime.now(r.MOSCOW).date()-timedelta(days=3)).isoformat()
-        r.tick(datetime.now(timezone.utc),{})
+        r.tick(datetime.now(timezone.utc),{},execution="external")
         assert photo_sender.call_count==4 # no replay of earlier scheduled days
         # Changing mapping pauses all schedules; stale revision cannot ingest.
         new=act("save_mapping",{"mapping_revision":mapping_rev,"mapping":MAPPING})
@@ -442,7 +482,7 @@ def test_owner_multi_schedule_scope_restart_independent_claims(monkeypatch):
             assert photo_sender.call_count==4
         with conn,conn.cursor() as c:c.execute("UPDATE public.users SET is_super_admin=false WHERE user_id=11")
         with pytest.raises(PermissionError):act("read",{})
-        with pytest.raises(PermissionError):r.tick(datetime.now(timezone.utc),{})
+        with pytest.raises(PermissionError):r.tick(datetime.now(timezone.utc),{},execution="external")
     finally:
         conn.close()
 
@@ -630,3 +670,47 @@ def test_vendor_only_monday_six_points_requires_no_maps_and_keeps_confirmed_fore
     with pytest.raises(r.Conflict):r.rating_sources(b)
     monkeypatch.setenv(r.VENDOR_ONLY_SCHEDULE_ID,sid)
     with pytest.raises(r.Conflict):r.rating_sources(dict(b,territory_id=None))
+
+
+def _external_process():
+    import sys
+    from utils import ratings_schedule_runtime as runtime
+    if not DSN or len(sys.argv)!=2:
+        return 64
+    @contextmanager
+    def pool():
+        db=psycopg2.connect(DSN)
+        try:
+            assert db.info.dbname=="yandex_rating_test"
+            with db:yield db
+        finally:db.close()
+    r.get_conn=pool
+    if sys.argv[1]=="hold":
+        with runtime.admission("external",pool,OWNER):
+            print("held",flush=True)
+            sys.stdin.read()
+    elif sys.argv[1]=="claim":
+        r.api=lambda:object()
+        r.private_topic=lambda *args:None
+        # The real scheduler has already committed the claimed slot when
+        # finish_day is called. No photo transport exists in this child.
+        def interrupt(*args):
+            print("claimed",flush=True)
+            sys.stdin.read()
+        r.finish_day=interrupt
+        r.tick(datetime.now(timezone.utc),{},execution="external")
+    else:
+        return 64
+    return 0
+
+
+def test_ratings_external_entrypoint_off():
+    import subprocess,sys
+    result=subprocess.run([sys.executable,"-m","scripts.ratings_schedule_worker"],
+        env={**os.environ,"WOKKER_RATINGS_SCHEDULE_WORKER_MODE":"off"},
+        capture_output=True,timeout=10)
+    assert result.returncode==0
+
+
+if __name__=="__main__":
+    raise SystemExit(_external_process())

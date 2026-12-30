@@ -84,11 +84,79 @@ async def seed(checkout):
                             'iiko_hour_discount_contribution',CASE WHEN p=1 THEN 1 ELSE 0 END,
                             'iiko_verified_payment_checks',p)
                     FROM sales_imports i CROSS JOIN generate_series(9,19,2)h CROSS JOIN generate_series(1,4)p;
+                -- Exercise incomplete discount evidence without deleting turnover and
+                -- distinguish known zero turnover from a point with no rows.
+                UPDATE sales_records SET extra_data=extra_data-'iiko_hour_discount_contribution'
+                    WHERE restaurant_key='f03' AND sale_date=date '2026-11-21' AND payment_method='P1';
+                UPDATE sales_records SET total_amount=0 WHERE restaurant_key='f17';
+                CREATE TABLE fixture_day_discount AS
+                    SELECT restaurant_key,sale_date,SUM(total_amount) sales,COUNT(*) n,
+                           COUNT(COALESCE((extra_data->>'reported_discount')::numeric,
+                                          (extra_data->>'iiko_hour_discount_contribution')::numeric)) n_discount,
+                           SUM(COALESCE((extra_data->>'reported_discount')::numeric,
+                                        (extra_data->>'iiko_hour_discount_contribution')::numeric)) discounts
+                      FROM sales_records GROUP BY restaurant_key,sale_date;
+                ALTER TABLE fixture_day_discount ADD PRIMARY KEY(restaurant_key,sale_date);
+                ANALYZE fixture_day_discount;
                 ANALYZE restaurants; ANALYZE sales_records; ANALYZE sales_iiko_snapshots; ANALYZE sales_imports;
             """)
             assert await conn.fetchval("SELECT count(*) FROM sales_records")==19*63*6*4
     finally:
         await conn.close()
+
+
+async def monthly_projection(conn, body, authoritative):
+    """Lab-only read-model experiment; never substitutes a response in the HTTP route."""
+    # Keys must come from the already authorized actual reference response. A real
+    # service must bind its scope and versions to the portal, never trust client keys.
+    scope=[r["key"] for r in authoritative["restaurants"]]
+    old=authoritative["discount_month"]
+    from datetime import date
+    starts=[date.fromisoformat(old[k]) for k in ("start","previous_start")]
+    ends=[date.fromisoformat(old[k]) for k in ("end","previous_end")]
+    before=time.perf_counter()
+    rows=await conn.fetch("""
+        SELECT restaurant_key,
+               sum(n) FILTER (WHERE sale_date BETWEEN $2 AND $3) cur_n,
+               sum(sales) FILTER (WHERE sale_date BETWEEN $2 AND $3) cur_sales,
+               sum(n_discount) FILTER (WHERE sale_date BETWEEN $2 AND $3) cur_known,
+               sum(discounts) FILTER (WHERE sale_date BETWEEN $2 AND $3) cur_discounts,
+               sum(n) FILTER (WHERE sale_date BETWEEN $4 AND $5) old_n,
+               sum(sales) FILTER (WHERE sale_date BETWEEN $4 AND $5) old_sales,
+               sum(n_discount) FILTER (WHERE sale_date BETWEEN $4 AND $5) old_known,
+               sum(discounts) FILTER (WHERE sale_date BETWEEN $4 AND $5) old_discounts
+          FROM fixture_day_discount
+         WHERE restaurant_key=ANY($1::text[]) AND (sale_date BETWEEN $2 AND $3 OR sale_date BETWEEN $4 AND $5)
+         GROUP BY restaurant_key
+    """,scope,starts[0],ends[0],starts[1],ends[1])
+    per_key={r["restaurant_key"]:r for r in rows}
+    pairs={"cur":[0,0],"old":[0,0]}
+    matched=0
+    expected={r["key"]:r for r in old["restaurants"]}
+    assert set(expected)==set(scope)
+    for k in scope:
+        r=per_key.get(k)
+        both=True
+        for arm,field in (("cur","current"),("old","previous")):
+            present=r is not None and r[arm+"_n"] is not None
+            sales=r[arm+"_sales"] if present else None
+            disc=r[arm+"_discounts"] if present else None
+            complete=present and r[arm+"_known"]==r[arm+"_n"] and disc is not None
+            value=None if not present else {"discount_share":float(disc/sales) if complete and sales>0 else None}
+            assert value==expected[k][field], (k,field)
+            both=both and complete and sales>=0
+        if both:
+            matched+=1
+            for arm in pairs:
+                pairs[arm][0]+=r[arm+"_sales"];pairs[arm][1]+=r[arm+"_discounts"]
+    assert matched==old["matched"] and len(scope)==old["total"]
+    for arm,field in (("cur","current"),("old","previous")):
+        sales,disc=pairs[arm]
+        assert old[field]==(float(disc/sales) if sales>0 else None)
+    if "restaurant_keys" not in body:
+        assert matched==16 and expected["f03"]["previous"]=={"discount_share":None}
+        assert expected["f17"]["current"]=={"discount_share":None} and expected["f18"]["current"] is None
+    return {"projection_rows":len(rows),"projection_ms":1000*(time.perf_counter()-before)}
 
 
 async def collect(checkout):
@@ -164,6 +232,12 @@ async def collect(checkout):
                         row,_=await run(body)
                         assert row["digest"]==warm["digest"]
                         results[name].append(row)
+                # Separate post-measurement workload: single already-built monthly
+                # projection; not added to HTTP elapsed time and no implied speedup.
+                for name,body in CASES.items():
+                    _,actual=await run(body)
+                    for item in results[name]:
+                        item.update(await monthly_projection(conn,body,actual))
                 for key in ("closed","office"):
                     await run({"period":"1d","restaurant_key":key},expected=403)
                 _,empty=await run({"period":"7d","restaurant_key":"f18"})
@@ -192,6 +266,7 @@ def compare(inputs):
         assert aggregate["candidate"]["queries"]["p50"]==aggregate["base"]["queries"]["p50"]-2
         assert aggregate["base"]["detail_queries"]["p50"]==4
         assert aggregate["candidate"]["detail_rows"]["p50"]==aggregate["base"]["detail_rows"]["p50"]
+        assert aggregate["candidate"]["projection_rows"]["p95"] <= (3 if case=="7d_selected" else 18)
         aggregate["p95_reduction_pct"]=round(100*(1-aggregate["candidate"]["elapsed_ms"]["p95"]/aggregate["base"]["elapsed_ms"]["p95"]),1)
         final[case]=aggregate
     return {"source_rows":19*63*6*4,"active_points":18,"samples_per_arm_range":SAMPLES*REPEATS,

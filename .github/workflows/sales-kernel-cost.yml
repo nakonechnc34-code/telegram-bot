@@ -20,7 +20,7 @@ jobs:
           POSTGRES_PASSWORD: fixture
           POSTGRES_DB: sales_bench_fixture
         options: >-
-          --health-cmd 'pg_isready -U sales_bench -d sales_bench_fixture'
+          --health-cmd "pg_isready -U sales_bench -d sales_bench_fixture"
           --health-interval 3s --health-timeout 4s --health-retries 20
     env:
       SALES_GROUP_FIXTURE: '1'

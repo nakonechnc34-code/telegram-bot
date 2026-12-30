@@ -1,0 +1,37 @@
+name: Private actual iiko collector and Sales Compose
+on:
+  pull_request:
+    paths:
+      - 'tests/modular_iiko_sales_compose/**'
+      - '.github/workflows/modular-iiko-sales-private-compose.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: nakonechnc34-code/telegram-bot
+          ref: d08cdd764af097badd9908e3006499d9527893ca
+          path: _pinned/kernel
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: nakonechnc34-code/telegram-bot
+          ref: 0e46cbd89fb7f6fc318a195bdc56a3633e246589
+          path: _pinned/sales
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: nakonechnc34-code/telegram-bot
+          ref: e919b11975d5d0a14e2d9f26c08bc4ac566765cb
+          path: _pinned/collector
+          persist-credentials: false
+      - run: bash tests/modular_iiko_sales_compose/run.sh

@@ -51,6 +51,7 @@ class Store:
 class Provider:
     def __init__(self):
         self.mode="ok"
+        self.hour=min(12,datetime.now(CLOCK).hour)
         self.calls=[]
         self.bad=False
         self.entered=threading.Event()

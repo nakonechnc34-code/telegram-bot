@@ -9,7 +9,7 @@ import unittest
 from uuid import uuid4
 
 import psycopg2
-from utils.modular_iiko_kernel import Kernel, Scope, Observation, KnownFailure
+from utils.modular_iiko_kernel import Kernel, Scope, Observation, KnownFailure, MAX_ACCOUNT_BYTES
 
 SCHEMA="wokker_iiko_kernel_lab."
 BASE=dict(host="127.0.0.1",port=5432,dbname="wokker_iiko_kernel_fixture",connect_timeout=3)
@@ -101,9 +101,19 @@ class Integration(unittest.TestCase):
         self.expire()
         self.assertEqual(self.kernel.run(self.scope,self.observation),"published")
         self.assertEqual(self.calls,2)
-        self.assertEqual([r[2] for r in self.current()],[2,2])
-        self.assertEqual(len(query(sales,"SELECT * FROM "+SCHEMA+"sales_versions")),4)
-        print("MOCK_PROVIDER_BATCHES=2 CONCURRENT_CONTENDERS=10 CONSUMER_READS=10 elapsed_s=%.3f"%(time.monotonic()-started),flush=True)
+        self.assertEqual([r[2] for r in self.current()],[1,1])
+        budget=query(admin,"SELECT logical_bytes,version_count FROM "+SCHEMA+"account")
+        self.assertEqual(budget[0][1],2)
+        self.expire()
+        def changed(sc,days):
+            ob=self.observation(sc,days)
+            ob.rows[days[1]][0]["amount"]="124.40"
+            return ob
+        self.assertEqual(self.kernel.run(self.scope,changed),"published")
+        self.assertEqual(self.calls,3)
+        self.assertEqual([r[2] for r in self.current()],[1,2])
+        self.assertEqual(len(query(sales,"SELECT * FROM "+SCHEMA+"sales_versions")),3)
+        print("MOCK_PROVIDER_BATCHES=3 UNCHANGED_GENERATION_WRITES=0 CHANGED_GENERATION_WRITES=1 CONCURRENT_CONTENDERS=10 CONSUMER_READS=10 elapsed_s=%.3f"%(time.monotonic()-started),flush=True)
 
     def test_unknown_partial_preserves_last_good_and_survives_restart(self):
         self.assertEqual(self.kernel.run(self.scope,self.observation),"published")
@@ -153,6 +163,34 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.kernel.run(self.scope,self.observation),"published")
         query(admin,"UPDATE "+SCHEMA+"plan SET active=false WHERE restaurant='fixture_a'")
         self.assertEqual(self.current(),[])
+
+    def test_exact_projection_and_duplicate_active_scope(self):
+        self.assertEqual(self.kernel.run(self.scope,self.observation),"published")
+        rows=query(sales,"SELECT account::text,revision::text,mapping FROM "+SCHEMA+"sales_current")
+        self.assertEqual(rows,[(str(self.scope.account),str(self.scope.revision),self.scope.mapping)]*2)
+        other=Scope(uuid4(),uuid4(),self.scope.restaurant,"c"*64)
+        query(admin,"INSERT INTO "+SCHEMA+"account(account,revision,active) VALUES (%s,%s,true)",
+              (str(other.account),str(other.revision)))
+        with self.assertRaises(psycopg2.errors.UniqueViolation):
+            query(admin,"INSERT INTO "+SCHEMA+"plan(account,revision,restaurant,mapping,active) VALUES (%s,%s,%s,%s,true)",
+                  (str(other.account),str(other.revision),other.restaurant,other.mapping))
+        # Existing immutable snapshot cannot be relabelled through editing its plan.
+        with self.assertRaises(psycopg2.errors.ForeignKeyViolation):
+            query(admin,"UPDATE "+SCHEMA+"plan SET mapping=%s WHERE restaurant=%s",("d"*64,self.scope.restaurant))
+
+    def test_storage_budget_keeps_last_good_without_delete(self):
+        self.assertEqual(self.kernel.run(self.scope,self.observation),"published")
+        before=self.current()
+        query(admin,"UPDATE "+SCHEMA+"account SET logical_bytes=%s",(MAX_ACCOUNT_BYTES,))
+        self.expire()
+        def changed(sc,days):
+            ob=self.observation(sc,days)
+            ob.rows[days[1]][0]["amount"]="999"
+            return ob
+        self.assertEqual(self.kernel.run(self.scope,changed),"hold")
+        self.assertEqual([r[:4] for r in self.current()],[r[:4] for r in before])
+        self.assertEqual(query(admin,"SELECT count(*) FROM "+SCHEMA+"snapshot"),[(2,)])
+        self.assertEqual([r[4] for r in self.current()],["stale","stale"])
 
     def test_mapping_revocation_mid_call_never_publishes(self):
         def revoke(s,d):

@@ -35,22 +35,25 @@ docker exec -u postgres "$id" pg_dump -U postgres -d postgres -Fc --strict-names
 python3 tests/test_migration_toc_guard.py "$tmp/manifest.json" "$tmp/toc.txt"
 counts='{"tables":9,"seqs":4,"funcs":5,"indexes":11,"constraints":12,"triggers":1,"policies":2}'
 mh="$(sha256sum "$tmp/manifest.json"|cut -d' ' -f1)"; th="$(sha256sum "$tmp/toc.txt"|cut -d' ' -f1)"
-python3 scripts/migration_toc_guard.py --manifest "$tmp/manifest.json" --manifest-sha256 "$mh" --toc "$tmp/toc.txt" --toc-sha256 "$th" --counts "$counts" --output "$tmp/plan"
+python3 scripts/migration_toc_guard.py --manifest "$tmp/manifest.json" --manifest-sha256 "$mh" --toc "$tmp/toc.txt" --toc-sha256 "$th" --counts "$counts" --target-db wokker_restore_fixture --output "$tmp/plan"
 [[ "$(stat -c %a "$tmp/plan")" == 700 ]]
 for f in restore.toc owner.review.sql acl.review.sql summary.json;do [[ "$(stat -c %a "$tmp/plan/$f")" == 600 ]];done
-if python3 scripts/migration_toc_guard.py --manifest "$tmp/manifest.json" --manifest-sha256 "$mh" --toc "$tmp/toc.txt" --toc-sha256 "$th" --counts "$counts" --output "$tmp/plan" >/dev/null 2>&1;then echo 'HOLD plan overwrite';exit 2;fi
+if python3 scripts/migration_toc_guard.py --manifest "$tmp/manifest.json" --manifest-sha256 "$mh" --toc "$tmp/toc.txt" --toc-sha256 "$th" --counts "$counts" --target-db wokker_restore_fixture --output "$tmp/plan" >/dev/null 2>&1;then echo 'HOLD plan overwrite';exit 2;fi
 # Validate generated owner/grant SQL on a disposable target database, using
 # a direct synthetic stream. No encrypted-backup/transport duplication.
 admin -c 'CREATE ROLE wokker_app_owner NOLOGIN NOINHERIT NOBYPASSRLS'
-admin -c "CREATE DATABASE fixture_target TEMPLATE template0 OWNER wokker_app_owner ENCODING 'UTF8' LOCALE_PROVIDER icu ICU_LOCALE 'en-US'"
-target(){ docker exec -i -u postgres "$id" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d fixture_target "$@"; }
+if admin < "$tmp/plan/owner.review.sql" >/dev/null 2>&1;then echo 'HOLD plan accepted source database';exit 2;fi
+[[ "$(admin -c "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid='public.control_checks'::regclass")" == postgres ]]
+echo 'PASS target-bound plan refused synthetic source database'
+admin -c "CREATE DATABASE wokker_restore_fixture TEMPLATE template0 OWNER wokker_app_owner ENCODING 'UTF8' LOCALE_PROVIDER icu ICU_LOCALE 'en-US'"
+target(){ docker exec -i -u postgres "$id" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d wokker_restore_fixture "$@"; }
 [[ "$(target -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN('r','S','v','m','f')")" == 0 ]]
 target -c 'DROP SCHEMA public'
 docker cp "$tmp/plan/restore.toc" "$id:/tmp/restore.toc"
 docker exec -u root "$id" chown postgres:postgres /tmp/restore.toc
 docker exec -u root "$id" chmod 0400 /tmp/restore.toc
 docker exec -u postgres "$id" pg_dump -U postgres -d postgres -Fc --strict-names "${args[@]}" |
- docker exec -i -u postgres "$id" pg_restore -U postgres -d fixture_target --use-list=/tmp/restore.toc --exit-on-error --single-transaction
+ docker exec -i -u postgres "$id" pg_restore -U postgres -d wokker_restore_fixture --use-list=/tmp/restore.toc --exit-on-error --single-transaction
 target < "$tmp/plan/owner.review.sql"
 target < "$tmp/plan/acl.review.sql"
 [[ "$(target -c "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid='public.control_checks'::regclass")" == wokker_app_owner ]]

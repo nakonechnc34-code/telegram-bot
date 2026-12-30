@@ -12,6 +12,9 @@ $ps=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $procs=@()
 $thumbs=@()
 $roles=@('writer','reader')
+$roleThumb=@{}
+function TrustSnapshot { return (@('Cert:\CurrentUser\Root','Cert:\CurrentUser\CA','Cert:\LocalMachine\Root','Cert:\LocalMachine\CA') | ForEach-Object { $store=$_; Get-ChildItem $store | ForEach-Object { $store+'|'+$_.Thumbprint } } | Sort-Object) -join ';' }
+$trustBefore=TrustSnapshot
 function Assert([bool]$ok,[string]$message) { if (-not $ok) { throw $message } }
 function New-Private([string]$path) {
     New-Item -ItemType Directory -Path $path | Out-Null
@@ -83,7 +86,7 @@ try {
         }
         $serverPin=Hash (Join-Path $caDir 'server.cer')
         $wrongSanPin=Hash (Join-Path $caDir 'wrong-san.cer')
-        $rolePins=@{}; $roleThumb=@{}
+        $rolePins=@{}
         foreach ($role in $roles) {
             $local=New-ClientDir $role
             $common=@('-TestOnly','-PrivateFilesReviewed','-Directory',$local,'-RunId',$run,'-Role',$role)
@@ -98,9 +101,19 @@ try {
             $public=[Security.Cryptography.X509Certificates.X509Certificate2]::new($cer)
             $thumb=$public.Thumbprint.ToLowerInvariant(); $public.Dispose(); $thumbs+=@($thumb)
             # Wrong issued pin must HOLD before cert store installation.
-            $bad=Invoke-Child (Join-Path $scriptRoot 'certreq-win51.ps1') ($common+@('-AcceptLocalResponse','-CsrSha256',$csrPin,'-CaSha256',$caPin,'-IssuedSha256',('0'*64))) $false
+            $bad=Invoke-Child (Join-Path $scriptRoot 'certreq-win51.ps1') ($common+@('-AssociateLocalResponse','-CsrSha256',$csrPin,'-CaSha256',$caPin,'-IssuedSha256',('0'*64))) $false
             Assert (-not (Test-Path -LiteralPath "Cert:\CurrentUser\My\$thumb")) 'wrong issued pin installed'
-            $out=Invoke-Child (Join-Path $scriptRoot 'certreq-win51.ps1') ($common+@('-AcceptLocalResponse','-CsrSha256',$csrPin,'-CaSha256',$caPin,'-IssuedSha256',$pin)) $true
+            # Independently signed but wrong public key with same subject is not the local CSR.
+            $original=[IO.File]::ReadAllBytes($req)
+            $wrong=Join-Path $caDir ("wrong-"+$role+".req")
+            OpenSsl @('req','-new','-key','server.key','-subj',("/CN=wokker-synthetic-$run-$role"),'-out',$wrong)
+            try {
+                [IO.File]::WriteAllBytes($req,[IO.File]::ReadAllBytes($wrong))
+                $bad=Invoke-Child (Join-Path $scriptRoot 'certreq-win51.ps1') ($common+@('-AssociateLocalResponse','-CsrSha256',(Hash $req),'-CaSha256',$caPin,'-IssuedSha256',$pin)) $false
+                Assert ($bad -like 'HOLD: ASSOCIATION_signed-csr-key-match*') "wrong signed CSR did not reach exact key gate: $bad"
+                Assert (-not (Test-Path -LiteralPath "Cert:\CurrentUser\My\$thumb")) 'wrong CSR installed'
+            } finally { [IO.File]::WriteAllBytes($req,$original) }
+            $out=Invoke-Child (Join-Path $scriptRoot 'certreq-win51.ps1') ($common+@('-AssociateLocalResponse','-CsrSha256',$csrPin,'-CaSha256',$caPin,'-IssuedSha256',$pin)) $true
             Assert ($out -ceq "PUBLIC_CERT_THUMBPRINT=$thumb") "cert result invalid $out"
             $rolePins[$role]=$pin; $roleThumb[$role]=$thumb
             Assert (-not (Test-Path -LiteralPath (Join-Path $local "$role.key"))) 'private key file unexpected'
@@ -149,20 +162,26 @@ try {
             Assert ($events.requests -eq 3 -and $events.uploads -eq 1 -and $events.downloads -eq 1 -and $events.tls13 -ge 3) 'server delivery counts wrong'
         }
     }
-    Write-Output 'WINDOWS51_SYNTHETIC_TLS13_MTLS_CSR_STORE_AND_RECEIPTS_OK'
+    Write-Output 'WINDOWS51_SYNTHETIC_TLS13_MTLS_CNG_ASSOCIATION_AND_RECEIPTS_OK'
 } finally {
     foreach ($p in $procs) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; $p.WaitForExit() } }
-    foreach ($thumb in $thumbs) {
-        $path="Cert:\CurrentUser\My\$thumb"
-        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -DeleteKey -Force }
-    }
     foreach ($role in $roles) {
         $subject="CN=wokker-synthetic-$run-$role"
+        $mine=@(Get-ChildItem 'Cert:\CurrentUser\My' | Where-Object {$_.Subject -ceq $subject -and $thumbs -contains $_.Thumbprint.ToLowerInvariant()})
+        # The pending dummy and My leaf share the same persisted key. Remove dummy first
+        # without deleting the shared key, then delete only the exact owned leaf/key.
         if (Test-Path 'Cert:\CurrentUser\Request') {
-            Get-ChildItem 'Cert:\CurrentUser\Request' | Where-Object {$_.Subject -ceq $subject} | ForEach-Object { Remove-Item -LiteralPath $_.PSPath -DeleteKey -Force }
+            $pending=@(Get-ChildItem 'Cert:\CurrentUser\Request' | Where-Object {$_.Subject -ceq $subject})
+            foreach ($request in $pending) {
+                if ($mine.Count -eq 0) { Remove-Item -LiteralPath $request.PSPath -DeleteKey -Force }
+                else { Remove-Item -LiteralPath $request.PSPath -Force }
+            }
+            Assert (@(Get-ChildItem 'Cert:\CurrentUser\Request' | Where-Object {$_.Subject -ceq $subject}).Count -eq 0) 'owned pending cleanup incomplete'
         }
+        foreach ($cert in $mine) { Remove-Item -LiteralPath $cert.PSPath -DeleteKey -Force }
         Assert (@(Get-ChildItem 'Cert:\CurrentUser\My' | Where-Object {$_.Subject -ceq $subject}).Count -eq 0) 'owned cert cleanup incomplete'
     }
+    Assert ((TrustSnapshot) -ceq $trustBefore) 'Root or CA stores changed'
     if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
     Assert (-not (Test-Path -LiteralPath $dir)) 'owned fixture cleanup incomplete'
 }

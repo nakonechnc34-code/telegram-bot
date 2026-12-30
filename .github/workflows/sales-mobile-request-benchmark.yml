@@ -1,0 +1,38 @@
+name: Sales mobile request benchmark
+on:
+  pull_request:
+    paths:
+      - 'frontend/sales-mobile.js'
+      - 'tests/browser/sales-mobile.spec.js'
+      - '.github/workflows/sales-mobile-request-benchmark.yml'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    defaults:
+      run:
+        working-directory: tests/browser
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-audit --no-fund
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - name: Compare exact baseline, unchanged fixture and candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline="$RUNNER_TEMP/sales-mobile-baseline.js"
+          git show 65f2deff806eac5ce31913ce66597437baf08af8:frontend/sales-mobile.js > "$baseline"
+          test "$(git hash-object "$baseline")" = 5ec13aa55f10349667360ecc4c888716782453b9
+          SALES_MOBILE_BASELINE="$baseline" npx playwright test sales-mobile.spec.js --browser=${{ matrix.browser }} --grep 'bounded mobile requests' --workers=1 --retries=0
+          npx playwright test sales-mobile.spec.js --browser=${{ matrix.browser }} --grep 'bounded mobile requests' --workers=1 --retries=0

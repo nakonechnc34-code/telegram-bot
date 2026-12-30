@@ -23,12 +23,16 @@ function New-Private([string]$path) {
     return $path
 }
 function Hash([string]$path) { return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() }
-function OpenSsl([string[]]$args) {
-    & $openssl @args 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'synthetic OpenSSL failed' }
+function OpenSsl([string[]]$Arguments) {
+    $old=$ErrorActionPreference
+    try {
+        $ErrorActionPreference='Continue'
+        & $openssl @Arguments 2>$null
+        if ($LASTEXITCODE -ne 0) { throw "synthetic OpenSSL failed: $($Arguments[0])" }
+    } finally { $ErrorActionPreference=$old }
 }
-function Invoke-Child([string]$file,[string[]]$args,[bool]$success) {
-    $out=& $ps -NoProfile -NonInteractive -File $file @args
+function Invoke-Child([string]$file,[string[]]$Arguments,[bool]$success) {
+    $out=& $ps -NoProfile -NonInteractive -File $file @Arguments
     $code=$LASTEXITCODE
     if (($success -and $code -ne 0) -or (-not $success -and $code -eq 0)) { throw "child result unexpected: $code $out" }
     return ($out -join [Environment]::NewLine)
@@ -52,10 +56,12 @@ function New-ClientDir([string]$name) {
     return $path
 }
 function Call-Client([string]$path,[string]$action,[int]$port,[string]$serverPin,[string]$clientPin,[string]$thumb,[bool]$success) {
-    $args=@('-TestOnly','-LocalFixture','-PrivateFilesReviewed',("-"+$action),'-Directory',$path,'-ServerIp','127.0.0.1','-Port',"$port",'-ExpiresUnix',"$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()+100)",'-RunId',$run,'-ArtifactSize',"$size",'-ArtifactSha256',$digest,'-CaSha256',$caPin,'-ServerSha256',$serverPin,'-ClientSha256',$clientPin,'-ClientThumbprint',$thumb)
-    return Invoke-Child (Join-Path $scriptRoot 'client-win51.ps1') $args $success
+    $commandArgs=@('-TestOnly','-LocalFixture','-PrivateFilesReviewed',("-"+$action),'-Directory',$path,'-ServerIp','127.0.0.1','-Port',"$port",'-ExpiresUnix',"$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()+100)",'-RunId',$run,'-ArtifactSize',"$size",'-ArtifactSha256',$digest,'-CaSha256',$caPin,'-ServerSha256',$serverPin,'-ClientSha256',$clientPin,'-ClientThumbprint',$thumb)
+    return Invoke-Child (Join-Path $scriptRoot 'client-win51.ps1') $commandArgs $success
 }
 try {
+    & (Join-Path $scriptRoot 'client-win51.ps1') -LoadFixtureOnly
+    Assert ($null -ne ('SyntheticTransfer51' -as [type])) 'C# fixture type missing'
     New-Private $dir | Out-Null
     $caDir=New-Private (Join-Path $dir 'ca')
     Push-Location $caDir
@@ -125,6 +131,7 @@ try {
             $events=Get-Content -LiteralPath (Join-Path $folder 'events.json') -Raw | ConvertFrom-Json
             Assert ($events.requests -eq 0) 'unauthorized TLS sent HTTP'
             $writer=Join-Path $dir 'writer'; $reader=Join-Path $dir 'reader'
+            Remove-Item -LiteralPath (Join-Path $reader 'archive.enc') -Force
             $result=Call-Client $writer 'Upload' $port $serverPin $rolePins.writer $roleThumb.writer $true
             Assert ($result -ceq 'SYNTHETIC_TLS13_MTLS_DIGEST_VERIFIED') 'writer failed'
             Call-Client $writer 'Upload' $port $serverPin $rolePins.writer $roleThumb.writer $false | Out-Null

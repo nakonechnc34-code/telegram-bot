@@ -1,0 +1,61 @@
+name: Orders read boundary PG17 (test only)
+
+on:
+  pull_request:
+    paths:
+      - tests/test_orders_reader_pg17.py
+      - .github/workflows/orders-reader-pg17.yml
+      - routes/procurement.py
+      - routes/portal_orders.py
+      - routes/portal_session.py
+      - utils/portal_staff_orders_policy.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orders-reader-pg17-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  reader:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: orders_reader_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d orders_reader_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/orders_reader_ci
+      ORDERS_READER_PG17_DSN: postgresql://ci:ci@127.0.0.1:5432/orders_reader_ci
+      ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Initialize actual disposable application schema (setup only)
+        run: |
+          python - <<'PY'
+          from app import run_migrations
+          from db import close_pool
+          try:
+              run_migrations()
+          finally:
+              close_pool()
+          PY
+      - name: Verify actual read-only Orders listing and details on private peer
+        run: python -m pytest tests/test_orders_reader_pg17.py -q -s

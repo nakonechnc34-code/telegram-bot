@@ -155,6 +155,7 @@ def finish(claimed,now):
         # on ordinary requests, no source scraping, no Sales worker changes.
         receipt=None
         try:
+            runtime.fence(cur)
             client=v.api()
             group=v.verify_group(client,b["chat_id"])
             if group.get("username") or group.get("active_usernames"):return suppress(cur,claimed)

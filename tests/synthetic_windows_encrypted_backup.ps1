@@ -306,7 +306,12 @@ try {
         $passArgs='-NoProfile -File "'+$passScript+'" -SyntheticPassphraseChallenge -SyntheticRoot "'+$work+'"'
         $challengeErr=Join-Path $work 'passphrase-console-stderr.txt'
         $challengeProc=Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $passArgs -WindowStyle Hidden -RedirectStandardError $challengeErr -PassThru
+        # Retain native process HANDLE before it exits; PowerShell Start-Process
+        # pass-through can otherwise lose the exit status after a fast child exit.
+        $null=$challengeProc.Handle
         Assert ($challengeProc.WaitForExit(240000)) 'native passphrase challenge timeout'
+        $challengeProc.WaitForExit()
+        Write-Output ('PUBLIC_FIXTURE_CHILD_EXIT '+[string]$challengeProc.ExitCode+' HAS_EXITED '+[string]$challengeProc.HasExited)
         $challengeFailure=Join-Path $work 'passphrase-console-failure.txt'
         if(Test-Path -LiteralPath $challengeFailure){Write-Output ([IO.File]::ReadAllText($challengeFailure))}
         if($challengeProc.ExitCode -ne 0 -and (Test-Path -LiteralPath $challengeErr)){

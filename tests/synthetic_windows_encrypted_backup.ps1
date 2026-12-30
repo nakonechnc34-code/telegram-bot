@@ -319,7 +319,24 @@ try {
     $acl="SELECT pg_get_userbyid(c.relowner),c.relrowsecurity,c.relforcerowsecurity,has_table_privilege('wokker_fixture_reader',c.oid,'SELECT'),has_table_privilege('wokker_fixture_denied',c.oid,'SELECT'),(SELECT count(*) FROM pg_policy p WHERE p.polrelid=c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='wokker_stoplists_plan' AND c.relname='fixture_rows'"
     $srcAcl=Sql 'wokker_fixture_source' $acl;$dstAcl=Sql 'wokker_fixture_restore' $acl
     Assert ($srcAcl -eq 'wokker_fixture_owner|t|t|t|f|1' -and $dstAcl -eq $srcAcl) 'owner/ACL/RLS parity'
-    Assert ((Sql 'wokker_fixture_restore' "SET ROLE wokker_fixture_reader; SELECT count(*) FROM wokker_stoplists_plan.fixture_rows; RESET ROLE") -match '(?m)^4$') 'RLS behavior'
+    Assert ((Sql 'wokker_fixture_restore' "SET ROLE wokker_fixture_reader; SELECT count(*) FROM wokker_stoplists_plan.fixture_rows; RESET ROLE") -match '(?m)^4\r?) 'RLS behavior'
+    Assert ((Sql 'wokker_fixture_restore' "SELECT last_value,is_called FROM wokker_stoplists_plan.fixture_seq") -eq '42|t') 'sequence parity'
+    Assert ((Sql 'wokker_fixture_restore' "SELECT count(*) FROM pg_namespace WHERE nspname='fixture_managed'") -eq '0') 'managed schema copied'
+    Verify-PrivateAcl $final
+    Write-Output 'PASS actual portable Windows PG17 TLS custom dump -> age -> byte-safe independent database restore, owner/ACL/RLS/sequence/data'
+} finally {
+    # Runner-only cleanup; no source credentials or real data ever present.
+    if($serviceStarted) { try { Stop-Service -Name 'postgresql-x64-17' -Force -ErrorAction Stop } catch {} }
+    if($null -ne $service) { try { Set-Service -Name 'postgresql-x64-17' -StartupType Disabled } catch {} }
+    if($restoreConfig -and $null -ne $oldAuto) {
+        try {
+            [IO.File]::WriteAllBytes($autoPath,$oldAuto)
+            foreach($n in $fixtureNames) { $p=Join-Path $pgData $n;if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -Force} }
+        } catch {}
+    }
+    if(Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+}
+) 'RLS behavior'
     Assert ((Sql 'wokker_fixture_restore' "SELECT last_value,is_called FROM wokker_stoplists_plan.fixture_seq") -eq '42|t') 'sequence parity'
     Assert ((Sql 'wokker_fixture_restore' "SELECT count(*) FROM pg_namespace WHERE nspname='fixture_managed'") -eq '0') 'managed schema copied'
     Verify-PrivateAcl $final

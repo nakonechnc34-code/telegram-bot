@@ -304,10 +304,17 @@ try {
     $challengeProc=$null
     try {
         $passArgs='-NoProfile -File "'+$passScript+'" -SyntheticPassphraseChallenge -SyntheticRoot "'+$work+'"'
-        $challengeProc=Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $passArgs -WindowStyle Hidden -PassThru
+        $challengeErr=Join-Path $work 'passphrase-console-stderr.txt'
+        $challengeProc=Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $passArgs -WindowStyle Hidden -RedirectStandardError $challengeErr -PassThru
         Assert ($challengeProc.WaitForExit(240000)) 'native passphrase challenge timeout'
         $challengeFailure=Join-Path $work 'passphrase-console-failure.txt'
         if(Test-Path -LiteralPath $challengeFailure){Write-Output ([IO.File]::ReadAllText($challengeFailure))}
+        if($challengeProc.ExitCode -ne 0 -and (Test-Path -LiteralPath $challengeErr)){
+            # No real data or credentials exist in this isolated child.
+            $detail=[IO.File]::ReadAllText($challengeErr).Replace($work,'<fixture>').Trim()
+            if($detail.Length -gt 1000){$detail=$detail.Substring(0,1000)}
+            Write-Output ("PUBLIC_FIXTURE_ERROR "+$detail)
+        }
         Assert ($challengeProc.ExitCode -eq 0) 'native passphrase challenge failed'
         Assert ([IO.File]::ReadAllText((Join-Path $work 'passphrase-console-receipt.txt')) -ceq 'PASSPHRASE_CHALLENGE_OK_NO_DB') 'native passphrase receipt'
     } finally { Kill-Proc $challengeProc }

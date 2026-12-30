@@ -17,6 +17,8 @@ for _ in $(seq 1 30);do
  sleep 1
 done
 [[ "$(admin -c 'SHOW server_version_num')" == 170012 ]]
+echo "CATALOG_SQL_SHA256 $(sha256sum scripts/migration_catalog_manifest.sql|cut -d' ' -f1)"
+echo "TOC_GUARD_SHA256 $(sha256sum scripts/migration_toc_guard.py|cut -d' ' -f1)"
 admin < tests/fixtures/migration_catalog_toc_fixture.sql
 admin < scripts/migration_catalog_manifest.sql > "$tmp/manifest.json"
 python3 - "$tmp/manifest.json" <<'PY'

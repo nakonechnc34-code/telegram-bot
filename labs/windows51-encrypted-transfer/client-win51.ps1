@@ -162,6 +162,29 @@ public static class SyntheticTransfer51 {
         try { using(X509Certificate2 root=Root(caPath,caPin)) using(X509Certificate2 client=Client(thumb,pin,root,subject)) return client!=null; }
         catch { return false; }
     }
+    public static string InstalledGate(string caPath,string caPin,string thumb,string pin,string subject) {
+        try {
+            using(X509Certificate2 root=Root(caPath,caPin))
+            using(X509Store store=new X509Store(StoreName.My,StoreLocation.CurrentUser)) {
+                store.Open(OpenFlags.ReadOnly|OpenFlags.OpenExistingOnly);
+                foreach(X509Certificate2 c in store.Certificates) if(String.Equals(c.Thumbprint,thumb,StringComparison.OrdinalIgnoreCase)) {
+                    if(Hash(c.RawData)!=pin) return "leaf-pin";
+                    if(c.Subject!=subject) return "subject";
+                    if(!c.HasPrivateKey) return "no-private-key";
+                    using(RSA key=RSACertificateExtensions.GetRSAPrivateKey(c)) {
+                        RSACng rsa=key as RSACng;
+                        if(rsa==null) return "not-cng";
+                        if(rsa.Key.IsMachineKey) return "machine-key";
+                        if(rsa.Key.ExportPolicy!=CngExportPolicies.None) return "export-policy-nonzero";
+                        if(rsa.Key.Provider.Provider!="Microsoft Software Key Storage Provider") return "provider";
+                    }
+                    if(!Chain(c,root,"1.3.6.1.5.5.7.3.2")) return "installed-chain";
+                    return "installed-unverified";
+                }
+                return "store-not-found";
+            }
+        } catch { return "store-check-error"; }
+    }
     static bool PublicV4(IPAddress ip) {
         byte[] b=ip.GetAddressBytes();
         if(b.Length!=4||b[0]==0||b[0]==10||b[0]==127||b[0]>=224||b[0]==100&&b[1]>=64&&b[1]<=127||

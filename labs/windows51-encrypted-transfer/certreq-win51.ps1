@@ -89,7 +89,13 @@ OID = 1.3.6.1.5.5.7.3.2
         if (Test-Path -LiteralPath "Cert:\CurrentUser\My\$thumb") { throw 'HOLD: cert already installed' }
         $stage='accept-local-store'
         & $certreq -accept -user -q $cer | Out-Null
-        if ($LASTEXITCODE -ne 0 -or -not [SyntheticTransfer51]::VerifyInstalled($ca,$CaSha256,$thumb,$IssuedSha256,$subject)) { throw 'HOLD: local store/key policy' }
+        $code=$LASTEXITCODE
+        if ($code -ne 0) { $stage="certreq-accept-exit-$code"; throw 'HOLD: local accept' }
+        $stage='installed-key-policy'
+        if (-not [SyntheticTransfer51]::VerifyInstalled($ca,$CaSha256,$thumb,$IssuedSha256,$subject)) {
+            $stage=[SyntheticTransfer51]::InstalledGate($ca,$CaSha256,$thumb,$IssuedSha256,$subject)
+            throw 'HOLD: local store/key policy'
+        }
         Write-Output "PUBLIC_CERT_THUMBPRINT=$thumb"
     }
 } catch { Write-Output "HOLD: LOCAL_CERT_GATE_$stage"; exit 2 }

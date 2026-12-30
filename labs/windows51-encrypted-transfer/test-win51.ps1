@@ -13,7 +13,8 @@ $procs=@()
 $thumbs=@()
 $roles=@('writer','reader')
 $roleThumb=@{}
-function TrustSnapshot { return (@('Cert:\CurrentUser\Root','Cert:\CurrentUser\CA','Cert:\LocalMachine\Root','Cert:\LocalMachine\CA') | ForEach-Object { $store=$_; Get-ChildItem $store | ForEach-Object { $store+'|'+$_.Thumbprint } } | Sort-Object) -join ';' }
+$ownedKeyNames=@{}
+function TrustSnapshot { return (@('Cert:\CurrentUser\Root','Cert:\CurrentUser\CA','Cert:\LocalMachine\Root','Cert:\LocalMachine\CA','Cert:\CurrentUser\TrustedPeople','Cert:\LocalMachine\TrustedPeople') | ForEach-Object { $store=$_; Get-ChildItem $store | ForEach-Object { $store+'|'+$_.Thumbprint } } | Sort-Object) -join ';' }
 $trustBefore=TrustSnapshot
 function Assert([bool]$ok,[string]$message) { if (-not $ok) { throw $message } }
 function New-Private([string]$path) {
@@ -93,6 +94,15 @@ try {
             $out=Invoke-Child (Join-Path $scriptRoot 'certreq-win51.ps1') ($common+@('-CreateLocalRequest')) $true
             Assert ($out -match '^PUBLIC_CSR_SHA256=([0-9a-f]{64})$') "CSR result invalid $out"
             $csrPin=$Matches[1]
+            $subject="CN=wokker-synthetic-$run-$role"
+            $pending=@(Get-ChildItem 'Cert:\CurrentUser\Request' | Where-Object {$_.Subject -ceq $subject})
+            Assert ($pending.Count -eq 1) 'exact pending request not found'
+            $rsa=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($pending[0])
+            try {
+                Assert ($rsa -is [Security.Cryptography.RSACng]) 'pending key is not CNG'
+                $ownedKeyNames[$role]=$rsa.Key.KeyName
+                Assert (-not [string]::IsNullOrWhiteSpace($ownedKeyNames[$role])) 'pending key not persisted'
+            } finally { if ($null -ne $rsa) { $rsa.Dispose() } }
             [IO.File]::WriteAllLines((Join-Path $caDir 'client.ext'),@('basicConstraints=critical,CA:FALSE','extendedKeyUsage=clientAuth','keyUsage=critical,digitalSignature,keyEncipherment'))
             $req=Join-Path $local "$role.req"; $cer=Join-Path $local "$role.cer"
             OpenSsl @('req','-in',$req,'-verify','-noout')
@@ -162,7 +172,6 @@ try {
             Assert ($events.requests -eq 3 -and $events.uploads -eq 1 -and $events.downloads -eq 1 -and $events.tls13 -ge 3) 'server delivery counts wrong'
         }
     }
-    Write-Output 'WINDOWS51_SYNTHETIC_TLS13_MTLS_CNG_ASSOCIATION_AND_RECEIPTS_OK'
 } finally {
     foreach ($p in $procs) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; $p.WaitForExit() } }
     foreach ($role in $roles) {
@@ -180,8 +189,15 @@ try {
         }
         foreach ($cert in $mine) { Remove-Item -LiteralPath $cert.PSPath -DeleteKey -Force }
         Assert (@(Get-ChildItem 'Cert:\CurrentUser\My' | Where-Object {$_.Subject -ceq $subject}).Count -eq 0) 'owned cert cleanup incomplete'
+        if ($ownedKeyNames.ContainsKey($role)) {
+            Assert (-not [Security.Cryptography.CngKey]::Exists($ownedKeyNames[$role],[Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider,[Security.Cryptography.CngKeyOpenOptions]0)) 'owned CNG key cleanup incomplete'
+        }
     }
     Assert ((TrustSnapshot) -ceq $trustBefore) 'Root or CA stores changed'
     if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
     Assert (-not (Test-Path -LiteralPath $dir)) 'owned fixture cleanup incomplete'
 }
+
+Write-Output 'WINDOWS51_SYNTHETIC_TLS13_MTLS_CNG_ASSOCIATION_AND_RECEIPTS_OK'
+Write-Output 'WINDOWS51_OWNED_KEYS_PROCESSES_FILES_CLEANED_ROOT_CA_TRUST_UNCHANGED'
+exit 0

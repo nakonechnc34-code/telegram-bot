@@ -92,6 +92,12 @@ def test_control_private_read_contract(monkeypatch):
                         VALUES($1,$2,$3,$4,$5,$6,$7::jsonb)""",
                         uid, "Synthetic " + role, prefix + "-" + role, position, admin, owner,
                         json.dumps({"control_access": True} if role != "employee" else {}))
+                for key, territory in zip(points, (uids["tu"], uids["owner"], uids["tu"])):
+                    await conn.execute("""INSERT INTO restaurants(key,name,force_status,territory_manager_id)
+                        VALUES($1,$1,$2,$3)""", key, "closed" if key == points[2] else "open", territory)
+                await conn.execute("UPDATE users SET restaurant_key=$1 WHERE user_id=ANY($2::bigint[])",
+                                   points[0], list(uids.values()))
+                for role, uid in uids.items():
                     cookie = secrets.token_urlsafe(32)
                     cookies[role] = cookie
                     digest = portal_session._session_db_key(cookie, bytes.fromhex(secret))
@@ -99,11 +105,6 @@ def test_control_private_read_contract(monkeypatch):
                     # must still be rejected by the actual staff account policy.
                     await conn.execute("INSERT INTO web_sessions(token,user_id,last_used_at) VALUES($1,$2,NOW())",
                                        digest, uid)
-                for key, territory in zip(points, (uids["tu"], uids["owner"], uids["tu"])):
-                    await conn.execute("""INSERT INTO restaurants(key,name,force_status,territory_manager_id)
-                        VALUES($1,$1,$2,$3)""", key, "closed" if key == points[2] else "open", territory)
-                await conn.execute("UPDATE users SET restaurant_key=$1 WHERE user_id=ANY($2::bigint[])",
-                                   points[0], list(uids.values()))
                 for category in ("audit", "mystery_guest"):
                     definition = {"title": prefix + "-" + category, "category": category, "sections": [
                         {"title": "CI section", "questions": [{"text": "CI question",

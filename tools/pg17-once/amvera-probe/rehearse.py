@@ -15,7 +15,7 @@ bootstrap="/opt/probe/bootstrap"
 def run(args, expected, *, injected=env):
     p=subprocess.run([bootstrap,*args],env=injected,stdin=subprocess.DEVNULL,
                      capture_output=True,timeout=10)
-    assert p.returncode==(0 if expected in (b"OFF\n",b"SCHEMA_OK\n") else 1),(p.returncode,p.stdout,p.stderr,sorted(x.name for x in state.iterdir()), (state/"fixture.failure").read_text() if (state/"fixture.failure").exists() else None)
+    assert p.returncode==(0 if expected in (b"OFF\n",b"SCHEMA_OK\n") else 1),(p.returncode,p.stdout,p.stderr)
     assert p.stdout==expected and not p.stderr
     assert secret.encode() not in p.stdout+p.stderr
     assert not list(tmp.iterdir()), "credential or temp config remained"

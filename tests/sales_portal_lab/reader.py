@@ -69,7 +69,7 @@ class Reader:
                 # Raw branch is deliberately limited to the original immutable fixture.
                 # A changed or missing source cannot be treated as an empty result.
                 initial = await conn.fetchval("""
-                    SELECT base.epoch=$3 AND ARRAY(SELECT d.token FROM fixture_initial_days d
+                    SELECT base.token=$3 AND ARRAY(SELECT d.token FROM fixture_initial_days d
                         WHERE d.restaurant_key=ANY($1::text[]) AND d.sale_date BETWEEN $2::date-62 AND $2
                         ORDER BY d.restaurant_key,d.sale_date)=$4::uuid[] FROM fixture_initial_epoch base
                     """, keys, now.date(), *revision)

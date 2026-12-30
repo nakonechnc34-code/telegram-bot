@@ -65,10 +65,22 @@ wait_for refused_old
 d run --rm --no-deps -T projection python tests/sales_portal_lab/projection.py --week-only
 d exec -T portal touch /tmp/rebuilt
 wait_for result_changed
+reject_build() {
+  local detail
+  if detail=$(d run --rm --no-deps -T projection python tests/sales_portal_lab/projection.py --week-only 2>&1); then
+    echo 'Unqualified fixture data was published'; exit 1
+  fi
+  grep -Fq "ValueError: HOLD $1" <<<"$detail" || { echo "$detail"; return 1; }
+  printf 'HOLD_CONFIRMED %s\n' "$1"
+}
+todayrow="id=(SELECT min(id) FROM sales_records WHERE restaurant_key='f01' AND sale_date=current_date)"
+pg -c "UPDATE sales_records SET total_amount=total_amount+1 WHERE $todayrow"
+reject_build 'source disagreement'
+pg -c "UPDATE sales_records SET total_amount=total_amount-1 WHERE $todayrow"
+pg -c "UPDATE sales_records SET extra_data=extra_data-'check_count' WHERE restaurant_key='f01' AND sale_date=current_date-2"
+reject_build 'incomplete source'
 pg -c "DELETE FROM sales_records WHERE restaurant_key='f01' AND sale_date=current_date-2"
-if d run --rm --no-deps -T projection python tests/sales_portal_lab/projection.py --week-only; then
-  echo 'Missing buckets cannot be published'; exit 1
-fi
+reject_build 'incomplete source'
 d exec -T portal touch /tmp/missing_day
 wait_for history_done
 d exec -T -e PGPASSWORD=local_fixture_only db psql -U fixture_admin -d wokker_sales_fence_lab -v ON_ERROR_STOP=1 \

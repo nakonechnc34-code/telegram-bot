@@ -72,7 +72,10 @@ async def build(conn, keys, view):
         missing = await conn.fetchval("""
             WITH actual AS (
               SELECT restaurant_key,sale_date,(extra_data->>'opening_hour')::int h,payment_method p,
-                count(*) n,count(total_amount) nonnull
+                count(*) n,count(total_amount) nonnull,
+                count(*) FILTER(WHERE extra_data->>'check_count' IS NOT NULL
+                  AND extra_data->>'iiko_hour_checks_contribution' IS NOT NULL
+                  AND extra_data->>'iiko_hour_discount_contribution' IS NOT NULL) known
               FROM sales_records WHERE restaurant_key=ANY($1::text[]) AND sale_date BETWEEN $2::date-62 AND $2
               GROUP BY 1,2,3,4
             ), expected AS (
@@ -83,7 +86,7 @@ async def build(conn, keys, view):
             )
             SELECT EXISTS(SELECT FROM expected e FULL JOIN actual a
                ON (a.restaurant_key,a.sale_date,a.h,a.p)=(e.k,e.d,e.h,e.p)
-               WHERE e.k IS NULL OR a.n IS DISTINCT FROM 1 OR a.nonnull IS DISTINCT FROM 1)
+               WHERE e.k IS NULL OR a.n IS DISTINCT FROM 1 OR a.nonnull IS DISTINCT FROM 1 OR a.known IS DISTINCT FROM 1)
         """, keys, day, now.hour)
         if missing:
             raise ValueError("HOLD incomplete source")
@@ -92,6 +95,26 @@ async def build(conn, keys, view):
             JOIN fixture_pin USING(account,revision,restaurant,mapping,business_day,generation,digest,observed_at)
             WHERE restaurant=ANY($1) AND business_day=$2 AND freshness='fresh'""", keys, day):
             raise ValueError("HOLD source")
+        # Today comes from the independently published kernel, not just from the
+        # materialized legacy records. A raw-only correction today must HOLD.
+        drift = await conn.fetchval("""
+            WITH original AS (
+              SELECT restaurant, (v->>'hour')::int AS h, v->>'payment' AS pay, (v->>'amount')::numeric AS amount,
+                 (v->>'payment_checks')::numeric AS checks, (v->>'hour_checks')::numeric AS hour_checks,
+                 (v->>'hour_discount')::numeric AS discount
+              FROM wokker_iiko_kernel_lab.sales_current
+              CROSS JOIN LATERAL jsonb_array_elements(payload) v
+              WHERE restaurant=ANY($1::text[]) AND business_day=$2
+            ), materialized AS (
+              SELECT restaurant_key,(extra_data->>'opening_hour')::int,payment_method,total_amount,
+                (extra_data->>'check_count')::numeric,(extra_data->>'iiko_hour_checks_contribution')::numeric,
+                (extra_data->>'iiko_hour_discount_contribution')::numeric FROM sales_records
+              WHERE restaurant_key=ANY($1::text[]) AND sale_date=$2
+            )
+            SELECT EXISTS((TABLE original EXCEPT ALL TABLE materialized)
+                        UNION ALL (TABLE materialized EXCEPT ALL TABLE original))""",keys,day)
+        if drift:
+            raise ValueError("HOLD source disagreement")
         body = {"period": "1d" if view=="mobile" else "custom", "mobile_summary": True}
         result = await _dashboard_for_scope(ConnectionView(conn), body, portal=True,
             now_moscow=now, home_preview=False, date_from=first,date_to=last,allowed=keys,scoped_keys=keys,

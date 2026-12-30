@@ -28,7 +28,7 @@ trap {
  }
  throw
 }
-Assert (-not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected -and $Host.Name -eq 'ConsoleHost') 'DIRECT_CONSOLE_REQUIRED'
+if(-not $fixture){Assert (-not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected -and $Host.Name -eq 'ConsoleHost') 'DIRECT_CONSOLE_REQUIRED'}
 $age=Join-Path $root 'age\age.exe';$zipPath=Join-Path $root 'age.zip'
 foreach($p in @($root,$age,$zipPath)){
  $acl=Get-Acl -LiteralPath $p
@@ -73,9 +73,22 @@ public static class WokkerFixtureConsole {
  static extern SafeFileHandle CreateFile(string s,uint access,uint share,IntPtr sec,uint creation,uint flags,IntPtr template);
  [DllImport("kernel32.dll",SetLastError=true)]
  static extern bool GetConsoleMode(SafeFileHandle h,out uint mode);
+ [DllImport("kernel32.dll",SetLastError=true)]
+ static extern uint GetConsoleProcessList(uint[] ids,uint count);
+ [DllImport("kernel32.dll",SetLastError=true)]
+ static extern bool FreeConsole();
+ [DllImport("kernel32.dll",SetLastError=true)]
+ static extern bool AllocConsole();
  [DllImport("kernel32.dll",EntryPoint="WriteConsoleInputW",SetLastError=true)]
  static extern bool WriteConsoleInput(SafeFileHandle h,Record[] records,uint count,out uint written);
  static SafeFileHandle Input(){var h=CreateFile("CONIN$",0xc0000000,3,IntPtr.Zero,3,0,IntPtr.Zero);if(h.IsInvalid)throw new Exception("fixture console open");return h;}
+ public static void EnsureIsolatedConsole(){
+  uint[] ids=new uint[8];uint n=GetConsoleProcessList(ids,(uint)ids.Length);
+  if(n!=1){if(n>0)FreeConsole();if(!AllocConsole())throw new Exception("fixture console allocation");}
+  n=GetConsoleProcessList(ids,(uint)ids.Length);
+  if(n!=1 || ids[0]!=(uint)System.Diagnostics.Process.GetCurrentProcess().Id)throw new Exception("fixture console not isolated");
+  using(var h=Input()){uint m;if(!GetConsoleMode(h,out m)||(m&4)==0)throw new Exception("fixture console initial echo");}
+ }
  public static bool EchoOff(){using(var h=Input()){uint m;if(!GetConsoleMode(h,out m))throw new Exception("fixture console mode");return (m&4)==0;}}
  public static void Push(int lines){
   if(lines!=1 && lines!=2)throw new Exception("fixture lines");
@@ -86,6 +99,7 @@ public static class WokkerFixtureConsole {
  }
 }
 '@
+ [WokkerFixtureConsole]::EnsureIsolatedConsole()
 }
 function Start-Age([string]$Arguments){
  $x=New-Object Diagnostics.ProcessStartInfo

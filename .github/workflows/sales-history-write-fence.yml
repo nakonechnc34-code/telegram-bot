@@ -1,0 +1,38 @@
+name: Проверка ревизии истории Sales на PG17
+on:
+  pull_request:
+    paths:
+      - 'tests/labs/sales_history_fence/**'
+      - 'database/002_create_sales_tables.sql'
+      - 'database/004_sales_order_type_settings.sql'
+      - 'database/036_sales_iiko_pilot.sql'
+      - '.github/workflows/sales-history-write-fence.yml'
+permissions:
+  contents: read
+jobs:
+  source-fence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: wokker_sales_fence_lab
+          POSTGRES_PASSWORD: fixture-only
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d wokker_sales_fence_lab"
+          --health-interval 3s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install asyncpg==0.30.0
+      - run: python tests/labs/sales_history_fence/verify.py
+        env:
+          WOKKER_FENCE_DISPOSABLE_PG17: '1'

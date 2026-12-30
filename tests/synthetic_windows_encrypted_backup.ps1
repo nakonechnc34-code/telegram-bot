@@ -171,9 +171,17 @@ try {
     Assert (Test-Path -LiteralPath $verifier) 'Sigsum verifier missing'
     $module=Invoke-Text $go ('version -m "'+$verifier+'"')
     Assert ($module -match 'sigsum\.org/sigsum-go\s+v0\.13\.1') 'Sigsum module version'
+    # On Windows v0.13.1's named embedded policy lookup uses a backslash
+    # against embed.FS. Use the same versioned module's exact built-in file,
+    # not a different policy or relaxed witness quorum.
+    $modJson=Invoke-Text $go 'mod download -json sigsum.org/sigsum-go@v0.13.1' @{GOPROXY='https://proxy.golang.org';GOSUMDB='sum.golang.org';GONOSUMDB='';GOPRIVATE='';GOFLAGS=''} 60000
+    $modInfo=ConvertFrom-Json $modJson
+    Assert ($modInfo.Path -eq 'sigsum.org/sigsum-go' -and $modInfo.Version -eq 'v0.13.1' -and $modInfo.Sum -match '^h1:') 'Sigsum source module'
+    $policy=Find-Executable $modInfo.Dir 'sigsum-generic-2025-1.builtin-policy'
+    Write-Output ("SIGSUM_POLICY_SHA256 " + (Get-FileHash -LiteralPath $policy -Algorithm SHA256).Hash.ToLowerInvariant())
     $verifyProc=$null; $archive=$null
     try {
-        $verifyProc=Start-Proc (New-PSI $verifier ('-k "'+$keys+'" -P sigsum-generic-2025-1 "'+$proof+'"') @{} $true $true)
+        $verifyProc=Start-Proc (New-PSI $verifier ('-k "'+$keys+'" -p "'+$policy+'" "'+$proof+'"') @{} $true $true)
         $verifyOut=$verifyProc.StandardOutput.ReadToEndAsync(); $verifyErr=$verifyProc.StandardError.ReadToEndAsync()
         $archive=[IO.File]::OpenRead($ageZip)
         $copy=$archive.CopyToAsync($verifyProc.StandardInput.BaseStream,65536)

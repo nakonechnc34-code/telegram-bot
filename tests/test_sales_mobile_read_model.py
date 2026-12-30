@@ -136,44 +136,49 @@ def test_immutable_compact_sales_model_actual_http(monkeypatch,capsys):
                 CREATE INDEX model_groups_scope ON model_groups(version,basis,day,restaurant_key)
             """)
             if fence: await fence.install(conn)
-            await conn.execute("INSERT INTO model_version VALUES($1,$2,$3,$4,$5,false)",version,revision,start,end,scope)
             normal_reconcile=sales.reconcile_stored_channel_groups
             normal_coverage=sales._channel_receipt_coverage
             mapping={"Cash":"Зал","Delivery":"Доставка","App":"Приложение","Kiosk":"Киоск"}
-            build_start=time.perf_counter();raw_count=compact_count=0
-            async with conn.transaction(isolation="repeatable_read"):
-                for basis in ("all","payment"):
-                    checks=ALL_CHECKS if basis=="all" else PAYMENT_CHECKS
-                    discount="(sr.extra_data::jsonb->>'reported_discount')::numeric"
-                    if basis=="all":discount=f"COALESCE({discount},(sr.extra_data::jsonb->>'iiko_hour_discount_contribution')::numeric)"
-                    raw=await conn.fetch(f"""
-                        SELECT sr.payment_method AS payment_method,sr.sale_date AS day,
-                            CASE WHEN (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
-                              THEN (sr.extra_data::jsonb->>'opening_hour')::int END AS hour,
-                            SUM(sr.total_amount) AS sales,COUNT(*) AS row_count,COUNT({checks}) AS check_rows,
-                            SUM({checks}) AS checks,COUNT({discount}) AS discount_rows,SUM({discount}) AS discounts,
-                            0 AS guest_rows,NULL AS guests,sr.restaurant_key,
-                            COUNT({PAYMENT_CHECKS}) AS payment_check_rows,SUM({PAYMENT_CHECKS}) AS payment_checks,
-                            COUNT(*) FILTER(WHERE snap.import_id IS NOT NULL OR sr.extra_data::jsonb ? 'iiko_hour_checks_contribution') AS iiko_rows,
-                            COUNT({IIKO_HOUR_CHECKS}) AS independent_rows,SUM({IIKO_HOUR_CHECKS}) AS independent_checks
-                        FROM sales_records sr LEFT JOIN sales_iiko_snapshots snap
-                          ON snap.restaurant_key=sr.restaurant_key AND snap.sale_date=sr.sale_date AND snap.import_id=sr.import_id
-                        WHERE sr.sale_date >= $1 AND sr.sale_date <= $2 AND sr.restaurant_key=ANY($3::text[])
-                        GROUP BY 1,2,3,sr.restaurant_key
-                    """,start,end,scope)
-                    projected=model.compact(raw,payment_basis=basis=="payment")
-                    raw_count+=len(raw);compact_count+=len(projected)
-                    original=normal_reconcile(raw,["Cash","Delivery","App","Kiosk"] if basis=="payment" else None)
-                    assert model.coverage(projected,mapping)==normal_coverage(original,mapping)
-                    await conn.copy_records_to_table("model_groups",records=[
-                        (version,basis,r["restaurant_key"],r["day"],r["payment_method"],r["row_count"],r["sales"],
-                         r["check_rows"],r["checks"],r["discount_rows"],r["discounts"],r["payment_check_rows"],r["payment_checks"],
-                         r["iiko_day_incomplete"],r["confirmed_partial_checks"]) for r in projected],
-                        columns=("version","basis","restaurant_key","day","payment_method","row_count","sales","check_rows","checks",
-                                 "discount_rows","discounts","payment_check_rows","payment_checks","iiko_day_incomplete","confirmed_partial_checks"))
-                    del raw,projected,original
-                if fence: await fence.pin(conn,version)
-                await conn.execute("UPDATE model_version SET ready=true WHERE version=$1",version)
+            async def build(target,version,revision,start,end,scope,publish=None):
+                raw_count=compact_count=0
+                async with target.transaction(isolation="repeatable_read"):
+                    await target.execute("INSERT INTO model_version VALUES($1,$2,$3,$4,$5,false)",version,revision,start,end,scope)
+                    for basis in ("all","payment"):
+                        checks=ALL_CHECKS if basis=="all" else PAYMENT_CHECKS
+                        discount="(sr.extra_data::jsonb->>'reported_discount')::numeric"
+                        if basis=="all":discount=f"COALESCE({discount},(sr.extra_data::jsonb->>'iiko_hour_discount_contribution')::numeric)"
+                        raw=await target.fetch(f"""
+                            SELECT sr.payment_method AS payment_method,sr.sale_date AS day,
+                                CASE WHEN (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
+                                  THEN (sr.extra_data::jsonb->>'opening_hour')::int END AS hour,
+                                SUM(sr.total_amount) AS sales,COUNT(*) AS row_count,COUNT({checks}) AS check_rows,
+                                SUM({checks}) AS checks,COUNT({discount}) AS discount_rows,SUM({discount}) AS discounts,
+                                0 AS guest_rows,NULL AS guests,sr.restaurant_key,
+                                COUNT({PAYMENT_CHECKS}) AS payment_check_rows,SUM({PAYMENT_CHECKS}) AS payment_checks,
+                                COUNT(*) FILTER(WHERE snap.import_id IS NOT NULL OR sr.extra_data::jsonb ? 'iiko_hour_checks_contribution') AS iiko_rows,
+                                COUNT({IIKO_HOUR_CHECKS}) AS independent_rows,SUM({IIKO_HOUR_CHECKS}) AS independent_checks
+                            FROM sales_records sr LEFT JOIN sales_iiko_snapshots snap
+                              ON snap.restaurant_key=sr.restaurant_key AND snap.sale_date=sr.sale_date AND snap.import_id=sr.import_id
+                            WHERE sr.sale_date >= $1 AND sr.sale_date <= $2 AND sr.restaurant_key=ANY($3::text[])
+                            GROUP BY 1,2,3,sr.restaurant_key
+                        """,start,end,scope)
+                        projected=model.compact(raw,payment_basis=basis=="payment")
+                        raw_count+=len(raw);compact_count+=len(projected)
+                        original=normal_reconcile(raw,["Cash","Delivery","App","Kiosk"] if basis=="payment" else None)
+                        assert model.coverage(projected,mapping)==normal_coverage(original,mapping)
+                        await target.copy_records_to_table("model_groups",records=[
+                            (version,basis,r["restaurant_key"],r["day"],r["payment_method"],r["row_count"],r["sales"],
+                             r["check_rows"],r["checks"],r["discount_rows"],r["discounts"],r["payment_check_rows"],r["payment_checks"],
+                             r["iiko_day_incomplete"],r["confirmed_partial_checks"]) for r in projected],
+                            columns=("version","basis","restaurant_key","day","payment_method","row_count","sales","check_rows","checks",
+                                     "discount_rows","discounts","payment_check_rows","payment_checks","iiko_day_incomplete","confirmed_partial_checks"))
+                        del raw,projected,original
+                    if fence: await fence.pin(target,version)
+                    await target.execute("UPDATE model_version SET ready=true WHERE version=$1",version)
+                    if publish: await publish(target,version,revision)
+                return raw_count,compact_count
+            build_start=time.perf_counter()
+            raw_count,compact_count=await build(conn,version,revision,start,end,scope)
             build_ms=(time.perf_counter()-build_start)*1000
             await conn.execute("ANALYZE model_groups")
             if fence: await conn.execute("RESET ROLE")
@@ -185,21 +190,25 @@ def test_immutable_compact_sales_model_actual_http(monkeypatch,capsys):
                 server_settings={"search_path":schema,"default_transaction_read_only":"on"})
             assert not await reader.fetchval("SELECT has_table_privilege('sales_records','SELECT')")
             assert not await reader.fetchval("SELECT has_table_privilege('model_groups','INSERT,UPDATE,DELETE')")
+            rebuilder=None
             active=[False];served=[]
             async def read_model(basis,first,after,points):
                 if type(points) is not list or not set(points)<=set(scope) or first<start or after>end+timedelta(days=1):
                     raise RuntimeError("model scope/window unqualified")
                 async with reader.transaction(isolation="repeatable_read",readonly=True):
-                    v=await reader.fetchrow("SELECT source_revision,first_day,last_day,points,ready FROM model_version WHERE version=$1",version)
-                    if v is None or v["source_revision"]!=revision or not v["ready"] or v["points"]!=scope or v["first_day"]!=start or v["last_day"]!=end:
+                    ref=(version,revision,scope,start,end)
+                    if rebuilder: ref=await rebuilder.get_ref(reader,points,first,after,ref)
+                    ver,rev,expected_points,min_day,max_day=ref
+                    v=await reader.fetchrow("SELECT source_revision,first_day,last_day,points,ready FROM model_version WHERE version=$1",ver)
+                    if v is None or v["source_revision"]!=rev or not v["ready"] or v["points"]!=expected_points or v["first_day"]!=min_day or v["last_day"]!=max_day:
                         if fence: http_fixture.hold()
                         raise RuntimeError("model source revision changed")
-                    if fence: proof=await fence.verify(reader,version,basis,first,after,points)
+                    if fence: proof=await fence.verify(reader,ver,basis,first,after,points)
                     rows=await reader.fetch("""SELECT restaurant_key,day,payment_method,NULL::int AS hour,row_count,sales,
                         check_rows,checks,discount_rows,discounts,0 AS guest_rows,NULL::numeric AS guests,
                         payment_check_rows,payment_checks,iiko_day_incomplete,confirmed_partial_checks
                         FROM model_groups WHERE version=$1 AND basis=$2 AND day >= $3 AND day < $4
-                        AND restaurant_key=ANY($5::text[]) ORDER BY day,restaurant_key,payment_method""",version,basis,first,after,points)
+                        AND restaurant_key=ANY($5::text[]) ORDER BY day,restaurant_key,payment_method""",ver,basis,first,after,points)
                     if fence and Counter((r["restaurant_key"],r["day"]) for r in rows)!=proof:
                         http_fixture.hold()
                 served.append(len(rows))
@@ -218,6 +227,9 @@ def test_immutable_compact_sales_model_actual_http(monkeypatch,capsys):
                             raise RuntimeError("unqualified model query")
                         try:
                             return await read_model(basis,*args)
+                        except web.HTTPServiceUnavailable:
+                            if rebuilder: await rebuilder.hint(reader,args[2],args[0],args[1])
+                            raise
                         except asyncpg.PostgresError:
                             if fence: http_fixture.hold()
                             raise
@@ -261,6 +273,14 @@ def test_immutable_compact_sales_model_actual_http(monkeypatch,capsys):
                         await asyncio.sleep(0)
                 return status,value,(time.perf_counter()-ts)*1000,captured,list(served)
             if fence:
+                from tests.labs.sales_history_fence.rebuild_fixture import Rebuilder, exercise_rebuild
+                rebuilder=Rebuilder(dsn,build,end,keys[6])
+                await rebuilder.install(conn,version,revision)
+                try:
+                    await exercise_rebuild(conn,run,end,keys[6],version,rebuilder,parity)
+                finally:
+                    await rebuilder.close()
+                    rebuilder=None
                 await http_fixture.exercise(conn,run,end,keys,version,parity)
                 return
             report={}

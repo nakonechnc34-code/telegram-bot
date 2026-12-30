@@ -51,6 +51,94 @@ test('mouse desktop keeps the original Sales document, even in a narrow window',
 test.describe('iPhone Sales',()=>{
   const {defaultBrowserType, ...phone}=devices['iPhone 13'];
   test.use(phone);
+
+  test('bounded mobile requests: identical pending scope and dismissed detail', async ({page},testInfo)=>{
+    const baseline=process.env.SALES_MOBILE_BASELINE;
+    await page.emulateMedia({reducedMotion:"reduce"});
+    await page.clock.setFixedTime(new Date('2026-12-10T12:15:00Z'));
+    await mockSales(page);
+    if(baseline) await page.route('**/sales/mobile/app.js?*',route=>route.fulfill({
+      path:baseline,contentType:'application/javascript',headers:{'Content-Security-Policy':csp}
+    }));
+    const rows=Array.from({length:18},(_,i)=>({key:"point-"+i,name:"Ресторан "+String(i+1).padStart(2,"0"),turnover:950+i*10}));
+    const calls=[], delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+    let releaseOverview,releaseClosedDetail;
+    const overviewGate=new Promise(resolve=>{releaseOverview=resolve;}), closedDetailGate=new Promise(resolve=>{releaseClosedDetail=resolve;});
+    await page.addInitScript(()=>{
+      window.fixtureRequests=[];
+      const original=window.fetch;
+      window.fetch=function(url,options){
+        if(typeof url==="string"&&url.startsWith("/api/portal/sales/")){
+          const body=options?.body ? JSON.parse(options.body) : {};
+          const item={url,body,aborted:false};
+          window.fixtureRequests.push(item);
+          options?.signal?.addEventListener("abort",()=>{item.aborted=true;},{once:true});
+        }
+        return original.call(this,url,options);
+      };
+      window.fixtureDocument=123;
+    });
+    const data=(body)=>{
+      const scoped=rows.filter(row=>body.restaurant_key?row.key===body.restaurant_key:
+        !body.restaurant_keys?.length||body.restaurant_keys.includes(row.key));
+      const total=scoped.reduce((sum,row)=>sum+row.turnover,0);
+      return {turnover:total,has_data:true,cutoff_hour:15,restaurants:scoped,previous_turnover:total,
+        metrics:{checks:scoped.length,avg_check:950,discount_share:.04},previous_metrics:{checks:scoped.length,avg_check:950,discount_share:.03},
+        channels:[{key:'hall',turnover:total,checks:scoped.length}],
+        comparisons:scoped.map(row=>({...row,current:{sales:row.turnover,hall:row.turnover,checks:1},
+          previous:{sales:row.turnover,hall:row.turnover,checks:1}})),
+        timeline:Array.from({length:7},(_,i)=>({label:String(8+i).padStart(2,"0")+":00",
+          actual:i===6?total:0,previous:i===6?total:0}))};
+    };
+    await page.route('**/api/portal/sales/*',async route=>{
+      const view=route.request().url().split('/').pop();
+      if(view==='restaurants') return route.fulfill({json:{restaurants:rows}});
+      const body=route.request().postDataJSON();calls.push({view,body});
+      if(view==='plans') return route.fulfill({json:{data:{days:1,hall_configured:true,
+        restaurants:rows.map(row=>({...row,actual:row.turnover,plan:800,plan_days:1,actual_days:1}))}}});
+      if(view!=='overview') return route.fallback();
+      // Same finite fixture latency across both revisions; no mock data leaves localhost.
+      await Promise.all([delay(1600),body.restaurant_key==='point-0'?closedDetailGate:body.restaurant_key?Promise.resolve():overviewGate]);
+      await route.fulfill({json:data(body)}).catch(()=>{});
+    });
+    const start=performance.now();
+    await page.goto('/sales/mobile');
+    await expect.poll(()=>calls.length).toBe(1);
+    // Keep the first response in flight while an unmodified directory selection is applied.
+    await page.locator('#choose-restaurants').click();
+    await expect(page.locator('#restaurant-count')).toHaveText('Все рестораны');
+    await expect(page.locator('#restaurant-list input')).toHaveCount(18);
+    await delay(250);
+    await page.locator('#apply-restaurants').click();
+    releaseOverview();
+    await expect(page.locator('#live-amount')).toBeVisible();
+    const firstReportMs=Math.round(performance.now()-start);
+    const initialCount=calls.filter(x=>x.view==='overview').length;
+    expect(initialCount).toBe(baseline?2:1);
+    await expect(page.locator('#live-amount')).not.toHaveText('—');
+    await expect(page.locator('.turnover-trigger')).toBeVisible();
+    await page.locator('nav').getByRole('button',{name:'План',exact:true}).click();
+    await expect(page.locator('#report .restaurant-card')).toHaveCount(19);
+    await page.locator('#report').getByRole('button',{name:/^Ресторан 01/}).click();
+    await expect.poll(()=>calls.some(x=>x.body.restaurant_key==="point-0")).toBe(true);
+    await page.locator('#details').getByRole('button',{name:'Закрыть',exact:true}).click();
+    await expect(page.locator('#details')).toBeHidden();
+    releaseClosedDetail();
+    await page.locator('#report').getByRole('button',{name:/^Ресторан 02/}).click();
+    await expect(page.locator('#details').getByRole('heading',{name:'Ресторан 02'})).toBeVisible();
+    await expect(page.locator('#details').getByText('Каналы продаж',{exact:true})).toBeVisible();
+    const stats=await page.evaluate(()=>window.fixtureRequests);
+    const details=stats.filter(x=>x.body.restaurant_key);
+    expect(details.map(x=>x.body.restaurant_key)).toEqual(["point-0","point-1"]);
+    expect(details.map(x=>x.aborted)).toEqual([!baseline,false]);
+    expect(await page.evaluate(()=>window.fixtureDocument)).toBe(123);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    console.log("SALES_MOBILE_REQUEST_METRICS "+JSON.stringify({
+      version:baseline?"baseline":"candidate",browser:testInfo.project.use.browserName,
+      restaurants:18,fixtureLatencyMs:1600,firstReportMs,initialCount,
+      detailRequests:details.length,dismissedDetailAborted:details[0].aborted
+    }));
+  });
   test('floating tabs hug the safe edge without covering the last report',async ({page})=>{
     await mockSales(page);
     await page.goto('/sales/mobile');

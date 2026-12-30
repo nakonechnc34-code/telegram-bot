@@ -22,6 +22,11 @@ let mode = "overview", period = "1d", custom = null, selected = null, directory 
 let draftStart, draftEnd, month, choosingEnd, reportData, reportMoscowDay, latestResultAt = 0;
 let salesMixBasis = "turnover";
 let planChannel = "all", category = "topping", ratingDescending = true, directoryRequest;
+let pendingKey, pendingQuiet, breakdownRequest;
+function abortBreakdown() {
+  breakdownRequest?.abort();
+  breakdownRequest = null;
+}
 const tabDates = {};
 const channelNames = {hall:"Касса", delivery:"Доставка", app:"Приложение", kiosk:"Киоск", other:"Не распределено"};
 const navState = (view = mode, modal = null) => ({salesView:view,salesModal:modal});
@@ -72,6 +77,7 @@ reducedMotion.addEventListener("change",()=>{
   if (!hasMotion()) for(const dialog of document.querySelectorAll("dialog[data-closing]"))dialogFinishes.get(dialog)?.();
 });
 function closeModal(dialog, animate=false) {
+  if (dialog.id === "details") abortBreakdown();
   const priorFinish=dialogFinishes.get(dialog);
   if (priorFinish) {
     if (!animate) priorFinish();
@@ -111,6 +117,7 @@ function openModal(id,source) {
 function dismiss(id) {
   const dialog=$(id);
   if (!dialog.open || dialogFinishes.has(dialog) || dialog.dataset.dismissRequested!==undefined) return;
+  if (id === "details") abortBreakdown();
   if (history.state?.salesModal===id) {dialog.dataset.dismissRequested="";history.back();}
   else closeModal(dialog,true);
 }
@@ -161,6 +168,7 @@ function line(parent, label, value, cls) {
   parent.append(row);
 }
 function details(title, build, source) {
+  abortBreakdown();
   $("detail-title").textContent = title;
   $("detail-content").replaceChildren();
   build($("detail-content"));
@@ -748,16 +756,19 @@ function hourlyPlan(box,pace) {
   }
 }
 async function restaurantBreakdown(target,key,d,isHall) {
+  abortBreakdown();
+  const controller = new AbortController();
+  breakdownRequest = controller;
   try {
     const isToday=d.date_from===moscowDay() && d.date_to===d.date_from;
     const r=await fetch("/api/portal/sales/overview",{method:"POST",credentials:"same-origin",cache:"no-store",
       headers:{"Content-Type":"application/json"},body:JSON.stringify({mobile_summary:true,channel:"all",restaurant_key:key,
-        ...(isToday ? {period:"1d"} : {period:"custom",...d})})});
-    if (!target.isConnected || !$("details").open) return;
+        ...(isToday ? {period:"1d"} : {period:"custom",...d})}),signal:controller.signal});
+    if (controller.signal.aborted || !target.isConnected || !$("details").open) return;
     if (r.status===401) {window.location.replace("/"); return;}
     if (!r.ok) throw new Error();
     const res=await r.json();
-    if (!target.isConnected || !$("details").open) return;
+    if (controller.signal.aborted || !target.isConnected || !$("details").open) return;
     target.replaceChildren();
     if (res.cutoff_hour!=null) target.append(el("p","Чеки и каналы до "+String(res.cutoff_hour).padStart(2,"0")+":00 МСК","muted"));
     line(target,isHall ? "Чеки по всем каналам" : "Чеки",res.metrics?.checks==null ? "Нет данных" : number.format(res.metrics.checks));
@@ -769,8 +780,8 @@ async function restaurantBreakdown(target,key,d,isHall) {
       line(target,label,money(stats[key]));
     }
   } catch {
-    if (target.isConnected && $("details").open) target.replaceChildren(el("p","Не удалось загрузить чеки и каналы.","muted"));
-  }
+    if (!controller.signal.aborted && target.isConnected && $("details").open) target.replaceChildren(el("p","Не удалось загрузить чеки и каналы.","muted"));
+  } finally {if (breakdownRequest === controller) breakdownRequest=null;}
 }
 function showRating(data) {
   const block=card("Цель на ресторан","rating-goal");
@@ -799,6 +810,7 @@ function showRating(data) {
   else if (data.rows.some(row=>row.quantity == null)) $("status").textContent = "Данные за выбранный период ещё не полные.";
 }
 function clearReport() {
+  abortBreakdown();
   $("report").replaceChildren();
   $("detail-content").replaceChildren();
   $("detail-title").textContent = "";
@@ -806,6 +818,14 @@ function clearReport() {
 }
 async function load(quiet = false, liveOnly = false) {
   if (quiet && (pending || mode === "more" || document.visibilityState !== "visible" || document.querySelector("dialog[open]"))) return;
+  const view = mode, d = periodDates(), requestedDay = moscowDay();
+  const body = view === "overview" ? {period,mobile_summary:true,channel:"all",...(liveOnly ? {mobile_refresh:true} : {}),
+    ...(period === "custom" ? d : {}), ...(selected ? {restaurant_keys:selected} : {})} :
+    view === "plans" ? {...d,channel:planChannel,...(selected ? {restaurant_keys:selected} : {})} :
+    {...d,category,restaurant_keys:selected || []};
+  const key = JSON.stringify([view,requestedDay,body]);
+  // Coalesce only identical requests still in flight; never reuse an old response.
+  if (!quiet && pending && !pendingQuiet && !pending.signal.aborted && pendingKey === key) {sync();return;}
   pending?.abort();
   pending = null;
   if (!quiet) {
@@ -825,11 +845,8 @@ async function load(quiet = false, liveOnly = false) {
   }
   const controller = new AbortController();
   pending = controller;
-  const view = mode, d = periodDates(), requestedDay = moscowDay();
-  const body = view === "overview" ? {period,mobile_summary:true,channel:"all",...(liveOnly ? {mobile_refresh:true} : {}),
-    ...(period === "custom" ? d : {}), ...(selected ? {restaurant_keys:selected} : {})} :
-    view === "plans" ? {...d,channel:planChannel,...(selected ? {restaurant_keys:selected} : {})} :
-    {...d,category,restaurant_keys:selected || []};
+  pendingKey = key;
+  pendingQuiet = quiet;
   if (!quiet) $("status").textContent = "Загружаем отчёт…";
   try {
     const r = await fetch("/api/portal/sales/" + view,{method:"POST",credentials:"same-origin",cache:"no-store",

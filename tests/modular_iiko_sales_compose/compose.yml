@@ -1,0 +1,121 @@
+# Private CI synthetic fixture only; no host ports at all.
+x-app: &app
+  profiles: [fixture]
+  read_only: true
+  tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777']
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 64
+  restart: 'no'
+  stop_grace_period: 8s
+  environment: &env
+    IW_SYNTHETIC_COMPOSE: '1'
+    IW_FIXTURE_CA_SHA256: ${IW_FIXTURE_CA_SHA256:?fixture CA hash}
+services:
+  db:
+    image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+    profiles: [fixture]
+    environment:
+      POSTGRES_DB: wokker_iiko_kernel_fixture
+      POSTGRES_USER: fixture_admin
+      POSTGRES_PASSWORD: synthetic_admin_only
+    command: [postgres, -c, ssl=on, -c, ssl_cert_file=/tls/server.crt, -c, ssl_key_file=/tls/server.key, -c, hba_file=/tls/pg_hba.conf, -c, max_connections=30, -c, shared_buffers=64MB]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U fixture_admin -d wokker_iiko_kernel_fixture]
+      interval: 2s
+      timeout: 3s
+      retries: 50
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 128
+    volumes:
+      - fixture_db:/var/lib/postgresql/data
+      - ${IW_FIXTURE_DIR:?fixture dir}/db-tls:/tls:ro
+      - ${IW_FIXTURE_STAGE:?fixture stage}/sql:/docker-entrypoint-initdb.d:ro
+    networks:
+      collector_db:
+        aliases: [pg-fixture.wokker.test]
+      sales_db:
+        aliases: [pg-fixture.wokker.test]
+  collector:
+    <<: *app
+    build:
+      context: ${IW_FIXTURE_STAGE:?fixture stage}
+      dockerfile: Dockerfile
+      target: collector
+    container_name: ${IW_RUN_ID:?fixture id}-collector
+    user: '10001:10001'
+    scale: 1
+    mem_limit: 384m
+    cpus: 0.75
+    volumes:
+      - ${IW_FIXTURE_DIR:?fixture dir}/ca.crt:/fixture-ca.crt:ro
+    networks: [collector_db]
+    depends_on:
+      db: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, collector_fixture.py, status]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  sales:
+    <<: *app
+    build:
+      context: ${IW_FIXTURE_STAGE:?fixture stage}
+      dockerfile: Dockerfile
+      target: sales
+    user: '10002:11002'
+    mem_limit: 256m
+    cpus: 0.5
+    volumes:
+      - ${IW_FIXTURE_DIR:?fixture dir}/ca.crt:/fixture-ca.crt:ro
+      - ${IW_FIXTURE_DIR:?fixture dir}/sales-ipc:/ipc/sales
+    networks: [sales_db]
+    depends_on:
+      db: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, sales_fixture.py, probe]
+      interval: 2s
+      timeout: 4s
+      retries: 30
+  portal:
+    <<: *app
+    build:
+      context: ${IW_FIXTURE_STAGE:?fixture stage}
+      dockerfile: Dockerfile
+      target: portal
+    user: '10003:10003'
+    group_add: ['11002']
+    mem_limit: 128m
+    cpus: 0.25
+    volumes:
+      - ${IW_FIXTURE_DIR:?fixture dir}/edge-tls:/edge:ro
+      - ${IW_FIXTURE_DIR:?fixture dir}/ca.crt:/fixture-ca.crt:ro
+      - ${IW_FIXTURE_DIR:?fixture dir}/sales-ipc:/ipc/sales:ro
+    networks:
+      entry:
+        aliases: [portal-fixture.wokker.test]
+    healthcheck:
+      test: [CMD, python, smoke_client.py, ready]
+      interval: 2s
+      timeout: 4s
+      retries: 30
+  smoke:
+    <<: *app
+    build:
+      context: ${IW_FIXTURE_STAGE:?fixture stage}
+      dockerfile: Dockerfile
+      target: smoke
+    user: '10004:10004'
+    mem_limit: 128m
+    cpus: 0.25
+    volumes:
+      - ${IW_FIXTURE_DIR:?fixture dir}/ca.crt:/fixture-ca.crt:ro
+    networks: [entry]
+networks:
+  collector_db: {internal: true}
+  sales_db: {internal: true}
+  entry: {internal: true}
+volumes:
+  fixture_db:

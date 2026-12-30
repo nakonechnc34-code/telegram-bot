@@ -12,7 +12,15 @@ CREATE TABLE wokker_vendor_reviews.alert_worker_control (
 ALTER TABLE wokker_vendor_reviews.alert_worker_control OWNER TO wokker_yandex_storage;
 ALTER TABLE wokker_vendor_reviews.alert_worker_control ENABLE ROW LEVEL SECURITY;
 ALTER TABLE wokker_vendor_reviews.alert_worker_control FORCE ROW LEVEL SECURITY;
-REVOKE ALL ON wokker_vendor_reviews.alert_worker_control FROM PUBLIC, anon, authenticated, service_role, authenticator, wokker_yandex_runtime;
+REVOKE ALL ON wokker_vendor_reviews.alert_worker_control FROM PUBLIC, wokker_yandex_runtime;
+DO $ DECLARE api_role text;
+BEGIN
+ FOREACH api_role IN ARRAY ARRAY['anon','authenticated','service_role','authenticator'] LOOP
+  IF EXISTS(SELECT FROM pg_roles WHERE rolname=api_role) THEN
+   EXECUTE format('REVOKE ALL ON wokker_vendor_reviews.alert_worker_control FROM %I',api_role);
+  END IF;
+ END LOOP;
+END $;
 GRANT SELECT, UPDATE(last_result,last_attempt) ON wokker_vendor_reviews.alert_worker_control TO wokker_yandex_runtime;
 CREATE POLICY scoped_runtime ON wokker_vendor_reviews.alert_worker_control TO wokker_yandex_runtime
  USING (true) WITH CHECK (true);

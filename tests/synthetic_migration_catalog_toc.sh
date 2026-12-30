@@ -21,6 +21,8 @@ echo "CATALOG_SQL_SHA256 $(sha256sum scripts/migration_catalog_manifest.sql|cut 
 echo "TOC_GUARD_SHA256 $(sha256sum scripts/migration_toc_guard.py|cut -d' ' -f1)"
 admin < tests/fixtures/migration_catalog_toc_fixture.sql
 admin < scripts/migration_catalog_manifest.sql > "$tmp/manifest.json"
+row_manifest(){ "$@" < tests/fixtures/migration_restore_row_hashes.sql | python3 tests/migration_restore_row_manifest.py "$tmp/manifest.json"; }
+row_manifest admin > "$tmp/source.rows"
 python3 - "$tmp/manifest.json" <<'PY'
 import json,sys
 m=json.load(open(sys.argv[1]))
@@ -85,3 +87,34 @@ target < "$tmp/plan/acl.review.sql"
 [[ "$(target -c "SELECT NOT convalidated FROM pg_constraint WHERE conname='fixture_orders_check'")" == t ]]
 [[ "$(admin -c "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid='public.control_checks'::regclass")" == postgres ]]
 echo 'PASS actual disposable target explicit owner/ACL plan; source fixture owner unchanged'
+
+# All ordinary fixture rows, including empty tables, under normalized owners.
+row_manifest target > "$tmp/target.rows"
+cmp "$tmp/source.rows" "$tmp/target.rows"
+row_manifest admin > "$tmp/source-recheck.rows"
+cmp "$tmp/source.rows" "$tmp/source-recheck.rows"
+echo 'PASS complete table multiset count/digest after restore and owner/ACL mapping'
+must_mismatch(){
+  if row_manifest target > "$tmp/modified.rows" && cmp -s "$tmp/source.rows" "$tmp/modified.rows";then
+    echo 'HOLD changed data/object accepted';exit 2
+  fi
+}
+# Valid same-count tampering must be detected even when metadata is unchanged.
+target -c 'UPDATE public.control_checks SET score=score+1'
+must_mismatch
+target -c 'UPDATE public.control_checks SET score=score-1'
+target -c 'DELETE FROM public.fixture_orders'
+must_mismatch
+target -c "INSERT INTO public.fixture_orders(id,check_id,label) VALUES(1,1,'synthetic')"
+target -c "INSERT INTO public.fixture_orders(id,check_id,label) VALUES(999,1,'extra')"
+must_mismatch
+target -c 'DELETE FROM public.fixture_orders WHERE id=999'
+target -c 'CREATE TABLE public.extra_empty(id integer)'
+must_mismatch
+target -c 'DROP TABLE public.extra_empty'
+row_manifest target > "$tmp/target-recheck.rows"
+cmp "$tmp/source.rows" "$tmp/target-recheck.rows"
+target -c 'DROP TABLE wokker_yandex_health.fixture_health'
+must_mismatch
+echo 'PASS same-count update, missing/extra row, extra/missing empty table detected'
+# Target is disposable, never switched to serving traffic. Trap removes it.

@@ -1,6 +1,7 @@
 # Synthetic Windows PowerShell 5.1 only. No owner PC, source endpoint, or live credential.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue' # PS5.1 download progress rendering is expensive
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:WOKKER_WINDOWS_BACKUP_SYNTHETIC -ne '1' -or
     $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -lt 1 -or
     -not [Environment]::Is64BitProcess -or $args.Count -ne 0) { throw 'STOP synthetic PS5.1 runner required' }

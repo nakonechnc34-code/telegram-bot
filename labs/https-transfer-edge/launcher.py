@@ -90,8 +90,8 @@ def plan(config,public):
     ca=root_file(config/"ca.pem",0o440); leaf=root_file(config/"server.pem",0o440)
     if sha(ca)!=r.get("ca_sha256") or sha(ssl.PEM_cert_to_DER_cert(leaf.decode("ascii")))!=r.get("server_sha256"):
         raise Hold("server identity mismatch")
-    san=command(["openssl","x509","-in",str(config/"server.pem"),"-noout","-ext","subjectAltName"]).decode().strip().splitlines()
-    if san!=["X509v3 Subject Alternative Name:","    IP Address:"+e["server_ip"]]: raise Hold("exact IP SAN required")
+    san=[line.strip() for line in command(["openssl","x509","-in",str(config/"server.pem"),"-noout","-ext","subjectAltName"]).decode().splitlines()]
+    if san!=["X509v3 Subject Alternative Name:","IP Address:"+e["server_ip"]]: raise Hold("exact IP SAN required")
     command(["openssl","verify","-CAfile",str(config/"ca.pem"),"-purpose","sslserver","-verify_ip",e["server_ip"],str(config/"server.pem")])
     return e,r
 
@@ -223,7 +223,10 @@ def main():
         print("OFF"); return 2
     os.umask(0o077)
     try: run(a.config_dir,a.approved_public_synthetic); return 0
-    except (OSError,ValueError,TypeError,KeyError,Hold,subprocess.TimeoutExpired):
+    except (OSError,ValueError,TypeError,KeyError,Hold,subprocess.TimeoutExpired) as exc:
+        # Only a synthetic local fixture gets a fixed gate diagnostic, never public data.
+        if a.local_fixture:
+            print("LOCAL_FIXTURE_GATE:"+ (str(exc) if isinstance(exc,Hold) else type(exc).__name__),file=sys.stderr)
         print("HOLD",flush=True); return 2
 
 if __name__=="__main__": raise SystemExit(main())

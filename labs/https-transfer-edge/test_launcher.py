@@ -178,10 +178,10 @@ class Edge(unittest.TestCase):
         for key,value in (("synthetic",False),("allowed_ip","127.0.0.2"),("edge_uid",self.uid),("expires",int(time.time())+300)):
             self.edge=dict(original); self.edge[key]=value; self.write_plans()
             p=self.invoke(); out,err=p.communicate(timeout=5)
-            self.assertEqual((p.returncode,out.strip(),err),(2,"HOLD",""),key)
+            self.assertEqual((p.returncode,out.strip()),(2,"HOLD"),key); self.assertTrue(err.startswith("LOCAL_FIXTURE_GATE:"))
         self.edge=original; self.plan["max_bytes"]=4*1024**2+1; self.write_plans()
         p=self.invoke(); out,err=p.communicate(timeout=5)
-        self.assertEqual((p.returncode,out.strip(),err),(2,"HOLD",""))
+        self.assertEqual((p.returncode,out.strip()),(2,"HOLD")); self.assertTrue(err.startswith("LOCAL_FIXTURE_GATE:"))
         self.assertFalse(any(self.spool.iterdir()))
 
 if __name__=="__main__": unittest.main()

@@ -1,0 +1,27 @@
+name: PG17 Linux one-shot (synthetic only)
+on:
+  pull_request:
+    paths:
+      - 'tools/pg17-once/**'
+      - '.github/workflows/pg17-once.yml'
+permissions:
+  contents: read
+concurrency:
+  group: pg17-once-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Fetch pinned receiver and synthetic SQL from the same repository
+        run: |
+          git fetch --no-tags --depth=1 origin \
+            50ccbb6023c235a96eade9751705c26177958da8 \
+            664feeb7289edfba2752183e21babfa7f2bdf8cb
+      - name: Isolated PG17, age, mTLS and disposable restore
+        working-directory: tools/pg17-once
+        run: bash rehearse.sh

@@ -1,0 +1,33 @@
+name: Sales mobile cold-entry profile
+on:
+  pull_request:
+    paths:
+      - 'labs/sales_mobile_entry_profile.cjs'
+      - '.github/workflows/sales-mobile-entry-profile.yml'
+permissions:
+  contents: read
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - working-directory: tests/browser
+        run: npm install --no-audit --no-fund
+      - working-directory: tests/browser
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+      - name: Confirm exact current mobile asset profile
+        run: |
+          test "$(git hash-object frontend/sales-mobile.js)" = 5ec13aa55f10349667360ecc4c888716782453b9
+          test "$(git hash-object frontend/sales-mobile.html)" = c9fbcbd666b126f983cf42de17fa1bf15a8d2020
+          test "$(git hash-object frontend/sales-mobile.css)" = 1b8888521300d35405142cc8ab563fb1655a2635
+          test "$(git hash-object frontend/portal-module.js)" = 0bd487ff7c91ba41bc5a155450998122c9b22556
+          test "$(git hash-object frontend/portal-module.css)" = 36ead6f860282417c39ebad6dda206a0217187f8
+          node labs/sales_mobile_entry_profile.cjs ${{ matrix.browser }}

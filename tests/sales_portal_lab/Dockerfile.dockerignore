@@ -7,4 +7,5 @@
 !middleware/*.py
 !scripts/*.py
 !tests/sales_portal_lab/reader.py
+!tests/sales_portal_lab/projection.py
 !utils/invoice_bridge/contract.py

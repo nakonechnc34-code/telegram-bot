@@ -16,14 +16,14 @@ from psycopg2.pool import ThreadedConnectionPool
 
 if os.getenv("SALES_LAB") != "1" or os.getuid() != 10003 or os.getenv("DATABASE_URL"):
     raise RuntimeError("fixture refused")
-DB = "postgresql://portal_fixture:portal_local_only@/wokker_iiko_kernel_fixture?host=/var/run/postgresql"
+DB = "postgresql://portal_fixture:portal_local_only@/wokker_sales_fence_lab?host=/var/run/postgresql"
 os.environ.update(DATABASE_URL=DB, ADMIN_PASSWORD="unused", WOKKER_PORTAL_PRIMARY="1",
                   WOKKER_PORTAL_PILOT="1", WOKKER_PORTAL_SESSION_SECRET=secrets.token_hex(32))
 
 import db
 from routes import portal_sales, portal_session as session, sales, portal_original
 from utils.sales_overview_bridge import read_overview, CLOCK
-from datetime import datetime
+from datetime import datetime, timedelta
 
 logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
 COOKIES = {(n, mobile): ("m." if mobile else "") + secrets.token_urlsafe(32)
@@ -175,7 +175,44 @@ async def main():
             assert actual == reference[view]
             print("RESTART", view, round(cold, 2), "ms")
             await measure(before, after, view, actual)
-        await phase("measured", "stale")
+        week={"period":"custom","date_from":str(datetime.now(CLOCK).date()-timedelta(days=7)),
+              "date_to":str(datetime.now(CLOCK).date()-timedelta(days=1))}
+        wk, _ = await request(before,"mobile",extra=week)
+        assert wk["has_data"] and (await request(after,"mobile",extra=week))[0] == wk
+        # Same already-authenticated HTTP clients, same immutable input, one real
+        # Sales process restart before EVERY paired first read, no payload warmup.
+        Path("/tmp/measured").touch()
+        for kind in ("mobile","week"):
+            samples=[[],[]]
+            for i in range(16):
+                await phase(f"cold_request_{kind}_{i}",f"cold_ready_{kind}_{i}")
+                report,ms=await request(after,"mobile",extra=week if kind=="week" else None)
+                assert report == (wk if kind=="week" else reference["mobile"])
+                samples[(0,1,1,0)[i%4]].append(ms)
+            print("COLD_ABBA_PROCESS_RESTART",kind,"n=8/arm p50,p95(max) ms",
+                  *(round(x,2) for arm in samples for x in stats(arm)),flush=True)
+        await phase("cold_done","projection_back")
+        warm=[[],[]]
+        for arm in (0,1,1,0):
+            for _ in range(6):
+                report,ms=await request((before,after)[arm],"mobile",extra=week)
+                assert report==wk
+                warm[arm].append(ms)
+        print("WARM_WEEK n=12/arm p50,p95(max) ms",*(round(x,2) for arm in warm for x in stats(arm)),flush=True)
+        solo={**week,"restaurant_keys":["f01"]}
+        old,_=await request(after,"mobile",extra=solo)
+        await request(after,"mobile",24,403,solo)
+        await request(after,"mobile",28,401,solo)
+        await phase("before_edit","revision_changed")
+        await request(after,"mobile",expected=503,extra=solo)
+        await request(after,"mobile",expected=503)
+        changed,_=await request(before,"mobile",extra=solo)
+        assert changed!=old and changed["previous_turnover"]==old["previous_turnover"]+77
+        await phase("refused_old","rebuilt")
+        assert (await request(after,"mobile",extra=solo))[0]==changed
+        await phase("result_changed","missing_day")
+        await request(after,"mobile",expected=503,extra=solo)
+        await phase("history_done","stale")
         for view in ("desktop", "mobile"):
             await request(after, view, expected=503)
         await request(after, "mobile", extra={"restaurant_keys": ["f02"]})

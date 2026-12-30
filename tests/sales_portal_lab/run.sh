@@ -17,6 +17,14 @@ docker build --secret id=proxy_ca,src=/etc/ssl/certs/ca-certificates.crt \
   -f "$lab/Dockerfile" -t "$COMPOSE_PROJECT_NAME-sales" . -q
 d up -d --wait db
 d run --rm --no-deps -T seed
+# Keep both upstream PG17 database gates: #914 seeds its own DB; #927
+# installs unchanged and under its restricted owner in this disconnected clone.
+pg() {
+    d exec -T -e PGPASSWORD=local_fixture_only db psql -X -v ON_ERROR_STOP=1 -U fixture_admin -d wokker_sales_fence_lab "$@"
+}
+d exec -T -e PGPASSWORD=local_fixture_only db createdb -U fixture_admin -T wokker_iiko_kernel_fixture wokker_sales_fence_lab
+cat "$lab/projection-setup.sql" "$lab/pinned/history-fence.sql" "$lab/projection-grants.sql" | pg
+d run --rm --no-deps -T projection
 d up -d --wait sales
 d up -d portal
 portal=$(d ps -q portal)
@@ -38,7 +46,32 @@ wait_for checked
 d up -d --wait --no-deps sales
 d exec -T portal touch /tmp/restarted
 wait_for measured
-d exec -T -e PGPASSWORD=local_fixture_only db psql -U fixture_admin -d wokker_iiko_kernel_fixture -v ON_ERROR_STOP=1 \
+# Matched first-request samples: restart the actual process before each arm, no warmup.
+for kind in mobile week; do
+  for i in {0..15}; do
+    case $((i%4)) in 0|3) arm=raw;; *) arm=projection;; esac
+    wait_for "cold_request_${kind}_$i"
+    SALES_COLD_ARM=$arm d up -d --force-recreate --wait --no-deps sales
+    d exec -T portal touch "/tmp/cold_ready_${kind}_$i"
+  done
+done
+wait_for cold_done
+d up -d --force-recreate --wait --no-deps sales
+d exec -T portal touch /tmp/projection_back
+wait_for before_edit
+pg -c "UPDATE sales_records SET total_amount=total_amount+77 WHERE id=(SELECT min(id) FROM sales_records WHERE restaurant_key='f01' AND sale_date=current_date-9)"
+d exec -T portal touch /tmp/revision_changed
+wait_for refused_old
+d run --rm --no-deps -T projection python tests/sales_portal_lab/projection.py --week-only
+d exec -T portal touch /tmp/rebuilt
+wait_for result_changed
+pg -c "DELETE FROM sales_records WHERE restaurant_key='f01' AND sale_date=current_date-2"
+if d run --rm --no-deps -T projection python tests/sales_portal_lab/projection.py --week-only; then
+  echo 'Missing buckets cannot be published'; exit 1
+fi
+d exec -T portal touch /tmp/missing_day
+wait_for history_done
+d exec -T -e PGPASSWORD=local_fixture_only db psql -U fixture_admin -d wokker_sales_fence_lab -v ON_ERROR_STOP=1 \
     -c "UPDATE wokker_iiko_kernel_lab.account SET held=true WHERE account=(SELECT account FROM fixture_pin WHERE restaurant='f01')"
 d exec -T portal touch /tmp/stale
 test "$(docker wait "$portal")" = 0

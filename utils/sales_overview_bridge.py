@@ -4,7 +4,7 @@ import json
 import secrets
 import socket
 import struct
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from aiohttp import web
@@ -31,6 +31,15 @@ def validate_scope(report, keys, view, refresh, day, hour):
     if refresh:
         if set(body) != {"live_today"} or body["live_today"]["date"] != day:
             raise ValueError()
+    elif view == "week":
+        d = date.fromisoformat(day)
+        if (body["date_from"] != str(d-timedelta(days=7)) or body["date_to"] != str(d-timedelta(days=1))
+                or body["cutoff_hour"] is not None or body["live_today"] is not None):
+            raise ValueError()
+        exact(body["restaurants"])
+        exact(body["comparisons"])
+        if body["discount_month"] is not None:
+            exact(body["discount_month"]["restaurants"])
     elif desktop:
         exact(body["by_restaurant"])
         exact(body["executive_restaurants"])

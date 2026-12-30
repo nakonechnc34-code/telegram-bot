@@ -1,6 +1,6 @@
 """Portal-only delegation: deny before IPC, check both ends of a scoped response."""
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 
 import pytest
@@ -99,3 +99,14 @@ def test_bridge_rejects_mismatched_response(monkeypatch, failure):
     monkeypatch.setattr(bridge, "peer_uid", lambda writer: 999 if failure == "wrong-peer" else 10002)
     res = asyncio.run(bridge.read_overview(["a", "b"], now, "mobile", False))
     assert res.status == 503 and set(json.loads(res.body)) == {"error"}
+
+def test_completed_week_checks_scope_and_never_uses_live_today():
+    day = datetime.now(bridge.CLOCK).date()
+    rows = [{"key": "f01"}]
+    body = dict(date_from=str(day-timedelta(days=7)), date_to=str(day-timedelta(days=1)),
+                live_today=None, cutoff_hour=None, restaurants=rows, comparisons=rows, discount_month=None)
+    bridge.validate_scope(body, ["f01"], "week", False, str(day), 12)
+    for bad in ({"live_today": {}}, {"date_to": str(day)}, {"comparisons": []},
+                {"discount_month": {"restaurants": [{"key":"f02"}]}}):
+        with pytest.raises(ValueError):
+            bridge.validate_scope({**body, **bad}, ["f01"], "week", False, str(day), 12)

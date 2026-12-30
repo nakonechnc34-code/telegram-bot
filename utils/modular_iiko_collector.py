@@ -13,6 +13,7 @@ import os
 import re
 from time import monotonic
 from urllib.parse import urlsplit
+from urllib.request import build_opener, ProxyHandler, Request
 
 from scripts import check_iiko_sales_access as access
 from utils import iiko_sales, iiko_shared_admission as admission
@@ -74,12 +75,14 @@ def _ready(scope,card,proof,env):
 class _Boundary:
     """No fallback opener. Only exact read paths while durable permit verified.
 
-    The delegate is injected by the synthetic harness; no real opener factory
-    exists here. A second metadata request is blocked before physical HTTP.
+    The fixture may supply only a numeric loopback port. URLs, proxy,
+    redirects and real hosts cannot be injected. A second metadata request
+    is blocked before physical HTTP.
     """
-    def __init__(self,scope,card,proof,delegate,permit_active):
+    def __init__(self,scope,card,proof,port,permit_active):
         self.scope,self.card,self.proof=scope,card,proof
-        self.delegate,self.permit_active=delegate,permit_active
+        self.port,self.permit_active=port,permit_active
+        self.local=build_opener(ProxyHandler({}),access.NoRedirect())
         self.calls={}
         self.started=monotonic()
         self.denied=False
@@ -96,7 +99,9 @@ class _Boundary:
             self.denied=True
             raise ValueError("collector_boundary_hold")
         self.calls[path]=self.calls.get(path,0)+1
-        return self.delegate.open(request,timeout=timeout)
+        local=Request('http://127.0.0.1:'+str(self.port)+path,request.data,
+                      dict(request.header_items()),method='POST')
+        return self.local.open(local,timeout=timeout)
 
 
 def _convert(scope,days,result):
@@ -126,16 +131,16 @@ def _convert(scope,days,result):
     return Observation(scope,datetime.now(timezone.utc),True,payload)
 
 
-def run_fixture_once(kernel,scope,card,proof,*,delegate,permit_active):
+def run_fixture_once(kernel,scope,card,proof,*,port,permit_active):
     """Test harness only. A durable kernel claim precedes construction of the adapter."""
     if os.getenv(ENABLE)!="1":
         return "disabled"
     if (type(kernel) is not Kernel or not kernel.enabled
             or not _ready(scope,card,proof,os.environ) or not callable(permit_active)
-            or delegate is None or not callable(getattr(delegate,"open",None))):
+            or type(port) is not int or not 1024<=port<=65535):
         return "unqualified"
     def adapter(active,days):
-        boundary=_Boundary(active,card,proof,delegate,permit_active)
+        boundary=_Boundary(active,card,proof,port,permit_active)
         try:
             result=iiko_sales.fetch_card_sales_range(
                 card,*days,opener=boundary,with_metrics=True,with_channel_checks=True,

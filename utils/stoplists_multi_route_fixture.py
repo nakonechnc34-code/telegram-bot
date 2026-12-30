@@ -18,6 +18,7 @@ from utils.stoplists_outbox_fixture import (
 from utils.stoplists_runtime_fixture import _decode, _encode, _mapping, _enabled, READ_FLAG, DISPATCH_FLAG
 from utils.stoplists_preview import SummaryPoint, event_preview, summary_preview
 from utils.stoplists_schedule_preview import _route, planned_summary_slot
+from utils import stoplists_worker_fence_fixture as worker_fence
 
 MULTI_FLAG = "WOKKER_STOPLIST_MULTI_ROUTE_FIXTURE"
 MAX_ROUTES = 100
@@ -82,7 +83,8 @@ def _checked_routes(routes,points,source_plan):
     return authorities,mapping
 
 
-def _authority_rows(cur,source_plan,authorities,now):
+def _authority_rows(cur,source_plan,authorities,now,routes):
+    worker_fence.verify_plans(cur,routes)
     cur.execute("SELECT authority FROM public.stoplists_multi_fixture_source WHERE singleton FOR SHARE")
     if cur.fetchone()!=(source_authority(source_plan),):
         raise OutboxError("source_authority_changed")
@@ -95,6 +97,7 @@ def _authority_rows(cur,source_plan,authorities,now):
 
 
 def _lock_store(cur):
+    fenced=worker_fence.fence(cur)
     cur.execute("SELECT pg_advisory_xact_lock(1904821)")
     cur.execute("SELECT to_regclass('public.stoplists_runtime_fixture_owner')")
     if cur.fetchone()[0] is not None:
@@ -104,6 +107,7 @@ def _lock_store(cur):
         WHERE b.outbox_id IS NULL)""")
     if cur.fetchone()[0]:
         raise OutboxError("unscoped_outbox")
+    return fenced
 
 
 def _bind(cur,uid,route_id):
@@ -157,7 +161,7 @@ class MultiRouteScheduler:
         authorities,_=_checked_routes(routes,points,source_plan)
         with self.store.transaction() as cur:
             _lock_store(cur)
-            if not _authority_rows(cur,source_plan,authorities,now):
+            if not _authority_rows(cur,source_plan,authorities,now,routes):
                 return None
             cur.execute("INSERT INTO public.stoplists_multi_fixture_poll(singleton,next_due) VALUES(TRUE,%s) ON CONFLICT DO NOTHING",(now,))
             cur.execute("SELECT next_due,claim_token,lease_until FROM public.stoplists_multi_fixture_poll WHERE singleton FOR UPDATE")
@@ -189,7 +193,7 @@ class MultiRouteScheduler:
                 (now+POLL_INTERVAL,claim.token,now))
             return cur.rowcount==1
 
-    def publish(self, routes, points, source_plan, batch, proofs, labels, now):
+    def publish(self, routes, points, source_plan, batch, proofs, labels, now, *,poll_claim=None):
         """One global writer for all authorized destinations. Source fetch is
         upstream (#828), exactly once; no network call per route or restaurant.
         """
@@ -204,8 +208,15 @@ class MultiRouteScheduler:
         result=[]
         with self.store.transaction() as cur:
             # Singleton and multi-route cannot publish into one outbox.
-            _lock_store(cur)
-            active=_authority_rows(cur,source_plan,authorities,now)
+            fenced=_lock_store(cur)
+            if fenced or poll_claim is not None:
+                if (type(poll_claim) is not PollClaim or poll_claim.authority!=source_authority(source_plan)
+                        or not poll_claim.started_at<=batch.snapshot.observed_at<=now):
+                    raise OutboxError("claim_scope_mismatch")
+                cur.execute("SELECT 1 FROM public.stoplists_multi_fixture_poll WHERE singleton AND claim_token=%s AND lease_until>%s FOR UPDATE",(poll_claim.token,now))
+                if cur.fetchone() is None:
+                    raise OutboxError("claim_expired")
+            active=_authority_rows(cur,source_plan,authorities,now,routes)
             if not active:
                 return ()
             data=reconcile_inputs(batch.snapshot,proofs,current_plan=source_plan,now=now)
@@ -228,6 +239,10 @@ class MultiRouteScheduler:
                 chat,topic=_recipient(route.recipient,route.plan)
                 for obs in observations:
                     if obs.scope not in accepted or obs.state.restaurant_key not in names or not route.plan["monitor"]:
+                        continue
+                    # Point-level notifications cannot declare a removal when a
+                    # second terminal group may still be STOP or unknown.
+                    if fenced and sum(p==obs.state.restaurant_key for p in mapping.values())!=1:
                         continue
                     for placing in (True,False):
                         transitions=tuple(t for t in obs.transitions
@@ -277,7 +292,7 @@ class MultiRouteScheduler:
         chat,topic=_recipient(route.recipient,route.plan)
         with self.store.transaction() as cur:
             _lock_store(cur)
-            if route_id not in _authority_rows(cur,source_plan,authorities,now):
+            if route_id not in _authority_rows(cur,source_plan,authorities,now,routes):
                 return "disabled"
             self.store._quarantine(cur,chat,topic,now)
             claim=self.store._claim(cur,chat,topic,now,60)
@@ -288,11 +303,14 @@ class MultiRouteScheduler:
         if claim is None:
             return "empty"
         with self.store.transaction() as cur:
-            active=route_id in _authority_rows(cur,source_plan,authorities,now)
-        if not active or not _on(DISPATCH_FLAG):
-            return self.store.complete(route.recipient,claim,MockOutcome("unknown"))
-        try:
-            outcome=sender.send(claim)
-        except Exception:
-            outcome=MockOutcome("unknown")
+            active=route_id in _authority_rows(cur,source_plan,authorities,now,routes)
+            if not active or not _on(DISPATCH_FLAG):
+                outcome=MockOutcome("unknown")
+            else:
+                # The row-share locks protect exact grant and worker epoch
+                # throughout the bounded mock send. No real transport exists.
+                try:
+                    outcome=sender.send(claim)
+                except Exception:
+                    outcome=MockOutcome("unknown")
         return self.store.complete(route.recipient,claim,outcome)

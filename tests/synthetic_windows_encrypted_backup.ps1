@@ -294,6 +294,24 @@ try {
     } finally { $memory.Dispose();Kill-Proc $decProc }
     Assert ($binReceipt.Length -eq (Get-Item -LiteralPath $binFinal).Length) 'cipher receipt length'
     Write-Output 'PASS PowerShell 5.1 binary age stream, no plaintext file'
+    # Actual native age passphrase prompting in a distinct CI-only console:
+    # no production credentials, no password in argv/stdin/PS history.
+    $passScript=Join-Path $PSScriptRoot '..\scripts\windows-age-passphrase-challenge.ps1'
+    git -c core.autocrlf=false checkout-index -f -- scripts/windows-age-passphrase-challenge.ps1
+    Assert ($LASTEXITCODE -eq 0) 'passphrase exact checkout'
+    Write-Output ('PASSPHRASE_SCRIPT_SHA256 '+(Get-FileHash -LiteralPath $passScript -Algorithm SHA256).Hash)
+    Assert-Failure { & $passScript } (Join-Path $work 'never-default-passphrase')
+    $challengeProc=$null
+    try {
+        $passArgs='-NoProfile -File "'+$passScript+'" -SyntheticPassphraseChallenge -SyntheticRoot "'+$work+'"'
+        $challengeProc=Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $passArgs -WindowStyle Hidden -PassThru
+        Assert ($challengeProc.WaitForExit(240000)) 'native passphrase challenge timeout'
+        $challengeFailure=Join-Path $work 'passphrase-console-failure.txt'
+        if(Test-Path -LiteralPath $challengeFailure){Write-Output ([IO.File]::ReadAllText($challengeFailure))}
+        Assert ($challengeProc.ExitCode -eq 0) 'native passphrase challenge failed'
+        Assert ([IO.File]::ReadAllText((Join-Path $work 'passphrase-console-receipt.txt')) -ceq 'PASSPHRASE_CHALLENGE_OK_NO_DB') 'native passphrase receipt'
+    } finally { Kill-Proc $challengeProc }
+    Write-Output 'PASS actual Windows no-echo passphrase console, raw header gate, byte-exact synthetic decrypt'
 
     $failedFinal=Join-Path $work 'producer-fail.age'
     Assert-Failure { Encrypt-Archive (New-PowerShellProducer ($binaryCode+';exit 7')) $recipient $failedFinal } $failedFinal

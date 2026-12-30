@@ -14,9 +14,12 @@ GRANT USAGE ON SCHEMA wokker_iiko_kernel_lab TO wokker_iiko_retention_gc,wokker_
 
 CREATE TABLE wokker_iiko_kernel_lab.retention_budget(
  singleton boolean PRIMARY KEY CHECK(singleton),logical_bytes bigint NOT NULL CHECK(logical_bytes BETWEEN 0 AND 536870912),
- versions bigint NOT NULL CHECK(versions BETWEEN 0 AND 65536)
+ versions bigint NOT NULL CHECK(versions BETWEEN 0 AND 65536),
+ lineage_count bigint NOT NULL CHECK(lineage_count BETWEEN 0 AND 131072),
+ facts_bytes bigint NOT NULL CHECK(facts_bytes BETWEEN 0 AND 536870912),
+ facts_count bigint NOT NULL CHECK(facts_count BETWEEN 0 AND 262144)
 );
-INSERT INTO wokker_iiko_kernel_lab.retention_budget VALUES(true,0,0);
+INSERT INTO wokker_iiko_kernel_lab.retention_budget VALUES(true,0,0,0,0,0);
 CREATE TABLE wokker_iiko_kernel_lab.lineage(
  account uuid,revision uuid,restaurant text,mapping text NOT NULL,business_day date,generation bigint,
  digest text NOT NULL,observed_at timestamptz NOT NULL,canonical_bytes integer NOT NULL,
@@ -84,8 +87,8 @@ CREATE FUNCTION wokker_iiko_kernel_lab.lineage_insert() RETURNS trigger
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
  UPDATE wokker_iiko_kernel_lab.retention_budget
- SET logical_bytes=logical_bytes+NEW.canonical_bytes,versions=versions+1
- WHERE singleton AND logical_bytes+NEW.canonical_bytes<=536870912 AND versions<65536;
+ SET logical_bytes=logical_bytes+NEW.canonical_bytes,versions=versions+1,lineage_count=lineage_count+1
+ WHERE singleton AND logical_bytes+NEW.canonical_bytes<=536870912 AND versions<65536 AND lineage_count<131072;
  IF NOT FOUND THEN RAISE EXCEPTION 'aggregate_budget_hold'; END IF;
  INSERT INTO wokker_iiko_kernel_lab.lineage(account,revision,restaurant,mapping,business_day,generation,digest,observed_at,canonical_bytes)
  VALUES(NEW.account,NEW.revision,NEW.restaurant,NEW.mapping,NEW.business_day,NEW.generation,NEW.digest,NEW.observed_at,NEW.canonical_bytes);
@@ -132,8 +135,11 @@ BEGIN
   RAISE EXCEPTION 'ack_conflict';
  END IF;
  IF gen IS NULL OR gen<>old_gen+1 OR dig IS NULL OR body IS NULL THEN RAISE EXCEPTION 'ack_gap'; END IF;
- SELECT s.digest,s.payload INTO src FROM wokker_iiko_kernel_lab.snapshot s WHERE s.account=aid AND s.revision=rev AND s.restaurant=rest AND s.mapping=map AND s.business_day=day AND s.generation=gen;
+ SELECT s.digest,s.payload,s.canonical_bytes INTO src FROM wokker_iiko_kernel_lab.snapshot s WHERE s.account=aid AND s.revision=rev AND s.restaurant=rest AND s.mapping=map AND s.business_day=day AND s.generation=gen;
  IF NOT FOUND OR src.digest<>dig OR src.payload<>body THEN RAISE EXCEPTION 'ack_mismatch'; END IF;
+ UPDATE wokker_iiko_kernel_lab.retention_budget z SET facts_bytes=z.facts_bytes+src.canonical_bytes,facts_count=z.facts_count+1
+ WHERE z.singleton AND z.facts_bytes+src.canonical_bytes<=536870912 AND z.facts_count<262144;
+ IF NOT FOUND THEN RAISE EXCEPTION 'fact_budget_hold'; END IF;
  INSERT INTO wokker_iiko_kernel_lab.consumer_facts(consumer,account,revision,restaurant,mapping,business_day,generation,digest,payload)
  VALUES(cid,aid,rev,rest,map,day,gen,dig,body);
  INSERT INTO wokker_iiko_kernel_lab.checkpoint(consumer,account,revision,restaurant,mapping,business_day,generation,digest,acked_at)

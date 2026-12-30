@@ -32,6 +32,38 @@ for n in "${schemas[@]}";do args+=("--schema=$n");done
 # drain all bytes to ensure pg_dump completes successfully.
 docker exec -u postgres "$id" pg_dump -U postgres -d postgres -Fc --strict-names "${args[@]}" |
  { docker exec -i -u postgres "$id" pg_restore --list > "$tmp/toc.txt"; cat >/dev/null; }
-# Diagnostic is deliberately only synthetic fixture metadata.
-cat "$tmp/toc.txt"
-echo 'PASS actual PG17.12 synthetic TOC captured'
+python3 tests/test_migration_toc_guard.py "$tmp/manifest.json" "$tmp/toc.txt"
+counts='{"tables":9,"seqs":4,"funcs":5,"indexes":11,"constraints":12,"triggers":1,"policies":2}'
+mh="$(sha256sum "$tmp/manifest.json"|cut -d' ' -f1)"; th="$(sha256sum "$tmp/toc.txt"|cut -d' ' -f1)"
+python3 scripts/migration_toc_guard.py --manifest "$tmp/manifest.json" --manifest-sha256 "$mh" --toc "$tmp/toc.txt" --toc-sha256 "$th" --counts "$counts" --output "$tmp/plan"
+[[ "$(stat -c %a "$tmp/plan")" == 700 ]]
+for f in restore.toc owner.review.sql acl.review.sql summary.json;do [[ "$(stat -c %a "$tmp/plan/$f")" == 600 ]];done
+if python3 scripts/migration_toc_guard.py --manifest "$tmp/manifest.json" --manifest-sha256 "$mh" --toc "$tmp/toc.txt" --toc-sha256 "$th" --counts "$counts" --output "$tmp/plan" >/dev/null 2>&1;then echo 'HOLD plan overwrite';exit 2;fi
+# Validate generated owner/grant SQL on a disposable target database, using
+# a direct synthetic stream. No encrypted-backup/transport duplication.
+admin -c 'CREATE ROLE wokker_app_owner NOLOGIN NOINHERIT NOBYPASSRLS'
+admin -c "CREATE DATABASE fixture_target TEMPLATE template0 OWNER wokker_app_owner ENCODING 'UTF8' LOCALE_PROVIDER icu ICU_LOCALE 'en-US'"
+target(){ docker exec -i -u postgres "$id" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d fixture_target "$@"; }
+[[ "$(target -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN('r','S','v','m','f')")" == 0 ]]
+target -c 'DROP SCHEMA public'
+docker cp "$tmp/plan/restore.toc" "$id:/tmp/restore.toc"
+docker exec -u root "$id" chown postgres:postgres /tmp/restore.toc
+docker exec -u root "$id" chmod 0400 /tmp/restore.toc
+docker exec -u postgres "$id" pg_dump -U postgres -d postgres -Fc --strict-names "${args[@]}" |
+ docker exec -i -u postgres "$id" pg_restore -U postgres -d fixture_target --use-list=/tmp/restore.toc --exit-on-error --single-transaction
+target < "$tmp/plan/owner.review.sql"
+target < "$tmp/plan/acl.review.sql"
+[[ "$(target -c "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid='public.control_checks'::regclass")" == wokker_app_owner ]]
+[[ "$(target -c "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid='public.control_checks_id_seq'::regclass")" == wokker_app_owner ]]
+[[ "$(target -c "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid='public.fixture_orders_id_seq'::regclass")" == wokker_app_owner ]]
+[[ "$(target -c "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid='public.fixture_loose_seq'::regclass")" == wokker_app_owner ]]
+[[ "$(target -c "SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='public.fixture_row(public.control_checks)'::regprocedure")" == wokker_app_owner ]]
+[[ "$(target -c "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid='wokker_stoplists_plan.fixture_plan'::regclass")" == wokker_stoplist_plan_owner ]]
+[[ "$(target -c "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid='wokker_vendor_reviews.fixture_review'::regclass")" == wokker_yandex_storage ]]
+[[ "$(target -c "SELECT has_column_privilege('wokker_push_news_definer','public.control_checks','id','SELECT') AND NOT has_table_privilege('wokker_push_news_definer','public.control_checks','SELECT')")" == t ]]
+[[ "$(target -c "SELECT has_function_privilege('wokker_yandex_verifier','public.fixture_row(public.control_checks)','EXECUTE')")" == t ]]
+[[ "$(target -c "SELECT NOT has_table_privilege('anon','public.control_checks','SELECT') AND NOT has_schema_privilege('anon','public','USAGE') AND NOT has_function_privilege('anon','public.fixture_scalar(text[])','EXECUTE')")" == t ]]
+[[ "$(target -c "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid='wokker_stoplists_plan.fixture_plan'::regclass")" == t ]]
+[[ "$(target -c "SELECT NOT convalidated FROM pg_constraint WHERE conname='fixture_orders_check'")" == t ]]
+[[ "$(admin -c "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid='public.control_checks'::regclass")" == postgres ]]
+echo 'PASS actual disposable target explicit owner/ACL plan; source fixture owner unchanged'

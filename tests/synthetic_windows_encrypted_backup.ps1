@@ -52,6 +52,7 @@ function New-PSI([string]$Exe,[string]$Arguments,[hashtable]$ExtraEnv,[bool]$Inp
     $x.FileName=$Exe; $x.Arguments=$Arguments
     $x.UseShellExecute=$false; $x.CreateNoWindow=$true
     $x.RedirectStandardInput=$InputPipe; $x.RedirectStandardOutput=$OutputPipe
+    if ($InputPipe -and $null -ne $x.PSObject.Properties['StandardInputEncoding']) { $x.StandardInputEncoding=[Text.UTF8Encoding]::new($false) }
     $x.RedirectStandardError=$true
     foreach($k in @($x.EnvironmentVariables.Keys)) {
         if ($k -match '^PG' -or $k -in @('OPENSSL_CONF','SSL_CERT_FILE','SSL_CERT_DIR')) {
@@ -152,7 +153,10 @@ $script:work=Join-Path $env:RUNNER_TEMP ('wokker-win-fixture-'+[guid]::NewGuid()
 New-PrivateDir $script:work
 $serviceStarted=$false; $oldAuto=$null; $autoPath=$null; $service=$null
 $restoreConfig=$false
+$oldInputEncoding=[Console]::InputEncoding
 try {
+    [Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
+    Assert ([Console]::InputEncoding.GetPreamble().Length -eq 0) 'native input encoding BOM'
     $pgZip=Join-Path $work 'postgresql-17.12-4-windows-x64-binaries.zip'
     Fetch-PublicArtifact 'https://get.enterprisedb.com/postgresql/postgresql-17.12-4-windows-x64-binaries.zip' $pgZip 'a8cc32b7b87f849fe02f53a07a08f5f3fea1941bd607d347f1454e0502806a08'
     $ageZip=Join-Path $work 'age-v1.4.0-windows-amd64.zip'
@@ -178,26 +182,38 @@ try {
     $modInfo=ConvertFrom-Json $modJson
     Assert ($modInfo.Path -eq 'sigsum.org/sigsum-go' -and $modInfo.Version -eq 'v0.13.1' -and $modInfo.Sum -match '^h1:') 'Sigsum source module'
     $policy=Find-Executable $modInfo.Dir 'sigsum-generic-2025-1.builtin-policy'
-    Write-Output ("SIGSUM_POLICY_SHA256 " + (Get-FileHash -LiteralPath $policy -Algorithm SHA256).Hash.ToLowerInvariant())
-    $verifyProc=$null; $archive=$null
-    try {
-        $verifyProc=Start-Proc (New-PSI $verifier ('-k "'+$keys+'" -p "'+$policy+'" "'+$proof+'"') @{} $true $true)
-        $verifyOut=$verifyProc.StandardOutput.ReadToEndAsync(); $verifyErr=$verifyProc.StandardError.ReadToEndAsync()
-        $archive=[IO.File]::OpenRead($ageZip)
-        $copy=$archive.CopyToAsync($verifyProc.StandardInput.BaseStream,65536)
-        Assert ($copy.Wait(30000)) 'Sigsum input timeout'
-        [void]$copy.GetAwaiter().GetResult()
-        $verifyProc.StandardInput.BaseStream.Close()
-        Assert ($verifyProc.WaitForExit(30000)) 'Sigsum verify timeout'
-        Assert ($verifyOut.Wait(2000) -and $verifyErr.Wait(2000)) 'Sigsum diagnostics pipe'
-        if ($verifyProc.ExitCode -ne 0) {
-            # Public release verifier diagnostics only; never owner/runtime data.
-            $detail=$verifyErr.Result.Replace($work,'<fixture>').Trim()
-            if($detail.Length -gt 512){$detail=$detail.Substring(0,512)}
-            Write-Output ("PUBLIC_SIGSUM_EXIT " + $verifyProc.ExitCode + " " + $detail)
-            throw 'STOP Sigsum proof invalid'
-        }
-    } finally { if($null -ne $archive){$archive.Dispose()}; Kill-Proc $verifyProc }
+    $policyHash=(Get-FileHash -LiteralPath $policy -Algorithm SHA256).Hash.ToLowerInvariant()
+    Assert ($policyHash -eq '666d9d0b9ab2e4019769c42eaccd7d6d502a9abac45979bb9b08b7213e4f53e3') 'Sigsum exact policy'
+    Write-Output ("SIGSUM_POLICY_SHA256 " + $policyHash)
+    foreach ($hashMode in @($true,$false)) {
+        $verifyProc=$null; $archive=$null
+        try {
+            $verifyArgs='-k "'+$keys+'" -p "'+$policy+'" "'+$proof+'"'
+            if($hashMode){$verifyArgs='--raw-hash '+$verifyArgs}
+            $verifyProc=Start-Proc (New-PSI $verifier $verifyArgs @{} $true $true)
+            $verifyOut=$verifyProc.StandardOutput.ReadToEndAsync(); $verifyErr=$verifyProc.StandardError.ReadToEndAsync()
+            if($hashMode){
+                $digest=(Get-FileHash -LiteralPath $ageZip -Algorithm SHA256).Hash.ToLowerInvariant()
+                $raw=[Text.Encoding]::ASCII.GetBytes($digest)
+                $verifyProc.StandardInput.BaseStream.Write($raw,0,$raw.Length)
+            } else {
+                $archive=[IO.File]::OpenRead($ageZip)
+                $copy=$archive.CopyToAsync($verifyProc.StandardInput.BaseStream,65536)
+                Assert ($copy.Wait(30000)) 'Sigsum input timeout'
+                [void]$copy.GetAwaiter().GetResult()
+            }
+            $verifyProc.StandardInput.BaseStream.Close()
+            Assert ($verifyProc.WaitForExit(30000)) 'Sigsum verify timeout'
+            Assert ($verifyOut.Wait(2000) -and $verifyErr.Wait(2000)) 'Sigsum diagnostics pipe'
+            if ($verifyProc.ExitCode -ne 0) {
+                $detail=$verifyErr.Result.Replace($work,'<fixture>').Trim()
+                if($detail.Length -gt 512){$detail=$detail.Substring(0,512)}
+                Write-Output ("PUBLIC_SIGSUM_EXIT " + $hashMode + " " + $verifyProc.ExitCode + " " + $detail)
+                throw 'STOP Sigsum proof invalid'
+            }
+            Write-Output ("PASS age publisher Sigsum proof mode raw-hash=" + $hashMode)
+        } finally { if($null -ne $archive){$archive.Dispose()}; Kill-Proc $verifyProc }
+    }
     Write-Output 'PASS official PostgreSQL archive hash and age publisher Sigsum proof'
     $pgRoot=Join-Path $work 'pg';$ageRoot=Join-Path $work 'age'
     Expand-Archive -LiteralPath $pgZip -DestinationPath $pgRoot
@@ -350,5 +366,6 @@ try {
             foreach($n in $fixtureNames) { $p=Join-Path $pgData $n;if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -Force} }
         } catch {}
     }
+    [Console]::InputEncoding=$oldInputEncoding
     if(Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 }

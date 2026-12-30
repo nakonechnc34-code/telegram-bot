@@ -54,7 +54,7 @@ def test_dispatch_failure_phase_and_no_replay(monkeypatch,caplog,mode):
         nonlocal calls,persistent_holder
         calls+=1
         current=calls
-        finish=(current==4)
+        finish=(current==6)
         if finish and mode=="connect":
             raise Unavailable()
         db=psycopg2.connect(DSN)
@@ -88,7 +88,7 @@ def test_dispatch_failure_phase_and_no_replay(monkeypatch,caplog,mode):
             # Hold through all three send attempts; in the released case the
             # fresh fourth verification can safely settle skipped, otherwise
             # even that attempt is fenced and the original stays attempted.
-            release_call=6 if mode=="lock_exhausted_released" else 7
+            release_call=8 if mode=="lock_exhausted_released" else 9
             if persistent_holder is not None and current==release_call:
                 persistent_holder.rollback()
                 persistent_holder.close()
@@ -111,14 +111,14 @@ def test_dispatch_failure_phase_and_no_replay(monkeypatch,caplog,mode):
     monkeypatch.setattr(r,"overview_available",lambda:True)
     monkeypatch.setattr(r,"owner_current",lambda *a:None)
     def target(cur,*args):
-        if mode=="statement_timeout" and calls==4:
+        if mode=="statement_timeout" and calls==6:
             cur.execute("SET LOCAL statement_timeout='5ms'")
             cur.execute("SELECT pg_sleep(0.1)")
     monkeypatch.setattr(r,"target_ok",target)
     monkeypatch.setattr(r,"_FINISH_RETRY_DELAYS",(0.01,0.02))
     clock_value=[0.0]
     def payload(cur,b,at,now,kind):
-        if mode=="retry_window" and calls==5 and kind=="ratings":
+        if mode=="retry_window" and calls==7 and kind=="ratings":
             clock_value[0]=r._FINISH_RETRY_WINDOW+1
         return kind.encode()
     if mode=="retry_window":
@@ -161,11 +161,12 @@ def test_dispatch_failure_phase_and_no_replay(monkeypatch,caplog,mode):
         assert "kind=ratings "+expected in caplog.text
         if mode.startswith("lock") or mode=="statement_timeout":
             assert "kind=ratings phase=finalize_update reason=aborted_transaction" not in caplog.text
-        # Actual connection count: ordinary two kinds uses seven connections,
+        # Actual connection count: admission plus separate fenced preflight adds
+        # three connections; ordinary two kinds uses ten connections,
         # transient/statement/window one additional; exhaustion exactly three
         # more (two pre-send retries plus a single no-send verification).
-        assert calls==({"lock_transient":8,"statement_timeout":8,"retry_window":8,
-                        "lock_persistent":10,"lock_exhausted_released":10,"preflight":5}.get(mode,7))
+        assert calls==({"lock_transient":11,"statement_timeout":11,"retry_window":11,
+                        "lock_persistent":13,"lock_exhausted_released":13,"preflight":8}.get(mode,10))
         if mode=="lock_rollback_loss":
             assert caplog.text.count("kind=ratings phase=revalidate reason=timeout_or_lock")==1
         assert "synthetic secret diagnostic sentinel" not in caplog.text

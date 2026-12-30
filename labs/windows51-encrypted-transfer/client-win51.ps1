@@ -10,7 +10,7 @@ param(
 $ErrorActionPreference='Stop'
 function Test-SyntheticPrivateDirectory51([string]$Path) {
     $full=[IO.Path]::GetFullPath($Path)
-    if (-not [IO.Path]::IsPathRooted($Path) -or $full -cne $Path -or -not [IO.Directory]::Exists($full)) { throw 'HOLD: directory' }
+    if ($Path -cnotmatch '\A[A-Za-z]:\\' -or -not [IO.Path]::IsPathRooted($Path) -or $full -cne $Path -or -not [IO.Directory]::Exists($full) -or ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($full))).DriveType -ne [IO.DriveType]::Fixed) { throw 'HOLD: directory' }
     $item=Get-Item -LiteralPath $full
     while ($null -ne $item) {
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'HOLD: reparse directory' }

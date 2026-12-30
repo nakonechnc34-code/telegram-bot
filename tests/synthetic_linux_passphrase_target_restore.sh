@@ -4,6 +4,7 @@ set -euo pipefail
 umask 077
 ulimit -c 0
 [[ "${GITHUB_ACTIONS:-}" == true && "${WOKKER_TARGET_RESTORE_CROSS_PLATFORM:-}" == 1 && $# == 0 ]] || exit 2
+export PG_MIGRATION_SYNTHETIC=1 # exact #880 fixture-only policy guard, after CI intent check
 artifact="$RUNNER_TEMP/wokker-target-restore-artifact"
 scope="$PWD/scope-fixture"
 [[ "$(git -C "$scope" rev-parse HEAD)" == e3e69181f2d83150debf58b59e640e60f2a39fb9 ]]

@@ -367,6 +367,47 @@ try {
     Assert-Failure { Invoke-Text $psql '-X -w -Atc "SELECT 1"' $wrongName } (Join-Path $work 'never-wrong-host.age')
     Assert-Failure { Invoke-Text $psql '-X -w -Atc "SELECT 1"' $plain } (Join-Path $work 'never-plain.age')
     Write-Output 'PASS Windows portable strict TLS identity, wrong hostname and plaintext rejected'
+    # Exact separately downloadable owner identity script: same SQL, same
+    # native psql/CA checks. Owner prompt itself remains interactive; synthetic
+    # mode uses only the public ephemeral runner credential.
+    $identityScript=Join-Path $PSScriptRoot '..\scripts\windows-source-identity-only.ps1'
+    git -c core.autocrlf=false checkout-index -f -- scripts/windows-source-identity-only.ps1
+    Assert ($LASTEXITCODE -eq 0) 'identity exact checkout'
+    Write-Output ('IDENTITY_SCRIPT_SHA256 '+(Get-FileHash -LiteralPath $identityScript -Algorithm SHA256).Hash)
+    Assert-Failure { & $identityScript } (Join-Path $work 'never-default-identity')
+    Assert-Failure { & $identityScript -OwnerIdentityOnly -SourceHost 'aws-0-eu-west-1.pooler.supabase.com' -SourceUser 'postgres.aaaaaaaaaaaaaaaaaaaa' } (Join-Path $work 'never-owner-ci')
+    $identityOk=@(& $identityScript -SyntheticIdentity -SyntheticRoot $work)
+    Assert (($identityOk -join '').Trim() -ceq 'SOURCE_LOGIN_OWNER_PG17_BACKEND_TLS_READONLY_OK') 'identity script success'
+    $wrongIdentity=@(& $identityScript -SyntheticIdentity -SyntheticRoot $work -SyntheticWrongIdentity)
+    Assert (($wrongIdentity -join '').Trim() -ceq 'HOLD_SOURCE_IDENTITY_READONLY') 'identity script wrong database'
+    # Exercise exact fixed SQL on actual PG17 backend SSL=false, only inside
+    # disposable loopback fixture. The owner script itself never allows plaintext.
+    $rawIdentity=[IO.File]::ReadAllText($identityScript)
+    $match=[regex]::Match($rawIdentity,'(?s)\$sql=@''\r?\n(.*?)\r?\n''@')
+    Assert ($match.Success) 'identity SQL extraction'
+    $fixedSql=$match.Groups[1].Value -replace '\r?\n',' '
+    $previousHba=[IO.File]::ReadAllBytes($hba)
+    $plainSeen=$false
+    try {
+        $hbaText=[Text.Encoding]::ASCII.GetString($previousHba)
+        [IO.File]::WriteAllText($hba,"hostnossl all all 127.0.0.1/32 scram-sha-256"+[Environment]::NewLine+$hbaText,[Text.Encoding]::ASCII)
+        Assert ((Sql 'postgres' 'SELECT pg_reload_conf()') -eq 't') 'fixture HBA reload'
+        for($attempt=0;$attempt -lt 10;$attempt++){
+            try {
+                $status=(Invoke-Text $psql ('-X -w -q -At -v ON_ERROR_STOP=1 -c "'+$fixedSql+'"') $plain).Trim()
+                Assert ($status -ceq 'HOLD_SOURCE_BACKEND_TLS_FALSE') 'identity script backend false marker'
+                $plainSeen=$true;break
+            } catch { if($attempt -eq 9){throw}; Start-Sleep -Milliseconds 200 }
+        }
+        Assert $plainSeen 'actual plaintext fixture status'
+    } finally {
+        [IO.File]::WriteAllBytes($hba,$previousHba)
+        Assert ((Sql 'postgres' 'SELECT pg_reload_conf()') -eq 't') 'fixture HBA restore'
+    }
+    # Let the bounded reload settle and prove strict reject restored.
+    Start-Sleep -Seconds 1
+    Assert-Failure { Invoke-Text $psql '-X -w -Atc "SELECT 1"' $plain } (Join-Path $work 'never-plain-restored.age')
+    Write-Output 'PASS identity script success, wrong DB, actual backend SSL false fixed HOLD; no live auth'
     Assert ((Sql 'postgres' "SELECT count(*) FROM pg_database WHERE datname IN ('wokker_fixture_source','wokker_fixture_restore')") -eq '0') 'source fixture exists'
     $null=Sql 'postgres' 'CREATE DATABASE wokker_fixture_source TEMPLATE template0'
     $null=Sql 'postgres' 'CREATE DATABASE wokker_fixture_restore TEMPLATE template0'

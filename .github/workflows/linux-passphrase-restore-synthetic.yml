@@ -1,0 +1,55 @@
+name: Windows-to-Debian PG17 passphrase target synthetic-only
+on:
+  pull_request:
+    paths:
+      - 'tests/windows-target-restore-export.ps1'
+      - 'tests/fixtures/target_passphrase_cross_platform_data.sql'
+      - 'tests/synthetic_linux_target_pty.py'
+      - 'tests/synthetic_linux_passphrase_target_restore.sh'
+      - '.github/workflows/linux-passphrase-restore-synthetic.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-fixture:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      WOKKER_WINDOWS_BACKUP_SYNTHETIC: '1'
+      WOKKER_TARGET_RESTORE_CROSS_PLATFORM: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: e3e69181f2d83150debf58b59e640e60f2a39fb9
+          path: scope-fixture
+      - name: Produce synthetic exact WOKKER-shape Windows age passphrase ciphertext
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & (Join-Path $PWD 'tests\synthetic_windows_encrypted_backup.ps1')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-windows-age-target-fixture
+          path: ${{ runner.temp }}/wokker-target-restore-artifact
+          if-no-files-found: error
+          retention-days: 1
+  linux-target:
+    runs-on: ubuntu-24.04
+    needs: windows-fixture
+    timeout-minutes: 20
+    env:
+      WOKKER_TARGET_RESTORE_CROSS_PLATFORM: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: e3e69181f2d83150debf58b59e640e60f2a39fb9
+          path: scope-fixture
+      - uses: actions/download-artifact@v4
+        with:
+          name: synthetic-windows-age-target-fixture
+          path: ${{ runner.temp }}/wokker-target-restore-artifact
+      - name: Native Debian13 PG17.12 stream, scope, ACL and rollback proof
+        shell: bash
+        run: bash tests/synthetic_linux_passphrase_target_restore.sh

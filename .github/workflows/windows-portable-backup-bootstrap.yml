@@ -1,0 +1,43 @@
+name: Windows owner portable bootstrap synthetic-only
+on:
+  pull_request:
+    paths:
+      - 'scripts/windows-portable-backup-bootstrap.ps1'
+      - '.github/workflows/windows-portable-backup-bootstrap.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable-bootstrap:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    env:
+      WOKKER_WINDOWS_BOOTSTRAP_SYNTHETIC: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate exact script bytes and explicit opt-in
+        shell: powershell
+        run: |
+          git -c core.autocrlf=false checkout-index -f -- scripts/windows-portable-backup-bootstrap.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'checkout' }
+          Write-Host ('BOOTSTRAP_SCRIPT_SHA256 ' + (Get-FileHash -LiteralPath 'scripts/windows-portable-backup-bootstrap.ps1' -Algorithm SHA256).Hash)
+          $failure=$false
+          try { & .\scripts\windows-portable-backup-bootstrap.ps1 } catch { $failure=$true }
+          if (-not $failure) { throw 'default must refuse' }
+          $failure=$false
+          try { & .\scripts\windows-portable-backup-bootstrap.ps1 -OwnerPortableOnly } catch { $failure=$true }
+          if (-not $failure) { throw 'owner mode on CI must refuse' }
+      - name: Actual Windows PS5.1 bootstrap, no database
+        shell: powershell
+        run: |
+          $root=Join-Path $env:RUNNER_TEMP ('wokker-portable-'+[guid]::NewGuid().ToString('N'))
+          try {
+            & .\scripts\windows-portable-backup-bootstrap.ps1 -SyntheticBootstrap -SyntheticRoot $root
+            if ((Get-FileHash -LiteralPath (Join-Path $root 'supabase-prod-ca-2021.crt') -Algorithm SHA256).Hash -ne '700723581420DD1AC98FD7E9AC529F0EF210EADCAF87FC868A3AD7D114C2F3B7') { throw 'CA' }
+            $failure=$false
+            try { & .\scripts\windows-portable-backup-bootstrap.ps1 -SyntheticBootstrap -SyntheticRoot $root } catch { $failure=$true }
+            if (-not $failure) { throw 'second run must refuse overwrite' }
+            Write-Host 'PASS bootstrap no overwrite, pinned exact CA, verified portable executables'
+          } finally {
+            if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+          }

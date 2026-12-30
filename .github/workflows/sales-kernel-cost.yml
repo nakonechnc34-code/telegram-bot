@@ -1,0 +1,71 @@
+name: Sales independent core cost (synthetic PG17)
+on:
+  pull_request:
+    paths:
+      - 'tests/labs/sales_kernel_cost/**'
+      - '.github/workflows/sales-kernel-cost.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        ports: ['55432:5432']
+        env:
+          POSTGRES_USER: sales_bench
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: sales_bench_fixture
+        options: >-
+          --health-cmd 'pg_isready -U sales_bench -d sales_bench_fixture'
+          --health-interval 3s --health-timeout 4s --health-retries 20
+    env:
+      SALES_GROUP_FIXTURE: '1'
+      DATABASE_URL: postgresql://sales_bench:fixture@127.0.0.1:55432/sales_bench_fixture
+      ADMIN_PASSWORD: fixture-password-unused
+      PYTHONHASHSEED: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 65f2deff806eac5ce31913ce66597437baf08af8
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: f88b62a4bce037728a991e045fc52118fc51108f
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: base/requirements.txt
+      - run: python -m pip install -r base/requirements.txt
+      - name: Same DB, same fixture, alternate independent exact processes (ABBA)
+        shell: bash
+        run: |
+          set -euo pipefail
+          probe=tests/labs/sales_kernel_cost/probe.py
+          python "$probe" seed base
+          python "$probe" collect base a1.json
+          python "$probe" collect candidate b1.json
+          python "$probe" collect candidate b2.json
+          python "$probe" collect base a2.json
+          python "$probe" compare a1.json b1.json b2.json a2.json | tee evidence.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sales-core-cost-synthetic
+          path: |
+            evidence.txt
+            a1.json
+            a2.json
+            b1.json
+            b2.json
+          if-no-files-found: error
+          retention-days: 7

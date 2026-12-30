@@ -111,7 +111,9 @@ def expected_schema_owner(schema):
     return "postgres" if x=="pg_database_owner" else x
 
 class Plan:
-    def __init__(self,m, expected_counts):
+    def __init__(self,m, expected_counts,target_db):
+        require(isinstance(target_db,str) and re.fullmatch(r"wokker_restore_[a-z0-9_]{1,48}",target_db) is not None,"new disposable target database name required")
+        self.target_db=target_db
         require(isinstance(m,dict) and m.get("format")==1,"manifest format")
         require(set(m)=={"format","database","namespaces","tables","columns","sequences","routines","indexes","constraints","triggers","policies","comments","default_acls","acl","roles","memberships","unsupported","extensions"},"manifest fields")
         self.m=m
@@ -411,8 +413,29 @@ class Plan:
         require(self.expected_required<=seen,"missing required TOC structure/data")
         require(removed>0,"expected explicit ACL entries absent")
         return "\n".join(out)+"\n",removed,len(seen)
+    def target_guard(self):
+        # The checked target name is a simple dedicated identifier, never the
+        # source postgres database. Still review and run only on approved host.
+        return f"""DO $wokker_target_guard$
+BEGIN
+ IF current_database() <> '{self.target_db}' THEN RAISE EXCEPTION 'HOLD wrong target database'; END IF;
+ IF current_setting('server_version_num')::int/10000 <> 17 THEN RAISE EXCEPTION 'HOLD wrong target PostgreSQL'; END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_database WHERE datname=current_database()
+   AND pg_get_userbyid(datdba)='wokker_app_owner' AND encoding=6
+   AND datlocprovider='i' AND datlocale='en-US'
+   AND datcollversion IS NOT DISTINCT FROM pg_database_collation_actual_version(oid))
+ THEN RAISE EXCEPTION 'HOLD target owner/ICU precondition'; END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='wokker_app_owner'
+   AND NOT rolcanlogin AND NOT rolsuper AND NOT rolcreaterole
+   AND NOT rolcreatedb AND NOT rolreplication AND NOT rolbypassrls)
+ THEN RAISE EXCEPTION 'HOLD target owner role attributes'; END IF;
+ IF EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+   AND backend_type='client backend' AND pid<>pg_backend_pid())
+ THEN RAISE EXCEPTION 'HOLD other target client connections'; END IF;
+END
+$wokker_target_guard$;"""
     def owner_plan(self):
-        out=["-- REVIEW PLAN: fresh isolated target only; never run on source.","BEGIN;","SET LOCAL search_path=pg_catalog;"]
+        out=["-- REVIEW PLAN: fresh isolated target only; never run on source.","BEGIN;","SET LOCAL search_path=pg_catalog;",self.target_guard()]
         for n in sorted(SCHEMA_OWNERS):
             if SCHEMA_OWNERS[n]=="postgres":
                 out.append(f"ALTER SCHEMA {qi(n)} OWNER TO {qi(APP_OWNER)};")
@@ -441,7 +464,7 @@ class Plan:
                 privilege+=f" ({qi(self.columns[(row['object_oid'],row['subid'])]['name'])})"
         return f"GRANT {privilege} ON {dest} TO {target};"
     def acl_plan(self):
-        out=["-- REVIEW PLAN: new isolated target only, after owner mapping; never source.","BEGIN;","SET LOCAL search_path=pg_catalog;"]
+        out=["-- REVIEW PLAN: new isolated target only, after owner mapping; never source.","BEGIN;","SET LOCAL search_path=pg_catalog;",self.target_guard()]
         for n in sorted(SCHEMA_OWNERS):
             out.append(f"REVOKE ALL ON SCHEMA {qi(n)} FROM PUBLIC;")
             for kind in ("TABLES","SEQUENCES","FUNCTIONS"):
@@ -463,6 +486,7 @@ def main():
     parser.add_argument("--toc",required=True)
     parser.add_argument("--toc-sha256",required=True)
     parser.add_argument("--counts",required=True,help="approved JSON counts, keys tables,seqs,funcs,indexes,constraints,triggers,policies")
+    parser.add_argument("--target-db",required=True,help="new disposable wokker_restore_* database only")
     parser.add_argument("--output",required=True,help="new private directory for REVIEW PLAN only")
     args=parser.parse_args()
     mb=read_regular(args.manifest);tb=read_regular(args.toc)
@@ -471,7 +495,7 @@ def main():
     m=json.loads(mb.decode("utf-8"),object_pairs_hook=no_dupes)
     expected=json.loads(args.counts,object_pairs_hook=no_dupes)
     require(isinstance(expected,dict) and all(type(x) is int and x>=0 for x in expected.values()),"approved count format")
-    p=Plan(m,expected)
+    p=Plan(m,expected,args.target_db)
     filtered,removed,entries=p.filter_toc(tb.decode("utf-8"))
     owner=p.owner_plan();acl=p.acl_plan()
     out=Path(args.output)
@@ -483,7 +507,7 @@ def main():
     products={"restore.toc":filtered,"owner.review.sql":owner,"acl.review.sql":acl}
     summary={"manifest_sha256":mh,"toc_sha256":th,"counts":p.counts,"toc_entries":entries,
              "filtered_acl_records":removed,"named_grants":len(p.normalized),"omitted":dict(p.omitted),
-             "review_only":True,"runtime_grant_review_required":True}
+             "target_db":p.target_db,"review_only":True,"runtime_grant_review_required":True}
     products["summary.json"]=json.dumps(summary,indent=2,sort_keys=True)+"\n"
     for name,value in products.items():
         fd=os.open(out/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_NOFOLLOW",0),0o600)

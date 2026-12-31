@@ -25,15 +25,16 @@ jobs:
           docker pull --platform=linux/amd64 "$image" >/dev/null
           test "$(docker image inspect --format '{{.Id}}' "$image")" = 'sha256:4b444e65387d720c34e85ca9a6ae6b1c232d0d02d23f874dbaf8779a34c35359'
           c=$(docker run -d --network none --pull=never --tmpfs=/mnt/wokker-db-secure:rw,nosuid,nodev,size=512m \
-            -e PGDATA=/mnt/wokker-db-secure/data -e POSTGRES_USER=fixture_admin -e POSTGRES_PASSWORD=synthetic-fixture-only \
-            -e 'POSTGRES_INITDB_ARGS=--auth-local=trust --auth-host=reject --data-checksums' \
-            --entrypoint sh "$image" -ec 'install -d -o postgres -g postgres -m 0777 /mnt/wokker-db-secure/socket; exec docker-entrypoint.sh postgres -c port=55432 -c listen_addresses= -c unix_socket_directories=/mnt/wokker-db-secure/socket')
+            --entrypoint sh "$image" -ec 'install -d -o postgres -g postgres -m 0777 /mnt/wokker-db-secure/socket; install -d -o postgres -g postgres -m 0700 /mnt/wokker-db-secure/data; gosu postgres initdb -D /mnt/wokker-db-secure/data -U fixture_admin --auth-local=trust --auth-host=reject --data-checksums; exec gosu postgres postgres -D /mnt/wokker-db-secure/data -c port=55432 -c listen_addresses= -c unix_socket_directories=/mnt/wokker-db-secure/socket')
           trap 'docker rm -f -v "$c" >/dev/null' EXIT
           test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$c")" = none
+          ready=0
           for i in $(seq 1 60); do
-            if docker exec "$c" sh -ec 'test $(head -1 /mnt/wokker-db-secure/data/postmaster.pid) = 1 && pg_isready -q -h /mnt/wokker-db-secure/socket -p 55432 -U fixture_admin -d postgres'; then break; fi
+            if test "$(docker inspect --format '{{.State.Running}}' "$c")" != true; then docker logs "$c"; exit 1; fi
+            if docker exec "$c" sh -ec 'test $(head -1 /mnt/wokker-db-secure/data/postmaster.pid) = 1 && pg_isready -q -h /mnt/wokker-db-secure/socket -p 55432 -U fixture_admin -d postgres' 2>/dev/null; then ready=1; break; fi
             sleep 1
           done
+          if test "$ready" != 1; then docker logs "$c"; exit 1; fi
           pg() { docker exec -i "$c" psql -X -qAt -v ON_ERROR_STOP=1 -h /mnt/wokker-db-secure/socket -p 55432 "$@"; }
           pg -U fixture_admin -d postgres <<'SQL'
           CREATE TABLE public.users(user_id bigint PRIMARY KEY, login text UNIQUE NOT NULL, position text,

@@ -65,7 +65,7 @@ def file_identity(p):
     s=p.lstat();need(p.resolve()==p and stat.S_ISREG(s.st_mode) and s.st_uid==s.st_gid==UID and stat.S_IMODE(s.st_mode)==0o400 and s.st_nlink==1 and 0<s.st_size<=16384)
     return s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns
 
-def authorities(op,v,c,oldproof,oldpin,oldfp,authoritypin):
+def authorities(op,v,c,oldproof,oldpin,oldfp,authoritypin,luks):
     oldproof=canonical(oldproof)
     old,fp,_=v.read_proof(oldproof,pin(oldpin),pin(oldfp));rec=op.old_records(oldproof,old)
     root=canonical(c["vault"])
@@ -92,7 +92,7 @@ def authorities(op,v,c,oldproof,oldpin,oldfp,authoritypin):
     olddiag=decode(op.private(post/"two-auth-diagnostic.json",0,postidx["files"]["two-auth-diagnostic.json"]))
     need(olddiag["current_snapshot_sha256"]==a["before_snapshot_sha256"]
          and olddiag["old_prior_sha256"]==a["prior_attempt_sha256"] and olddiag["new_attempt_sha256"]==a["second_attempt_sha256"])
-    original,oid,storagepin=op.storage(v,c,oldpin,oldfp)
+    original,oid,storagepin=op.storage(v,c,luks,oldpin,oldfp)
     alt=directory(root/"iiko-alternative-app-vault",0,UID,0o750)
     need({x.name for x in alt.iterdir()}=={"alternate-app.json","receipt.json"})
     pair=canonical(alt/"alternate-app.json");pid=file_identity(pair)
@@ -311,7 +311,7 @@ def execute(mode,operator,refresh,cfg,cfgpin,src,altsrc,diag_script,amend_script
     parent=v.vault_fd(c["vault"],luks)
     try:
         need(TARGET not in os.listdir(parent) and not any(x.startswith(STAGE) for x in os.listdir(parent)))
-        old,rec,oldfp_data,a,ar,alt_raw,newarm,fp,original,original_id,pair,pair_id=authorities(op,v,c,oldproof,oldpin,oldfp,pin(authoritypin))
+        old,rec,oldfp_data,a,ar,alt_raw,newarm,fp,original,original_id,pair,pair_id=authorities(op,v,c,oldproof,oldpin,oldfp,pin(authoritypin),luks)
         m,ids,docker,eng,stack=op.installed(r,c)
         if mode=="--check-host":
             need(not fresh_args);print("ALTERNATE_HOST_AMENDED_ACCOUNT_EXACT_VAULTS_OFF_NO_PROVIDER_NO_DATABASE",flush=True);return

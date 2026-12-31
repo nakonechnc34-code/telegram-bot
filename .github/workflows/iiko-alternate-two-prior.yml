@@ -7,6 +7,7 @@ on:
       - 'deploy/iiko_core_off/alternate_request_operator.py'
       - 'deploy/iiko_core_off/test_alternate_request.py'
       - 'deploy/iiko_core_off/test_alternate_materializer.py'
+      - 'deploy/iiko_core_off/test_alternate_authorities.py'
       - '.github/workflows/iiko-alternate-two-prior.yml'
 permissions:
   contents: read
@@ -101,3 +102,46 @@ jobs:
           sudo -n nsenter --net="/proc/$pid/ns/net" -- unshare --mount --propagation private -- env -i PATH=/usr/bin:/bin \
             "$(which python)" -I -B "$stage/tests/test_alternate_materializer.py" "$stage" "$sock"
           env -i PATH=/usr/bin:/bin HOME="$HOME" "$(which python)" qualifier.py
+  authority_host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact #994 storage authority checks on disposable LUKS2
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cryptsetup >/dev/null; then sudo apt-get -qq update; sudo apt-get install -y --no-install-recommends cryptsetup; fi
+          script="$PWD/deploy/iiko_core_off/test_alternate_authorities.py"
+          root=$(mktemp -d)
+          key="$root/synthetic-key"
+          disk="$root/fixture-image"
+          device=""
+          name="wokker-vault-fixture-${GITHUB_RUN_ID}"
+          mnt="/mnt/$name"
+          cleanup() {
+            rc=$?
+            if mountpoint -q "$mnt"; then sudo umount "$mnt"; fi
+            if test -e "/dev/mapper/$name"; then sudo cryptsetup close "$name"; fi
+            if test -n "$device"; then sudo losetup -d "$device"; fi
+            sudo rmdir "$mnt" 2>/dev/null || true
+            rm -rf "$root"
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          sudo mkdir -m 755 "$mnt"
+          truncate -s 64M "$disk"
+          head -c 64 /dev/urandom > "$key"
+          chmod 600 "$key"
+          device=$(sudo losetup --find --show "$disk")
+          sudo cryptsetup luksFormat --type luks2 --batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file "$key" "$device"
+          uuid=$(sudo cryptsetup luksUUID "$device" | tr -d '-')
+          sudo cryptsetup open --key-file "$key" "$device" "$name"
+          sudo mkfs.ext4 -q "/dev/mapper/$name"
+          sudo mount "/dev/mapper/$name" "$mnt"
+          sudo -n swapoff -a
+          test "$(wc -l < /proc/swaps)" -eq 1
+          sudo -n unshare --net -- env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/python3 -I -B "$script" "$mnt" "$uuid"

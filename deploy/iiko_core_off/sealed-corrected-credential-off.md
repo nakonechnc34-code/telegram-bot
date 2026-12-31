@@ -16,8 +16,8 @@ unshare --net -- env -i PATH=/usr/bin:/bin LC_ALL=C python3 -I -B "$transfer" --
  "$verified_existing_app_id" "$owner_scope_review_sha"
 ```
 
-Prepare verifies all exact old vault HMAC/receipts and three AUTH complete
-attempt hashes/snapshot, no TREE/reservation, same old account, and the original
+Prepare verifies all exact old vault HMAC/receipts and two prior AUTH complete and one third AUTH uncertain
+attempt hashes/snapshot, no TREE, existing held and reserved state, same old account, and the original
 key mismatch. It generates one RSA4096 private key mode0400 under root-only
 tmpfs, expiry 30 minutes. Public output only session path, manifest hash,
 recipient modulus/key ID/transfer nonce, expiry. On Windows PS5.1 use the pinned
@@ -54,7 +54,7 @@ Stage rechecks every exact prior receipt/ledger digest and key proof, decrypts
 into memory, verifies existing app identity, creates an atomic separate UID10011
 0400 candidate credentials file on the same LUKS2 volume. Receipt records
 old/new company and credential fingerprints, exact original and alternative
-storage, all three attempt hashes, same existing logical account/revision and
+storage, all three attempt hashes including the uncertain third, existing held/reserved state, same existing logical account/revision and
 authoritative current company key mismatch, old cooldowns, no grants or new
 account, no DB/provider. Original credential files and immutable evidence are
 not modified. A candidate is NOT a valid runtime credential source or grant.

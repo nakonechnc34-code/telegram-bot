@@ -96,16 +96,17 @@ def evidence(m,v,c):
         need(b"AUTH_HTTP_401" in phase and b"AUTH_CLAIM_COMMITTED" in phase and not any(x.startswith(b"TREE_") for x in phase)
              and error["method"]=="AUTH" and error["http_status"]==401 and "private-tree-error-metadata.json" not in data
              and "private-identity-alternative.json" not in data)
-        need(ledger["same"] is True and type(ledger["held"]) is bool and ledger["reserved"] is False
-             and len(ledger["attempts"])==3 and all(r["method"]==AUTH and r["state"]=="complete" and r["limited_recorded"] is False and r["scope_ok"] is True for r in ledger["attempts"]))
+        need(ledger["same"] is True and ledger["held"] is True and ledger["reserved"] is True
+             and len(ledger["attempts"])==3 and all(r["method"]==AUTH and r["limited_recorded"] is False and r["scope_ok"] is True for r in ledger["attempts"]))
         hashes={pin(r["digest"]) for r in ledger["attempts"]}
-        need(len(hashes)==3 and {result["prior_attempt_sha256"],result["second_attempt_sha256"]}<hashes)
+        prior={result["prior_attempt_sha256"],result["second_attempt_sha256"]}
+        need(len(hashes)==3 and prior<hashes and all(r["state"]==("complete" if r["digest"] in prior else "uncertain") for r in ledger["attempts"]))
         need(all(type(ledger[k]) is str and ledger[k] for k in ("account_not_before_utc","auth_not_before_utc")))
         facts=dict(original_storage_receipt_sha256=origpin,alternative_storage_receipt_sha256=altpin,
              old_company_fingerprint=fp["company_fingerprint"],old_original_credential_fingerprint=fp["credential_fingerprint"],
              old_alternative_credential_fingerprint=ar["alternative_credential_fingerprint"],binding_sha256=fp["binding_sha256"],
              account=arm["account"],revision=uid(result["new_revision"]),prior_attempt_sha256s=sorted(hashes),
-             ledger_snapshot_sha256=pin(ledger["snapshot"]),held=ledger["held"],reserved=False,
+             ledger_snapshot_sha256=pin(ledger["snapshot"]),held=True,reserved=True,uncertain_third_attempt_sha256=next(iter(hashes-prior)),
              account_not_before_utc=ledger["account_not_before_utc"],auth_not_before_utc=ledger["auth_not_before_utc"])
         return values,binding,pair,facts
     except BaseException:values.clear();raise

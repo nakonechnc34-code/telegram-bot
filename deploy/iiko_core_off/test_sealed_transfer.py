@@ -69,9 +69,9 @@ with tempfile.TemporaryDirectory(dir="/dev/shm") as d:
          prior_attempt_sha256="1"*64,second_attempt_sha256="2"*64,after_snapshot_sha256="5"*64)
     rr=enc(result);rp=put(au/"result.json",rr)
     aup=put(au/"index.json",dict(classification="AMENDED_EXISTING_ACCOUNT_OFF",intent_sha256=ip,result_sha256=rp))
-    ledger=dict(same=True,held=True,reserved=False,snapshot="6"*64,account_not_before_utc="2026-01-01T00:02:00+00:00",
+    ledger=dict(same=True,held=True,reserved=True,snapshot="6"*64,account_not_before_utc="2026-01-01T00:02:00+00:00",
         auth_not_before_utc="2026-01-01T00:12:00+00:00",
-        attempts=[dict(digest=k*64,method=s.AUTH,state="complete",limited_recorded=False,scope_ok=True) for k in ("1","2","7")])
+        attempts=[dict(digest=k*64,method=s.AUTH,state="uncertain" if k=="7" else "complete",limited_recorded=False,scope_ok=True) for k in ("1","2","7")])
     req=MOUNT/"iiko-alternative-request-evidence"
     reqfiles={"proof-authority-result.json":rr,"proof-alternative-receipt.json":ar_raw,
         "proof-prior-review.json":enc(dict(authority_index_sha=aup,current_snapshot_sha256="5"*64)),
@@ -116,7 +116,7 @@ with tempfile.TemporaryDirectory(dir="/dev/shm") as d:
         receipt=json.loads((target/"receipt.json").read_bytes())
         assert receipt["provider_calls"]==receipt["db_writes"]==receipt["grants_amended"]==receipt["new_accounts"]==0 and receipt["active"] is False
         assert receipt["account"]==ACCOUNT and receipt["revision"]==ALTREV and receipt["prior_attempt_sha256s"]==["1"*64,"2"*64,"7"*64]
-        assert receipt["ledger_snapshot_sha256"]=="6"*64 and receipt["held"] is True and receipt["alternate_client_secret_unchanged"] is False
+        assert receipt["ledger_snapshot_sha256"]=="6"*64 and receipt["held"] is True and receipt["reserved"] is True and receipt["uncertain_third_attempt_sha256"]=="7"*64 and receipt["alternate_client_secret_unchanged"] is False
         assert receipt["new_credential_fingerprint"]==hm(NEW)
         assert receipt["new_company_fingerprint"]!=fp["company_fingerprint"] and receipt["old_company_fingerprint"]==fp["company_fingerprint"]
         hold(lambda:s.stage(session,mp,lambda:good))

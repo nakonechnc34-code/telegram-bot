@@ -1,0 +1,6 @@
+{
+  "kind": "SYNTHETIC_ORDERS_RELEASE_ONLY",
+  "path": "tests/module_orders_read_off/orders_peer.py",
+  "before": "LIMIT=256*1024",
+  "after": "LIMIT=256*1024\n# Exact source-only second release rehearsal; no business or permission change."
+}

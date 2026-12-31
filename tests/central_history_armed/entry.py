@@ -76,6 +76,9 @@ def load_legacy(app,image,cfg):
     # Change only the parser transport (same unchanged parser_child in the
     # exact verified closed overlay), never the SQL/classifier/proof checks.
     local_runner.parse_isolated=local_adapter.parse
+    # The legacy module imports its sibling offline helpers via sys.path.
+    # Keep the exact legacy fixture module first, not the older namesake.
+    sys.path.insert(0,str(legacy_dir))
     return local_runner,local_adapter
 
 

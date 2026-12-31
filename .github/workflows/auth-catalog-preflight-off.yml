@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'scripts/final_freeze_auth_catalog_preflight.sql'
+      - 'tests/auth_view_no_rls_fixture.sql'
       - '.github/workflows/auth-catalog-preflight-off.yml'
 permissions:
   contents: read
@@ -88,3 +89,39 @@ jobs:
           grep -Fxq 'CATALOG_CONTRACT|HOLD_SHAPE_OR_COLLISION' <<< "$out"
           rm -f /tmp/auth-preflight-error
           echo AUTH_PREFLIGHT_CATALOG_ONLY_AND_REJECTIONS_OK
+          # Distinct target-compatible gap: existing base RLS OFF, old owner
+          # and three user triggers MUST remain unchanged; no real-data auth.
+          pg -U fixture_admin -d postgres -c 'CREATE DATABASE auth_view_no_rls_fixture'
+          pg -U fixture_admin -d auth_view_no_rls_fixture -f - < tests/auth_view_no_rls_fixture.sql
+          nr() { pg -U fixture_norls_runtime -d auth_view_no_rls_fixture -v VERBOSITY=verbose "$@"; }
+          test "$(nr -c 'SELECT count(*) FROM users')" = 1
+          test "$(nr -c 'SELECT count(*) FROM users WHERE user_id=98')" = 0
+          test "$(nr -c 'SELECT user_id FROM users WHERE user_id=99 FOR UPDATE')" = 99
+          test "$(nr -c "SELECT NOT has_schema_privilege('public','USAGE') AND NOT has_schema_privilege('central_pilot','CREATE') AND NOT has_database_privilege(current_database(),'CREATE,TEMP') AND NOT EXISTS(SELECT FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.member WHERE r.rolname=current_user)")" = t
+          deny() {
+            if nr -c "$1" >/tmp/norls-denied 2>&1; then exit 1; fi
+            grep -Eq "$2" /tmp/norls-denied
+          }
+          deny 'SELECT count(*) FROM public.users' 42501
+          deny 'SELECT count(*) FROM public.web_sessions' 42501
+          deny 'SELECT count(*) FROM users WHERE unrelated_private_fixture IS NOT NULL' 42703
+          deny 'UPDATE users SET user_id=98' 42501
+          deny 'UPDATE users SET is_super_admin=false' 42501
+          deny "UPDATE users SET password_hash='forged'" 42501
+          deny 'UPDATE users SET lock_sentinel=true' '0A000|55000|42501'
+          deny 'SET ROLE fixture_norls_view_owner' 42501
+          deny "INSERT INTO web_sessions VALUES ('legacy-token',99,now())" 23514
+          deny "INSERT INTO web_sessions VALUES (repeat('b',64),98,now())" 23514
+          test "$(nr -c 'SELECT count(*) FROM web_sessions')" = 0
+          nr -c "INSERT INTO web_sessions VALUES (repeat('a',64),99,now())"
+          test "$(nr -c 'SELECT count(*) FROM web_sessions')" = 1
+          nr -c "UPDATE web_sessions SET last_used_at=now() WHERE token=repeat('a',64)"
+          nr -c "DELETE FROM web_sessions WHERE token=repeat('a',64)"
+          test "$(nr -c 'SELECT count(*) FROM web_sessions')" = 0
+          if pg -U fixture_norls_module -d auth_view_no_rls_fixture -c 'SELECT 1' >/dev/null 2>&1; then exit 1; fi
+          test "$(pg -U fixture_admin -d auth_view_no_rls_fixture -c "SELECT NOT relrowsecurity AND NOT relforcerowsecurity AND pg_get_userbyid(relowner)='fixture_admin' FROM pg_class WHERE oid='public.users'::regclass")" = t
+          test "$(pg -U fixture_admin -d auth_view_no_rls_fixture -c "SELECT count(*) FROM pg_trigger WHERE tgrelid='public.users'::regclass AND NOT tgisinternal")" = 3
+          test "$(pg -U fixture_admin -d auth_view_no_rls_fixture -c 'SELECT count(*) FROM public.users')" = 2
+          test "$(pg -U fixture_admin -d auth_view_no_rls_fixture -c 'SELECT count(*) FROM public.web_sessions')" = 1
+          rm -f /tmp/norls-denied
+          echo NO_RLS_OWNER_VIEW_LOCK_EXISTING_TRIGGERS_UNCHANGED_OK

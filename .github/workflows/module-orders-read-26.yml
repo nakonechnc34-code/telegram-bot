@@ -1,0 +1,61 @@
+name: Actual three-module read-only source Debian13 OFF
+on:
+  pull_request:
+    paths:
+      - 'tests/module_orders_read_off/**'
+      - '.github/workflows/module-orders-read-26.yml'
+permissions: {contents: read}
+concurrency:
+  group: module-orders-read-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  physical-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      REV: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Fetch only exact public objects, no token
+        run: |
+          set -euo pipefail
+          code="$RUNNER_TEMP/orders-read-code"
+          base="$RUNNER_TEMP/base963-code"
+          url=https://github.com/nakonechnc34-code/telegram-bot.git
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+          git init -q "$code"
+          git -C "$code" fetch -q --no-tags --depth=1 "$url" "$REV" \
+            c38418a3a908f80a6838cb773ed09adb0ed46704 362a7bbef172778c4fbb62618fc9967838f45ade \
+            da842082ee0d86d5238aadf6f8ce38851e6b9bab \
+            470d78fcda2a94066405937d7e819b0e598106b2 b0d2d29fa7890c777cac193dfc4dcb5fefc7844b \
+            825fbef6f8a6336895d89b00382fa07f40c13e27 b64192000dd50ecd00f7d9940e07c7227afda338 \
+            71366717654cac9469c4da84893ee069ce2847e6 ce0531f5cd869b7e9f000ac5beb825447b5818cf \
+            cd2552b0eba2d96b2e7c7552f6e9623ed0cabe8f b5e8534724dec1eb6934647af9eb9c43733fb183
+          git -C "$code" checkout -q --detach "$REV"
+          git init -q "$base"
+          git -C "$base" fetch -q --no-tags --depth=1 "$url" f4696942071ce9f24d0c84f086fe066fb341f8c9 \
+            c38418a3a908f80a6838cb773ed09adb0ed46704 362a7bbef172778c4fbb62618fc9967838f45ade
+          git -C "$base" checkout -q --detach f4696942071ce9f24d0c84f086fe066fb341f8c9
+          chmod -R go-w "$code" "$base"
+          cd "$code"
+          python3 -I tests/module_orders_read_off/prepare_ci.py "$RUNNER_TEMP/ordersread26-engine"
+      - name: Reuse prior exact #963 locked public inputs
+        run: |
+          set -euo pipefail
+          sudo python3 -I "$RUNNER_TEMP/base963-code/tests/central_entry_source26/entry.py" \
+            --public-inputs "$RUNNER_TEMP/entry-inputs" f4696942071ce9f24d0c84f086fe066fb341f8c9
+          sudo docker image save -o "$RUNNER_TEMP/entry-inputs/base.tar" \
+            wokker-source-base/python:central-v1 wokker-source-base/postgres:central-v1
+          docker build -q -t module-orders-read26-debian:ci "$RUNNER_TEMP/ordersread26-engine"
+      - name: Exact disconnected empty Docker26 engine, reuse prior layer once, run Orders ACL and HTTPS fixture with actual Control and Tabell
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/ordersread26.XXXXXXXX")
+          docker run --rm --privileged --cgroupns=host --network=none \
+            -v "$work:/work" -v "$RUNNER_TEMP/entry-inputs:/inputs:ro" \
+            -v "$RUNNER_TEMP/orders-read-code:/code:ro" -v "$RUNNER_TEMP/base963-code:/base963:ro" \
+            -v "$RUNNER_TEMP/ordersread26-engine/driver.sh:/driver.sh:ro" \
+            module-orders-read26-debian:ci -ec 'mnt=$(readlink /proc/self/ns/mnt); net=$(readlink /proc/self/ns/net); unshare --net --mount --propagation private -- bash /driver.sh --github-hosted-compat26 "$mnt" "$net"; echo ORDERS_MODULE26_CLEAN_EXIT'

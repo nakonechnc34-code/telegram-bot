@@ -16,6 +16,7 @@ QUALIFIER="34fbc7526b108935cc09d01b1781672e1ff94bc3"
 PATHS=("/api/v2/access_token","/api/inventory/v2/organizations/tree",
        "/api/reporting/v1/olap/columns/get",*(["/api/reporting/v1/olap/get"]*3))
 HEX=re.compile("[a-f0-9]{64}")
+MAX_RECEIPTS=8192
 
 class Hold(ValueError):pass
 
@@ -186,6 +187,8 @@ class Publisher:
                 cur.execute("SELECT count(*) FROM "+P+"receipt WHERE arm_sha=%s OR batch_sha=%s OR approval_sha=%s",
                             (v.arm_sha,v.batch_sha,pins.approval))
                 need(cur.fetchone()==(0,),"SOURCE_BATCH_REPLAY")
+                cur.execute("SELECT count(*) FROM "+P+"receipt WHERE account=%s AND revision=%s",identity[:2])
+                need(cur.fetchone()[0]<MAX_RECEIPTS,"RECEIPT_BUDGET")
                 new={};added_bytes=added_versions=0
                 for d,(payload,h) in v.normalized.items():
                     cur.execute("""SELECT l.generation,x.digest,x.mapping,l.observed_at,p.candidate_sha,o.generation,o.digest,o.source_observed_at,

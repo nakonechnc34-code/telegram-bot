@@ -1,4 +1,5 @@
 """One real #977 synthetic qualification, then actual #914 PG17 publication, never a second provider call."""
+import base64
 from datetime import datetime,timedelta,timezone
 import json
 import os
@@ -137,7 +138,15 @@ def postcheck():
     assert sql(DB,"SELECT count(*) FROM "+Q+"attempt")==[(6,)]
     assert [list(x) for x in inventory()]==data["inventory"]
     assert sql(DEST,"SELECT held FROM "+K+"account")==[(True,)]
-    print("PERSISTENT_RESTART_LAST_GOOD_OK",flush=True)
+    # These bytes are deliberately retained only by this synthetic CI witness.
+    raw=tuple(base64.b64decode(value,validate=True) for value in data["synthetic_bytes"])
+    pins=Pins(data["candidate"],data["ledger"],data["approval"])
+    pub=Publisher(lambda:connect(DEST,WRITER),fixture_only=True,enabled=True)
+    with patch.object(socket,"create_connection",side_effect=AssertionError("publisher must not connect HTTP")):
+        assert pub.publish(*raw,pins)=="DUPLICATE_NOOP_NOT_REFRESHED"
+    assert reader_rows()==rows and [list(x) for x in inventory()]==data["inventory"]
+    assert sql(DB,"SELECT count(*) FROM "+Q+"attempt")==[(6,)]
+    print("PERSISTENT_RESTART_DUPLICATE_LAST_GOOD_OK",flush=True)
 
 def test():
     Qualification.setUpClass();case=Qualification("test_complete_real_gate_and_tls");case.setUp()
@@ -201,6 +210,8 @@ def test():
             sql(DEST,"UPDATE "+K+"plan SET state='hold'")
             apply(expected="HOLD_PLAN_HOLD_OR_MAPPING")
             sql(DEST,"UPDATE "+K+"plan SET state='pending'")
+            with patch("publisher.MAX_RECEIPTS",0):
+                apply(expected="HOLD_RECEIPT_BUDGET")
             assert inventory()==empty
             print("QUALIFICATION_PROVENANCE_SCOPE_ATOMIC_NEGATIVES_OK",flush=True)
             cold=apply()
@@ -233,8 +244,9 @@ def test():
             assert sql(DEST,"SELECT held FROM "+K+"account")==[(True,)]
         assert provider.calls==list(PATHS) and sql(DB,"SELECT count(*) FROM "+Q+"attempt")==[(6,)]
         witness_file=Path("publish-witness.json")
-        witness_file.write_bytes(canonical(dict(candidate=pins.candidate,arm=c["arm_sha256"],ledger=pins.ledger,
-                                                days=expected_days,inventory=[list(x) for x in before])))
+        witness_file.write_bytes(canonical(dict(candidate=pins.candidate,arm=c["arm_sha256"],ledger=pins.ledger,approval=pins.approval,
+            days=expected_days,inventory=[list(x) for x in before],
+            synthetic_bytes=[base64.b64encode(raw).decode() for raw in (candidate,ledger,approval)])))
         witness_file.chmod(0o600)
         print("EXACT_TWO_DAY_PUBLISH_LAST_GOOD_OK provider_calls_before=6 after=6; no second collector",flush=True)
     finally:case.doCleanups()

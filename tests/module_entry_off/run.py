@@ -78,7 +78,8 @@ class Lab:
         public.check_label(self.cfg,base["tag"],base["id"])
         ctx=self.root/("ctx-"+role);ctx.mkdir()
         (ctx/"Dockerfile").write_text("FROM "+base["tag"]+"\n"+dockerfile)
-        for key,value in source.items(): (ctx/key).write_bytes(value)
+        for key,value in source.items():
+            target=ctx/key;target.write_bytes(value);target.chmod(0o644)  # public source in non-root image
         tag="wokker-module-entry:"+self.project+"-"+role
         self.engine("build","--pull=false","--network=none","--platform=linux/amd64",
                     "--memory=1g","--cpu-period=100000","--cpu-quota=100000",

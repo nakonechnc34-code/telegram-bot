@@ -1,0 +1,58 @@
+name: Closed archive common physical-source runner Debian13 OFF
+on:
+  pull_request:
+    paths:
+      - 'tests/central_history_physical/**'
+      - '.github/workflows/central-archive-physical26.yml'
+permissions: {contents: read}
+concurrency:
+  group: archive-physical-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  physical-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      REV: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Fetch only exact public objects, no token
+        run: |
+          set -euo pipefail
+          code="$RUNNER_TEMP/archive-code"
+          base="$RUNNER_TEMP/base963-code"
+          url=https://github.com/nakonechnc34-code/telegram-bot.git
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+          git init -q "$code"
+          git -C "$code" fetch -q --no-tags --depth=1 "$url" "$REV" \
+            b1fff8240fe9a9fed96bae13be64dde287be0ff6 408b20749588421b05079c34875a5da818aff93f \
+            c38418a3a908f80a6838cb773ed09adb0ed46704 362a7bbef172778c4fbb62618fc9967838f45ade \
+            da842082ee0d86d5238aadf6f8ce38851e6b9bab
+          git -C "$code" checkout -q --detach "$REV"
+          git init -q "$base"
+          git -C "$base" fetch -q --no-tags --depth=1 "$url" f4696942071ce9f24d0c84f086fe066fb341f8c9 \
+            c38418a3a908f80a6838cb773ed09adb0ed46704 362a7bbef172778c4fbb62618fc9967838f45ade
+          git -C "$base" checkout -q --detach f4696942071ce9f24d0c84f086fe066fb341f8c9
+          chmod -R go-w "$code" "$base"
+          cd "$code"
+          python3 -I tests/central_history_physical/prepare_ci.py "$RUNNER_TEMP/archive26-engine"
+      - name: Reuse prior exact #963 locked public inputs
+        run: |
+          set -euo pipefail
+          sudo python3 -I "$RUNNER_TEMP/base963-code/tests/central_entry_source26/entry.py" \
+            --public-inputs "$RUNNER_TEMP/entry-inputs" f4696942071ce9f24d0c84f086fe066fb341f8c9
+          sudo docker image save -o "$RUNNER_TEMP/entry-inputs/base.tar" \
+            wokker-source-base/python:central-v1 wokker-source-base/postgres:central-v1
+          docker build -q -t archive-physical26-debian:ci "$RUNNER_TEMP/archive26-engine"
+      - name: Exact disconnected empty Docker26 engine, reuse prior layer once, run both fixtures
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/archive26.XXXXXXXX")
+          docker run --rm --privileged --cgroupns=host --network=none \
+            -v "$work:/work" -v "$RUNNER_TEMP/entry-inputs:/inputs:ro" \
+            -v "$RUNNER_TEMP/archive-code:/code:ro" -v "$RUNNER_TEMP/base963-code:/base963:ro" \
+            -v "$RUNNER_TEMP/archive26-engine/driver.sh:/driver.sh:ro" \
+            archive-physical26-debian:ci -ec 'mnt=$(readlink /proc/self/ns/mnt); net=$(readlink /proc/self/ns/net); unshare --net --mount --propagation private -- bash /driver.sh --github-hosted-compat26 "$mnt" "$net"; echo ARCHIVE_PHYSICAL26_CLEAN_EXIT'

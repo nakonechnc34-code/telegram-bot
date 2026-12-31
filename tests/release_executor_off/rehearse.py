@@ -209,7 +209,7 @@ def exercise(lab, f, policy, probe, neighbors):
           "sigkill=5 rolled_back=5 committed=1 replay_denied=2 same_session=ok", flush=True)
 
 
-def run(lab, root):
+def run(lab, root, scenario=exercise):
     lab.prepare()
     old, candidate = lab.build_release_images()
     lab.replace_created(old)
@@ -233,7 +233,7 @@ def run(lab, root):
             need(client.stdout.readline().decode().strip() == expected, "PORTAL_PROBE")
 
         probe("login")
-        exercise(lab, f, policy, probe, neighbors)
+        scenario(lab, f, policy, probe, neighbors)
         client.stdin.close()
         need(client.wait(timeout=10) == 0, "CLIENT_EXIT")
     finally:
@@ -242,7 +242,7 @@ def run(lab, root):
             client.wait(timeout=10)
 
 
-def main():
+def main(scenario=exercise):
     if len(sys.argv) != 4 or sys.argv[1] != "--synthetic":
         raise SystemExit("OFF")
     sys.path.insert(0, str(HERE.parent / "module_release_off"))
@@ -267,7 +267,7 @@ def main():
             lab = controller.ReleaseLab(cfg, Path(workspace), rows, PAYLOAD,
                                         plan=plan, old_source=old, candidate=candidate)
             try:
-                run(lab, Path(root))
+                run(lab, Path(root), scenario)
             finally:
                 lab.cleanup()
         need(controller.base.prior(state, cfg) == rows, "PRIOR_CHANGED")

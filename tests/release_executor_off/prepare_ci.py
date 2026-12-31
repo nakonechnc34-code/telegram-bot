@@ -13,4 +13,5 @@ if script.count(entry) != 1:
     raise SystemExit("HOLD driver")
 driver.write_text(script.replace(entry,
     'python3 -I /code/tests/release_executor_off/checks.py --synthetic\n'
-    'python3 -I /code/tests/release_executor_off/rehearse.py --synthetic "$root/base963" "$rev"'))
+    'python3 -I /code/tests/release_executor_off/rehearse.py --synthetic "$root/base963" "$rev"\n'
+    'python3 -I /code/tests/release_executor_off/closed/scenario.py --synthetic "$root/base963" "$rev"'))

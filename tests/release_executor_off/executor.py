@@ -58,7 +58,7 @@ def recover(policy, pull, journal, runtime):
     return journal.reconcile(runtime)
 
 
-def execute(policy, runtime, wake=None):
+def execute(policy, runtime, wake=None, *, refresh=None):
     """Startup recovery or one digest only. No RPC, executable CLI or Docker arguments."""
     need(os.geteuid() == 0 and sys.flags.isolated and __debug__, "EXECUTOR_MODE")
     os.close(dirfd(policy.state, private=True))
@@ -74,10 +74,14 @@ def execute(policy, runtime, wake=None):
         journal.prepare(claim, runtime)
         try:
             pull.check_staged(claim)
+            if refresh is not None:
+                refresh(journal)
             need(authorize(policy, pull, journal, wake) == claim, "CHANGED")
             _, candidate = journal.begin_switch(claim, runtime)
             runtime.activate(candidate)
             pull.check_staged(claim)
+            if refresh is not None:
+                refresh(journal)
             need(authorize(policy, pull, journal, wake) == claim, "CHANGED")
             journal.commit(claim, runtime)
         except Exception:

@@ -39,7 +39,7 @@ jobs:
             -v "$work:/work" -v "$RUNNER_TEMP/entry959:/bundle:ro" \
             -v "$PWD/tests/central_entry_compat26/run.py:/launcher.py:ro" \
             -v "$RUNNER_TEMP/entry26-engine/driver.sh:/driver.sh:ro" \
-            entry26-debian:ci -ec 'mnt=$(readlink /proc/self/ns/mnt); net=$(readlink /proc/self/ns/net); unshare --net --mount --propagation private -- bash /driver.sh --github-hosted-compat26 "$mnt" "$net"'
+            entry26-debian:ci -ec 'mnt=$(readlink /proc/self/ns/mnt); net=$(readlink /proc/self/ns/net); unshare --net --mount --propagation private -- bash /driver.sh --github-hosted-compat26 "$mnt" "$net"; echo ENTRY26_NAMESPACE_EXIT_OK'
       - name: Publish only the hash-identified operator launcher and runbook
         run: |
           mkdir -m700 "$RUNNER_TEMP/entry26-tools"

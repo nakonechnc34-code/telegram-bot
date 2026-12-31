@@ -37,7 +37,7 @@ def query(sql,args=()):
     conn=psycopg2.connect(host=SOCKET,port=PORT,dbname=DB,user="postgres")
     try:
         with conn,conn.cursor() as cur:
-            cur.execute(sql,args)
+            cur.execute(sql,args) if args else cur.execute(sql)
             return cur.fetchall() if cur.description else None
     finally:
         conn.close()

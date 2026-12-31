@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'scripts/final_freeze_auth_catalog_preflight.sql'
+      - 'scripts/final_freeze_auth_catalog_detail.sql'
       - 'tests/auth_view_no_rls_fixture.sql'
       - '.github/workflows/auth-catalog-preflight-off.yml'
 permissions:
@@ -125,3 +126,50 @@ jobs:
           test "$(pg -U fixture_admin -d auth_view_no_rls_fixture -c 'SELECT count(*) FROM public.web_sessions')" = 1
           rm -f /tmp/norls-denied
           echo NO_RLS_OWNER_VIEW_LOCK_EXISTING_TRIGGERS_UNCHANGED_OK
+          # Catalog detail on the existing disposable postgres fixture only.
+          pg -U fixture_admin -d postgres <<'SQL'
+          ALTER TABLE public.users ALTER COLUMN login DROP NOT NULL;
+          CREATE UNIQUE INDEX fixture_users_login_lower ON public.users(lower(login));
+          CREATE SCHEMA wokker_push_policy;
+          CREATE SCHEMA wokker_push_runtime;
+          CREATE SCHEMA wokker_stoplists_plan;
+          CREATE SCHEMA wokker_vendor_reviews;
+          CREATE SCHEMA wokker_yandex_acl;
+          CREATE SCHEMA wokker_yandex_collector;
+          CREATE SCHEMA wokker_yandex_health;
+          CREATE SCHEMA wokker_yandex_ratings;
+          CREATE FUNCTION public.fixture_users_guard() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN RAISE EXCEPTION 'synthetic write guard'; END $$;
+          CREATE TRIGGER fixture_users_t1 BEFORE UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION public.fixture_users_guard();
+          CREATE TRIGGER fixture_users_t2 AFTER UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION public.fixture_users_guard();
+          CREATE TRIGGER fixture_users_t3 BEFORE DELETE ON public.users FOR EACH ROW EXECUTE FUNCTION public.fixture_users_guard();
+          CREATE TABLE public.fixture_public_probe(id integer);
+          CREATE FUNCTION public.fixture_definer() RETURNS integer LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$ SELECT 1 $$;
+          GRANT SELECT ON public.fixture_public_probe TO PUBLIC;
+          SQL
+          detail() { pg -U fixture_catalog -d postgres -v target_data_dir="$dir" -v target_db_oid="$oid" -v target_system_id="$sys" -f - < scripts/final_freeze_auth_catalog_detail.sql; }
+          info=$(detail)
+          grep -Fxq 'NULLABILITY_users.login|NULLABLE' <<< "$info"
+          grep -Fxq 'NULLABILITY_users.user_id|NOT_NULL' <<< "$info"
+          grep -Fxq 'APPLICATION_SCHEMA_COUNT|9' <<< "$info"
+          grep -Fxq 'USERS_EXACT_CASEFOLD_UNIQUE_COUNT|1' <<< "$info"
+          grep -Fxq 'USERS_EXPRESSION_UNIQUE_COUNT|1' <<< "$info"
+          grep -Fxq 'USERS_TRIGGER_COUNT|3' <<< "$info"
+          grep -Eq '^USERS_TRIGGER_SET_SHA256\|[0-9a-f]{64}$' <<< "$info"
+          grep -Eq '^USERS_EXPRESSION_1_EXPR_SHA256\|[0-9a-f]{64}$' <<< "$info"
+          grep -Fxq 'PUBLIC_EFFECTIVE_RELATION_READ|0' <<< "$info"
+          grep -Fxq 'PUBLIC_EFFECTIVE_SECURITY_DEFINER_EXECUTE|0' <<< "$info"
+          # Effective PUBLIC rights are raw grants intersected with schema USAGE.
+          pg -U fixture_admin -d postgres -c 'GRANT USAGE ON SCHEMA public TO PUBLIC'
+          info=$(detail)
+          grep -Fxq 'PUBLIC_EFFECTIVE_RELATION_READ|1' <<< "$info"
+          grep -Fxq 'PUBLIC_EFFECTIVE_SECURITY_DEFINER_EXECUTE|1' <<< "$info"
+          grep -Fxq 'PUBLIC_SCHEMA_USAGE|1' <<< "$info"
+          if pg -U fixture_catalog -d postgres -c 'SELECT * FROM public.users' >/dev/null 2>&1; then exit 1; fi
+          pg -U fixture_admin -d postgres -c "CREATE UNIQUE INDEX fixture_wrong_expr ON public.users(lower(coalesce(login,'')))"
+          info=$(detail)
+          grep -Fxq 'USERS_EXPRESSION_UNIQUE_COUNT|2' <<< "$info"
+          grep -Fxq 'USERS_EXACT_CASEFOLD_UNIQUE_COUNT|1' <<< "$info"
+          grep -Fxq 'CAMPAIGN_RUNTIME_POLICY|UNVERIFIED' <<< "$info"
+          grep -Fxq 'ACTIVATION|HOLD_NO_AUTHORITY_NO_CREDENTIAL_CHECK_NO_LOGIN_NO_WRITE' <<< "$info"
+          echo AUTH_CATALOG_NULLABILITY_PUBLIC_TRIGGER_CASEFOLD_DETAIL_OK

@@ -128,8 +128,8 @@ def synthetic_proof(legacy,adapter,work):
                ALTER TABLE sales_imports ADD COLUMN filename text, ADD COLUMN file_path text;
                UPDATE sales_imports SET filename='fixture.xlsx',file_path='/data/data/uploads/sales/20010102_010203_aabbccdd.xlsx' WHERE id=1;
                DELETE FROM sales_iiko_snapshots;
-               CREATE TABLE public.users(user_id bigint,is_super_admin bool,is_fired bool,position text);
-               INSERT INTO public.users VALUES(99,true,false,'Owner'),(98,false,false,'TU');""".encode())
+               ALTER TABLE public.users ADD COLUMN is_super_admin bool, ADD COLUMN is_fired bool, ADD COLUMN position text;
+               INSERT INTO public.users(user_id,is_super_admin,is_fired,position) VALUES(99,true,false,'Owner'),(98,false,false,'TU');""".encode())
         vals=source.psql(fixture.DB,b"SELECT current_database(),current_user,current_setting('server_version_num'),current_setting('data_directory'),current_setting('port'),current_setting('unix_socket_directories'),system_identifier FROM pg_control_system();").decode().strip().split("|")
         ident=dict(zip(("expected_db","expected_role","expected_version","expected_data_dir","expected_port","expected_socket","expected_system_id"),vals,strict=True))
         src=dict(zip(("db","role","version","data_dir","port","socket","system_id"),vals,strict=True))
@@ -253,7 +253,11 @@ def stack(row,kind,image,pg,cfg):
             if action!="seed":
                 opt+=["-v",ipc+":/reader"+("" if action=="reader" else ":ro")]
             ident=cmd(*opt,image,action).decode().strip();created.append(ident);r=inspect(ident)
-            h=r["HostConfig"];need(r["Image"]==image and h["ReadonlyRootfs"] and not h["CapAdd"] and "ALL" in h["CapDrop"],"pilot app identity")
+            h=r["HostConfig"]
+            expected_binds={opt[i+1] for i,v in enumerate(opt) if v=="-v"}
+            need(r["Image"]==image and r["Config"]["User"]==user+":11002" and h["ReadonlyRootfs"]
+                 and not h["CapAdd"] and "ALL" in h["CapDrop"]
+                 and set(h["Binds"] or [])==expected_binds and not h.get("Mounts"),"pilot app identity and mounts")
             if action=="seed":
                 if kind=="armed":
                     cmd("start","-a","-i",ident,interactive=True)
@@ -265,7 +269,10 @@ def stack(row,kind,image,pg,cfg):
             return ident
         try:
             for v in (pgvol,ipc):
-                cmd("volume","create","--label","wokker.armed.run="+prefix,v);volumes.append(v)
+                cmd("volume","create","--label","wokker.armed.run="+prefix,v)
+                info,=json.loads(cmd("volume","inspect",v))
+                need(info["Name"]==v and info["Labels"].get("wokker.armed.run")==prefix,"pilot volume identity")
+                volumes.append(v)
             planned.append(db)
             ident=cmd("run","-d","--name",db,"--label","wokker.armed.run="+prefix,"--restart=no","--pull=never","--network=none","--read-only","--pids-limit=128","--cpus=1.5",
                 "--memory=1g","--memory-swap=1g","--security-opt=no-new-privileges","--tmpfs=/tmp:rw,nosuid,nodev,size=32m",
@@ -277,7 +284,10 @@ def stack(row,kind,image,pg,cfg):
                 pg,"postgres","-c","listen_addresses=","-c","shared_buffers=64MB","-c","log_statement=none",
                 "-c","log_min_error_statement=panic").decode().strip();created.append(ident)
             dbinfo=inspect(ident)
-            need(dbinfo["Image"]==pg and dbinfo["HostConfig"]["ReadonlyRootfs"],"pilot PG identity")
+            h=dbinfo["HostConfig"]
+            need(dbinfo["Image"]==pg and h["ReadonlyRootfs"] and set(h["Tmpfs"])=={"/tmp","/var/lib/postgresql/data"}
+                 and set(h["Binds"] or [])=={pgvol+":/var/run/postgresql",str(keys/"admin")+":/keys/admin:ro"}
+                 and not h.get("Mounts"),"pilot PG identity and tmpfs")
             wait(ident,lambda:cmd("exec",ident,"sh","-ec","test $(head -1 /var/lib/postgresql/data/postmaster.pid) = 1 && pg_isready -q")==b"")
             app("seed",prefix+"-seed")
             rid=app("reader",reader)

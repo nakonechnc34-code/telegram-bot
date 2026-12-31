@@ -91,8 +91,9 @@ def password(b,confirm=False):
     # Owner must physically type NEW temporary pilot password at a trusted
     # TTY. Never accept actual password from env, file, argv or piped stdin.
     need(sys.stdin.isatty())
-    with open("/dev/tty","r+") as tty:
-        need(tty.isatty())
+    tty=os.open("/dev/tty",os.O_RDWR|os.O_NOCTTY)
+    try:need(os.isatty(tty))
+    finally:os.close(tty)
     with warnings.catch_warnings():
         warnings.simplefilter("error",getpass.GetPassWarning)
         first=getpass.getpass("Новый временный пароль пилота: " if confirm else "Временный пароль пилота: ")

@@ -1,0 +1,17 @@
+name: Native restored owner auth ACL OFF
+on:
+  pull_request:
+    paths:
+      - 'tests/native_registry_auth_off/**'
+      - '.github/workflows/native-registry-auth-off.yml'
+permissions:
+  contents: read
+jobs:
+  native-restored-auth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: python3 tests/native_registry_auth_off/run.py --synthetic-ci

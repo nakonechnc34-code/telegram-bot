@@ -6,6 +6,7 @@ on:
       - 'scripts/final_freeze_auth_catalog_detail.sql'
       - 'scripts/final_freeze_auth_public_routines.sql'
       - 'scripts/final_freeze_auth_temp_inventory.sql'
+      - 'scripts/final_freeze_auth_temp_acl_candidate.sql'
       - 'tests/auth_view_no_rls_fixture.sql'
       - '.github/workflows/auth-catalog-preflight-off.yml'
 permissions:
@@ -235,5 +236,39 @@ jobs:
           pg -U fixture_admin -d postgres -f - < /tmp/acl-fixture-rollback
           temp_inventory > /tmp/acl-fixture-post
           grep -Fxq "[\"PRE_ACL_SHA256\", \"$before\"]" /tmp/acl-fixture-post
+          # Guarded operator candidate, exact same independent fixture pins.
+          python3 - <<'PY'
+          import json,shlex
+          rows=[json.loads(s) for s in open('/tmp/acl-inventory-fixture') if s.startswith('[')]
+          values={r[0]:r[1] for r in rows if len(r)==2}
+          fields={'pre_acl':'PRE_ACL_SHA256','post_acl':'CANDIDATE_POST_ACL_SHA256','role_pin':'ROLE_CATALOG_SHA256','membership_pin':'MEMBERSHIP_CATALOG_SHA256','replacement_pin':'REPLACEMENT_SET_SHA256'}
+          env={k:values[v] for k,v in fields.items()}
+          env['replacement_roles']=json.dumps([{'oid':r[2],'name':r[1]} for r in rows if r[0]=='REVIEW_TEMP_REPLACEMENT_ROLE'],separators=(',',':'))
+          with open('/tmp/acl-fixture-pins','w') as f:
+              for k,v in env.items():f.write(k+'='+shlex.quote(v)+'\n')
+          PY
+          source /tmp/acl-fixture-pins
+          candidate() { local mode=$1; shift; pg -U fixture_admin -d postgres -v target_data_dir="$dir" -v target_db_oid="$oid" -v target_system_id="$sys" -v mode="$mode" -v pre_acl="$pre_acl" -v post_acl="$post_acl" -v role_pin="$role_pin" -v membership_pin="$membership_pin" -v replacement_pin="$replacement_pin" -v replacement_roles="$replacement_roles" "$@" -f - < scripts/final_freeze_auth_temp_acl_candidate.sql; }
+          candidate review > /tmp/acl-candidate-result 2>&1
+          grep -q 'TEMP_ACL_REVIEW_OK state=PRE' /tmp/acl-candidate-result
+          if candidate apply -v role_pin="$(printf '%064d' 0)" > /tmp/acl-candidate-result 2>&1; then exit 1; fi
+          grep -q 'TEMP_ACL_HOLD_ROLE_CATALOG_CHANGED' /tmp/acl-candidate-result
+          temp_inventory > /tmp/acl-fixture-post
+          grep -Fxq "[\"PRE_ACL_SHA256\", \"$before\"]" /tmp/acl-fixture-post
+          candidate apply > /tmp/acl-candidate-result 2>&1
+          grep -q 'TEMP_ACL_INTERNAL_CHECK_OK mode=apply' /tmp/acl-candidate-result
+          grep -Fxq 'TEMP_ACL_TRANSACTION_COMMITTED' /tmp/acl-candidate-result
+          candidate apply > /tmp/acl-candidate-result 2>&1
+          grep -q 'TEMP_ACL_APPLY_ALREADY_DONE NO_DDL' /tmp/acl-candidate-result
+          candidate review > /tmp/acl-candidate-result 2>&1
+          grep -q 'TEMP_ACL_REVIEW_OK state=POST' /tmp/acl-candidate-result
+          candidate rollback > /tmp/acl-candidate-result 2>&1
+          grep -q 'TEMP_ACL_INTERNAL_CHECK_OK mode=rollback' /tmp/acl-candidate-result
+          candidate rollback > /tmp/acl-candidate-result 2>&1
+          grep -q 'TEMP_ACL_ROLLBACK_ALREADY_DONE NO_DDL' /tmp/acl-candidate-result
+          temp_inventory > /tmp/acl-fixture-post
+          grep -Fxq "[\"PRE_ACL_SHA256\", \"$before\"]" /tmp/acl-fixture-post
+          rm -f /tmp/acl-fixture-pins /tmp/acl-candidate-result
+          echo TEMP_ACL_GUARDED_REVIEW_APPLY_IDEMPOTENT_ROLLBACK_OK
           rm -f /tmp/acl-inventory-fixture /tmp/acl-fixture-apply /tmp/acl-fixture-rollback /tmp/acl-fixture-post
           echo TEMP_CATALOG_REPLACEMENT_AND_NORMALIZED_ROLLBACK_OK

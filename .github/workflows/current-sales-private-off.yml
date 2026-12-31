@@ -1,0 +1,24 @@
+name: Private current Sales PG17 HTTPS OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/current_sales_private/**'
+      - 'tests/current_sales_private/**'
+      - '.github/workflows/current-sales-private-off.yml'
+permissions:
+  contents: read
+concurrency:
+  group: current-sales-private-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  current-private:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          git fetch --no-tags --depth=1 origin 91bd5f0c21343215f4e3d12f1957531e08e708b0 ea04d99b0763ed3035c176cc9d97c62e947ebe7f
+          python3 tests/current_sales_private/run.py --synthetic-ci

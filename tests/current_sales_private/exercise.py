@@ -365,6 +365,7 @@ def reader_acl():
 
 def main():
     need(os.environ.get("WOKKER_CURRENT_SALES_CI")=="1")
+    os.environ.update(ADMIN_PASSWORD="unused-fixture-only",RUN_MIGRATIONS="false")
     if sys.argv[1:]==["seed"]:fixture_seed()
     elif sys.argv[1:]==["portal"]:
         os.environ.update(DATABASE_URL=f"postgresql://{AR}:{secret('auth')}@/{AUTH}?host={PG}",

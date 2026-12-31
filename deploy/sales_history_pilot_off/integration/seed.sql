@@ -6,7 +6,7 @@ ALTER ROLE sales_history_reader SET default_transaction_read_only TO on;
 CREATE DATABASE sales_history_export_fixture;
 CREATE DATABASE sales_history_projection;
 CREATE DATABASE sales_history_auth_fixture;
-REVOKE ALL ON DATABASE postgres,template1,sales_history_export_fixture,sales_history_projection,sales_history_auth_fixture FROM PUBLIC;
+REVOKE ALL ON DATABASE postgres,template1,fixture_admin,sales_history_export_fixture,sales_history_projection,sales_history_auth_fixture FROM PUBLIC;
 GRANT CONNECT ON DATABASE sales_history_export_fixture TO sales_history_export_reader;
 GRANT CONNECT ON DATABASE sales_history_projection TO sales_history_reader;
 GRANT CONNECT ON DATABASE sales_history_auth_fixture TO pilot_auth;

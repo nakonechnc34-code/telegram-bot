@@ -46,7 +46,9 @@ def make_fixture_handler(approval, reader):
                 and user.get("user_id") == approval.principal):
             return 403  # including territorial managers, even with mobile network read
         scope = await sales._sales_restaurant_scope(request, user=user, active_only=True, portal_read=True)
-        return 200 if review_scope(central_user=user, current_scope=scope,
+        # psycopg2 RealDictRow is a server-owned mapping subclass. Normalize
+        # only this authenticated object, never request JSON or IPC claims.
+        return 200 if review_scope(central_user=dict(user), current_scope=scope,
             approved_principal=approval.principal, approved_key=approval.key,
             approved_date=approval.day, now=datetime.now(timezone.utc), body=body) == "SCOPE_REVIEW_OK" else 403
 

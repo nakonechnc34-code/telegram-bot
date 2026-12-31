@@ -80,6 +80,7 @@ async def denied_cross_db(role, database):
 
 
 async def reader_server():
+    await denied_cross_db("sales_history_reader","fixture_admin")
     await denied_cross_db("sales_history_reader","sales_history_auth_fixture")
     await denied_cross_db("sales_history_reader","sales_history_export_fixture")
     conn = await connect("sales_history_reader","sales_history_projection")
@@ -136,6 +137,7 @@ async def portal_test():
     from routes import portal_session
     from deploy.sales_history_pilot_off.auth_review import Approval, make_fixture_handler
     import db
+    await denied_cross_db("pilot_auth","fixture_admin")
     await denied_cross_db("pilot_auth","sales_history_projection")
     await denied_cross_db("pilot_auth","sales_history_export_fixture")
     await db.init_async_pool()

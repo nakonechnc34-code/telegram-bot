@@ -200,10 +200,19 @@ def fixture():
                     async with client.get(base+"/api/portal/session",
                         headers={"Host":HOST,"Cookie":central.PORTAL_COOKIE_NAME+"="+cookie}) as r:
                         return r.status
-                for other in ("oth98","emp97","fir96","blk95","gst94"):
+                # Native rate limiter allows five attempts per Unix peer; a
+                # valid login resets it. Do not patch/reset it in fixture.
+                os.environ["WOKKER_EMPLOYEE_PASSWORD_CAMPAIGN"]="0"
+                for other in ("oth98","emp97","fir96"):
                     need((await login(other,key("login")))[0]==401)
                 need((await login("own99","wrong-fixture"))[0]==401)
-                os.environ["WOKKER_EMPLOYEE_PASSWORD_CAMPAIGN"]="0"
+                status,first_cookie=await login("own99",key("login"))
+                need(status==200 and first_cookie)
+                async with client.post(base+"/api/portal/logout",headers={**hdr,
+                    "Cookie":central.PORTAL_COOKIE_NAME+"="+first_cookie.value}) as r:
+                    need(r.status==200)
+                for other in ("blk95","gst94"):
+                    need((await login(other,key("login")))[0]==401)
                 status,cookie=await login("own99",key("login"))
                 need(status==200 and cookie and cookie["secure"] and cookie["httponly"])
                 cookie=cookie.value

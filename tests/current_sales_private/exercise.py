@@ -159,7 +159,19 @@ def fixture_seed():
     meta=(Path(PG)/".s.PGSQL.5432").lstat()
     oid=sql(DB,"SELECT oid::int8 FROM pg_database WHERE datname=current_database()")[0][0]
     company=digest(b"independent synthetic portal company to source account binding")
-    source_proof=digest(b"independent synthetic source custody")
+    source_receipt=dict(format="SYNTHETIC_CURRENT_SOURCE_RECEIPT_V1",source_kind=c.SOURCE_SYNTHETIC,
+       company_binding_sha256=company,account=account,revision=revision,restaurant=KEY,mapping=mapping,
+       department=department,candidate_sha256=pins.candidate,arm_sha256=arm,ledger_sha256=pins.ledger,
+       approval_sha256=pins.approval,gate_sha256=gate,source_observed_at=now.isoformat(),
+       source_finished_at=(now-timedelta(seconds=1)).isoformat(),dates=[d.isoformat() for d in days],
+       qualifier_sha=QUALIFIER,source_evidence_sha256=digest(b"independent synthetic source custody"),
+       actual_scope_verified=False,actual_single_collector_verified=False,actual_cutoff_verified=False,
+       actual_publication_approved=False)
+    source_proof=write("source.json",source_receipt)
+    authority=write("authority.json",dict(format="SYNTHETIC_CURRENT_OWNER_RECEIPT_V1",principal=OWNER,
+       company_binding_sha256=company,source_kind=c.SOURCE_SYNTHETIC,checked_at=approved.isoformat(),
+       expires_at=expiry,issuer_evidence_sha256=digest(b"independent synthetic owner authority"),
+       actual_current_owner_verified=False,actual_sales_permission_verified=False,native_session_required=True))
     ipc_sha=digest(secret("ipc").encode())
     reader=dict(format="PRIVATE_CURRENT_READER_V1",source_kind=c.SOURCE_SYNTHETIC,company_binding_sha256=company,
        source_proof_sha256=source_proof,ipc_key_sha256=ipc_sha,
@@ -172,7 +184,7 @@ def fixture_seed():
        database=DB,database_oid=oid,socket_dir=PG,port=5432,device=meta.st_dev,inode=meta.st_ino,owner_uid=meta.st_uid)
     reader_pin=write("reader.json",reader)
     portal=dict(format="PRIVATE_CURRENT_PORTAL_V1",principal=OWNER,restaurant=KEY,reader_sha256=reader_pin,
-       company_binding_sha256=company,owner_authority_sha256=digest(b"independent synthetic current owner receipt"),
+       company_binding_sha256=company,owner_authority_sha256=authority,
        source_proof_sha256=source_proof,ipc_key_sha256=ipc_sha,source_kind=c.SOURCE_SYNTHETIC,
        dates=reader["dates"],expires_at=expiry)
     portal_pin=write("portal.json",portal)
@@ -298,6 +310,14 @@ def client(mode):
         print("PRIVATE_IPC_HMAC_AND_REPLAY_DENIED_OK")
         return
     if mode=="warm":
+        altered=c.decode(Path("/bindings/portal.json").read_bytes());altered["principal"]=98
+        wrong=Path("/tmp/altered-owner.json");raw=c.canonical(altered)
+        wrong.write_bytes(raw);wrong.chmod(0o600)
+        try:
+            try:c.load_portal(str(wrong),c.digest(raw))
+            except ValueError:pass
+            else:raise ValueError("unbound owner receipt accepted")
+        finally:wrong.unlink()
         call(ENTRY,401)
         call(ENTRY,403,extra=(("Authorization","Bearer fixture"),))
         call(ENTRY,403,extra=(("X-Wokker-Portal","1"),))
@@ -343,6 +363,14 @@ def reader_acl():
     try:c.load_reader(*bindings("fake-actual.json"))
     except ValueError:pass
     else:raise ValueError("synthetic projection cannot be marked actual")
+    altered=c.decode(Path("/bindings/reader.json").read_bytes());altered["restaurant"]="fixture-foreign"
+    wrong=Path("/tmp/altered-source.json");raw=c.canonical(altered)
+    wrong.write_bytes(raw);wrong.chmod(0o600)
+    try:
+        try:c.load_reader(str(wrong),c.digest(raw))
+        except ValueError:pass
+        else:raise ValueError("unbound source receipt accepted")
+    finally:wrong.unlink()
     assert_rehearsal({k:v for k,v in reader.read(b).items() if k in ("source_kind","restaurant","days")})
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(3);sock.connect(c.SOCK)

@@ -41,7 +41,7 @@ def main():
                      and h["Memory"]==512*1024**2 and h["MemorySwap"]==h["Memory"])
             if reader:
                 dest={m["Destination"] for m in row["Mounts"]}
-                need(dest=={"/run/postgresql","/reader","/bindings/reader.json","/bindings/fake-actual.json","/keys/ipc"})
+                need(dest=={"/run/postgresql","/reader","/bindings/reader.json","/bindings/source.json","/bindings/fake-actual.json","/keys/ipc"})
             return row
         def wait(predicate):
             for _ in range(60):
@@ -131,7 +131,7 @@ def main():
                 if action=="seed":options+=["-v",str(bindings)+":/bindings"]
                 else:
                     options+=["-v",ipc+":/reader"+("" if action=="reader" else ":ro")]
-                    bound=("reader.json","fake-actual.json") if action=="reader" else ("portal.json",)
+                    bound=("reader.json","source.json","fake-actual.json") if action=="reader" else ("portal.json","authority.json")
                     for b in bound:options+=["-v",str(bindings/b)+":/bindings/"+b+":ro"]
                 if action=="reader":
                     pin=sp.check_output(["sudo","-n","sha256sum",bindings/"reader.json"]).decode().split()[0]
@@ -145,7 +145,7 @@ def main():
             seed=app("seed",prefix+"-seed","create")
             print(cmd("start","-a",seed).decode(),end="")
             need(exact(seed)["State"]["ExitCode"]==0)
-            for n in ("reader.json","portal.json","fake-actual.json"):
+            for n in ("reader.json","portal.json","source.json","authority.json","fake-actual.json"):
                 sp.run(["sudo","-n","chown","0:11002",bindings/n],check=True)
                 sp.run(["sudo","-n","chmod","440",bindings/n],check=True)
             sp.run(["sudo","-n","chown","0:11002",bindings],check=True)

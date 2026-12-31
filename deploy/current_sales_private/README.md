@@ -85,6 +85,19 @@ Two independent root-pinned canonical JSON files (never Git, chat, logs):
   fixed, socket_dir=/run/postgresql, port and socket identity verified
   on the actual mounted volume. Return expected reader raw SHA from the
   independent review; bind its value in the projection row.
+- Reader also receives the independently pinned source receipt raw bytes
+  at /bindings/source.json; exact format ACTUAL_CURRENT_SOURCE_RECEIPT_V1
+  (or SYNTHETIC_CURRENT_SOURCE_RECEIPT_V1 for fixture). The receipt must
+  repeat source_kind, company_binding_sha256, account/revision/restaurant/
+  mapping/department, candidate/arm/ledger/approval/gate SHA256,
+  source_observed_at, dates; additionally qualifier_sha (40 hex),
+  source_finished_at, source_evidence_sha256, and the booleans
+  actual_scope_verified, actual_single_collector_verified,
+  actual_cutoff_verified, actual_publication_approved. All four must be
+  true for independently verified actual proof and false for synthetic.
+  Verify actual source evidence, not the booleans generated from a local
+  fixture. Runtime compares qualifier and finish time to actual projection
+  receipt. No source receipt means HOLD.
 - Portal object format PRIVATE_CURRENT_PORTAL_V1; exact fields
   principal, restaurant, reader_sha256, company_binding_sha256,
   owner_authority_sha256, source_proof_sha256, ipc_key_sha256,
@@ -96,6 +109,15 @@ Two independent root-pinned canonical JSON files (never Git, chat, logs):
   date and expiry match the reader. Portal never receives raw database
   credentials for projection, and reader never gets auth identity,
   password verifier or cookie (only fixed scope and proof pins).
+- Portal also receives the independent owner receipt at /bindings/authority.json:
+  format ACTUAL_CURRENT_OWNER_RECEIPT_V1 (or SYNTHETIC_CURRENT_OWNER_RECEIPT_V1),
+  principal, company_binding_sha256, source_kind, checked_at, expires_at,
+  issuer_evidence_sha256, actual_current_owner_verified,
+  actual_sales_permission_verified, native_session_required=true.
+  Actual booleans require verified facts; fixture booleans are false.
+  Its independently approved SHA, principal/company and validity window
+  must match the portal binding. Native server session and scope are still
+  checked on every route before/after IPC.
 
 Manifest lease <=30 min; process may persist independently but claims no
 renewal or background publication. At expiry/midnight fail closed; a new
@@ -141,13 +163,14 @@ separate verified IPC volume (owner 10002 group11002 mode2750):
       --log-driver none --mount "type=volume,src=$QUALIFIED_PG_SOCKET,dst=/run/postgresql,readonly" \
       --mount "type=volume,src=$PRIVATE_IPC,dst=/reader" \
       --mount "type=bind,src=$READER_BINDING,dst=/bindings/reader.json,readonly" \
+      --mount "type=bind,src=$SOURCE_RECEIPT,dst=/bindings/source.json,readonly" \
       --mount "type=bind,src=$IPC_KEY,dst=/keys/ipc,readonly" \
       "$VERIFIED_READER_IMAGE_ID" --armed-read-only /bindings/reader.json "$READER_BINDING_SHA"
 
 Capture returned container ID privately. `docker start "$NEW_READER"`
 only after external inspection. No --restart auto or public port. The
 existing independently qualified portal gateway mounts only the same
-IPC volume read-only, own portal binding and the IPC key read-only:
+IPC volume read-only, own portal binding/authority receipt and the IPC key read-only:
 call `route.mount(app, load_portal(private_path, approved_sha))` after
 native central session registration, before app.freeze/start. This is
 a real registration hook, NOT a new auth runtime. The current #998

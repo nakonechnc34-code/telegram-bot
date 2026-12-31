@@ -34,7 +34,7 @@ CREATE VIEW wokker_sales_private.current_rows WITH(security_barrier=true) AS
  SELECT b.binding_sha,b.company_sha,b.source_proof_sha,b.source_kind,b.expires_at,
         s.account,s.revision,s.restaurant,s.mapping,r.department,s.business_day,s.generation,s.observed_at,
         s.payload,s.digest,s.freshness,s.observation_candidate_sha,s.content_candidate_sha,
-        r.arm_sha,r.ledger_sha,r.approval_sha,r.gate_sha,r.source_finished_at
+        r.arm_sha,r.ledger_sha,r.approval_sha,r.gate_sha,r.source_finished_at,r.qualifier_sha
  FROM wokker_sales_private.binding b
  JOIN wokker_iiko_publish_lab.qualified_current s USING(account,revision,restaurant,mapping)
  JOIN wokker_iiko_publish_lab.receipt r ON r.candidate_sha=s.observation_candidate_sha

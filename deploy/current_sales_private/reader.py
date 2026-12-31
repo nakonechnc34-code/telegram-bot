@@ -82,7 +82,7 @@ def read(b):
             cur.execute("""SELECT binding_sha,company_sha,source_proof_sha,source_kind,expires_at,
               account::text,revision::text,restaurant,mapping,department::text,business_day,generation,
               observed_at,payload,digest,freshness,observation_candidate_sha,content_candidate_sha,
-              arm_sha,ledger_sha,approval_sha,gate_sha,source_finished_at
+              arm_sha,ledger_sha,approval_sha,gate_sha,source_finished_at,qualifier_sha
               FROM wokker_sales_private.current_rows ORDER BY business_day LIMIT 3""")
             values=cur.fetchall()
         need(len(values)==2)
@@ -92,6 +92,7 @@ def read(b):
                 b.mapping,b.department,day,generation,b.observed)
                 and row[14]==h and row[15] in ("fresh","refreshing","stale")
                 and row[16:22]==(b.candidate,content,b.arm,b.ledger,b.approval,b.gate)
+                and row[22]==b.source_finished and row[23]==b.qualifier
                 and timedelta(0)<=b.observed-row[22]<=timedelta(seconds=90))
             payload,actual=_normalize(row[13])
             need(actual==h)

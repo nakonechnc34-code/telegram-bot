@@ -22,6 +22,8 @@ PORTAL_UID=10003
 READER_UID=10002
 SOCK="/reader/current.sock"
 IPC_KEY="/keys/ipc"
+SOURCE_RECEIPT="/bindings/source.json"
+OWNER_RECEIPT="/bindings/authority.json"
 
 
 def need(value):
@@ -96,6 +98,8 @@ class ReaderBinding:
     kind:str
     company:str
     source_proof:str
+    qualifier:str
+    source_finished:datetime
     ipc_pin:str
     view_pin:str
     account:str
@@ -137,6 +141,18 @@ def load_reader(filename,sha):
         v=m["day_pins"][d.isoformat()];exact(v,"digest generation content_candidate_sha256")
         need(type(v["generation"]) is int and 1<=v["generation"]<=2048)
         dp.append((d,pin(v["digest"]),v["generation"],pin(v["content_candidate_sha256"])))
+    proof=decode(private(SOURCE_RECEIPT,m["source_proof_sha256"]))
+    exact(proof,"format source_kind company_binding_sha256 account revision restaurant mapping department candidate_sha256 arm_sha256 ledger_sha256 approval_sha256 gate_sha256 source_observed_at source_finished_at dates qualifier_sha source_evidence_sha256 actual_scope_verified actual_single_collector_verified actual_cutoff_verified actual_publication_approved")
+    actual=m["source_kind"]==SOURCE_ACTUAL
+    need(proof["format"]==("ACTUAL_CURRENT_SOURCE_RECEIPT_V1" if actual else "SYNTHETIC_CURRENT_SOURCE_RECEIPT_V1")
+         and all(proof[k]==m[k] for k in ("source_kind","company_binding_sha256","account","revision","restaurant","mapping",
+             "department","candidate_sha256","arm_sha256","ledger_sha256","approval_sha256","gate_sha256","source_observed_at","dates"))
+         and all(proof[k] is actual for k in ("actual_scope_verified","actual_single_collector_verified",
+             "actual_cutoff_verified","actual_publication_approved"))
+         and type(proof["qualifier_sha"]) is str and re.fullmatch(r"[a-f0-9]{40}",proof["qualifier_sha"]))
+    pin(proof["source_evidence_sha256"])
+    source_finished=utc(proof["source_finished_at"])
+    need(timedelta(0)<=observed-source_finished<=timedelta(seconds=90))
     channels=m["channels"]
     need(type(channels) is dict and len(channels)<=500
          and all(type(k) is str and 0<len(k)<=150 and k.isprintable()
@@ -149,7 +165,7 @@ def load_reader(filename,sha):
     identity=(m["device"],m["inode"],m["owner_uid"])
     need(stat.S_ISSOCK(meta.st_mode) and identity==(meta.st_dev,meta.st_ino,meta.st_uid))
     return ReaderBinding(path(str(filename)),pin(sha),m["source_kind"],pin(m["company_binding_sha256"]),
-         pin(m["source_proof_sha256"]),pin(m["ipc_key_sha256"]),pin(m["projection_view_sha256"]),uid(m["account"]),uid(m["revision"]),m["restaurant"],pin(m["mapping"]),
+         pin(m["source_proof_sha256"]),proof["qualifier_sha"],source_finished,pin(m["ipc_key_sha256"]),pin(m["projection_view_sha256"]),uid(m["account"]),uid(m["revision"]),m["restaurant"],pin(m["mapping"]),
          uid(m["department"]),pin(m["candidate_sha256"]),pin(m["arm_sha256"]),pin(m["ledger_sha256"]),
          pin(m["approval_sha256"]),pin(m["gate_sha256"]),observed,ds,expiry,tuple(dp),tuple(sorted(channels.items())),
          m["database"],m["database_oid"],sd,m["port"],identity)
@@ -180,6 +196,18 @@ def load_portal(filename,sha):
     need(m["format"]=="PRIVATE_CURRENT_PORTAL_V1" and type(m["principal"]) is int and 0<m["principal"]<2**63
          and valid_restaurant_key(m["restaurant"]) and m["source_kind"] in DATABASES)
     ds,expiry=window(m["dates"],m["expires_at"])
+    authority=decode(private(OWNER_RECEIPT,m["owner_authority_sha256"]))
+    exact(authority,"format principal company_binding_sha256 source_kind checked_at expires_at issuer_evidence_sha256 actual_current_owner_verified actual_sales_permission_verified native_session_required")
+    actual=m["source_kind"]==SOURCE_ACTUAL
+    now=datetime.now(timezone.utc)
+    checked=utc(authority["checked_at"]);adue=utc(authority["expires_at"])
+    need(authority["format"]==("ACTUAL_CURRENT_OWNER_RECEIPT_V1" if actual else "SYNTHETIC_CURRENT_OWNER_RECEIPT_V1")
+         and authority["principal"]==m["principal"] and authority["company_binding_sha256"]==m["company_binding_sha256"]
+         and authority["source_kind"]==m["source_kind"] and authority["native_session_required"] is True
+         and authority["actual_current_owner_verified"] is actual and authority["actual_sales_permission_verified"] is actual
+         and timedelta(0)<=now-checked<=timedelta(minutes=30)
+         and now<expiry<=adue<=checked+timedelta(minutes=30))
+    pin(authority["issuer_evidence_sha256"])
     return PortalBinding(path(str(filename)),pin(sha),m["principal"],m["restaurant"],pin(m["reader_sha256"]),
             pin(m["company_binding_sha256"]),pin(m["owner_authority_sha256"]),pin(m["source_proof_sha256"]),pin(m["ipc_key_sha256"]),
             m["source_kind"],ds,expiry)

@@ -6,6 +6,8 @@ on:
       - 'deploy/iiko_core_off/test_local_identity_evidence.py'
       - 'deploy/iiko_core_off/compose_local_review.py'
       - 'deploy/iiko_core_off/test_compose_local_review.py'
+      - 'deploy/iiko_core_off/stage_identity_operator.py'
+      - 'deploy/iiko_core_off/test_stage_identity_operator.py'
       - '.github/workflows/iiko-local-evidence.yml'
 permissions:
   contents: read
@@ -32,3 +34,4 @@ jobs:
           docker exec "$name" pg_isready -U postgres
           python3 -B deploy/iiko_core_off/test_local_identity_evidence.py "$name"
           sudo -n python3 -I -B deploy/iiko_core_off/test_compose_local_review.py
+          sudo -n python3 -I -B deploy/iiko_core_off/test_stage_identity_operator.py

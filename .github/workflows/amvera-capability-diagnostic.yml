@@ -31,6 +31,21 @@ jobs:
           grep -Fx CANDIDATE_ZERO_CAPS=1 root-result
           grep -Fx CANDIDATE_SHM_PRIVATE_MARKER=1 root-result
           grep -Fx DIAGNOSTIC_ONLY_HOLD_NO_DB_NO_EXPORT root-result
+          grep -Fx CANDIDATE_APP_IMMUTABLE_HASH=1 result
+          grep -Fx CANDIDATE_SHM_DYNAMIC_PRIVATE=1 result
+          mkdir state-fixture
+          sudo chown 12345:12345 state-fixture
+          sudo chmod 700 state-fixture
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 12345:12345 -v "$PWD/state-fixture:/state" capability-test > dynamic-first
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 12345:12345 -v "$PWD/state-fixture:/state" capability-test > dynamic-second
+          grep -Fx INITIAL_UID_GID=0 dynamic-first
+          grep -Fx CANDIDATE_DYNAMIC_NONROOT_IDENTITY=1 dynamic-first
+          grep -Fx CANDIDATE_SHM_DYNAMIC_PRIVATE=1 dynamic-first
+          grep -Fx CANDIDATE_APP_IMMUTABLE_HASH=1 dynamic-first
+          grep -Fx CANDIDATE_STATE_MARKER=1 dynamic-first
+          grep -Fx STATE_MARKER_PHASE=new dynamic-first
+          grep -Fx STATE_MARKER_PHASE=existing dynamic-second
+          diff <(grep '^STATE_MARKER_SHA256=' dynamic-first) <(grep '^STATE_MARKER_SHA256=' dynamic-second)
           set +e
           docker run --rm --network none -e DATABASE_URL=synthetic-nonsecret capability-test > absent
           rc=$?
@@ -43,5 +58,5 @@ jobs:
           set -e
           test "$rc" = 2
           test "$(cat denied)" = HOLD_NOT_A_PROBE_OR_EXPORT
-          cat result root-result
+          cat result root-result dynamic-first dynamic-second
           echo CAPABILITY_DIAGNOSTIC_SYNTHETIC_OK

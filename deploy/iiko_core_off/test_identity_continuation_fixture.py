@@ -123,7 +123,7 @@ class Cases(unittest.TestCase):
         self.assertEqual([x for x,t in calls],[cont.AUTH,cont.TREE])
         self.assertGreaterEqual(calls[1][1]-calls[0][1],1.7)
         rows,final=self.assert_prior(3)
-        self.assertEqual(sorted(v[2] for v in rows),[cont.AUTH,cont.AUTH,cont.TREE])
+        self.assertEqual(sorted(v[2] for v in rows),sorted([cont.AUTH,cont.AUTH,cont.TREE]))
         self.assertTrue(all(v[3:]==("complete",False) for v in rows))
         raw=(self.state/"identity-continuation.json").read_bytes()
         doc=json.loads(raw)

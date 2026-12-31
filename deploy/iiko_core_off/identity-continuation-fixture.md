@@ -74,8 +74,8 @@ Proposed on the existing encrypted LUKS2 vault (no new paid storage):
 - One physical owner native TTY hidden prompt for appId/clientSecret/apiKey.
   Verify both existing bundle HMAC and company-key HMAC against independently
   pinned receipt before any file creation. Failure: no file, no provider.
-- Canonical JSON file is created as an exclusive temporary root0600 file in the
-  same protected filesystem, fsynced, owner UID/GID10011 mode0400, published
+- Canonical JSON file is created as an exclusive temporary root0600 file inside a root0700 staging subdirectory on the
+  same protected filesystem (collector cannot traverse intermediate contents), fsynced, owner UID/GID10011 mode0400, published
   atomically without replacing an existing target/symlink, directory fsynced.
   Read only into verified process memory; no token persistence. No auto-rotation
   or hidden extra credentials. Separate approved rotation/revocation.

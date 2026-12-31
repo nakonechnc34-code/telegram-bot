@@ -37,20 +37,27 @@ def fixture_write(directory,values,expected_fp,expected_company):
     need(values==FIX_VALUES) # absolutely no real material in this fixture
     raw=json.dumps(values,sort_keys=True,separators=(",",":")).encode()
     fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-    temp=".fixture-"+uuid4().hex
+    staging=".fixture-"+uuid4().hex
+    # Root-only staging subdirectory: collector cannot even traverse it
+    # during the interval between fchown/fchmod and atomic publication.
+    os.mkdir(staging,mode=0o700,dir_fd=fd)
+    sf=os.open(staging,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
     try:
-        # Temporary file is inaccessible to the collector before publication.
-        t=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
+        t=os.open("bundle",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=sf)
         with os.fdopen(t,"wb") as file:
             file.write(raw);file.flush();os.fsync(file.fileno())
             os.fchown(file.fileno(),UID,UID);os.fchmod(file.fileno(),0o400);os.fsync(file.fileno())
+        os.fsync(sf)
         # Atomic no-overwrite publication; existing file/symlink rejects.
-        os.link(temp,"credentials.json",src_dir_fd=fd,dst_dir_fd=fd,follow_symlinks=False)
+        os.link("bundle","credentials.json",src_dir_fd=sf,dst_dir_fd=fd,follow_symlinks=False)
         os.fsync(fd)
     finally:
-        try:os.unlink(temp,dir_fd=fd)
+        try:os.unlink("bundle",dir_fd=sf)
         except FileNotFoundError:pass
+        os.fsync(sf);os.close(sf)
+        os.rmdir(staging,dir_fd=fd)
         os.fsync(fd);os.close(fd)
+
 
 
 def owner_fixture(directory,expected_fp,expected_company):

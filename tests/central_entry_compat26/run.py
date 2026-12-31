@@ -45,6 +45,50 @@ def unpack(file, dst):
         need(seen == FILES, "archive contents")
 
 
+def attach_checked_init(verify, identity):
+    base = verify.Rehearsal.compose
+
+    def compat(self, *args, **kwargs):
+        if args[:1] != ("run",):
+            return base(self, *args, **kwargs)
+        need(args == ARGS and not kwargs, "unexpected init request")
+        # Compose 2.26 has no run --pull. Keep the explicit --pull never AND --no-build;
+        # create the one selected init service without starting it. Inspect the actual
+        # container ID and the already verified image before starting that exact ID.
+        portal = self.state["images"]["portal"]
+        self.verify_image(portal)
+        profile = json.loads(base(self, "config", "--format", "json"))["services"]["init"]
+        need(profile["image"].removeprefix("docker.io/") == portal["tag"] and profile.get("pull_policy") == "never"
+             and profile.get("network_mode") == "none" and "build" not in profile and not profile.get("ports")
+             and profile.get("command") == ["seed"] and profile.get("read_only") is True
+             and not profile.get("privileged") and profile.get("user") == "10004:11002", "init profile")
+        base(self, "up", "--pull", "never", "--no-build", "--no-deps", "--no-start", "init")
+        cid = base(self, "ps", "-a", "-q", "init").decode().strip()
+        need(re.fullmatch(r"[a-f0-9]{64}", cid), "init container")
+        records = json.loads(self.engine("container", "inspect", cid))
+        need(len(records) == 1, "init inventory")
+        info = records[0]
+        host, config = info["HostConfig"], info["Config"]
+        labels = config["Labels"]
+        need(info["Id"] == cid and info["Image"] in identity(portal)
+             and info["State"]["Status"] == "created" and config["Cmd"] == ["seed"]
+             and config["User"] == "10004:11002"
+             and labels["com.docker.compose.project"] == self.state["project"]
+             and labels["com.docker.compose.service"] == "init"
+             and host["ReadonlyRootfs"] and not host["Privileged"] and host["NetworkMode"] == "none"
+             and not host.get("PortBindings") and not host.get("PublishAllPorts")
+             and {c.upper().removeprefix("CAP_") for c in (host.get("CapDrop") or [])} == {"ALL"}, "init container confinement")
+        need(not any(m["RW"] for m in info.get("Mounts", []) if m["Type"] in {"bind", "volume"}), "init writable mount")
+        self.engine("container", "start", cid)
+        need(sp.check_output([*self.docker, "container", "wait", cid],
+                             env=self.env, timeout=90).strip() == b"0", "init failed")
+        self.engine("container", "rm", cid)
+        print("ENTRY26_OFFLINE_INIT_OK", flush=True)
+        return b""
+
+    verify.Rehearsal.compose = compat
+
+
 def run(bundle):
     need(sys.flags.isolated and __debug__ and os.geteuid() == 0, "use root and python -I")
     need(not os.getenv("DOCKER_CONTEXT") and not os.getenv("DOCKER_HOST"), "use local Engine")
@@ -63,47 +107,7 @@ def run(bundle):
         sys.path.insert(0, str(root))
         import verify
         from transport import identity
-        base = verify.Rehearsal.compose
-
-        def compat(self, *args, **kwargs):
-            if args[:1] != ("run",):
-                return base(self, *args, **kwargs)
-            need(args == ARGS and not kwargs, "unexpected init request")
-            # Compose 2.26 has no run --pull. Keep the explicit --pull never AND --no-build;
-            # create the one selected init service without starting it. Inspect the actual
-            # container ID and the already verified image before starting that exact ID.
-            portal = self.state["images"]["portal"]
-            self.verify_image(portal)
-            profile = json.loads(base(self, "config", "--format", "json"))["services"]["init"]
-            need(profile["image"].removeprefix("docker.io/") == portal["tag"] and profile.get("pull_policy") == "never"
-                 and profile.get("network_mode") == "none" and "build" not in profile and not profile.get("ports")
-                 and profile.get("command") == ["seed"] and profile.get("read_only") is True
-                 and not profile.get("privileged") and profile.get("user") == "10004:11002", "init profile")
-            base(self, "up", "--pull", "never", "--no-build", "--no-deps", "--no-start", "init")
-            cid = base(self, "ps", "-a", "-q", "init").decode().strip()
-            need(re.fullmatch(r"[a-f0-9]{64}", cid), "init container")
-            records = json.loads(self.engine("container", "inspect", cid))
-            need(len(records) == 1, "init inventory")
-            info = records[0]
-            host, config = info["HostConfig"], info["Config"]
-            labels = config["Labels"]
-            need(info["Id"] == cid and info["Image"] in identity(portal)
-                 and info["State"]["Status"] == "created" and config["Cmd"] == ["seed"]
-                 and config["User"] == "10004:11002"
-                 and labels["com.docker.compose.project"] == self.state["project"]
-                 and labels["com.docker.compose.service"] == "init"
-                 and host["ReadonlyRootfs"] and not host["Privileged"] and host["NetworkMode"] == "none"
-                 and not host.get("PortBindings") and not host.get("PublishAllPorts")
-                 and {c.upper().removeprefix("CAP_") for c in (host.get("CapDrop") or [])} == {"ALL"}, "init container confinement")
-            need(not any(m["RW"] for m in info.get("Mounts", []) if m["Type"] in {"bind", "volume"}), "init writable mount")
-            self.engine("container", "start", cid)
-            need(sp.check_output([*self.docker, "container", "wait", cid],
-                                 env=self.env, timeout=90).strip() == b"0", "init failed")
-            self.engine("container", "rm", cid)
-            print("ENTRY26_OFFLINE_INIT_OK", flush=True)
-            return b""
-
-        verify.Rehearsal.compose = compat
+        attach_checked_init(verify, identity)
         sys.argv = ["verify.py", "--synthetic", REV]
         # All original login/revocation/restart checks and targeted cleanup, unchanged.
         verify.main()

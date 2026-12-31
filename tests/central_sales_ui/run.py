@@ -56,7 +56,9 @@ class BrowserStack(stack_run.Stack):
             if service != "db":
                 assert host["ReadonlyRootfs"] and "ALL" in host["CapDrop"]
         pid = int(json.loads(stack_run.kit.run(*self.docker, "inspect", self.ids()["portal"]))[0]["State"]["Pid"])
-        assert pid > 1 and os.stat("/proc/self/ns/net").st_ino != os.stat(f"/proc/{pid}/ns/net").st_ino
+        assert pid > 1
+        ns = int(sp.check_output(["sudo", "-n", "stat", "-Lc", "%i", f"/proc/{pid}/ns/net"]))
+        assert ns != os.stat("/proc/self/ns/net").st_ino
         sp.run(["sudo", "-n", "nsenter", "--net="+f"/proc/{pid}/ns/net", "--",
                 "env", "-i", "PATH=/usr/bin:/bin", "HOME="+os.environ["HOME"],
                 "PLAYWRIGHT_BROWSERS_PATH="+os.environ["PLAYWRIGHT_BROWSERS_PATH"],

@@ -8,7 +8,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import stage_identity_operator as prep
 source=Path(__file__).resolve().parent
 with tempfile.TemporaryDirectory() as d:
-    p=Path(d)
+    p=Path(d);p.chmod(0o755)
     for name in prep.PINS:
         dest=p/name;shutil.copyfile(source/name,dest);dest.chmod(0o444)
     prep.source(p,False)

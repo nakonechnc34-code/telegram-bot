@@ -38,11 +38,11 @@ def out(*a,**kw):return run(*a,**kw).decode().strip()
 def sha(raw):return hashlib.sha256(raw).hexdigest()
 def write(p,raw,mode=0o600):
     fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,mode)
-    with os.fdopen(fd,"wb") as w:w.write(raw);w.flush();os.fsync(w.fileno())
+    with os.fdopen(fd,"wb") as w:os.fchmod(w.fileno(),mode);w.write(raw);w.flush();os.fsync(w.fileno())
 def source(directory,download):
     if not directory.exists():
-        need(download);directory.mkdir(mode=0o755)
-    need(directory.resolve()==directory and directory.stat().st_uid==0 and not directory.stat().st_mode&0o022)
+        need(download);directory.mkdir(mode=0o755);directory.chmod(0o755)
+    need(directory.resolve()==directory and directory.stat().st_uid==0 and stat.S_IMODE(directory.stat().st_mode)==0o755)
     need({p.name for p in directory.iterdir()}<=set(PINS))
     for f,(ref,pin) in PINS.items():
         dest=directory/f
@@ -111,7 +111,7 @@ def main():
         need(r["Image"]==ids["ledger"] and h["NetworkMode"]=="none" and h["ReadonlyRootfs"] and not h["Privileged"] and not h["PortBindings"] and
              not h["CapAdd"] and {v.upper() for v in h["CapDrop"]}=={"ALL"} and "no-new-privileges:true" in h["SecurityOpt"] and h["RestartPolicy"]["Name"] in ("","no"))
         need({(m["Name"],m["Destination"],m["RW"]) for m in r["Mounts"] if m["Type"]=="volume"}
-             =={(DATA,"/var/lib/postgresql/data",True),(SOCKET,"/var/run/postgresql",True)}
+             =={(DATA,"/var/lib/postgresql/data",True),(SOCKET,"/var/run/postgresql",True)})
         need(all(m["Type"] in ("volume","tmpfs") for m in r["Mounts"]))
         cpu,period,memory,pids=map(int,eng("exec",cid,"cat","/sys/fs/cgroup/cpu.max","/sys/fs/cgroup/memory.max","/sys/fs/cgroup/pids.max").split())
         need(2*cpu==3*period and memory==1536*2**20 and pids==96)

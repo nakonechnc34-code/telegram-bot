@@ -59,7 +59,8 @@ jobs:
             sleep 1
           done
           docker exec "$name" pg_isready -U postgres -d wokker_iiko_qualification
-          docker rm -f "$name" >/dev/null
+          docker stop --time 10 "$name" >/dev/null
+          docker rm "$name" >/dev/null
           docker run -d --name "$name" --network none \
             -e POSTGRES_DB=wokker_iiko_qualification -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=fixture_only \
             --mount "type=volume,src=$data,dst=/var/lib/postgresql/data" \

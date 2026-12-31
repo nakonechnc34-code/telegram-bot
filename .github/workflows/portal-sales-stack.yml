@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'tests/portal_stack/**'
+      - 'deploy/sales_pilot_off/**'
+      - 'tests/test_sales_pilot_off_candidate.py'
       - '.github/workflows/portal-sales-stack.yml'
 permissions:
   contents: read
@@ -21,6 +23,11 @@ jobs:
         with:
           python-version: '3.11'
           cache: pip
+      - name: Check OFF-only source lock and PG17 reader scope
+        run: |
+          python -I deploy/sales_pilot_off/candidate.py --verify-off
+          docker pull postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+          python -I deploy/sales_pilot_off/run_scope_fixture.py
       - name: Fetch the pinned components without merging their branches
         run: |
           python -m pip install -q cryptography

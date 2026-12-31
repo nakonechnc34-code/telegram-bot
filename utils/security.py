@@ -4,7 +4,9 @@ import json
 import hashlib
 import secrets
 import threading
-import bleach
+import nh3
+import tinycss2
+import re
 from config import LOGIN_RE
 
 
@@ -81,55 +83,89 @@ ALLOWED_ATTRS = {
 ALLOWED_PROTOCOLS = ['http', 'https', 'mailto', 'tel']
 
 
-def sanitize_html(html_str):
-    """Очищает HTML от XSS. Использует bleach с явным белым списком протоколов."""
-    if not html_str:
-        return ""
-    return bleach.clean(
-        html_str,
-        tags=ALLOWED_TAGS,
-        attributes=ALLOWED_ATTRS,
-        protocols=ALLOWED_PROTOCOLS,
-        strip=True,
-    )
+# nh3 wraps the maintained Ammonia HTML parser/sanitizer. Fail closed: no
+# fallback to an unsanitized body or to the retired Bleach implementation.
+def _html_attributes(standard=False):
+    attrs = {tag: set(names) for tag, names in ALLOWED_ATTRS.items()}
+    if standard:
+        attrs["*"].add("style")
+        attrs["font"] = {"color"}
+    return attrs
 
 
-# Standards accept pasted formatting, but only a narrowly allowed set of CSS
-# properties. The general sanitizer above remains unchanged for other content.
-from bleach.css_sanitizer import CSSSanitizer
-import re
-
-_STANDARDS_CSS = CSSSanitizer(allowed_css_properties=[
+_STANDARDS_CSS = frozenset({
     'color', 'background-color', 'font-size', 'font-weight', 'font-style',
     'font-family', 'text-align', 'text-decoration', 'line-height',
     'white-space', 'margin', 'margin-top', 'margin-bottom',
     'padding', 'padding-left', 'text-indent',
-])
-
-
+})
+_SAFE_CSS_FUNCTIONS = frozenset({"rgb", "rgba", "hsl", "hsla", "calc", "min", "max", "clamp"})
+_SAFE_CSS_TOKENS = frozenset({
+    "ident", "number", "dimension", "percentage", "hash", "string",
+    "whitespace", "literal", "comment",
+})
 _SAFE_FONT_COLOR = re.compile(r'^(?:#[0-9a-fA-F]{3,8}|[a-zA-Z]{1,24}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\))$')
 
 
+def _safe_css_tokens(tokens, depth=0):
+    # Reject URLs, parse errors, arbitrary functions (including escaped names),
+    # and nested block tokens. Bounded recursion also rejects pathological input.
+    if depth > 16:
+        return False
+    return all(
+        token.type in _SAFE_CSS_TOKENS
+        or (token.type == "function" and token.lower_name in _SAFE_CSS_FUNCTIONS
+            and _safe_css_tokens(token.arguments, depth + 1))
+        for token in tokens
+    )
+
+
+def _sanitize_standard_style(style):
+    if len(style) > 16384:
+        return ""
+    kept = []
+    for token in tinycss2.parse_declaration_list(style):
+        if token.type == "declaration":
+            if token.lower_name in _STANDARDS_CSS and _safe_css_tokens(token.value):
+                kept.append(token)
+        elif token.type in ("comment", "whitespace") and kept and kept[-1].type != token.type:
+            kept.append(token)
+    return tinycss2.serialize(kept).strip()
+
+
 def _standard_attribute_filter(tag, name, value):
-    if name in ALLOWED_ATTRS.get(tag, []) or name in ('class', 'style'):
-        return True
+    if name == "style":
+        return _sanitize_standard_style(value)
     if tag == 'font' and name == 'color':
-        return bool(_SAFE_FONT_COLOR.fullmatch(value.strip()))
-    return False
+        return value if _SAFE_FONT_COLOR.fullmatch(value.strip()) else None
+    return value
+
+
+# Construct each call's cleaner: no shared mutable parser state across threads.
+# Explicit allowlists replace all library defaults; retained inert script text,
+# explicit rel/target and relative URLs preserve the existing content contract.
+def _sanitize_html(html_str, standard):
+    if not html_str:
+        return ""
+    return nh3.clean(
+        html_str,
+        tags=set(ALLOWED_TAGS) | ({"font"} if standard else set()),
+        attributes=_html_attributes(standard),
+        url_schemes=set(ALLOWED_PROTOCOLS),
+        clean_content_tags=set(),
+        link_rel=None,
+        attribute_filter=_standard_attribute_filter if standard else None,
+    )
+
+
+def sanitize_html(html_str):
+    """Очищает HTML от XSS по явному белому списку."""
+    return _sanitize_html(html_str, standard=False)
 
 
 def sanitize_standard_html(html_str):
-    """Preserve safe document styling without allowing executable HTML/CSS."""
-    if not html_str:
-        return ""
-    return bleach.clean(
-        html_str,
-        tags=[*ALLOWED_TAGS, 'font'],
-        attributes=_standard_attribute_filter,
-        protocols=ALLOWED_PROTOCOLS,
-        css_sanitizer=_STANDARDS_CSS,
-        strip=True,
-    )
+    """Сохраняет разрешённое оформление стандартов без HTML/CSS-кода."""
+    return _sanitize_html(html_str, standard=True)
 
 
 # ============= JSON СЕРИАЛИЗАТОР =============

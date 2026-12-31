@@ -1,0 +1,22 @@
+name: Sales historical offline operator
+on:
+  pull_request:
+    paths:
+      - 'deploy/sales_history_pilot_off/offline_operator/**'
+      - '.github/workflows/sales-history-offline-operator.yml'
+permissions:
+  contents: read
+jobs:
+  operator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends age
+          docker pull postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+          python3 deploy/sales_history_pilot_off/offline_operator/offline_preflight.py
+          python3 deploy/sales_history_pilot_off/offline_operator/synthetic_test.py

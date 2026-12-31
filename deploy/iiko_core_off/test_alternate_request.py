@@ -150,7 +150,7 @@ class Cases(unittest.TestCase):
         self.assertFalse((self.state/"identity-alternative.json").exists())
         print("ALTERNATE_HTTP400_PRIVATE_CODE_CORRELATION_NO_RAW_BODY_NO_TREE_OK")
     def test_wrong_alt_pair_or_prior_held_no_claim(self):
-        arm=self.load();self.pair.chmod(0o600);write(self.pair,dict(appId=ALT["appId"],clientSecret="wrong"));self.pair.chmod(0o400)
+        arm=self.load();self.pair.unlink();write(self.pair,dict(appId=ALT["appId"],clientSecret="wrong"));self.pair.chmod(0o400)
         with self.assertRaises(ValueError):worker.combine(arm,self.ori,self.pair,mount=False)
         self.assertEqual(len(fixture.hashes()[0]),2)
     def test_capture_invalid_and_oversize_never_raw(self):

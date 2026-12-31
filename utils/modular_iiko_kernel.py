@@ -46,11 +46,22 @@ class KnownFailure(Exception):
         self.limited = limited is True
 
 
+def valid_restaurant_key(value):
+    """Exact conservative fixture profile; never normalize or transliterate.
+
+    The legacy ASCII-only profile rejects legitimate Cyrillic directory
+    keys. Accept ASCII and precomposed Russian Cyrillic letters, decimal
+    ASCII digits and the two existing separators only. The canonical key
+    is supplied by the separately verified directory, not by guessing a
+    label or converting a lookalike. Other characters are HOLD.
+    """
+    return type(value) is str and re.fullmatch(r"[A-Za-z0-9А-Яа-яЁё_-]{1,100}",value) is not None
+
+
 def _valid(scope):
     return (type(scope) is Scope
             and all(type(x) is UUID and x.int for x in (scope.account, scope.revision))
-            and type(scope.restaurant) is str
-            and re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", scope.restaurant) is not None
+            and valid_restaurant_key(scope.restaurant)
             and type(scope.mapping) is str
             and re.fullmatch(r"[a-f0-9]{64}", scope.mapping) is not None)
 

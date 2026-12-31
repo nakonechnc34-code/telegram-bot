@@ -6,7 +6,8 @@ revision=$2
 test -z "$(ls -A /work)"
 test ! -S /var/run/docker.sock
 root=$(mktemp -d /work/local26.XXXXXXXX)
-cd /source
+cp -a --no-preserve=ownership /source "$root/source"
+cd "$root/source"
 cat > "$root/runtime.toml" <<EOF
 version = 2
 root = "$root/content"
@@ -46,7 +47,7 @@ for i in {1..60}; do
 done
 test "$(docker info --format '{{.DockerRootDir}}')" = "$root/data"
 test -z "$(docker ps -aq)"
-/opt/build-env/bin/python /source/tests/portable_local26/build_local.py --build-local "$revision" "$root/release"
+/opt/build-env/bin/python "$root/source/tests/portable_local26/build_local.py" --build-local "$revision" "$root/release"
 receipt=$(sha256sum "$root/release/local-receipt.json" | cut -d' ' -f1)
 test -z "$(docker ps -aq)"
 stop_engine

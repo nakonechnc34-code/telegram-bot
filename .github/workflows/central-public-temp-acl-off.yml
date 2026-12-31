@@ -1,0 +1,97 @@
+name: Central PUBLIC TEMP ACL OFF
+on:
+  pull_request:
+    paths:
+      - 'tests/central_public_temp_acl_off/**'
+      - '.github/workflows/central-public-temp-acl-off.yml'
+permissions:
+  contents: read
+jobs:
+  public-temp-acl:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Exact PG17 PUBLIC invoker and TEMP replacement proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -z "${DOCKER_CONTEXT:-}" && test -z "${DOCKER_HOST:-}"
+          image='postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57'
+          docker pull --platform=linux/amd64 "$image" >/dev/null
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = 'sha256:4b444e65387d720c34e85ca9a6ae6b1c232d0d02d23f874dbaf8779a34c35359'
+          c=$(docker run -d --network none --pull=never --tmpfs=/var/lib/postgresql/data:rw,nosuid,nodev,size=512m \
+              -e POSTGRES_USER=fixture_admin -e POSTGRES_DB=postgres -e POSTGRES_PASSWORD=synthetic-fixture-only \
+              -e 'POSTGRES_INITDB_ARGS=--auth-local=trust --auth-host=reject --data-checksums' "$image" postgres -c listen_addresses=)
+          trap 'docker rm -f -v "$c" >/dev/null' EXIT
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$c")" = none
+          ready=0
+          for i in $(seq 1 60); do
+            if test "$(docker inspect --format '{{.State.Running}}' "$c")" != true; then docker logs "$c"; exit 1; fi
+            if docker exec "$c" sh -ec 'test $(head -1 /var/lib/postgresql/data/postmaster.pid) = 1 && pg_isready -q -U fixture_admin -d postgres' 2>/dev/null; then ready=1; break; fi
+            sleep 1
+          done
+          test "$ready" = 1
+          pg() { docker exec -i "$c" psql -X -qAt -v ON_ERROR_STOP=1 "$@"; }
+          pg -U fixture_admin -d postgres -c 'CREATE DATABASE auth_public_acl_fixture'
+          pg -U fixture_admin -d auth_public_acl_fixture -f - < tests/central_public_temp_acl_off/fixture.sql
+          admin() { pg -U fixture_admin -d auth_public_acl_fixture "$@"; }
+          login() { pg -U fixture_acl_login -d auth_public_acl_fixture -v VERBOSITY=verbose "$@"; }
+          sess() { pg -U fixture_acl_session -d auth_public_acl_fixture -v VERBOSITY=verbose "$@"; }
+          legacy() { pg -U fixture_acl_legacy -d auth_public_acl_fixture "$@"; }
+          test "$(legacy -c "SELECT has_database_privilege(current_database(),'TEMP')")" = t
+          legacy -c 'CREATE TEMP TABLE legacy_tmp(id int); INSERT INTO legacy_tmp VALUES(1)'
+          for role in login sess; do
+            test "$($role -c "SELECT NOT has_database_privilege(current_database(),'TEMP,CREATE') AND NOT has_schema_privilege('public','CREATE') AND NOT has_schema_privilege('central_pilot','CREATE') AND NOT EXISTS(SELECT FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.member WHERE r.rolname=current_user)")" = t
+          done
+          deny() {
+            local role=$1 sql=$2 code=$3
+            if "$role" -c "$sql" >/tmp/acl-denied 2>&1; then exit 1; fi
+            grep -Eq "$code" /tmp/acl-denied
+          }
+          deny login 'CREATE TEMP TABLE forbidden(id int)' 42501
+          deny sess 'CREATE TEMP TABLE forbidden(id int)' 42501
+          deny login 'SELECT * FROM public.users' 42501
+          deny sess 'SELECT * FROM public.users' 42501
+          deny login 'SELECT * FROM public.web_sessions' 42501
+          deny sess 'SELECT * FROM public.web_sessions' 42501
+          deny sess 'SELECT * FROM central_pilot.auth_owner' 42501
+          deny login 'SELECT count(*) FROM auth_owner' 42P01
+          deny login 'UPDATE central_pilot.auth_owner SET password_hash=NULL' 42501
+          deny login 'SET ROLE fixture_acl_view_owner' 42501
+          test "$(login -c 'SELECT user_id FROM central_pilot.auth_owner FOR UPDATE')" = 99
+          test "$(sess -c 'SELECT user_id FROM central_pilot.session_owner')" = 99
+          deny sess 'SELECT password_hash FROM central_pilot.session_owner' 42703
+          deny sess 'UPDATE central_pilot.session_owner SET is_super_admin=false' 42501
+          for role in login sess; do
+            # Actual source read INVOKER functions: EXECUTE is inherited but
+            # protected source table reads must still fail with ACL denial.
+            deny "$role" "SELECT count(*) FROM public.control_email_recipients(ROW('own',1,NULL,now(),NULL,0,1)::public.control_checks,false)" 42501
+            deny "$role" "SELECT public.control_guest_evidence_public(ROW('own',1,NULL,now(),NULL,0,1)::public.control_checks)" 42501
+            test "$($role -c 'SELECT public.wokker_medbook_flagged_policy_v1()')" = t
+            test "$($role -c "SELECT public.wokker_specialist_position('  специалист по стандартам ')")" = t
+            deny "$role" 'SELECT public.wokker_medbook_grant_position_lock()' '0A000|42809'
+            deny "$role" 'CREATE TRIGGER forbidden BEFORE INSERT ON central_pilot.web_sessions FOR EACH ROW EXECUTE FUNCTION public.wokker_medbook_grant_position_lock()' 42501
+          done
+          test "$(login -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname IN ('control_email_recipients','control_guest_evidence_public','wokker_specialist_position','wokker_medbook_flagged_policy_v1','wokker_medbook_grant_position_lock') AND NOT p.prosecdef AND has_function_privilege(current_user,p.oid,'EXECUTE')")" = 5
+          test "$(sess -c 'SELECT count(*) FROM central_pilot.web_sessions')" = 0
+          login -c "INSERT INTO central_pilot.web_sessions VALUES (repeat('a',64),99,now())"
+          deny login "INSERT INTO central_pilot.web_sessions VALUES ('legacy-token',99,now())" 23514
+          deny login "INSERT INTO central_pilot.web_sessions VALUES (repeat('b',64),98,now())" 23514
+          sess -c "UPDATE central_pilot.web_sessions SET last_used_at=now() WHERE token=repeat('a',64)"
+          sess -c "DELETE FROM central_pilot.web_sessions WHERE token=repeat('a',64)"
+          test "$(sess -c 'SELECT count(*) FROM central_pilot.web_sessions')" = 0
+          test "$(admin -c 'SELECT count(*) FROM public.web_sessions')" = 1
+          # Actual owner admission requires independently approved canonical
+          # login and global matching-count=1; fixed PK view alone is not proof.
+          test "$(admin -c "SELECT count(*) FROM public.users WHERE lower(login)=lower('owner99')")" = 1
+          admin -c "INSERT INTO public.users VALUES (96,'OWNER99','Owner',true,true,false,false,'synthetic-only','never-expose')"
+          test "$(admin -c "SELECT count(*) FROM public.users WHERE lower(login)=lower('owner99')")" = 2
+          test "$(login -c 'SELECT count(*) FROM central_pilot.auth_owner')" = 1
+          admin -c "DELETE FROM public.users WHERE user_id=96"
+          rm -f /tmp/acl-denied
+          echo PUBLIC_TEMP_SCOPED_LEGACY_PRESERVED_QUALIFIED_AUTH_AND_INVOKER_DENIAL_OK

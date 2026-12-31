@@ -49,6 +49,8 @@ jobs:
             sleep 1
           done
           docker exec "$name" pg_isready -h "$sock" -U postgres -d wokker_iiko_qualification
+          docker image inspect -f 'PG_FIXTURE_ID={{.Id}}' postgres:17.12
+          test "$(docker exec "$name" psql -h "$sock" -U postgres -d wokker_iiko_qualification -XAtqc 'SHOW server_version_num')" = 170012
           pid=$(docker inspect -f '{{.State.Pid}}' "$name")
           test "$pid" -gt 1
           test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$name")" = none

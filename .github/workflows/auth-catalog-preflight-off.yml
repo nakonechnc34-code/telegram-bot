@@ -249,22 +249,22 @@ jobs:
           PY
           source /tmp/acl-fixture-pins
           candidate() { local mode=$1; shift; pg -U fixture_admin -d postgres -v target_data_dir="$dir" -v target_db_oid="$oid" -v target_system_id="$sys" -v mode="$mode" -v pre_acl="$pre_acl" -v post_acl="$post_acl" -v role_pin="$role_pin" -v membership_pin="$membership_pin" -v replacement_pin="$replacement_pin" -v replacement_roles="$replacement_roles" "$@" -f - < scripts/final_freeze_auth_temp_acl_candidate.sql; }
-          candidate review > /tmp/acl-candidate-result 2>&1
+          candidate review > /tmp/acl-candidate-result 2>&1 || { cat /tmp/acl-candidate-result; exit 1; }
           grep -q 'TEMP_ACL_REVIEW_OK state=PRE' /tmp/acl-candidate-result
           if candidate apply -v role_pin="$(printf '%064d' 0)" > /tmp/acl-candidate-result 2>&1; then exit 1; fi
           grep -q 'TEMP_ACL_HOLD_ROLE_CATALOG_CHANGED' /tmp/acl-candidate-result
           temp_inventory > /tmp/acl-fixture-post
           grep -Fxq "[\"PRE_ACL_SHA256\", \"$before\"]" /tmp/acl-fixture-post
-          candidate apply > /tmp/acl-candidate-result 2>&1
+          candidate apply > /tmp/acl-candidate-result 2>&1 || { cat /tmp/acl-candidate-result; exit 1; }
           grep -q 'TEMP_ACL_INTERNAL_CHECK_OK mode=apply' /tmp/acl-candidate-result
           grep -Fxq 'TEMP_ACL_TRANSACTION_COMMITTED' /tmp/acl-candidate-result
-          candidate apply > /tmp/acl-candidate-result 2>&1
+          candidate apply > /tmp/acl-candidate-result 2>&1 || { cat /tmp/acl-candidate-result; exit 1; }
           grep -q 'TEMP_ACL_APPLY_ALREADY_DONE NO_DDL' /tmp/acl-candidate-result
-          candidate review > /tmp/acl-candidate-result 2>&1
+          candidate review > /tmp/acl-candidate-result 2>&1 || { cat /tmp/acl-candidate-result; exit 1; }
           grep -q 'TEMP_ACL_REVIEW_OK state=POST' /tmp/acl-candidate-result
-          candidate rollback > /tmp/acl-candidate-result 2>&1
+          candidate rollback > /tmp/acl-candidate-result 2>&1 || { cat /tmp/acl-candidate-result; exit 1; }
           grep -q 'TEMP_ACL_INTERNAL_CHECK_OK mode=rollback' /tmp/acl-candidate-result
-          candidate rollback > /tmp/acl-candidate-result 2>&1
+          candidate rollback > /tmp/acl-candidate-result 2>&1 || { cat /tmp/acl-candidate-result; exit 1; }
           grep -q 'TEMP_ACL_ROLLBACK_ALREADY_DONE NO_DDL' /tmp/acl-candidate-result
           temp_inventory > /tmp/acl-fixture-post
           grep -Fxq "[\"PRE_ACL_SHA256\", \"$before\"]" /tmp/acl-fixture-post

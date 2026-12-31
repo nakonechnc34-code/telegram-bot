@@ -1,0 +1,7 @@
+/* Only served with the server-owned, private current Sales profile. */
+body[data-sales-current-only="1"] .current-pilot-notice{margin-top:4px}
+body[data-sales-current-only="1"] .current-rehearsal,
+body[data-sales-current-only="1"] .current-last-good{background:#fffaf1;border-color:#e4d7b6}
+body[data-sales-current-only="1"] .current-last-good .amount{color:#624e29}
+body[data-sales-current-only="1"] .current-pilot-notice p{margin:5px 0 0}
+body[data-sales-current-only="1"] #retry{min-height:44px;text-align:left}

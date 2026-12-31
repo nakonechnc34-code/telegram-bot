@@ -51,28 +51,30 @@ async def ipc(b):
             w.close();await w.wait_closed()
 
 
+async def authorized(request,binding):
+    binding.current()
+    user=await central.get_portal_session_user(request)
+    if user is None:return 401
+    if (not central._staff_account(user) or not portal_sales.sales_allowed(user)
+            or user.get("is_super_admin") is not True or user["user_id"]!=binding.principal):return 403
+    scope=await sales._sales_restaurant_scope(request,user=user,active_only=True,portal_read=True)
+    return 0 if binding.key in scope else 403
+
+
 def mount(app,binding=None):
     if binding is None:return
     need(type(binding) is PortalBinding and not is_sales_office("",binding.key))
     binding.current()
-    async def authorized(request):
-        binding.current()
-        user=await central.get_portal_session_user(request)
-        if user is None:return 401
-        if (not central._staff_account(user) or not portal_sales.sales_allowed(user)
-                or user.get("is_super_admin") is not True or user["user_id"]!=binding.principal):return 403
-        scope=await sales._sales_restaurant_scope(request,user=user,active_only=True,portal_read=True)
-        return 0 if binding.key in scope else 403
     async def current(request):
         denial=gate.boundary(request)
         if denial:return web.Response(status=denial,headers=gate.HEADERS)
         if request.content_type!="application/json" or request.content_length!=2 or await request.read()!=b"{}":
             return web.Response(status=400,headers=gate.HEADERS)
         try:
-            status=await authorized(request)
+            status=await authorized(request,binding)
             if status:return web.Response(status=status,headers=gate.HEADERS)
             result=await ipc(binding)
-            status=await authorized(request)
+            status=await authorized(request,binding)
             if status:return web.Response(status=status,headers=gate.HEADERS)
             return web.json_response(result,headers=gate.HEADERS)
         except Exception:return web.Response(status=503,headers=gate.HEADERS)

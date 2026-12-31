@@ -69,7 +69,10 @@ def main():
         ctx=work/"ctx";ctx.mkdir();(ctx/"wheels").mkdir();(ctx/"app").mkdir()
         (ctx/"locked-requirements.txt").write_text(public.wheelset(ctx/"wheels",True))
         paths=["config.py","db.py","routes","utils","middleware","scripts","deploy/central_entry_off",
-               "deploy/sales_history_pilot_off/policy.py","deploy/current_sales_private","tests/current_sales_private"]
+               "deploy/sales_history_pilot_off/policy.py","deploy/current_sales_private","tests/current_sales_private",
+               "frontend/sales-mobile.html","frontend/sales-mobile.js","frontend/sales-mobile.css",
+               "frontend/sales-mobile-current.js","frontend/sales-mobile-current.css","frontend/sales-mobile.webmanifest",
+               "frontend/sales-mobile-192.png","frontend/sales-mobile-512.png","frontend/portal-module.js","frontend/portal-module.css"]
         archive=sp.check_output(["git","-C",str(REPO),"archive","HEAD",*paths],env=env)
         sp.run(["tar","-xf","-","-C",ctx/"app"],input=archive,check=True)
         def show(rev,path):
@@ -189,6 +192,46 @@ def main():
             need(sql("sales_current_auth_fixture","SELECT count(*) FROM pilot.web_sessions")=="0")
             need(inventory()==before)
             print("CURRENT_PRIVATE_HTTP_RESTART_SCOPE_STALE_REVOKE_NO_SOURCE_CALLS_OK",flush=True)
+            # Same already-verified image/projection/portal, one real browser
+            # pass. Chrome and opaque relay run inside portal's network-none
+            # namespace. No external URL, no host-published port or fake DTO.
+            pid=exact(portal)["State"]["Pid"];need(pid>1)
+            ns=int(sp.check_output(["sudo","-n","stat","-Lc","%i",f"/proc/{pid}/ns/net"]))
+            need(ns!=os.stat("/proc/self/ns/net").st_ino)
+            progress=work/"browser-progress";progress.mkdir(mode=0o700)
+            browser=sp.Popen(["sudo","-n","nsenter","--net="+f"/proc/{pid}/ns/net","--",
+                "env","-i","PATH=/usr/bin:/bin","HOME="+os.environ["HOME"],
+                "PLAYWRIGHT_BROWSERS_PATH="+os.environ["PLAYWRIGHT_BROWSERS_PATH"],
+                sys.executable,str(HERE/"browser.py"),str(os.getuid()),str(os.getgid()),str(keys/"tls.crt"),str(progress)],
+                stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.STDOUT)
+            browser.stdin.write((keys/"login").read_bytes());browser.stdin.close();browser.stdin=None
+            def browser_wait(name):
+                for _ in range(600):
+                    if (progress/name).exists():return
+                    if browser.poll() is not None:
+                        print(browser.stdout.read().decode(),end="")
+                        raise RuntimeError("HOLD current mobile browser")
+                    time.sleep(.1)
+                raise RuntimeError("HOLD browser coordination")
+            def signal(name):(progress/name).touch()
+            try:
+                browser_wait("browser-ready")
+                previous=cmd("logs",reader).count(b"PRIVATE_CURRENT_READER_READY")
+                cmd("stop","--time","10",reader);signal("reader-down")
+                browser_wait("browser-down-ok")
+                cmd("start",reader);wait(lambda:logready(reader,"PRIVATE_CURRENT_READER_READY",previous=previous))
+                signal("reader-up");browser_wait("browser-up-ok")
+                sql("wokker_iiko_kernel_fixture","UPDATE wokker_iiko_kernel_lab.account SET held=true")
+                signal("reader-stale");browser_wait("browser-stale-ok")
+                sql("wokker_iiko_kernel_fixture","UPDATE wokker_iiko_kernel_lab.account SET held=false")
+                signal("reader-restored")
+                output,_=browser.communicate(timeout=90)
+                print(output.decode(),end="");need(browser.returncode==0)
+            finally:
+                if browser.poll() is None:browser.kill();browser.wait(timeout=10)
+            need(exact(portal)["State"]["StartedAt"]==pstart and exact(db)["State"]["StartedAt"]==dbstart)
+            need(sql("sales_current_auth_fixture","SELECT count(*) FROM pilot.web_sessions")=="0" and inventory()==before)
+            print("CURRENT_MOBILE_BROWSER_NO_ADDITIONAL_SOURCE_OR_PROJECTION_WRITE_OK",flush=True)
         finally:
             for cid in reversed(made):
                 sp.run(docker+["rm","-f","-v",cid],env=env,check=False,stdout=sp.DEVNULL,stderr=sp.DEVNULL)

@@ -1,0 +1,89 @@
+name: Protected auth catalog preflight OFF
+on:
+  pull_request:
+    paths:
+      - 'scripts/final_freeze_auth_catalog_preflight.sql'
+      - '.github/workflows/auth-catalog-preflight-off.yml'
+permissions:
+  contents: read
+jobs:
+  auth-catalog-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Exact PG17 catalog-only positive and rejection fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -z "${DOCKER_CONTEXT:-}" && test -z "${DOCKER_HOST:-}"
+          image='postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57'
+          docker pull --platform=linux/amd64 "$image" >/dev/null
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = 'sha256:4b444e65387d720c34e85ca9a6ae6b1c232d0d02d23f874dbaf8779a34c35359'
+          c=$(docker run -d --network none --pull=never --tmpfs=/mnt/wokker-db-secure:rw,nosuid,nodev,size=512m \
+            -e PGDATA=/mnt/wokker-db-secure/data -e POSTGRES_USER=fixture_admin -e POSTGRES_PASSWORD=synthetic-fixture-only \
+            -e 'POSTGRES_INITDB_ARGS=--auth-local=trust --auth-host=reject --data-checksums' \
+            --entrypoint sh "$image" -ec 'install -d -o postgres -g postgres -m 0777 /mnt/wokker-db-secure/socket; exec docker-entrypoint.sh postgres -c port=55432 -c listen_addresses= -c unix_socket_directories=/mnt/wokker-db-secure/socket')
+          trap 'docker rm -f -v "$c" >/dev/null' EXIT
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$c")" = none
+          for i in $(seq 1 60); do
+            if docker exec "$c" sh -ec 'test $(head -1 /mnt/wokker-db-secure/data/postmaster.pid) = 1 && pg_isready -q -h /mnt/wokker-db-secure/socket -p 55432 -U fixture_admin -d postgres'; then break; fi
+            sleep 1
+          done
+          pg() { docker exec -i "$c" psql -X -qAt -v ON_ERROR_STOP=1 -h /mnt/wokker-db-secure/socket -p 55432 "$@"; }
+          pg -U fixture_admin -d postgres <<'SQL'
+          CREATE TABLE public.users(user_id bigint PRIMARY KEY, login text UNIQUE NOT NULL, position text,
+              is_super_admin boolean, is_admin boolean, is_fired boolean, is_blocked boolean,
+              permissions jsonb, restaurant_key text, additional_restaurant_keys text[], office_employee boolean,
+              password_hash text, unrelated_private_fixture text);
+          CREATE TABLE public.web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
+          CREATE TABLE public.wokker_employee_password_campaign_members(user_id bigint,completed_at timestamptz);
+          CREATE TABLE public.wokker_employee_first_login(user_id bigint);
+          CREATE TABLE public.wokker_employee_password_campaign(singleton boolean);
+          CREATE TABLE public.wokker_employee_browser_challenge(user_id bigint);
+          ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE public.users FORCE ROW LEVEL SECURITY;
+          ALTER TABLE public.wokker_employee_password_campaign_members ENABLE ROW LEVEL SECURITY;
+          REVOKE ALL ON SCHEMA public FROM PUBLIC;
+          CREATE ROLE fixture_catalog LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+          GRANT pg_read_all_settings TO fixture_catalog;
+          GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO fixture_catalog;
+          SQL
+          # Probe role has no app schema access or data read grant.
+          if pg -U fixture_catalog -d postgres -c 'SELECT * FROM public.users' >/dev/null 2>&1; then exit 1; fi
+          dir=/mnt/wokker-db-secure/data
+          oid=$(pg -U fixture_admin -d postgres -c "SELECT oid FROM pg_database WHERE datname=current_database()")
+          sys=$(docker exec -u postgres "$c" pg_controldata "$dir" | awk '/Database system identifier:/{print $NF}')
+          test -n "$oid" && test -n "$sys"
+          sql=scripts/final_freeze_auth_catalog_preflight.sql
+          probe() { pg -U fixture_catalog -d postgres -v target_data_dir="$1" -v target_db_oid="$2" -v target_system_id="$3" -f - < "$sql"; }
+          out=$(probe "$dir" "$oid" "$sys")
+          grep -Fxq 'CATALOG_CONTRACT|SHAPE_OK_NOT_AUTH_READY' <<< "$out"
+          grep -Fxq 'TABLE_users_FORCE_RLS|1' <<< "$out"
+          grep -Fxq 'CAMPAIGN_RUNTIME_POLICY|UNVERIFIED' <<< "$out"
+          grep -Fxq 'ACTIVATION|HOLD_NO_AUTHORITY_NO_CREDENTIAL_CHECK_NO_LOGIN_NO_WRITE' <<< "$out"
+          for mode in oid sys dir; do
+            args=("$dir" "$oid" "$sys")
+            case "$mode" in oid) args[1]=1;; sys) args[2]=1;; dir) args[0]=/mnt/wokker-db-secure/wrong;; esac
+            if probe "${args[0]}" "${args[1]}" "${args[2]}" > /tmp/auth-preflight-error 2>&1; then exit 1; fi
+            grep -q 'AUTH_CATALOG_HOLD_IDENTITY' /tmp/auth-preflight-error
+          done
+          pg -U fixture_admin -d postgres -c 'ALTER TABLE public.users DROP COLUMN additional_restaurant_keys'
+          out=$(probe "$dir" "$oid" "$sys")
+          grep -Fxq 'CATALOG_CONTRACT|HOLD_SHAPE_OR_COLLISION' <<< "$out"
+          grep -Fxq 'FIELD_users.additional_restaurant_keys|MISSING' <<< "$out"
+          pg -U fixture_admin -d postgres -c 'ALTER TABLE public.users ADD COLUMN additional_restaurant_keys jsonb'
+          out=$(probe "$dir" "$oid" "$sys")
+          grep -Fxq 'FIELD_users.additional_restaurant_keys|TYPE_MISMATCH' <<< "$out"
+          grep -Fxq 'CATALOG_CONTRACT|HOLD_SHAPE_OR_COLLISION' <<< "$out"
+          pg -U fixture_admin -d postgres -c 'ALTER TABLE public.users DROP COLUMN additional_restaurant_keys; ALTER TABLE public.users ADD COLUMN additional_restaurant_keys text[]; CREATE SCHEMA central_pilot; CREATE ROLE wokker_central_runtime NOLOGIN'
+          out=$(probe "$dir" "$oid" "$sys")
+          grep -Fxq 'PROPOSAL_SCHEMA_COLLISIONS|1' <<< "$out"
+          grep -Fxq 'PROPOSAL_ROLE_COLLISIONS|1' <<< "$out"
+          grep -Fxq 'CATALOG_CONTRACT|HOLD_SHAPE_OR_COLLISION' <<< "$out"
+          rm -f /tmp/auth-preflight-error
+          echo AUTH_PREFLIGHT_CATALOG_ONLY_AND_REJECTIONS_OK

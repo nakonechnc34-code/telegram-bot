@@ -127,17 +127,18 @@ def private_shm_dynamic():
 
 def app_immutable():
     path = os.path.abspath(__file__)
-    names = [path]
+    digest_path = os.path.join(os.path.dirname(path), "diagnostic.sha256")
+    names = [path, digest_path]
     while path != "/":
         path = os.path.dirname(path)
         names.append(path)
     for n in names:
         s = os.lstat(n)
-        if stat.S_ISLNK(s.st_mode) or s.st_uid == os.geteuid() or s.st_mode & 0o022 or os.access(n, os.W_OK):
+        if stat.S_ISLNK(s.st_mode) or s.st_uid != 0 or s.st_mode & 0o022 or os.access(n, os.W_OK):
             return False
     with open(__file__, "rb") as f:
         actual = hashlib.sha256(f.read()).hexdigest()
-    with open(os.path.join(os.path.dirname(__file__), "diagnostic.sha256"), encoding="ascii") as f:
+    with open(digest_path, encoding="ascii") as f:
         expected = f.read().split()[0]
     print("APP_SHA256=" + actual, flush=True)
     return expected == actual

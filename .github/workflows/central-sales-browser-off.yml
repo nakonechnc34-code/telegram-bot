@@ -1,0 +1,31 @@
+name: WOKKER closed original Sales browser OFF
+on:
+  pull_request:
+    paths:
+      - 'tests/central_sales_ui/**'
+      - '.github/workflows/central-sales-browser-off.yml'
+permissions:
+  contents: read
+concurrency:
+  group: central-sales-browser-off-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: /home/runner/.cache/wokker-fixture-browser
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Fetch exact synthetic components and browser
+        run: |
+          python -m pip install -q cryptography playwright==1.56.0
+          python -m playwright install --with-deps chromium
+          git fetch --no-tags --depth=1 origin $(PYTHONPATH=tests/portal_stack python -c 'from stage import kit,PINS; print(*kit.SOURCES.values(),*PINS.values())')
+      - name: Original mobile and desktop read UI through native HTTPS portal
+        run: python tests/central_sales_ui/run.py --synthetic-browser

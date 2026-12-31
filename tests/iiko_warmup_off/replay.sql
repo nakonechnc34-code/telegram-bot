@@ -30,6 +30,7 @@ CREATE TABLE iiko_replay_lab.snapshot(
  account uuid,revision uuid,restaurant text,mapping text NOT NULL,business_day date,
  source_generation bigint CHECK(source_generation BETWEEN 1 AND 2048),
  content_observed_at timestamptz NOT NULL,digest text CHECK(digest ~ '^[a-f0-9]{64}$') NOT NULL,
+ content_export_sha text NOT NULL CHECK(content_export_sha ~ '^[a-f0-9]{64}$'),
  payload jsonb NOT NULL CHECK(jsonb_typeof(payload)='array' AND jsonb_array_length(payload) BETWEEN 1 AND 500
   AND octet_length(payload::text)<=300000),
  PRIMARY KEY(account,revision,restaurant,business_day,source_generation),
@@ -40,12 +41,16 @@ CREATE TABLE iiko_replay_lab.receipt(
  scope_sha text NOT NULL CHECK(scope_sha ~ '^[a-f0-9]{64}$'),origin text NOT NULL,
  captured_at timestamptz NOT NULL,imported_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  snapshots int NOT NULL CHECK(snapshots BETWEEN 2 AND 512),
+ UNIQUE(export_sha,account,revision),
  FOREIGN KEY(account,revision) REFERENCES iiko_replay_lab.account(account,revision)
 );
+ALTER TABLE iiko_replay_lab.snapshot ADD FOREIGN KEY(content_export_sha,account,revision)
+ REFERENCES iiko_replay_lab.receipt(export_sha,account,revision);
 CREATE TABLE iiko_replay_lab.publication(
  account uuid,revision uuid,restaurant text,business_day date,source_generation bigint NOT NULL,
  source_observed_at timestamptz NOT NULL,source_freshness text NOT NULL CHECK(source_freshness IN ('fresh','refreshing','stale')),
- export_sha text NOT NULL REFERENCES iiko_replay_lab.receipt(export_sha),
+ export_sha text NOT NULL,
+ FOREIGN KEY(export_sha,account,revision) REFERENCES iiko_replay_lab.receipt(export_sha,account,revision),
  PRIMARY KEY(account,revision,restaurant,business_day),
  FOREIGN KEY(account,revision,restaurant,business_day,source_generation)
   REFERENCES iiko_replay_lab.snapshot(account,revision,restaurant,business_day,source_generation)
@@ -54,10 +59,12 @@ CREATE TABLE iiko_replay_lab.publication(
 CREATE VIEW iiko_replay_lab.historical_last_good WITH(security_barrier=true) AS
  SELECT s.account,s.revision,s.restaurant,s.mapping,s.business_day,s.source_generation,
   s.content_observed_at,p.source_observed_at,p.source_freshness,s.digest,s.payload,
-  r.origin,r.captured_at,p.export_sha,'historical_last_good_only'::text AS replay_status
+  r.origin,r.captured_at AS observed_captured_at,origin_receipt.captured_at AS content_captured_at,
+  s.content_export_sha,p.export_sha AS observed_export_sha,'historical_last_good_only'::text AS replay_status
  FROM iiko_replay_lab.publication p
  JOIN iiko_replay_lab.snapshot s USING(account,revision,restaurant,business_day,source_generation)
  JOIN iiko_replay_lab.receipt r ON r.export_sha=p.export_sha
+ JOIN iiko_replay_lab.receipt origin_receipt ON origin_receipt.export_sha=s.content_export_sha
  JOIN iiko_replay_lab.scope q ON (q.account,q.revision,q.restaurant)=(s.account,s.revision,s.restaurant)
  JOIN iiko_replay_lab.account a ON (a.account,a.revision)=(s.account,s.revision)
  WHERE a.active AND q.active AND q.mapping=s.mapping;

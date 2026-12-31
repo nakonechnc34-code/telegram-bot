@@ -160,7 +160,7 @@ class Lab:
         raw=self.worker("source",["export","all"]);expected=sha(raw)
         cold=apply(raw,expected,"HISTORICAL_LAST_GOOD_ONLY")
         state=read();before=inventory()
-        need(state["rows"]==252 and state["points"]==18 and state["stale"]==252 and state["unknown"]==252 and state["gen"]==252
+        need(state["rows"]==252 and state["points"]==18 and state["stale"]==252 and state["unknown"]==252 and state["gen"]==252 and state["separate"]==0
              and before["snapshots"]==252 and before["counts"][0]==252 and before["counts"][2]==1,"cold evidence")
         warm=apply(raw,expected,"WARM_NOOP")
         need(read()==state and inventory()==before,"warm changed stored state")
@@ -200,7 +200,7 @@ class Lab:
         need(inventory()==before,"fixture quota restore")
         apply(delta,delta_digest,"HISTORICAL_LAST_GOOD_ONLY")
         after=inventory();new=read()
-        need(new["rows"]==252 and new["stale"]==252 and new["gen"]==253 and new["unknown"]==252
+        need(new["rows"]==252 and new["stale"]==252 and new["gen"]==253 and new["unknown"]==252 and new["separate"]==1
              and after["snapshots"]==253 and after["counts"][0]==253 and after["counts"][2]==2,"delta version/dedup")
         apply(raw,expected,"WARM_NOOP")
         need(read()==new and inventory()==after,"replay regressed pointers")

@@ -146,7 +146,7 @@ class Replay:
                         else:
                             need(gen==og+1 and observed>oo and content>oc and h!=oh,"SOURCE_GAP_OR_EQUIVOCATION")
                     if old is None or gen!=old[0]:
-                        snapshots.append((ACCOUNT,REVISION,rest,mapping,d,gen,content,h,payload))
+                        snapshots.append((ACCOUNT,REVISION,rest,mapping,d,gen,content,h,expected,payload))
                         added_bytes+=len(payload.encode())
                     published.append((ACCOUNT,REVISION,rest,d,gen,observed,fresh,expected))
                 need(a[2]+added_bytes<=MAX_ACCOUNT_BYTES and a[3]+len(snapshots)<=MAX_ACCOUNT_VERSIONS and a[4]<1024,
@@ -155,8 +155,8 @@ class Replay:
                 cur.execute("INSERT INTO "+SCHEMA+"receipt(export_sha,account,revision,scope_sha,origin,captured_at,snapshots) VALUES(%s,%s,%s,%s,%s,%s,%s)",
                             (expected,ACCOUNT,REVISION,SCOPE_SHA,ORIGIN,captured,len(records)))
                 if snapshots:
-                    execute_values(cur,"INSERT INTO "+SCHEMA+"snapshot(account,revision,restaurant,mapping,business_day,source_generation,content_observed_at,digest,payload) VALUES %s",
-                                   snapshots,template="(%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)")
+                    execute_values(cur,"INSERT INTO "+SCHEMA+"snapshot(account,revision,restaurant,mapping,business_day,source_generation,content_observed_at,digest,content_export_sha,payload) VALUES %s",
+                                   snapshots,template="(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)")
                 if published:
                     execute_values(cur,"INSERT INTO "+SCHEMA+"publication(account,revision,restaurant,business_day,source_generation,source_observed_at,source_freshness,export_sha) VALUES %s "+
                     "ON CONFLICT(account,revision,restaurant,business_day) DO UPDATE SET source_generation=EXCLUDED.source_generation,source_observed_at=EXCLUDED.source_observed_at,source_freshness=EXCLUDED.source_freshness,export_sha=EXCLUDED.export_sha",published)

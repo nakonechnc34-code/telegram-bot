@@ -146,12 +146,13 @@ def verify():
         with conn,conn.cursor() as cur:
             cur.execute("""SELECT count(*),sum(source_generation)::bigint,count(DISTINCT restaurant),
                  count(*) FILTER(WHERE replay_status='historical_last_good_only' AND source_freshness='stale'),
+                 count(*) FILTER(WHERE content_export_sha<>observed_export_sha),
                  md5(string_agg(restaurant||business_day::text||source_generation::text||digest||source_observed_at::text,'|' ORDER BY restaurant,business_day))
                  FROM """+PRIV+"historical_last_good")
-            rows,gen,points,stale,h=cur.fetchone()
+            rows,gen,points,stale,separate,h=cur.fetchone()
             cur.execute("SELECT count(*) FROM "+PRIV+"historical_last_good WHERE payload->0->'hour_checks'='null'::jsonb")
             unknown=cur.fetchone()[0]
-            print(json.dumps(dict(rows=rows,gen=gen,points=points,stale=stale,digest=h,unknown=unknown)),flush=True)
+            print(json.dumps(dict(rows=rows,gen=gen,points=points,stale=stale,separate=separate,digest=h,unknown=unknown)),flush=True)
     finally:conn.close()
 
 def acl(role):

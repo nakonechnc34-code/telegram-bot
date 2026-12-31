@@ -36,16 +36,37 @@ jobs:
           chmod 777 "$sock"
           stage="$root/context"
           name="wokker-qual-${GITHUB_RUN_ID}"
-          trap 'docker rm -f "$name" >/dev/null 2>&1 || true; sudo rm -rf -- "$root"' EXIT
+          data="$name-data"
+          cleanup() {
+            rc=$?
+            if test "$rc" -ne 0; then docker logs "$name" 2>&1 || true; fi
+            docker rm -f "$name" >/dev/null 2>&1 || true
+            docker volume rm "$data" >/dev/null 2>&1 || true
+            sudo rm -rf -- "$root"
+          }
+          trap cleanup EXIT
           python deploy/iiko_qualification_off/prepare.py --synthetic "$(git rev-parse HEAD)" "$stage"
+          docker volume create "$data" >/dev/null
+          # The official image initializes using its default Unix socket.
+          # Restart the disposable initialized data in a new container with
+          # exactly one private socket; no startup SQL in actual qualifier.
           docker run -d --name "$name" --network none \
             -e POSTGRES_DB=wokker_iiko_qualification -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=fixture_only \
-            --tmpfs /var/lib/postgresql/data:rw,size=512m \
-            --mount "type=bind,src=$sock,dst=$sock" \
-            postgres:17.12 \
-            -c listen_addresses= -c "unix_socket_directories=$sock" >/dev/null
+            --mount "type=volume,src=$data,dst=/var/lib/postgresql/data" \
+            postgres:17.12 -c listen_addresses= >/dev/null
           for i in $(seq 1 50); do
-            if docker exec "$name" sh -ec 'test "$(head -1 /var/lib/postgresql/data/postmaster.pid)" = 1' 2>/dev/null && docker exec "$name" pg_isready -h "$sock" -U postgres -d wokker_iiko_qualification >/dev/null; then break; fi
+            if docker exec "$name" sh -ec 'test "$(head -1 /var/lib/postgresql/data/postmaster.pid)" = 1' 2>/dev/null && docker exec "$name" pg_isready -U postgres -d wokker_iiko_qualification >/dev/null; then break; fi
+            sleep 1
+          done
+          docker exec "$name" pg_isready -U postgres -d wokker_iiko_qualification
+          docker rm -f "$name" >/dev/null
+          docker run -d --name "$name" --network none \
+            -e POSTGRES_DB=wokker_iiko_qualification -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=fixture_only \
+            --mount "type=volume,src=$data,dst=/var/lib/postgresql/data" \
+            --mount "type=bind,src=$sock,dst=$sock" \
+            postgres:17.12 -c listen_addresses= -c "unix_socket_directories=$sock" >/dev/null
+          for i in $(seq 1 50); do
+            if docker exec "$name" pg_isready -h "$sock" -U postgres -d wokker_iiko_qualification >/dev/null; then break; fi
             sleep 1
           done
           docker exec "$name" pg_isready -h "$sock" -U postgres -d wokker_iiko_qualification

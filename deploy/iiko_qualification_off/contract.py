@@ -216,6 +216,32 @@ class UnixStore(admission.Store):
         self.cloud_plan=None
         self.reused_roster=None
         self.custom_pins=None
+        self.batch_conn=None
+
+    @contextmanager
+    def batch(self):
+        # Single registered account in this dedicated cluster; a session lock
+        # spans the whole logical batch, not only individual durable permits.
+        need(self.batch_conn is None)
+        conn=self._connect()
+        try:
+            with conn,conn.cursor() as cur:
+                self.verify(cur,False)
+                cur.execute("SELECT pg_try_advisory_lock(6144,977)")
+                need(cur.fetchone()==(True,))
+            self.batch_conn=conn
+            yield
+        finally:
+            self.batch_conn=None
+            conn.close()
+
+    def locked(self):
+        need(self.batch_conn is not None and not self.batch_conn.closed)
+        with self.batch_conn,self.batch_conn.cursor() as cur:
+            cur.execute("""SELECT count(*)=1 FROM pg_locks WHERE locktype='advisory'
+                AND pid=pg_backend_pid() AND classid=6144::oid AND objid=977::oid AND objsubid=2
+                AND mode='ExclusiveLock' AND granted""")
+            need(cur.fetchone()==(True,))
 
     def _connect(self):
         self.arm.current()
@@ -248,6 +274,7 @@ class UnixStore(admission.Store):
     @contextmanager
     def transaction(self):
         need(admission.enabled())
+        self.locked()
         conn=self._connect()
         try:
             with conn,conn.cursor() as cur:
@@ -274,6 +301,7 @@ class UnixStore(admission.Store):
             conn.close()
 
     def active(self,path):
+        self.locked()
         conn=self._connect()
         try:
             conn.set_session(readonly=True,isolation_level="REPEATABLE READ")
@@ -286,5 +314,19 @@ class UnixStore(admission.Store):
                      AND r.lane='sales' AND r.method=%s""",
                    (str(self.arm.scope.account),str(self.arm.scope.revision),path))
                 need(cur.fetchone()==(True,))
+        finally:
+            conn.close()
+
+    def final(self):
+        self.locked()
+        conn=self._connect()
+        try:
+            conn.set_session(readonly=True,isolation_level="REPEATABLE READ")
+            with conn,conn.cursor() as cur:
+                self.verify(cur,False)
+                cur.execute("SELECT active AND owner IS NULL AND NOT held FROM wokker_iiko_admission.account")
+                need(cur.fetchall()==[(True,)])
+                cur.execute("SELECT lane,method,state,limited_recorded FROM wokker_iiko_admission.attempt ORDER BY method")
+                need(cur.fetchall()==[("sales",p,"complete",False) for p in sorted(PATHS)])
         finally:
             conn.close()

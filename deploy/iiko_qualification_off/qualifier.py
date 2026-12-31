@@ -165,32 +165,34 @@ def qualify(arm,values):
     credentials_match(arm,values)
     arm.current()
     store=UnixStore(arm)
-    store.preflight()
-    # One shot in this private directory; a fresh directory does not bypass
-    # the durable nonempty gate ledger on a subsequent attempt.
-    need(not any(arm.state_dir.iterdir()))
-    fd=os.open(arm.state_dir/"single-use.lock",os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
-    os.close(fd)
-    boundary=Boundary(arm,store,values)
-    # No credentials or binding key exported via environment/arguments.
-    # This one-process seam preserves actual admission.claim/finish, native
-    # token registry and provider adapter. No app or scheduler imported.
-    access._manual_fields_cache=None
-    with local_admission(boundary):
-        try:
-            result=iiko_sales.fetch_card_sales_range(
-                arm.card,*arm.days,opener=boundary,with_metrics=True,with_channel_checks=True,
-                stop_on_throttle=True,combined_channel_report=False)
-            need(not boundary.failed and boundary.calls==6)
-            obs=_convert(arm.scope,arm.days,result)
-            arm.current()
-            # Capture only after all durable provider completions and exact
-            # independent hourly/payment metric reconciliation.
-            return stage(arm,obs)
-        finally:
-            admission._TOKENS.clear()
-            access._manual_fields_cache=None
-            boundary.values.clear()
+    with store.batch():
+        store.preflight()
+        # One shot in this private directory; a fresh directory does not bypass
+        # the durable nonempty gate ledger on a subsequent attempt.
+        need(not any(arm.state_dir.iterdir()))
+        fd=os.open(arm.state_dir/"single-use.lock",os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+        os.close(fd)
+        boundary=Boundary(arm,store,values)
+        # No credentials or binding key exported via environment/arguments.
+        # This one-process seam preserves actual admission.claim/finish, native
+        # token registry and provider adapter. No app or scheduler imported.
+        access._manual_fields_cache=None
+        with local_admission(boundary):
+            try:
+                result=iiko_sales.fetch_card_sales_range(
+                    arm.card,*arm.days,opener=boundary,with_metrics=True,with_channel_checks=True,
+                    stop_on_throttle=True,combined_channel_report=False)
+                need(not boundary.failed and boundary.calls==6)
+                obs=_convert(arm.scope,arm.days,result)
+                arm.current()
+                store.final()
+                # Capture only after all durable provider completions and exact
+                # independent hourly/payment metric reconciliation.
+                return stage(arm,obs)
+            finally:
+                admission._TOKENS.clear()
+                access._manual_fields_cache=None
+                boundary.values.clear()
 
 def fingerprint_only(binding_path,binding_pin,output):
     # Independent owner provisioning: no source connection or gate mutation.

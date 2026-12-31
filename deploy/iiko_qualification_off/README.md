@@ -73,7 +73,7 @@ owner_verified/shared_verified=true; strict credential bundle mode) and
 only four method buckets auth/dictionary/metadata/olap, no retained attempt
 records. Limits use independently verified provider values, ledger cap=1000.
 Do not reset, truncate, clear lease or cooldown, change grants or reuse a
-previous run. The same one-account gate must remain durable across failures.
+previous run. The same one-account gate must remain durable across failures. One session advisory lock covers the full logical batch; no second local qualification can acquire it, and every physical permit rechecks it. At stage time the exact six completed ledger entries and released active account are rechecked.
 The synthetic CI provisions only disposable PG17 via its fixture superuser;
 that fixture's local auth is not proof of actual peer-HBA authority.
 

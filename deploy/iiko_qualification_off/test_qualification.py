@@ -252,6 +252,14 @@ class Qualification(unittest.TestCase):
             UnixStore(a).preflight()
         self.assertEqual(self.attempts(),[])
 
+    def test_second_batch_denied(self):
+        a=load(*self.arm())
+        with UnixStore(a).batch():
+            with self.assertRaises(Exception):
+                with UnixStore(a).batch():
+                    self.fail("second collector")
+        self.assertEqual(self.attempts(),[])
+
     def test_native_tty_hidden_input_only(self):
         # Actual PTY: no provider or DB action, synthetic input only.
         pid,master=pty.fork()

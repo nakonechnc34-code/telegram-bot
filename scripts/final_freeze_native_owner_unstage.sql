@@ -37,7 +37,7 @@ DO $guard$
 BEGIN
  IF current_database()<>'postgres'
  OR current_setting('server_version_num')::integer<>170012
- OR current_setting('transaction_read_only')<>CASE WHEN current_setting('wokker_auth_preflight.mode')='rollback' THEN 'off' ELSE 'on' END
+ OR current_setting('transaction_read_only')<>(CASE WHEN current_setting('wokker_auth_preflight.mode')='rollback' THEN 'off' ELSE 'on' END)
  OR current_setting('port')<>'55432'
  OR inet_server_addr() IS NOT NULL OR current_setting('listen_addresses')<>''
  OR current_setting('unix_socket_directories')<>'/mnt/wokker-db-secure/socket'

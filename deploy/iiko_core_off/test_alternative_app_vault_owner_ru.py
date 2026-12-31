@@ -42,7 +42,7 @@ def native(args,secret=None,consent=True,expect=0):
                 except OSError:break
         assert m in data,"missing fixed marker"
     try:
-        until("Client Secret (скрытый ввод):".encode())
+        until(b"Client Secret (hidden, Enter = save; Ctrl+C = cancel):")
         assert "означает моё согласие".encode() in data
         assert "Ctrl+C".encode() in data
         import termios
@@ -92,6 +92,7 @@ with tempfile.TemporaryDirectory(dir="/dev/shm") as d:
     rp=put(portal,r,0,0o600)
     initial=credential.read_bytes(),(old/"receipt.json").read_bytes()
     target=MOUNT/"iiko-alternative-app-vault"
+    assert run(args("--provision"),78)=="ALTERNATIVE_APP_VAULT_HOLD_NO_PROVIDER_NO_DATABASE\n";assert not target.exists()
     native(args("--provision"),consent=False,expect=78);assert not target.exists()
     native(args("--provision"),"",expect=78);assert not target.exists()
     native(args("--provision"),NEWAPP,expect=78);assert not target.exists()

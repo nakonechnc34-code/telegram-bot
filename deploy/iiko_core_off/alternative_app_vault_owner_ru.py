@@ -19,7 +19,7 @@ PROMPT=(
     "Вводите только НОВЫЙ Client Secret из личного кабинета iiko, НЕ App ID и НЕ API Key.\n"
     "Ввод скрыт. Отправка Client Secret клавишей Enter означает моё согласие на такое сохранение. "
     "Ctrl+C отменяет действие.\n"
-    "Client Secret (скрытый ввод): "
+    "Client Secret (hidden, Enter = save; Ctrl+C = cancel): "
 )
 
 def need(ok):
@@ -38,6 +38,7 @@ def exact_module(path):
     return m
 
 def owner(m,vscript,vault,portal,portal_pin,archive_pin):
+    need(all(os.isatty(n) for n in (0,1,2)))
     selected=m.portal_receipt(portal,portal_pin,archive_pin)["app_id"]
     # getpass displays the entire preamble only after disabling echo.
     # No visible-input confirmation field or fallback to stdin.

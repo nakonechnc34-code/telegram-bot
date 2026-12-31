@@ -1,0 +1,46 @@
+name: OFF iiko single collector and durable admission on Debian 13
+on:
+  pull_request:
+    paths:
+      - 'deploy/iiko_core_off/**'
+      - '.github/workflows/iiko-core-kit-off.yml'
+permissions: {contents: read}
+concurrency:
+  group: iiko-kit-off-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ledger-collector:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    env:
+      REV: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Fetch exact public sources and the single locked wheel
+        run: |
+          set -euo pipefail
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+          test "$(git rev-parse HEAD)" = "$REV"
+          git fetch -q --no-tags --depth=1 origin \
+            34fbc7526b108935cc09d01b1781672e1ff94bc3 d08cdd764af097badd9908e3006499d9527893ca \
+            e919b11975d5d0a14e2d9f26c08bc4ac566765cb f4696942071ce9f24d0c84f086fe066fb341f8c9 \
+            da842082ee0d86d5238aadf6f8ce38851e6b9bab
+          python3 -I deploy/iiko_core_off/prepare_ci.py "$RUNNER_TEMP/kit-engine"
+          python3 -I deploy/iiko_core_off/kit.py --inputs "$REV" "$RUNNER_TEMP/inputs"
+          docker image save -o "$RUNNER_TEMP/inputs/base.tar" \
+            wokker-source-base/python:central-v1 wokker-source-base/postgres:central-v1
+          docker build -q -t iiko-kit-engine:ci "$RUNNER_TEMP/kit-engine"
+      - name: Install, fence two batches, exercise exact qualification and restart offline
+        run: |
+          set -euo pipefail
+          # Only the disposable hosted VM. No host socket, provider network or credentials.
+          sudo -n swapoff -a
+          test "$(wc -l < /proc/swaps)" -eq 1
+          work=$(mktemp -d "$RUNNER_TEMP/iiko.XXXXXXXX")
+          docker run --rm --privileged --network=none --cgroupns=host \
+            -v "$work:/work" -v "$RUNNER_TEMP/inputs:/inputs:ro" -v "$PWD:/code:ro" \
+            -v "$RUNNER_TEMP/kit-engine/driver.sh:/driver.sh:ro" iiko-kit-engine:ci \
+            -ec 'mnt=$(readlink /proc/self/ns/mnt); net=$(readlink /proc/self/ns/net); unshare --net --mount --propagation private -- bash /driver.sh --github-hosted-compat26 "$mnt" "$net"; echo IIKO_KIT_CLEAN_EXIT'

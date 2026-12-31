@@ -87,6 +87,6 @@ jobs:
           test "$(wc -l < /proc/swaps)" -eq 1
           cd "$stage"
           sudo -n nsenter --net="/proc/$pid/ns/net" -- runuser -u "$(id -un)" -- env -i \
-            PATH=/usr/bin:/bin HOME="$HOME" QUAL_FIXTURE_SOCKET="$sock" PYTHONPATH="$stage" \
-            "$(which python)" -m unittest discover -s tests -p 'test_staged_closed_fixture.py' -k test_staged_ -v
+            PATH=/usr/bin:/bin HOME="$HOME" QUAL_FIXTURE_SOCKET="$sock" PYTHONPATH="$stage:$stage/tests" \
+            "$(which python)" -m unittest test_staged_closed_fixture.Staged.test_staged_closed_pair_restart_and_pacing test_staged_closed_fixture.Staged.test_staged_rejects_mismatched_response_and_never_resends -v
           env -i PATH=/usr/bin:/bin HOME="$HOME" "$(which python)" staged_closed_fixture.py

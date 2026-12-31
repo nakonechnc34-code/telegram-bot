@@ -3,6 +3,7 @@ from datetime import datetime, timezone, timedelta, time
 from decimal import Decimal
 import json
 import os
+import shutil
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -143,6 +144,19 @@ class Staged(t.Identity):
                 with store.batch():
                     self.assertEqual(j.step(i,self.witness,step),"STAGE_COMPLETE_NO_PUBLICATION")
                 j.close()
+                if i==0:
+                    # Actual second OS process checks the persistent journal.
+                    # No callback may run for an already completed phase.
+                    pid=os.fork()
+                    if pid==0:
+                        try:
+                            child=staged.Journal(path,plan)
+                            with store.batch():
+                                need(child.step(0,self.witness,lambda *_: (_ for _ in ()).throw(AssertionError("replay")))=="COMPLETE_NOOP")
+                            child.close()
+                        except BaseException:os._exit(73)
+                        os._exit(0)
+                    self.assertEqual(os.waitpid(pid,0)[1],0)
                 j=staged.Journal(path,plan)
                 with store.batch():
                     self.assertEqual(j.step(i,self.witness,step),"COMPLETE_NOOP")
@@ -153,6 +167,28 @@ class Staged(t.Identity):
             for day in final["days"].values():
                 self.assertEqual(sum(Decimal(r["amount"]) for r in day["rows"]),Decimal("123.4"))
                 self.assertEqual(sum(r["payment_checks"] for r in day["rows"]),3)
+            j.close()
+            # Synthetic contradictory views even with independently matching
+            # fixture pins: offline original parser must refuse.
+            badpath=self.root/"contradictory.sqlite"
+            shutil.copyfile(path,badpath);badpath.chmod(0o600)
+            g=json.loads(plan._grant_raw)
+            g["approval_id"]=str(uuid4())
+            import sqlite3
+            db=sqlite3.connect(badpath)
+            try:
+                payload=staged.response_decode(db.execute("SELECT response FROM stage WHERE i=2").fetchone()[0])
+                payload["data"][0][old.NET]=Decimal("999")
+                badraw=staged.raw(payload)
+                g["response_sha256"]["hour"]=digest(badraw)
+                raw=staged.raw(g);badpin=digest(raw)
+                db.execute("UPDATE manifest SET pin=?",(badpin,))
+                db.execute("UPDATE stage SET response=? WHERE i=2",(badraw,))
+                db.commit()
+            finally:db.close()
+            wrong=staged.Plan(custody,pin,raw,badpin,fixture_only=True)
+            j=staged.Journal(badpath,wrong)
+            with self.assertRaises(Exception):j.final(self.witness)
             j.close()
             self.assertFalse(any(v.encode() in path.read_bytes() for v in t.VALUES.values()))
             self.assertNotIn(b"fixture-token",path.read_bytes())

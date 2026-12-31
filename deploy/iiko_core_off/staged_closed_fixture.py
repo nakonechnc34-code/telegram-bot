@@ -244,7 +244,7 @@ class Journal:
                                      "code":plan.card.code,"iikoUid":plan.department}]}]
             need(payload==plan.query(i-2,responses[0] if i>2 else None))
             return responses[i-2]
-        with patch.object(access,"iiko_request",replay),patch.object(access,"credentials",lambda **_:{"fixture_only":"yes"}),\
+        with patch.object(access,"iiko_request",replay),patch.object(access,"credentials",lambda **_:{"appId":"fixture-replay","clientSecret":"fixture-replay","apiKey":"fixture-replay"}),\
              patch.object(access,"_manual_fields_cache",None):
             result=sales.fetch_card_sales_range(plan.card,*plan.days,opener=object(),
                      with_metrics=True,with_channel_checks=True,stop_on_throttle=True,combined_channel_report=False)

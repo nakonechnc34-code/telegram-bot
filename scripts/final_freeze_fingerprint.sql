@@ -68,11 +68,11 @@ SELECT line FROM (
  AS line FROM gate
  UNION ALL
  SELECT 1,grp,grp||'|'||count(*)||'|'||
- encode(sha256(convert_to(string_agg(rel||'|'||relkind||'|'||n||'|'||h,E'\n'
+ encode(sha256(convert_to(string_agg(rel||'|'||relkind::text||'|'||n||'|'||h,E'\n'
  ORDER BY rel COLLATE "C",relkind),'UTF8')),'hex')
  FROM d CROSS JOIN gate WHERE ok AND :'focus'='' GROUP BY grp
  UNION ALL
- SELECT 1,rel||'|'||relkind,sch||'|'||rel||'|'||relkind||'|'||n||'|'||h
+ SELECT 1,rel||'|'||relkind::text,sch||'|'||rel||'|'||relkind::text||'|'||n||'|'||h
  FROM d CROSS JOIN gate WHERE ok AND :'focus'<>''
 ) output ORDER BY k,name COLLATE "C";
 ROLLBACK;

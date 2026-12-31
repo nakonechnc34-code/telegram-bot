@@ -94,5 +94,8 @@ jobs:
           sudo -n nsenter --net="/proc/$pid/ns/net" -- runuser -u "$(id -un)" -- env -i \
             PATH=/usr/bin:/bin HOME="$HOME" QUAL_FIXTURE_SOCKET="$sock" PYTHONPATH="$stage" \
             "$(which python)" -m unittest discover -s tests -p test_corrected_auth_only.py -v
+          # Public source-only fixture context: allow the exact collector UID to load the staged modules.
+          find "$stage" -type d -exec chmod a+rx {} +
+          find "$stage" -type f -exec chmod a+r {} +
           sudo -n nsenter --net="/proc/$pid/ns/net" -- unshare --mount --propagation private -- "$(which python)" -I -B "$stage/tests/test_corrected_auth_materializer.py" "$stage" "$sock"
 

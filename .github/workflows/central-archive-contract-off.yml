@@ -1,0 +1,18 @@
+name: Central closed archive contract OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/central_entry_off/archive.py'
+      - 'tests/central_history_off/**'
+      - '.github/workflows/central-archive-contract-off.yml'
+permissions:
+  contents: read
+jobs:
+  archive-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: python3 tests/central_history_off/run.py --synthetic-ci

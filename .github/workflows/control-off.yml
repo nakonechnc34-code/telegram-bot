@@ -1,0 +1,33 @@
+name: WOKKER Control container OFF
+on:
+  pull_request:
+    paths:
+      - 'tests/control_off/**'
+      - '.github/workflows/control-off.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: control-off-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  control-off:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Verify the candidate and fetch pinned reader and fixture sources
+        run: |
+          python -I deploy/sales_pilot_off/candidate.py --verify-off
+          python -m pip install -q cryptography pyyaml playwright
+          git fetch --no-tags --depth=1 origin $(python tests/control_off/stage_control.py)
+      - name: Verify portal, PG17 ACL, desktop and mobile registry, restart and rollback
+        run: python tests/control_off/run_control.py --synthetic

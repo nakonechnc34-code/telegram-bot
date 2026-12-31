@@ -185,7 +185,7 @@ class Lab:
             if role == "db":
                 data = "/var/lib/postgresql/data"
                 tmpfs = set(host.get("Tmpfs") or {})
-                tmpfs.update(m["Target"] for m in host.get("Mounts", []) if m["Type"] == "tmpfs")
+                tmpfs.update(m["Target"] for m in (host.get("Mounts") or []) if m["Type"] == "tmpfs")
                 require(data in tmpfs and
                         not any(m["Destination"] == data and m["Type"] != "tmpfs" for m in info["Mounts"]),
                         "external PGDATA")

@@ -33,6 +33,10 @@ def build(path, revision):
         run("docker", "build", "-q", "--platform", PLATFORM, "--provenance=false", "--target", role,
             "--build-arg", "REVISION=" + revision, "--label", "wokker.off=" + role,
             "--secret", "id=proxy_ca,src=/etc/ssl/certs/ca-certificates.crt", "-t", name, path)
+        if role == "db":
+            run("docker", "run", "--rm", "--network=none", "--pull=never", "--entrypoint=sh",
+                name, "-ec", "test -x /usr/local/bin/pg-off; sh -n /usr/local/bin/pg-off")
+            print("PG_ENTRYPOINT_OK", flush=True)
         tags.append(name)
     return tags
 

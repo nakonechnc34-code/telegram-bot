@@ -17,8 +17,27 @@ cd "$root/bundle"
 # bridge, host containers, inherited Docker configuration or resolvers.
 touch "$root/empty"
 mount --bind "$root/empty" /etc/resolv.conf
+# The host containerd cannot see overlay mounts private to this namespace.
+# Run the shim supervisor here too, with a separate gRPC socket and store.
+cat > "$root/runtime.toml" <<EOF
+version = 2
+root = "$root/content"
+state = "$root/runtime"
+disabled_plugins = ["io.containerd.grpc.v1.cri"]
+[grpc]
+address = "$root/runtime.sock"
+EOF
+containerd --config "$root/runtime.toml" > "$root/runtime.log" 2>&1 &
+runtime=$!
+trap 'kill "$runtime" 2>/dev/null || true' EXIT
+for i in {1..30}; do
+    if test -S "$root/runtime.sock"; then break; fi
+    if ! kill -0 "$runtime"; then tail -20 "$root/runtime.log"; exit 1; fi
+    sleep 1
+done
+test -S "$root/runtime.sock"
 echo '{}' > "$root/config.json"
-dockerd --config-file="$root/config.json" --host="unix://$root/engine.sock" \
+dockerd --containerd="$root/runtime.sock" --config-file="$root/config.json" --host="unix://$root/engine.sock" \
     --data-root="$root/data" --exec-root="$root/exec" --pidfile="$root/pid" \
     --bridge=none --ip-forward=false --ip-masq=false --iptables=false --ip6tables=false \
     > "$root/daemon.log" 2>&1 &
@@ -29,6 +48,8 @@ cleanup() {
     fi
     kill "$daemon" 2>/dev/null || true
     wait "$daemon" || true
+    kill "$runtime" 2>/dev/null || true
+    wait "$runtime" || true
 }
 trap cleanup EXIT
 for i in {1..60}; do

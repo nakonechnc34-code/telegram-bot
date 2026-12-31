@@ -144,7 +144,7 @@ def verify():
     try:
         conn.set_session(readonly=True)
         with conn,conn.cursor() as cur:
-            cur.execute("""SELECT count(*),sum(source_generation),count(DISTINCT restaurant),
+            cur.execute("""SELECT count(*),sum(source_generation)::bigint,count(DISTINCT restaurant),
                  count(*) FILTER(WHERE replay_status='historical_last_good_only' AND source_freshness='stale'),
                  md5(string_agg(restaurant||business_day::text||source_generation::text||digest||source_observed_at::text,'|' ORDER BY restaurant,business_day))
                  FROM """+PRIV+"historical_last_good")

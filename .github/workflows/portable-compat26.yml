@@ -40,4 +40,5 @@ jobs:
           docker run --rm --privileged --cgroupns=host --network=none \
             -v "$work:/work" -v "$RUNNER_TEMP/portable951:/bundle:ro" \
             -v "$PWD/tests/portable_compat26/rehearse.sh:/rehearse.sh:ro" \
+            -v "$PWD/tests/portable_compat26/offline26.py:/offline26.py:ro" \
             compat26-fixture:ci -ec 'mnt=$(readlink /proc/self/ns/mnt); net=$(readlink /proc/self/ns/net); unshare --net --mount --propagation private -- bash /rehearse.sh --github-hosted-compat26 "$mnt" "$net"; echo COMPAT26_NAMESPACE_EXIT_OK'

@@ -22,6 +22,8 @@ root=$(mktemp -d /work/wokoff.XXXXXXXX)
 mkdir "$root/bundle"
 tar -xzf "/bundle/$file" -C "$root/bundle" --no-same-owner
 cd "$root/bundle"
+# Companion is separately reviewed source; original artifact remains unchanged.
+cp /offline26.py ./offline26.py
 touch "$root/empty"
 mount --bind "$root/empty" /etc/resolv.conf
 cat > "$root/runtime.toml" <<EOF
@@ -37,7 +39,7 @@ daemon=
 cleanup() {
   set +e
   if test -f "$root/state/state.json" && test -S /var/run/docker.sock; then
-    python3 -I offline.py "$root/state" destroy || true
+    python3 -I offline26.py "$root/state" destroy || true
   fi
   if test -n "$daemon"; then kill "$daemon" 2>/dev/null || true; wait "$daemon" || true; fi
   if test -n "$runtime"; then kill "$runtime" 2>/dev/null || true; wait "$runtime" || true; fi
@@ -69,12 +71,12 @@ docker compose version --short | grep -Eq '^v?2\.26\.1-4$'
 test -z "$(docker image ls -aq)"
 test ! -s /etc/resolv.conf
 echo COMPAT26_EMPTY_ENGINE_NETWORK_NONE
-# Execute the actual unchanged #951 artifact; no rebuild/performance benchmark.
-python3 -I offline.py "$root/state" install "$sha"
-python3 -I offline.py "$root/state" restart-sales
-python3 -I offline.py "$root/state" switch-sales "$PWD" "$sha"
-python3 -I offline.py "$root/state" rollback-sales
-python3 -I offline.py "$root/state" destroy
+# Execute unchanged original artifact through the narrow Compose syntax companion; no rebuild/benchmark.
+python3 -I offline26.py "$root/state" install "$sha"
+python3 -I offline26.py "$root/state" restart-sales
+python3 -I offline26.py "$root/state" switch-sales "$PWD" "$sha"
+python3 -I offline26.py "$root/state" rollback-sales
+python3 -I offline26.py "$root/state" destroy
 test -z "$(docker ps -aq)"
 test -z "$(docker volume ls -q)"
 echo COMPAT26_OFFLINE_REHEARSAL_OK

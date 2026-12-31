@@ -1,0 +1,192 @@
+name: Protected auth catalog preflight OFF
+on:
+  pull_request:
+    paths:
+      - 'scripts/final_freeze_auth_catalog_preflight.sql'
+      - 'scripts/final_freeze_auth_catalog_detail.sql'
+      - 'scripts/final_freeze_auth_public_routines.sql'
+      - 'tests/auth_view_no_rls_fixture.sql'
+      - '.github/workflows/auth-catalog-preflight-off.yml'
+permissions:
+  contents: read
+jobs:
+  auth-catalog-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Exact PG17 catalog-only positive and rejection fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -z "${DOCKER_CONTEXT:-}" && test -z "${DOCKER_HOST:-}"
+          image='postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57'
+          docker pull --platform=linux/amd64 "$image" >/dev/null
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = 'sha256:4b444e65387d720c34e85ca9a6ae6b1c232d0d02d23f874dbaf8779a34c35359'
+          c=$(docker run -d --network none --pull=never --tmpfs=/mnt/wokker-db-secure:rw,nosuid,nodev,size=512m \
+            --entrypoint sh "$image" -ec 'install -d -o postgres -g postgres -m 0777 /mnt/wokker-db-secure/socket; install -d -o postgres -g postgres -m 0700 /mnt/wokker-db-secure/data; gosu postgres initdb -D /mnt/wokker-db-secure/data -U fixture_admin --auth-local=trust --auth-host=reject --data-checksums; exec gosu postgres postgres -D /mnt/wokker-db-secure/data -c port=55432 -c listen_addresses= -c unix_socket_directories=/mnt/wokker-db-secure/socket')
+          trap 'docker rm -f -v "$c" >/dev/null' EXIT
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$c")" = none
+          ready=0
+          for i in $(seq 1 60); do
+            if test "$(docker inspect --format '{{.State.Running}}' "$c")" != true; then docker logs "$c"; exit 1; fi
+            if docker exec "$c" sh -ec 'test $(head -1 /mnt/wokker-db-secure/data/postmaster.pid) = 1 && pg_isready -q -h /mnt/wokker-db-secure/socket -p 55432 -U fixture_admin -d postgres' 2>/dev/null; then ready=1; break; fi
+            sleep 1
+          done
+          if test "$ready" != 1; then docker logs "$c"; exit 1; fi
+          pg() { docker exec -i "$c" psql -X -qAt -v ON_ERROR_STOP=1 -h /mnt/wokker-db-secure/socket -p 55432 "$@"; }
+          pg -U fixture_admin -d postgres <<'SQL'
+          CREATE TABLE public.users(user_id bigint PRIMARY KEY, login text UNIQUE NOT NULL, position text,
+              is_super_admin boolean, is_admin boolean, is_fired boolean, is_blocked boolean,
+              permissions jsonb, restaurant_key text, additional_restaurant_keys text[], office_employee boolean,
+              password_hash text, unrelated_private_fixture text);
+          CREATE TABLE public.web_sessions(token text PRIMARY KEY,user_id bigint,last_used_at timestamptz);
+          CREATE TABLE public.wokker_employee_password_campaign_members(user_id bigint,completed_at timestamptz);
+          CREATE TABLE public.wokker_employee_first_login(user_id bigint);
+          CREATE TABLE public.wokker_employee_password_campaign(singleton boolean);
+          CREATE TABLE public.wokker_employee_browser_challenge(user_id bigint);
+          ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE public.users FORCE ROW LEVEL SECURITY;
+          ALTER TABLE public.wokker_employee_password_campaign_members ENABLE ROW LEVEL SECURITY;
+          REVOKE ALL ON SCHEMA public FROM PUBLIC;
+          CREATE ROLE fixture_catalog LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+          GRANT pg_read_all_settings TO fixture_catalog;
+          GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO fixture_catalog;
+          SQL
+          # Probe role has no app schema access or data read grant.
+          if pg -U fixture_catalog -d postgres -c 'SELECT * FROM public.users' >/dev/null 2>&1; then exit 1; fi
+          dir=/mnt/wokker-db-secure/data
+          oid=$(pg -U fixture_admin -d postgres -c "SELECT oid FROM pg_database WHERE datname=current_database()")
+          sys=$(docker exec -u postgres "$c" pg_controldata "$dir" | awk '/Database system identifier:/{print $NF}')
+          test -n "$oid" && test -n "$sys"
+          sql=scripts/final_freeze_auth_catalog_preflight.sql
+          probe() { pg -U fixture_catalog -d postgres -v target_data_dir="$1" -v target_db_oid="$2" -v target_system_id="$3" -f - < "$sql"; }
+          out=$(probe "$dir" "$oid" "$sys")
+          grep -Fxq 'CATALOG_CONTRACT|SHAPE_OK_NOT_AUTH_READY' <<< "$out"
+          grep -Fxq 'TABLE_users_FORCE_RLS|1' <<< "$out"
+          grep -Fxq 'CAMPAIGN_RUNTIME_POLICY|UNVERIFIED' <<< "$out"
+          grep -Fxq 'ACTIVATION|HOLD_NO_AUTHORITY_NO_CREDENTIAL_CHECK_NO_LOGIN_NO_WRITE' <<< "$out"
+          for mode in oid sys dir; do
+            args=("$dir" "$oid" "$sys")
+            case "$mode" in oid) args[1]=1;; sys) args[2]=1;; dir) args[0]=/mnt/wokker-db-secure/wrong;; esac
+            if probe "${args[0]}" "${args[1]}" "${args[2]}" > /tmp/auth-preflight-error 2>&1; then exit 1; fi
+            grep -q 'AUTH_CATALOG_HOLD_IDENTITY' /tmp/auth-preflight-error
+          done
+          pg -U fixture_admin -d postgres -c 'ALTER TABLE public.users DROP COLUMN additional_restaurant_keys'
+          out=$(probe "$dir" "$oid" "$sys")
+          grep -Fxq 'CATALOG_CONTRACT|HOLD_SHAPE_OR_COLLISION' <<< "$out"
+          grep -Fxq 'FIELD_users.additional_restaurant_keys|MISSING' <<< "$out"
+          pg -U fixture_admin -d postgres -c 'ALTER TABLE public.users ADD COLUMN additional_restaurant_keys jsonb'
+          out=$(probe "$dir" "$oid" "$sys")
+          grep -Fxq 'FIELD_users.additional_restaurant_keys|TYPE_MISMATCH' <<< "$out"
+          grep -Fxq 'CATALOG_CONTRACT|HOLD_SHAPE_OR_COLLISION' <<< "$out"
+          pg -U fixture_admin -d postgres -c 'ALTER TABLE public.users DROP COLUMN additional_restaurant_keys; ALTER TABLE public.users ADD COLUMN additional_restaurant_keys text[]; CREATE SCHEMA central_pilot; CREATE ROLE wokker_central_runtime NOLOGIN'
+          out=$(probe "$dir" "$oid" "$sys")
+          grep -Fxq 'PROPOSAL_SCHEMA_COLLISIONS|1' <<< "$out"
+          grep -Fxq 'PROPOSAL_ROLE_COLLISIONS|1' <<< "$out"
+          grep -Fxq 'CATALOG_CONTRACT|HOLD_SHAPE_OR_COLLISION' <<< "$out"
+          rm -f /tmp/auth-preflight-error
+          echo AUTH_PREFLIGHT_CATALOG_ONLY_AND_REJECTIONS_OK
+          # Distinct target-compatible gap: existing base RLS OFF, old owner
+          # and three user triggers MUST remain unchanged; no real-data auth.
+          pg -U fixture_admin -d postgres -c 'CREATE DATABASE auth_view_no_rls_fixture'
+          pg -U fixture_admin -d auth_view_no_rls_fixture -f - < tests/auth_view_no_rls_fixture.sql
+          nr() { pg -U fixture_norls_runtime -d auth_view_no_rls_fixture -v VERBOSITY=verbose "$@"; }
+          test "$(nr -c 'SELECT count(*) FROM users')" = 1
+          test "$(nr -c 'SELECT count(*) FROM users WHERE user_id=98')" = 0
+          test "$(nr -c 'SELECT user_id FROM users WHERE user_id=99 FOR UPDATE')" = 99
+          test "$(nr -c "SELECT NOT has_schema_privilege('public','USAGE') AND NOT has_schema_privilege('central_pilot','CREATE') AND NOT has_database_privilege(current_database(),'CREATE,TEMP') AND NOT EXISTS(SELECT FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.member WHERE r.rolname=current_user)")" = t
+          deny() {
+            if nr -c "$1" >/tmp/norls-denied 2>&1; then exit 1; fi
+            grep -Eq "$2" /tmp/norls-denied
+          }
+          deny 'SELECT count(*) FROM public.users' 42501
+          deny 'SELECT count(*) FROM public.web_sessions' 42501
+          deny 'SELECT count(*) FROM users WHERE unrelated_private_fixture IS NOT NULL' 42703
+          deny 'UPDATE users SET user_id=98' 42501
+          deny 'UPDATE users SET is_super_admin=false' 42501
+          deny "UPDATE users SET password_hash='forged'" 42501
+          deny 'UPDATE users SET lock_sentinel=true' '0A000|55000|42501'
+          deny 'SET ROLE fixture_norls_view_owner' 42501
+          deny "INSERT INTO web_sessions VALUES ('legacy-token',99,now())" 23514
+          deny "INSERT INTO web_sessions VALUES (repeat('b',64),98,now())" 23514
+          test "$(nr -c 'SELECT count(*) FROM web_sessions')" = 0
+          nr -c "INSERT INTO web_sessions VALUES (repeat('a',64),99,now())"
+          test "$(nr -c 'SELECT count(*) FROM web_sessions')" = 1
+          nr -c "UPDATE web_sessions SET last_used_at=now() WHERE token=repeat('a',64)"
+          nr -c "DELETE FROM web_sessions WHERE token=repeat('a',64)"
+          test "$(nr -c 'SELECT count(*) FROM web_sessions')" = 0
+          if pg -U fixture_norls_module -d auth_view_no_rls_fixture -c 'SELECT 1' >/dev/null 2>&1; then exit 1; fi
+          test "$(pg -U fixture_admin -d auth_view_no_rls_fixture -c "SELECT NOT relrowsecurity AND NOT relforcerowsecurity AND pg_get_userbyid(relowner)='fixture_admin' FROM pg_class WHERE oid='public.users'::regclass")" = t
+          test "$(pg -U fixture_admin -d auth_view_no_rls_fixture -c "SELECT count(*) FROM pg_trigger WHERE tgrelid='public.users'::regclass AND NOT tgisinternal")" = 3
+          test "$(pg -U fixture_admin -d auth_view_no_rls_fixture -c 'SELECT count(*) FROM public.users')" = 2
+          test "$(pg -U fixture_admin -d auth_view_no_rls_fixture -c 'SELECT count(*) FROM public.web_sessions')" = 1
+          rm -f /tmp/norls-denied
+          echo NO_RLS_OWNER_VIEW_LOCK_EXISTING_TRIGGERS_UNCHANGED_OK
+          # Catalog detail on the existing disposable postgres fixture only.
+          pg -U fixture_admin -d postgres <<'SQL'
+          ALTER TABLE public.users ALTER COLUMN login DROP NOT NULL;
+          CREATE UNIQUE INDEX fixture_users_login_lower ON public.users(lower(login));
+          CREATE SCHEMA wokker_push_policy;
+          CREATE SCHEMA wokker_push_runtime;
+          CREATE SCHEMA wokker_stoplists_plan;
+          CREATE SCHEMA wokker_vendor_reviews;
+          CREATE SCHEMA wokker_yandex_acl;
+          CREATE SCHEMA wokker_yandex_collector;
+          CREATE SCHEMA wokker_yandex_health;
+          CREATE SCHEMA wokker_yandex_ratings;
+          CREATE FUNCTION public.fixture_users_guard() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN RAISE EXCEPTION 'synthetic write guard'; END $$;
+          CREATE TRIGGER fixture_users_t1 BEFORE UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION public.fixture_users_guard();
+          CREATE TRIGGER fixture_users_t2 AFTER UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION public.fixture_users_guard();
+          CREATE TRIGGER fixture_users_t3 BEFORE DELETE ON public.users FOR EACH ROW EXECUTE FUNCTION public.fixture_users_guard();
+          CREATE TABLE public.fixture_public_probe(id integer);
+          CREATE FUNCTION public.fixture_definer() RETURNS integer LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$ SELECT 1 $$;
+          GRANT SELECT ON public.fixture_public_probe TO PUBLIC;
+          SQL
+          detail() { pg -U fixture_catalog -d postgres -v target_data_dir="$dir" -v target_db_oid="$oid" -v target_system_id="$sys" -f - < scripts/final_freeze_auth_catalog_detail.sql; }
+          info=$(detail)
+          grep -Fxq 'NULLABILITY_users.login|NULLABLE' <<< "$info"
+          grep -Fxq 'NULLABILITY_users.user_id|NOT_NULL' <<< "$info"
+          grep -Fxq 'APPLICATION_SCHEMA_COUNT|9' <<< "$info"
+          grep -Fxq 'USERS_EXACT_CASEFOLD_UNIQUE_COUNT|1' <<< "$info"
+          grep -Fxq 'USERS_EXPRESSION_UNIQUE_COUNT|1' <<< "$info"
+          grep -Fxq 'USERS_TRIGGER_COUNT|3' <<< "$info"
+          grep -Eq '^USERS_TRIGGER_SET_SHA256\|[0-9a-f]{64}$' <<< "$info"
+          grep -Eq '^USERS_EXPRESSION_1_EXPR_SHA256\|[0-9a-f]{64}$' <<< "$info"
+          grep -Fxq 'PUBLIC_EFFECTIVE_RELATION_READ|0' <<< "$info"
+          grep -Fxq 'PUBLIC_EFFECTIVE_SECURITY_DEFINER_EXECUTE|0' <<< "$info"
+          # Effective PUBLIC rights are raw grants intersected with schema USAGE.
+          pg -U fixture_admin -d postgres -c 'GRANT USAGE ON SCHEMA public TO PUBLIC'
+          info=$(detail)
+          grep -Fxq 'PUBLIC_EFFECTIVE_RELATION_READ|1' <<< "$info"
+          grep -Fxq 'PUBLIC_EFFECTIVE_SECURITY_DEFINER_EXECUTE|1' <<< "$info"
+          grep -Fxq 'PUBLIC_SCHEMA_USAGE|1' <<< "$info"
+          if pg -U fixture_catalog -d postgres -c 'SELECT * FROM public.users' >/dev/null 2>&1; then exit 1; fi
+          pg -U fixture_admin -d postgres -c "CREATE UNIQUE INDEX fixture_wrong_expr ON public.users(lower(coalesce(login,'')))"
+          info=$(detail)
+          grep -Fxq 'USERS_EXPRESSION_UNIQUE_COUNT|2' <<< "$info"
+          grep -Fxq 'USERS_EXACT_CASEFOLD_UNIQUE_COUNT|1' <<< "$info"
+          grep -Fxq 'CAMPAIGN_RUNTIME_POLICY|UNVERIFIED' <<< "$info"
+          grep -Fxq 'ACTIVATION|HOLD_NO_AUTHORITY_NO_CREDENTIAL_CHECK_NO_LOGIN_NO_WRITE' <<< "$info"
+          echo AUTH_CATALOG_NULLABILITY_PUBLIC_TRIGGER_CASEFOLD_DETAIL_OK
+          # Exact PUBLIC-routine helper: only catalog identities/hashes, not
+          # actual function bodies or credentials. Existing probe cannot read users.
+          routines() { pg -U fixture_catalog -d postgres -v target_data_dir="$dir" -v target_db_oid="$oid" -v target_system_id="$sys" -f - < scripts/final_freeze_auth_public_routines.sql; }
+          inventory=$(routines)
+          grep -Fxq '["PUBLIC_EFFECTIVE_ROUTINES", 2]' <<< "$inventory"
+          test "$(grep -c '^\["USERS_TRIGGER",' <<< "$inventory")" = 3
+          grep -Eq '^\["ROUTINE", "public", "fixture_definer", .*, "[0-9a-f]{64}"\]$' <<< "$inventory"
+          grep -Eq '^\["ROUTINE", "public", "fixture_users_guard", .*, "[0-9a-f]{64}"\]$' <<< "$inventory"
+          if grep -Eq 'synthetic write guard|SELECT 1|synthetic-only' <<< "$inventory"; then exit 1; fi
+          pg -U fixture_admin -d postgres -c 'CREATE EXTENSION pgcrypto WITH SCHEMA public'
+          inventory=$(routines)
+          grep -Eq '^\["ROUTINE", "public", "digest", .*, "pgcrypto:[0-9.]+", "[0-9a-f]{64}"\]$' <<< "$inventory"
+          if grep -Eq 'synthetic write guard|SELECT 1|synthetic-only|\$libdir' <<< "$inventory"; then exit 1; fi
+          if pg -U fixture_catalog -d postgres -c 'SELECT * FROM public.users' >/dev/null 2>&1; then exit 1; fi
+          grep -Fxq '["ACTIVATION", "HOLD_NO_ROUTINE_BODY_OR_DATA_READ_NO_LOGIN_NO_WRITE"]' <<< "$inventory"
+          echo AUTH_PUBLIC_ROUTINE_CATALOG_ONLY_EXTENSION_AND_TRIGGER_HASH_OK

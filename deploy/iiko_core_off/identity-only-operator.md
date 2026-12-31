@@ -82,6 +82,45 @@ may be the verified vendor/system trust PEM bundle, independently pinned at
 State directory is `/qualification/stage`, empty uid10011 mode0700. Do not
 copy any of these to repository/logs or expose business values.
 
+## Offline reviewed materialization (optional)
+
+The two bridge files plus `assemble_identity.py` must be separately exact-SHA
+verified and stored under root-owned non-writeable `BRIDGE_DIR`. The latter
+never opens a network, Docker or database. It only links independent assessed
+evidence; do not make a reviewed input from a generic checklist of true values.
+
+After actual gate socket evidence has been independently captured, the root
+reviewer creates mode0600 root-owned `REVIEWED_INPUT` with exact keys:
+`version=1, expires_at, card, fingerprint_sha256, relay_ipv4, cutover, authority,
+provider, gate, consent`. Each receipt uses its independently observed
+checked_at/expires_at. Supply the actual cutover/authority/provider/gate details
+and evidence SHA values; no generated account/revision or manifest refs yet.
+Card contains exact independently verified key/name/code (no digest yet).
+Authority contains the five verified boolean fields and evidence digest,
+without mapping/HMAC. Provider only documented verification booleans,
+CA SHA and evidence digest; no invented numeric capacity. Gate contains
+actual dedicated DB and socket identity, no arbitrary DB/path. Consent
+contains exact verified positive owner/capture/residual-risk fields (no
+receipt hashes yet). Exact input field list in assemble_identity.py.
+Proof must contain exactly binding, fingerprint.json, root-owned verified
+provider-ca.pem and empty stage; other data are not accepted.
+
+```sh
+env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/python3 -I -B "$BRIDGE_DIR/assemble_identity.py" \
+   --assemble "$PROOF" "$REVIEWED_INPUT" "$EXTERNAL_INPUT_SHA"
+```
+
+Outputs only ARM_SHA, ORDER_SHA, GRANT_SHA and marker
+`IDENTITY_MATERIALIZED_OFF_NO_DB_NO_NETWORK`. No grant is executed.
+Reviewer verifies the pins and scope on protected local files, then
+authorizes and runs only the exact root0400 grant-review-only.sql
+into the independently qualified dedicated PG17 cluster. That fixed SQL
+also requires current DB/Unix identity, expected OID, PG17.12, empty
+admission tables and expiry. Never execute against restored/prod DB.
+The reviewed source facts and actual consent, not this generated SQL or
+manifest alone, authorize the action. On expiry repeat review, not
+fabricate dates; do not clear a ledger containing attempts.
+
 ## Dedicated ledger and grant
 
 Start ONLY the installed #980 private ledger (no collector) with verified
@@ -134,11 +173,11 @@ retain evidence; no blind retries.
 The root reviewer obtains the official hostname IPv4 via DNS and
 independently validates it as exact current official origin/public address.
 Create new empty root-owned `EGRESS` directory directly under /dev/shm,
-GID10011, mode0750. Create root-owned mode0600 (outside repo/shared logs)
+GID10011, mode0750. Use assembler-generated root0400 or manually create root-owned mode0600 (outside repo/shared logs)
 independently reviewed relay order JSON with **only** keys:
 `version=1`, `host="api-ru.iiko.services"`, `port=443`, `ipv4` (exact pinned
 global public IPv4), `arm_sha256` (independently pinned manifest), `expires_at`
-(UTC, <= manifest expiry and <=10min), `max_connections=2`.
+(UTC, <= manifest expiry and <=10min), `max_connections=2`. The assembler generates it as relay-order.json.
 Pin exact raw order SHA independently. The operator requires out-of-band
 evidence that the key is allowed, and maintains the same root shell
 responsible for cleanup. Use clean environment, no debug/keylogging:

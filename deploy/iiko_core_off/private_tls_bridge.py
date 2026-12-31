@@ -185,11 +185,21 @@ def serve(order_path, pin, proof, directory):
         print("PRIVATE_TLS_RELAY_TWO_STREAMS_CLOSED", flush=True)
 
 
+class UnixTLSStream(socket.socket):
+    # http.client sets TCP_NODELAY immediately before native TLS wrapping.
+    # An AF_UNIX stream needs no Nagle setting and Linux rejects TCP options.
+    # Ignore exactly this one advisory option, not any other socket failure.
+    def setsockopt(self, level, optname, value, *args):
+        if self.family == socket.AF_UNIX and (level,optname,value)==(socket.IPPROTO_TCP,socket.TCP_NODELAY,1) and not args:
+            return None
+        return super().setsockopt(level,optname,value,*args)
+
+
 def via_unix(path):
     def connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None, *, all_errors=False):
         need(address == (HOST, 443) and source_address is None
              and type(timeout) in (int, float) and 0 < timeout <= 16)
-        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn = UnixTLSStream(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             conn.settimeout(timeout)
             conn.connect(path)

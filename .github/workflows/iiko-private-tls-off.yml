@@ -6,6 +6,8 @@ on:
       - 'deploy/iiko_core_off/identity_only.py'
       - 'deploy/iiko_core_off/test_private_tls_bridge.py'
       - 'deploy/iiko_core_off/test_identity_only.py'
+      - 'deploy/iiko_core_off/assemble_identity.py'
+      - 'deploy/iiko_core_off/test_assemble_identity.py'
       - '.github/workflows/iiko-private-tls-off.yml'
 permissions:
   contents: read
@@ -49,8 +51,8 @@ jobs:
           }
           trap cleanup EXIT
           python deploy/iiko_qualification_off/prepare.py --synthetic "$(git rev-parse HEAD)" "$stage"
-          cp deploy/iiko_core_off/{identity_only,private_tls_bridge}.py "$stage"/
-          cp deploy/iiko_core_off/{test_identity_only,test_private_tls_bridge}.py "$stage/tests"/
+          cp deploy/iiko_core_off/{identity_only,private_tls_bridge,assemble_identity}.py "$stage"/
+          cp deploy/iiko_core_off/{test_identity_only,test_private_tls_bridge,test_assemble_identity}.py "$stage/tests"/
           test "$(python -I -B "$stage/private_tls_bridge.py")" = PRIVATE_TLS_BRIDGE_OFF
           docker volume create "$data" >/dev/null
           # The official image initializes using its default Unix socket.
@@ -94,4 +96,6 @@ jobs:
           sudo -n nsenter --net="/proc/$pid/ns/net" -- runuser -u "$(id -un)" -- env -i \
             PATH=/usr/bin:/bin HOME="$HOME" PYTHONPATH="$stage" \
             "$(which python)" -m unittest discover -s tests -p test_private_tls_bridge.py -v
+          sudo -n nsenter --net="/proc/$pid/ns/net" -- env -i PATH=/usr/bin:/bin \
+            "$(which python)" -I -B "$stage/tests/test_assemble_identity.py"
           env -i PATH=/usr/bin:/bin HOME="$HOME" "$(which python)" qualifier.py

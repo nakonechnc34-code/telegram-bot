@@ -1,0 +1,19 @@
+name: Native qualified owner session OFF
+on:
+  pull_request:
+    paths:
+      - 'tests/native_owner_split_off/**'
+      - 'routes/portal_session.py'
+      - 'utils/native_owner_pilot.py'
+      - '.github/workflows/native-owner-split-off.yml'
+permissions:
+  contents: read
+jobs:
+  native-owner-split:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: python3 tests/native_owner_split_off/run.py --synthetic-ci

@@ -44,7 +44,7 @@ INSERT INTO public.control_email_settings VALUES(1,true,true,'[{"email":"fixture
 INSERT INTO public.restaurants VALUES('own','Own','open',99);
 INSERT INTO public.control_template_versions VALUES(1,'{"category":"checklist"}');
 -- Ordinary PUBLIC invoker routines below are the exact definitions from
--- database/030_control_email.sql, 024_control_guest_report_review.sql,
+-- database/030_control_email.sql, 025_control_immediate_evidence.sql,
 -- 064_mobile_medbook_grants.sql and 066_mobile_medbook_flagged_specialist.sql.
 CREATE OR REPLACE FUNCTION control_email_recipients(c control_checks, again BOOLEAN)
 RETURNS TABLE(recipient TEXT) LANGUAGE sql STABLE AS $$
@@ -66,8 +66,7 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT (($1).guest_id IS NULL AND NOT EXISTS (
    SELECT 1 FROM control_template_versions v WHERE v.id=($1).version_id
    AND v.definition->>'category'='mystery_guest'
- )) OR (($1).completed_at IS NOT NULL AND ($1).guest_evidence_reviewed_at IS NOT NULL
-       AND ($1).guest_evidence_reviewed_revision IS NOT DISTINCT FROM ($1).guest_evidence_revision);
+ )) OR ($1).completed_at IS NOT NULL;
 $$;
 CREATE OR REPLACE FUNCTION wokker_specialist_position(value TEXT) RETURNS BOOLEAN
 LANGUAGE sql IMMUTABLE AS $$
@@ -199,7 +198,7 @@ BEGIN
         IF EXISTS (
             SELECT 1 FROM timesheet_approvals a
             WHERE a.month_start=date_trunc('month',item.work_date)::date
-              AND a.status IN ('pending','approved')
+              AND a.status IN ('tu_approved','pending','approved')
               AND (a.restaurant_key=effective_key OR EXISTS (
                 SELECT 1 FROM attendance_import_days d
                 WHERE d.user_id=item.user_id AND d.work_date=item.work_date

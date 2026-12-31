@@ -60,10 +60,11 @@ WITH ns AS MATERIALIZED (
  JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_namespace n ON n.oid=p.pronamespace
  WHERE b.nspname='public' AND c.relname='users' AND NOT t.tgisinternal
 )
-SELECT jsonb_build_array('PUBLIC_EFFECTIVE_ROUTINES',count(*))::text FROM routine
+SELECT line FROM (
+SELECT jsonb_build_array('PUBLIC_EFFECTIVE_ROUTINES',count(*))::text AS line FROM routine
 UNION ALL SELECT jsonb_build_array('ROUTINE',nspname,proname,args,ret,lanname,prokind::text,
  provolatile::text,prosecdef,proleakproof,proparallel::text,has_config,extension,def_hash)::text FROM routine
 UNION ALL SELECT jsonb_build_array('USERS_TRIGGER',tgname,nspname,proname,args,tr_hash,fn_hash)::text FROM triggers
 UNION ALL SELECT jsonb_build_array('ACTIVATION','HOLD_NO_ROUTINE_BODY_OR_DATA_READ_NO_LOGIN_NO_WRITE')::text
-ORDER BY 1 COLLATE "C";
+) q ORDER BY line COLLATE "C";
 ROLLBACK;

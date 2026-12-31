@@ -1,0 +1,26 @@
+name: OFF signed pull and durable release journal
+on:
+  pull_request:
+    paths:
+      - 'tests/release_delivery_off/**'
+      - '.github/workflows/release-delivery-off.yml'
+permissions: {contents: read}
+concurrency:
+  group: release-delivery-off-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  signed-pull:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      REV: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Actual Ed25519 non-root offline pull and durable process-crash test
+        run: |
+          set -euo pipefail
+          sudo unshare --net -- python3 -I tests/release_delivery_off/test_delivery.py --synthetic "$REV"

@@ -10,7 +10,7 @@ import hashlib
 import json
 from uuid import UUID
 from zoneinfo import ZoneInfo
-from utils.modular_iiko_kernel import _normalize
+from utils.modular_iiko_kernel import _normalize,valid_restaurant_key
 
 CLOCK=ZoneInfo("Europe/Moscow")
 CHANNELS={"Касса","Доставка","Приложение","Киоск","Не распределено"}
@@ -27,8 +27,7 @@ class Scope:
 def _valid_scope(s):
     return (type(s) is Scope and type(s.account) is UUID and bool(s.account.int)
             and type(s.revision) is UUID and bool(s.revision.int)
-            and type(s.restaurant) is str and 1<=len(s.restaurant)<=100
-            and all(c.isascii() and (c.isalnum() or c in "_-") for c in s.restaurant)
+            and valid_restaurant_key(s.restaurant)
             and type(s.mapping) is str and len(s.mapping)==64
             and all(c in "0123456789abcdef" for c in s.mapping))
 

@@ -20,7 +20,8 @@ CREATE TABLE wokker_iiko_kernel_lab.account(
  UNIQUE(account,revision),CHECK ((owner IS NULL)=(claimed_at IS NULL))
 );
 CREATE TABLE wokker_iiko_kernel_lab.plan(
- account uuid,revision uuid,restaurant text CHECK(restaurant ~ '^[A-Za-z0-9_-]{1,100}$'),
+ account uuid,revision uuid,restaurant text COLLATE "C" CHECK(char_length(restaurant) BETWEEN 1 AND 100
+   AND translate(restaurant,'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюя','')=''),
  mapping text NOT NULL CHECK(mapping ~ '^[a-f0-9]{64}$'),active boolean NOT NULL,
  state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','running','published','limited','failed','hold')),
  next_due timestamptz NOT NULL DEFAULT '-infinity',
@@ -29,7 +30,7 @@ CREATE TABLE wokker_iiko_kernel_lab.plan(
 -- Exactly one active source mapping for a restaurant; historical inactive versions remain.
 CREATE UNIQUE INDEX one_active_restaurant ON wokker_iiko_kernel_lab.plan(restaurant) WHERE active;
 CREATE TABLE wokker_iiko_kernel_lab.snapshot(
- account uuid,revision uuid,restaurant text,mapping text NOT NULL,business_day date,generation bigint CHECK(generation BETWEEN 1 AND 2048),
+ account uuid,revision uuid,restaurant text COLLATE "C",mapping text NOT NULL,business_day date,generation bigint CHECK(generation BETWEEN 1 AND 2048),
  observed_at timestamptz NOT NULL,payload jsonb NOT NULL CHECK(jsonb_typeof(payload)='array'
  AND jsonb_array_length(payload) BETWEEN 1 AND 500 AND octet_length(payload::text)<=300000),
  digest text NOT NULL CHECK(digest ~ '^[a-f0-9]{64}$'),
@@ -37,7 +38,7 @@ CREATE TABLE wokker_iiko_kernel_lab.snapshot(
  FOREIGN KEY(account,revision,restaurant,mapping) REFERENCES wokker_iiko_kernel_lab.plan(account,revision,restaurant,mapping)
 );
 CREATE TABLE wokker_iiko_kernel_lab.publication(
- account uuid,revision uuid,restaurant text,business_day date,generation bigint NOT NULL,observed_at timestamptz NOT NULL,
+ account uuid,revision uuid,restaurant text COLLATE "C",business_day date,generation bigint NOT NULL,observed_at timestamptz NOT NULL,
  PRIMARY KEY(account,revision,restaurant,business_day),
  FOREIGN KEY(account,revision,restaurant,business_day,generation)
  REFERENCES wokker_iiko_kernel_lab.snapshot(account,revision,restaurant,business_day,generation)

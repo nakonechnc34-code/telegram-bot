@@ -1,0 +1,54 @@
+name: OFF central portal entry on exact Debian13 engine
+on:
+  pull_request:
+    paths:
+      - 'tests/central_entry_compat26/**'
+      - '.github/workflows/central-entry-compat26.yml'
+permissions: {contents: read, actions: read}
+concurrency:
+  group: entry26-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  exact:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: nakonechnc34-code/telegram-bot
+          run-id: 52982987160
+          name: entry-c38418a3a908f80a6838cb773ed09adb0ed46704
+          path: ${{ runner.temp }}/entry959
+      - name: Pin synthetic CI Engine; do not rebuild or change #959 images
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin da842082ee0d86d5238aadf6f8ce38851e6b9bab
+          python3 -I tests/central_entry_compat26/prepare_ci.py "$RUNNER_TEMP/entry26-engine"
+          docker build -q -t entry26-debian:ci "$RUNNER_TEMP/entry26-engine"
+      - name: Prove the central authentication scenario and cleanup offline
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/entry26.XXXXXXXX")
+          # Disposable hosted CI only; never bind the host Docker socket or provider data.
+          docker run --rm --privileged --cgroupns=host --network=none \
+            -v "$work:/work" -v "$RUNNER_TEMP/entry959:/bundle:ro" \
+            -v "$PWD/tests/central_entry_compat26/run.py:/launcher.py:ro" \
+            -v "$RUNNER_TEMP/entry26-engine/driver.sh:/driver.sh:ro" \
+            entry26-debian:ci -ec 'mnt=$(readlink /proc/self/ns/mnt); net=$(readlink /proc/self/ns/net); unshare --net --mount --propagation private -- bash /driver.sh --github-hosted-compat26 "$mnt" "$net"'
+      - name: Publish only the hash-identified operator launcher and runbook
+        run: |
+          mkdir -m700 "$RUNNER_TEMP/entry26-tools"
+          cp tests/central_entry_compat26/{run.py,README.md} "$RUNNER_TEMP/entry26-tools/"
+          cd "$RUNNER_TEMP/entry26-tools"
+          sha256sum run.py README.md | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: entry26-launcher-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/entry26-tools/
+          retention-days: 7
+          if-no-files-found: error

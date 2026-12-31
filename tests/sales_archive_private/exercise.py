@@ -54,7 +54,7 @@ def main():
         "--mount",f"type=bind,src={sock},dst={sock}",
         "-e","POSTGRES_USER=postgres","-e","POSTGRES_DB="+SOURCE,
         "-e","POSTGRES_PASSWORD=fixture_only","-e","POSTGRES_INITDB_ARGS=--auth-local=peer --auth-host=reject --data-checksums",
-        image,"postgres","-c","listen_addresses=","-c","unix_socket_directories="+str(sock),
+        image,"postgres","-c","listen_addresses=","-c","unix_socket_directories=/run/postgresql,"+str(sock),
         "-c","hba_file=/etc/archive-fixture/hba.conf","-c","ident_file=/etc/archive-fixture/ident.conf",
         "-c","log_statement=none","-c","log_min_error_statement=panic").decode().strip()
     try:
@@ -63,7 +63,10 @@ def main():
             if sp.run(docker+["exec",cid,"sh","-ec","test $(head -1 /var/lib/postgresql/data/postmaster.pid) = 1 && pg_isready -q -h "+str(sock)],
                 stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode==0:break
             time.sleep(1)
-        else:raise RuntimeError("HOLD PG ready")
+        else:
+            # This job is strictly synthetic; the isolated startup logs contain no real data.
+            print(cmd("logs",cid).decode(errors="replace")[-3000:],flush=True)
+            raise RuntimeError("HOLD PG ready")
         info=json.loads(cmd("inspect",cid))[0];need(info["HostConfig"]["NetworkMode"]=="none" and not info["HostConfig"]["PortBindings"])
         def sql(db,q):
             return cmd("exec","-i","--user","postgres",cid,"psql","-XqAtw","-v","ON_ERROR_STOP=1",
@@ -82,6 +85,7 @@ def main():
             (2,1,'fixture-Ю1','2001-01-01',-20.15,'online','{"opening_hour":"13"}'),
             (3,1,'fixture-foreign','2001-01-01',999,'cash','{"opening_hour":"12"}');''')
         ids=sql(SOURCE,"SELECT current_database(),current_user,current_setting('server_version_num'),current_setting('data_directory'),current_setting('port'),current_setting('unix_socket_directories'),system_identifier FROM pg_control_system();").decode().strip().split("|")
+        need(str(sock) in ids[5].split(","));ids[5]=str(sock)
         ident=dict(zip(("expected_db","expected_role","expected_version","expected_data_dir","expected_port","expected_socket","expected_system_id"),ids,strict=True))
         need(sql(SOURCE,source.preflight_query(ident)).strip()==b"ARCHIVE_SOURCE_SCHEMA_OK")
         need(sql(SOURCE,source.preflight_query(ident|{"expected_system_id":"0"})).strip()==b"ARCHIVE_SOURCE_IDENTITY_HOLD")

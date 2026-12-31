@@ -61,6 +61,10 @@ BEGIN
  AND attnum>0 AND NOT attisdropped)
  IS DISTINCT FROM ARRAY['chat_id','topic_id','scheduled_at','territory_id','state']::text[]
  THEN RAISE EXCEPTION 'HOLD unexpected dispatch schema'; END IF;
+ IF EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.sales_telegram_dispatches'::regclass
+ AND NOT tgisinternal)
+ OR EXISTS(SELECT 1 FROM pg_rewrite WHERE ev_class='public.sales_telegram_dispatches'::regclass)
+ THEN RAISE EXCEPTION 'HOLD dispatch table trigger or rule'; END IF;
  d:=day_text::date;
  IF jsonb_array_length(times_json)<>5 OR EXISTS(
  SELECT 1 FROM jsonb_array_elements_text(times_json) AS h(v)

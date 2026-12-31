@@ -207,7 +207,9 @@ async def portal_server():
     from aiohttp import web
     from routes import portal_session as central
     from deploy.central_entry_off import gate
-    from deploy.current_sales_private import route
+    from deploy.current_sales_private import route,mobile
+    from routes import portal_sales
+    from pathlib import Path
     import db
     b=c.load_portal(*bindings("portal.json"))
     # Test-only scheduling seam to exercise actual logout during the actual
@@ -232,9 +234,30 @@ async def portal_server():
     app=web.Application(client_max_size=2048,middlewares=[boundary])
     app.cleanup_ctx.append(pools)
     central.register_portal_session_routes(app)
-    route.mount(app,b)
+    frontend=Path("/lab/frontend")
+    # Default native route inventory stays unchanged without any explicit
+    # binding, even though the new files happen to exist in this image.
+    normal=web.Application()
+    portal_sales.register_sales(normal,frontend)
+    need({r.resource.canonical for r in normal.router.routes()}=={
+        "/portal-pilot/sales","/sales/mobile","/sales/mobile/manifest.webmanifest","/sales/mobile/app.js",
+        "/sales/mobile/app.css","/sales/mobile/icon-192.png","/sales/mobile/icon-512.png",
+        "/api/portal/sales/restaurants","/api/portal/sales/home-preview","/api/portal/sales/{operation}",
+        "/api/sales/android-mobile/restaurants","/api/sales/android-mobile/{operation}"})
+    mobile.mount(app,b)
+    portal_sales.register_sales(app,frontend)
+    # Exact original static portal module assets, not a new login shell.
+    async def static(request):
+        name=request.path[1:]
+        mime="text/css" if name.endswith(".css") else "application/javascript"
+        return web.Response(body=(frontend/name).read_bytes(),content_type=mime,headers=gate.HEADERS)
+    app.router.add_get("/portal-module.css",static)
+    app.router.add_get("/portal-module.js",static)
+    mobile.verify_private_routes(app)
     need({r.resource.canonical for r in app.router.routes()}=={
-        "/api/portal/mobile/login","/api/portal/login","/api/portal/session","/api/portal/logout",ENTRY})
+        "/api/portal/mobile/login","/api/portal/login","/api/portal/session","/api/portal/logout",ENTRY,
+        "/sales/mobile","/sales/mobile/manifest.webmanifest","/sales/mobile/app.js","/sales/mobile/app.css",
+        "/sales/mobile/icon-192.png","/sales/mobile/icon-512.png","/portal-module.js","/portal-module.css"})
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.minimum_version=ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain("/keys/tls.crt","/keys/tls.key")
     ctx.sni_callback=lambda sock,name,ctx:None if name==HOST else ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME
@@ -242,8 +265,28 @@ async def portal_server():
     await runner.setup()
     try:
         site=web.UnixSite(runner,SOCK,ssl_context=ctx);await site.start()
+        # Browser fixture only: opaque TLS bytes from private loopback to
+        # exact Unix TLS listener. No public publish or TLS termination.
+        async def bridge(r,w):
+            up=None
+            try:
+                ur,up=await asyncio.open_unix_connection(SOCK)
+                async def copy(a,b):
+                    while True:
+                        raw=await a.read(65536)
+                        if not raw:return
+                        b.write(raw);await b.drain()
+                async with asyncio.timeout(60):await asyncio.gather(copy(r,up),copy(ur,w))
+            except Exception:pass
+            finally:
+                for target in (w,up):
+                    if target:
+                        target.close()
+                        try:await target.wait_closed()
+                        except Exception:pass
+        relay=await asyncio.start_server(bridge,"127.0.0.1",8443)
         print("PRIVATE_CURRENT_PORTAL_READY",flush=True)
-        await asyncio.Event().wait()
+        async with relay:await asyncio.Event().wait()
     finally:await runner.cleanup()
 
 

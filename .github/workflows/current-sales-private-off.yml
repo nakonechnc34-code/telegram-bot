@@ -13,12 +13,20 @@ concurrency:
 jobs:
   current-private:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: /home/runner/.cache/wokker-fixture-browser
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - run: |
+          node --test tests/current_sales_private/mobile-state.test.js
+          python -m pip install -q playwright==1.56.0
+          python -m playwright install --with-deps chromium
           git fetch --no-tags --depth=1 origin 91bd5f0c21343215f4e3d12f1957531e08e708b0 ea04d99b0763ed3035c176cc9d97c62e947ebe7f
           python3 tests/current_sales_private/run.py --synthetic-ci

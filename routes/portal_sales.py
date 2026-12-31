@@ -1,4 +1,5 @@
 """Read-only Sales overview using the common portal cookie, not a Sales bearer."""
+from dataclasses import dataclass
 from aiohttp import web
 
 import db
@@ -16,6 +17,15 @@ from utils.portal_policy import Role, Scope, action_scope
 # Explicit app wiring only. Neither a browser header nor an environment flag
 # can select the internal reader. The normal application registers no reader.
 OVERVIEW_READER = web.AppKey("portal_sales_overview_reader")
+
+# Explicit private gateway registration only; no environment/browser switch.
+@dataclass(frozen=True)
+class CurrentOnlyMobile:
+    authorize: object
+    boundary: object
+    current: object
+
+CURRENT_ONLY_MOBILE = web.AppKey("portal_sales_current_only_mobile", CurrentOnlyMobile)
 
 PREFIX = "/portal-pilot/sales"
 API = "/api/portal/sales"
@@ -124,7 +134,40 @@ async def _mobile_report(request, user):
     return result
 
 
+def _current_only_page(frontend):
+    # Keep the original route/shell/brand/styles. Fail closed if its exact
+    # expected insertion points change; no client-supplied activation.
+    body = (frontend / "sales-mobile.html").read_bytes()
+    changes = (
+        (b"<body>", b'<body data-sales-current-only="1" data-view="overview">'),
+        (b"/sales/mobile/app.js?v=19-history-receipts", b"/sales/mobile/app.js"),
+        (b"/sales/mobile/app.css?v=16", b"/sales/mobile/app.css"),
+        (b"/favicon.ico?v=wokker-winter-1", b"/favicon.ico"),
+        (b'<button data-period="7d"', b'<button disabled data-period="7d"'),
+        (b'<button data-period="30d"', b'<button disabled data-period="30d"'),
+        (b'<button id="choose-dates"', b'<button disabled id="choose-dates"'),
+        (b'<button data-view="plans"', b'<button disabled data-view="plans"'),
+        (b'<button data-view="rating"', b'<button disabled data-view="rating"'),
+        (b'<button data-view="more"', b'<button disabled data-view="more"'),
+        ('<span id="restaurant-label">Все рестораны</span>'.encode(),
+         '<span id="restaurant-label">Ресторан пилота</span>'.encode()),
+        ('<p id="status" role="status">Загружаем отчёт…</p>'.encode(),
+         '<p id="status" role="status">Проверяем текущие продажи…</p>'.encode()),
+    )
+    for old,new in changes:
+        if body.count(old)!=1:
+            raise ValueError("private current mobile shell changed")
+        body=body.replace(old,new)
+    return body
+
+
 def register_sales(app, frontend):
+    profile=app.get(CURRENT_ONLY_MOBILE)
+    if profile is not None:
+        if type(profile) is not CurrentOnlyMobile or not all(callable(f) for f in (profile.authorize,profile.boundary,profile.current)):
+            raise ValueError("invalid private current mobile binding")
+        profile.current()
+        _current_only_page(frontend)
     async def page(request):
         if not is_portal_host(request):
             return web.Response(status=404, headers=_HEADERS)
@@ -134,22 +177,46 @@ def register_sales(app, frontend):
                             content_type="text/html", charset="utf-8", headers=_HEADERS)
 
     async def mobile(request):
-        from routes.portal_pilot import primary_enabled
-        if not primary_enabled(request):
-            return web.Response(status=404, headers=_HEADERS)
-        if not sales_allowed(await get_portal_session_user(request)):
-            return web.Response(status=303, headers={**_HEADERS, "Location": "/"})
+        if profile is not None:
+            denial=profile.boundary(request)
+            if denial:return web.Response(status=denial,headers=_HEADERS)
+            try:
+                profile.current()
+                status=await profile.authorize(request)
+                if status:
+                    return web.Response(status=303,headers={**_HEADERS,"Location":"/"})
+                body=_current_only_page(frontend)
+            except Exception:
+                return web.Response(status=503,headers=_HEADERS)
+        else:
+            from routes.portal_pilot import primary_enabled
+            if not primary_enabled(request):
+                return web.Response(status=404, headers=_HEADERS)
+            if not sales_allowed(await get_portal_session_user(request)):
+                return web.Response(status=303, headers={**_HEADERS, "Location": "/"})
+            body=(frontend / "sales-mobile.html").read_bytes()
         headers = {**_HEADERS, "Content-Security-Policy":
                    _HEADERS["Content-Security-Policy"] + "; " + _MOBILE_CSP}
-        return web.Response(body=(frontend / "sales-mobile.html").read_bytes(),
-                            content_type="text/html", charset="utf-8", headers=headers)
+        return web.Response(body=body,content_type="text/html", charset="utf-8", headers=headers)
 
     async def mobile_asset(request):
-        from routes.portal_pilot import primary_enabled
-        if not primary_enabled(request):
-            return web.Response(status=404, headers=_HEADERS)
-        name, mime = _MOBILE_ASSETS[request.path.removeprefix(MOBILE)]
-        return web.Response(body=(frontend / name).read_bytes(), content_type=mime, headers=_HEADERS)
+        suffix=request.path.removeprefix(MOBILE)
+        name, mime = _MOBILE_ASSETS[suffix]
+        if profile is not None:
+            denial=profile.boundary(request)
+            if denial:return web.Response(status=denial,headers=_HEADERS)
+            try:
+                profile.current()
+                if suffix=="/app.js":name="sales-mobile-current.js"
+                body=(frontend / name).read_bytes()
+                if suffix=="/app.css":body+=b"\n"+(frontend/"sales-mobile-current.css").read_bytes()
+            except Exception:return web.Response(status=503,headers=_HEADERS)
+        else:
+            from routes.portal_pilot import primary_enabled
+            if not primary_enabled(request):
+                return web.Response(status=404, headers=_HEADERS)
+            body=(frontend / name).read_bytes()
+        return web.Response(body=body, content_type=mime, headers=_HEADERS)
 
     async def portal_user(request, reader):
         user = await get_portal_session_user(request)
@@ -200,6 +267,12 @@ def register_sales(app, frontend):
     async def android_report(request):
         return await android_user(request, _mobile_report)
 
+    if profile is not None:
+        # A current-only private pilot cannot fall through to the ordinary
+        # historical/dashboard/plans/rating or independent Android endpoints.
+        app.router.add_get(MOBILE,mobile)
+        for suffix in _MOBILE_ASSETS:app.router.add_get(MOBILE+suffix,mobile_asset)
+        return
     app.router.add_get(PREFIX, page)
     app.router.add_get(MOBILE, mobile)
     for suffix in _MOBILE_ASSETS:

@@ -61,11 +61,12 @@ jobs:
           deny_stage() {
             local expected=$1; shift
             if stage "$@" >/tmp/stage-result 2>&1; then echo UNEXPECTED_STAGE_PASS; exit 1; fi
-            grep -q "$expected" /tmp/stage-result
+            grep -q "$expected" /tmp/stage-result || { cat /tmp/stage-result; exit 1; }
             ! grep -q NATIVE_OWNER_STAGE_APPLIED_OFF /tmp/stage-result
             test "$(pg -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'wokker_native_pilot_%'")" = 0
             test "$(pg -c "SELECT count(*) FROM pg_namespace WHERE nspname='central_pilot'")" = 0
           }
+          trap 'for f in /tmp/stage-result /tmp/stage-denied /tmp/unstage-result; do if test -f "$f"; then echo "$f"; tail -n 8 "$f"; fi; done' ERR
           deny_stage NATIVE_OWNER_GATE_HOLD_TEMP_ACL
           pg -c 'REVOKE TEMP ON DATABASE postgres FROM PUBLIC'
           deny_stage NATIVE_OWNER_STAGE_HOLD_MODE -v mode=invalid
@@ -95,7 +96,7 @@ jobs:
           test "$(pg -c "SET ROLE wokker_native_pilot_session; SELECT count(user_id) FROM central_pilot.session_owner")" = 1
           deny_sql() {
             if pg -v VERBOSITY=verbose -c "$1" >/tmp/stage-denied 2>&1; then echo UNEXPECTED_PRIVILEGE; exit 1; fi
-            grep -Eq "$2" /tmp/stage-denied
+            grep -Eq "$2" /tmp/stage-denied || { cat /tmp/stage-denied; exit 1; }
           }
           deny_sql "SET ROLE wokker_native_pilot_session; SELECT password_hash FROM central_pilot.auth_owner" 42501
           deny_sql "SET ROLE wokker_native_pilot_session_owner; SELECT password_hash FROM public.users" 42501
@@ -115,7 +116,7 @@ jobs:
           deny_unstage() {
             local expected=$1; shift
             if unstage "$@" >/tmp/unstage-result 2>&1; then echo UNEXPECTED_UNSTAGE_PASS; exit 1; fi
-            grep -q "$expected" /tmp/unstage-result
+            grep -q "$expected" /tmp/unstage-result || { cat /tmp/unstage-result; exit 1; }
             ! grep -q NATIVE_OWNER_ROLLBACK_COMMITTED /tmp/unstage-result
             test "$(pg -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'wokker_native_pilot_%'")" = 4
           }

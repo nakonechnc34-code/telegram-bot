@@ -3,7 +3,10 @@
 set -euo pipefail
 test "${1:-}" = --github-hosted-compat26
 test "$(awk -F: 'NR>2 {gsub(/ /,"",$1); print $1}' /proc/net/dev)" = lo
-test "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)"
+test -n "$2" && test -n "$3"
+test "$(readlink /proc/self/ns/mnt)" != "$2"
+test "$(readlink /proc/self/ns/net)" != "$3"
+echo COMPAT26_PRIVATE_NAMESPACES_OK
 test -z "$(ls -A /work)"
 sha=362a7bbef172778c4fbb62618fc9967838f45ade
 expected=25df91f966e59a96037ae0e8187f869aa9a2868532c8553216b13b42778d3a12

@@ -1,0 +1,38 @@
+name: iiko one-time API key challenge OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/iiko_core_off/owner_api_key_challenge.py'
+      - 'deploy/iiko_core_off/owner-api-key-challenge-win.ps1'
+      - 'deploy/iiko_core_off/test_owner_api_key_challenge.py'
+      - 'deploy/iiko_core_off/test-owner-api-key-challenge-win.ps1'
+      - '.github/workflows/iiko-api-key-challenge.yml'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Windows PowerShell 5.1 actual SecureString and known proof
+        shell: powershell
+        run: .\deploy\iiko_core_off\test-owner-api-key-challenge-win.ps1
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Pinned RO vault and cross-host proof fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n swapoff -a
+          test "$(wc -l < /proc/swaps)" -eq 1
+          sudo -n unshare --net --mount --propagation private -- env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/python3 -I -B "$PWD/deploy/iiko_core_off/test_owner_api_key_challenge.py"

@@ -1,0 +1,47 @@
+name: Amvera runtime capability diagnostic (no credentials)
+on:
+  pull_request:
+    paths:
+      - 'tools/pg17-once/amvera-capability/**'
+      - '.github/workflows/amvera-capability-diagnostic.yml'
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euxo pipefail
+          docker build -t capability-test tools/pg17-once/amvera-capability
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges capability-test > result
+          grep -Fx INITIAL_UID_GID=1 result
+          grep -Fx INITIAL_ZERO_CAPS=1 result
+          grep -Fx HARDENED=1 result
+          grep -Fx ROOT_READONLY=1 result
+          grep -Fx EXPECTED_TMPFS_MOUNT=0 result
+          grep -Fx CONFIG_READONLY=0 result
+          grep -Fx STATE_EXACT_DURABLE_FS_CANDIDATE=0 result
+          grep -Fx CANDIDATE_SHM_PRIVATE_MARKER=1 result
+          grep -Fx DIAGNOSTIC_ONLY_HOLD_NO_DB_NO_EXPORT result
+          docker run --rm --network none --user 0:0 capability-test > root-result
+          grep -Fx INITIAL_UID_GID=0 root-result
+          grep -Fx CANDIDATE_UID_GID=1 root-result
+          grep -Fx CANDIDATE_ZERO_CAPS=1 root-result
+          grep -Fx CANDIDATE_SHM_PRIVATE_MARKER=1 root-result
+          grep -Fx DIAGNOSTIC_ONLY_HOLD_NO_DB_NO_EXPORT root-result
+          set +e
+          docker run --rm --network none -e DATABASE_URL=synthetic-nonsecret capability-test > absent
+          rc=$?
+          set -e
+          test "$rc" = 2
+          test "$(cat absent)" = HOLD_SECRET_PRESENT
+          set +e
+          docker run --rm --network none capability-test export > denied
+          rc=$?
+          set -e
+          test "$rc" = 2
+          test "$(cat denied)" = HOLD_NOT_A_PROBE_OR_EXPORT
+          cat result root-result
+          echo CAPABILITY_DIAGNOSTIC_SYNTHETIC_OK

@@ -1,0 +1,53 @@
+name: WOKKER portable OFF
+on:
+  pull_request:
+    paths:
+      - 'tests/portable_off/**'
+      - '.github/workflows/portable-off.yml'
+permissions:
+  contents: read
+concurrency:
+  group: portable-off-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      REVISION: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Verify the candidate and fetch only pinned fixture sources
+        run: |
+          python -I deploy/sales_pilot_off/candidate.py --verify-off
+          python -m pip install -q cryptography pyyaml pip-audit
+          git fetch --no-tags --depth=1 origin $(PYTHONPATH=tests/portal_stack python -c 'from stage import kit,PINS; print(*kit.SOURCES.values(),*PINS.values())')
+          python tests/portable_off/checks.py
+      - name: Build, inventory, audit and export four Linux amd64 images
+        run: python tests/portable_off/build.py "$REVISION" "$RUNNER_TEMP/package"
+      - name: Import into an empty disconnected Engine and verify Sales lifecycle
+        run: |
+          sudo unshare --net --mount --propagation private -- bash tests/portable_off/rehearse.sh \
+            --github-hosted-offline "$REVISION" "$RUNNER_TEMP/package"
+      - name: Preserve the verified OFF bundle
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: wokker-off-${{ env.REVISION }}
+          path: ${{ runner.temp }}/package/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - name: Record transport checksum
+        env:
+          URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          cd "$RUNNER_TEMP/package"
+          echo "$URL"
+          { echo "$URL"; echo; stat -c '%s bytes' *.tar.gz; cat *.sha256; } >> "$GITHUB_STEP_SUMMARY"

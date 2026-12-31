@@ -50,7 +50,7 @@ jobs:
           ALTER TABLE public.users FORCE ROW LEVEL SECURITY;
           ALTER TABLE public.wokker_employee_password_campaign_members ENABLE ROW LEVEL SECURITY;
           REVOKE ALL ON SCHEMA public FROM PUBLIC;
-          CREATE ROLE fixture_catalog LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+          CREATE ROLE fixture_catalog LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
           GRANT pg_read_all_settings TO fixture_catalog;
           GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO fixture_catalog;
           SQL

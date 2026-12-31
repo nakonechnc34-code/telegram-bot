@@ -1,0 +1,109 @@
+name: Native owner authority metadata review OFF
+on:
+  pull_request:
+    paths:
+      - 'scripts/final_freeze_native_owner_gate.sql'
+      - '.github/workflows/native-owner-gate-off.yml'
+      - 'tests/native_owner_gate_off/**'
+permissions:
+  contents: read
+jobs:
+  owner-authority-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -z "${DOCKER_CONTEXT:-}" && test -z "${DOCKER_HOST:-}"
+          image='postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57'
+          docker pull --platform=linux/amd64 "$image" >/dev/null
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = 'sha256:4b444e65387d720c34e85ca9a6ae6b1c232d0d02d23f874dbaf8779a34c35359'
+          c=$(docker run -d --network none --pull=never --tmpfs=/mnt/wokker-db-secure:rw,nosuid,nodev,size=512m \
+            --entrypoint sh "$image" -ec 'install -d -o postgres -g postgres -m 0777 /mnt/wokker-db-secure/socket; install -d -o postgres -g postgres -m 0700 /mnt/wokker-db-secure/data; gosu postgres initdb -D /mnt/wokker-db-secure/data -U fixture_admin --auth-local=trust --auth-host=reject --data-checksums; exec gosu postgres postgres -D /mnt/wokker-db-secure/data -c port=55432 -c listen_addresses= -c unix_socket_directories=/mnt/wokker-db-secure/socket')
+          trap 'docker rm -f -v "$c" >/dev/null' EXIT
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$c")" = none
+          ready=0
+          for i in $(seq 1 60); do
+            if docker exec "$c" sh -ec 'test $(head -1 /mnt/wokker-db-secure/data/postmaster.pid) = 1 && pg_isready -q -h /mnt/wokker-db-secure/socket -p 55432 -U fixture_admin -d postgres' 2>/dev/null; then ready=1; break; fi
+            sleep 1
+          done
+          test "$ready" = 1
+          pg() { docker exec -i "$c" psql -X -qAt -v ON_ERROR_STOP=1 -h /mnt/wokker-db-secure/socket -p 55432 -U fixture_admin -d postgres "$@"; }
+          pg -f - < tests/native_owner_gate_off/fixture.sql
+          dir=/mnt/wokker-db-secure/data
+          oid=$(pg -c "SELECT oid FROM pg_database WHERE datname=current_database()")
+          sys=$(pg -c 'SELECT system_identifier FROM pg_control_system()')
+          id=(-v target_data_dir="$dir" -v target_db_oid="$oid" -v target_system_id="$sys")
+          inventory=$(pg "${id[@]}" -f - < scripts/final_freeze_auth_temp_inventory.sql)
+          # Exercise exact pre/post grant distinction. No change to a real DB.
+          pre_acl=$(jq -r 'select(.[0]=="PRE_ACL_SHA256")|.[1]' <<< "$inventory")
+          post_acl=$(jq -r 'select(.[0]=="CANDIDATE_POST_ACL_SHA256")|.[1]' <<< "$inventory")
+          role_pin=$(jq -r 'select(.[0]=="ROLE_CATALOG_SHA256")|.[1]' <<< "$inventory")
+          member_pin=$(jq -r 'select(.[0]=="MEMBERSHIP_CATALOG_SHA256")|.[1]' <<< "$inventory")
+          trigger_pin=$(pg "${id[@]}" -f - < scripts/final_freeze_auth_catalog_detail.sql | awk -F'|' '$1=="USERS_TRIGGER_SET_SHA256"{print $2}')
+          routine_pin=$(pg -c "SET search_path=pg_catalog; SELECT encode(sha256(convert_to(string_agg(proname||'|'||encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'),E'\\n' ORDER BY proname COLLATE \"C\"),'UTF8')),'hex') FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public'")
+          owner_pin=$(printf %s owner99 | sha256sum | cut -d' ' -f1)
+          receipt=$(printf %s synthetic-policy-only | sha256sum | cut -d' ' -f1)
+          for v in "$pre_acl" "$post_acl" "$role_pin" "$member_pin" "$trigger_pin" "$routine_pin" "$owner_pin" "$receipt"; do
+            [[ "$v" =~ ^[0-9a-f]{64}$ ]]
+          done
+          gate() { pg "${id[@]}" -v owner_uid=99 -v owner_login_pin="$owner_pin" -v post_acl="$post_acl" -v role_pin="$role_pin" -v membership_pin="$member_pin" -v users_trigger_pin="$trigger_pin" -v public_routine_pin="$routine_pin" -v policy_receipt_pin="$receipt" -v campaign=0 -v auth_pool=0 -v auth_direct=0 -v first_login=1 -v delegated_resets=0 -v browser_challenge=1 "$@" -f - < scripts/final_freeze_native_owner_gate.sql; }
+          deny() {
+            local expected=$1; shift
+            if gate "$@" >/tmp/gate-result 2>&1; then echo UNEXPECTED_GATE_PASS; exit 1; fi
+            grep -q "$expected" /tmp/gate-result
+            ! grep -q NATIVE_OWNER_METADATA_AUTHORITY_REVIEW_OK /tmp/gate-result
+          }
+          deny NATIVE_OWNER_GATE_HOLD_TEMP_ACL
+          deny NATIVE_OWNER_GATE_HOLD_TEMP_ACL -v post_acl="$pre_acl"
+          pg -c 'REVOKE TEMP ON DATABASE postgres FROM PUBLIC'
+          out=$(gate)
+          grep -q '^NATIVE_OWNER_METADATA_AUTHORITY_REVIEW_OK NO_DDL NO_VERIFIER NO_AUTHENTICATION$' <<< "$out"
+          grep -q '^HOLD_OPERATOR_POLICY_PROVENANCE_WRITER_FREEZE_ROLE_HBA_AND_EXPLICIT_APPROVAL$' <<< "$out"
+          test "$(wc -l <<< "$out")" = 2
+          deny AUTH_CATALOG_HOLD_IDENTITY -v target_db_oid=999
+          deny NATIVE_OWNER_GATE_HOLD_POLICY -v campaign=1
+          deny NATIVE_OWNER_GATE_HOLD_POLICY -v auth_pool=1
+          deny NATIVE_OWNER_GATE_HOLD_POLICY -v auth_direct=1
+          deny NATIVE_OWNER_GATE_HOLD_POLICY -v first_login=unknown
+          deny NATIVE_OWNER_GATE_HOLD_INPUT -v policy_receipt_pin=unknown
+          deny NATIVE_OWNER_GATE_HOLD_ROLE_PIN -v role_pin="$owner_pin"
+          deny NATIVE_OWNER_GATE_HOLD_ROLE_PIN -v membership_pin="$owner_pin"
+          deny NATIVE_OWNER_GATE_HOLD_TRIGGER_PIN -v users_trigger_pin="$owner_pin"
+          deny NATIVE_OWNER_GATE_HOLD_ROUTINE_PIN -v public_routine_pin="$owner_pin"
+          deny NATIVE_OWNER_GATE_HOLD_AUTHORITY -v owner_login_pin="$receipt"
+          deny NATIVE_OWNER_GATE_HOLD_AUTHORITY -v owner_uid=98
+          pg -c "INSERT INTO public.users(user_id,login,position,is_super_admin,is_admin,is_fired,is_blocked) VALUES(96,'OWNER99','Employee',false,false,true,true)"
+          deny NATIVE_OWNER_GATE_HOLD_AUTHORITY
+          pg -c "DELETE FROM public.users WHERE user_id=96; UPDATE public.users SET is_blocked=true WHERE user_id=99"
+          deny NATIVE_OWNER_GATE_HOLD_AUTHORITY
+          pg -c "UPDATE public.users SET is_blocked=NULL WHERE user_id=99"
+          deny NATIVE_OWNER_GATE_HOLD_AUTHORITY
+          pg -c "UPDATE public.users SET is_blocked=false,is_fired=true WHERE user_id=99"
+          deny NATIVE_OWNER_GATE_HOLD_AUTHORITY
+          pg -c "UPDATE public.users SET is_fired=false,is_super_admin=false WHERE user_id=99"
+          deny NATIVE_OWNER_GATE_HOLD_AUTHORITY
+          pg -c "UPDATE public.users SET is_super_admin=true,is_admin=NULL WHERE user_id=99"
+          deny NATIVE_OWNER_GATE_HOLD_AUTHORITY
+          pg -c "UPDATE public.users SET is_admin=true,position='тайный гость' WHERE user_id=99"
+          deny NATIVE_OWNER_GATE_HOLD_AUTHORITY
+          pg -c "UPDATE public.users SET position='Owner',login=NULL WHERE user_id=99"
+          deny NATIVE_OWNER_GATE_HOLD_AUTHORITY
+          pg -c "UPDATE public.users SET login='owner99' WHERE user_id=99"
+          pg -c 'CREATE SCHEMA central_pilot'
+          deny NATIVE_OWNER_GATE_HOLD_COLLISION
+          pg -c 'DROP SCHEMA central_pilot; GRANT SELECT ON public.users TO PUBLIC'
+          deny NATIVE_OWNER_GATE_HOLD_PUBLIC_ACCESS
+          pg -c 'REVOKE SELECT ON public.users FROM PUBLIC; ALTER TABLE public.users ENABLE ROW LEVEL SECURITY'
+          deny NATIVE_OWNER_GATE_HOLD_AUTH_SHAPE
+          pg -c 'ALTER TABLE public.users DISABLE ROW LEVEL SECURITY'
+          test "$(gate)" = "$out"
+          test "$(pg -c "SELECT count(*) FROM public.users")" = 2
+          test "$(pg -c "SELECT count(*) FROM public.web_sessions")" = 1
+          echo NATIVE_OWNER_GATE_EXACT_READ_ONLY_AND_NEGATIVES_OK

@@ -42,6 +42,8 @@ _SECRET_RE = re.compile(r"[0-9a-fA-F]{64}")
 _COOKIE_VALUE_RE = re.compile(r"(?:m\.)?[A-Za-z0-9_-]{43}")
 _READ_METHODS = frozenset({"GET", "HEAD"})
 routes = web.RouteTableDef()
+# Dedicated pilot only. Never set on the legacy app.
+_OWNER_PILOT = web.AppKey('native_owner_pilot', object)
 
 
 def _staff_account(user):
@@ -123,6 +125,14 @@ async def get_portal_session_user(request):
     key = _request_db_key(request)
     if not key:
         return None
+    pilot = request.app.get(_OWNER_PILOT)
+    if pilot is not None:
+        if not pilot.allowed():
+            return None
+        try:
+            return await _run(pilot.session_user, key)
+        except DatabaseError:
+            return None
     user_id = await _run(_sync_get_session_user, key)
     if user_id is None:
         return None
@@ -189,6 +199,25 @@ async def handle_portal_login(request):
     ip = get_client_ip(request)
     if not _check_rate_limit(ip):
         return _json({"error": "too_many_attempts"}, status=429)
+    pilot = request.app.get(_OWNER_PILOT)
+    if pilot is not None:
+        if not pilot.allowed():
+            return _json({"error": "portal_unavailable"}, status=503)
+        try:
+            user = await _run(pilot.login_user, data["login"])
+            stored_hash = (user or {}).get("password_hash") or ""
+            if (not user or stored_hash == first.PENDING_PASSWORD
+                    or not await _run(verify_password, data["password"], stored_hash)):
+                return _json({"error": "invalid_credentials"}, status=401)
+            cookie = await _run(pilot.rotate, user["user_id"], stored_hash,
+                                _request_db_key(request), secret,
+                                mobile or is_mobile_portal_session(request))
+            if cookie is None:
+                return _json({"error": "invalid_credentials"}, status=401)
+            _reset_rate_limit(ip)
+            return _set_cookie(_json({"ok": True}), cookie, _COOKIE_MAX_AGE)
+        except DatabaseError:
+            return _json({"error": "portal_unavailable"}, status=503)
     user = await _run(_sync_get_user_by_login, data["login"])
     stored_hash = (user or {}).get("password_hash") or ""
     if first.enabled() and stored_hash == first.PENDING_PASSWORD:
@@ -251,6 +280,14 @@ async def handle_portal_logout(request):
     if not is_portal_same_origin(request):
         return _json({"error": "forbidden_origin"}, status=403)
     key = _request_db_key(request)
+    pilot = request.app.get(_OWNER_PILOT)
+    if pilot is not None:
+        try:
+            if key:
+                await _run(pilot.logout, key)
+        except DatabaseError:
+            return _json({"error": "portal_unavailable"}, status=503)
+        return _set_cookie(_json({"ok": True}), "", 0)
     if key:
         await _run(_sync_delete_session, key)
     response = _set_cookie(_json({"ok": True}), "", 0)
@@ -263,5 +300,10 @@ async def handle_portal_logout(request):
     return response
 
 
-def register_portal_session_routes(app):
+def register_portal_session_routes(app, *, owner_pilot=None):
+    if owner_pilot is not None:
+        from utils.native_owner_pilot import NativeOwnerPilot
+        if not isinstance(owner_pilot, NativeOwnerPilot):
+            raise TypeError('invalid native owner pilot')
+        app[_OWNER_PILOT] = owner_pilot
     app.add_routes(routes)

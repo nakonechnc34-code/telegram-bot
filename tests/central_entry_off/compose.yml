@@ -1,0 +1,78 @@
+x-private: &private
+  profiles: [synthetic]
+  restart: "no"
+  pull_policy: never
+  network_mode: none
+  security_opt: [no-new-privileges:true]
+  pids_limit: 96
+  logging: {driver: none}
+x-app: &app
+  <<: *private
+  cap_drop: [ALL]
+  read_only: true
+  tmpfs: ["/tmp:size=16m,mode=1777,noexec,nosuid,nodev"]
+  environment: {ENTRY_FIXTURE: "1"}
+  mem_limit: 512m
+  cpus: 0.75
+services:
+  db:
+    <<: *private
+    image: ${DB_IMAGE:?}
+    cpus: 1.25
+    mem_limit: 1g
+    command: ["postgres","-c","listen_addresses=","-c","shared_buffers=64MB","-c","max_connections=48",
+              "-c","statement_timeout=5000","-c","log_statement=none","-c","log_min_error_statement=panic"]
+    tmpfs: ["/var/lib/postgresql/data:size=512m,nosuid,nodev,noexec"]
+    environment:
+      POSTGRES_USER: fixture_admin
+      POSTGRES_DB: sales_history_auth_fixture
+      POSTGRES_PASSWORD_FILE: /keys/admin
+      POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=reject --data-checksums
+    volumes:
+      - pg:/var/run/postgresql
+      - ${SECRETS}/admin:/keys/admin:ro
+      - ${SECRETS}/empty:/etc/resolv.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL","test $$(head -1 /var/lib/postgresql/data/postmaster.pid) = 1 && PGPASSWORD=$$(cat /keys/admin) psql -U fixture_admin -d sales_history_auth_fixture -XAtqc 'SELECT 1' | grep -qx 1"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+  init:
+    <<: *app
+    image: ${PORTAL_IMAGE:?}
+    user: "10004:11002"
+    command: ["seed"]
+    volumes:
+      - pg:/var/run/postgresql:ro
+      - ${SECRETS}/admin:/keys/admin:ro
+      - ${SECRETS}/login:/keys/login:ro
+      - ${SECRETS}/auth:/keys/auth:ro
+      - ${SECRETS}/empty:/etc/resolv.conf:ro
+  portal:
+    <<: *app
+    image: ${PORTAL_IMAGE:?}
+    volumes:
+      - pg:/var/run/postgresql:ro
+      - ipc:/reader:ro
+      - ${SECRETS}/auth:/keys/auth:ro
+      - ${SECRETS}/session:/keys/session:ro
+      - ${SECRETS}/tls.crt:/keys/tls.crt:ro
+      - ${SECRETS}/tls.key:/keys/tls.key:ro
+      - ${SECRETS}/empty:/etc/resolv.conf:ro
+    healthcheck:
+      test: ["CMD","python","-I","check.py","health"]
+      interval: 3s
+      timeout: 4s
+      retries: 12
+  probe:
+    <<: *app
+    image: ${PROBE_IMAGE:?}
+    volumes:
+      - ipc:/reader
+      - ${SECRETS}/empty:/etc/resolv.conf:ro
+    healthcheck:
+      test: ["CMD","python","-I","-c","import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(1); s.connect('/reader/entry.sock'); assert not s.recv(1)"]
+      interval: 2s
+      timeout: 3s
+      retries: 12
+volumes: {pg: {}, ipc: {}}

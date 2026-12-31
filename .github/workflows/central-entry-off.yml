@@ -1,0 +1,51 @@
+name: WOKKER closed central entry OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/central_entry_off/**'
+      - 'tests/central_entry_off/**'
+      - '.github/workflows/central-entry-off.yml'
+permissions:
+  contents: read
+concurrency:
+  group: entry-off-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  central-entry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      REVISION: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Pin portable transport and the reviewed historical adapter sources
+        run: |
+          python -m pip install -q PyYAML
+          git fetch --no-tags --depth=1 origin $(PYTHONPATH=tests/central_entry_off python -c 'from pack import BASE, PORTABLE; print(BASE, PORTABLE)')
+          python tests/central_entry_off/pack.py "$REVISION" "$RUNNER_TEMP/package"
+      - name: Verify the shipped archive on an empty offline Engine with PG17 and HTTPS
+        run: |
+          portable=$(PYTHONPATH=tests/central_entry_off python -c 'from pack import PORTABLE; print(PORTABLE)')
+          # Reuse only #951's private Engine setup. No Sales services or benchmarks.
+          git show "$portable:tests/portable_off/rehearse.sh" | sed -e 's/wokker-off-/entry-/' \
+            -e '/^python3 -I offline.py/,$d' > "$RUNNER_TEMP/engine.sh"
+          cat >> "$RUNNER_TEMP/engine.sh" <<'SH'
+          python3 -I verify.py --synthetic "$revision"
+          test -z "$(docker ps -aq)"
+          test -z "$(docker volume ls -q)"
+          SH
+          sudo unshare --net --mount --propagation private -- bash "$RUNNER_TEMP/engine.sh" \
+            --github-hosted-offline "$REVISION" "$RUNNER_TEMP/package"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: entry-${{ env.REVISION }}
+          path: ${{ runner.temp }}/package/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

@@ -22,17 +22,32 @@ def main():
         or os.getenv("GITHUB_ACTIONS")!="true" or os.getenv("RUNNER_ENVIRONMENT")!="github-hosted"
         or os.getenv("DOCKER_CONTEXT") or os.getenv("DOCKER_HOST")):
         raise SystemExit("OFF")
+    run_fixture()
+
+
+def run_fixture(prepared_image=None,prepared_pg=None):
+    """Same synthetic lifecycle; the separate physical launcher verifies IDs first."""
+    if (prepared_image is None)!=(prepared_pg is None):
+        raise SystemExit("HOLD incomplete image binding")
+    if prepared_image is not None:
+        import re
+        import socket
+        if (os.geteuid()!=0 or not re.fullmatch(r"sha256:[a-f0-9]{64}",prepared_image)
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}",prepared_pg)
+                or {n for _,n in socket.if_nameindex()}!={"lo"}
+                or os.readlink("/proc/self/ns/net")==os.readlink("/proc/1/ns/net")):
+            raise SystemExit("HOLD prepared local fixture")
     prefix="wokker-archive-lab-"+secrets.token_hex(8)
     db,portal,reader=prefix+"-db",prefix+"-portal",prefix+"-reader"
     pgvol,ipc=prefix+"-pg",prefix+"-ipc"
-    image=prefix+":run"
+    image=prepared_image or prefix+":run"
     created=[]; volumes=[]
     with tempfile.TemporaryDirectory(prefix=prefix+"-") as work:
         work=Path(work)
         cfg=work/"docker";cfg.mkdir()
         docker=["docker","--config",str(cfg),"--host=unix:///var/run/docker.sock"]
         env=public.ENV.copy()
-        env["DOCKER_BUILDKIT"]="1"
+        env["DOCKER_BUILDKIT"]="0" if prepared_image is not None else "1"
         def cmd(*a,**kw):
             return sp.run(docker+list(a),env=env,check=True,stdout=sp.PIPE,timeout=150,**kw).stdout
         def exact(ident,network="none"):
@@ -95,22 +110,23 @@ def main():
                        'export PGPASSWORD="$(cat /keys/admin)"; exec psql -XqAt -v ON_ERROR_STOP=1 -U fixture_admin -d "$1" -c "$2"',
                        "lab",database,statement).decode().strip()
         try:
-            # No broad requirements install; reuse #963's exact minimal public wheels.
-            ctx=work/"ctx";ctx.mkdir();(ctx/"wheels").mkdir(); (ctx/"app").mkdir()
-            (ctx/"locked-requirements.txt").write_text(public.wheelset(ctx/"wheels",True))
-            paths=["config.py","db.py","routes","utils","middleware","scripts","deploy/central_entry_off",
-                   "deploy/sales_history_pilot_off/policy.py","deploy/sales_history_pilot_off/attest.sql",
-                   "tests/central_history_off"]
-            archive=sp.check_output(["git","-C",str(REPO),"archive","HEAD",*paths],env=env)
-            sp.run(["tar","-xf","-","-C",ctx/"app"],input=archive,check=True)
-            shutil.copyfile(HERE/"Dockerfile",ctx/"Dockerfile")
-            for role,(ref,ident) in public.BASES.items():
-                cmd("pull","--platform=linux/amd64",ref)
-                assert json.loads(cmd("image","inspect",ref))[0]["Id"]==ident
-            cmd("build","--pull=false","--network=none","--platform=linux/amd64","-q","-t",image,str(ctx))
+            if prepared_image is None:
+                # No broad requirements install; reuse #963's exact minimal public wheels.
+                ctx=work/"ctx";ctx.mkdir();(ctx/"wheels").mkdir(); (ctx/"app").mkdir()
+                (ctx/"locked-requirements.txt").write_text(public.wheelset(ctx/"wheels",True))
+                paths=["config.py","db.py","routes","utils","middleware","scripts","deploy/central_entry_off",
+                       "deploy/sales_history_pilot_off/policy.py","deploy/sales_history_pilot_off/attest.sql",
+                       "tests/central_history_off"]
+                archive=sp.check_output(["git","-C",str(REPO),"archive","HEAD",*paths],env=env)
+                sp.run(["tar","-xf","-","-C",ctx/"app"],input=archive,check=True)
+                shutil.copyfile(HERE/"Dockerfile",ctx/"Dockerfile")
+                for role,(ref,ident) in public.BASES.items():
+                    cmd("pull","--platform=linux/amd64",ref)
+                    assert json.loads(cmd("image","inspect",ref))[0]["Id"]==ident
+                cmd("build","--pull=false","--network=none","--platform=linux/amd64","-q","-t",image,str(ctx))
             for v in (pgvol,ipc):
                 cmd("volume","create",v);volumes.append(v)
-            pgimg=public.BASES["postgres"][0]
+            pgimg=prepared_pg or public.BASES["postgres"][0]
             ident=cmd("run","-d","--name",db,"--pull=never","--network=none","--pids-limit=128","--cpus=1.5",
                 "--memory=1g","--memory-swap=1g","--security-opt=no-new-privileges",
                 "--tmpfs=/var/lib/postgresql/data:rw,nosuid,nodev,size=512m",
@@ -163,7 +179,8 @@ def main():
                 sp.run(docker+["rm","-f","-v",ident],env=env,check=False,stdout=sp.DEVNULL)
             for name in volumes:
                 sp.run(docker+["volume","rm",name],env=env,check=False,stdout=sp.DEVNULL)
-            sp.run(docker+["image","rm",image],env=env,check=False,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+            if prepared_image is None:
+                sp.run(docker+["image","rm",image],env=env,check=False,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
 
 
 if __name__=="__main__":

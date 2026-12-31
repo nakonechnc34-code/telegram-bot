@@ -98,3 +98,11 @@ jobs:
           admin -c "DELETE FROM public.users WHERE user_id=96"
           rm -f /tmp/acl-denied
           echo PUBLIC_TEMP_SCOPED_LEGACY_PRESERVED_QUALIFIED_AUTH_AND_INVOKER_DENIAL_OK
+          # Canonical fingerprints for historical guest and superseding 024
+          # timesheet source definitions. Do not execute historical bodies.
+          variants=$(admin -f - < tests/central_public_temp_acl_off/variants.sql)
+          test "$(grep -c '^SOURCE_VARIANT_SHA256|' <<< "$variants")" = 2
+          grep -Eq '^SOURCE_VARIANT_SHA256\|control_guest_evidence_public\|[0-9a-f]{64}\|[0-9a-f]{64}$' <<< "$variants"
+          grep -Eq '^SOURCE_VARIANT_SHA256\|guard_timesheet_approval_edit\|[0-9a-f]{64}\|[0-9a-f]{64}$' <<< "$variants"
+          printf '%s\n' "$variants"
+          echo SOURCE_VARIANTS_FINGERPRINT_ONLY_OK

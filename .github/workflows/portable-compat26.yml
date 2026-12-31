@@ -1,0 +1,43 @@
+name: WOKKER portable OFF Debian13 compatibility
+on:
+  pull_request:
+    paths:
+      - 'tests/portable_compat26/**'
+      - '.github/workflows/portable-compat26.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: portable-compat26-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  exact:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: nakonechnc34-code/telegram-bot
+          run-id: 52961790668
+          name: wokker-off-362a7bbef172778c4fbb62618fc9967838f45ade
+          path: ${{ runner.temp }}/portable951
+      - name: Confirm exact prior portable artifact
+        run: |
+          cd "$RUNNER_TEMP/portable951"
+          echo "25df91f966e59a96037ae0e8187f869aa9a2868532c8553216b13b42778d3a12  wokker-off-362a7bbef172778c4fbb62618fc9967838f45ade.tar.gz" | sha256sum -c -
+      - name: Prepare disposable exact Debian13 test toolchain
+        run: docker build -q -t compat26-fixture:ci tests/portable_compat26
+      - name: Rehearse unchanged artifact on exact disconnected engine
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/compat26.XXXXXXXX")
+          # Privileged only on disposable hosted CI runner; no host docker socket.
+          # Explicit host work mount is synthetic temp, not user/production data.
+          docker run --rm --privileged --cgroupns=host --network=none \
+            -v "$work:/work" -v "$RUNNER_TEMP/portable951:/bundle:ro" \
+            -v "$PWD/tests/portable_compat26/rehearse.sh:/rehearse.sh:ro" \
+            compat26-fixture:ci -ec 'unshare --net --mount --propagation private -- bash /rehearse.sh --github-hosted-compat26'

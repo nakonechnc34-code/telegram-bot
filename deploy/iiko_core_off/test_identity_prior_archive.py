@@ -92,6 +92,10 @@ with tempfile.TemporaryDirectory(dir="/dev/shm") as d:
         command("mount","--bind",new,"/qualification");command("mount","-t","tmpfs","tmpfs","/vault")
         f=Path("/vault/credentials.json");f.touch()
         command("mount","--bind",cred,f)
+        # The production worker has no Docker socket or host PGDATA mount.
+        # Mask these host-only paths inside the disposable private namespace.
+        command("mount","-t","tmpfs","tmpfs","/run")
+        if Path("/var/lib/postgresql/data").exists():command("mount","-t","tmpfs","tmpfs","/var/lib/postgresql")
         assert run("--extract-binding",armpin,fppin,expect=78,user=True)=="PRIOR_EVIDENCE_HOLD_NO_PROVIDER_NO_DATABASE"
         assert not (new/"binding").exists()
         command("mount","-o","remount,bind,ro",f)

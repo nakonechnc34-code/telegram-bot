@@ -19,13 +19,24 @@ import time
 import sys
 
 from toc import select_toc
+from protected_dump import inspect_mount, open_protected
 
 HERE=Path(__file__).resolve().parent
 PG="postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57"
 DOCKER=["docker","--host=unix:///var/run/docker.sock"]
 DB="sales_history_source_secondary"
-PLAN_KEYS={"archive","archive_sha","archive_at","approved_key","approved_name","approved_day",
+PLAN_KEYS={"archive","archive_sha","archive_at","approved_name","approved_day",
            "expected_total","expected_groups","reference_approved"}
+
+
+class Hold(RuntimeError):
+    PHASES={"INPUT","RESOURCE","PLAN","SECONDARY","DECRYPT","RESTORE","DIRECTORY","PROOF","CLEANUP","INTERRUPTED","PROTECTED"}
+
+    def __init__(self,phase):
+        if phase not in self.PHASES:
+            raise ValueError()
+        self.phase=phase
+        super().__init__(phase)
 
 
 def cmd(*args, **kw):
@@ -54,13 +65,19 @@ def private(path, limit=None):
     return path
 
 
-def read_plan(path):
+def safe_text(value):
+    return (type(value) is str and re.fullmatch(r"[\w .-]{1,150}",value) is not None
+            and value==value.strip())
+
+
+def read_plan(path, protected=False):
     plan=json.loads(private(path,8192).read_text(),object_pairs_hook=no_duplicate)
-    if type(plan) is not dict or set(plan)!=PLAN_KEYS or plan["reference_approved"] is not True:
+    if (type(plan) is not dict or set(plan) not in (PLAN_KEYS,PLAN_KEYS|{"approved_key"})
+            or plan["reference_approved"] is not True):
         raise ValueError()
-    for key in ("approved_key","approved_name"):
+    for key in ("approved_name",)+(("approved_key",) if "approved_key" in plan else ()):
         s=plan[key]
-        if type(s) is not str or not re.fullmatch(r"[\w .-]{1,150}",s) or s!=s.strip():
+        if not safe_text(s):
             raise ValueError()
     if type(plan["approved_day"]) is not str or not re.fullmatch("[0-9]{4}-[0-9]{2}-[0-9]{2}",plan["approved_day"]):
         raise ValueError()
@@ -72,8 +89,8 @@ def read_plan(path):
         raise ValueError()
     if type(plan["expected_groups"]) is not int or not 1<=plan["expected_groups"]<=4096:
         raise ValueError()
-    archive=private(Path(plan["archive"]))
-    with archive.open("rb") as src:
+    archive=Path(plan["archive"])
+    with (open_protected(archive) if protected else private(archive).open("rb")) as src:
         actual=hashlib.file_digest(src,"sha256").hexdigest()
     if actual!=plan["archive_sha"]:
         raise ValueError()
@@ -152,21 +169,29 @@ class Secondary:
                 raise RuntimeError()
             self.cid=None
     def __exit__(self,*exc):
-        self.cleanup()
+        try:
+            self.cleanup()
+        except Exception:
+            raise Hold("CLEANUP") from None
     def exec(self,*args,**kw):
         return docker("exec","-i","--user","postgres",self.cid,*args,**kw)
     def psql(self,db,sql):
         return self.exec("psql","-h","/tmp","-U","postgres","-XqAtv","ON_ERROR_STOP=1","-d",db,input=sql)
-    def accept_archive(self, path, expected_hash, identity=None):
-        # age prompt is native terminal; no passphrase in plan, command or logs.
+    def decrypt_archive(self,path,expected_hash,identity=None):
+        # Native age passphrase prompt/error goes straight to the controlling
+        # terminal, not captured stdout/stderr or logs. For synthetic recipient
+        # identity testing only, no terminal is required.
+        from contextlib import nullcontext
         age=["age","-d"]+(["-i",str(identity)] if identity else [])
-        with private(path).open("rb") as encrypted:
+        tty = nullcontext(sp.DEVNULL) if identity else open("/dev/tty","wb",buffering=0)
+        with tty as prompt, private(path).open("rb") as encrypted:
+            if identity is None and not prompt.isatty():
+                raise RuntimeError()
             if hashlib.file_digest(encrypted,"sha256").hexdigest()!=expected_hash:
                 raise RuntimeError()
             encrypted.seek(0)
-            with sp.Popen(age,stdin=encrypted,stdout=sp.PIPE,stderr=sp.DEVNULL) as dec:
+            with sp.Popen(age,stdin=encrypted,stdout=sp.PIPE,stderr=prompt) as dec:
                 try:
-                    # The only plaintext archive file is mode 0600 in container tmpfs.
                     res=sp.run([*DOCKER,"exec","-i","--user","postgres",self.cid,"sh","-ceu",
                         "umask 077; test ! -e /tmp/archive.dump; cat > /tmp/archive.dump; test -s /tmp/archive.dump"],
                              stdin=dec.stdout,stdout=sp.DEVNULL,stderr=sp.DEVNULL,timeout=180)
@@ -181,16 +206,67 @@ class Secondary:
                 raise RuntimeError()
         if self.exec("stat","-c","%a","/tmp/archive.dump").strip()!=b"600":
             raise RuntimeError()
-        toc=self.exec("pg_restore","-l","/tmp/archive.dump").decode("utf-8")
-        selected=select_toc(toc)
-        self.exec("sh","-ceu","umask 077; cat > /tmp/approved.toc",input=selected.encode())
-        self.exec("pg_restore","-h","/tmp","-U","postgres","-d",DB,"--use-list=/tmp/approved.toc",
-                  "--exit-on-error","--single-transaction","--no-owner","--no-acl","--no-tablespaces","/tmp/archive.dump")
-        # Confirm exact application table set; never introspect row contents.
-        actual=self.psql(DB,b"SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename;").decode().splitlines()
-        if actual!=sorted(["restaurants","sales_records","sales_imports","sales_iiko_snapshots"]):
-            raise RuntimeError()
-        self.psql(DB,(HERE/"grants.sql").read_bytes())
+
+    def copy_protected_dump(self,path,expected_hash):
+        # Distinct opt-in: verified root600 protected local file, never plain
+        # disk or symlink. Hold open the same FD across both hash checks.
+        with open_protected(path) as src:
+            info=os.fstat(src.fileno())
+            seal=inspect_mount(path,info)
+            if hashlib.file_digest(src,"sha256").hexdigest()!=expected_hash:
+                raise RuntimeError()
+            src.seek(0)
+            res=sp.run([*DOCKER,"exec","-i","--user","postgres",self.cid,"sh","-ceu",
+                "umask 077; test ! -e /tmp/archive.dump; cat > /tmp/archive.dump; test -s /tmp/archive.dump"],
+                stdin=src,stdout=sp.DEVNULL,stderr=sp.DEVNULL,timeout=180)
+            src.seek(0)
+            if (res.returncode!=0 or hashlib.file_digest(src,"sha256").hexdigest()!=expected_hash
+                    or inspect_mount(path,os.fstat(src.fileno()))!=seal
+                    or self.exec("stat","-c","%a","/tmp/archive.dump").strip()!=b"600"):
+                raise RuntimeError()
+
+    def accept_archive(self,path,expected_hash,identity=None,protected=False):
+        try:
+            if protected:
+                if identity is not None:
+                    raise ValueError()
+                self.copy_protected_dump(path,expected_hash)
+            else:
+                self.decrypt_archive(path,expected_hash,identity)
+        except Exception:
+            raise Hold("PROTECTED" if protected else "DECRYPT") from None
+        try:
+            toc=self.exec("pg_restore","-l","/tmp/archive.dump").decode("utf-8")
+            selected=select_toc(toc)
+            self.exec("sh","-ceu","umask 077; cat > /tmp/approved.toc",input=selected.encode())
+            self.exec("pg_restore","-h","/tmp","-U","postgres","-d",DB,"--use-list=/tmp/approved.toc",
+                      "--exit-on-error","--single-transaction","--no-owner","--no-acl","--no-tablespaces","/tmp/archive.dump")
+            actual=self.psql(DB,b"SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename;").decode().splitlines()
+            if actual!=sorted(["restaurants","sales_records","sales_imports","sales_iiko_snapshots"]):
+                raise RuntimeError()
+            self.psql(DB,(HERE/"grants.sql").read_bytes())
+        except Exception:
+            raise Hold("RESTORE") from None
+
+    def resolve(self,plan):
+        # Only private stdout captured in memory. All casefolded display name
+        # candidates must be unique, even if a duplicate is currently closed.
+        # The surviving row must match the exact approved display name.
+        try:
+            name=plan["approved_name"]
+            if not safe_text(name):
+                raise ValueError()
+            sql=("\\set approved_name '"+name+"'\n").encode()+(HERE/"resolve.sql").read_bytes()
+            rows=self.psql(DB,sql).decode("utf-8").splitlines()
+            if len(rows)!=1 or not safe_text(rows[0]):
+                raise ValueError()
+            key=rows[0]
+            if "approved_key" in plan and plan["approved_key"]!=key:
+                raise ValueError()
+            return plan|{"approved_key":key}
+        except Exception:
+            raise Hold("DIRECTORY") from None
+
     def proof(self, plan):
         fields={k:plan[k] for k in ("approved_key","approved_name","approved_day","archive_at","archive_sha","expected_total","expected_groups")}
         # Validation above restricts all fields to safe forms. Inputs are
@@ -204,23 +280,45 @@ class Secondary:
         return first==second and re.fullmatch(rb"PASS\|[a-f0-9]{64}",first) is not None
 
 
-def offline(plan_path):
-    prerequisites()
-    plan=read_plan(plan_path)
-    with Secondary() as source:
-        source.accept_archive(Path(plan["archive"]),plan["archive_sha"])
-        return source.proof(plan)
+def offline(plan_path, protected=False):
+    try:
+        prerequisites()
+    except Exception:
+        raise Hold("RESOURCE") from None
+    try:
+        plan=read_plan(plan_path,protected=protected)
+    except Exception:
+        raise Hold("PLAN") from None
+    try:
+        with Secondary() as source:
+            source.accept_archive(Path(plan["archive"]),plan["archive_sha"],protected=protected)
+            resolved=source.resolve(plan)
+            try:
+                if not source.proof(resolved):
+                    raise RuntimeError()
+            except Exception:
+                raise Hold("PROOF") from None
+    except Hold:
+        raise
+    except Exception:
+        raise Hold("SECONDARY") from None
+    return True
 
 
 def main():
     if len(sys.argv)==1:
         print("OFF");return 0
+    if len(sys.argv)!=3 or sys.argv[1] not in ("--offline-preflight","--protected-local-dump"):
+        print("HOLD INPUT");return 78
     try:
-        ok=len(sys.argv)==3 and sys.argv[1]=="--offline-preflight" and offline(Path(sys.argv[2]))
-    except (Exception,KeyboardInterrupt):
-        ok=False
-    print("PASS" if ok else "HOLD")
-    return 0 if ok else 78
+        offline(Path(sys.argv[2]),protected=(sys.argv[1]=="--protected-local-dump"))
+    except Hold as exc:
+        print("HOLD "+exc.phase);return 78
+    except KeyboardInterrupt:
+        print("HOLD INTERRUPTED");return 78
+    except Exception:
+        print("HOLD SECONDARY");return 78
+    print("PASS");return 0
 
 
 if __name__=="__main__":

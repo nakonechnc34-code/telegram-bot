@@ -6,6 +6,7 @@ SET LOCAL timezone='Europe/Moscow';
 WITH k AS (
  SELECT key FROM public.restaurants WHERE key=:'approved_key'
  AND btrim(name)=:'approved_name'
+ AND (SELECT count(*) FROM public.restaurants WHERE lower(btrim(name))=lower(:'approved_name'))=1
  AND lower(btrim(key))<>'office' AND lower(btrim(name))<>'офис'
  AND lower(btrim(coalesce(force_status,'open'))) NOT IN ('closed','temporarily_closed','temporary_closed')
 ), rr AS (

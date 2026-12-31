@@ -1,11 +1,11 @@
-"""Opt-in ARCHIVE FILE proof route, exercised only with a synthetic binding.
+"""Opt-in ARCHIVE FILE proof route, isolated fixture or expiring operator binding.
 
 No login, cookie minting, production registration, source export or iiko gate.
 A separately attested private projection and current central registry are
-mandatory before this handler could be used with actual data.
+mandatory for the explicitly armed private operator; never ordinary production registration.
 """
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import re
 
@@ -40,6 +40,19 @@ def mount_fixture(app, approval=None, read=None):
     """No route by default. Synthetic test adapter; not an actual-data installer."""
     if approval is None and read is None:
         return
+    return _mount(app, approval, read, None)
+
+
+def mount_armed(app, approval, read, expires_at):
+    """Explicit private operator entry only; never mounted in the main app."""
+    now=datetime.now(timezone.utc)
+    if (type(expires_at) is not datetime or expires_at.tzinfo is None
+            or not now<expires_at<=now+timedelta(minutes=30)):
+        raise ValueError("unapproved pilot window")
+    return _mount(app, approval, read, expires_at)
+
+
+def _mount(app, approval, read, deadline):
     if (type(approval) is not ArchiveApproval or not callable(read)
             or type(approval.principal) is not int or approval.principal <= 0
             or type(approval.key) is not str or not approval.key
@@ -53,6 +66,8 @@ def mount_fixture(app, approval=None, read=None):
                  date_from=day, date_to=day)
 
     async def authorize(request):
+        if deadline is not None and datetime.now(timezone.utc)>=deadline:
+            return 403
         user = await central.get_portal_session_user(request)
         if user is None:
             return 401

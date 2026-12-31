@@ -1,0 +1,54 @@
+name: iiko OFF physical installer syntax and local volume semantics
+on:
+  pull_request:
+    paths:
+      - 'deploy/iiko_core_off/install_physical_off.sh'
+      - '.github/workflows/iiko-physical-off.yml'
+permissions:
+  contents: read
+jobs:
+  volume:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Static embedded Python and fail-closed default
+        run: |
+          bash -n deploy/iiko_core_off/install_physical_off.sh
+          python3 - <<'PY'
+          import ast
+          from pathlib import Path
+          s=Path("deploy/iiko_core_off/install_physical_off.sh").read_text()
+          ast.parse(s.split("<<'PY'\n",1)[1].rsplit("\nPY\n",1)[0])
+          PY
+          set +e
+          out=$(bash deploy/iiko_core_off/install_physical_off.sh)
+          rc=$?
+          set -e
+          test "$rc" = 78
+          test "$out" = OFF_INSTALL_HOLD_ARGUMENTS
+      - name: Synthetic local named bind and temporary socket volumes
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d)
+          data=iiko-phys-test-data-${GITHUB_RUN_ID}
+          sock=iiko-phys-test-sock-${GITHUB_RUN_ID}
+          trap 'docker volume rm "$data" "$sock" >/dev/null 2>&1 || true; sudo rm -rf -- "$root"' EXIT
+          sudo chown 999:999 "$root"
+          sudo chmod 700 "$root"
+          docker volume create --driver local --opt type=none --opt o=bind --opt "device=$root" "$data"
+          docker volume create --driver local --opt type=tmpfs --opt device=tmpfs --opt o=uid=999,gid=999,mode=0755,size=16m,nosuid,nodev,noexec "$sock"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --user 999:999 --mount "type=volume,src=$data,dst=/var/lib/postgresql/data" \
+            --mount "type=volume,src=$sock,dst=/var/run/postgresql" --entrypoint /bin/sh postgres:17.12 -ec \
+            'test "$(stat -fc %T /var/run/postgresql)" = tmpfs; test "$(stat -c %u:%g /var/run/postgresql)" = 999:999; touch /var/lib/postgresql/data/fixture; touch /var/run/postgresql/fixture'
+          sudo test -f "$root/fixture"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --user 999:999 --mount "type=volume,src=$data,dst=/var/lib/postgresql/data" \
+            --mount "type=volume,src=$sock,dst=/var/run/postgresql" --entrypoint /bin/sh postgres:17.12 -ec \
+            'test -f /var/lib/postgresql/data/fixture; test ! -e /var/run/postgresql/fixture'
+          echo OFF_NAMED_BIND_PERSISTS_SOCKET_TMPFS_EPHEMERAL

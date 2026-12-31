@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import socket
 import subprocess as sp
 import sys
@@ -147,10 +148,17 @@ def main():
             bp,bpin=write("binding.json",binding)
             # Actual separate OS UIDs and PostgreSQL peer LOGIN. No password,
             # no access to the restored source, no role switch.
-            env={"PATH":"/usr/bin:/bin","PYTHONPATH":str(ROOT),"PYTHONDONTWRITEBYTECODE":"1"}
+            # The hosted runner home is not traversable by synthetic UIDs.
+            # Stage only the exact, minimal peer reader code in this fixture root.
+            code_root=sock.parent/"reader-code"
+            package=code_root/"deploy/sales_archive_private";package.mkdir(parents=True,mode=0o755)
+            for filename in ("projection.py","common.py"):
+                shutil.copyfile(ROOT/"deploy/sales_archive_private"/filename,package/filename)
+                (package/filename).chmod(0o444)
+            env={"PATH":"/usr/bin:/bin","PYTHONPATH":str(code_root),"PYTHONDONTWRITEBYTECODE":"1"}
             def child(uid,args,status=0):
                 res=sp.run(["/usr/bin/setpriv","--reuid="+str(uid),"--regid=11002","--clear-groups",sys.executable,*map(str,args)],
-                      cwd=ROOT,env=env,stdout=sp.PIPE,stderr=sp.PIPE,timeout=20)
+                      cwd=code_root,env=env,stdout=sp.PIPE,stderr=sp.PIPE,timeout=20)
                 if res.returncode!=status:
                     # Only synthetic diagnostics, no input values echoed.
                     print(res.stdout.decode(),res.stderr.decode(),flush=True)

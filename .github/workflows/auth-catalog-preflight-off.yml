@@ -4,6 +4,7 @@ on:
     paths:
       - 'scripts/final_freeze_auth_catalog_preflight.sql'
       - 'scripts/final_freeze_auth_catalog_detail.sql'
+      - 'scripts/final_freeze_auth_public_routines.sql'
       - 'tests/auth_view_no_rls_fixture.sql'
       - '.github/workflows/auth-catalog-preflight-off.yml'
 permissions:
@@ -173,3 +174,19 @@ jobs:
           grep -Fxq 'CAMPAIGN_RUNTIME_POLICY|UNVERIFIED' <<< "$info"
           grep -Fxq 'ACTIVATION|HOLD_NO_AUTHORITY_NO_CREDENTIAL_CHECK_NO_LOGIN_NO_WRITE' <<< "$info"
           echo AUTH_CATALOG_NULLABILITY_PUBLIC_TRIGGER_CASEFOLD_DETAIL_OK
+          # Exact PUBLIC-routine helper: only catalog identities/hashes, not
+          # actual function bodies or credentials. Existing probe cannot read users.
+          routines() { pg -U fixture_catalog -d postgres -v target_data_dir="$dir" -v target_db_oid="$oid" -v target_system_id="$sys" -f - < scripts/final_freeze_auth_public_routines.sql; }
+          inventory=$(routines)
+          grep -Fxq '["PUBLIC_EFFECTIVE_ROUTINES", 2]' <<< "$inventory"
+          test "$(grep -c '^\["USERS_TRIGGER",' <<< "$inventory")" = 3
+          grep -Eq '^\["ROUTINE", "public", "fixture_definer", .*, "[0-9a-f]{64}"\]$' <<< "$inventory"
+          grep -Eq '^\["ROUTINE", "public", "fixture_users_guard", .*, "[0-9a-f]{64}"\]$' <<< "$inventory"
+          if grep -Eq 'synthetic write guard|SELECT 1|synthetic-only' <<< "$inventory"; then exit 1; fi
+          pg -U fixture_admin -d postgres -c 'CREATE EXTENSION pgcrypto WITH SCHEMA public'
+          inventory=$(routines)
+          grep -Eq '^\["ROUTINE", "public", "digest", .*, "pgcrypto:[0-9.]+", "[0-9a-f]{64}"\]$' <<< "$inventory"
+          if grep -Eq 'synthetic write guard|SELECT 1|synthetic-only|\$libdir' <<< "$inventory"; then exit 1; fi
+          if pg -U fixture_catalog -d postgres -c 'SELECT * FROM public.users' >/dev/null 2>&1; then exit 1; fi
+          grep -Fxq '["ACTIVATION", "HOLD_NO_ROUTINE_BODY_OR_DATA_READ_NO_LOGIN_NO_WRITE"]' <<< "$inventory"
+          echo AUTH_PUBLIC_ROUTINE_CATALOG_ONLY_EXTENSION_AND_TRIGGER_HASH_OK

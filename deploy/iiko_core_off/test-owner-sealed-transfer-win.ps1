@@ -14,8 +14,9 @@ $expect='e06a80715f21b972088e679456281a4c990079bd418c96ac70d1b55cb313990d'
 function Read-Host {param([string]$Prompt,[switch]$AsSecureString);if(-not $AsSecureString){throw 'MISSING SECURE STRING'};ConvertTo-SecureString ($global:wokkerFixtureQueue.Dequeue()) -AsPlainText -Force}
 try {
     $priv=Join-Path $tmp 'key.pem';$cipher=Join-Path $tmp 'cipher.bin';$plain=Join-Path $tmp 'plain.bin'
-    & $exe genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -pkeyopt rsa_keygen_pubexp:65537 -out $priv 2>$null
-    if($LASTEXITCODE -ne 0){throw 'OPENSSL GEN'}
+    $savedPreference=$ErrorActionPreference;$ErrorActionPreference='Continue'
+    try { & $exe genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -pkeyopt rsa_keygen_pubexp:65537 -out $priv 2>$null;$rc=$LASTEXITCODE } finally {$ErrorActionPreference=$savedPreference}
+    if($rc -ne 0){throw 'OPENSSL GEN'}
     $line=& $exe rsa -in $priv -noout -modulus
     if($LASTEXITCODE -ne 0 -or -not $line.StartsWith('Modulus=')){throw 'OPENSSL MOD'}
     $mod=FromHex $line.Substring(8)

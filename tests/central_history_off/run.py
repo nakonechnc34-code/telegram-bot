@@ -40,6 +40,11 @@ def main():
             h=row["HostConfig"]
             assert row["Id"]==ident and h["NetworkMode"]==network and not h["PortBindings"] and not h["Privileged"]
             return row
+        def ready_logs(ident,marker,count=1):
+            if not exact(ident)["State"]["Running"]:
+                cmd("logs",ident).decode()
+                raise RuntimeError("fixture container stopped")
+            return cmd("logs",ident).count(marker)==count
         def wait(predicate):
             for _ in range(60):
                 try:
@@ -119,20 +124,31 @@ def main():
                 "test $(head -1 /var/lib/postgresql/data/postmaster.pid) = 1 && pg_isready -q")==b"")
             app("seed",prefix+"-seed")
             rid=app("reader",reader,detach=True)
-            wait(lambda: b"ARCHIVE_READER_READY" in cmd("logs",rid))
+            wait(lambda: ready_logs(rid,b"ARCHIVE_READER_READY"))
             app("peer",prefix+"-peer")
             pid=app("portal",portal,detach=True)
-            wait(lambda: cmd("exec",portal,"python","/lab/tests/central_history_off/exercise.py","check","health")==b"")
+            def portal_ready():
+                if not exact(pid)["State"]["Running"]:
+                    cmd("logs",pid)
+                    raise RuntimeError("portal fixture stopped")
+                return cmd("exec",portal,"python","/lab/tests/central_history_off/exercise.py","check","health")==b""
+            wait(portal_ready)
             check("negatives")
             assert sql("sales_archive_auth_lab","SELECT count(*) FROM pilot.web_sessions")=="0"
             cmd("stop","-t","2",rid);check("down")
             cmd("start",rid)
-            wait(lambda: cmd("logs",rid).count(b"ARCHIVE_READER_READY")==2)
+            wait(lambda: ready_logs(rid,b"ARCHIVE_READER_READY",2))
             assert exact(pid)["State"]["Running"]
             check("up")
             sql("sales_history_projection","UPDATE pilot.snap SET turnover=999 WHERE restaurant_key='own'")
             check("mismatch")
             sql("sales_history_projection","UPDATE pilot.snap SET turnover=100.10 WHERE restaurant_key='own'")
+            sql("sales_history_projection","UPDATE pilot.snap SET revision=repeat('b',64) WHERE restaurant_key='own'")
+            check("mismatch")
+            sql("sales_history_projection","UPDATE pilot.snap SET revision=repeat('a',64) WHERE restaurant_key='own'")
+            sql("sales_archive_auth_lab","UPDATE protected_registry.directory SET force_status='closed' WHERE key='own'")
+            check("closed")
+            sql("sales_archive_auth_lab","UPDATE protected_registry.directory SET force_status='open' WHERE key='own'")
             sql("sales_archive_auth_lab","UPDATE protected_registry.accounts SET is_super_admin=false WHERE user_id=99")
             check("demoted")
             assert sql("sales_archive_auth_lab","SELECT count(*) FROM pilot.web_sessions")=="0"

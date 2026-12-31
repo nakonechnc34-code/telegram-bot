@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import socket
 import ssl
+import struct
 import sys
 import time
 
@@ -45,6 +46,15 @@ SOCK = "/reader/day.sock"
 COUNT = Path("/reader/test-count")
 UIDS = {"seed":10004, "reader":10002, "portal":10003, "check":10003, "peer":10005}
 D = {"admin":"fixture_admin", "auth":AP, "reader":RP}
+
+
+def unique_pairs(items):
+    out={}
+    for key,value in items:
+        if key in out:
+            raise ValueError("duplicate IPC field")
+        out[key]=value
+    return out
 
 
 def secret(name):
@@ -99,7 +109,7 @@ def seed():
                 FROM protected_registry.accounts WHERE user_id=99;
             CREATE VIEW pilot.restaurants WITH (security_barrier=true) AS
                 SELECT key,name,force_status FROM protected_registry.directory WHERE key='own';
-            CREATE TABLE pilot.web_sessions(token text PRIMARY KEY, user_id bigint CHECK(user_id=99),
+            CREATE TABLE pilot.web_sessions(token text PRIMARY KEY, user_id bigint NOT NULL CHECK(user_id=99),
                                           last_used_at timestamptz NOT NULL);
             GRANT USAGE ON SCHEMA pilot TO pilot_auth;
             GRANT SELECT ON pilot.users,pilot.restaurants,pilot.web_sessions TO pilot_auth;
@@ -203,7 +213,9 @@ def auth_attest():
 
 
 async def reader_server():
-    from deploy.central_entry_off import gate
+    # The reader imports neither portal routes nor their database config.
+    def peer_uid(sock):
+        return struct.unpack("3i",sock.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]
     conn = await asyncpg.connect(host=PG,user=RP,password=secret("reader"),database=PROJECTION,
                                  timeout=5,command_timeout=5)
     deny_cross("reader", AUTH)
@@ -232,14 +244,15 @@ async def reader_server():
     async def handle(r,w):
         nonlocal count
         try:
-            if gate.peer(w.get_extra_info("socket")) != 10003:
+            if peer_uid(w.get_extra_info("socket")) != 10003:
                 return
             async with asyncio.timeout(3):
-                if json.loads(await r.readline()) != {"key":KEY,"day":DAY.isoformat(),"revision":REV}:
+                if json.loads(await r.readline(),object_pairs_hook=unique_pairs) != {"key":KEY,"day":DAY.isoformat(),"revision":REV}:
                     return
             count+=1
-            COUNT.write_text(str(count))
-            COUNT.chmod(0o640)
+            temporary=COUNT.with_suffix(".tmp")
+            temporary.write_text(str(count));temporary.chmod(0o640)
+            temporary.replace(COUNT)
             # Controlled fixture delay makes revoke-in-flight observable.
             await asyncio.sleep(1.2)
             async with conn.transaction(isolation="repeatable_read",readonly=True):
@@ -260,7 +273,7 @@ async def reader_server():
     os.umask(0o117)
     # Restart only this previously created isolated container. Its volume
     # contains no source data; clear only our own fixture socket/counter.
-    for p in (Path(SOCK),COUNT):
+    for p in (Path(SOCK),COUNT,COUNT.with_suffix(".tmp")):
         if p.exists():
             p.unlink()
     server=await asyncio.start_unix_server(handle,SOCK,limit=512)
@@ -287,7 +300,7 @@ def serve():
                     raise ValueError("untrusted peer")
                 w.write(json.dumps({"key":key,"day":day.isoformat(),"revision":revision}).encode()+b"\n")
                 await w.drain()
-                row=json.loads(await r.readline())
+                row=json.loads(await r.readline(),object_pairs_hook=unique_pairs)
                 if set(row)!={"key","day","revision","amount","proof"}:
                     raise ValueError("invalid row")
                 return archive.ArchiveRow(row["key"],date.fromisoformat(row["day"]),row["revision"],
@@ -375,6 +388,17 @@ def call(path,status,token=None,*,body=None,host=HOST,origin=ORIGIN,extra=()):
         conn.close()
 
 
+def assert_reader_denies(payload):
+    with socket.socket(socket.AF_UNIX) as raw:
+        raw.settimeout(4)
+        raw.connect(SOCK)
+        raw.sendall(payload+b"\n")
+        try:
+            assert raw.recv(512)==b""
+        except ConnectionResetError:
+            pass
+
+
 def check(mode):
     # The fixture password enters via stdin, not command line or logs.
     creds={"login":"lab99","password":sys.stdin.readline().strip()}
@@ -404,6 +428,12 @@ def check(mode):
         call(ENTRY,200,owner)
         mobile=call(MOBILE,200,body=creds)
         call(ENTRY,200,mobile)
+        for payload in ({"key":"foreign","day":DAY.isoformat(),"revision":REV},
+                        {"key":KEY,"day":"2001-01-02","revision":REV},
+                        {"key":KEY,"day":DAY.isoformat(),"revision":"b"*64},
+                        {"key":KEY,"day":DAY.isoformat(),"revision":REV,"cookie":"fixture"}):
+            assert_reader_denies(json.dumps(payload).encode())
+        assert_reader_denies(b'{"key":"foreign","key":"own","day":"2001-01-01","revision":"'+REV.encode()+b'"}')
         call(LOGOUT,200,mobile)
         call(ENTRY,401,mobile)
         before=int(COUNT.read_text())
@@ -417,12 +447,19 @@ def check(mode):
             future.result(timeout=8)
         call(SESSION,401,owner)
         call(ENTRY,401,owner)
+        expired=call(LOGIN,200,body=creds)
+        with sync_connect("auth",AUTH) as c:
+            with c.cursor() as q:
+                q.execute("UPDATE web_sessions SET last_used_at=NOW()-interval '31 days'")
+                assert q.rowcount==1
+        call(ENTRY,401,expired)
+        call(LOGOUT,200,expired)
         print("NATIVE_LOGIN_ARCHIVE_ONLY_AND_REVOKE_IN_FLIGHT_OK",flush=True)
         return
-    if mode in ("up","down","mismatch","demoted"):
+    if mode in ("up","down","mismatch","demoted","closed"):
         owner=call(LOGIN,200,body=creds)
         call(SESSION,200,owner)
-        call(ENTRY,{"up":200,"down":503,"mismatch":503,"demoted":403}[mode],owner)
+        call(ENTRY,{"up":200,"down":503,"mismatch":503,"demoted":403,"closed":403}[mode],owner)
         call(LOGOUT,200,owner)
         print(mode.upper()+"_OK",flush=True)
         return
@@ -434,7 +471,10 @@ async def peer():
     try:
         w.write(json.dumps({"key":KEY,"day":DAY.isoformat(),"revision":REV}).encode()+b"\n")
         await w.drain()
-        assert not await r.read()
+        try:
+            assert not await r.read()
+        except ConnectionResetError:
+            pass
     finally:
         w.close()
         await w.wait_closed()

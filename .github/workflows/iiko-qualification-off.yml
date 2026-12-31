@@ -42,7 +42,7 @@ jobs:
             -e POSTGRES_DB=wokker_iiko_qualification -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=fixture_only \
             --tmpfs /var/lib/postgresql/data:rw,size=512m \
             --mount "type=bind,src=$sock,dst=$sock" \
-            postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7af0cea493b04f9484af55219ca20152a57 \
+            postgres:17.12 \
             -c listen_addresses= -c "unix_socket_directories=$sock" >/dev/null
           for i in $(seq 1 50); do
             if docker exec "$name" sh -ec 'test "$(head -1 /var/lib/postgresql/data/postmaster.pid)" = 1' 2>/dev/null && docker exec "$name" pg_isready -h "$sock" -U postgres -d wokker_iiko_qualification >/dev/null; then break; fi

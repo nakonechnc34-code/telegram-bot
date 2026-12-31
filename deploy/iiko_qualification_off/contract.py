@@ -257,14 +257,13 @@ class UnixStore(admission.Store):
         cur.execute("""SELECT current_database(),session_user,current_user,
            inet_server_addr() IS NULL, current_setting('listen_addresses'),
            current_setting('server_version_num')::int/10000,
-           current_setting('port')::int,(SELECT oid::int8 FROM pg_database WHERE datname=current_database()),
-           current_setting('unix_socket_directories')""")
-        need(cur.fetchone()==(DB,admission.ROLE,admission.ROLE,True,"",17,self.arm.port,self.arm.db_oid,str(self.arm.socket_dir)))
+           current_setting('port')::int,(SELECT oid::int8 FROM pg_database WHERE datname=current_database())""")
+        need(cur.fetchone()==(DB,admission.ROLE,admission.ROLE,True,"",17,self.arm.port,self.arm.db_oid))
         cur.execute("""SELECT NOT EXISTS(SELECT 1 FROM pg_namespace
-            WHERE nspname NOT LIKE 'pg_%' AND nspname NOT IN ('information_schema','public','wokker_iiko_admission')),
+            WHERE left(nspname,3)<>'pg_' AND nspname NOT IN ('information_schema','public','wokker_iiko_admission')),
             NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
                WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f','S')),
-            NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public'),
+            NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname IN ('public','wokker_iiko_admission')),
             NOT has_schema_privilege(current_user,'public','CREATE'),
             NOT has_database_privilege(current_user,current_database(),'CREATE,TEMP')""")
         need(cur.fetchone()==(True,True,True,True,True))

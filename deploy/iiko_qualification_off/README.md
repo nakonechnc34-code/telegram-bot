@@ -63,8 +63,10 @@ wokker_iiko_gate_runtime login; NOLOGIN owner wokker_iiko_gate_owner. No
 password, superuser, role membership, role/database creation, replication,
 BYPASSRLS, public application tables/functions, public schema privileges,
 CREATE/TEMP. No other callers. Validate peer and dedicated-cluster evidence
-independently, match socket device/inode/UID, DB oid, port/dir, PostgreSQL 17
-version. Socket must not be a symlink. Existing exact
+independently, match socket device/inode/UID, DB oid, port/dir, PostgreSQL 17 version.
+The privileged operator confirms unix_socket_directories and peer HBA; runtime
+uses the exact pinned socket + Unix backend identity, without granting broad
+pg_read_all_settings to the application role. Socket must not be a symlink. Existing exact
 docs/sql/iiko-shared-admission-review-only.sql from #920 is REVIEW ONLY:
 apply to the *new* dedicated database only after separate owner approval,
 not as startup DDL. It includes strict role ACL/RLS and exactly three

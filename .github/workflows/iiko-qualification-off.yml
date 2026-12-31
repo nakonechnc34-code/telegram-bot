@@ -78,6 +78,9 @@ jobs:
           test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$name")" = none
           bindings=$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$name")
           test "$bindings" = '{}' || test "$bindings" = "null"
+          # Hosted disposable runner only: no synthetic secrets or candidate can spill to swap.
+          sudo -n swapoff -a
+          test "$(wc -l < /proc/swaps)" -eq 1
           cd "$stage"
           sudo -n nsenter --net="/proc/$pid/ns/net" -- runuser -u "$(id -un)" -- env -i \
             PATH=/usr/bin:/bin HOME="$HOME" QUAL_FIXTURE_SOCKET="$sock" PYTHONPATH="$stage" \

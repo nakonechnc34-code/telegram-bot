@@ -233,6 +233,7 @@ class Qualification(unittest.TestCase):
         a=load(*self.arm())
         with local_provider(self.cert,self.key,"partial") as p, self.assertRaises(Exception):
             qualify(a,dict(VALUES))
+        self.assertEqual(p.calls[:4],list(PATHS[:4]))
         self.assertLessEqual(len(p.calls),6)
         self.no_stage()
 

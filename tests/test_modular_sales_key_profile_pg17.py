@@ -5,7 +5,7 @@ from uuid import uuid4
 import psycopg2
 import pytest
 
-from test_modular_sales_kernel_pg17 import (isolated,admin,writer,reader,query,
+from tests.test_modular_sales_kernel_pg17 import (isolated,admin,writer,reader,query,
     point_rows,MAPPING,SCHEMA,run_process)
 from utils.modular_iiko_kernel import Kernel as Ingest,Scope as SourceScope,Observation,valid_restaurant_key
 from utils.modular_sales_kernel import Kernel,Scope,CLOCK

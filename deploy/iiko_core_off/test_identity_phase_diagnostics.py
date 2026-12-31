@@ -67,7 +67,7 @@ class Cases(unittest.TestCase):
         return previous.Identity.arm(self,*args,**kwargs)
     def attempts(self):
         return previous.Identity.attempts(self)
-    def account(self):
+    def account_state(self):
         return query("SELECT held,owner IS NOT NULL FROM "+Q+"account")[0]
     def failcase(self,mode,marker,expected_state="complete",change=None):
         a=identity.load(*self.arm(change))
@@ -80,7 +80,7 @@ class Cases(unittest.TestCase):
         self.assertEqual(self.attempts(),[(identity.AUTH,expected_state)])
         self.assertFalse((self.state/"identity.json").exists())
         self.assertNotIn("fixture",json.dumps(marks))
-        self.assertEqual(self.account(),(expected_state=="uncertain",expected_state=="uncertain"))
+        self.assertEqual(self.account_state(),(expected_state=="uncertain",expected_state=="uncertain"))
         return marks
 
     def test_valid_token_real_two_second_pacing(self):

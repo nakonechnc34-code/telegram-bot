@@ -1,0 +1,149 @@
+name: Native owner staged NOLOGIN and exact rollback OFF
+on:
+  pull_request:
+    paths:
+      - 'scripts/final_freeze_native_owner_stage.sql'
+      - 'scripts/final_freeze_native_owner_unstage.sql'
+      - '.github/workflows/native-owner-stage-off.yml'
+      - 'tests/native_owner_stage_off/**'
+permissions:
+  contents: read
+jobs:
+  owner-stage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -z "${DOCKER_CONTEXT:-}" && test -z "${DOCKER_HOST:-}"
+          image='postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57'
+          docker pull --platform=linux/amd64 "$image" >/dev/null
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = 'sha256:4b444e65387d720c34e85ca9a6ae6b1c232d0d02d23f874dbaf8779a34c35359'
+          c=$(docker run -d --network none --pull=never --tmpfs=/mnt/wokker-db-secure:rw,nosuid,nodev,size=512m \
+            --entrypoint sh "$image" -ec 'install -d -o postgres -g postgres -m 0777 /mnt/wokker-db-secure/socket; install -d -o postgres -g postgres -m 0700 /mnt/wokker-db-secure/data; gosu postgres initdb -D /mnt/wokker-db-secure/data -U fixture_admin --auth-local=trust --auth-host=reject --data-checksums; exec gosu postgres postgres -D /mnt/wokker-db-secure/data -c port=55432 -c listen_addresses= -c unix_socket_directories=/mnt/wokker-db-secure/socket')
+          trap 'docker rm -f -v "$c" >/dev/null' EXIT
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$c")" = none
+          ready=0
+          for i in $(seq 1 60); do
+            if docker exec "$c" sh -ec 'test $(head -1 /mnt/wokker-db-secure/data/postmaster.pid) = 1 && pg_isready -q -h /mnt/wokker-db-secure/socket -p 55432 -U fixture_admin -d postgres' 2>/dev/null; then ready=1; break; fi
+            sleep 1
+          done
+          test "$ready" = 1
+          pg() { docker exec -i "$c" psql -X -qAt -v ON_ERROR_STOP=1 -h /mnt/wokker-db-secure/socket -p 55432 -U fixture_admin -d postgres "$@"; }
+          pg -f - < tests/native_owner_gate_off/fixture.sql
+          dir=/mnt/wokker-db-secure/data
+          oid=$(pg -c "SELECT oid FROM pg_database WHERE datname=current_database()")
+          sys=$(pg -c 'SELECT system_identifier FROM pg_control_system()')
+          id=(-v target_data_dir="$dir" -v target_db_oid="$oid" -v target_system_id="$sys")
+          inventory=$(pg "${id[@]}" -f - < scripts/final_freeze_auth_temp_inventory.sql)
+          # Exercise exact pre/post grant distinction. No change to a real DB.
+          pre_acl=$(jq -r 'select(.[0]=="PRE_ACL_SHA256")|.[1]' <<< "$inventory")
+          post_acl=$(jq -r 'select(.[0]=="CANDIDATE_POST_ACL_SHA256")|.[1]' <<< "$inventory")
+          role_pin=$(jq -r 'select(.[0]=="ROLE_CATALOG_SHA256")|.[1]' <<< "$inventory")
+          member_pin=$(jq -r 'select(.[0]=="MEMBERSHIP_CATALOG_SHA256")|.[1]' <<< "$inventory")
+          trigger_pin=$(pg "${id[@]}" -f - < scripts/final_freeze_auth_catalog_detail.sql | awk -F'|' '$1=="USERS_TRIGGER_SET_SHA256"{print $2}')
+          routine_pin=$(pg -c "SET search_path=pg_catalog; SELECT encode(sha256(convert_to(string_agg(proname||'|'||encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'),E'\\n' ORDER BY proname COLLATE \"C\"),'UTF8')),'hex') FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public'")
+          owner_pin=$(printf %s owner99 | sha256sum | cut -d' ' -f1)
+          receipt=$(printf %s synthetic-policy-only | sha256sum | cut -d' ' -f1)
+          for v in "$pre_acl" "$post_acl" "$role_pin" "$member_pin" "$trigger_pin" "$routine_pin" "$owner_pin" "$receipt"; do
+            [[ "$v" =~ ^[0-9a-f]{64}$ ]]
+          done
+          owner_receipt=$(printf %s synthetic-owner-authority | sha256sum | cut -d' ' -f1)
+          approval=$(printf %s synthetic-apply-approval | sha256sum | cut -d' ' -f1)
+          rollback_approval=$(printf %s synthetic-rollback-approval | sha256sum | cut -d' ' -f1)
+          stage() { pg "${id[@]}" -v owner_uid=99 -v owner_login_pin="$owner_pin" -v post_acl="$post_acl" -v role_pin="$role_pin" -v membership_pin="$member_pin" -v users_trigger_pin="$trigger_pin" -v public_routine_pin="$routine_pin" -v policy_receipt_pin="$receipt" -v owner_receipt_pin="$owner_receipt" -v campaign=0 -v auth_pool=0 -v auth_direct=0 -v first_login=1 -v delegated_resets=0 -v browser_challenge=1 "$@" -f - < scripts/final_freeze_native_owner_stage.sql; }
+          deny_stage() {
+            local expected=$1; shift
+            if stage "$@" >/tmp/stage-result 2>&1; then echo UNEXPECTED_STAGE_PASS; exit 1; fi
+            grep -q "$expected" /tmp/stage-result || { cat /tmp/stage-result; exit 1; }
+            ! grep -q NATIVE_OWNER_STAGE_APPLIED_OFF /tmp/stage-result
+            test "$(pg -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'wokker_native_pilot_%'")" = 0
+            test "$(pg -c "SELECT count(*) FROM pg_namespace WHERE nspname='central_pilot'")" = 0
+          }
+          trap 'for f in /tmp/stage-result /tmp/stage-denied /tmp/unstage-result; do if test -f "$f"; then echo "$f"; tail -n 8 "$f"; fi; done' ERR
+          deny_stage NATIVE_OWNER_GATE_HOLD_TEMP_ACL
+          pg -c 'REVOKE TEMP ON DATABASE postgres FROM PUBLIC'
+          deny_stage NATIVE_OWNER_STAGE_HOLD_MODE -v mode=invalid
+          deny_stage AUTH_CATALOG_HOLD_IDENTITY -v target_db_oid=999
+          deny_stage NATIVE_OWNER_STAGE_HOLD_OWNER_RECEIPT -v owner_receipt_pin=unknown
+          deny_stage NATIVE_OWNER_GATE_HOLD_AUTHORITY -v owner_login_pin="$receipt"
+          deny_stage NATIVE_OWNER_GATE_HOLD_POLICY -v campaign=1
+          deny_stage NATIVE_OWNER_STAGE_HOLD_APPROVAL -v mode=apply
+          review=$(stage)
+          grep -q '^NATIVE_OWNER_STAGE_REVIEW_OK NO_DDL FOUR_NOLOGIN_ROLES$' <<< "$review"
+          grep -q '^HOLD_SEPARATE_EXACT_APPLY_APPROVAL_OWNER_POLICY_AND_WRITER_FREEZE$' <<< "$review"
+          test "$(pg -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'wokker_native_pilot_%'")" = 0
+          test "$(pg -c "SELECT count(*) FROM pg_namespace WHERE nspname='central_pilot'")" = 0
+          plan=$(awk -F'|' '$1=="PLAN_SHA256"{print $2}' <<< "$review")
+          base_pin=$(awk -F'|' '$1=="PRE_BASE_METADATA_SHA256"{print $2}' <<< "$review")
+          [[ "$plan" =~ ^[0-9a-f]{64}$ && "$base_pin" =~ ^[0-9a-f]{64}$ ]]
+          deny_stage NATIVE_OWNER_STAGE_HOLD_APPROVAL -v mode=apply -v approved_plan_pin="$plan" -v approval_receipt_pin=unknown
+          deny_stage NATIVE_OWNER_STAGE_HOLD_APPROVAL -v mode=apply -v approved_plan_pin="$owner_pin" -v approval_receipt_pin="$approval"
+          applied=$(stage -v mode=apply -v approved_plan_pin="$plan" -v approval_receipt_pin="$approval")
+          grep -q '^NATIVE_OWNER_STAGE_APPLIED_OFF FOUR_NOLOGIN_ROLES NO_HBA NO_LOGIN$' <<< "$applied"
+          manifest=$(awk -F'|' '$1=="APPLIED_MANIFEST_SHA256"{print $2}' <<< "$applied")
+          [[ "$manifest" =~ ^[0-9a-f]{64}$ ]]
+          test "$(pg -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'wokker_native_pilot_%' AND NOT rolcanlogin AND rolconnlimit=0")" = 4
+          test "$(pg -c "SELECT count(*) FROM public.web_sessions")" = 1
+          test "$(pg -c "SELECT count(*) FROM public.users")" = 2
+          test "$(pg -c "SET ROLE wokker_native_pilot_login; SELECT user_id FROM central_pilot.auth_owner WHERE user_id=99 FOR UPDATE")" = 99
+          test "$(pg -c "SET ROLE wokker_native_pilot_session; SELECT count(user_id) FROM central_pilot.session_owner")" = 1
+          deny_sql() {
+            if pg -v VERBOSITY=verbose -c "$1" >/tmp/stage-denied 2>&1; then echo UNEXPECTED_PRIVILEGE; exit 1; fi
+            grep -Eq "$2" /tmp/stage-denied || { cat /tmp/stage-denied; exit 1; }
+          }
+          deny_sql "SET ROLE wokker_native_pilot_session; SELECT password_hash FROM central_pilot.auth_owner" 42501
+          deny_sql "SET ROLE wokker_native_pilot_session_owner; SELECT password_hash FROM public.users" 42501
+          deny_sql "SET ROLE wokker_native_pilot_login; SELECT * FROM public.users" 42501
+          deny_sql "SET ROLE wokker_native_pilot_login; SELECT * FROM central_pilot.owner_binding" 42501
+          deny_sql "SET ROLE wokker_native_pilot_login; UPDATE central_pilot.auth_owner SET password_hash=NULL" 42501
+          deny_sql "SET ROLE wokker_native_pilot_login; UPDATE central_pilot.auth_owner SET lock_sentinel=true" '0A000|55000'
+          deny_sql "SET ROLE wokker_native_pilot_session; CREATE TEMP TABLE denied(n int)" 42501
+          deny_sql "SET ROLE wokker_native_pilot_login; INSERT INTO central_pilot.web_sessions VALUES(repeat('a',64),98,now())" 23503
+          deny_sql "SET ROLE wokker_native_pilot_session; SELECT central_pilot.revoke_owner_session()" 42501
+          defs=$(pg -c "SELECT pg_get_viewdef('central_pilot.auth_owner'::regclass) UNION ALL SELECT pg_get_viewdef('central_pilot.session_owner'::regclass) UNION ALL SELECT pg_get_functiondef('central_pilot.revoke_owner_session()'::regprocedure)")
+          ! grep -q owner99 <<< "$defs"
+          ! grep -q "$owner_pin" <<< "$defs"
+          pg -c "SET ROLE wokker_native_pilot_login; INSERT INTO central_pilot.web_sessions VALUES(repeat('a',64),99,now())"
+          test "$(pg -c "SET ROLE wokker_native_pilot_session; UPDATE central_pilot.web_sessions SET last_used_at=now() WHERE token=repeat('a',64) RETURNING user_id")" = 99
+          unstage() { pg "${id[@]}" -v applied_plan_pin="$plan" -v applied_manifest_pin="$manifest" -v pre_base_metadata_pin="$base_pin" -v post_acl="$post_acl" -v role_pin="$role_pin" -v membership_pin="$member_pin" -v users_trigger_pin="$trigger_pin" -v public_routine_pin="$routine_pin" "$@" -f - < scripts/final_freeze_native_owner_unstage.sql; }
+          deny_unstage() {
+            local expected=$1; shift
+            if unstage "$@" >/tmp/unstage-result 2>&1; then echo UNEXPECTED_UNSTAGE_PASS; exit 1; fi
+            grep -q "$expected" /tmp/unstage-result || { cat /tmp/unstage-result; exit 1; }
+            ! grep -q NATIVE_OWNER_ROLLBACK_COMMITTED /tmp/unstage-result
+            test "$(pg -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'wokker_native_pilot_%'")" = 4
+          }
+          deny_unstage NATIVE_OWNER_ROLLBACK_HOLD_BINDING_OR_SESSION
+          # A duplicate from an unrelated principal permanently revokes the
+          # pilot, even when the duplicate later disappears.
+          pg -c "INSERT INTO public.users(user_id,login,position,is_super_admin,is_admin,is_fired,is_blocked) VALUES(96,'OWNER99','Employee',false,false,true,true)"
+          test "$(pg -c "SELECT count(*) FROM central_pilot.web_sessions")" = 0
+          test "$(pg -c "SELECT NOT active FROM central_pilot.owner_binding")" = t
+          pg -c "DELETE FROM public.users WHERE user_id=96"
+          test "$(pg -c "SET ROLE wokker_native_pilot_login; SELECT count(user_id) FROM central_pilot.auth_owner")" = 0
+          test "$(pg -c "SET ROLE wokker_native_pilot_session; SELECT count(user_id) FROM central_pilot.session_owner")" = 0
+          deny_unstage NATIVE_OWNER_ROLLBACK_HOLD_MANIFEST -v applied_manifest_pin="$owner_pin"
+          pg -c "ALTER ROLE wokker_native_pilot_login LOGIN"
+          deny_unstage NATIVE_OWNER_ROLLBACK_HOLD_ROLE_STATE
+          pg -c "ALTER ROLE wokker_native_pilot_login NOLOGIN"
+          deny_unstage NATIVE_OWNER_ROLLBACK_HOLD_APPROVAL -v mode=rollback
+          undo=$(unstage)
+          grep -q '^NATIVE_OWNER_ROLLBACK_REVIEW_OK NO_DDL EXACT_OFF_STAGE$' <<< "$undo"
+          rollback_pin=$(awk -F'|' '$1=="ROLLBACK_PLAN_SHA256"{print $2}' <<< "$undo")
+          [[ "$rollback_pin" =~ ^[0-9a-f]{64}$ ]]
+          deny_unstage NATIVE_OWNER_ROLLBACK_HOLD_APPROVAL -v mode=rollback -v approved_rollback_plan_pin="$rollback_pin" -v rollback_receipt_pin=unknown
+          result=$(unstage -v mode=rollback -v approved_rollback_plan_pin="$rollback_pin" -v rollback_receipt_pin="$rollback_approval")
+          grep -q '^NATIVE_OWNER_ROLLBACK_COMMITTED EXACT_OLD_ACL_ROLE_ROUTINE_TRIGGER_PINS NO_HBA$' <<< "$result"
+          test "$(pg -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'wokker_native_pilot_%'")" = 0
+          test "$(pg -c "SELECT count(*) FROM pg_namespace WHERE nspname='central_pilot'")" = 0
+          test "$(pg -c "SELECT count(*) FROM public.web_sessions")" = 1
+          test "$(pg -c "SELECT count(*) FROM public.users")" = 2
+          test "$(stage)" = "$review"
+          echo NATIVE_OWNER_STAGE_EXACT_NOLOGIN_AUTH_VIEW_REVOKE_AND_ROLLBACK_OK

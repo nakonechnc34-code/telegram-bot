@@ -477,7 +477,10 @@ async def peer():
             pass
     finally:
         w.close()
-        await w.wait_closed()
+        try:
+            await w.wait_closed()
+        except ConnectionResetError:
+            pass
     print("FOREIGN_UID_DENIED")
 
 

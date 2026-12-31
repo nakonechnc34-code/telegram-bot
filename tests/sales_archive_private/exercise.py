@@ -36,6 +36,9 @@ def main():
     stage=Path(sys.argv[1]);sock=Path(sys.argv[2])
     sys.path.insert(0,str(stage/"deploy/sales_history_pilot_off/legacy_review"))
     import local_runner as legacy
+    # The pinned runner adds its sibling offline_operator to sys.path; resolve
+    # the fixture's same-named synthetic_test from legacy_review instead.
+    sys.path.insert(0,str(stage/"deploy/sales_history_pilot_off/legacy_review"))
     from local_runner_fixture import make_zip
     from synthetic_test import book
     os.environ.update(DATABASE_URL="postgresql://fixture@127.0.0.1:1/unreachable",

@@ -30,7 +30,7 @@ async def main():
         assert status==200 and len(stamp)==64 and [x["id"] for x in data["checks"]]==["1"]
         await admin.execute("CREATE OR REPLACE FUNCTION public.wokker_medbook_flagged_policy_v1() RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT false'")
         await verify(False)
-        await admin.execute("CREATE OR REPLACE FUNCTION public.wokker_medbook_flagged_policy_v1() RETURNS boolean LANGUAGE sql IMMUTABLE AS $ SELECT true $")
+        await admin.execute("CREATE OR REPLACE FUNCTION public.wokker_medbook_flagged_policy_v1() RETURNS boolean LANGUAGE sql IMMUTABLE AS $$ SELECT true $$")
         await verify(True)
         await admin.execute("""CREATE FUNCTION public.private_probe() RETURNS int LANGUAGE sql STABLE AS 'SELECT 3';
           REVOKE EXECUTE ON FUNCTION public.private_probe() FROM PUBLIC;

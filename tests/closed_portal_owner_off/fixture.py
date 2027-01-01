@@ -226,3 +226,16 @@ async def exercise_sales():
     await runner.cleanup()
 asyncio.run(exercise_sales())
 print("CLOSED_ACTUAL_SALES_EXCLUSIVE_DISPATCH_NATIVE_SESSION_OK")
+
+# Exact diagnostic wrapper must never persist the generated cookie digest.
+diag_spec=importlib.util.spec_from_file_location("rotate_diagnostic",ROOT/"deploy/closed_portal_owner_off/diagnose_native_rotate_rollback.py")
+diag=importlib.util.module_from_spec(diag_spec);diag_spec.loader.exec_module(diag)
+async def exercise_rollback_probe():
+    backend=p.owner_backend(lambda:diag.RollbackOnly(lconn()),sconn,99)
+    user=await central._run(backend.login_user,"own99")
+    assert user["user_id"]==99
+    result=await central._run(backend.rotate,user["user_id"],user["password_hash"],None,central._portal_secret(),False)
+    assert isinstance(result,str) and len(result)==43
+    assert sql("SELECT count(*) FROM central_pilot.web_sessions")== (0,)
+asyncio.run(exercise_rollback_probe())
+print("NATIVE_REAL_ROTATE_ROLLBACK_WRAPPER_FIXTURE_OK")

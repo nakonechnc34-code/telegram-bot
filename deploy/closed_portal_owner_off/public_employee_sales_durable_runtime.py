@@ -39,8 +39,10 @@ def parse(raw,auth_raw,auth,now):
     start=stamp(s["created_at"]);need(start<=now)
     return s
 def main():
-    a=argparse.ArgumentParser();a.add_argument("--receipt",required=True);a.add_argument("--sales-receipt",required=True);a.add_argument("--check-only",action="store_true");v=a.parse_args()
+    a=argparse.ArgumentParser();a.add_argument("--receipt",required=True);a.add_argument("--sales-receipt",required=True);a.add_argument("--check-only",action="store_true");a.add_argument("--shadow-http",action="store_true");v=a.parse_args()
+    need(not (v.check_only and v.shadow_http))
     if v.check_only:signal.alarm(40)
+    if v.shadow_http:signal.alarm(80)
     need(os.getuid()==os.geteuid()==os.getgid()==os.getegid()==UID and set(os.getgroups())<={UID})
     sys.path[:0]=[str(ROOT),"/run"]
     import public_employee_durable_runtime as entry
@@ -82,6 +84,7 @@ def main():
         got={(r.method,r.resource.canonical) for r in app.router.routes()}
         need({("GET","/sales"),("GET","/sales/mobile"),("GET","/api/portal/closed/sales/revenue-preview"),("POST","/api/portal/launch"),("POST","/api/portal/sales/home-preview")}<=got)
         print("EMPLOYEE_SALES_SHADOW_CHECK_OK_NO_SOCKET_NO_PROVIDER",flush=True);return 0
+    if v.shadow_http:entry.HTTP=Path("/run/wokker-employee-sales-shadow-http-v3/portal.sock")
     asyncio.run(entry.serve(app,auth["proxy_uid"]));return 78
 if __name__=="__main__":
     try:raise SystemExit(main())

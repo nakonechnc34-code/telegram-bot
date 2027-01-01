@@ -2,12 +2,16 @@
 """Root-only exact durable Sales transition; rollback to original durable entry.
 No iiko calls, no business writes, no auth/session changes, no image build.
 """
-import argparse,hashlib,importlib.util,json,os,re,stat,subprocess,time,traceback
+import argparse,hashlib,importlib.util,json,os,re,stat,subprocess,time,traceback,tempfile,socket
 from pathlib import Path
 from datetime import datetime,timezone
 BASE=Path("/mnt/wokker-db-secure/employee-entry-durable-v1")
-STATE=Path("/mnt/wokker-db-secure/employee-sales-durable-v2")
-RUN=Path("/run/wokker-employee-sales-durable-receipt-v2")
+NORMAL_STATE=Path("/mnt/wokker-db-secure/employee-sales-durable-v3")
+SHADOW_STATE=Path("/mnt/wokker-db-secure/employee-sales-shadow-proof-v3")
+STATE=SHADOW_STATE if Path(__file__).resolve().parent==SHADOW_STATE else NORMAL_STATE
+SHADOW_HTTP=Path("/run/wokker-employee-sales-shadow-http-v3/portal.sock")
+SHADOW_NAME="wokker-employee-sales-shadow-v3"
+RUN=Path("/run/wokker-employee-sales-durable-receipt-v3")
 PREVIEW=Path("/mnt/wokker-db-secure/sales-employee-preview-v1/preview.json")
 DROP=Path("/etc/systemd/system/wokker-employee-entry.service.d/90-sales-preview.conf")
 BASE_SHA="8a606e9130e13c7890e3fa923b39df13422596f8b0cac9b906d48969719b6a85"
@@ -21,15 +25,15 @@ SOURCES={
  "employee_sales_mount.py": "9f2df61f2e90342a05f8f7640818374522a693113801a6c6688a20f821a6550c",
  "employee_sales_directory.py": "ad5986452688f6e7c2b66661811562020ee5c2fc8088311782e697eba6d87d6f",
  "employee_sales_directory_peer.py": "fe55eca90a3843fd0cdef9f50f495da255148090e6fc700b8633b727eaa1f4c1",
- "public_employee_sales_durable_runtime.py": "55e87acf8410b88ce2f221b308abc18418adf425e68e93a89a816e89a9f65c76",
+ "public_employee_sales_durable_runtime.py": "debe76d578a584e9d571be9f2d6a6391d4c2efa3258acbd9e9bfeb025cc7f510",
  "sales_private_mount.py": "8b472957a9aa5a0e0515e03e9d186b73be18874cd98111a4c08b7765bc34e5ee",
  "Caddyfile.employee-sales-pilot": "ad0464b63ba8066f8d10d6764c67f72ace41e1f9b21523afe93587e091f8f52e"
 }
 DROP_BODY=b"""[Service]
 ExecStart=
-ExecStart=/usr/bin/python3 -I -B /mnt/wokker-db-secure/employee-sales-durable-v2/employee_sales_durable_operator.py run
+ExecStart=/usr/bin/python3 -I -B /mnt/wokker-db-secure/employee-sales-durable-v3/employee_sales_durable_operator.py run
 ExecStop=
-ExecStop=/usr/bin/python3 -I -B /mnt/wokker-db-secure/employee-sales-durable-v2/employee_sales_durable_operator.py stop
+ExecStop=/usr/bin/python3 -I -B /mnt/wokker-db-secure/employee-sales-durable-v3/employee_sales_durable_operator.py stop
 """
 def need(x):
     if not x:raise RuntimeError("HOLD")
@@ -101,11 +105,11 @@ def collect(v):
     need(not helper.exists(p) and p.account()=="EXISTING_LOCKED_ACCOUNT")
     hb,hs=p.config(p.HBA);ib,its=p.config(p.IDENT);nh,ni=helper.candidate(p,hb,ib)
     previewpin,keys=preview();rp=roster(p,keys)
-    plan=dict(format="WOKKER_EMPLOYEE_SALES_DURABLE_REVIEW_V1",scope=SCOPE,base_plan_pin=st["plan_pin"],base_state_sha256=sha(raw(BASE/"state.json")),
+    plan=dict(format="WOKKER_EMPLOYEE_SALES_DURABLE_REVIEW_V1",scope=SCOPE,shadow_only=STATE==SHADOW_STATE,base_plan_pin=st["plan_pin"],base_state_sha256=sha(raw(BASE/"state.json")),
       base_image_id=im["local_config_id"],base_container_id=cid,base_auth_receipt_sha256=authpin,source_sha256=SOURCES,operator_sha256=sha(Path(__file__).read_bytes()),
       old_caddy_sha256=sha(old),new_caddy_sha256=sha(files["Caddyfile.employee-sales-pilot"]),hba_before=sha(hb),ident_before=sha(ib),hba_after=sha(nh),ident_after=sha(ni),
       directory_role=helper.ROLE,directory_columns=helper.COLS,dropin_sha256=sha(DROP_BODY),preview_sha256=previewpin,directory_roster_sha256=rp,source_transfer_sha256=TRANSFER,
-      public_ingress=True,sales_public=True,metrics_qualified=False,historical_peer_enabled=False,business_writes=False,session_continuity=True)
+      public_ingress=STATE==NORMAL_STATE,sales_public=STATE==NORMAL_STATE,metrics_qualified=False,historical_peer_enabled=False,business_writes=False,session_continuity=True)
     return plan,(b,st,op,p,peer,im,pub,auth,files,old,hb,ib,helper)
 def review(v):
     plan,_=collect(v);out=directory(v.output_dir);need(not list(out.iterdir()))
@@ -113,7 +117,7 @@ def review(v):
 def get_state(require_drop=True):
     directory(STATE);q=json.loads(raw(STATE/"state.json"));plan=q["plan"]
     need(q["format"]=="WOKKER_EMPLOYEE_SALES_DURABLE_STATE_V1" and q["plan_pin"]==sha(canon(plan)) and plan["scope"]==SCOPE
-      and plan["operator_sha256"]==sha(Path(__file__).read_bytes()) and plan["source_sha256"]==SOURCES and plan["dropin_sha256"]==sha(DROP_BODY)
+      and plan["shadow_only"] is (STATE==SHADOW_STATE) and plan["public_ingress"] is plan["sales_public"] is (STATE==NORMAL_STATE) and plan["operator_sha256"]==sha(Path(__file__).read_bytes()) and plan["source_sha256"]==SOURCES and plan["dropin_sha256"]==sha(DROP_BODY)
       and plan["metrics_qualified"] is plan["historical_peer_enabled"] is plan["business_writes"] is False and plan["session_continuity"] is True)
     pin(q["approval_pin"])
     need(all(sha(raw(STATE/k,0o444))==v for k,v in SOURCES.items()))
@@ -151,14 +155,17 @@ def cleanup(b,op,pub):
     need(op.inspect_container() is None)
     if os.path.lexists(RUN/"auth.json"):pub=json.loads(raw(RUN/"auth.json",0o440,UID))
     remove_receipts();b.cleanup(op,pub)
-def probes(op):
-    code,body=op.probe("/");need(code==200 and b'<form id="login"' in body and b'"turnover"' not in body)
-    code,body=op.probe("/mobile",mobile=True);need(code==200 and b'id="login"' in body)
-    need(op.probe("/",mobile=True,location="/mobile")[0]==303)
+def probes(op,probe=None,tag="PUBLIC"):
+    probe=op.probe if probe is None else probe
+    code,body=probe("/");need(code==200 and b'<form id="login"' in body and b'"turnover"' not in body)
+    code,body=probe("/mobile",mobile=True);need(code==200 and b'id="login"' in body)
+    need(probe("/",mobile=True,location="/mobile")[0]==303)
+    statuses=[]
     for path in ("/api/portal/session","/api/portal/workspace","/api/portal/mobile/workspace","/sales","/sales/mobile","/api/portal/closed/sales/revenue-preview"):
-        need(op.probe(path)[0]==401)
-    for path in ("/admin","/api/portal/closed/sales/history","/api/sales/iiko/emergency-sync"):need(op.probe(path)[0]==404)
-    need(op.probe("/portal-vitrine-v1/tree.webp?v=6a7b52a35d922cd5")[0]==200)
+        code=probe(path)[0];print("EMPLOYEE_SALES_ANON_GATE",tag,path,code,flush=True);statuses.append(code)
+    need(statuses==[401]*6)
+    for path in ("/admin","/api/portal/closed/sales/history","/api/sales/iiko/emergency-sync"):need(probe(path)[0]==404)
+    need(probe("/portal-vitrine-v1/tree.webp?v=6a7b52a35d922cd5")[0]==200)
 def prepare_receipts(q,st,peer,pub,proxy):
     plan=q["plan"]
     RUN.mkdir(mode=0o750);os.chown(RUN,0,UID);os.chmod(RUN,0o750)
@@ -177,53 +184,125 @@ def runtime_args(op,plan,shadow=False):
     for name in ("private_employee_launcher.py","employee_sales_scope.py","employee_sales_mount.py","employee_sales_directory.py","sales_private_mount.py"):
         mounts.append(str(STATE/name)+":/app/deploy/closed_portal_owner_off/"+name+":ro")
     args=["/usr/bin/docker","--host","unix:///var/run/docker.sock","run","--rm","--name",op.NAME,"--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges=true","--user","19002:19002","--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=16m","--memory","512m","--cpus","1","--pids-limit","64"]
-    if shadow:args[args.index("--name")+1]="wokker-employee-sales-shadow-v2"
+    if shadow:
+        args[args.index("--name")+1]=SHADOW_NAME;mounts.append(str(SHADOW_HTTP.parent)+":"+str(SHADOW_HTTP.parent)+":rw")
     else:mounts.append(str(op.HTTP.parent)+":"+str(op.HTTP.parent)+":rw")
     for m in mounts:args+=["-v",m]
     args+=["--entrypoint","python",plan["base_image_id"],"-I","-B","/run/public_employee_sales_durable_runtime.py","--receipt","/run/wokker-employee-sales-receipt/auth.json","--sales-receipt","/run/wokker-employee-sales-receipt/sales.json"]
-    if shadow:args.append("--check-only")
+    if shadow:args.append("--shadow-http")
     return args
 
+def caddy_shadow_config(raw,port):
+    need(type(port)is int and 1024<=port<=65535)
+    old=b"wokkeruser.ru {";up=b"reverse_proxy unix//run/wokker-employee-public/portal.sock"
+    need(raw.count(old)==raw.count(up)==1 and b"admin off" in raw and b"bind " not in raw)
+    return raw.replace(old,("http://wokkeruser.ru:"+str(port)+" {\n    bind 127.0.0.1").encode()).replace(up,("reverse_proxy unix/"+str(SHADOW_HTTP)).encode())
+def shadow_probe(proxy,gid,port,path,mobile=False,location=None,direct=False):
+    # No cookie, credentials or body. Direct test retains kernel UID guard.
+    command=["curl","--noproxy","*","--silent","--show-error","--max-time","8","--http1.1","--include","-H","Host: wokkeruser.ru",
+       "-A","Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)" if mobile else "Mozilla/5.0 Desktop"]
+    if direct:
+        command=["setpriv","--reuid="+str(proxy),"--regid="+str(gid),"--clear-groups"]+command+["--unix-socket",str(SHADOW_HTTP),"-H","X-Wokker-Verified-Client-IP: 127.0.0.1","http://wokkeruser.ru"+path]
+    else:command+=["--resolve","wokkeruser.ru:"+str(port)+":127.0.0.1","http://wokkeruser.ru:"+str(port)+path]
+    r=subprocess.run(command,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=12,env={"PATH":"/usr/bin:/usr/sbin:/bin","LANG":"C"})
+    need(r.returncode==0 and len(r.stdout)<=1000000)
+    head,body=r.stdout.split(b"\r\n\r\n",1)
+    status=re.match(rb"HTTP/1\.[01] ([1-5][0-9]{2})(?: |\r|$)",head)
+    need(status is not None and b"\r\nset-cookie:" not in head.lower())
+    if location is not None:
+        vals=re.findall(rb"(?im)^location:\s*([^\r\n]+)",head);need(vals==[location.encode()])
+    return int(status.group(1)),body
+def stop_shadow(op,im,child,proxy):
+    # Never use the original listener's name or remove arbitrary containers.
+    raw=op.docker(["container","inspect",SHADOW_NAME],missing=True)
+    if raw is not None:
+        v=json.loads(raw);need(len(v)==1 and v[0]["Name"]=="/"+SHADOW_NAME and v[0]["Image"]==im["local_config_id"] and v[0]["HostConfig"]["NetworkMode"]=="none"
+          and v[0]["Config"]["Cmd"][-1]=="--shadow-http")
+        if v[0]["State"]["Running"]:op.docker(["kill","--signal","INT",SHADOW_NAME],timeout=15)
+    if child is not None:
+        try:child.wait(timeout=15)
+        except subprocess.TimeoutExpired:child.kill();child.wait(timeout=5)
+    for _ in range(10):
+        if op.docker(["container","inspect",SHADOW_NAME],missing=True) is None:break
+        time.sleep(.2)
+    else:need(False)
+    if os.path.lexists(SHADOW_HTTP):
+        s=SHADOW_HTTP.lstat();need(stat.S_ISSOCK(s.st_mode) and s.st_uid==s.st_gid==UID);SHADOW_HTTP.unlink()
+    if os.path.lexists(SHADOW_HTTP.parent):
+        d=SHADOW_HTTP.parent.lstat();need(stat.S_ISDIR(d.st_mode) and SHADOW_HTTP.parent.resolve()==SHADOW_HTTP.parent and d.st_uid==d.st_gid==UID and not list(SHADOW_HTTP.parent.iterdir()))
+        SHADOW_HTTP.parent.rmdir()
 def shadow_run():
     # Match the durable unit sandbox before any interruption, while old Caddy remains exact.
     q,b,st,op,p,peer,im,pub,helper=get_state(require_drop=False);plan=q["plan"]
     active_db(q,b,st,op,p,peer,im,helper)
     need(not os.path.lexists(DROP) and sha(op.config()[0])==plan["old_caddy_sha256"] and sha(op.command(["systemctl","cat",op.SERVICE]))==st["plan"]["caddy_unit_sha256"] and preview()[0]==plan["preview_sha256"] and roster(p,preview()[1])==plan["directory_roster_sha256"])
     oldid,_,_=durable_active(b,st,op,im,pub)
-    _,proxy=op.service(st["plan"]["caddy_binary_sha256"])
-    need(not os.path.lexists(RUN) and op.docker(["container","inspect","wokker-employee-sales-shadow-v2"],missing=True) is None)
+    pid,proxy=op.service(st["plan"]["caddy_binary_sha256"])
+    status=Path("/proc/"+str(pid)+"/status").read_text();g=re.search(r"^Gid:\s+([0-9]+)\s+([0-9]+)\s+([0-9]+)\s+([0-9]+)",status,re.M)
+    need(g is not None and len(set(g.groups()))==1);gid=int(g.group(1));need(gid>0)
+    need(not os.path.lexists(RUN) and not os.path.lexists(SHADOW_HTTP.parent) and op.docker(["container","inspect",SHADOW_NAME],missing=True) is None)
+    child=None;caddy=None
     try:
         prepare_receipts(q,st,peer,pub,proxy)
-        result=subprocess.run(runtime_args(op,q["plan"],shadow=True),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=60,env={"PATH":"/usr/bin:/usr/sbin:/bin","LANG":"C"})
-        # Never print raw output. Runtime errors are safe class/file/line only.
-        for line in result.stdout.decode("ascii","replace").splitlines():
-            if re.fullmatch(r"HOLD_PUBLIC_EMPLOYEE_SALES_DURABLE_PRECHECK [A-Za-z_]+ [A-Za-z0-9_.:<>-]+",line):print(line,flush=True)
-        need(result.returncode==0 and b"EMPLOYEE_SALES_SHADOW_CHECK_OK_NO_SOCKET_NO_PROVIDER" in result.stdout and op.docker(["container","inspect","wokker-employee-sales-shadow-v2"],missing=True) is None)
+        SHADOW_HTTP.parent.mkdir(mode=0o700);os.chown(SHADOW_HTTP.parent,UID,UID);os.chmod(SHADOW_HTTP.parent,0o700)
+        os.setxattr(SHADOW_HTTP.parent,op.ACL_XATTR,op.acl(proxy,7,1),follow_symlinks=False)
+        need(stat.S_IMODE(SHADOW_HTTP.parent.stat().st_mode)==0o710 and os.getxattr(SHADOW_HTTP.parent,op.ACL_XATTR)==op.acl(proxy,7,1))
+        child=subprocess.Popen(runtime_args(op,plan,shadow=True),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env={"PATH":"/usr/bin:/usr/sbin:/bin","LANG":"C"})
+        wait_ready_socket(op,proxy,child,path=SHADOW_HTTP,name=SHADOW_NAME)
+        # Test exact direct app status before testing the actual candidate Caddy route table.
+        probes(op,lambda path,**kw:shadow_probe(proxy,gid,0,path,direct=True,**kw),"SHADOW_DIRECT")
+        with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
+        with tempfile.TemporaryDirectory(prefix="wokker-sales-shadow-caddy-v3-",dir="/run") as tmp:
+            d=Path(tmp);os.chown(d,proxy,gid);os.chmod(d,0o700)
+            config=d/"Caddyfile";cfg=caddy_shadow_config(raw(STATE/"Caddyfile.employee-sales-pilot",0o444),port)
+            write(config,cfg,0o600);os.chown(config,proxy,gid)
+            env={"PATH":"/usr/bin:/usr/sbin:/bin","LANG":"C","HOME":tmp,"XDG_DATA_HOME":tmp,"XDG_CONFIG_HOME":tmp}
+            cmd=["setpriv","--reuid="+str(proxy),"--regid="+str(gid),"--clear-groups",str(op.CADDY_BIN)]
+            valid=subprocess.run(cmd+["validate","--config",str(config),"--adapter","caddyfile"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15,env=env);need(valid.returncode==0)
+            caddy=subprocess.Popen(cmd+["run","--config",str(config),"--adapter","caddyfile"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=env)
+            try:
+                for _ in range(50):
+                    need(caddy.poll() is None)
+                    try:
+                        with socket.create_connection(("127.0.0.1",port),timeout=.2):break
+                    except OSError:time.sleep(.2)
+                else:need(False)
+                probes(op,lambda path,**kw:shadow_probe(proxy,gid,port,path,**kw),"SHADOW_CADDY")
+                need(caddy.poll() is None)
+            finally:
+                if caddy.poll() is None:
+                    caddy.terminate()
+                    try:caddy.wait(timeout=8)
+                    except subprocess.TimeoutExpired:caddy.kill();caddy.wait(timeout=5)
+                caddy=None
         need(durable_active(b,st,op,im,pub)[0]==oldid);b.probes(op)
-    finally:remove_receipts()
+    finally:
+        stop_shadow(op,im,child,proxy);remove_receipts()
     print("EMPLOYEE_SALES_RUNTIME_SHADOW_CHECK_OK_ORIGINAL_ENTRY_ONLINE",flush=True)
     return 0
 def shadow_check(q,b,st,op,p,peer,im,pub):
     oldid,_,_=durable_active(b,st,op,im,pub)
-    args=["systemd-run","--wait","--collect","--pipe","--quiet","--unit=wokker-employee-sales-shadow-v2.service",
-      "--property=RuntimeMaxSec=75","--property=User=root","--property=UMask=0077","--property=NoNewPrivileges=true","--property=PrivateTmp=true","--property=ProtectHome=true","--property=ProtectSystem=strict","--property=ReadWritePaths=/run",
+    args=["systemd-run","--wait","--collect","--pipe","--quiet","--unit=wokker-employee-sales-shadow-v3.service",
+      "--property=RuntimeMaxSec=120","--property=User=root","--property=UMask=0077","--property=NoNewPrivileges=true","--property=PrivateTmp=true","--property=ProtectHome=true","--property=ProtectSystem=strict","--property=ReadWritePaths=/run",
       "/usr/bin/python3","-I","-B",str(STATE/"employee_sales_durable_operator.py"),"shadow-run"]
-    x=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=110,env={"PATH":"/usr/bin:/usr/sbin:/bin","LANG":"C"})
+    x=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=140,env={"PATH":"/usr/bin:/usr/sbin:/bin","LANG":"C"})
     for line in x.stdout.decode("ascii","replace").splitlines():
-        if re.fullmatch(r"HOLD_(?:EMPLOYEE_SALES_DURABLE_STAGE [A-Z]+|PUBLIC_EMPLOYEE_SALES_DURABLE_PRECHECK) [A-Za-z_]+ [A-Za-z0-9_.:<>-]+",line):print(line,flush=True)
+        if re.fullmatch(r"HOLD_(?:EMPLOYEE_SALES_DURABLE_STAGE [A-Z]+|PUBLIC_EMPLOYEE_SALES_DURABLE_PRECHECK) [A-Za-z_]+ [A-Za-z0-9_.:<>-]+",line) or re.fullmatch(r"EMPLOYEE_SALES_ANON_GATE SHADOW_(?:DIRECT|CADDY) /[A-Za-z0-9_/-]+ [1-5][0-9]{2}",line):print(line,flush=True)
     need(x.returncode==0 and b"EMPLOYEE_SALES_RUNTIME_SHADOW_CHECK_OK_ORIGINAL_ENTRY_ONLINE" in x.stdout)
     need(durable_active(b,st,op,im,pub)[0]==oldid);b.probes(op)
     print("EMPLOYEE_SALES_EXACT_SYSTEMD_SHADOW_OK",flush=True)
-def wait_ready_socket(op,proxy,child):
+def wait_ready_socket(op,proxy,child,path=None,name=None):
+    path=op.HTTP if path is None else path;name=op.NAME if name is None else name
     for _ in range(50):
         need(child.poll() is None)
-        if os.path.lexists(op.HTTP):
-            s=op.HTTP.lstat()
+        if os.path.lexists(path):
+            s=path.lstat()
             need(stat.S_ISSOCK(s.st_mode) and s.st_uid==s.st_gid==UID)
-            try:exact=stat.S_IMODE(s.st_mode)==0o660 and os.getxattr(op.HTTP,op.ACL_XATTR)==op.acl(proxy,6,6)
+            try:exact=stat.S_IMODE(s.st_mode)==0o660 and os.getxattr(path,op.ACL_XATTR)==op.acl(proxy,6,6)
             except OSError:exact=False
             if exact:
-                logs=op.docker(["logs",op.NAME])
+                logs=op.docker(["logs",name])
                 if b"PUBLIC_EMPLOYEE_SALES_DURABLE_SCOPED_REVENUE_ONLY_PRECHECK_OK" in logs and b"PUBLIC_EMPLOYEE_DURABLE_ENTRY_ONLY_UNIX_PROXY_READY" in logs:return s
         time.sleep(.2)
     raise RuntimeError("HOLD")
@@ -298,6 +377,10 @@ def transition(v):
         touched=True;helper.apply(p,pp,hb,ib);peer_proof(p,op,im,peer,plan)
         write(STATE/"directory-peer-applied.json",canon({"format":"EMPLOYEE_SALES_DIRECTORY_PEER_APPLIED_V1","plan_pin":pp,"role":helper.ROLE,"hba_after":plan["hba_after"],"ident_after":plan["ident_after"],"roster_sha256":plan["directory_roster_sha256"],"no_business_writes":True}))
         shadow_check(q,b,st,op,p,peer,im,pub)
+        if STATE==SHADOW_STATE:
+            helper.rollback(p,pp,hb,ib);b.dbgate(op,p,peer);durable_active(b,st,op,im,pub);b.probes(op)
+            write(STATE/"shadow-applied.json",canon({"format":"WOKKER_EMPLOYEE_SALES_SHADOW_ONLY_V1","plan_pin":pp,"role_rolled_back":True,"original_entry_unchanged":True,"no_public_cutover":True}))
+            print("EMPLOYEE_SALES_SHADOW_ONLY_HTTPS_UNCHANGED_ROLE_ROLLED_BACK",flush=True);return 0
         entry_stopped=True;b.command(["systemctl","stop",b.SERVICE],timeout=45);op.stop_exact(im["local_config_id"]);cleanup(b,op,auth)
         DROP.parent.mkdir(mode=0o755);os.chmod(DROP.parent,0o755);write(DROP,DROP_BODY,0o644)
         b.command(["systemd-analyze","verify",str(b.UNIT)]);b.command(["systemctl","daemon-reload"])
@@ -335,10 +418,14 @@ def rollback(v):
 def diagnostic(stage,e):
     print("HOLD_EMPLOYEE_SALES_DURABLE_STAGE",stage,type(e).__name__,">".join(Path(f.filename).name+":"+str(f.lineno) for f in traceback.extract_tb(e.__traceback__)),flush=True)
 def main():
+    global STATE
     need(os.geteuid()==0);os.umask(0o077)
     a=argparse.ArgumentParser();a.add_argument("mode",choices=("review","transition","run","stop","rollback","shadow-run"))
     for name in ("source-dir","output-dir","review-receipt","approved-plan","approval-ref"):a.add_argument("--"+name)
-    a.add_argument("--approved-rollback",action="store_true");v=a.parse_args()
+    a.add_argument("--approved-rollback",action="store_true");a.add_argument("--shadow-only",action="store_true");v=a.parse_args()
+    if v.shadow_only:
+        need(v.mode in ("review","transition") and STATE==NORMAL_STATE);STATE=SHADOW_STATE
+    if v.mode in ("run","stop","rollback"):need(STATE==NORMAL_STATE)
     return {"review":lambda:review(v),"transition":lambda:transition(v),"run":run,"shadow-run":shadow_run,"stop":stop,"rollback":lambda:rollback(v)}[v.mode]() or 0
 if __name__=="__main__":
     try:raise SystemExit(main())

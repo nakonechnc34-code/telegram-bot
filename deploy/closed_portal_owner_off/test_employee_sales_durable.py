@@ -165,8 +165,9 @@ class DurableContract(unittest.TestCase):
         self.assertTrue(all(mount.get("/app/"+p)=="ro" for p in runtime.PINS))
         self.assertEqual(mount["/app/deploy/closed_portal_owner_off/sales_private_mount.py"],"ro")
         self.assertNotIn(str(op.HTTP.parent),mount);self.assertEqual(binds(public)[str(op.HTTP.parent)],"rw")
-        self.assertIn("--check-only",shadow);self.assertNotIn("--check-only",public)
-        self.assertIn("wokker-employee-sales-shadow-v2",shadow);self.assertNotIn(op.NAME,shadow)
+        self.assertEqual(mount[str(opmod.SHADOW_HTTP.parent)],"rw")
+        self.assertIn("--shadow-http",shadow);self.assertNotIn("--shadow-http",public)
+        self.assertIn("wokker-employee-sales-shadow-v3",shadow);self.assertNotIn(op.NAME,shadow)
         self.assertEqual(shadow[shadow.index("--network")+1],"none")
     def test_socket_creation_acl_ready_race_is_bounded(self):
         import stat
@@ -179,15 +180,37 @@ class DurableContract(unittest.TestCase):
         with patch.object(opmod.os.path,"lexists",return_value=True),patch.object(opmod.os,"getxattr",return_value=b"acl"),patch.object(opmod.time,"sleep"):
             self.assertIs(opmod.wait_ready_socket(op,99,child),ready)
         self.assertEqual(http.lstat.call_count,3)
+    def test_caddy_shadow_only_loopback_same_exact_routes(self):
+        import employee_sales_durable_operator as opmod
+        from pathlib import Path
+        path=Path(__file__).resolve().parents[2]/"deploy/wokker-maintenance-off/Caddyfile.employee-sales-pilot"
+        before=path.read_bytes();after=opmod.caddy_shadow_config(before,39193)
+        self.assertIn(b"http://wokkeruser.ru:39193 {\n    bind 127.0.0.1",after)
+        self.assertIn(b"reverse_proxy unix//run/wokker-employee-sales-shadow-http-v3/portal.sock",after)
+        self.assertEqual(after.replace(b"http://wokkeruser.ru:39193 {\n    bind 127.0.0.1",b"wokkeruser.ru {").replace(b"reverse_proxy unix//run/wokker-employee-sales-shadow-http-v3/portal.sock",b"reverse_proxy unix//run/wokker-employee-public/portal.sock"),before)
+        self.assertIn(b"admin off",after)
+    def test_protected_status_diagnostic_does_not_weaken_gate(self):
+        import employee_sales_durable_operator as opmod
+        import io
+        from contextlib import redirect_stdout
+        def probe(path,mobile=False,location=None):
+            if path=="/":return (303,b"") if mobile else (200,b'<form id="login"')
+            if path=="/mobile":return 200,b'id="login"'
+            return (404 if path=="/sales/mobile" else 401),b""
+        out=io.StringIO()
+        with redirect_stdout(out),self.assertRaises(RuntimeError):opmod.probes(SimpleNamespace(),probe,"SHADOW_CADDY")
+        self.assertIn("EMPLOYEE_SALES_ANON_GATE SHADOW_CADDY /sales/mobile 404",out.getvalue())
+        self.assertEqual(out.getvalue().count("EMPLOYEE_SALES_ANON_GATE"),6)
     def test_shadow_precedes_any_employee_outage(self):
         import inspect
         import employee_sales_durable_operator as opmod
         src=inspect.getsource(opmod.transition)
         self.assertLess(src.index("shadow_check("),src.index("entry_stopped=True"))
+        self.assertLess(src.index("if STATE==SHADOW_STATE:"),src.index("entry_stopped=True"))
         self.assertLess(src.index("entry_stopped=True"),src.index("DROP.parent.mkdir("))
         self.assertIn("helper.rollback(p,pp,hb,ib)",src)
         shadow=inspect.getsource(opmod.shadow_check)
-        for p in ("ProtectSystem=strict","NoNewPrivileges=true","PrivateTmp=true","ProtectHome=true","ReadWritePaths=/run","RuntimeMaxSec=75"):
+        for p in ("ProtectSystem=strict","NoNewPrivileges=true","PrivateTmp=true","ProtectHome=true","ReadWritePaths=/run","RuntimeMaxSec=120"):
             self.assertIn(p,shadow)
     def test_restore_order_original_entry_not_maintenance(self):
         import employee_sales_durable_operator as opmod

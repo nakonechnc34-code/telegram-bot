@@ -7,7 +7,7 @@ import argparse,fcntl,hashlib,importlib.util,json,os,re,stat,subprocess as sp,ti
 from datetime import datetime,timezone
 from pathlib import Path
 BASE=Path("/mnt/wokker-db-secure/employee-android-overlay-v1")
-STATE=Path("/mnt/wokker-db-secure/employee-guest-held-web-v1")
+STATE=Path("/mnt/wokker-db-secure/employee-guest-held-web-v2")
 RUN=Path("/run/wokker-employee-guest-held-web-receipt")
 SHADOW_RUN=Path("/run/wokker-employee-guest-held-shadow-receipt")
 SHADOW_HTTP=Path("/run/wokker-employee-guest-held-shadow-http-v1/portal.sock")
@@ -15,14 +15,14 @@ SHADOW_NAME="wokker-employee-guest-held-shadow-v1"
 DROP=Path("/etc/systemd/system/wokker-employee-entry.service.d/90-sales-preview.conf")
 DROP_BODY=b"""[Service]
 ExecStart=
-ExecStart=/usr/bin/python3 -I -B /mnt/wokker-db-secure/employee-guest-held-web-v1/employee_guest_held_overlay.py run
+ExecStart=/usr/bin/python3 -I -B /mnt/wokker-db-secure/employee-guest-held-web-v2/employee_guest_held_overlay.py run
 ExecStop=
-ExecStop=/usr/bin/python3 -I -B /mnt/wokker-db-secure/employee-guest-held-web-v1/employee_guest_held_overlay.py stop
+ExecStop=/usr/bin/python3 -I -B /mnt/wokker-db-secure/employee-guest-held-web-v2/employee_guest_held_overlay.py stop
 """
 BASE_SHA="e12f952b35b7aeea1a6ef14533961424f666710762eb026fb2f4207ff588b1cf"
 CADDY_SHA="4070f69c0128c4d68b93251e9308a66b4d1ea1570cb1949b618fde6c7e19b84f"
 ASSETS={"frontend/portal-pilot.js":"b2514a968515ba7a0bc0e5117f0e2cbfc37d097997db7864bde20ff527a34848","frontend/portal-mobile.js":"e00870e7698f992d04136535c904a2b68fc2dbc15a24c47ed609331bb2d2198b"}
-SOURCES={"portal-pilot.js":ASSETS["frontend/portal-pilot.js"],"portal-mobile.js":ASSETS["frontend/portal-mobile.js"],"public_employee_guest_held_runtime.py":"f2028ef0ddf4993a6819da3169551cdec7ab4f260868812c1066ea3cc6e2bb14","android_existing_native_mount.py":"2dbe86f061aa896bc86923b28d3690e9e2410c43a8f1ad89acef9fd205eaceef"}
+SOURCES={"portal-pilot.js":ASSETS["frontend/portal-pilot.js"],"portal-mobile.js":ASSETS["frontend/portal-mobile.js"],"public_employee_guest_held_runtime.py":"279a6437fa998a3331f90e30cb2ed93ed05c8f4198a6a02855c3b4695230f3a3","android_existing_native_mount.py":"2dbe86f061aa896bc86923b28d3690e9e2410c43a8f1ad89acef9fd205eaceef"}
 QUERIES={"/portal-pilot.js?v=13-project-visible-grants":SOURCES["portal-pilot.js"],"/portal-mobile.js?v=workdesk-tiles-2-roster-v7-calendar-notifications-point-map-window-v7-active-gates":SOURCES["portal-mobile.js"]}
 ENV={"PATH":"/usr/bin:/usr/sbin:/bin","LANG":"C"};UID=19002
 def need(v):
@@ -77,9 +77,16 @@ def remove_receipt(v,shadow=False):
     s=rr.lstat();need(rr.resolve()==rr and stat.S_ISDIR(s.st_mode) and s.st_uid==0 and s.st_gid==UID and stat.S_IMODE(s.st_mode)==0o750 and {p.name for p in rr.iterdir()}<={"guest.json"})
     if (rr/"guest.json").exists():v.raw(rr/"guest.json",0o440,UID);(rr/"guest.json").unlink()
     rr.rmdir()
+def precheck_trace(child):
+    if child.stdout is None:return
+    out,_=child.communicate(timeout=2)
+    for line in out.decode('ascii','replace').splitlines():
+        if re.fullmatch(r'HOLD_GUEST_HELD_WEB_ASSETS_PRECHECK [A-Za-z_]+ [A-Za-z0-9_.:<>-]+',line):print(line,flush=True)
 def wait_ready(op,proxy,child,path,name):
     for _ in range(75):
-        need(child.poll() is None)
+        if child.poll() is not None:
+            precheck_trace(child)
+            raise RuntimeError('HOLD child exit')
         if os.path.lexists(path):
             s=path.lstat();need(stat.S_ISSOCK(s.st_mode) and s.st_uid==s.st_gid==UID)
             try:exact=stat.S_IMODE(s.st_mode)==0o660 and os.getxattr(path,op.ACL_XATTR)==op.acl(proxy,6,6)
@@ -122,7 +129,7 @@ def shadow_run():
     child=None
     try:
         receipt(a,v,q,True);a.socket_dir(SHADOW_HTTP,op,proxy)
-        args=args_guest(a,u,v,op,r["plan"],True);child=sp.Popen(args,stdout=sp.DEVNULL,stderr=sp.DEVNULL,env=ENV)
+        args=args_guest(a,u,v,op,r["plan"],True);child=sp.Popen(args,stdout=sp.PIPE,stderr=sp.STDOUT,env=ENV)
         wait_ready(op,proxy,child,SHADOW_HTTP,SHADOW_NAME)
         c=json.loads(op.docker(["container","inspect",SHADOW_NAME]))[0];a.verify_container(c,args,im["local_config_id"])
         probe=lambda path,**kw:a.direct_probe(proxy,gid,SHADOW_HTTP,path,**kw)
@@ -151,7 +158,7 @@ def shadow_check():
       "/usr/bin/python3","-I","-B",str(STATE/"employee_guest_held_overlay.py"),"shadow-run"]
     z=sp.run(args,stdout=sp.PIPE,stderr=sp.PIPE,timeout=120,env=ENV)
     for line in z.stdout.decode("ascii","replace").splitlines():
-        if re.fullmatch(r"(?:EXISTING_ANDROID_ANON_GATE|EMPLOYEE_SALES_ANON_GATE GUEST_ASSETS_SHADOW) /[A-Za-z0-9_/-]+ [1-5][0-9]{2}",line) or re.fullmatch(r"HOLD_GUEST_HELD_WEB_ASSETS [A-Z]+ [A-Za-z_]+ [A-Za-z0-9_.:<>-]+",line):print(line,flush=True)
+        if re.fullmatch(r"(?:EXISTING_ANDROID_ANON_GATE|EMPLOYEE_SALES_ANON_GATE GUEST_ASSETS_SHADOW) /[A-Za-z0-9_/-]+ [1-5][0-9]{2}",line) or re.fullmatch(r"HOLD_GUEST_HELD_WEB_ASSETS [A-Z]+ [A-Za-z_]+ [A-Za-z0-9_.:<>-]+",line) or re.fullmatch(r"HOLD_GUEST_HELD_WEB_ASSETS_PRECHECK [A-Za-z_]+ [A-Za-z0-9_.:<>-]+",line):print(line,flush=True)
     need(z.returncode==0 and b"GUEST_HELD_WEB_ASSETS_SHADOW_OK_PUBLIC_UNCHANGED" in z.stdout)
     print("GUEST_HELD_WEB_ASSETS_EXACT_SYSTEMD_SHADOW_OK",flush=True)
 def profile(q,a,aq,u,base):

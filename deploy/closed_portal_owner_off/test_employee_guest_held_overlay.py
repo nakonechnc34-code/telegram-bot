@@ -2,6 +2,9 @@ from pathlib import Path
 from unittest.mock import patch
 from types import SimpleNamespace
 import unittest
+import symtable
+import contextlib
+import io
 import employee_guest_held_overlay as o
 ROOT=Path(__file__).resolve().parents[2]
 class Operator(unittest.TestCase):
@@ -13,6 +16,17 @@ class Operator(unittest.TestCase):
           "-v","/run/android:/run/wokker-android-receipt:ro","-v","/run/wokker-employee-public:/run/wokker-employee-public:rw",
           "--entrypoint","python","image","-I","-B","/run/public_employee_android_runtime.py","--receipt","/old/auth.json","--sales-receipt","/old/sales.json","--ui-receipt","/old/ui.json","--android-receipt","/old/android.json"]
         self.a=SimpleNamespace(args_android=lambda *x:list(self.base))
+    def test_runtime_main_uses_global_asset_pins(self):
+        path=ROOT/'deploy/closed_portal_owner_off/public_employee_guest_held_runtime.py'
+        symbols=symtable.symtable(path.read_text(),str(path),'exec')
+        main=next(s for s in symbols.get_children() if s.get_name()=='main')
+        self.assertTrue(main.lookup('ASSETS').is_global())
+        self.assertFalse(main.lookup('ASSETS').is_local())
+    def test_precheck_trace_only_fixed_exception_shape(self):
+        child=SimpleNamespace(stdout=True,communicate=lambda **kw:(b'private text token\nHOLD_GUEST_HELD_WEB_ASSETS_PRECHECK UnboundLocalError runtime.py:48\nHOLD_GUEST_HELD_WEB_ASSETS_PRECHECK invalid secret text\n',None))
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):o.precheck_trace(child)
+        self.assertEqual(out.getvalue(),'HOLD_GUEST_HELD_WEB_ASSETS_PRECHECK UnboundLocalError runtime.py:48\n')
     def test_exact_pins(self):
         for n,h in o.SOURCES.items():
             path=(ROOT/"frontend"/n) if n.endswith(".js") else (ROOT/"deploy/closed_portal_owner_off"/n)

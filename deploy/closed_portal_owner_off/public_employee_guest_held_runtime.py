@@ -62,8 +62,8 @@ def main():
     s=base.parse(sales_raw,auth_raw,auth,datetime.now(timezone.utc));ui_raw=entry.read_receipt(v.ui_receipt);ui=base.parse_ui(ui_raw,sales_raw,False)
     android_raw=entry.read_receipt(v.android_receipt);android_base.parse_android(android_raw,ui_raw,False)
     parse_guest(entry.read_receipt(v.guest_assets_receipt),android_raw,v.shadow_http)
-    from sales_visual_preview import ASSETS,asset
-    for name in ASSETS:asset(name)
+    from sales_visual_preview import ASSETS as SALES_VISUAL_ASSETS,asset
+    for name in SALES_VISUAL_ASSETS:asset(name)
     print("PUBLIC_EMPLOYEE_SALES_UI_OVERLAY_PINS_OK",flush=True)
     f=ui["fresh_source"];preview=BoundPreview(f["preview_path"],f["preview_sha256"],UID);doc=preview.read()
     need(doc["transfer_receipt_sha256"]==f["transfer_receipt_sha256"] and doc["source_index_sha256"]==f["source_review_sha256"] and doc["source_candidate_sha256"]==f["candidate_sha256"] and doc["source_scope_sha256"]==f["scope_sha256"] and doc["projection_sha256"]==f["projection_sha256"] and doc["observed_at"]==f["observed_at"] and len(doc["names"])==14)

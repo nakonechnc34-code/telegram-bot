@@ -1,0 +1,24 @@
+name: CONTROL full original contract OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/control_full_off/**'
+      - '.github/workflows/control-full-original-contract-off.yml'
+permissions:
+  contents: read
+jobs:
+  exact:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git fetch --depth=1 origin 65f2deff806eac5ce31913ce66597437baf08af8 9105bb2f72c1e5e373ce6a8f5d81e799edd7642b 46f96b9543381acf7f5b60e29af3cbbd80a87ff7 743eb617c154df15625be3130d6d0db16704a672
+          python deploy/control_full_off/original_contract.py > /tmp/control-source-review.jsonl
+          tail -n 1 /tmp/control-source-review.jsonl
+          python -c 'import json; d=json.loads(open("/tmp/control-source-review.jsonl").readline()); print(d["counts"]); assert d["activation_allowed"] is False'
+          git ls-tree -r --name-only 65f2deff806eac5ce31913ce66597437baf08af8 tests | grep -E '/[^/]*control[^/]*(\.py|\.spec\.js)$'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: control-source-route-review-off
+          path: /tmp/control-source-review.jsonl

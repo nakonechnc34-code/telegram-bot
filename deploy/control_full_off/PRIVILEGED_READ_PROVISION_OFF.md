@@ -1,0 +1,10 @@
+# Catalog-bound original Control privileged read roles – OFF
+Source operator candidate, no actual VPS. Reuses proven #1182 23 views/165 explicit columns/owner-only original 44 read/evidence route role, adds exact restored schema review, explicit approval pin and transactional technical NOLOGIN provisioning. No HBA/LOGIN/service/Caddy/portal/core/Sales changes. No real functional server test.
+
+Known actual metadata: catalog_digest 288060a4413338e18e9c3c00bf55aadf1262cbb7ba545dd6c1625b9d0e59a0c9, 29/29 relations, 243 columns, 62 indexes, 120 constraints, 315 triggers, 0 policies. Target postgres OID5/sysid7725413652487463386. Clean GitHub migration differs; never reuse fixture digest on actual. 
+Before actual role provisioning requalify prior exact #1120 four callable public metadata proof (routine digest 6632e68816e5ee2f8089c34ef62d5fa644ee3a3fbba2e724065eb54340134f9a) and exact SQL source Git digest. Do not globally revoke PUBLIC. 
+Root invocation metadata review only (separate source file exact hash): 
+```
+runuser -u postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -h /mnt/wokker-db-secure/socket -p 55432 -U postgres -d postgres -v expected_database_oid=5 -v expected_system_identifier=7725413652487463386 -v expected_catalog_digest=288060a4413338e18e9c3c00bf55aadf1262cbb7ba545dd6c1625b9d0e59a0c9 -v apply=false < privileged_read_provision_off.sql
+```
+Review returns exact plan JSON and CONTROL_PRIVILEGED_READ_NOLOGIN_PLAN_SHA256, including 165 matching column types, role/schema absent, catalog/identity and inherited PUBLIC CREATE/TEMP absence. HOLD any mismatch. Explicit technical owner approval separately required for `-v apply=true -v approved_plan=<review pin> -v approval_ref=<owner approval hash>`. Apply rechecks same catalog under ACCESS SHARE locks, creates only scoped roles/views, postchecks source-column exact grants/roles NOLOGIN/raw access denied/no extra executable capabilities, returns view digest. No public activation or data writes. GitHub only tests actual restricted role against synthetic migrated PG, production read worker and HBA/peer approval separate. Full ordinary and write roles still held.

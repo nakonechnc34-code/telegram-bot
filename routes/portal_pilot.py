@@ -231,6 +231,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=No
                     payload = {
                         "workdesk_role": workspace["workdesk_role"],
                         "connected_modules": workspace["connected_modules"],
+                        **({"held_modules": workspace["held_modules"]} if employee_pilot is not None else {}),
                         "kitchen_schedule_preview": employee_pilot is None and position in _MOBILE_KITCHEN_POSITIONS,
                         **({"control_mobile": workspace["control_mobile"]}
                            if "control_mobile" in workspace else {}),
@@ -258,7 +259,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=No
         # filter before BOTH workspace JSON and mobile embedded bootstrap.
         if employee_pilot is not None:
             from routes.portal_original import original_links
-            prior = original_links(user, connected).get("sales") if primary else None
+            prior_links = original_links(user, connected) if primary else connected
+            prior = prior_links.get("sales")
             released = {}
             if employee_workspace_filter is not None and prior in ("/sales", "/sales/mobile"):
                 link = await employee_workspace_filter(user, prior, mobile)
@@ -266,7 +268,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=No
                     released["sales"] = link
             return {"name": user.get("full_name") or "", "position": user.get("position") or "",
                     "workdesk_role": role_for(user.get("position"), user.get("is_super_admin") is True).value,
-                    "preview_modules": list(released), "connected_modules": released}
+                    "preview_modules": list(released), "connected_modules": released,
+                    "held_modules": sorted(set(prior_links).intersection({"staff","academy","orders","sales","time","schedule","control","medbooks","admin"})-set(released))}
         extras = {}
         if primary:
             from routes.control import control_allowed, is_mystery_guest

@@ -82,7 +82,7 @@ assert backend.login_user("blk96") is None
 async def exercise():
     sys.path.insert(0,str(ROOT/"deploy"/"closed_portal_owner_off"))
     import private_employee_launcher as launch
-    import public_employee_runtime as public_runtime
+    import public_employee_durable_runtime as public_runtime
     import public_proxy_guard_off as guard
     public_runtime.verify_role(lambda:conn(L),public_runtime.LOGIN,sql("SELECT oid::bigint FROM pg_database WHERE datname=current_database()")[0])
     public_runtime.verify_role(lambda:conn(S),public_runtime.SESSION,sql("SELECT oid::bigint FROM pg_database WHERE datname=current_database()")[0])
@@ -113,12 +113,16 @@ async def exercise():
             assert (await req("GET","/",{"X-Forwarded-For":"127.0.0.1"}))[0]==400
             assert (await req("GET","/",{"User-Agent":"iPhone"}))[0]==303
             assert (await req("GET","/mobile",{"User-Agent":"iPhone"}))[0]==200
+            for name,version in (("login-fir.png","b7605008057be923"),("home-fir.png","dc9765938eb84cd8"),("login-gifts.png","7a79c99a3cfcbade"),("home-gifts.png","0817353d6989bd62"),("tree.webp","6a7b52a35d922cd5")):
+                assert (await req("GET","/portal-vitrine-v1/"+name+"?v="+version))[0]==200
+                assert (await req("GET","/portal-vitrine-v1/"+name+"?v=wrong"))[0]==404
             for bad in ("blk96","fir95","gst94"):
                 assert (await login(bad))[0]==401
             tu=token(await login("mgr98"))
             assert (await req("GET","/api/portal/session",hdr(tu)))[0]==200
             code,raw,_=await req("GET","/api/portal/workspace",hdr(tu))
             assert code==200 and json.loads(raw)["connected_modules"]=={} and json.loads(raw)["preview_modules"]==[]
+            assert "sales" in json.loads(raw)["held_modules"] and all("/" not in name for name in json.loads(raw)["held_modules"])
             assert (await req("GET","/sales",hdr(tu)))[0]==404
             assert (await req("GET","/api/portal/desktop/personal-week/current",hdr(tu)))[0]==404
             projection=backend.session_user(central._session_db_key(tu,central._portal_secret()))
@@ -131,11 +135,11 @@ async def exercise():
             employee=token(await login("emp97",mobile=True));assert employee.startswith("m.")
             assert (await req("GET","/api/portal/session",hdr(employee)))[0]==200
             code,raw,_=await req("GET","/api/portal/mobile/workspace",hdr(employee))
-            assert code==200 and json.loads(raw)["connected_modules"]=={}
+            assert code==200 and json.loads(raw)["connected_modules"]=={} and "sales" not in json.loads(raw)["held_modules"]
             code,raw,_=await req("GET","/mobile",hdr(employee))
             assert code==200
             boot=re.search(r'<meta name="wokker-mobile-boot" content="([^"]*)"',raw.decode()).group(1)
-            assert json.loads(unescape(boot))["connected_modules"]=={}
+            assert json.loads(unescape(boot))["connected_modules"]=={} and "sales" not in json.loads(unescape(boot))["held_modules"]
             assert json.loads(unescape(boot))["kitchen_schedule_preview"] is False
             assert (await req("POST","/api/portal/logout",{**hdr(employee),"Origin":"https://wrong.invalid"}))[0]==403
             assert (await req("POST","/api/portal/logout",hdr(employee)))[0]==200

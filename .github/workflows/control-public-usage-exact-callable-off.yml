@@ -1,0 +1,41 @@
+name: CONTROL exact four callables OFF PG17
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/employee_control_public_usage_exact_callable_*'
+      - '.github/workflows/control-public-usage-exact-callable-off.yml'
+permissions:
+  contents: read
+jobs:
+  pg17:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: control_projection_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d control_projection_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: ci
+      PGPASSWORD: ci
+      PGDATABASE: control_projection_ci
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/control_projection_ci
+      ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: bash deploy/closed_portal_owner_off/employee_control_public_usage_exact_callable_ci.sh

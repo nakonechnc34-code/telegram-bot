@@ -1,0 +1,17 @@
+# CONTROL four exact callable review (OFF)
+Separate strengthened candidate of #1118. The only possible exception remains inherited PUBLIC USAGE (no CREATE/TEMP/raw relations/columns). Four exact callable SQL bodies are allowed, verified against original migration sources; a fifth even harmless stable function is HOLD. Existing strict #1115 and #1118 remain unchanged. Actual aggregate routine digest must be supplied from independently verified target catalog and explicitly approved (not generated or placed in source as authorization).
+
+| Callable | Pinned migration | Reviewed behavior |
+|---|---|---|
+| control_email_recipients | 030_control_email.sql | STABLE SQL INVOKER; selects recipient from settings/restaurant/template joins. No mail or mutation. Module role has no settings SELECT, no raw template/restaurant SELECT; direct function invocation under either private or public search path must fail. |
+| control_guest_evidence_public | 024_control_guest_report_review.sql | STABLE SQL INVOKER; returns boolean from caller-supplied composite fields and matching guest template. No raw template access. Private template projection includes only ordinary audit/checklist; caller can only compute with supplied composite and ordinary view, cannot infer whether a hidden raw guest template exists. Public search path denied. |
+| wokker_medbook_flagged_policy_v1 | 066_mobile_medbook_flagged_specialist.sql | IMMUTABLE SQL constant true, no table or employee data access. |
+| wokker_specialist_position | 064_mobile_medbook_grants.sql | IMMUTABLE SQL regexp/normalization equality on supplied string, no table access. |
+
+The exact source SHA256 values are of the body between migration dollar quotes, enforced by the read-only catalog and guard. Canonical full definitions and routine metadata are still included in the independent aggregate digest. All 12 trigger-only routines remain non-direct-callable, no trigger/create/TEMP rights. No extension, security definer, procedure, custom type/operator/cast/FDW, unsafe volatile callable, configuration override or extra schema. Actual per-function canonical hashes can be confirmed against PG17 CI logs (no bodies or live data).
+
+Run read-only `employee_control_public_usage_exact_callable_catalog.sql`; expected surface_ok and final exact_callable_ok both true, callable=4, remaining counts unchanged. Actual target aggregate digest must match prior reviewed private receipt. If source body mismatch, no provisioning, no auto approval.
+
+Only after independent explicit exception authorization, use `employee_control_public_usage_exact_callable_provision_off.sql` with expected_db_oid, expected_sysid, expected_public_digest and `control_apply=CONTROL_EXACT_FOUR_CALLABLES_EXCEPTION_APPROVED`. Roles remain NOLOGIN. No broad ACL revocation or production changes. Private exact peer still fixture-only, independently reviewed HBA/UID binding and #1111 combined shadow remain mandatory, coordinated with current Sales overlay. Not a general SQL sandbox.
+
+CI extracts the four exact CREATE definitions from source migrations into disposable PG17, logs canonical definition hashes, proves actual login ordinarily scoped view read, direct calls to sensitive helpers cannot read raw data (or disclose hidden template existence), pure helpers harmless, fifth callable and mismatch/definer rollback, runtime drift and direct grant denial. No live DB or user information.

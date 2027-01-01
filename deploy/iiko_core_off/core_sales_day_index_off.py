@@ -4,6 +4,9 @@ Only used after root exact materializer receipt qualification. No provider,
 DB or public activation. V2 reader can retain every certified day across
 midnight; unknown current presence never erases earlier last-known evidence.
 """
+import sys
+if __name__=="__main__" and len(sys.argv)==1:
+    print("CORE_SALES_DAY_INDEX_V2_OFF");raise SystemExit(0)
 from datetime import datetime,timezone,timedelta
 from core_sales_standing_publication_off import need,pin,utc,enc,sha,validate_pointer
 FORMAT="WOKKER_SALES_CORE_DAY_INDEX_V2"

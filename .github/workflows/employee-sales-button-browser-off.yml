@@ -1,0 +1,27 @@
+name: Native scoped Sales button Chromium OFF
+on:
+  pull_request:
+    paths:
+      - 'frontend/portal-module-launch-native-sales.js'
+      - 'deploy/closed_portal_owner_off/test_employee_sales_button_browser.py'
+      - 'deploy/closed_portal_owner_off/employee_sales_button_shadow.py'
+      - '.github/workflows/employee-sales-button-browser-off.yml'
+permissions: {contents: read}
+jobs:
+  chromium:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt aiohttp==3.13.3 psycopg2-binary==2.9.13 playwright==1.57.0
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m py_compile deploy/closed_portal_owner_off/{employee_sales_button_shadow,test_employee_sales_button_browser}.py
+      - shell: bash
+        run: |
+          PYTHONPATH="$PWD:$PWD/deploy/closed_portal_owner_off" python -B deploy/closed_portal_owner_off/test_employee_sales_button_browser.py

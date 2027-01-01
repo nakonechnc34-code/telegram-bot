@@ -13,3 +13,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 deploy/closed_portal_owner_off/test_private_owner_peer_stage.py
+      - run: |
+          set -euo pipefail
+          command -v getfacl && command -v setfacl
+          d=$(mktemp -d); chmod 700 "$d"
+          printf 'user::rwx\nuser:19001:--x\ngroup::---\nmask::--x\nother::---\n' | setfacl --set-file=- "$d"
+          test "$(stat -c %a "$d")" = 710
+          getfacl -cpn "$d" | grep -Fx 'user:19001:--x'
+          getfacl -cpn "$d" | grep -Fx 'group::---'
+          getfacl -cpn "$d" | grep -Fx 'other::---'
+          printf 'user::rwx\ngroup::---\nother::---\n' | setfacl --set-file=- "$d"
+          test "$(stat -c %a "$d")" = 700
+          rmdir "$d"

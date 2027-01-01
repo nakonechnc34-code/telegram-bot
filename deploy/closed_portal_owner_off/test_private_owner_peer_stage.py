@@ -24,9 +24,9 @@ class Peer(unittest.TestCase):
             m.restore(m.HBA,b"old",b"new",None)
             a.assert_called_once_with(m.HBA,b"new",b"old",None)
     def test_rollback_attempts_each_step(self):
-        with patch.object(m,"alter",side_effect=RuntimeError),patch.object(m,"restore") as restore,patch.object(m,"reload") as reload,patch.object(m,"verify_roles") as verify:
-            self.assertFalse(m.rollback(b"h",None,b"i",None))
-            self.assertEqual(restore.call_count,2);reload.assert_called_once();verify.assert_called_once_with(False)
+        with patch.object(m,"alter",side_effect=RuntimeError),patch.object(m,"restore") as restore,patch.object(m,"reload") as reload,patch.object(m,"verify_roles") as verify,patch.object(m,"restore_acl") as acl:
+            self.assertFalse(m.rollback(b"h",None,b"i",None,{"id":1}))
+            self.assertEqual(restore.call_count,2);reload.assert_called_once();verify.assert_called_once_with(False);acl.assert_called_once_with({"id":1})
     def test_ephemeral_proof_network_none(self):
         with patch.object(m,"cmd",return_value="PRIVATE_PEER_TWO_ROLE_LOGIN_OK") as cmd:
             m.proof("sha256:"+"a"*64)
@@ -35,6 +35,13 @@ class Peer(unittest.TestCase):
             self.assertEqual(a[a.index("--user")+1],"19001:19001")
             self.assertEqual(a[a.index("--entrypoint")+1],"python")
             self.assertNotIn("-p",a)
+    def test_acl_only_named_uid(self):
+        self.assertEqual(m.ACL_BEFORE,"user::rwx\ngroup::---\nother::---")
+        self.assertEqual(m.ACL_AFTER,"user::rwx\nuser:19001:--x\ngroup::---\nmask::--x\nother::---")
+        identity={"dir_inode":1}
+        with patch.object(m,"socket_acl",side_effect=[(m.ACL_BEFORE,identity),(m.ACL_AFTER,identity)]),patch.object(m,"cmd") as cmd:
+            m.set_acl(m.ACL_BEFORE,m.ACL_AFTER,identity)
+            cmd.assert_called_once_with(["setfacl","--set-file=-",str(m.SOCKET)],(m.ACL_AFTER+"\n").encode())
     def test_plan_canonical(self):
         self.assertEqual(m.sha(m.canonical({"b":2,"a":1})),m.sha(m.canonical({"a":1,"b":2})))
 if __name__=="__main__":unittest.main()

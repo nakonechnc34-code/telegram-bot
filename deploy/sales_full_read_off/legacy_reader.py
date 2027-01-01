@@ -275,7 +275,7 @@ class ExactLegacy:
             else:rows=await conn.fetch(query,*args)
             return ns["filter_scope"](rows,allowed)
         ns["_sales_restaurant_scope"]=scoped
-        funcs=["_SALES_ACTUAL_RECORD","_SALES_CHANNEL_TYPES","_SALES_ORDER_TYPES","_SALES_CHANNEL_KEYS","_to_date","_where","_order_type_mapping","_plan_hall_methods","_incomplete_iiko_points","_channel_receipt_coverage","_executive_restaurant_metrics","_sales_hourly_pace","_sales_period_metrics","_sales_completed_hour_condition","_portal_home_sales_totals","sales_dashboard_data","sales_plans_data","sales_hourly_comparison","sales_hourly_average","sales_restaurant_turnover","sales_order_type_report","sales_products","sales_records","_rec_to_json","sales_restaurants","sales_order_type_settings","sales_rating"]
+        funcs=["DEFAULT_ORDER_TYPES","_SALES_ACTUAL_RECORD","_SALES_CHANNEL_TYPES","_SALES_ORDER_TYPES","_SALES_CHANNEL_KEYS","_to_date","_where","_order_type_mapping","_plan_hall_methods","_incomplete_iiko_points","_channel_receipt_coverage","_executive_restaurant_metrics","_sales_hourly_pace","_sales_period_metrics","_sales_completed_hour_condition","_portal_home_sales_totals","sales_dashboard_data","sales_plans_data","sales_hourly_comparison","sales_hourly_average","sales_restaurant_turnover","sales_order_type_report","sales_products","sales_records","_rec_to_json","sales_restaurants","sales_order_type_settings","sales_rating"]
         select(root,"routes/sales.py",funcs,ns)
         errors={n:sorted(globals_missing(ns[n],ns)) for n in funcs if isinstance(ns[n],types.FunctionType) and globals_missing(ns[n],ns)}
         errors.update({"rating."+n:sorted(globals_missing(board[n],board)) for n in ("parse","summarize","board") if globals_missing(board[n],board)})

@@ -1,5 +1,7 @@
 """Portal coexistence policy, unknown containers and exact pins."""
-import json,tempfile,unittest
+import json,tempfile,unittest,os,stat,socket
+from unittest.mock import patch
+from types import SimpleNamespace
 from datetime import datetime,timezone,timedelta
 from pathlib import Path
 from copy import deepcopy
@@ -45,4 +47,56 @@ class Coexist(unittest.TestCase):
         self.assertEqual(c.validate_proof(doc,scope,owner,exp,t),{self.id:self.rec})
         for d in (dict(doc,owner_sha256="e"*64),dict(doc,expires_at=(exp+timedelta(seconds=1)).isoformat()),dict(doc,containers=[self.rec,self.rec])):
             with self.assertRaises(ValueError):c.validate_proof(d,scope,owner,exp,t)
+
+    def test_public_exact_socket_and_mount_profile(self):
+        row=deepcopy(self.row);row["Name"]=c.PUBLIC_NAME;row["Config"]["User"]="19001:19001";row["State"]={"Running":True}
+        row["HostConfig"]["AutoRemove"]=True;row["HostConfig"]["Tmpfs"]={"/tmp":"rw,noexec,nosuid,nodev,size=16m"}
+        row["Mounts"]=[dict(Type="bind",Source=(dst if dst in ("/mnt/wokker-db-secure/socket",str(c.PUBLIC_SOCKET_DIR)) else self.mount),Destination=dst,RW=rw) for dst,rw in c.PUBLIC_MOUNTS.items()]
+        with patch.object(c,"public_socket_proof",return_value={"fixture":"pinned"}):
+            rec=c.profile(row,self.vault,self.id,self.image,c.PUBLIC_NAME)
+            self.assertEqual(rec["name"],c.PUBLIC_NAME)
+            altered=deepcopy(row);altered["Mounts"][-1]["Source"]="/run/unreviewed"
+            with self.assertRaises(ValueError):c.profile(altered,self.vault,self.id,self.image,c.PUBLIC_NAME)
+            altered=deepcopy(row);altered["Name"]="/ordinary"
+            with self.assertRaises(ValueError):c.profile(altered,self.vault,self.id,self.image,"/ordinary")
+    def test_public_socket_proof_exact_acl_and_scope(self):
+        base=Path(self.tmp.name);rd=base/"receipt";rd.mkdir();sd=base/"public";sd.mkdir()
+        t=datetime.now(timezone.utc);proxy=29001
+        doc=dict(format="WOKKER_OWNER_PUBLIC_BROWSER_PILOT_V1",mode="OWNER_LOGIN_ONLY_PUBLIC_HTTPS",
+                 runtime_uid=19001,runtime_gid=19001,public_ingress=True,sales_public=False,module_writes=False,
+                 created_at=(t-timedelta(minutes=1)).isoformat(),expires_at=(t+timedelta(minutes=5)).isoformat(),
+                 public_approval_pin="c"*64,proxy_uid=proxy)
+        raw=json.dumps(doc).encode();(rd/"public.json").write_bytes(raw)
+        sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);self.addCleanup(sock.close);sock.bind(str(sd/"portal.sock"))
+        mount_map=dict(c.PUBLIC_MOUNTS);del mount_map[str(c.PUBLIC_SOCKET_DIR)];mount_map[str(sd)]=True
+        mounts=[dict(type="bind",source=(str(rd) if dst=="/run/wokker-public-receipt" else dst),destination=dst,rw=rw) for dst,rw in mount_map.items()]
+        real_lstat=Path.lstat
+        def meta(path):
+            q=str(path);st=real_lstat(path)
+            if path==rd:return SimpleNamespace(st_mode=stat.S_IFDIR|0o750,st_uid=0,st_gid=19001)
+            if path==sd:return SimpleNamespace(st_mode=stat.S_IFDIR|0o710,st_uid=19001,st_gid=19001,st_dev=st.st_dev,st_ino=st.st_ino)
+            if path==sd/"portal.sock":return SimpleNamespace(st_mode=stat.S_IFSOCK|0o660,st_uid=19001,st_gid=19001,st_dev=st.st_dev,st_ino=st.st_ino)
+            return st
+        with patch.object(c,"PUBLIC_SOCKET_DIR",sd),patch.object(c,"PUBLIC_MOUNTS",mount_map),patch.object(Path,"lstat",meta),\
+             patch.object(c.os,"fstat",return_value=SimpleNamespace(st_mode=stat.S_IFREG|0o440,st_uid=0,st_gid=19001,st_nlink=1,st_size=len(raw))),\
+             patch.object(c.os,"getxattr",side_effect=lambda path,*_:c.acl(proxy,7,1) if path==sd else c.acl(proxy,6,6)):
+            proof=c.public_socket_proof(mounts);self.assertEqual(len(proof["acl_sha256"]),64)
+        with patch.object(c,"PUBLIC_SOCKET_DIR",sd),patch.object(c,"PUBLIC_MOUNTS",mount_map),patch.object(Path,"lstat",meta),\
+             patch.object(c.os,"fstat",return_value=SimpleNamespace(st_mode=stat.S_IFREG|0o440,st_uid=0,st_gid=19001,st_nlink=1,st_size=len(raw))),\
+             patch.object(c.os,"getxattr",return_value=b"wrong"):
+            with self.assertRaises(ValueError):c.public_socket_proof(mounts)
+    def test_public_exact_retirement_once_only(self):
+        public=dict(self.rec,name=c.PUBLIC_NAME);row=deepcopy(self.row);row["Name"]=c.PUBLIC_NAME;row["State"]={"Running":True};row["HostConfig"]["AutoRemove"]=True
+        visible={self.id}
+        def docker(*a):
+            if a[0]=="ps":return ("\n".join(sorted(visible))+("\n" if visible else "")).encode()
+            return json.dumps([row]).encode()
+        with patch.object(c,"profile",return_value=public):
+            g=c.Guard(self.vault,{self.id:public});self.assertTrue(g(docker))
+            visible.clear()
+            with self.assertRaises(ValueError):g(docker)
+            visible.add(self.id);g.allow_public_retirement();self.assertTrue(g(docker))
+            visible.clear();self.assertTrue(g(docker))
+            visible.add(self.id)
+            with self.assertRaises(ValueError):g(docker)
 if __name__=="__main__":unittest.main()

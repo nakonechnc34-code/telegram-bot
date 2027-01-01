@@ -1,0 +1,51 @@
+name: Caddy exact native pilot proxy candidate OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/wokker-maintenance-off/Caddyfile.native-public-pilot'
+      - 'deploy/wokker-maintenance-off/test_native_proxy_fixture.py'
+      - '.github/workflows/caddy-native-pilot-proxy-off.yml'
+permissions: {contents: read}
+jobs:
+  proxy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          root="$GITHUB_WORKSPACE/deploy/wokker-maintenance-off"
+          image=caddy:2.6.2@sha256:16f4d944907ac8adc93e11df3e4d1b8405d42e4f45e6bc1aae4eb1119552ee79
+          docker pull "$image"
+          docker run --rm --network none "$image" caddy version | grep '^v2.6.2'
+          site="/srv/wokker-maintenance/current"
+          docker run --rm --network none -v "$root/site:$site:ro" -v "$root/Caddyfile.native-public-pilot:/etc/caddy/Caddyfile:ro" "$image" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          d=$(mktemp -d "$RUNNER_TEMP/caddy-native.XXXXXX")
+          mkdir "$d/sock"; chmod 777 "$d/sock"
+          python3 "$root/test_native_proxy_fixture.py" "$d/sock/portal.sock" &
+          backend=$!
+          sed 's/^wokkeruser\.ru {/http:\/\/127.0.0.1:18089 {/' "$root/Caddyfile.native-public-pilot" > "$d/Caddyfile"
+          name=wokker-caddy-native-fixture
+          trap 'kill "$backend" 2>/dev/null || true; docker stop "$name" >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 30); do test -S "$d/sock/portal.sock" && break; sleep 1; done
+          test -S "$d/sock/portal.sock"
+          docker run --rm -d --name "$name" --network host -v "$root/site:$site:ro" -v "$d/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$d/sock:/run/wokker-portal-public:ro" "$image" caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+          url=http://127.0.0.1:18089
+          for i in $(seq 1 30); do curl -sS -o /dev/null "$url/" && break; sleep 1; done
+          curl -fsS -H 'X-Wokker-Verified-Client-IP: 203.0.113.1' -H 'X-Forwarded-For: 203.0.113.2' -H 'Forwarded: host=invalid' -H 'X-Real-IP: 203.0.113.3' "$url/" > "$d/result.json"
+          python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert r["host"]=="wokkeruser.ru" and r["client_ip"]=="127.0.0.1" and r["forwarded_present"] is False' "$d/result.json"
+          curl -fsS -H 'Origin: https://wokkeruser.ru' -H 'Content-Type: application/json' --data '{}' "$url/api/portal/login" > "$d/result.json"
+          python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert r["origin"]=="https://wokkeruser.ru" and r["body_size"]==2' "$d/result.json"
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/api/legacy/login" -X POST)" = 405
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/sales/mobile")" = 404
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/maintenance.css")" = 200
+          kill "$backend"; wait "$backend" || true
+          test "$(curl -sS -D "$d/headers" -o "$d/entry.html" -w '%{http_code}' "$url/")" = 503
+          cmp "$d/entry.html" "$root/site/index.html"
+          grep -i '^Content-Security-Policy:.*script-src.*none.*form-action.*none' "$d/headers"
+          ! grep -qi '^Set-Cookie:' "$d/headers"
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/api/portal/login" -X POST)" = 503
+          echo CADDY_262_NATIVE_PROXY_SANITIZED_HEADERS_STATIC_503_FALLBACK_OK

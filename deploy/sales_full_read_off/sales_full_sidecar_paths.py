@@ -1,0 +1,4 @@
+"""Exact public Sales web sidecar paths; separate from entry/Android scope."""
+READS=frozenset(["/sales","/sales/mobile","/sales/revenue-preview","/sales.css","/sales-v47.css","/sales.js","/sales/mobile/app.css","/sales/mobile/app.js","/sales/mobile/manifest.webmanifest","/sales/mobile/icon-192.png","/sales/mobile/icon-512.png","/sales/native-readonly-guard.js","/portal-module.css","/portal-module.js","/api/portal/sales/restaurants"])
+POSTS=frozenset(["/api/sales/me","/api/sales/restaurants","/api/sales/dashboard","/api/sales/restaurant-turnover","/api/sales/order-type-report","/api/sales/hourly-average","/api/sales/hourly-comparison","/api/sales/plans","/api/sales/rating","/api/sales/products","/api/sales/records","/api/sales/order-type-settings","/api/portal/sales/overview","/api/portal/sales/plans","/api/portal/sales/rating"])
+def allowed():return frozenset({("GET",p) for p in READS}|{("POST",p) for p in POSTS})

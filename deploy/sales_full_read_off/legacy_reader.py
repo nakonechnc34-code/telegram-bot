@@ -310,16 +310,40 @@ VERIFY="""SELECT current_user,session_user,current_database(),current_setting('t
  NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls OR rolinherit),
  NOT EXISTS(SELECT FROM pg_auth_members WHERE member=r.oid),
  NOT has_database_privilege(current_database(),'CREATE,TEMP'),
- NOT EXISTS(SELECT FROM pg_namespace n WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND left(n.nspname,3)<>'pg_' AND has_schema_privilege(n.oid,'CREATE'))
+ NOT EXISTS(SELECT FROM pg_namespace n WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND left(n.nspname,3)<>'pg_' AND has_schema_privilege(n.oid,'CREATE')),
+ current_setting('server_version_num'),current_setting('port'),(SELECT oid::bigint FROM pg_database WHERE datname=current_database()),rolcanlogin AND rolconnlimit=2,
+ NOT EXISTS(SELECT FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND left(n.nspname,3)<>'pg_' AND f.prosecdef AND has_schema_privilege(n.oid,'USAGE') AND has_function_privilege(f.oid,'EXECUTE')),
+ NOT EXISTS(SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND left(n.nspname,3)<>'pg_' AND CASE WHEN c.relkind='S' THEN has_sequence_privilege(c.oid,'USAGE,SELECT,UPDATE') ELSE false END)
  FROM pg_roles r WHERE rolname=current_user"""
 ACL="""SELECT n.nspname,c.relname,has_table_privilege(c.oid,'SELECT'),has_any_column_privilege(c.oid,'SELECT'),
  has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(c.oid,'INSERT,UPDATE,REFERENCES')
  FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
  WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND left(n.nspname,3)<>'pg_' AND c.relkind IN ('r','p','v','m','f')"""
 class Reader:
-    def __init__(self,source_root,factory,boundary):
-        need(callable(factory) and isinstance(boundary,Boundary))
-        self.legacy=ExactLegacy(source_root);self.factory=factory;self.boundary=boundary;self.limit=asyncio.Semaphore(2)
+    def __init__(self,source_root,factory,boundary,db_oid=5,view_digest=None):
+        need(callable(factory) and isinstance(boundary,Boundary) and type(db_oid)is int and db_oid>0 and (view_digest is None or pin(view_digest)))
+        self.legacy=ExactLegacy(source_root);self.factory=factory;self.boundary=boundary;self.db_oid=db_oid;self.view_digest=view_digest;self.limit=asyncio.Semaphore(2)
+    async def verify(self,raw_conn):
+        await raw_conn.execute("SET LOCAL search_path=pg_catalog,sales_full_read")
+        await raw_conn.execute("SET LOCAL statement_timeout='5s'")
+        await raw_conn.execute("SET LOCAL lock_timeout='1500ms'")
+        r=await raw_conn.fetchrow(VERIFY)
+        need(tuple(r)==(ROLE,ROLE,"postgres","on",True,True,True,True,True,"170012","55432",self.db_oid,True,True,True))
+        visible=set()
+        for schema,name,table,col,writes in await raw_conn.fetch(ACL):
+            need(not writes)
+            if table or col:
+                need(schema==SCHEMA and name in VIEW_NAMES and table);visible.add(name)
+        need(visible==VIEW_NAMES)
+        if self.view_digest is not None:
+            await raw_conn.execute("SET LOCAL search_path=pg_catalog,public")
+            actual=await raw_conn.fetchval("""SELECT encode(sha256(convert_to(jsonb_agg(jsonb_build_array(c.relname,pg_get_viewdef(c.oid,false),c.reloptions) ORDER BY c.relname)::text,'UTF8')),'hex') FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='sales_full_read' AND c.relkind='v'""")
+            need(actual==self.view_digest)
+            await raw_conn.execute("SET LOCAL search_path=pg_catalog,sales_full_read")
+    async def verify_startup(self):
+        async with self.factory() as raw_conn:
+            async with raw_conn.transaction(isolation="repeatable_read",readonly=True):
+                await self.verify(raw_conn)
     async def read(self,op,body,scope):
         need(isinstance(scope,Scope))
         try:body,period=validate(op,body,scope,self.boundary)
@@ -330,17 +354,7 @@ class Reader:
         try:
             async with self.factory() as raw_conn:
                 async with raw_conn.transaction(isolation="repeatable_read",readonly=True):
-                    r=await raw_conn.fetchrow(VERIFY)
-                    need(tuple(r)==(ROLE,ROLE,"postgres","on",True,True,True,True,True))
-                    visible=set()
-                    for schema,name,table,col,writes in await raw_conn.fetch(ACL):
-                        need(not writes)
-                        if table or col:
-                            need(schema==SCHEMA and name in VIEW_NAMES and table);visible.add(name)
-                    need(visible==VIEW_NAMES)
-                    await raw_conn.execute("SET LOCAL search_path=pg_catalog,sales_full_read")
-                    await raw_conn.execute("SET LOCAL statement_timeout='5s'")
-                    await raw_conn.execute("SET LOCAL lock_timeout='1500ms'")
+                    await self.verify(raw_conn)
                     await raw_conn.fetchval("SELECT set_config('wokker_sales_read.keys',$1,true)",json.dumps(scope.historical,ensure_ascii=False))
                     await raw_conn.fetchval("SELECT set_config('wokker_sales_read.cutoff',$1,true)",self.boundary.certified_through.isoformat())
                     req=Request(body,scope,period,SafeConnection(raw_conn))

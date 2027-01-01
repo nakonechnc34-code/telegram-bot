@@ -26,9 +26,9 @@ def peer(writer,expected):
     sk=writer.get_extra_info("socket");need(sk is not None and type(expected)is int and expected>0)
     _,uid,_=struct.unpack("3i",sk.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize("3i")))
     need(uid==expected)
-async def read_frame(r,max_size):
-    n=struct.unpack("!I",await asyncio.wait_for(r.readexactly(4),5))[0];need(0<n<=max_size)
-    return await asyncio.wait_for(r.readexactly(n),5)
+async def read_frame(r,max_size,timeout=5):
+    n=struct.unpack("!I",await asyncio.wait_for(r.readexactly(4),timeout))[0];need(0<n<=max_size)
+    return await asyncio.wait_for(r.readexactly(n),timeout)
 async def write_frame(w,data,max_size):
     need(0<len(data)<=max_size);w.write(struct.pack("!I",len(data))+data);await asyncio.wait_for(w.drain(),5)
 def signed_scope(s):
@@ -69,7 +69,7 @@ class Client:
             r,w=await asyncio.wait_for(asyncio.open_unix_connection(str(self.path)),2);peer(w,self.uid)
             p={"kind":"SALES_FULL_READ_V1","nonce":secrets.token_hex(32),"issued":int(time.time()),"op":op,"body":b,"scope":signed_scope(scope)}
             await write_frame(w,pack(self.key,p),MAX_REQ)
-            q=unpack(await read_frame(r,MAX_RES),self.key,"SALES_FULL_RESPONSE_V1")
+            q=unpack(await read_frame(r,MAX_RES,15),self.key,"SALES_FULL_RESPONSE_V1")
             need(set(q)=={"kind","nonce","request_sha256","status","body"} and q["nonce"]==p["nonce"] and q["request_sha256"]==hashlib.sha256(canon(p)).hexdigest() and q["status"] in (200,400,403,404,503) and type(q["body"])is dict)
             return q["status"],q["body"]
         finally:

@@ -72,6 +72,8 @@ jobs:
           test "$(docker exec "$name" psql -X -At -h "$socket" -p55432 -U postgres -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'wokker_sales_full_%' AND NOT rolcanlogin")" = 2
           # Disposable CI-only activation, never copied into actual DDL.
           docker exec "$name" psql -X -v ON_ERROR_STOP=1 -h "$socket" -p55432 -U postgres -c "ALTER ROLE wokker_sales_full_reader LOGIN CONNECTION LIMIT 2"
-          SALES_FULL_FIXTURE_SOURCE="$src" PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_legacy_reader.py -v
+          docker exec -i "$name" psql -X -At -v ON_ERROR_STOP=1 -v expected_database_oid="$oid" -v expected_system_identifier="$systemid" -v expected_view_digest="$viewdigest" -v expected_reader_login=true -h "$socket" -p55432 -U postgres < deploy/sales_full_read_off/private_peer_catalog.sql | grep -Fx SALES_FULL_READ_PRIVATE_PEER_CATALOG_OK
+          SALES_FULL_VIEW_DIGEST="$viewdigest" SALES_FULL_FIXTURE_SOURCE="$src" PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_legacy_reader.py -v
           PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_historical_boundary.py -v
           PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_local_history_authority.py -v
+          PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_private_peer_runtime.py -v

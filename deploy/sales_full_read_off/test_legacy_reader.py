@@ -24,7 +24,7 @@ ROWS=[dict(key="a",name="A",active=True,territory_manager_id=2),dict(key="b",nam
 def body(r):return json.loads(r.body)
 class FullReader(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.reader=Reader(SOURCE,factory,Boundary(DAY,"a"*64))
+        self.reader=Reader(SOURCE,factory,Boundary(DAY,"a"*64),view_digest=os.environ.get("SALES_FULL_VIEW_DIGEST"))
         self.own=native_scope(owner(),ROWS);self.tu=native_scope(tu(),ROWS)
     async def call(self,op,b=None,scope=None,status=200):
         r=await self.reader.read(op,b or {},scope or self.tu)
@@ -65,6 +65,7 @@ class FullReader(unittest.IsolatedAsyncioTestCase):
         # Today's uncertified saved rows are never returned as live.
         await self.call("products",{"period":"30d"},status=503)
     async def test_unix_worker_reuses_exact_reader_scope_and_denies_wrong_key(self):
+        await self.reader.verify_startup()
         from native_gateway import Worker,Client,ROUTES
         self.assertNotIn(("POST","/api/sales/import"),ROUTES)
         self.assertNotIn(("POST","/api/sales/login"),ROUTES)

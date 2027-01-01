@@ -7,7 +7,7 @@ from unittest.mock import patch
 from aiohttp import web
 from playwright.async_api import async_playwright
 from psycopg2.extras import RealDictRow
-from native_gateway import Client,NativeMount
+from native_gateway_public_assets import Client,NativeMount
 from sales_original_frontend import STATIC_ASSETS
 ROW=[dict(key="fixture",name="Fixture",active=True,territory_manager_id=1)]
 async def directory():return ROW

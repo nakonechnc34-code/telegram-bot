@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory() as d:
 df=p.dockerfile(p.BASE_TAG)
 assert b"RUN " not in df and ("FROM "+p.BASE_TAG).encode() in df
 assert b"launcher.py" in df and b"private_sales_owner_runtime.py" not in df
-assert b"COPY routes/" in df and b"COPY utils/" in df and b"EXPOSE" not in df and b"VOLUME" not in df
+assert b"COPY payload/ /app/" in df and b"EXPOSE" not in df and b"VOLUME" not in df
 for wrong in ("base:tag",p.BASE_TAG+"\nRUN unexpected"):
     try:p.dockerfile(wrong)
     except p.Hold:pass

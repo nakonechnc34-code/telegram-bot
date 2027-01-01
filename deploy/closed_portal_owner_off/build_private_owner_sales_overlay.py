@@ -63,7 +63,7 @@ def image(dock,tag,env,allow_missing=False):
     return d[0]
 def dockerfile(base):
     need(base==BASE_TAG)
-    return ("FROM "+base+"\nCOPY routes/ /app/routes/\nCOPY utils/ /app/utils/\nCOPY deploy/closed_portal_owner_off/ /app/deploy/closed_portal_owner_off/\n"
+    return ("FROM "+base+"\nCOPY payload/ /app/\n"
        'LABEL org.wokker.private-owner-sales-overlay="'+REV+'"\n'
        "ENTRYPOINT "+json.dumps(ENTRY,separators=(",",":"))+"\nCMD []\n").encode()
 
@@ -105,7 +105,10 @@ def main():
          and b["Config"].get("Labels",{}).get("org.wokker.private-owner-overlay")==BASE_REV)
     need(image(dock,NEW_TAG,env,allow_missing=True) is None)
     files=source(checkout,env)
-    stage_context(ctx,files)
+    payload=ctx/"payload";payload.mkdir(mode=0o755);os.chmod(payload,0o755)
+    # Copy nested directory entries as well as file modes, not only the
+    # contents of a potentially existing root-only inherited directory.
+    stage_context(payload,files)
     df=dockerfile(BASE_TAG)
     with (ctx/"Dockerfile").open("xb") as f:f.write(df)
     command(dock+["build","--network","none","--pull=false","--platform","linux/amd64","--force-rm","-t",NEW_TAG,str(ctx)],

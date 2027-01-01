@@ -9,7 +9,7 @@ permissions: {contents: read}
 jobs:
   source-builder:
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
         with:
@@ -18,3 +18,34 @@ jobs:
       - run: |
           git fetch --no-tags --depth=1 origin 6eb8042ef0c94b618f9ad2919b28684d9c4d0b46
           python3 -I -B tests/closed_portal_owner_off/private_owner_sales_overlay_fixture.py
+      - name: Disposable Docker exact overlay, nonroot synthetic read probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          base="wokker-private-owner-off/runtime:2d2d6c5a4d7ef06b6793c4bee82b42ef84df2747"
+          new="wokker-private-owner-sales-off/runtime:6eb8042ef0c94b618f9ad2919b28684d9c4d0b46"
+          trap 'docker image rm "$new" "$base" >/dev/null 2>&1 || true; sudo rm -rf -- "$tmp"' EXIT
+          mkdir "$tmp/base"
+          cat >"$tmp/base/Dockerfile" <<'EOF'
+          FROM python:3.11.11-slim-bookworm
+          RUN mkdir -p /app/routes /app/utils /app/deploy/closed_portal_owner_off && chmod 700 /app/routes /app/utils /app/deploy/closed_portal_owner_off && touch /app/routes/portal_pilot.py /app/deploy/closed_portal_owner_off/launcher.py && chmod 600 /app/routes/portal_pilot.py /app/deploy/closed_portal_owner_off/launcher.py
+          LABEL org.wokker.private-owner-overlay="2d2d6c5a4d7ef06b6793c4bee82b42ef84df2747"
+          ENTRYPOINT ["python","-I","-B","/app/deploy/closed_portal_owner_off/launcher.py"]
+          CMD []
+          EOF
+          docker pull python:3.11.11-slim-bookworm
+          docker build --network none --pull=false -t "$base" "$tmp/base"
+          id=$(docker image inspect -f '{{.Id}}' "$base")
+          sudo cp -a "$GITHUB_WORKSPACE" "$tmp/source"
+          sudo chown -R root:root "$tmp/source"
+          sudo install -d -m 700 "$tmp/output"
+          set +e
+          sudo python3 -I -B "$tmp/source/deploy/closed_portal_owner_off/build_private_owner_sales_overlay.py" --source-git "$tmp/source" --expected-base-id "$id" --output-dir "$tmp/output" --build-only
+          rc=$?
+          set -e
+          test "$rc" = 78
+          sudo test -f "$tmp/output/overlay-receipt.json"
+          # Exact old/new reviewed files can be read by actual intended UID/GID.
+          # No application startup, socket, database, provider or mounts.
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges=true --user 19001:19001 --entrypoint python "$new" -I -B -c 'from pathlib import Path; import os,stat; paths=["routes/portal_control.py","routes/portal_pilot.py","routes/portal_timesheet.py","routes/procurement.py","routes/timesheet.py","utils/closed_read_gateway_off.py","deploy/closed_portal_owner_off/launcher.py","deploy/closed_portal_owner_off/private_owner_runtime.py","deploy/closed_portal_owner_off/sales_private_mount.py","deploy/closed_portal_owner_off/private_sales_owner_runtime.py","deploy/closed_portal_owner_off/sales_legacy_history.py"]; assert os.getuid()==19001 and all((Path("/app")/p).read_bytes() and stat.S_IMODE((Path("/app")/p).stat().st_mode)==0o644 for p in paths); print("UID19001_EXACT_ELEVEN_RUNTIME_FILES_READABLE_NO_APP")'

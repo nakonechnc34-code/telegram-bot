@@ -89,6 +89,7 @@ jobs:
           PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_sales_full_sidecar_paths.py -v
           PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_full_sales_web_sidecar_operator.py -v
           PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_full_sales_composed_socket.py -v
+          PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_emergency_primary_recovery_off.py -v
           SALES_FULL_VIEW_DIGEST="$viewdigest" SALES_FULL_FIXTURE_SOURCE="$src" PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_current_source_live.py -v
           cross=$(mktemp -d)
           base=https://raw.githubusercontent.com/nakonechnc34-code/telegram-bot/ecfdb15d7494929ffe62e8c9c5a52bd8c65b1a5d/deploy/iiko_core_off

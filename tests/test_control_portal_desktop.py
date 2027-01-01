@@ -2,6 +2,7 @@
 import asyncio
 import json
 
+from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from multidict import CIMultiDict
 
@@ -42,7 +43,7 @@ def test_portal_control_rechecks_owner_origin_and_release(monkeypatch):
             "Cookie": f"{portal_session.PORTAL_COOKIE_NAME}={cookie}",
         })
         values.update(headers)
-        return make_mocked_request(method, path, headers=values)
+        return make_mocked_request(method, path, headers=values, app=web.Application())
 
     response = asyncio.run(control.me(request()))
     assert response.status == 200 and not response.cookies

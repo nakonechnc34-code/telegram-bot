@@ -101,6 +101,17 @@ class Pg(unittest.TestCase):
         helper.verify_role(P,"a"*64,True)
         P.pg("ALTER ROLE "+ROLE+" NOLOGIN CONNECTION LIMIT 0;");helper.verify_role(P,"a"*64,False)
         P.pg("ALTER ROLE "+ROLE+" LOGIN CONNECTION LIMIT 2;");helper.verify_role(P,"a"*64,True)
+        # Actual disposable PostgreSQL role/grants removal; HBA bytes are
+        # synthetic because live fixture auth is intentionally local trust.
+        P.HBA="hba";P.IDENT="ident";P.HBA_PREFIX=b"# existing native peer\n"
+        hb=P.HBA_PREFIX+b"local all all reject\n";ib=b"existing native map\n"
+        nh,ni=helper.candidate(P,hb,ib);P.files={P.HBA:nh,P.IDENT:ni}
+        P.config=staticmethod(lambda path:(P.files[path],None))
+        def atomic(path,expected,new,meta):
+            self.assertEqual(P.files[path],expected);P.files[path]=new
+        P.atomic=staticmethod(atomic);P.reload=staticmethod(lambda:None);P.verify_map=staticmethod(lambda:None)
+        helper.rollback(P,"a"*64,hb,ib)
+        self.assertFalse(helper.exists(P));self.assertEqual(P.files,{P.HBA:hb,P.IDENT:ib})
 class Contract(unittest.TestCase):
     def test_exact_caddy_and_default_mount(self):
         from pathlib import Path

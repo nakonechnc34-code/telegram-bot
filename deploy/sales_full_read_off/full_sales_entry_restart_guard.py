@@ -7,17 +7,19 @@ entry probes are direct to its own socket so Sales failure cannot block entry.
 """
 import argparse,hashlib,importlib.util,json,os,re,stat,subprocess,sys,traceback
 from pathlib import Path
-STATE=Path("/mnt/wokker-db-secure/employee-full-sales-web-v1")
+STATE=Path("/mnt/wokker-db-secure/employee-full-sales-web-v2")
 COMBINED=Path("/mnt/wokker-db-secure/employee-combined-peer-composed-v1/control_sales_combined_restart_guard.py")
 COMBINED_BLOB="54948f8989748f3bfe69ee6e07c83bb75e23bb3a"
 PRIMARY_RUNTIME="public_employee_guest_composed_runtime.py"
 PRIMARY_RUNTIME_BLOB="32ae04735f02a0b889a0f992692a479f1b275633"
+EMERGENCY=Path("/mnt/wokker-db-secure/employee-primary-composed-emergency-v1/emergency_primary_restart_guard.py")
+EMERGENCY_SHA="acdca0f12aa29db39c711568e6fe42665b69072ee2433afca87cdb9eb4a34a05"
 DROP=Path("/etc/systemd/system/wokker-employee-entry.service.d/90-sales-preview.conf")
 DROP_BODY=b"""[Service]
 ExecStart=
-ExecStart=/usr/bin/python3 -I -B /mnt/wokker-db-secure/employee-full-sales-web-v1/full_sales_entry_restart_guard.py run
+ExecStart=/usr/bin/python3 -I -B /mnt/wokker-db-secure/employee-full-sales-web-v2/full_sales_entry_restart_guard.py run
 ExecStop=
-ExecStop=/usr/bin/python3 -I -B /mnt/wokker-db-secure/employee-full-sales-web-v1/full_sales_entry_restart_guard.py stop
+ExecStop=/usr/bin/python3 -I -B /mnt/wokker-db-secure/employee-full-sales-web-v2/full_sales_entry_restart_guard.py stop
 """
 def need(v):
     if not v:raise RuntimeError("HOLD")
@@ -27,15 +29,19 @@ def canon(v):return json.dumps(v,ensure_ascii=False,sort_keys=True,separators=("
 def raw(p):
     p=Path(p);s=p.lstat();need(p.resolve()==p and stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_nlink==1 and not s.st_mode&0o022 and s.st_size<=1000000);return p.read_bytes()
 def pin(v):return type(v)is str and re.fullmatch(r"[a-f0-9]{64}",v) is not None and v!="0"*64
+def emergency():
+    need(sha(raw(EMERGENCY))==EMERGENCY_SHA)
+    spec=importlib.util.spec_from_file_location("reviewed_recovered_primary",EMERGENCY);e=importlib.util.module_from_spec(spec);spec.loader.exec_module(e);return e
 def release_state():
-    need(gitblob(raw(COMBINED))==COMBINED_BLOB);sys.path.insert(0,str(COMBINED.parent))
-    spec=importlib.util.spec_from_file_location("reviewed_full_sales_prior_combined",COMBINED);g=importlib.util.module_from_spec(spec);spec.loader.exec_module(g)
-    q=json.loads(raw(STATE/"state.json"));p=q["plan"]
-    need(q["format"]=="WOKKER_FULL_SALES_WEB_SIDECAR_STATE_V1" and q["plan_pin"]==sha(canon(p)) and pin(q["approval_pin"]) and
-      p["entry_guard_sha256"]==sha(raw(Path(__file__))) and p["old_drop_sha256"]==sha(g.DROP_BODY) and p["new_drop_sha256"]==sha(DROP_BODY)
+    e=emergency();g,eq=e.release_state()
+    q=json.loads(raw(STATE/"state.json"));p=q["plan"];ea=raw(e.STATE/"applied.json")
+    need(q["format"]=="WOKKER_FULL_SALES_WEB_SIDECAR_STATE_V2" and q["plan_pin"]==sha(canon(p)) and pin(q["approval_pin"]) and
+      p["entry_guard_sha256"]==sha(raw(Path(__file__))) and p["old_drop_sha256"]==sha(e.DROP_BODY) and p["new_drop_sha256"]==sha(DROP_BODY)
+      and p["emergency_state_sha256"]==sha(raw(e.STATE/"state.json")) and p["emergency_applied_sha256"]==sha(ea)
+      and json.loads(ea)==dict(format="WOKKER_EMERGENCY_PRIMARY_COMPOSED_APPLIED_V1",plan_pin=eq["plan_pin"],primary_restarted=True,caddy_changed=False,session_revoke=False,worker_preserved=True)
       and sha(raw(STATE/"old-drop"))==p["old_drop_sha256"] and sha(raw(STATE/"old-Caddyfile"))==p["old_caddy_sha256"]
       and sha(raw(STATE/"Caddyfile.employee-full-sales-sidecar"))==p["new_caddy_sha256"]
-      and p["provider_calls"] is p["business_writes"] is p["session_revoke"] is False and p["future_primary_composed_restart"] is True
+      and p["provider_calls"] is p["business_writes"] is p["session_revoke"] is False and p["future_primary_composed_restart"] is p["primary_restart"] is p["caddy_restart"] is True
       and p["source_blobs"][PRIMARY_RUNTIME]==PRIMARY_RUNTIME_BLOB and gitblob(raw(STATE/PRIMARY_RUNTIME))==PRIMARY_RUNTIME_BLOB)
     return g,q
 def legacy_state(guest,release):
@@ -96,7 +102,7 @@ def native_state(require_fresh=True):
     proof=json.loads(v.raw(v.STATE/"directory-peer-applied.json"))
     need(proof=={"format":"EMPLOYEE_SALES_DIRECTORY_PEER_APPLIED_V1","plan_pin":r["plan_pin"],"role":h.ROLE,"hba_after":old["hba_after"],"ident_after":old["ident_after"],"roster_sha256":old["directory_roster_sha256"],"no_business_writes":True})
     current=dual.verify_pair(p,cp,sp,baseline,ca,sa,old,peer,h,g.actual_acl,STATE)
-    g.approved_phases(cq,current)
+    g.approved_phases(cq,current);need(current==("BASELINE","PRIVATE_LOGIN"))
     need(sha(op.config()[0]) in (release["plan"]["old_caddy_sha256"],release["plan"]["new_caddy_sha256"]) and review.ANDROID_CADDY_SHA==guest.CADDY_SHA==cp["caddy_sha256"]==release["plan"]["old_caddy_sha256"] and v.preview()[0]==old["preview_sha256"] and v.roster(p,v.preview()[1])==old["directory_roster_sha256"])
     return guest,gq,android,aq,ui,base,current
 
@@ -111,8 +117,11 @@ def primary_args(guest,android,ui,v,op,r,composed):
     return args
 def exact_primary_args(c,guest,android,ui,v,op,r):
     need(type(c)is dict and type(c.get("Config"))is dict)
-    a=primary_args(guest,android,ui,v,op,r,False);b=primary_args(guest,android,ui,v,op,r,True)
-    options=[x for x in (a,b) if c["Config"]["Cmd"]==x[x.index("--entrypoint")+3:]]
+    e=emergency();a=e.primary_args(guest,android,ui,v,op,r,True);b=primary_args(guest,android,ui,v,op,r,True)
+    options=[]
+    for args in (a,b):
+        mounts={(src,dst,mode=="rw") for src,dst,mode in [x.rsplit(":",2) for i,x in enumerate(args) if i and args[i-1]=="-v"]}
+        if c["Config"]["Cmd"]==args[args.index("--entrypoint")+3:] and {(m["Source"],m["Destination"],m["RW"]) for m in c["Mounts"] if m["Type"]=="bind"}==mounts:options.append(args)
     need(len(options)==1)
     return options[0]
 def base_profile(guest,gq,android,aq,ui,base):

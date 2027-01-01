@@ -34,6 +34,16 @@ class Prepare(unittest.TestCase):
         receipt=written[-1][1];self.assertEqual(receipt["action"],"CORE_STANDING_HOST_CHECK_ONLY_NO_PROVIDER")
         self.assertEqual(len(receipt["execute_argv"]),18);self.assertEqual(receipt["execute_argv"][4],"--execute")
         self.assertTrue(all("--execute" not in argv for _,argv in calls))
+    def test_coexist_rechecks_exact_host_no_execute(self):
+        d=dict(version=1,action="CORE_STANDING_HOST_CHECK_ONLY_NO_PROVIDER",scope_expires_at=(self.t+timedelta(minutes=8)).isoformat(),owner_expires_at=self.exp,
+            execute_argv=p.PY+["/host","--execute"]+["fixture"]*13)
+        seen=[];written=[]
+        def run(stage,argv,pattern):seen.append((stage,argv));return ["CORE_STANDING_HOST_CHAIN_SCOPE_OWNER_READY_OFF_NO_DATABASE"]
+        with patch.object(p,"now",return_value=self.t),patch.object(p,"launch_record",return_value=d),patch.object(p,"source"),patch.object(p,"run",side_effect=run),patch.object(p,"new",return_value="/dev/shm/new.json"),patch.object(p,"put",side_effect=lambda path,doc:written.append(doc) or self.pin):
+            p.coexist_check("/dev/shm/old.json",self.pin,"/dev/shm/portal.json",self.pin)
+        self.assertEqual(seen[0][0],"COEXIST_HOST_CHECK");self.assertEqual(seen[0][1][4],"--check")
+        self.assertEqual(written[0]["execute_argv"][4],"--execute");self.assertEqual(len(written[0]["execute_argv"]),20)
+        self.assertEqual(written[0]["execute_argv"][-2:],["/dev/shm/portal.json",self.pin])
     def test_owner_expiry_and_stale_rejected(self):
         self.assertTrue(p.owner(self.t.isoformat(),self.exp,"fixture",self.pin,self.pin,12,self.t)["no_publication"])
         for checked,expiry,ref,batches in ((self.t.isoformat(),(self.t+timedelta(hours=3)).isoformat(),"fixture",12),

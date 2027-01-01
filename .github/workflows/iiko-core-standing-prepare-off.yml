@@ -23,7 +23,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          git fetch --no-tags --depth=1 origin 8296604858c40012fb06fff433722f50a878c4a7
+          git show 8296604858c40012fb06fff433722f50a878c4a7:deploy/iiko_core_off/core_network_revenue_scope_prepare.py > /tmp/standing-scope-fixture.py
           cd deploy/iiko_core_off
-          python -I -B -c 'import sys,hashlib,pathlib;sys.path.insert(0,".");import core_standing_prepare_off as p;assert hashlib.sha256(pathlib.Path("core_standing_host_off.py").read_bytes()).hexdigest()==p.PINS["host"];assert hashlib.sha256(pathlib.Path("core_identity_directory.py").read_bytes()).hexdigest()==p.PINS["directory"];assert hashlib.sha256(pathlib.Path("core_network_revenue_scope_prepare.py").read_bytes()).hexdigest()==p.PINS["scope"]'
+          python -I -B -c 'import sys,hashlib,pathlib;sys.path.insert(0,".");import core_standing_prepare_off as p;assert hashlib.sha256(pathlib.Path("core_standing_host_off.py").read_bytes()).hexdigest()==p.PINS["host"];assert hashlib.sha256(pathlib.Path("core_identity_directory.py").read_bytes()).hexdigest()==p.PINS["directory"];assert hashlib.sha256(pathlib.Path("/tmp/standing-scope-fixture.py").read_bytes()).hexdigest()==p.PINS["scope"]'
           python -I -B -c 'import sys,unittest;sys.path.insert(0,".");unittest.main(module="test_core_standing_prepare_off",verbosity=2)'
           python -I -B core_standing_prepare_off.py

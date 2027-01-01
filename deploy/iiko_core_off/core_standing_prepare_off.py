@@ -11,7 +11,7 @@ PINS={
  "operator":"6fbbbb6991f110b01bd1b57f348fc63a9209c033fa8f8e4063b1e5fa6e141c68",
  "refresh":"fbd162666c6dc74423052b3779d8989be21dbc77e9dfca798b04fa7cbb80a407",
  "local":"4c8e0f17896b2aaed045cd4103e8d0d989778d28834281071b743ff4925a309f",
- "host":"f44c6df2e51280c61b0753946d7465f95dc69d62e8ac6ae5d8a9b3d1140be92661",
+ "host":"f44c6df2e51280c61b0753946d7465f95dc69d62e8ac6ae5d8a9b3d1140be926",
  "network":"f7f17db665ba40dacb4ca456781f719204493ca492eeea86fee516265100a3ba",
  "base":"b167191fbcd95f2596ca0886a0e354174a6cce53c192a837da230b8cb280f128",
  "identity":"988e402e1d955e1cec172d4fb8e41dff83223a6eab69ad0f2481b590352d50c2"}
@@ -46,13 +46,17 @@ def run(stage,argv,pattern):
     p=subprocess.run([str(x) for x in argv],env=ENV,stdin=subprocess.DEVNULL,
        stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=100)
     s=p.stdout.decode("utf-8").strip();need(p.returncode==0 and re.fullmatch(pattern,s));return s.split()
-def owner(checked,expiry,reference,scope,network,batches,t):
+def window(checked,expiry,reference,batches,t):
     a=utc(checked);e=utc(expiry)
     need(timedelta(0)<=t-a<=timedelta(minutes=10) and t+timedelta(minutes=4)<e<=a+timedelta(hours=2)
          and isinstance(reference,str) and 0<len(reference)<=160 and reference.isprintable()
          and type(batches)is int and 1<=batches<=12)
     from zoneinfo import ZoneInfo
     need(e.astimezone(ZoneInfo("Europe/Moscow")).date()==t.astimezone(ZoneInfo("Europe/Moscow")).date())
+    return a,e
+
+def owner(checked,expiry,reference,scope,network,batches,t):
+    a,e=window(checked,expiry,reference,batches,t)
     d=dict(version=1,action="CORE_STANDING_BOUNDED_REVENUE_READ_ONLY",checked_at=a.isoformat(),expires_at=e.isoformat(),
        owner_reference=reference,scope_sha256=pin(scope),network_index_sha256=pin(network),max_batches=batches)
     d.update({k:True for k in FLAGS});return d
@@ -76,7 +80,7 @@ def prepare(scope,review,operator,refresh,directory,old_code,ac,cfg,cfg_pin,src,
         source(root/"iiko-core-diagnostic-fallback-evidence/index.json",diag,True)
         source(root/"iiko-core-network-revenue-evidence/index.json",network,True)
         need(not (root/"iiko-core-standing-revenue-evidence").exists())
-        owner(checked,expiry,ref,"a"*64,network,12,now())
+        window(checked,expiry,ref,12,now())
         stage="DOCKER_EMPTY";empty_docker()
         dfile=new("wokker-core-standing-directory");of=new("wokker-core-standing-fence");pf=new("wokker-core-standing-policy")
         sf=new("wokker-core-standing-scope");af=new("wokker-core-standing-owner")
@@ -110,10 +114,10 @@ def prepare(scope,review,operator,refresh,directory,old_code,ac,cfg,cfg_pin,src,
         print("CORE_STANDING_SCOPE_AND_HOST_CHECK_READY_OFF_NO_PROVIDER",receipt,digest,flush=True)
     except BaseException:
         print("CORE_STANDING_PREPARE_HOLD_STAGE="+stage,flush=True);raise
-def argv(path,digest):
+def launch_record(path,digest):
     need(os.geteuid()==0);d=json.loads(source(path,digest,True));need(d["version"]==1 and d["action"]=="CORE_STANDING_HOST_CHECK_ONLY_NO_PROVIDER")
     need(now()+timedelta(seconds=150)<utc(d["scope_expires_at"]) and now()<utc(d["owner_expires_at"]))
-    args=d["execute_argv"];need(type(args)is list and len(args)==18 and args[:3]==PY and args[4]=="--execute")
+    args=d["execute_argv"];need(type(args)is list and len(args) in (18,20) and args[:3]==PY and args[4]=="--execute")
     # Release argv is emitted only; never executed by this helper.
     need(all(type(a)is str and "\x00" not in a for a in args))
     for i,k in ((3,"host"),(5,"review"),(6,"operator"),(7,"refresh")):source(args[i],PINS[k])
@@ -121,12 +125,31 @@ def argv(path,digest):
     sd=json.loads(source(args[13],args[14],True));source(args[15],args[16],True)
     need(args[12:17]==[d["network_index_sha256"],d["scope_file"],d["scope_sha256"],d["standing_owner_file"],d["standing_owner_sha256"]]
          and sd["expires_at"]==d["scope_expires_at"])
+    if len(args)==20:
+        need(args[18:]==[d["portal_proof_file"],d["portal_proof_sha256"]]);source(args[18],args[19],True)
+    else:need("portal_proof_file" not in d and "portal_proof_sha256" not in d)
+    return d
+
+def coexist_check(path,digest,portal_file,portal_pin):
+    d=launch_record(path,digest);need(len(d["execute_argv"])==18)
+    source(portal_file,portal_pin,True)
+    launch=d["execute_argv"]+[portal_file,portal_pin]
+    check=list(launch);check[4]="--check"
+    run("COEXIST_HOST_CHECK",check,r"CORE_STANDING_HOST_CHAIN_SCOPE_OWNER_READY_OFF_NO_DATABASE")
+    d=dict(d,checked_at=now().isoformat(),portal_proof_file=portal_file,portal_proof_sha256=portal_pin,execute_argv=launch)
+    need(now()+timedelta(seconds=150)<utc(d["scope_expires_at"]))
+    receipt=new("wokker-core-standing-coexist-launch-review");h=put(receipt,d)
+    print("CORE_STANDING_COEXIST_HOST_CHECK_READY_OFF_NO_PROVIDER",receipt,h,flush=True)
+
+def argv(path,digest):
+    d=launch_record(path,digest);args=d["execute_argv"]
     sys.stdout.buffer.write(b"".join(a.encode()+b"\x00" for a in args))
 if __name__=="__main__":
     os.umask(0o077)
     try:
         if len(sys.argv)==1:print("CORE_STANDING_PREPARE_OFF_NO_PROVIDER")
         elif len(sys.argv)==22 and sys.argv[1]=="--prepare":prepare(*sys.argv[2:])
+        elif len(sys.argv)==6 and sys.argv[1]=="--coexist-check":coexist_check(*sys.argv[2:])
         elif len(sys.argv)==4 and sys.argv[1]=="--argv":argv(*sys.argv[2:])
         else:raise ValueError("HOLD")
     except BaseException:

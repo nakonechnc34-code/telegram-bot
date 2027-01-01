@@ -1,0 +1,14 @@
+name: Public owner proof OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/record_public_owner_smoke.py'
+      - '.github/workflows/public-owner-proof-off.yml'
+permissions: {contents: read}
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m py_compile deploy/closed_portal_owner_off/record_public_owner_smoke.py
+      - run: sudo python3 -B deploy/closed_portal_owner_off/record_public_owner_smoke.py --help

@@ -1,0 +1,22 @@
+name: CORE exact sidecar module transition OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/iiko_core_off/core_sidecar_transition_contract_off.py'
+      - 'deploy/iiko_core_off/test_core_sidecar_transition_contract_off.py'
+      - 'deploy/iiko_core_off/SIDECAR_TRANSITION_OFF.md'
+      - '.github/workflows/iiko-core-sidecar-transition-off.yml'
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          cd deploy/iiko_core_off
+          python3 -m unittest -v test_core_sidecar_transition_contract_off.py

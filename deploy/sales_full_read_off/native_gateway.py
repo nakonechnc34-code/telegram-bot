@@ -79,8 +79,8 @@ class Client:
                 except Exception:pass
             self.limit.release()
 class NativeMount:
-    def __init__(self,client,directory):
-        need(type(client)is Client and callable(directory));self.client=client;self.directory=directory
+    def __init__(self,client,directory,history_authority="EXACT_SAVED_PARITY"):
+        need(type(client)is Client and callable(directory) and history_authority in ("EXACT_SAVED_PARITY","LOCAL_RESTORED_PRIOR_REPORT_ONLY"));self.client=client;self.directory=directory;self.history_authority=history_authority
     async def authorize(self,request):
         from routes import portal_session as central,portal_sales
         u=await central.get_portal_session_user(request)
@@ -118,7 +118,7 @@ class NativeMount:
                 status,sc=await self.authorize(req)
                 if status:return web.Response(status=status,headers=HEADERS)
                 if req.query_string:return web.Response(status=400,headers=HEADERS)
-                return f.page(mobile=req.path=="/sales/mobile")
+                return f.page(mobile=req.path=="/sales/mobile",history_authority=self.history_authority)
             except Exception:return web.Response(status=503,headers=HEADERS)
         async def asset(req):
             try:

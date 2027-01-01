@@ -15,6 +15,8 @@ CREATE TABLE public.sales_hall_daily_plans(LIKE public.sales_daily_plans);
 CREATE TABLE public.sales_rating_daily_facts(restaurant_key text,sale_date date,fingerprint text,quantities jsonb,checked_at timestamptz,last_attempt_at timestamptz);
 CREATE TABLE public.sales_rating_product_settings(category text,product_ids uuid[]);
 CREATE TABLE public.sales_rating_goal_versions(effective_from date,starters int,extras int,topping int,lemonades int);
+CREATE TABLE public.sales_iiko_replaced_records(id int);
+CREATE TABLE public.sales_manual_turnover(id int);
 CREATE ROLE wokker_sales_full_view_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
 CREATE ROLE wokker_sales_full_reader LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 2;
 ALTER ROLE wokker_sales_full_reader SET default_transaction_read_only=on;

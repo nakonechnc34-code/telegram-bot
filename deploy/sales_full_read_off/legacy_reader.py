@@ -86,8 +86,11 @@ class Boundary:
     # qualify current metrics before extending this boundary.
     certified_through:date
     proof_sha256:str
-    def __post_init__(self):need(type(self.certified_through)is date and self.certified_through<=datetime.now(MSK).date() and pin(self.proof_sha256))
-    def meta(self):return {"kind":"RESTORED_CERTIFIED_THROUGH","certified_through":self.certified_through.isoformat(),"source_proof_sha256":self.proof_sha256,"fresh_current_qualified":False}
+    assurance:str="EXACT_SAVED_PARITY"
+    def __post_init__(self):need(type(self.certified_through)is date and self.certified_through<=datetime.now(MSK).date() and pin(self.proof_sha256) and self.assurance in ("EXACT_SAVED_PARITY","LOCAL_RESTORED_PRIOR_REPORT_ONLY"))
+    def meta(self):
+        if self.assurance=="LOCAL_RESTORED_PRIOR_REPORT_ONLY":return {"kind":"RESTORED_LOCAL_HISTORY_PRIOR_PARITY_REPORTED_RAW_RECEIPTS_MISSING","historical_through":self.certified_through.isoformat(),"source_proof_sha256":self.proof_sha256,"fresh_current_qualified":False,"source_target_machine_verified":False,"proves_every_day_complete":False}
+        return {"kind":"RESTORED_CERTIFIED_THROUGH","certified_through":self.certified_through.isoformat(),"source_proof_sha256":self.proof_sha256,"fresh_current_qualified":False}
 class InputError(Exception):
     def __init__(self,status,reason):self.status=status;self.reason=reason
 def bad(ok,reason="INVALID_READ_FILTER",status=400):

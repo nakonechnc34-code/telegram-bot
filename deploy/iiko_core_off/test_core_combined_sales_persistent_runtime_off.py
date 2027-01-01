@@ -1,7 +1,7 @@
 """Disposable PG17.12 actual GateCore and isolated TLS; accelerate ONLY fixture clock gates."""
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-import json,socket,ssl,threading,unittest
+import json,socket,ssl,threading,unittest,os,tempfile,hashlib
 from datetime import datetime,timedelta,timezone,date,time as fixture_wall_time
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -71,6 +71,24 @@ def local(cert,key,cards,mode):
     finally:srv.shutdown();srv.server_close();thread.join(3)
 
 class Runtime(unittest.TestCase):
+    def test_policy_specific_bound_supports_preserved_history(self):
+        # 1000 bounded durable rows fit the policy-specific cap; old 16KiB
+        # cap was too small for 56 actual attempts plus policy/roster.
+        rows=[dict(digest=hashlib.sha256(str(i).encode()).hexdigest(),request=str(uuid4()),method="/api/reporting/v1/olap/get",lane="sales",state="complete",limited_recorded=False) for i in range(1000)]
+        with tempfile.TemporaryDirectory() as td:
+            from pathlib import Path
+            f=Path(td)/"standing-policy.json"
+            payload=dict(prior_rows=rows,roster_fixture="x"*5000)
+            raw=json.dumps(payload,separators=(",",":")).encode()
+            assert 16384<len(raw)<a.POLICY_MAX_BYTES==relay.POLICY_MAX_BYTES
+            f.write_bytes(raw);f.chmod(0o400);pin=hashlib.sha256(raw).hexdigest()
+            assert a.read_policy(f,pin)==payload and relay.read_policy(f,pin,os.getuid())==payload
+            for read in (a.read_policy,lambda p,h:relay.read_policy(p,h,os.getuid())):
+                with __import__("unittest").TestCase().assertRaises(Exception):read(f,"0"*64)
+            f.chmod(0o600);over=b" "*(a.POLICY_MAX_BYTES+1);f.write_bytes(over)
+            for read in (a.read_policy,lambda p,h:relay.read_policy(p,h,os.getuid())):
+                with __import__("unittest").TestCase().assertRaises(Exception):read(f,hashlib.sha256(over).hexdigest())
+
     @classmethod
     def setUpClass(cls):old.Runtime.setUpClass()
     def sql(self,s):return old.Runtime.sql(self,s)

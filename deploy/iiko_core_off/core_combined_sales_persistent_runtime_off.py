@@ -31,6 +31,8 @@ MODE="CORE_COMBINED_METRICS_PERSISTENT_ACK_READ_ONLY"
 PATHS=refresh.PATHS
 INDICES=(0,4,2,3,0,3)
 CRED="/reconciled/credentials.json"
+POLICY_MAX_BYTES=384*1024  # only standing history policy; credentials keep old cap
+def read_policy(path,expected):return decode(private(path,expected,limit=POLICY_MAX_BYTES))
 def now():return datetime.now(timezone.utc)
 def pin(x):return p.pin(x)
 def validate_policy(d,t):
@@ -67,7 +69,7 @@ class Arm:
         mounts=[l.split(" - ",1)[0].split() for l in Path("/proc/self/mountinfo").read_text().splitlines()]
         matched=[x for x in mounts if x[4]==str(self.path)]
         need(len(matched)==1 and "ro" in matched[0][5].split(",") and os.statvfs(self.path).f_flag&os.ST_RDONLY)
-        self.doc=validate_policy(decode(private(self.path,self.pin)),now())
+        self.doc=validate_policy(read_policy(self.path,self.pin),now())
         d=self.doc;c=d["anchor"];self.scope=Scope(UUID(d["account"]),UUID(d["revision"]),c["key"],r.mapping_digest(c))
         self.card=iiko_sales.RestaurantCard(c["key"],c["name"],c["code"]);self.cards=tuple(d["cards"])
         self.department=None;self.fingerprint=d["credential_fingerprint"];self.company_fingerprint=d["company_fingerprint"];self.binding_pin=d["binding_sha256"]
@@ -87,7 +89,7 @@ class Arm:
         self.expires=min(midnight,t+timedelta(minutes=20),p.utc(self.standing["active_until"]) if self.standing["active_until"] is not None else datetime.max.replace(tzinfo=timezone.utc));need(t+timedelta(seconds=750)<self.expires)
         self.current()
     def current(self,require_day=True):
-        need(validate_policy(decode(private(self.path,self.pin)),now())==self.doc)
+        need(validate_policy(read_policy(self.path,self.pin),now())==self.doc)
         st=(self.socket_dir/".s.PGSQL.5432").lstat()
         need(stat.S_ISSOCK(st.st_mode) and self.socket_identity==(st.st_dev,st.st_ino,st.st_uid))
         public_ca(self.ca_path,self.ca_pin)

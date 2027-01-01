@@ -31,7 +31,7 @@ JavaScript, tracking, CDN or provider calls. No claim that login is working.
    The server has no request access logs or application/session cookies.
 4. Only after separate owner authorization and verified DNS, certificate,
    hostname, existing port and service inventory: point the existing
-   authenticated HTTPS ingress hostname wokkerusers.ru at this *loopback*
+   authenticated HTTPS ingress hostname wokkeruser.ru at this *loopback*
    service, keeping TLS on ingress and forwarding response status/body.
    Permit only paths `/`, `/maintenance.css`, `/wokker-mark.svg`; do not
    proxy old API/auth endpoints. Disable proxy error interception for this

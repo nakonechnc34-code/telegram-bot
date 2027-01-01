@@ -1,0 +1,50 @@
+name: WOKKER direct Caddy maintenance OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/wokker-maintenance-off/**'
+      - '.github/workflows/wokker-maintenance-caddy-off.yml'
+permissions: {contents: read}
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Caddy 2.6.2 direct maintenance configuration rehearsal
+        run: |
+          set -euo pipefail
+          root="$GITHUB_WORKSPACE/deploy/wokker-maintenance-off"
+          name=wokker-maintenance-test
+          docker pull caddy:2.6.2
+          docker run --rm --network none caddy:2.6.2 caddy version | grep '^v2.6.2'
+          site="/srv/wokker-maintenance/current"
+          docker run --rm --network none -v "$root/site:$site:ro" -v "$root/Caddyfile.public:/etc/caddy/Caddyfile:ro" caddy:2.6.2 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          docker run --rm --network none -v "$root/site:$site:ro" -v "$root/Caddyfile.loopback:/etc/caddy/Caddyfile:ro" caddy:2.6.2 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          docker run -d --rm --name "$name" --network host -v "$root/site:$site:ro" -v "$root/Caddyfile.loopback:/etc/caddy/Caddyfile:ro" caddy:2.6.2 caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+          trap 'docker logs "$name"; docker stop "$name"' EXIT
+          url=http://127.0.0.1:18088
+          for i in $(seq 1 30); do curl -sS -o /dev/null "$url/" && break; sleep 1; done
+          d="$RUNNER_TEMP/caddy-maintenance"
+          mkdir -p "$d"
+          test "$(curl -sS -D "$d/headers" -o "$d/entry.html" -w '%{http_code}' "$url/")" = 503
+          cmp "$d/entry.html" "$root/site/index.html"
+          test "$(curl -sS -I -o /dev/null -w '%{http_code}' "$url/")" = 503
+          grep -i '^Content-Security-Policy:.*script-src.*none.*form-action.*none' "$d/headers"
+          grep -i '^Cache-Control: no-store' "$d/headers"
+          ! grep -qi '^Set-Cookie:' "$d/headers"
+          ! grep -qi '^Server:' "$d/headers"
+          for path in maintenance.css wokker-mark.svg; do
+            test "$(curl -sS -o "$d/asset" -w '%{http_code}' "$url/$path")" = 200
+            cmp "$d/asset" "$root/site/$path"
+          done
+          for path in login api/auth/login index.html .env; do
+            test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/$path")" = 404
+          done
+          test "$(curl -sS -X POST -o /dev/null -w '%{http_code}' "$url/")" = 405
+          ss -ltn | grep '127.0.0.1:18088'
+          ! ss -ltn | grep -E '0\.0\.0\.0:18088|\[::\]:18088'
+          echo WOKKER_CADDY_LOOPBACK_OK

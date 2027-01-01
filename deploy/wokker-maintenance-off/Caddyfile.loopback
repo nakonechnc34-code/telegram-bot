@@ -1,0 +1,37 @@
+# Closed loopback preview only. No ACME, no external listener.
+{
+    admin off
+    auto_https off
+    persist_config off
+}
+http://127.0.0.1:18088 {
+    bind 127.0.0.1
+    root * /srv/wokker-maintenance/current
+    route {
+        header {
+            Cache-Control "no-store, max-age=0"
+            X-Content-Type-Options nosniff
+            Referrer-Policy no-referrer
+            X-Frame-Options DENY
+            Content-Security-Policy "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'none'; connect-src 'none'; font-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; object-src 'none'"
+            -Server
+        }
+        @nonRead not method GET HEAD
+        respond @nonRead 405
+        @entry path /
+        handle @entry {
+            rewrite * /index.html
+            file_server {
+                status 503
+                disable_canonical_uris
+            }
+        }
+        @assets path /maintenance.css /wokker-mark.svg
+        handle @assets {
+            file_server {
+                disable_canonical_uris
+            }
+        }
+        respond 404
+    }
+}

@@ -1,0 +1,45 @@
+name: Closed actual owner portal OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/**'
+      - 'tests/closed_portal_owner_off/**'
+      - 'routes/portal_pilot.py'
+      - '.github/workflows/closed-actual-owner-portal-off.yml'
+permissions: {contents: read}
+jobs:
+  owner-portal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -z "${DOCKER_CONTEXT:-}" && test -z "${DOCKER_HOST:-}"
+          image='postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57'
+          docker pull --platform=linux/amd64 "$image" >/dev/null
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = 'sha256:4b444e65387d720c34e85ca9a6ae6b1c232d0d02d23f874dbaf8779a34c35359'
+          d=$(mktemp -d /tmp/wokker-portal-fixture.XXXXXX)
+          chmod 777 "$d"
+          c=$(docker run -d --network none --pull=never --tmpfs=/data:rw,nosuid,nodev,size=512m \
+              -v "$d":/sock --entrypoint sh "$image" -ec 'chown postgres:postgres /data; chmod 700 /data; gosu postgres initdb -D /data -U fixture_admin --auth-local=trust --auth-host=reject --data-checksums >/dev/null; exec gosu postgres postgres -D /data -c port=55432 -c listen_addresses= -c unix_socket_directories=/sock')
+          trap 'docker rm -f -v "$c" >/dev/null; rmdir "$d" || true' EXIT
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$c")" = none
+          for i in $(seq 1 60); do
+            if docker exec "$c" sh -ec 'test $(head -1 /data/postmaster.pid) = 1 && pg_isready -q -h /sock -p 55432 -U fixture_admin -d postgres'; then break; fi
+            sleep 1
+          done
+          test -S "$d/.s.PGSQL.55432"
+          WOKKER_FIXTURE_SOCKET="$d" python -B tests/closed_portal_owner_off/fixture.py
+          set +e
+          python -B deploy/closed_portal_owner_off/launcher.py
+          test "$?" -eq 78

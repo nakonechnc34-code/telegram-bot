@@ -1,0 +1,144 @@
+"""Actual HTTP over Unix + actual local fixture PG17.12 roles; no external source."""
+from contextlib import closing
+import asyncio
+import importlib.util
+import os
+from pathlib import Path
+import tempfile
+import sys
+import secrets
+
+ROOT=Path(__file__).resolve().parents[2]
+spec=importlib.util.spec_from_file_location("closed_portal_launcher",ROOT/"deploy/closed_portal_owner_off/launcher.py")
+p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)
+assert os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
+socket=os.environ["WOKKER_FIXTURE_SOCKET"]
+assert socket.startswith("/tmp/wokker-portal-fixture.") and Path(socket).is_dir()
+p.prepare(secrets.token_hex(32))
+import aiohttp
+from aiohttp import web
+import psycopg2
+from routes import portal_session as central
+from utils.security import hash_password
+
+L,S="wokker_native_pilot_login","wokker_native_pilot_session"
+def admin():
+    return psycopg2.connect(host=socket,port=55432,user="fixture_admin",dbname="postgres",connect_timeout=3)
+def sql(statement,params=()):
+    with closing(admin()) as c,c,c.cursor() as q:
+        q.execute(statement,params)
+        return q.fetchone() if q.description else None
+assert sql("SELECT current_user,current_setting('server_version_num'),inet_server_addr()") == ("fixture_admin","170012",None)
+sql("""
+REVOKE TEMP ON DATABASE postgres FROM PUBLIC;
+CREATE ROLE fixture_login_view NOLOGIN NOINHERIT;
+CREATE ROLE fixture_session_view NOLOGIN NOINHERIT;
+CREATE ROLE wokker_native_pilot_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE wokker_native_pilot_session LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE TABLE public.users(user_id bigint PRIMARY KEY, login text UNIQUE NOT NULL,position text,
+  is_admin bool,is_super_admin bool,is_blocked bool,is_fired bool,permissions jsonb,
+  restaurant_key text,additional_restaurant_keys text[],office_employee bool,password_hash text);
+CREATE TABLE public.web_sessions(token text);
+CREATE TABLE public.business_fixture(id int);
+INSERT INTO public.web_sessions VALUES ('legacy-only');
+CREATE SCHEMA central_pilot;
+GRANT USAGE,CREATE ON SCHEMA central_pilot TO fixture_login_view,fixture_session_view;
+GRANT USAGE ON SCHEMA public TO fixture_login_view,fixture_session_view;
+GRANT SELECT(user_id,login,position,is_admin,is_super_admin,is_blocked,is_fired,password_hash),UPDATE(user_id)
+  ON public.users TO fixture_login_view;
+GRANT SELECT(user_id,login,position,is_admin,is_super_admin,is_blocked,is_fired,permissions,
+  restaurant_key,additional_restaurant_keys,office_employee) ON public.users TO fixture_session_view;
+SET ROLE fixture_login_view;
+CREATE VIEW central_pilot.auth_owner WITH (security_barrier=true) AS
+ SELECT user_id,login,password_hash,false AS lock_sentinel FROM public.users
+ WHERE user_id=99 AND is_super_admin IS TRUE AND is_blocked IS FALSE AND is_fired IS FALSE AND lower(position)<>'тайный гость';
+RESET ROLE;
+SET ROLE fixture_session_view;
+CREATE VIEW central_pilot.session_owner WITH (security_barrier=true) AS
+ SELECT user_id,login,position,is_admin,is_super_admin,is_blocked,is_fired,permissions,restaurant_key,
+ additional_restaurant_keys,office_employee FROM public.users
+ WHERE user_id=99 AND is_super_admin IS TRUE AND is_blocked IS FALSE AND is_fired IS FALSE AND lower(position)<>'тайный гость';
+RESET ROLE;
+REVOKE CREATE ON SCHEMA central_pilot FROM fixture_login_view,fixture_session_view;
+GRANT USAGE ON SCHEMA central_pilot TO wokker_native_pilot_login,wokker_native_pilot_session;
+CREATE TABLE central_pilot.web_sessions(token text PRIMARY KEY CHECK(token ~ '^[0-9a-f]{64}$'),
+  user_id bigint NOT NULL CHECK(user_id=99),last_used_at timestamptz NOT NULL);
+GRANT SELECT(user_id,login,password_hash),UPDATE(lock_sentinel) ON central_pilot.auth_owner TO wokker_native_pilot_login;
+GRANT SELECT(token),INSERT(token,user_id,last_used_at),DELETE ON central_pilot.web_sessions TO wokker_native_pilot_login;
+GRANT SELECT ON central_pilot.web_sessions,central_pilot.session_owner TO wokker_native_pilot_session;
+GRANT UPDATE(last_used_at),DELETE ON central_pilot.web_sessions TO wokker_native_pilot_session;
+""")
+password="fixture-"+secrets.token_hex(16)
+for uid,name,pos,is_super,blocked,fired in [(99,"own99","Owner",True,False,False),(98,"oth98","Owner",True,False,False),
+    (97,"emp97","Employee",False,False,False),(96,"blk96","Owner",True,True,False),(95,"fir95","Owner",True,False,True),
+    (94,"gst94","тайный гость",True,False,False)]:
+    sql("INSERT INTO public.users VALUES(%s,%s,%s,true,%s,%s,%s,'{}','fixture',ARRAY['fixture'],false,%s)",
+        (uid,name,pos,is_super,blocked,fired,hash_password(password)))
+lconn=p.checked_factory(L,socket,55432,"postgres")
+sconn=p.checked_factory(S,socket,55432,"postgres")
+def deny(factory,statement):
+    with closing(factory()) as c:
+        try:
+            with c,c.cursor() as q:q.execute(statement)
+        except psycopg2.Error as e:assert e.pgcode=="42501"
+        else:raise AssertionError("Unexpected ACL")
+for stmt in ("SELECT * FROM public.users","SELECT * FROM public.web_sessions","SELECT * FROM public.business_fixture",
+             "SET ROLE fixture_login_view","CREATE TEMP TABLE illegal(i int)","UPDATE central_pilot.auth_owner SET password_hash=NULL"):
+    deny(lconn,stmt)
+for stmt in ("SELECT * FROM public.users","SELECT * FROM central_pilot.auth_owner","INSERT INTO central_pilot.web_sessions VALUES(repeat('a',64),99,now())",
+             "UPDATE central_pilot.web_sessions SET user_id=98","CREATE TABLE central_pilot.illegal(i int)"):
+    deny(sconn,stmt)
+
+async def exercise():
+    app=p.build_app(p.owner_backend(lconn,sconn,99))
+    assert "app" not in sys.modules and not app.cleanup_ctx
+    runner=web.AppRunner(app,access_log=None)
+    await runner.setup()
+    with tempfile.TemporaryDirectory() as d:
+        path=Path(d)/"http.sock"
+        await web.UnixSite(runner,str(path)).start()
+        host={"Host":p.HOST,"Origin":p.ORIGIN}
+        async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=str(path)),cookie_jar=aiohttp.DummyCookieJar()) as client:
+            base="http://"+p.HOST
+            async def req(method,path,headers=None,data=None):
+                async with client.request(method,base+path,headers={**host,**(headers or {})},
+                   json=data,allow_redirects=False) as r:
+                    return r.status, await r.read(),r.cookies
+            status,html,_=await req("GET","/")
+            assert status==200 and b"portal-pilot.js" in html
+            assert (await req("GET","/portal-pilot.js?v=13-project-visible-grants"))[0]==200
+            assert (await req("GET","/api/portal/workspace"))[0]==401
+            for other in ("oth98","emp97","blk96"):
+                assert (await req("POST","/api/portal/login",data={"login":other,"password":password}))[0]==401
+            status,_,cookies=await req("POST","/api/portal/login",data={"login":"own99","password":password})
+            assert status==200
+            cookie=cookies[central.PORTAL_COOKIE_NAME]
+            assert cookie["secure"] and cookie["httponly"] and cookie["samesite"]=="Lax"
+            h={"Cookie":central.PORTAL_COOKIE_NAME+"="+cookie.value}
+            assert (await req("GET","/api/portal/session",h))[0]==200
+            import json
+            status,body,_=await req("GET","/api/portal/workspace",h)
+            assert status==200,body
+            body=json.loads(body);assert body["connected_modules"]=={} and body["held_modules"]
+            for method,path in [("GET","/admin"),("GET","/sales"),("GET","/sw.js"),("POST","/api/portal/mobile/login"),
+                 ("POST","/api/portal/orders/submit"),("GET","/api/portal/workdesk/events"),("POST","/api/portal/control/registry"),
+                 ("GET","/api/portal/workspace?anything=1"),("HEAD","/api/portal/workspace")]:
+                assert (await req(method,path,h))[0]==404,(method,path)
+            for extra in ({"X-Wokker-Portal":"admin"},{"Authorization":"Bearer old"},{"X-Forwarded-For":"127.0.0.1"},
+                          {"Host":"wrong.invalid"}):
+                assert (await req("GET","/api/portal/workspace",{**h,**extra}))[0]==404
+            assert (await req("POST","/api/portal/logout",{**h,"Origin":"https://wrong.invalid"}))[0]==403
+            assert sql("SELECT count(*) FROM central_pilot.web_sessions")== (1,)
+            assert (await req("POST","/api/portal/logout",h))[0]==200
+            assert sql("SELECT count(*) FROM central_pilot.web_sessions")== (0,)
+            assert (await req("GET","/api/portal/session",h))[0]==401
+            status,_,cookies=await req("POST","/api/portal/login",data={"login":"own99","password":password})
+            assert status==200
+            h={"Cookie":central.PORTAL_COOKIE_NAME+"="+cookies[central.PORTAL_COOKIE_NAME].value}
+            sql("UPDATE public.users SET is_super_admin=false WHERE user_id=99")
+            assert (await req("GET","/api/portal/session",h))[0]==401
+            assert (await req("GET","/api/portal/workspace",h))[0]==401
+            assert sql("SELECT count(*) FROM public.web_sessions")== (1,)
+    await runner.cleanup()
+asyncio.run(exercise())
+print("CLOSED_ACTUAL_DESKTOP_PORTAL_NATIVE_SPLIT_ROLE_UNIX_NEGATIVES_OK")

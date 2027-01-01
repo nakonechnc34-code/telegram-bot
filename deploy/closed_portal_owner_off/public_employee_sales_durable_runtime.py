@@ -3,7 +3,7 @@
 Reuse exact native employee auth/secret/session store and Caddy kernel peer.
 New protected Sales receipt/role/source and explicit separate approval.
 """
-import argparse,asyncio,hashlib,json,os,re,sys
+import argparse,asyncio,hashlib,json,os,re,sys,traceback,signal
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
 ROOT=Path("/app/deploy/closed_portal_owner_off")
@@ -39,7 +39,8 @@ def parse(raw,auth_raw,auth,now):
     start=stamp(s["created_at"]);need(start<=now)
     return s
 def main():
-    a=argparse.ArgumentParser();a.add_argument("--receipt",required=True);a.add_argument("--sales-receipt",required=True);v=a.parse_args()
+    a=argparse.ArgumentParser();a.add_argument("--receipt",required=True);a.add_argument("--sales-receipt",required=True);a.add_argument("--check-only",action="store_true");v=a.parse_args()
+    if v.check_only:signal.alarm(40)
     need(os.getuid()==os.geteuid()==os.getgid()==os.getegid()==UID and set(os.getgroups())<={UID})
     sys.path[:0]=[str(ROOT),"/run"]
     import public_employee_durable_runtime as entry
@@ -77,7 +78,12 @@ def main():
     app=launch.build(NativeEmployeePilot(l,ss),sales_mount=EmployeeSalesMount(preview,EmployeeSalesScope(peer.read)))
     app.middlewares.insert(0,guard.middleware(auth["proxy_uid"],global_max=20))
     print("PUBLIC_EMPLOYEE_SALES_DURABLE_SCOPED_REVENUE_ONLY_PRECHECK_OK",flush=True)
+    if v.check_only:
+        got={(r.method,r.resource.canonical) for r in app.router.routes()}
+        need({("GET","/sales"),("GET","/sales/mobile"),("GET","/api/portal/closed/sales/revenue-preview"),("POST","/api/portal/launch"),("POST","/api/portal/sales/home-preview")}<=got)
+        print("EMPLOYEE_SALES_SHADOW_CHECK_OK_NO_SOCKET_NO_PROVIDER",flush=True);return 0
     asyncio.run(entry.serve(app,auth["proxy_uid"]));return 78
 if __name__=="__main__":
     try:raise SystemExit(main())
-    except Exception:print("HOLD_PUBLIC_EMPLOYEE_SALES_DURABLE_PRECHECK");raise SystemExit(78) from None
+    except Exception as e:
+        print("HOLD_PUBLIC_EMPLOYEE_SALES_DURABLE_PRECHECK",type(e).__name__,">".join(Path(f.filename).name+":"+str(f.lineno) for f in traceback.extract_tb(e.__traceback__)),flush=True);raise SystemExit(78) from None

@@ -153,6 +153,31 @@ class DurableContract(unittest.TestCase):
         self.assertNotIn("DELETE FROM central_employee",source)
         self.assertNotIn("op.revoke(",source)
         self.assertNotIn("op.restore(",source)
+    def test_exact_shadow_mount_manifest_no_live_socket(self):
+        import employee_sales_durable_operator as opmod
+        import public_employee_sales_durable_runtime as runtime
+        from pathlib import Path
+        op=SimpleNamespace(PG="/mnt/wokker-db-secure/socket",HTTP=Path("/run/wokker-employee-public/portal.sock"),NAME="wokker-employee-public-browser")
+        plan={"base_image_id":"sha256:"+"a"*64}
+        public=opmod.runtime_args(op,plan);shadow=opmod.runtime_args(op,plan,shadow=True)
+        binds=lambda a:{v.split(":")[1]:v.split(":")[2] for i,v in enumerate(a) if i and a[i-1]=="-v"}
+        mount=binds(shadow)
+        self.assertTrue(all(mount.get("/app/"+p)=="ro" for p in runtime.PINS))
+        self.assertEqual(mount["/app/deploy/closed_portal_owner_off/sales_private_mount.py"],"ro")
+        self.assertNotIn(str(op.HTTP.parent),mount);self.assertEqual(binds(public)[str(op.HTTP.parent)],"rw")
+        self.assertIn("--check-only",shadow);self.assertNotIn("--check-only",public)
+        self.assertIn("wokker-employee-sales-shadow-v2",shadow);self.assertNotIn(op.NAME,shadow)
+        self.assertEqual(shadow[shadow.index("--network")+1],"none")
+    def test_shadow_precedes_any_employee_outage(self):
+        import inspect
+        import employee_sales_durable_operator as opmod
+        src=inspect.getsource(opmod.transition)
+        self.assertLess(src.index("shadow_check("),src.index("entry_stopped=True"))
+        self.assertLess(src.index("entry_stopped=True"),src.index("DROP.parent.mkdir("))
+        self.assertIn("helper.rollback(p,pp,hb,ib)",src)
+        shadow=inspect.getsource(opmod.shadow_check)
+        for p in ("ProtectSystem=strict","NoNewPrivileges=true","PrivateTmp=true","ProtectHome=true","ReadWritePaths=/run","RuntimeMaxSec=75"):
+            self.assertIn(p,shadow)
     def test_restore_order_original_entry_not_maintenance(self):
         import employee_sales_durable_operator as opmod
         from pathlib import Path
@@ -182,6 +207,7 @@ class DurableContract(unittest.TestCase):
             self.assertLess(events.index("peer_restore"),events.index("caddy_restore"))
             self.assertLess(events.index("caddy_restore"),events.index(("systemctl","start","employee.service")))
             self.assertIn("old_https_proof",events)
+            self.assertLess(events.index(("systemctl","reset-failed","employee.service")),events.index(("systemctl","start","employee.service")))
     def test_additive_peer_map_and_role(self):
         import employee_sales_directory_peer as p
         old=b"# old native peer\nlocal postgres old peer map=old\n"

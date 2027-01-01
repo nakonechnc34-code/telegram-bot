@@ -4,6 +4,7 @@ on:
     paths:
       - 'deploy/closed_portal_owner_off/employee_sales_*.py'
       - 'deploy/closed_portal_owner_off/private_employee_launcher.py'
+      - 'deploy/closed_portal_owner_off/sales_private_mount.py'
       - 'deploy/closed_portal_owner_off/public_employee_sales_durable_runtime.py'
       - 'deploy/wokker-maintenance-off/Caddyfile.employee-sales-pilot'
       - 'deploy/closed_portal_owner_off/employee_sales_durable_operator.py'
@@ -27,9 +28,6 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install aiohttp==3.13.3 psycopg2-binary==2.9.13
-          git fetch --no-tags --depth=1 origin 6eb8042ef0c94b618f9ad2919b28684d9c4d0b46
-          tmp=$(mktemp -d)
-          git show "6eb8042ef0c94b618f9ad2919b28684d9c4d0b46:deploy/closed_portal_owner_off/sales_private_mount.py" > "$tmp/sales_private_mount.py"
           name="wokker-employee-sales-${GITHUB_RUN_ID}"
           socket=/mnt/wokker-db-secure/socket
           test ! -e /mnt/wokker-db-secure
@@ -41,7 +39,7 @@ jobs:
             if test "$rc" -ne 0; then docker logs "$name" 2>&1 || true; fi
             docker rm -f "$name" >/dev/null 2>&1 || true
             docker volume rm "$data" >/dev/null 2>&1 || true
-            sudo rm -rf -- /mnt/wokker-db-secure "$tmp"
+            sudo rm -rf -- /mnt/wokker-db-secure
           }
           trap cleanup EXIT
           docker volume create "$data" >/dev/null
@@ -68,5 +66,5 @@ jobs:
           SQL
           PYTHONPATH="$PWD/deploy/closed_portal_owner_off" python -B -c 'from employee_sales_directory_peer import create_sql; print(create_sql("a"*64))' | docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -h "$socket" -p55432 -U postgres
           docker exec "$name" psql -X -v ON_ERROR_STOP=1 -h "$socket" -p55432 -U postgres -c 'ALTER ROLE wokker_native_employee_sales_directory LOGIN CONNECTION LIMIT 2;'
-          SALES_DIRECTORY_FIXTURE=1 PYTHONPATH="$PWD:$PWD/deploy/closed_portal_owner_off:$tmp" python -B -m unittest discover -s deploy/closed_portal_owner_off -p test_employee_sales_durable.py -v
-          python -m py_compile deploy/closed_portal_owner_off/{employee_sales_scope,employee_sales_mount,employee_sales_directory,private_employee_launcher,public_employee_sales_durable_runtime,employee_sales_durable_operator,employee_sales_directory_peer}.py
+          SALES_DIRECTORY_FIXTURE=1 PYTHONPATH="$PWD:$PWD/deploy/closed_portal_owner_off" python -B -m unittest discover -s deploy/closed_portal_owner_off -p test_employee_sales_durable.py -v
+          python -m py_compile deploy/closed_portal_owner_off/{sales_private_mount,employee_sales_scope,employee_sales_mount,employee_sales_directory,private_employee_launcher,public_employee_sales_durable_runtime,employee_sales_durable_operator,employee_sales_directory_peer}.py

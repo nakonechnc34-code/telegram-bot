@@ -1,0 +1,48 @@
+{
+  "format": "WOKKER_STAGE_ONLY_PUBLIC_BUNDLE_V2",
+  "repo": "nakonechnc34-code/telegram-bot",
+  "pr": 1175,
+  "commit": "fefd34efd74e6f08250e767dd55236748b333d8c",
+  "ci": {
+    "53203972209": [
+      "exact"
+    ],
+    "53203972171": [
+      "webkit"
+    ]
+  },
+  "files": {
+    "db.py": "244d16c9dcb8d32fec3fcfa3a7c3dadca4fbb497ee5caf2f08e7a1ab3661dfdc",
+    "routes/control.py": "bf4e946424102f195934a3a381495708d745403d468d66998e5d59facc493562",
+    "routes/portal_control_mobile.py": "83441ffec80955e9b0d339c299b6cd64ac5e128539a02a89f51071e5a4549306",
+    "deploy/control_full_off/original_contract.json": "0813c9d9b0409e8e6b856b9bd082287ade3d99c138d14f11e02c86ba00594ff9",
+    "deploy/control_full_off/original_contract.py": "b93a0f6e0fe3be7e3bf8d855a70fa56cc2fb03bf10ebc0a9a0170e01974bc61a",
+    "deploy/control_full_off/README.md": "c940844ea43352461b8c0da94f3eacf01f7d37f2636a99b06c61de176f57c45f",
+    "deploy/control_full_off/native_authority.py": "526c20af80c1814f6ba10e1faa50b34e871fda912be5185cdd6d20a7ff807c8d",
+    "deploy/control_full_off/private_control_sidecar.py": "ba8fdf9e9b453a35f9855ee836eaf93f0687d181cce6d5200150b7ad4ac1e214",
+    "deploy/control_full_off/test_private_control_sidecar.py": "df9c74b4dc0c1f6b45e97d9e7bb9ac2b74774528fa8f7a022bc0b9ea3fef58d5",
+    "deploy/control_full_off/native_adapter_contract.json": "2bf50ccc779ce5924ccd7498924799201fa1d16f3f05f91cf5f1e5e1b1dba359",
+    "deploy/control_full_off/Dockerfile.fixture-shadow": "70d27bb25326f64c034091ebfc8fc46e25df9dbcf31f5a4eb3690a5a69b82e71",
+    "deploy/control_full_off/PRIVATE_FIXTURE_SHADOW.md": "7cf89eab262001c688cd370e8e4f2982356203dc89feed98442569269090a8b4",
+    "frontend/control.html": "4692478fd8ce3f81659925a21e9b27732cd97377c00c8532a4bdd036ee528dba",
+    "frontend/control.js": "a72b950cc9fd6db498e9b4f90dcfd84a0feb0d6948abcea0647fe5f42f8dd844",
+    "frontend/control.css": "e2d8d311f5561f18cd503de23246322c5ebc98cb9785b9ad7eb1eec5164efad8",
+    "frontend/control-mobile-v3.html": "047adc7f7df0c9536a040923222043d1ff6c8a023e0ce6484ad7f6e871e7b66c",
+    "frontend/control-mobile-v3.js": "33715f224b1ddf7a6f5ba3238379e9eb32a7ec6abf9d46731acc34e2a6a976f1",
+    "frontend/control-mobile-v3.css": "ee1d01d3ddb853afe9135417a66d3dfbc731ddc230a14c42c1765f7bc4c442f1",
+    "frontend/control-report-v3.js": "5d7d978a2cdf2774d63da7ca1ea40c3f6e201390d2bc293281583cf873ab1219",
+    "frontend/control-report-v3.css": "bae486975f05a6c9a1bec3ca49a75463c6dfc02918cf9385bc0b7151dfad0f84",
+    "frontend/control-mobile.js": "85677d5d48291026d2569fe6f63add81b445afbde73c95035ccb5c009a0c32d8",
+    "frontend/control-mobile-pwa.js": "dfdfd2edd6e21dd00a18f81f408c0e6b945d0655b881fea21e2452a552a5cd6b",
+    "frontend/control-operational.html": "5cbfb904420025c4fd847734f0f8d3cf7f15030cd719eec8b12f79d256b5f261",
+    "frontend/control-operational.js": "55b978dc302750cfc7b429ba8159c8a12a70c8f8f26fe799e15b63023dda409b",
+    "frontend/control-operational.css": "e7b419a5655c73946a05291f2853d7d49ac309f3a5ad1ed89b392bac8b6c2474",
+    "frontend/control-mobile.webmanifest": "5fed550552afcd76d9f502b9b0bd9e216c0511c0db7189073c8c908d3dd623a0",
+    "frontend/control-mobile-sw.js": "fab8de7b298e63427baa4d56c2a1ae7c2404b5662f9833050416be09a59fa578",
+    "frontend/control-icon-192.png": "372f74f5dfdfebddc7723110d9713fb3ea5493056602f5630ecda81ef7cfe653",
+    "frontend/control-icon-512.png": "4f72f1c95334766a755cefda49474c1c3cc9c06bc1af12559e33c9f4951847ee",
+    "assets/report-fonts/NotoSans-Regular.ttf": "b85c38ecea8a7cfb39c24e395a4007474fa5a4fc864f6ee33309eb4948d232d5",
+    "assets/report-fonts/NotoSans-Bold.ttf": "c976e4b1b99edc88775377fcc21692ca4bfa46b6d6ca6522bfda505b28ff9d6a",
+    "assets/report-fonts/NotoSans-Medium.ttf": "7bbe267354704c6ad18bde24b1dbc756c8e4380ca1c3f3c25c45ec5c4471510b"
+  }
+}

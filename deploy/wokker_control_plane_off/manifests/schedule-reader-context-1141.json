@@ -1,0 +1,22 @@
+{
+  "format": "WOKKER_STAGE_ONLY_PUBLIC_BUNDLE_V2",
+  "repo": "nakonechnc34-code/telegram-bot",
+  "pr": 1141,
+  "commit": "1dcbed1988b2705103eae4b5e581ea693e484721",
+  "ci": {
+    "53183428658": [
+      "PG17 + two private readers + native session + Chromium"
+    ]
+  },
+  "files": {
+    "deploy/attendance_schedule_read_off/Dockerfile": "61e1a888738a392a10e24d680fc0b17c95bd5fc940118ff8a0b52da35889b2e9",
+    "deploy/attendance_schedule_read_off/channel.py": "ea282ad2deadceb535189da0c1a9225bdea64170f1bbaa904da999c4bf00d723",
+    "deploy/attendance_schedule_read_off/contract.py": "76303536aec555d6cd59563ed292fd3ad07beca191cd96e7ce3e0b73b2dfacb6",
+    "deploy/attendance_schedule_read_off/worker.py": "db9d565e3f436281cbb9f2922eea77608921d334d367f75321d00574d0cacd1f",
+    "deploy/attendance_schedule_read_off/schedule_read.py": "acfe278907cb3f6994768c3305922427d1d735973a3feedfc319303062ef8881",
+    "deploy/attendance_schedule_read_off/sources.json": "7ce8449d93d0bf8875d9c3464bf0812e1d3b8a679e89253db140a5de921b114f",
+    "utils/schedule_calculations.py": "951794f3ed08b95c4e72e85abddb533cf20cbf8e6c738e3668c76a3cda835e81",
+    "utils/schedule_directory_hours.py": "2d9e043f1587783cd9610f5aca1d31c55001a0272ccf68c9ab71f2bf8ab6e1e4",
+    "utils/schedule_workspace.py": "7cdf786a66aeece4192672a8517ded48220c6290a41e155656851cba89c0afc9"
+  }
+}

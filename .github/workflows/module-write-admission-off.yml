@@ -1,0 +1,64 @@
+name: Original write-side admission contract OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/module_write_admission_off/**'
+      - '.github/workflows/module-write-admission-off.yml'
+permissions: {contents: read}
+concurrency:
+  group: module-write-admission-off-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  admission-no-db:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Pin exact original and verify transaction and ACL source anchors
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin 4aa7e94b119d3fe9bdafcd80822838a56b9d48f3
+          python -IB deploy/module_write_admission_off/preflight.py --source-only "$GITHUB_WORKSPACE"
+      - name: Exact #1017 staged-source receipt compatibility, no app import
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin 38c948db987a217212dbea432061dd9a2f980855 a5186d909ee59d38fcdc69c71c7d17fafe541806 ae1be51920c955d09a459f71cc553fcb0d4d5bbb f1e2e455dd1bc7848be99c2acb49c99548a455f7 99cfad01721b16a9e78fb1c0a1cf1e21b8373cf7
+          git worktree add --quiet --detach "$RUNNER_TEMP/portal1017" 38c948db987a217212dbea432061dd9a2f980855
+          sudo install -d -m 700 "$RUNNER_TEMP/portal-source-review"
+          root="$RUNNER_TEMP/portal-source-review/portal-source"; py=$(command -v python)
+          sudo unshare --net -- "$py" -IB "$RUNNER_TEMP/portal1017/deploy/portal_staging_off/stage.py" --stage-source 38c948db987a217212dbea432061dd9a2f980855 "$root"
+          pin=$(sudo sha256sum "$root/source-receipt.json" | cut -d' ' -f1)
+          sudo unshare --net -- "$py" -IB deploy/module_write_admission_off/preflight.py --staged-source-only "$root" "$pin"
+          # Disposable source only, not a deployed or shared directory.
+          sudo sh -c 'printf x >> "$1/app/app.py"' sh "$root"
+          if sudo unshare --net -- "$py" -IB deploy/module_write_admission_off/preflight.py --staged-source-only "$root" "$pin"; then exit 1; fi
+      - name: Install original declared dependencies on disposable CI runner only
+        run: |
+          python -m pip --disable-pip-version-check install -r requirements.txt
+          python -m pip check
+      - name: Actual original app routes on loopback only; no fixture accounts or DB calls
+        run: |
+          set -euo pipefail
+          py=$(command -v python)
+          sudo unshare --net -- sh -ec '
+            ip link set lo up
+            "$1" -IB "$2/deploy/module_write_admission_off/preflight.py" --http-no-db "$2"
+          ' sh "$py" "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/write-admission.json"
+          python - "$RUNNER_TEMP/write-admission.json" <<'PY'
+          import json,sys
+          p=json.load(open(sys.argv[1]))
+          assert p["status"]=="WRITE_SIDE_ANONYMOUS_ADMISSION_REVIEWED_OFF"
+          assert p["activation_allowed"] is False
+          print({k:v for k,v in p.items() if k!="checks"})
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: original-write-admission-off
+          path: ${{ runner.temp }}/write-admission.json
+          retention-days: 7

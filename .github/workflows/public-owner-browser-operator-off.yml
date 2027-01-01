@@ -1,0 +1,34 @@
+name: Public owner browser operator OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/public_owner_browser_operator.py'
+      - 'deploy/closed_portal_owner_off/public_owner_runtime.py'
+      - 'deploy/closed_portal_owner_off/public_proxy_guard_off.py'
+      - 'deploy/closed_portal_owner_off/test_public_proxy_pid_namespace.py'
+      - 'deploy/closed_portal_owner_off/test_public_owner_browser_operator.py'
+      - '.github/workflows/public-owner-browser-operator-off.yml'
+permissions: {contents: read}
+jobs:
+  operator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo python3 -B deploy/closed_portal_owner_off/test_public_owner_browser_operator.py
+      - name: Real isolated PID namespace receives kernel host peer UID
+        shell: bash
+        run: |
+          set -euo pipefail
+          d=$(mktemp -d)
+          trap 'docker rm -f wokker-pid-fixture >/dev/null 2>&1 || true; sudo rm -rf "$d"' EXIT
+          sudo chown 19001:19001 "$d"
+          sudo chmod 755 "$d"
+          sudo install -m 644 deploy/closed_portal_owner_off/public_proxy_guard_off.py "$d/public_proxy_guard_off.py"
+          sudo install -m 644 deploy/closed_portal_owner_off/test_public_proxy_pid_namespace.py "$d/test_public_proxy_pid_namespace.py"
+          docker run -d --name wokker-pid-fixture --network none --read-only --cap-drop ALL --security-opt no-new-privileges=true --user 19001:19001 -v "$d:/fixture:rw" python:3.12-slim python -B /fixture/test_public_proxy_pid_namespace.py
+          for i in $(seq 1 50); do test -S "$d/peer.sock" && break; sleep .2; done
+          test -S "$d/peer.sock"
+          for uid in 19002 19003; do
+            sudo setpriv --reuid="$uid" --regid="$uid" --clear-groups python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect(sys.argv[1]); assert s.recv(2)==b"OK"' "$d/peer.sock"
+          done
+          docker logs wokker-pid-fixture 2>&1 | grep ACTUAL_HOST_UID_VALID_PRIVATE_PID_ZERO_WRONG_UID_DENIED

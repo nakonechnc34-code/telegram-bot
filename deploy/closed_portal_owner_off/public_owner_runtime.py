@@ -13,7 +13,7 @@ import struct
 import sys
 ROOT="/app/deploy/closed_portal_owner_off"
 GUARD=Path("/run/public_proxy_guard_off.py")
-GUARD_SHA="87f681c8f6e1e27081d5bbaae9b63dcb0b2f2e67d6836d634bfa41a93542771e"
+GUARD_SHA="881cb072a772cf3fac4bea1fe6ccbbf232c9a492d19f8a0c276edd1c12d6d9c5"
 CADDY_SHA="f185d71515c70ed5a89b41e36215082a2e5e5da9deac09a60a13724eb31c113b"
 HTTP=Path("/run/wokker-portal-public/portal.sock")
 ACL_XATTR="system.posix_acl_access"

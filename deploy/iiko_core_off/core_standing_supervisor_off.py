@@ -31,11 +31,11 @@ def enc(v):return json.dumps(v,ensure_ascii=False,sort_keys=True,separators=(","
 def sha(v):return hashlib.sha256(v if type(v)is bytes else enc(v)).hexdigest()
 
 def validate_authority(a):
-    need(set(a)==set("format account revision credential_fingerprint company_fingerprint binding_sha256 owner_reference owner_source_sha256 approved_at active_until revoked same_triplet all_known_other_callers_fenced unknown_external_callers_accepted remaining_capacity_unknown exact_stages limits max_calls_per_cycle max_calls_rolling_hour no_provider_writes no_stoplists no_telegram no_extra_history allow_known_finite_429_new_generation scoped_reader_only".split()))
+    need(set(a)==set("format account revision credential_fingerprint company_fingerprint binding_sha256 owner_reference owner_source_sha256 approved_at active_until revoked same_triplet all_known_other_callers_fenced unknown_external_callers_accepted remaining_capacity_unknown exact_stages limits max_calls_per_cycle max_calls_rolling_hour no_provider_writes no_stoplists no_telegram no_extra_history allow_known_finite_429_new_generation scoped_reader_only allow_live_scoped_reader_transfer".split()))
     need(a["format"]==FORMAT and a["revoked"] is False
       and type(a["owner_reference"])is str and re.fullmatch("[A-Za-z0-9_:-]{10,160}",a["owner_reference"])
       and all(a[k] is True for k in ("same_triplet","all_known_other_callers_fenced","unknown_external_callers_accepted","remaining_capacity_unknown","no_provider_writes","no_stoplists","no_telegram","no_extra_history","scoped_reader_only"))
-      and type(a["allow_known_finite_429_new_generation"])is bool
+      and type(a["allow_known_finite_429_new_generation"])is bool and type(a["allow_live_scoped_reader_transfer"])is bool
       and a["exact_stages"]==list(PATHS) and a["limits"]==list(PACING) and a["max_calls_per_cycle"]==6 and a["max_calls_rolling_hour"]==24)
     uid(a["account"]);uid(a["revision"])
     for k in ("credential_fingerprint","company_fingerprint","binding_sha256","owner_source_sha256"):pin(a[k])

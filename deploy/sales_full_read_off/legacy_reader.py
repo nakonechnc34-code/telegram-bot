@@ -280,6 +280,16 @@ class ExactLegacy:
         errors={n:sorted(globals_missing(ns[n],ns)) for n in funcs if isinstance(ns[n],types.FunctionType) and globals_missing(ns[n],ns)}
         errors.update({"rating."+n:sorted(globals_missing(board[n],board)) for n in ("parse","summarize","board") if globals_missing(board[n],board)})
         if errors:raise RuntimeError("HOLD unresolved exact reader globals: "+str(errors))
+        # PostgreSQL numeric quantity is Decimal; preserve exact old field
+        # semantics while serializing numeric JSON (legacy accepted float/int).
+        exact_record=ns["_rec_to_json"]
+        def record_json(row):
+            result=exact_record(row);q=result["quantity"]
+            if isinstance(q,Decimal):
+                need(q.is_finite());result["quantity"]=int(q) if q==int(q) else float(q)
+                need(not isinstance(result["quantity"],float) or math.isfinite(result["quantity"]))
+            return result
+        ns["_rec_to_json"]=record_json
         self.ns=ns
     async def invoke(self,op,request):
         n=self.ns;body=request.body;u=request.scope.principal

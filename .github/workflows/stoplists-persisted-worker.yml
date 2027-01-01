@@ -2,6 +2,10 @@ name: Stop-list independent persisted worker PG17 (OFF)
 on:
   pull_request:
     paths:
+      - 'utils/iiko_stoplists_handoff.py'
+      - 'utils/iiko_stoplists_cloud.py'
+      - 'tests/test_iiko_stoplists_handoff.py'
+      - 'tests/test_stoplists_multi_route_fixture.py'
       - 'utils/stoplists_worker_fence_fixture.py'
       - 'utils/stoplists_multi_route_fixture.py'
       - 'docs/sql/stoplists-worker-fence-fixture-only.sql'
@@ -39,4 +43,4 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt pytest
-      - run: python -m pytest -q tests/test_stoplists_persisted_worker_pg.py
+      - run: python -m pytest -q tests/test_stoplists_persisted_worker_pg.py tests/test_iiko_stoplists_handoff.py tests/test_iiko_stoplists_adapter.py tests/test_stoplists_multi_route_fixture.py

@@ -5,7 +5,6 @@ The preflight is read-only at provider/business level; admission ledger writes
 are essential. It does NOT generate freshness proof or publish anything.
 """
 import asyncio
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
 import hmac
@@ -18,6 +17,7 @@ import aiohttp
 from utils import iiko_shared_admission as shared
 from utils.iiko_shared_admission_core import Authority, GateCore
 from utils import iiko_stoplists_adapter as source
+from utils.iiko_stoplists_handoff import Batch
 
 FLAG = "WOKKER_IIKO_STOPLIST_CLOUD_READ"
 ROOT = "https://api-ru.iiko.services"
@@ -205,15 +205,6 @@ async def _admitted(gate,a,path,body,token,session):
     if await asyncio.to_thread(gate.finish,a,p,"complete")!="complete":
         raise Refused("completion_unconfirmed")
     return data
-
-
-@dataclass(frozen=True)
-class Batch:
-    status: str
-    expected: int=0
-    candidates: int=0
-    freshness_proven: int=0
-    snapshot: source.Snapshot | None=None
 
 
 async def acquire(*, clock=lambda:datetime.now(timezone.utc), _session_factory=aiohttp.ClientSession):

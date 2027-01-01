@@ -23,9 +23,10 @@ jobs:
       - run: |
           set -euo pipefail
           candidate=deploy/closed_portal_owner_off/mobile_personal_compat
-          for f in deploy/closed_portal_owner_off/private_employee_launcher.py routes/portal_pilot.py frontend/portal-mobile.js frontend/portal-staff-mobile.js deploy/closed_portal_owner_off/android_existing_native_mount.py; do cp "$candidate/$f" "$f"; done
+          for f in deploy/closed_portal_owner_off/private_employee_launcher.py routes/portal_pilot.py frontend/portal-mobile.js frontend/portal-staff-mobile.js deploy/closed_portal_owner_off/android_existing_native_mount.py routes/portal_holiday.py tests/test_employee_holiday_jan14_off.py; do cp "$candidate/$f" "$f"; done
           PYTHONPATH=deploy/closed_portal_owner_off:. python -B deploy/closed_portal_owner_off/test_employee_personal_mobile.py
           python -m py_compile deploy/closed_portal_owner_off/employee_personal_mobile.py deploy/closed_portal_owner_off/android_existing_native_mount.py deploy/closed_portal_owner_off/private_employee_launcher.py routes/portal_pilot.py
+          python -B -m unittest discover -s tests -p test_employee_holiday_jan14_off.py
           node --check frontend/portal-mobile.js
           node --check frontend/portal-staff-mobile.js
           PYTHONPATH=deploy/closed_portal_owner_off:. python -B deploy/closed_portal_owner_off/test_employee_personal_mobile_browser.py

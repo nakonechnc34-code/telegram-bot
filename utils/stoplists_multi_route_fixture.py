@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from routes.stoplists_draft import validate_plan
 from utils.iiko_stoplists_adapter import Plan, Snapshot, reconcile_inputs
-from utils.iiko_stoplists_cloud import Batch
+from utils.iiko_stoplists_handoff import Batch
 from utils.iiko_stoplists_source import reconcile
 from utils.stoplists_outbox_fixture import (
     FixtureStore, OutboxError, ScriptedMockSender, MockOutcome, _identity, _names, _recipient, _utc,

@@ -11,7 +11,7 @@ import pytest
 
 from tests.test_iiko_stoplists_adapter import MockBroker, PLAN as SOURCE, PROOF, proof, LABELS, SCOPES, Method
 from tests.test_stoplists_outbox_fixture import STAMP, PLAN, rows, store
-from utils.iiko_stoplists_cloud import Batch
+from utils.iiko_stoplists_handoff import Batch, central_candidate
 from utils.stoplists_multi_route_fixture import MultiRouteScheduler, Route, MULTI_FLAG, source_authority, route_authority
 from utils.stoplists_runtime_fixture import READ_FLAG, DISPATCH_FLAG
 from utils.stoplists_outbox_fixture import RecipientGrant, ScriptedMockSender, MockOutcome, OutboxError, FLAG
@@ -67,7 +67,7 @@ def read(broker,source):
             broker.now+=timedelta(seconds=30)
         assert step.status=="snapshot_ready"
         snapshot=step.state.snapshot
-        return Batch("freshness_unverified",len(SCOPES),len(snapshot.terminal_candidates),0,snapshot),tuple(proof(snapshot,s) for s in SCOPES)
+        return central_candidate(snapshot,approved_plan=source,now=broker.now,enabled=True),tuple(proof(snapshot,s) for s in SCOPES)
     return asyncio.run(once())
 
 

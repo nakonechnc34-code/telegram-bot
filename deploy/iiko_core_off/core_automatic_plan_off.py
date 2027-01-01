@@ -69,7 +69,7 @@ def view(g,now,account=None,revision=None):
     pin(g["snapshot"]);uid(g["account"]);uid(g["revision"])
     if account is not None:need((g["account"],g["revision"])==(account,revision))
     checked=utc(g["checked_at_utc"]);need(timedelta(0)<=now-checked<=timedelta(seconds=30))
-    need(deadline(g["observed_at_utc"],now)<=checked)
+    need(g["observed_at_utc"]=="-infinity" or (g["observed_at_utc"]!="infinity" and utc(g["observed_at_utc"])<=checked))
     deadline(g["account_not_before_utc"],now)
     rows=g["attempts"];need(type(rows) is list and 16<=len(rows)<=1000)
     by={}
@@ -150,7 +150,7 @@ def normalize(p,tree,cards,cols,report,baseline_raw=None):
         full=all(coverage[k].get(d)=="PRESENT" for k in coverage for d in p["dates"])
     else:
         need(type(baseline_raw) is bytes and sha(baseline_raw)==pin(p["baseline_sha256"]))
-        baseline=json.loads(baseline_raw)
+        baseline=r.decode(baseline_raw)
         need(baseline["publication_allowed"] is False and baseline["account"]==p["account"] and baseline["revision"]==p["revision"]
              and baseline["dates"]==p["dates"] and baseline["roster_sha256"]==p["roster_sha256"]
              and baseline["phase"]==(REVENUE if p["phase"]==metrics.HOURLY else metrics.HOURLY))
@@ -166,7 +166,7 @@ def normalize(p,tree,cards,cols,report,baseline_raw=None):
 
 def historical_baseline(raw,candidate_pin,cards,dates,account,revision):
     """Offline adaptation of exact #1050 private candidate; host must pin full index chain separately."""
-    need(sha(raw)==pin(candidate_pin));obj=json.loads(raw)
+    need(sha(raw)==pin(candidate_pin));obj=r.decode(raw)
     need(obj["format"]==group.FORMAT and obj["kind"]=="NETWORK_SCOPED_REVENUE_ONLY" and obj["publication_allowed"] is False
          and obj["account"]==account and obj["revision"]==revision)
     need(len(dates)==2 and all(date.fromisoformat(d).isoformat()==d for d in dates))
@@ -179,7 +179,7 @@ def finish(state,p,after,now,outcome,*,candidate_raw=None,retry_after=None):
     check_plan(p);need(p["before_snapshot_sha256"]==state["snapshot"] and p["cycle"]==state["cycle"] and
        p["phase"]==state["phase"] and p["generation"]==state["generation"])
     rows=view(after,now,state["account"],state["revision"]);old={x["request"]:x for x in state["history"]}
-    need(all(rows.get(k)==v for k,v in old.items()))
+    need(after["snapshot"]!=state["snapshot"] and all(rows.get(k)==v for k,v in old.items()))
     added=set(rows)-set(old);wanted=p["requests"];n=len(added)
     need(0<n<=4 and added=={x["request"] for x in wanted[:n]} and
        all(rows[x["request"]]["method"]==x["method"] for x in wanted[:n]))
@@ -188,8 +188,9 @@ def finish(state,p,after,now,outcome,*,candidate_raw=None,retry_after=None):
     if outcome=="SUCCESS":
         need(n==4 and after["held"] and not after["reserved"] and
              all(x["state"]=="complete" and x["limited_recorded"] is False for x in terminal) and type(candidate_raw) is bytes)
-        c=json.loads(candidate_raw);need(c["format"]==FORMAT and c["plan_sha256"]==p["plan_sha256"] and c["phase"]==p["phase"]
+        c=r.decode(candidate_raw);need(c["format"]==FORMAT and c["plan_sha256"]==p["plan_sha256"] and c["phase"]==p["phase"]
              and c["account"]==state["account"] and c["revision"]==state["revision"] and c["dates"]==state["dates"]
+             and c["cycle"]==p["cycle"] and c["roster_sha256"]==p["roster_sha256"] and c["baseline_sha256"]==p["baseline_sha256"]
              and c["publication_allowed"] is False)
         phase=PHASES[(PHASES.index(state["phase"])+1)%len(PHASES)]
         if phase==REVENUE:

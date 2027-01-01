@@ -1,0 +1,22 @@
+name: CORE diagnostic local scope materializer OFF
+on:
+  push:
+    branches: ['pilot/wokker-core-identity-diagnostic-scope-off']
+    paths: ['deploy/iiko_core_off/core_identity_diagnostic_scope_prepare.py','deploy/iiko_core_off/test_core_identity_diagnostic_scope_prepare.py','.github/workflows/iiko-core-identity-diagnostic-scope-off.yml']
+permissions:
+  contents: read
+jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          cd deploy/iiko_core_off
+          python3 -B core_identity_diagnostic_scope_prepare.py | grep -Fx CORE_DIAGNOSTIC_SCOPE_MATERIALIZER_OFF
+          python3 -B test_core_identity_diagnostic_scope_prepare.py
+          echo CORE_DIAGNOSTIC_SCOPE_SYNTHETIC_OFF_OK

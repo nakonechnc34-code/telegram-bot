@@ -1,0 +1,23 @@
+name: CONTROL bounded private peer shadow OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/control_peer_review_off.py'
+      - 'deploy/closed_portal_owner_off/private_control_shadow_runtime.py'
+      - 'deploy/closed_portal_owner_off/employee_control_peer_runtime.py'
+      - 'deploy/closed_portal_owner_off/test_control_peer_shadow_runtime.*'
+      - '.github/workflows/control-private-peer-shadow-off.yml'
+permissions:
+  contents: read
+jobs:
+  peer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: bash deploy/closed_portal_owner_off/test_control_peer_shadow_runtime.sh

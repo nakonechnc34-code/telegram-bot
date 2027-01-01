@@ -76,13 +76,18 @@ test "$(r -c 'SELECT id FROM control_template_versions')" = 1
 test "$(r -c 'SELECT public.wokker_medbook_flagged_policy_v1()')" = t
 test "$(r -c "SELECT public.wokker_specialist_position('  Специалист  по стандартам ')")" = t
 # Both sensitive SQL INVOKER helpers cannot read raw tables under public search path.
-for fn in 'control_email_recipients(NULL::public.control_checks,false)' 'control_guest_evidence_public(NULL::public.control_checks)'; do
- if r -c 'SET default_transaction_read_only=off' -c 'SET search_path=public,pg_catalog' -c "SELECT public.$fn"; then echo Unexpected raw helper access; exit 1; fi
+email_fn="public.control_email_recipients(jsonb_populate_record(NULL::public.control_checks,'{\"restaurant_key\":\"a\",\"version_id\":1}'),false)"
+guest_fn="public.control_guest_evidence_public(jsonb_populate_record(NULL::public.control_checks,'{\"version_id\":2}'))"
+# Positive privileged fixture proves a real secret-like row would be returned.
+test "$(q -c "SELECT $email_fn")" = private-ci@example.invalid
+test "$(q -c "SELECT $guest_fn")" = f
+for fn in "$email_fn" "$guest_fn"; do
+ if r -c 'SET default_transaction_read_only=off' -c 'SET search_path=public,pg_catalog' -c "SELECT $fn"; then echo Unexpected raw helper access; exit 1; fi
 done
 # Default private search path does not contain email settings. Guest helper sees
 # only ordinary template view; neither ordinary nor hidden fixture IDs leak data
 # from the supplied composite, both return identical deterministic results.
-if r -c 'SELECT public.control_email_recipients(NULL::public.control_checks,false)'; then echo Unexpected email helper access; exit 1; fi
+if r -c "SELECT $email_fn"; then echo Unexpected email helper access; exit 1; fi
 test "$(r -c "SELECT public.control_guest_evidence_public(jsonb_populate_record(NULL::public.control_checks,'{\"version_id\":1}')), public.control_guest_evidence_public(jsonb_populate_record(NULL::public.control_checks,'{\"version_id\":2}'))")" = 't|t'
 for sql in 'SELECT * FROM public.control_checks' 'SELECT * FROM public.users' 'SELECT content FROM control_check_photos' 'UPDATE control_checks SET score=0' 'CREATE TEMP TABLE forbidden(i int)' 'SET ROLE wokker_control_read_owner' 'CREATE TABLE public.forbidden (i int)' 'CREATE TABLE wokker_control_read_views.forbidden (i int)'; do
  if r -c "SET default_transaction_read_only=off" -c "$sql"; then echo Unexpected allowed read/write; exit 1; fi

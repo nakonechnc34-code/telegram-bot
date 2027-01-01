@@ -25,7 +25,7 @@ WITH public_schema AS (
  FROM reachable
 ), expected(name,args,volatility,body_sha) AS (VALUES
  ('control_email_recipients','c public.control_checks, again boolean','s','ecf747e505beca356678e720f368310d6fe623947a73eacf8e8ec04b1ef65cd6'),
- ('control_guest_evidence_public','c public.control_checks','s','552540f033541da52d16fe2ec0d95d93e15bb4c9c74b598ff42450649736f34e'),
+ ('control_guest_evidence_public','c public.control_checks','s','2787194074672578ec60940d5c854212af33d09ddb29b1e6bc1a7e829fd8c834'),
  ('wokker_medbook_flagged_policy_v1','','i','2fb8df147716589d768e113780faac103ca05619fad609a3924404bad7894f1c'),
  ('wokker_specialist_position','value text','i','7a1eec002758cdd9ccf3aedd975d8dfac6fd5a7cd3ef5dcdf9c280d3b7eba626')
 ), exact AS (

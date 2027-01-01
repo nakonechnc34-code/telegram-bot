@@ -33,7 +33,7 @@ from pathlib import Path
 import re
 for file,name in (
  ("030_control_email.sql","control_email_recipients"),
- ("024_control_guest_report_review.sql","control_guest_evidence_public"),
+ ("025_control_immediate_evidence.sql","control_guest_evidence_public"),
  ("066_mobile_medbook_flagged_specialist.sql","wokker_medbook_flagged_policy_v1"),
  ("064_mobile_medbook_grants.sql","wokker_specialist_position"),
 ):
@@ -41,7 +41,12 @@ for file,name in (
  print(re.search(r"CREATE OR REPLACE FUNCTION "+name+r"\([\s\S]*?AS \$\$[\s\S]*?\$\$;",text).group(0))
 PY
 q -c "CREATE FUNCTION public.probe_trigger() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'"
-q -c 'SET search_path=pg_catalog' -c "SELECT proname,encode(sha256(convert_to(pg_get_functiondef(oid),'UTF8')),'hex') FROM pg_proc WHERE proname IN ('control_email_recipients','control_guest_evidence_public','wokker_medbook_flagged_policy_v1','wokker_specialist_position') ORDER BY proname"
+canonical=$(q -c 'SET search_path=pg_catalog' -c "SELECT proname,encode(sha256(convert_to(pg_get_functiondef(oid),'UTF8')),'hex') FROM pg_proc WHERE proname IN ('control_email_recipients','control_guest_evidence_public','wokker_medbook_flagged_policy_v1','wokker_specialist_position') ORDER BY proname")
+printf '%s\n' "$canonical"
+test "$canonical" = 'control_email_recipients|4737b97131dd64d7eabbdf471420b1ab4587fc1c9836fd58477e7987877b71e4
+control_guest_evidence_public|163a6b9ac06039adc00daa89ccffaed43ad22c6eeab4c4355f812f4f6b458db2
+wokker_medbook_flagged_policy_v1|fe82dacaff841ffcca17c24377f5647022b629dd17d1a778812c43135d0b65f2
+wokker_specialist_position|e3b57c7c852377d9764648f45bc9f5f136055f213f41937d8f66ffa93bfe2dc7'
 receipt() { q -c 'SET search_path=pg_catalog' -f "$p/employee_control_public_usage_exact_callable_receipt.sql"; }
 line=$(receipt)
 test "$(cut -d'|' -f1 <<< "$line")" = t

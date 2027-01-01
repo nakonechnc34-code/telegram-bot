@@ -4,7 +4,7 @@ Separate strengthened candidate of #1118. The only possible exception remains in
 | Callable | Pinned migration | Reviewed behavior |
 |---|---|---|
 | control_email_recipients | 030_control_email.sql | STABLE SQL INVOKER; selects recipient from settings/restaurant/template joins. No mail or mutation. Module role has no settings SELECT, no raw template/restaurant SELECT; direct function invocation under either private or public search path must fail. |
-| control_guest_evidence_public | 024_control_guest_report_review.sql | STABLE SQL INVOKER; returns boolean from caller-supplied composite fields and matching guest template. No raw template access. Private template projection includes only ordinary audit/checklist; caller can only compute with supplied composite and ordinary view, cannot infer whether a hidden raw guest template exists. Public search path denied. |
+| control_guest_evidence_public | 025_control_immediate_evidence.sql | STABLE SQL INVOKER; final override after migration 024; returns boolean from caller-supplied guest_id/version_id/completed_at and matching guest template. No raw template access. Private template projection includes only ordinary audit/checklist; caller can only compute with supplied composite and ordinary view, cannot infer whether a hidden raw guest template exists. Public search path denied. |
 | wokker_medbook_flagged_policy_v1 | 066_mobile_medbook_flagged_specialist.sql | IMMUTABLE SQL constant true, no table or employee data access. |
 | wokker_specialist_position | 064_mobile_medbook_grants.sql | IMMUTABLE SQL regexp/normalization equality on supplied string, no table access. |
 

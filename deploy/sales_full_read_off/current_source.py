@@ -45,6 +45,7 @@ class CurrentSource:
     started:datetime
     observed:datetime
     completed:datetime
+    authority:str="CORE_CLOSED_COMBINED_METRIC_SOURCE_PRIVATE_ONLY"
     @classmethod
     def parse(cls,normalized,review,transfer,stage,expected):
         need(type(expected)is dict and set(expected)=={"normalized_sha256","source_review_sha256","transfer_receipt_sha256","stage_result_sha256"} and all(pin(v) for v in expected.values()))
@@ -54,9 +55,26 @@ class CurrentSource:
         need(d["source_review_sha256"]==expected["source_review_sha256"] and d["transfer_receipt_sha256"]==expected["transfer_receipt_sha256"] and pin(d["source_candidate_sha256"]) and pin(d["source_scope_sha256"]))
         need(type(z)is dict and z=={"normalized_sha256":expected["normalized_sha256"],"transfer_receipt_sha256":expected["transfer_receipt_sha256"],"source_review_sha256":expected["source_review_sha256"],"publication_allowed":False})
         projection=sha(enc({k:d[k] for k in BASE_KEYS}))
-        need(type(r)is dict and r.get("version")==1 and r.get("action")=="CORE_CLOSED_COMBINED_METRIC_SOURCE_PRIVATE_ONLY" and r.get("projection_sha256")==projection and r.get("candidate_sha256")==d["source_candidate_sha256"] and r.get("scope_sha256")==d["source_scope_sha256"] and r.get("publication_allowed") is r.get("metrics_qualified") is False
-            and any(pin(r.get(k)) for k in ("held38_review_sha256","held32_review_sha256","held28_review_sha256")))
-        need(type(t)is dict and set(t)=={"version","action","source_review_sha256","scope_sha256","candidate_sha256","projection_sha256","owner_approval_reference","publication_allowed","metrics_qualified"} and t["version"]==1 and t["action"]=="CORE_COMBINED_METRIC_NORMALIZED_SOURCE_STAGED_OFF"
+        need(type(r)is dict and r.get("version")==1 and r.get("projection_sha256")==projection and r.get("candidate_sha256")==d["source_candidate_sha256"] and r.get("scope_sha256")==d["source_scope_sha256"] and r.get("publication_allowed") is r.get("metrics_qualified") is False)
+        live=r.get("action")=="CORE_COMPLETED_GENERATION_LIVE_LEDGER_VERIFIED_PRIVATE_ONLY"
+        if live:
+            # Distinct exact live-ledger handoff, not a closed run receipt.
+            # Root publisher independently verified the isolated ledger and
+            # immutable candidate; reader sees only pinned minimized receipts.
+            need(set(r)==set("version action generation_batch policy_sha256 scope_sha256 root_live_ledger_sha256 after_snapshot_sha256 candidate_sha256 recorded_cycles prior_cycles_sha256 attempts_total present_point_days unknown_point_days hourly_matched_point_days payment_matched_point_days payment_partial_point_days projection_sha256 publication_allowed metrics_qualified".split()))
+            batch=r["generation_batch"];attempts=r["attempts_total"]
+            need(type(batch)is int and 0<=batch<=4 and type(attempts)is int and 6*(batch+1)<=attempts<=1000000
+              and all(pin(r[k]) for k in ("policy_sha256","root_live_ledger_sha256","after_snapshot_sha256","prior_cycles_sha256")))
+            need((batch==0)==(r["prior_cycles_sha256"]==sha(enc([]))))
+            cycles=r["recorded_cycles"];need(type(cycles)is list and len(cycles)==1 and type(cycles[0])is dict)
+            c=cycles[0];need(set(c)=={"batch","intent_sha256","result_sha256","outcome","new_attempts","candidate_sha256","payment_partial_sha256"}
+                 and c["batch"]==batch and type(c["batch"])is int and c["outcome"]=="SUCCESS" and c["new_attempts"]==6 and type(c["new_attempts"])is int
+                 and c["candidate_sha256"]==r["candidate_sha256"] and all(pin(c[k]) for k in ("intent_sha256","result_sha256","candidate_sha256","payment_partial_sha256")))
+            transfer_action="CORE_LIVE_LEDGER_VERIFIED_NORMALIZED_SOURCE_STAGED_OFF"
+        else:
+            need(r.get("action")=="CORE_CLOSED_COMBINED_METRIC_SOURCE_PRIVATE_ONLY" and any(pin(r.get(k)) for k in ("held38_review_sha256","held32_review_sha256","held28_review_sha256")))
+            transfer_action="CORE_COMBINED_METRIC_NORMALIZED_SOURCE_STAGED_OFF"
+        need(type(t)is dict and set(t)=={"version","action","source_review_sha256","scope_sha256","candidate_sha256","projection_sha256","owner_approval_reference","publication_allowed","metrics_qualified"} and t["version"]==1 and t["action"]==transfer_action
             and t["source_review_sha256"]==expected["source_review_sha256"] and t["scope_sha256"]==d["source_scope_sha256"] and t["candidate_sha256"]==d["source_candidate_sha256"] and t["projection_sha256"]==projection and t["publication_allowed"] is t["metrics_qualified"] is False
             and type(t["owner_approval_reference"])is str and re.fullmatch(r"[A-Za-z0-9_.:-]{8,160}",t["owner_approval_reference"]))
         started,observed,completed=(utc(d[k]) for k in ("revenue_observed_not_before","metric_completion_observed_at","completion_receipt_time"))
@@ -100,8 +118,8 @@ class CurrentSource:
         need(set(points)=={(k,x) for k in names for x in dates})
         counts={"present_point_days":present,"unknown_point_days":28-present,"hourly_matched_point_days":hm,"payment_matched_point_days":pc,"payment_partial_point_days":part}
         need(all(type(d[k])is int and d[k]==v and r.get(k)==v for k,v in counts.items()) and d["all_present_metrics_matched"] is (hm==pc==present) and d["all_network_metrics_complete"] is (hm==pc==28)
-             and all(r.get(k)==d[k] for k in ("dates","revenue_observed_not_before","metric_completion_observed_at","completion_receipt_time")))
-        return cls(d,expected["normalized_sha256"],points,names,tuple(dates),started,observed,completed)
+             and (live or all(r.get(k)==d[k] for k in ("dates","revenue_observed_not_before","metric_completion_observed_at","completion_receipt_time"))))
+        return cls(d,expected["normalized_sha256"],points,names,tuple(dates),started,observed,completed,r["action"])
     def require(self,keys,period,cutoff,roster_pin,now):
         need(type(keys)is tuple and 0<len(keys)<=14 and len(set(keys))==len(keys) and set(keys)<=set(self.names) and roster_pin==roster_digest(self.names))
         start,end=period;d=max(start,cutoff+timedelta(days=1))
@@ -123,7 +141,7 @@ class CurrentSource:
         need(len(enc(out))<=4*1024*1024);return out
     def meta(self,keys=None,dates=None):
         d=self.document
-        return {"kind":"CORE_NORMALIZED_CURRENT_QUALIFIED_SELECTED_SCOPE_ONLY","generation":self.generation,"dates":list(self.dates),
+        return {"kind":"CORE_NORMALIZED_CURRENT_QUALIFIED_SELECTED_SCOPE_ONLY","source_authority":self.authority,"generation":self.generation,"dates":list(self.dates),
           "revenue_observed_not_before":d["revenue_observed_not_before"],"metric_completion_observed_at":d["metric_completion_observed_at"],"completion_receipt_time":d["completion_receipt_time"],
           "source_present_point_days":d["present_point_days"],"source_unknown_point_days":d["unknown_point_days"],"source_all_network_metrics_complete":d["all_network_metrics_complete"],"unknown_is_zero":False,"direct_provider":False}
 def protected(p,maxsize):
@@ -190,7 +208,7 @@ class IndexedSource:
         need(keys is not None and dates is not None)
         sources={s.generation:s for d in dates for k in keys for s in (self.source_for(k,d),)}
         need(0<len(sources)<=64)
-        return {"kind":"CORE_NORMALIZED_V2_LATEST_SELECTED_SCOPE_ONLY","generation":self.generation,"dates":sorted(dates),"index_days":len(self.dates),"selected_generations":[{"generation":s.generation,"revenue_observed_not_before":s.started.isoformat(),"metric_completion_observed_at":s.observed.isoformat(),"completion_receipt_time":s.completed.isoformat()} for s in sorted(sources.values(),key=lambda x:x.completed)],"last_known_implicitly_used":False,"unknown_is_zero":False,"direct_provider":False}
+        return {"kind":"CORE_NORMALIZED_V2_LATEST_SELECTED_SCOPE_ONLY","generation":self.generation,"dates":sorted(dates),"index_days":len(self.dates),"selected_generations":[{"generation":s.generation,"source_authority":s.authority,"revenue_observed_not_before":s.started.isoformat(),"metric_completion_observed_at":s.observed.isoformat(),"completion_receipt_time":s.completed.isoformat()} for s in sorted(sources.values(),key=lambda x:x.completed)],"last_known_implicitly_used":False,"unknown_is_zero":False,"direct_provider":False}
     def last_known_status(self,key,day):
         """For an explicit, separately labelled status only; never used by rows()."""
         try:

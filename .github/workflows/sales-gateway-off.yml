@@ -1,0 +1,27 @@
+name: Sales native gateway linkage PG17 OFF
+on:
+  push:
+    branches: ['pilot/sales-native-gateway-link-off']
+    paths: ['deploy/sales_gateway_off/**','tests/sales_gateway_off/**','.github/workflows/sales-gateway-off.yml']
+permissions:
+  contents: read
+jobs:
+  gateway:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11.18'
+      - run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin \
+            4aa7e94b119d3fe9bdafcd80822838a56b9d48f3 38c948db987a217212dbea432061dd9a2f980855 \
+            f05801a890dabfc709cbf411eaa329b34d9bf803 86f9120bff7524c1fc996be3bdb57de34e34e5d0 \
+            227291f8b61de73a0f1cd10f67f7c0d0718f45af 91bd5f0c21343215f4e3d12f1957531e08e708b0 \
+            ea04d99b0763ed3035c176cc9d97c62e947ebe7f
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python tests/sales_gateway_off/run.py --synthetic-ci

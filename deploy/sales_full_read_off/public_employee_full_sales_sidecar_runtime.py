@@ -118,6 +118,7 @@ def main():
     if v.sidecar_http:
         from aiohttp import web
         entry.HTTP=Path("/run/wokker-sales-full-web/portal.sock")
+        raw=Path("/run/sales_full_sidecar_paths.py").read_bytes();need(hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()=="9f13e238218b869047002ef033a7c436684a670c")
         from sales_full_sidecar_paths import allowed
         @web.middleware
         async def sales_only(request,handler):

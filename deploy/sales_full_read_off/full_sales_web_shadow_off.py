@@ -122,6 +122,8 @@ def shadow(opt):
         if os.path.lexists(SHADOW_HTTP.parent):
             s=SHADOW_HTTP.parent.lstat();need(stat.S_ISDIR(s.st_mode) and SHADOW_HTTP.parent.resolve()==SHADOW_HTTP.parent and s.st_uid==s.st_gid==UID and not list(SHADOW_HTTP.parent.iterdir()));SHADOW_HTTP.parent.rmdir()
     need(guest.profile(gq,android,aq,ui,base)==plan["base_container_id"] and android.peer(op,st)==(pid,proxy,gid))
+    out=folder(Path(opt.review_receipt).parent);need(not (out/"shadow-result.json").exists())
+    write(out/"shadow-result.json",canon({"format":"WOKKER_FULL_SALES_WEB_SHADOW_RESULT_V1","plan_pin":pin,"base_container_id":plan["base_container_id"],"worker_container_id":plan["worker_container_id"],"worker_applied_sha256":plan["worker_applied_sha256"],"public_changes":False,"provider_calls":False,"business_writes":False,"anonymous_shadow_ready":True}))
     print("FULL_SALES_WEB_PRIVATE_SHADOW_READY_PUBLIC_UNCHANGED",pin,flush=True)
 def main():
     a=argparse.ArgumentParser();a.add_argument("mode",choices=("verify-source","review","shadow"));a.add_argument("--source-dir",required=True);a.add_argument("--helper-dir",required=True);a.add_argument("--output-dir");a.add_argument("--review-receipt");a.add_argument("--approved-plan");a.add_argument("--approval-ref");opt=a.parse_args();need(os.geteuid()==0)

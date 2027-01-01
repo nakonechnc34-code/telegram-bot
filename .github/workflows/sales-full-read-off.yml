@@ -89,3 +89,8 @@ jobs:
           PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_sales_full_sidecar_paths.py -v
           PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_full_sales_web_sidecar_operator.py -v
           SALES_FULL_VIEW_DIGEST="$viewdigest" SALES_FULL_FIXTURE_SOURCE="$src" PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_current_source_live.py -v
+          cross=$(mktemp -d)
+          base=https://raw.githubusercontent.com/nakonechnc34-code/telegram-bot/ecfdb15d7494929ffe62e8c9c5a52bd8c65b1a5d/deploy/iiko_core_off
+          for f in core_sales_standing_publication_off.py core_sales_day_index_off.py core_persistent_scoped_publisher_off.py; do curl -fsSL "$base/$f" -o "$cross/$f"; done
+          printf '%s  %s\n' 9f131048325bf90c5d529e5e3e13c9c561ee2bedcfd975e916e04504561bc39d "$cross/core_sales_standing_publication_off.py" 5cc28f66d6718c989401f6ad02923620c030edb7d5bd7db011e7cc4445fb8afa "$cross/core_sales_day_index_off.py" b2a4e72e4ce878ce3f5740a2a7f8ee2992d7038ee3e1e924434fe6553d1ec145 "$cross/core_persistent_scoped_publisher_off.py" | sha256sum --check
+          sudo env PYTHONPATH="$PWD/deploy/sales_full_read_off:$cross" "$(command -v python)" -B deploy/sales_full_read_off/test_publisher_reader_cross.py -v

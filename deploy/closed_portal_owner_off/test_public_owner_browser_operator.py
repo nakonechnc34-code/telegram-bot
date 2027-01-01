@@ -20,8 +20,8 @@ class Operator(unittest.TestCase):
                 self.assertEqual(q.read_bytes(),b"old")
     def test_rollback_attempts_all_even_if_stop_fails(self):
         with patch.object(m,"stop_exact",side_effect=RuntimeError),patch.object(m,"restore") as restore,patch.object(m,"revoke") as revoke,patch.object(m,"cleanup_public_dir") as cleanup:
-            self.assertFalse(m.rollback("p",{"owner_uid":1},b"old","meta","image"))
-            restore.assert_called_once_with(b"old","meta")
+            self.assertFalse(m.rollback("p",{"owner_uid":1},b"old","meta","image","binsha"))
+            restore.assert_called_once_with(b"old","meta","binsha")
             revoke.assert_called_once_with("p",1)
             cleanup.assert_called_once()
 if __name__=="__main__":unittest.main()

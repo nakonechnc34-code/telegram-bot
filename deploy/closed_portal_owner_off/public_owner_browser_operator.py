@@ -21,6 +21,8 @@ RUNTIME_SHA="0f529c6249c741562424b47ce7fe6163a6bc964ba80abdebf7603b2e07b254d1"
 GUARD_SHA="87f681c8f6e1e27081d5bbaae9b63dcb0b2f2e67d6836d634bfa41a93542771e"
 PEER_SHA="b2052b8d663815f049cc42abf14d9c5674ae861477ad37dbb863d8c11f24297a"
 SERVICE="wokker-maintenance-public.service"
+CADDY_BIN=Path("/srv/wokker-maintenance/bin/caddy")
+UNIT=Path("/etc/systemd/system/wokker-maintenance-public.service")
 IMAGE_REV="fe1731701356f765082d8f5a2d7401c6d74bf0ab"
 IMAGE_TAG="wokker-private-owner-sales-exclusive-off/runtime:"+IMAGE_REV
 NAME="wokker-owner-public-browser"
@@ -67,13 +69,32 @@ def inspect_container():
     r=docker(["container","inspect",NAME],missing=True)
     if r is None:return None
     v=json.loads(r);need(type(v)is list and len(v)==1);return v[0]
-def service():
-    out=command(["systemctl","show",SERVICE,"-p","Id","-p","ActiveState","-p","DynamicUser","-p","User","-p","MainPID","-p","ExecStart"]).decode()
+def caddy_binary(expected):
+    need(pin(expected) and CADDY_BIN.resolve()==CADDY_BIN)
+    for d in CADDY_BIN.parents:
+        st=d.lstat();need(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not st.st_mode&0o022)
+    fd=os.open(CADDY_BIN,os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,"rb") as f:
+        st=os.fstat(f.fileno())
+        need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o022
+             and st.st_mode&0o100 and st.st_nlink==1 and 1_000_000<st.st_size<100_000_000)
+        h=hashlib.sha256()
+        while True:
+            chunk=f.read(1024*1024)
+            if not chunk:break
+            h.update(chunk)
+        need(h.hexdigest()==expected)
+    need(re.match(r"^v2\.6\.2(?:\s|$)",command([str(CADDY_BIN),"version"]).decode()) is not None)
+    return st
+def service(expected):
+    binary=caddy_binary(expected)
+    out=command(["systemctl","show",SERVICE,"-p","Id","-p","ActiveState","-p","DynamicUser","-p","User","-p","MainPID","-p","ExecStart","-p","FragmentPath"]).decode()
     d=dict(x.split("=",1) for x in out.splitlines() if "=" in x)
     need(d["Id"]==SERVICE and d["ActiveState"]=="active" and d["DynamicUser"]=="yes"
-         and d["User"]=="wokker-maint" and str(STATIC) in d["ExecStart"])
+         and d["User"]=="wokker-maint" and str(STATIC) in d["ExecStart"] and str(CADDY_BIN) in d["ExecStart"] and d["FragmentPath"]==str(UNIT))
     pid=int(d["MainPID"]);need(pid>0)
-    need(Path("/proc/"+str(pid)+"/exe").resolve()==Path("/usr/bin/caddy").resolve())
+    exe=Path("/proc/"+str(pid)+"/exe");need(exe.resolve()==CADDY_BIN)
+    actual=exe.stat();need((actual.st_dev,actual.st_ino)==(binary.st_dev,binary.st_ino))
     status=Path("/proc/"+str(pid)+"/status").read_text()
     u=re.search(r"^Uid:\s+([0-9]+)\s+([0-9]+)\s+([0-9]+)\s+([0-9]+)",status,re.M)
     need(u is not None and len(set(u.groups()))==1)
@@ -133,13 +154,13 @@ def collect(v):
     need(p.pg("SELECT count(*) FROM central_pilot.owner_binding WHERE active AND user_id="+str(rt["owner_uid"])+";")=="1")
     need(p.pg("SELECT count(*) FROM central_pilot.web_sessions;")=="0")
     need(not os.path.lexists("/run/wokker-portal-owner-pilot/portal.sock") and inspect_container() is None and not os.path.lexists(HTTP.parent))
-    old,meta=config();need(sha(old)==STATIC_SHA);service()
+    old,meta=config();need(sha(old)==STATIC_SHA);service(v.caddy_binary_sha256)
     cand=raw(v.caddy_candidate);runtime=raw(v.runtime_source);guard=raw(v.guard_source)
     need(sha(cand)==CADDY_SHA and sha(runtime)==RUNTIME_SHA and sha(guard)==GUARD_SHA)
     result={"format":"WOKKER_OWNER_PUBLIC_BROWSER_REVIEW_V1","scope":"OWNER_LOGIN_ONLY_PUBLIC_HTTPS_NO_SALES_NO_MODULE_WRITES",
        "peer_receipt_sha256":sha(peer_raw),"private_runtime_receipt_sha256":sha(rt_raw),"image_receipt_sha256":sha(patch_raw),
        "image_id":patch["local_config_id"],"old_caddy_sha256":STATIC_SHA,"new_caddy_sha256":CADDY_SHA,
-       "runtime_source_sha256":RUNTIME_SHA,"guard_source_sha256":GUARD_SHA,"unit_sha256":sha(command(["systemctl","cat",SERVICE])),
+       "runtime_source_sha256":RUNTIME_SHA,"guard_source_sha256":GUARD_SHA,"caddy_binary_sha256":v.caddy_binary_sha256,"unit_sha256":sha(command(["systemctl","cat",SERVICE])),
        "private_runtime_expires_at":rt["expires_at"],"public_scope":True,"sales_public":False,"module_writes":False}
     return result,(p,rt,end,old,meta,cand,runtime,guard)
 def probe(path):
@@ -176,21 +197,21 @@ def revoke(p,uid):
     need(p.pg("SELECT count(*)=0 FROM central_pilot.web_sessions WHERE user_id<>"+str(uid)+";")=="t")
     p.pg("BEGIN; SET LOCAL ROLE wokker_native_pilot_session; DELETE FROM central_pilot.web_sessions WHERE user_id="+str(uid)+"; COMMIT;")
     need(p.pg("SELECT count(*)=0 FROM central_pilot.web_sessions;")=="t")
-def restore(old,meta):
+def restore(old,meta,binary_sha):
     cur,_=config()
     if cur!=old:
         need(sha(cur)==CADDY_SHA);replace_config(cur,old,meta)
-        command(["systemctl","restart",SERVICE],timeout=45)
-    service();static_probe()
+        caddy_binary(binary_sha);command(["systemctl","restart",SERVICE],timeout=45)
+    service(binary_sha);static_probe()
 def cleanup_public_dir():
     if not os.path.lexists(HTTP.parent):return
     d=HTTP.parent.lstat()
     need(HTTP.parent.resolve()==HTTP.parent and stat.S_ISDIR(d.st_mode) and d.st_uid==d.st_gid==UID
          and stat.S_IMODE(d.st_mode) in (0o700,0o710) and not list(HTTP.parent.iterdir()))
     HTTP.parent.rmdir()
-def rollback(p,rt,old,meta,image_id):
+def rollback(p,rt,old,meta,image_id,binary_sha):
     ok=True
-    for action in (lambda:stop_exact(image_id),lambda:restore(old,meta),lambda:revoke(p,rt["owner_uid"]),cleanup_public_dir):
+    for action in (lambda:stop_exact(image_id),lambda:restore(old,meta,binary_sha),lambda:revoke(p,rt["owner_uid"]),cleanup_public_dir):
         try:action()
         except BaseException:ok=False
     return ok
@@ -206,11 +227,11 @@ def install(v):
     phase="caddy_validate"
     try:
         vh=out/"validate-home";vh.mkdir(mode=0o700)
-        checked=subprocess.run(["/usr/bin/caddy","validate","--config",str(out/"candidate-Caddyfile"),"--adapter","caddyfile"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30,env={"PATH":"/usr/bin:/usr/sbin:/bin","LANG":"C","HOME":str(vh),"XDG_DATA_HOME":str(vh),"XDG_CONFIG_HOME":str(vh)})
+        checked=subprocess.run([str(CADDY_BIN),"validate","--config",str(out/"candidate-Caddyfile"),"--adapter","caddyfile"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30,env={"PATH":"/usr/bin:/usr/sbin:/bin","LANG":"C","HOME":str(vh),"XDG_DATA_HOME":str(vh),"XDG_CONFIG_HOME":str(vh)})
         need(checked.returncode==0)
         phase="caddy_swap"
-        replace_config(old,cand,meta);command(["systemctl","restart",SERVICE],timeout=45)
-        pid,proxy_uid=service();static_probe()
+        replace_config(old,cand,meta);caddy_binary(result["caddy_binary_sha256"]);command(["systemctl","restart",SERVICE],timeout=45)
+        pid,proxy_uid=service(result["caddy_binary_sha256"]);static_probe()
         phase="public_receipt_socket_acl"
         HTTP.parent.mkdir(mode=0o700);os.chown(HTTP.parent,UID,UID);os.chmod(HTTP.parent,0o700)
         os.setxattr(HTTP.parent,ACL_XATTR,acl(proxy_uid,7,1),follow_symlinks=False)
@@ -250,13 +271,13 @@ def install(v):
         for path,expected in (("/api/portal/session",401),("/api/portal/workspace",401),("/sales",404),
                               ("/api/portal/closed/sales/revenue-preview",404),("/admin",404)):
             need(probe(path)[0]==expected)
-        need(service()==(pid,proxy_uid))
+        need(service(result["caddy_binary_sha256"])==(pid,proxy_uid))
         save(out/"applied.json",canon({"format":"WOKKER_OWNER_PUBLIC_BROWSER_APPLIED_V1","plan_pin":planpin,
              "approval_pin":approval,"image_id":result["image_id"],"expires_at":expires.isoformat(),"public_scope":"OWNER_LOGIN_ONLY_NO_SALES",
              "private_runtime_receipt_sha256":result["private_runtime_receipt_sha256"],"public_receipt_sha256":sha(canon(receipt)),
              "socket_device":s.st_dev,"socket_inode":s.st_ino}))
     except BaseException:
-        print("PUBLIC_OWNER_INSTALL_HOLD",phase,"STATIC_RESTORED" if rollback(p,rt,old,meta,result["image_id"]) else "ROLLBACK_REVIEW_REQUIRED")
+        print("PUBLIC_OWNER_INSTALL_HOLD",phase,"STATIC_RESTORED" if rollback(p,rt,old,meta,result["image_id"],result["caddy_binary_sha256"]) else "ROLLBACK_REVIEW_REQUIRED")
         return 78
     print("PUBLIC_OWNER_HTTPS_LOGIN_ONLY_READY https://wokkeruser.ru/")
     return 0
@@ -271,13 +292,13 @@ def revert(v):
     need(sha(rt_raw)==plan["private_runtime_receipt_sha256"] and type(rt["owner_uid"]) is int and rt["owner_uid"]>0)
     old=raw(out/"old-Caddyfile");need(sha(old)==STATIC_SHA)
     _current,meta=config()
-    need(rollback(p,rt,old,meta,plan["image_id"]))
+    need(rollback(p,rt,old,meta,plan["image_id"],plan["caddy_binary_sha256"]))
     print("PUBLIC_OWNER_PILOT_CLOSED_STATIC_503_RESTORED_PRIVATE_SESSIONS_ZERO")
 def main():
     need(os.geteuid()==0);os.umask(0o077)
     a=argparse.ArgumentParser();a.add_argument("mode",choices=("review","install","revert"))
     for name in ("peer-helper","peer-applied","private-receipt","image-receipt","caddy-candidate","runtime-source","guard-source",
-                 "output-dir","review-receipt","approved-plan","approval-ref"):
+                 "output-dir","review-receipt","approved-plan","approval-ref","caddy-binary-sha256"):
         a.add_argument("--"+name)
     a.add_argument("--approved-revert",action="store_true");v=a.parse_args()
     try:return {"review":review,"install":install,"revert":revert}[v.mode](v) or 0

@@ -32,6 +32,26 @@ class Management(unittest.TestCase):
         self.assertEqual(receipt["files"],3)
         bad=self.p/"bad.json";plan["files"]={"deploy/../escape":"a"*64};m.write(bad,m.enc(plan))
         with self.assertRaises(RuntimeError):m.stage_bundle(bad,fixture_fetch)
+    def test_v2_remote_manifest_multiple_jobs_and_exact_root_assets(self):
+        ci={"99":["browser","pg17"]};commit="b"*40
+        files={"db.py":b"public source","assets/report-fonts/NotoSans-Regular.ttf":b"public font fixture"}
+        q=dict(format="WOKKER_STAGE_ONLY_PUBLIC_BUNDLE_V2",repo=m.REPO,pr=99,commit=commit,ci=ci,files={k:m.sha(v) for k,v in files.items()})
+        b=m.enc(q);manpath="deploy/wokker_control_plane_off/manifests/fixture.json";mancommit="c"*40
+        fail=False
+        def fetch(url,limit=None):
+            if url.endswith("/"+manpath):return b
+            if "/pulls/" in url:return m.enc({"number":99,"head":{"sha":commit,"repo":{"full_name":m.REPO}}})
+            if url.endswith("/runs/99"):return m.enc({"id":99,"head_sha":commit,"event":"pull_request","status":"completed","conclusion":"success"})
+            if url.endswith("/jobs"):return m.enc({"jobs":[{"name":"browser","id":1,"run_id":99,"status":"completed","conclusion":"success"},{"name":"pg17","id":2,"run_id":99,"status":"completed","conclusion":"failure" if fail else "success"}]})
+            return files[url.split("/"+commit+"/")[1]]
+        with self.assertRaises(RuntimeError):m.pinned_bundle(mancommit,manpath,"a"*64,fetch)
+        fail=True
+        with self.assertRaises(RuntimeError):m.pinned_bundle(mancommit,manpath,m.sha(b),fetch)
+        fail=False;m.pinned_bundle(mancommit,manpath,m.sha(b),fetch)
+        stage=self.p/("bundle-"+m.sha(b));self.assertEqual(m.raw(stage/"source"/"db.py"),files["db.py"])
+        self.assertEqual(len(m.dec(m.raw(stage/"ci.json"))["jobs"]),2)
+        q["files"]={"config.py":"a"*64}
+        with self.assertRaises(RuntimeError):m.parse_bundle(m.enc(q))
     def test_exact_source_ci_and_duplicate_or_tampered_denied(self):
         p=self.stage();self.assertEqual(m.state(p)["phase"],"STAGED");m.verify_stage(p,R)
         with self.assertRaises(RuntimeError):m.prepare(KEY,fixture_fetch)

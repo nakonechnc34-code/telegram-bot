@@ -79,11 +79,14 @@ def ci_verify(r,fetch=https):
     pr=dec(fetch(api+"/pulls/"+str(r["pr"])))
     need(pr["number"]==r["pr"] and pr["head"]["sha"]==r["commit"] and pr["head"]["repo"]["full_name"]==REPO)
     jobs=[]
-    for run_id,name in r["ci"].items():
+    for run_id,names in r["ci"].items():
         run=dec(fetch(api+"/actions/runs/"+run_id));need(str(run["id"])==run_id and run["head_sha"]==r["commit"] and run["event"]=="pull_request" and run["status"]=="completed" and run["conclusion"]=="success")
-        alljobs=dec(fetch(api+"/actions/runs/"+run_id+"/jobs"));match=[j for j in alljobs["jobs"] if j["name"]==name]
-        need(len(match)==1 and match[0]["status"]=="completed" and match[0]["conclusion"]=="success" and str(match[0]["run_id"])==run_id)
-        jobs.append(dict(run_id=run_id,job_id=str(match[0]["id"]),name=name,conclusion="success"))
+        alljobs=dec(fetch(api+"/actions/runs/"+run_id+"/jobs"))
+        names=[names] if type(names)is str else names
+        for name in names:
+            match=[j for j in alljobs["jobs"] if j["name"]==name]
+            need(len(match)==1 and match[0]["status"]=="completed" and match[0]["conclusion"]=="success" and str(match[0]["run_id"])==run_id)
+            jobs.append(dict(run_id=run_id,job_id=str(match[0]["id"]),name=name,conclusion="success"))
     return dict(format="WOKKER_EXACT_PUBLIC_CI_V1",repo=REPO,pr=r["pr"],commit=r["commit"],jobs=jobs,verified_at=now())
 def check_ci(r,q):
     need(type(q)is dict and set(q)=={"format","repo","pr","commit","jobs","verified_at"} and q["format"]=="WOKKER_EXACT_PUBLIC_CI_V1" and q["repo"]==REPO and q["pr"]==r["pr"] and q["commit"]==r["commit"])
@@ -102,18 +105,36 @@ def prepare(key,fetch=https):
     for n,b in blobs.items():write((p if n==r["operator"] else p/"source")/n,b)
     write(p/"ci.json",enc(ci));verify_stage(p,r);change(p,key,"STAGED")
     print("WOKKER_MANAGEMENT_STAGED_OFF",key,r["commit"],flush=True)
-def bundle_plan(n):
-    q=dec(raw(n,100000))
-    need(type(q)is dict and set(q)=={"format","repo","pr","commit","ci","files"} and q["format"]=="WOKKER_STAGE_ONLY_PUBLIC_BUNDLE_V1" and q["repo"]==REPO and type(q["pr"])is int and 0<q["pr"]<10000000 and type(q["commit"])is str and re.fullmatch(r"[a-f0-9]{40}",q["commit"]))
-    need(type(q["ci"])is dict and 1<=len(q["ci"])<=8 and all(type(k)is str and k.isdigit() and 1<=len(k)<=20 and type(v)is str and re.fullmatch(r"[A-Za-z0-9 _.-]{1,80}",v) for k,v in q["ci"].items()))
-    files=q["files"];need(type(files)is dict and 1<=len(files)<=64 and all(type(k)is str and len(k)<=240 and re.fullmatch(r"(?:deploy|frontend|routes|utils|scripts|docs)/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*",k) and all(t not in (".","..") for t in k.split("/")) and pin(v) for k,v in files.items()))
+def parse_bundle(b):
+    q=dec(b)
+    need(type(q)is dict and set(q)=={"format","repo","pr","commit","ci","files"} and q["format"] in ("WOKKER_STAGE_ONLY_PUBLIC_BUNDLE_V1","WOKKER_STAGE_ONLY_PUBLIC_BUNDLE_V2") and q["repo"]==REPO and type(q["pr"])is int and 0<q["pr"]<10000000 and type(q["commit"])is str and re.fullmatch(r"[a-f0-9]{40}",q["commit"]))
+    v2=q["format"].endswith("_V2")
+    def job_name(v):return type(v)is str and 1<=len(v)<=120 and v.isprintable()
+    def jobs(v):
+        return type(v)is list and 1<=len(v)<=8 and len(set(v))==len(v) and all(job_name(x) for x in v) if v2 else job_name(v)
+    need(type(q["ci"])is dict and 1<=len(q["ci"])<=8 and all(type(k)is str and k.isdigit() and 1<=len(k)<=20 and jobs(v) for k,v in q["ci"].items()))
+    def path_ok(k):
+        if type(k)is not str or len(k)>240:return False
+        if v2 and (k=="db.py" or k in {"assets/report-fonts/NotoSans-Regular.ttf","assets/report-fonts/NotoSans-Bold.ttf","assets/report-fonts/NotoSans-Medium.ttf"}):return True
+        return re.fullmatch(r"(?:deploy|frontend|routes|utils|scripts|docs)/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*",k) is not None and all(t not in (".","..") for t in k.split("/"))
+    files=q["files"];need(type(files)is dict and 1<=len(files)<=64 and all(path_ok(k) and pin(v) for k,v in files.items()))
     # Reject collisions between files and directory path prefixes.
     need(not any(a!=b and b.startswith(a+"/") for a in files for b in files))
     return q
+def bundle_plan(n):return parse_bundle(raw(n,100000))
 def stage_bundle(manifest,fetch=https):
+    return stage_bundle_plan(bundle_plan(manifest),fetch)
+def pinned_bundle(commit,path,digest,fetch=https):
+    # A public manifest is data, never code. Digest is independently pinned
+    # and path/repo fixed. No use of URL strings from manifests or redirects.
+    need(type(commit)is str and re.fullmatch(r"[a-f0-9]{40}",commit) and type(path)is str and re.fullmatch(r"deploy/wokker_control_plane_off/manifests/[A-Za-z0-9_.-]+[.]json",path) and pin(digest))
+    b=fetch("https://raw.githubusercontent.com/"+REPO+"/"+commit+"/"+path,100000)
+    need(sha(b)==digest)
+    return stage_bundle_plan(parse_bundle(b),fetch)
+def stage_bundle_plan(q,fetch=https):
     # Generic public source transfer ONLY: no scripts are executed, no release
     # is entered into the executable allowlist, no service config is modified.
-    q=bundle_plan(manifest);key=sha(enc(q));dest=BASE/("bundle-"+key);need(not dest.exists())
+    key=sha(enc(q));dest=BASE/("bundle-"+key);need(not dest.exists())
     ci=ci_verify(q,fetch);blobs={};size=0
     for path,h in q["files"].items():
         b=fetch("https://raw.githubusercontent.com/"+REPO+"/"+q["commit"]+"/"+path);need(sha(b)==h);size+=len(b);need(size<=16_000_000);blobs[path]=b
@@ -214,7 +235,7 @@ def export_status():
         old=(p/"status.json").lstat();need(stat.S_ISREG(old.st_mode) and old.st_uid==0 and old.st_gid==19002 and stat.S_IMODE(old.st_mode)==0o440 and old.st_nlink==1)
     atomic(p/"status.json",enc(status()),0o440,19002)
 def main():
-    a=argparse.ArgumentParser();a.add_argument("mode",choices=("status","export-status","stage-bundle","prepare","review","authorize","apply"));a.add_argument("release",nargs="?",choices=tuple(RELEASES));a.add_argument("--approval-ref");a.add_argument("--manifest");v=a.parse_args()
+    a=argparse.ArgumentParser();a.add_argument("mode",choices=("status","export-status","stage-bundle","stage-bundle-pinned","prepare","review","authorize","apply"));a.add_argument("release",nargs="?",choices=tuple(RELEASES));a.add_argument("--approval-ref");a.add_argument("--manifest");a.add_argument("--manifest-commit");a.add_argument("--manifest-path");a.add_argument("--manifest-sha");v=a.parse_args()
     need(os.geteuid()==0);folder(BASE)
     # Lock spans all queue operations; no other update can overlap or retry
     # an uncertain apply. No public socket, HTTP listener or root command broker.
@@ -222,6 +243,10 @@ def main():
     try:
         st=os.fstat(lock);need(st.st_uid==0 and stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1)
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if v.mode=="stage-bundle-pinned":
+            need(v.release is None and v.approval_ref is None and v.manifest is None)
+            pinned_bundle(v.manifest_commit,v.manifest_path,v.manifest_sha);return
+        need(v.manifest_commit is v.manifest_path is v.manifest_sha is None)
         if v.mode=="stage-bundle":
             need(v.release is None and v.approval_ref is None and v.manifest is not None)
             stage_bundle(Path(v.manifest));return

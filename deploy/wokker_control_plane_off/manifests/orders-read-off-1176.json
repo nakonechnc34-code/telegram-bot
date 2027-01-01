@@ -1,0 +1,24 @@
+{
+  "format": "WOKKER_STAGE_ONLY_PUBLIC_BUNDLE_V2",
+  "repo": "nakonechnc34-code/telegram-bot",
+  "pr": 1176,
+  "commit": "5d0ad8e49b5a0fc958355eba0da7de7f7130f7ef",
+  "ci": {
+    "53204266348": [
+      "browser",
+      "pg17"
+    ]
+  },
+  "files": {
+    "deploy/closed_portal_owner_off/employee_orders_mount.py": "9fd04be062674e49fd96bb60efa5811fd49e0cd02aec2bcd0a9f8e4abcf01217",
+    "deploy/closed_portal_owner_off/employee_orders_peer_off.py": "57cc90c56b9eb197da724adfc30d882e9fadebb8947558749e264cc6694e17d2",
+    "deploy/closed_portal_owner_off/orders_original_frontend.py": "04ac0291f6930081ba68e4f28e25e4efca21afc6784ddc1357075bd5853d2574",
+    "deploy/closed_portal_owner_off/orders_original_readonly_guard.js": "8abbbfebb12a20add21734cfd2397fc0b3ba486569a66e3844f47f5d4cc0c01e",
+    "deploy/closed_portal_owner_off/orders_read_contract.py": "d459aef55e59642c62ca8bd2a437a0038fdf523f1df88c972038b8f6ecb8e767",
+    "deploy/orders_read_off/Dockerfile": "df2cf2c043922bd99147b739942c48833ff697df97389a6b5f690b9773611397",
+    "deploy/orders_read_off/README.md": "6f8669635cd8bf24b6ca8b124b39bb33cae787c8dbdf49e8be7ecf6c61c6af28",
+    "frontend/procurement.html": "4495f96faa7e3ce84a70b2fd6305ead392a468514f4d687a9a4c70f23625be72",
+    "frontend/procurement.css": "51d6bdefff37d04a94d9fc95f530383d8e429f3da89106a5a7296383b63be36f",
+    "frontend/procurement.js": "739d3322e04677c32399ca12262f46d58b6f929503fd2fad5f101ce8b37a9ebb"
+  }
+}

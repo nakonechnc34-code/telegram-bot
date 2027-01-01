@@ -55,6 +55,8 @@ are denied. Then one local command stages everything:
 python3 -I -B /root/wokkerctl stage-bundle --manifest /root/exact-release-manifest.json
 ```
 
+V2 also permits the exact public root db.py and three NotoSans report font paths, and an array of required job names per Actions run. Fetch a manifest directly by a separately pinned public commit/path/SHA with `stage-bundle-pinned --manifest-commit <sha40> --manifest-path deploy/wokker_control_plane_off/manifests/<name>.json --manifest-sha <sha256>`; no manual JSON paste or arbitrary URL.
+
 This does not grant execution: the root-protected immutable bundle contains
 only source/CI/manifest receipts, with execution_allowed=false and
 activation_allowed=false. No generic shell or manifest-supplied operator

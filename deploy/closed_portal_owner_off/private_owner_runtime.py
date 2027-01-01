@@ -102,11 +102,15 @@ def verify_role_acl(factory,role,owner_uid,db_oid=None):
              AND f.prosecdef AND has_schema_privilege(n.oid,'USAGE') AND has_function_privilege(f.oid,'EXECUTE'))""")
         need(q.fetchone()==(True,True,True,True,True))
         if db_oid is not None:
-            q.execute("""SELECT oid::bigint,current_setting('port'),current_setting('listen_addresses'),
-                current_setting('unix_socket_directories'),current_setting('server_version_num'),
+            # Protected GUCs (listen/socket configuration) are root-reviewed
+            # before issuing the receipt. A restricted runtime role must not
+            # receive pg_read_all_settings simply to re-read them. Its fixed
+            # connection factory uses the exact Unix socket directory and
+            # port; verify_pg_socket binds the exact socket device/inode.
+            q.execute("""SELECT oid::bigint,current_setting('server_version_num'),
                 inet_server_addr() IS NULL AND inet_client_addr() IS NULL
                 FROM pg_database WHERE datname=current_database()""")
-            need(q.fetchone()==(db_oid,"55432","",PGSOCKET,"170012",True))
+            need(q.fetchone()==(db_oid,"170012",True))
         if role==LOGIN:
             q.execute("""SELECT
               has_column_privilege('central_pilot.auth_owner','user_id','SELECT')

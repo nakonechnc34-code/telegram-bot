@@ -2,7 +2,10 @@
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import json,socket,ssl,threading,unittest
-from datetime import datetime,timedelta,timezone,date
+from datetime import datetime,timedelta,timezone,date,time as fixture_wall_time
+from unittest.mock import patch
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 from uuid import uuid4
 import core_combined_sales_persistent_runtime_off as a
 import core_combined_sales_persistent_relay_off as relay
@@ -76,6 +79,10 @@ class Runtime(unittest.TestCase):
     def read(self):return old.Runtime.read(self)
     def setUp(self):
         old.Runtime.setUp(self)
+        # Multi-cycle integration is independent of CI execution time. The
+        # runtime's real midnight gate is restored in the separate test below.
+        fixture_boundary=patch.object(a,"wall_time",SimpleNamespace(min=fixture_wall_time(12)))
+        fixture_boundary.start();self.addCleanup(fixture_boundary.stop)
         for method in list(r.FOUR)*4+list(a.PATHS):
             q.query("INSERT INTO "+q.Q+"attempt(account,request,owner,lane,method,state) VALUES(%s,%s,%s,'sales',%s,'complete')",(self.account,str(uuid4()),str(uuid4()),method))
         self.seed=self.read()
@@ -150,6 +157,17 @@ class Runtime(unittest.TestCase):
                 self.assertTrue(all(x in after["history"] for x in released["attempts"]))
                 self.assertEqual(len(calls),12);self.assertEqual(calls,list(a.PATHS)*2);self.assertFalse(bad)
                 self.assertEqual(len(list(self.state.glob("*.result"))),2);self.assertFalse(j.unresolved())
+    def test_moscow_rollover_waits_without_provider_or_attempt(self):
+        released=self.release();arm=self.arm(released)
+        t=a.now().astimezone(ZoneInfo("Europe/Moscow")).replace(hour=23,minute=55,second=0,microsecond=0).astimezone(timezone.utc)
+        with u.Journal(self.state) as j,local(self.cert,self.key,self.cards,"ok") as (calls,bad,connect):
+            runner=a.Runner(arm,dict(q.VALUES),connect,j)
+            with u.enabled(),runner.store.batch(),patch.object(a,"wall_time",fixture_wall_time),patch.object(a,"now",return_value=t),patch.object(a.runtime,"due",return_value=t):
+                state,due=runner.step()
+                self.assertEqual(state,"WAIT_MOSCOW_ROLLOVER")
+                self.assertEqual(due,t+timedelta(minutes=5))
+                self.assertEqual(calls,[]);self.assertEqual(len(runner.store.read()["history"]),38)
+                self.assertFalse(j.unresolved())
     def test_missing_ack_stops_before_new_generation(self):
         released=self.release();arm=self.arm(released);called=[]
         def advance_fixture_ONLY(seconds):

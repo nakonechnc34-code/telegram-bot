@@ -162,6 +162,8 @@ def scope_rows(app):
     return rows
 
 def concrete(path):
+    if path=="/api/control/guest/{guest_view}":
+        return ["/api/control/guest/directory","/api/control/guest/profile"]
     if path.startswith(("/api/portal/control/","/api/wokker/native/v1/control/")) and "{" in path:
         return [path.replace("{operation}",a) for a in ("registry","report")]
     if path.startswith("/api/portal/timesheet/") and "{" in path:
@@ -246,7 +248,7 @@ async def exercise(root):
     # Non-HTTP source-only proof never labels write-enabled; this HTTP proof
     # must resolve every actual concrete path and exercise production handlers.
     base_h={"Host":portal_session.PORTAL_HOST,"Origin":portal_session.PORTAL_ORIGIN,"Sec-Fetch-Site":"same-origin"}
-    cases=[]
+    cases=[];failures=[]
     server=TestServer(actual,host="127.0.0.1")
     async with TestClient(server) as client:
         permitted.add(("127.0.0.1",server.port))
@@ -256,7 +258,9 @@ async def exercise(root):
             hit_match=await actual.router.resolve(make_mocked_request(method,path,headers=headers,app=actual))
             got=hit_match.handler
             handler=(getattr(got,"__module__",None),getattr(got,"__name__",None))
-            require(handler==inventory[key],"unmapped "+method+" "+path)
+            if handler!=inventory[key]:
+                failures.append("unmapped "+method+" "+canonical+" sample "+path)
+                return
             kw={"headers":headers,"allow_redirects":False}
             if method!="GET":kw["json"]={}
             async with client.request(method,path,**kw) as response:
@@ -266,14 +270,15 @@ async def exercise(root):
                     require(response.headers.get("Location")=="/" and not body
                             and "no-store" in response.headers.get("Cache-Control",""),"guest login redirect contract")
             expect={expected} if expected is not None else {401,403,404}
-            require(status in expect,"unexpected admission "+variant+" "+method+" "+path+" "+str(status))
+            require(not attempts,"unexpected provider/DB attempt")
+            if status not in expect:failures.append("unexpected admission "+variant+" "+method+" "+path+" "+str(status))
             cases.append({"method":method,"path":path,"variant":variant,"status":status})
         for key in sorted(inventory):
             method,canonical=key
             for path in concrete(canonical):
                 invoice=path.startswith("/api/portal/order-invoices/")
                 native=path.startswith("/api/wokker/native/v1/")
-                await hit(key,path,"anonymous",base_h,303 if path=="/api/control/guest/workspace" else
+                await hit(key,path,"anonymous",base_h,303 if path in {"/api/control/guest/workspace","/api/control/guest/directory","/api/control/guest/profile"} else
                           404 if invoice or native else None)
                 if mutation(method,path):
                     # Only malformed headers/cookies; no valid token, actor, data.
@@ -295,6 +300,7 @@ async def exercise(root):
         await hit(native_key,"/api/wokker/native/v1/orders/submit","native-enabled-no-token",base_h,401)
         os.environ["WOKKER_NATIVE_ANDROID_ENABLED"]="0"
     require(not attempts,"unexpected provider/DB attempt")
+    require(not failures,"; ".join(failures))
     return {"registered_route_templates":len(inventory),"concrete_requests":len(cases),
             "variants":dict(Counter(x["variant"] for x in cases)),
             "checks":cases,"schema_data_accessed":False,"sessions_created":0,"auth_fabricated":False,

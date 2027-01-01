@@ -1,0 +1,18 @@
+name: Historical owner receipt read-only OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/recover_historical_owner.py'
+      - 'tests/closed_portal_owner_off/historical_receipt_fixture.py'
+      - '.github/workflows/historical-owner-receipt-off.yml'
+permissions: {contents: read}
+jobs:
+  receipt-chain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: sudo -n unshare --net -- python3 -I -B tests/closed_portal_owner_off/historical_receipt_fixture.py

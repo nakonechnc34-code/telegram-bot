@@ -19,12 +19,13 @@ jobs:
           set -euo pipefail
           root="$GITHUB_WORKSPACE/deploy/wokker-maintenance-off"
           name=wokker-maintenance-test
-          docker pull caddy:2.6.2
-          docker run --rm --network none caddy:2.6.2 caddy version | grep '^v2.6.2'
+          image=caddy:2.6.2@sha256:16f4d944907ac8adc93e11df3e4d1b8405d42e4f45e6bc1aae4eb1119552ee79
+          docker pull "$image"
+          docker run --rm --network none "$image" caddy version | grep '^v2.6.2'
           site="/srv/wokker-maintenance/current"
-          docker run --rm --network none -v "$root/site:$site:ro" -v "$root/Caddyfile.public:/etc/caddy/Caddyfile:ro" caddy:2.6.2 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
-          docker run --rm --network none -v "$root/site:$site:ro" -v "$root/Caddyfile.loopback:/etc/caddy/Caddyfile:ro" caddy:2.6.2 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
-          docker run -d --rm --name "$name" --network host -v "$root/site:$site:ro" -v "$root/Caddyfile.loopback:/etc/caddy/Caddyfile:ro" caddy:2.6.2 caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+          docker run --rm --network none -v "$root/site:$site:ro" -v "$root/Caddyfile.public:/etc/caddy/Caddyfile:ro" "$image" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          docker run --rm --network none -v "$root/site:$site:ro" -v "$root/Caddyfile.loopback:/etc/caddy/Caddyfile:ro" "$image" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          docker run -d --rm --name "$name" --network host -v "$root/site:$site:ro" -v "$root/Caddyfile.loopback:/etc/caddy/Caddyfile:ro" "$image" caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
           trap 'docker logs "$name"; docker stop "$name"' EXIT
           url=http://127.0.0.1:18088
           for i in $(seq 1 30); do curl -sS -o /dev/null "$url/" && break; sleep 1; done

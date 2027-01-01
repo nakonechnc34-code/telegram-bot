@@ -1,7 +1,6 @@
 # Public candidate. DO NOT start until owner approves DNS/TLS and host inventory.
 {
     admin off
-    persist_config off
 }
 wokkeruser.ru {
     root * /srv/wokker-maintenance/current

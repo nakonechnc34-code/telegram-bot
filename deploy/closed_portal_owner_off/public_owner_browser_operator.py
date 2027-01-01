@@ -22,6 +22,7 @@ GUARD_SHA="87f681c8f6e1e27081d5bbaae9b63dcb0b2f2e67d6836d634bfa41a93542771e"
 PEER_SHA="b2052b8d663815f049cc42abf14d9c5674ae861477ad37dbb863d8c11f24297a"
 SERVICE="wokker-maintenance-public.service"
 CADDY_BIN=Path("/srv/wokker-maintenance/bin/caddy")
+CADDY_BINARY_SHA="43c709fc86caeab63a9fc1677d15868039c4f4eaf3ef4e5c1328f46af799a589"
 UNIT=Path("/etc/systemd/system/wokker-maintenance-public.service")
 IMAGE_REV="fe1731701356f765082d8f5a2d7401c6d74bf0ab"
 IMAGE_TAG="wokker-private-owner-sales-exclusive-off/runtime:"+IMAGE_REV
@@ -70,7 +71,7 @@ def inspect_container():
     if r is None:return None
     v=json.loads(r);need(type(v)is list and len(v)==1);return v[0]
 def caddy_binary(expected):
-    need(pin(expected) and CADDY_BIN.resolve()==CADDY_BIN)
+    need(expected==CADDY_BINARY_SHA and CADDY_BIN.resolve()==CADDY_BIN)
     for d in CADDY_BIN.parents:
         st=d.lstat();need(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not st.st_mode&0o022)
     fd=os.open(CADDY_BIN,os.O_RDONLY|os.O_NOFOLLOW)
@@ -84,7 +85,7 @@ def caddy_binary(expected):
             if not chunk:break
             h.update(chunk)
         need(h.hexdigest()==expected)
-    need(re.match(r"^v2\.6\.2(?:\s|$)",command([str(CADDY_BIN),"version"]).decode()) is not None)
+    need(re.match(r"^v?2\.6\.2(?:\s|$)",command([str(CADDY_BIN),"version"]).decode()) is not None)
     return st
 def service(expected):
     binary=caddy_binary(expected)

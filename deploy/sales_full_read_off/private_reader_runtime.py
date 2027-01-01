@@ -13,7 +13,7 @@ sys.path.insert(0,str(HERE))
 import asyncpg
 from legacy_reader import Reader,Boundary,ROLE,pin,need,strict_json
 from native_gateway import Worker
-UID,GID,PORTAL_UID=10006,11006,19002
+UID,GID,PORTAL_UID=10008,11008,19002
 PG=Path("/mnt/wokker-db-secure/socket")
 SOCKET=Path("/run/wokker-sales-full-reader/reader.sock")
 SOURCE=Path("/sales-legacy-source")

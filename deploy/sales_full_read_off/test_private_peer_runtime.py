@@ -1,10 +1,17 @@
 import json,unittest,hashlib
-from sales_full_peer_review import candidate,phase,acl,UID,PORTAL_UID,CONTROL_UID,HBA_DELTA,IDENT_DELTA,CONTROL_DELTA
+from sales_full_peer_review import candidate,phase,acl,UID,PORTAL_UID,CONTROL_UID,HBA_DELTA,IDENT_DELTA,CONTROL_DELTA,ANDROID_SHA,ANDROID_BLOB,ANDROID_CADDY_SHA
 from private_reader_runtime import validate,FORMAT,FILES,GID,VIEW_DIGEST,sha
 from local_history_authority import build,COUNTS,FOCUS,PRIOR_REPORT,TARGET
 from datetime import datetime,timezone
 def d(b):return hashlib.sha256(b).hexdigest()
 class Peer(unittest.TestCase):
+    def test_android_profile_and_uid_disjoint(self):
+        import sales_full_composed_restart_guard as guard
+        self.assertEqual((UID,GID),(10008,11008));self.assertNotIn(UID,{10005,10006,10007,19002})
+        self.assertEqual(ANDROID_SHA,"e12f952b35b7aeea1a6ef14533961424f666710762eb026fb2f4207ff588b1cf")
+        self.assertEqual(ANDROID_BLOB,"06865d26d3cd7690398dfbeceac213f9268b81fd")
+        self.assertEqual(ANDROID_CADDY_SHA,"4070f69c0128c4d68b93251e9308a66b4d1ea1570cb1949b618fde6c7e19b84f")
+        self.assertIn(b"sales_full_composed_restart_guard.py run",guard.DROP_BODY)
     def test_exact_delta_preserves_control_and_preview(self):
         for active in (False,True):
             n=b"NATIVE\n";p=b"PREVIEW\n";h=n+p+(CONTROL_DELTA if active else b"")+b"REJECT\n";i=b"identity\n";a=acl({PORTAL_UID,CONTROL_UID} if active else {PORTAL_UID})

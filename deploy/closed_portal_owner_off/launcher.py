@@ -95,10 +95,10 @@ def owner_backend(login_conn, session_conn, owner_uid):
 def released_sales_link(connected,mount,user):
     # Existing native desktop resolver returns /sales; mobile/specialist
     # returns /sales/mobile. Both are authorization signals only: closed
-    # runtime always exposes the narrow private preview, never /sales.
+    # runtime serves /sales only as authenticated alias to narrow preview.
     if mount is not None and type(connected)is dict and connected.get("sales") in ("/sales","/sales/mobile"):
         if mount.allowed(user,mount.preview.read()):
-            return {"sales":"/sales/mobile"}
+            return {"sales":connected["sales"]}
     return {}
 
 def build_app(backend, *, sales_mount=None):

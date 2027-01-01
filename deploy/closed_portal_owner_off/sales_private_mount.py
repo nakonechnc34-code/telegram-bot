@@ -9,14 +9,17 @@ from pathlib import Path
 import re
 import stat
 from zoneinfo import ZoneInfo
+from urllib.parse import parse_qsl
 from aiohttp import web
 
 MSK=ZoneInfo("Europe/Moscow")
 PAGE="/sales/mobile"
+ALIAS="/sales"
+LAUNCH="/api/portal/launch"
 CURRENT="/api/portal/closed/sales/revenue-preview"
 HISTORY="/api/portal/closed/sales/history"
-READS=frozenset({PAGE,CURRENT})
-POSTS=frozenset({HISTORY})
+READS=frozenset({PAGE,ALIAS,CURRENT})
+POSTS=frozenset({HISTORY,LAUNCH})
 FORMAT="WOKKER_SALES_PRIVATE_REVENUE_VIEW_V1"
 HEADERS={"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff",
 "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}
@@ -111,7 +114,21 @@ class OwnerSalesMount:
             status,again,allowed=await auth(request)
             if status:return web.Response(status=status,headers=HEADERS)
             if doc!=again or keys!=allowed:return web.Response(status=503,headers=HEADERS)
+            if request.path==ALIAS:return web.Response(status=303,headers={**HEADERS,"Location":PAGE})
             return web.Response(text=page(result),content_type="text/html",headers=HEADERS) if request.path==PAGE else web.json_response(result,headers=HEADERS)
+        async def launch(request):
+            status,doc,keys=await auth(request)
+            if status:return web.Response(status=status,headers=HEADERS)
+            try:
+                need(request.content_type=="application/x-www-form-urlencoded" and 0<(request.content_length or 0)<=128)
+                form=parse_qsl((await request.read()).decode("ascii"),strict_parsing=True,max_num_fields=1)
+                need(len(form)==1 and form[0][0]=="destination")
+            except Exception:return web.Response(status=400,headers=HEADERS)
+            if form[0][1] not in (ALIAS,PAGE):return web.Response(status=404,headers=HEADERS)
+            status,again,allowed=await auth(request)
+            if status:return web.Response(status=status,headers=HEADERS)
+            if doc!=again or keys!=allowed:return web.Response(status=503,headers=HEADERS)
+            return web.Response(status=303,headers={**HEADERS,"Location":PAGE})
         async def historical(request):
             status,doc,keys=await auth(request)
             if status:return web.Response(status=status,headers=HEADERS)
@@ -128,5 +145,5 @@ class OwnerSalesMount:
             if status:return web.Response(status=status,headers=HEADERS)
             if doc!=again or keys!=allowed:return web.Response(status=503,headers=HEADERS)
             return web.json_response(dict(source="RESTORED_LEGACY_HISTORY_NOT_CURRENT",publication_allowed=False,legacy=result),headers=HEADERS)
-        app.router.add_get(PAGE,current,allow_head=False);app.router.add_get(CURRENT,current,allow_head=False);app.router.add_post(HISTORY,historical)
+        app.router.add_get(PAGE,current,allow_head=False);app.router.add_get(ALIAS,current,allow_head=False);app.router.add_get(CURRENT,current,allow_head=False);app.router.add_post(HISTORY,historical);app.router.add_post(LAUNCH,launch)
         return self

@@ -60,6 +60,9 @@ class Route(unittest.IsolatedAsyncioTestCase):
     async def test_native_owner_and_no_alternative_routes(self):
         res=await self.client.get(m.PAGE);self.assertEqual(res.status,200);self.assertIn("Закрытая проверка",await res.text())
         res=await self.client.get(m.CURRENT);self.assertEqual(res.status,200);self.assertIsNone((await res.json())["checks"])
+        res=await self.client.get(m.ALIAS,allow_redirects=False);self.assertEqual(res.status,303);self.assertEqual(res.headers["Location"],m.PAGE)
+        res=await self.client.post(m.LAUNCH,data={"destination":m.ALIAS},allow_redirects=False);self.assertEqual(res.status,303);self.assertEqual(res.headers["Location"],m.PAGE)
+        self.assertEqual((await self.client.post(m.LAUNCH,data={"destination":"/admin"},allow_redirects=False)).status,404)
         res=await self.client.post(m.HISTORY,json={});self.assertEqual(res.status,503)
         self.assertEqual((await self.client.post("/api/sales/iiko/emergency-sync",json={})).status,404)
         self.user=None;self.assertEqual((await self.client.get(m.CURRENT)).status,401)
@@ -73,7 +76,7 @@ class Workspace(unittest.TestCase):
         import launcher
         mount=SimpleNamespace(preview=SimpleNamespace(read=lambda:{}),allowed=lambda user,doc:("one",) if user else ())
         for native in ("/sales","/sales/mobile"):
-            self.assertEqual(launcher.released_sales_link({"sales":native,"admin":"/admin"},mount,{"owner":True}),{"sales":"/sales/mobile"})
+            self.assertEqual(launcher.released_sales_link({"sales":native,"admin":"/admin"},mount,{"owner":True}),{"sales":native})
         self.assertEqual(launcher.released_sales_link({"sales":"/evil"},mount,{"owner":True}),{})
         self.assertEqual(launcher.released_sales_link({"sales":"/sales"},mount,None),{})
         self.assertEqual(launcher.released_sales_link({"sales":"/sales"},None,{"owner":True}),{})

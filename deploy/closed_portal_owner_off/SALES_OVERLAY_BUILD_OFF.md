@@ -1,5 +1,5 @@
 # Exact private owner + Sales overlay BUILD ONLY
-Base image MUST be previously verified #1064 local image `wokker-private-owner-off/runtime:2d2d6c5a4d7ef06b6793c4bee82b42ef84df2747` with independently observed config ID and exact base label/entrypoint. Four exact #1061 runtime files only, exact Git blob pins. No RUN, no dependencies, no other app/module source, no pull or network build, no container start, no ports/volumes, default inert launcher remains HOLD. Fixed new local tag `wokker-private-owner-sales-off/runtime:63c9b3e4eba4a703fcf3f7a04f1a38f7d92effed`.
+Base image MUST be previously verified #1064 local image `wokker-private-owner-off/runtime:2d2d6c5a4d7ef06b6793c4bee82b42ef84df2747` with independently observed config ID and exact base label/entrypoint. Four exact corrected #1061 runtime files only (existing native /sales authorization remapped solely to narrow /sales/mobile), exact Git blob pins. No RUN, no dependencies, no other app/module source, no pull or network build, no container start, no ports/volumes, default inert launcher remains HOLD. Fixed new local tag `wokker-private-owner-sales-off/runtime:a8f4fc3f2be48b58626063ad3a7ba4f13451a590`.
  
 New root-owned 0700 empty output; Git checkout must contain exact #1061 commit (only public source).
 ```

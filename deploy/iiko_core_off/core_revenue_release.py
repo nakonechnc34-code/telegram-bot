@@ -1,0 +1,202 @@
+"""Exact same-account one-shot release/re-hold SQL generation and root receipt validation.
+
+This module never executes SQL or contacts iiko. Host orchestrator owns the
+transaction, durable single-use intent, native consent and isolated relay.
+"""
+import hashlib
+import hmac
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import re
+from uuid import UUID
+
+AUTH="/api/v2/access_token"
+ORG="/api/1/organizations"
+FOUR=(AUTH,"/api/inventory/v2/organizations/tree","/api/reporting/v1/olap/columns/get","/api/reporting/v1/olap/get")
+LIMITS=(2,600,60,1000)
+DB="wokker_iiko_qualification"
+FORMAT="CORE_REVENUE_WARMUP_PRIVATE_V1_NOT_PUBLISHABLE"
+INDEX="CORE_SAME_ACCOUNT_SIX_ATTEMPTS_RECONCILED_COLLECTOR_READ_ONLY_HELD_OFF"
+PHRASE="1"  # Exact native answer, only to the scoped one-shot prompt.
+SNAPSHOT="""encode(sha256(convert_to(jsonb_build_object(
+ 'account',(SELECT jsonb_agg(to_jsonb(a) ORDER BY account) FROM wokker_iiko_admission.account a),
+ 'methods',(SELECT jsonb_agg(to_jsonb(m) ORDER BY account,bucket) FROM wokker_iiko_admission.method m),
+ 'attempts',(SELECT jsonb_agg(to_jsonb(t) ORDER BY account,request) FROM wokker_iiko_admission.attempt t)
+ )::text,'UTF8')),'hex')"""
+ROWS="""(SELECT jsonb_agg(jsonb_build_object(
+ 'digest',encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex'),
+ 'lane',lane,'method',method,'state',state,'limited_recorded',limited_recorded)
+ ORDER BY encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex')) FROM wokker_iiko_admission.attempt t)"""
+
+def need(v):
+    if not v:raise ValueError("CORE_REVENUE_HOLD")
+def sha(b):return hashlib.sha256(b).hexdigest()
+def enc(v):return json.dumps(v,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()
+def decode(raw):
+    def pairs(xs):d=dict(xs);need(len(d)==len(xs));return d
+    return json.loads(raw,object_pairs_hook=pairs)
+def pin(v):need(type(v)is str and re.fullmatch("[a-f0-9]{64}",v));return v
+def uid(s):need(type(s)is str and str(UUID(s))==s and UUID(s).int);return s
+def utc(v):
+    d=datetime.fromisoformat(v);need(type(v)is str and d.utcoffset()==timedelta(0) and 2026<=d.year<=2100);return d
+def valid_key(v):return type(v)is str and re.fullmatch(r"[A-Za-z0-9А-Яа-яЁё_-]{1,100}",v) is not None
+def mapping_digest(card):
+    # #1002 exact alphabet (no transliteration/case fold); original #920
+    # mapping digest encoding and field limits remain unchanged.
+    need(set(card)=={"key","name","code","digest"} and valid_key(card["key"]))
+    need(all(type(card[k])is str and 0<len(card[k])<=limit and card[k]==card[k].strip() and card[k].isprintable()
+             for k,limit in (("name",150),("code",40))))
+    value=sha(json.dumps([card["key"],card["name"],card["code"]],separators=(",",":"),ensure_ascii=False).encode())
+    need(hmac.compare_digest(value,pin(card["digest"])))
+    return value
+
+def check_rows(rows,prior=None):
+    need(type(rows)is list and 6<=len(rows)<=10 and len({pin(x["digest"]) for x in rows})==len(rows))
+    need(all(set(x)=={"digest","method","lane","state","limited_recorded"} and x["lane"]=="sales"
+             and type(x["limited_recorded"])is bool and x["state"] in ("claimed","complete","limited","uncertain") for x in rows))
+    if prior is None:
+        need(len(rows)==6 and all(x["limited_recorded"] is False and x["state"] in ("complete","uncertain") for x in rows)
+             and sum(x["method"]==AUTH for x in rows)==5 and sum(x["method"]==ORG and x["state"]=="complete" for x in rows)==1)
+        return []
+    by={x["digest"]:x for x in rows};need(all(by.get(x["digest"])==x for x in prior))
+    new=[x for x in rows if x["digest"] not in {y["digest"] for y in prior}]
+    need(len({x["method"] for x in new})==len(new) and {x["method"] for x in new}==set(FOUR[:len(new)]))
+    for p in FOUR[:max(0,len(new)-1)]:
+        row=next(x for x in new if x["method"]==p)
+        need(row["state"]=="complete" and row["limited_recorded"] is False)
+    return new
+
+def receipt_chain(b,root,index_pin):
+    d=b.folder(root/"iiko-core-reconciled-authority-evidence",root)
+    need({x.name for x in d.iterdir()}=={"intent.json","commit-result.json","publication-result.json","index.json"})
+    ix=decode(b.private(d/"index.json",pin(index_pin)))
+    need(ix["version"]==1 and ix["classification"]==INDEX and ix["ledger_stopped"] is ix["held"] is True
+         and ix["activation_allowed"] is False and ix["provider_calls"]==0)
+    intent=decode(b.private(d/"intent.json",pin(ix["intent_sha256"])))
+    commit=decode(b.private(d/"commit-result.json",pin(ix["commit_result_sha256"])))
+    pub=decode(b.private(d/"publication-result.json",pin(ix["publication_result_sha256"])))
+    collector=b.folder(root/"iiko-wokker-core-reconciled-collector",root,group=10011,mode=0o750)
+    need({x.name for x in collector.iterdir()}=={"credentials.json","receipt.json"})
+    cr=decode(b.private(collector/"receipt.json",pin(ix["collector_receipt_sha256"])))
+    need(intent["action"]=="CORE_SAME_ACCOUNT_OFF_REVIEWED_COMMIT_AND_READ_ONLY_PUBLICATION" and
+         intent["activation_allowed"] is False and intent["owner_approval"]["activation_approved"] is False
+         and commit["action"]=="CORE_SAME_ACCOUNT_SIX_ATTEMPTS_COMMITTED_HELD_OFF" and commit["held"] is True
+         and commit["activation_allowed"] is False and commit["provider_calls"]==commit["new_accounts"]==0
+         and commit["intent_sha256"]==ix["intent_sha256"] and commit["review_sha256"]==intent["proof_sha256"]
+         and commit["new_revision"]==intent["proof"]["revision"] and commit["account"]==intent["proof"]["old"]["account"]
+         and commit["old_revision"]==intent["proof"]["old"]["revision"]
+         and commit["credential_fingerprint"]==intent["proof"]["new"]["credential_fingerprint"]
+         and commit["company_fingerprint"]==intent["proof"]["new"]["company_fingerprint"]
+         and commit["binding_sha256"]==intent["proof"]["old"]["binding_sha256"]
+         and pub["action"]=="CORE_COLLECTOR_CREDENTIAL_READ_ONLY_HELD_OFF" and pub["activation_allowed"] is False and pub["held"] is True
+         and pub["provider_calls"]==0 and pub["collector_uid"]==10011 and pub["intent_sha256"]==ix["intent_sha256"]
+         and pub["commit_result_sha256"]==ix["commit_result_sha256"]
+         and pub["collector_receipt_sha256"]==ix["collector_receipt_sha256"]
+         and pub["collector_directory"]=="iiko-wokker-core-reconciled-collector"
+         and cr["action"]=="CORE_RECONCILED_COLLECTOR_READ_ONLY_HELD_OFF" and cr["held"] is True and cr["active"] is False
+         and cr["uid"]==10011 and cr["read_only_mount_required"] is True and cr["provider_calls"]==cr["new_accounts"]==0
+         and cr["intent_sha256"]==ix["intent_sha256"] and cr["commit_result_sha256"]==ix["commit_result_sha256"]
+         and cr["review_sha256"]==commit["review_sha256"]
+         and cr["account"]==commit["account"] and cr["revision"]==commit["new_revision"]
+         and all(cr[k]==commit[k] for k in ("credential_fingerprint","company_fingerprint","binding_sha256")))
+    need(uid(commit["account"]) and uid(commit["old_revision"])!=uid(commit["new_revision"])
+         and type(commit["database_oid"])is int and commit["database_oid"]>0)
+    after=commit["after"];need(all(after[k] is True for k in ("same","six_total","two_completed","buckets"))
+         and pin(commit["after_snapshot_sha256"])==after["snapshot"] and after["prior_hashes"]==commit["prior_hashes"])
+    check_rows(after["attempts"]);old=set(commit["prior_hashes"])
+    need(len(old)==4 and old.issubset({x["digest"] for x in after["attempts"]})
+         and all(x["method"]==AUTH for x in after["attempts"] if x["digest"] in old))
+    new=[x for x in after["attempts"] if x["digest"] not in old]
+    need({x["method"] for x in new}=={AUTH,ORG} and all(x["state"]=="complete" for x in new))
+    need([x["bucket"] for x in after["bucket_times"]]==["auth","dictionary","metadata","olap"])
+    return ix,commit,cr,collector/"credentials.json"
+
+def scope_proof(r,commit,now):
+    need(set(r)==set("version action checked_at expires_at account revision card department organization directory_evidence_sha256 department_evidence_sha256 provider_policy_sha256 old_callers_evidence_sha256 legacy_deploy_sha quiet_since fence_until provider_ca_path provider_ca_sha256 provider_ipv4 quota_policy_reviewed remaining_capacity_unknown exact_paths independent_directory_verified independent_department_verified active_not_office company_authorized all_known_callers_fenced known_inflight_zero integration_disconnected".split()))
+    need(r["version"]==1 and r["action"]=="CORE_INDEPENDENT_SINGLE_POINT_FOUR_READ_SCOPE_REVIEW"
+         and r["account"]==commit["account"] and r["revision"]==commit["new_revision"]
+         and timedelta(0)<=now-utc(r["checked_at"])<=timedelta(minutes=5)
+         and now+timedelta(seconds=150)<utc(r["expires_at"])<=now+timedelta(minutes=10)
+         and utc(r["quiet_since"])+timedelta(hours=1)<=now
+         and utc(r["fence_until"])>=utc(r["expires_at"])
+         and re.fullmatch("[a-f0-9]{40}",r["legacy_deploy_sha"])
+         and r["exact_paths"]==list(FOUR)
+         and all(r[k] is True for k in ("quota_policy_reviewed","remaining_capacity_unknown",
+             "independent_directory_verified","independent_department_verified","active_not_office","company_authorized",
+             "all_known_callers_fenced","known_inflight_zero","integration_disconnected")))
+    card=r["card"];mapping_digest(card)
+    uid(r["department"]);uid(r["organization"]);pin(card["digest"])
+    for k in ("directory_evidence_sha256","department_evidence_sha256","provider_policy_sha256","old_callers_evidence_sha256","provider_ca_sha256"):pin(r[k])
+    need(Path(r["provider_ca_path"]).is_absolute())
+    return r
+
+def identity(commit,held):
+    ac=uid(commit["account"]);rev=uid(commit["new_revision"]);fp=pin(commit["credential_fingerprint"]);oid=commit["database_oid"]
+    need(type(oid)is int and oid>0)
+    common=f"""current_database()='{DB}' AND current_user='postgres' AND inet_server_addr() IS NULL
+ AND current_setting('listen_addresses')='' AND current_setting('server_version_num')='170012'
+ AND (SELECT oid::int8 FROM pg_database WHERE datname=current_database())={oid}
+ AND (SELECT count(*)=1 AND bool_and(account='{ac}'::uuid AND revision='{rev}'::uuid
+ AND credential_fingerprint='{fp}' AND active AND owner_verified AND shared_verified
+ AND account_seconds=2 AND bucket_seconds=600 AND lease_seconds=60 AND ledger_limit=1000
+ AND company_key_fingerprint IS NULL AND roster_credential_fingerprint IS NULL AND NOT company_key_verified
+ """
+    if held:
+        common+=" AND held AND owner IS NULL AND request IS NULL AND lease_until IS NULL"
+    return common+" ) FROM wokker_iiko_admission.account)"
+
+def header():
+    return """BEGIN;
+SET LOCAL search_path=pg_catalog;
+SET LOCAL statement_timeout='5s';
+SET LOCAL lock_timeout='1s';
+SET LOCAL TIME ZONE 'UTC';
+SET LOCAL DateStyle='ISO, YMD';
+"""
+def release_sql(commit,*,review):
+    # No time, owner, lease, bucket or prior attempt reset. Exact existing
+    # row snapshot, all four cooldowns elapsed, advisory fence.
+    held=pin(commit["after_snapshot_sha256"]);ac=uid(commit["account"]);rev=uid(commit["new_revision"])
+    return header()+f"""DO $guard$
+BEGIN
+ IF NOT pg_try_advisory_xact_lock(6144,977) THEN RAISE EXCEPTION 'batch busy'; END IF;
+ PERFORM 1 FROM wokker_iiko_admission.account FOR UPDATE;
+ PERFORM 1 FROM wokker_iiko_admission.method FOR UPDATE;
+ IF NOT (({identity(commit,True)}) AND {SNAPSHOT}='{held}'
+  AND (SELECT count(*)=6 FROM wokker_iiko_admission.attempt)
+  AND (SELECT not_before<=clock_timestamp() AND observed_at<=clock_timestamp() FROM wokker_iiko_admission.account)
+  AND (SELECT count(*)=4 AND bool_and(not_before<=clock_timestamp()) FROM wokker_iiko_admission.method))
+ THEN RAISE EXCEPTION 'hold'; END IF;
+ UPDATE wokker_iiko_admission.account SET held=FALSE WHERE account='{ac}'::uuid AND revision='{rev}'::uuid AND held;
+ IF NOT FOUND THEN RAISE EXCEPTION 'hold'; END IF;
+END $guard$;
+SELECT jsonb_build_object('snapshot',{SNAPSHOT},'attempts',{ROWS},
+ 'held',(SELECT held FROM wokker_iiko_admission.account),'reserved',(SELECT owner IS NOT NULL OR request IS NOT NULL OR lease_until IS NOT NULL FROM wokker_iiko_admission.account));
+"""+("ROLLBACK;\n" if review else "COMMIT;\n")
+
+def inspect_sql(commit):
+    return header()+f"""SELECT jsonb_build_object('same',({identity(commit,False)}),
+ 'snapshot',{SNAPSHOT},'attempts',{ROWS}, 'held',(SELECT held FROM wokker_iiko_admission.account),
+ 'reserved',(SELECT owner IS NOT NULL OR request IS NOT NULL OR lease_until IS NOT NULL FROM wokker_iiko_admission.account));
+ROLLBACK;
+"""
+
+def rehold_sql(commit):
+    # Preserve pending/uncertain reservations, all timestamps and attempts.
+    ac=uid(commit["account"]);rev=uid(commit["new_revision"])
+    return header()+f"""DO $guard$
+BEGIN
+ IF NOT pg_try_advisory_xact_lock(6144,977) THEN RAISE EXCEPTION 'batch busy'; END IF;
+ PERFORM 1 FROM wokker_iiko_admission.account FOR UPDATE;
+ IF NOT ({identity(commit,False)}) THEN RAISE EXCEPTION 'identity'; END IF;
+ UPDATE wokker_iiko_admission.account SET held=TRUE WHERE account='{ac}'::uuid AND revision='{rev}'::uuid;
+ IF NOT FOUND THEN RAISE EXCEPTION 'hold'; END IF;
+END $guard$;
+SELECT jsonb_build_object('snapshot',{SNAPSHOT},'attempts',{ROWS},
+ 'held',(SELECT held FROM wokker_iiko_admission.account),'reserved',(SELECT owner IS NOT NULL OR request IS NOT NULL OR lease_until IS NOT NULL FROM wokker_iiko_admission.account));
+COMMIT;
+"""
+
+if __name__=="__main__":
+    print("CORE_REVENUE_RELEASE_CONTRACT_OFF_NO_DATABASE_NO_PROVIDER")

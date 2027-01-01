@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import stat
 import subprocess as sp
 import sys
 
@@ -89,6 +90,9 @@ def check_sources(root):
     # handler files). New admission tests/docs live outside these paths.
     require(not git(root,"diff","--name-only",REV,"--",*PROTECTED).strip(),"original source drift")
     require(not git(root,"status","--porcelain","--untracked-files=all","--",*PROTECTED).strip(),"uncommitted source drift")
+    return anchors(root)
+
+def anchors(root):
     checks=0
     for p,functions in ANCHORS.items():
         src=(root/p).read_text(encoding="utf-8")
@@ -101,6 +105,49 @@ def check_sources(root):
                 require(token in body,"anchor drift "+p+":"+name)
                 checks+=1
     return checks
+
+PORTAL_RECIPE="38c948db987a217212dbea432061dd9a2f980855"
+
+def check_staged(root,expected):
+    require(os.geteuid()==0 and root==root.resolve(strict=True),"root canonical stage")
+    require(re.fullmatch(r"[a-f0-9]{64}",expected),"trusted stage receipt SHA required")
+    st=root.lstat()
+    require(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and stat.S_IMODE(st.st_mode)==0o700,"private stage directory")
+    receipt=root/"source-receipt.json"
+    def regular(path,maximum):
+        info=path.lstat()
+        require(path.resolve(strict=True)==path and stat.S_ISREG(info.st_mode) and info.st_uid==0
+                and info.st_nlink==1 and stat.S_IMODE(info.st_mode) in (0o400,0o600)
+                and 0<=info.st_size<=maximum,"private staged file")
+        data=path.read_bytes()
+        require(len(data)==info.st_size,"staged size changed")
+        return data
+    raw=regular(receipt,512*1024)
+    require(hashlib.sha256(raw).hexdigest()==expected,"stage receipt changed")
+    def unique(pairs):
+        d=dict(pairs);require(len(d)==len(pairs),"duplicate receipt field");return d
+    r=json.loads(raw,object_pairs_hook=unique)
+    require(r["format"]=="PORTAL_STAGED_SOURCE_ONLY_OFF" and r["recipe_revision"]==PORTAL_RECIPE
+            and r["app_source"]==REV and r["source_pins"]["native_stage_1009"]==REV
+            and r["no_runtime_started"] is True and r["no_database_access"] is True
+            and r["no_external_calls"] is True and r["no_business_data"] is True,"incorrect #1017 receipt")
+    files=r["files"]
+    require(type(files)is dict and 200<len(files)<3000,"stage inventory size")
+    all_files=set()
+    for path in root.rglob("*"):
+        i=path.lstat();require(i.st_uid==0 and not i.st_mode&0o022 and not path.is_symlink(),"unsafe staged entry")
+        if stat.S_ISREG(i.st_mode):all_files.add(path.relative_to(root).as_posix())
+        else:require(stat.S_ISDIR(i.st_mode),"unsafe stage entry")
+    require(all_files==set(files)|{"source-receipt.json"},"stage inventory differs")
+    total=0
+    for name,pin in files.items():
+        require(re.fullmatch(r"[a-f0-9]{64}",pin) and
+                (name in {"Dockerfile","guard.py","versions.json","compose-template.json"} or name.startswith("app/"))
+                and not name.startswith("/") and ".." not in Path(name).parts,"unexpected stage path")
+        body=regular(root/name,8*1024*1024)
+        total+=len(body)
+        require(total<40*1024*1024 and hashlib.sha256(body).hexdigest()==pin,"stage bytes differ")
+    return anchors(root/"app"),len(files)
 
 def scope_rows(app):
     rows={}
@@ -213,8 +260,11 @@ async def exercise(root):
             kw={"headers":headers,"allow_redirects":False}
             if method!="GET":kw["json"]={}
             async with client.request(method,path,**kw) as response:
-                await response.read()
+                body=await response.read()
                 status=response.status
+                if expected==303:
+                    require(response.headers.get("Location")=="/" and not body
+                            and "no-store" in response.headers.get("Cache-Control",""),"guest login redirect contract")
             expect={expected} if expected is not None else {401,403,404}
             require(status in expect,"unexpected admission "+variant+" "+method+" "+path+" "+str(status))
             cases.append({"method":method,"path":path,"variant":variant,"status":status})
@@ -223,7 +273,8 @@ async def exercise(root):
             for path in concrete(canonical):
                 invoice=path.startswith("/api/portal/order-invoices/")
                 native=path.startswith("/api/wokker/native/v1/")
-                await hit(key,path,"anonymous",base_h,404 if invoice or native else None)
+                await hit(key,path,"anonymous",base_h,303 if path=="/api/control/guest/workspace" else
+                          404 if invoice or native else None)
                 if mutation(method,path):
                     # Only malformed headers/cookies; no valid token, actor, data.
                     marker=("control-mobile" if path.startswith("/api/control/") else
@@ -252,14 +303,23 @@ async def exercise(root):
                                                          separators=(",",":")).encode()).hexdigest()}
 
 def main(argv):
-    require(len(argv)==3 and argv[1] in ("--source-only","--http-no-db"),"preflight.py --source-only|--http-no-db /absolute/exact-checkout")
-    root=Path(argv[2]);checks=check_sources(root)
+    staged=len(argv)==4 and argv[1]=="--staged-source-only"
+    require(staged or (len(argv)==3 and argv[1] in ("--source-only","--http-no-db")),
+            "preflight.py --source-only|--http-no-db /absolute/exact-checkout | --staged-source-only /absolute/portal-source TRUSTED_RECEIPT_SHA")
+    root=Path(argv[2])
+    if staged:
+        require(sys.flags.isolated and sys.flags.dont_write_bytecode and __debug__,"python -IB required")
+        checks,files=check_staged(root,argv[3])
+    else:checks=check_sources(root)
     result={"status":"WRITE_SIDE_SOURCE_REVIEWED_OFF","source_commit":REV,
             "source_anchor_checks":checks,"activation_allowed":False,
             "remaining_hold":["authorized object-level scope/revocation during transaction","grants and row/storage identity on read-write DB role",
                               "atomic concurrent write/rollback & revision parity","private photo/receipt/PDF and upload/import retention",
                               "native/legacy/supplier session contract","invoice real production implementation","provider worker dedup/receipt"],
             "writes_performed":0}
+    if staged:
+        result.update(status="WRITE_SIDE_STAGED_SOURCE_REVIEWED_OFF",staged_files_verified=files,
+                      source_receipt_sha256=argv[3],source_only=True,full_git_migrations_rechecked=False)
     if argv[1]=="--http-no-db":
         require(sys.flags.isolated and __debug__,"python -IB required")
         isolated()

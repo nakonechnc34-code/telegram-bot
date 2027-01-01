@@ -11,6 +11,12 @@ import sys
 import psycopg2
 import asyncpg
 
+# Exact #1009 config requires a nonempty URL even at import. This is
+# unreachable and synthetic, never used by native owner or directory.
+if os.environ.get("WOKKER_CURRENT_SALES_CI")!="1":raise SystemExit("OFF")
+os.environ.update(DATABASE_URL="postgresql://unused@127.0.0.1:1/unreachable",
+                  ADMIN_PASSWORD="unused-fixture-only",RUN_MIGRATIONS="false")
+
 spec=importlib.util.spec_from_file_location("prior_current_fixture","/lab/tests/current_sales_private/exercise.py")
 prior=importlib.util.module_from_spec(spec);spec.loader.exec_module(prior)
 from deploy.current_sales_private import contract as c

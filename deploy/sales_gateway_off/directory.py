@@ -96,7 +96,7 @@ async def attest(conn,b):
       FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
       WHERE n.nspname='sales_gateway_directory' AND t.relname='restaurants'""")
     c.need(row and row[1] is True and row[2] is True and c.digest(row[0].encode())==b.view_sha)
-    cols=await conn.fetch("SELECT attname,format_type(atttypid,atttypmod) FROM pg_attribute WHERE attrelid=$1::regclass AND attnum>0 AND NOT attisdropped ORDER BY attnum",VIEW)
+    cols=await conn.fetch("SELECT attname,format_type(atttypid,atttypmod) FROM pg_attribute WHERE attrelid=to_regclass($1::text) AND attnum>0 AND NOT attisdropped ORDER BY attnum",VIEW)
     c.need([tuple(x) for x in cols]==[("key","text"),("name","text"),("force_status","text")])
 
 

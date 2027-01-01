@@ -6,8 +6,11 @@ approval are separate; running this file without --serve does nothing.
 from pathlib import Path
 from datetime import datetime,timezone,timedelta
 from uuid import UUID
-import hashlib,json,os,re,socket,stat,struct,subprocess,sys
-import core_provider_perimeter_off as p
+import hashlib,importlib.util,json,os,re,socket,stat,struct,subprocess,sys
+PERIMETER_SHA="33a61a6d6d953a4284ed617e678ebdc5933c6f0d5fc7ff2f90ed2b8badb8d95b"
+PERIMETER_PATH=Path(__file__).absolute().with_name("core_provider_perimeter_off.py")
+if PERIMETER_PATH.resolve()!=PERIMETER_PATH or hashlib.sha256(PERIMETER_PATH.read_bytes()).hexdigest()!=PERIMETER_SHA:raise ValueError("HOLD")
+_spec=importlib.util.spec_from_file_location("pinned_provider_perimeter",PERIMETER_PATH);p=importlib.util.module_from_spec(_spec);_spec.loader.exec_module(p)
 DB="wokker_iiko_qualification"
 SOCK=Path("/run/wokker-core-provider-broker/permit.sock")
 ENV={"PATH":"/usr/bin:/bin","LC_ALL":"C","DOCKER_HOST":"unix:///var/run/docker.sock"}
@@ -138,6 +141,7 @@ def recv(c):
     need(1<len(b)<=8192 and b.endswith(b"\n") and b.count(b"\n")==1);return decode(bytes(b[:-1]))
 def serve(file,pin):
     need(os.geteuid()==0 and sys.flags.isolated and sys.flags.dont_write_bytecode and len(Path("/proc/swaps").read_text().splitlines())==1)
+    src=PERIMETER_PATH.lstat();parent=PERIMETER_PATH.parent.lstat();need(stat.S_ISREG(src.st_mode) and src.st_uid==0 and src.st_nlink==1 and not src.st_mode&0o022 and stat.S_ISDIR(parent.st_mode) and parent.st_uid==0 and not parent.st_mode&0o022)
     q=load_config(file,pin);actual=Actual(q);key=read_protected(q["key_file"],0,q["relay_gid"],0o440,32);need(len(key)==32)
     journal=directory(q["journal_dir"],0,0,0o700);directory(SOCK.parent,0,q["relay_gid"],0o710);need(not os.path.lexists(SOCK))
     os.umask(0o077)

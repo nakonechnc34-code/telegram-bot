@@ -1,0 +1,26 @@
+name: Private CORE to Sales transfer OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/iiko_core_off/core_sales_private_transfer.py'
+      - 'deploy/iiko_core_off/test_core_sales_private_transfer.py'
+      - '.github/workflows/core-sales-private-transfer-off.yml'
+permissions:
+  contents: read
+jobs:
+  transfer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate partial actual-like coverage and immutable receipts without database/network
+        run: |
+          cd deploy/iiko_core_off
+          python -B -m unittest test_core_sales_private_transfer -v
+          python -B -m py_compile core_sales_private_transfer.py

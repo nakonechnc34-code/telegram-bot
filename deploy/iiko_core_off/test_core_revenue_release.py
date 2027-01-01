@@ -4,6 +4,9 @@ from datetime import datetime,timedelta,timezone
 from dataclasses import replace
 from types import SimpleNamespace
 import json
+import os
+import tempfile
+import core_revenue_host as host
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -110,3 +113,39 @@ class Release(unittest.TestCase):
         self.assertEqual(r.sha(raw),sha)
         self.assertEqual(doc["format"],r.FORMAT);self.assertFalse(doc["publication_allowed"]);self.assertFalse(doc["metrics_qualified"])
         self.assertTrue(all(x["rows"][0]["hour_checks"] is None for x in doc["days"].values()))
+
+class Contract(unittest.TestCase):
+    def test_exact_scope_required_and_native_approval_no_default(self):
+        now=datetime.now(timezone.utc)
+        commit={"account":str(uuid4()),"new_revision":str(uuid4())}
+        card={"key":"Беляево_Ё","name":"Fixture Point","code":"A1"}
+        card["digest"]=r.sha(json.dumps([card["key"],card["name"],card["code"]],separators=(",",":"),ensure_ascii=False).encode())
+        scope=dict(version=1,action="CORE_INDEPENDENT_SINGLE_POINT_FOUR_READ_SCOPE_REVIEW",checked_at=now.isoformat(),
+            expires_at=(now+timedelta(minutes=8)).isoformat(),account=commit["account"],revision=commit["new_revision"],
+            card=card,department=str(uuid4()),organization=str(uuid4()),directory_evidence_sha256="1"*64,
+            department_evidence_sha256="2"*64,provider_policy_sha256="3"*64,old_callers_evidence_sha256="4"*64,
+            legacy_deploy_sha="5"*40,quiet_since=(now-timedelta(hours=2)).isoformat(),
+            fence_until=(now+timedelta(hours=1)).isoformat(),provider_ca_path="/fixture/ca.pem",provider_ca_sha256="6"*64,
+            provider_ipv4="8.8.8.8",exact_paths=list(r.FOUR),
+            quota_policy_reviewed=True,remaining_capacity_unknown=True,independent_directory_verified=True,
+            independent_department_verified=True,active_not_office=True,company_authorized=True,
+            all_known_callers_fenced=True,known_inflight_zero=True,integration_disconnected=True)
+        self.assertEqual(r.scope_proof(scope,commit,now),scope)
+        for key,value in (("independent_department_verified",False),("independent_directory_verified",False),
+                          ("known_inflight_zero",False),("organization",""),("exact_paths",list(r.FOUR)+[r.FOUR[-1]]),
+                          ("revision",str(uuid4())),("expires_at",(now+timedelta(seconds=30)).isoformat())):
+            with self.assertRaises(Exception):r.scope_proof(dict(scope,**{key:value}),commit,now)
+        with patch.object(host.os,"isatty",return_value=False),self.assertRaises(Exception):
+            host.approve(r,scope,"1"*64,"2"*64,["2026-12-31","2027-01-01"])
+
+    def test_ca_copy_mode_survives_private_umask(self):
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/"ca.pem"
+            previous=os.umask(0o077)
+            try:
+                # Actual host uses UID0; synthetic test uses current native UID
+                # to verify behavior without elevating on CI.
+                host.put(p,b"fixture-ca",os.getuid(),0o444)
+                self.assertEqual(p.stat().st_mode&0o777,0o444)
+                with self.assertRaises(FileExistsError):host.put(p,b"overwrite",os.getuid(),0o444)
+            finally:os.umask(previous)

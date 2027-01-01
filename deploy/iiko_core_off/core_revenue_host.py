@@ -44,7 +44,7 @@ def code_dir(path):
 def put(path,raw,uid=0,mode=0o400):
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,mode)
     with os.fdopen(fd,"wb") as w:
-        os.fchown(w.fileno(),uid,uid);w.write(raw);w.flush();os.fsync(w.fileno())
+        os.fchown(w.fileno(),uid,uid);os.fchmod(w.fileno(),mode);w.write(raw);w.flush();os.fsync(w.fileno())
     return sha(raw)
 def sync_dir(p):
     fd=os.open(p,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)

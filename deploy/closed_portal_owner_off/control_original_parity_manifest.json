@@ -1,0 +1,487 @@
+{
+  "source": "65f2deff806eac5ce31913ce66597437baf08af8",
+  "assets": {
+    "frontend/control.html": "f81ecd8564d1eacb413be472aee87985201c9874",
+    "frontend/control.js": "89a52d5dbff8b17b84e1543472e0355b0f5e347c",
+    "frontend/control.css": "45d8c8db906934ba99bda7f218f4fd4d1a48e179",
+    "frontend/control-mobile-v3.html": "124d3ab5c1433f89e31fc1cd15b9a9bdba44986a",
+    "frontend/control-mobile-v3.js": "b11c71a5b35b3478867834ba1b8ba424a7c93133",
+    "frontend/control-mobile-v3.css": "803d5b3b2ed9eebfb5aee8316023c036ae74a0fd",
+    "frontend/control-report-v3.js": "d2df4b523e9306aeba3437cd39ed38257f4f96cd",
+    "frontend/control-report-v3.css": "76d6a64b9bae33dac8bcc2548846437bcd400a75",
+    "frontend/control-mobile.js": "f6c6e61fa7c86f4d760ba9dd87cc79f87515ae65",
+    "frontend/control-mobile-pwa.js": "effb4ebb64ebbc6ed5b013c120ec6bffb9ef3063",
+    "frontend/control-operational.html": "b13d80cb95a36388ef552849beec36df33cde759",
+    "frontend/control-operational.js": "88a9df1e21c608c22cecf850f1be74483523e4a8",
+    "frontend/control-operational.css": "fff2e53b1e2a5ff72e8b7d4ee6451db89a0bdf61",
+    "frontend/control-mobile.webmanifest": "3498c4d10c52866d36232420f5657f18bc1025e0",
+    "frontend/control-mobile-sw.js": "663b1ff77d74c213e9c961712ae72fb6caa532b8",
+    "frontend/control-icon-192.png": "9ab8c6018c8a68168c760ed0173c3a0fc2a964da",
+    "frontend/control-icon-512.png": "912ae31a6b0eb913c6a41cc25fc5abbced51743e"
+  },
+  "backend": {
+    "routes/control.py": "2d39d62c9e7d103752ba13e3adda9ad5e3e21126",
+    "routes/control_email.py": "076dc4901601c953cbc6b1fbe33a4ea925eb7bf7",
+    "routes/portal_control_mobile.py": "eba81cb57747ce9bb5076862905a7bb63229568c",
+    "routes/portal_control.py": "c4d80bca1690e29657670a2f954180fd35e58341",
+    "app.py": "e5ce9878b8555146fbcda2c8ae644cfaaca24a53"
+  },
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/control/guest/data/profile",
+      "source": "routes/control.py",
+      "authority": "guest_authority"
+    },
+    {
+      "method": "GET",
+      "path": "/api/control/guest/data/directory",
+      "source": "routes/control.py",
+      "authority": "guest_authority"
+    },
+    {
+      "method": "GET",
+      "path": "/api/control/guest/home",
+      "source": "routes/control.py",
+      "authority": "guest_authority"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/guest/logout",
+      "source": "routes/control.py",
+      "authority": "guest_authority"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/login",
+      "source": "routes/control.py",
+      "authority": "native_session_adapter"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/mobile/login",
+      "source": "routes/control.py",
+      "authority": "native_session_adapter"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/session/resume",
+      "source": "routes/control.py",
+      "authority": "native_session_adapter"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/logout",
+      "source": "routes/control.py",
+      "authority": "native_session_adapter"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/archive/list",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/archive/detail",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/archive/download",
+      "source": "routes/control.py",
+      "authority": "protected_binary_or_evidence"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/me",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/settings",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/restaurants",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/templates",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/assignment-catalog",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/templates/save",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/templates/delete",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/guests",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/assign",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/report",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/operational",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/operational/pdf",
+      "source": "routes/control.py",
+      "authority": "protected_binary_or_evidence"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/operational/download",
+      "source": "routes/control.py",
+      "authority": "protected_binary_or_evidence"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/operational/review",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/report/photo",
+      "source": "routes/control.py",
+      "authority": "protected_binary_or_evidence"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/draft",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/draft/save",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/draft/receipt",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/complete",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/receipts",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/receipts/file",
+      "source": "routes/control.py",
+      "authority": "protected_binary_or_evidence"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/receipts/delete",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/tasks",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/tasks/assignees",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/tasks/evidence",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/tasks/evidence/photo",
+      "source": "routes/control.py",
+      "authority": "protected_binary_or_evidence"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/operational/evidence",
+      "source": "routes/control.py",
+      "authority": "protected_binary_or_evidence"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/tasks/change",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/tasks/history",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/haccp/equipment",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/haccp/equipment/save",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/haccp/readings/add",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/haccp/readings",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/schedules",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/schedules/save",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/schedules/pause",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/academy/statistics",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/documents",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/documents/save",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/documents/read",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/documents/acknowledge",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/draft/photo",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/draft/photo/delete",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/photo",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/photos",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "GET",
+      "path": "/api/control/photos/{id:\\d+}",
+      "source": "routes/control.py",
+      "authority": "protected_binary_or_evidence"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/tasks/photos",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "GET",
+      "path": "/api/control/task-photos/{id:\\d+}",
+      "source": "routes/control.py",
+      "authority": "protected_binary_or_evidence"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/analytics",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/analytics/trends",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/analytics/corrections",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/analytics/rating",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/notifications",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/notifications/read",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/reports/manage/list",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/reports/manage/get",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/reports/manage/version",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/reports/manage/photo",
+      "source": "routes/control.py",
+      "authority": "protected_binary_or_evidence"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/reports/manage/change",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/self-catalog",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/self-start",
+      "source": "routes/control.py",
+      "authority": "write_transaction"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/checks/registry",
+      "source": "routes/control.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/email/settings",
+      "source": "routes/control_email.py",
+      "authority": "read_or_catalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/control/email/settings/save",
+      "source": "routes/control_email.py",
+      "authority": "write_transaction"
+    }
+  ]
+}

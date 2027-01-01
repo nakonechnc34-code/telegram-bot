@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Read-only additive CONTROL peer review. No HBA/ACL/LOGIN modifications.
 
-Current exact #1116 + #1127 Android validates baseline HBA and ACL. Installing a delta without
+Current exact #1116 + #1127 Android + #1139 guest-held v2 validates baseline HBA and ACL. Installing a delta without
 a separately reviewed composed restart operator would break restart/rollback.
 This tool only verifies the existing state and writes a private proposed plan.
 """
 import argparse,grp,hashlib,importlib.util,json,os,pwd,re,stat,struct,subprocess
 from pathlib import Path
 UI=Path("/mnt/wokker-db-secure/employee-sales-ui-overlay-v1/employee_sales_ui_overlay.py")
+GUEST=Path("/mnt/wokker-db-secure/employee-guest-held-web-v2/employee_guest_held_overlay.py")
+GUEST_SHA="1f07106becb34d77d460c897fced7ec47a8bd2f3525de52e72f276a784160e80"
 ANDROID=Path("/mnt/wokker-db-secure/employee-android-overlay-v1/employee_android_overlay.py")
 ANDROID_SHA="e12f952b35b7aeea1a6ef14533961424f666710762eb026fb2f4207ff588b1cf"
 ANDROID_CADDY_SHA="4070f69c0128c4d68b93251e9308a66b4d1ea1570cb1949b618fde6c7e19b84f"
@@ -63,13 +65,14 @@ def write(p,b):
     with os.fdopen(fd,"wb") as w:w.write(b);w.flush();os.fsync(w.fileno())
 def review(args):
     need(os.geteuid()==0 and pin(args.routine_digest) and pin(args.view_digest))
-    need(sha(raw(UI))==UI_SHA and sha(raw(ANDROID))==ANDROID_SHA)
-    spec=importlib.util.spec_from_file_location("reviewed_control_base_android",ANDROID);android=importlib.util.module_from_spec(spec);spec.loader.exec_module(android)
-    aq,files,old,ui,base=android.get_state()
+    need(sha(raw(UI))==UI_SHA and sha(raw(ANDROID))==ANDROID_SHA and sha(raw(GUEST))==GUEST_SHA)
+    spec=importlib.util.spec_from_file_location("reviewed_control_base_guest",GUEST);guest=importlib.util.module_from_spec(spec);spec.loader.exec_module(guest)
+    gq,android,aq,ui,base=guest.get_state()
     q,m,v,r,b,st,op,p,peer,im,pub,h=base
-    cid=android.profile(aq,ui,base)
-    need(sha(op.config()[0])==ANDROID_CADDY_SHA and android.SOURCES["Caddyfile.employee-android-pilot"]==ANDROID_CADDY_SHA)
+    cid=guest.profile(gq,android,aq,ui,base)
+    need(sha(op.config()[0])==ANDROID_CADDY_SHA==guest.CADDY_SHA)
     need(json.loads(raw(ANDROID.parent/"applied.json"))==dict(plan_pin=aq["plan_pin"],session_continuity=True,apk_changed=False,provider_calls=False,db_role_writes=False,caddy_changed=True))
+    need(json.loads(raw(GUEST.parent/"applied.json"))==dict(plan_pin=gq["plan_pin"],session_continuity=True,caddy_restart=False,apk_changed=False,provider_calls=False,db_role_writes=False))
     # No output of auth/session or business data; only existing exact plan hashes.
     hb,_=p.config(p.HBA);ib,_=p.config(p.IDENT);sa,ids=p.socket_acl()
     need(sha(hb)==r["plan"]["hba_after"] and sha(ib)==r["plan"]["ident_after"] and sa==p.ACL_AFTER and ids==peer["plan"]["socket_identity"])
@@ -83,8 +86,9 @@ def review(args):
     need(last=="t|t|0|4|16|"+args.routine_digest+"|0|t")
     need(p.pg("SELECT count(*) FROM pg_stat_activity WHERE usename='wokker_control_read';")=="0")
     out=Path(args.output);s=out.lstat();need(out==out.resolve() and out.is_absolute() and s.st_uid==0 and stat.S_ISDIR(s.st_mode) and stat.S_IMODE(s.st_mode)==0o700 and not list(out.iterdir()))
-    plan=dict(format="WOKKER_CONTROL_PRIVATE_PEER_REVIEW_ANDROID_OFF_V2",base_ui_plan_pin=q["plan_pin"],base_sales_plan_pin=r["plan_pin"],
-      base_android_plan_pin=aq["plan_pin"],base_android_state_sha256=sha(raw(ANDROID.parent/"state.json")),base_android_operator_sha256=ANDROID_SHA,base_android_container_id=cid,
+    plan=dict(format="WOKKER_CONTROL_PRIVATE_PEER_REVIEW_GUEST_WEB_OFF_V3",base_ui_plan_pin=q["plan_pin"],base_sales_plan_pin=r["plan_pin"],
+      base_android_plan_pin=aq["plan_pin"],base_android_state_sha256=sha(raw(ANDROID.parent/"state.json")),base_android_operator_sha256=ANDROID_SHA,
+      base_guest_plan_pin=gq["plan_pin"],base_guest_state_sha256=sha(raw(GUEST.parent/"state.json")),base_guest_operator_sha256=GUEST_SHA,base_guest_container_id=cid,
       base_image_id=im["local_config_id"],base_ui_operator_sha256=UI_SHA,caddy_sha256=ANDROID_CADDY_SHA,
       target=peer["plan"]["identity"],socket_identity=ids,account_status=account(),uid=UID,gid=GID,portal_uid=PORTAL_UID,
       hba_before=sha(hb),ident_before=sha(ib),hba_after=sha(nh),ident_after=sha(ni),acl_before=sha(old_acl),acl_after=sha(na),

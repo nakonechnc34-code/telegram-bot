@@ -155,13 +155,15 @@ def connected_for(user, *, primary=False):
     return modules, connected
 
 
-def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=None, employee_pilot=None, employee_workspace_filter=None, isolated_sales_mount=False, employee_personal_navigation=None):
+def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=None, employee_pilot=None, employee_workspace_filter=None, isolated_sales_mount=False, employee_personal_navigation=None, employee_module_registry=None):
     if type(isolated_sales_mount) is not bool or (isolated_sales_mount and (employee_pilot is None or employee_workspace_filter is None)):
         raise TypeError('isolated Sales requires explicit native employee scope')
     if employee_workspace_filter is not None and employee_pilot is None:
         raise TypeError('employee workspace scope requires native employee auth')
     if employee_personal_navigation is not None and (employee_pilot is None or not callable(employee_personal_navigation)):
         raise TypeError('employee personal navigation requires native employee auth')
+    if employee_module_registry is not None and (employee_pilot is None or not callable(getattr(employee_module_registry,'web',None))):
+        raise TypeError('employee module registry requires native employee auth')
     if not pilot_enabled():
         return False
 
@@ -265,6 +267,12 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=No
         if employee_pilot is not None:
             from routes.portal_original import original_links
             prior_links = original_links(user, connected) if primary else connected
+            if employee_module_registry is not None:
+                registered=await employee_module_registry.web(user,prior_links,mobile)
+                return {"name":user.get("full_name") or "","position":user.get("position") or "",
+                    "workdesk_role":role_for(user.get("position"),user.get("is_super_admin") is True).value,
+                    **registered,
+                    **({"personal_navigation":employee_personal_navigation(user,mobile)} if employee_personal_navigation is not None else {})}
             prior = prior_links.get("sales")
             released = {}
             if employee_workspace_filter is not None and prior in ("/sales", "/sales/mobile"):

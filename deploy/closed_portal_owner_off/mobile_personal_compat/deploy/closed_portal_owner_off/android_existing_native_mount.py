@@ -186,8 +186,11 @@ def overview(doc,keys,first_day,last,period,light,now):
             "cutoff_hour":-1,"coverage_complete":complete,"source_stale":view["stale"],"metrics_qualified":False}
 
 class AndroidMount:
-    def __init__(self,sessions,sales_mount,personal_mount=None):
-        self.sessions=sessions;self.sales=sales_mount;self.personal=personal_mount
+    def __init__(self,sessions,sales_mount,personal_mount=None,module_registry=None):
+        self.sessions=sessions;self.sales=sales_mount;self.personal=personal_mount;self.module_registry=module_registry
+        if module_registry is not None:
+            from employee_mobile_registry import ModuleRegistry
+            need(type(module_registry)is ModuleRegistry)
     async def authority(self,request):
         user=await self.sessions.current(request)
         if not user:return None,None,()
@@ -201,6 +204,17 @@ class AndroidMount:
         if doc!=source or scope!=keys:return 503
         return 0
     async def workspace(self,request):
+        if self.module_registry is not None:
+            from routes.portal_pilot import connected_for
+            from routes.portal_original import original_links
+            user=await self.sessions.current(request)
+            if not user:return response({"error":"unauthorized"},401)
+            _,prior=connected_for(user,primary=True)
+            directory=bool(self.personal is not None and self.personal.directory_ready)
+            registered=await self.module_registry.native(user,original_links(user,prior),directory=directory)
+            if await self.sessions.current(request)!=user:return response({"error":"scope_changed"},403)
+            stage(request,"workspace_response")
+            return response({"name":user.get("full_name") or "Сотрудник","role":role_for(user.get("position"),user.get("is_super_admin") is True).value,**registered})
         user,doc,keys=await self.authority(request)
         if not user:return response({"error":"unauthorized"},401)
         # Hide unavailable modules rather than grant their old endpoint paths.

@@ -87,7 +87,7 @@ class UnixHTTP(http.client.HTTPConnection):
         self.sock.connect(str(SOCKET))
 
 def request(method,path,body=None,cookie=None,ctype=None):
-    reads={"/api/portal/session","/api/portal/workspace","/sales","/sales/mobile","/api/portal/closed/sales/revenue-preview"}
+    reads={"/","/api/portal/session","/api/portal/workspace","/sales","/sales/mobile","/api/portal/closed/sales/revenue-preview"}
     posts={"/api/portal/login","/api/portal/logout","/api/portal/launch","/api/portal/closed/sales/history"}
     need(path in (reads if method=="GET" else posts if method=="POST" else ()))
     h={"Host":HOST,"Origin":ORIGIN,"Accept":"application/json,text/html","Connection":"close"}
@@ -133,8 +133,21 @@ def check_preview(raw):
     return len(keys),present,unknown
 def preauth(ask=request):
     for path in ("/api/portal/session","/sales","/sales/mobile","/api/portal/closed/sales/revenue-preview"):
-        code=ask("GET",path)[0]
-        need(code==401,"HOLD_PRIVATE_PREAUTH_SCOPE "+path+" HTTP "+str(code))
+        code,h,b=ask("GET",path)
+        headers=[(k.lower(),v) for k,v in h]
+        need(not any(k=="set-cookie" for k,_ in headers),"HOLD_PRIVATE_PREAUTH_COOKIE "+path)
+        if path=="/sales/mobile" and code==303:
+            need([v for k,v in headers if k=="location"]==["/"] and not b,
+                 "HOLD_PRIVATE_PREAUTH_REDIRECT")
+            # Verify only the exact root, never follow arbitrary redirect.
+            status,root_h,root_b=ask("GET","/")
+            need(status==200 and not any(k.lower()=="set-cookie" for k,_ in root_h)
+                 and b'<form id="login" method="post" action="/api/portal/login">' in root_b
+                 and b'<section id="workspace" hidden' in root_b
+                 and "Закрытая проверка".encode() not in root_b
+                 and b'"observed_at"' not in root_b and b'"turnover"' not in root_b,
+                 "HOLD_PRIVATE_PREAUTH_ROOT_NOT_STATIC")
+        else:need(code==401,"HOLD_PRIVATE_PREAUTH_SCOPE "+path+" HTTP "+str(code))
 def smoke(login,password,ask=request,*,preflight=True):
     if preflight:preauth(ask)
     body=json.dumps({"login":login,"password":password},separators=(",",":")).encode()
@@ -210,7 +223,7 @@ def main():
     # Do not prompt or reserve a pending authentication receipt before the
     # exact no-cookie HTTP barrier is proven across all routes.
     preauth(ask)
-    print("PRIVATE_OWNER_PREAUTH_ALL_FOUR_401_NO_CREDENTIAL_SENT",flush=True)
+    print("PRIVATE_OWNER_PREAUTH_ALL_FOUR_SAFE_NO_CREDENTIAL_SENT",flush=True)
     with reserve(v.receipt) as f:
         r=dict(format="WOKKER_PRIVATE_OWNER_LOGIN_SMOKE_V1",owner_recovery_sha256=rsha,
            socket_device=identity[0],socket_inode=identity[1],checked_at=datetime.now(timezone.utc).isoformat(),

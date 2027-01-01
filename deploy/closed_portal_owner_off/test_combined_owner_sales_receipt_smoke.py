@@ -49,6 +49,15 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(s.Hold,"/sales HTTP 404"):
             s.smoke("fixture","never-transmitted",ask=send)
         self.assertEqual(calls,[("GET","/api/portal/session"),("GET","/sales")])
+    def test_exact_anonymous_redirect_only_to_static_root(self):
+        def send(method,path):
+            if path=="/sales/mobile":return 303,[("Location","/")],b""
+            if path=="/":return 200,[],b'<form id="login" method="post" action="/api/portal/login"><section id="workspace" hidden>'
+            return 401,[],b"{}"
+        s.preauth(send)
+        for h,b in (([("Location","/other")],b""),([("Location","/"),("Set-Cookie","foo=bar")],b""),([("Location","/")],b"leak")):
+            with self.assertRaises(s.Hold):s.preauth(lambda method,path:(303,h,b) if path=="/sales/mobile" else send(method,path))
+        with self.assertRaises(s.Hold):s.preauth(lambda method,path:(200,[],b'{"turnover":1}') if path=="/" else send(method,path))
     def test_no_retry_bad_login(self):
         f=Fixture()
         with self.assertRaises(Exception):

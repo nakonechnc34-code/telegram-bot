@@ -1,0 +1,24 @@
+name: Sales original authenticated browser static hotfix OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/sales_full_read_off/native_gateway.py'
+      - 'deploy/sales_full_read_off/test_original_browser_static_assets.py'
+      - 'deploy/sales_full_read_off/*static_assets*'
+      - '.github/workflows/sales-static-assets-hotfix-off.yml'
+permissions: {contents: read}
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install aiohttp==3.13.3 asyncpg==0.31.0 psycopg2-binary==2.9.13 nh3 tinycss2 playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD/deploy/closed_portal_owner_off:$PWD" python -B deploy/sales_full_read_off/test_original_browser_static_assets.py

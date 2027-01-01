@@ -130,10 +130,11 @@ class NativeMount:
                 return f.page(mobile=req.path=="/sales/mobile",history_authority=self.history_authority,current_source_enabled=self.current_source_enabled)
             except Exception:return web.Response(status=503,headers=HEADERS)
         async def asset(req):
-            try:
-                status,sc=await self.authorize(req)
-                if status:return web.Response(status=status,headers=HEADERS)
-                return f.asset_response(req)
+            # These are exact public release bytes, never data, session or role
+            # projections. Re-authenticating each parallel script/CSS request
+            # can exhaust the native function-only session connection limit.
+            # Page and API still authorize and recheck independently.
+            try:return f.asset_response(req)
             except Exception:return web.Response(status=503,headers=HEADERS)
         for (method,path) in ROUTES:app.router.add_route(method,path,route)
         for path in ("/sales","/sales/mobile"):app.router.add_get(path,page,allow_head=False)

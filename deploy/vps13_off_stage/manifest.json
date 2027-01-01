@@ -1,0 +1,430 @@
+{
+  "version": "wokker-night-source-stage-v1",
+  "target": "/root/wokker-night-stage-20270101",
+  "components": [
+    {
+      "name": "architecture",
+      "state": "SOURCE_ONLY_OFF",
+      "sources": [
+        {
+          "pr": 930,
+          "commit": "5c7bb5d32cdc5070be707ac5a15088df81bd4228",
+          "files": [
+            {
+              "path": "deploy/vps13/README.md",
+              "bytes": 11709,
+              "sha256": "36e59a06baeb88c7b25f7f50bee969c1b32c6592dbcff3a882bd8b31505aeefd"
+            },
+            {
+              "path": "deploy/vps13/compose.yml",
+              "bytes": 2938,
+              "sha256": "81a3fc68dbecc88be14341f86f2b878019b32c97f4d36f7f7b1e1b618fd2dbd9"
+            }
+          ]
+        },
+        {
+          "pr": 948,
+          "commit": "60b65f76b4568f2344edcb8b982a6561c6f928de",
+          "files": [
+            {
+              "path": "tests/portal_stack/README.md",
+              "bytes": 8634,
+              "sha256": "322601022d5344798f789f1c4e696a82f3c591692bdf7c827fa13126054bf651"
+            },
+            {
+              "path": "tests/portal_stack/compose.yml",
+              "bytes": 340,
+              "sha256": "bb666104af74837c77395889c93ec22175103797817103ff59ed6329f36148f2"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "control-tabell-orders",
+      "state": "SOURCE_ONLY_OFF",
+      "sources": [
+        {
+          "pr": 1018,
+          "commit": "832737249fc767c5c49dbce81ba7819948f49aab",
+          "files": [
+            {
+              "path": "deploy/module_read_stage_off/stage.py",
+              "bytes": 4519,
+              "sha256": "bdc59c9f0993c00b21d4ff148ca73734b7e49855233a737cda4bdd4546cd7304"
+            },
+            {
+              "path": "deploy/module_read_stage_off/sources.lock.json",
+              "bytes": 16069,
+              "sha256": "e30ca08978f057645b21e4bd24b78d9aef5588888a20049a885130e65df9910b"
+            },
+            {
+              "path": "deploy/module_read_stage_off/release/module-read-source.bundle",
+              "bytes": 529062,
+              "sha256": "adaaecad40970c8f2f1c699af62020f49e4cdd853d16d2a3280f17607cd01670"
+            },
+            {
+              "path": "deploy/module_read_stage_off/README.md",
+              "bytes": 9777,
+              "sha256": "aa73c01d048ffe0d8dfffc94eb33cd0896507ae450dd69cfa26cd2f7122540a9"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "iiko-core",
+      "state": "EXISTING_IMAGE_OFF",
+      "sources": [
+        {
+          "pr": 980,
+          "commit": "98bbe136e4107a429cd9cd320f2fbf619b2acd04",
+          "files": [
+            {
+              "path": "deploy/iiko_core_off/README.md",
+              "bytes": 6366,
+              "sha256": "f18c064022899e09d0fa69d70154fa075cc079af462023b19420dcd871c8541d"
+            },
+            {
+              "path": "deploy/iiko_core_off/Dockerfile",
+              "bytes": 1080,
+              "sha256": "77890d61fd1bdfbec27cec72a978287ad55f4dfcb3e56d733823e50bbf198d4b"
+            },
+            {
+              "path": "deploy/iiko_core_off/compose.template.json",
+              "bytes": 1871,
+              "sha256": "9b796820db89e810af796eb1d02c3556639f9872cd635f99fcb8a9ccb74bf0fc"
+            },
+            {
+              "path": "deploy/iiko_core_off/kit.py",
+              "bytes": 5591,
+              "sha256": "824b2c6e0e92933581d2a25503eb3fd3e290792c2c214f68a614b47f6832360c"
+            },
+            {
+              "path": "deploy/iiko_core_off/off.py",
+              "bytes": 348,
+              "sha256": "c8ddf5f352e98836f7017ab4a4c381c3ae2c30e9939f15f71329b812766088fb"
+            }
+          ]
+        },
+        {
+          "pr": 981,
+          "commit": "e19e0777ce22d8e2f3f38247d697e42ae46b5391",
+          "files": [
+            {
+              "path": "deploy/iiko_core_off/install_physical_off.sh",
+              "bytes": 13898,
+              "sha256": "0fe8aef153cd79287f41142582caa7137020b07ed70ea59a0af9f4e70376a4d2"
+            }
+          ]
+        },
+        {
+          "pr": 1002,
+          "commit": "91bd5f0c21343215f4e3d12f1957531e08e708b0",
+          "files": [
+            {
+              "path": "docs/modular-sales-key-profile-off.md",
+              "bytes": 2197,
+              "sha256": "97a2791470192d4f94e4685d696acbdacfcceb6d6f74f03e98e3a1051e79abd5"
+            },
+            {
+              "path": "utils/modular_iiko_kernel.py",
+              "bytes": 13574,
+              "sha256": "caf0de2f42dd8b33bfcbcda9d488fe99074e461ee90bbda1acb892f96f7fd04c"
+            },
+            {
+              "path": "utils/modular_sales_kernel.py",
+              "bytes": 10082,
+              "sha256": "44e666c9c1ffc755106978fd5e59a53aea1a81622ff6d22f11488cc689a4b2a8"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "native-owner",
+      "state": "SOURCE_ONLY_OFF",
+      "sources": [
+        {
+          "pr": 1005,
+          "commit": "99cfad01721b16a9e78fb1c0a1cf1e21b8373cf7",
+          "files": [
+            {
+              "path": "scripts/final_freeze_native_owner_gate.sql",
+              "bytes": 13056,
+              "sha256": "db1dc7cf6bc5261b620120e6a65f30ca6a76a84d0768fa62260dcf0aa549de86"
+            },
+            {
+              "path": "tests/native_owner_gate_off/README.md",
+              "bytes": 3559,
+              "sha256": "8a4e82a73634fd211503cf73fb1e91be37df8597038e8183b54e4199ac5821c7"
+            }
+          ]
+        },
+        {
+          "pr": 1009,
+          "commit": "4aa7e94b119d3fe9bdafcd80822838a56b9d48f3",
+          "files": [
+            {
+              "path": "scripts/final_freeze_native_owner_stage.sql",
+              "bytes": 31326,
+              "sha256": "f0b6e87a04b3afa5b21f9e7f974ebbc135d0e9039fa479d6b3a6899323e8338b"
+            },
+            {
+              "path": "scripts/final_freeze_native_owner_unstage.sql",
+              "bytes": 20097,
+              "sha256": "9833ebdb4eb510caeb4460465ec428fabc487e6d21d21aa16ed85fd2b37d04c1"
+            },
+            {
+              "path": "tests/native_owner_stage_off/README.md",
+              "bytes": 5766,
+              "sha256": "5457fb466f0ead61acd86100fcbca02cf2eaa61962419b083db0e70b318b1be5"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "portal",
+      "state": "BUILD_OPERATOR_OFF",
+      "sources": [
+        {
+          "pr": 1017,
+          "commit": "38c948db987a217212dbea432061dd9a2f980855",
+          "files": [
+            {
+              "path": "deploy/portal_staging_off/stage.py",
+              "bytes": 13960,
+              "sha256": "16ce9bd98cec1153eda501f99e0e217646ccec6cd2f6fa3ec2a0004176a63a7f"
+            },
+            {
+              "path": "deploy/portal_staging_off/README.md",
+              "bytes": 5516,
+              "sha256": "681e21960e95681b180bde17e3168005fd5d2307a56cc3ad74ebc049b59fba80"
+            },
+            {
+              "path": "deploy/portal_staging_off/Dockerfile",
+              "bytes": 1049,
+              "sha256": "9f7806356ab27f3d5f55a00a090ed521736dd70b761663448b8f0fbec829229e"
+            },
+            {
+              "path": "deploy/portal_staging_off/compose-template.json",
+              "bytes": 654,
+              "sha256": "3e4a825dff97b8c38440a70f4dd15d4f8fce2db9eeed121bcfa5f3ad5cade4b9"
+            },
+            {
+              "path": "deploy/portal_staging_off/guard.py",
+              "bytes": 310,
+              "sha256": "e6f71b3f613301abccab35ab57d6239c4811de2d392d574fb55f2f87f1531763"
+            },
+            {
+              "path": "deploy/portal_staging_off/versions.json",
+              "bytes": 2916,
+              "sha256": "3fba77d0c240e55841443f16a955ca35d6f52a2a44320cd4b38916b1b132a577"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ratings",
+      "state": "SOURCE_ONLY_OFF",
+      "sources": [
+        {
+          "pr": 940,
+          "commit": "84067ca56c135da233629f075edf22d6c6b1d5f5",
+          "files": [
+            {
+              "path": "docs/ratings-schedule-worker-external-off.md",
+              "bytes": 2359,
+              "sha256": "e554f0a11580cd3648c538872f755326d8cff86eb5f333c84b49791fb2087eb7"
+            },
+            {
+              "path": "docs/sql/wokker-ratings-schedule-worker-control-review.sql",
+              "bytes": 1488,
+              "sha256": "0cea068ad9de200057acdb5e47802228d1a2aaaa31c9b6ee31d90f47f4c863b4"
+            },
+            {
+              "path": "scripts/ratings_schedule_worker.py",
+              "bytes": 1079,
+              "sha256": "4320f986588413b5730d817ab11e6d9d2cdd32ff42eae3d639ab20b4f1f490be"
+            },
+            {
+              "path": "utils/yandex_db.py",
+              "bytes": 27504,
+              "sha256": "d4d92869be5ed1915f1038d53f4f0b37015c4f7779cac7b40b9e2e27bb5402a9"
+            },
+            {
+              "path": "utils/ratings_schedule_runtime.py",
+              "bytes": 4529,
+              "sha256": "882070981977781e295c4bc460e2343ddd399b90ca4c3323ce69673c4a21b2f9"
+            },
+            {
+              "path": "routes/yandex_ratings.py",
+              "bytes": 47474,
+              "sha256": "576cdf623e46200c3e7e194e85ea9a0d516083fcc634cbcc94db0a7efcf11916"
+            },
+            {
+              "path": "tests/test_yandex_ratings.py",
+              "bytes": 46797,
+              "sha256": "95a7d5d676650bc30115781ac612bb75ee8c53297eef28dba51822b744a584a7"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "release-control",
+      "state": "SOURCE_ONLY_OFF",
+      "sources": [
+        {
+          "pr": 978,
+          "commit": "8b5d3d18261e2b88be79e07c1ae06d71af2a5491",
+          "files": [
+            {
+              "path": "tests/release_executor_off/README.md",
+              "bytes": 6812,
+              "sha256": "756d46fe7afd32334f6c213b6d1c950aa347c024385ae850eb0aa85a6696698f"
+            },
+            {
+              "path": "tests/release_executor_off/closed/README.md",
+              "bytes": 8574,
+              "sha256": "a768797f8668ab321f1c2f27bff8bf8fc326d23fbdb205b687305107a479d501"
+            },
+            {
+              "path": "tests/release_executor_off/executor.py",
+              "bytes": 4042,
+              "sha256": "39243dc445a16307db193e419617e66cfe1a7234316af3243fdbde794e3326eb"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "review-alert",
+      "state": "SOURCE_ONLY_OFF",
+      "sources": [
+        {
+          "pr": 940,
+          "commit": "84067ca56c135da233629f075edf22d6c6b1d5f5",
+          "files": [
+            {
+              "path": "docs/vps-notification-workers-off.md",
+              "bytes": 9421,
+              "sha256": "c66e47e2ef715171488aa5dac7fd24ee3b9e823f68aa3b667364edd615f999d6"
+            },
+            {
+              "path": "docs/review-alert-worker-external-off.md",
+              "bytes": 2543,
+              "sha256": "c5315b8883e1260122b6425d723f2ca555bdb0dc0dc7a563b7075b1287b0811d"
+            },
+            {
+              "path": "docs/sql/wokker-review-alert-worker-control-review.sql",
+              "bytes": 1647,
+              "sha256": "5dce86d5aaf2b19ad67228641aa39a7961cb0dd9690e01969fa836f584641dbe"
+            },
+            {
+              "path": "scripts/vendor_worker.py",
+              "bytes": 2503,
+              "sha256": "fe837313e65d4a4bb61d011de9998a88aafb93dd2e5f84b2e70a803ee79ea834"
+            },
+            {
+              "path": "scripts/review_alert_worker.py",
+              "bytes": 1179,
+              "sha256": "e0f358e5240fdd12299fd7ac73851ed952637fa47e93d700f74a8fd5c9f00f9d"
+            },
+            {
+              "path": "utils/review_alert_runtime.py",
+              "bytes": 4524,
+              "sha256": "15e5dfab5952627f9fa486799e98536c1c97999c13824a654ee7391b571ab6ad"
+            },
+            {
+              "path": "utils/vendor_review_worker.py",
+              "bytes": 9866,
+              "sha256": "7b2c565970b670c8a1bff7b061a536457eea82461d4cd207f70df236860f12c1"
+            },
+            {
+              "path": "tests/test_yandex_alert_worker.py",
+              "bytes": 19435,
+              "sha256": "c9c30da1a906e44ce96b12e0eadac4871438aab13d8c96f96b2cd7976dd5d218"
+            },
+            {
+              "path": "tests/test_notification_worker_restart_pg.py",
+              "bytes": 5181,
+              "sha256": "045eef8f79be788bb71f41ca285744b954db9455a29428f398707b26e5530535"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sales",
+      "state": "BUILD_OPERATOR_OFF",
+      "sources": [
+        {
+          "pr": 1016,
+          "commit": "f05801a890dabfc709cbf411eaa329b34d9bf803",
+          "files": [
+            {
+              "path": "deploy/sales_stage_off/stage.py",
+              "bytes": 14501,
+              "sha256": "8a518405a8d5055434b4ee24a55b23c7cf049f697f7c9d11d8f170bb56ff68d0"
+            },
+            {
+              "path": "deploy/sales_stage_off/README.md",
+              "bytes": 6883,
+              "sha256": "90eddd12385cad65797d6fd4dffff58c19b45e003e1053d1c9e271b22d3a55ae"
+            },
+            {
+              "path": "deploy/current_sales_private/prepare_reader.py",
+              "bytes": 2305,
+              "sha256": "505d947d79773d577e6b075a43b4d0d4cca0ed3ad3a9203e0ce7ffec7337eb30"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "stoplists",
+      "state": "SOURCE_ONLY_OFF",
+      "sources": [
+        {
+          "pr": 940,
+          "commit": "84067ca56c135da233629f075edf22d6c6b1d5f5",
+          "files": [
+            {
+              "path": "docs/stoplists-persisted-worker-fixture-off.md",
+              "bytes": 2136,
+              "sha256": "5bf6156b21bd5a0b27054b9790cae0fe94c6d7c13cc34781883f8ee55fa3f404"
+            },
+            {
+              "path": "docs/sql/stoplists-worker-fence-fixture-only.sql",
+              "bytes": 1052,
+              "sha256": "e56fdf251e2be3f248a5bac766db63fb47f0c695cb32d962aaa1ac93780fe50c"
+            },
+            {
+              "path": "scripts/stoplists_worker.py",
+              "bytes": 949,
+              "sha256": "43a51cfefbc119c3da984625ad4d14a2cd3f407c5659740540f0e4d8fc8dcf0a"
+            },
+            {
+              "path": "utils/stoplists_multi_route_fixture.py",
+              "bytes": 15693,
+              "sha256": "c68912b67fb828dbdcbce2f00730bb4f1c8a11050802d5d6039fb686ddf55ca3"
+            },
+            {
+              "path": "utils/stoplists_worker_fence_fixture.py",
+              "bytes": 4156,
+              "sha256": "480017eed6500dd9f7b0b89cb12352f4ec7c58014514a623df2908c41b85b1b6"
+            },
+            {
+              "path": "tests/test_stoplists_persisted_worker_pg.py",
+              "bytes": 10718,
+              "sha256": "22e9261dc9890dd0c24ffcc9d83d6e58564e255d6615434f12e5aefc25654138"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

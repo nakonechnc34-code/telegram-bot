@@ -18,7 +18,14 @@ BASE_REV="2d2d6c5a4d7ef06b6793c4bee82b42ef84df2747"
 BASE_TAG="wokker-private-owner-off/runtime:"+BASE_REV
 NEW_TAG="wokker-private-owner-sales-off/runtime:"+REV
 PINS={
+ "routes/portal_control.py": "bb00122766981456eb5dbc8d748d44434073ef51",
+ "routes/portal_pilot.py": "4f6e21f9350f62f6f7322896d58b8dfa548555e9",
+ "routes/portal_timesheet.py": "d11c8dd4fa2343b4c80e4f84394babcf81a2f5d1",
+ "routes/procurement.py": "f2c91b92346dcafaaf3615cbbeeaf00d4b59ae14",
+ "routes/timesheet.py": "4fd091f7735c179c8f6de696f49bcd9a60a564da",
+ "utils/closed_read_gateway_off.py": "68e88cd427c67386728f158d292febcccdf3273f",
  "deploy/closed_portal_owner_off/launcher.py": "c20e9bb19bc4209db5f90e78effe481bb59096e8",
+ "deploy/closed_portal_owner_off/private_owner_runtime.py": "da7e79ff05567ac43e8e41a5cb018c96f3758ad4",
  "deploy/closed_portal_owner_off/sales_private_mount.py": "2641100db018f10750357c1c7b7ec50eb056bccb",
  "deploy/closed_portal_owner_off/private_sales_owner_runtime.py": "29163cb4fae372bf437679cc40b08c0544ac86ca",
  "deploy/closed_portal_owner_off/sales_legacy_history.py": "5014a5fd36d0b64beb121fc4964bcddee9823d38"
@@ -56,9 +63,21 @@ def image(dock,tag,env,allow_missing=False):
     return d[0]
 def dockerfile(base):
     need(base==BASE_TAG)
-    return ("FROM "+base+"\nCOPY deploy/closed_portal_owner_off/ /app/deploy/closed_portal_owner_off/\n"
+    return ("FROM "+base+"\nCOPY routes/ /app/routes/\nCOPY utils/ /app/utils/\nCOPY deploy/closed_portal_owner_off/ /app/deploy/closed_portal_owner_off/\n"
        'LABEL org.wokker.private-owner-sales-overlay="'+REV+'"\n'
        "ENTRYPOINT "+json.dumps(ENTRY,separators=(",",":"))+"\nCMD []\n").encode()
+
+def stage_context(ctx,files):
+    for path,data in files.items():
+        f=ctx/path;f.parent.mkdir(parents=True,exist_ok=True)
+        with f.open("xb") as w:w.write(data)
+        # Public code in a root-private build context; Docker COPY preserves
+        # mode bits. Ensure explicit runtime UID can read and traverse all
+        # reviewed old/new overlays (without granting a writable rootfs).
+        os.chmod(f,0o644)
+        for p in f.parents:
+            if p==ctx:break
+            os.chmod(p,0o755)
 
 def main():
     a=argparse.ArgumentParser(description="Build fixed inert private owner + Sales overlay; never start")
@@ -86,9 +105,7 @@ def main():
          and b["Config"].get("Labels",{}).get("org.wokker.private-owner-overlay")==BASE_REV)
     need(image(dock,NEW_TAG,env,allow_missing=True) is None)
     files=source(checkout,env)
-    for path,data in files.items():
-        f=ctx/path;f.parent.mkdir(parents=True,exist_ok=True)
-        with f.open("xb") as w:w.write(data)
+    stage_context(ctx,files)
     df=dockerfile(BASE_TAG)
     with (ctx/"Dockerfile").open("xb") as f:f.write(df)
     command(dock+["build","--network","none","--pull=false","--platform","linux/amd64","--force-rm","-t",NEW_TAG,str(ctx)],

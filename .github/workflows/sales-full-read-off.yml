@@ -63,14 +63,10 @@ jobs:
           docker exec -i "$name" psql -X -At -v ON_ERROR_STOP=1 -v expected_database_oid="$oid" -v expected_system_identifier="$systemid" -v expected_columns="$catalog" -h "$socket" -p55432 -U postgres < deploy/sales_full_read_off/nologin_views.sql | tee "$src/nologin-applied.txt"
           viewdigest=$(awk -F'|' '$1=="SALES_FULL_READ_NOLOGIN_CANDIDATE_COMMIT_PENDING" && $3==14 {print $2}' "$src/nologin-applied.txt")
           test "${#viewdigest}" = 64
-          docker exec -i "$name" psql -X -At -v ON_ERROR_STOP=1 -v expected_database_oid="$oid" -v expected_system_identifier="$systemid" -v expected_view_digest="$viewdigest" -h "$socket" -p55432 -U postgres < deploy/sales_full_read_off/postverify_nologin.sql | grep '^SALES_FULL_READ_NOLOGIN_POSTVERIFY_OK
+          docker exec -i "$name" psql -X -At -v ON_ERROR_STOP=1 -v expected_database_oid="$oid" -v expected_system_identifier="$systemid" -v expected_view_digest="$viewdigest" -h "$socket" -p55432 -U postgres < deploy/sales_full_read_off/postverify_nologin.sql | tee "$src/postverify.txt"
+          grep -Fx 'SALES_FULL_READ_NOLOGIN_POSTVERIFY_OK' "$src/postverify.txt"
           test "$(docker exec "$name" psql -X -At -h "$socket" -p55432 -U postgres -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'wokker_sales_full_%' AND NOT rolcanlogin")" = 2
           # Disposable CI-only activation, never copied into actual DDL.
           docker exec "$name" psql -X -v ON_ERROR_STOP=1 -h "$socket" -p55432 -U postgres -c "ALTER ROLE wokker_sales_full_reader LOGIN CONNECTION LIMIT 2"
           SALES_FULL_FIXTURE_SOURCE="$src" PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_legacy_reader.py -v
-
-
-          test "$(docker exec "$name" psql -X -At -h "$socket" -p55432 -U postgres -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'wokker_sales_full_%' AND NOT rolcanlogin")" = 2
-          # Disposable CI-only activation, never copied into actual DDL.
-          docker exec "$name" psql -X -v ON_ERROR_STOP=1 -h "$socket" -p55432 -U postgres -c "ALTER ROLE wokker_sales_full_reader LOGIN CONNECTION LIMIT 2"
-          SALES_FULL_FIXTURE_SOURCE="$src" PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_legacy_reader.py -v
+          PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_historical_boundary.py -v

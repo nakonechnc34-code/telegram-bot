@@ -40,6 +40,7 @@ jobs:
           done
           test -S "$d/.s.PGSQL.55432"
           WOKKER_FIXTURE_SOCKET="$d" python -B tests/closed_portal_owner_off/fixture.py
+          python -B tests/closed_portal_owner_off/private_runtime_receipt_fixture.py
           set +e
           python -B deploy/closed_portal_owner_off/launcher.py
           test "$?" -eq 78

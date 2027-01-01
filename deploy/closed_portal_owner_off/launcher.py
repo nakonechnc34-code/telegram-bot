@@ -54,7 +54,7 @@ def checked_factory(role, socket, port, dbname):
     import psycopg2
     def connect():
         conn = psycopg2.connect(host=socket, port=port, dbname=dbname,
-            user=role, connect_timeout=3,
+            user=role, connect_timeout=3, passfile="/dev/null",
             options="-c search_path=pg_catalog -c statement_timeout=5000 -c lock_timeout=1500 -c idle_in_transaction_session_timeout=10000")
         try:
             with conn, conn.cursor() as q:
@@ -160,13 +160,26 @@ async def serve(app, path):
     os.umask(0o077)
     runner=web.AppRunner(app,access_log=None)
     await runner.setup()
+    socket_identity=None
     try:
         await web.UnixSite(runner,str(path)).start()
         path.chmod(0o600)
+        sock=path.stat(follow_symlinks=False)
+        if not stat.S_ISSOCK(sock.st_mode) or sock.st_uid!=os.getuid():
+            raise RuntimeError("HOLD unexpected listener socket")
+        socket_identity=(sock.st_dev,sock.st_ino)
         print("PRIVATE_OWNER_PORTAL_LISTENER_ONLY",flush=True)
         await asyncio.Event().wait()
     finally:
         await runner.cleanup()
+        # A timed-off smoke must not leave the exact socket behind. Never
+        # unlink a replacement, symlink or unrelated filesystem object.
+        try:
+            sock=path.stat(follow_symlinks=False)
+            if socket_identity and stat.S_ISSOCK(sock.st_mode) and sock.st_uid==os.getuid() and (sock.st_dev,sock.st_ino)==socket_identity:
+                path.unlink()
+        except FileNotFoundError:
+            pass
 
 def main():
     # Deliberately non-runnable production entry at this revision.

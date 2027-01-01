@@ -76,6 +76,22 @@ for uid,name,pos,is_super,blocked,fired in [(99,"own99","Owner",True,False,False
         (uid,name,pos,is_super,blocked,fired,hash_password(password)))
 lconn=p.checked_factory(L,socket,55432,"postgres")
 sconn=p.checked_factory(S,socket,55432,"postgres")
+runtime_spec=importlib.util.spec_from_file_location("private_runtime_review",ROOT/"deploy/closed_portal_owner_off/private_owner_runtime.py")
+runtime=importlib.util.module_from_spec(runtime_spec);runtime_spec.loader.exec_module(runtime)
+runtime.verify_role_acl(lconn,L,99)
+runtime.verify_role_acl(sconn,S,99)
+# Actual fixture role grant drift must prevent a launch even if the historical
+# owner/session aggregate happens to be valid.
+sql("GRANT SELECT ON public.business_fixture TO wokker_native_pilot_session")
+try:
+    runtime.verify_role_acl(sconn,S,99)
+except RuntimeError:
+    pass
+else:
+    raise AssertionError("Unexpected broad runtime ACL")
+sql("REVOKE SELECT ON public.business_fixture FROM wokker_native_pilot_session")
+runtime.verify_role_acl(sconn,S,99)
+print("PRIVATE_RUNTIME_SPLIT_ROLE_ACL_PREFLIGHT_FIXTURE_OK")
 def deny(factory,statement):
     with closing(factory()) as c:
         try:

@@ -1,0 +1,61 @@
+name: CONTROL native original migrated PG integration OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/control_full_off/test_native_migrated_postgres.py'
+      - '.github/workflows/control-native-migrated-postgres-off.yml'
+permissions: {contents: read}
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:ci@127.0.0.1:5432/postgres
+      CONTROL_PRIVATE_CI_DSN: postgresql://postgres:ci@127.0.0.1:5432/postgres
+      ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+      - run: |
+          python - <<'PY'
+          from app import run_migrations
+          from db import close_pool
+          try:
+              run_migrations()
+              run_migrations()
+          finally:
+              close_pool()
+          PY
+      - name: Exact migrated source schema metadata only
+        run: |
+          set -euo pipefail
+          c="${{ job.services.postgres.id }}"
+          pg() { docker exec -i "$c" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d postgres "$@"; }
+          sys=$(pg -c 'SELECT system_identifier FROM pg_control_system()')
+          oid=$(pg -c "SELECT oid FROM pg_database WHERE datname=current_database()")
+          pg -v expected_database_oid="$oid" -v expected_system_identifier="$sys" -f - < deploy/control_full_off/full_schema_catalog_off.sql > /tmp/control-migrated-schema.json
+          python - <<'PY'
+          import json
+          r=json.load(open('/tmp/control-migrated-schema.json'))
+          print(r)
+          assert r['identity_ok'] is True and r['expected_relations']==r['found_relations']==29 and r['business_rows_read']==0 and r['activation_allowed'] is False
+          PY
+      - run: python -m deploy.control_full_off.test_native_migrated_postgres
+      - run: CONTROL_TEST_DSN="$CONTROL_PRIVATE_CI_DSN" python -m pytest -q tests/test_control_lifecycle_postgres.py tests/test_control_email.py tests/test_control_mobile_archive.py

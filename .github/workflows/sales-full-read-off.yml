@@ -52,7 +52,16 @@ jobs:
             if docker exec "$name" pg_isready -h "$socket" -p55432 -U postgres >/dev/null 2>&1; then break; fi
             sleep 1
           done
-          docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -h "$socket" -p55432 -U postgres < deploy/sales_full_read_off/fixture.sql
+          sed '/^CREATE ROLE wokker_sales_full_view_owner/,$d' deploy/sales_full_read_off/fixture.sql | docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -h "$socket" -p55432 -U postgres
           docker exec -i "$name" psql -X -At -v ON_ERROR_STOP=1 -h "$socket" -p55432 -U postgres < deploy/sales_full_read_off/catalog_preflight.sql | grep '^{' > "$src/catalog.json"
           python -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["expected_columns"]==p["found_columns"]==82 and p["missing"]==[]' "$src/catalog.json"
+          catalog=$(python -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["columns"],separators=(",",":")))' "$src/catalog.json")
+          oid=$(docker exec "$name" psql -X -At -h "$socket" -p55432 -U postgres -c "SELECT oid FROM pg_database WHERE datname=current_database()")
+          systemid=$(docker exec "$name" psql -X -At -h "$socket" -p55432 -U postgres -c "SELECT system_identifier FROM pg_control_system()")
+          if docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -v expected_database_oid="$oid" -v expected_system_identifier="$systemid" -v expected_columns='[]' -h "$socket" -p55432 -U postgres < deploy/sales_full_read_off/nologin_views.sql; then exit 1; fi
+          test "$(docker exec "$name" psql -X -At -h "$socket" -p55432 -U postgres -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'wokker_sales_full_%'")" = 0
+          docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -v expected_database_oid="$oid" -v expected_system_identifier="$systemid" -v expected_columns="$catalog" -h "$socket" -p55432 -U postgres < deploy/sales_full_read_off/nologin_views.sql
+          test "$(docker exec "$name" psql -X -At -h "$socket" -p55432 -U postgres -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'wokker_sales_full_%' AND NOT rolcanlogin")" = 2
+          # Disposable CI-only activation, never copied into actual DDL.
+          docker exec "$name" psql -X -v ON_ERROR_STOP=1 -h "$socket" -p55432 -U postgres -c "ALTER ROLE wokker_sales_full_reader LOGIN CONNECTION LIMIT 2"
           SALES_FULL_FIXTURE_SOURCE="$src" PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_legacy_reader.py -v

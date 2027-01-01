@@ -112,6 +112,46 @@ class Pg(unittest.TestCase):
         P.atomic=staticmethod(atomic);P.reload=staticmethod(lambda:None);P.verify_map=staticmethod(lambda:None)
         helper.rollback(P,"a"*64,hb,ib)
         self.assertFalse(helper.exists(P));self.assertEqual(P.files,{P.HBA:hb,P.IDENT:ib})
+class WholeNativeRouter(unittest.IsolatedAsyncioTestCase):
+    async def test_real_legacy_duplicate_reproduction_and_exact_isolated_routes(self):
+        import private_employee_launcher as launch
+        from routes import portal_pilot
+        from utils.native_employee_pilot import NativeEmployeePilot
+        forbidden=Mock(side_effect=AssertionError("anonymous route must not touch database"))
+        backend=NativeEmployeePilot(forbidden,forbidden)
+        preview=object.__new__(BoundPreview);preview.read=lambda:fixture()
+        directory=AsyncMock(side_effect=AssertionError("anonymous route must not read directory"))
+        mount=m.EmployeeSalesMount(preview,scope.EmployeeSalesScope(directory))
+        flags=dict(launch.FLAGS,WOKKER_PORTAL_SESSION_SECRET="ab"*32)
+        def count(app,method,path):return sum(r.method==method and r.resource.canonical==path for r in app.router.routes())
+        async def status(app,path,method="GET"):
+            client=TestClient(TestServer(app));await client.start_server()
+            try:
+                r=await client.request(method,path,headers={"Host":launch.HOST,"Origin":launch.ORIGIN},allow_redirects=False)
+                return r.status
+            finally:await client.close()
+        with patch.dict(os.environ,flags,clear=False):
+            legacy=web.Application()
+            self.assertTrue(portal_pilot.register_portal_pilot(legacy,employee_pilot=backend,employee_workspace_filter=mount.workspace))
+            self.assertEqual(count(legacy,"GET","/sales/mobile"),1)
+            mount.mount(legacy)
+            self.assertEqual(count(legacy,"GET","/sales/mobile"),2)
+            self.assertEqual(count(legacy,"POST","/api/portal/sales/home-preview"),2)
+            self.assertEqual(await status(legacy,"/sales/mobile"),303)
+            current=launch.build(backend,sales_mount=mount)
+            for method,path in (("GET","/sales"),("GET","/sales/mobile"),("GET",m.CURRENT),("POST",m.LAUNCH),("POST",m.HOME)):
+                self.assertEqual(count(current,method,path),1)
+            self.assertEqual(count(current,"GET","/portal-pilot/sales"),0)
+            client=TestClient(TestServer(current));await client.start_server()
+            try:
+                headers={"Host":launch.HOST,"Origin":launch.ORIGIN}
+                for path in ("/api/portal/session","/api/portal/workspace","/api/portal/mobile/workspace","/sales","/sales/mobile",m.CURRENT):
+                    r=await client.get(path,headers=headers,allow_redirects=False);self.assertEqual(r.status,401,path)
+                r=await client.post(m.HOME,json={},headers=headers,allow_redirects=False);self.assertEqual(r.status,401)
+                r=await client.get("/portal-pilot/sales",headers=headers,allow_redirects=False);self.assertEqual(r.status,404)
+            finally:await client.close()
+            with self.assertRaises(TypeError):portal_pilot.register_portal_pilot(web.Application(),isolated_sales_mount=True)
+        forbidden.assert_not_called();directory.assert_not_awaited()
 class Contract(unittest.TestCase):
     def test_exact_caddy_and_default_mount(self):
         from pathlib import Path
@@ -144,7 +184,7 @@ class DurableContract(unittest.TestCase):
         from pathlib import Path
         root=Path(__file__).resolve().parents[2]
         for name,pin in op.SOURCES.items():
-            p=root/"deploy/wokker-maintenance-off"/name if name.startswith("Caddyfile.") else root/"deploy/closed_portal_owner_off"/name
+            p=root/"routes"/name if name=="portal_pilot.py" else root/"deploy/wokker-maintenance-off"/name if name.startswith("Caddyfile.") else root/"deploy/closed_portal_owner_off"/name
             self.assertEqual(op.sha(p.read_bytes()),pin)
         self.assertIn(b"ExecStart=\nExecStart=",op.DROP_BODY)
         self.assertIn(b"ExecStop=\nExecStop=",op.DROP_BODY)

@@ -5,6 +5,7 @@ on:
       - 'deploy/closed_portal_owner_off/employee_sales_*.py'
       - 'deploy/closed_portal_owner_off/private_employee_launcher.py'
       - 'deploy/closed_portal_owner_off/sales_private_mount.py'
+      - 'routes/portal_pilot.py'
       - 'deploy/closed_portal_owner_off/public_employee_sales_durable_runtime.py'
       - 'deploy/wokker-maintenance-off/Caddyfile.employee-sales-pilot'
       - 'deploy/closed_portal_owner_off/employee_sales_durable_operator.py'
@@ -27,7 +28,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install aiohttp==3.13.3 psycopg2-binary==2.9.13
+          python -m pip install -r requirements.txt aiohttp==3.13.3 psycopg2-binary==2.9.13
           name="wokker-employee-sales-${GITHUB_RUN_ID}"
           socket=/mnt/wokker-db-secure/socket
           test ! -e /mnt/wokker-db-secure

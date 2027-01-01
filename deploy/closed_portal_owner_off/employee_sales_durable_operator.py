@@ -20,12 +20,13 @@ SCOPE="DURABLE_NATIVE_EMPLOYEE_SCOPED_STALE_REVENUE_ONLY_DIRECTORY_PEER_NO_BUSIN
 INDEX="f7bc2e5a8477e2f335f57d149d381b099db79702422ed4bacc0efc7bc3af4868"
 TRANSFER="cc3e5ca97d0208ecf54b135f09bf825fe4505f3ad7fb00d86bca2aba4f87230e"
 SOURCES={
- "private_employee_launcher.py": "f3407f5bee11dd0221ac1ba4055c6d36eca26d96ca556b5b2f80e395718927e4",
+ "private_employee_launcher.py": "be9eac355d935ee4b9a4bc6b5c2299782218017ac6ca43afc213c6336e6a3066",
  "employee_sales_scope.py": "8677207b81ee583fca8f3a4769161c9d3a9a143314a208ea28afdb3e4976fc8e",
  "employee_sales_mount.py": "9f2df61f2e90342a05f8f7640818374522a693113801a6c6688a20f821a6550c",
  "employee_sales_directory.py": "ad5986452688f6e7c2b66661811562020ee5c2fc8088311782e697eba6d87d6f",
  "employee_sales_directory_peer.py": "fe55eca90a3843fd0cdef9f50f495da255148090e6fc700b8633b727eaa1f4c1",
- "public_employee_sales_durable_runtime.py": "6209fbc8b94d141b796c6485b075fa41a305957761768b6ec4971d7fa0c8c3d6",
+ "public_employee_sales_durable_runtime.py": "805e891ca45d82d4e7b62c12e2a2f16812c0a97db3fcad861494e00c90d7bf36",
+ "portal_pilot.py": "8888b10104744d00921268b87628164e5f06c926f864d40699e4a4fa127170bf",
  "sales_private_mount.py": "8b472957a9aa5a0e0515e03e9d186b73be18874cd98111a4c08b7765bc34e5ee",
  "Caddyfile.employee-sales-pilot": "ad0464b63ba8066f8d10d6764c67f72ace41e1f9b21523afe93587e091f8f52e"
 }
@@ -179,7 +180,7 @@ def prepare_receipts(q,st,peer,pub,proxy):
 def runtime_args(op,plan,shadow=False):
     mounts=[op.PG+":"+op.PG+":ro",str(RUN)+":/run/wokker-employee-sales-receipt:ro",str(PREVIEW.parent)+":"+str(PREVIEW.parent)+":ro",
       str(BASE/"public_employee_durable_runtime.py")+":/run/public_employee_durable_runtime.py:ro",str(BASE/"public_proxy_guard_off.py")+":/run/public_proxy_guard_off.py:ro",
-      str(BASE/"portal_pilot.py")+":/app/routes/portal_pilot.py:ro",str(BASE/"portal-pilot.js")+":/app/frontend/portal-pilot.js:ro",str(BASE/"portal-mobile.js")+":/app/frontend/portal-mobile.js:ro",
+      str(STATE/"portal_pilot.py")+":/app/routes/portal_pilot.py:ro",str(BASE/"portal-pilot.js")+":/app/frontend/portal-pilot.js:ro",str(BASE/"portal-mobile.js")+":/app/frontend/portal-mobile.js:ro",
       str(STATE/"public_employee_sales_durable_runtime.py")+":/run/public_employee_sales_durable_runtime.py:ro"]
     for name in ("private_employee_launcher.py","employee_sales_scope.py","employee_sales_mount.py","employee_sales_directory.py","sales_private_mount.py"):
         mounts.append(str(STATE/name)+":/app/deploy/closed_portal_owner_off/"+name+":ro")

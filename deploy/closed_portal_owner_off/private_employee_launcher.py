@@ -65,7 +65,7 @@ def build(backend, *, sales_mount=None):
     app=web.Application(client_max_size=16*1024,middlewares=[exact])
     # No scope authority yet: native registrar filters both mobile/desktop workspaces
     # to empty module sets. The real Sales mount requires a separate reviewed source.
-    if not portal.register_portal_pilot(app,frontend=FRONTEND,employee_pilot=backend,employee_workspace_filter=scope_filter):raise RuntimeError("HOLD")
+    if not portal.register_portal_pilot(app,frontend=FRONTEND,employee_pilot=backend,employee_workspace_filter=scope_filter,isolated_sales_mount=sales_mount is not None):raise RuntimeError("HOLD")
     async def root(request):return portal.primary_portal_page(request)
     async def favicon(request):return web.Response(body=(FRONTEND/"wokker-winter-favicon.ico").read_bytes(),content_type="image/x-icon")
     async def icon(request):return web.Response(body=(FRONTEND/"portal-icon-192.png").read_bytes(),content_type="image/png")

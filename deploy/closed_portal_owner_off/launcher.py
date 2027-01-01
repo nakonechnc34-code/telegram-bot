@@ -92,12 +92,19 @@ def owner_backend(login_conn, session_conn, owner_uid):
                 and row["position"].strip().casefold()!="тайный гость") else None
     return OwnerBound(login_conn,session_conn)
 
-def build_app(backend):
+def build_app(backend, *, sales_mount=None):
     from aiohttp import web
     from routes import portal_pilot as portal
     from routes import portal_session as session
     if not all(os.getenv(k)==v for k,v in FLAGS.items()) or not backend.allowed():
         raise RuntimeError("HOLD pilot policy")
+    read_paths, post_paths = READS, POSTS
+    if sales_mount is not None:
+        from sales_private_mount import OwnerSalesMount, READS as sales_reads, POSTS as sales_posts
+        if type(sales_mount) is not OwnerSalesMount:
+            raise RuntimeError("HOLD Sales mount")
+        sales_mount.preview.read()
+        read_paths, post_paths = READS | sales_reads, POSTS | sales_posts
     @web.middleware
     async def exact(request, handler):
         # Unix socket is additionally access-controlled at filesystem level.
@@ -107,7 +114,7 @@ def build_app(backend):
                        or k.lower().startswith(("x-forwarded-","x-wokker-"))
                        for k in request.headers)
                 or request.rel_url.raw_path != request.path
-                or request.path not in (READS if request.method=="GET" else POSTS if request.method=="POST" else ())
+                or request.path not in (read_paths if request.method=="GET" else post_paths if request.method=="POST" else ())
                 or (request.query_string and request.query_string not in ASSET_QUERY.get(request.path,()))):
             return web.Response(status=404,headers={"Cache-Control":"no-store"})
         if request.method=="POST" and request.headers.getall("Origin",[])!=[ORIGIN]:
@@ -121,8 +128,15 @@ def build_app(backend):
                 # only the current native owner projection. No module is open
                 # until independent peer and scope authority is proven.
                 payload=json.loads(result.body)
-                payload["held_modules"]=sorted(payload.get("connected_modules",{}))
-                payload["connected_modules"]={}
+                connected=payload.get("connected_modules",{})
+                # Preserve actual native resolver and independent Sales scope;
+                # default path holds every module exactly as before.
+                enabled={}
+                if sales_mount is not None and connected.get("sales")=="/sales/mobile":
+                    user=await session.get_portal_session_user(request)
+                    if sales_mount.allowed(user,sales_mount.preview.read()):enabled={"sales":"/sales/mobile"}
+                payload["held_modules"]=sorted(set(connected)-set(enabled))
+                payload["connected_modules"]=enabled
                 payload["preview_modules"]=[]
                 result=web.json_response(payload,headers={"Cache-Control":"no-store"})
             result.headers["Cache-Control"]="no-store"
@@ -147,6 +161,7 @@ def build_app(backend):
     app.router.add_get("/",root,allow_head=False)
     app.router.add_get("/favicon.ico",icon,allow_head=False)
     app.router.add_get("/portal-mobile.webmanifest",manifest,allow_head=False)
+    if sales_mount is not None:sales_mount.mount(app)
     if app.cleanup_ctx or len(app.on_startup)!=1 or "app" in sys.modules:
         raise RuntimeError("HOLD startup context")
     return app

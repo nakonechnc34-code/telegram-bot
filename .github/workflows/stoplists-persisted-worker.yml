@@ -2,6 +2,8 @@ name: Stop-list independent persisted worker PG17 (OFF)
 on:
   pull_request:
     paths:
+      - 'utils/stoplists_core_capability_off.py'
+      - 'tests/test_stoplists_core_capability_pg.py'
       - 'utils/stoplists_central_plan_off.py'
       - 'tests/test_stoplists_central_plan_off.py'
       - 'utils/iiko_stoplists_handoff.py'
@@ -45,4 +47,4 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt pytest
-      - run: python -m pytest -q tests/test_stoplists_persisted_worker_pg.py tests/test_stoplists_central_plan_off.py tests/test_iiko_stoplists_handoff.py tests/test_iiko_stoplists_adapter.py tests/test_stoplists_multi_route_fixture.py
+      - run: python -m pytest -q tests/test_stoplists_core_capability_pg.py tests/test_iiko_shared_admission_fixture.py tests/test_stoplists_persisted_worker_pg.py tests/test_stoplists_central_plan_off.py tests/test_iiko_stoplists_handoff.py tests/test_iiko_stoplists_adapter.py tests/test_stoplists_multi_route_fixture.py

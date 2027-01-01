@@ -1,0 +1,112 @@
+"""Closed synthetic release/re-hold + real 4-call PG17.12 and TLS rehearsal."""
+from pathlib import Path
+from datetime import datetime,timedelta,timezone
+from dataclasses import replace
+from types import SimpleNamespace
+import json
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+import test_revenue_warmup_fixture as prior
+import test_qualification as q
+import revenue_warmup_fixture as f
+import core_revenue_release as r
+import core_revenue_worker as w
+
+class Release(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):q.Qualification.setUpClass()
+    def setUp(self):
+        prior.Warmup.setUp(self)
+        q.query("UPDATE "+q.Q+"account SET held=true")
+        self.commit=dict(account=self.account,new_revision=self.revision,credential_fingerprint=self.fp,
+            database_oid=q.query("SELECT oid::int8 FROM pg_database WHERE datname=current_database()")[0][0])
+        base=self.sql(r.inspect_sql(self.commit));self.commit["after_snapshot_sha256"]=base["snapshot"];self.before=base
+    def _make_arm(self,write,department):return prior.Warmup._make_arm(self,write,department)
+    def sql(self,sql):
+        # Split final result SELECT from exact transaction prefix and final
+        # COMMIT/ROLLBACK to observe result through psycopg2. Prefix includes
+        # original DO guard unchanged; no alternate SQL semantics.
+        prefix,select=sql.rsplit("SELECT jsonb_build_object",1)
+        body,end=select.rsplit(";\n",2)[:2]
+        conn=q.psycopg2.connect(host=q.SOCKET,port=q.PORT,dbname=q.DB,user="postgres")
+        try:
+            conn.autocommit=True
+            with conn.cursor() as cur:
+                cur.execute(prefix)
+                cur.execute("SELECT jsonb_build_object"+body)
+                result,=cur.fetchone()
+                cur.execute(end)
+                return result
+        finally:conn.close()
+
+    def test_exact_release_rollback_commit_four_reads_rehold(self):
+        self.assertTrue(self.before["same"] and self.before["held"])
+        expected=self.sql(r.release_sql(self.commit,review=True))
+        self.assertEqual(self.sql(r.inspect_sql(self.commit)),self.before)
+        self.assertFalse(expected["held"])
+        self.assertEqual(expected["attempts"],self.before["attempts"])
+        applied=self.sql(r.release_sql(self.commit,review=False))
+        self.assertEqual(applied,expected)
+        arm=self.make_arm()
+        self.assertEqual(arm.applied_snapshot,applied["snapshot"])
+        with q.local_provider(self.cert,self.key) as p:
+            sha=f.run_fixture(arm,dict(q.VALUES))
+            self.assertEqual(p.calls,list(r.FOUR))
+        end=self.sql(r.inspect_sql(self.commit))
+        self.assertEqual(len(r.check_rows(end["attempts"],self.before["attempts"])),4)
+        after=self.sql(r.rehold_sql(self.commit))
+        self.assertTrue(after["held"]);self.assertFalse(after["reserved"])
+        self.assertEqual(end["attempts"],after["attempts"])
+        self.assertEqual(q.query("SELECT count(*) FROM "+q.Q+"method WHERE not_before>clock_timestamp()+interval '9 minutes'"),[(4,)])
+        with self.assertRaises(Exception):self.sql(r.release_sql(self.commit,review=False))
+
+    def test_cooldown_not_shortened_even_when_fresh_snapshot(self):
+        q.query("UPDATE "+q.Q+"method SET not_before=clock_timestamp()+interval '600 seconds' WHERE bucket='olap'")
+        self.commit["after_snapshot_sha256"]=self.sql(r.inspect_sql(self.commit))["snapshot"]
+        with self.assertRaises(Exception):self.sql(r.release_sql(self.commit,review=False))
+        self.assertTrue(self.sql(r.inspect_sql(self.commit))["held"])
+
+    def test_changed_prior_or_identity_denied(self):
+        q.query("UPDATE "+q.Q+"attempt SET state='complete' WHERE state='uncertain'")
+        with self.assertRaises(Exception):self.sql(r.release_sql(self.commit,review=False))
+        self.assertTrue(self.sql(r.inspect_sql(self.commit))["held"])
+
+    def test_batch_contender_denies_release(self):
+        conn=q.psycopg2.connect(host=q.SOCKET,port=q.PORT,dbname=q.DB,user="postgres")
+        try:
+            with conn,conn.cursor() as cur:
+                cur.execute("SELECT pg_advisory_lock(6144,977)")
+                with self.assertRaises(Exception):self.sql(r.release_sql(self.commit,review=False))
+        finally:conn.close()
+        self.assertTrue(self.sql(r.inspect_sql(self.commit))["held"])
+
+    def test_rehold_preserves_uncertain_reservation(self):
+        self.sql(r.release_sql(self.commit,review=False))
+        owner,request=str(uuid4()),str(uuid4())
+        q.query("UPDATE "+q.Q+"account SET owner=%s,request=%s,lease_until=clock_timestamp()+interval '60 seconds'",(owner,request))
+        q.query("INSERT INTO "+q.Q+"attempt(account,request,owner,lane,method,state) VALUES(%s,%s,%s,'sales',%s,'uncertain')",(self.account,request,owner,r.AUTH))
+        pending=self.sql(r.inspect_sql(self.commit));after=self.sql(r.rehold_sql(self.commit))
+        self.assertTrue(after["held"] and after["reserved"])
+        self.assertEqual(after["attempts"],pending["attempts"])
+        self.assertEqual(q.query("SELECT owner::text,request::text FROM "+q.Q+"account"),[(owner,request)])
+
+    def test_exact_cyrillic_profile_and_real_nonpublishable_stage(self):
+        card={"key":"Беляево_Ё","name":"Fixture Point","code":"A1"}
+        card["digest"]=r.sha(json.dumps([card["key"],card["name"],card["code"]],separators=(",",":"),ensure_ascii=False).encode())
+        self.assertEqual(r.mapping_digest(card),card["digest"])
+        self.assertNotEqual(card["digest"],r.sha(json.dumps(["Беляево_Е",card["name"],card["code"]],separators=(",",":"),ensure_ascii=False).encode()))
+        with self.assertRaises(Exception):r.mapping_digest(dict(card,key="Беляево_Е"))
+        for key in ("Беляево\u0301"," Беляево","Беляево\u200b"):
+            with self.assertRaises(Exception):r.mapping_digest(dict(card,key=key))
+        arm=self.make_arm()
+        proxy=SimpleNamespace(current=arm.current,scope=arm.scope,days=arm.days,department=arm.department,organization=str(uuid4()),
+            pin=arm.pin,index_pin="1"*64,receipt_sha="2"*64,scope_pin="3"*64,
+            release_snapshot="4"*64,state_dir=arm.state_dir)
+        from decimal import Decimal
+        result={day:[dict(sale_date=day,total_amount=Decimal("123.40"),opening_hour=12,payment_method="Cash")] for day in arm.days}
+        sha=w.stage(proxy,result,"5"*64);raw=(self.state/(sha+".json")).read_bytes();doc=r.decode(raw)
+        self.assertEqual(r.sha(raw),sha)
+        self.assertEqual(doc["format"],r.FORMAT);self.assertFalse(doc["publication_allowed"]);self.assertFalse(doc["metrics_qualified"])
+        self.assertTrue(all(x["rows"][0]["hour_checks"] is None for x in doc["days"].values()))

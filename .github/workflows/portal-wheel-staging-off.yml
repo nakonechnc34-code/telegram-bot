@@ -51,4 +51,4 @@ jobs:
           assert set(have)-set(want)<= {"pip","setuptools"}
           print("PORTAL_FULL_42_PINNED_CP311_DEPENDENCIES_OFFLINE_INSTALL_OK")
           PY
-          sudo unshare --net -- "$venv" -m pytest -q tests/test_portal_staging_off.py tests/test_control_portal_desktop.py tests/test_portal_timesheet_original.py
+          sudo unshare --net -- env -i PATH=/usr/bin:/bin LC_ALL=C PYTHON_DOTENV_DISABLED=1 ENV=development DATABASE_URL=postgresql://fixture:fixture@127.0.0.1:1/unreachable ADMIN_PASSWORD=fixture-only-not-real-password "$venv" -m pytest -q tests/test_portal_staging_off.py tests/test_control_portal_desktop.py tests/test_portal_timesheet_original.py

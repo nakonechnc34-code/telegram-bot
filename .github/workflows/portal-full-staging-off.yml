@@ -1,0 +1,48 @@
+name: Full central portal source staging OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/portal_staging_off/**'
+      - 'tests/test_portal_staging_off.py'
+      - 'tests/test_control_portal_desktop.py'
+      - 'tests/test_portal_timesheet_original.py'
+      - '.github/workflows/portal-full-staging-off.yml'
+permissions: {contents: read}
+concurrency:
+  group: portal-full-staging-off-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Fetch exact pinned source objects for disconnected review
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin a5186d909ee59d38fcdc69c71c7d17fafe541806 ae1be51920c955d09a459f71cc553fcb0d4d5bbb f1e2e455dd1bc7848be99c2acb49c99548a455f7 99cfad01721b16a9e78fb1c0a1cf1e21b8373cf7 4aa7e94b119d3fe9bdafcd80822838a56b9d48f3
+          rev=$(git rev-parse HEAD)
+          sudo -n unshare --net -- python3 -I -B deploy/portal_staging_off/fixture.py "$rev"
+      - name: Validate compose profile without any service start
+        run: |
+          set -euo pipefail
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          python3 - "$d" <<'PY'
+          import json, pathlib, sys
+          sys.path.insert(0,"deploy/portal_staging_off")
+          import stage
+          tag="wokker-portal-staged-off:000000000000"
+          pathlib.Path(sys.argv[1],"compose.json").write_bytes(stage.enc(stage.compose_profile(tag)))
+          PY
+          docker compose --project-name portal-off-fixture --profile closed-off -f "$d/compose.json" config --format json > "$d/rendered.json"
+          python3 - "$d/rendered.json" <<'PY'
+          import json,sys
+          sys.path.insert(0,"deploy/portal_staging_off")
+          import stage
+          stage.compose_check(json.load(open(sys.argv[1])),"wokker-portal-staged-off:000000000000")
+          print("PORTAL_COMPOSE_RENDERED_OFF_NO_START_OK")
+          PY

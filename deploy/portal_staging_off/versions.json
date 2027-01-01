@@ -1,0 +1,175 @@
+{
+  "format": "previous-exact-ci-resolved-versions-not-wheelhashes",
+  "source_commit": "4aa7e94b119d3fe9bdafcd80822838a56b9d48f3",
+  "source_job": 164268526000,
+  "packages": [
+    {
+      "name": "aiohappyeyeballs",
+      "version": "2.7.1"
+    },
+    {
+      "name": "aiohttp",
+      "version": "3.14.5"
+    },
+    {
+      "name": "aiosignal",
+      "version": "1.4.0"
+    },
+    {
+      "name": "asyncpg",
+      "version": "0.32.0"
+    },
+    {
+      "name": "attrs",
+      "version": "26.2.0"
+    },
+    {
+      "name": "certifi",
+      "version": "2026.11.20"
+    },
+    {
+      "name": "cffi",
+      "version": "2.1.1"
+    },
+    {
+      "name": "charset-normalizer",
+      "version": "3.5.3"
+    },
+    {
+      "name": "cryptography",
+      "version": "51.0.1"
+    },
+    {
+      "name": "et-xmlfile",
+      "version": "2.0.0"
+    },
+    {
+      "name": "frozenlist",
+      "version": "1.8.0"
+    },
+    {
+      "name": "google-auth",
+      "version": "2.48.0"
+    },
+    {
+      "name": "http-ece",
+      "version": "1.2.3"
+    },
+    {
+      "name": "idna",
+      "version": "3.22"
+    },
+    {
+      "name": "iniconfig",
+      "version": "2.3.1"
+    },
+    {
+      "name": "lxml",
+      "version": "6.2.1"
+    },
+    {
+      "name": "multidict",
+      "version": "7.3.0"
+    },
+    {
+      "name": "nh3",
+      "version": "0.3.8"
+    },
+    {
+      "name": "openpyxl",
+      "version": "3.1.5"
+    },
+    {
+      "name": "packaging",
+      "version": "26.4"
+    },
+    {
+      "name": "pillow",
+      "version": "13.0.0"
+    },
+    {
+      "name": "pluggy",
+      "version": "1.7.0"
+    },
+    {
+      "name": "propcache",
+      "version": "0.5.4"
+    },
+    {
+      "name": "psycopg2-binary",
+      "version": "2.9.13"
+    },
+    {
+      "name": "py-vapid",
+      "version": "1.9.6"
+    },
+    {
+      "name": "pyasn1",
+      "version": "0.6.5"
+    },
+    {
+      "name": "pyasn1-modules",
+      "version": "0.4.2"
+    },
+    {
+      "name": "pycparser",
+      "version": "3.12"
+    },
+    {
+      "name": "pygments",
+      "version": "2.21.1"
+    },
+    {
+      "name": "pytest",
+      "version": "9.2.0"
+    },
+    {
+      "name": "python-docx",
+      "version": "1.2.0"
+    },
+    {
+      "name": "python-dotenv",
+      "version": "1.2.5"
+    },
+    {
+      "name": "pywebpush",
+      "version": "2.5.0"
+    },
+    {
+      "name": "reportlab",
+      "version": "5.2.0"
+    },
+    {
+      "name": "requests",
+      "version": "2.34.2"
+    },
+    {
+      "name": "rsa",
+      "version": "4.9.1"
+    },
+    {
+      "name": "sentry-sdk",
+      "version": "3.1.0"
+    },
+    {
+      "name": "tinycss2",
+      "version": "1.5.1"
+    },
+    {
+      "name": "typing-extensions",
+      "version": "4.16.0"
+    },
+    {
+      "name": "urllib3",
+      "version": "2.8.1"
+    },
+    {
+      "name": "webencodings",
+      "version": "0.6.1"
+    },
+    {
+      "name": "yarl",
+      "version": "1.25.1"
+    }
+  ]
+}

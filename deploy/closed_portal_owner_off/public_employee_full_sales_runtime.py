@@ -8,10 +8,10 @@ from pathlib import Path
 ROOT=Path("/app/deploy/closed_portal_owner_off")
 UID=19002
 GUEST_SHA="279a6437fa998a3331f90e30cb2ed93ed05c8f4198a6a02855c3b4695230f3a3"
-FULL_SOURCE_HEAD="e15617b36c4c67f73f1ccbe2d97a7a8a15e031b1"
+FULL_SOURCE_HEAD="0bd629cebc0eeadfa0b6f9b5d3e8e60d74144d7e"
 HISTORY_SHA="6494733ac15bfdf4a2d53b64e2bf592dcad0d8eeab4ad71164ecf94f275c0a2b"
 PORTAL_CODE=Path("/run/sales-full-portal-code")
-WORKER_BLOBS={"legacy_reader.py":"a727d0fc09dc79738fed6d8f473bea455f40fc87","native_gateway.py":"01b0f85bc14f94cb9d8e1e5ca59ce15861adef6c","current_source.py":"304830e8b4253492c1baf7ccb4b266ba20825989"}
+WORKER_BLOBS={"legacy_reader.py":"a727d0fc09dc79738fed6d8f473bea455f40fc87","native_gateway.py":"01b0f85bc14f94cb9d8e1e5ca59ce15861adef6c","current_source.py":"cf109044f0102de761fe3f60a06eaf79fa0d0ad7"}
 FULL_PINS={"/run/full_sales_portal_mount.py":"04ec24b07c86f5c0ef05cfe2ea07cd9dcce4d877551b9e54b9612b400bad51ec","/run/full_sales_launcher.py":"db58947c538298b0aaaa1e3dacd43a78805b5a88f1217902a6602bb6d9869282","/app/deploy/closed_portal_owner_off/sales_original_frontend.py":"821265fa6ca1b88ab8a2cd8b274b757520ee9a1fd6ed6bc4c0e14b501ebee84f","/app/deploy/closed_portal_owner_off/sales_original_readonly_guard.js":"d11776479c44179738a5c4879f138dbc56617d56c3c2f91ce3210b6f4ffabc5d"}
 BASE_SHA="75797bee9832d06f5013c4c3c5fd7e848a8a851261a5a8722acfb46d0f581912"
 ANDROID_SHA="df487a19bde5a63c749f04782fb46c00af1adb49ea02d0b4e2dec7e4b9143efb"
@@ -37,6 +37,21 @@ def parse_full(raw,key):
     need(p.resolve()==p and stat.S_ISDIR(d.st_mode) and d.st_uid==10008 and d.st_gid==UID and stat.S_IMODE(d.st_mode)==0o2750
       and stat.S_ISSOCK(s.st_mode) and s.st_uid==10008 and s.st_gid==UID and stat.S_IMODE(s.st_mode)==0o660)
     return q
+def verify_composed_socket(entry,auth):
+    """Exact approved Sales peer ACL, with every original identity check.
+    Existing durable runtime is immutable; its old native-only ACL assertion
+    cannot be used after the separately reviewed #1150 Sales ACL delta.
+    CONTROL stays BASELINE for this release.
+    """
+    import struct
+    pg=entry.PG;d=pg.lstat();s=(pg/".s.PGSQL.55432").lstat();u=0xffffffff
+    expected=struct.pack("<I",2)+b"".join(struct.pack("<HHI",tag,perm,n) for tag,perm,n in (
+        (1,7,u),(2,1,10008),(2,1,UID),(4,0,u),(16,1,u),(32,0,u)))
+    need(pg.resolve()==pg and stat.S_ISDIR(d.st_mode) and stat.S_ISSOCK(s.st_mode)
+         and stat.S_IMODE(d.st_mode)==0o710 and stat.S_IMODE(s.st_mode)==0o777
+         and os.getxattr(pg,entry.ACL_XATTR,follow_symlinks=False)==expected
+         and auth["socket_identity"]=={"dir_device":d.st_dev,"dir_inode":d.st_ino,"dir_uid":d.st_uid,"dir_gid":d.st_gid,
+            "socket_device":s.st_dev,"socket_inode":s.st_ino,"socket_uid":s.st_uid,"socket_gid":s.st_gid})
 def main():
     a=argparse.ArgumentParser();a.add_argument("--receipt",required=True);a.add_argument("--sales-receipt",required=True);a.add_argument("--ui-receipt",required=True);a.add_argument("--android-receipt",required=True);a.add_argument("--guest-assets-receipt",required=True);a.add_argument("--full-peer-receipt",required=True);a.add_argument("--check-only",action="store_true");a.add_argument("--shadow-http",action="store_true");v=a.parse_args()
     need(not (v.check_only and v.shadow_http))
@@ -82,7 +97,7 @@ def main():
     need(doc["transfer_receipt_sha256"]==f["transfer_receipt_sha256"] and doc["source_index_sha256"]==f["source_review_sha256"] and doc["source_candidate_sha256"]==f["candidate_sha256"] and doc["source_scope_sha256"]==f["scope_sha256"] and doc["projection_sha256"]==f["projection_sha256"] and doc["observed_at"]==f["observed_at"] and len(doc["names"])==14)
     coverage=[point["coverage"] for d in doc["days"] for point in d["points"]]
     need(coverage.count("PRESENT")==f["present_count"] and coverage.count("UNKNOWN_NO_ROWS")==f["unknown_count"])
-    entry.verify_socket(auth)
+    verify_composed_socket(entry,auth)
     # Exact same existing HMAC secret. No session rotation/reset during switch.
     launch.prepare(auth["session_secret"])
     import public_employee_android_guard as guard
@@ -92,7 +107,7 @@ def main():
     l=inherited.checked_factory(entry.LOGIN,str(entry.PG),55432,"postgres")
     ss=inherited.checked_factory(entry.SESSION,str(entry.PG),55432,"postgres")
     directory=inherited.checked_factory(ROLE,str(entry.PG),55432,"postgres")
-    entry.verify_role(l,entry.LOGIN,auth["target_db_oid"]);entry.verify_role(ss,entry.SESSION,auth["target_db_oid"]);entry.verify_socket(auth)
+    entry.verify_role(l,entry.LOGIN,auth["target_db_oid"]);entry.verify_role(ss,entry.SESSION,auth["target_db_oid"]);verify_composed_socket(entry,auth)
     peer=DirectoryPeer(directory,auth["target_db_oid"])
     rows=peer.read_sync()
     need(len({r["key"] for r in rows})==len(rows)

@@ -11,6 +11,12 @@ class PublicSidecar(unittest.TestCase):
         new=(ROOT/"deploy/wokker-maintenance-off/Caddyfile.employee-full-sales-sidecar").read_bytes()
         o.exact_paths(old,new)
         with self.assertRaises(RuntimeError):o.exact_paths(old,new.replace(b"/api/sales/me ",b"/api/sales/login /api/sales/me "))
+    def test_exact_actual_blob_manifest(self):
+        import full_sales_web_shadow_off as shadow
+        paths={"Caddyfile.employee-full-sales-sidecar":ROOT/"deploy/wokker-maintenance-off/Caddyfile.employee-full-sales-sidecar","Caddyfile.employee-full-sales-pilot":ROOT/"deploy/wokker-maintenance-off/Caddyfile.employee-full-sales-pilot","public_employee_full_sales_runtime.py":ROOT/"deploy/closed_portal_owner_off/public_employee_full_sales_runtime.py","sales_original_frontend.py":ROOT/"deploy/closed_portal_owner_off/sales_original_frontend.py","sales_original_readonly_guard.js":ROOT/"deploy/closed_portal_owner_off/sales_original_readonly_guard.js"}
+        for n,pin in {**o.PINS,**shadow.SOURCES,**shadow.HELPERS}.items():
+            f=paths.get(n,HERE/n)
+            self.assertEqual(o.gitblob(f.read_bytes()),pin,n)
     def test_source_and_service_limits(self):
         for f in ("full_sales_entry_restart_guard.py","full_sales_web_sidecar_operator.py","public_employee_full_sales_sidecar_runtime.py"):ast.parse((HERE/f).read_text())
         self.assertIn(b"PartOf=wokker-employee-entry.service",o.SIDE_BODY)

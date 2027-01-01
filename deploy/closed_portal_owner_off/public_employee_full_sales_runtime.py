@@ -8,10 +8,10 @@ from pathlib import Path
 ROOT=Path("/app/deploy/closed_portal_owner_off")
 UID=19002
 GUEST_SHA="279a6437fa998a3331f90e30cb2ed93ed05c8f4198a6a02855c3b4695230f3a3"
-FULL_SOURCE_HEAD="71cccdf90f60e9bde599cf99e399c787826d74b8"
+FULL_SOURCE_HEAD="e15617b36c4c67f73f1ccbe2d97a7a8a15e031b1"
 HISTORY_SHA="6494733ac15bfdf4a2d53b64e2bf592dcad0de8eeab4ad71164ecf94f275c0a2b"
 PORTAL_CODE=Path("/run/sales-full-portal-code")
-WORKER_BLOBS={"legacy_reader.py":"6f176e0e0cec59c2dd0e898aa0120623c4ca97af","native_gateway.py":"01b0f85bc14f94cb9d8e1e5ca59ce15861adef6c","current_source.py":"c9143b496ec9a15c764b669be6160ecb5e23f9a2"}
+WORKER_BLOBS={"legacy_reader.py":"a727d0fc09dc79738fed6d8f473bea455f40fc87","native_gateway.py":"01b0f85bc14f94cb9d8e1e5ca59ce15861adef6c","current_source.py":"304830e8b4253492c1baf7ccb4b266ba20825989"}
 FULL_PINS={"/run/full_sales_portal_mount.py":"04ec24b07c86f5c0ef05cfe2ea07cd9dcce4d877551b9e54b9612b400bad51ec","/run/full_sales_launcher.py":"db58947c538298b0aaaa1e3dacd43a78805b5a88f1217902a6602bb6d9869282","/app/deploy/closed_portal_owner_off/sales_original_frontend.py":"821265fa6ca1b88ab8a2cd8b274b757520ee9a1fd6ed6bc4c0e14b501ebee84f","/app/deploy/closed_portal_owner_off/sales_original_readonly_guard.js":"d11776479c44179738a5c4879f138dbc56617d56c3c2f91ce3210b6f4ffabc5d"}
 BASE_SHA="75797bee9832d06f5013c4c3c5fd7e848a8a851261a5a8722acfb46d0f581912"
 ANDROID_SHA="df487a19bde5a63c749f04782fb46c00af1adb49ea02d0b4e2dec7e4b9143efb"

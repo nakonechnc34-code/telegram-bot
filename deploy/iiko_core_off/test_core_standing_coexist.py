@@ -1,5 +1,5 @@
 """Portal coexistence policy, unknown containers and exact pins."""
-import json,tempfile,unittest,os,stat,socket
+import json,tempfile,unittest,os,stat,socket,hashlib
 from unittest.mock import patch
 from types import SimpleNamespace
 from datetime import datetime,timezone,timedelta
@@ -99,4 +99,54 @@ class Coexist(unittest.TestCase):
             visible.clear();self.assertTrue(g(docker))
             visible.add(self.id)
             with self.assertRaises(ValueError):g(docker)
+
+    def test_employee_exact_profile_never_other_run_mount(self):
+        row=deepcopy(self.row);row["Name"]=c.EMPLOYEE_NAME;row["Config"]["User"]="19002:19002";row["State"]={"Running":True}
+        row["HostConfig"]["AutoRemove"]=True;row["HostConfig"]["Tmpfs"]={"/tmp":"rw,noexec,nosuid,nodev,size=16m"}
+        row["Mounts"]=[dict(Type="bind",Source=(dst if dst in ("/mnt/wokker-db-secure/socket",str(c.EMPLOYEE_SOCKET_DIR)) else self.mount),Destination=dst,RW=rw) for dst,rw in c.EMPLOYEE_MOUNTS.items()]
+        with patch.object(c,"employee_socket_proof",return_value={"fixture":"pinned"}):
+            self.assertEqual(c.profile(row,self.vault,self.id,self.image,c.EMPLOYEE_NAME)["name"],c.EMPLOYEE_NAME)
+            altered=deepcopy(row);altered["Config"]["User"]="19001:19001"
+            with self.assertRaises(ValueError):c.profile(altered,self.vault,self.id,self.image,c.EMPLOYEE_NAME)
+            altered=deepcopy(row);altered["Mounts"][-1]["Source"]="/run/unreviewed"
+            with self.assertRaises(ValueError):c.profile(altered,self.vault,self.id,self.image,c.EMPLOYEE_NAME)
+    def test_employee_applied_proof_does_not_read_secret_receipt(self):
+        base=Path(self.tmp.name);out=base/"out";out.mkdir();rd=out/"public-receipt";rd.mkdir();sd=base/"employee";sd.mkdir()
+        secret=rd/"public.json";secret.write_text("DO_NOT_READ")
+        sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);self.addCleanup(sock.close);sock.bind(str(sd/"portal.sock"))
+        t=datetime.now(timezone.utc);proxy=29002;sockmeta=(sd/"portal.sock").lstat()
+        applied=dict(format="WOKKER_EMPLOYEE_PUBLIC_BROWSER_APPLIED_V1",plan_pin="a"*64,approval_pin="b"*64,image_id=self.image,
+           expires_at=(t+timedelta(minutes=5)).isoformat(),public_scope="EXISTING_EMPLOYEE_ENTRY_ONLY_NO_SALES",
+           peer_receipt_sha256="c"*64,public_receipt_sha256="d"*64,socket_device=sockmeta.st_dev,socket_inode=sockmeta.st_ino)
+        runtime=b"fixture-source";guard=b"fixture-guard";read=[]
+        def root_public(path,mode,*_):
+            path=Path(path);read.append(path)
+            if path==out/"applied.json":return json.dumps(applied).encode()
+            if path==out/"runtime.py":return runtime
+            if path==out/"guard.py":return guard
+            self.fail("unexpected read including secret")
+        mount_map=dict(c.EMPLOYEE_MOUNTS);del mount_map[str(c.EMPLOYEE_SOCKET_DIR)];mount_map[str(sd)]=True
+        src={"/run/wokker-employee-receipt":str(rd),"/run/public_employee_runtime.py":str(out/"runtime.py"),"/run/public_proxy_guard_off.py":str(out/"guard.py")}
+        mounts=[dict(type="bind",source=src.get(dst,dst),destination=dst,rw=rw) for dst,rw in mount_map.items()]
+        real_lstat=Path.lstat
+        def meta(path):
+            st=real_lstat(path)
+            if path==out:return SimpleNamespace(st_mode=stat.S_IFDIR|0o700,st_uid=0)
+            if path==rd:return SimpleNamespace(st_mode=stat.S_IFDIR|0o750,st_uid=0,st_gid=19002)
+            if path==secret:return SimpleNamespace(st_mode=stat.S_IFREG|0o440,st_uid=0,st_gid=19002,st_nlink=1,st_size=st.st_size,st_dev=st.st_dev,st_ino=st.st_ino,st_mtime_ns=st.st_mtime_ns)
+            if path==sd:return SimpleNamespace(st_mode=stat.S_IFDIR|0o710,st_uid=19002,st_gid=19002,st_dev=st.st_dev,st_ino=st.st_ino)
+            if path==sd/"portal.sock":return SimpleNamespace(st_mode=stat.S_IFSOCK|0o660,st_uid=19002,st_gid=19002,st_dev=st.st_dev,st_ino=st.st_ino)
+            return st
+        with patch.object(c,"EMPLOYEE_SOCKET_DIR",sd),patch.object(c,"EMPLOYEE_MOUNTS",mount_map),patch.object(Path,"lstat",meta),\
+             patch.object(c,"read_root_public",side_effect=root_public),patch.object(c,"EMPLOYEE_RUNTIME_SHA",hashlib.sha256(runtime).hexdigest()),patch.object(c,"EMPLOYEE_GUARD_SHA",hashlib.sha256(guard).hexdigest()),\
+             patch.object(c.os,"getxattr",side_effect=lambda path,*_:c.acl(proxy,7,1) if path==sd else c.acl(proxy,6,6)):
+            proof=c.employee_socket_proof(mounts,self.image);self.assertEqual(proof["receipt_digest_from_applied"],"d"*64)
+            self.assertNotIn(secret,read)
+            applied["public_scope"]="SALES_PUBLIC"
+            with self.assertRaises(ValueError):c.employee_socket_proof(mounts,self.image)
+    def test_only_one_public_profile_per_standing_scope(self):
+        t=datetime.now(timezone.utc);exp=t+timedelta(hours=1);scope="c"*64;owner="d"*64
+        a=dict(self.rec,name=c.PUBLIC_NAME);b=dict(self.rec,name=c.EMPLOYEE_NAME,id="e"*64)
+        doc=dict(version=1,action="CORE_COEXIST_NATIVE_PORTAL_ONLY",checked_at=t.isoformat(),expires_at=exp.isoformat(),scope_sha256=scope,owner_sha256=owner,containers=[a,b])
+        with self.assertRaises(ValueError):c.validate_proof(doc,scope,owner,exp,t)
 if __name__=="__main__":unittest.main()

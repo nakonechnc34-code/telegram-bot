@@ -52,7 +52,7 @@ jobs:
           git show HEAD:deploy/iiko_core_off/test_revenue_warmup_fixture.py > "$stage/tests/test_revenue_warmup_fixture.py"
           for f in core_revenue_release.py core_revenue_worker.py core_revenue_host.py core_scope_evidence_check.py private_tls_bridge.py; do git show "HEAD:deploy/iiko_core_off/$f" > "$stage/$f"; done
           git show HEAD:deploy/iiko_core_off/test_core_revenue_release.py > "$stage/tests/test_core_revenue_release.py"
-          for f in core_identity_revenue_release.py core_identity_revenue_worker.py core_identity_revenue_host.py core_identity_diagnostic_release.py core_identity_diagnostic_worker.py core_identity_diagnostic_host.py core_identity_map_diagnostics.py core_identity_diagnostic_summary.py; do git show "HEAD:deploy/iiko_core_off/$f" > "$stage/$f"; done
+          for f in core_identity_revenue_release.py core_identity_revenue_worker.py core_identity_revenue_host.py core_network_revenue_plan.py core_identity_diagnostic_release.py core_identity_diagnostic_worker.py core_identity_diagnostic_host.py core_identity_map_diagnostics.py core_identity_diagnostic_summary.py; do git show "HEAD:deploy/iiko_core_off/$f" > "$stage/$f"; done
           git show HEAD:deploy/iiko_core_off/test_core_identity_revenue.py > "$stage/tests/test_core_identity_revenue.py"
           git show HEAD:deploy/iiko_core_off/test_core_identity_diagnostic_fallback.py > "$stage/tests/test_core_identity_diagnostic_fallback.py"
           python -m py_compile "$stage"/core_identity_diagnostic_*.py "$stage/core_identity_map_diagnostics.py"

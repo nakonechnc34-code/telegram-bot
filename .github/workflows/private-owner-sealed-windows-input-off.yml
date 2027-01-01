@@ -1,0 +1,40 @@
+name: Private owner sealed Windows input OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/sealed_owner_input.py'
+      - 'deploy/closed_portal_owner_off/owner_sealed_windows.ps1'
+      - 'deploy/closed_portal_owner_off/test_sealed_owner_input.py'
+      - '.github/workflows/private-owner-sealed-windows-input-off.yml'
+permissions: {contents: read}
+jobs:
+  openssl:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo python3 -B deploy/closed_portal_owner_off/test_sealed_owner_input.py
+  powershell51:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($PSVersionTable.PSVersion.Major -ne 5) { throw 'Expected Windows PowerShell 5.1' }
+          $tokens=$null; $errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'deploy/closed_portal_owner_off/owner_sealed_windows.ps1'),[ref]$tokens,[ref]$errors)
+          if ($errors.Count -ne 0) { throw 'PowerShell parse' }
+          $function=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'New-OwnerSealedCipher'},$true)
+          . ([scriptblock]::Create($function.Extent.Text))
+          $key=[System.Security.Cryptography.RSACng]::new(4096)
+          $pub=$key.ExportParameters($false)
+          $nonce=New-Object byte[] 32
+          $secret=ConvertTo-SecureString 'fixture-password-only!9' -AsPlainText -Force
+          try {
+            $packet=New-OwnerSealedCipher -Secret $secret -Modulus $pub.Modulus -Nonce $nonce
+            $decrypted=$key.Decrypt([Convert]::FromBase64String($packet),[System.Security.Cryptography.RSAEncryptionPadding]::OaepSHA256)
+            if ($decrypted.Length -ne 55) { throw 'Payload size' }
+            if ([System.Text.Encoding]::UTF8.GetString($decrypted,32,$decrypted.Length-32) -cne 'fixture-password-only!9') { throw 'Payload mismatch' }
+            [Array]::Clear($decrypted,0,$decrypted.Length)
+            Write-Output 'POWERSHELL51_RSA_OAEP_SHA256_SYNTHETIC_OK'
+          } finally { $secret.Dispose();$key.Dispose() }

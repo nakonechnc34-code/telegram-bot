@@ -1,0 +1,24 @@
+name: CORE held32 guest profile exact coexistence OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/iiko_core_off/core_combined_sales_refresh_host_off.py'
+      - 'deploy/iiko_core_off/core_standing_coexist_guest_off.py'
+      - 'deploy/iiko_core_off/test_core_standing_coexist_guest_off.py'
+      - '.github/workflows/iiko-core-held32-guest-profile-off.yml'
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          cd deploy/iiko_core_off
+          python3 -m unittest -v test_core_standing_coexist_guest_off.py
+          python3 -m py_compile core_combined_sales_refresh_host_off.py core_standing_coexist_guest_off.py
+          python3 -I -B core_standing_coexist_guest_off.py

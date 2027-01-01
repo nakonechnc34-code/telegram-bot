@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a one-file reviewed native precheck patch; reissue private receipt only."""
+"""Build two reviewed exclusive Sales route files; reissue private receipt only."""
 import argparse
 from datetime import datetime,timedelta,timezone
 import hashlib
@@ -70,8 +70,8 @@ def build(v):
     need(inspect(TAG,cfg,missing=True) is None)
     before=docker(["ps","-a","--no-trunc","--format","{{.ID}}|{{.Image}}|{{.State}}|{{.Names}}"],cfg)
     ctx=out/"context";ctx.mkdir(mode=0o700)
-    for n,(k,b) in enumerate(files.items()):
-        save(ctx/("patch"+str(n)+".py"),b);os.chmod(ctx/("patch"+str(n)+".py"),0o644)
+    for n,(k,content) in enumerate(files.items()):
+        save(ctx/("patch"+str(n)+".py"),content);os.chmod(ctx/("patch"+str(n)+".py"),0o644)
     df=("FROM "+BASE_TAG+"\n"+"".join("COPY patch"+str(n)+".py /app/"+k+"\n" for n,k in enumerate(files))+"LABEL org.wokker.private-owner-sales-exclusive-patch=\""+REV+"\"\nENTRYPOINT "+json.dumps(ENTRY,separators=(",",":"))+"\nCMD []\n").encode()
     save(ctx/"Dockerfile",df)
     docker(["build","--network","none","--pull=false","--platform","linux/amd64","--force-rm","-t",TAG,str(ctx)],cfg,timeout=180)

@@ -204,4 +204,72 @@ class Coexist(unittest.TestCase):
             self.assertNotIn(secret,read);self.assertNotIn(historic,read)
             ready["container_id"]="e"*64
             with self.assertRaises(ValueError):c.durable_employee_socket_proof(mounts,self.image,self.id)
+
+    def test_sales_exact_profile_has_no_other_run_exception(self):
+        row=deepcopy(self.row);row["Name"]=c.EMPLOYEE_NAME;row["Config"]["User"]="19002:19002";row["State"]={"Running":True}
+        row["HostConfig"]["AutoRemove"]=True;row["HostConfig"]["Tmpfs"]={"/tmp":"rw,noexec,nosuid,nodev,size=16m"}
+        src={"/run/wokker-employee-sales-receipt":str(c.SALES_RUN),**{dst:str(c.DURABLE_STATE/name) for dst,(name,_) in c.SALES_BASE_FILES.items()},
+             **{dst:str(c.SALES_STATE/name) for dst,name in c.SALES_NEW_FILES.items()}}
+        row["Mounts"]=[dict(Type="bind",Source=src.get(dst,dst),Destination=dst,RW=rw) for dst,rw in c.SALES_MOUNTS.items()]
+        with patch.object(c,"sales_employee_socket_proof",return_value={"fixture":"pinned"}):
+            self.assertEqual(len(row["Mounts"]),14);self.assertEqual(c.profile(row,self.vault,self.id,self.image,c.EMPLOYEE_NAME)["name"],c.EMPLOYEE_NAME)
+            altered=deepcopy(row);next(x for x in altered["Mounts"] if x["Destination"]=="/run/wokker-employee-sales-receipt")["Source"]="/run/unreviewed"
+            with self.assertRaises(ValueError):c.profile(altered,self.vault,self.id,self.image,c.EMPLOYEE_NAME)
+            altered=deepcopy(row);next(x for x in altered["Mounts"] if x["Destination"]=="/run/wokker-employee-sales-receipt")["RW"]=True
+            with self.assertRaises(ValueError):c.profile(altered,self.vault,self.id,self.image,c.EMPLOYEE_NAME)
+    def test_sales_proof_never_reads_auth_secret_or_financial_preview(self):
+        base=Path(self.tmp.name);bs=base/"base";ss=base/"sales";run=base/"run";pd=base/"preview";sd=base/"socket"
+        for p in (bs,ss,run,pd,sd):p.mkdir()
+        auth=run/"auth.json";preview=pd/"preview.json";historical=bs/"pilot-public.json";salesfile=run/"sales.json"
+        for p in (auth,preview,historical,salesfile):p.write_text("DO_NOT_READ")
+        sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);self.addCleanup(sock.close);sock.bind(str(sd/"portal.sock"))
+        sm=(sd/"portal.sock").lstat();t=datetime.now(timezone.utc);proxy=29002
+        public=b"fixture-source";sp=hashlib.sha256(public).hexdigest();basefiles={dst:(name,sp) for dst,(name,_) in c.SALES_BASE_FILES.items()}
+        sources={name:sp for name in c.SALES_SOURCES};drop=base/"drop.conf";unit=base/"unit.service"
+        bdoc=dict(format="WOKKER_EMPLOYEE_DURABLE_ENTRY_STATE_V1",plan_pin="a"*64,
+           plan=dict(scope="DURABLE_EXISTING_EMPLOYEE_ENTRY_ONLY_NO_SALES_NO_MODULE_WRITES",image_id=self.image,sales_public=False,module_writes=False))
+        braw=json.dumps(bdoc).encode()
+        plan=dict(format="WOKKER_EMPLOYEE_SALES_DURABLE_REVIEW_V1",scope="DURABLE_NATIVE_EMPLOYEE_SCOPED_STALE_REVENUE_ONLY_DIRECTORY_PEER_NO_BUSINESS_WRITES",
+           base_image_id=self.image,operator_sha256=sp,source_sha256=sources,dropin_sha256=sp,source_transfer_sha256=c.SALES_TRANSFER_SHA,
+           public_ingress=True,sales_public=True,session_continuity=True,metrics_qualified=False,historical_peer_enabled=False,business_writes=False,
+           directory_role="wokker_native_employee_sales_directory",directory_columns="key,name,force_status,territory_manager_id",
+           base_state_sha256=hashlib.sha256(braw).hexdigest(),base_plan_pin=bdoc["plan_pin"],hba_after="b"*64,ident_after="c"*64,
+           directory_roster_sha256="d"*64,preview_sha256="e"*64,new_caddy_sha256="f"*64)
+        pp=c.sha(plan);state=dict(format="WOKKER_EMPLOYEE_SALES_DURABLE_STATE_V1",plan=plan,plan_pin=pp,approval_pin="1"*64)
+        applied=dict(format="EMPLOYEE_SALES_DURABLE_PREVIEW_APPLIED_V1",plan_pin=pp,session_continuity_preserved=True,
+            publication_allowed=False,metrics_qualified=False,historical_peer_enabled=False,business_writes=False,checked_at=t.isoformat())
+        peer=dict(format="EMPLOYEE_SALES_DIRECTORY_PEER_APPLIED_V1",plan_pin=pp,role=plan["directory_role"],hba_after=plan["hba_after"],ident_after=plan["ident_after"],roster_sha256=plan["directory_roster_sha256"],no_business_writes=True)
+        peerraw=json.dumps(peer).encode()
+        ready=dict(plan_pin=pp,container_id=self.id,socket_device=sm.st_dev,socket_inode=sm.st_ino)
+        sales=dict(format="WOKKER_EMPLOYEE_SALES_DURABLE_PREVIEW_V1",mode="EXISTING_NATIVE_EMPLOYEE_SCOPED_REVENUE_DURABLE",runtime_uid=19002,runtime_gid=19002,
+            auth_entry_receipt_sha256="2"*64,directory_peer_receipt_sha256=hashlib.sha256(peerraw).hexdigest(),preview_path=str(preview),preview_sha256=plan["preview_sha256"],
+            transfer_receipt_sha256=c.SALES_TRANSFER_SHA,public_approval_pin=state["approval_pin"],release_plan_pin=pp,caddy_config_sha256=plan["new_caddy_sha256"],
+            runtime_source_sha256=sp,created_at=t.isoformat(),public_ingress=True,sales_public=True,metrics_qualified=False,business_writes=False,historical_peer_enabled=False)
+        read=[]
+        def root_public(path,mode,*_):
+            path=Path(path);read.append(path)
+            known={bs/"state.json":braw,ss/"state.json":json.dumps(state).encode(),ss/"applied.json":json.dumps(applied).encode(),
+                   ss/"directory-peer-applied.json":peerraw,run/"ready.json":json.dumps(ready).encode(),salesfile:json.dumps(sales).encode()}
+            if path in known:return known[path]
+            if path in {bs/"employee_durable_operator.py",ss/"employee_sales_durable_operator.py",drop,unit} or path in {bs/name for name,_ in basefiles.values()} or path in {ss/name for name in sources}:return public
+            self.fail("unexpected read including secret or preview")
+        mount_map=dict(c.SALES_MOUNTS);del mount_map[str(c.EMPLOYEE_SOCKET_DIR)];del mount_map[str(c.SALES_PREVIEW)];mount_map[str(sd)]=True;mount_map[str(pd)]=False
+        src={"/run/wokker-employee-sales-receipt":str(run),**{dst:str(bs/name) for dst,(name,_) in basefiles.items()},**{dst:str(ss/name) for dst,name in c.SALES_NEW_FILES.items()}}
+        mounts=[dict(type="bind",source=src.get(dst,dst),destination=dst,rw=rw) for dst,rw in mount_map.items()]
+        real_lstat=Path.lstat
+        def meta(path):
+            st=real_lstat(path)
+            if path in (bs,ss):return SimpleNamespace(st_mode=stat.S_IFDIR|0o700,st_uid=0)
+            if path in (run,pd):return SimpleNamespace(st_mode=stat.S_IFDIR|0o750,st_uid=0,st_gid=19002)
+            if path in (auth,preview,salesfile):return SimpleNamespace(st_mode=stat.S_IFREG|0o440,st_uid=0,st_gid=19002,st_nlink=1,st_size=st.st_size,st_dev=st.st_dev,st_ino=st.st_ino,st_mtime_ns=st.st_mtime_ns)
+            if path==sd:return SimpleNamespace(st_mode=stat.S_IFDIR|0o710,st_uid=19002,st_gid=19002,st_dev=st.st_dev,st_ino=st.st_ino)
+            if path==sd/"portal.sock":return SimpleNamespace(st_mode=stat.S_IFSOCK|0o660,st_uid=19002,st_gid=19002,st_dev=st.st_dev,st_ino=st.st_ino)
+            return st
+        with patch.object(c,"DURABLE_STATE",bs),patch.object(c,"SALES_STATE",ss),patch.object(c,"SALES_RUN",run),patch.object(c,"SALES_PREVIEW",pd),patch.object(c,"SALES_DROP",drop),patch.object(c,"DURABLE_UNIT",unit),patch.object(c,"EMPLOYEE_SOCKET_DIR",sd),patch.object(c,"SALES_MOUNTS",mount_map),patch.object(c,"SALES_BASE_FILES",basefiles),patch.object(c,"SALES_SOURCES",sources),\
+             patch.object(c,"SALES_OPERATOR_SHA",sp),patch.object(c,"SALES_DROP_SHA",sp),patch.object(c,"DURABLE_OPERATOR_SHA",sp),patch.object(c,"DURABLE_UNIT_SHA",sp),patch.object(Path,"lstat",meta),patch.object(c,"read_root_public",side_effect=root_public),\
+             patch.object(c.os,"getxattr",side_effect=lambda path,*_:c.acl(proxy,7,1) if path==sd else c.acl(proxy,6,6)):
+            proof=c.sales_employee_socket_proof(mounts,self.image,self.id);self.assertEqual(len(proof["ready_sha256"]),64)
+            self.assertNotIn(auth,read);self.assertNotIn(preview,read);self.assertNotIn(historical,read)
+            sales["metrics_qualified"]=True
+            with self.assertRaises(ValueError):c.sales_employee_socket_proof(mounts,self.image,self.id)
 if __name__=="__main__":unittest.main()

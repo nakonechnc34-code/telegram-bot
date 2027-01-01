@@ -1,0 +1,13 @@
+# Held18 ledger-only inspection OFF
+Actual protected #1100 review and exact aggregate read-only SQL already exist; do not infer exact timestamps from offline digest or parse raw PG pages. Exact timestamps require the isolated PostgreSQL engine. This operator supports one temporary ledger-only start after separate owner approval; no collector, relay, release, provider, credentials read, or app changes. Physical PG startup/checkpoint may occur, logical held18 state must match exact review. Current portal is requalified anew, never assume its earlier ID.
+
+```
+python3 -I -B core_held18_ledger_inspection_off.py --check REVIEW_FILE REVIEW_SHA REVIEW_MODULE NETWORK_RELEASE OPERATOR REFRESH CONFIG CONFIG_SHA SOURCE_DIR LUKS_UUID COEXIST_HELPER CURRENT_PORTAL_ID CURRENT_PORTAL_IMAGE /wokker-employee-public-browser /dev/shm/new-ledger-check.json
+```
+Empty Docker mode use three literal hyphens instead of portal args. Current exact #1101 Sales durable profile or previous #1098 entry profile supported; source pins exact. Output protected check pin, no DB start. Check expires in 5 minutes. Independently review actual current portal/image and exact source/SQL; separately obtain owner approval for temporary ledger-only inspection and retain actual approval reference. Then:
+```
+python3 -I -B core_held18_ledger_inspection_off.py --inspect REVIEW_FILE REVIEW_SHA REVIEW_MODULE NETWORK_RELEASE OPERATOR REFRESH CONFIG CONFIG_SHA SOURCE_DIR LUKS_UUID COEXIST_HELPER CURRENT_PORTAL_ID CURRENT_PORTAL_IMAGE /wokker-employee-public-browser CHECK_FILE CHECK_SHA OWNER_APPROVAL_REFERENCE
+```
+Exact root durable intent before starting dedicated ledger. Existing kit images/volume/Unix socket identity and current portal checked before/after; only the pinned #1100 read-only SQL regenerated from exact review, no arbitrary SQL. Requires same=true, held=true, reserved=false, exact 18 snapshot, account and four bucket deadlines. Stops exact ledger and confirms current portal unchanged; no success marker if unknown container or cleanup failure. Protected root evidence (iiko-core-held18-ledger-inspection-evidence) contains intent/result/closed, no raw keys/financial data. No automatic replay. Any subsequent actual provider diagnostic requires fresh owner/fence proof and independently reviewed held18 continuation; this is not that authorization.
+
+#1101 Sales overlay guard additionally verifies exact public source, nonsecret state/applied/ready/sales/directory-peer metadata, exact 14 binds and socket ACL. It never opens auth/session-secret receipts or financial preview contents; only RO file metadata and independently reviewed digests. Durable restart new container ID holds CORE, portal can continue. CI synthetic only; no real VPS/provider/production.

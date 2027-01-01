@@ -32,9 +32,9 @@ Input three independent root-owned regular mode 0400/0600 files and pins:
   SHA, checked_at/expires_at (30min maximum), exact target identity fields
   listed in capture.py. This is not a self-issued authorization.
 - mapping authority format SALES_INDEPENDENT_CORE_MAPPING_V1, actual qualified
-  company/account/revision, checked_at/expires_at, exact provider UUID list,
+  company/account/revision and active_count, checked_at/expires_at, exact provider mapped Department UUID list (not all unrelated organization IDs),
   explicit approved key/department/mapping digest list, separately captured
-  provider + mapping receipt SHA. No names/guessing. Requires 18-point
+  provider + mapping receipt SHA. No names/guessing. Requires independently supplied active_count and exact whole-active-roster
   bijection and exact directory match; if any inactive/missing/unmapped
   point, HOLD rather than grant access or match by label.
 - source frozen raw #979 output with PROTECTED and DISPATCH lines; no raw

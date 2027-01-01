@@ -1,5 +1,5 @@
 CREATE TABLE public.restaurants(key text COLLATE "C" PRIMARY KEY,name text,force_status text);
-INSERT INTO public.restaurants SELECT CASE WHEN i=1 THEN 'Ресторан_1' ELSE 'Point_'||i END, 'fixture', 'open' FROM generate_series(1,18) i;
+INSERT INTO public.restaurants SELECT CASE WHEN i=1 THEN 'Ресторан_1' ELSE 'Point_'||i END, 'fixture', 'open' FROM generate_series(1,14) i;
 INSERT INTO public.restaurants VALUES ('office','офис','open'),('Closed','closed','closed');
 CREATE TABLE public.sales_imports(id bigint,restaurant_key text,filename text,file_path text,status text,uploaded_by bigint,error_message text,rows_count integer);
 CREATE TABLE public.sales_iiko_snapshots(restaurant_key text,sale_date date,import_id bigint,observed_at timestamptz);

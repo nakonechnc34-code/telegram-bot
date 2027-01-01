@@ -22,12 +22,12 @@ def fixture():
     target=db(c.freeze_query(),c.identity_args(identity))
     source=db((c.HERE/"final_freeze_sales_protected.sql").read_bytes())
     directory,_,_=c.parse_groups(target,target=True)
-    assert len(directory)==18
+    assert len(directory)==14
     company=h("company")
     auth=dict(format="SALES_INDEPENDENT_CORE_MAPPING_V1",company=company,
          account="00000000-0000-0000-0000-000000000033",revision="00000000-0000-0000-0000-000000000034",
          checked_at=(NOW-timedelta(minutes=1)).isoformat(),expires_at=(NOW+timedelta(minutes=20)).isoformat(),
-         provider=[],approved=[],provider_receipt=h("provider"),mapping_receipt=h("map"))
+         active_count=14,provider=[],approved=[],provider_receipt=h("provider"),mapping_receipt=h("map"))
     for j,d in enumerate(directory,1):
         u="00000000-0000-0000-0000-"+str(j).zfill(12)
         auth["provider"].append(dict(department=u))
@@ -41,10 +41,10 @@ class Capture(unittest.TestCase):
     def create(self):return c.create_evidence(self.a,self.auth,self.s,self.t,now=NOW)
     def test_receipt_generated_exact(self):
         m,f=self.create()
-        self.assertEqual(len(m["directory"]),18);self.assertEqual(len(f["source"]),7)
+        self.assertEqual(len(m["directory"]),14);self.assertEqual(len(f["source"]),7)
         self.assertEqual(f["source"],f["target"])
         self.assertEqual(m["directory_receipt"],c.sha256(self.t).hexdigest())
-        v.mapping(m["directory"],m["provider"],m["approved"])
+        v.mapping(m["directory"],m["provider"],m["approved"],m["active_count"])
     def test_wrong_identity_skips_rows(self):
         self.i["system_id"]="1"*20
         self.assertEqual(db(c.freeze_query(),c.identity_args(self.i)).strip(),b"IDENTITY_HOLD")
@@ -68,6 +68,8 @@ class Capture(unittest.TestCase):
         finally:db(b"UPDATE public.restaurants SET force_status='open' WHERE key='Point_2';")
     def test_source_has_directory_holds(self):
         self.s=self.t;self.assertRaises(ValueError,self.create)
+    def test_unrelated_org_count_cannot_substitute(self):
+        self.auth["active_count"]=18;self.assertRaises(ValueError,self.create)
     def test_wrong_mapping_holds(self):
         self.auth["approved"][0]["department"]=self.auth["approved"][1]["department"]
         self.assertRaises(ValueError,self.create)

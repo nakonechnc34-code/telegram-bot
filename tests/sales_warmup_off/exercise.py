@@ -25,12 +25,12 @@ def fixture():
                 JOIN warmup.provider p USING(department)));
          ROLLBACK;"""],text=True))
     assert rows["readonly"]=="on" and rows["version"]=="170012"
-    data=rows["rows"]; assert len(data)==18
+    data=rows["rows"]; assert len(data)==14
     company=h("company")
     account="00000000-0000-0000-0000-000000000033";revision="00000000-0000-0000-0000-000000000034"
     m=dict(format="SALES_APPROVED_MAPPING_V1",company=company,account=account,revision=revision,
        checked_at=(NOW-timedelta(minutes=2)).isoformat(),expires_at=(NOW+timedelta(minutes=20)).isoformat(),
-       directory=[dict(restaurant=r["restaurant"],active=True,office=False) for r in data],
+       active_count=14,directory=[dict(restaurant=r["restaurant"],active=True,office=False) for r in data],
        provider=[dict(department=r["department"]) for r in reversed(data)],
        approved=[dict(**r,mapping=h(r["restaurant"])) for r in data],directory_receipt=h("dir"),
        provider_receipt=h("provider"),mapping_receipt=h("map"))
@@ -60,6 +60,8 @@ class Gate(unittest.TestCase):
     def good(self): return v.check(*self.e,now=NOW)
     def bad(self): self.assertRaises((ValueError,TypeError),self.good)
     def test_exact(self): self.assertEqual(self.good(),"SALES_EVIDENCE_CONSISTENT_OFF_GATEWAY_AND_HISTORY_HOLD")
+    def test_provider_org_count_is_not_active_roster(self):
+        self.e[0]["active_count"]=18;self.bad()
     def test_duplicate_provider(self):
         self.e[0]["provider"][1]=self.e[0]["provider"][0];self.bad()
     def test_duplicate_mapping(self):

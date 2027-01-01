@@ -67,4 +67,9 @@ with tempfile.TemporaryDirectory() as d:
             except RuntimeError:pass
             else:raise AssertionError("failure not propagated")
         assert "rollback" in log and "applied" not in log
+    log.clear()
+    with patch.object(m,"load_android",return_value=a),patch.object(m.review,"ANDROID_CADDY_SHA",m.sha(b"android-caddy")),patch.object(m,"context",side_effect=context),patch.object(m,"clean_shadow",side_effect=lambda *x:log.append("stop-private")),patch.object(m,"change_config",side_effect=change_config),patch.object(m,"change_acl",side_effect=change_acl):
+        m.reverse(st,plan,before,after)
+    assert log.index("ALTER ROLE wokker_control_read NOLOGIN CONNECTION LIMIT 0;")<log.index("stop-private")<log.index(("acl",b"a1",b"a0"))<log.index(("config","HBA",b"h1",b"h0"))<log.index(("config","IDENT",b"i1",b"i0"))<log.index("reload")<log.index(("drop",m.guard.DROP_BODY,a.DROP_BODY))
+    assert "ALTER ROLE wokker_control_read NOLOGIN CONNECTION LIMIT -1;" in log
     print("CONTROL_TRANSITION_SOURCE_PINS_ORDER_FAILURE_ROLLBACK_OK")

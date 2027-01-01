@@ -13,13 +13,13 @@ import re
 import stat
 import subprocess as sp
 
-REV="a8f4fc3f2be48b58626063ad3a7ba4f13451a590"
+REV="6eb8042ef0c94b618f9ad2919b28684d9c4d0b46"
 BASE_REV="2d2d6c5a4d7ef06b6793c4bee82b42ef84df2747"
 BASE_TAG="wokker-private-owner-off/runtime:"+BASE_REV
 NEW_TAG="wokker-private-owner-sales-off/runtime:"+REV
 PINS={
- "deploy/closed_portal_owner_off/launcher.py": "9954bb4995af0e89ff9c0c1a0784bf65d149879d",
- "deploy/closed_portal_owner_off/sales_private_mount.py": "8a51f04105b6382577b970b802e734f34fd0afcb",
+ "deploy/closed_portal_owner_off/launcher.py": "c20e9bb19bc4209db5f90e78effe481bb59096e8",
+ "deploy/closed_portal_owner_off/sales_private_mount.py": "2641100db018f10750357c1c7b7ec50eb056bccb",
  "deploy/closed_portal_owner_off/private_sales_owner_runtime.py": "29163cb4fae372bf437679cc40b08c0544ac86ca",
  "deploy/closed_portal_owner_off/sales_legacy_history.py": "5014a5fd36d0b64beb121fc4964bcddee9823d38"
 }

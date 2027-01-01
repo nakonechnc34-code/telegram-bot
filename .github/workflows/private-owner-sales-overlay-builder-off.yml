@@ -16,5 +16,5 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - run: |
-          git fetch --no-tags --depth=1 origin a8f4fc3f2be48b58626063ad3a7ba4f13451a590
+          git fetch --no-tags --depth=1 origin 6eb8042ef0c94b618f9ad2919b28684d9c4d0b46
           python3 -I -B tests/closed_portal_owner_off/private_owner_sales_overlay_fixture.py

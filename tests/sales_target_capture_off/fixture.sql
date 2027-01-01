@@ -1,0 +1,13 @@
+CREATE TABLE public.restaurants(key text COLLATE "C" PRIMARY KEY,name text,force_status text);
+INSERT INTO public.restaurants SELECT CASE WHEN i=1 THEN 'Ресторан_1' ELSE 'Point_'||i END, 'fixture', 'open' FROM generate_series(1,18) i;
+INSERT INTO public.restaurants VALUES ('office','офис','open'),('Closed','closed','closed');
+CREATE TABLE public.sales_imports(id bigint,restaurant_key text,filename text,file_path text,status text,uploaded_by bigint,error_message text,rows_count integer);
+CREATE TABLE public.sales_iiko_snapshots(restaurant_key text,sale_date date,import_id bigint,observed_at timestamptz);
+CREATE TABLE public.sales_records(restaurant_key text,sale_date date,import_id bigint,amount numeric);
+CREATE TABLE public.sales_daily_summary(restaurant_key text,summary_date date,amount numeric);
+CREATE TABLE public.sales_iiko_replaced_records(id bigint,amount numeric);
+CREATE TABLE public.sales_manual_turnover(id bigint,amount numeric);
+CREATE TABLE public.sales_rating_daily_facts(sale_date date,amount numeric);
+CREATE TABLE public.sales_telegram_dispatches(scheduled_at timestamptz,state text,payload text);
+INSERT INTO public.sales_records VALUES ('Ресторан_1','2026-12-01',NULL,123);
+INSERT INTO public.sales_telegram_dispatches VALUES ('2026-12-01T10:00:00+00','sent','fixture');

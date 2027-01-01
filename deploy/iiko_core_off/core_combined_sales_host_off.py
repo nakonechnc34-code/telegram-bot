@@ -20,7 +20,8 @@ OP_SHA="6fbbbb6991f110b01bd1b57f348fc63a9209c033fa8f8e4063b1e5fa6e141c68"
 REVIEW_SHA="2e162df3e8fef3d4f3a7b45717759c66562a8c0ac4ab0bfe06f490bd08512f7d"
 BRIDGE_SHA="7edae92ff992834bec93bfcbf70e86fe87f131f2a20742d2ad402a16baf166cd"
 UID=10011
-TARGET="iiko-core-held28-combined-metrics-evidence"
+FAILED="iiko-core-held28-combined-metrics-evidence"
+TARGET="iiko-core-held28-combined-metrics-evidence-v2"
 CODE_PINS={"core_automatic_runtime_off.py":"046d8cfd2f01d999b848af9b183e952f795cde0264fe009e682ca0551080bd61","core_standing_relay.py":"c1d6ecf71573386ca6d898fd4e3a0d1ebdcad2d03ea4a916c32d53bb17f7d27f","core_automatic_plan_off.py":"f8af83145f835652a89ba1eff0fa8a75e148eb26ef499c60661987e1ec00a77b","core_network_receipt_metrics.py":"97aa7c0974f231de93f9cdf40b340309bee8de1090913a9904277474186ab335","core_network_grouped.py":"8a6a52bec1ef7f62fc012291ae0d7ed336e75de1b4fb7e02300c595acc8fbd24","core_network_revenue_worker.py":"70e805141e7e5cfb1b791ff8ebbd790e414e1715756ba67cd4a3259fc6ec4563","core_network_revenue_release.py":"f7f17db665ba40dacb4ca456781f719204493ca492eeea86fee516265100a3ba","revenue_warmup_fixture.py":"c9eba48414aadbe60ac7900dbda447a6e09c0acbc4f371733a7b81aeba6eb541","core_identity_map_diagnostics.py":"8a3ad63156b103fd4bca1fc13cae6b926a3c2f0ec3be447e84157699b3040672","core_revenue_release.py":"b167191fbcd95f2596ca0886a0e354174a6cce53c192a837da230b8cb280f128","core_standing_coexist.py":"2665518e048380a4490e84f005443b2143d8f71a4dec6cbcbb1e05ea2d223ad5","core_held18_two_read_worker_off.py":"d8660c4992348e36326ba33370008f318cbd5e392e4a4f16441909a099a66fa9","core_held20_standing_runtime_off.py":"532331e92fae3730e0faa7cbcacd12fcc9de76690f67cb530b6b0dec26817fa1","core_combined_sales_metrics_off.py":"b4917d9da98eda9f4933dca2aa39510eebb2646e7897e67778b02efab8bb4717","core_combined_sales_runtime_off.py":"3afcc6bb2f796c8358f14158fec7a9e8eaf187c6356611a591e6d815b5c090c8","core_combined_sales_relay_off.py":"359094173c74620b2bd3f8fc9a4cb7f97567a8e1cf02579647a7e0d59c19ff35"}
 ENV={"PATH":"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL":"C","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"}
 
@@ -157,7 +158,8 @@ def args_for(c,m,ids,code,policy,ca,state,credential,egress,name,pin):
          (ca,"/qualification/provider-ca.pem",True),(state,"/runtime-state",False),
          (credential,"/reconciled/credentials.json",True),(egress,"/egress",True)):
         args+=["--mount",f"type=bind,src={path},dst={dest}"+(",readonly" if ro else "")]
-    args+=["--entrypoint","python",ids["collector"],"-I","-B","/runtime/core_combined_sales_runtime_off.py","--serve","/qualification/runtime-policy.json",pin]
+    args+=["--entrypoint","python",ids["collector"],"-I","-B","/runtime/core_combined_sales_runtime_off.py","--serve","/qualification/combined-metrics-policy.json",pin]
+    need(args[-2]=="/qualification/combined-metrics-policy.json" and sum("dst=/qualification/combined-metrics-policy.json," in x for x in args)==1)
     return args
 
 def ca_bytes(p,expected):
@@ -169,7 +171,40 @@ def ca_bytes(p,expected):
     need(0<len(raw)<=2_000_000 and sha(raw)==expected);return raw
 
 
-def context(review_script,operator,refresh,cfg,cfg_pin,src,luks,code,review_file,review_pin,review_module,standing_scope,standing_scope_pin,source_review_pin,portal_id,portal_image,portal_name):
+def verify_zero_metric(r,d,review_pin,failed_scope_pin,fs,docs):
+    it,rel,held,closed,policy=(docs[k] for k in ("intent.json","release-result.json","reheld-result.json","closed.json","combined-metrics-policy.json"))
+    need(it["action"]=="HELD28_COMBINED_METRICS_TWO_GENERATIONS_NO_REPLAY" and it["scope_sha256"]==failed_scope_pin and it["held28_proof_sha256"]==review_pin
+      and it["before_snapshot_sha256"]==d["held_snapshot_sha256"] and it["released_snapshot_sha256"]==rel["snapshot"] and it["publication_allowed"] is False
+      and rel["held"] is False and held["held"] is True and held["reserved"] is False and held["snapshot"]==d["held_snapshot_sha256"]
+      and rel["attempts"]==held["attempts"]==sorted(({k:v for k,v in x.items() if k!="request"} for x in d["prior_rows"]),key=lambda x:x["digest"]) and len(held["attempts"])==28
+      and closed==dict(version=1,held=True,ledger_stopped=True,publication_allowed=False,worker_exit=78))
+    need(policy["scope_sha256"]==failed_scope_pin and policy["held28_proof_sha256"]==review_pin and policy["mode"]==STANDING
+      and policy["prior_rows"]==d["prior_rows"] and policy["released_snapshot_sha256"]==rel["snapshot"] and policy["max_generations"]==2 and policy["max_calls_per_generation"]==5
+      and policy["owner_reference"]==fs["owner_reference"] and policy["expires_at"]==fs["expires_at"] and policy["no_retry"] is policy["no_publication"] is True
+      and fs["action"]=="CORE_HELD28_COMBINED_METRICS_SCOPE_V4" and fs["max_calls"]==10 and fs["max_generations"]==2)
+    need(docs["worker.log"]==b"CORE_COMBINED_METRICS_HOLD_NO_REPLAY\n"
+      and docs["relay.log"].splitlines() in ([b"CORE_COMBINED_PRIVATE_RELAY_READY"],[b"CORE_COMBINED_PRIVATE_RELAY_READY",b"CORE_COMBINED_RELAY_HOLD_NO_RETRY"]))
+    return True
+def previous_failed(r,b,root,d,review_pin,failed_scope_file,failed_scope_pin):
+    fs=r.decode(b.private(Path(failed_scope_file),r.pin(failed_scope_pin)));p=b.folder(root/FAILED,root)
+    names=("intent.json","release-result.json","reheld-result.json","closed.json","combined-metrics-policy.json","relay.log","worker.log")
+    need({x.name for x in p.iterdir()}==set(names)|{"provider-ca.pem","state"})
+    docs={};hashes={}
+    for n in names:
+        fd=os.open(p/n,os.O_RDONLY|os.O_NOFOLLOW)
+        with os.fdopen(fd,"rb") as f:
+            st=os.fstat(f.fileno());owner=UID if n=="combined-metrics-policy.json" else 0
+            need(stat.S_ISREG(st.st_mode) and st.st_uid==owner and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o400 and 0<st.st_size<=1000000)
+            raw=f.read(1000001);need(len(raw)==st.st_size)
+        hashes[n]=sha(raw);docs[n]=r.decode(raw) if n.endswith(".json") else raw
+    need(hashes["combined-metrics-policy.json"]==docs["intent.json"]["policy_sha256"]);verify_zero_metric(r,d,review_pin,failed_scope_pin,fs,docs)
+    state=p/"state";st=state.lstat();need(state.resolve()==state and stat.S_ISDIR(st.st_mode) and st.st_uid==UID and stat.S_IMODE(st.st_mode)==0o700 and not any(state.iterdir()))
+    return dict(previous_action="HELD28_COMBINED_METRICS_ZERO_PROVIDER_CLOSED",previous_files=hashes,previous_sha256=sha(r.enc(hashes)),
+                previous_scope_sha256=failed_scope_pin,owner_reference=fs["owner_reference"],owner_source_sha256=fs["owner_source_sha256"],
+                owner_attested_at=fs["owner_attested_at"],owner_fence_until=fs["owner_fence_until"],expires_at=fs["expires_at"],
+                policy_source_sha256=fs["policy_source_sha256"],portal_profile=fs["local_portal_profile"])
+
+def context(review_script,operator,refresh,cfg,cfg_pin,src,luks,code,review_file,review_pin,review_module,standing_scope,standing_scope_pin,source_review_pin,failed_scope_file,failed_scope_pin,portal_id,portal_image,portal_name):
     need(os.geteuid()==0 and sys.flags.isolated and sys.flags.dont_write_bytecode and __debug__ and len(Path("/proc/swaps").read_text().splitlines())==1)
     resource.setrlimit(resource.RLIMIT_CORE,(0,0));code=code_dir(code)
     r=module(code/"core_network_revenue_release.py",CODE_PINS["core_network_revenue_release.py"])
@@ -187,8 +222,10 @@ def context(review_script,operator,refresh,cfg,cfg_pin,src,luks,code,review_file
         if portal_id!="-":
             need(portal_name==co.EMPLOYEE_NAME);rec=co.actual(root,c["work"],portal_id,portal_image,portal_name);allowed={portal_id:rec}
         else:need(portal_image==portal_name=="-")
+        failure=previous_failed(r,b,root,d,review_pin,failed_scope_file,failed_scope_pin)
+        need(failure["portal_profile"]==allowed and now()<r.utc(failure["expires_at"]))
         guard=co.Guard(root,allowed);m,ids,docker,eng,stack=co.installed(op,rr,c,guard)
-        return fd,root,r,b,op,rr,c,v,code,co,guard,m,ids,docker,eng,stack,d,commit,credential,cards,ix,allowed,hr
+        return fd,root,r,b,op,rr,c,v,code,co,guard,m,ids,docker,eng,stack,d,commit,credential,cards,ix,allowed,hr,failure
     except BaseException:os.close(fd);raise
 
 def scope_record(r,c,commit,d,cards,ix,allowed,review_pin,standing_scope_pin,source_review_pin,directory_pin,owner_source,owner_utc,fence_until,owner_ref,policy_source,cap,dns,t):
@@ -212,7 +249,7 @@ def scope_record(r,c,commit,d,cards,ix,allowed,review_pin,standing_scope_pin,sou
        no_retry=True,no_publication=True,no_stoplists=True,no_extra_history=True)
 
 def prepare(*args):
-    ctx=context(*args[:-9]);fd,root,r,b,op,rr,c,v,code,co,guard,m,ids,docker,eng,stack,d,commit,credential,cards,ix,allowed,hr=ctx
+    ctx=context(*args[:-9]);fd,root,r,b,op,rr,c,v,code,co,guard,m,ids,docker,eng,stack,d,commit,credential,cards,ix,allowed,hr,failure=ctx
     directory_file,directory_pin,old_scope,owner_source,owner_utc,fence_until,owner_ref,policy_source,output=args[-9:]
     try:
         # Exact historical stop proof, not a fresh remote-dashboard claim.
@@ -228,12 +265,13 @@ def prepare(*args):
         local=module(c["local_helper"],LOCAL_SHA);_,cap=local.ca_evidence();dns=local.resolve();guard(docker)
         t=now();need(i.directory(r.decode(b.private(Path(directory_file),directory_pin)),t)==dd)
         s=scope_record(r,c,commit,d,cards,ix,allowed,args[9],args[12],args[13],directory_pin,owner_source,owner_utc,fence_until,owner_ref,policy_source,cap,dns,t)
-        need(owner_ref!=d["previous_owner_reference"]);s["historical_fence_sha256"]=r.pin(it["fence_sha256"]);s["prior_held28_snapshot_sha256"]=d["held_snapshot_sha256"]
-        out=Path(output);need(out.parent==Path("/dev/shm"));print("CORE_HELD28_COMBINED_METRICS_SCOPE_READY_OFF_NO_PROVIDER",put(out,r.enc(s)),flush=True)
+        need(owner_ref!=d["previous_owner_reference"] and all(s[k]==failure[k] for k in ("owner_reference","owner_source_sha256","owner_attested_at","owner_fence_until","policy_source_sha256")) and r.utc(s["expires_at"])<=r.utc(failure["expires_at"]))
+        s["historical_fence_sha256"]=r.pin(it["fence_sha256"]);s["prior_held28_snapshot_sha256"]=d["held_snapshot_sha256"];s["failed_zero_call_proof"]=failure
+        out=Path(output);need(out.parent==Path("/dev/shm"));print("CORE_HELD28_COMBINED_METRICS_SUCCESSOR_SCOPE_READY_OFF_NO_PROVIDER",put(out,r.enc(s)),flush=True)
     finally:os.close(fd)
 
 def validate_scope(r,s,c,d,cards,ix,allowed,review_pin,standing_scope_pin,source_review_pin,t):
-    need(set(s)==set("version action checked_at expires_at owner_reference owner_attested_at owner_fence_until owner_source_sha256 policy_source_sha256 held28_review_sha256 standing_scope_sha256 source_review_sha256 account revision network_index_sha256 reconciliation_index_sha256 directory_sha256 cards anchor local_portal_profile portal_profile_sha256 legacy_deploy_sha provider_ca_path provider_ca_sha256 provider_ipv4 exact_paths exact_stages max_calls max_generations target_network_seconds owner_standing_read_only_approved all_known_other_callers_fenced known_inflight_zero historical_remote_stop_verified fresh_remote_dashboard_verified current_local_provider_callers_absent unknown_external_callers_accepted remaining_capacity_unknown roster_frozen no_retry no_publication no_stoplists no_extra_history historical_fence_sha256 prior_held28_snapshot_sha256".split())
+    need(set(s)==set("version action checked_at expires_at owner_reference owner_attested_at owner_fence_until owner_source_sha256 policy_source_sha256 held28_review_sha256 standing_scope_sha256 source_review_sha256 account revision network_index_sha256 reconciliation_index_sha256 directory_sha256 cards anchor local_portal_profile portal_profile_sha256 legacy_deploy_sha provider_ca_path provider_ca_sha256 provider_ipv4 exact_paths exact_stages max_calls max_generations target_network_seconds owner_standing_read_only_approved all_known_other_callers_fenced known_inflight_zero historical_remote_stop_verified fresh_remote_dashboard_verified current_local_provider_callers_absent unknown_external_callers_accepted remaining_capacity_unknown roster_frozen no_retry no_publication no_stoplists no_extra_history historical_fence_sha256 prior_held28_snapshot_sha256 failed_zero_call_proof".split())
       and s["version"]==4 and s["action"]=="CORE_HELD28_COMBINED_METRICS_SCOPE_V4" and timedelta(0)<=t-r.utc(s["checked_at"])<=timedelta(minutes=5)
       and t+timedelta(seconds=150)<r.utc(s["expires_at"])<=r.utc(s["checked_at"])+timedelta(hours=2)
       and r.utc(s["expires_at"])<=r.utc(s["owner_fence_until"]) and timedelta(0)<=t-r.utc(s["owner_attested_at"])<=timedelta(hours=1)
@@ -241,7 +279,7 @@ def validate_scope(r,s,c,d,cards,ix,allowed,review_pin,standing_scope_pin,source
       and s["account"]==d["account"] and s["revision"]==d["revision"] and s["network_index_sha256"]==d["network_index_sha256"]
       and s["reconciliation_index_sha256"]==ix["reconciliation_index_sha256"] and s["cards"]==cards and s["anchor"] in cards
       and s["local_portal_profile"]==allowed and s["portal_profile_sha256"]==sha(r.enc(allowed)) and s["legacy_deploy_sha"]==c["legacy_sha"]
-      and s["prior_held28_snapshot_sha256"]==d["held_snapshot_sha256"]
+      and s["prior_held28_snapshot_sha256"]==d["held_snapshot_sha256"] and s["failed_zero_call_proof"]["previous_action"]=="HELD28_COMBINED_METRICS_ZERO_PROVIDER_CLOSED"
       and s["exact_paths"]==[*r.FOUR,r.FOUR[-1]] and s["exact_stages"]==["AUTH","TREE","METADATA","PAYMENT_NET_CHECKS","INDEPENDENT_HOUR_NET_CHECKS_DISCOUNT"] and s["max_calls"]==10 and s["max_generations"]==2 and s["target_network_seconds"]==180 and s["fresh_remote_dashboard_verified"] is False
       and all(s[k] is True for k in ("owner_standing_read_only_approved","all_known_other_callers_fenced","known_inflight_zero","historical_remote_stop_verified",
          "current_local_provider_callers_absent","unknown_external_callers_accepted","remaining_capacity_unknown","roster_frozen","no_retry","no_publication","no_stoplists","no_extra_history")))
@@ -250,14 +288,14 @@ def validate_scope(r,s,c,d,cards,ix,allowed,review_pin,standing_scope_pin,source
     return s
 
 def execute(mode,*args):
-    ctx=context(*args[:-2]);fd,root,r,b,op,rr,c,v,code,co,guard,m,ids,docker,eng,stack,d,commit,credential,cards,ix,allowed,hr=ctx
+    ctx=context(*args[:-2]);fd,root,r,b,op,rr,c,v,code,co,guard,m,ids,docker,eng,stack,d,commit,credential,cards,ix,allowed,hr,failure=ctx
     scope_file,scope_pin=args[-2:];started=False;released=False;cid=None;relay_proc=None;client=None;egress=None;target=None;before=None;status=None
     container="wokker-core-held28-combined-"+uuid4().hex[:12]
     try:
         s=validate_scope(r,r.decode(b.private(Path(scope_file),r.pin(scope_pin))),c,d,cards,ix,allowed,args[9],args[12],args[13],now())
         recon=root/"iiko-core-reconciled-authority-evidence"
         ri=r.decode(b.private(recon/"index.json",ix["reconciliation_index_sha256"]));it=r.decode(b.private(recon/"intent.json",ri["intent_sha256"]))
-        need(s["owner_reference"]!=d["previous_owner_reference"] and s["historical_fence_sha256"]==it["fence_sha256"] and it["fence"]["legacy_deploy_sha"]==c["legacy_sha"])
+        need(s["failed_zero_call_proof"]==failure and all(s[k]==failure[k] for k in ("owner_reference","owner_source_sha256","owner_attested_at","owner_fence_until","policy_source_sha256")) and r.utc(s["expires_at"])<=r.utc(failure["expires_at"]) and s["owner_reference"]!=d["previous_owner_reference"] and s["historical_fence_sha256"]==it["fence_sha256"] and it["fence"]["legacy_deploy_sha"]==c["legacy_sha"])
         ca=ca_bytes(s["provider_ca_path"],s["provider_ca_sha256"]);bm=module(Path(c["bridge"])/"private_tls_bridge.py",BRIDGE_SHA)
         ip=bm.safe_ip(s["provider_ipv4"]);need(ip in {x[4][0] for x in socket.getaddrinfo(bm.HOST,443,socket.AF_INET,socket.SOCK_STREAM)})
         values=b.decode(b.private(credential,owner=UID,limit=16384))
@@ -265,7 +303,7 @@ def execute(mode,*args):
             need(set(values)=={"binding","credentials"} and sha(values["binding"].encode())==commit["binding_sha256"])
             v.verify(values["credentials"],dict(credential_fingerprint=commit["credential_fingerprint"],company_fingerprint=commit["company_fingerprint"]),values["binding"])
         finally:values.clear()
-        if mode=="--check":print("CORE_HELD28_COMBINED_METRICS_HOST_READY_OFF_NO_DATABASE",flush=True);return
+        if mode=="--check":print("CORE_HELD28_COMBINED_METRICS_SUCCESSOR_HOST_READY_OFF_NO_DATABASE",flush=True);return
         guard(docker);started=True;stack("up","-d","--wait","--wait-timeout","60","--no-build","--pull","never","ledger",timeout=100)
         fresh=dict(c);fresh.pop("ledger_cid",None);_,_,cid,_,_=co.setup_gate(rr,fresh,guard)
         def psql(sql):return r.decode(stack("exec","-T","ledger","psql","-XAtq","-v","ON_ERROR_STOP=1","-h","/var/run/postgresql","-d",r.DB,inp=sql.encode(),timeout=30))
@@ -278,7 +316,7 @@ def execute(mode,*args):
              "--user","10011:10011","--log-driver","none","--mount",f"type=volume,src={m.SOCKET},dst=/run/postgresql,readonly",
              "--entrypoint","stat",ids["collector"],"-Lc","%d|%i|%u","/run/postgresql/.s.PGSQL.5432")
         dev,ino,suid=map(int,st.decode().strip().split("|"));need(dev>0 and ino>0 and suid==999)
-        guard(docker,{cid});need(hr.qualify(r,root,args[11],args[12],args[13])==d);need(validate_scope(r,r.decode(b.private(Path(scope_file),scope_pin)),c,d,cards,ix,allowed,args[9],args[12],args[13],now())==s)
+        guard(docker,{cid});need(hr.qualify(r,root,args[11],args[12],args[13])==d and previous_failed(r,b,root,d,args[9],args[14],args[15])==failure);need(validate_scope(r,r.decode(b.private(Path(scope_file),scope_pin)),c,d,cards,ix,allowed,args[9],args[12],args[13],now())==s)
         os.mkdir(TARGET,0o700,dir_fd=fd);os.fsync(fd);target=root/TARGET;state=target/"state";state.mkdir(mode=0o700);os.chown(state,UID,UID)
         policy_file=target/"combined-metrics-policy.json";ca_file=target/"provider-ca.pem";put(ca_file,ca,0,0o444)
         policy={k:s[k] for k in ("checked_at","expires_at","owner_reference","max_generations","owner_standing_read_only_approved","all_known_other_callers_fenced","unknown_external_callers_accepted","roster_frozen","no_retry","no_publication","no_stoplists","no_extra_history")}
@@ -290,7 +328,7 @@ def execute(mode,*args):
         raw=r.enc(policy);need(len(raw)<=16384);pp=put(policy_file,raw,UID)
         final=sql[:-len("ROLLBACK;\n")]+"COMMIT;\n"
         put(target/"intent.json",r.enc(dict(version=1,action="HELD28_COMBINED_METRICS_TWO_GENERATIONS_NO_REPLAY",scope_sha256=scope_pin,policy_sha256=pp,review_sha256=args[9],
-          held28_proof_sha256=args[9],before_snapshot_sha256=before["snapshot"],released_snapshot_sha256=review["snapshot"],release_sql_sha256=sha(final.encode()),publication_allowed=False)));sync_dir(target)
+          failed_zero_call_sha256=failure["previous_sha256"],held28_proof_sha256=args[9],before_snapshot_sha256=before["snapshot"],released_snapshot_sha256=review["snapshot"],release_sql_sha256=sha(final.encode()),publication_allowed=False)));sync_dir(target)
         released=True;need(psql(final)==review);put(target/"release-result.json",r.enc(review));sync_dir(target)
         egress=Path("/dev/shm")/("wokker-core-held20-standing-"+uuid4().hex[:12]);egress.mkdir(mode=0o750);os.chown(egress,0,UID);egress.chmod(0o750)
         def launch(argv,log):
@@ -345,7 +383,7 @@ def execute(mode,*args):
 def review_only(*args):
     ctx=context(*args)
     try:
-        r=ctx[2];allowed=ctx[-2];d=ctx[16]
+        r=ctx[2];allowed=ctx[-3];d=ctx[16]
         print("CORE_HELD28_COMBINED_METRICS_REVIEW_READY_NO_DATABASE_NO_PROVIDER",sha(r.enc(d)),sha(r.enc(allowed)),flush=True)
     finally:os.close(ctx[0])
 def stop_signal(*_):raise KeyboardInterrupt()
@@ -355,8 +393,8 @@ if __name__=="__main__":
     else:
         try:
             signal.signal(signal.SIGTERM,stop_signal);signal.signal(signal.SIGINT,stop_signal)
-            if sys.argv[1]=="--review":need(len(sys.argv)==19);review_only(*sys.argv[2:])
-            elif sys.argv[1]=="--prepare":need(len(sys.argv)==28);prepare(*sys.argv[2:])
-            elif sys.argv[1] in ("--check","--execute"):need(len(sys.argv)==21);execute(*sys.argv[1:])
+            if sys.argv[1]=="--review":need(len(sys.argv)==21);review_only(*sys.argv[2:])
+            elif sys.argv[1]=="--prepare":need(len(sys.argv)==30);prepare(*sys.argv[2:])
+            elif sys.argv[1] in ("--check","--execute"):need(len(sys.argv)==23);execute(*sys.argv[1:])
             else:raise ValueError("HOLD")
-        except BaseException:print("CORE_HELD18_TWO_READ_HOST_HOLD_NO_REPLAY",flush=True);raise SystemExit(78) from None
+        except BaseException:print("CORE_HELD28_COMBINED_METRICS_SUCCESSOR_HOST_HOLD_NO_REPLAY",flush=True);raise SystemExit(78) from None

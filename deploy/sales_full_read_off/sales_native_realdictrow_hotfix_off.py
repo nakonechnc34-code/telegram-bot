@@ -82,10 +82,10 @@ def load_state():
     need(gitblob(raw(STATE/"portal-code"/"native_gateway.py",0o440,UID))==PINS["native_gateway.py"] and gitblob(raw(STATE/"public_employee_full_sales_sidecar_realdictrow_runtime.py"))==PINS["public_employee_full_sales_sidecar_realdictrow_runtime.py"])
     for n in ("legacy_reader.py","current_source.py"):need(gitblob(raw(STATE/"portal-code"/n,0o440,UID))==ORIGINAL[n])
     return q,o
-def context(q,o):
+def context(q,o,exact_ids=False):
     oldq,g,sh,source,helper,guest,gq,android,aq,ui,base,primary,worker,args=current(o)
     p=q["plan"];prev,_,v,r,b,st,op,db,peer,im,pub,h=base
-    need(primary==p["primary_container_id"] and worker==p["worker_container_id"] and sha(op.config()[0])==p["caddy_sha256"] and args==p["old_args"] and new_args(args,o.STATE)==p["new_args"])
+    need((not exact_ids or primary==p["primary_container_id"] and worker==p["worker_container_id"]) and sha(op.config()[0])==p["caddy_sha256"] and args==p["old_args"] and new_args(args,o.STATE)==p["new_args"])
     return guest,android,base
 def direct(q,o,guest,android,base):
     prev,_,v,r,b,st,op,p,peer,im,pub,h=base;pid,proxy,gid=android.peer(op,st)
@@ -141,11 +141,10 @@ def activate(opt):
         if not DROP.parent.exists():DROP.parent.mkdir(mode=0o755);created_dir=True
         write(DROP,DROP_BODY,0o644);b.command(["systemctl","daemon-reload"]);b.command(["systemctl","reset-failed",o.SIDE_UNIT.name]);b.command(["systemctl","start",o.SIDE_UNIT.name],timeout=45)
         for _ in range(90):
-            try:guest,android,base=context(q,o);cid=direct(q,o,guest,android,base);break
+            try:guest,android,base=context(q,o,True);cid=direct(q,o,guest,android,base);break
             except Exception:time.sleep(.5)
         else:raise RuntimeError("HOLD_HOTFIX_READY")
-        for path in ("/sales","/sales/mobile","/sales/css","/api/portal/sales/restaurants"):
-            if path=="/sales/css":continue
+        for path in ("/sales","/sales/mobile","/sales.css","/api/portal/sales/restaurants"):
             need(op.probe(path)[0]==401)
         write(STATE/"applied.json",canon({"format":"WOKKER_SALES_REALDICTROW_PORTAL_HOTFIX_APPLIED_V1","plan_pin":pin,"old_sidecar_container_id":plan["old_sidecar_container_id"],"sidecar_container_id":cid,"primary_container_id":plan["primary_container_id"],"worker_container_id":plan["worker_container_id"],"primary_restart":False,"caddy_restart":False,"worker_code_changed":False,"session_revoke":False}),0o400)
     except Exception as e:

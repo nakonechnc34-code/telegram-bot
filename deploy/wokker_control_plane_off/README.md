@@ -40,6 +40,27 @@ build/start any container. Review invokes solely the exact local known
 review-only operator. The signed plan pin is calculated from the exact receipt
 and is printed; no raw output, private paths or data are exposed to browser.
 
+## Transfer any future exact public source bundle without execution
+
+A root-owned mode0600 JSON file may describe an exact PR+commit, required
+successful run IDs and job names, paths and SHA256 values. The format is
+`WOKKER_STAGE_ONLY_PUBLIC_BUNDLE_V1` with fields format, repo, pr, commit,
+ci (run-id string → job name) and files (relative repo path → SHA256).
+Only the fixed WOKKER public repository, explicit immutable commit,
+64 files maximum and 16 MB maximum are permitted. Paths must be confined
+to known source prefixes; traversal, symlinks, branch heads and redirects
+are denied. Then one local command stages everything:
+
+```
+python3 -I -B /root/wokkerctl stage-bundle --manifest /root/exact-release-manifest.json
+```
+
+This does not grant execution: the root-protected immutable bundle contains
+only source/CI/manifest receipts, with execution_allowed=false and
+activation_allowed=false. No generic shell or manifest-supplied operator
+ever runs. Adding a live recipe still requires a separately reviewed
+exact named operator.
+
 This first candidate intentionally **cannot apply while persistent core is
 active, failed, activating, unknown, or otherwise not independently inactive
 and clean**. It cannot stop or drain the core. Wait for separately owner-approved

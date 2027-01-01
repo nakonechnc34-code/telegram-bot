@@ -102,6 +102,32 @@ def prepare(key,fetch=https):
     for n,b in blobs.items():write((p if n==r["operator"] else p/"source")/n,b)
     write(p/"ci.json",enc(ci));verify_stage(p,r);change(p,key,"STAGED")
     print("WOKKER_MANAGEMENT_STAGED_OFF",key,r["commit"],flush=True)
+def bundle_plan(n):
+    q=dec(raw(n,100000))
+    need(type(q)is dict and set(q)=={"format","repo","pr","commit","ci","files"} and q["format"]=="WOKKER_STAGE_ONLY_PUBLIC_BUNDLE_V1" and q["repo"]==REPO and type(q["pr"])is int and 0<q["pr"]<10000000 and type(q["commit"])is str and re.fullmatch(r"[a-f0-9]{40}",q["commit"]))
+    need(type(q["ci"])is dict and 1<=len(q["ci"])<=8 and all(type(k)is str and k.isdigit() and 1<=len(k)<=20 and type(v)is str and re.fullmatch(r"[A-Za-z0-9 _.-]{1,80}",v) for k,v in q["ci"].items()))
+    files=q["files"];need(type(files)is dict and 1<=len(files)<=64 and all(type(k)is str and len(k)<=240 and re.fullmatch(r"(?:deploy|frontend|routes|utils|scripts|docs)/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*",k) and all(t not in (".","..") for t in k.split("/")) and pin(v) for k,v in files.items()))
+    # Reject collisions between files and directory path prefixes.
+    need(not any(a!=b and b.startswith(a+"/") for a in files for b in files))
+    return q
+def stage_bundle(manifest,fetch=https):
+    # Generic public source transfer ONLY: no scripts are executed, no release
+    # is entered into the executable allowlist, no service config is modified.
+    q=bundle_plan(manifest);key=sha(enc(q));dest=BASE/("bundle-"+key);need(not dest.exists())
+    ci=ci_verify(q,fetch);blobs={};size=0
+    for path,h in q["files"].items():
+        b=fetch("https://raw.githubusercontent.com/"+REPO+"/"+q["commit"]+"/"+path);need(sha(b)==h);size+=len(b);need(size<=16_000_000);blobs[path]=b
+    dest.mkdir(mode=0o700);(dest/"source").mkdir(mode=0o700);fsync_dir(BASE)
+    for path,b in blobs.items():
+        parent=dest/"source"
+        for part in path.split("/")[:-1]:
+            parent=parent/part
+            if not parent.exists():parent.mkdir(mode=0o700);fsync_dir(parent.parent)
+            folder(parent)
+        write(parent/path.split("/")[-1],b)
+    write(dest/"manifest.json",enc(q));write(dest/"ci.json",enc(ci))
+    write(dest/"staged.json",enc(dict(format="WOKKER_PUBLIC_BUNDLE_STAGED_OFF_V1",manifest_sha256=key,ci_sha256=sha(enc(ci)),files=len(blobs),bytes=size,execution_allowed=False,activation_allowed=False)))
+    print("WOKKER_PUBLIC_BUNDLE_STAGED_OFF",key,len(blobs),flush=True)
 def unit_state(unit):
     need(unit in UNITS.values())
     try:
@@ -188,7 +214,7 @@ def export_status():
         old=(p/"status.json").lstat();need(stat.S_ISREG(old.st_mode) and old.st_uid==0 and old.st_gid==19002 and stat.S_IMODE(old.st_mode)==0o440 and old.st_nlink==1)
     atomic(p/"status.json",enc(status()),0o440,19002)
 def main():
-    a=argparse.ArgumentParser();a.add_argument("mode",choices=("status","export-status","prepare","review","authorize","apply"));a.add_argument("release",nargs="?",choices=tuple(RELEASES));a.add_argument("--approval-ref");v=a.parse_args()
+    a=argparse.ArgumentParser();a.add_argument("mode",choices=("status","export-status","stage-bundle","prepare","review","authorize","apply"));a.add_argument("release",nargs="?",choices=tuple(RELEASES));a.add_argument("--approval-ref");a.add_argument("--manifest");v=a.parse_args()
     need(os.geteuid()==0);folder(BASE)
     # Lock spans all queue operations; no other update can overlap or retry
     # an uncertain apply. No public socket, HTTP listener or root command broker.
@@ -196,6 +222,10 @@ def main():
     try:
         st=os.fstat(lock);need(st.st_uid==0 and stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1)
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if v.mode=="stage-bundle":
+            need(v.release is None and v.approval_ref is None and v.manifest is not None)
+            stage_bundle(Path(v.manifest));return
+        need(v.manifest is None)
         if v.mode in ("status","export-status"):need(v.release is None and v.approval_ref is None);print(enc(status()).decode()) if v.mode=="status" else export_status()
         elif v.mode=="prepare":need(v.release is not None and v.approval_ref is None);prepare(v.release)
         elif v.mode=="review":need(v.release is not None and v.approval_ref is None);review(v.release)

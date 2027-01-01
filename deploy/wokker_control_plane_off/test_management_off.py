@@ -23,6 +23,15 @@ class Management(unittest.TestCase):
     def tearDown(self):self.patch.stop();self.temp.cleanup()
     def stage(self):
         m.prepare(KEY,fixture_fetch);return self.p/KEY
+    def test_generic_bundle_transfer_off_no_execution(self):
+        plan=dict(format="WOKKER_STAGE_ONLY_PUBLIC_BUNDLE_V1",repo=m.REPO,pr=R["pr"],commit=R["commit"],ci=R["ci"],files={"deploy/sales_full_read_off/"+n:h for n,h in R["files"].items()})
+        f=self.p/"plan.json";m.write(f,m.enc(plan))
+        with patch.object(m,"exact_operator",side_effect=AssertionError):m.stage_bundle(f,fixture_fetch)
+        dst=self.p/("bundle-"+m.sha(m.enc(plan)));receipt=m.dec(m.raw(dst/"staged.json"))
+        self.assertFalse(receipt["execution_allowed"]);self.assertFalse(receipt["activation_allowed"])
+        self.assertEqual(receipt["files"],3)
+        bad=self.p/"bad.json";plan["files"]={"deploy/../escape":"a"*64};m.write(bad,m.enc(plan))
+        with self.assertRaises(RuntimeError):m.stage_bundle(bad,fixture_fetch)
     def test_exact_source_ci_and_duplicate_or_tampered_denied(self):
         p=self.stage();self.assertEqual(m.state(p)["phase"],"STAGED");m.verify_stage(p,R)
         with self.assertRaises(RuntimeError):m.prepare(KEY,fixture_fetch)

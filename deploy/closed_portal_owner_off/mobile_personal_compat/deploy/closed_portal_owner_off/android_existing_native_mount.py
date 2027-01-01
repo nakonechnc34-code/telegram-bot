@@ -207,7 +207,7 @@ class AndroidMount:
         status=await self.unchanged(request,user,doc,keys);stage(request,"scope_recheck")
         if status:return response({"error":"workspace_unavailable"},status)
         from utils.portal_staff_orders_policy import native_staff_access
-        directory=bool(self.personal is not None and self.personal.contact_directory is not None and native_staff_access(user))
+        directory=bool(self.personal is not None and self.personal.directory_ready and native_staff_access(user))
         stage(request,"workspace_response");return response({"name":user.get("full_name") or "Сотрудник","role":role_for(user.get("position"),user.get("is_super_admin") is True).value,
                          "modules":["sales"] if keys else [],"home":{"tiles":[],"preview_tiles":[],"directory":directory,"news":False,"position":user.get("position") or ""}})
     async def home_directory(self,request):
@@ -215,8 +215,8 @@ class AndroidMount:
         user=await self.sessions.current(request)
         if not user:return response({"error":"unauthorized"},401)
         if not native_staff_access(user):return response({"error":"forbidden"},403)
-        if self.personal is None or self.personal.contact_directory is None:return response({"error":"module_held"},404)
-        try:data=await self.personal.contacts(user,native=True)
+        if self.personal is None or not self.personal.directory_ready:return response({"error":"module_held"},404)
+        try:data=await self.personal.contacts(user,native=True,session_key=self.sessions.key(request) if self.personal.full_reader is not None else None)
         except Exception:return response({"error":"directory_unavailable"},503)
         if await self.sessions.current(request)!=user:return response({"error":"scope_changed"},403)
         return response(data)

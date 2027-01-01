@@ -266,6 +266,9 @@ async function openProfile(){
       const med=medalInfo(mb.status,items,true);
       if(med){const box=el("section",null,"staff-reading");box.append(med);content.append(box);}
     }
+    if(data.personal_fields_only === true){
+      content.append(el("p","Медкнижка и данные работы пока недоступны.","notice"),profileExit());report("");return;
+    }
     content.append(profileExit());report("");
     void fetch("/api/portal/employee/workdesk",{method:"POST",credentials:"same-origin",cache:"no-store",
       headers:{"Content-Type":"application/json"},body:"{}",signal:op.signal}).then(r=>r.ok?r.json():null).then(data=>{

@@ -154,7 +154,7 @@ def build_app(backend, *, sales_mount=None):
             return web.json_response({"error":"portal_unavailable"},status=503,
                                      headers={"Cache-Control":"no-store"})
     app=web.Application(client_max_size=16*1024,middlewares=[exact])
-    if not portal.register_portal_pilot(app,frontend=FRONTEND,owner_pilot=backend):
+    if not portal.register_portal_pilot(app,frontend=FRONTEND,owner_pilot=backend,closed_owner_sales_mount=sales_mount is not None):
         raise RuntimeError("HOLD portal registrar")
     async def root(request):
         # Actual desktop page (mobile pilot intentionally not enabled).

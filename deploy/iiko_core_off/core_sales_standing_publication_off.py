@@ -37,7 +37,7 @@ def next_generation(t,last_started,account_due,buckets,remaining_calls,ledger_ro
     if due>t:return dict(action="WAIT_DURABLE_COOLDOWN",not_before=due.isoformat())
     return dict(action="BEGIN_NEW_SIX_ORDINAL_GENERATION",not_before=t.isoformat())
 
-def _proposed_pointer(source,review,transfer,proof,previous,previous_source,previous_review,approval_ref,t,allow_rollover):
+def _proposed_pointer(source,review,transfer,proof,previous,previous_source,previous_review,approval_ref,t,allow_rollover,require_fresh=True):
     """Validate metadata-only lineage; caller has already verified exact root
     materializer and source SHA under immutable protected directory. No raw
     provider result, no authorization by a client supplied pointer.
@@ -61,7 +61,7 @@ def _proposed_pointer(source,review,transfer,proof,previous,previous_source,prev
       and proof["transfer_receipt_sha256"]==pin(source["transfer_receipt_sha256"]) and proof["publication_allowed"] is False
       and sha(enc(transfer))==source["transfer_receipt_sha256"] and transfer["projection_sha256"]==review["projection_sha256"] and transfer["source_review_sha256"]==source["source_review_sha256"] and transfer["candidate_sha256"]==source["source_candidate_sha256"] and transfer["scope_sha256"]==source["source_scope_sha256"] and transfer["publication_allowed"] is False)
     started=utc(source["revenue_observed_not_before"]);observed=utc(source["metric_completion_observed_at"]);completed=utc(source["completion_receipt_time"])
-    need(started<=observed<=completed<=t and t-completed<=timedelta(minutes=10))
+    need(started<=observed<=completed<=t and (not require_fresh or t-completed<=timedelta(minutes=10)))
     names=source["names"];dates=source["dates"];points=source["points"]
     need(len(names)==14 and len(dates)==2 and len(points)==28 and {(x["restaurant_key"],x["business_day"]) for x in points}=={(k,d) for k in names for d in dates})
     present=0

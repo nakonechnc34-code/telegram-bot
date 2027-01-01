@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
 """Approved full original Sales web sidecar and private reader supervisor.
 
-Entry/Android primary container remains running; exact Caddy route-only
-switch after sidecar direct proof. Session secret/DB/history/provider untouched.
-On any failure restore exact old Caddy/drop, keep original private worker.
+Controlled short Caddy 2.6.2 route switch after sidecar direct proof.
+Primary/sidecar dependency restart is explicit; session secret, DB history
+and private worker remain unchanged. Exact emergency rollback.
 """
 import argparse,hashlib,importlib.util,json,os,re,stat,subprocess,sys,time,traceback
 from pathlib import Path
-STATE=Path("/mnt/wokker-db-secure/employee-full-sales-web-v1")
+STATE=Path("/mnt/wokker-db-secure/employee-full-sales-web-v2")
 HTTP=Path("/run/wokker-sales-full-web/portal.sock")
 NAME="wokker-sales-full-web"
 UID=19002
 SIDE_UNIT=Path("/etc/systemd/system/wokker-sales-full-web.service")
 WORK_UNIT=Path("/etc/systemd/system/wokker-sales-full-reader-supervisor.service")
 PRIMARY="wokker-employee-entry.service"
-SOURCE_HEAD="9d1fa237a5de83d9a7feab4392b37f3ec5d99cf5"
-PINS={"public_employee_full_sales_sidecar_runtime.py":"8e4459ee7bbddc66c580ee04e889ddc8d020afc9","sales_full_sidecar_paths.py":"9f13e238218b869047002ef033a7c436684a670c","Caddyfile.employee-full-sales-sidecar":"5b7413de5399a15876b4397d395f9e521ef1cab6","full_sales_entry_restart_guard.py":"317bd3bd0d3a99033f4f719aa1926c4848726069","full_sales_web_shadow_off.py":"e61a18c3d4fa0758c5923045724f8c29629659a7","public_employee_guest_composed_runtime.py":"32ae04735f02a0b889a0f992692a479f1b275633"}
+SOURCE_HEAD="68a0965e9bd0a08a9ab7171de8673cc47096d596"
+PINS={"public_employee_full_sales_sidecar_runtime.py":"8e4459ee7bbddc66c580ee04e889ddc8d020afc9","sales_full_sidecar_paths.py":"9f13e238218b869047002ef033a7c436684a670c","Caddyfile.employee-full-sales-sidecar":"5b7413de5399a15876b4397d395f9e521ef1cab6","full_sales_entry_restart_guard.py":"43e3ce8fe5d4c10cdaf7529f1af735df8b29b969","full_sales_web_shadow_off.py":"78d1fdf2175789c807bc3afbb2d982c077ab39af","public_employee_guest_composed_runtime.py":"32ae04735f02a0b889a0f992692a479f1b275633"}
 OP=STATE/"full_sales_web_sidecar_operator.py"
 WORK_BODY=f"""[Unit]
 Description=WOKKER full Sales private reader supervisor
@@ -94,26 +94,28 @@ def collect(opt):
     need(sr["plan_pin"]==sha(canon(sr["plan"])) and done=={"format":"WOKKER_FULL_SALES_WEB_SHADOW_RESULT_V1","plan_pin":sr["plan_pin"],"base_container_id":sr["plan"]["base_container_id"],"worker_container_id":sr["plan"]["worker_container_id"],"worker_applied_sha256":sr["plan"]["worker_applied_sha256"],"public_changes":False,"provider_calls":False,"business_writes":False,"anonymous_shadow_ready":True})
     now,guest,gq,android,aq,ui,base=sh.current(shadow_source,helpers)
     need(now==sr["plan"] and not any(os.path.lexists(p) for p in (STATE,SIDE_UNIT,WORK_UNIT,HTTP.parent)))
-    prev,_,v,r,b,st,op,p,peer,im,pub,h=base;g=sh.module(helpers).guard()
+    prev,_,v,r,b,st,op,p,peer,im,pub,h=base;g=sh.emergency()
     guard=module(source/"full_sales_entry_restart_guard.py","reviewed_new_entry_guard")
     old_caddy=op.config()[0];new=files["Caddyfile.employee-full-sales-sidecar"]
     # Imported route list must be exact separately pinned source.
     exact_paths(old_caddy,new);android.validate_caddy(op,st,source/"Caddyfile.employee-full-sales-sidecar")
     need(android.raw(g.DROP,0o644)==g.DROP_BODY)
-    plan=dict(format="WOKKER_FULL_SALES_WEB_SIDECAR_REVIEW_V1",source_head=SOURCE_HEAD,source_blobs=PINS,shadow_source_blobs=sh.SOURCES,helper_blobs=sh.HELPERS,
+    op.caddy_binary(st["plan"]["caddy_binary_sha256"])
+    version=subprocess.run([str(op.CADDY_BIN),"version"],capture_output=True,timeout=10,env=guest.ENV);need(version.returncode==0 and version.stdout.decode().split()[0].lstrip("v")=="2.6.2")
+    plan=dict(format="WOKKER_FULL_SALES_WEB_SIDECAR_REVIEW_V2",source_head=SOURCE_HEAD,source_blobs=PINS,shadow_source_blobs=sh.SOURCES,helper_blobs=sh.HELPERS,
       shadow_review_sha256=sha(raw(opt.shadow_review)),shadow_result_sha256=sha(raw(opt.shadow_result)),shadow_plan_pin=sr["plan_pin"],
-      base_container_id=now["base_container_id"],worker_applied_sha256=now["worker_applied_sha256"],worker_container_id=now["worker_container_id"],combined_sales_plan_pin=now["combined_sales_plan_pin"],
+      base_container_id=now["base_container_id"],emergency_state_sha256=now["emergency_state_sha256"],emergency_applied_sha256=now["emergency_applied_sha256"],worker_applied_sha256=now["worker_applied_sha256"],worker_container_id=now["worker_container_id"],combined_sales_plan_pin=now["combined_sales_plan_pin"],
       old_drop_sha256=sha(g.DROP_BODY),new_drop_sha256=sha(guard.DROP_BODY),old_caddy_sha256=sha(old_caddy),new_caddy_sha256=sha(new),
       entry_guard_sha256=sha(files["full_sales_entry_restart_guard.py"]),operator_sha256=sha(raw(Path(__file__))),worker_unit_sha256=sha(WORK_BODY),sidecar_unit_sha256=sha(SIDE_BODY),
-      provider_calls=False,business_writes=False,session_revoke=False,primary_restart=False,future_primary_composed_restart=True,apk_changed=False,caddy_restart=True)
+      provider_calls=False,business_writes=False,session_revoke=False,primary_restart=True,future_primary_composed_restart=True,apk_changed=False,caddy_restart=True,cutover_mode="CONTROLLED_CADDY_RESTART_PARTOF_PRIMARY_2_6_2")
     return plan,files,shadow_files,{k:raw(helpers/k) for k in sh.HELPERS},old_caddy,g,guard,base
 def review(opt):
     plan,*_=collect(opt);out=folder(opt.output_dir);need(not list(out.iterdir()));pin=sha(canon(plan));write(out/"review.json",canon({"plan":plan,"plan_pin":pin}));print("FULL_SALES_SIDECAR_DURABLE_REVIEW_OK_NO_CHANGES",pin,flush=True)
 def load_state():
     q=json.loads(raw(STATE/"state.json"));p=q["plan"]
-    need(q["format"]=="WOKKER_FULL_SALES_WEB_SIDECAR_STATE_V1" and q["plan_pin"]==sha(canon(p)) and re.fullmatch(r"[a-f0-9]{64}",q["approval_pin"]) and
+    need(q["format"]=="WOKKER_FULL_SALES_WEB_SIDECAR_STATE_V2" and q["plan_pin"]==sha(canon(p)) and re.fullmatch(r"[a-f0-9]{64}",q["approval_pin"]) and
       p["operator_sha256"]==sha(raw(Path(__file__))) and p["source_blobs"]==PINS and p["worker_unit_sha256"]==sha(WORK_BODY)==sha(raw(WORK_UNIT)) and p["sidecar_unit_sha256"]==sha(SIDE_BODY)==sha(raw(SIDE_UNIT))
-      and all(gitblob(raw(STATE/name))==x for name,x in PINS.items()) and p["provider_calls"] is p["business_writes"] is p["session_revoke"] is p["primary_restart"] is p["apk_changed"] is False)
+      and all(gitblob(raw(STATE/name))==x for name,x in PINS.items()) and p["provider_calls"] is p["business_writes"] is p["session_revoke"] is p["apk_changed"] is False and p["primary_restart"] is p["caddy_restart"] is True and p["cutover_mode"]=="CONTROLLED_CADDY_RESTART_PARTOF_PRIMARY_2_6_2")
     guard=module(STATE/"full_sales_entry_restart_guard.py","current_full_entry_guard")
     sh=module(STATE/"full_sales_web_shadow_off.py","current_full_web_shadow")
     source,helper,_=sh.verify_sources(STATE/"shadow-source",STATE/"helper")
@@ -201,24 +203,45 @@ def stop():
         op.docker(["stop","--time","8",NAME],timeout=20)
     need(op.docker(["container","inspect",NAME],missing=True) is None);cleanup_http()
 def rollback(base,guard,g,old_caddy,new_caddy):
+    # Roll back Caddy bytes while exact v2 guard is still installed. Stop the
+    # failed sidecar and exact primary, then restore emergency drop BEFORE
+    # restarting Caddy, so its PartOf dependency can only start safe wrapper.
     prev,_,v,r,b,st,op,p,peer,im,pub,h=base
     guest,gq,android,aq,ui,base,_=guard.native_state(require_fresh=False)
     current=op.config()[0];need(current in (old_caddy,new_caddy))
-    if current==new_caddy:android.switch_caddy(op,st,new_caddy,old_caddy)
+    changed=current==new_caddy
+    if changed:
+        cur,meta=op.config();need(cur==new_caddy);op.replace_config(new_caddy,old_caddy,meta)
     b.command(["systemctl","stop",SIDE_UNIT.name,WORK_UNIT.name],timeout=60,ok=False)
     b.command(["systemctl","disable",SIDE_UNIT.name,WORK_UNIT.name],timeout=30,ok=False)
     need(op.docker(["container","inspect",NAME],missing=True) is None)
+    c=op.inspect_container();preserve=False
+    if not changed and b.command(["systemctl","is-active",op.SERVICE],ok=False).returncode==0 and c is not None:
+        preserve=(guard.exact_primary_args(c,guest,android,ui,v,op,r)==g.primary_args(guest,android,ui,v,op,r,True))
+    if not preserve:
+        b.command(["systemctl","stop",b.SERVICE],timeout=45,ok=False)
+        need(op.inspect_container() is None)
     if android.raw(g.DROP,0o644)==guard.DROP_BODY:ui.replace_drop(guard.DROP_BODY,g.DROP_BODY)
     else:need(android.raw(g.DROP,0o644)==g.DROP_BODY)
     for f,body in ((SIDE_UNIT,SIDE_BODY),(WORK_UNIT,WORK_BODY)):
         if f.exists():need(raw(f)==body);f.unlink()
     b.command(["systemctl","daemon-reload"])
-    gg,gq,aa,aq,uu,bb,phase=g.native_state();gg.profile(gq,aa,aq,uu,bb)
-    print("FULL_SALES_SIDECAR_ROLLBACK_PRIMARY_READY_PRIVATE_WORKER_PRESERVED",flush=True)
+    if changed or b.command(["systemctl","is-active",op.SERVICE],ok=False).returncode!=0:
+        op.caddy_binary(st["plan"]["caddy_binary_sha256"]);op.command(["systemctl","restart",op.SERVICE],timeout=45)
+    if not preserve:
+        b.command(["systemctl","reset-failed",b.SERVICE]);b.command(["systemctl","start",b.SERVICE],timeout=45)
+    for _ in range(90):
+        try:
+            gg,gq,aa,aq,uu,bb,phase=g.native_state();g.base_profile(gg,gq,aa,aq,uu,bb);break
+        except Exception:time.sleep(.5)
+    else:raise RuntimeError("HOLD_EMERGENCY_PRIMARY_ROLLBACK_READY")
+    sh=module(STATE/"full_sales_web_shadow_off.py","rollback_full_shadow");_,_,worker_id=worker_status(g,sh,STATE/"helper",bb)
+    need(worker_id==json.loads(raw(STATE/"state.json"))["plan"]["worker_container_id"])
+    print("FULL_SALES_SIDECAR_ROLLBACK_EMERGENCY_PRIMARY_READY_PRIVATE_WORKER_PRESERVED",flush=True)
 def activate(opt):
     plan,files,shadow_files,helpers,old_caddy,g,guard,base=collect(opt)
     pin=sha(canon(plan));reviewed=raw(opt.review_receipt);need(json.loads(reviewed)=={"plan":plan,"plan_pin":pin} and opt.approved_plan==pin and re.fullmatch(r"[A-Za-z0-9_.:-]{8,160}",opt.approval_ref))
-    q=dict(format="WOKKER_FULL_SALES_WEB_SIDECAR_STATE_V1",plan=plan,plan_pin=pin,approval_pin=sha(canon({"plan":pin,"review":sha(reviewed),"ref":opt.approval_ref})))
+    q=dict(format="WOKKER_FULL_SALES_WEB_SIDECAR_STATE_V2",plan=plan,plan_pin=pin,approval_pin=sha(canon({"plan":pin,"review":sha(reviewed),"ref":opt.approval_ref})))
     STATE.mkdir(mode=0o700);(STATE/"shadow-source").mkdir(mode=0o700);(STATE/"helper").mkdir(mode=0o700)
     write(OP,raw(Path(__file__)))
     for k,data in files.items():write(STATE/k,data,0o444 if k.endswith((".py","sidecar")) else 0o600)
@@ -226,7 +249,7 @@ def activate(opt):
     for k,data in helpers.items():write(STATE/"helper"/k,data)
     write(STATE/"old-drop",g.DROP_BODY);write(STATE/"old-Caddyfile",old_caddy);write(STATE/"state.json",canon(q))
     prev,_,v,r,b,st,op,p,peer,im,pub,h=base;guest,gq,android,aq,ui,base,phase=g.native_state()
-    need(guest.profile(gq,android,aq,ui,base)==plan["base_container_id"])
+    need(g.base_profile(guest,gq,android,aq,ui,base)==plan["base_container_id"])
     touched=False;new=files["Caddyfile.employee-full-sales-sidecar"]
     try:
         write(WORK_UNIT,WORK_BODY,0o644);write(SIDE_UNIT,SIDE_BODY,0o644);ui.replace_drop(g.DROP_BODY,guard.DROP_BODY);touched=True
@@ -238,16 +261,36 @@ def activate(opt):
             except Exception:time.sleep(.5)
         else:raise RuntimeError("HOLD_SIDECAR_DIRECT_BEFORE_CADDY")
         need(guard.base_profile(guest,gq,android,aq,ui,base)==plan["base_container_id"])
+        # Caddy 2.6.2/admin off cannot reload without restart; PartOf causes
+        # primary/sidecar restart. Exact composed guard is installed first.
         android.switch_caddy(op,st,old_caddy,new)
-        need(guard.base_profile(guest,gq,android,aq,ui,base)==plan["base_container_id"])
+        b.command(["systemctl","start",WORK_UNIT.name,SIDE_UNIT.name],timeout=45)
+        for _ in range(120):
+            try:
+                guest,gq,android,aq,ui,base,phases=guard.native_state()
+                primary_id=guard.base_profile(guest,gq,android,aq,ui,base)
+                cid=direct(guest,android,ui,base,sh,STATE/"shadow-source")
+                _,_,worker_id=worker_status(guard,sh,STATE/"helper",base);need(worker_id==plan["worker_container_id"])
+                break
+            except Exception:time.sleep(.5)
+        else:raise RuntimeError("HOLD_EXACT_COMPOSED_PRIMARY_SIDECAR_AFTER_CADDY")
         for path in ("/sales","/sales/mobile","/sales/revenue-preview","/sales.css","/api/portal/sales/restaurants"):need(op.probe(path)[0]==401)
         need(op.probe("/")[0]==200 and op.probe("/api/wokker/native/v1/workspace")[0]==401)
         b.command(["systemctl","enable",WORK_UNIT.name,SIDE_UNIT.name])
-        write(STATE/"applied.json",canon({"format":"WOKKER_FULL_SALES_WEB_SIDECAR_APPLIED_V1","plan_pin":pin,"base_container_id":plan["base_container_id"],"sidecar_container_id":cid,"primary_restart":False,"session_revoke":False,"provider_calls":False,"business_writes":False,"caddy_changed":True}),0o400)
-    except Exception:
-        if touched:rollback(base,guard,g,old_caddy,new)
+        write(STATE/"applied.json",canon({"format":"WOKKER_FULL_SALES_WEB_SIDECAR_APPLIED_V2","plan_pin":pin,"prior_primary_container_id":plan["base_container_id"],"primary_container_id":primary_id,"sidecar_container_id":cid,"primary_restart":primary_id!=plan["base_container_id"],"session_revoke":False,"provider_calls":False,"business_writes":False,"caddy_changed":True}),0o400)
+    except BaseException as e:
+        print("FULL_SALES_SIDECAR_ACTIVATION_FAILED",type(e).__name__,">".join(Path(f.filename).name+":"+str(f.lineno) for f in traceback.extract_tb(e.__traceback__)),flush=True)
+        if touched:
+            try:rollback(base,guard,g,old_caddy,new)
+            except BaseException as q:print("HOLD_FULL_SALES_SIDECAR_ROLLBACK",type(q).__name__,">".join(Path(f.filename).name+":"+str(f.lineno) for f in traceback.extract_tb(q.__traceback__)),flush=True)
+        else:
+            # Unit creation may have failed before changing the drop. Remove
+            # only our exact files; no service/primary change in this case.
+            for f,body in ((SIDE_UNIT,SIDE_BODY),(WORK_UNIT,WORK_BODY)):
+                if f.exists():need(raw(f)==body);f.unlink()
+            b.command(["systemctl","daemon-reload"])
         raise
-    print("FULL_SALES_WEB_SIDECAR_DURABLE_HTTPS_READY_PRIMARY_UNCHANGED",pin,flush=True)
+    print("FULL_SALES_WEB_SIDECAR_DURABLE_HTTPS_READY_COMPOSED_PRIMARY_SESSIONS_PRESERVED",pin,flush=True)
 def main():
     a=argparse.ArgumentParser();a.add_argument("mode",choices=("review","activate","worker-run","run","stop"))
     for name in ("source-dir","shadow-source-dir","helper-dir","shadow-review","shadow-result","output-dir","review-receipt","approved-plan","approval-ref"):a.add_argument("--"+name)

@@ -11,7 +11,9 @@ UID=19002
 SHADOW_NAME="wokker-employee-full-sales-web-shadow-v1"
 SHADOW_HTTP=Path("/run/wokker-employee-full-sales-shadow-http-v1/portal.sock")
 WORKER=Path("/mnt/wokker-db-secure/sales-full-reader-runtime-v2")
-SOURCE_HEAD="dfaee1f5f7414b71b7cb6cf0b629f2c33100df98"
+EMERGENCY=Path("/mnt/wokker-db-secure/employee-primary-composed-emergency-v1/emergency_primary_restart_guard.py")
+EMERGENCY_SHA="acdca0f12aa29db39c711568e6fe42665b69072ee2433afca87cdb9eb4a34a05"
+SOURCE_HEAD="6c80b6908e94ab82f5175980d617fdb0709f7531"
 SOURCES={
     "full_sales_portal_mount.py":"b03ac886b890cb2a894ce1a7f531bb428be8832e",
     "full_sales_launcher.py":"c1d2c97025ea0004fbccd5dc4e185b78907cf1d1",
@@ -57,9 +59,15 @@ def args_shadow(guest,android,ui,v,op,r,source):
     need(len({x.rsplit(":",2)[1] for i,x in enumerate(args) if i and args[i-1]=="-v"})==sum(1 for x in args if x=="-v"))
     need(args.count("--network")==1 and args[args.index("--network")+1]=="none" and "--read-only" in args)
     return args
+def emergency():
+    need(sha(read(EMERGENCY))==EMERGENCY_SHA)
+    spec=importlib.util.spec_from_file_location("reviewed_emergency_primary",EMERGENCY);e=importlib.util.module_from_spec(spec);spec.loader.exec_module(e);return e
 def current(source,helper):
-    m=module(helper);g=m.guard();cq,base=m.phase(g,"PRIVATE_LOGIN");guest,gq,android,aq,ui,base2,phases=g.native_state()
-    need(phases[1]=="PRIVATE_LOGIN" and base[9]["local_config_id"]==base2[9]["local_config_id"])
+    m=module(helper);g=m.guard();e=emergency();guest,gq,android,aq,ui,base2,phases=e.native_state()
+    cq,*_=g.load_state();g.approved_phases(cq,phases);base=base2
+    need(phases==("BASELINE","PRIVATE_LOGIN") and cq["sales_approval_pin"] is not None)
+    emergency_state=read(e.STATE/"state.json");emergency_applied=read(e.STATE/"applied.json");eq=json.loads(emergency_state);ep=json.loads(emergency_applied)
+    need(ep==dict(format="WOKKER_EMERGENCY_PRIMARY_COMPOSED_APPLIED_V1",plan_pin=eq["plan_pin"],primary_restarted=True,caddy_changed=False,session_revoke=False,worker_preserved=True))
     applied=read(WORKER/"applied.json");a=json.loads(applied);p=m.plan_read(a["plan_pin"]);c=m.inspect()
     need(a["format"]=="WOKKER_SALES_FULL_PRIVATE_WORKER_APPLIED_V1" and a["combined_sales_plan_pin"]==cq["sales_plan_pin"]
       and a["container_id"]==m.exact_container(c,p) and c["State"]["Running"] and a["image_id"]==p["image_id"]==base[9]["local_config_id"]
@@ -67,11 +75,11 @@ def current(source,helper):
       and a["private_smoke_no_business_query"] is True and a["public_ingress"] is a["provider_calls"] is a["business_writes"] is False)
     so=m.SOCKET.lstat();d=m.SOCKET_DIR.lstat();need((so.st_dev,so.st_ino)==(a["socket_device"],a["socket_inode"]) and so.st_uid==10008 and so.st_gid==UID and stat.S_ISSOCK(so.st_mode) and stat.S_IMODE(so.st_mode)==0o660 and d.st_uid==10008 and d.st_gid==UID and stat.S_IMODE(d.st_mode)==0o2750)
     prev,_,v,r,b,st,op,_,peer,im,pub,h=base2
-    cid=guest.profile(gq,android,aq,ui,base2);pid,proxy,gid=android.peer(op,st)
+    cid=e.base_profile(guest,gq,android,aq,ui,base2);pid,proxy,gid=android.peer(op,st)
     args=args_shadow(guest,android,ui,v,op,r,source)
     plan=dict(format="WOKKER_FULL_SALES_WEB_SHADOW_REVIEW_V1",source_head=SOURCE_HEAD,source_blobs=SOURCES,helper_blobs=HELPERS,
       operator_sha256=sha(read(Path(__file__))),combined_sales_plan_pin=cq["sales_plan_pin"],worker_applied_sha256=sha(applied),worker_container_id=a["container_id"],
-      base_container_id=cid,caddy_sha256=sha(op.config()[0]),proxy_uid=proxy,proxy_pid=pid,args=args,
+      base_container_id=cid,emergency_state_sha256=sha(emergency_state),emergency_applied_sha256=sha(emergency_applied),caddy_sha256=sha(op.config()[0]),proxy_uid=proxy,proxy_pid=pid,args=args,
       scope="ANONYMOUS_PRIVATE_UNIX_HTTP_SHADOW_ONLY",provider_calls=False,business_writes=False,public_changes=False,session_revoke=False)
     return plan,guest,gq,android,aq,ui,base2
 def write(p,b):
@@ -121,7 +129,7 @@ def shadow(opt):
             s=SHADOW_HTTP.lstat();need(stat.S_ISSOCK(s.st_mode) and s.st_uid==UID);SHADOW_HTTP.unlink()
         if os.path.lexists(SHADOW_HTTP.parent):
             s=SHADOW_HTTP.parent.lstat();need(stat.S_ISDIR(s.st_mode) and SHADOW_HTTP.parent.resolve()==SHADOW_HTTP.parent and s.st_uid==s.st_gid==UID and not list(SHADOW_HTTP.parent.iterdir()));SHADOW_HTTP.parent.rmdir()
-    need(guest.profile(gq,android,aq,ui,base)==plan["base_container_id"] and android.peer(op,st)==(pid,proxy,gid))
+    need(emergency().base_profile(guest,gq,android,aq,ui,base)==plan["base_container_id"] and android.peer(op,st)==(pid,proxy,gid))
     out=folder(Path(opt.review_receipt).parent);need(not (out/"shadow-result.json").exists())
     write(out/"shadow-result.json",canon({"format":"WOKKER_FULL_SALES_WEB_SHADOW_RESULT_V1","plan_pin":pin,"base_container_id":plan["base_container_id"],"worker_container_id":plan["worker_container_id"],"worker_applied_sha256":plan["worker_applied_sha256"],"public_changes":False,"provider_calls":False,"business_writes":False,"anonymous_shadow_ready":True}))
     print("FULL_SALES_WEB_PRIVATE_SHADOW_READY_PUBLIC_UNCHANGED",pin,flush=True)

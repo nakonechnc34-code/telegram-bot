@@ -1,0 +1,28 @@
+name: Sales warmup evidence OFF PG17
+on:
+  push:
+    branches: ['pilot/sales-warmup-evidence-off']
+    paths: ['deploy/sales_warmup_off/**','tests/sales_warmup_off/**','.github/workflows/sales-warmup-evidence-off.yml']
+permissions:
+  contents: read
+jobs:
+  evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          PG=postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+          docker pull "$PG" >/dev/null
+          test "$(docker image inspect -f '{{.Id}}' "$PG")" = sha256:4b444e65387d720c34e85ca9a6ae6b1c232d0d02d23f874dbaf8779a34c35359
+          docker run -d --name sales-warmup-pg --network none -e POSTGRES_HOST_AUTH_METHOD=trust "$PG" -c listen_addresses=''
+          trap 'docker rm -f sales-warmup-pg >/dev/null' EXIT
+          for i in $(seq 1 30); do docker exec sales-warmup-pg pg_isready -U postgres >/dev/null && break; sleep 1; done
+          docker exec -i sales-warmup-pg psql -Xq -U postgres -v ON_ERROR_STOP=1 < tests/sales_warmup_off/fixture.sql
+          python3 -m deploy.sales_warmup_off.verify | grep -Fx SALES_WARMUP_OFF
+          PYTHONPATH="$PWD" python3 tests/sales_warmup_off/exercise.py "$(command -v docker)"
+          echo SALES_WARMUP_SYNTHETIC_18_EVIDENCE_CHECKS_OK_NO_RUNTIME

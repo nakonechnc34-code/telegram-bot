@@ -155,7 +155,7 @@ def connected_for(user, *, primary=False):
     return modules, connected
 
 
-def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=None):
+def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=None, employee_pilot=None):
     if not pilot_enabled():
         return False
 
@@ -368,7 +368,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=No
     app.router.add_get("/api/portal/mobile/vitrine", mobile_vitrine_policy, allow_head=False)
     app.router.add_get("/api/portal/mobile/iphone-vitrine", iphone_vitrine_policy, allow_head=False)
     app.router.add_get("/api/portal/workdesk/events", workdesk_events, allow_head=False)
-    register_portal_session_routes(app, owner_pilot=owner_pilot)
+    register_portal_session_routes(app, owner_pilot=owner_pilot, employee_pilot=employee_pilot)
     from routes.portal_ios_news import register as register_ios_news
     register_ios_news(app)
     register_pwa_medbooks(app, directory, primary_enabled)

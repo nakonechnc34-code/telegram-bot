@@ -42,8 +42,16 @@ _SECRET_RE = re.compile(r"[0-9a-fA-F]{64}")
 _COOKIE_VALUE_RE = re.compile(r"(?:m\.)?[A-Za-z0-9_-]{43}")
 _READ_METHODS = frozenset({"GET", "HEAD"})
 routes = web.RouteTableDef()
-# Dedicated pilot only. Never set on the legacy app.
+# Dedicated pilots only. Never set on the legacy app.
 _OWNER_PILOT = web.AppKey('native_owner_pilot', object)
+_EMPLOYEE_PILOT = web.AppKey('native_employee_pilot', object)
+
+def _native_pilot(request):
+    owner=request.app.get(_OWNER_PILOT)
+    employee=request.app.get(_EMPLOYEE_PILOT)
+    if owner is not None and employee is not None:
+        raise RuntimeError("HOLD two native auth modes")
+    return owner if owner is not None else employee
 
 
 def _staff_account(user):
@@ -125,7 +133,7 @@ async def get_portal_session_user(request):
     key = _request_db_key(request)
     if not key:
         return None
-    pilot = request.app.get(_OWNER_PILOT)
+    pilot = _native_pilot(request)
     if pilot is not None:
         if not pilot.allowed():
             return None
@@ -199,7 +207,7 @@ async def handle_portal_login(request):
     ip = get_client_ip(request)
     if not _check_rate_limit(ip):
         return _json({"error": "too_many_attempts"}, status=429)
-    pilot = request.app.get(_OWNER_PILOT)
+    pilot = _native_pilot(request)
     if pilot is not None:
         if not pilot.allowed():
             return _json({"error": "portal_unavailable"}, status=503)
@@ -280,7 +288,7 @@ async def handle_portal_logout(request):
     if not is_portal_same_origin(request):
         return _json({"error": "forbidden_origin"}, status=403)
     key = _request_db_key(request)
-    pilot = request.app.get(_OWNER_PILOT)
+    pilot = _native_pilot(request)
     if pilot is not None:
         try:
             if key:
@@ -300,7 +308,14 @@ async def handle_portal_logout(request):
     return response
 
 
-def register_portal_session_routes(app, *, owner_pilot=None):
+def register_portal_session_routes(app, *, owner_pilot=None, employee_pilot=None):
+    if owner_pilot is not None and employee_pilot is not None:
+        raise TypeError("two native auth modes")
+    if employee_pilot is not None:
+        from utils.native_employee_pilot import NativeEmployeePilot
+        if not isinstance(employee_pilot, NativeEmployeePilot):
+            raise TypeError("invalid native employee auth")
+        app[_EMPLOYEE_PILOT] = employee_pilot
     if owner_pilot is not None:
         from utils.native_owner_pilot import NativeOwnerPilot
         if not isinstance(owner_pilot, NativeOwnerPilot):

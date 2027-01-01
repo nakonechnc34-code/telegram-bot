@@ -17,6 +17,7 @@ class Proxy(unittest.IsolatedAsyncioTestCase):
                 path=Path(d)/str(expected)
                 app=web.Application(middlewares=[middleware(expected,global_max=1)])
                 app.router.add_post("/api/portal/login",handler)
+                app.router.add_post("/api/portal/mobile/login",handler)
                 runner=web.AppRunner(app,access_log=None)
                 await runner.setup()
                 try:
@@ -31,5 +32,6 @@ class Proxy(unittest.IsolatedAsyncioTestCase):
                             for extra in ({"X-Forwarded-For":"203.0.113.9"},{"X-Wokker-Scope":"everything"},{"Authorization":"Bearer fake"},{HEADER:"bad"}):
                                 async with c.post(url,headers=base|extra) as r:self.assertEqual(r.status,400)
                             async with c.post(url,headers=base) as r:self.assertEqual(r.status,429)
+                            async with c.post("http://wokkeruser.ru/api/portal/mobile/login",headers=base) as r:self.assertEqual(r.status,429)
                 finally:await runner.cleanup()
 if __name__=="__main__":unittest.main()

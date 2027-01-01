@@ -55,7 +55,7 @@ def middleware(expected_proxy_uid,global_max=120,window_seconds=60):
         if ip is None:return web.Response(status=400,headers={"Cache-Control":"no-store"})
         # The old native per-IP login limiter still runs against the clone;
         # this independent cap also limits rotating-address attempts.
-        if request.path=="/api/portal/login" and request.method=="POST":
+        if request.path in ("/api/portal/login","/api/portal/mobile/login") and request.method=="POST":
             now=time.monotonic()
             while attempts and now-attempts[0]>=window_seconds:attempts.popleft()
             if len(attempts)>=global_max:

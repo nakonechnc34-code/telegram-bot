@@ -1,0 +1,19 @@
+name: VPS13 unified source staging OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/vps13_off_stage/**'
+      - 'tests/vps13_off_stage/**'
+      - '.github/workflows/vps13-off-source-stage.yml'
+permissions:
+  contents: read
+jobs:
+  source-stage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: python3 -m unittest discover -s tests/vps13_off_stage -p 'test_*.py' -v
+      - run: python3 -I tests/vps13_off_stage/verify_public.py

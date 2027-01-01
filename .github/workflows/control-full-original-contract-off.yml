@@ -27,6 +27,9 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: python -m deploy.control_full_off.test_private_control_sidecar
       - run: pytest -q tests/test_control_access.py tests/test_control_checks.py tests/test_control_drafts.py tests/test_control_operational.py tests/test_control_operational_pdf.py tests/test_control_guest_privacy.py tests/test_control_portal_desktop.py tests/test_control_mobile_workspace.py tests/test_control_session_boundaries_v3.py tests/test_territorial_control_mobile.py
+        env:
+          DATABASE_URL: postgresql://fixture@/fixture?host=/nonexistent-control-fixture
+          ADMIN_PASSWORD: control-fixture-not-a-credential
       - uses: actions/upload-artifact@v4
         with:
           name: control-source-route-review-off

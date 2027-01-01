@@ -1,6 +1,8 @@
 """Disposable PG17.12 exact apply plus offline filesystem crash-gate proof."""
 from datetime import datetime,timezone,timedelta
 import hashlib
+import contextlib
+import io
 import hmac
 import os
 from pathlib import Path
@@ -8,6 +10,7 @@ import secrets
 import stat
 import tempfile
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 import core_authority_reconciliation_review as b
@@ -42,6 +45,27 @@ class Apply(unittest.TestCase):
         self.assertEqual(fixture.hashes(),actual)
         with self.assertRaises(ValueError):a.verify_readback(b,dict(row,two_completed=False),p)
         with self.assertRaises(ValueError):a.verify_readback(b,dict(row,prior_hashes=[]),p)
+
+class NativeConsent(unittest.TestCase):
+    def attempt(self,line,foreground=True):
+        class Tty(io.StringIO):
+            def fileno(self):return 9
+        terminal=Tty(line);out=io.StringIO()
+        with patch("builtins.open",side_effect=[contextlib.nullcontext(terminal),contextlib.nullcontext(out)]), \
+             patch.object(a.os,"isatty",return_value=True),patch.object(a.os,"tcgetpgrp",return_value=1 if foreground else 2), \
+             patch.object(a.os,"getpgrp",return_value=1):
+            verdict=a.approve("a"*64,"b"*64)
+        return verdict,out.getvalue()
+    def test_exact_native_digit_and_scope(self):
+        verdict,prompt=self.attempt("1\n")
+        self.assertTrue(verdict["owner_tty_apply_and_read_only_publication_approved"])
+        self.assertFalse(verdict["activation_approved"])
+        self.assertIn("a"*64,prompt);self.assertIn("b"*64,prompt)
+        self.assertIn("keep gate HELD",prompt);self.assertIn("No iiko calls",prompt)
+        self.assertIn("Type exactly 1",prompt)
+        for line in ("\n","11\n"," 1\n","1 \n","0\n","1"):
+            with self.assertRaises(ValueError):self.attempt(line)
+        with self.assertRaises(ValueError):self.attempt("1\n",foreground=False)
 
 @unittest.skipUnless(os.geteuid()==0 and os.getegid()==0,"root only disposable filesystem fixture")
 class Publication(unittest.TestCase):

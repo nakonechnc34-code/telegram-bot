@@ -13,7 +13,7 @@ OP_SHA="6fbbbb6991f110b01bd1b57f348fc63a9209c033fa8f8e4063b1e5fa6e141c68"
 UID=10011
 TARGET="iiko-core-reconciled-authority-evidence"
 COLLECTOR="iiko-wokker-core-reconciled-collector"
-APPROVAL="APPLY SAME CORE ACCOUNT KEEP HELD AND PUBLISH READ ONLY"
+APPROVAL="1"
 ROLLBACK_MARK=b"CORE_SAME_ACCOUNT_SIX_ATTEMPTS_REVIEW_HELD_ROLLBACK"
 COMMIT_MARK=b"CORE_SAME_ACCOUNT_SIX_ATTEMPTS_APPLIED_HELD_COMMIT"
 
@@ -75,8 +75,8 @@ def approve(proof_pin,fence_pin):
         out.write("Exact review "+proof_pin+"; current old-client fence "+fence_pin+"\n"
             "Commit only on SAME logical account; preserve four old attempts and both diagnostics; keep gate HELD. "
             "Publish new credentials read-only only to UID 10011. No iiko calls, no scheduler, no new account. "
-            "Type "+APPROVAL+": ");out.flush()
-        need(tty.readline(128).strip()==APPROVAL)
+            "Type exactly 1 to approve this local held-only apply; Enter alone cancels: ");out.flush()
+        need(tty.readline(128)==APPROVAL+"\n")
     return dict(owner_tty_apply_and_read_only_publication_approved=True,checked_at=now().isoformat(),
                 review_sha256=proof_pin,fence_sha256=fence_pin,activation_approved=False)
 

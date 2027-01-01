@@ -30,8 +30,8 @@ env -i PATH=/usr/bin:/bin LC_ALL=C unshare --net /usr/bin/python3 -I -B APPLY_SC
 
 Check mode validates files and exact existing OFF kit; no ledger startup, DB
 touch, provider calls or publication. For **separate owner-approved actual
-apply only**, switch to --apply. Trusted native TTY must enter the displayed
-exact phrase APPLY SAME CORE ACCOUNT KEEP HELD AND PUBLISH READ ONLY. Do not
+apply only**, switch to --apply. Trusted native foreground TTY displays both exact digests and complete held-only scope;
+owner must type exactly 1 followed by Enter. Enter alone cancels; no default. Do not
 paste keys, review SQL, proofs, or private timestamps in chat.
 
 The host starts only the exact existing dedicated isolated ledger container,

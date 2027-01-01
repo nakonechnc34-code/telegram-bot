@@ -1,0 +1,16 @@
+# CONTROL four projections, guarded provisioning (OFF)
+Exact #1111 ordinary read scope, no changes to #1107 or new Sales. Source columns and types are taken from the actual migrations 000,008,009,014,016,027,028. The read-only catalog reports only counts; it rejects source RLS/FORCE (requires policy review), missing/changed types, any existing target role/schema and inherited PUBLIC privileges. No data rows read.
+
+PostgreSQL ACLs are additive: an individual REVOKE cannot cancel rights inherited from PUBLIC. No broad REVOKE is included. If target has PUBLIC schema USAGE, TEMP/CREATE or application relation/column grants, do not provision. A separate target-wide ACL migration requires full existing role/consumer inventory and explicit approval (do not break live portal/Sales), or design a dedicated protected projection database with freshness and source parity. Do not waive strict #1111 guard.
+
+Run only catalog first, exact source file and target identity independently checked:
+`psql -XqAt -v ON_ERROR_STOP=1 -f employee_control_projection_catalog.sql`
+Expected shape 19. `HOLD_PUBLIC_INHERITANCE` means this database cannot currently satisfy the role contract without a separate approved architecture/ACL decision.
+
+Only if catalog returns CONTROL_PROVISION_SHAPE_OK and explicit authorization, provide independently verified expected database OID and PostgreSQL system identifier from the local protected target:
+`psql -XqAt -v ON_ERROR_STOP=1 -v control_apply=CONTROL_ROLE_PROVISION_APPROVED -v expected_db_oid=... -v expected_sysid=... -f employee_control_projection_provision.sql`
+The script verifies identity, PG17 superuser, schema/ACL again, then creates new roles NOLOGIN, one schema, four security-barrier views, exact column-level source privileges for the NOLOGIN owner and SELECT only on four views for reader. No password, no live listener, no data change, no global revocation. Any failure rolls back. The reader remains NOLOGIN until independent exact local peer HBA mapping, socket UID/GID and no other database access checks and owner release authorization. No drop/revoke automatic rollback after commit; separate approval if cleanup is necessary.
+
+View predicates follow #939 and existing ordinary report code: active non-office only, ordinary categories audit/checklist, guest_id NULL, no photo bytes or cross-module tables. Auditor identities or free-text comments are never returned by API, but the minimal existing views still expose ordinary answers and internal actor IDs to the private module role for counters/ownership predicates; not per-actor DB-level RLS. Never expose the reader to public or client SQL.
+
+After catalog and authority proof, exact actual role preflight #1111 plus private reader proof precedes shadow rollout. Fresh Sales integration changes are separate; recalculate combined overlay against actual released source. Target CI uses disposable PG17 fixture with types matching migrations and deliberate PUBLIC/RLS HOLD, actual separate read role, grant denial and exclusion proof. Not real production data or ACL.

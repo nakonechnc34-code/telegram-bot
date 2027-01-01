@@ -1,0 +1,11 @@
+# Build only from previously verified immutable local portal source image.
+ARG SOURCE_IMAGE
+FROM ${SOURCE_IMAGE}
+WORKDIR /app
+COPY db.py /app/db.py
+COPY routes/control.py routes/portal_control_mobile.py /app/routes/
+COPY deploy/control_full_off/ /app/deploy/control_full_off/
+COPY frontend/control.html frontend/control.js frontend/control.css frontend/control-mobile-v3.html frontend/control-mobile-v3.js frontend/control-mobile-v3.css frontend/control-report-v3.js frontend/control-report-v3.css frontend/control-mobile.js frontend/control-mobile-pwa.js frontend/control-operational.html frontend/control-operational.js frontend/control-operational.css frontend/control-mobile.webmanifest frontend/control-mobile-sw.js frontend/control-icon-192.png frontend/control-icon-512.png /app/frontend/
+COPY assets/report-fonts/NotoSans-Regular.ttf assets/report-fonts/NotoSans-Bold.ttf assets/report-fonts/NotoSans-Medium.ttf /app/assets/report-fonts/
+USER 10005:11005
+ENTRYPOINT ["python","-I","-B","/app/deploy/control_full_off/private_control_sidecar.py"]

@@ -46,7 +46,13 @@ def route_review():
     # These pure business handlers and exact original assets still exist byte for byte
     # in the checked-out #1168 stack; native portal adapters are changed separately.
     business={k:v for k,v in {**legacy["backend"],**D["additional"]}.items() if k.startswith("routes/control")}
-    truth("HEAD",{**business,**legacy["assets"]});truth("HEAD",D["current_adapter"])
+    adapter=json.loads(Path(__file__).with_name("native_adapter_contract.json").read_text())
+    for path,changes in adapter.items():
+        old=raw(source,path)
+        for before,after in changes:
+            need(old.count(before)==1);old=old.replace(before,after,1)
+        need((ROOT/path).read_text()==old)
+    truth("HEAD",{**{k:v for k,v in business.items() if k not in adapter},**legacy["assets"]});truth("HEAD",D["current_adapter"])
     trees={p:ast.parse(raw(source,p)) for p in ("routes/control.py","routes/control_email.py","routes/control_mobile_archive.py")}
     routes={}
     for p in ("routes/control.py","routes/control_email.py"):

@@ -67,8 +67,10 @@ async def init_async_pool():
 
 
 def get_pool(app=None):
-    """Возвращает asyncpg-пул. Параметр app — для совместимости."""
-    return _async_pool
+    """Return the exact injected private module pool, or the legacy global pool."""
+    from deploy.control_full_off.native_authority import pool_for
+    private = pool_for(app)
+    return private if private is not None else _async_pool
 
 
 async def close_async_pool():

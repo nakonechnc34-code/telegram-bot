@@ -69,7 +69,7 @@ WITH lines AS (
  UNION ALL SELECT 'schema|'||oid||'|'||nspowner||'|'||coalesce(nspacl::text,'') FROM pg_namespace WHERE nspname IN ('public','central_pilot')
  UNION ALL SELECT 'table|'||oid||'|'||relowner||'|'||coalesce(relacl::text,'')||'|'||relrowsecurity||'|'||relforcerowsecurity FROM pg_class WHERE oid IN ('public.users'::regclass,'public.web_sessions'::regclass)
  UNION ALL SELECT 'col|'||attrelid||'|'||attnum||'|'||attname||'|'||atttypid||'|'||attnotnull||'|'||coalesce(attacl::text,'') FROM pg_attribute WHERE attrelid IN ('public.users'::regclass,'public.web_sessions'::regclass) AND attnum>0 AND NOT attisdropped
- UNION ALL SELECT 'trigger|'||oid||'|'||pg_get_triggerdef(oid)||'|'||tgenabled||'|'||pg_get_functiondef(tgfoid) FROM pg_trigger WHERE tgrelid IN ('public.users'::regclass,'public.web_sessions'::regclass) AND NOT tgisinternal
+ UNION ALL SELECT 'trigger|'||oid||'|'||pg_get_triggerdef(oid)||'|'||tgenabled::text||'|'||pg_get_functiondef(tgfoid) FROM pg_trigger WHERE tgrelid IN ('public.users'::regclass,'public.web_sessions'::regclass) AND NOT tgisinternal
  UNION ALL SELECT 'role|'||oid||'|'||rolname||'|'||rolsuper||'|'||rolinherit||'|'||rolcreaterole||'|'||rolcreatedb||'|'||rolcanlogin||'|'||rolreplication||'|'||rolbypassrls||'|'||rolconnlimit FROM pg_roles
  UNION ALL SELECT 'member|'||roleid||'|'||member||'|'||grantor||'|'||admin_option||'|'||inherit_option||'|'||set_option FROM pg_auth_members
  UNION ALL SELECT 'anchor|'||current_setting('wokker_employee.owner_smoke')||'|'||current_setting('wokker_employee.source')||'|'||current_setting('wokker_employee.sys')

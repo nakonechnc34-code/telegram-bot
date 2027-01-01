@@ -1,0 +1,67 @@
+"""Bounded same-UID private TLS relay for one standing revenue policy. OFF."""
+import hashlib,importlib.util,os,resource,socket,stat,sys,time
+from pathlib import Path
+from datetime import datetime,timezone,timedelta
+
+BRIDGE_SHA="7edae92ff992834bec93bfcbf70e86fe87f131f2a20742d2ad402a16baf166cd"
+UID=10011
+HOST="api-ru.iiko.services"
+PATHS=["/api/v2/access_token","/api/inventory/v2/organizations/tree","/api/reporting/v1/olap/columns/get","/api/reporting/v1/olap/get"]
+def need(ok):
+    if not ok:raise ValueError("HOLD")
+def module(path):
+    p=Path(path);s=p.lstat()
+    need(p.is_absolute() and p.resolve()==p and stat.S_ISREG(s.st_mode) and s.st_uid==0
+         and not s.st_mode&0o022 and s.st_nlink==1 and hashlib.sha256(p.read_bytes()).hexdigest()==BRIDGE_SHA)
+    spec=importlib.util.spec_from_file_location("pinned_bridge",p);b=importlib.util.module_from_spec(spec);spec.loader.exec_module(b);return b
+class Window:
+    def __init__(self,max_batches,expiry):
+        need(type(max_batches)is int and 1<=max_batches<=12)
+        self.max_batches=max_batches;self.expiry=expiry;self.batch=0;self.used=0;self.end=None;self.total=0
+    def allowed(self,t):
+        need(t<self.expiry)
+        if self.end is None or t>=self.end:
+            need(self.batch<self.max_batches);self.batch+=1;self.used=0;self.end=min(self.expiry,t+70)
+        need(self.used<4 and self.total<4*self.max_batches)
+        self.used+=1;self.total+=1;return min(self.end,t+16)
+def serve(bridge_script,policy,pin,egress):
+    need(os.geteuid()==0 and len(Path("/proc/swaps").read_text().splitlines())==1 and not os.getenv("SSLKEYLOGFILE"))
+    resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+    b=module(bridge_script);d=b.private(policy,pin,UID)
+    need(d["version"]==1 and d["mode"]=="CORE_STANDING_BOUNDED_REVENUE_READ_ONLY"
+         and d["exact_paths"]==PATHS and d["limits"]==[2,600,60,1000] and d["max_calls_per_batch"]==4
+         and all(d[k] is True for k in ("owner_standing_read_only_approved","all_known_other_callers_fenced","unknown_external_callers_accepted",
+            "roster_frozen","no_publication","no_metrics","no_stoplists","no_extra_history")))
+    checked=datetime.fromisoformat(d["checked_at"]);expiry=datetime.fromisoformat(d["expires_at"]);now=datetime.now(timezone.utc)
+    need(checked.utcoffset()==expiry.utcoffset()==timedelta(0) and checked<=now<expiry<=checked+timedelta(hours=2))
+    ip=b.safe_ip(d["provider_ipv4"]);need(ip in {x[4][0] for x in socket.getaddrinfo(HOST,443,socket.AF_INET,socket.SOCK_STREAM)})
+    root=Path(egress);s=root.lstat();need(root.parent==Path("/dev/shm") and root.resolve()==root and
+       stat.S_ISDIR(s.st_mode) and s.st_uid==0 and s.st_gid==UID and stat.S_IMODE(s.st_mode)==0o750 and not any(root.iterdir()))
+    clock_end=time.monotonic()+(expiry-now).total_seconds();w=Window(d["max_batches"],clock_end)
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
+        path=root/"https.sock";listener.bind(str(path));os.chown(path,0,UID);os.chmod(path,0o660);listener.listen(1)
+        os.setgroups([]);os.setgid(65534);os.setuid(65534);need(os.geteuid()==65534)
+        print("CORE_STANDING_PRIVATE_RELAY_READY",flush=True)
+        while time.monotonic()<clock_end:
+            listener.settimeout(max(.001,clock_end-time.monotonic()))
+            try:client,_=listener.accept()
+            except TimeoutError:break
+            with client:
+                t=time.monotonic();need(b.peer_uid(client)==UID)
+                was=w.batch;end=w.allowed(t)
+                if w.batch!=was:
+                    # No automatic IP substitution or alternate endpoint.
+                    need(ip in {x[4][0] for x in socket.getaddrinfo(HOST,443,socket.AF_INET,socket.SOCK_STREAM)})
+                need(time.monotonic()<end)
+                with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as remote:
+                    remote.settimeout(end-time.monotonic());remote.connect((ip,443));b.raw_stream(client,remote,end)
+                print("CORE_STANDING_PRIVATE_STREAM_COMPLETE "+str(w.total),flush=True)
+        print("CORE_STANDING_PRIVATE_RELAY_STOPPED",flush=True)
+if __name__=="__main__":
+    if len(sys.argv)==1:print("CORE_STANDING_RELAY_OFF_NO_PROVIDER_NO_DATABASE")
+    else:
+        try:
+            need(len(sys.argv)==6 and sys.argv[1]=="--serve")
+            serve(*sys.argv[2:])
+        except BaseException:
+            print("CORE_STANDING_RELAY_HOLD_NO_RETRY",flush=True);raise SystemExit(78) from None

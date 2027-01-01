@@ -115,7 +115,7 @@ def load_chain(directory,name,external_pin,system_id):
         for t in (owner["checked_at"],consent["checked_at"]):
             require(timestamp(t)<=timestamp(a["checked_at"]))
         keys(source,"approved archive_cipher_prior_and_current_equal checked_at current_schema_exact_equal data_dir ddl_lines device directory_identity note pg_version physical_control_sql_equal pid port prior_restore prior_schema_target_sha256 private_socket protected_mount public_owner_verified socket socket_identity source_acl_prior_match_except_preexisting_public_owner source_catalog_verified start_epoch system_id version")
-        require(source.get("approved") is True
+        require(type(source.get("approved")) is str and source["approved"].strip()!=""
                 and source.get("source_catalog_verified") is True
                 and source.get("physical_control_sql_equal") is True
                 and source.get("public_owner_verified") is True

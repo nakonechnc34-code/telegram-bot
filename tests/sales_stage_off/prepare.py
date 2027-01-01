@@ -1,6 +1,8 @@
 """Only public pinned Python base and psycopg2 wheel extraction for hosted CI."""
 import importlib.util
 import json
+import hashlib
+import tarfile
 from pathlib import Path
 import os
 import subprocess as sp
@@ -18,11 +20,18 @@ def main():
     public.wheel(row,d,True)
     base,ident=public.BASES["python"]
     sp.run(["docker","pull","--platform=linux/amd64",base],check=True)
-    actual=sp.check_output(["docker","image","inspect","-f","{{.Id}}",base]).decode().strip()
-    if actual!=ident:raise ValueError("base HOLD")
+    # The hosted modern containerd image store can identify the multi-platform
+    # index instead of its selected config. Verify the actual saved config bytes
+    # before the old Debian Engine independently attests its loaded config ID.
     tag=public.base_tag("python")
-    sp.run(["docker","tag",ident,tag],check=True)
-    sp.run(["docker","save","-o",str(d/"base.tar"),tag],check=True)
+    sp.run(["docker","tag",base,tag],check=True)
+    dst=d/"base.tar"
+    sp.run(["docker","image","save","--platform=linux/amd64","-o",str(dst),tag],check=True)
+    with tarfile.open(dst,"r:") as ar:
+        entry,=json.load(ar.extractfile("manifest.json"))
+        raw=ar.extractfile(entry["Config"]).read(1024*1024)
+        if "sha256:"+hashlib.sha256(raw).hexdigest()!=ident or tag not in entry["RepoTags"]:
+            raise ValueError("base config HOLD")
 
 
 if __name__=="__main__":main()

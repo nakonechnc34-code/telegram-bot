@@ -1,0 +1,59 @@
+name: Android v17 unsigned release candidate
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/android-v17-unsigned.yml'
+permissions:
+  contents: read
+jobs:
+  exact-source-unsigned:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Assemble and verify unsigned 1.0.6 (17), no project configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          test -x "$sdkmanager"
+          "$sdkmanager" 'platforms;android-35' 'build-tools;34.0.0'
+          gradle --no-daemon -p android-native/fcm-production assembleRelease -PwokkerAndroidVersionCode=17 -PwokkerAndroidVersionName=1.0.6
+          apk="$(find android-native/fcm-production/build/outputs/apk/release -name '*-unsigned.apk' -print -quit)"
+          test -f "$apk"
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          mkdir -p v17-output
+          "$tools/zipalign" -f 4 "$apk" v17-output/Wokker-1.0.6-17-UNSIGNED-NO-FCM-CONFIG.apk
+          cd v17-output
+          name=Wokker-1.0.6-17-UNSIGNED-NO-FCM-CONFIG.apk
+          "$tools/zipalign" -c 4 "$name"
+          "$tools/aapt" dump badging "$name" > badging.txt
+          grep -Eq "^package: name='ru[.]wokker[.]nativepilot' versionCode='17' versionName='1[.]0[.]6'" badging.txt
+          "$tools/aapt" dump xmltree "$name" AndroidManifest.xml > manifest.txt
+          grep -q 'ru.wokker.nativepilot.ReleaseNotificationActivity' manifest.txt
+          grep -q 'ru.wokker.nativepilot.FcmReleaseService' manifest.txt
+          grep -q 'ru.wokker.nativepilot.update' manifest.txt
+          grep -q 'https://wokkeruser.ru' manifest.txt
+          grep -q 'android.permission.POST_NOTIFICATIONS' manifest.txt
+          ! grep -q 'com.google.firebase.provider.FirebaseInitProvider' manifest.txt
+          ! unzip -Z1 "$name" | grep -Fxq 'assets/wokker-firebase.json'
+          ! "$tools/apksigner" verify "$name"
+          git rev-parse HEAD > SOURCE-COMMIT
+          test "$(cat SOURCE-COMMIT)" = "${{ github.event.pull_request.head.sha }}"
+          sha256sum "$name" > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wokker-v17-unsigned-no-fcm-config
+          path: v17-output/
+          if-no-files-found: error
+          retention-days: 7

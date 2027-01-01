@@ -164,7 +164,7 @@ def test_exact_caddy_shadow_delta():
     root=Path(__file__).resolve().parents[2]
     raw=(root/"deploy/wokker-maintenance-off/Caddyfile.employee-sales-pilot").read_bytes()
     proposed=candidate(raw);offline=shadow(raw,18089)
-    assert all(proposed.count(p)==1 for p in GETS+POSTS)
+    assert all(proposed.split().count(p)==1 for p in GETS+POSTS)
     assert b"/sales /sales/mobile /api/portal/closed/sales/revenue-preview" in proposed
     assert b"/api/control/" not in proposed and b"/control/*" not in proposed
     assert LIVE in proposed and LIVE not in offline and str(SHADOW).encode() in offline

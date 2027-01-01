@@ -1,0 +1,23 @@
+name: CORE first scoped Sales reader generation OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/iiko_core_off/core_sales_reader_stage_off.py'
+      - 'deploy/iiko_core_off/test_core_sales_reader_stage_off.py'
+      - 'deploy/iiko_core_off/core_sales_standing_publication_off.py'
+      - '.github/workflows/iiko-core-sales-reader-stage-off.yml'
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          cd deploy/iiko_core_off
+          sudo -n python3 -m unittest -v test_core_sales_reader_stage_off.py
+          python3 -I -B core_sales_reader_stage_off.py

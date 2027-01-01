@@ -7,7 +7,7 @@ def module(p):
     spec=importlib.util.spec_from_file_location(p.stem,p);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 class ComposedSocket(unittest.TestCase):
     def test_exact_sales_addition_only_and_identity(self):
-        for p in (ROOT/"deploy/closed_portal_owner_off/public_employee_full_sales_runtime.py",ROOT/"deploy/sales_full_read_off/public_employee_full_sales_sidecar_runtime.py"):
+        for p in (ROOT/"deploy/closed_portal_owner_off/public_employee_full_sales_runtime.py",ROOT/"deploy/sales_full_read_off/public_employee_full_sales_sidecar_runtime.py",ROOT/"deploy/sales_full_read_off/public_employee_guest_composed_runtime.py"):
             m=module(p)
             pg=Path("/fixture-pg")
             d=SimpleNamespace(st_mode=stat.S_IFDIR|0o710,st_dev=1,st_ino=2,st_uid=26,st_gid=26)

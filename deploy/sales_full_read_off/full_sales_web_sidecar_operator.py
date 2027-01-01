@@ -14,8 +14,8 @@ UID=19002
 SIDE_UNIT=Path("/etc/systemd/system/wokker-sales-full-web.service")
 WORK_UNIT=Path("/etc/systemd/system/wokker-sales-full-reader-supervisor.service")
 PRIMARY="wokker-employee-entry.service"
-SOURCE_HEAD="69dac4e1b1533a7e87e8713baba9dbb2f4d43280"
-PINS={"public_employee_full_sales_sidecar_runtime.py":"8e4459ee7bbddc66c580ee04e889ddc8d020afc9","sales_full_sidecar_paths.py":"9f13e238218b869047002ef033a7c436684a670c","Caddyfile.employee-full-sales-sidecar":"5b7413de5399a15876b4397d395f9e521ef1cab6","full_sales_entry_restart_guard.py":"952a5ccb04650720488c468eeecafd991408d31a","full_sales_web_shadow_off.py":"e61a18c3d4fa0758c5923045724f8c29629659a7"}
+SOURCE_HEAD="9d1fa237a5de83d9a7feab4392b37f3ec5d99cf5"
+PINS={"public_employee_full_sales_sidecar_runtime.py":"8e4459ee7bbddc66c580ee04e889ddc8d020afc9","sales_full_sidecar_paths.py":"9f13e238218b869047002ef033a7c436684a670c","Caddyfile.employee-full-sales-sidecar":"5b7413de5399a15876b4397d395f9e521ef1cab6","full_sales_entry_restart_guard.py":"317bd3bd0d3a99033f4f719aa1926c4848726069","full_sales_web_shadow_off.py":"e61a18c3d4fa0758c5923045724f8c29629659a7","public_employee_guest_composed_runtime.py":"32ae04735f02a0b889a0f992692a479f1b275633"}
 OP=STATE/"full_sales_web_sidecar_operator.py"
 WORK_BODY=f"""[Unit]
 Description=WOKKER full Sales private reader supervisor
@@ -105,7 +105,7 @@ def collect(opt):
       base_container_id=now["base_container_id"],worker_applied_sha256=now["worker_applied_sha256"],worker_container_id=now["worker_container_id"],combined_sales_plan_pin=now["combined_sales_plan_pin"],
       old_drop_sha256=sha(g.DROP_BODY),new_drop_sha256=sha(guard.DROP_BODY),old_caddy_sha256=sha(old_caddy),new_caddy_sha256=sha(new),
       entry_guard_sha256=sha(files["full_sales_entry_restart_guard.py"]),operator_sha256=sha(raw(Path(__file__))),worker_unit_sha256=sha(WORK_BODY),sidecar_unit_sha256=sha(SIDE_BODY),
-      provider_calls=False,business_writes=False,session_revoke=False,primary_restart=False,apk_changed=False,caddy_restart=True)
+      provider_calls=False,business_writes=False,session_revoke=False,primary_restart=False,future_primary_composed_restart=True,apk_changed=False,caddy_restart=True)
     return plan,files,shadow_files,{k:raw(helpers/k) for k in sh.HELPERS},old_caddy,g,guard,base
 def review(opt):
     plan,*_=collect(opt);out=folder(opt.output_dir);need(not list(out.iterdir()));pin=sha(canon(plan));write(out/"review.json",canon({"plan":plan,"plan_pin":pin}));print("FULL_SALES_SIDECAR_DURABLE_REVIEW_OK_NO_CHANGES",pin,flush=True)

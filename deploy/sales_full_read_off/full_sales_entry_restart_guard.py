@@ -10,6 +10,8 @@ from pathlib import Path
 STATE=Path("/mnt/wokker-db-secure/employee-full-sales-web-v1")
 COMBINED=Path("/mnt/wokker-db-secure/employee-combined-peer-composed-v1/control_sales_combined_restart_guard.py")
 COMBINED_BLOB="54948f8989748f3bfe69ee6e07c83bb75e23bb3a"
+PRIMARY_RUNTIME="public_employee_guest_composed_runtime.py"
+PRIMARY_RUNTIME_BLOB="32ae04735f02a0b889a0f992692a479f1b275633"
 DROP=Path("/etc/systemd/system/wokker-employee-entry.service.d/90-sales-preview.conf")
 DROP_BODY=b"""[Service]
 ExecStart=
@@ -33,7 +35,8 @@ def release_state():
       p["entry_guard_sha256"]==sha(raw(Path(__file__))) and p["old_drop_sha256"]==sha(g.DROP_BODY) and p["new_drop_sha256"]==sha(DROP_BODY)
       and sha(raw(STATE/"old-drop"))==p["old_drop_sha256"] and sha(raw(STATE/"old-Caddyfile"))==p["old_caddy_sha256"]
       and sha(raw(STATE/"Caddyfile.employee-full-sales-sidecar"))==p["new_caddy_sha256"]
-      and p["provider_calls"] is p["business_writes"] is p["session_revoke"] is False)
+      and p["provider_calls"] is p["business_writes"] is p["session_revoke"] is False and p["future_primary_composed_restart"] is True
+      and p["source_blobs"][PRIMARY_RUNTIME]==PRIMARY_RUNTIME_BLOB and gitblob(raw(STATE/PRIMARY_RUNTIME))==PRIMARY_RUNTIME_BLOB)
     return g,q
 def legacy_state(guest,release):
     # Same immutable state/pins as exact guest and Android operators. The only
@@ -97,9 +100,24 @@ def native_state(require_fresh=True):
     need(sha(op.config()[0]) in (release["plan"]["old_caddy_sha256"],release["plan"]["new_caddy_sha256"]) and review.ANDROID_CADDY_SHA==guest.CADDY_SHA==cp["caddy_sha256"]==release["plan"]["old_caddy_sha256"] and v.preview()[0]==old["preview_sha256"] and v.roster(p,v.preview()[1])==old["directory_roster_sha256"])
     return guest,gq,android,aq,ui,base,current
 
+def primary_args(guest,android,ui,v,op,r,composed):
+    args=list(guest.args_guest(android,ui,v,op,r["plan"]))
+    if composed:
+        orig="/run/public_employee_guest_held_runtime.py";new="/run/"+PRIMARY_RUNTIME
+        need(args.count(orig)==1 and args.count("--entrypoint")==1)
+        args[args.index(orig)]=new
+        i=args.index("--entrypoint");args[i:i]=["-v",str(STATE/PRIMARY_RUNTIME)+":"+new+":ro"]
+        need(len({x.rsplit(":",2)[1] for i,x in enumerate(args) if i and args[i-1]=="-v"})==sum(1 for x in args if x=="-v"))
+    return args
+def exact_primary_args(c,guest,android,ui,v,op,r):
+    need(type(c)is dict and type(c.get("Config"))is dict)
+    a=primary_args(guest,android,ui,v,op,r,False);b=primary_args(guest,android,ui,v,op,r,True)
+    options=[x for x in (a,b) if c["Config"]["Cmd"]==x[x.index("--entrypoint")+3:]]
+    need(len(options)==1)
+    return options[0]
 def base_profile(guest,gq,android,aq,ui,base):
     prev,m,v,r,b,st,op,p,peerinfo,im,pub,h=base
-    c=op.inspect_container();cid=android.verify_container(c,guest.args_guest(android,ui,v,op,r["plan"]),im["local_config_id"])
+    c=op.inspect_container();cid=android.verify_container(c,exact_primary_args(c,guest,android,ui,v,op,r),im["local_config_id"])
     ready=json.loads(v.raw(v.RUN/"ready.json"));doc=json.loads(v.raw(guest.RUN/"guest.json",0o440,19002));pid,proxy,gid=android.peer(op,st);s=op.HTTP.lstat()
     need(ready["container_id"]==cid and ready["plan_pin"]==r["plan_pin"] and (s.st_dev,s.st_ino)==(ready["socket_device"],ready["socket_inode"])
          and os.getxattr(op.HTTP,op.ACL_XATTR)==op.acl(proxy,6,6)
@@ -116,7 +134,7 @@ def run():
     v.cleanup(b,op,pub);ui.remove_ui(v);android.remove_receipt(v);guest.remove_receipt(v)
     auth=v.prepare_receipts(r,st,peerinfo,pub,proxy);ui.create_ui(v,prev,False);android.receipt(v,ui,aq,False);guest.receipt(android,v,gq,False)
     android.socket_dir(op.HTTP,op,proxy)
-    args=guest.args_guest(android,ui,v,op,r["plan"]);child=subprocess.Popen(args,env=guest.ENV)
+    args=primary_args(guest,android,ui,v,op,r,True);child=subprocess.Popen(args,env=guest.ENV)
     try:
         s=guest.wait_ready(op,proxy,child,op.HTTP,op.NAME)
         c=op.inspect_container();cid=android.verify_container(c,args,im["local_config_id"])
@@ -139,7 +157,7 @@ def stop():
     prev,m,v,r,b,st,op,p,peerinfo,im,pub,h=base
     c=op.inspect_container()
     if c is not None:
-        a=guest.args_guest(android,ui,v,op,r["plan"]);need(c["Config"]["Cmd"]==a[a.index("--entrypoint")+3:] and c["Image"]==im["local_config_id"])
+        a=exact_primary_args(c,guest,android,ui,v,op,r);need(c["Config"]["Cmd"]==a[a.index("--entrypoint")+3:] and c["Image"]==im["local_config_id"])
         op.stop_exact(im["local_config_id"])
 
 def check():

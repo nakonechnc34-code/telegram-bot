@@ -24,7 +24,10 @@ READS=frozenset({"/","/mobile","/portal-pilot","/portal-pilot.css","/portal-pilo
 POSTS=frozenset({"/api/portal/login","/api/portal/mobile/login","/api/portal/logout"})
 QUERIES={"/portal-pilot.css":{"v=8-compact"},"/portal-pilot.js":{"v=13-project-visible-grants"},"/favicon.ico":{"v=wokker-winter-1"},
  "/portal-mobile.css":{"v=workdesk-tiles-2-roster-v7-calendar-title"},"/portal-mobile.js":{"v=workdesk-tiles-2-roster-v7-calendar-notifications-point-map-window-v7-active-gates"},
- "/portal-desktop-holiday-v1.css":{"bundle=1"},"/portal-vitrine-v1.css":{"bundle=1"},"/portal-vitrine-v1.js":{"v=7"}}
+ "/portal-desktop-holiday-v1.css":{"bundle=1"},"/portal-vitrine-v1.css":{"bundle=1"},"/portal-vitrine-v1.js":{"v=7"},
+ "/portal-vitrine-v1/home-fir.png":{"v=dc9765938eb84cd8"}, "/portal-vitrine-v1/home-gifts.png":{"v=0817353d6989bd62"},
+ "/portal-vitrine-v1/login-fir.png":{"v=b7605008057be923"}, "/portal-vitrine-v1/login-gifts.png":{"v=7a79c99a3cfcbade"},
+ "/portal-vitrine-v1/tree.webp":{"v=6a7b52a35d922cd5"}}
 def prepare(secret):
     if not re.fullmatch(r"[a-f0-9]{64}",secret) or len(set(secret))<8:raise RuntimeError("HOLD")
     os.environ.clear()

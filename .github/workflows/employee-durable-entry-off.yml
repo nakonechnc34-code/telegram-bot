@@ -1,0 +1,20 @@
+name: Durable employee original entry OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/employee_durable_operator.py'
+      - 'deploy/closed_portal_owner_off/public_employee_durable_runtime.py'
+      - 'deploy/closed_portal_owner_off/test_employee_durable_off.py'
+      - 'frontend/portal-pilot.js'
+      - 'frontend/portal-mobile.js'
+      - '.github/workflows/employee-durable-entry-off.yml'
+permissions: {contents: read}
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m py_compile deploy/closed_portal_owner_off/employee_durable_operator.py deploy/closed_portal_owner_off/public_employee_durable_runtime.py
+      - run: python3 -B deploy/closed_portal_owner_off/test_employee_durable_off.py
+      - run: sudo python3 -B deploy/closed_portal_owner_off/employee_durable_operator.py --help
+      - run: node --check frontend/portal-pilot.js && node --check frontend/portal-mobile.js

@@ -1677,7 +1677,12 @@ function draw(user, current) {
     workspace.hidden = false;
     return;
   }
-  const closed = new Set();
+  const held = new Set(Array.isArray(user.held_modules) ? user.held_modules : []);
+  const closed = new Set(displayOrder.filter(key => held.has(key) && !grants[key]));
+  if (held.has("staff") && !staff) {
+    closed.add("standards");
+    if (teamRoles.has(user.workdesk_role)) closed.add("team");
+  }
   if (staff && user.workdesk_role !== "secret_guest") {
     closed.add("standards");
     for (const key of ["schedule", "time", "academy"]) {

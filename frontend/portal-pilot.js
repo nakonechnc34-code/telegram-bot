@@ -358,6 +358,7 @@ async function loadWorkspace() {
     profile.hidden = false;
   } else if (redesigned) {
     const maybe = user.connected_modules || {};
+    const held = new Set(Array.isArray(user.held_modules) ? user.held_modules : []);
     const standardsTargets = {sales: "/sales/mobile", control: "/control/reports", medbooks: "/medbooks"};
     const standards = !full && maybe.control === standardsTargets.control;
     const roleModules = standards ? Object.keys(standardsTargets)
@@ -371,21 +372,22 @@ async function loadWorkspace() {
       const ready = standards || full || projectReady || key === "schedule" || key === "medbooks" || liveForRole[role]?.has(key);
       if (!standards && key === "control" && touchControl.matches) {
         if (ready && user.control_mobile === "/control/mobile") appendTile(node("sections"), name, "/control/mobile");
+        else if (held.has(key)) appendTile(node("sections"), name, null, soon);
         continue;
       }
       if (ready && hasAccess) appendTile(node("sections"), name,
         key === "sales" && touchControl.matches ? "/sales/mobile" : target);
-      else if (["time", "academy"].includes(key)) appendTile(node("sections"), name, null, soon);
+      else if (held.has(key) || ["time", "academy"].includes(key)) appendTile(node("sections"), name, null, soon);
     }
     if (maybe.personal_week === deskWeekApi) {
       appendTile(node("sections"), "Расписание", null, "Мои смены на неделю", "Расписание", showDeskWeek);
     }
     const profile = node("workdesk-profile");
-    if (maybe.staff === "/employer") {
+    if (maybe.staff === "/employer" || held.has("staff")) {
       node("workdesk-name").textContent = user.name || "Мой профиль";
       profile.querySelector(".desk-icon").replaceChildren(...iconFor("Кабинет").childNodes);
       profile.hidden = false;
-      if (full || releasePilot.profile) profile.href = "/employer?view=profile";
+      if (maybe.staff === "/employer" && (full || releasePilot.profile)) profile.href = "/employer?view=profile";
       else {
         profile.setAttribute("aria-disabled", "true");
         node("workdesk-profile-caption").textContent = "Личный кабинет · Скоро";
@@ -407,11 +409,17 @@ async function loadWorkspace() {
         appendTile(resources, "Рестораны", "/employer?view=directory", "Адреса и телефоны");
       }
       node("workdesk-resources").hidden = false;
+    } else if (held.has("staff")) {
+      if (["manager", "territory_manager", "hr", "project_lead", "owner"].includes(role)) appendTile(resources, "Моя команда", null, soon);
+      appendTile(resources, "Библиотека стандартов", null, soon);
+      if (full || ["employee", "other", "manager", "project_lead"].includes(role)) appendTile(resources, "Рестораны", null, soon);
+      node("workdesk-resources").hidden = false;
     }
-    if (!releasePilot.news || maybe.staff === "/employer") {
+    if (!releasePilot.news || maybe.staff === "/employer" || held.has("staff")) {
       const row = document.createElement("li");
-      row.textContent = releasePilot.news ? "Открыть ленту опубликованных новостей" : "Скоро здесь появятся новости";
-      if (releasePilot.news) {
+      const activeNews = releasePilot.news && maybe.staff === "/employer";
+      row.textContent = activeNews ? "Открыть ленту опубликованных новостей" : "Скоро здесь появятся новости";
+      if (activeNews) {
         node("all-news").href = "/employer?view=news";
         node("all-news").textContent = "Открыть новости";
       }

@@ -7,6 +7,7 @@ import test_identity_continuation_fixture as fixture
 import test_held401_review as held_test
 from test_qualification import query,Q,SOCKET,PORT,DB
 import core_authority_reconciliation_review as bridge
+import credential_vault_operator as vault
 
 def evidence(t):
     m=t-timedelta(seconds=12)
@@ -47,6 +48,12 @@ class Cases(unittest.TestCase):
     def run_sql(self,s):
         return sp.run(["psql","-XAtq","-v","ON_ERROR_STOP=1","-h",SOCKET,"-p",str(PORT),"-U","postgres","-d",DB],
                       input=s.encode(),stdout=sp.PIPE,stderr=sp.PIPE,timeout=20)
+    def test_exact_vault_fingerprint_domain(self):
+        values=dict(appId=str(uuid4()),apiKey="x"*32,clientSecret="fixture-only")
+        binding="a"*64
+        fp=bridge.fingerprint_values(values,binding)
+        vault.verify(values,fp,binding)
+        self.assertNotEqual(fp,bridge.fingerprint_values(dict(values,apiKey="z"*32),binding))
     def test_receipt_pair_fail_closed(self):
         t=datetime.now(timezone.utc);raw=evidence(t)
         x=bridge.diagnostics(raw,"a"*64,"b"*64,t);self.assertEqual(x,bridge.diagnostics(raw,"a"*64,"b"*64,t))

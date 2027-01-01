@@ -137,6 +137,11 @@ def old_evidence(root, prior_pin):
                 snapshot=pin(row["snapshot"]),prior_hashes=sorted(hashes),fourth=fourth,
                 reservation_sha=pin(row["reservation_sha256"]),database_oid=oid)
 
+def fingerprint_values(values,binding):
+    # Exact domain separator from the trusted vault helper: one NUL byte.
+    return dict(credential_fingerprint=hmac.new(binding.encode(),enc(values),hashlib.sha256).hexdigest(),
+                company_fingerprint=hmac.new(binding.encode(),b"iiko-company-key-v1"+bytes([0])+values["apiKey"].encode(),hashlib.sha256).hexdigest())
+
 def fingerprints(v, root, old, candidate_pin, prior_pin):
     c=folder(root/"iiko-wokker-core-candidate-off",root)
     need({x.name for x in c.iterdir()}=={"credentials.json","receipt.json"})
@@ -155,10 +160,8 @@ def fingerprints(v, root, old, candidate_pin, prior_pin):
         need(re.fullmatch("[a-f0-9]{64}",binding) and sha(binding.encode())==old["binding_sha256"] and
              v.valid(values) and v.valid(prior) and uid(values["appId"]) and
              len(values["apiKey"])==32 and all(values[k]!=prior[k] for k in values))
-        def fps(x):
-            return dict(credential_fingerprint=hmac.new(binding.encode(),enc(x),hashlib.sha256).hexdigest(),
-                        company_fingerprint=hmac.new(binding.encode(),b"iiko-company-key-v1\\0"+x["apiKey"].encode(),hashlib.sha256).hexdigest())
-        bef=fps(prior);new=fps(values)
+        bef=fingerprint_values(prior,binding);new=fingerprint_values(values,binding)
+        v.verify(prior,bef,binding);v.verify(values,new,binding)
         need(bef=={"credential_fingerprint":old["old_credential_fingerprint"],"company_fingerprint":old["old_company_fingerprint"]})
         need(all(new[k]!=bef[k] for k in new))
         return new

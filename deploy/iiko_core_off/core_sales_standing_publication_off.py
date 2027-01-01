@@ -37,7 +37,7 @@ def next_generation(t,last_started,account_due,buckets,remaining_calls,ledger_ro
     if due>t:return dict(action="WAIT_DURABLE_COOLDOWN",not_before=due.isoformat())
     return dict(action="BEGIN_NEW_SIX_ORDINAL_GENERATION",not_before=t.isoformat())
 
-def proposed_pointer(source,review,transfer,proof,previous,previous_source,previous_review,approval_ref,t):
+def _proposed_pointer(source,review,transfer,proof,previous,previous_source,previous_review,approval_ref,t,allow_rollover):
     """Validate metadata-only lineage; caller has already verified exact root
     materializer and source SHA under immutable protected directory. No raw
     provider result, no authorization by a client supplied pointer.
@@ -78,11 +78,14 @@ def proposed_pointer(source,review,transfer,proof,previous,previous_source,previ
         need(type(previous_review)is dict and sha(enc(previous_review))==previous["source_review_sha256"] and p!=previous["generation"] and completed>utc(previous_source["completion_receipt_time"]) and review["attempts_total"]>previous_review["attempts_total"])
         # V1 serves exactly two dates. Never silently remove a historical
         # day at midnight; next version must activate atomic day-index first.
-        need(set(previous_source["dates"])<=set(dates))
+        need(allow_rollover or set(previous_source["dates"])<=set(dates))
         prev=previous["generation"]
     else:need(previous_source is previous_review is None);prev=None
     return dict(format=FORMAT,generation=p,normalized_sha256=p,source_review_sha256=source["source_review_sha256"],transfer_receipt_sha256=source["transfer_receipt_sha256"],
       stage_result_sha256=sha(enc(proof)),previous_generation=prev,activation_approved_ref=approval_ref,publication_allowed=False)
+
+def proposed_pointer(source,review,transfer,proof,previous,previous_source,previous_review,approval_ref,t):
+    return _proposed_pointer(source,review,transfer,proof,previous,previous_source,previous_review,approval_ref,t,False)
 
 def validate_pointer(p):
     need(set(p)==set("format generation normalized_sha256 source_review_sha256 transfer_receipt_sha256 stage_result_sha256 previous_generation activation_approved_ref publication_allowed".split())
@@ -98,7 +101,7 @@ def read_health(pointer,source,t):
     return dict(status="STALE_LAST_GOOD" if age>MAX_AGE_SECONDS else "AVAILABLE_WITH_COVERAGE",age_seconds=int(age),source_sha256=pointer["normalized_sha256"],
       present_point_days=source["present_point_days"],unknown_point_days=source["unknown_point_days"])
 
-def atomic_pointer(directory,current,proposed):
+def _atomic_pointer(directory,current,proposed,validate,verify_extra):
     """Fixture-ready filesystem primitive only. Dedicated parent root:11008
     0750, source generations immutable root:11008 0440. Compare-and-swap is
     serialized by a root publisher lock; fsync data & directory, no overwrite of
@@ -107,7 +110,7 @@ def atomic_pointer(directory,current,proposed):
     """
     import fcntl
     d=Path(directory);s=d.lstat();need(d.is_absolute() and d.resolve()==d and stat.S_ISDIR(s.st_mode) and s.st_uid==0 and s.st_gid==UID and stat.S_IMODE(s.st_mode)==0o750)
-    validate_pointer(proposed)
+    validate(proposed)
     lock=d/".publish.lock";lf=os.open(lock,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     try:
         lm=os.fstat(lf);need(stat.S_ISREG(lm.st_mode) and lm.st_uid==0 and stat.S_IMODE(lm.st_mode)==0o600 and lm.st_nlink==1);fcntl.flock(lf,fcntl.LOCK_EX)
@@ -117,9 +120,10 @@ def atomic_pointer(directory,current,proposed):
                 m=os.fstat(f.fileno());need(stat.S_ISREG(m.st_mode) and m.st_uid==0 and m.st_gid==UID and stat.S_IMODE(m.st_mode)==0o440 and m.st_nlink==1 and 0<m.st_size<=limit)
                 b=f.read(limit+1);need(len(b)==m.st_size);return b
         pointer=d/"current.json";existing=read(pointer,16384) if os.path.lexists(pointer) else None
-        need(existing==current and proposed["previous_generation"]==(validate_pointer(json.loads(current))["generation"] if current is not None else None))
+        need(existing==current and proposed["previous_generation"]==(validate(json.loads(current))["generation"] if current is not None else None))
         gen=d/proposed["generation"];gs=gen.lstat();need(gen.resolve()==gen and stat.S_ISDIR(gs.st_mode) and gs.st_uid==0 and gs.st_gid==UID and stat.S_IMODE(gs.st_mode)==0o750 and {p.name for p in gen.iterdir()}=={"combined-metrics.json","source-review.json","transfer-receipt.json","stage-result.json"})
         for fname,k in (("combined-metrics.json","normalized_sha256"),("source-review.json","source_review_sha256"),("transfer-receipt.json","transfer_receipt_sha256"),("stage-result.json","stage_result_sha256")):need(sha(read(gen/fname))==proposed[k])
+        verify_extra(d,proposed,read)
         name=d/(".next-"+sha(enc(proposed)));fd=os.open(name,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o400)
         try:
             with os.fdopen(fd,"wb") as w:
@@ -131,5 +135,7 @@ def atomic_pointer(directory,current,proposed):
         finally:
             if os.path.lexists(name):name.unlink()
     finally:os.close(lf)
+def atomic_pointer(directory,current,proposed):
+    return _atomic_pointer(directory,current,proposed,validate_pointer,lambda *_:None)
 if __name__=="__main__":
     print("CORE_SALES_STANDING_PUBLICATION_CONTRACT_OFF")

@@ -1,0 +1,19 @@
+name: Public employee entry OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/public_employee_runtime.py'
+      - 'deploy/closed_portal_owner_off/public_employee_browser_operator.py'
+      - 'deploy/wokker-maintenance-off/Caddyfile.employee-public-pilot'
+      - 'deploy/closed_portal_owner_off/test_public_employee_location.py'
+      - '.github/workflows/employee-public-entry-off.yml'
+permissions: {contents: read}
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m py_compile deploy/closed_portal_owner_off/public_employee_runtime.py deploy/closed_portal_owner_off/public_employee_browser_operator.py
+      - run: sudo python3 -B deploy/closed_portal_owner_off/public_employee_browser_operator.py --help
+
+      - run: python3 -B deploy/closed_portal_owner_off/test_public_employee_location.py

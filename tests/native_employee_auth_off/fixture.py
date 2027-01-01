@@ -82,13 +82,17 @@ assert backend.login_user("blk96") is None
 async def exercise():
     sys.path.insert(0,str(ROOT/"deploy"/"closed_portal_owner_off"))
     import private_employee_launcher as launch
-    app=launch.build(backend)
+    import public_employee_runtime as public_runtime
+    import public_proxy_guard_off as guard
+    public_runtime.verify_role(lambda:conn(L),public_runtime.LOGIN,sql("SELECT oid::bigint FROM pg_database WHERE datname=current_database()")[0])
+    public_runtime.verify_role(lambda:conn(S),public_runtime.SESSION,sql("SELECT oid::bigint FROM pg_database WHERE datname=current_database()")[0])
+    app=public_runtime.build(launch,backend,guard,os.getuid())
     runner=web.AppRunner(app,access_log=None)
     await runner.setup()
     with tempfile.TemporaryDirectory() as d:
         path=Path(d)/"employee.sock"
         await web.UnixSite(runner,str(path)).start()
-        host={"Host":central.PORTAL_HOST,"Origin":central.PORTAL_ORIGIN}
+        host={"Host":central.PORTAL_HOST,"Origin":central.PORTAL_ORIGIN,guard.HEADER:"127.0.0.1"}
         async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=str(path)),cookie_jar=aiohttp.DummyCookieJar()) as client:
             base="http://"+central.PORTAL_HOST
             async def req(method,path,h=None,data=None):
@@ -102,6 +106,13 @@ async def exercise():
                 assert cookie["secure"] and cookie["httponly"]
                 return cookie.value
             def hdr(cookie):return {"Cookie":central.PORTAL_COOKIE_NAME+"="+cookie}
+            assert (await req("GET","/api/portal/session"))[0]==401
+            assert (await req("GET","/api/portal/workspace"))[0]==401
+            assert (await req("GET","/api/portal/mobile/workspace"))[0]==401
+            assert (await req("GET","/sales"))[0]==404
+            assert (await req("GET","/",{"X-Forwarded-For":"127.0.0.1"}))[0]==400
+            assert (await req("GET","/",{"User-Agent":"iPhone"}))[0]==303
+            assert (await req("GET","/mobile",{"User-Agent":"iPhone"}))[0]==200
             for bad in ("blk96","fir95","gst94"):
                 assert (await login(bad))[0]==401
             tu=token(await login("mgr98"))

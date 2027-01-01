@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory() as work:
     d=Path(work)
     owner=dict(active_staff=True,checked_at=t(),current_owner=True,method="fixture prior authority",
                principal=99,sales=True,canonical_session_own99=True)
-    consent=dict(checked_at=t(),owner_approval=True,principal=99,ready=True,requalification=True,scope="fixture")
+    consent=dict(checked_at=t(),owner_approval="fixture-approval",principal=99,ready="fixture-ready",requalification="fixture-refresh",scope="fixture")
     source={k:True for k in ("approved archive_cipher_prior_and_current_equal checked_at current_schema_exact_equal data_dir ddl_lines device directory_identity note pg_version physical_control_sql_equal pid port prior_restore prior_schema_target_sha256 private_socket protected_mount public_owner_verified socket socket_identity source_acl_prior_match_except_preexisting_public_owner source_catalog_verified start_epoch system_id version").split()}
     source.update(system_id="1234567890",data_dir=p.DIR,socket=p.SOCKET,port=p.PORT)
     def create(ow=owner,co=consent,src=source,over=None):
@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory() as work:
     hold(lambda:p.load_chain(d,"manifest2.json",pin,"1234567890"))
     for ow,co,src in ((dict(owner,principal=98),consent,source),
          (dict(owner,current_owner=False),consent,source),(dict(owner,canonical_session_oth98=True),consent,source),
-         (owner,dict(consent,principal=98),source),(owner,dict(consent,ready=False),source),
+         (owner,dict(consent,principal=98),source),(owner,dict(consent,ready=""),source),
          (owner,consent,dict(source,physical_control_sql_equal=False))):
         pin=create(ow,co,src)
         hold(lambda:p.load_chain(d,"manifest2.json",pin,"1234567890"))

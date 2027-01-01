@@ -111,7 +111,7 @@ def load_chain(directory,name,external_pin,system_id):
                 and type(consent["principal"]) is int and consent["principal"]==a["principal"])
         require(all(owner[k] is True for k in ("active_staff","current_owner","sales",canonical[0])))
         require(type(owner["method"]) is str and owner["method"].strip()!="")
-        require(consent["ready"] is True and bool(consent["owner_approval"]) and bool(consent["scope"]))
+        require(all(type(consent[k]) is str and consent[k].strip()!="" for k in ("owner_approval","ready","requalification","scope")))
         for t in (owner["checked_at"],consent["checked_at"]):
             require(timestamp(t)<=timestamp(a["checked_at"]))
         keys(source,"approved archive_cipher_prior_and_current_equal checked_at current_schema_exact_equal data_dir ddl_lines device directory_identity note pg_version physical_control_sql_equal pid port prior_restore prior_schema_target_sha256 private_socket protected_mount public_owner_verified socket socket_identity source_acl_prior_match_except_preexisting_public_owner source_catalog_verified start_epoch system_id version")

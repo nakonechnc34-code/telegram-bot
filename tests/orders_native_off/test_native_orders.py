@@ -47,7 +47,7 @@ def test_native_pg(monkeypatch):
                 for label,(uid,pos,flag,owner) in roles.items():
                     await admin.execute("""INSERT INTO users(user_id,full_name,login,position,is_admin,is_super_admin)
                         VALUES($1,$2,$3,$4,$5,$6)""",uid,"CI "+label,"orders-ci-"+label,pos,flag,owner)
-                for key,territory in ((a,"tu"),(b,"foreign_tu")):
+                for key,territory in ((a,"tu"),("orders-ci-a2","tu"),(b,"foreign_tu")):
                     await admin.execute("INSERT INTO restaurants(key,name,territory_manager_id,force_status) VALUES($1,$1,$2,'open')",key,roles[territory][0])
                 await admin.execute("UPDATE users SET restaurant_key=$1 WHERE user_id=$2",a,roles["us"][0])
                 tid=await admin.fetchval("INSERT INTO procurement_templates(name,items,layout) VALUES('CI template',$1::jsonb,'{}'::jsonb) RETURNING id",catalog)
@@ -68,7 +68,7 @@ def test_native_pg(monkeypatch):
             for role,action,args in cases:
                 status,stamp,data=await execute(pool,binding,PREFIX+action,roles[role][0],args)
                 assert status==200,(role,action,status)
-                async with admin.transaction(readonly=True):
+                async with admin.transaction(readonly=action!="configure"):
                     expected=await procurement.operation(admin,roles[role][0],action,args,from_portal=True)
                 assert data=={"data":expected},action
                 assert len(stamp)==64
@@ -88,7 +88,8 @@ def test_native_pg(monkeypatch):
                     self.calls.append((path,uid))
                     result=await execute(pool,binding,path,uid,body)
                     if state["mode"]=="revoke" and path!=SCOPE:state["user"]=None
-                    if state["mode"]=="scope" and path==SCOPE:return 200,"a"*64,{}
+                    if state["mode"]=="scope" and path!=SCOPE:
+                        await admin.execute("UPDATE restaurants SET territory_manager_id=$1 WHERE key='orders-ci-a2'",roles["foreign_tu"][0])
                     return result
             peer=Peer();mount=OrdersMount(peer,fixture_only=True)
             app=web.Application();app[session._EMPLOYEE_PILOT]=backend;mount.mount(app)
@@ -103,6 +104,7 @@ def test_native_pg(monkeypatch):
                 for mode,status in (("scope",403),("revoke",401)):
                     state.update(user=user("tu"),mode=mode)
                     assert (await client.post(PREFIX+"territory_queue",headers=HEAD,json={})).status==status
+                    if mode=="scope":await admin.execute("UPDATE restaurants SET territory_manager_id=$1 WHERE key='orders-ci-a2'",roles["tu"][0])
                 state.update(user=user("hr"),mode="")
                 assert (await client.post(PREFIX+"setup",headers=HEAD,json={})).status==403
                 state["user"]=None

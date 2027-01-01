@@ -71,7 +71,17 @@ async def execute(pool,binding,path,uid,body):
                 stamp=await scope_digest(conn,uid)
                 if path==SCOPE:return 200,stamp,{}
                 try:
-                    data={"data":await procurement.operation(conn,uid,path.removeprefix(PREFIX),body,from_portal=True)}
+                    action=path.removeprefix(PREFIX)
+                    if action=="configure":
+                        # Legacy operation() takes FOR SHARE for every configure
+                        # action, including its two read-only branches. Preserve
+                        # exact owner check and exact _configure read function,
+                        # without granting writes/locks to the reader.
+                        owner,_,_=await procurement.access(conn,uid,from_portal=True)
+                        if owner is not True:raise procurement.denied()
+                        data={"data":await procurement._configure(conn,uid,body)}
+                    else:
+                        data={"data":await procurement.operation(conn,uid,action,body,from_portal=True)}
                 except (ValueError,KeyError,TypeError,UnicodeError,RecursionError):return error(400)
                 need(response_shape(path,data))
                 return 200,stamp,data

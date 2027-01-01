@@ -57,7 +57,10 @@ guest); no new assignment rights. Historical TU behavior unchanged from
 First five original #944 reads setup/history/form/territory_queue/summary.
 Additional original UI reads supplier_choices, supplier_routes and
 owner-only configure action catalog/templates share the same exact ten
-projections and are tested with synthetic real PG17. No configure write,
+projections and are tested with synthetic real PG17. Legacy operation()
+requests FOR SHARE for every configure action (even these two reads);
+reader explicitly rechecks original owner access without locks and calls
+exact original _configure read branch only. No extra DB write/lock grants. No configure write,
 supplier account keys, export, submit, correction, matrix save, approve,
 share, sent, archive/restore, invoice or provider endpoints. The legacy
 buttons are not permission: held actions return 403 before network and

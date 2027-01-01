@@ -171,3 +171,58 @@ async def exercise():
     await runner.cleanup()
 asyncio.run(exercise())
 print("CLOSED_ACTUAL_DESKTOP_PORTAL_NATIVE_SPLIT_ROLE_UNIX_NEGATIVES_OK")
+
+# Synthetic staff only; reset fixture state after the preceding role-revocation
+# scenario, then exercise the complete production dispatcher with real auth DB.
+sql("UPDATE public.users SET is_super_admin=true WHERE user_id=99")
+sql("DELETE FROM central_pilot.web_sessions")
+async def exercise_sales():
+    from datetime import datetime,timedelta,timezone
+    import json
+    from sales_private_mount import BoundPreview,OwnerSalesMount
+    observed=datetime.now(timezone.utc)-timedelta(seconds=1)
+    today=observed.date()
+    doc={"observed_at":observed.isoformat(),"names":{"fixture":"Synthetic fixture"},"days":[
+        {"day":(today-timedelta(days=1)).isoformat(),"points":[{"key":"fixture","coverage":"UNKNOWN_NO_ROWS","turnover":None}]},
+        {"day":today.isoformat(),"points":[{"key":"fixture","coverage":"PRESENT","turnover":"12.34"}]}]}
+    preview=object.__new__(BoundPreview);preview.read=lambda:doc
+    app=p.build_app(p.owner_backend(lconn,sconn,99),sales_mount=OwnerSalesMount(preview,99))
+    for path in ("/sales","/sales/mobile","/api/portal/closed/sales/revenue-preview"):
+        matches=[r for r in app.router.routes() if r.method=="GET" and r.resource.canonical==path]
+        assert len(matches)==1,(path,len(matches))
+    assert not any(r.resource.canonical=="/api/portal/sales/restaurants" for r in app.router.routes())
+    runner=web.AppRunner(app,access_log=None);await runner.setup()
+    with tempfile.TemporaryDirectory() as d:
+        path=Path(d)/"http.sock";await web.UnixSite(runner,str(path)).start()
+        host={"Host":p.HOST,"Origin":p.ORIGIN}
+        async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=str(path)),cookie_jar=aiohttp.DummyCookieJar()) as client:
+            base="http://"+p.HOST
+            async def req(method,path,h=None,**kwargs):
+                async with client.request(method,base+path,headers={**host,**(h or {})},allow_redirects=False,**kwargs) as r:
+                    return r.status,await r.read(),r.headers,r.cookies
+            for path in ("/api/portal/session","/sales","/sales/mobile","/api/portal/closed/sales/revenue-preview"):
+                status,_,headers,_=await req("GET",path)
+                assert status==401 and "Set-Cookie" not in headers,(path,status)
+            status,_,_,cookies=await req("POST","/api/portal/login",json={"login":"own99","password":password})
+            assert status==200
+            h={"Cookie":central.PORTAL_COOKIE_NAME+"="+cookies[central.PORTAL_COOKIE_NAME].value}
+            status,body,_,_=await req("GET","/api/portal/workspace",h)
+            assert status==200 and json.loads(body)["connected_modules"]=={"sales":"/sales"}
+            status,_,headers,_=await req("POST","/api/portal/launch",h,data={"destination":"/sales"})
+            assert status==303 and headers["Location"]=="/sales/mobile"
+            status,_,headers,_=await req("GET","/sales",h)
+            assert status==303 and headers["Location"]=="/sales/mobile"
+            status,body,_,_=await req("GET","/sales/mobile",h)
+            assert status==200 and "Закрытая проверка".encode() in body and "Нет подтверждённых данных".encode() in body
+            assert b"sales-mobile.js" not in body
+            status,body,_,_=await req("GET","/api/portal/closed/sales/revenue-preview",h)
+            assert status==200 and json.loads(body)["days"][0]["points"][0]["turnover"] is None
+            assert (await req("POST","/api/portal/closed/sales/history",h,json={}))[0]==503
+            assert (await req("GET","/api/portal/sales/restaurants",h))[0]==404
+            assert (await req("POST","/api/portal/launch",h,data={"destination":"/admin"}))[0]==404
+            assert (await req("POST","/api/portal/logout",h))[0]==200
+            assert (await req("GET","/api/portal/session",h))[0]==401
+            assert sql("SELECT count(*) FROM central_pilot.web_sessions")== (0,)
+    await runner.cleanup()
+asyncio.run(exercise_sales())
+print("CLOSED_ACTUAL_SALES_EXCLUSIVE_DISPATCH_NATIVE_SESSION_OK")

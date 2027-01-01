@@ -155,7 +155,9 @@ def connected_for(user, *, primary=False):
     return modules, connected
 
 
-def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=None):
+def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=None, closed_owner_sales_mount=False):
+    if type(closed_owner_sales_mount) is not bool or (closed_owner_sales_mount and owner_pilot is None):
+        raise TypeError("closed Sales registrar requires explicit native owner mount")
     if not pilot_enabled():
         return False
 
@@ -377,7 +379,11 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=No
     register_staff(app, directory, module_allowed, upload_dir)
     register_control(app, directory)
     register_portal_control_mobile(app, directory)
-    register_sales(app, directory)
+    # The closed owner Sales mount owns its exact routes exclusively. The
+    # ordinary registrar includes /sales/mobile and would shadow the later
+    # verified read-only preview in aiohttp dispatch order.
+    if not closed_owner_sales_mount:
+        register_sales(app, directory)
     register_schedule(app, directory)
     register_timesheet(app, directory)
     return True

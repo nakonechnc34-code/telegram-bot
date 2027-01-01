@@ -1,0 +1,15 @@
+name: Private peer staging source checks
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/private_owner_peer_stage.py'
+      - 'deploy/closed_portal_owner_off/test_private_owner_peer_stage.py'
+      - '.github/workflows/private-owner-peer-stage.yml'
+permissions:
+  contents: read
+jobs:
+  peer-source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 deploy/closed_portal_owner_off/test_private_owner_peer_stage.py

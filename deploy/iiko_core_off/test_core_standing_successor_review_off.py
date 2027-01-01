@@ -64,7 +64,8 @@ class Material(unittest.TestCase):
         import os,tempfile
         from pathlib import Path
         from copy import deepcopy
-        now=datetime.now(timezone.utc);base=now-timedelta(minutes=40);self.pin="a"*64
+        now=self.t  # explicit same-Moscow-day synthetic archive, not wall-clock dependent
+        base=now-timedelta(minutes=40);self.pin="a"*64
         dates=[(now.astimezone(m.MSK).date()-timedelta(days=1)).isoformat(),now.astimezone(m.MSK).date().isoformat()]
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);d=root/m.EVIDENCE;d.mkdir(mode=0o700);state=d/"state";state.mkdir(mode=0o700);os.chown(state,m.UID,m.UID)

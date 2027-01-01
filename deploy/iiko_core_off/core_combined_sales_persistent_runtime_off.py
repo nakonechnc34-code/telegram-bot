@@ -87,8 +87,8 @@ class Arm:
     def start_cycle(self,t):
         self.days=tuple(date.fromisoformat(x) for x in p.msk_dates(t));midnight=datetime.combine(t.astimezone(ZoneInfo("Europe/Moscow")).date()+timedelta(days=1),wall_time.min,tzinfo=ZoneInfo("Europe/Moscow")).astimezone(timezone.utc)
         self.expires=min(midnight,t+timedelta(minutes=20),p.utc(self.standing["active_until"]) if self.standing["active_until"] is not None else datetime.max.replace(tzinfo=timezone.utc));need(t+timedelta(seconds=750)<self.expires)
-        self.current()
-    def current(self,require_day=True):
+        self.current(require_day=True)
+    def current(self,require_day=False):  # local ledger verification before/after a cycle is date-neutral
         need(validate_policy(read_policy(self.path,self.pin),now())==self.doc)
         st=(self.socket_dir/".s.PGSQL.5432").lstat()
         need(stat.S_ISSOCK(st.st_mode) and self.socket_identity==(st.st_dev,st.st_ino,st.st_uid))
@@ -158,7 +158,7 @@ class Store(runtime.Store):
 class Boundary(qualifier.Boundary):
     proposal=None
     def validate(self,path,payload,token):
-        self.arm.current()
+        self.arm.current(require_day=True)
         need(not self.failed and self.calls<6 and PATHS[self.calls]==path and self.store.ordinal==self.calls)
         if self.calls in (0,4):need(token is None and type(payload)is dict and payload==self.values)
         else:
@@ -170,7 +170,7 @@ class Boundary(qualifier.Boundary):
     def open(self,request,*,timeout):
         path=urlsplit(request.full_url).path
         try:
-            self.arm.current()
+            self.arm.current(require_day=True)
             need(not self.failed and self.calls<6 and PATHS[self.calls]==path and self.store.ordinal==self.calls
                  and request.full_url==access.ORIGIN+path and request.get_method()=="POST" and 0<timeout<=16
                  and now()+timedelta(seconds=timeout)<self.arm.expires and json.loads(request.data)==self.payload)
@@ -183,7 +183,7 @@ class Failure(Exception):
 
 def wait_stage(arm,store,ordinal,sleep):
     while True:
-        arm.current();g=store.read();t=now()
+        arm.current(require_day=True);g=store.read();t=now()
         need(not g["held"] and not g["reserved"] and len(g["added"])==ordinal and all(x["state"]=="complete" and x["limited_recorded"] is False for x in g["added"]))
         buckets={k:p.deadline(v,t) for k,v in g["buckets"]};account=p.deadline(g["account_due"],t)
         a=refresh.permitted_next(ordinal,list(refresh.STAGES[:ordinal]),buckets,account,t,arm.expires)

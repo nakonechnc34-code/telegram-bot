@@ -366,12 +366,21 @@ class Coexist(unittest.TestCase):
             with self.assertRaises(ValueError):c.actual_full_cohort(self.vault,self.mount,a,"ABSENT",q,self.image)
             d.return_value=(a+"\n"+q+"\n").encode()
             with self.assertRaises(ValueError):c.actual_full_cohort(self.vault,self.mount,a,side,q,self.image)
+    def test_hotfix_sidecar_rejects_old_runtime_or_portal_source(self):
+        bindings={dst:str(c.FULL_STATE/name) for dst,name in c.FULL_SIDE_SOURCE.items()}
+        bindings.update({"/run/sales-full-portal-code":str(c.HOTFIX_STATE/"portal-code"),"/run/public_employee_full_sales_runtime.py":str(c.HOTFIX_STATE/"public_employee_full_sales_sidecar_realdictrow_runtime.py"),"/run/sales-full-portal-proof":str(c.FULL_WORKER_STATE/"portal-proof")})
+        mounts=[dict(type="bind",source=bindings.get(dst,dst),destination=dst,rw=rw) for dst,rw in c.FULL_SIDE_MOUNTS.items()]
+        with patch.object(c,"full_state_proof",return_value={"side_id":self.id,"base_id":"e"*64,"hotfix":{"fixture":"exact"}}),patch.object(c,"guest_employee_socket_proof",side_effect=RuntimeError("MOUNTS_PASSED")):
+            with self.assertRaisesRegex(RuntimeError,"MOUNTS_PASSED"):c.full_side_proof(mounts,self.image,self.id)
+            for dst,source in (("/run/public_employee_full_sales_runtime.py",str(c.FULL_STATE/"public_employee_full_sales_sidecar_runtime.py")),("/run/sales-full-portal-code",str(c.FULL_WORKER_STATE/"portal-code"))):
+                bad=deepcopy(mounts);next(x for x in bad if x["destination"]==dst)["source"]=source
+                with self.assertRaises(ValueError):c.full_side_proof(bad,self.image,self.id)
     def test_exact_repin_all_gitblobs_and_host_guard(self):
         for mapping in (c.FULL_PINS,c.FULL_SHADOW_PINS,c.FULL_HELPER_PINS,c.FULL_CODE_PINS):
             self.assertTrue(all(__import__("re").fullmatch("[a-f0-9]{40}",v) for v in mapping.values()))
         self.assertEqual(c.FULL_PINS["public_employee_full_sales_sidecar_runtime.py"],"8e4459ee7bbddc66c580ee04e889ddc8d020afc9")
         self.assertEqual(c.FULL_PINS["full_sales_web_shadow_off.py"],"78d1fdf2175789c807bc3afbb2d982c077ab39af")
-        self.assertTrue(all(__import__("re").fullmatch("[a-f0-9]{40}",v) for v in c.EMERGENCY_PINS.values()))
+        self.assertTrue(all(__import__("re").fullmatch("[a-f0-9]{40}",v) for v in (*c.EMERGENCY_PINS.values(),*c.HOTFIX_PINS.values())))
         host=Path(c.__file__).with_name("core_combined_sales_persistent_full_composed_host_off.py").read_text()
         self.assertIn('"core_standing_coexist.py":"'+hashlib.sha256(Path(c.__file__).read_bytes()).hexdigest()+'"',host)
 if __name__=="__main__":unittest.main()

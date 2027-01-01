@@ -5,6 +5,7 @@ on:
       - 'deploy/iiko_core_off/core_standing_coexist_full_sales_composed_v2_off.py'
       - 'deploy/iiko_core_off/test_core_standing_coexist_full_sales_composed_v2_off.py'
       - 'deploy/iiko_core_off/core_combined_sales_persistent_full_composed_host_off.py'
+      - 'deploy/iiko_core_off/test_core_preprovider_recovery_off.py'
       - '.github/workflows/iiko-core-persistent-full-composed-v2-off.yml'
 permissions:
   contents: read
@@ -20,5 +21,6 @@ jobs:
       - run: |
           cd deploy/iiko_core_off
           python3 -m unittest -v test_core_standing_coexist_full_sales_composed_v2_off.py
+          sudo -n python3 -m unittest -v test_core_preprovider_recovery_off.py
           python3 -m py_compile core_combined_sales_persistent_full_composed_host_off.py
           python3 -I -B core_standing_coexist_full_sales_composed_v2_off.py

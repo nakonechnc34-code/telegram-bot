@@ -114,9 +114,12 @@ class Runtime(unittest.TestCase):
                 extra={"cards":tuple(self.cards),"department":None,"doc":dict(prior_rows=released["attempts"],released_snapshot_sha256=released["snapshot"],max_generations=2,prior_recent=[dict(count=38,completed_at=(a.now()-timedelta(hours=2)).isoformat())]),"pin":"d"*64,"expires":expiry,"standing":dict(active_until=None,max_calls_rolling_hour=24)}
                 if k in extra:return extra[k]
                 return getattr(base,k)
-            def current(this,require_day=True):base.current()
+            cycle_started=False
+            def current(this,require_day=a.Arm.current.__defaults__[0]):
+                if require_day and not this.cycle_started:raise ValueError("DAY_NOT_FROZEN")
+                base.current()
             def control(this):return "RUN"
-            def start_cycle(this,t):base.current()
+            def start_cycle(this,t):this.cycle_started=True;base.current()
         return View()
     def run_case(self,mode):
         released=self.release();arm=self.arm(released);waits=[];expired=[]
@@ -143,6 +146,13 @@ class Runtime(unittest.TestCase):
                 else:self.assertEqual(calls,list(a.PATHS));self.assertEqual(len(after["history"]),44);self.assertTrue(any(x>=590 for x in waits));self.assertTrue(expired)
         result=json.loads(next(self.state.glob("*.result")).read_bytes())
         return outcome,result
+    def test_local_store_bootstrap_day_neutral_provider_day_explicit(self):
+        self.assertIs(a.Arm.current.__defaults__[0],False)
+        released=self.release();arm=self.arm(released);store=a.Store(arm,arm.doc["prior_rows"])
+        with u.enabled(),store.batch():
+            self.assertEqual(len(store.read()["history"]),38)
+            with self.assertRaises(ValueError):arm.current(require_day=True)
+            arm.start_cycle(a.now());arm.current(require_day=True)
     def test_exact_six_calls_refreshes_expired_local_token(self):
         outcome,result=self.run_case("ok");self.assertEqual(outcome,"PRIVATE_COMBINED_METRICS_STAGED")
         doc=json.loads(next(self.state.glob("*.candidate")).read_bytes());self.assertEqual((doc["present_point_days"],doc["unknown_point_days"],doc["hourly_matched_point_days"],doc["payment_matched_point_days"]),(22,6,22,22))

@@ -23,7 +23,7 @@ UID=10011
 TARGET="iiko-core-persistent-standing-evidence-v1"
 POLICY_MAX_BYTES=384*1024  # exact standing policy, bounded history (1000 rows)
 LIVE_READER_QUALIFIED=True  # exact reviewed runtime-v2 cohort accepts live proof; actual approval still required
-CODE_PINS={"core_sales_standing_publication_off.py":"9f131048325bf90c5d529e5e3e13c9c561ee2bedcfd975e916e04504561bc39d","core_sales_day_index_off.py":"5cc28f66d6718c989401f6ad02923620c030edb7d5bd7db011e7cc4445fb8afa","core_persistent_scoped_publisher_off.py":"b2a4e72e4ce878ce3f5740a2a7f8ee2992d7038ee3e1e924434fe6553d1ec145","core_standing_supervisor_off.py":"8789902ff66d86cb4a2298a8b6fc662d8454c4f1843fde99b9b7d4a95bf17627","core_standing_handoff_ack_off.py":"030cc1fd1b227e3ae8dde3b67bff15b4db6ba9df6763cca9714ede6cd8c0d917","core_standing_live_handoff_off.py":"42471cbc1699726f7126f61015ddf18511a288714f7184243bb8b96b92353978","core_combined_standing_materializer_off.py":"f7568dea537eccb6d6eed4fc79c98a6ff43425da9fcb5a844752577bf6b510bf","core_automatic_runtime_off.py":"046d8cfd2f01d999b848af9b183e952f795cde0264fe009e682ca0551080bd61","core_standing_relay.py":"c1d6ecf71573386ca6d898fd4e3a0d1ebdcad2d03ea4a916c32d53bb17f7d27f","core_automatic_plan_off.py":"f8af83145f835652a89ba1eff0fa8a75e148eb26ef499c60661987e1ec00a77b","core_network_receipt_metrics.py":"97aa7c0974f231de93f9cdf40b340309bee8de1090913a9904277474186ab335","core_network_grouped.py":"8a6a52bec1ef7f62fc012291ae0d7ed336e75de1b4fb7e02300c595acc8fbd24","core_network_revenue_worker.py":"70e805141e7e5cfb1b791ff8ebbd790e414e1715756ba67cd4a3259fc6ec4563","core_network_revenue_release.py":"f7f17db665ba40dacb4ca456781f719204493ca492eeea86fee516265100a3ba","revenue_warmup_fixture.py":"c9eba48414aadbe60ac7900dbda447a6e09c0acbc4f371733a7b81aeba6eb541","core_identity_map_diagnostics.py":"8a3ad63156b103fd4bca1fc13cae6b926a3c2f0ec3be447e84157699b3040672","core_revenue_release.py":"b167191fbcd95f2596ca0886a0e354174a6cce53c192a837da230b8cb280f128","core_standing_coexist.py":"2bc2cf59a7464a726be06e0424f225ecf574c48cc43066e646f95b5f49bf699e","core_held18_two_read_worker_off.py":"d8660c4992348e36326ba33370008f318cbd5e392e4a4f16441909a099a66fa9","core_held20_standing_runtime_off.py":"532331e92fae3730e0faa7cbcacd12fcc9de76690f67cb530b6b0dec26817fa1","core_combined_sales_metrics_off.py":"b4917d9da98eda9f4933dca2aa39510eebb2646e7897e67778b02efab8bb4717","core_combined_sales_runtime_off.py":"3afcc6bb2f796c8358f14158fec7a9e8eaf187c6356611a591e6d815b5c090c8","core_combined_sales_relay_off.py":"359094173c74620b2bd3f8fc9a4cb7f97567a8e1cf02579647a7e0d59c19ff35","core_combined_sales_refresh_plan_off.py":"5044739a9aee5d0d17b77148cb26b63b4c7439baaf7ad144cd141ac49e5a9c91","core_combined_sales_persistent_runtime_off.py":"09c8d36872b39257b1522be2cef946bd50d49891627064870a55e806e11e6989","core_combined_sales_persistent_relay_off.py":"1beff2940e3a6b2bf93f088828be5b7b5bb282fd83f3c04c410e632e914a1323"}
+CODE_PINS={"core_sales_standing_publication_off.py":"9f131048325bf90c5d529e5e3e13c9c561ee2bedcfd975e916e04504561bc39d","core_sales_day_index_off.py":"5cc28f66d6718c989401f6ad02923620c030edb7d5bd7db011e7cc4445fb8afa","core_persistent_scoped_publisher_off.py":"b2a4e72e4ce878ce3f5740a2a7f8ee2992d7038ee3e1e924434fe6553d1ec145","core_standing_supervisor_off.py":"8789902ff66d86cb4a2298a8b6fc662d8454c4f1843fde99b9b7d4a95bf17627","core_standing_handoff_ack_off.py":"030cc1fd1b227e3ae8dde3b67bff15b4db6ba9df6763cca9714ede6cd8c0d917","core_standing_live_handoff_off.py":"42471cbc1699726f7126f61015ddf18511a288714f7184243bb8b96b92353978","core_combined_standing_materializer_off.py":"f7568dea537eccb6d6eed4fc79c98a6ff43425da9fcb5a844752577bf6b510bf","core_automatic_runtime_off.py":"046d8cfd2f01d999b848af9b183e952f795cde0264fe009e682ca0551080bd61","core_standing_relay.py":"c1d6ecf71573386ca6d898fd4e3a0d1ebdcad2d03ea4a916c32d53bb17f7d27f","core_automatic_plan_off.py":"f8af83145f835652a89ba1eff0fa8a75e148eb26ef499c60661987e1ec00a77b","core_network_receipt_metrics.py":"97aa7c0974f231de93f9cdf40b340309bee8de1090913a9904277474186ab335","core_network_grouped.py":"8a6a52bec1ef7f62fc012291ae0d7ed336e75de1b4fb7e02300c595acc8fbd24","core_network_revenue_worker.py":"70e805141e7e5cfb1b791ff8ebbd790e414e1715756ba67cd4a3259fc6ec4563","core_network_revenue_release.py":"f7f17db665ba40dacb4ca456781f719204493ca492eeea86fee516265100a3ba","revenue_warmup_fixture.py":"c9eba48414aadbe60ac7900dbda447a6e09c0acbc4f371733a7b81aeba6eb541","core_identity_map_diagnostics.py":"8a3ad63156b103fd4bca1fc13cae6b926a3c2f0ec3be447e84157699b3040672","core_revenue_release.py":"b167191fbcd95f2596ca0886a0e354174a6cce53c192a837da230b8cb280f128","core_standing_coexist.py":"a7f7475f9ca1ef7f236eddbfb0130ad99152d7361030b6d80f57b1d7e2166dd0","core_held18_two_read_worker_off.py":"d8660c4992348e36326ba33370008f318cbd5e392e4a4f16441909a099a66fa9","core_held20_standing_runtime_off.py":"532331e92fae3730e0faa7cbcacd12fcc9de76690f67cb530b6b0dec26817fa1","core_combined_sales_metrics_off.py":"b4917d9da98eda9f4933dca2aa39510eebb2646e7897e67778b02efab8bb4717","core_combined_sales_runtime_off.py":"3afcc6bb2f796c8358f14158fec7a9e8eaf187c6356611a591e6d815b5c090c8","core_combined_sales_relay_off.py":"359094173c74620b2bd3f8fc9a4cb7f97567a8e1cf02579647a7e0d59c19ff35","core_combined_sales_refresh_plan_off.py":"5044739a9aee5d0d17b77148cb26b63b4c7439baaf7ad144cd141ac49e5a9c91","core_combined_sales_persistent_runtime_off.py":"588905c6c53bdea41fcbdfa6b0cf4dd5ca9f907d11dcb81d193c6a7b3c41f72a","core_combined_sales_persistent_relay_off.py":"1beff2940e3a6b2bf93f088828be5b7b5bb282fd83f3c04c410e632e914a1323"}
 ENV={"PATH":"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL":"C","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"}
 
 def need(v):
@@ -172,6 +172,71 @@ def ca_bytes(p,expected):
     need(0<len(raw)<=2_000_000 and sha(raw)==expected);return raw
 
 
+def recovery_read(path,owner,mode,limit=POLICY_MAX_BYTES):
+    p=Path(path);need(p.is_absolute() and p.resolve()==p)
+    fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,"rb") as f:
+        m=os.fstat(f.fileno());need(stat.S_ISREG(m.st_mode) and m.st_uid==owner and stat.S_IMODE(m.st_mode)==mode and m.st_nlink==1 and 0<m.st_size<=limit)
+        data=f.read(limit+1);need(len(data)==m.st_size);return data
+def recovery_enc(v):return json.dumps(v,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()
+def recovery_doc(data):
+    def pairs(xs):d=dict(xs);need(len(d)==len(xs));return d
+    q=json.loads(data,object_pairs_hook=pairs);need(recovery_enc(q)==data);return q
+def recovery_record(root,path,base,original_pin):
+    """Prove zero new durable rows AND zero provider streams. Never replay."""
+    root=Path(root);path=Path(path);d=path.lstat()
+    need(path.parent==root and path.resolve()==path and stat.S_ISDIR(d.st_mode) and d.st_uid==0 and stat.S_IMODE(d.st_mode)==0o700
+      and sha(recovery_enc(base))==original_pin and base["provider_allowed"] is base["publication_allowed"] is False)
+    names={"combined-standing-policy.json","provider-ca.pem","intent.json","release-result.json","reheld-result.json","closed.json","worker.log","relay.log","state","standing-control","handoff-ack","handoff-private"}
+    need({x.name for x in path.iterdir()}==names)
+    files={}
+    for n in names-{"state","standing-control","handoff-ack","handoff-private"}:
+        owner=UID if n=="combined-standing-policy.json" else 0
+        files[n]=recovery_read(path/n,owner,0o444 if n=="provider-ca.pem" else 0o400,2_000_000 if n=="provider-ca.pem" else POLICY_MAX_BYTES)
+    for n,uid,gid,mode,contents in (("state",UID,UID,0o700,{"owner.lock"}),("standing-control",0,UID,0o750,{"control.json"}),("handoff-ack",0,UID,0o750,set()),("handoff-private",0,0,0o700,set())):
+        p=path/n;st=p.lstat();need(p.resolve()==p and stat.S_ISDIR(st.st_mode) and st.st_uid==uid and st.st_gid==gid and stat.S_IMODE(st.st_mode)==mode and {x.name for x in p.iterdir()}==contents)
+    lock=path/"state/owner.lock";st=lock.lstat();need(lock.resolve()==lock and stat.S_ISREG(st.st_mode) and st.st_uid==UID and stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1 and st.st_size==0)
+    import fcntl
+    fd=os.open(lock,os.O_RDONLY|os.O_NOFOLLOW)
+    try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    finally:os.close(fd)
+    control=path/"standing-control/control.json";st=control.lstat();need(st.st_gid==UID)
+    files["standing-control/control.json"]=recovery_read(control,0,0o440,4096)
+    i=recovery_doc(files["intent.json"]);policy=recovery_doc(files["combined-standing-policy.json"]);l=recovery_doc(files["release-result.json"]);r=recovery_doc(files["reheld-result.json"]);c=recovery_doc(files["closed.json"])
+    pp=sha(files["combined-standing-policy.json"]);old=[{k:v for k,v in x.items() if k!="request"} for x in base["prior_rows"]];old.sort(key=lambda x:x["digest"])
+    need(i["action"]=="PERSISTENT_STANDING_NO_REPLAY" and i["version"]==1 and i["review_sha256"]==i["held38_proof_sha256"]==original_pin and i["policy_sha256"]==pp
+      and i["before_snapshot_sha256"]==base["held_snapshot_sha256"]==r["snapshot"] and i["released_snapshot_sha256"]==l["snapshot"]==policy["released_snapshot_sha256"]
+      and i["publication_allowed"] is False and i["scope_sha256"]==policy["scope_sha256"] and policy["held_proof_sha256"]==original_pin
+      and policy["initial_count"]==base["initial_count"]==len(old) and policy["prior_rows"]==base["prior_rows"] and policy["account"]==base["account"] and policy["revision"]==base["revision"]
+      and r["attempts"]==l["attempts"]==old and r["held"] is True and r["reserved"] is False and l["held"] is False and l["snapshot"]!=r["snapshot"]
+      and c==dict(version=1,held=True,ledger_stopped=True,publication_allowed=False,worker_exit=78))
+    need(files["relay.log"]==b"CORE_COMBINED_REFRESH_PRIVATE_RELAY_READY\n" and files["worker.log"]==b"CORE_COMBINED_REFRESH_HOLD_NO_REPLAY\n"
+      and recovery_doc(files["standing-control/control.json"])==dict(format="WOKKER_CORE_STANDING_CONTROL_V1",policy_sha256=pp,state="RUN")
+      and sha(files["provider-ca.pem"])==policy["ca_sha256"])
+    arch=TARGET+"-preprovider-closed-"+sha(files["intent.json"])[:16]
+    need(path.name in (TARGET,arch))
+    return dict(format="WOKKER_PERSISTENT_PREPROVIDER_CLOSED_RECOVERY_V1",archive_name=arch,original_review_sha256=original_pin,attempts_total=len(old),held_snapshot_sha256=r["snapshot"],provider_streams=0,new_attempts=0,files_sha256={k:sha(v) for k,v in sorted(files.items())},owner_lock_empty=True,publication_allowed=False)
+def recover_closed(original_file,original_pin,archive_or_live,approval_ref,output):
+    need(os.geteuid()==0 and sys.flags.isolated and sys.flags.dont_write_bytecode and re.fullmatch("[a-f0-9]{64}",original_pin) and re.fullmatch("[A-Za-z0-9_:-]{10,160}",approval_ref))
+    root=Path("/mnt/wokker-db-secure");need(root.resolve()==root and root.is_mount() and root.stat().st_uid==0 and len(Path("/proc/swaps").read_text().splitlines())==1)
+    # A provider-held service must already have been stopped for this update.
+    q=sp.run(["/usr/bin/systemctl","is-active","wokker-core-persistent-standing.service"],capture_output=True,env=ENV,timeout=10)
+    need(q.returncode!=0 and q.stdout.strip() in (b"inactive",b"failed"))
+    raw=recovery_read(original_file,0,0o400);need(sha(raw)==original_pin);base=recovery_doc(raw)
+    need("preprovider_recovery" not in base)
+    path=root/(TARGET if archive_or_live=="LIVE" else archive_or_live);rec=recovery_record(root,path,base,original_pin)
+    dest=root/rec["archive_name"];out=Path(output);need(out.parent==Path("/dev/shm") and out.resolve()==out and not out.exists())
+    if path.name==TARGET:need(not dest.exists());os.rename(path,dest);sync_dir(root)
+    else:need(path==dest and not (root/TARGET).exists())
+    need(recovery_record(root,dest,base,original_pin)==rec)
+    result=dict(base,preprovider_recovery=dict(rec,recovery_approval_reference=approval_ref));pin=put(out,recovery_enc(result));print("CORE_PERSISTENT_PREPROVIDER_CLOSED_RECOVERY_READY_NO_DATABASE_NO_PROVIDER",pin,rec["attempts_total"],rec["archive_name"],flush=True)
+def recovery_base(root,doc):
+    rec=doc["preprovider_recovery"];base={k:v for k,v in doc.items() if k!="preprovider_recovery"}
+    need(re.fullmatch("[A-Za-z0-9_:-]{10,160}",rec["recovery_approval_reference"]))
+    expected={k:v for k,v in rec.items() if k!="recovery_approval_reference"}
+    need(re.fullmatch(TARGET+"-preprovider-closed-[a-f0-9]{16}",rec["archive_name"])
+      and recovery_record(root,root/rec["archive_name"],base,rec["original_review_sha256"])==expected)
+    return base
 def context(review_script,operator,refresh,cfg,cfg_pin,src,luks,code,review_file,review_pin,review_module,held38_file,held38_pin,prior_metrics_scope,prior_metrics_scope_pin,primary_id,side_id,reader_id,portal_image):
     need(os.geteuid()==0 and sys.flags.isolated and sys.flags.dont_write_bytecode and __debug__ and len(Path("/proc/swaps").read_text().splitlines())==1)
     resource.setrlimit(resource.RLIMIT_CORE,(0,0));code=code_dir(code)
@@ -181,7 +246,7 @@ def context(review_script,operator,refresh,cfg,cfg_pin,src,luks,code,review_file
     root=Path(c["vault"]);fd=v.vault_fd(root,luks)
     try:
         need(TARGET not in os.listdir(fd))
-        hr=module(review_module,SUCCESSOR_REVIEW_SHA);d=r.decode(b.private(Path(review_file),r.pin(review_pin)))
+        hr=module(review_module,SUCCESSOR_REVIEW_SHA);new_review=r.decode(b.private(Path(review_file),r.pin(review_pin),limit=POLICY_MAX_BYTES));d=recovery_base(root,new_review)
         need(d==hr.qualify(hr.load(code/"core_combined_standing_materializer_off.py"),r,root,held38_file,r.pin(held38_pin),prior_metrics_scope,r.pin(prior_metrics_scope_pin),d["root_intent_sha256"],d["closed_sha256"],d["reheld_sha256"],d["policy_sha256"]) and d["provider_allowed"] is d["publication_allowed"] is False)
         ix,commit,credential,oldheld,cards=network_chain(r,b,root,d["network_index_sha256"])
         need(d["account"]==commit["account"] and d["revision"]==commit["new_revision"] and all(d[k]==commit[k] for k in ("credential_fingerprint","company_fingerprint","binding_sha256","database_oid"))
@@ -291,7 +356,7 @@ def execute(mode,*args):
              "--user","10011:10011","--log-driver","none","--mount",f"type=volume,src={m.SOCKET},dst=/run/postgresql,readonly",
              "--entrypoint","stat",ids["collector"],"-Lc","%d|%i|%u","/run/postgresql/.s.PGSQL.5432")
         dev,ino,suid=map(int,st.decode().strip().split("|"));need(dev>0 and ino>0 and suid==999)
-        guard(docker,{cid});need(hr.qualify(hr.load(code/"core_combined_standing_materializer_off.py"),r,root,args[11],args[12],args[13],args[14],d["root_intent_sha256"],d["closed_sha256"],d["reheld_sha256"],d["policy_sha256"])==d);need(validate_scope(r,r.decode(b.private(Path(scope_file),scope_pin)),c,d,cards,ix,allowed,args[9],args[12],args[14],now(),standing,False)==s)
+        guard(docker,{cid});need(recovery_base(root,r.decode(b.private(Path(args[8]),r.pin(args[9]),limit=POLICY_MAX_BYTES)))==d);need(hr.qualify(hr.load(code/"core_combined_standing_materializer_off.py"),r,root,args[11],args[12],args[13],args[14],d["root_intent_sha256"],d["closed_sha256"],d["reheld_sha256"],d["policy_sha256"])==d);need(validate_scope(r,r.decode(b.private(Path(scope_file),scope_pin)),c,d,cards,ix,allowed,args[9],args[12],args[14],now(),standing,False)==s)
         os.mkdir(TARGET,0o700,dir_fd=fd);os.fsync(fd);target=root/TARGET;state=target/"state";state.mkdir(mode=0o700);os.chown(state,UID,UID)
         ackdir=target/"handoff-ack";ackdir.mkdir(mode=0o750);os.chown(ackdir,0,UID);os.chmod(ackdir,0o750)
         output=target/"handoff-private";output.mkdir(mode=0o700);control=target/"standing-control";control.mkdir(mode=0o750);os.chown(control,0,UID);os.chmod(control,0o750);sync_dir(target)
@@ -412,7 +477,8 @@ if __name__=="__main__":
     else:
         try:
             signal.signal(signal.SIGTERM,stop_signal);signal.signal(signal.SIGINT,stop_signal)
-            if sys.argv[1] in ("--drain","--revoke"):need(len(sys.argv)==4);control_change(*sys.argv[1:])
+            if sys.argv[1]=="--recover-closed-preprovider":need(len(sys.argv)==7);recover_closed(*sys.argv[2:])
+            elif sys.argv[1] in ("--drain","--revoke"):need(len(sys.argv)==4);control_change(*sys.argv[1:])
             elif sys.argv[1]=="--review":need(len(sys.argv)==21);review_only(*sys.argv[2:])
             elif sys.argv[1]=="--prepare":need(len(sys.argv)==30);prepare(*sys.argv[2:])
             elif sys.argv[1] in ("--check","--execute"):need(len(sys.argv)==23);execute(*sys.argv[1:])

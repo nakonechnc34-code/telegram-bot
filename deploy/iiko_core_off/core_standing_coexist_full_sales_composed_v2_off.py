@@ -109,6 +109,13 @@ FULL_STATE=Path("/mnt/wokker-db-secure/employee-full-sales-web-v2")
 FULL_COMBINED=Path("/mnt/wokker-db-secure/employee-combined-peer-composed-v1")
 FULL_WORKER_STATE=Path("/mnt/wokker-db-secure/sales-full-reader-runtime-v2")
 FULL_CURRENT=Path("/mnt/wokker-db-secure/sales-core-normalized-reader-v1")
+HOTFIX_STATE=Path("/mnt/wokker-db-secure/employee-sales-realdictrow-hotfix-v1")
+HOTFIX_DROP=Path("/etc/systemd/system/wokker-sales-full-web.service.d/90-native-record-normalization.conf")
+HOTFIX_DROP_SHA="a3c91a8f8bbe51c3679a3381bba2cb9bd4b2b2ac7069c46eb809ac15dd117ebd"
+HOTFIX_OPERATOR_SHA="22de0e68ca8c075b4c4255ebd5ab76e8127eb2156c0cee3f63c0edbdac968a2c"
+HOTFIX_RUNTIME_SHA="118ec69f885a5acfffb12ae27de29b04f6c7bdf7115d074b1ebb7146f23f7874"
+HOTFIX_GATEWAY_SHA="680da2b4323bf6c55477bfd200f3d461dc9c651570e01e812ffc9cae6a2af384"
+HOTFIX_PINS={"native_gateway.py":"3d116b0834827e786c8fa3875e69ac01e2da0720","public_employee_full_sales_sidecar_realdictrow_runtime.py":"487f56a2f64664596d74cec3b7013342ca90e2fa"}
 EMERGENCY_STATE=Path("/mnt/wokker-db-secure/employee-primary-composed-emergency-v1")
 EMERGENCY_RUNTIME="/run/public_employee_guest_composed_runtime.py"
 EMERGENCY_GUARD_SHA="acdca0f12aa29db39c711568e6fe42665b69072ee2433afca87cdb9eb4a34a05"
@@ -574,7 +581,39 @@ def full_state_proof(expected_image):
     secret=[secret_metadata(FULL_WORKER_STATE/"reader-proof"/"peer.key",11008),secret_metadata(FULL_WORKER_STATE/"portal-proof"/"peer.key",EMPLOYEE_UID)]
     need(hashlib.sha256(read_root_public(FULL_WORKER_STATE/"reader-proof"/"runtime.json",0o440,16000)).hexdigest()==wp["runtime_receipt_sha256"]
       and hashlib.sha256(read_root_public(FULL_WORKER_STATE/"portal-proof"/"peer.json",0o440,16000)).hexdigest()==wp["portal_receipt_sha256"])
-    return dict(state_sha256=hashlib.sha256(sr).hexdigest(),applied_sha256=hashlib.sha256(ar).hexdigest(),combined_sha256=hashlib.sha256(cr).hexdigest(),worker_applied_sha256=hashlib.sha256(wr).hexdigest(),worker_plan_sha256=hashlib.sha256(wpraw).hexdigest(),base_id=ap["primary_container_id"],side_id=ap["sidecar_container_id"],reader_id=wa["container_id"],reader_socket_device=wa["socket_device"],reader_socket_inode=wa["socket_inode"],pg_identity=[d.st_dev,d.st_ino,d.st_uid,d.st_gid,st.st_dev,st.st_ino,st.st_uid,st.st_gid],pg_acl_sha256=hashlib.sha256(aclraw).hexdigest(),secret_metadata=secret)
+    out=dict(state_sha256=hashlib.sha256(sr).hexdigest(),applied_sha256=hashlib.sha256(ar).hexdigest(),combined_sha256=hashlib.sha256(cr).hexdigest(),worker_applied_sha256=hashlib.sha256(wr).hexdigest(),worker_plan_sha256=hashlib.sha256(wpraw).hexdigest(),base_id=ap["primary_container_id"],side_id=ap["sidecar_container_id"],reader_id=wa["container_id"],reader_socket_device=wa["socket_device"],reader_socket_inode=wa["socket_inode"],pg_identity=[d.st_dev,d.st_ino,d.st_uid,d.st_gid,st.st_dev,st.st_ino,st.st_uid,st.st_gid],pg_acl_sha256=hashlib.sha256(aclraw).hexdigest(),secret_metadata=secret)
+    return hotfix_proof(out,wp)
+def hotfix_proof(out,wp):
+    """Either exact unchanged #1166 or exact separately applied #1168.
+    Actual cohort is frozen at admission; no live profile transition allowed.
+    """
+    if not (HOTFIX_STATE/"applied.json").exists():
+        need(not HOTFIX_DROP.exists());return out
+    root_dir(HOTFIX_STATE,0,0o700);root_dir(HOTFIX_STATE/"portal-code",EMPLOYEE_UID,0o750)
+    sr=read_root_public(HOTFIX_STATE/"state.json",0o600);s=json.loads(sr);p=s["plan"]
+    need(set(s)=={"format","plan","plan_pin","approval_pin"} and s["format"]=="WOKKER_SALES_REALDICTROW_PORTAL_HOTFIX_STATE_V1" and s["plan_pin"]==sha(p) and pin(s["approval_pin"])
+      and p["format"]=="WOKKER_SALES_REALDICTROW_PORTAL_HOTFIX_REVIEW_V1" and p["scope"]=="TRUSTED_NATIVE_REALDICTROW_NORMALIZATION_ONLY" and p["source_blobs"]==HOTFIX_PINS and p["operator_sha256"]==HOTFIX_OPERATOR_SHA
+      and p["prior_sidecar_state_sha256"]==out["state_sha256"] and p["prior_sidecar_applied_sha256"]==out["applied_sha256"] and p["old_sidecar_container_id"]==out["side_id"] and p["primary_container_id"]==out["base_id"] and p["worker_container_id"]==out["reader_id"]
+      and p["peer_receipt_sha256"]==wp["portal_receipt_sha256"] and p["worker_runtime_receipt_sha256"]==wp["runtime_receipt_sha256"] and p["caddy_sha256"]==FULL_CADDY_SHA and p["drop_sha256"]==HOTFIX_DROP_SHA
+      and p["worker_code_changed"] is p["provider_calls"] is p["business_writes"] is p["session_revoke"] is p["primary_restart"] is p["caddy_restart"] is False and p["sidecar_restart"] is True)
+    need(hashlib.sha256(read_root_public(HOTFIX_STATE/"sales_native_realdictrow_hotfix_off.py",0o600,1000000)).hexdigest()==HOTFIX_OPERATOR_SHA
+      and hashlib.sha256(read_root_public(HOTFIX_STATE/"public_employee_full_sales_sidecar_realdictrow_runtime.py",0o444,1000000)).hexdigest()==HOTFIX_RUNTIME_SHA
+      and gitblob(read_root_public(HOTFIX_STATE/"public_employee_full_sales_sidecar_realdictrow_runtime.py",0o444,1000000))==HOTFIX_PINS["public_employee_full_sales_sidecar_realdictrow_runtime.py"]
+      and hashlib.sha256(read_root_public(HOTFIX_STATE/"portal-code/native_gateway.py",0o440,1000000)).hexdigest()==HOTFIX_GATEWAY_SHA
+      and hashlib.sha256(read_root_public(HOTFIX_DROP,0o644,100000)).hexdigest()==HOTFIX_DROP_SHA
+      and hashlib.sha256(read_root_public(FULL_SIDE_UNIT,0o644,100000)).hexdigest()==p["old_unit_sha256"])
+    for n in ("legacy_reader.py","current_source.py","native_gateway.py"):public_group_source(HOTFIX_STATE/"portal-code"/n,EMPLOYEE_UID,HOTFIX_PINS[n] if n=="native_gateway.py" else FULL_CODE_PINS[n])
+    need({x.name for x in (HOTFIX_STATE/"portal-code").iterdir()}=={"native_gateway.py","legacy_reader.py","current_source.py","gateway-hotfix.json"})
+    hr=read_root_public(HOTFIX_STATE/"portal-code/gateway-hotfix.json",0o440,16000);q=json.loads(hr)
+    need(q==dict(format="WOKKER_SALES_PORTAL_GATEWAY_REALDICTROW_HOTFIX_V1",scope=p["scope"],peer_receipt_sha256=p["peer_receipt_sha256"],worker_runtime_receipt_sha256=p["worker_runtime_receipt_sha256"],old_gateway_blob=FULL_CODE_PINS["native_gateway.py"],new_gateway_blob=HOTFIX_PINS["native_gateway.py"],approval_reference=q["approval_reference"],worker_code_changed=False,provider_calls=False,business_writes=False,session_revoke=False)
+      and re.fullmatch("[A-Za-z0-9_.:-]{8,160}",q["approval_reference"]))
+    old=p["old_args"];new=p["new_args"];need(type(old)is type(new)is list and len(old)==len(new))
+    replacements={str(FULL_STATE/"public_employee_full_sales_sidecar_runtime.py")+":/run/public_employee_full_sales_runtime.py:ro":str(HOTFIX_STATE/"public_employee_full_sales_sidecar_realdictrow_runtime.py")+":/run/public_employee_full_sales_runtime.py:ro",str(FULL_WORKER_STATE/"portal-code")+":/run/sales-full-portal-code:ro":str(HOTFIX_STATE/"portal-code")+":/run/sales-full-portal-code:ro"}
+    need(all(old.count(k)==1 for k in replacements) and new==[replacements.get(x,x) for x in old])
+    ar=read_root_public(HOTFIX_STATE/"applied.json",0o400);a=json.loads(ar)
+    need(a==dict(format="WOKKER_SALES_REALDICTROW_PORTAL_HOTFIX_APPLIED_V1",plan_pin=s["plan_pin"],old_sidecar_container_id=out["side_id"],sidecar_container_id=a["sidecar_container_id"],primary_container_id=out["base_id"],worker_container_id=out["reader_id"],primary_restart=False,caddy_restart=False,worker_code_changed=False,session_revoke=False)
+      and pin(a["sidecar_container_id"]) and a["sidecar_container_id"] not in (out["side_id"],out["base_id"],out["reader_id"]))
+    return dict(out,side_id=a["sidecar_container_id"],hotfix=dict(state_sha256=hashlib.sha256(sr).hexdigest(),applied_sha256=hashlib.sha256(ar).hexdigest(),gateway_receipt_sha256=hashlib.sha256(hr).hexdigest()))
 def emergency_state_proof(expected_image):
     """Only #1164 actual emergency primary and exact private V2 reader.
     Never read either HMAC secret, financial pointer or financial data.
@@ -643,9 +682,12 @@ def full_side_proof(mounts,expected_image,expected_id):
     binds=[x for x in mounts if x["type"]=="bind"];tmp=[x for x in mounts if x["type"]=="tmpfs"]
     need({x["destination"]:x["rw"] for x in binds}==FULL_SIDE_MOUNTS and len(binds)==35 and tmp in ([],[dict(type="tmpfs",source="",destination="/tmp",rw=True)]))
     src={x["destination"]:x["source"] for x in binds};p=full_state_proof(expected_image);need(p["side_id"]==expected_id)
+    hot="hotfix" in p
+    expected={dst:str(FULL_STATE/name) for dst,name in FULL_SIDE_SOURCE.items()}
+    if hot:expected["/run/public_employee_full_sales_runtime.py"]=str(HOTFIX_STATE/"public_employee_full_sales_sidecar_realdictrow_runtime.py")
     need(src[str(FULL_SIDE_SOCKET)]==str(FULL_SIDE_SOCKET) and src[str(FULL_READER_SOCKET)]==str(FULL_READER_SOCKET)
-      and src["/run/sales-full-portal-code"]==str(FULL_WORKER_STATE/"portal-code") and src["/run/sales-full-portal-proof"]==str(FULL_WORKER_STATE/"portal-proof")
-      and all(src[dst]==str(FULL_STATE/name) for dst,name in FULL_SIDE_SOURCE.items()))
+      and src["/run/sales-full-portal-code"]==str((HOTFIX_STATE if hot else FULL_WORKER_STATE)/"portal-code") and src["/run/sales-full-portal-proof"]==str(FULL_WORKER_STATE/"portal-proof")
+      and all(src[dst]==value for dst,value in expected.items()))
     normalized=[]
     for x in mounts:
         dst=x["destination"]

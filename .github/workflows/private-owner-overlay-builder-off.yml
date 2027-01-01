@@ -1,0 +1,19 @@
+name: Private owner overlay source builder OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/build_private_owner_overlay.py'
+      - 'tests/closed_portal_owner_off/private_owner_overlay_fixture.py'
+      - '.github/workflows/private-owner-overlay-builder-off.yml'
+permissions: {contents: read}
+jobs:
+  source-builder:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - run: python3 -I -B tests/closed_portal_owner_off/private_owner_overlay_fixture.py

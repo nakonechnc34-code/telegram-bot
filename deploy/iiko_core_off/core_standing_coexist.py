@@ -52,24 +52,26 @@ DURABLE_FILES={
  "/app/frontend/portal-mobile.js":("portal-mobile.js",DURABLE_OVERLAYS["portal-mobile.js"])}
 DURABLE_MOUNTS={"/mnt/wokker-db-secure/socket":False,"/run/wokker-employee-receipt":False,str(EMPLOYEE_SOCKET_DIR):True,
     **{x:False for x in DURABLE_FILES}}
-SALES_STATE=Path("/mnt/wokker-db-secure/employee-sales-durable-v1")
-SALES_RUN=Path("/run/wokker-employee-sales-durable-receipt")
+SALES_STATE=Path("/mnt/wokker-db-secure/employee-sales-durable-v3")
+SALES_RUN=Path("/run/wokker-employee-sales-durable-receipt-v3")
 SALES_PREVIEW=Path("/mnt/wokker-db-secure/sales-employee-preview-v1")
 SALES_DROP=Path("/etc/systemd/system/wokker-employee-entry.service.d/90-sales-preview.conf")
-SALES_OPERATOR_SHA="098b579eb7d0b285ad3e3ee8419533060008249ce26bbcb5b619ef268077e536"
-SALES_DROP_SHA="f4a4ae9d29843fe35b154dfcb1507a946e78d739320079c75519800eacedfa38"
+SALES_OPERATOR_SHA="2f53c185441295b2082d5f168051ed24b2f0c9d94da282bbe678c2c5c0f5f478"
+SALES_DROP_SHA="f90965706f4800e90add0af4e1d0a08f7678ebf614c80339288f6bbfd0db58ce"
 SALES_TRANSFER_SHA="cc3e5ca97d0208ecf54b135f09bf825fe4505f3ad7fb00d86bca2aba4f87230e"
 SALES_SOURCES={
- "private_employee_launcher.py":"f3407f5bee11dd0221ac1ba4055c6d36eca26d96ca556b5b2f80e395718927e4",
+ "private_employee_launcher.py":"be9eac355d935ee4b9a4bc6b5c2299782218017ac6ca43afc213c6336e6a3066",
  "employee_sales_scope.py":"8677207b81ee583fca8f3a4769161c9d3a9a143314a208ea28afdb3e4976fc8e",
  "employee_sales_mount.py":"9f2df61f2e90342a05f8f7640818374522a693113801a6c6688a20f821a6550c",
  "employee_sales_directory.py":"ad5986452688f6e7c2b66661811562020ee5c2fc8088311782e697eba6d87d6f",
  "employee_sales_directory_peer.py":"fe55eca90a3843fd0cdef9f50f495da255148090e6fc700b8633b727eaa1f4c1",
- "public_employee_sales_durable_runtime.py":"d541715e73b56f0b011950a1346c7a2e9c1d1753d4a285efe908ed860a67cc9a",
+ "public_employee_sales_durable_runtime.py":"805e891ca45d82d4e7b62c12e2a2f16812c0a97db3fcad861494e00c90d7bf36",
+ "portal_pilot.py":"8888b10104744d00921268b87628164e5f06c926f864d40699e4a4fa127170bf",
+ "sales_private_mount.py":"8b472957a9aa5a0e0515e03e9d186b73be18874cd98111a4c08b7765bc34e5ee",
  "Caddyfile.employee-sales-pilot":"ad0464b63ba8066f8d10d6764c67f72ace41e1f9b21523afe93587e091f8f52e"}
-SALES_BASE_FILES={dst:v for dst,v in DURABLE_FILES.items() if v[0]!="private_employee_launcher.py"}
-SALES_NEW_FILES={"/run/public_employee_sales_durable_runtime.py":"public_employee_sales_durable_runtime.py",
-    **{"/app/deploy/closed_portal_owner_off/"+x:x for x in ("private_employee_launcher.py","employee_sales_scope.py","employee_sales_mount.py","employee_sales_directory.py")}}
+SALES_BASE_FILES={dst:v for dst,v in DURABLE_FILES.items() if v[0] not in ("private_employee_launcher.py","portal_pilot.py")}
+SALES_NEW_FILES={"/run/public_employee_sales_durable_runtime.py":"public_employee_sales_durable_runtime.py","/app/routes/portal_pilot.py":"portal_pilot.py",
+    **{"/app/deploy/closed_portal_owner_off/"+x:x for x in ("private_employee_launcher.py","employee_sales_scope.py","employee_sales_mount.py","employee_sales_directory.py","sales_private_mount.py")}}
 SALES_MOUNTS={"/mnt/wokker-db-secure/socket":False,"/run/wokker-employee-sales-receipt":False,str(EMPLOYEE_SOCKET_DIR):True,
     str(SALES_PREVIEW):False,**{x:False for x in SALES_BASE_FILES},**{x:False for x in SALES_NEW_FILES}}
 PUBLIC_NAMES={PUBLIC_NAME,EMPLOYEE_NAME}
@@ -224,7 +226,7 @@ def durable_employee_socket_proof(mounts,expected_image,expected_id):
         directory_device=d.st_dev,directory_inode=d.st_ino,socket_device=s.st_dev,socket_inode=s.st_ino,
         acl_sha256=hashlib.sha256(da+sa).hexdigest())
 def sales_employee_socket_proof(mounts,expected_image,expected_id):
-    """Exact #1101 read-only scoped stale preview; no provider credentials.
+    """Exact #1107 V3 read-only scoped stale preview; no provider credentials.
 
     Never open auth.json, historical pilot-public.json, or preview.json
     containing employee session secret / financial rows. Exact operator
@@ -232,7 +234,7 @@ def sales_employee_socket_proof(mounts,expected_image,expected_id):
     detects replacements, while the actual runtime verifies its digest.
     """
     binds=[x for x in mounts if x["type"]=="bind"];tmp=[x for x in mounts if x["type"]=="tmpfs"]
-    need({x["destination"]:x["rw"] for x in binds}==SALES_MOUNTS and len(binds)==14
+    need({x["destination"]:x["rw"] for x in binds}==SALES_MOUNTS and len(binds)==15
       and tmp in ([],[dict(type="tmpfs",source="",destination="/tmp",rw=True)]))
     src={x["destination"]:x["source"] for x in binds}
     need(src["/mnt/wokker-db-secure/socket"]=="/mnt/wokker-db-secure/socket"
@@ -251,7 +253,7 @@ def sales_employee_socket_proof(mounts,expected_image,expected_id):
       and plan["format"]=="WOKKER_EMPLOYEE_SALES_DURABLE_REVIEW_V1"
       and plan["scope"]=="DURABLE_NATIVE_EMPLOYEE_SCOPED_STALE_REVENUE_ONLY_DIRECTORY_PEER_NO_BUSINESS_WRITES"
       and plan["base_image_id"]==expected_image and plan["operator_sha256"]==SALES_OPERATOR_SHA
-      and plan["source_sha256"]==SALES_SOURCES and plan["dropin_sha256"]==SALES_DROP_SHA
+      and plan["shadow_only"] is False and plan["source_sha256"]==SALES_SOURCES and plan["dropin_sha256"]==SALES_DROP_SHA
       and plan["source_transfer_sha256"]==SALES_TRANSFER_SHA and plan["public_ingress"] is plan["sales_public"] is plan["session_continuity"] is True
       and plan["metrics_qualified"] is plan["historical_peer_enabled"] is plan["business_writes"] is False
       and plan["directory_role"]=="wokker_native_employee_sales_directory" and plan["directory_columns"]=="key,name,force_status,territory_manager_id")

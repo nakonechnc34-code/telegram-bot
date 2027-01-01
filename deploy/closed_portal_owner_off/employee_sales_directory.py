@@ -21,7 +21,7 @@ def verify(conn,db_oid):
           NOT has_database_privilege(current_database(),'CREATE,TEMP'),
           NOT EXISTS(SELECT FROM pg_namespace n WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND left(n.nspname,3)<>'pg_' AND has_schema_privilege(n.oid,'CREATE')),
           NOT EXISTS(SELECT FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND left(n.nspname,3)<>'pg_' AND f.prosecdef AND has_schema_privilege(n.oid,'USAGE') AND has_function_privilege(f.oid,'EXECUTE')),
-          NOT EXISTS(SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND left(n.nspname,3)<>'pg_' AND c.relkind='S' AND has_sequence_privilege(c.oid,'USAGE,SELECT,UPDATE'))
+          NOT EXISTS(SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND left(n.nspname,3)<>'pg_' AND CASE WHEN c.relkind='S' THEN has_sequence_privilege(c.oid,'USAGE,SELECT,UPDATE') ELSE false END)
           FROM pg_roles r WHERE rolname=current_user""")
         need(q.fetchone()==(ROLE,ROLE,"postgres","on","170012",True,db_oid,"55432",True,True,True,True,True,True))
         q.execute("""SELECT n.nspname,c.relname,a.attname,has_column_privilege(c.oid,a.attnum,'SELECT'),

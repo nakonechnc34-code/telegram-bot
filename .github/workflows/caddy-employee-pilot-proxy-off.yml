@@ -22,7 +22,10 @@ jobs:
           docker pull "$image"
           docker run --rm --network none "$image" caddy version | grep '^v2.6.2'
           site="/srv/wokker-maintenance/current"
-          docker run --rm --network none -v "$root/site:$site:ro" -v "$root/Caddyfile.employee-public-pilot:/etc/caddy/Caddyfile:ro" "$image" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          sitefixture=$(mktemp -d "$RUNNER_TEMP/employee-static.XXXXXX")
+          printf '<html>fixture maintenance</html>\n' > "$sitefixture/index.html"
+          printf 'body { color: red; }\n' > "$sitefixture/maintenance.css"
+          docker run --rm --network none -v "$sitefixture:$site:ro" -v "$root/Caddyfile.employee-public-pilot:/etc/caddy/Caddyfile:ro" "$image" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
           d=$(mktemp -d "$RUNNER_TEMP/caddy-native.XXXXXX")
           mkdir "$d/sock"; chmod 777 "$d/sock"
           python3 "$root/test_employee_proxy_fixture.py" "$d/sock/portal.sock" &
@@ -32,7 +35,7 @@ jobs:
           trap 'kill "$backend" 2>/dev/null || true; docker stop "$name" >/dev/null 2>&1 || true' EXIT
           for i in $(seq 1 30); do test -S "$d/sock/portal.sock" && break; sleep 1; done
           test -S "$d/sock/portal.sock"
-          docker run --rm -d --name "$name" --network host -v "$root/site:$site:ro" -v "$d/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$d/sock:/run/wokker-employee-public:ro" "$image" caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+          docker run --rm -d --name "$name" --network host -v "$sitefixture:$site:ro" -v "$d/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$d/sock:/run/wokker-employee-public:ro" "$image" caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
           url=http://127.0.0.1:18089
           for i in $(seq 1 30); do curl -sS -o /dev/null "$url/" && break; sleep 1; done
           curl -fsS -H 'X-Wokker-Verified-Client-IP: 203.0.113.1' -H 'X-Forwarded-For: 203.0.113.2' -H 'Forwarded: host=invalid' -H 'X-Real-IP: 203.0.113.3' "$url/" > "$d/result.json"
@@ -47,7 +50,7 @@ jobs:
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/maintenance.css")" = 200
           kill "$backend"; wait "$backend" || true
           test "$(curl -sS -D "$d/headers" -o "$d/entry.html" -w '%{http_code}' "$url/")" = 503
-          cmp "$d/entry.html" "$root/site/index.html"
+          cmp "$d/entry.html" "$sitefixture/index.html"
           grep -i '^Content-Security-Policy:.*script-src.*none.*form-action.*none' "$d/headers"
           ! grep -qi '^Set-Cookie:' "$d/headers"
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/api/portal/login" -X POST)" = 503

@@ -69,7 +69,7 @@ def advance(previous,pointer,source):
 def pointer_v2(pointer,index):
     validate_pointer(pointer);validate_index(index);need(pointer["generation"]==index["latest_generation"])
     q=dict(pointer);q.update(format=POINTER,day_index_sha256=sha(enc(index)));return q
-def build_next(previous_pointer,previous_index,previous_source,previous_review,source,review,transfer,proof,approval_ref,t,allow_live_verified=False):
+def build_next(previous_pointer,previous_index,previous_source,previous_review,source,review,transfer,proof,approval_ref,t,allow_live_verified=False,require_fresh=True):
     from core_sales_standing_publication_off import _proposed_pointer
     previous_v1=None
     if previous_pointer is not None:
@@ -84,7 +84,7 @@ def build_next(previous_pointer,previous_index,previous_source,previous_review,s
         need(previous_v1["generation"]==previous_index["latest_generation"] and previous_source is not None)
         need(all(d in previous_index["days"] and set(previous_source["names"])<=set(previous_index["days"][d]) for d in previous_source["dates"]))
     else:need(previous_index is None)
-    v1=_proposed_pointer(source,review,transfer,proof,previous_v1,previous_source,previous_review,approval_ref,t,True,True,allow_live_verified)
+    v1=_proposed_pointer(source,review,transfer,proof,previous_v1,previous_source,previous_review,approval_ref,t,True,require_fresh,allow_live_verified)
     index=advance(previous_index,v1,source)
     return pointer_v2(v1,index),index
 

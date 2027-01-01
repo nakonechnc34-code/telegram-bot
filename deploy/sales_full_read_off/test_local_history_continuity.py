@@ -1,7 +1,7 @@
 import json,unittest,hashlib
 from unittest.mock import patch
 from datetime import datetime,timezone
-from stage_local_history_continuity import review,EXPECTED_LOCAL,ANDROID_SHA,VIEW_DIGEST
+from stage_local_history_continuity import review,core_closed,EXPECTED_LOCAL,ANDROID_SHA,VIEW_DIGEST
 from local_history_authority import TARGET,COUNTS
 def d(b):return hashlib.sha256(b).hexdigest()
 NOW=datetime(2027,1,1,18,tzinfo=timezone.utc)
@@ -21,6 +21,10 @@ class Continuity(unittest.TestCase):
             self.assertTrue(p["owner_approved_restored_local_read_only"]);self.assertFalse(p["source_target_machine_verified"]);self.assertEqual(len(p["supporting_receipt_sha256"]),4)
             w["current_direct_sales_write_capable_sessions"]=1
             with self.assertRaises(RuntimeError):review(raw,json.dumps(w).encode(),post,a,"fixture-owner-explicit",NOW)
+    def test_held_core_proof_shape(self):
+        c={"version":1,"held":True,"ledger_stopped":True,"publication_allowed":False,"worker_exit":78};b=json.dumps(c).encode();self.assertEqual(core_closed(b,d(b)),d(b))
+        c["held"]=False;b=json.dumps(c).encode()
+        with self.assertRaises(RuntimeError):core_closed(b,d(b))
     def test_actual_pin_required(self):
         raw,w,post,a=inputs()
         self.assertEqual(EXPECTED_LOCAL,"dcd265e9e4489217c3b6c236a9614ba9612dc4322aa65005e2ba7f2467221e28")

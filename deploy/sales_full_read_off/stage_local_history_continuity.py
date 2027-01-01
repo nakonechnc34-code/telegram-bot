@@ -18,6 +18,10 @@ def one_json(raw):
     lines=raw.decode("utf-8").splitlines()
     j=[strict(x) for x in lines if x.startswith("{")]
     need(len(j)==1);return j[0],lines
+def core_closed(raw,pin):
+    need(digest(raw)==pin)
+    c=strict(raw);need(type(c)is dict and set(c)=={"version","held","ledger_stopped","publication_allowed","worker_exit"} and c["version"]==1 and c["held"] is c["ledger_stopped"] is True and c["publication_allowed"] is False and type(c["worker_exit"])is int and c["worker_exit"] in (0,78))
+    return pin
 def review(local_raw,writer_raw,post_raw,android_raw,approval,now=None,core_pin=None):
     need(digest(local_raw)==EXPECTED_LOCAL);facts,settings=local(local_raw)
     need({k:v[0] for k,v in settings.items()}=={"sales_daily_plans":465,"sales_hall_daily_plans":465,"sales_order_type_settings":1,"sales_rating_goal_versions":1,"sales_rating_product_settings":4})
@@ -42,12 +46,12 @@ def main():
     a=argparse.ArgumentParser()
     for x in ("local","writer-check","postverify","android-state"):
         a.add_argument("--"+x,required=True);a.add_argument("--"+x+"-sha",required=True)
-    a.add_argument("--core-held");a.add_argument("--core-held-sha");a.add_argument("--approval-reference",required=True);a.add_argument("--output",required=True)
+    a.add_argument("--core-held",required=True);a.add_argument("--core-held-sha",required=True);a.add_argument("--approval-reference",required=True);a.add_argument("--output",required=True)
     a.add_argument("--owner-approved-restored-local-read-only",action="store_true");a.add_argument("--no-sales-business-write-since-transfer-attested",action="store_true")
-    x=a.parse_args();need(os.geteuid()==0 and x.owner_approved_restored_local_read_only and x.no_sales_business_write_since_transfer_attested and bool(x.core_held)==bool(x.core_held_sha))
+    x=a.parse_args();need(os.geteuid()==0 and x.owner_approved_restored_local_read_only and x.no_sales_business_write_since_transfer_attested)
     data=[read_protected(getattr(x,k),getattr(x,k+"_sha")) for k in ("local","writer_check","postverify","android_state")]
-    if x.core_held:read_protected(x.core_held,x.core_held_sha)
-    out=review(*data,x.approval_reference,core_pin=x.core_held_sha)
+    cp=core_closed(read_protected(x.core_held,x.core_held_sha),x.core_held_sha)
+    out=review(*data,x.approval_reference,core_pin=cp)
     p=Path(x.output);need(p.is_absolute() and p.parent.resolve()==p.parent and p.parent.stat().st_uid==0 and p.parent.stat().st_mode&0o077==0)
     b=(json.dumps(out,ensure_ascii=False,sort_keys=True,separators=(",",":"))+"\n").encode()
     fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o400)

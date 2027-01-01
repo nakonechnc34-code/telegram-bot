@@ -11,16 +11,16 @@ UID=19002
 SHADOW_NAME="wokker-employee-full-sales-web-shadow-v1"
 SHADOW_HTTP=Path("/run/wokker-employee-full-sales-shadow-http-v1/portal.sock")
 WORKER=Path("/mnt/wokker-db-secure/sales-full-reader-runtime-v1")
-SOURCE_HEAD="0b686021e5cff79afd455e9554761a9ae0665d5d"
+SOURCE_HEAD="8990e2497c769ca19a7bb751c6197129bb130caa"
 SOURCES={
     "full_sales_portal_mount.py":"b03ac886b890cb2a894ce1a7f531bb428be8832e",
     "full_sales_launcher.py":"c1d2c97025ea0004fbccd5dc4e185b78907cf1d1",
-    "public_employee_full_sales_runtime.py":"b835a63b68bb1c477ae5892ef97e2af01076744e",
+    "public_employee_full_sales_runtime.py":"0ca7633d53e97f3b316c717422d8baca5394a083",
     "sales_original_frontend.py":"066db1f822e440ed2553d919554c3a1a69a4ca63",
     "sales_original_readonly_guard.js":"b18930539f0472bb7e1c44721021d91f9032fe13",
     "Caddyfile.employee-full-sales-pilot":"81f2b906de027b6857973a9d52cd474120b7e104",
 }
-HELPERS={"stage_full_worker_off.py":"bd24cb35c497ace355be3df5dba5bebef759ff28","start_full_worker_private_off.py":"5f308d1bdf04fc13086543e3d4dc6ccc28d1825e","sales_full_peer_review.py":"e65dac269ce6f157df0ab7185777c1deef1fa67d"}
+HELPERS={"stage_full_worker_off.py":"8c95a5b4643400933bae535dfefc78f2925940fb","start_full_worker_private_off.py":"5f308d1bdf04fc13086543e3d4dc6ccc28d1825e","sales_full_peer_review.py":"e65dac269ce6f157df0ab7185777c1deef1fa67d"}
 TARGETS={"full_sales_portal_mount.py":"/run/full_sales_portal_mount.py","full_sales_launcher.py":"/run/full_sales_launcher.py","public_employee_full_sales_runtime.py":"/run/public_employee_full_sales_runtime.py","sales_original_frontend.py":"/app/deploy/closed_portal_owner_off/sales_original_frontend.py","sales_original_readonly_guard.js":"/app/deploy/closed_portal_owner_off/sales_original_readonly_guard.js"}
 def need(v):
     if not v:raise RuntimeError("HOLD")

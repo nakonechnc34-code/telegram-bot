@@ -6,11 +6,15 @@ from dataclasses import dataclass
 import inspect
 import re
 from utils.portal_staff_orders_policy import role_for,native_staff_access
-from utils.portal_policy import Role
+from utils.portal_policy import Role, Scope, action_scope
 PREFIX="/api/wokker/native/v1"
 SALE_WEB=frozenset({("GET","/sales"),("GET","/sales/mobile"),("POST","/api/portal/launch")})
 SALE_NATIVE=frozenset({("GET",PREFIX+"/sales/restaurants"),("POST",PREFIX+"/sales/overview")})
 CONTROL_NATIVE=frozenset({("POST",PREFIX+"/control/registry"),("POST",PREFIX+"/control/report")})
+# #1141 only supplies the old desktop read surface. Do not list mobile
+# personal/roster or write paths until their independent adapters are approved.
+SCHEDULE_WEB=frozenset({("GET","/schedule"),("POST","/api/portal/schedule/restaurants"),
+                       ("POST","/api/portal/schedule/overview"),("POST","/api/portal/schedule/week")})
 # Each surface is fixed to an old canonical UI destination. No arbitrary URL,
 # wildcard, raw legacy route, or unrecognized old client module is accepted.
 SURFACES={
@@ -21,12 +25,13 @@ SURFACES={
  ("control","mobile_read"):("/control/mobile",frozenset({("GET","/control/mobile")}),None),
  ("control","mobile_execute"):("/mobile/control",frozenset({("GET","/mobile/control")}),None),
  ("control","native"):("control",CONTROL_NATIVE,None),
+ ("schedule","desktop"):("/schedule",SCHEDULE_WEB,"/schedule"),
  ("time","desktop"):("/timesheet",frozenset({("GET","/timesheet")}),"/timesheet"),
  # There was no clickable Tabell native adapter in old v16/current APK.
  # A mobile read-only preview is not an executable route. This is optional
  # and only reflects actual enabled desktop module + exact existing grant.
 }
-ORDER=("sales","control","time")
+ORDER=("sales","control","schedule","time")
 HOME_NATIVE_ORDER=("control",)
 def pin(value):return type(value)is str and re.fullmatch(r"[a-f0-9]{64}",value) is not None and value!="0"*64
 def need(v):
@@ -66,6 +71,9 @@ class ModuleRegistry:
         for module,surface in self._modules:need(SURFACES[module,surface][1]<=actual)
     async def current(self,user,module,surface,prior=None):
         if not account_valid(user):return None
+        if module=="schedule":
+            role=role_for(user.get("position"),user.get("is_super_admin") is True)
+            if role not in {Role.TERRITORY,Role.HR,Role.PROJECT,Role.OWNER} or action_scope(role,"schedule.open")==Scope.NONE:return None
         r=self._modules.get((module,surface))
         if r is None:return None
         target,_,old_prior=SURFACES[module,surface]
@@ -89,6 +97,7 @@ class ModuleRegistry:
             if self._legacy_preview and await self.current(user,"time","desktop",prior):preview.append("time")
         else:
             if await self.current(user,"control","desktop",prior):result["control"]="/control"
+            if await self.current(user,"schedule","desktop",prior):result["schedule"]="/schedule"
             if await self.current(user,"time","desktop",prior):result["time"]="/timesheet"
         result={key:result[key] for key in ORDER if key in result}
         return {"connected_modules":result,"preview_modules":list(result),"held_modules":preview,**extras}

@@ -62,7 +62,8 @@ def exact_revision(rev):
     for p in ROOT_FILES+TREES:
         need(git("rev-parse",rev+":"+p)==git("rev-parse",APP_SOURCE+":"+p))
 def selected(name):
-    p=PurePosixPath(name);need(not p.is_absolute() and all(q not in ("",".","..") and not q.startswith(".") for q in p.parts))
+    p=PurePosixPath(name);need(not p.is_absolute() and all(q not in ("",".","..") for q in p.parts))
+    if any(q.startswith(".") for q in p.parts):return False
     if name in ROOT_FILES:return True
     if len(p.parts)<2 or p.parts[0] not in TREES:return False
     if p.parts[0] in ("middleware","routes","scripts","utils"):return p.suffix==".py"

@@ -25,7 +25,7 @@ def directory(doc,now):
     return doc
 
 def scope_proof(s,commit,doc,doc_pin,now):
-    r.need(set(s)==set("version action checked_at expires_at account revision directory_evidence_sha256 active_count eligible_count provider_policy_sha256 old_callers_evidence_sha256 legacy_deploy_sha quiet_since fence_until provider_ca_path provider_ca_sha256 provider_ipv4 quota_policy_reviewed remaining_capacity_unknown exact_paths independent_directory_verified company_authorized all_known_callers_fenced known_inflight_zero integration_disconnected".split()))
+    r.need(set(s)==set("version action checked_at expires_at account revision directory_evidence_sha256 active_count eligible_count provider_policy_sha256 old_callers_evidence_sha256 legacy_deploy_sha quiet_since fence_until provider_ca_path provider_ca_sha256 provider_ipv4 quota_policy_reviewed remaining_capacity_unknown exact_paths independent_directory_verified company_authorized all_known_callers_fenced known_inflight_zero integration_disconnected owner_attests_current_known_callers_off historical_remote_stop_verified current_local_container_absence_verified fresh_remote_dashboard_verified unknown_external_callers_not_ruled_out residual_risk_requires_native_confirmation".split()))
     r.need(s["version"]==1 and s["action"]=="CORE_INDEPENDENT_ALL_ELIGIBLE_IDENTITY_TWO_READ_SCOPE_REVIEW"
          and s["account"]==commit["account"] and s["revision"]==commit["new_revision"]
          and s["directory_evidence_sha256"]==r.pin(doc_pin)
@@ -35,7 +35,9 @@ def scope_proof(s,commit,doc,doc_pin,now):
          and r.utc(s["quiet_since"])+timedelta(hours=1)<=now
          and r.utc(s["fence_until"])>=r.utc(s["expires_at"])
          and re.fullmatch("[a-f0-9]{40}",s["legacy_deploy_sha"]) and s["exact_paths"]==list(PATHS)
-         and all(s[k] is True for k in ("quota_policy_reviewed","remaining_capacity_unknown",
+         and s["fresh_remote_dashboard_verified"] is False
+         and all(s[k] is True for k in ("owner_attests_current_known_callers_off","historical_remote_stop_verified","current_local_container_absence_verified",
+             "unknown_external_callers_not_ruled_out","residual_risk_requires_native_confirmation","quota_policy_reviewed","remaining_capacity_unknown",
              "independent_directory_verified","company_authorized","all_known_callers_fenced","known_inflight_zero","integration_disconnected")))
     for k in ("provider_policy_sha256","old_callers_evidence_sha256","provider_ca_sha256"):r.pin(s[k])
     r.need(Path(s["provider_ca_path"]).is_absolute())

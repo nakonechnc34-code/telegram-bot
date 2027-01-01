@@ -43,11 +43,11 @@ def load(path,pin):
     need(m["version"]==1 and m["mode"]=="all_eligible_two_reads_identity_only"
          and t<utc(m["expires_at"])<=t+timedelta(minutes=10) and m["limits"]==list(r.LIMITS))
     consent=m["approval"]
-    need(set(consent)=={"checked_at","scope_sha256","reconciliation_index_sha256","phrase","max_calls","paths","no_retry","no_publication"}
+    need(set(consent)=={"checked_at","scope_sha256","reconciliation_index_sha256","phrase","max_calls","paths","no_retry","no_publication","residual_unknown_external_callers_accepted"}
          and t-timedelta(minutes=5)<=utc(consent["checked_at"])<=t
          and consent["scope_sha256"]==m["scope_receipt_sha256"] and consent["reconciliation_index_sha256"]==m["reconciliation_index_sha256"]
          and consent["phrase"]==i.PHRASE and consent["max_calls"]==2 and consent["paths"]==list(i.PATHS)
-         and consent["no_retry"] is consent["no_publication"] is True)
+         and consent["no_retry"] is consent["no_publication"] is consent["residual_unknown_external_callers_accepted"] is True)
     account,revision=uid(m["account"]),uid(m["revision"]);cards=m["cards"]
     need(type(m["active_count"])is int and type(m["eligible_count"])is int and type(cards)is list
          and 1<=m["eligible_count"]==len(cards)<=m["active_count"]<=50)

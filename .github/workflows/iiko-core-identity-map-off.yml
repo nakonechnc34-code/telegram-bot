@@ -51,7 +51,7 @@ jobs:
           git show HEAD:deploy/iiko_core_off/test_revenue_warmup_fixture.py > "$stage/tests/test_revenue_warmup_fixture.py"
           for f in core_revenue_release.py core_revenue_worker.py core_revenue_host.py core_scope_evidence_check.py private_tls_bridge.py; do git show "HEAD:deploy/iiko_core_off/$f" > "$stage/$f"; done
           git show HEAD:deploy/iiko_core_off/test_core_revenue_release.py > "$stage/tests/test_core_revenue_release.py"
-          for f in core_identity_directory.py core_identity_map_contract.py core_identity_map_worker.py core_identity_map_host.py; do git show "HEAD:deploy/iiko_core_off/$f" > "$stage/$f"; done
+          for f in core_identity_directory.py core_identity_map_contract.py core_identity_map_worker.py core_identity_map_host.py core_identity_scope_prepare.py; do git show "HEAD:deploy/iiko_core_off/$f" > "$stage/$f"; done
           git show HEAD:deploy/iiko_core_off/test_core_identity_map.py > "$stage/tests/test_core_identity_map.py"
           python -m py_compile "$stage"/core_identity_*.py
           docker volume create "$data" >/dev/null
@@ -110,4 +110,4 @@ jobs:
           sudo -n nsenter --net="/proc/$pid/ns/net" -- runuser -u "$(id -un)" -- env -i \
             PATH=/usr/bin:/bin HOME="$HOME" QUAL_FIXTURE_SOCKET="$sock" PYTHONPATH="$stage" \
             "$(which python)" -m unittest discover -s tests -p test_core_identity_map.py -v
-          for f in core_identity_directory.py core_identity_map_contract.py core_identity_map_worker.py core_identity_map_host.py; do env -i PATH=/usr/bin:/bin HOME="$HOME" "$(which python)" "$f"; done
+          for f in core_identity_directory.py core_identity_map_contract.py core_identity_map_worker.py core_identity_map_host.py core_identity_scope_prepare.py; do env -i PATH=/usr/bin:/bin HOME="$HOME" "$(which python)" "$f"; done

@@ -12,6 +12,7 @@ import core_identity_map_contract as i
 import core_identity_directory as d
 import core_identity_map_worker as w
 import core_identity_map_host as h
+import core_identity_scope_prepare as prep
 import revenue_warmup_fixture as f
 import qualifier
 from scripts import check_iiko_sales_access as access
@@ -59,10 +60,12 @@ class MapContract(unittest.TestCase):
             old_callers_evidence_sha256="3"*64,legacy_deploy_sha="4"*40,quiet_since=(now-timedelta(hours=2)).isoformat(),
             fence_until=(now+timedelta(hours=1)).isoformat(),provider_ca_path="/fixture/ca.pem",provider_ca_sha256="5"*64,
             provider_ipv4="8.8.8.8",exact_paths=list(i.PATHS),quota_policy_reviewed=True,remaining_capacity_unknown=True,
-            independent_directory_verified=True,company_authorized=True,all_known_callers_fenced=True,known_inflight_zero=True,integration_disconnected=True)
+            independent_directory_verified=True,company_authorized=True,all_known_callers_fenced=True,known_inflight_zero=True,integration_disconnected=True,
+            owner_attests_current_known_callers_off=True,historical_remote_stop_verified=True,current_local_container_absence_verified=True,
+            fresh_remote_dashboard_verified=False,unknown_external_callers_not_ruled_out=True,residual_risk_requires_native_confirmation=True)
         self.assertEqual(i.scope_proof(scope,commit,doc,"1"*64,now),scope)
         for key,value in (("eligible_count",17),("independent_directory_verified",False),("exact_paths",list(r.FOUR)),
-                          ("known_inflight_zero",False),("revision",str(uuid4()))):
+                          ("known_inflight_zero",False),("fresh_remote_dashboard_verified",True),("unknown_external_callers_not_ruled_out",False),("revision",str(uuid4()))):
             with self.assertRaises(Exception):i.scope_proof(dict(scope,**{key:value}),commit,doc,"1"*64,now)
         h.exact_native_answer("1\n")
         for bad in ("\n","01\n","1 \n","2\n"):
@@ -109,3 +112,40 @@ class IdentityGate(unittest.TestCase):
         held=self.sql(r.rehold_sql(self.commit));self.assertTrue(held["held"]);self.assertFalse(held["reserved"])
         self.assertEqual(held["attempts"],before["attempts"])
         self.assertEqual(q.query("SELECT count(*) FROM "+q.Q+"method WHERE not_before>clock_timestamp()+interval '9 minutes'"),[(2,)])
+
+class ScopeMaterializer(unittest.TestCase):
+    def test_owner_historical_remote_and_local_absence_are_distinct(self):
+        now=datetime.now(timezone.utc);legacy="a"*40
+        doc=d.parse(r.enc(dict(active_count=14,active_keys_unique=True,cards=directory_cards(14))))
+        commit=dict(account=str(uuid4()),new_revision=str(uuid4()))
+        attest=dict(version=1,action="CORE_OWNER_CURRENT_TWO_READ_IDENTITY_FENCE_REVIEW",owner_attested_at=(now-timedelta(minutes=20)).isoformat(),
+           reviewed_at=now.isoformat(),fence_until=(now+timedelta(hours=1)).isoformat(),source_evidence_sha256="b"*64,
+           owner_attests_same_logical_company=True,owner_attests_same_new_triplet_as_diagnostics=True,
+           owner_attests_current_known_callers_off=True,owner_attests_known_inflight_zero=True,fresh_remote_dashboard_verified=False)
+        pol=dict(version=1,action="CORE_OFFICIAL_TWO_READ_IDENTITY_POLICY_REVIEW",checked_at=now.isoformat(),
+           official_urls=prep.OFFICIAL_URLS,exact_paths=list(i.PATHS),source_evidence_sha256="c"*64,
+           read_only_identity_only=True,quota_policy_reviewed=True,remaining_capacity_unknown=True,
+           fresh_provider_portal_verified=False,provider_license_independently_verified=False)
+        self.assertEqual(prep.policy(r,pol,now),pol)
+        intent=dict(fence_sha256="d"*64,fence=dict(legacy_deploy_sha=legacy,quiet_since=(now-timedelta(hours=2)).isoformat(),
+           evidence_sha256="e"*64,independent_fence_reviewed=True,all_known_callers_fenced=True,known_inflight_zero=True,
+           integration_disconnected=True,owner_attests_same_logical_company=True,owner_attests_same_new_triplet_as_diagnostics=True))
+        ix=dict(intent_sha256="f"*64)
+        cap=dict(checked_at=now.isoformat(),ca_sha256="1"*64,local_extra_roots=False)
+        dns=dict(checked_at=now.isoformat(),dns_only=True,host="api-ru.iiko.services",port=443,selected_ipv4="8.8.8.8",public_ipv4=["8.8.8.8"])
+        args=(r,i,commit,ix,intent,doc,"2"*64,attest,"3"*64,"4"*64,now,legacy,cap,dns,now)
+        scope,evidence=prep.assemble(*args)
+        self.assertEqual(scope["active_count"],14);self.assertEqual(scope["eligible_count"],14)
+        self.assertFalse(scope["fresh_remote_dashboard_verified"]);self.assertTrue(scope["unknown_external_callers_not_ruled_out"])
+        self.assertEqual(scope["old_callers_evidence_sha256"],r.sha(r.enc(evidence)))
+        self.assertEqual(i.scope_proof(scope,commit,doc,"2"*64,now),scope)
+        with self.assertRaises(Exception):prep.owner(r,dict(attest,fresh_remote_dashboard_verified=True),now)
+        with self.assertRaises(Exception):prep.policy(r,dict(pol,provider_license_independently_verified=True),now)
+
+    def test_receipt_materializer_reuses_reviewed_sources_no_claim(self):
+        now=datetime.now(timezone.utc)
+        a,p=prep.make_receipts("a"*64,(now-timedelta(minutes=20)).isoformat(),(now+timedelta(hours=1)).isoformat(),"b"*64,now)
+        self.assertEqual(prep.owner(r,a,now),a);self.assertEqual(prep.policy(r,p,now),p)
+        self.assertFalse(a["fresh_remote_dashboard_verified"]);self.assertFalse(p["provider_license_independently_verified"])
+        self.assertEqual(a["source_evidence_sha256"],"a"*64)
+        with self.assertRaises(Exception):prep.make_receipts("a"*64,(now-timedelta(hours=2)).isoformat(),(now+timedelta(hours=1)).isoformat(),"b"*64,now)

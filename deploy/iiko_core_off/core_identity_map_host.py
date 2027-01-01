@@ -21,7 +21,7 @@ REVIEW_SHA="2e162df3e8fef3d4f3a7b45717759c66562a8c0ac4ab0bfe06f490bd08512f7d"
 BRIDGE_SHA="7edae92ff992834bec93bfcbf70e86fe87f131f2a20742d2ad402a16baf166cd"
 UID=10011
 TARGET="iiko-core-identity-map-evidence"
-CODE_PINS={"core_revenue_release.py":"b167191fbcd95f2596ca0886a0e354174a6cce53c192a837da230b8cb280f128","core_identity_map_contract.py":"3c660c058ff2c7269dd16fca5706e2220319a17b08e15c2a438e0277a5f38cde","core_identity_map_worker.py":"3aa49deb7257b7c4e3b9455d2e8885c6c1bed360026c26cfb3df0602fd3ff76d","revenue_warmup_fixture.py":"c9eba48414aadbe60ac7900dbda447a6e09c0acbc4f371733a7b81aeba6eb541"}
+CODE_PINS={"core_revenue_release.py":"b167191fbcd95f2596ca0886a0e354174a6cce53c192a837da230b8cb280f128","core_identity_map_contract.py":"988e402e1d955e1cec172d4fb8e41dff83223a6eab69ad0f2481b590352d50c2","core_identity_map_worker.py":"8bd4bc90ad8fc67f56a357215851211c757bd01479c559a4dda1a82e9f82d7d9","revenue_warmup_fixture.py":"c9eba48414aadbe60ac7900dbda447a6e09c0acbc4f371733a7b81aeba6eb541"}
 ENV={"PATH":"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL":"C","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"}
 
 def need(v):
@@ -62,10 +62,11 @@ def approve(r,i,s,index_pin,scope_pin):
            "; scope hash "+scope_pin+"; applied index "+index_pin+".\n"
            "Two read-only iiko requests only (AUTH and TREE); exact name/code to Department UID; remaining quota unknown. "
            "No OLAP, organization linkage claim, token retention, notification, publication, scheduler, retry or new account. "
+           "Old remote stop historically verified and current owner attestation/local absence reviewed; current remote dashboard not independently verified, unknown external callers cannot be ruled out. "
            "Gate released only for this batch then held again. Type exactly 1 and Enter to approve ONLY this two-read action; anything else cancels: ");out.flush()
         exact_native_answer(tty.readline(128))
     return dict(checked_at=now().isoformat(),scope_sha256=scope_pin,reconciliation_index_sha256=index_pin,
-           phrase=i.PHRASE,max_calls=2,paths=list(i.PATHS),no_retry=True,no_publication=True)
+           phrase=i.PHRASE,max_calls=2,paths=list(i.PATHS),no_retry=True,no_publication=True,residual_unknown_external_callers_accepted=True)
 def ca_bytes(p,expected):
     p=Path(p);st=p.lstat()
     need(p.is_absolute() and p.resolve()==p and stat.S_ISREG(st.st_mode) and st.st_uid==0
@@ -97,7 +98,7 @@ def relay(bridge_script,code,manifest,manifest_pin,scope_file,scope_pin,egress):
     m=b.private(manifest,manifest_pin,UID);s=b.private(scope_file,scope_pin,0)
     need(m["mode"]=="all_eligible_two_reads_identity_only" and m["scope_receipt_sha256"]==scope_pin
          and m["approval"]["scope_sha256"]==scope_pin and m["approval"]["phrase"]==i.PHRASE
-         and m["approval"]["paths"]==list(i.PATHS)==s["exact_paths"] and m["approval"]["max_calls"]==2
+         and m["approval"]["paths"]==list(i.PATHS)==s["exact_paths"] and m["approval"]["max_calls"]==2 and m["approval"]["residual_unknown_external_callers_accepted"] is True
          and m["directory_evidence_sha256"]==s["directory_evidence_sha256"] and m["eligible_count"]==s["eligible_count"])
     expiry=r.utc(m["expires_at"]);need(now()<expiry<=r.utc(s["expires_at"]))
     ip=b.safe_ip(s["provider_ipv4"])

@@ -214,6 +214,19 @@ def shadow_check(q,b,st,op,p,peer,im,pub):
     need(x.returncode==0 and b"EMPLOYEE_SALES_RUNTIME_SHADOW_CHECK_OK_ORIGINAL_ENTRY_ONLINE" in x.stdout)
     need(durable_active(b,st,op,im,pub)[0]==oldid);b.probes(op)
     print("EMPLOYEE_SALES_EXACT_SYSTEMD_SHADOW_OK",flush=True)
+def wait_ready_socket(op,proxy,child):
+    for _ in range(50):
+        need(child.poll() is None)
+        if os.path.lexists(op.HTTP):
+            s=op.HTTP.lstat()
+            need(stat.S_ISSOCK(s.st_mode) and s.st_uid==s.st_gid==UID)
+            try:exact=stat.S_IMODE(s.st_mode)==0o660 and os.getxattr(op.HTTP,op.ACL_XATTR)==op.acl(proxy,6,6)
+            except OSError:exact=False
+            if exact:
+                logs=op.docker(["logs",op.NAME])
+                if b"PUBLIC_EMPLOYEE_SALES_DURABLE_SCOPED_REVENUE_ONLY_PRECHECK_OK" in logs and b"PUBLIC_EMPLOYEE_DURABLE_ENTRY_ONLY_UNIX_PROXY_READY" in logs:return s
+        time.sleep(.2)
+    raise RuntimeError("HOLD")
 def run():
     q,b,st,op,p,peer,im,pub,helper=get_state();plan=q["plan"];bp=st["plan"];active_db(q,b,st,op,p,peer,im,helper)
     need(sha(op.config()[0])==plan["new_caddy_sha256"] and sha(op.command(["systemctl","cat",op.SERVICE]))==st["plan"]["caddy_unit_sha256"] and preview()[0]==plan["preview_sha256"] and roster(p,preview()[1])==plan["directory_roster_sha256"])
@@ -224,12 +237,10 @@ def run():
     args=runtime_args(op,plan)
     child=subprocess.Popen(args,env={"PATH":"/usr/bin:/usr/sbin:/bin","LANG":"C"})
     try:
-        for _ in range(50):
-            need(child.poll() is None)
-            if op.HTTP.exists():break
-            time.sleep(.2)
-        s=op.HTTP.lstat();need(stat.S_ISSOCK(s.st_mode) and s.st_uid==s.st_gid==UID and stat.S_IMODE(s.st_mode)==0o660 and os.getxattr(op.HTTP,op.ACL_XATTR)==op.acl(proxy,6,6))
-        logs=op.docker(["logs",op.NAME]);need(b"PUBLIC_EMPLOYEE_SALES_DURABLE_SCOPED_REVENUE_ONLY_PRECHECK_OK" in logs and b"PUBLIC_EMPLOYEE_DURABLE_ENTRY_ONLY_UNIX_PROXY_READY" in logs)
+        # Socket creation precedes chmod/ACL and ready marker. Do not fail on
+        # that ordinary race; only exact peer-ready state can pass.
+        s=wait_ready_socket(op,proxy,child)
+
         probes(op);need(op.service(bp["caddy_binary_sha256"])==(pid,proxy))
         c=op.inspect_container();need(c is not None and c["Image"]==plan["base_image_id"] and c["State"]["Running"])
         write(RUN/"ready.json",canon({"plan_pin":q["plan_pin"],"container_id":c["Id"],"socket_device":s.st_dev,"socket_inode":s.st_ino}))

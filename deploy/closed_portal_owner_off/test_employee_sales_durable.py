@@ -1,7 +1,7 @@
 from datetime import datetime,timedelta,timezone
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch,AsyncMock
+from unittest.mock import patch,AsyncMock,Mock
 import sys
 import os
 from aiohttp import web
@@ -168,6 +168,17 @@ class DurableContract(unittest.TestCase):
         self.assertIn("--check-only",shadow);self.assertNotIn("--check-only",public)
         self.assertIn("wokker-employee-sales-shadow-v2",shadow);self.assertNotIn(op.NAME,shadow)
         self.assertEqual(shadow[shadow.index("--network")+1],"none")
+    def test_socket_creation_acl_ready_race_is_bounded(self):
+        import stat
+        import employee_sales_durable_operator as opmod
+        socket=lambda mode:SimpleNamespace(st_mode=stat.S_IFSOCK|mode,st_uid=19002,st_gid=19002)
+        early,ready=socket(0o600),socket(0o660)
+        http=SimpleNamespace(lstat=Mock(side_effect=[early,ready,ready]))
+        op=SimpleNamespace(HTTP=http,ACL_XATTR="fixture",NAME="fixture",acl=lambda *a:b"acl",docker=Mock(side_effect=[b"partial",b"PUBLIC_EMPLOYEE_SALES_DURABLE_SCOPED_REVENUE_ONLY_PRECHECK_OK PUBLIC_EMPLOYEE_DURABLE_ENTRY_ONLY_UNIX_PROXY_READY"]))
+        child=SimpleNamespace(poll=lambda:None)
+        with patch.object(opmod.os.path,"lexists",return_value=True),patch.object(opmod.os,"getxattr",return_value=b"acl"),patch.object(opmod.time,"sleep"):
+            self.assertIs(opmod.wait_ready_socket(op,99,child),ready)
+        self.assertEqual(http.lstat.call_count,3)
     def test_shadow_precedes_any_employee_outage(self):
         import inspect
         import employee_sales_durable_operator as opmod

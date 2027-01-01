@@ -1,0 +1,36 @@
+name: Employee native peer OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/private_employee_peer_stage.py'
+      - 'scripts/final_freeze_native_employee_stage.sql'
+      - 'tests/native_employee_auth_off/peer_stage.py'
+      - 'tests/native_employee_auth_off/stage_setup.sql'
+      - '.github/workflows/employee-native-peer-off.yml'
+permissions: {contents: read}
+jobs:
+  peer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          image='postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57'
+          docker pull "$image"
+          c=$(docker run -d --network none --tmpfs=/mnt/wokker-db-secure:rw,nosuid,nodev,size=512m --entrypoint sh "$image" -ec 'mkdir -p /mnt/wokker-db-secure/pgdata /mnt/wokker-db-secure/socket; chown -R postgres:postgres /mnt/wokker-db-secure; chmod 700 /mnt/wokker-db-secure/pgdata; gosu postgres initdb -D /mnt/wokker-db-secure/pgdata -U postgres --auth-local=trust --auth-host=reject >/dev/null; exec gosu postgres postgres -D /mnt/wokker-db-secure/pgdata -c port=55432 -c listen_addresses= -c unix_socket_directories=/mnt/wokker-db-secure/socket')
+          trap 'docker rm -f -v "$c" >/dev/null' EXIT
+          for i in $(seq 1 60); do
+            if docker exec "$c" pg_isready -q -h /mnt/wokker-db-secure/socket -p 55432 -U postgres; then break; fi
+            sleep 1
+          done
+          pg() { docker exec -i "$c" psql -X -qAt -v ON_ERROR_STOP=1 -h /mnt/wokker-db-secure/socket -p 55432 -U postgres -d postgres "$@"; }
+          pg -f - < tests/native_employee_auth_off/stage_setup.sql
+          for role in auth_owner session_owner login session; do pg -c "CREATE ROLE wokker_native_pilot_$role NOLOGIN CONNECTION LIMIT 0"; done
+          sys=$(pg -c 'SELECT system_identifier FROM pg_control_system()')
+          oid=$(pg -c "SELECT oid FROM pg_database WHERE datname=current_database()")
+          stage() { pg -v target_data_dir=/mnt/wokker-db-secure/pgdata -v target_db_oid="$oid" -v target_system_id="$sys" -v owner_smoke_pin="$(printf 'a%.0s' {1..64})" -v source_pin="$(printf 'b%.0s' {1..64})" "$@" -f - < scripts/final_freeze_native_employee_stage.sql; }
+          stage -v mode=review > /tmp/employee-review
+          pin=$(sed -n 's/^EMPLOYEE_STAGE_PLAN_SHA256=//p' /tmp/employee-review)
+          stage -v mode=stage -v approved_plan_pin="$pin" -v approval_receipt_pin="$(printf 'd%.0s' {1..64})" > /tmp/employee-stage
+          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted python3 -B tests/native_employee_auth_off/peer_stage.py "$c" /tmp/employee-stage "$pin"

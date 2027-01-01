@@ -1,0 +1,94 @@
+name: iiko CORE authority reconciliation review OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/iiko_core_off/core_authority_reconciliation_review.py'
+      - 'deploy/iiko_core_off/test_core_authority_reconciliation_review.py'
+      - '.github/workflows/iiko-core-reconciliation-review.yml'
+permissions:
+  contents: read
+concurrency:
+  group: iiko-core-reconciliation-review-off-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Fetch pinned original adapter, install exact wheel
+        run: |
+          git fetch --no-tags --depth=1 origin e919b11975d5d0a14e2d9f26c08bc4ac566765cb 65f2deff806eac5ce31913ce66597437baf08af8
+          cmp <(git show e919b11975d5d0a14e2d9f26c08bc4ac566765cb:scripts/check_iiko_sales_access.py) <(git show 65f2deff806eac5ce31913ce66597437baf08af8:scripts/check_iiko_sales_access.py)
+          python -m pip install --require-hashes -r deploy/iiko_qualification_off/requirements.txt
+      - name: Exact CORE authority reconciliation rollback-only PG17 fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d)
+          chmod 755 "$root"
+          sock="$root/socket"
+          mkdir "$sock"
+          chmod 777 "$sock"
+          stage="$root/context"
+          name="wokker-cont-${GITHUB_RUN_ID}"
+          data="$name-data"
+          cleanup() {
+            rc=$?
+            if test "$rc" -ne 0; then docker logs "$name" 2>&1 || true; fi
+            docker rm -f "$name" >/dev/null 2>&1 || true
+            docker volume rm "$data" >/dev/null 2>&1 || true
+            sudo rm -rf -- "$root"
+          }
+          trap cleanup EXIT
+          python deploy/iiko_qualification_off/prepare.py --synthetic "$(git rev-parse HEAD)" "$stage"
+          cp deploy/iiko_core_off/{identity_only,private_tls_bridge,identity_phase_diagnostics,identity_continuation_fixture,credential_provision_fixture,vault_continuation_client,vault_continuation_operator,diagnose_identity_ledger,held401_requalification_review,core_authority_reconciliation_review}.py "$stage"/
+          cp deploy/iiko_core_off/{test_identity_only,test_identity_continuation_fixture,test_vault_continuation,test_held401_review,test_core_authority_reconciliation_review}.py "$stage/tests"/
+          test "$(python -I -B "$stage/identity_continuation_fixture.py")" = IDENTITY_CONTINUATION_FIXTURE_OFF_NO_PROVIDER_NO_DATABASE
+          test "$(python -I -B "$stage/vault_continuation_client.py")" = IDENTITY_VAULT_CONTINUATION_OFF_NO_PROVIDER_NO_DATABASE
+          docker volume create "$data" >/dev/null
+          # The official image initializes using its default Unix socket.
+          # Restart the disposable initialized data in a new container with
+          # exactly one private socket; no startup SQL in actual qualifier.
+          docker run -d --name "$name" --network none \
+            -e POSTGRES_DB=wokker_iiko_qualification -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=fixture_only \
+            --mount "type=volume,src=$data,dst=/var/lib/postgresql/data" \
+            postgres:17.12 -c listen_addresses= >/dev/null
+          for i in $(seq 1 50); do
+            if docker exec "$name" sh -ec 'test "$(head -1 /var/lib/postgresql/data/postmaster.pid)" = 1' 2>/dev/null && docker exec "$name" pg_isready -U postgres -d wokker_iiko_qualification >/dev/null; then break; fi
+            sleep 1
+          done
+          docker exec "$name" pg_isready -U postgres -d wokker_iiko_qualification
+          docker stop --time 10 "$name" >/dev/null
+          docker rm "$name" >/dev/null
+          docker run -d --name "$name" --network none \
+            -e POSTGRES_DB=wokker_iiko_qualification -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=fixture_only \
+            --mount "type=volume,src=$data,dst=/var/lib/postgresql/data" \
+            --mount "type=bind,src=$sock,dst=$sock" \
+            postgres:17.12 -c listen_addresses= -c "unix_socket_directories=$sock" >/dev/null
+          for i in $(seq 1 50); do
+            if docker exec "$name" pg_isready -h "$sock" -U postgres -d wokker_iiko_qualification >/dev/null; then break; fi
+            sleep 1
+          done
+          docker exec "$name" pg_isready -h "$sock" -U postgres -d wokker_iiko_qualification
+          docker image inspect -f 'PG_FIXTURE_ID={{.Id}}' postgres:17.12
+          test "$(docker exec "$name" psql -h "$sock" -U postgres -d wokker_iiko_qualification -XAtqc 'SHOW server_version_num')" = 170012
+          pid=$(docker inspect -f '{{.State.Pid}}' "$name")
+          test "$pid" -gt 1
+          test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$name")" = none
+          bindings=$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$name")
+          test "$bindings" = '{}' || test "$bindings" = "null"
+          # Hosted disposable runner only: no synthetic secrets or candidate can spill to swap.
+          sudo -n swapoff -a
+          test "$(wc -l < /proc/swaps)" -eq 1
+          cd "$stage"
+          sudo -n nsenter --net="/proc/$pid/ns/net" -- runuser -u "$(id -un)" -- env -i \
+            PATH=/usr/bin:/bin HOME="$HOME" QUAL_FIXTURE_SOCKET="$sock" PYTHONPATH="$stage" \
+            "$(which python)" -m unittest discover -s tests -p test_core_authority_reconciliation_review.py -v
+

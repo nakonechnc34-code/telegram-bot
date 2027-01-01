@@ -39,23 +39,31 @@ def prepare(secret):
     import db
     def denied(*a,**k):raise RuntimeError("HOLD legacy DB access")
     db.get_conn=db.get_pool=db.init_pool=db.init_async_pool=denied
-def build(backend, *, sales_mount=None):
+def build(backend, *, sales_mount=None, personal_mount=None):
     from aiohttp import web
     from routes import portal_pilot as portal
     if not all(os.getenv(k)==v for k,v in FLAGS.items()) or not backend.allowed():raise RuntimeError("HOLD")
     read_paths,post_paths=READS,POSTS
     scope_filter=None
+    queries={k:set(v) for k,v in QUERIES.items()}
+    personal_navigation=None
     if sales_mount is not None:
         from employee_sales_mount import EmployeeSalesMount,READS as sales_reads,POSTS as sales_posts
         if type(sales_mount)is not EmployeeSalesMount:raise RuntimeError("HOLD Sales mount")
         sales_mount.preview.read();read_paths,post_paths=READS|sales_reads,POSTS|sales_posts
         scope_filter=sales_mount.workspace
+    if personal_mount is not None:
+        from employee_personal_mobile import PersonalMobile,READS as personal_reads,POSTS as personal_posts,QUERIES as personal_queries
+        if type(personal_mount)is not PersonalMobile:raise RuntimeError("HOLD personal mount")
+        read_paths|=personal_reads;post_paths|=personal_posts
+        for path,values in personal_queries.items():queries.setdefault(path,set()).update(values)
+        personal_navigation=personal_mount.navigation
     @web.middleware
     async def exact(request,handler):
         if (request.headers.getall("Host",[])!=[HOST] or any(k.lower() in {"authorization","forwarded","x-real-ip"} or k.lower().startswith(("x-forwarded-","x-wokker-")) for k in request.headers)
             or request.rel_url.raw_path!=request.path
             or request.path not in (read_paths if request.method=="GET" else post_paths if request.method=="POST" else ())
-            or (request.query_string and request.query_string not in QUERIES.get(request.path,()))):
+            or (request.query_string and request.query_string not in queries.get(request.path,()))):
             return web.Response(status=404,headers={"Cache-Control":"no-store"})
         if request.method=="POST" and request.headers.getall("Origin",[])!=[ORIGIN]:
             return web.Response(status=403,headers={"Cache-Control":"no-store"})
@@ -65,7 +73,7 @@ def build(backend, *, sales_mount=None):
     app=web.Application(client_max_size=16*1024,middlewares=[exact])
     # No scope authority yet: native registrar filters both mobile/desktop workspaces
     # to empty module sets. The real Sales mount requires a separate reviewed source.
-    if not portal.register_portal_pilot(app,frontend=FRONTEND,employee_pilot=backend,employee_workspace_filter=scope_filter,isolated_sales_mount=sales_mount is not None):raise RuntimeError("HOLD")
+    if not portal.register_portal_pilot(app,frontend=FRONTEND,employee_pilot=backend,employee_workspace_filter=scope_filter,isolated_sales_mount=sales_mount is not None,employee_personal_navigation=personal_navigation):raise RuntimeError("HOLD")
     async def root(request):return portal.primary_portal_page(request)
     async def favicon(request):return web.Response(body=(FRONTEND/"wokker-winter-favicon.ico").read_bytes(),content_type="image/x-icon")
     async def icon(request):return web.Response(body=(FRONTEND/"portal-icon-192.png").read_bytes(),content_type="image/png")
@@ -73,6 +81,7 @@ def build(backend, *, sales_mount=None):
     app.router.add_get("/",root,allow_head=False);app.router.add_get("/favicon.ico",favicon,allow_head=False)
     app.router.add_get("/portal-icon-192.png",icon,allow_head=False);app.router.add_get("/portal-mobile.webmanifest",manifest,allow_head=False)
     if sales_mount is not None:sales_mount.mount(app)
+    if personal_mount is not None:app.middlewares.append(personal_mount.middleware)
     if app.cleanup_ctx or len(app.on_startup)!=1 or "app" in sys.modules:raise RuntimeError("HOLD native registrar startup")
     return app
 if __name__=="__main__":

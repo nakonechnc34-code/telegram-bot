@@ -1737,12 +1737,11 @@ function draw(user, current) {
   home.querySelector("span").classList.remove("glyph");
   home.setAttribute("aria-current", "page");
   dock.append(home);
-  if (staff) {
-    for (const [key, name] of [["restaurants", "Рестораны"], ["profile", "Профиль"]]) {
-      dock.append(link(key, byKey[key][1], "", name));
-    }
-    void loadStaffCards(current, teamRoles.has(user.workdesk_role));
-  }
+  if (staff || user.personal_navigation?.directory === true)
+    dock.append(link("restaurants", byKey.restaurants[1], "", "Рестораны"));
+  if (staff || user.personal_navigation?.profile === true)
+    dock.append(link("profile", byKey.profile[1], "", "Профиль"));
+  if (staff) void loadStaffCards(current, teamRoles.has(user.workdesk_role));
   entry.hidden = true;
   status.textContent = "";
   workspace.hidden = false;

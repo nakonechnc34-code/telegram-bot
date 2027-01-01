@@ -49,14 +49,14 @@ wokkeruser.ru {
     route {
         @nativeRead {
             method GET
-            path / /mobile /portal-mobile.webmanifest /portal-icon-192.png /portal-mobile.css /portal-mobile.js /portal-vitrine-v1.css /portal-vitrine-v1.js /portal-vitrine-v1/tree.webp /portal-vitrine-v1/login-fir.png /portal-vitrine-v1/home-fir.png /portal-vitrine-v1/login-gifts.png /portal-vitrine-v1/home-gifts.png /api/portal/mobile/workspace /api/portal/mobile/vitrine /api/portal/mobile/iphone-vitrine /portal-pilot /portal-pilot.css /portal-pilot.js /portal-module-launch.js /favicon.ico /portal-desktop-holiday-v1.css /portal-desktop-holiday-v1.js /portal-desktop-holiday-v1/tree.webp /portal-desktop-holiday-v1/login-fir.png /portal-desktop-holiday-v1/home-fir.png /portal-desktop-holiday-v1/login-gifts.png /portal-desktop-holiday-v1/home-gifts.png /api/portal/desktop/vitrine /api/portal/session /api/portal/workspace /sales /sales/mobile /api/portal/closed/sales/revenue-preview /api/wokker/native/v1/workspace /api/wokker/native/v1/sales/restaurants
+            path / /mobile /mobile/profile /mobile/directory /portal-staff-mobile.css /portal-staff-mobile.js /portal-mobile.webmanifest /portal-icon-192.png /portal-mobile.css /portal-mobile.js /portal-vitrine-v1.css /portal-vitrine-v1.js /portal-vitrine-v1/tree.webp /portal-vitrine-v1/login-fir.png /portal-vitrine-v1/home-fir.png /portal-vitrine-v1/login-gifts.png /portal-vitrine-v1/home-gifts.png /api/portal/mobile/workspace /api/portal/mobile/vitrine /api/portal/mobile/iphone-vitrine /portal-pilot /portal-pilot.css /portal-pilot.js /portal-module-launch.js /favicon.ico /portal-desktop-holiday-v1.css /portal-desktop-holiday-v1.js /portal-desktop-holiday-v1/tree.webp /portal-desktop-holiday-v1/login-fir.png /portal-desktop-holiday-v1/home-fir.png /portal-desktop-holiday-v1/login-gifts.png /portal-desktop-holiday-v1/home-gifts.png /api/portal/desktop/vitrine /api/portal/session /api/portal/workspace /sales /sales/mobile /api/portal/closed/sales/revenue-preview /api/wokker/native/v1/workspace /api/wokker/native/v1/home/restaurants /api/wokker/native/v1/sales/restaurants
         }
         handle @nativeRead {
             import wokker_native_proxy
         }
         @nativePost {
             method POST
-            path /api/portal/login /api/portal/mobile/login /api/portal/logout /api/portal/launch /api/portal/sales/home-preview /api/wokker/native/v1/login /api/wokker/native/v1/logout /api/wokker/native/v1/sales/overview /api/wokker/native/v1/sales/plans /api/wokker/native/v1/sales/rating
+            path /api/portal/employee/mobile/profile /api/portal/employee/mobile/directory /api/portal/login /api/portal/mobile/login /api/portal/logout /api/portal/launch /api/portal/sales/home-preview /api/wokker/native/v1/login /api/wokker/native/v1/logout /api/wokker/native/v1/sales/overview /api/wokker/native/v1/sales/plans /api/wokker/native/v1/sales/rating
         }
         handle @nativePost {
             request_body {

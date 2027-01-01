@@ -25,8 +25,9 @@ from sales_private_mount import scoped,decode,MSK
 PREFIX="/api/wokker/native/v1"
 LOGIN=PREFIX+"/login";WORKSPACE=PREFIX+"/workspace";LOGOUT=PREFIX+"/logout"
 RESTAURANTS=PREFIX+"/sales/restaurants";OVERVIEW=PREFIX+"/sales/overview"
+HOME_DIRECTORY=PREFIX+"/home/restaurants"
 PLANS=PREFIX+"/sales/plans";RATING=PREFIX+"/sales/rating"
-READS=frozenset({WORKSPACE,RESTAURANTS})
+READS=frozenset({WORKSPACE,RESTAURANTS,HOME_DIRECTORY})
 POSTS=frozenset({LOGIN,LOGOUT,OVERVIEW,PLANS,RATING})
 PATHS=READS|POSTS
 HEADERS={"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"}
@@ -185,8 +186,8 @@ def overview(doc,keys,first_day,last,period,light,now):
             "cutoff_hour":-1,"coverage_complete":complete,"source_stale":view["stale"],"metrics_qualified":False}
 
 class AndroidMount:
-    def __init__(self,sessions,sales_mount):
-        self.sessions=sessions;self.sales=sales_mount
+    def __init__(self,sessions,sales_mount,personal_mount=None):
+        self.sessions=sessions;self.sales=sales_mount;self.personal=personal_mount
     async def authority(self,request):
         user=await self.sessions.current(request)
         if not user:return None,None,()
@@ -205,8 +206,20 @@ class AndroidMount:
         # Hide unavailable modules rather than grant their old endpoint paths.
         status=await self.unchanged(request,user,doc,keys);stage(request,"scope_recheck")
         if status:return response({"error":"workspace_unavailable"},status)
+        from utils.portal_staff_orders_policy import native_staff_access
+        directory=bool(self.personal is not None and self.personal.contact_directory is not None and native_staff_access(user))
         stage(request,"workspace_response");return response({"name":user.get("full_name") or "Сотрудник","role":role_for(user.get("position"),user.get("is_super_admin") is True).value,
-                         "modules":["sales"] if keys else [],"home":{"tiles":[],"preview_tiles":[],"directory":False,"news":False,"position":user.get("position") or ""}})
+                         "modules":["sales"] if keys else [],"home":{"tiles":[],"preview_tiles":[],"directory":directory,"news":False,"position":user.get("position") or ""}})
+    async def home_directory(self,request):
+        from utils.portal_staff_orders_policy import native_staff_access
+        user=await self.sessions.current(request)
+        if not user:return response({"error":"unauthorized"},401)
+        if not native_staff_access(user):return response({"error":"forbidden"},403)
+        if self.personal is None or self.personal.contact_directory is None:return response({"error":"module_held"},404)
+        try:data=await self.personal.contacts(user,native=True)
+        except Exception:return response({"error":"directory_unavailable"},503)
+        if await self.sessions.current(request)!=user:return response({"error":"scope_changed"},403)
+        return response(data)
     async def restaurants(self,request):
         user,doc,keys=await self.authority(request)
         if not user:return response({"error":"unauthorized"},401)
@@ -233,7 +246,7 @@ class AndroidMount:
         return response({"error":"module_held"},503 if keys else 403)
     def mount(self,app):
         app.router.add_post(LOGIN,self.sessions.login);app.router.add_post(LOGOUT,self.sessions.logout)
-        app.router.add_get(WORKSPACE,self.workspace,allow_head=False);app.router.add_get(RESTAURANTS,self.restaurants,allow_head=False)
+        app.router.add_get(WORKSPACE,self.workspace,allow_head=False);app.router.add_get(RESTAURANTS,self.restaurants,allow_head=False);app.router.add_get(HOME_DIRECTORY,self.home_directory,allow_head=False)
         app.router.add_post(OVERVIEW,self.overview);app.router.add_post(PLANS,self.held);app.router.add_post(RATING,self.held)
         old=app.middlewares[0]
         @web.middleware

@@ -15,6 +15,7 @@ from fractions import Fraction
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from aiohttp import web
+from current_source import CurrentStore,roster_digest,enc,sha as current_sha
 from asyncpg.exceptions import UndefinedTableError,LockNotAvailableError,DeadlockDetectedError,QueryCanceledError,PostgresError
 REVISION="65f2deff806eac5ce31913ce66597437baf08af8"
 PINS={"routes/sales.py":"d29060a774063cb0bf527de81c485b2f58ceb233","routes/sales_rating_board.py":"21c9a928c0617a1fbb49bfe74964e83c57f08446","utils/sales_directory.py":"01113ef532c1aeac37f167ca8fd23f9d9deb54e5","utils/sales_check_values.py":"8b77e67de3e1742484b6c03f986487cc696c05ef","utils/sales_executive_compact.py":"c7288d80cb1b059a90aade99cf2a3b433767d146","utils/sales_hourly_plan.py":"0e4fa298e4380d461df0c5d61f44b376a89fa6de","utils/sales_restaurant_status.py":"52a2d7112f28cfcf36e423a3676f825ee8b6c28d","utils/iiko_rating_worker.py":"d101a11b50e1ce92ee366024c6d2b6c4b62932f3","utils/iiko_sales_worker.py":"9fafa8af809d14f0ad05edcd2a05696b3df97922","utils/sales_product_rating.py":"4cb1f66db16c94b592081715789182aceffd6ed4","utils/sales_monthly_plan.py":"95428c9e471db64b83cf5743fff60f25def714b1"}
@@ -46,6 +47,7 @@ class Scope:
     principal:dict
     active:tuple
     historical:tuple
+    roster_pin:str|None=None
     def __post_init__(self):
         u=self.principal
         need(type(u)is dict and type(u.get("user_id"))is int and u["user_id"]>0 and type(u.get("is_super_admin"))is bool
@@ -55,7 +57,7 @@ class Scope:
         need(u["is_super_admin"] is True or type(perms)is dict and perms.get("sales_access") is True)
         for keys in (self.active,self.historical):
             need(type(keys)is tuple and len(keys)<=100 and all(type(k)is str and KEY.fullmatch(k) and k.casefold()!="office" for k in keys) and len(keys)==len(set(keys)))
-        need(bool(self.historical))
+        need(bool(self.historical) and (self.roster_pin is None or pin(self.roster_pin)))
         need(set(self.active)<=set(self.historical))
 def native_scope(user,rows):
     """Native gateway only: same existing role policy, explicit grant, live directory.
@@ -69,16 +71,17 @@ def native_scope(user,rows):
     need(policy in (PolicyScope.NETWORK,PolicyScope.TERRITORY))
     if policy==PolicyScope.TERRITORY:need(role==Role.TERRITORY)
     if role==Role.OWNER:need(user.get("is_super_admin") is True)
-    active=[];all_keys=[];seen=set()
+    active=[];all_keys=[];seen=set();roster={}
     for r in rows:
         need(type(r)is dict and set(r)=={"key","name","active","territory_manager_id"} and type(r["key"])is str and KEY.fullmatch(r["key"])
           and r["key"] not in seen and type(r["name"])is str and type(r["active"])is bool and (r["territory_manager_id"] is None or type(r["territory_manager_id"])is int and r["territory_manager_id"]>0))
         seen.add(r["key"])
         if r["key"].strip().casefold()=="office" or r["name"].strip().casefold()=="офис":continue
+        if r["active"]:roster[r["key"]]=r["name"]
         if policy==PolicyScope.TERRITORY and r["territory_manager_id"]!=user.get("user_id"):continue
         all_keys.append(r["key"])
         if r["active"]:active.append(r["key"])
-    return Scope(dict(user),tuple(sorted(active)),tuple(sorted(all_keys)))
+    return Scope(dict(user),tuple(sorted(active)),tuple(sorted(all_keys)),roster_digest(roster))
 @dataclass(frozen=True)
 class Boundary:
     # Only independently certified restored historical rows, never today's
@@ -116,12 +119,25 @@ def selected(body,scope):
     bad(k is None or ks is None)
     if k is not None:bad(k in scope.historical,"RESTAURANT_SCOPE_DENIED",403)
     if ks is not None:bad(set(ks)<=set(scope.historical),"RESTAURANT_SCOPE_DENIED",403)
-def validate(op,body,scope,boundary):
+CURRENT_OPS={"dashboard","mobile-overview","plans","mobile-plans","restaurant-turnover","order-type-report","hourly-comparison"}
+def current_keys(body,scope):
+    k=body.get("restaurant_key");ks=body.get("restaurant_keys")
+    return (k,) if k is not None else tuple(sorted(ks)) if ks is not None else scope.active
+def validate(op,body,scope,boundary,current=None):
     bad(op in OPS,"READ_ROUTE_NOT_RELEASED",404)
     bad(type(body)is dict)
-    now=datetime.now(MSK).date();period=None
+    clock=datetime.now(MSK);now=clock.date();period=None;current_used=False;current_dates=set()
     def only(keys):bad(set(body)<=set(keys.split()))
-    def certified(pair):bad(pair[1]<=boundary.certified_through,"CURRENT_OR_UNCERTIFIED_METRICS_HELD",503)
+    def certified(pair):
+        nonlocal current_used
+        if pair[1]<=boundary.certified_through:return
+        bad(op in CURRENT_OPS and current is not None,"CURRENT_OR_UNCERTIFIED_METRICS_HELD",503)
+        keys=current_keys(body,scope);bad(bool(keys) and set(keys)<=set(scope.active),"RESTAURANT_SCOPE_DENIED",403)
+        try:current.require(keys,pair,boundary.certified_through,scope.roster_pin,clock)
+        except (RuntimeError,ValueError,TypeError,KeyError):raise InputError(503,"CURRENT_OR_UNCERTIFIED_METRICS_HELD") from None
+        d=max(pair[0],boundary.certified_through+timedelta(days=1))
+        while d<=pair[1]:current_dates.add(d.isoformat());d+=timedelta(days=1)
+        current_used=True
     selected(body,scope)
     if op=="me" or op=="mobile-restaurants" or op=="home-preview":
         only("")
@@ -134,6 +150,12 @@ def validate(op,body,scope,boundary):
         only("period channel date_from date_to restaurant_key restaurant_keys live_turnover mobile_summary mobile_refresh comparison_date comparison_hour")
         bad(type(body.get("channel","all"))is str and body.get("channel","all") in CHANNELS)
         period=period_range(body,now);certified(period)
+        if current_used:
+            days=(period[1]-period[0]).days+1;prev=period[0]-timedelta(days=7 if days==1 else days)
+            certified((prev,prev+timedelta(days=days-1)))
+            if op=="mobile-overview":
+                month=now.replace(day=1);prior=(month-timedelta(days=1)).replace(day=1);matched=min(now.day-1,(month-timedelta(days=1)).day)
+                if matched:certified((month,month+timedelta(days=matched-1)));certified((prior,prior+timedelta(days=matched-1)))
         bad(body.get("live_turnover") is None or body.get("live_turnover") in ("only","include") and body.get("period","1d")=="1d")
         if "mobile_refresh" in body:bad(body["mobile_refresh"] is True and body.get("mobile_summary") is True and body.get("period")=="1d")
         if "mobile_summary" in body:bad(body["mobile_summary"] is True)
@@ -180,11 +202,21 @@ def validate(op,body,scope,boundary):
     elif op=="order-type-settings":
         only("action date_from date_to");bad(body.get("action","get")=="get","READ_ONLY",403)
         if "date_from" in body or "date_to" in body:period=dates(body.get("date_from"),body.get("date_to"));certified(period)
-    return body,period
+    return body,period,current_used,tuple(sorted(current_dates))
+CURRENT_CTE="""sales_records AS MATERIALIZED (
+ SELECT id::bigint,restaurant_key,sale_date,category,subcategory,product_name,sku,quantity::numeric,unit_price::numeric,total_amount::numeric,cost_amount::numeric,profit_amount::numeric,profit_margin::numeric,payment_method,shift_number::text,discount_amount::numeric,employee_name,extra_data::jsonb,import_id::bigint FROM sales_full_read.sales_records
+ UNION ALL
+ SELECT NULL::bigint,j.restaurant_key,j.sale_date,NULL::text,NULL::text,NULL::text,NULL::text,NULL::numeric,NULL::numeric,j.total_amount,NULL::numeric,NULL::numeric,NULL::numeric,j.payment_method,NULL::text,NULL::numeric,NULL::text,j.extra_data,NULL::bigint
+ FROM jsonb_to_recordset(COALESCE(NULLIF(current_setting('wokker_sales_read.core_rows',true),''),'[]')::jsonb) AS j(restaurant_key text,sale_date date,payment_method text,total_amount numeric,extra_data jsonb)
+)"""
+def with_current(sql):
+    if re.search(r"\bsales_records\b",sql,re.I) is None:return sql
+    m=re.match(r"^\s*WITH(?:\s+RECURSIVE)?\b",sql,re.I)
+    return sql[:m.end()]+" "+CURRENT_CTE+", "+sql[m.end():] if m else "WITH "+CURRENT_CTE+" "+sql
 class SafeConnection:
     """Only SELECT/WITH reads through a read-only PostgreSQL transaction."""
-    __slots__=("_conn",)
-    def __init__(self,conn):self._conn=conn
+    __slots__=("_conn","_current")
+    def __init__(self,conn,current=False):self._conn=conn;self._current=current
     @staticmethod
     def _check(sql):
         need(type(sql)is str and len(sql)<=50000 and re.match(r"^\s*(?:SELECT|WITH)\b",sql,re.I) is not None and ";" not in sql)
@@ -192,9 +224,11 @@ class SafeConnection:
         # before the role/transaction independently blocks them.
         stripped=re.sub(r"'(?:''|[^'])*'|--[^\n]*|/\*.*?\*/","",sql,flags=re.S)
         need(re.search(r"\b(?:INSERT|UPDATE|DELETE|TRUNCATE|ALTER|DROP|CREATE|GRANT|REVOKE|COPY|CALL|DO|MERGE)\b",stripped,re.I) is None)
-    async def fetch(self,sql,*params):self._check(sql);return await self._conn.fetch(sql,*params)
-    async def fetchrow(self,sql,*params):self._check(sql);return await self._conn.fetchrow(sql,*params)
-    async def fetchval(self,sql,*params):self._check(sql);return await self._conn.fetchval(sql,*params)
+    def query(self,sql):
+        self._check(sql);q=with_current(sql) if self._current else sql;self._check(q);return q
+    async def fetch(self,sql,*params):return await self._conn.fetch(self.query(sql),*params)
+    async def fetchrow(self,sql,*params):return await self._conn.fetchrow(self.query(sql),*params)
+    async def fetchval(self,sql,*params):return await self._conn.fetchval(self.query(sql),*params)
     execute=executemany=copy_from_table=copy_to_table=denied
     @asynccontextmanager
     async def transaction(self,*,isolation=None,readonly=False,**kw):
@@ -319,10 +353,26 @@ ACL="""SELECT n.nspname,c.relname,has_table_privilege(c.oid,'SELECT'),has_any_co
  has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(c.oid,'INSERT,UPDATE,REFERENCES')
  FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
  WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND left(n.nspname,3)<>'pg_' AND c.relkind IN ('r','p','v','m','f')"""
+def decorate_current(data,rows,source,main_current):
+    d=data.get("data") if isinstance(data.get("data"),dict) else data
+    overview=d.get("overview")
+    if type(overview)is dict and main_current:
+        for k in ("total_cost","total_profit","total_items_sold","avg_margin"):overview[k]=None
+        for row in d.get("daily_trend",[]):
+            if row.get("date") in source.dates:
+                for k in ("cost","profit","items"):row[k]=None
+        for row in d.get("by_restaurant",[]):row["profit"]=None
+    live=d.get("live_today") or (overview.get("live_today") if type(overview)is dict else None)
+    if type(live)is dict:
+        live["loaded_at"]=source.completed.astimezone(MSK).strftime("%H:%M")
+        live["source_completion_receipt_time"]=source.completed.isoformat()
+        cutoff=datetime.now(MSK).hour
+        closed=[r for r in rows if r["sale_date"]==live.get("date") and r["extra_data"]["opening_hour"]<cutoff]
+        if "closed_revision" in live:live["closed_revision"]=current_sha(enc([live["closed_revision"],closed]))
 class Reader:
-    def __init__(self,source_root,factory,boundary,db_oid=5,view_digest=None):
-        need(callable(factory) and isinstance(boundary,Boundary) and type(db_oid)is int and db_oid>0 and (view_digest is None or pin(view_digest)))
-        self.legacy=ExactLegacy(source_root);self.factory=factory;self.boundary=boundary;self.db_oid=db_oid;self.view_digest=view_digest;self.limit=asyncio.Semaphore(2)
+    def __init__(self,source_root,factory,boundary,db_oid=5,view_digest=None,current_store=None):
+        need(callable(factory) and isinstance(boundary,Boundary) and type(db_oid)is int and db_oid>0 and (view_digest is None or pin(view_digest)) and (current_store is None or type(current_store)is CurrentStore))
+        self.legacy=ExactLegacy(source_root);self.factory=factory;self.boundary=boundary;self.db_oid=db_oid;self.view_digest=view_digest;self.current_store=current_store;self.limit=asyncio.Semaphore(2)
     async def verify(self,raw_conn):
         await raw_conn.execute("SET LOCAL search_path=pg_catalog,sales_full_read")
         await raw_conn.execute("SET LOCAL statement_timeout='5s'")
@@ -346,7 +396,11 @@ class Reader:
                 await self.verify(raw_conn)
     async def read(self,op,body,scope):
         need(isinstance(scope,Scope))
-        try:body,period=validate(op,body,scope,self.boundary)
+        snap=None;current=None
+        if self.current_store is not None:
+            try:snap,current=self.current_store.load()
+            except Exception:pass
+        try:body,period,current_used,current_dates=validate(op,body,scope,self.boundary,current)
         except InputError as e:return response({"error":e.reason,"source":self.boundary.meta()},e.status)
         if op=="me":return await self.legacy.invoke(op,Request(body,scope,period,None))
         try:await asyncio.wait_for(self.limit.acquire(),timeout=2)
@@ -357,7 +411,21 @@ class Reader:
                     await self.verify(raw_conn)
                     await raw_conn.fetchval("SELECT set_config('wokker_sales_read.keys',$1,true)",json.dumps(scope.historical,ensure_ascii=False))
                     await raw_conn.fetchval("SELECT set_config('wokker_sales_read.cutoff',$1,true)",self.boundary.certified_through.isoformat())
-                    req=Request(body,scope,period,SafeConnection(raw_conn))
+                    rows=[];mapping=None
+                    if current_used:
+                        rows=current.rows(current_keys(body,scope),self.boundary.certified_through,current_dates)
+                        # Canonical point keys are independently authorized by native live roster.
+                        # Provider identities remain pinned by core policy; never infer display labels.
+                        integration_rows=await raw_conn.fetch("SELECT restaurant_key,iiko_name FROM restaurant_integrations WHERE restaurant_key=ANY($1::text[])",list(current_keys(body,scope)))
+                        expected_names={k:current.names[k] for k in current_keys(body,scope)}
+                        if len(integration_rows)!=len(expected_names) or {x["restaurant_key"]:x["iiko_name"] for x in integration_rows}!=expected_names:
+                            return response({"error":"CURRENT_POINT_INTEGRATION_MAPPING_HELD","source":self.boundary.meta()},503)
+                        mapping=await self.legacy.ns["_order_type_mapping"](SafeConnection(raw_conn))
+                        labels={x["payment_method"] for x in rows}
+                        if not (type(mapping)is dict and all(k in mapping and mapping[k] in self.legacy.ns["_SALES_ORDER_TYPES"] for k in labels)):
+                            return response({"error":"CURRENT_CHANNEL_MAPPING_HELD","source":self.boundary.meta()},503)
+                        await raw_conn.fetchval("SELECT set_config('wokker_sales_read.core_rows',$1,true)",enc(rows).decode())
+                    req=Request(body,scope,period,SafeConnection(raw_conn,current_used))
                     result=await self.legacy.invoke(op,req)
             if result.status!=200:return result
             data=strict_json(result.body)
@@ -367,6 +435,13 @@ class Reader:
                 for i in data.get("data",{}).get("imports",[]):i["can_delete"]=False
             if op=="order-type-settings":data["data"]["can_edit"]=False
             data["source"]=self.boundary.meta()
+            if current_used:
+                if not self.current_store.same(snap):return response({"error":"CURRENT_CORE_GENERATION_CHANGED"},503)
+                try:validate(op,body,scope,self.boundary,current)
+                except InputError:return response({"error":"CURRENT_OR_UNCERTIFIED_METRICS_HELD"},503)
+                data["current_source"]=current.meta();data["current_source"]["channel_mapping_qualified_for_selected_scope"]=True
+                data["current_source"]["channel_mapping_sha256"]=current_sha(enc(mapping))
+                decorate_current(data,rows,current,period is not None and period[1]>self.boundary.certified_through)
             return response(data)
         except (RuntimeError,ValueError,TypeError,KeyError,PostgresError,asyncio.TimeoutError) as e:
             logging.getLogger("sales_full_read").warning("SALES_READ_HOLD %s %s",type(e).__name__,">".join(Path(f.filename).name+":"+str(f.lineno) for f in traceback.extract_tb(e.__traceback__)))

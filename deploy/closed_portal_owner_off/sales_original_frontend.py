@@ -85,12 +85,13 @@ def document(mobile=False):
         if raw.count(needle)!=1:raise RuntimeError("HOLD_DESKTOP_SALES_SCRIPT")
         raw=raw.replace(needle,'<script src="'+GUARD_PATH+'"></script>\n    '+needle,1)
     return raw
-def page(mobile=False,history_authority="EXACT_SAVED_PARITY"):
+def page(mobile=False,history_authority="EXACT_SAVED_PARITY",current_source_enabled=False):
     raw=document(mobile)
     if history_authority=="LOCAL_RESTORED_PRIOR_REPORT_ONLY":
         needle='<section id="filters" aria-label="Фильтры отчёта">' if mobile else '<div class="executive-section-toolbar" id="sales-topbar-filters"'
         if raw.count(needle)!=1:raise RuntimeError("HOLD_SALES_HISTORY_BANNER")
-        banner='<p role="status" id="sales-history-source-notice" style="font-size:12px;line-height:1.4;margin:8px 0;color:#7a4918">Восстановленная история по 29.12.2026. Сверка переноса ранее пройдена, исходные квитанции недоступны. Выберите исторические даты; свежие метрики пока не подключены.</p>'
+        notice="Свежие метрики из ядра доступны только для полностью подтверждённых выбранных точек и дат." if current_source_enabled else "Выберите исторические даты; свежие метрики пока не подключены."
+        banner='<p role="status" id="sales-history-source-notice" style="font-size:12px;line-height:1.4;margin:8px 0;color:#7a4918">Восстановленная история по 29.12.2026. Сверка переноса ранее пройдена, исходные квитанции недоступны. '+notice+'</p>'
         raw=raw.replace(needle,banner+needle,1)
     elif history_authority!="EXACT_SAVED_PARITY":raise RuntimeError("HOLD_SALES_HISTORY_AUTHORITY")
     return web.Response(text=raw,content_type="text/html",headers=HEADERS)

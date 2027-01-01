@@ -33,7 +33,7 @@ async def write_frame(w,data,max_size):
     need(0<len(data)<=max_size);w.write(struct.pack("!I",len(data))+data);await asyncio.wait_for(w.drain(),5)
 def signed_scope(s):
     u={k:s.principal[k] for k in PRINCIPAL if k in s.principal}
-    return dict(principal=u,active=list(s.active),historical=list(s.historical))
+    return dict(principal=u,active=list(s.active),historical=list(s.historical),roster_pin=s.roster_pin)
 class Worker:
     def __init__(self,reader,key,portal_uid):
         need(type(key)is bytes and len(key)==32 and type(portal_uid)is int and portal_uid>0)
@@ -45,8 +45,8 @@ class Worker:
             need(set(p)=={"kind","nonce","issued","op","body","scope"} and type(p["nonce"])is str and len(p["nonce"])==64 and type(p["issued"])is int and abs(time.time()-p["issued"])<=15 and p["op"] in OPS and type(p["body"])is dict)
             now=time.time();self.seen={n:t for n,t in self.seen.items() if now-t<30}
             need(p["nonce"] not in self.seen and len(self.seen)<256);self.seen[p["nonce"]]=now
-            sc=p["scope"];need(type(sc)is dict and set(sc)=={"principal","active","historical"} and type(sc["principal"])is dict and set(sc["principal"])<=PRINCIPAL and type(sc["active"])is list and type(sc["historical"])is list)
-            scope=Scope(sc["principal"],tuple(sc["active"]),tuple(sc["historical"]))
+            sc=p["scope"];need(type(sc)is dict and set(sc)=={"principal","active","historical","roster_pin"} and type(sc["principal"])is dict and set(sc["principal"])<=PRINCIPAL and type(sc["active"])is list and type(sc["historical"])is list)
+            scope=Scope(sc["principal"],tuple(sc["active"]),tuple(sc["historical"]),sc["roster_pin"])
             await asyncio.wait_for(self.limit.acquire(),2)
             try:
                 res=await asyncio.wait_for(self.reader.read(p["op"],p["body"],scope),12)
@@ -79,8 +79,8 @@ class Client:
                 except Exception:pass
             self.limit.release()
 class NativeMount:
-    def __init__(self,client,directory,history_authority="EXACT_SAVED_PARITY"):
-        need(type(client)is Client and callable(directory) and history_authority in ("EXACT_SAVED_PARITY","LOCAL_RESTORED_PRIOR_REPORT_ONLY"));self.client=client;self.directory=directory;self.history_authority=history_authority
+    def __init__(self,client,directory,history_authority="EXACT_SAVED_PARITY",current_source_enabled=False):
+        need(type(client)is Client and callable(directory) and history_authority in ("EXACT_SAVED_PARITY","LOCAL_RESTORED_PRIOR_REPORT_ONLY") and type(current_source_enabled)is bool);self.client=client;self.directory=directory;self.history_authority=history_authority;self.current_source_enabled=current_source_enabled
     async def authorize(self,request):
         from routes import portal_session as central,portal_sales
         u=await central.get_portal_session_user(request)
@@ -118,7 +118,7 @@ class NativeMount:
                 status,sc=await self.authorize(req)
                 if status:return web.Response(status=status,headers=HEADERS)
                 if req.query_string:return web.Response(status=400,headers=HEADERS)
-                return f.page(mobile=req.path=="/sales/mobile",history_authority=self.history_authority)
+                return f.page(mobile=req.path=="/sales/mobile",history_authority=self.history_authority,current_source_enabled=self.current_source_enabled)
             except Exception:return web.Response(status=503,headers=HEADERS)
         async def asset(req):
             try:

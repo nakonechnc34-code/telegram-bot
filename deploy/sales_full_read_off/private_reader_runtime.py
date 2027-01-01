@@ -13,6 +13,7 @@ sys.path.insert(0,str(HERE))
 import asyncpg
 from legacy_reader import Reader,Boundary,ROLE,pin,need,strict_json
 from native_gateway import Worker
+from current_source import CurrentStore
 UID,GID,PORTAL_UID=10008,11008,19002
 PG=Path("/mnt/wokker-db-secure/socket")
 SOCKET=Path("/run/wokker-sales-full-reader/reader.sock")
@@ -21,7 +22,8 @@ RECEIPT=Path("/run/sales-full-reader-proof/runtime.json")
 BOUNDARY=Path("/run/sales-full-reader-proof/historical-boundary.json")
 KEY=Path("/run/sales-full-reader-proof/peer.key")
 VIEW_DIGEST="a55557ee3ac8776009d6d486228ec34a75f565341cddd144c5cca513953d5f81"
-FILES={"private_reader_runtime.py","legacy_reader.py","native_gateway.py"}
+FILES={"private_reader_runtime.py","legacy_reader.py","native_gateway.py","current_source.py"}
+CURRENT_ROOT=Path("/sales-core-normalized-reader")
 FORMAT="WOKKER_SALES_FULL_PRIVATE_READER_RUNTIME_V1"
 def sha(b):return hashlib.sha256(b).hexdigest()
 def raw(p,maxsize,group=None,mode=None):
@@ -34,12 +36,12 @@ def raw(p,maxsize,group=None,mode=None):
         b=f.read(maxsize+1);need(len(b)==m.st_size);return b
 def validate(receipt,boundary,key,files):
     r=strict_json(receipt);b=strict_json(boundary)
-    need(type(r)is dict and set(r)=={"format","source_head","code_sha256","historical_boundary_sha256","peer_key_sha256","view_digest","reader_uid","reader_gid","portal_uid","database_oid","target_system_identifier","approval_reference","provider_calls","business_writes","publication_allowed"})
+    need(type(r)is dict and set(r)=={"format","source_head","code_sha256","historical_boundary_sha256","peer_key_sha256","view_digest","reader_uid","reader_gid","portal_uid","database_oid","target_system_identifier","approval_reference","provider_calls","business_writes","publication_allowed","current_source_mode"})
     need(r["format"]==FORMAT and re.fullmatch(r"[a-f0-9]{40}",r["source_head"]) is not None
        and r["reader_uid"]==UID and r["reader_gid"]==GID and r["portal_uid"]==PORTAL_UID and r["database_oid"]==5
        and r["target_system_identifier"]=="7725413652487463386" and r["view_digest"]==VIEW_DIGEST
        and type(r["approval_reference"])is str and re.fullmatch(r"[A-Za-z0-9_.:-]{8,160}",r["approval_reference"]) is not None
-       and r["provider_calls"] is r["business_writes"] is r["publication_allowed"] is False
+       and r["provider_calls"] is r["business_writes"] is r["publication_allowed"] is False and r["current_source_mode"] in ("OFF","IMMUTABLE_POINTER_V1")
        and type(r["code_sha256"])is dict and set(r["code_sha256"])==FILES and set(files)==FILES and all(pin(r["code_sha256"][f]) and sha(files[f])==r["code_sha256"][f] for f in FILES)
        and pin(r["historical_boundary_sha256"]) and sha(boundary)==r["historical_boundary_sha256"]
        and len(key)==32 and pin(r["peer_key_sha256"]) and sha(key)==r["peer_key_sha256"])
@@ -76,7 +78,7 @@ async def factory():
 async def run():
     environment()
     key=raw(KEY,32,GID,0o440);r,b=validate(raw(RECEIPT,65536,GID,0o440),raw(BOUNDARY,65536,GID,0o440),key,{f:raw(HERE/f,100000) for f in FILES})
-    reader=Reader(SOURCE,factory,b,db_oid=r["database_oid"],view_digest=r["view_digest"])
+    reader=Reader(SOURCE,factory,b,db_oid=r["database_oid"],view_digest=r["view_digest"],current_store=CurrentStore(CURRENT_ROOT) if r["current_source_mode"]=="IMMUTABLE_POINTER_V1" else None)
     await reader.verify_startup()
     os.umask(0o007)
     worker=Worker(reader,key,PORTAL_UID)

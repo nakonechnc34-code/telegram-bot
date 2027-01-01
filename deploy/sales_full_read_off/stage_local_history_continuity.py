@@ -5,7 +5,7 @@ No DB/provider access, no business writes or source query. Current session
 catalog evidence cannot prove absence of past writes. Owner approval and
 operator continuity review are deliberate, distinct attestation flags.
 """
-import argparse,hashlib,json,os,re,stat,sys
+import argparse,hashlib,json,os,re,stat,sys,traceback
 from datetime import datetime,timezone,timedelta
 from pathlib import Path
 HERE=Path(__file__).resolve().parent
@@ -44,21 +44,30 @@ def review(local_raw,writer_raw,post_raw,android_raw,approval,now=None,core_pin=
        "reviewed_at":n.isoformat(),"supporting_receipt_sha256":pins,"approval_reference":approval,"raw_source_receipts_missing":True,
        "no_sales_business_writer_observed":True,"no_sales_business_write_since_transfer_attested":True,
        "owner_approved_restored_local_read_only":True,"source_target_machine_verified":False}
+STAGE="arguments"
 def main():
+    global STAGE
     a=argparse.ArgumentParser()
     for x in ("local","writer-check","postverify","android-state"):
         a.add_argument("--"+x,required=True);a.add_argument("--"+x+"-sha",required=True)
     a.add_argument("--core-held",required=True);a.add_argument("--core-held-sha",required=True);a.add_argument("--approval-reference",required=True);a.add_argument("--output",required=True)
     a.add_argument("--owner-approved-restored-local-read-only",action="store_true");a.add_argument("--no-sales-business-write-since-transfer-attested",action="store_true")
+    a.add_argument("--diagnose-only",action="store_true")
     x=a.parse_args();need(os.geteuid()==0 and x.owner_approved_restored_local_read_only and x.no_sales_business_write_since_transfer_attested)
-    data=[read_protected(getattr(x,k),getattr(x,k+"_sha")) for k in ("local","writer_check","postverify","android_state")]
-    cp=core_closed(read_protected(x.core_held,x.core_held_sha),x.core_held_sha)
-    out=review(*data,x.approval_reference,core_pin=cp)
-    p=Path(x.output);need(p.is_absolute() and p.parent.resolve()==p.parent and p.parent.stat().st_uid==0 and p.parent.stat().st_mode&0o077==0)
+    data=[]
+    for k in ("local","writer_check","postverify","android_state"):
+        STAGE="read_"+k;data.append(read_protected(getattr(x,k),getattr(x,k+"_sha")))
+    STAGE="core_closed";cp=core_closed(read_protected(x.core_held,x.core_held_sha),x.core_held_sha)
+    STAGE="review";out=review(*data,x.approval_reference,core_pin=cp)
+    if x.diagnose_only:print("SALES_LOCAL_HISTORY_CONTINUITY_DIAG_OK_NO_WRITE");return
+    STAGE="output";p=Path(x.output);need(p.is_absolute() and p.parent.resolve()==p.parent and p.parent.stat().st_uid==0 and p.parent.stat().st_mode&0o077==0)
     b=(json.dumps(out,ensure_ascii=False,sort_keys=True,separators=(",",":"))+"\n").encode()
     fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o400)
     with os.fdopen(fd,"wb") as f:f.write(b);f.flush();os.fsync(f.fileno())
     print("SALES_LOCAL_HISTORY_CONTINUITY_ATTESTATION_STAGED_OFF",digest(b),"SOURCE_TARGET_MACHINE_VERIFIED_FALSE")
 if __name__=="__main__":
     try:main()
-    except Exception:raise SystemExit("HOLD_SALES_LOCAL_HISTORY_CONTINUITY") from None
+    except Exception as e:
+        frames=">".join(Path(f.filename).name+":"+str(f.lineno) for f in traceback.extract_tb(e.__traceback__))
+        print("HOLD_SALES_LOCAL_HISTORY_CONTINUITY",STAGE,type(e).__name__,frames,flush=True)
+        raise SystemExit(78) from None

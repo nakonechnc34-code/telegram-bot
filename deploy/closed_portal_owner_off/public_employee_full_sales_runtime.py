@@ -37,6 +37,21 @@ def parse_full(raw,key):
     need(p.resolve()==p and stat.S_ISDIR(d.st_mode) and d.st_uid==10008 and d.st_gid==UID and stat.S_IMODE(d.st_mode)==0o2750
       and stat.S_ISSOCK(s.st_mode) and s.st_uid==10008 and s.st_gid==UID and stat.S_IMODE(s.st_mode)==0o660)
     return q
+def verify_composed_socket(entry,auth):
+    """Exact approved Sales peer ACL, with every original identity check.
+    Existing durable runtime is immutable; its old native-only ACL assertion
+    cannot be used after the separately reviewed #1150 Sales ACL delta.
+    CONTROL stays BASELINE for this release.
+    """
+    import struct
+    pg=entry.PG;d=pg.lstat();s=(pg/".s.PGSQL.55432").lstat();u=0xffffffff
+    expected=struct.pack("<I",2)+b"".join(struct.pack("<HHI",tag,perm,n) for tag,perm,n in (
+        (1,7,u),(2,1,10008),(2,1,UID),(4,0,u),(16,1,u),(32,0,u)))
+    need(pg.resolve()==pg and stat.S_ISDIR(d.st_mode) and stat.S_ISSOCK(s.st_mode)
+         and stat.S_IMODE(d.st_mode)==0o710 and stat.S_IMODE(s.st_mode)==0o777
+         and os.getxattr(pg,entry.ACL_XATTR,follow_symlinks=False)==expected
+         and auth["socket_identity"]=={"dir_device":d.st_dev,"dir_inode":d.st_ino,"dir_uid":d.st_uid,"dir_gid":d.st_gid,
+            "socket_device":s.st_dev,"socket_inode":s.st_ino,"socket_uid":s.st_uid,"socket_gid":s.st_gid})
 def main():
     a=argparse.ArgumentParser();a.add_argument("--receipt",required=True);a.add_argument("--sales-receipt",required=True);a.add_argument("--ui-receipt",required=True);a.add_argument("--android-receipt",required=True);a.add_argument("--guest-assets-receipt",required=True);a.add_argument("--full-peer-receipt",required=True);a.add_argument("--check-only",action="store_true");a.add_argument("--shadow-http",action="store_true");v=a.parse_args()
     need(not (v.check_only and v.shadow_http))
@@ -82,7 +97,7 @@ def main():
     need(doc["transfer_receipt_sha256"]==f["transfer_receipt_sha256"] and doc["source_index_sha256"]==f["source_review_sha256"] and doc["source_candidate_sha256"]==f["candidate_sha256"] and doc["source_scope_sha256"]==f["scope_sha256"] and doc["projection_sha256"]==f["projection_sha256"] and doc["observed_at"]==f["observed_at"] and len(doc["names"])==14)
     coverage=[point["coverage"] for d in doc["days"] for point in d["points"]]
     need(coverage.count("PRESENT")==f["present_count"] and coverage.count("UNKNOWN_NO_ROWS")==f["unknown_count"])
-    entry.verify_socket(auth)
+    verify_composed_socket(entry,auth)
     # Exact same existing HMAC secret. No session rotation/reset during switch.
     launch.prepare(auth["session_secret"])
     import public_employee_android_guard as guard
@@ -92,7 +107,7 @@ def main():
     l=inherited.checked_factory(entry.LOGIN,str(entry.PG),55432,"postgres")
     ss=inherited.checked_factory(entry.SESSION,str(entry.PG),55432,"postgres")
     directory=inherited.checked_factory(ROLE,str(entry.PG),55432,"postgres")
-    entry.verify_role(l,entry.LOGIN,auth["target_db_oid"]);entry.verify_role(ss,entry.SESSION,auth["target_db_oid"]);entry.verify_socket(auth)
+    entry.verify_role(l,entry.LOGIN,auth["target_db_oid"]);entry.verify_role(ss,entry.SESSION,auth["target_db_oid"]);verify_composed_socket(entry,auth)
     peer=DirectoryPeer(directory,auth["target_db_oid"])
     rows=peer.read_sync()
     need(len({r["key"] for r in rows})==len(rows)

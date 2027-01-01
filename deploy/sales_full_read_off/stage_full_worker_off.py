@@ -58,8 +58,10 @@ def stage(a):
     rb=canon(receipt);portal=canon({"format":"WOKKER_SALES_FULL_PORTAL_PEER_OFF_V1","source_head":SOURCE_HEAD,"runtime_receipt_sha256":sha(rb),"historical_boundary_sha256":HISTORY_SHA,"history_authority":"LOCAL_RESTORED_PRIOR_REPORT_ONLY","current_source_mode":a.current_source_mode,"peer_key_sha256":sha(key),"reader_uid":UID,"reader_gid":GID,"portal_uid":PORTAL_UID,"socket":"/run/wokker-sales-full-reader/reader.sock","provider_calls":False,"business_writes":False,"publication_allowed":False})
     plan={"format":"WOKKER_SALES_FULL_WORKER_STAGED_OFF_V1","source_head":SOURCE_HEAD,"legacy_head":LEGACY_HEAD,"image_id":a.image_id,"runtime_receipt_sha256":sha(rb),"portal_receipt_sha256":sha(portal),"historical_boundary_sha256":HISTORY_SHA,"current_source_mode":a.current_source_mode,"worker_args":args,"socket_dir_mode":"2750","socket_dir_uid":UID,"socket_dir_gid":PORTAL_UID,
         "peer_hba_login_required_separately":True,"combined_restart_guard_required":True,"worker_started":False,"public_ingress":False,"provider_calls":False,"business_writes":False}
-    mkdir(STATE,0,0o700);mkdir(STATE/"code",GID,0o750);mkdir(STATE/"legacy",GID,0o750);mkdir(STATE/"reader-proof",GID,0o750);mkdir(STATE/"portal-proof",PORTAL_UID,0o750)
-    for name,b in code.items():write(STATE/"code"/name,b,GID,0o440)
+    mkdir(STATE,0,0o700);mkdir(STATE/"code",GID,0o750);mkdir(STATE/"legacy",GID,0o750);mkdir(STATE/"reader-proof",GID,0o750);mkdir(STATE/"portal-proof",PORTAL_UID,0o750);mkdir(STATE/"portal-code",PORTAL_UID,0o750)
+    for name,b in code.items():
+        write(STATE/"code"/name,b,GID,0o440)
+        if name!="private_reader_runtime.py":write(STATE/"portal-code"/name,b,PORTAL_UID,0o440)
     for name,b in legacy.items():
         dest=STATE/"legacy"/name
         if not dest.parent.exists():mkdir(dest.parent,GID,0o750)

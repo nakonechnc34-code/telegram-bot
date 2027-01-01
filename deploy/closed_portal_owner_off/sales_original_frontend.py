@@ -13,7 +13,7 @@ from aiohttp import web
 FRONTEND=Path(__file__).resolve().parents[2]/"frontend"
 GUARD=Path(__file__).with_name("sales_original_readonly_guard.js")
 GUARD_PATH="/sales/native-readonly-guard.js"
-GUARD_SHA256="97e8e3f9fee52550516b737ebc0dc31e50ed314d001dbfecde5b7c46d64e9f10"
+GUARD_SHA256="d11776479c44179738a5c4879f138dbc56617d56c3c2f91ce3210b6f4ffabc5d"
 BLOBS={
     "sales.html": "52877364e6ab92dbd4d19747e66c0100e4a5186b",
     "sales.css": "302ac2e5b5790eb8e686eb18f85d37164a2acec0",
@@ -91,7 +91,7 @@ def page(mobile=False,history_authority="EXACT_SAVED_PARITY",current_source_enab
         needle='<section id="filters" aria-label="Фильтры отчёта">' if mobile else '<div class="executive-section-toolbar" id="sales-topbar-filters"'
         if raw.count(needle)!=1:raise RuntimeError("HOLD_SALES_HISTORY_BANNER")
         notice="Свежие метрики из ядра доступны только для полностью подтверждённых выбранных точек и дат." if current_source_enabled else "Выберите исторические даты; свежие метрики пока не подключены."
-        banner='<p role="status" id="sales-history-source-notice" style="font-size:12px;line-height:1.4;margin:8px 0;color:#7a4918">Восстановленная история по 29.12.2026. Сверка переноса ранее пройдена, исходные квитанции недоступны. '+notice+'</p>'
+        banner='<p role="status" id="sales-history-source-notice" style="font-size:12px;line-height:1.4;margin:8px 0;color:#7a4918">Восстановленная история по 29.12.2026. Сверка переноса ранее пройдена, исходные квитанции недоступны. '+notice+' <a href="/sales/revenue-preview">Предпросмотр оперативной выручки</a></p>'
         raw=raw.replace(needle,banner+needle,1)
     elif history_authority!="EXACT_SAVED_PARITY":raise RuntimeError("HOLD_SALES_HISTORY_AUTHORITY")
     return web.Response(text=raw,content_type="text/html",headers=HEADERS)

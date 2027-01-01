@@ -35,6 +35,8 @@
     } else return rejected();
     const headers=new Headers(options.headers||{});
     headers.delete("Authorization");
+    // Native session is the authority; the legacy feature marker is not a trusted request header.
+    headers.delete("X-Wokker-Portal");
     return request(input,{...options,method,headers,credentials:"same-origin",cache:"no-store",redirect:"error"});
   };
 })();

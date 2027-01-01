@@ -11,7 +11,7 @@ assert os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIR
 with tempfile.TemporaryDirectory() as d:
     p=Path(d)
     for f in HERE.glob("*.py"):
-        if f.name in ("control_peer_transition_android_off.py","control_peer_review_off.py","control_composed_restart_guard.py"):shutil.copyfile(f,p/f)
+        if f.name in ("control_peer_transition_android_off.py","control_peer_review_off.py","control_composed_restart_guard.py"):shutil.copyfile(f,p/f.name)
     spec=importlib.util.spec_from_file_location("transition_fixture",p/"control_peer_transition_android_off.py");m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
     for f in m.COPY_FILES:
         if not (p/f).exists():shutil.copyfile(HERE/f,p/f)

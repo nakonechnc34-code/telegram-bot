@@ -1,7 +1,7 @@
 import asyncio
 import unittest
 from aiohttp import web
-from employee_mobile_registry import ModuleRegistry,ReleasedSurface,ScopedProof,SURFACES,scope_pin
+from employee_mobile_registry import ModuleRegistry,ReleasedSurface,ScopedProof,SURFACES,SCHEDULE_WEB,scope_pin
 PIN="a"*64;RECEIPT="b"*64
 OWNER=dict(user_id=1,position="Руководитель проекта",is_super_admin=True,is_fired=False,is_blocked=False)
 TU=dict(OWNER,user_id=2,position="Территориальный управляющий",is_super_admin=False)
@@ -48,6 +48,38 @@ class Registry(unittest.IsolatedAsyncioTestCase):
         allowed=registry(release("sales","native"))
         for user in (dict(TU,is_fired=True),dict(TU,is_blocked=True),dict(TU,position="Тайный гость"),dict(TU,user_id=True)):
             self.assertEqual((await allowed.native(user,PRIOR,directory=True))["modules"],[])
+    async def test_schedule_read_only_requires_old_grant_scope_and_route_set(self):
+        prior={"schedule":"/schedule"}
+        r=registry(release("schedule","desktop"))
+        for user in (OWNER,TU):
+            self.assertEqual((await r.web(user,prior,False))["connected_modules"],prior)
+            # Old mobile personal and team views are independent of editor.
+            self.assertEqual((await r.web(user,prior,True))["connected_modules"],{})
+            self.assertEqual((await r.native(user,prior))["modules"],[])
+        for user in (dict(TU,position="Повар горячего цеха"),dict(TU,position="Специалист по стандартам"),
+                     dict(TU,is_fired=True),dict(TU,position="Тайный гость"),dict(TU,is_blocked=True)):
+            self.assertEqual((await r.web(user,prior,False))["connected_modules"],{})
+        self.assertEqual((await r.web(TU,{},False))["connected_modules"],{})
+        self.assertEqual((await r.web(TU,{"schedule":"/portal-pilot/schedule"},False))["connected_modules"],{})
+        for proof in (release("schedule","desktop",actor=999),release("schedule","desktop",allow=False),
+                      release("schedule","desktop",path="/mobile/schedule")):
+            self.assertEqual((await registry(proof).web(TU,prior,False))["connected_modules"],{})
+    def test_schedule_exact_read_routes_and_no_unreleased_mobile_adapter(self):
+        row=release("schedule","desktop")
+        for missing in SCHEDULE_WEB:
+            subset=SCHEDULE_WEB-{missing}
+            with self.assertRaises(ValueError):ModuleRegistry((row,),SCHEDULE_WEB,subset)
+            with self.assertRaises(ValueError):ModuleRegistry((row,),subset,SCHEDULE_WEB)
+        r=ModuleRegistry((row,),SCHEDULE_WEB,SCHEDULE_WEB)
+        with self.assertRaises(ValueError):r.validate_web_boundary({"/schedule"},{"/api/portal/schedule/day/save"})
+        r.validate_web_boundary({"/schedule"},{p for m,p in SCHEDULE_WEB if m=="POST"})
+        for surface in ("native","mobile","team","personal"):
+            with self.assertRaises(ValueError):ModuleRegistry((ReleasedSurface("schedule",surface,PIN,RECEIPT,lambda _:True),),SCHEDULE_WEB,SCHEDULE_WEB)
+        app=web.Application()
+        async def handler(request):return web.Response()
+        for method,path in SCHEDULE_WEB:app.router.add_route(method,path,handler)
+        r.validate_registered(app)
+        with self.assertRaises(ValueError):r.validate_registered(web.Application())
     def test_exact_caddy_and_mounted_routes_required(self):
         row=release("control","native");routes=SURFACES["control","native"][1]
         with self.assertRaises(ValueError):ModuleRegistry((row,),routes,frozenset())

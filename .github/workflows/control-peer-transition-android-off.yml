@@ -1,0 +1,15 @@
+name: CONTROL private Android transition operator OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/control_peer_transition_android_off.py'
+      - 'deploy/closed_portal_owner_off/test_control_peer_transition_android.py'
+      - '.github/workflows/control-peer-transition-android-off.yml'
+permissions: {contents: read}
+jobs:
+  operator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted python3 -B deploy/closed_portal_owner_off/test_control_peer_transition_android.py

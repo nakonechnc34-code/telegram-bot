@@ -1,0 +1,35 @@
+name: Sales active roster evidence OFF PG17
+on:
+  push:
+    branches: ['pilot/sales-active-roster-off']
+    paths: ['deploy/sales_warmup_off/**','tests/sales_warmup_off/**','tests/sales_target_capture_off/**','.github/workflows/sales-active-roster-off.yml']
+permissions:
+  contents: read
+jobs:
+  roster:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          PG=postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+          docker pull "$PG" >/dev/null
+          test "$(docker image inspect -f '{{.Id}}' "$PG")" = sha256:4b444e65387d720c34e85ca9a6ae6b1c232d0d02d23f874dbaf8779a34c35359
+          trap 'docker rm -f sales-warmup-pg sales-capture-pg >/dev/null 2>&1 || true' EXIT
+          for pair in warmup capture; do
+            name=sales-$pair-pg
+            docker run -d --name "$name" --network none -e POSTGRES_HOST_AUTH_METHOD=trust "$PG" -c listen_addresses=''
+            for i in $(seq 1 50); do
+              if docker exec "$name" sh -ec 'test "$(head -1 /var/lib/postgresql/data/postmaster.pid)" = 1' 2>/dev/null && docker exec "$name" pg_isready -U postgres >/dev/null; then break; fi
+              sleep 1
+            done
+            if test "$pair" = warmup; then suite=sales_warmup_off; else suite=sales_target_capture_off; fi
+            docker exec -i "$name" psql -Xq -U postgres -v ON_ERROR_STOP=1 < "tests/$suite/fixture.sql"
+            if test "$pair" = warmup; then PYTHONPATH="$PWD" python3 "tests/$suite/exercise.py" "$(command -v docker)"; else PYTHONPATH="$PWD" python3 "tests/$suite/exercise.py"; fi
+            docker rm -f "$name"
+          done
+          echo SALES_ACTIVE_ROSTER_EXACT_PG17_OFF

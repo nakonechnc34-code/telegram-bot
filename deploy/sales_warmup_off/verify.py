@@ -71,10 +71,11 @@ def private(path, expected):
     need(len(raw) <= 1024*1024 and sha256(raw).hexdigest() == pin(expected))
     return json.loads(raw, object_pairs_hook=pairs, parse_constant=lambda _: need(False))
 
-def mapping(directory, provider, approved):
+def mapping(directory, provider, approved, active_count):
     # No join on label, row order, transliteration, or numeric restaurant names.
     need(type(directory) is list and type(provider) is list and type(approved) is list)
-    need(len(directory) == len(provider) == len(approved) == 18)
+    need(type(active_count) is int and 1 <= active_count <= 50
+         and len(directory) == len(provider) == len(approved) == active_count)
     keys, departments, seen_keys, seen_departments = set(), set(), set(), set()
     for row in directory:
         exact(row, "restaurant active office")
@@ -108,7 +109,7 @@ def check_frozen(source, target):
         pin(source[k]["sha256"])
 
 def check(mapping_evidence, freeze_evidence, current_evidence, archive_evidence, stage_evidence, *, now):
-    exact(mapping_evidence, "format company account revision checked_at expires_at directory provider approved directory_receipt provider_receipt mapping_receipt")
+    exact(mapping_evidence, "format company account revision checked_at expires_at active_count directory provider approved directory_receipt provider_receipt mapping_receipt")
     exact(freeze_evidence, "format company source_identity target_identity source target")
     exact(current_evidence, "format company account revision checked_at rows")
     exact(archive_evidence, "format company source_identity restaurant day source_group_sha256 reader_group_sha256 source_count reader_count source_class historical_only iiko_certified checks discounts route_status")
@@ -128,14 +129,14 @@ def check(mapping_evidence, freeze_evidence, current_evidence, archive_evidence,
          and now-checked <= timedelta(minutes=10))
     for k in ("directory_receipt", "provider_receipt", "mapping_receipt"):
         pin(mapping_evidence[k])
-    m = mapping(mapping_evidence["directory"], mapping_evidence["provider"], mapping_evidence["approved"])
+    m = mapping(mapping_evidence["directory"], mapping_evidence["provider"], mapping_evidence["approved"],mapping_evidence["active_count"])
     pin(freeze_evidence["source_identity"]); pin(freeze_evidence["target_identity"])
     need(freeze_evidence["source_identity"] != freeze_evidence["target_identity"])
     check_frozen(freeze_evidence["source"], freeze_evidence["target"])
     today = now.astimezone(MSK).date()
     days = {(today-timedelta(days=1)).isoformat(), today.isoformat()}
     rows = current_evidence["rows"]
-    need(type(rows) is list and len(rows) == 36)
+    need(type(rows) is list and len(rows) == 2*len(m))
     seen = set()
     for r in rows:
         exact(r, "restaurant department mapping day generation source_digest reader_digest source_receipt reader_receipt source_class publisher_revision reader_revision observation_at")

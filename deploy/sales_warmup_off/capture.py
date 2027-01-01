@@ -111,7 +111,7 @@ def local_execute(i):
     return result.stdout
 
 def create_evidence(arm,auth,source_raw,target_raw,*,now):
-    v.exact(auth,"format company account revision checked_at expires_at provider approved provider_receipt mapping_receipt")
+    v.exact(auth,"format company account revision checked_at expires_at active_count provider approved provider_receipt mapping_receipt")
     v.need(auth["format"]=="SALES_INDEPENDENT_CORE_MAPPING_V1" and auth["company"]==arm["company"])
     checked,expires=v.utc(auth["checked_at"]),v.utc(auth["expires_at"])
     v.need(checked<=now<expires<=checked+timedelta(minutes=30) and now<v.utc(arm["expires_at"]))
@@ -120,13 +120,13 @@ def create_evidence(arm,auth,source_raw,target_raw,*,now):
     _,source,source_dispatch=parse_groups(source_raw,target=False)
     directory,target,target_dispatch=parse_groups(target_raw,target=True)
     v.check_frozen(source,target)
-    v.mapping(directory,auth["provider"],auth["approved"])
+    v.mapping(directory,auth["provider"],auth["approved"],auth["active_count"])
     # The protected group and directory evidence can be compared only if
     # same frozen dispatch journals, no replay/reconciliation here.
     v.need(source_dispatch==target_dispatch)
     m=dict(format="SALES_APPROVED_MAPPING_V1",company=auth["company"],account=auth["account"],
          revision=auth["revision"],checked_at=checked.isoformat(),
-         expires_at=min(expires,v.utc(arm["expires_at"])).isoformat(),directory=directory,
+         expires_at=min(expires,v.utc(arm["expires_at"])).isoformat(),active_count=auth["active_count"],directory=directory,
          provider=auth["provider"],approved=auth["approved"],provider_receipt=auth["provider_receipt"],
          mapping_receipt=auth["mapping_receipt"],
          directory_receipt=sha256(target_raw).hexdigest())

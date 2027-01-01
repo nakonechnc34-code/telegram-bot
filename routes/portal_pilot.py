@@ -155,13 +155,11 @@ def connected_for(user, *, primary=False):
     return modules, connected
 
 
-def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=None, employee_pilot=None, employee_workspace_filter=None, isolated_sales_mount=False, employee_personal_navigation=None):
+def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=None, employee_pilot=None, employee_workspace_filter=None, isolated_sales_mount=False):
     if type(isolated_sales_mount) is not bool or (isolated_sales_mount and (employee_pilot is None or employee_workspace_filter is None)):
         raise TypeError('isolated Sales requires explicit native employee scope')
     if employee_workspace_filter is not None and employee_pilot is None:
         raise TypeError('employee workspace scope requires native employee auth')
-    if employee_personal_navigation is not None and (employee_pilot is None or not callable(employee_personal_navigation)):
-        raise TypeError('employee personal navigation requires native employee auth')
     if not pilot_enabled():
         return False
 
@@ -236,7 +234,6 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=No
                         "workdesk_role": workspace["workdesk_role"],
                         "connected_modules": workspace["connected_modules"],
                         **({"held_modules": workspace["held_modules"]} if employee_pilot is not None else {}),
-                        **({"personal_navigation": workspace["personal_navigation"]} if "personal_navigation" in workspace else {}),
                         "kitchen_schedule_preview": employee_pilot is None and position in _MOBILE_KITCHEN_POSITIONS,
                         **({"control_mobile": workspace["control_mobile"]}
                            if "control_mobile" in workspace else {}),
@@ -274,7 +271,6 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=No
             return {"name": user.get("full_name") or "", "position": user.get("position") or "",
                     "workdesk_role": role_for(user.get("position"), user.get("is_super_admin") is True).value,
                     "preview_modules": list(released), "connected_modules": released,
-                    **({"personal_navigation": employee_personal_navigation(user,mobile)} if employee_personal_navigation is not None else {}),
                     "held_modules": sorted(set(prior_links).intersection({"staff","academy","orders","sales","time","schedule","control","medbooks","admin"})-set(released))}
         extras = {}
         if primary:

@@ -44,7 +44,7 @@ async function query(payload,signal){
   const r=guestPortal
     ? await fetch("/api/control/guest/data/"+view,{credentials:"same-origin",cache:"no-store",signal})
     : await fetch("/api/portal/employee/mobile/"+view,{method:"POST",credentials:"same-origin",cache:"no-store",
-      headers:{"Content-Type":"application/json"},referrerPolicy:"same-origin",body:JSON.stringify(payload),signal});
+      headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),signal});
   if(r.status===401){location.replace(guestPortal ? "/" : "/mobile");return null;}
   if(!r.ok)throw Error(r.status===403?"У этой учётной записи нет доступа к разделу.":r.status===404?
     "Запись недоступна или больше не опубликована.":"Не удалось загрузить данные. Попробуйте ещё раз.");
@@ -227,7 +227,7 @@ function profileExit(){
     leave.disabled=true;
     try{
       const r=await fetch(guestPortal ? "/api/control/guest/logout" : "/api/portal/logout",
-        {method:"POST",credentials:"same-origin",cache:"no-store",referrerPolicy:"same-origin"});
+        {method:"POST",credentials:"same-origin",cache:"no-store"});
       if(!r.ok)throw Error();
       content.replaceChildren();location.replace(guestPortal ? "/" : "/mobile");
     }catch{report("Не удалось выйти. Попробуйте ещё раз.");leave.disabled=false;}
@@ -247,13 +247,6 @@ async function openProfile(){
       content.replaceChildren(hero,profileExit());
       report("");
       return;
-    }
-    if(data.identity_only === true){
-      const card=el("section",null,"staff-reading"), dl=el("dl",null,"staff-fields");
-      field(dl,"Место работы",p.restaurant);
-      if(dl.children.length){card.append(el("h2","Мои данные"),dl);content.replaceChildren(hero,card);}
-      else content.replaceChildren(hero);
-      content.append(el("p","Дополнительные данные профиля пока недоступны.","notice"),profileExit());report("");return;
     }
     const card=el("section",null,"staff-reading"), dl=el("dl",null,"staff-fields");
     field(dl,"Телефон",phone(p.phone));field(dl,"Дата рождения",p.birth_date);
@@ -283,10 +276,10 @@ function article(){
   return (view==="news"||view==="standards") && /^#record-(\d{1,10})$/.exec(location.hash)?.[1];
 }
 function route(){
-  const selected=view==="profile"?"profile":view==="directory"?"restaurants":"home";
-  [...document.querySelectorAll(".dock a")].forEach(a=>{
-    a.classList.toggle("sel",a.dataset.module===selected);
-    if(a.dataset.module===selected)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current");
+  const selected=view==="profile"?2:view==="directory"?1:0;
+  [...document.querySelectorAll(".dock a")].forEach((a,i)=>{
+    a.classList.toggle("sel",i===selected);
+    if(i===selected)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current");
   });
   if(view==="profile"){void openProfile();return;}
   const id=article();

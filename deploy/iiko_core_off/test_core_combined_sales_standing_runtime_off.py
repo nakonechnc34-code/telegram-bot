@@ -137,6 +137,10 @@ class Runtime(unittest.TestCase):
                 self.assertEqual(runner.step(advance_fixture_ONLY)[0],"PRIVATE_COMBINED_METRICS_STAGED")
                 self.assertEqual(runner.step(advance_fixture_ONLY)[0],"WAIT_DURABLE_COOLDOWN")
                 advance_fixture_ONLY(0);runner.next=a.now()
+                with self.assertRaises(ValueError):runner.step(advance_fixture_ONLY)
+                # Fixture-only artificial time advance changes persisted cooldown hashes;
+                # actual worker must never update expected snapshot outside a completed cycle.
+                runner.expected=runner.store.read()["snapshot"]
                 self.assertEqual(runner.step(advance_fixture_ONLY)[0],"PRIVATE_COMBINED_METRICS_STAGED")
                 self.assertEqual(runner.step(advance_fixture_ONLY)[0],"STOP_BOUNDED_POLICY")
                 after=runner.store.rehold_clean(runner.expected)

@@ -19,7 +19,10 @@ def native_peer(request,uid):
         sock=request.transport.get_extra_info("socket")
         if sock is None or sock.family!=socket.AF_UNIX:return False
         pid,real_uid,_gid=struct.unpack("3i",sock.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize("3i")))
-        return pid>0 and real_uid==uid
+        # Peer PID is zero when its process is outside our PID namespace (e.g.
+        # host Caddy -> isolated Docker listener). Kernel UID remains authoritative;
+        # never require host PID sharing or accept any header as peer authority.
+        return pid>=0 and real_uid==uid
     except (AttributeError,OSError,struct.error):
         return False
 

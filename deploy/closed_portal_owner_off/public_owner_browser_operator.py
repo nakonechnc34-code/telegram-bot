@@ -17,8 +17,8 @@ import time
 STATIC=Path("/srv/wokker-maintenance/Caddyfile.public")
 STATIC_SHA="87c26ad4fe5848c3f1a95569be14785978d2ae8d3fab00a8955764564ceb4153"
 CADDY_SHA="f185d71515c70ed5a89b41e36215082a2e5e5da9deac09a60a13724eb31c113b"
-RUNTIME_SHA="0f529c6249c741562424b47ce7fe6163a6bc964ba80abdebf7603b2e07b254d1"
-GUARD_SHA="87f681c8f6e1e27081d5bbaae9b63dcb0b2f2e67d6836d634bfa41a93542771e"
+RUNTIME_SHA="73d2e7e252f5aa31790a9a0ddcc5c8cdeb3aa67c208005dd62e76f244815de55"
+GUARD_SHA="881cb072a772cf3fac4bea1fe6ccbbf232c9a492d19f8a0c276edd1c12d6d9c5"
 PEER_SHA="b2052b8d663815f049cc42abf14d9c5674ae861477ad37dbb863d8c11f24297a"
 SERVICE="wokker-maintenance-public.service"
 CADDY_BIN=Path("/srv/wokker-maintenance/bin/caddy")
@@ -164,13 +164,19 @@ def collect(v):
        "runtime_source_sha256":RUNTIME_SHA,"guard_source_sha256":GUARD_SHA,"caddy_binary_sha256":v.caddy_binary_sha256,"unit_sha256":sha(command(["systemctl","cat",SERVICE])),
        "private_runtime_expires_at":rt["expires_at"],"public_scope":True,"sales_public":False,"module_writes":False}
     return result,(p,rt,end,old,meta,cand,runtime,guard)
-def probe(path):
+def probe(path,report=False):
     # Local TLS verification against actual hostname/certificate, no cookie/body input.
     with tempfile.TemporaryDirectory() as d:
         body=Path(d)/"body";headers=Path(d)/"headers"
         code=command(["curl","--noproxy","*","--silent","--show-error","--max-time","8","--resolve","wokkeruser.ru:443:127.0.0.1",
                       "-D",str(headers),"-o",str(body),"-w","%{http_code}","https://wokkeruser.ru"+path],timeout=12).decode()
         h=headers.read_bytes().lower();b=body.read_bytes()
+        if report:
+            print("PUBLIC_ANON_PROBE",path,code if re.fullmatch(r"[1-5][0-9]{2}",code) else "INVALID",
+                "NO_COOKIE="+str(b"set-cookie:" not in h),
+                "LOGIN_FORM="+str(b'<form id="login" method="post" action="/api/portal/login">' in b),
+                "WORKSPACE_HIDDEN="+str(b'<section id="workspace" hidden' in b),
+                "NO_TURNOVER="+str(b'"turnover"' not in b),flush=True)
         need(re.fullmatch(r"[1-5][0-9]{2}",code) and len(b)<=1000000 and b"set-cookie:" not in h)
         return int(code),b
 def static_probe():
@@ -266,12 +272,12 @@ def install(v):
              and os.getxattr(HTTP,ACL_XATTR)==acl(proxy_uid,6,6))
         need(b"PUBLIC_OWNER_LOGIN_ONLY_UNIX_PROXY_READY" in docker(["logs",NAME]))
         phase="https_anon_scope"
-        code,body=probe("/")
+        code,body=probe("/",report=True)
         need(code==200 and b'<form id="login" method="post" action="/api/portal/login">' in body
              and b'<section id="workspace" hidden' in body and b'"turnover"' not in body)
         for path,expected in (("/api/portal/session",401),("/api/portal/workspace",401),("/sales",404),
                               ("/api/portal/closed/sales/revenue-preview",404),("/admin",404)):
-            need(probe(path)[0]==expected)
+            need(probe(path,report=True)[0]==expected)
         need(service(result["caddy_binary_sha256"])==(pid,proxy_uid))
         save(out/"applied.json",canon({"format":"WOKKER_OWNER_PUBLIC_BROWSER_APPLIED_V1","plan_pin":planpin,
              "approval_pin":approval,"image_id":result["image_id"],"expires_at":expires.isoformat(),"public_scope":"OWNER_LOGIN_ONLY_NO_SALES",

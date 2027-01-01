@@ -47,8 +47,9 @@ def load_state():
     protected_root(STATE)
     q=json.loads(review.raw(STATE/"combined-state.json"))
     need(type(q)is dict and set(q)=={"format","control_plan_pin","sales_plan_pin","control_approval_pin","sales_approval_pin","source_sha256","old_drop_sha256","new_drop_sha256","public_routes_changed","business_writes","provider_calls"}
-      and q["format"]=="WOKKER_COMBINED_READER_RESTART_GUEST_WEB_V1" and all(pin(q[k]) for k in ("control_plan_pin","sales_plan_pin","control_approval_pin","sales_approval_pin"))
-      and len({q["control_plan_pin"],q["sales_plan_pin"],q["control_approval_pin"],q["sales_approval_pin"]})==4
+      and q["format"]=="WOKKER_COMBINED_READER_RESTART_GUEST_WEB_V1" and all(pin(q[k]) for k in ("control_plan_pin","sales_plan_pin"))
+      and all(q[k] is None or pin(q[k]) for k in ("control_approval_pin","sales_approval_pin"))
+      and len({q[k] for k in ("control_plan_pin","sales_plan_pin","control_approval_pin","sales_approval_pin") if q[k] is not None})==2+sum(q[k] is not None for k in ("control_approval_pin","sales_approval_pin"))
       and q["new_drop_sha256"]==sha(DROP_BODY) and q["public_routes_changed"] is q["business_writes"] is q["provider_calls"] is False
       and set(q["source_sha256"])==set(FILES))
     for f in FILES:need(pin(q["source_sha256"][f]) and sha(review.raw(STATE/f))==q["source_sha256"][f])
@@ -71,6 +72,8 @@ def actual_acl(p,identity):
     observed=dict(dir_device=d.st_dev,dir_inode=d.st_ino,dir_uid=d.st_uid,dir_gid=d.st_gid,socket_device=s.st_dev,socket_inode=s.st_ino,socket_uid=s.st_uid,socket_gid=s.st_gid)
     need(observed==identity)
     return os.getxattr(p.SOCKET,p.ACL_XATTR,follow_symlinks=False)
+def approved_phases(q,current):
+    need(len(current)==2 and all(q[lane+"_approval_pin"] is not None or phase=="BASELINE" for lane,phase in zip(("control","sales"),current)))
 def native_state(require_fresh=True):
     # Exact current guest-held v2 state loader skips only old whole-HBA readiness.
     # Explicitly restore all omitted native/Android/Sales gates against approved delta.
@@ -99,6 +102,7 @@ def native_state(require_fresh=True):
     proof=json.loads(v.raw(v.STATE/"directory-peer-applied.json"))
     need(proof=={"format":"EMPLOYEE_SALES_DIRECTORY_PEER_APPLIED_V1","plan_pin":r["plan_pin"],"role":h.ROLE,"hba_after":old["hba_after"],"ident_after":old["ident_after"],"roster_sha256":old["directory_roster_sha256"],"no_business_writes":True})
     current=dual.verify_pair(p,cp,sp,baseline,ca,sa,old,peer,h,actual_acl,STATE)
+    approved_phases(cq,current)
     need(sha(op.config()[0])==review.ANDROID_CADDY_SHA==guest.CADDY_SHA==cp["caddy_sha256"] and v.preview()[0]==old["preview_sha256"] and v.roster(p,v.preview()[1])==old["directory_roster_sha256"])
     return guest,gq,android,aq,ui,base,current
 def run():

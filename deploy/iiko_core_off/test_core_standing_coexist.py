@@ -149,4 +149,59 @@ class Coexist(unittest.TestCase):
         a=dict(self.rec,name=c.PUBLIC_NAME);b=dict(self.rec,name=c.EMPLOYEE_NAME,id="e"*64)
         doc=dict(version=1,action="CORE_COEXIST_NATIVE_PORTAL_ONLY",checked_at=t.isoformat(),expires_at=exp.isoformat(),scope_sha256=scope,owner_sha256=owner,containers=[a,b])
         with self.assertRaises(ValueError):c.validate_proof(doc,scope,owner,exp,t)
+
+    def test_durable_exact_profile_has_no_other_run_exception(self):
+        row=deepcopy(self.row);row["Name"]=c.EMPLOYEE_NAME;row["Config"]["User"]="19002:19002";row["State"]={"Running":True}
+        row["HostConfig"]["AutoRemove"]=True;row["HostConfig"]["Tmpfs"]={"/tmp":"rw,noexec,nosuid,nodev,size=16m"}
+        src={"/run/wokker-employee-receipt":str(c.DURABLE_RUN),**{dst:str(c.DURABLE_STATE/name) for dst,(name,_) in c.DURABLE_FILES.items()}}
+        row["Mounts"]=[dict(Type="bind",Source=src.get(dst,dst),Destination=dst,RW=rw) for dst,rw in c.DURABLE_MOUNTS.items()]
+        with patch.object(c,"durable_employee_socket_proof",return_value={"fixture":"pinned"}):
+            self.assertEqual(c.profile(row,self.vault,self.id,self.image,c.EMPLOYEE_NAME)["name"],c.EMPLOYEE_NAME)
+            altered=deepcopy(row);next(x for x in altered["Mounts"] if x["Destination"]=="/run/wokker-employee-receipt")["Source"]="/run/unreviewed"
+            with self.assertRaises(ValueError):c.profile(altered,self.vault,self.id,self.image,c.EMPLOYEE_NAME)
+            altered=deepcopy(row);next(x for x in altered["Mounts"] if x["Destination"]=="/run/wokker-employee-receipt")["RW"]=True
+            with self.assertRaises(ValueError):c.profile(altered,self.vault,self.id,self.image,c.EMPLOYEE_NAME)
+    def test_durable_state_ready_proof_never_reads_either_secret(self):
+        base=Path(self.tmp.name);state=base/"durable";run=base/"run";sd=base/"socket"
+        for p in (state,run,sd):p.mkdir()
+        secret=run/"public.json";historic=state/"pilot-public.json";secret.write_text("DO_NOT_READ");historic.write_text("DO_NOT_READ_EITHER")
+        sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);self.addCleanup(sock.close);sock.bind(str(sd/"portal.sock"))
+        sm=(sd/"portal.sock").lstat();t=datetime.now(timezone.utc);proxy=29002
+        source=b"fixture-source";sp=hashlib.sha256(source).hexdigest();files={dst:(name,sp) for dst,(name,_) in c.DURABLE_FILES.items()}
+        overlays={name:sp for name in c.DURABLE_OVERLAYS}
+        unit=base/"unit.service"
+        plan=dict(format="WOKKER_EMPLOYEE_DURABLE_ENTRY_REVIEW_V1",scope="DURABLE_EXISTING_EMPLOYEE_ENTRY_ONLY_NO_SALES_NO_MODULE_WRITES",image_id=self.image,
+           operator_sha256=sp,unit_sha256=sp,runtime_source_sha256=sp,guard_source_sha256=sp,overlay_source_sha256=overlays,
+           owner_attested_successful_employee_login=True,session_continuity=True,sales_public=False,module_writes=False)
+        pp=hashlib.sha256(json.dumps(plan,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        state_doc=dict(format="WOKKER_EMPLOYEE_DURABLE_ENTRY_STATE_V1",plan=plan,plan_pin=pp,approval_pin="c"*64)
+        applied=dict(format="WOKKER_EMPLOYEE_DURABLE_ENTRY_APPLIED_V1",plan_pin=pp,session_continuity_preserved=True,sales_public=False,module_writes=False,checked_at=t.isoformat())
+        ready=dict(plan_pin=pp,container_id=self.id,socket_device=sm.st_dev,socket_inode=sm.st_ino)
+        read=[]
+        def root_public(path,mode,*_):
+            path=Path(path);read.append(path)
+            if path==state/"state.json":return json.dumps(state_doc).encode()
+            if path==state/"applied.json":return json.dumps(applied).encode()
+            if path==run/"ready.json":return json.dumps(ready).encode()
+            if path==state/"employee_durable_operator.py" or path==unit or path in {state/name for name,_ in files.values()}:return source
+            self.fail("unexpected read including secret")
+        mount_map=dict(c.DURABLE_MOUNTS);del mount_map[str(c.EMPLOYEE_SOCKET_DIR)];mount_map[str(sd)]=True
+        src={"/run/wokker-employee-receipt":str(run),**{dst:str(state/name) for dst,(name,_) in files.items()}}
+        mounts=[dict(type="bind",source=src.get(dst,dst),destination=dst,rw=rw) for dst,rw in mount_map.items()]
+        real_lstat=Path.lstat
+        def meta(path):
+            st=real_lstat(path)
+            if path==state:return SimpleNamespace(st_mode=stat.S_IFDIR|0o700,st_uid=0)
+            if path==run:return SimpleNamespace(st_mode=stat.S_IFDIR|0o750,st_uid=0,st_gid=19002)
+            if path==secret:return SimpleNamespace(st_mode=stat.S_IFREG|0o440,st_uid=0,st_gid=19002,st_nlink=1,st_size=st.st_size,st_dev=st.st_dev,st_ino=st.st_ino,st_mtime_ns=st.st_mtime_ns)
+            if path==sd:return SimpleNamespace(st_mode=stat.S_IFDIR|0o710,st_uid=19002,st_gid=19002,st_dev=st.st_dev,st_ino=st.st_ino)
+            if path==sd/"portal.sock":return SimpleNamespace(st_mode=stat.S_IFSOCK|0o660,st_uid=19002,st_gid=19002,st_dev=st.st_dev,st_ino=st.st_ino)
+            return st
+        with patch.object(c,"DURABLE_STATE",state),patch.object(c,"DURABLE_RUN",run),patch.object(c,"DURABLE_UNIT",unit),patch.object(c,"EMPLOYEE_SOCKET_DIR",sd),patch.object(c,"DURABLE_MOUNTS",mount_map),patch.object(c,"DURABLE_FILES",files),patch.object(c,"DURABLE_OVERLAYS",overlays),\
+             patch.object(c,"DURABLE_OPERATOR_SHA",sp),patch.object(c,"DURABLE_UNIT_SHA",sp),patch.object(c,"DURABLE_RUNTIME_SHA",sp),patch.object(c,"DURABLE_GUARD_SHA",sp),patch.object(Path,"lstat",meta),\
+             patch.object(c,"read_root_public",side_effect=root_public),patch.object(c.os,"getxattr",side_effect=lambda path,*_:c.acl(proxy,7,1) if path==sd else c.acl(proxy,6,6)):
+            proof=c.durable_employee_socket_proof(mounts,self.image,self.id);self.assertEqual(len(proof["ready_sha256"]),64)
+            self.assertNotIn(secret,read);self.assertNotIn(historic,read)
+            ready["container_id"]="e"*64
+            with self.assertRaises(ValueError):c.durable_employee_socket_proof(mounts,self.image,self.id)
 if __name__=="__main__":unittest.main()

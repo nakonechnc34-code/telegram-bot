@@ -13,7 +13,7 @@ CADDY_SHA="ad0464b63ba8066f8d10d6764c67f72ace41e1f9b21523afe93587e091f8f52e"
 PINS={
  "deploy/closed_portal_owner_off/private_employee_launcher.py": "e694efe547013d5366020cc187c5fb65c34be8dcd58eb163f26eb492b4017529",
  "deploy/closed_portal_owner_off/employee_sales_scope.py": "8677207b81ee583fca8f3a4769161c9d3a9a143314a208ea28afdb3e4976fc8e",
- "deploy/closed_portal_owner_off/employee_sales_mount.py": "abecd1b52fcf59129f2cf747a46b2cb84cf8fc11fe2d4735eacde4feabe52ecc",
+ "deploy/closed_portal_owner_off/employee_sales_mount.py": "9f2df61f2e90342a05f8f7640818374522a693113801a6c6688a20f821a6550c",
  "deploy/closed_portal_owner_off/employee_sales_directory.py": "213a46f81dd08c41b704374fcfd3f648038d86ca8278e2b7f218fb990902aae0",
  "deploy/closed_portal_owner_off/sales_private_mount.py": "8b472957a9aa5a0e0515e03e9d186b73be18874cd98111a4c08b7765bc34e5ee"
 }

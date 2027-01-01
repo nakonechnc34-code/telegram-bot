@@ -65,6 +65,8 @@ class Route(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get(m.CURRENT)).status,403)
     async def test_source_roster_drift_holds(self):
         with self.assertRaises(Exception):scope.resolve(self.user,self.rows,("a",))
+        self.rows[0]["active"]=False
+        self.assertIsNone(await self.mount.workspace(self.user,"/sales",False))
 
 @unittest.skipUnless(os.environ.get("SALES_DIRECTORY_FIXTURE")=="1","isolated PG only")
 class Pg(unittest.TestCase):

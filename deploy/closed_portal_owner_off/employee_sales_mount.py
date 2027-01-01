@@ -21,8 +21,12 @@ class EmployeeSalesMount:
         # /sales in both workspace payloads, then chooses /sales/mobile.
         # The alias is our private redirect, never the legacy full route.
         if prior!="/sales":return None
-        doc=self.preview.read()
-        return ALIAS if await self.scope.current(user,tuple(sorted(doc["names"]))) else None
+        try:
+            doc=self.preview.read()
+            return ALIAS if await self.scope.current(user,tuple(sorted(doc["names"]))) else None
+        except Exception:
+            # Directory/source failure holds Sales, not the native workdesk.
+            return None
     def mount(self,app):
         from routes import portal_session as central
         async def auth(request):

@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'deploy/closed_portal_owner_off/control_peer_review_off.py'
+      - 'deploy/closed_portal_owner_off/control_composed_restart_guard.py'
+      - 'deploy/closed_portal_owner_off/test_control_android_rebase.py'
       - 'deploy/closed_portal_owner_off/private_control_shadow_runtime.py'
       - 'deploy/closed_portal_owner_off/employee_control_peer_runtime.py'
       - 'deploy/closed_portal_owner_off/test_control_peer_shadow_runtime.*'
@@ -20,4 +22,7 @@ jobs:
           python-version: '3.11'
           cache: pip
       - run: python -m pip install -r requirements.txt
+      - run: |
+          git fetch --depth=1 origin 37b5019e1899617d0f16f220304b77ac697681a3
+          python -m deploy.closed_portal_owner_off.test_control_android_rebase
       - run: bash deploy/closed_portal_owner_off/test_control_peer_shadow_runtime.sh

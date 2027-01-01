@@ -1,0 +1,101 @@
+name: WOKKER module release publisher OFF
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'release-control/**'
+      - '.github/workflows/module-release-publish-off.yml'
+permissions: {}
+jobs:
+  publish:
+    if: github.repository == 'nakonechnc34-code/telegram-bot' && github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.WOKKER_MODULE_RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [employee-entry-sales, core]
+    concurrency:
+      group: wokker-release-${{ matrix.module }}
+      cancel-in-progress: false
+    environment: wokker-release-protected
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      MODULE: ${{ matrix.module }}
+      BEFORE: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Explicit release declaration changed in reviewed main push
+        id: declaration
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]]
+          git cat-file -e "$BEFORE^{commit}"
+          path="release-control/$MODULE.json"
+          if ! git diff --name-only "$BEFORE" "$GITHUB_SHA" -- "$path" | grep -Fxq "$path"; then
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 deploy/module_release_control_off/publish_manifest.py verify "$MODULE"
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
+      - name: Exact controller tests and reviewed module runtime release checks
+        if: steps.declaration.outputs.publish == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd deploy/module_release_control_off && python3 -m unittest -v test_pull_controller.py test_release_contract.py)
+          # Release context does not exist until the actual native runtime recipe,
+          # scope/rollback tests, dependency audit and base inputs are reviewed.
+          # This script MUST fail on any missing or failing required check.
+          env -i PATH="$PATH" HOME="$HOME" CI=true GITHUB_SHA="$GITHUB_SHA"             bash "release-images/$MODULE/verify.sh"
+      - name: Build and publish immutable public-code-only image
+        if: steps.declaration.outputs.publish == 'true'
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/nakonechnc34-code/wokker-$MODULE"
+          tag="$repo:$GITHUB_SHA"
+          context="release-images/$MODULE"
+          python3 deploy/module_release_control_off/publish_manifest.py verify "$MODULE"
+          docker build --network none --pull=false --platform linux/amd64 \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.wokker.module=$MODULE" -f "$context/Dockerfile" -t "$tag" "$context"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$tag"
+          ref="$(docker image inspect "$tag" --format '{{index .RepoDigests 0}}')"
+          [[ "$ref" =~ ^"$repo"@sha256:[0-9a-f]{64}$ ]]
+          echo "name=$repo" >> "$GITHUB_OUTPUT"
+          echo "digest=${ref#*@}" >> "$GITHUB_OUTPUT"
+          python3 deploy/module_release_control_off/publish_manifest.py write "$MODULE" "${ref#*@}"
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        if: steps.declaration.outputs.publish == 'true'
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        if: steps.declaration.outputs.publish == 'true'
+        with:
+          subject-path: release.json
+      - name: Publish signed manifest channel
+        if: steps.declaration.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "wokker-$MODULE-$GITHUB_SHA" release.json --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "WOKKER $MODULE $GITHUB_SHA" --notes "Immutable attested module candidate"

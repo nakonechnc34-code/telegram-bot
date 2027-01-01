@@ -1,0 +1,43 @@
+name: Notifications full exact source OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/notifications_staging_off/**'
+      - '.github/workflows/notifications-staging-off.yml'
+permissions: {contents: read}
+concurrency:
+  group: notifications-staging-off-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  exact:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Materialize exact reviewed public wheel catalog
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/notifications-wheels"
+          sudo install -d -m 700 -o root -g root "$root"
+          sudo install -m 400 deploy/portal_wheels_off/catalog.json "$root/catalog.json"
+          sudo python3 -I -B deploy/portal_wheels_off/fetch.py --materialize "$root/catalog.json" bb8a31b68576335d14e2b70000807a9db24e29e3d00d08f707bc40315f918f83 - "$root/bundle"
+          sudo unshare --net -- python3 -I -B deploy/portal_wheels_off/fetch.py --check "$root/catalog.json" bb8a31b68576335d14e2b70000807a9db24e29e3d00d08f707bc40315f918f83 "$root/bundle"
+      - name: Check exact overlay then disconnected import graph, OFF entrypoints and guard
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/notifications-wheels"
+          python -m venv "$RUNNER_TEMP/notifications-venv"
+          venv="$RUNNER_TEMP/notifications-venv/bin/python"
+          sudo unshare --net -- "$venv" -I -m pip --isolated --disable-pip-version-check install --no-index --no-deps --only-binary=:all: --require-hashes --no-cache-dir --find-links="$root/bundle/wheelhouse" -r "$root/bundle/requirements-locked.txt"
+          sudo unshare --net -- "$venv" -I -m pip --isolated --disable-pip-version-check check
+          "$venv" -I -B deploy/notifications_staging_off/stage.py --check-overlay
+          cp -a deploy/notifications_staging_off/overlay/. .
+          sudo unshare --net -- "$venv" -I -B deploy/notifications_staging_off/probe.py
+          "$venv" -I -B deploy/notifications_staging_off/guard.py --off
+          if "$venv" -I -B deploy/notifications_staging_off/guard.py --external; then exit 1; else test "$?" -eq 78; fi

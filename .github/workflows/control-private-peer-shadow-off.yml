@@ -8,6 +8,8 @@ on:
       - 'deploy/closed_portal_owner_off/combined_reader_peer_delta.py'
       - 'deploy/closed_portal_owner_off/control_sales_combined_restart_guard.py'
       - 'deploy/closed_portal_owner_off/test_combined_reader_peer_delta.py'
+      - 'deploy/closed_portal_owner_off/combined_reader_transition_off.py'
+      - 'deploy/closed_portal_owner_off/test_combined_reader_transition_off.py'
       - 'deploy/closed_portal_owner_off/test_control_original_parity.py'
       - 'deploy/closed_portal_owner_off/private_control_shadow_runtime.py'
       - 'deploy/closed_portal_owner_off/employee_control_peer_runtime.py'
@@ -30,5 +32,6 @@ jobs:
           git fetch --depth=1 origin 811f5881cb54900b442df9583de536557e58e1c5 45ab5231873850a2a3c20cf337833eca6d0dfe84 65f2deff806eac5ce31913ce66597437baf08af8
           python -m deploy.closed_portal_owner_off.test_control_android_rebase
           python -m deploy.closed_portal_owner_off.test_combined_reader_peer_delta
+          python -m deploy.closed_portal_owner_off.test_combined_reader_transition_off
           python -m deploy.closed_portal_owner_off.test_control_original_parity
       - run: bash deploy/closed_portal_owner_off/test_control_peer_shadow_runtime.sh

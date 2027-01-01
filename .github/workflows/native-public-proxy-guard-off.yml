@@ -1,0 +1,18 @@
+name: Native public Unix proxy guard OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/public_proxy_guard_off.py'
+      - 'deploy/closed_portal_owner_off/test_public_proxy_guard_off.py'
+      - '.github/workflows/native-public-proxy-guard-off.yml'
+permissions: {contents: read}
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -B deploy/closed_portal_owner_off/test_public_proxy_guard_off.py

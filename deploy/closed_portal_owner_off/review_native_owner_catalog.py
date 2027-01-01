@@ -144,7 +144,7 @@ def execute(sql,variables):
     r=sp.run(cmd,input=vars_stdin(variables,sql),stdout=sp.PIPE,stderr=sp.PIPE,timeout=25,env=env)
     if r.returncode!=0:
         # Never output database errors/values, only recognized fixed enum.
-        m=re.search(rb"\b(?:AUTH_CATALOG_HOLD_[A-Z_]+|NATIVE_OWNER_(?:STAGE|GATE)_HOLD_[A-Z_]+)\b",r.stderr)
+        m=re.search(rb"\b(?:REQUAL_HOLD_[A-Z_]+|AUTH_CATALOG_HOLD_[A-Z_]+|NATIVE_OWNER_(?:STAGE|GATE)_HOLD_[A-Z_]+)\b",r.stderr)
         raise Hold(m.group().decode() if m else "HOLD_SQL_REVIEW_FAILED")
     need(len(r.stdout)<=262144,"HOLD_SQL_OUTPUT")
     return r.stdout

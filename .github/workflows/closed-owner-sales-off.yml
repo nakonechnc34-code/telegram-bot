@@ -1,0 +1,31 @@
+name: Closed owner Sales revenue and legacy historical peer OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/launcher.py'
+      - 'deploy/closed_portal_owner_off/sales_private_*.py'
+      - 'deploy/closed_portal_owner_off/sales_legacy_history.py'
+      - 'deploy/closed_portal_owner_off/test_sales_private_mount.py'
+      - '.github/workflows/closed-owner-sales-off.yml'
+permissions:
+  contents: read
+jobs:
+  owner_sales:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          python -m pip install aiohttp==3.13.3
+          git fetch --no-tags --depth=1 origin f8b839245b5546af147b828490b0a3cbfde89152
+          tmp=$(mktemp -d)
+          for f in core_sales_private_transfer.py core_network_revenue_release.py core_network_sales_projection.py test_core_sales_private_transfer.py; do git show "f8b839245b5546af147b828490b0a3cbfde89152:deploy/iiko_core_off/$f" > "$tmp/$f"; done
+          cd deploy/closed_portal_owner_off
+          PYTHONPATH="$tmp" python -B -m unittest test_sales_private_mount -v
+          python -m py_compile sales_private_mount.py sales_private_materialize.py sales_legacy_history.py private_sales_owner_runtime.py launcher.py

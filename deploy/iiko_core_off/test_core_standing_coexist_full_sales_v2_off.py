@@ -337,4 +337,11 @@ class Coexist(unittest.TestCase):
         with self.assertRaises(ValueError):c.validate_proof(dict(d,containers=[a,b]),scope,owner,exp,t)
         allowed=c.validate_proof(d,scope,owner,exp,t);g=c.Guard(self.vault,allowed);g.allow_public_retirement();self.assertFalse(g.retirement)
         self.assertEqual(c.gitblob(b"abc"),"f2ba8f84ab5c1bce84a7b441cb1959cfc7093b7f")
+    def test_exact_repin_all_gitblobs_and_host_guard(self):
+        for mapping in (c.FULL_PINS,c.FULL_SHADOW_PINS,c.FULL_HELPER_PINS,c.FULL_CODE_PINS):
+            self.assertTrue(all(__import__("re").fullmatch("[a-f0-9]{40}",v) for v in mapping.values()))
+        self.assertEqual(c.FULL_PINS["public_employee_full_sales_sidecar_runtime.py"],"8e4459ee7bbddc66c580ee04e889ddc8d020afc9")
+        self.assertEqual(c.FULL_PINS["full_sales_web_shadow_off.py"],"e61a18c3d4fa0758c5923045724f8c29629659a7")
+        host=Path(c.__file__).with_name("core_combined_sales_persistent_host_off.py").read_text()
+        self.assertIn('"core_standing_coexist.py":"'+hashlib.sha256(Path(c.__file__).read_bytes()).hexdigest()+'"',host)
 if __name__=="__main__":unittest.main()

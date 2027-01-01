@@ -113,20 +113,20 @@ FULL_SIDE_SOCKET=Path("/run/wokker-sales-full-web")
 FULL_READER_SOCKET=Path("/run/wokker-sales-full-reader")
 FULL_SIDE_NAME="/wokker-sales-full-web"
 FULL_READER_NAME="/wokker-sales-full-reader-private"
-FULL_OPERATOR_SHA="f74b8322abacfaaf5fca6e5f41c1c68246c9b74251b16c8bb6a6d8ad64820127"
+FULL_OPERATOR_SHA="fb93029fccb3d5438b3aa0b75a24519fb6a74eba6d3e84ce56661b49d6698360"
 FULL_ENTRY_SHA="b2af0435a4451df16991a448bca99323fe9009f3ec1c8ad45c8c02be1420f9e4"
 FULL_CADDY_SHA="9f2c698aabd240b1a637b5903c296aa219b340ec78782b76ffdc662ac040d3c2"
 FULL_DROP_SHA="0744861261ceb43957ef0a707da6624bc763098b38f397cbaade3d784ae6e8d3"
 FULL_COMBINED_DROP_SHA="1bdf88306feac538d6a13d44dbd57bd9b9baa2e6cdfe4bbef52faf1fb146ab35"
 FULL_COMBINED_SHA="1715dcfde5e1bc1c04b10c393a09f220e4fd9edca9ed5803201c0451c43013b1"
-FULL_SHADOW_SHA="8400500204d39b72dc6c478796d0ece7cf61ad4c674896ff7b0c050b351fed5a"
+FULL_SHADOW_SHA="74edb0766342c42a77ef05d131baa6f9684fecfb212f68281335084e55fb1cd7"
 FULL_SIDE_SOURCE={"/run/full_sales_portal_mount.py":("shadow-source/full_sales_portal_mount.py"),"/run/full_sales_launcher.py":"shadow-source/full_sales_launcher.py","/run/public_employee_full_sales_runtime.py":"public_employee_full_sales_sidecar_runtime.py","/app/deploy/closed_portal_owner_off/sales_original_frontend.py":"shadow-source/sales_original_frontend.py","/app/deploy/closed_portal_owner_off/sales_original_readonly_guard.js":"shadow-source/sales_original_readonly_guard.js","/run/sales_full_sidecar_paths.py":"sales_full_sidecar_paths.py"}
 FULL_SIDE_EXTRA={**{k:False for k in FULL_SIDE_SOURCE},"/run/sales-full-portal-code":False,"/run/sales-full-portal-proof":False,str(FULL_READER_SOCKET):False}
 FULL_SIDE_MOUNTS={k:v for k,v in GUEST_MOUNTS.items() if k!=str(EMPLOYEE_SOCKET_DIR)}
 FULL_SIDE_MOUNTS.update({str(FULL_SIDE_SOCKET):True,**FULL_SIDE_EXTRA})
 FULL_READER_MOUNTS={"/worker-code":False,"/sales-legacy-source":False,"/run/sales-full-reader-proof":False,"/mnt/wokker-db-secure/socket":False,str(FULL_READER_SOCKET):True,"/sales-core-normalized-reader":False}
-FULL_PINS={"public_employee_full_sales_sidecar_runtime.py":"a8ce11fda0ef90bded38d490dfad58e249e14219","sales_full_sidecar_paths.py":"9f13e238218b869047002ef033a7c436684a670c","Caddyfile.employee-full-sales-sidecar":"5b7413de5399a15876b4397d395f9e521ef1cab6","full_sales_entry_restart_guard.py":"952a5ccb04650720488c468eeecafd991408d31a","full_sales_web_shadow_off.py":"b4ca2d2105784fd56ca0505e4f84970d24e90d66e"}
-FULL_SHADOW_PINS={"full_sales_portal_mount.py":"b03ac886b890cb2a894ce1a7f531bb428be8832e","full_sales_launcher.py":"c1d2c97025ea0004fbccd5dc4e185b78907cf1d1","public_employee_full_sales_runtime.py":"0ca7633d53e97f3b316c717422d8baca5394a083","sales_original_frontend.py":"066db1f822e440ed2553d919554c3a1a69a4ca63","sales_original_readonly_guard.js":"b18930539f0472bb7e1c44721021d91f9032fe13","Caddyfile.employee-full-sales-pilot":"81f2b906de027b6857973a9d52cd474120b7e104"}
+FULL_PINS={"public_employee_full_sales_sidecar_runtime.py":"8e4459ee7bbddc66c580ee04e889ddc8d020afc9","sales_full_sidecar_paths.py":"9f13e238218b869047002ef033a7c436684a670c","Caddyfile.employee-full-sales-sidecar":"5b7413de5399a15876b4397d395f9e521ef1cab6","full_sales_entry_restart_guard.py":"952a5ccb04650720488c468eeecafd991408d31a","full_sales_web_shadow_off.py":"e61a18c3d4fa0758c5923045724f8c29629659a7"}
+FULL_SHADOW_PINS={"full_sales_portal_mount.py":"b03ac886b890cb2a894ce1a7f531bb428be8832e","full_sales_launcher.py":"c1d2c97025ea0004fbccd5dc4e185b78907cf1d1","public_employee_full_sales_runtime.py":"fc1ff0dd91e4ba9051f31e7aebcfd64e27cc9307","sales_original_frontend.py":"066db1f822e440ed2553d919554c3a1a69a4ca63","sales_original_readonly_guard.js":"b18930539f0472bb7e1c44721021d91f9032fe13","Caddyfile.employee-full-sales-pilot":"81f2b906de027b6857973a9d52cd474120b7e104"}
 FULL_HELPER_PINS={"stage_full_worker_off.py":"4fd2e962bca9bad1c6ac71e676934c46d0831ced","start_full_worker_private_off.py":"5f308d1bdf04fc13086543e3d4dc6ccc28d1825e","sales_full_peer_review.py":"e65dac269ce6f157df0ab7185777c1deef1fa67d"}
 FULL_CODE_PINS={"private_reader_runtime.py":"9a05b875b00f6a2c39ace61070584b1cf5461158","legacy_reader.py":"a727d0fc09dc79738fed6d8f473bea455f40fc87","native_gateway.py":"01b0f85bc14f94cb9d8e1e5ca59ce15861adef6c","current_source.py":"cf109044f0102de761fe3f60a06eaf79fa0d0ad7"}
 FULL_LEGACY_PINS={"routes/sales.py":"d29060a774063cb0bf527de81c485b2f58ceb233","routes/sales_rating_board.py":"21c9a928c0617a1fbb49bfe74964e83c57f08446","utils/sales_directory.py":"01113ef532c1aeac37f167ca8fd23f9d9deb54e5","utils/sales_check_values.py":"8b77e67de3e1742484b6c03f986487cc696c05ef","utils/sales_executive_compact.py":"c7288d80cb1b059a90aade99cf2a3b433767d146","utils/sales_hourly_plan.py":"0e4fa298e4380d461df0c5d61f44b376a89fa6de","utils/sales_restaurant_status.py":"52a2d7112f28cfcf36e423a3676f825ee8b6c28d","utils/iiko_rating_worker.py":"d101a11b50e1ce92ee366024c6d2b6c4b62932f3","utils/iiko_sales_worker.py":"9fafa8af809d14f0ad05edcd2a05696b3df97922","utils/sales_product_rating.py":"4cb1f66db16c94b592081715789182aceffd6ed4","utils/sales_monthly_plan.py":"95428c9e471db64b83cf5743fff60f25def714b1"}
@@ -512,7 +512,7 @@ def full_state_proof(expected_image):
     root_dir(FULL_STATE,0,0o700);root_dir(FULL_COMBINED,0,0o700);root_dir(FULL_WORKER_STATE,0,0o700)
     sr=read_root_public(FULL_STATE/"state.json",0o600);s=json.loads(sr);plan=s["plan"]
     need(set(s)=={"format","plan","plan_pin","approval_pin"} and s["format"]=="WOKKER_FULL_SALES_WEB_SIDECAR_STATE_V1" and s["plan_pin"]==sha(plan) and pin(s["approval_pin"])
-      and plan["format"]=="WOKKER_FULL_SALES_WEB_SIDECAR_REVIEW_V1" and plan["source_head"]=="287bb03281ae259766af20ef5aa34fc1c9650eda" and plan["operator_sha256"]==FULL_OPERATOR_SHA and plan["entry_guard_sha256"]==FULL_ENTRY_SHA
+      and plan["format"]=="WOKKER_FULL_SALES_WEB_SIDECAR_REVIEW_V1" and plan["source_head"]=="69dac4e1b1533a7e87e8713baba9dbb2f4d43280" and plan["operator_sha256"]==FULL_OPERATOR_SHA and plan["entry_guard_sha256"]==FULL_ENTRY_SHA
       and plan["source_blobs"]==FULL_PINS and plan["shadow_source_blobs"]==FULL_SHADOW_PINS and plan["helper_blobs"]==FULL_HELPER_PINS
       and plan["old_drop_sha256"]==FULL_COMBINED_DROP_SHA and plan["new_drop_sha256"]==FULL_DROP_SHA and plan["old_caddy_sha256"]==ANDROID_CADDY_SHA and plan["new_caddy_sha256"]==FULL_CADDY_SHA
       and plan["provider_calls"] is plan["business_writes"] is plan["session_revoke"] is plan["primary_restart"] is plan["apk_changed"] is False)

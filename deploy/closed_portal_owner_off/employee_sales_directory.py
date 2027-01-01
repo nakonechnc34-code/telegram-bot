@@ -9,11 +9,13 @@ FIELDS={"key","name","force_status","territory_manager_id"}
 def need(ok):
     if not ok:raise RuntimeError("HOLD")
 def verify(conn,db_oid):
+    # Exact libpq native socket path plus runtime inode receipt; do not
+    # grant pg_read_all_settings merely to inspect unix_socket_directories.
+    need(conn.info.host=="/mnt/wokker-db-secure/socket" and conn.info.port==55432)
     with conn.cursor() as q:
         q.execute("""SELECT current_user,session_user,current_database(),current_setting('transaction_read_only'),
           current_setting('server_version_num'),inet_server_addr() IS NULL AND inet_client_addr() IS NULL,
           (SELECT oid::bigint FROM pg_database WHERE datname=current_database()),current_setting('port'),
-          current_setting('unix_socket_directories'),
           NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls OR rolinherit),
           NOT EXISTS(SELECT FROM pg_auth_members WHERE member=r.oid),
           NOT has_database_privilege(current_database(),'CREATE,TEMP'),
@@ -21,7 +23,7 @@ def verify(conn,db_oid):
           NOT EXISTS(SELECT FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND left(n.nspname,3)<>'pg_' AND f.prosecdef AND has_schema_privilege(n.oid,'USAGE') AND has_function_privilege(f.oid,'EXECUTE')),
           NOT EXISTS(SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND left(n.nspname,3)<>'pg_' AND c.relkind='S' AND has_sequence_privilege(c.oid,'USAGE,SELECT,UPDATE'))
           FROM pg_roles r WHERE rolname=current_user""")
-        need(q.fetchone()==(ROLE,ROLE,"postgres","on","170012",True,db_oid,"55432","/mnt/wokker-db-secure/socket",True,True,True,True,True,True))
+        need(q.fetchone()==(ROLE,ROLE,"postgres","on","170012",True,db_oid,"55432",True,True,True,True,True,True))
         q.execute("""SELECT n.nspname,c.relname,a.attname,has_column_privilege(c.oid,a.attnum,'SELECT'),
          has_table_privilege(c.oid,'SELECT'),
          has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(c.oid,'INSERT,UPDATE,REFERENCES')

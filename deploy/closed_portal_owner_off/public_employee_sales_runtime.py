@@ -14,7 +14,7 @@ PINS={
  "deploy/closed_portal_owner_off/private_employee_launcher.py": "e694efe547013d5366020cc187c5fb65c34be8dcd58eb163f26eb492b4017529",
  "deploy/closed_portal_owner_off/employee_sales_scope.py": "8677207b81ee583fca8f3a4769161c9d3a9a143314a208ea28afdb3e4976fc8e",
  "deploy/closed_portal_owner_off/employee_sales_mount.py": "9f2df61f2e90342a05f8f7640818374522a693113801a6c6688a20f821a6550c",
- "deploy/closed_portal_owner_off/employee_sales_directory.py": "213a46f81dd08c41b704374fcfd3f648038d86ca8278e2b7f218fb990902aae0",
+ "deploy/closed_portal_owner_off/employee_sales_directory.py": "e377dd16d78141ec4809072f0000df9b6f36ed76afcdccfcadd1e986511357a9",
  "deploy/closed_portal_owner_off/sales_private_mount.py": "8b472957a9aa5a0e0515e03e9d186b73be18874cd98111a4c08b7765bc34e5ee"
 }
 KEYS=set("format mode runtime_uid runtime_gid auth_entry_receipt_sha256 directory_peer_receipt_sha256 preview_path preview_sha256 transfer_receipt_sha256 public_approval_pin caddy_config_sha256 runtime_source_sha256 created_at expires_at public_ingress sales_public metrics_qualified business_writes historical_peer_enabled".split())

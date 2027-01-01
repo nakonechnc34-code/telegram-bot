@@ -112,6 +112,50 @@ class Pg(unittest.TestCase):
         P.atomic=staticmethod(atomic);P.reload=staticmethod(lambda:None);P.verify_map=staticmethod(lambda:None)
         helper.rollback(P,"a"*64,hb,ib)
         self.assertFalse(helper.exists(P));self.assertEqual(P.files,{P.HBA:hb,P.IDENT:ib})
+class WholeNativeRouter(unittest.IsolatedAsyncioTestCase):
+    async def test_real_legacy_duplicate_reproduction_and_exact_isolated_routes(self):
+        import private_employee_launcher as launch
+        # Import the real portal only under the same inert non-existent socket
+        # and development flags used by the production isolated launcher.
+        fixture_env=dict(launch.FLAGS,DATABASE_URL="postgresql://nobody@/no_legacy_db?host=/nonexistent-wokker-legacy",ADMIN_PASSWORD="unused-sentinel-only-not-an-account",WOKKER_PORTAL_SESSION_SECRET="0123456789abcdef"*4)
+        with patch.dict(os.environ,fixture_env,clear=False):
+            from routes import portal_pilot
+            from utils.native_employee_pilot import NativeEmployeePilot
+        forbidden=Mock(side_effect=AssertionError("anonymous route must not touch database"))
+        backend=NativeEmployeePilot(forbidden,forbidden)
+        preview=object.__new__(BoundPreview);preview.read=lambda:fixture()
+        directory=AsyncMock(side_effect=AssertionError("anonymous route must not read directory"))
+        mount=m.EmployeeSalesMount(preview,scope.EmployeeSalesScope(directory))
+        flags=fixture_env
+        def count(app,method,path):return sum(r.method==method and r.resource.canonical==path for r in app.router.routes())
+        async def status(app,path,method="GET"):
+            client=TestClient(TestServer(app));await client.start_server()
+            try:
+                r=await client.request(method,path,headers={"Host":launch.HOST,"Origin":launch.ORIGIN},allow_redirects=False)
+                return r.status
+            finally:await client.close()
+        with patch.dict(os.environ,flags,clear=False):
+            legacy=web.Application()
+            self.assertTrue(portal_pilot.register_portal_pilot(legacy,employee_pilot=backend,employee_workspace_filter=mount.workspace))
+            self.assertEqual(count(legacy,"GET","/sales/mobile"),1)
+            mount.mount(legacy)
+            self.assertEqual(count(legacy,"GET","/sales/mobile"),2)
+            self.assertEqual(count(legacy,"POST","/api/portal/sales/home-preview"),2)
+            self.assertEqual(await status(legacy,"/sales/mobile"),303)
+            current=launch.build(backend,sales_mount=mount)
+            for method,path in (("GET","/sales"),("GET","/sales/mobile"),("GET",m.CURRENT),("POST",m.LAUNCH),("POST",m.HOME)):
+                self.assertEqual(count(current,method,path),1)
+            self.assertEqual(count(current,"GET","/portal-pilot/sales"),0)
+            client=TestClient(TestServer(current));await client.start_server()
+            try:
+                headers={"Host":launch.HOST,"Origin":launch.ORIGIN}
+                for path in ("/api/portal/session","/api/portal/workspace","/api/portal/mobile/workspace","/sales","/sales/mobile",m.CURRENT):
+                    r=await client.get(path,headers=headers,allow_redirects=False);self.assertEqual(r.status,401,path)
+                r=await client.post(m.HOME,json={},headers=headers,allow_redirects=False);self.assertEqual(r.status,401)
+                r=await client.get("/portal-pilot/sales",headers=headers,allow_redirects=False);self.assertEqual(r.status,404)
+            finally:await client.close()
+            with self.assertRaises(TypeError):portal_pilot.register_portal_pilot(web.Application(),isolated_sales_mount=True)
+        forbidden.assert_not_called();directory.assert_not_awaited()
 class Contract(unittest.TestCase):
     def test_exact_caddy_and_default_mount(self):
         from pathlib import Path
@@ -144,7 +188,7 @@ class DurableContract(unittest.TestCase):
         from pathlib import Path
         root=Path(__file__).resolve().parents[2]
         for name,pin in op.SOURCES.items():
-            p=root/"deploy/wokker-maintenance-off"/name if name.startswith("Caddyfile.") else root/"deploy/closed_portal_owner_off"/name
+            p=root/"routes"/name if name=="portal_pilot.py" else root/"deploy/wokker-maintenance-off"/name if name.startswith("Caddyfile.") else root/"deploy/closed_portal_owner_off"/name
             self.assertEqual(op.sha(p.read_bytes()),pin)
         self.assertIn(b"ExecStart=\nExecStart=",op.DROP_BODY)
         self.assertIn(b"ExecStop=\nExecStop=",op.DROP_BODY)
@@ -165,8 +209,9 @@ class DurableContract(unittest.TestCase):
         self.assertTrue(all(mount.get("/app/"+p)=="ro" for p in runtime.PINS))
         self.assertEqual(mount["/app/deploy/closed_portal_owner_off/sales_private_mount.py"],"ro")
         self.assertNotIn(str(op.HTTP.parent),mount);self.assertEqual(binds(public)[str(op.HTTP.parent)],"rw")
-        self.assertIn("--check-only",shadow);self.assertNotIn("--check-only",public)
-        self.assertIn("wokker-employee-sales-shadow-v2",shadow);self.assertNotIn(op.NAME,shadow)
+        self.assertEqual(mount[str(opmod.SHADOW_HTTP.parent)],"rw")
+        self.assertIn("--shadow-http",shadow);self.assertNotIn("--shadow-http",public)
+        self.assertIn("wokker-employee-sales-shadow-v3",shadow);self.assertNotIn(op.NAME,shadow)
         self.assertEqual(shadow[shadow.index("--network")+1],"none")
     def test_socket_creation_acl_ready_race_is_bounded(self):
         import stat
@@ -179,15 +224,49 @@ class DurableContract(unittest.TestCase):
         with patch.object(opmod.os.path,"lexists",return_value=True),patch.object(opmod.os,"getxattr",return_value=b"acl"),patch.object(opmod.time,"sleep"):
             self.assertIs(opmod.wait_ready_socket(op,99,child),ready)
         self.assertEqual(http.lstat.call_count,3)
+    def test_shadow_refuses_cookie_and_any_write(self):
+        import asyncio
+        import public_employee_sales_durable_runtime as runtime
+        from multidict import CIMultiDict
+        handler=AsyncMock(return_value=web.Response(status=401))
+        for method,headers in (("POST",{}),("GET",{"Cookie":"fixture"}),("GET",{"Authorization":"fixture"})):
+            request=SimpleNamespace(method=method,headers=CIMultiDict(headers))
+            self.assertEqual(asyncio.run(runtime.anonymous_shadow_only(request,handler)).status,403)
+        handler.assert_not_awaited()
+        req=SimpleNamespace(method="GET",headers=CIMultiDict())
+        self.assertEqual(asyncio.run(runtime.anonymous_shadow_only(req,handler)).status,401)
+        handler.assert_awaited_once()
+    def test_caddy_shadow_only_loopback_same_exact_routes(self):
+        import employee_sales_durable_operator as opmod
+        from pathlib import Path
+        path=Path(__file__).resolve().parents[2]/"deploy/wokker-maintenance-off/Caddyfile.employee-sales-pilot"
+        before=path.read_bytes();after=opmod.caddy_shadow_config(before,39193)
+        self.assertIn(b"http://wokkeruser.ru:39193 {\n    bind 127.0.0.1",after)
+        self.assertIn(b"reverse_proxy unix//run/wokker-employee-sales-shadow-http-v3/portal.sock",after)
+        self.assertEqual(after.replace(b"http://wokkeruser.ru:39193 {\n    bind 127.0.0.1",b"wokkeruser.ru {").replace(b"reverse_proxy unix//run/wokker-employee-sales-shadow-http-v3/portal.sock",b"reverse_proxy unix//run/wokker-employee-public/portal.sock"),before)
+        self.assertIn(b"admin off",after)
+    def test_protected_status_diagnostic_does_not_weaken_gate(self):
+        import employee_sales_durable_operator as opmod
+        import io
+        from contextlib import redirect_stdout
+        def probe(path,mobile=False,location=None):
+            if path=="/":return (303,b"") if mobile else (200,b'<form id="login"')
+            if path=="/mobile":return 200,b'id="login"'
+            return (404 if path=="/sales/mobile" else 401),b""
+        out=io.StringIO()
+        with redirect_stdout(out),self.assertRaises(RuntimeError):opmod.probes(SimpleNamespace(),probe,"SHADOW_CADDY")
+        self.assertIn("EMPLOYEE_SALES_ANON_GATE SHADOW_CADDY /sales/mobile 404",out.getvalue())
+        self.assertEqual(out.getvalue().count("EMPLOYEE_SALES_ANON_GATE"),6)
     def test_shadow_precedes_any_employee_outage(self):
         import inspect
         import employee_sales_durable_operator as opmod
         src=inspect.getsource(opmod.transition)
         self.assertLess(src.index("shadow_check("),src.index("entry_stopped=True"))
+        self.assertLess(src.index("if STATE==SHADOW_STATE:"),src.index("entry_stopped=True"))
         self.assertLess(src.index("entry_stopped=True"),src.index("DROP.parent.mkdir("))
         self.assertIn("helper.rollback(p,pp,hb,ib)",src)
         shadow=inspect.getsource(opmod.shadow_check)
-        for p in ("ProtectSystem=strict","NoNewPrivileges=true","PrivateTmp=true","ProtectHome=true","ReadWritePaths=/run","RuntimeMaxSec=75"):
+        for p in ("ProtectSystem=strict","NoNewPrivileges=true","PrivateTmp=true","ProtectHome=true","ReadWritePaths=/run","RuntimeMaxSec=120"):
             self.assertIn(p,shadow)
     def test_restore_order_original_entry_not_maintenance(self):
         import employee_sales_durable_operator as opmod

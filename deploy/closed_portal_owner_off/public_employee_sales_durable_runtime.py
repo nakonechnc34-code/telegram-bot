@@ -11,10 +11,11 @@ UID=19002
 ENTRY_SHA="d2149358d6df7855d647615397bf0bbcb62179206738750e102e34b080f818f0"
 CADDY_SHA="ad0464b63ba8066f8d10d6764c67f72ace41e1f9b21523afe93587e091f8f52e"
 PINS={
- "deploy/closed_portal_owner_off/private_employee_launcher.py": "f3407f5bee11dd0221ac1ba4055c6d36eca26d96ca556b5b2f80e395718927e4",
+ "deploy/closed_portal_owner_off/private_employee_launcher.py": "be9eac355d935ee4b9a4bc6b5c2299782218017ac6ca43afc213c6336e6a3066",
  "deploy/closed_portal_owner_off/employee_sales_scope.py": "8677207b81ee583fca8f3a4769161c9d3a9a143314a208ea28afdb3e4976fc8e",
  "deploy/closed_portal_owner_off/employee_sales_mount.py": "9f2df61f2e90342a05f8f7640818374522a693113801a6c6688a20f821a6550c",
  "deploy/closed_portal_owner_off/employee_sales_directory.py": "ad5986452688f6e7c2b66661811562020ee5c2fc8088311782e697eba6d87d6f",
+ "routes/portal_pilot.py": "8888b10104744d00921268b87628164e5f06c926f864d40699e4a4fa127170bf",
  "deploy/closed_portal_owner_off/sales_private_mount.py": "8b472957a9aa5a0e0515e03e9d186b73be18874cd98111a4c08b7765bc34e5ee"
 }
 KEYS=set("format mode runtime_uid runtime_gid auth_entry_receipt_sha256 directory_peer_receipt_sha256 preview_path preview_sha256 transfer_receipt_sha256 public_approval_pin caddy_config_sha256 runtime_source_sha256 created_at release_plan_pin public_ingress sales_public metrics_qualified business_writes historical_peer_enabled".split())
@@ -38,9 +39,16 @@ def parse(raw,auth_raw,auth,now):
       and s["preview_path"]=="/mnt/wokker-db-secure/sales-employee-preview-v1/preview.json")
     start=stamp(s["created_at"]);need(start<=now)
     return s
+async def anonymous_shadow_only(request,handler):
+    from aiohttp import web
+    if request.method!="GET" or request.headers.getall("Cookie",[]) or request.headers.getall("Authorization",[]):
+        return web.Response(status=403,headers={"Cache-Control":"no-store"})
+    return await handler(request)
 def main():
-    a=argparse.ArgumentParser();a.add_argument("--receipt",required=True);a.add_argument("--sales-receipt",required=True);a.add_argument("--check-only",action="store_true");v=a.parse_args()
+    a=argparse.ArgumentParser();a.add_argument("--receipt",required=True);a.add_argument("--sales-receipt",required=True);a.add_argument("--check-only",action="store_true");a.add_argument("--shadow-http",action="store_true");v=a.parse_args()
+    need(not (v.check_only and v.shadow_http))
     if v.check_only:signal.alarm(40)
+    if v.shadow_http:signal.alarm(80)
     need(os.getuid()==os.geteuid()==os.getgid()==os.getegid()==UID and set(os.getgroups())<={UID})
     sys.path[:0]=[str(ROOT),"/run"]
     import public_employee_durable_runtime as entry
@@ -77,11 +85,16 @@ def main():
       and {r["key"] for r in rows if r["active"] is True and not is_sales_office(r["name"],r["key"])}==set(preview.read()["names"]))
     app=launch.build(NativeEmployeePilot(l,ss),sales_mount=EmployeeSalesMount(preview,EmployeeSalesScope(peer.read)))
     app.middlewares.insert(0,guard.middleware(auth["proxy_uid"],global_max=20))
+    wanted={("GET","/sales"),("GET","/sales/mobile"),("GET","/api/portal/closed/sales/revenue-preview"),("POST","/api/portal/launch"),("POST","/api/portal/sales/home-preview")}
+    got=[(r.method,r.resource.canonical) for r in app.router.routes()]
+    need(all(got.count(route)==1 for route in wanted) and ("GET","/portal-pilot/sales") not in got and ("POST","/api/portal/sales/{operation}") not in got)
     print("PUBLIC_EMPLOYEE_SALES_DURABLE_SCOPED_REVENUE_ONLY_PRECHECK_OK",flush=True)
     if v.check_only:
-        got={(r.method,r.resource.canonical) for r in app.router.routes()}
-        need({("GET","/sales"),("GET","/sales/mobile"),("GET","/api/portal/closed/sales/revenue-preview"),("POST","/api/portal/launch"),("POST","/api/portal/sales/home-preview")}<=got)
         print("EMPLOYEE_SALES_SHADOW_CHECK_OK_NO_SOCKET_NO_PROVIDER",flush=True);return 0
+    if v.shadow_http:
+        from aiohttp import web
+        entry.HTTP=Path("/run/wokker-employee-sales-shadow-http-v3/portal.sock")
+        app.middlewares.insert(0,web.middleware(anonymous_shadow_only))
     asyncio.run(entry.serve(app,auth["proxy_uid"]));return 78
 if __name__=="__main__":
     try:raise SystemExit(main())

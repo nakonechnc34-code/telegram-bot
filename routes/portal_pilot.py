@@ -155,7 +155,9 @@ def connected_for(user, *, primary=False):
     return modules, connected
 
 
-def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=None, employee_pilot=None, employee_workspace_filter=None):
+def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=None, employee_pilot=None, employee_workspace_filter=None, isolated_sales_mount=False):
+    if type(isolated_sales_mount) is not bool or (isolated_sales_mount and (employee_pilot is None or employee_workspace_filter is None)):
+        raise TypeError('isolated Sales requires explicit native employee scope')
     if employee_workspace_filter is not None and employee_pilot is None:
         raise TypeError('employee workspace scope requires native employee auth')
     if not pilot_enabled():
@@ -395,7 +397,10 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=No
     register_staff(app, directory, module_allowed, upload_dir)
     register_control(app, directory)
     register_portal_control_mobile(app, directory)
-    register_sales(app, directory)
+    # An explicitly mounted native scoped Sales reader owns its routes. The
+    # legacy mobile page and home-preview would otherwise win aiohttp resolution.
+    if not isolated_sales_mount:
+        register_sales(app, directory)
     register_schedule(app, directory)
     register_timesheet(app, directory)
     return True

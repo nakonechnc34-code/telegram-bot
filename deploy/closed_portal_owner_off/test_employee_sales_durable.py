@@ -115,14 +115,18 @@ class Pg(unittest.TestCase):
 class WholeNativeRouter(unittest.IsolatedAsyncioTestCase):
     async def test_real_legacy_duplicate_reproduction_and_exact_isolated_routes(self):
         import private_employee_launcher as launch
-        from routes import portal_pilot
-        from utils.native_employee_pilot import NativeEmployeePilot
+        # Import the real portal only under the same inert non-existent socket
+        # and development flags used by the production isolated launcher.
+        fixture_env=dict(launch.FLAGS,DATABASE_URL="postgresql://nobody@/no_legacy_db?host=/nonexistent-wokker-legacy",ADMIN_PASSWORD="unused-sentinel-only-not-an-account",WOKKER_PORTAL_SESSION_SECRET="0123456789abcdef"*4)
+        with patch.dict(os.environ,fixture_env,clear=False):
+            from routes import portal_pilot
+            from utils.native_employee_pilot import NativeEmployeePilot
         forbidden=Mock(side_effect=AssertionError("anonymous route must not touch database"))
         backend=NativeEmployeePilot(forbidden,forbidden)
         preview=object.__new__(BoundPreview);preview.read=lambda:fixture()
         directory=AsyncMock(side_effect=AssertionError("anonymous route must not read directory"))
         mount=m.EmployeeSalesMount(preview,scope.EmployeeSalesScope(directory))
-        flags=dict(launch.FLAGS,WOKKER_PORTAL_SESSION_SECRET="ab"*32)
+        flags=fixture_env
         def count(app,method,path):return sum(r.method==method and r.resource.canonical==path for r in app.router.routes())
         async def status(app,path,method="GET"):
             client=TestClient(TestServer(app));await client.start_server()

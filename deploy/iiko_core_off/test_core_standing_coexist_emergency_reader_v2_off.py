@@ -372,6 +372,6 @@ class Coexist(unittest.TestCase):
         self.assertEqual(c.FULL_PINS["public_employee_full_sales_sidecar_runtime.py"],"8e4459ee7bbddc66c580ee04e889ddc8d020afc9")
         self.assertEqual(c.FULL_PINS["full_sales_web_shadow_off.py"],"e61a18c3d4fa0758c5923045724f8c29629659a7")
         self.assertTrue(all(__import__("re").fullmatch("[a-f0-9]{40}",v) for v in c.EMERGENCY_PINS.values()))
-        host=Path(c.__file__).with_name("core_combined_sales_persistent_host_off.py").read_text()
+        host=Path(c.__file__).with_name("core_combined_sales_persistent_emergency_host_off.py").read_text()
         self.assertIn('"core_standing_coexist.py":"'+hashlib.sha256(Path(c.__file__).read_bytes()).hexdigest()+'"',host)
 if __name__=="__main__":unittest.main()

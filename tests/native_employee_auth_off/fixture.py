@@ -1,5 +1,8 @@
 """Actual PostgreSQL split-function roles + real registered native HTTP auth."""
 import asyncio
+import json
+from html import unescape
+import re
 from contextlib import closing
 import os
 from pathlib import Path
@@ -13,7 +16,7 @@ assert socket.startswith("/tmp/wokker-employee-fixture.") and Path(socket).is_di
 # No production config/credentials, no legacy DB route.
 os.environ.update(DATABASE_URL="postgresql://nobody@/fixture-no-legacy?host=/nonexistent-socket",
  ADMIN_PASSWORD="fixture-sentinel-unused",PYTHON_DOTENV_DISABLED="1",ENV="development",
- WOKKER_PORTAL_SESSION_SECRET=secrets.token_hex(32),WOKKER_PORTAL_PILOT="1",WOKKER_PORTAL_PRIMARY="1",
+ RUN_MIGRATIONS="false",WOKKER_PORTAL_SESSION_SECRET=secrets.token_hex(32),WOKKER_PORTAL_PILOT="1",WOKKER_PORTAL_PRIMARY="1",
  WOKKER_NATIVE_EMPLOYEE_PILOT="1",WOKKER_NATIVE_OWNER_PILOT="0",
  WOKKER_EMPLOYEE_PASSWORD_CAMPAIGN="0",WOKKER_EMPLOYEE_AUTH_POOL_ENABLED="0",WOKKER_EMPLOYEE_AUTH_DIRECT_ENABLED="0",
  WOKKER_EMPLOYEE_FIRST_LOGIN="0",WOKKER_EMPLOYEE_DELEGATED_RESETS="0",WOKKER_EMPLOYEE_BROWSER_CHALLENGE="0")
@@ -75,8 +78,9 @@ assert backend.allowed()
 assert backend.login_user("mgr98")["user_id"]==98
 assert backend.login_user("blk96") is None
 async def exercise():
-    app=web.Application()
-    central.register_portal_session_routes(app,employee_pilot=backend)
+    sys.path.insert(0,str(ROOT/"deploy"/"closed_portal_owner_off"))
+    import private_employee_launcher as launch
+    app=launch.build(backend)
     runner=web.AppRunner(app,access_log=None)
     await runner.setup()
     with tempfile.TemporaryDirectory() as d:
@@ -100,6 +104,10 @@ async def exercise():
                 assert (await login(bad))[0]==401
             tu=token(await login("mgr98"))
             assert (await req("GET","/api/portal/session",hdr(tu)))[0]==200
+            code,raw,_=await req("GET","/api/portal/workspace",hdr(tu))
+            assert code==200 and json.loads(raw)["connected_modules"]=={} and json.loads(raw)["preview_modules"]==[]
+            assert (await req("GET","/sales",hdr(tu)))[0]==404
+            assert (await req("GET","/api/portal/desktop/personal-week/current",hdr(tu)))[0]==404
             projection=backend.session_user(central._session_db_key(tu,central._portal_secret()))
             assert projection["user_id"]==98 and projection["position"]=="Территориальный управляющий"
             assert projection["permissions"]=={"sales_access":True} and projection["restaurant_key"]=="point-a"
@@ -109,6 +117,13 @@ async def exercise():
             assert (await login("emp97","wrong"))[0]==401
             employee=token(await login("emp97",mobile=True));assert employee.startswith("m.")
             assert (await req("GET","/api/portal/session",hdr(employee)))[0]==200
+            code,raw,_=await req("GET","/api/portal/mobile/workspace",hdr(employee))
+            assert code==200 and json.loads(raw)["connected_modules"]=={}
+            code,raw,_=await req("GET","/mobile",hdr(employee))
+            assert code==200
+            boot=re.search(r'<meta name="wokker-mobile-boot" content="([^"]*)"',raw.decode()).group(1)
+            assert json.loads(unescape(boot))["connected_modules"]=={}
+            assert json.loads(unescape(boot))["kitchen_schedule_preview"] is False
             assert (await req("POST","/api/portal/logout",{**hdr(employee),"Origin":"https://wrong.invalid"}))[0]==403
             assert (await req("POST","/api/portal/logout",hdr(employee)))[0]==200
             assert (await req("GET","/api/portal/session",hdr(employee)))[0]==401

@@ -155,7 +155,9 @@ def connected_for(user, *, primary=False):
     return modules, connected
 
 
-def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=None, employee_pilot=None):
+def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=None, employee_pilot=None, employee_workspace_filter=None):
+    if employee_workspace_filter is not None and employee_pilot is None:
+        raise TypeError('employee workspace scope requires native employee auth')
     if not pilot_enabled():
         return False
 
@@ -229,7 +231,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=No
                     payload = {
                         "workdesk_role": workspace["workdesk_role"],
                         "connected_modules": workspace["connected_modules"],
-                        "kitchen_schedule_preview": position in _MOBILE_KITCHEN_POSITIONS,
+                        "kitchen_schedule_preview": employee_pilot is None and position in _MOBILE_KITCHEN_POSITIONS,
                         **({"control_mobile": workspace["control_mobile"]}
                            if "control_mobile" in workspace else {}),
                     }
@@ -252,6 +254,19 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=No
 
     async def workspace_payload(user, *, primary, mobile, session_key):
         modules, connected = connected_for(user, primary=primary)
+        # Native employee pilot has no legacy operational reads. Apply the same
+        # filter before BOTH workspace JSON and mobile embedded bootstrap.
+        if employee_pilot is not None:
+            from routes.portal_original import original_links
+            prior = original_links(user, connected).get("sales") if primary else None
+            released = {}
+            if employee_workspace_filter is not None and prior in ("/sales", "/sales/mobile"):
+                link = await employee_workspace_filter(user, prior, mobile)
+                if link in ("/sales", "/sales/mobile"):
+                    released["sales"] = link
+            return {"name": user.get("full_name") or "", "position": user.get("position") or "",
+                    "workdesk_role": role_for(user.get("position"), user.get("is_super_admin") is True).value,
+                    "preview_modules": list(released), "connected_modules": released}
         extras = {}
         if primary:
             from routes.control import control_allowed, is_mystery_guest

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Root-only private peer stage. REVIEW never changes PostgreSQL or OS."""
 import argparse
+import errno
+import struct
 import hashlib
 import json
 import os
@@ -32,6 +34,12 @@ MARKER="NATIVE_OWNER_ROLLBACK_REVIEW_OK NO_DDL EXACT_OFF_STAGE"
 HBA_PREFIX=("# WOKKER private owner peer only\nlocal postgres "+",".join(APP_ROLES)+" peer map="+MAP+"\nlocal all "+",".join(APP_ROLES)+" reject\nhost all "+",".join(APP_ROLES)+" 0.0.0.0/0 reject\nhost all "+",".join(APP_ROLES)+" ::/0 reject\n").encode()
 ACL_BEFORE="user::rwx\ngroup::---\nother::---"
 ACL_AFTER="user::rwx\nuser:19001:--x\ngroup::---\nmask::--x\nother::---"
+ACL_XATTR="system.posix_acl_access"
+ACL_UNDEFINED=0xffffffff
+def acl_bytes(entries):
+    return struct.pack("<I",2)+b"".join(struct.pack("<HHI",tag,perm,uid) for tag,perm,uid in entries)
+ACL_BASE_RAW=acl_bytes(((1,7,ACL_UNDEFINED),(4,0,ACL_UNDEFINED),(32,0,ACL_UNDEFINED)))
+ACL_EXTENDED_RAW=acl_bytes(((1,7,ACL_UNDEFINED),(2,1,19001),(4,0,ACL_UNDEFINED),(16,1,ACL_UNDEFINED),(32,0,ACL_UNDEFINED)))
 IDENT_SUFFIX=("\n# WOKKER private owner peer only\n"+"\n".join(MAP+" "+ACCOUNT+" "+r for r in APP_ROLES)+"\n").encode()
 
 def need(value):
@@ -125,18 +133,42 @@ def image(args):
     iid=a["local_config_id"]; need(re.fullmatch(r"sha256:[a-f0-9]{64}",iid))
     need(cmd(["docker","image","inspect","--format","{{.Id}}",iid])==iid)
     return raw,iid
+def read_acl_fd(fd):
+    st=os.fstat(fd)
+    try: raw=os.getxattr(fd,ACL_XATTR)
+    except OSError as exc:
+        need(exc.errno==errno.ENODATA)
+        raw=None
+    mode=stat.S_IMODE(st.st_mode)
+    if raw is None and mode==0o700:return ACL_BEFORE
+    if raw==ACL_EXTENDED_RAW and mode==0o710:return ACL_AFTER
+    raise ValueError("HOLD unexpected socket ACL")
 def socket_acl():
     d=SOCKET.lstat(); f=(SOCKET/".s.PGSQL.55432").lstat()
     need(SOCKET.resolve()==SOCKET and stat.S_ISDIR(d.st_mode) and stat.S_ISSOCK(f.st_mode))
     pguid=pwd.getpwnam("postgres").pw_uid
     need(d.st_uid==f.st_uid==pguid and stat.S_IMODE(f.st_mode)==0o777)
-    acl=cmd(["getfacl","-cpn",str(SOCKET)])
-    need((acl,stat.S_IMODE(d.st_mode)) in ((ACL_BEFORE,0o700),(ACL_AFTER,0o710)))
+    fd=os.open(SOCKET,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        actual=os.fstat(fd)
+        need((actual.st_dev,actual.st_ino,actual.st_uid,actual.st_gid)==(d.st_dev,d.st_ino,d.st_uid,d.st_gid))
+        acl=read_acl_fd(fd)
+    finally:os.close(fd)
     return acl,{"dir_device":d.st_dev,"dir_inode":d.st_ino,"dir_uid":d.st_uid,"dir_gid":d.st_gid,
                 "socket_device":f.st_dev,"socket_inode":f.st_ino,"socket_uid":f.st_uid,"socket_gid":f.st_gid}
 def set_acl(expected,new,identity):
     acl,ids=socket_acl();need(acl==expected and ids==identity)
-    cmd(["setfacl","--set-file=-",str(SOCKET)],(new+"\n").encode())
+    need(new in (ACL_BEFORE,ACL_AFTER))
+    fd=os.open(SOCKET,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        actual=os.fstat(fd)
+        need((actual.st_dev,actual.st_ino,actual.st_uid,actual.st_gid)==(identity["dir_device"],identity["dir_inode"],identity["dir_uid"],identity["dir_gid"]))
+        need(read_acl_fd(fd)==expected)
+        # Exact Linux POSIX ACL xattr v2; kernel checks encoding/permission,
+        # computes the mode mask, and drops the xattr for the minimal base ACL.
+        os.setxattr(fd,ACL_XATTR,ACL_EXTENDED_RAW if new==ACL_AFTER else ACL_BASE_RAW)
+        need(read_acl_fd(fd)==new)
+    finally:os.close(fd)
     need(socket_acl()==(new,identity))
 def restore_acl(identity):
     acl,ids=socket_acl(); need(ids==identity)

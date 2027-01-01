@@ -1,5 +1,8 @@
 import importlib.util
 import pathlib
+import os
+import struct
+import stat
 import tempfile
 import unittest
 from unittest.mock import patch, call
@@ -38,10 +41,21 @@ class Peer(unittest.TestCase):
     def test_acl_only_named_uid(self):
         self.assertEqual(m.ACL_BEFORE,"user::rwx\ngroup::---\nother::---")
         self.assertEqual(m.ACL_AFTER,"user::rwx\nuser:19001:--x\ngroup::---\nmask::--x\nother::---")
-        identity={"dir_inode":1}
-        with patch.object(m,"socket_acl",side_effect=[(m.ACL_BEFORE,identity),(m.ACL_AFTER,identity)]),patch.object(m,"cmd") as cmd:
-            m.set_acl(m.ACL_BEFORE,m.ACL_AFTER,identity)
-            cmd.assert_called_once_with(["setfacl","--set-file=-",str(m.SOCKET)],(m.ACL_AFTER+"\n").encode())
+        self.assertEqual(struct.unpack("<I",m.ACL_EXTENDED_RAW[:4]),(2,))
+        self.assertEqual(struct.unpack("<HHI",m.ACL_EXTENDED_RAW[12:20]),(2,1,19001))
+    def test_linux_kernel_acl_roundtrip(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.chmod(d,0o700)
+            fd=os.open(d,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:
+                self.assertEqual(m.read_acl_fd(fd),m.ACL_BEFORE)
+                os.setxattr(fd,m.ACL_XATTR,m.ACL_EXTENDED_RAW)
+                self.assertEqual(m.read_acl_fd(fd),m.ACL_AFTER)
+                self.assertEqual(stat.S_IMODE(os.fstat(fd).st_mode),0o710)
+                os.setxattr(fd,m.ACL_XATTR,m.ACL_BASE_RAW)
+                self.assertEqual(m.read_acl_fd(fd),m.ACL_BEFORE)
+                self.assertEqual(stat.S_IMODE(os.fstat(fd).st_mode),0o700)
+            finally:os.close(fd)
     def test_plan_canonical(self):
         self.assertEqual(m.sha(m.canonical({"b":2,"a":1})),m.sha(m.canonical({"a":1,"b":2})))
 if __name__=="__main__":unittest.main()

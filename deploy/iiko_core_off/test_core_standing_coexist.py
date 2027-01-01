@@ -212,7 +212,7 @@ class Coexist(unittest.TestCase):
              **{dst:str(c.SALES_STATE/name) for dst,name in c.SALES_NEW_FILES.items()}}
         row["Mounts"]=[dict(Type="bind",Source=src.get(dst,dst),Destination=dst,RW=rw) for dst,rw in c.SALES_MOUNTS.items()]
         with patch.object(c,"sales_employee_socket_proof",return_value={"fixture":"pinned"}):
-            self.assertEqual(len(row["Mounts"]),14);self.assertEqual(c.profile(row,self.vault,self.id,self.image,c.EMPLOYEE_NAME)["name"],c.EMPLOYEE_NAME)
+            self.assertEqual(len(row["Mounts"]),15);self.assertEqual(c.profile(row,self.vault,self.id,self.image,c.EMPLOYEE_NAME)["name"],c.EMPLOYEE_NAME)
             altered=deepcopy(row);next(x for x in altered["Mounts"] if x["Destination"]=="/run/wokker-employee-sales-receipt")["Source"]="/run/unreviewed"
             with self.assertRaises(ValueError):c.profile(altered,self.vault,self.id,self.image,c.EMPLOYEE_NAME)
             altered=deepcopy(row);next(x for x in altered["Mounts"] if x["Destination"]=="/run/wokker-employee-sales-receipt")["RW"]=True

@@ -1,0 +1,52 @@
+name: Three read-only module images staged OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/module_read_images_off/**'
+      - '.github/workflows/module-read-images-off.yml'
+permissions: {contents: read}
+concurrency:
+  group: module-read-images-off-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  physical-build-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Confirm exact prior source and deterministic peer derivation
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin c38418a3a908f80a6838cb773ed09adb0ed46704 da842082ee0d86d5238aadf6f8ce38851e6b9bab
+          git archive --format=tar c38418a3a908f80a6838cb773ed09adb0ed46704 config.py db.py routes utils middleware > "$RUNNER_TEMP/auth-base.tar"
+          d=deploy/module_read_images_off
+          old=deploy/module_read_stage_off
+          python3 -IB "$d/prepare.py" "$old/release/module-read-source.bundle" "$old/sources.lock.json" "$RUNNER_TEMP/auth-base.tar" "$RUNNER_TEMP/rebuilt-source.tar.gz"
+          cmp "$d/read-source.tar.gz" "$RUNNER_TEMP/rebuilt-source.tar.gz"
+          python3 -IB "$d/prepare_ci.py" "$RUNNER_TEMP/debian26-build"
+      - name: Prepare exact public wheels and official base (CI host, not project)
+        run: |
+          set -euo pipefail
+          inputs="$RUNNER_TEMP/module-build-inputs"
+          mkdir -m 700 "$inputs" "$inputs/kit"
+          cp deploy/module_read_images_off/{read-source.tar.gz,wheels.json,stage_images.py,check_context.py} "$inputs/kit/"
+          python3 -IB deploy/module_read_images_off/fetch_wheels.py all "$inputs/wheels"
+          base='python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d'
+          docker pull --platform=linux/amd64 "$base"
+          id=$(docker image inspect --format '{{.Id}}' "$base")
+          test "$id" = sha256:179b34bd0da8f57b02f2efb4ae3025b2c47cd232ee12c143be868bfdc6335666
+          docker image tag "$id" wokker-source-base/python:central-v1
+          docker image save -o "$inputs/base.tar" wokker-source-base/python:central-v1
+          docker build -q -t three-reader-build-debian:ci "$RUNNER_TEMP/debian26-build"
+      - name: Actual disconnected Docker26 builds only with zero project containers
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/reader-build.XXXXXXXX")
+          docker run --rm --privileged --cgroupns=host --network=none \
+            -v "$work:/work" -v "$RUNNER_TEMP/module-build-inputs:/inputs:ro" \
+            -v "$GITHUB_WORKSPACE:/code:ro" \
+            -v "$RUNNER_TEMP/debian26-build/driver.sh:/driver.sh:ro" \
+            three-reader-build-debian:ci -ec 'mnt=$(readlink /proc/self/ns/mnt); net=$(readlink /proc/self/ns/net); unshare --net --mount --propagation private -- bash /driver.sh --github-hosted-compat26 "$mnt" "$net"; echo THREE_READER_BUILD_ONLY_CLEAN'

@@ -3,12 +3,11 @@ on:
   pull_request:
     paths:
       - 'deploy/closed_portal_owner_off/employee_control_*'
-      - 'deploy/closed_portal_owner_off/test_employee_control_*'
+      - 'deploy/closed_portal_owner_off/control_overlay/**'
       - 'routes/portal_pilot.py'
       - 'deploy/closed_portal_owner_off/private_employee_launcher.py'
       - 'frontend/portal-pilot.js'
       - 'frontend/portal-mobile.js'
-      - 'tests/browser/employee-control-native-link.spec.js'
       - '.github/workflows/employee-control-route-shadow-off.yml'
 permissions: {contents: read}
 jobs:
@@ -42,7 +41,19 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt
-      - run: python -m pytest -q deploy/closed_portal_owner_off/test_employee_control_gateway_off.py
+      - name: Materialize exact isolated candidate, not canonical Sales source
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/control-overlay"
+          git worktree add --detach "$stage" HEAD
+          o="$stage/deploy/closed_portal_owner_off/control_overlay"
+          cp "$o/portal_pilot.py" "$stage/routes/portal_pilot.py"
+          cp "$o/private_employee_launcher.py" "$stage/deploy/closed_portal_owner_off/private_employee_launcher.py"
+          cp "$o/portal-pilot.js" "$stage/frontend/portal-pilot.js"
+          cp "$o/portal-mobile.js" "$stage/frontend/portal-mobile.js"
+          cp "$o/employee_control_gateway_fixture.py" "$stage/deploy/closed_portal_owner_off/test_employee_control_gateway_off.py"
+          cd "$stage"
+          PYTHONPATH="$stage/deploy/closed_portal_owner_off:$stage" python -m pytest -q deploy/closed_portal_owner_off/test_employee_control_gateway_off.py
       - name: Catalog preflight refuses absent and PUBLIC scoped reader
         run: |
           set -euo pipefail
@@ -78,9 +89,6 @@ jobs:
   browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: tests/browser
     steps:
       - uses: actions/checkout@v4
         with:
@@ -89,6 +97,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install --ignore-scripts --no-package-lock
-      - run: npx playwright install --with-deps chromium
-      - run: npx playwright test employee-control-native-link.spec.js
+      - name: Isolated exact UI overlay and real browser
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/control-browser"
+          git worktree add --detach "$stage" HEAD
+          o="$stage/deploy/closed_portal_owner_off/control_overlay"
+          cp "$o/portal-pilot.js" "$stage/frontend/portal-pilot.js"
+          cp "$o/portal-mobile.js" "$stage/frontend/portal-mobile.js"
+          cp "$o/browser_fixture.js" "$stage/tests/browser/employee-control-native-link.spec.js"
+          cd "$stage/tests/browser"
+          npm install --ignore-scripts --no-package-lock
+          npx playwright install --with-deps chromium
+          npx playwright test employee-control-native-link.spec.js

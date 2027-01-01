@@ -8,6 +8,12 @@ Sales revenue-only link/route and existing native auth/session stay unchanged.
 
 ## Narrow changes and duplicate-route lesson
 
+All modified launcher, registrar and frontend bytes are separate exact
+candidate files in control_overlay/. Canonical #1107 source is unchanged,
+so the current Sales operator's prior SHA pins remain valid. CI materializes
+them only into a disposable detached checkout; real host must use a new
+protected overlay and independently pin it.
+
 The explicit isolated_control_mount registrar mode (default False)
 skips legacy register_control/register_portal_control_mobile and the
 two ordinary read assets only when native employee ControlMount is

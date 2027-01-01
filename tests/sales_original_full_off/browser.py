@@ -6,7 +6,7 @@ import json,sys,threading
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright,expect
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"deploy/closed_portal_owner_off"))
 import sales_original_frontend as f
 DIRECTORY=[{"key":"a","name":"Ресторан А","territory_manager_id":1,"territory_manager_name":"Территория А"},{"key":"b","name":"Ресторан Б","territory_manager_id":1,"territory_manager_name":"Территория А"}]
@@ -15,19 +15,19 @@ def desktop(body):
     amount=1000*len(rows)
     metrics={"sales":1000,"checks":10,"avg_check":100,"discount":50,"discount_share":.05}
     return {"success":True,"data":{"overview":{"has_data":True,"has_iiko_revenue":True,"total_sales":amount,
-       "total_transactions":10*len(rows),"avg_check":100,"discount_amount":50*len(rows),"discount_share":.05,
-       "previous_metrics":{"total_sales":800*len(rows),"checks":8*len(rows),"avg_check":100,"discount_share":.04}},
+       "checks":10*len(rows),"total_transactions":10*len(rows),"avg_check":100,"discounts":50*len(rows),"discount_share":.05,
+       "previous_metrics":{"total_sales":800*len(rows),"checks":8*len(rows),"avg_check":100,"discounts":40*len(rows),"discount_share":.04}},
        "daily_trend":[],"by_restaurant":[{**r,"total_sales":1000,"profit":None} for r in rows],
        "executive_restaurants":[{**r,"current":metrics,"previous":{**metrics,"sales":800}} for r in rows],
        "by_order_type":[{"type":"Зал","sales":amount,"checks":10*len(rows),"previous_sales":800*len(rows)}],
-       "previous_total_sales":800*len(rows),"turnover_chart":{"points":[],"granularity":"day","previous_has_data":False},
+       "previous_total_sales":800*len(rows),"turnover_chart":{"points":[{"label":str(h)+":00","total":amount/2,"hall":amount/2,"delivery":0,"app":0,"kiosk":0,"checks":5*len(rows),"discounts":25*len(rows),"has_data":True,"previous_has_data":True,"previous":{"total":400*len(rows),"hall":400*len(rows),"delivery":0,"app":0,"kiosk":0,"checks":4*len(rows),"discounts":20*len(rows)}} for h in (9,10)],"granularity":"hour","cutoff_hour":11,"previous_has_data":True},
        "hourly_by_order_type":[],"hourly_revenue":[],"restaurant_channels":[],"by_payment":[],"imports":[],"daily_summaries":[]}}
 def mobile(body):
     rows=DIRECTORY if not body.get("restaurant_keys") else [r for r in DIRECTORY if r["key"] in body["restaurant_keys"]]
     amount=1000*len(rows)
     return {"has_data":True,"turnover":amount,"previous_turnover":800*len(rows),"restaurants":rows,"comparisons":[],
        "metrics":{"checks":10*len(rows),"avg_check":100,"discount_share":.05},"previous_metrics":{"checks":8*len(rows),"avg_check":100,"discount_share":.04},
-       "channels":[{"key":"hall","turnover":amount,"previous":800*len(rows),"checks":10*len(rows),"previous_checks":8*len(rows)}]}
+       "timeline":[{"label":str(h).zfill(2)+":00","actual":amount/2,"previous":400*len(rows)} for h in (9,10)],"cutoff_hour":11,"channels":[{"key":"hall","turnover":amount,"previous":800*len(rows),"checks":10*len(rows),"previous_checks":8*len(rows)}]}
 calls=[]
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*a):pass
@@ -77,7 +77,7 @@ def visit(browser,path,mob):
     page.screenshot(path=str(out/((("reference" if path.startswith("/reference") else "native")+"-"+("mobile" if mob else "desktop")+".png"))),full_page=True,animations="disabled")
     selector="#report" if mob else "#sales-page-content"
     # Exact text and computed design density; separate contexts avoid saved layout differences.
-    snapshot=page.locator(selector).evaluate("(e)=>({text:e.innerText,html:e.innerHTML,style:getComputedStyle(e).fontFamily})")
+    snapshot=page.locator(selector).evaluate("(e)=>({text:e.innerText,style:getComputedStyle(e).fontFamily,layout:[...e.querySelectorAll(\".v47-widget,.sales-compact-kpis,.hero,.metrics,.sales-mix\")].map(n=>{const r=n.getBoundingClientRect();return [n.className,Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height)]})})")
     return page,snapshot,errors
 with sync_playwright() as p:
     browser=p.chromium.launch()
@@ -85,13 +85,15 @@ with sync_playwright() as p:
     b,new,errors=visit(browser,"/sales",False)
     assert old["text"]==new["text"],(old["text"],new["text"])
     assert old["style"]==new["style"]
+    assert old["layout"]==new["layout"],(old["layout"],new["layout"])
     assert b.locator("#sales-login-screen").is_hidden()
     b.locator('[data-rest-period="yesterday"]').click()
     b.locator(".v47-overview").wait_for()
     b.locator("#restaurant-select").click()
     b.locator("#sales-restaurant-options input[value=b]").uncheck()
     b.locator("#exec-rest-apply").click()
-    b.wait_for_function("document.querySelector('.v47-ranking-table tbody')?.innerText.includes('Ресторан А') && !document.querySelector('.v47-ranking-table tbody')?.innerText.includes('Ресторан Б')")
+    expect(b.locator(".v47-ranking-table tbody")).to_contain_text("Ресторан А")
+    expect(b.locator(".v47-ranking-table tbody")).not_to_contain_text("Ресторан Б")
     before=len(calls)
     for path,body in [("/api/sales/iiko/emergency-sync",{}),("/api/sales/plans",{"action":"save"}),("/api/sales/login",{}),("/api/sales/order-type-settings",{"action":"save"})]:
         assert b.evaluate("async ([path,body])=>(await fetch(path,{method:'POST',body:JSON.stringify(body)})).status",[path,body])==403
@@ -102,10 +104,11 @@ with sync_playwright() as p:
     b,new,errors=visit(browser,"/sales/mobile",True)
     assert old["text"]==new["text"],(old["text"],new["text"])
     assert old["style"]==new["style"]
+    assert old["layout"]==new["layout"],(old["layout"],new["layout"])
     b.locator("#choose-restaurants").click()
     b.locator("#restaurant-list input[value=b]").uncheck()
     b.locator("#apply-restaurants").click()
-    b.wait_for_function("document.querySelector('#live-amount')?.textContent.includes('1')")
+    expect(b.locator("#live-amount")).to_contain_text("1")
     assert not errors,errors;browser.close()
 server.shutdown()
 print("EXACT_OLD_SALES_DESKTOP_MOBILE_NATIVE_READONLY_BROWSER_OK")

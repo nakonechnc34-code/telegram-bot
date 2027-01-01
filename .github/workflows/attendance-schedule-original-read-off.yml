@@ -1,0 +1,38 @@
+name: Табель и Расписание • изолированное чтение OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/attendance_schedule_read_off/**'
+      - '.github/workflows/attendance-schedule-original-read-off.yml'
+permissions:
+  contents: read
+concurrency:
+  group: original-read-off-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  synthetic:
+    name: PG17 + two private readers + native session + Chromium
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Проверить точный коммит и окружение
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          psql --version
+          docker version
+          for script in deploy/attendance_schedule_read_off/*.sh; do bash -n "$script"; done
+          python -m pip install -r requirements.txt psycopg2-binary==2.9.13 playwright==1.57.0
+          python -m playwright install --with-deps chromium
+      - name: Вход с главной, чтение, отзыв прав и откат
+        run: bash deploy/attendance_schedule_read_off/rehearse.sh --containers

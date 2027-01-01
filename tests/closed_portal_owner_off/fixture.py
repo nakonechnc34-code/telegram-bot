@@ -226,3 +226,53 @@ async def exercise_sales():
     await runner.cleanup()
 asyncio.run(exercise_sales())
 print("CLOSED_ACTUAL_SALES_EXCLUSIVE_DISPATCH_NATIVE_SESSION_OK")
+
+# Exact public owner-only wrapper with kernel Unix peer and actual native auth.
+import socket as _socket
+import stat as _stat
+from public_owner_runtime import build as public_build,acl as public_acl,ACL_XATTR
+import public_proxy_guard_off as public_guard
+with tempfile.TemporaryDirectory() as d:
+    directory=Path(d);directory.chmod(0o700)
+    path=directory/"acl.sock"
+    sock=_socket.socket(_socket.AF_UNIX,_socket.SOCK_STREAM)
+    try:
+        sock.bind(str(path));path.chmod(0o600)
+        os.setxattr(directory,ACL_XATTR,public_acl(19001,7,1),follow_symlinks=False)
+        os.setxattr(path,ACL_XATTR,public_acl(19001,6,6),follow_symlinks=False)
+        assert _stat.S_IMODE(directory.stat().st_mode)==0o710 and _stat.S_IMODE(path.stat().st_mode)==0o660
+        assert os.getxattr(directory,ACL_XATTR)==public_acl(19001,7,1)
+        assert os.getxattr(path,ACL_XATTR)==public_acl(19001,6,6)
+    finally:sock.close()
+async def exercise_public_owner():
+    import json
+    app=public_build(p,p.owner_backend(lconn,sconn,99),public_guard,os.getuid())
+    runner=web.AppRunner(app,access_log=None);await runner.setup()
+    with tempfile.TemporaryDirectory() as d:
+        path=Path(d)/"public.sock";await web.UnixSite(runner,str(path)).start()
+        host={"Host":p.HOST,"Origin":p.ORIGIN,"X-Wokker-Verified-Client-IP":"203.0.113.8"}
+        async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=str(path)),cookie_jar=aiohttp.DummyCookieJar()) as client:
+            base="http://"+p.HOST
+            async def req(method,path,h=None,**kwargs):
+                async with client.request(method,base+path,headers={**host,**(h or {})},allow_redirects=False,**kwargs) as r:
+                    return r.status,await r.read(),r.headers,r.cookies
+            status,body,headers,_=await req("GET","/")
+            assert status==200 and b'form id="login"' in body and "Set-Cookie" not in headers
+            assert (await req("GET","/api/portal/session"))[0]==401
+            assert (await req("GET","/api/portal/workspace"))[0]==401
+            assert (await req("GET","/sales"))[0]==404
+            assert (await req("GET","/api/portal/session",{"X-Forwarded-For":"1.2.3.4"}))[0]==400
+            status,_,_,cookies=await req("POST","/api/portal/login",json={"login":"own99","password":password})
+            assert status==200
+            h={"Cookie":central.PORTAL_COOKIE_NAME+"="+cookies[central.PORTAL_COOKIE_NAME].value}
+            status,body,_,_=await req("GET","/api/portal/workspace",h)
+            assert status==200 and json.loads(body)["connected_modules"]=={}
+            assert (await req("GET","/sales",h))[0]==404
+            assert (await req("GET","/api/portal/closed/sales/revenue-preview",h))[0]==404
+            assert (await req("GET","/admin",h))[0]==404
+            assert (await req("POST","/api/portal/logout",h))[0]==200
+            assert (await req("GET","/api/portal/session",h))[0]==401
+            assert sql("SELECT count(*) FROM central_pilot.web_sessions")== (0,)
+    await runner.cleanup()
+asyncio.run(exercise_public_owner())
+print("PUBLIC_OWNER_UNIX_PROXY_NATIVE_LOGIN_NO_MODULES_ACL_FIXTURE_OK")

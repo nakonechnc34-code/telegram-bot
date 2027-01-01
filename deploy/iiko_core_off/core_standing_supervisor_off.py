@@ -28,7 +28,7 @@ def uid(v):
 def utc(v):
     t=datetime.fromisoformat(v);need(t.utcoffset()==timedelta(0));return t
 def enc(v):return json.dumps(v,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()
-def sha(v):return hashlib.sha256(enc(v)).hexdigest()
+def sha(v):return hashlib.sha256(v if type(v)is bytes else enc(v)).hexdigest()
 
 def validate_authority(a):
     need(set(a)==set("format account revision credential_fingerprint company_fingerprint binding_sha256 owner_reference owner_source_sha256 approved_at active_until revoked same_triplet all_known_other_callers_fenced unknown_external_callers_accepted remaining_capacity_unknown exact_stages limits max_calls_per_cycle max_calls_rolling_hour no_provider_writes no_stoplists no_telegram no_extra_history allow_known_finite_429_new_generation scoped_reader_only".split()))

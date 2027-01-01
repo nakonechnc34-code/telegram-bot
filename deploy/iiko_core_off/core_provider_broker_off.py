@@ -112,9 +112,12 @@ def persist(journal,claim,sealed):
     try:os.fsync(fd)
     finally:os.close(fd)
 def issue(q,req,actual,key,journal,clock=now):
-    need(type(req)is dict and set(req)=={"version","operation","request","method","ordinal","nonce"} and req["version"]==1 and req["operation"]=="ISSUE_PROVIDER_TICKET")
-    need(type(req["ordinal"])is int and 0<=req["ordinal"]<6 and req["method"]==p.PATHS[req["ordinal"]]);p.uid(req["request"]);p.pin(req["nonce"])
-    evidence=actual.inspect();claim=actual.claim();need(claim["request"]==req["request"] and claim["method"]==req["method"])
+    need(type(req)is dict and req.get("version")==1)
+    direct=req.get("operation")=="ISSUE_PROVIDER_TICKET"
+    need((direct and set(req)=={"version","operation","request","method","ordinal","nonce"}) or (req.get("operation")=="ISSUE_NEXT_CLAIM_TICKET" and set(req)=={"version","operation","method","ordinal","nonce"}))
+    need(type(req["ordinal"])is int and 0<=req["ordinal"]<6 and req["method"]==p.PATHS[req["ordinal"]]);p.pin(req["nonce"])
+    if direct:p.uid(req["request"])
+    evidence=actual.inspect();claim=actual.claim();need(claim["method"]==req["method"] and (not direct or claim["request"]==req["request"]))
     t=clock();expiry=min(t+timedelta(seconds=4),p.time(claim["lease_until"])-timedelta(milliseconds=1))
     ticket=p.ticket(q["perimeter"],evidence,claim,req["ordinal"],req["nonce"],t,expiry);sealed=p.seal_ticket(ticket,key);persist(journal,claim,sealed)
     return dict(version=1,status="ISSUED",claim=claim,sealed=sealed)

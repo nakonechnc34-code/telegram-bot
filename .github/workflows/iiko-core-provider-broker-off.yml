@@ -4,6 +4,8 @@ on:
     paths:
       - 'deploy/iiko_core_off/core_provider_broker_off.py'
       - 'deploy/iiko_core_off/test_core_provider_broker_off.py'
+      - 'deploy/iiko_core_off/core_combined_sales_brokered_relay_off.py'
+      - 'deploy/iiko_core_off/test_core_brokered_relay_off.py'
       - '.github/workflows/iiko-core-provider-broker-off.yml'
 permissions:
   contents: read
@@ -18,5 +20,6 @@ jobs:
           persist-credentials: false
       - run: |
           cd deploy/iiko_core_off
-          sudo -n python3 -m unittest -v test_core_provider_broker_off.py
+          sudo -n python3 -m unittest -v test_core_provider_broker_off.py test_core_brokered_relay_off.py
           python3 -I -B core_provider_broker_off.py
+          python3 -I -B core_combined_sales_brokered_relay_off.py

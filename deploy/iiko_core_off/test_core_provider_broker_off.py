@@ -27,6 +27,8 @@ class Broker(unittest.TestCase):
             self.assertTrue(f.exists());self.assertEqual(f.stat().st_mode&0o777,0o400)
             self.assertTrue(json.loads(f.read_text())["unknown_until_reconciled"])
             with self.assertRaises(FileExistsError):b.issue({"perimeter":self.policy},self.req,actual,key,journal,lambda:self.now)
+            nextreq={k:v for k,v in self.req.items() if k!="request"};nextreq["operation"]="ISSUE_NEXT_CLAIM_TICKET"
+            with self.assertRaises(FileExistsError):b.issue({"perimeter":self.policy},nextreq,actual,key,journal,lambda:self.now)
             with self.assertRaises(ValueError):b.issue({"perimeter":self.policy},dict(self.req,request=str(uuid4())),actual,key,journal,lambda:self.now)
             self.assertTrue(b.consume_to_journal(relay,value["sealed"],key,self.claim,p.PATHS[0],self.now,os.geteuid(),os.getegid()))
             with self.assertRaises(FileExistsError):b.consume_to_journal(relay,value["sealed"],key,self.claim,p.PATHS[0],self.now,os.geteuid(),os.getegid())

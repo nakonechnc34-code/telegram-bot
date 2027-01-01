@@ -39,17 +39,22 @@ def prepare(secret):
     import db
     def denied(*a,**k):raise RuntimeError("HOLD legacy DB access")
     db.get_conn=db.get_pool=db.init_pool=db.init_async_pool=denied
-def build(backend, *, sales_mount=None):
+def build(backend, *, sales_mount=None, control_mount=None):
     from aiohttp import web
     from routes import portal_pilot as portal
     if not all(os.getenv(k)==v for k,v in FLAGS.items()) or not backend.allowed():raise RuntimeError("HOLD")
     read_paths,post_paths=READS,POSTS
-    scope_filter=None
+    scope_filter=control_filter=None
     if sales_mount is not None:
         from employee_sales_mount import EmployeeSalesMount,READS as sales_reads,POSTS as sales_posts
         if type(sales_mount)is not EmployeeSalesMount:raise RuntimeError("HOLD Sales mount")
         sales_mount.preview.read();read_paths,post_paths=READS|sales_reads,POSTS|sales_posts
         scope_filter=sales_mount.workspace
+    if control_mount is not None:
+        from deploy.closed_portal_owner_off.employee_control_mount import ControlMount,READS as control_reads,POSTS as control_posts
+        if type(control_mount)is not ControlMount or read_paths&control_reads or post_paths&control_posts:raise RuntimeError('HOLD Control mount')
+        read_paths,post_paths=read_paths|control_reads,post_paths|control_posts
+        control_filter=control_mount.workspace_filter
     @web.middleware
     async def exact(request,handler):
         if (request.headers.getall("Host",[])!=[HOST] or any(k.lower() in {"authorization","forwarded","x-real-ip"} or k.lower().startswith(("x-forwarded-","x-wokker-")) for k in request.headers)
@@ -65,7 +70,7 @@ def build(backend, *, sales_mount=None):
     app=web.Application(client_max_size=16*1024,middlewares=[exact])
     # No scope authority yet: native registrar filters both mobile/desktop workspaces
     # to empty module sets. The real Sales mount requires a separate reviewed source.
-    if not portal.register_portal_pilot(app,frontend=FRONTEND,employee_pilot=backend,employee_workspace_filter=scope_filter,isolated_sales_mount=sales_mount is not None):raise RuntimeError("HOLD")
+    if not portal.register_portal_pilot(app,frontend=FRONTEND,employee_pilot=backend,employee_workspace_filter=scope_filter,isolated_sales_mount=sales_mount is not None,employee_control_filter=control_filter,isolated_control_mount=control_mount is not None):raise RuntimeError("HOLD")
     async def root(request):return portal.primary_portal_page(request)
     async def favicon(request):return web.Response(body=(FRONTEND/"wokker-winter-favicon.ico").read_bytes(),content_type="image/x-icon")
     async def icon(request):return web.Response(body=(FRONTEND/"portal-icon-192.png").read_bytes(),content_type="image/png")
@@ -73,6 +78,7 @@ def build(backend, *, sales_mount=None):
     app.router.add_get("/",root,allow_head=False);app.router.add_get("/favicon.ico",favicon,allow_head=False)
     app.router.add_get("/portal-icon-192.png",icon,allow_head=False);app.router.add_get("/portal-mobile.webmanifest",manifest,allow_head=False)
     if sales_mount is not None:sales_mount.mount(app)
+    if control_mount is not None:control_mount.mount(app)
     if app.cleanup_ctx or len(app.on_startup)!=1 or "app" in sys.modules:raise RuntimeError("HOLD native registrar startup")
     return app
 if __name__=="__main__":

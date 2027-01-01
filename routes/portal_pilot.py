@@ -155,9 +155,11 @@ def connected_for(user, *, primary=False):
     return modules, connected
 
 
-def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=None, employee_pilot=None, employee_workspace_filter=None, isolated_sales_mount=False):
+def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=None, employee_pilot=None, employee_workspace_filter=None, isolated_sales_mount=False, employee_control_filter=None, isolated_control_mount=False):
     if type(isolated_sales_mount) is not bool or (isolated_sales_mount and (employee_pilot is None or employee_workspace_filter is None)):
         raise TypeError('isolated Sales requires explicit native employee scope')
+    if type(isolated_control_mount) is not bool or (isolated_control_mount != (employee_control_filter is not None)) or (isolated_control_mount and employee_pilot is None):
+        raise TypeError('isolated Control requires explicit native employee scope')
     if employee_workspace_filter is not None and employee_pilot is None:
         raise TypeError('employee workspace scope requires native employee auth')
     if not pilot_enabled():
@@ -268,6 +270,10 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=No
                 link = await employee_workspace_filter(user, prior, mobile)
                 if link in ("/sales", "/sales/mobile"):
                     released["sales"] = link
+            if isolated_control_mount and connected.get("control") == CONTROL_PATH:
+                link = await employee_control_filter(user, CONTROL_PATH, mobile)
+                if link == CONTROL_PATH:
+                    released["control"] = link
             return {"name": user.get("full_name") or "", "position": user.get("position") or "",
                     "workdesk_role": role_for(user.get("position"), user.get("is_super_admin") is True).value,
                     "preview_modules": list(released), "connected_modules": released,
@@ -375,6 +381,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=No
                                                   role == Role.HR, visible)}, headers=_HEADERS)
 
     for path in _ASSETS:
+        if isolated_control_mount and path in (CONTROL_PATH+'.js',CONTROL_PATH+'.css'):
+            continue
         app.router.add_get(path, asset)
     app.router.add_get("/api/portal/desktop/vitrine", desktop_holiday_status, allow_head=False)
     for path in _DESKTOP_HOLIDAY_ASSETS:
@@ -395,8 +403,11 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=No
     register_academy(app, directory, module_allowed, upload_dir)
     register_orders(app, directory, orders_allowed)
     register_staff(app, directory, module_allowed, upload_dir)
-    register_control(app, directory)
-    register_portal_control_mobile(app, directory)
+    # A separately mounted ordinary reader owns all Control paths. Do not
+    # register the legacy desktop/mobile executor beside it.
+    if not isolated_control_mount:
+        register_control(app, directory)
+        register_portal_control_mobile(app, directory)
     # An explicitly mounted native scoped Sales reader owns its routes. The
     # legacy mobile page and home-preview would otherwise win aiohttp resolution.
     if not isolated_sales_mount:

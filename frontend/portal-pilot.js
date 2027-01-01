@@ -370,6 +370,11 @@ async function loadWorkspace() {
       const hasAccess = maybe[key] === target;
       const projectReady = role === "project_lead" && ["time", "academy"].includes(key);
       const ready = standards || full || projectReady || key === "schedule" || key === "medbooks" || liveForRole[role]?.has(key);
+      // Explicit native ordinary reader, never substitute legacy mobile execution.
+      if (!standards && key === "control" && maybe.control === "/portal-pilot/control") {
+        if (ready) appendTile(node("sections"), name, "/portal-pilot/control");
+        continue;
+      }
       if (!standards && key === "control" && touchControl.matches) {
         if (ready && user.control_mobile === "/control/mobile") appendTile(node("sections"), name, "/control/mobile");
         else if (held.has(key)) appendTile(node("sections"), name, null, soon);
@@ -429,7 +434,7 @@ async function loadWorkspace() {
     }
   } else {
     for (const [key, name, original, prior] of sections) {
-      const target = atHome ? original : prior;
+      const target = key === "control" && user.connected_modules?.control === "/portal-pilot/control" ? "/portal-pilot/control" : atHome ? original : prior;
       if (target && user.connected_modules?.[key] === target) appendTile(node("sections"), name, target);
     }
   }

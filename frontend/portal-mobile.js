@@ -1612,6 +1612,7 @@ function showLogin(message = "") {
 function targetFor(key, user, grants) {
   const [, path, mobile] = byKey[key];
   if (key === "control") {
+    if (grants.control === "/portal-pilot/control") return "/portal-pilot/control";
     if (user.control_mobile === "/mobile/control") return "/mobile/control";
     return user.control_mobile === mobile ? mobile : null;
   }

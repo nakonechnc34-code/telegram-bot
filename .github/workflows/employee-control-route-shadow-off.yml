@@ -1,0 +1,94 @@
+name: Native CONTROL route shadow OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/employee_control_*'
+      - 'deploy/closed_portal_owner_off/test_employee_control_*'
+      - 'routes/portal_pilot.py'
+      - 'deploy/closed_portal_owner_off/private_employee_launcher.py'
+      - 'frontend/portal-pilot.js'
+      - 'frontend/portal-mobile.js'
+      - 'tests/browser/employee-control-native-link.spec.js'
+      - '.github/workflows/employee-control-route-shadow-off.yml'
+permissions: {contents: read}
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: control_catalog_fixture
+          POSTGRES_USER: fixture_admin
+          POSTGRES_PASSWORD: fixture_only_password
+        options: >-
+          --health-cmd "pg_isready -U fixture_admin -d control_catalog_fixture"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+        ports:
+          - 5432:5432
+    env:
+      DATABASE_URL: postgresql://nobody@/no_legacy_db?host=/nonexistent-wokker-legacy
+      ADMIN_PASSWORD: unused-fixture-sentinel
+      PYTHON_DOTENV_DISABLED: '1'
+      PGPASSWORD: fixture_only_password
+      PYTHONPATH: ${{ github.workspace }}/deploy/closed_portal_owner_off:${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pytest -q deploy/closed_portal_owner_off/test_employee_control_gateway_off.py
+      - name: Catalog preflight refuses absent and PUBLIC scoped reader
+        run: |
+          set -euo pipefail
+          psql=(psql -h 127.0.0.1 -p 5432 -U fixture_admin -d control_catalog_fixture -XqAt -v ON_ERROR_STOP=1)
+          file=deploy/closed_portal_owner_off/employee_control_role_preflight.sql
+          "${psql[@]}" -f "$file" | grep '^HOLD_CONTROL_ROLE_OR_SCHEMA_ABSENT|'
+          "${psql[@]}" -c "CREATE ROLE wokker_control_read LOGIN NOINHERIT; CREATE ROLE wokker_control_read_owner NOLOGIN NOINHERIT; CREATE SCHEMA wokker_control_read_views AUTHORIZATION wokker_control_read_owner; GRANT USAGE ON SCHEMA public TO PUBLIC"
+          "${psql[@]}" -f "$file" | grep '^HOLD_CONTROL_PUBLIC_SCOPE|'
+      - name: Exact candidate Caddy config parse, never run public config
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/control-shadow"
+          python - "$RUNNER_TEMP/control-shadow" <<'PY'
+          from pathlib import Path
+          import sys
+          from deploy.closed_portal_owner_off.employee_control_shadow_off import candidate,shadow
+          root=Path(sys.argv[1])
+          raw=Path("deploy/wokker-maintenance-off/Caddyfile.employee-sales-pilot").read_bytes()
+          (root/"candidate").write_bytes(candidate(raw))
+          (root/"shadow").write_bytes(shadow(raw,18089))
+          PY
+          img=caddy:2.6.2@sha256:16f4d944907ac8adc93e11df3e4d1b8405d42e4f45e6bc1aae4eb1119552ee79
+          docker pull "$img"
+          for cfg in candidate shadow; do
+            docker run --rm --network none -v "$RUNNER_TEMP/control-shadow/$cfg:/etc/caddy/Caddyfile:ro" "$img" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          done
+      - name: Default remains OFF
+        run: |
+          set +e
+          for m in employee_control_mount employee_control_peer_off employee_control_shadow_off; do
+            python -m deploy.closed_portal_owner_off.$m; test "$?" = 78 || exit 1
+          done
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tests/browser
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --ignore-scripts --no-package-lock
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test employee-control-native-link.spec.js

@@ -1,0 +1,20 @@
+name: Private owner Sales combined native smoke contract OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/combined_native_sales_smoke.py'
+      - 'deploy/closed_portal_owner_off/test_combined_native_sales_smoke.py'
+      - '.github/workflows/private-owner-sales-combined-smoke-off.yml'
+permissions: {contents: read}
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          cd deploy/closed_portal_owner_off
+          python3 -B -m unittest test_combined_native_sales_smoke -v

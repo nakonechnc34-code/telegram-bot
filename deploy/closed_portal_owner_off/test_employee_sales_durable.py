@@ -180,6 +180,18 @@ class DurableContract(unittest.TestCase):
         with patch.object(opmod.os.path,"lexists",return_value=True),patch.object(opmod.os,"getxattr",return_value=b"acl"),patch.object(opmod.time,"sleep"):
             self.assertIs(opmod.wait_ready_socket(op,99,child),ready)
         self.assertEqual(http.lstat.call_count,3)
+    def test_shadow_refuses_cookie_and_any_write(self):
+        import asyncio
+        import public_employee_sales_durable_runtime as runtime
+        from multidict import CIMultiDict
+        handler=AsyncMock(return_value=web.Response(status=401))
+        for method,headers in (("POST",{}),("GET",{"Cookie":"fixture"}),("GET",{"Authorization":"fixture"})):
+            request=SimpleNamespace(method=method,headers=CIMultiDict(headers))
+            self.assertEqual(asyncio.run(runtime.anonymous_shadow_only(request,handler)).status,403)
+        handler.assert_not_awaited()
+        req=SimpleNamespace(method="GET",headers=CIMultiDict())
+        self.assertEqual(asyncio.run(runtime.anonymous_shadow_only(req,handler)).status,401)
+        handler.assert_awaited_once()
     def test_caddy_shadow_only_loopback_same_exact_routes(self):
         import employee_sales_durable_operator as opmod
         from pathlib import Path

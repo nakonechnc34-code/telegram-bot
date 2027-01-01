@@ -25,7 +25,7 @@ SOURCES={
  "employee_sales_mount.py": "9f2df61f2e90342a05f8f7640818374522a693113801a6c6688a20f821a6550c",
  "employee_sales_directory.py": "ad5986452688f6e7c2b66661811562020ee5c2fc8088311782e697eba6d87d6f",
  "employee_sales_directory_peer.py": "fe55eca90a3843fd0cdef9f50f495da255148090e6fc700b8633b727eaa1f4c1",
- "public_employee_sales_durable_runtime.py": "debe76d578a584e9d571be9f2d6a6391d4c2efa3258acbd9e9bfeb025cc7f510",
+ "public_employee_sales_durable_runtime.py": "6209fbc8b94d141b796c6485b075fa41a305957761768b6ec4971d7fa0c8c3d6",
  "sales_private_mount.py": "8b472957a9aa5a0e0515e03e9d186b73be18874cd98111a4c08b7765bc34e5ee",
  "Caddyfile.employee-sales-pilot": "ad0464b63ba8066f8d10d6764c67f72ace41e1f9b21523afe93587e091f8f52e"
 }

@@ -682,7 +682,7 @@ class Guard:
     def __init__(self,vault,allowed=None):
         self.vault=vault;self.allowed=allowed or {};self.worker=None;self.retirement=False;self.retiring=set();self.retired=set()
     def allow_public_retirement(self):
-        self.retirement=not any(x.get("name") in (FULL_SIDE_NAME,FULL_READER_NAME) for x in self.allowed)
+        self.retirement=not any(x.get("name") in (FULL_SIDE_NAME,FULL_READER_NAME) for x in self.allowed.values())
     def __call__(self,docker,extra=(),worker=None):
         raw=docker("ps","-aq","--no-trunc").decode().splitlines();ids=set(raw)
         need(len(ids)==len(raw) and all(ident(x) for x in ids) and not self.retired.intersection(ids))

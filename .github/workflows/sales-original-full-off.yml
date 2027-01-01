@@ -1,0 +1,28 @@
+name: Exact original Sales native readonly frontend OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/sales_original_frontend.py'
+      - 'deploy/closed_portal_owner_off/sales_original_readonly_guard.js'
+      - 'tests/sales_original_full_off/**'
+      - '.github/workflows/sales-original-full-off.yml'
+permissions: {contents: read}
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: pip install aiohttp playwright
+      - run: python3 -B tests/sales_original_full_off/test_original.py
+      - run: python -m playwright install --with-deps chromium webkit
+      - run: python3 -B tests/sales_original_full_off/browser.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sales-original-full-comparison
+          path: sales-original-full-artifacts/
+          if-no-files-found: ignore

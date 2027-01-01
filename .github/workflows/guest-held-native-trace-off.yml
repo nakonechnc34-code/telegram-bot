@@ -47,8 +47,8 @@ jobs:
           git fetch --no-tags --depth=1 origin 41a11da47e4b4dc814c9e4cfbc3979e58e002765
           git show 41a11da47e4b4dc814c9e4cfbc3979e58e002765:android-native/src/ru/wokker/nativepilot/NativeHttp.java > "$j/NativeHttp.java"
           git show 41a11da47e4b4dc814c9e4cfbc3979e58e002765:android-native/src/ru/wokker/nativepilot/NativeSessionTicket.java > "$j/NativeSessionTicket.java"
-          test "$(sha256sum "$j/NativeHttp.java" | cut -d' ' -f1)" = a9d42b7e9821cdfbc3030ed23bbbb48cb8d3891962b1b87259a7feb90ad788f89b9
-          test "$(sha256sum "$j/NativeSessionTicket.java" | cut -d' ' -f1)" = ebeb209d6c4ae724bdbaedcfcfa1b0e47294ed87432415dc082656d06c928
+          test "$(sha256sum "$j/NativeHttp.java" | cut -d' ' -f1)" = a9d42b7e9821cdfbc3030ed23bbbb48cb8d3891962b1b87259a7feb90ad788f8
+          test "$(sha256sum "$j/NativeSessionTicket.java" | cut -d' ' -f1)" = 9b9ebeb209d6c4ae724bdbaedcfcfa1b0e47294ed87432415dc082656d06c928
           javac -d "$j" "$j/NativeHttp.java" "$j/NativeSessionTicket.java" tests/native_employee_auth_off/ExistingNativeLoginFixture.java
           WOKKER_FIXTURE_SOCKET="$d" WOKKER_V16_CLASSES="$j" python -B tests/native_employee_auth_off/android_trace_fixture.py
 

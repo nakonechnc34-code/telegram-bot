@@ -53,6 +53,21 @@ class Personal(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.mount.contacts(USER,True))["items"][0]["map_org"],"123456")
         self.contacts.return_value=[dict(CONTACTS[0],active=False)]
         self.assertEqual((await self.client.post(p.DIRECTORY_API,json={})).status,503)
+    async def test_full_reader_uses_server_resolved_key_only(self):
+        from employee_personal_read_peer import PersonalReadPeer
+        reader=object.__new__(PersonalReadPeer)
+        reader.profile=AsyncMock(return_value={"full_name":"Fixture Name","position":"Сотрудник","phone":"synthetic","birth_date":"1990-01-02","hire_date":"2020-03-04","restaurant":"Fixture Point","work_restaurants":None})
+        reader.directory=AsyncMock(return_value=CONTACTS)
+        self.mount.full_reader=reader
+        with patch("routes.portal_session._request_db_key",return_value="a"*64):
+            r=await self.client.post(p.PROFILE_API,json={});self.assertEqual(r.status,200)
+            result=await r.json();self.assertEqual(result["profile"]["phone"],"synthetic");self.assertIs(result["personal_fields_only"],True)
+            reader.profile.assert_awaited_once_with("a"*64,42)
+            self.assertEqual((await self.client.post(p.DIRECTORY_API,json={"user_id":9})).status,400)
+            r=await self.client.post(p.DIRECTORY_API,json={});self.assertEqual(r.status,200)
+            reader.directory.assert_awaited_once_with("a"*64,42)
+            reader.profile.return_value={"full_name":"Other","position":"Сотрудник"}
+            self.assertEqual((await self.client.post(p.PROFILE_API,json={})).status,403)
     def test_exact_roles_and_independent_capability(self):
         self.assertEqual(p.nav(USER,True),{"profile":True,"directory":False})
         self.assertEqual(p.nav(USER,False,True),{"profile":False,"directory":False})

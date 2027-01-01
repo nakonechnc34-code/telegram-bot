@@ -32,19 +32,26 @@ def checked_contacts(rows,native=False):
         keys.add(r["key"])
     return public_directory(rows,native=native)
 class PersonalMobile:
-    def __init__(self,frontend,identity_directory,contact_directory=None):
+    def __init__(self,frontend,identity_directory,contact_directory=None,full_reader=None):
         self.frontend=Path(frontend);self.identity_directory=identity_directory;self.contact_directory=contact_directory
         if not callable(identity_directory) or (contact_directory is not None and not callable(contact_directory)):raise TypeError("HOLD")
+        if full_reader is not None:
+            from employee_personal_read_peer import PersonalReadPeer
+            if type(full_reader)is not PersonalReadPeer or contact_directory is not None:raise TypeError('HOLD full reader')
+        self.full_reader=full_reader
+    @property
+    def directory_ready(self):return self.contact_directory is not None or self.full_reader is not None
     def navigation(self,user,mobile):
-        return nav(user,mobile,self.contact_directory is not None)
+        return nav(user,mobile,self.directory_ready)
     async def current(self,request):
         from routes.portal_session import get_portal_session_user,is_mobile_portal_session,is_portal_host
         if not is_portal_host(request) or not is_mobile_portal_session(request):return None
         user=await get_portal_session_user(request)
         return user if permitted(user) else None
-    async def contacts(self,user,native=False):
-        if not permitted(user,native) or self.contact_directory is None:raise PermissionError("held")
-        return {"items":checked_contacts(await self.contact_directory(),native)}
+    async def contacts(self,user,native=False,session_key=None):
+        if not permitted(user,native) or not self.directory_ready:raise PermissionError("held")
+        rows=await self.full_reader.directory(session_key,user['user_id']) if self.full_reader is not None else await self.contact_directory()
+        return {"items":checked_contacts(rows,native)}
     @web.middleware
     async def middleware(self,request,handler):
         path=request.path
@@ -55,11 +62,11 @@ class PersonalMobile:
         user=await self.current(request)
         if not user:
             return web.Response(status=303,headers={**HEADERS,"Location":"/mobile"}) if request.method=="GET" else web.json_response({"error":"unauthorized"},status=401,headers=HEADERS)
-        if path in (DIRECTORY,DIRECTORY_API) and self.contact_directory is None:
+        if path in (DIRECTORY,DIRECTORY_API) and not self.directory_ready:
             return web.Response(status=404,headers=HEADERS)
         if path in (PROFILE,DIRECTORY) and request.method=="GET":
             raw=(self.frontend/"portal-staff-mobile.html").read_bytes()
-            if self.contact_directory is None:
+            if not self.directory_ready:
                 rows=raw.splitlines(keepends=True)
                 raw=b"".join(row for row in rows if not row.startswith(b'<a href="/mobile/directory"'))
             return web.Response(body=raw,content_type="text/html",charset="utf-8",headers=HEADERS)
@@ -69,13 +76,19 @@ class PersonalMobile:
             if await request.json()!={}:return web.Response(status=400,headers=HEADERS)
         except (ValueError,TypeError):return web.Response(status=400,headers=HEADERS)
         try:
-            if path==PROFILE_API:
+            from routes.portal_session import _request_db_key
+            session_key=_request_db_key(request) if self.full_reader is not None else None
+            if path==PROFILE_API and self.full_reader is not None:
+                profile=await self.full_reader.profile(session_key,user['user_id'])
+                if profile.get('full_name')!=user.get('full_name') or profile.get('position')!=user.get('position'):return web.Response(status=403,headers=HEADERS)
+                data={'profile':profile,'personal_fields_only':True}
+            elif path==PROFILE_API:
                 # The identity directory is optional, profile survives source outage.
                 try:rows=await self.identity_directory()
                 except Exception:rows=[]
                 data=identity(user,rows)
-            else:data=await self.contacts(user)
+            else:data=await self.contacts(user,session_key=session_key)
         except Exception:return web.Response(status=503,headers=HEADERS)
         after=await self.current(request)
-        if not after or after!=user:return web.Response(status=401,headers=HEADERS)
+        if not after or after!=user or (self.full_reader is not None and _request_db_key(request)!=session_key):return web.Response(status=401,headers=HEADERS)
         return web.json_response(data,headers=HEADERS)

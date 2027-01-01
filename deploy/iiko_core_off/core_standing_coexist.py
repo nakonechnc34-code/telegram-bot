@@ -27,6 +27,18 @@ def safe_source(path,vault):
 PUBLIC_NAME="/wokker-owner-public-browser"
 PUBLIC_UID=19001
 PUBLIC_SOCKET_DIR=Path("/run/wokker-portal-public")
+EMPLOYEE_NAME="/wokker-employee-public-browser"
+EMPLOYEE_UID=19002
+EMPLOYEE_SOCKET_DIR=Path("/run/wokker-employee-public")
+EMPLOYEE_RUNTIME_SHA="a357cc3e42877798a7d1c04f494b5974034e81354440facce935c3ecaa0e2314"
+EMPLOYEE_GUARD_SHA="881cb072a772cf3fac4bea1fe6ccbbf232c9a492d19f8a0c276edd1c12d6d9c5"
+PUBLIC_NAMES={PUBLIC_NAME,EMPLOYEE_NAME}
+EMPLOYEE_MOUNTS={
+ "/mnt/wokker-db-secure/socket":False,
+ "/run/wokker-employee-receipt":False,
+ str(EMPLOYEE_SOCKET_DIR):True,
+ "/run/public_employee_runtime.py":False,
+ "/run/public_proxy_guard_off.py":False}
 PUBLIC_MOUNTS={
  "/mnt/wokker-db-secure/socket":False,
  "/run/wokker-owner-receipt":False,
@@ -69,6 +81,55 @@ def public_socket_proof(mounts):
     return dict(receipt_sha256=hashlib.sha256(raw).hexdigest(),directory_device=d.st_dev,directory_inode=d.st_ino,
         socket_device=s.st_dev,socket_inode=s.st_ino,acl_sha256=hashlib.sha256(acl(proxy,7,1)+acl(proxy,6,6)).hexdigest())
 
+def read_root_public(path,mode,limit=16384):
+    p=Path(path);need(p.is_absolute() and p.resolve()==p)
+    fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,"rb") as f:
+        m=os.fstat(f.fileno());need(stat.S_ISREG(m.st_mode) and m.st_uid==0
+           and stat.S_IMODE(m.st_mode)==mode and m.st_nlink==1 and 0<m.st_size<=limit)
+        raw=f.read(limit+1);need(len(raw)==m.st_size);return raw
+def employee_socket_proof(mounts,expected_image):
+    """#1095 entry-only, independently approved exact applied receipt.
+
+    Do not open the employee public.json: it contains an unrelated session
+    secret. The root operator's nonsecret applied receipt pins its digest;
+    current root-owned RO file metadata is bound in the immutable profile.
+    """
+    binds=[x for x in mounts if x["type"]=="bind"];tmp=[x for x in mounts if x["type"]=="tmpfs"]
+    need({x["destination"]:x["rw"] for x in binds}==EMPLOYEE_MOUNTS and len(binds)==5
+         and tmp in ([],[dict(type="tmpfs",source="",destination="/tmp",rw=True)]))
+    src={x["destination"]:x["source"] for x in binds}
+    need(src[str(EMPLOYEE_SOCKET_DIR)]==str(EMPLOYEE_SOCKET_DIR)
+         and src["/mnt/wokker-db-secure/socket"]=="/mnt/wokker-db-secure/socket")
+    rdir=Path(src["/run/wokker-employee-receipt"]);d=rdir.lstat();outer=rdir.parent.lstat()
+    need(rdir.name=="public-receipt" and stat.S_ISDIR(d.st_mode) and d.st_uid==0 and d.st_gid==EMPLOYEE_UID
+         and stat.S_IMODE(d.st_mode)==0o750 and stat.S_ISDIR(outer.st_mode) and outer.st_uid==0 and stat.S_IMODE(outer.st_mode)==0o700)
+    # Exact nonsecret applied result created by #1095 only after its HTTPS
+    # anonymous/no-Sales and Unix socket verification.
+    raw=read_root_public(rdir.parent/"applied.json",0o600);x=json.loads(raw)
+    need(set(x)==set("format plan_pin approval_pin image_id expires_at public_scope peer_receipt_sha256 public_receipt_sha256 socket_device socket_inode".split())
+         and x["format"]=="WOKKER_EMPLOYEE_PUBLIC_BROWSER_APPLIED_V1"
+         and x["public_scope"]=="EXISTING_EMPLOYEE_ENTRY_ONLY_NO_SALES" and x["image_id"]==expected_image
+         and datetime.now(timezone.utc)<utc(x["expires_at"])<=datetime.now(timezone.utc)+timedelta(minutes=20)
+         and all(pin(x[k]) for k in ("plan_pin","approval_pin","peer_receipt_sha256","public_receipt_sha256")))
+    secret_receipt=rdir/"public.json";m=secret_receipt.lstat()
+    need(secret_receipt.resolve()==secret_receipt and stat.S_ISREG(m.st_mode) and m.st_uid==0 and m.st_gid==EMPLOYEE_UID
+         and stat.S_IMODE(m.st_mode)==0o440 and m.st_nlink==1 and 0<m.st_size<16000)
+    # Only public source files (never secret receipt contents) hashed.
+    need(hashlib.sha256(read_root_public(src["/run/public_employee_runtime.py"],0o444,1000000)).hexdigest()==EMPLOYEE_RUNTIME_SHA
+         and hashlib.sha256(read_root_public(src["/run/public_proxy_guard_off.py"],0o444,1000000)).hexdigest()==EMPLOYEE_GUARD_SHA)
+    p=EMPLOYEE_SOCKET_DIR;d=p.lstat()
+    need(p.resolve()==p and stat.S_ISDIR(d.st_mode) and d.st_uid==d.st_gid==EMPLOYEE_UID and stat.S_IMODE(d.st_mode)==0o710)
+    da=os.getxattr(p,"system.posix_acl_access");need(len(da)==44)
+    tag,perm,proxy=struct.unpack_from("<HHI",da,12)
+    need(tag==2 and perm==1 and 0<proxy<2**32-1 and proxy!=EMPLOYEE_UID and da==acl(proxy,7,1))
+    sock=p/"portal.sock";s=sock.lstat();sa=os.getxattr(sock,"system.posix_acl_access")
+    need(set(y.name for y in p.iterdir())=={"portal.sock"} and stat.S_ISSOCK(s.st_mode)
+         and s.st_uid==s.st_gid==EMPLOYEE_UID and stat.S_IMODE(s.st_mode)==0o660 and sa==acl(proxy,6,6)
+         and (s.st_dev,s.st_ino)==(x["socket_device"],x["socket_inode"]))
+    return dict(applied_sha256=hashlib.sha256(raw).hexdigest(),receipt_digest_from_applied=x["public_receipt_sha256"],
+        receipt_metadata=[m.st_dev,m.st_ino,m.st_mtime_ns,m.st_size],directory_device=d.st_dev,directory_inode=d.st_ino,
+        socket_device=s.st_dev,socket_inode=s.st_ino,acl_sha256=hashlib.sha256(da+sa).hexdigest())
 def profile(row,vault,expected_id,expected_image,expected_name):
     need(row["Id"]==ident(expected_id) and row["Image"]==image(expected_image)
          and row["Name"]==expected_name and re.fullmatch("/[A-Za-z0-9_.-]{1,120}",expected_name))
@@ -81,9 +142,11 @@ def profile(row,vault,expected_id,expected_image,expected_name):
          and h.get("IpcMode","") in ("","private","none") and h.get("UTSMode","") in ("","private")
          and not h.get("VolumesFrom") and not h.get("Links") and not h.get("ExtraHosts")
          and re.fullmatch("[1-9][0-9]*(?::[1-9][0-9]*)?",c["User"]))
-    public=expected_name==PUBLIC_NAME
+    public=expected_name in PUBLIC_NAMES
+    public_dir=PUBLIC_SOCKET_DIR if expected_name==PUBLIC_NAME else EMPLOYEE_SOCKET_DIR
+    public_uid=PUBLIC_UID if expected_name==PUBLIC_NAME else EMPLOYEE_UID
     if public:
-        need(row["State"]["Running"] is True and c["User"]=="19001:19001" and h.get("AutoRemove") is True and set(h.get("Tmpfs") or {})=={"/tmp"}
+        need(row["State"]["Running"] is True and c["User"]==f"{public_uid}:{public_uid}" and h.get("AutoRemove") is True and set(h.get("Tmpfs") or {})=={"/tmp"}
              and set(h["Tmpfs"]["/tmp"].split(",")) in ({"rw","noexec","nosuid","nodev","size=16m"},{"rw","noexec","nosuid","nodev","size=16777216"}))
     env=c.get("Env") or []
     names=[]
@@ -98,15 +161,16 @@ def profile(row,vault,expected_id,expected_image,expected_name):
         t=x["Type"];dst=x["Destination"];need(t in ("bind","tmpfs") and type(x["RW"]) is bool and Path(dst).is_absolute())
         need(not any(re.search(r"iiko|credential|admission|egress|docker\.sock",part,re.I) for part in Path(dst).parts))
         if t=="bind":
-            if public and x["Source"]==str(PUBLIC_SOCKET_DIR):
-                need(dst==str(PUBLIC_SOCKET_DIR) and x["RW"] is True);source=str(PUBLIC_SOCKET_DIR)
+            if public and x["Source"]==str(public_dir):
+                need(dst==str(public_dir) and x["RW"] is True);source=str(public_dir)
             else:source=safe_source(x["Source"],vault)
         else:source=x.get("Source","");need(source=="")
         mounts.append(dict(type=t,source=source,destination=dst,rw=x["RW"]))
     mounts.sort(key=lambda x:x["destination"]);need(len({x["destination"] for x in mounts})==len(mounts))
     need(set((row.get("NetworkSettings") or {}).get("Networks") or {})<={"none"})
     stable=dict(id=expected_id,image=expected_image,name=expected_name,config=c,host=h,mounts=mounts)
-    if public:stable["public_socket_proof"]=public_socket_proof(mounts)
+    if expected_name==PUBLIC_NAME:stable["public_socket_proof"]=public_socket_proof(mounts)
+    elif expected_name==EMPLOYEE_NAME:stable["public_socket_proof"]=employee_socket_proof(mounts,expected_image)
     return dict(id=expected_id,image=expected_image,name=expected_name,inspect_sha256=sha(stable),mounts_sha256=sha(mounts))
 def validate_proof(doc,scope_pin,owner_pin,expiry,t):
     need(set(doc)=={"version","action","checked_at","expires_at","scope_sha256","owner_sha256","containers"}
@@ -115,6 +179,7 @@ def validate_proof(doc,scope_pin,owner_pin,expiry,t):
          and timedelta(0)<=t-utc(doc["checked_at"])<=timedelta(minutes=10) and utc(doc["expires_at"])==expiry
          and t<expiry<=utc(doc["checked_at"])+timedelta(hours=2))
     arr=doc["containers"];need(type(arr)is list and 1<=len(arr)<=4 and len({x["id"] for x in arr})==len(arr))
+    need(sum(x.get("name") in PUBLIC_NAMES for x in arr)<=1)
     for x in arr:
         need(set(x)=={"id","image","name","inspect_sha256","mounts_sha256"});ident(x["id"]);image(x["image"])
         pin(x["inspect_sha256"]);pin(x["mounts_sha256"]);need(re.fullmatch("/[A-Za-z0-9_.-]{1,120}",x["name"]))
@@ -127,7 +192,7 @@ class Guard:
         raw=docker("ps","-aq","--no-trunc").decode().splitlines();ids=set(raw)
         need(len(ids)==len(raw) and all(ident(x) for x in ids) and not self.retired.intersection(ids))
         missing=set(self.allowed)-ids
-        need(not missing or (self.retirement and all(self.allowed[x]["name"]==PUBLIC_NAME for x in missing)))
+        need(not missing or (self.retirement and all(self.allowed[x]["name"] in PUBLIC_NAMES for x in missing)))
         self.retired.update(missing)
         new=ids-set(self.allowed)-set(extra)
         need(set(extra)<=ids)
@@ -145,7 +210,7 @@ class Guard:
         for cid,expected in self.allowed.items():
             if cid not in ids:continue
             row,=json.loads(docker("inspect",cid))
-            if self.retirement and expected["name"]==PUBLIC_NAME and row["State"]["Running"] is False:
+            if self.retirement and expected["name"] in PUBLIC_NAMES and row["State"]["Running"] is False:
                 h=row["HostConfig"];need(row["Id"]==cid and row["Name"]==expected["name"] and row["Image"]==expected["image"]
                   and h["NetworkMode"]=="none" and h["AutoRemove"] is True and h["ReadonlyRootfs"] is True and h["Privileged"] is False
                   and not h.get("PortBindings"));self.retiring.add(cid);continue

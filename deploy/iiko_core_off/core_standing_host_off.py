@@ -21,7 +21,7 @@ REVIEW_SHA="2e162df3e8fef3d4f3a7b45717759c66562a8c0ac4ab0bfe06f490bd08512f7d"
 BRIDGE_SHA="7edae92ff992834bec93bfcbf70e86fe87f131f2a20742d2ad402a16baf166cd"
 UID=10011
 TARGET="iiko-core-standing-revenue-evidence"
-CODE_PINS={"core_automatic_runtime_off.py":"046d8cfd2f01d999b848af9b183e952f795cde0264fe009e682ca0551080bd61","core_standing_relay.py":"c1d6ecf71573386ca6d898fd4e3a0d1ebdcad2d03ea4a916c32d53bb17f7d27f","core_automatic_plan_off.py":"f8af83145f835652a89ba1eff0fa8a75e148eb26ef499c60661987e1ec00a77b","core_network_receipt_metrics.py":"97aa7c0974f231de93f9cdf40b340309bee8de1090913a9904277474186ab335","core_network_grouped.py":"8a6a52bec1ef7f62fc012291ae0d7ed336e75de1b4fb7e02300c595acc8fbd24","core_network_revenue_worker.py":"70e805141e7e5cfb1b791ff8ebbd790e414e1715756ba67cd4a3259fc6ec4563","core_network_revenue_release.py":"f7f17db665ba40dacb4ca456781f719204493ca492eeea86fee516265100a3ba","revenue_warmup_fixture.py":"c9eba48414aadbe60ac7900dbda447a6e09c0acbc4f371733a7b81aeba6eb541","core_identity_map_diagnostics.py":"8a3ad63156b103fd4bca1fc13cae6b926a3c2f0ec3be447e84157699b3040672","core_revenue_release.py":"b167191fbcd95f2596ca0886a0e354174a6cce53c192a837da230b8cb280f128"}
+CODE_PINS={"core_automatic_runtime_off.py":"046d8cfd2f01d999b848af9b183e952f795cde0264fe009e682ca0551080bd61","core_standing_relay.py":"c1d6ecf71573386ca6d898fd4e3a0d1ebdcad2d03ea4a916c32d53bb17f7d27f","core_automatic_plan_off.py":"f8af83145f835652a89ba1eff0fa8a75e148eb26ef499c60661987e1ec00a77b","core_network_receipt_metrics.py":"97aa7c0974f231de93f9cdf40b340309bee8de1090913a9904277474186ab335","core_network_grouped.py":"8a6a52bec1ef7f62fc012291ae0d7ed336e75de1b4fb7e02300c595acc8fbd24","core_network_revenue_worker.py":"70e805141e7e5cfb1b791ff8ebbd790e414e1715756ba67cd4a3259fc6ec4563","core_network_revenue_release.py":"f7f17db665ba40dacb4ca456781f719204493ca492eeea86fee516265100a3ba","revenue_warmup_fixture.py":"c9eba48414aadbe60ac7900dbda447a6e09c0acbc4f371733a7b81aeba6eb541","core_identity_map_diagnostics.py":"8a3ad63156b103fd4bca1fc13cae6b926a3c2f0ec3be447e84157699b3040672","core_revenue_release.py":"b167191fbcd95f2596ca0886a0e354174a6cce53c192a837da230b8cb280f128","core_standing_coexist.py":"610b7344c36670861cdc5c9b80aeb36a4d5c43dad2e73deaf7e0555ef131530c"}
 ENV={"PATH":"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL":"C","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"}
 
 def need(v):
@@ -184,7 +184,7 @@ def ca_bytes(p,expected):
     need(0<len(raw)<=2_000_000 and sha(raw)==expected);return raw
 
 
-def execute(mode,review_script,operator,refresh,cfg,cfg_pin,src,luks,index_pin,scope_file,scope_pin,owner_file,owner_pin,code):
+def execute(mode,review_script,operator,refresh,cfg,cfg_pin,src,luks,index_pin,scope_file,scope_pin,owner_file,owner_pin,code,portal_file=None,portal_pin=None):
     need(os.geteuid()==0 and sys.flags.isolated and sys.flags.dont_write_bytecode and __debug__ and mode in ("--check","--execute")
          and len(Path("/proc/swaps").read_text().splitlines())==1)
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
@@ -204,7 +204,13 @@ def execute(mode,review_script,operator,refresh,cfg,cfg_pin,src,luks,index_pin,s
             a=r.decode(b.private(Path(owner_file),r.pin(owner_pin),modes=(0o400,0o600)))
             expiry=standing(r,a,s,index_pin,now());need(a["scope_sha256"]==scope_pin and s["cards"]==cards and s["legacy_deploy_sha"]==c["legacy_sha"])
             return s,a,expiry
-        s,a,expiry=proofs();ca=ca_bytes(s["provider_ca_path"],s["provider_ca_sha256"])
+        s,a,expiry=proofs();co=module(code/"core_standing_coexist.py",CODE_PINS["core_standing_coexist.py"])
+        allowed={}
+        if portal_file is not None:
+            need(Path(portal_file).parent==Path("/dev/shm"))
+            allowed=co.validate_proof(r.decode(b.private(Path(portal_file),r.pin(portal_pin),modes=(0o400,0o600))),scope_pin,owner_pin,expiry,now())
+        guard=co.Guard(root,allowed)
+        ca=ca_bytes(s["provider_ca_path"],s["provider_ca_sha256"])
         bridge=module(Path(c["bridge"])/"private_tls_bridge.py",BRIDGE_SHA)
         ip=bridge.safe_ip(s["provider_ipv4"]);need(ip in {x[4][0] for x in socket.getaddrinfo(bridge.HOST,443,socket.AF_INET,socket.SOCK_STREAM)})
         values=b.decode(b.private(credential,owner=UID,limit=16384))
@@ -212,12 +218,12 @@ def execute(mode,review_script,operator,refresh,cfg,cfg_pin,src,luks,index_pin,s
             need(set(values)=={"binding","credentials"} and sha(values["binding"].encode())==commit["binding_sha256"])
             v.verify(values["credentials"],dict(credential_fingerprint=commit["credential_fingerprint"],company_fingerprint=commit["company_fingerprint"]),values["binding"])
         finally:values.clear()
-        m,ids,docker,eng,stack=op.installed(rr,c)
+        m,ids,docker,eng,stack=co.installed(op,rr,c,guard)
         if mode=="--check":
             print("CORE_STANDING_HOST_CHAIN_SCOPE_OWNER_READY_OFF_NO_DATABASE",flush=True);return
-        need(not eng("ps","-aq"));started=True
+        guard(docker);started=True
         stack("up","-d","--wait","--wait-timeout","60","--no-build","--pull","never","ledger",timeout=100)
-        fresh=dict(c);fresh.pop("ledger_cid",None);_,_,cid,_,_=rr.setup_gate(fresh)
+        fresh=dict(c);fresh.pop("ledger_cid",None);_,_,cid,_,_=co.setup_gate(rr,fresh,guard)
         def psql(sql):
             return r.decode(stack("exec","-T","ledger","psql","-XAtq","-v","ON_ERROR_STOP=1",
                 "-h","/var/run/postgresql","-d",r.DB,inp=sql.encode(),timeout=30))
@@ -229,6 +235,7 @@ def execute(mode,review_script,operator,refresh,cfg,cfg_pin,src,luks,index_pin,s
             "--user","10011:10011","--log-driver","none","--mount",f"type=volume,src={m.SOCKET},dst=/run/postgresql,readonly",
             "--entrypoint","stat",ids["collector"],"-Lc","%d|%i|%u","/run/postgresql/.s.PGSQL.5432")
         dev,ino,suid=map(int,st.decode().strip().split("|"));need(dev>0 and ino>0 and suid==999)
+        guard(docker,{cid})
         need(proofs()==(s,a,expiry) and network_chain(r,b,root,index_pin)==(ix,commit,credential,held,cards))
         os.mkdir(TARGET,0o700,dir_fd=fd);os.fsync(fd);target=root/TARGET
         state=target/"state";state.mkdir(mode=0o700);os.chown(state,UID,UID)
@@ -243,26 +250,26 @@ def execute(mode,review_script,operator,refresh,cfg,cfg_pin,src,luks,index_pin,s
         raw=r.enc(policy);need(len(raw)<=16384);policy_pin=put(policy_file,raw,UID)
         final_sql=sql[:-len("ROLLBACK;\n")]+"COMMIT;\n"
         put(target/"intent.json",r.enc(dict(version=1,action="ONE_STANDING_RELEASE_NO_REPLAY",owner_sha256=owner_pin,scope_sha256=scope_pin,
-            network_index_sha256=index_pin,policy_sha256=policy_pin,before_snapshot_sha256=held["snapshot"],
+            network_index_sha256=index_pin,portal_coexistence_sha256=portal_pin,policy_sha256=policy_pin,before_snapshot_sha256=held["snapshot"],
             released_snapshot_sha256=review["snapshot"],sql_sha256=sha(final_sql.encode()),publication_allowed=False)));sync_dir(target)
-        released=True;need(psql(final_sql)==review);put(target/"release-result.json",r.enc(review));sync_dir(target)
+        guard(docker,{cid});released=True;need(psql(final_sql)==review);put(target/"release-result.json",r.enc(review));sync_dir(target)
         # Egress relay only starts after durable exact release. Root alone
         # can see this directory; socket is the only collector network.
         egress=Path("/dev/shm")/("wokker-core-standing-egress-"+uuid4().hex[:12]);egress.mkdir(mode=0o750);os.chown(egress,0,UID);egress.chmod(0o750)
         def launch(argv,log):
             f=os.open(log,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o400)
             with os.fdopen(f,"wb") as w:return sp.Popen(argv,env=ENV,stdin=sp.DEVNULL,stdout=w,stderr=sp.DEVNULL)
-        relay=launch(["/usr/bin/python3","-I","-B",str(code/"core_standing_relay.py"),"--serve",str(Path(c["bridge"])/"private_tls_bridge.py"),
+        guard(docker,{cid});relay=launch(["/usr/bin/python3","-I","-B",str(code/"core_standing_relay.py"),"--serve",str(Path(c["bridge"])/"private_tls_bridge.py"),
           str(policy_file),policy_pin,str(egress)],target/"relay.log")
         for _ in range(100):
             if (egress/"https.sock").exists():break
             need(relay.poll() is None);time.sleep(.1)
         else:raise ValueError("HOLD")
-        client=launch(args_for(c,m,ids,code,policy_file,ca_file,state,credential,egress,container,policy_pin),target/"worker.log")
+        guard(docker,{cid});client=launch(args_for(c,m,ids,code,policy_file,ca_file,state,credential,egress,container,policy_pin),target/"worker.log")
         print("CORE_STANDING_RUNTIME_STARTED_PRIVATE_NO_PUBLICATION "+policy_pin,flush=True)
         while client.poll() is None:
             need(relay.poll() is None and now()<expiry)
-            time.sleep(2)
+            guard(docker,{cid},("/"+container,ids["collector"]));time.sleep(1)
         status=client.returncode
     finally:
         try:
@@ -286,7 +293,7 @@ def execute(mode,review_script,operator,refresh,cfg,cfg_pin,src,luks,index_pin,s
                         if cid:
                             row,=r.decode(docker("inspect",cid));need(row["Image"]==ids["ledger"] and row["Config"]["Labels"].get("com.docker.compose.project")==m.PROJECT)
                             stack("stop","--timeout","30","ledger");need(eng("inspect","-f","{{.State.ExitCode}}",cid)=="0");stack("down")
-                        need(not eng("ps","-aq"))
+                        guard(docker)
                 if target is not None:
                     put(target/"closed.json",r.enc(dict(version=1,held=True,ledger_stopped=True,worker_exit=status,publication_allowed=False)));sync_dir(target)
             finally:
@@ -304,5 +311,5 @@ if __name__=="__main__":
     else:
         try:
             signal.signal(signal.SIGTERM,stop_signal);signal.signal(signal.SIGINT,stop_signal)
-            need(len(sys.argv)==15);execute(*sys.argv[1:])
+            need(len(sys.argv) in (15,17));execute(*sys.argv[1:])
         except BaseException:print("CORE_STANDING_HOST_HOLD_NO_REPLAY_RETAIN_INTENT",flush=True);raise SystemExit(78) from None

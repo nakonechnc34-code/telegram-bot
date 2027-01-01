@@ -48,7 +48,11 @@ async def mobile_vitrine_policy(request):
         return web.json_response({"error": "unavailable"}, status=404, headers=HEADERS)
     now=time.time_ns()//1_000_000
     _,stop=configured_mobile_end()
-    return web.json_response(resolve(now,enabled=mobile_vitrine_enabled(now,android=True),end_ms=stop),headers=HEADERS)
+    policy = resolve(now, enabled=mobile_vitrine_enabled(now, android=True), end_ms=stop)
+    # Installed Android v16 requires an explicit null here. The server still
+    # enforces the cutoff through enabled and the short validUntilMs lease.
+    policy["endsAtMs"] = None
+    return web.json_response(policy, headers=HEADERS)
 
 async def iphone_vitrine_policy(request):
     """Separate browser contract so already-installed native APKs see the original start."""

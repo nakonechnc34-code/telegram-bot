@@ -20,7 +20,8 @@ OP_SHA="6fbbbb6991f110b01bd1b57f348fc63a9209c033fa8f8e4063b1e5fa6e141c68"
 REVIEW_SHA="2e162df3e8fef3d4f3a7b45717759c66562a8c0ac4ab0bfe06f490bd08512f7d"
 BRIDGE_SHA="7edae92ff992834bec93bfcbf70e86fe87f131f2a20742d2ad402a16baf166cd"
 UID=10011
-TARGET="iiko-core-held18-two-read-evidence"
+PREVIOUS="iiko-core-held18-two-read-evidence"
+TARGET="iiko-core-held18-two-read-evidence-v2"
 CODE_PINS={"core_automatic_runtime_off.py":"046d8cfd2f01d999b848af9b183e952f795cde0264fe009e682ca0551080bd61","core_standing_relay.py":"c1d6ecf71573386ca6d898fd4e3a0d1ebdcad2d03ea4a916c32d53bb17f7d27f","core_automatic_plan_off.py":"f8af83145f835652a89ba1eff0fa8a75e148eb26ef499c60661987e1ec00a77b","core_network_receipt_metrics.py":"97aa7c0974f231de93f9cdf40b340309bee8de1090913a9904277474186ab335","core_network_grouped.py":"8a6a52bec1ef7f62fc012291ae0d7ed336e75de1b4fb7e02300c595acc8fbd24","core_network_revenue_worker.py":"70e805141e7e5cfb1b791ff8ebbd790e414e1715756ba67cd4a3259fc6ec4563","core_network_revenue_release.py":"f7f17db665ba40dacb4ca456781f719204493ca492eeea86fee516265100a3ba","revenue_warmup_fixture.py":"c9eba48414aadbe60ac7900dbda447a6e09c0acbc4f371733a7b81aeba6eb541","core_identity_map_diagnostics.py":"8a3ad63156b103fd4bca1fc13cae6b926a3c2f0ec3be447e84157699b3040672","core_revenue_release.py":"b167191fbcd95f2596ca0886a0e354174a6cce53c192a837da230b8cb280f128","core_standing_coexist.py":"aed991e5f158af44b628ab18806cad36ca2e195d20ee1cc5b883b192518fec46","core_held18_two_read_worker_off.py":"d8660c4992348e36326ba33370008f318cbd5e392e4a4f16441909a099a66fa9"}
 ENV={"PATH":"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL":"C","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"}
 
@@ -39,7 +40,8 @@ def code_dir(path):
     p=Path(path);st=p.lstat();need(p.is_absolute() and p.resolve()==p and "," not in str(p) and stat.S_ISDIR(st.st_mode)
         and st.st_uid==0 and stat.S_IMODE(st.st_mode) in (0o555,0o755)
         and {x.name for x in p.iterdir()}==set(CODE_PINS))
-    for k,v in CODE_PINS.items():source(p/k,v)
+    for k,v in CODE_PINS.items():
+        x=source(p/k,v);need(stat.S_IMODE(x.lstat().st_mode) in (0o444,0o644))
     return p
 def put(path,raw,uid=0,mode=0o400):
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,mode)
@@ -168,6 +170,40 @@ def ca_bytes(p,expected):
     need(0<len(raw)<=2_000_000 and sha(raw)==expected);return raw
 
 
+def verify_zero_call(r,d,review_pin,docs):
+    it=docs["intent.json"];release=docs["release-result.json"];held=docs["reheld-result.json"];cl=docs["closed.json"]
+    need(it["action"]=="HELD18_TWO_READ_ONE_SHOT_NO_REPLAY" and it["review_sha256"]==review_pin
+         and it["before_snapshot_sha256"]==d["held_snapshot_sha256"] and it["released_snapshot_sha256"]==release["snapshot"] and it["publication_allowed"] is False
+         and release["held"] is False and held["held"] is True and held["reserved"] is False
+         and held["snapshot"]==d["held_snapshot_sha256"] and len(release["attempts"])==len(held["attempts"])==18
+         and release["attempts"]==held["attempts"]==sorted(({k:v for k,v in x.items() if k!="request"} for x in d["prior_rows"]),key=lambda x:x["digest"])
+         and cl==dict(version=1,held=True,ledger_stopped=True,publication_allowed=False,diagnostic_result_present=False))
+    need(docs["worker.log"]==b"" and docs["relay.log"].splitlines() in ([b"CORE_TWO_READ_RELAY_READY"],[b"CORE_TWO_READ_RELAY_READY",b"CORE_HELD18_TWO_READ_HOST_HOLD_NO_REPLAY"]))
+    return True
+
+def previous_zero_call(r,root,d,review_pin):
+    """Read-only previous root run proof, never remove/overwrite old intent."""
+    p=root/PREVIOUS;meta=p.lstat()
+    need(p.resolve()==p and stat.S_ISDIR(meta.st_mode) and meta.st_uid==0 and stat.S_IMODE(meta.st_mode)==0o700)
+    names=("intent.json","release-result.json","reheld-result.json","closed.json","relay.log","worker.log")
+    need({x.name for x in p.iterdir()}==set(names)|{"provider-ca.pem","two-read-policy.json","state"})
+    docs={};hashes={}
+    for n in names:
+        fd=os.open(p/n,os.O_RDONLY|os.O_NOFOLLOW)
+        with os.fdopen(fd,"rb") as f:
+            st=os.fstat(f.fileno());need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o400 and 0<=st.st_size<=1000000)
+            raw=f.read(1000001);need(len(raw)==st.st_size)
+        hashes[n]=sha(raw);docs[n]=r.decode(raw) if n.endswith(".json") else raw
+    verify_zero_call(r,d,review_pin,docs)
+    state=p/"state";st=state.lstat();need(state.resolve()==state and stat.S_ISDIR(st.st_mode) and st.st_uid==UID and stat.S_IMODE(st.st_mode)==0o700 and not any(state.iterdir()))
+    q=p/"two-read-policy.json";fd=os.open(q,os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,"rb") as f:
+        st=os.fstat(f.fileno());need(stat.S_ISREG(st.st_mode) and st.st_uid==UID and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o400 and 0<st.st_size<=16384)
+        raw=f.read(16385);need(len(raw)==st.st_size and sha(raw)==docs["intent.json"]["policy_sha256"])
+    old=r.decode(raw);need(old["mode"]==MODE and old["scope_sha256"]==docs["intent.json"]["scope_sha256"] and old["max_calls"]==2)
+    need(re.fullmatch("[A-Za-z0-9_:-]{10,160}",old["owner_reference"]));hashes["two-read-policy.json"]=sha(raw)
+    return dict(previous_action="HELD18_ZERO_CALL_LOCAL_RELEASE_REHELD",previous_files=hashes,previous_sha256=sha(r.enc(hashes)),previous_owner_reference=old["owner_reference"])
+
 def context(review_script,operator,refresh,cfg,cfg_pin,src,luks,code,review_file,review_pin,review_module,ledger_module,ledger_result_pin,ledger_closed_pin,portal_id,portal_image,portal_name):
     need(os.geteuid()==0 and sys.flags.isolated and sys.flags.dont_write_bytecode and __debug__
          and len(Path("/proc/swaps").read_text().splitlines())==1)
@@ -182,6 +218,7 @@ def context(review_script,operator,refresh,cfg,cfg_pin,src,luks,code,review_file
         hr=module(review_module,HELD18_REVIEW_SHA);li=module(ledger_module,LEDGER_INSPECT_SHA)
         d=r.decode(b.private(Path(review_file),r.pin(review_pin)));sql=b.private(Path(str(review_file)+".inspect.sql"),d["inspect_sql_sha256"])
         li.validate_review(r,hr,d,sql)
+        earlier=previous_zero_call(r,root,d,review_pin)
         ld=b.folder(root/"iiko-core-held18-ledger-inspection-evidence",root)
         lr=r.decode(b.private(ld/"result.json",r.pin(ledger_result_pin)));lc=r.decode(b.private(ld/"closed.json",r.pin(ledger_closed_pin)))
         need(lr["action"]=="HELD18_READ_ONLY_LEDGER_AGGREGATE" and lr["provider_calls"]==0 and lr["release_allowed"] is False
@@ -200,7 +237,7 @@ def context(review_script,operator,refresh,cfg,cfg_pin,src,luks,code,review_file
             rec=co.actual(root,c["work"],portal_id,portal_image,portal_name);allowed={portal_id:rec}
         else:need(portal_image==portal_name=="-")
         guard=co.Guard(root,allowed);m,ids,docker,eng,stack=co.installed(op,rr,c,guard)
-        return fd,root,r,b,op,rr,c,v,code,co,guard,m,ids,docker,eng,stack,d,commit,credential,cards,ix,allowed
+        return fd,root,r,b,op,rr,c,v,code,co,guard,m,ids,docker,eng,stack,d,commit,credential,cards,ix,allowed,earlier
     except BaseException:os.close(fd);raise
 
 def scope_record(r,c,commit,d,cards,ix,allowed,review_pin,ledger_result_pin,ledger_closed_pin,directory_pin,owner_source,owner_utc,fence_until,owner_ref,policy_source,cap,dns,t):
@@ -224,7 +261,7 @@ def scope_record(r,c,commit,d,cards,ix,allowed,review_pin,ledger_result_pin,ledg
        no_retry=True,no_olap=True,no_publication=True,no_metrics=True,no_stoplists=True,no_extra_history=True)
 
 def prepare(*args):
-    ctx=context(*args[:-9]);fd,root,r,b,op,rr,c,v,code,co,guard,m,ids,docker,eng,stack,d,commit,credential,cards,ix,allowed=ctx
+    ctx=context(*args[:-9]);fd,root,r,b,op,rr,c,v,code,co,guard,m,ids,docker,eng,stack,d,commit,credential,cards,ix,allowed,earlier=ctx
     directory_file,directory_pin,old_scope,owner_source,owner_utc,fence_until,owner_ref,policy_source,output=args[-9:]
     try:
         # Exact historical stop proof, not a fresh remote-dashboard claim.
@@ -240,12 +277,12 @@ def prepare(*args):
         local=module(c["local_helper"],LOCAL_SHA);_,cap=local.ca_evidence();dns=local.resolve();guard(docker)
         t=now();need(i.directory(r.decode(b.private(Path(directory_file),directory_pin)),t)==dd)
         s=scope_record(r,c,commit,d,cards,ix,allowed,args[9],args[12],args[13],directory_pin,owner_source,owner_utc,fence_until,owner_ref,policy_source,cap,dns,t)
-        s["historical_fence_sha256"]=r.pin(it["fence_sha256"])
-        out=Path(output);need(out.parent==Path("/dev/shm"));print("CORE_HELD18_TWO_READ_SCOPE_V2_READY_OFF_NO_PROVIDER",put(out,r.enc(s)),flush=True)
+        need(owner_ref!=earlier["previous_owner_reference"]);s["historical_fence_sha256"]=r.pin(it["fence_sha256"]);s["prior_zero_call_proof"]=earlier
+        out=Path(output);need(out.parent==Path("/dev/shm"));print("CORE_HELD18_TWO_READ_SUCCESSOR_SCOPE_READY_OFF_NO_PROVIDER",put(out,r.enc(s)),flush=True)
     finally:os.close(fd)
 
 def validate_scope(r,s,c,d,cards,ix,allowed,review_pin,ledger_result_pin,ledger_closed_pin,t):
-    need(set(s)==set("version action checked_at expires_at owner_reference owner_attested_at owner_fence_until owner_source_sha256 policy_source_sha256 held18_review_sha256 ledger_inspection_sha256 ledger_closed_sha256 account revision network_index_sha256 reconciliation_index_sha256 directory_sha256 cards anchor local_portal_profile portal_profile_sha256 legacy_deploy_sha provider_ca_path provider_ca_sha256 provider_ipv4 exact_paths max_calls owner_two_read_approved all_known_other_callers_fenced known_inflight_zero historical_remote_stop_verified fresh_remote_dashboard_verified current_local_provider_callers_absent unknown_external_callers_accepted remaining_capacity_unknown roster_frozen no_retry no_olap no_publication no_metrics no_stoplists no_extra_history historical_fence_sha256".split())
+    need(set(s)==set("version action checked_at expires_at owner_reference owner_attested_at owner_fence_until owner_source_sha256 policy_source_sha256 held18_review_sha256 ledger_inspection_sha256 ledger_closed_sha256 account revision network_index_sha256 reconciliation_index_sha256 directory_sha256 cards anchor local_portal_profile portal_profile_sha256 legacy_deploy_sha provider_ca_path provider_ca_sha256 provider_ipv4 exact_paths max_calls owner_two_read_approved all_known_other_callers_fenced known_inflight_zero historical_remote_stop_verified fresh_remote_dashboard_verified current_local_provider_callers_absent unknown_external_callers_accepted remaining_capacity_unknown roster_frozen no_retry no_olap no_publication no_metrics no_stoplists no_extra_history historical_fence_sha256 prior_zero_call_proof".split())
       and s["version"]==2 and s["action"]=="CORE_HELD18_TWO_READ_SCOPE_V2" and timedelta(0)<=t-r.utc(s["checked_at"])<=timedelta(minutes=5)
       and t+timedelta(seconds=150)<r.utc(s["expires_at"])<=r.utc(s["checked_at"])+timedelta(minutes=8)
       and r.utc(s["expires_at"])<=r.utc(s["owner_fence_until"]) and timedelta(0)<=t-r.utc(s["owner_attested_at"])<=timedelta(hours=1)
@@ -253,6 +290,7 @@ def validate_scope(r,s,c,d,cards,ix,allowed,review_pin,ledger_result_pin,ledger_
       and s["account"]==d["account"] and s["revision"]==d["revision"] and s["network_index_sha256"]==d["network_index_sha256"]
       and s["reconciliation_index_sha256"]==ix["reconciliation_index_sha256"] and s["cards"]==cards and s["anchor"] in cards
       and s["local_portal_profile"]==allowed and s["portal_profile_sha256"]==sha(r.enc(allowed)) and s["legacy_deploy_sha"]==c["legacy_sha"]
+      and type(s["prior_zero_call_proof"]) is dict and s["prior_zero_call_proof"].get("previous_action")=="HELD18_ZERO_CALL_LOCAL_RELEASE_REHELD"
       and s["exact_paths"]==list(r.FOUR[:2]) and s["max_calls"]==2 and s["fresh_remote_dashboard_verified"] is False
       and all(s[k] is True for k in ("owner_two_read_approved","all_known_other_callers_fenced","known_inflight_zero","historical_remote_stop_verified",
          "current_local_provider_callers_absent","unknown_external_callers_accepted","remaining_capacity_unknown","roster_frozen","no_retry","no_olap","no_publication","no_metrics","no_stoplists","no_extra_history")))
@@ -304,14 +342,14 @@ def validate_result(r,result,batch,intent_hash,policy_pin,released_snapshot,prio
 def pin_status(x):return type(x)is str and re.fullmatch("[a-f0-9]{64}",x)
 
 def execute(mode,*args):
-    ctx=context(*args[:-2]);fd,root,r,b,op,rr,c,v,code,co,guard,m,ids,docker,eng,stack,d,commit,credential,cards,ix,allowed=ctx
+    ctx=context(*args[:-2]);fd,root,r,b,op,rr,c,v,code,co,guard,m,ids,docker,eng,stack,d,commit,credential,cards,ix,allowed,earlier=ctx
     scope_file,scope_pin=args[-2:];started=False;released=False;cid=None;relay_proc=None;client=None;egress=None;target=None;before=None;result=None
     container="wokker-core-held18-two-"+uuid4().hex[:12]
     try:
         s=validate_scope(r,r.decode(b.private(Path(scope_file),r.pin(scope_pin))),c,d,cards,ix,allowed,args[9],args[12],args[13],now())
         recon=root/"iiko-core-reconciled-authority-evidence"
         ri=r.decode(b.private(recon/"index.json",ix["reconciliation_index_sha256"]));it=r.decode(b.private(recon/"intent.json",ri["intent_sha256"]))
-        need(s["historical_fence_sha256"]==it["fence_sha256"] and it["fence"]["legacy_deploy_sha"]==c["legacy_sha"])
+        need(s["prior_zero_call_proof"]==earlier and s["owner_reference"]!=earlier["previous_owner_reference"] and s["historical_fence_sha256"]==it["fence_sha256"] and it["fence"]["legacy_deploy_sha"]==c["legacy_sha"])
         ca=ca_bytes(s["provider_ca_path"],s["provider_ca_sha256"]);bm=module(Path(c["bridge"])/"private_tls_bridge.py",BRIDGE_SHA)
         ip=bm.safe_ip(s["provider_ipv4"]);need(ip in {x[4][0] for x in socket.getaddrinfo(bm.HOST,443,socket.AF_INET,socket.SOCK_STREAM)})
         values=b.decode(b.private(credential,owner=UID,limit=16384))
@@ -319,7 +357,7 @@ def execute(mode,*args):
             need(set(values)=={"binding","credentials"} and sha(values["binding"].encode())==commit["binding_sha256"])
             v.verify(values["credentials"],dict(credential_fingerprint=commit["credential_fingerprint"],company_fingerprint=commit["company_fingerprint"]),values["binding"])
         finally:values.clear()
-        if mode=="--check":print("CORE_HELD18_TWO_READ_HOST_READY_OFF_NO_DATABASE",flush=True);return
+        if mode=="--check":print("CORE_HELD18_TWO_READ_SUCCESSOR_HOST_READY_OFF_NO_DATABASE",flush=True);return
         guard(docker);started=True;stack("up","-d","--wait","--wait-timeout","60","--no-build","--pull","never","ledger",timeout=100)
         fresh=dict(c);fresh.pop("ledger_cid",None);_,_,cid,_,_=co.setup_gate(rr,fresh,guard)
         def psql(sql):return r.decode(stack("exec","-T","ledger","psql","-XAtq","-v","ON_ERROR_STOP=1","-h","/var/run/postgresql","-d",r.DB,inp=sql.encode(),timeout=30))
@@ -332,7 +370,7 @@ def execute(mode,*args):
              "--user","10011:10011","--log-driver","none","--mount",f"type=volume,src={m.SOCKET},dst=/run/postgresql,readonly",
              "--entrypoint","stat",ids["collector"],"-Lc","%d|%i|%u","/run/postgresql/.s.PGSQL.5432")
         dev,ino,suid=map(int,st.decode().strip().split("|"));need(dev>0 and ino>0 and suid==999)
-        guard(docker,{cid});need(validate_scope(r,r.decode(b.private(Path(scope_file),scope_pin)),c,d,cards,ix,allowed,args[9],args[12],args[13],now())==s)
+        guard(docker,{cid});need(previous_zero_call(r,root,d,args[9])==earlier);need(validate_scope(r,r.decode(b.private(Path(scope_file),scope_pin)),c,d,cards,ix,allowed,args[9],args[12],args[13],now())==s)
         os.mkdir(TARGET,0o700,dir_fd=fd);os.fsync(fd);target=root/TARGET;state=target/"state";state.mkdir(mode=0o700);os.chown(state,UID,UID)
         policy_file=target/"two-read-policy.json";ca_file=target/"provider-ca.pem";put(ca_file,ca,0,0o444)
         policy={k:s[k] for k in ("checked_at","expires_at","owner_reference","held18_review_sha256","ledger_inspection_sha256","portal_profile_sha256","owner_two_read_approved","all_known_other_callers_fenced","unknown_external_callers_accepted","roster_frozen","no_retry","no_olap","no_publication","no_metrics","no_stoplists","no_extra_history")}
@@ -344,7 +382,7 @@ def execute(mode,*args):
         raw=r.enc(policy);need(len(raw)<=16384);pp=put(policy_file,raw,UID)
         final=sql[:-len("ROLLBACK;\n")]+"COMMIT;\n"
         put(target/"intent.json",r.enc(dict(version=1,action="HELD18_TWO_READ_ONE_SHOT_NO_REPLAY",scope_sha256=scope_pin,policy_sha256=pp,review_sha256=args[9],
-          before_snapshot_sha256=before["snapshot"],released_snapshot_sha256=review["snapshot"],release_sql_sha256=sha(final.encode()),publication_allowed=False)));sync_dir(target)
+          prior_zero_call_sha256=earlier["previous_sha256"],before_snapshot_sha256=before["snapshot"],released_snapshot_sha256=review["snapshot"],release_sql_sha256=sha(final.encode()),publication_allowed=False)));sync_dir(target)
         released=True;need(psql(final)==review);put(target/"release-result.json",r.enc(review));sync_dir(target)
         egress=Path("/dev/shm")/("wokker-core-held18-two-"+uuid4().hex[:12]);egress.mkdir(mode=0o750);os.chown(egress,0,UID);egress.chmod(0o750)
         def launch(argv,log):

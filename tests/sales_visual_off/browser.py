@@ -51,7 +51,8 @@ with sync_playwright() as p:
     page.locator("#exec-rest-apply").click()
     assert page.locator("#preview-total").inner_text()=="100,00 ₽"
     assert page.locator("#preview-rows tr").count()==1
-    assert page.locator("#preview-rows").inner_text().endswith("10,00 ₽")
+    cells=page.locator("#preview-rows tr td").all_text_contents()
+    assert cells[-1].strip()=="10,00 ₽",cells
     check_no_network(errors,requests);browser.close()
     browser=p.webkit.launch()
     page=browser.new_page(viewport={"width":390,"height":844},device_scale_factor=1,is_mobile=True,has_touch=True,user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)")

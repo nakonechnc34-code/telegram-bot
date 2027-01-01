@@ -63,7 +63,7 @@ class CurrentSource:
             # immutable candidate; reader sees only pinned minimized receipts.
             need(set(r)==set("version action generation_batch policy_sha256 scope_sha256 root_live_ledger_sha256 after_snapshot_sha256 candidate_sha256 recorded_cycles prior_cycles_sha256 attempts_total present_point_days unknown_point_days hourly_matched_point_days payment_matched_point_days payment_partial_point_days projection_sha256 publication_allowed metrics_qualified".split()))
             batch=r["generation_batch"];attempts=r["attempts_total"]
-            need(type(batch)is int and 0<=batch<=4 and type(attempts)is int and 6*(batch+1)<=attempts<=1000000
+            need(type(batch)is int and 0<=batch<=165 and type(attempts)is int and 38+6*(batch+1)<=attempts<=1000
               and all(pin(r[k]) for k in ("policy_sha256","root_live_ledger_sha256","after_snapshot_sha256","prior_cycles_sha256")))
             need((batch==0)==(r["prior_cycles_sha256"]==sha(enc([]))))
             cycles=r["recorded_cycles"];need(type(cycles)is list and len(cycles)==1 and type(cycles[0])is dict)

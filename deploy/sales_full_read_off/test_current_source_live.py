@@ -25,7 +25,7 @@ class LiveLedger(unittest.TestCase):
         self.assertEqual(src.authority,LIVE)
         self.assertEqual(src.meta()["source_authority"],LIVE)
         self.assertFalse(src.meta()["unknown_is_zero"])
-        self.assertEqual(live_fixture(make(),batch=4).authority,LIVE)
+        self.assertEqual(live_fixture(make(),batch=159).authority,LIVE)
     def test_old_closed_remains_readable_and_v2_keeps_prior_unknown_separate(self):
         now=datetime.now(timezone.utc);old=make(at=now-timedelta(days=1));new=live_fixture(make(at=now,unknown=True),batch=1)
         idx=indexed([old,new]);sources={s.generation:s for s in (old,new)};view=IndexedSource(idx,new,sources.__getitem__)
@@ -36,7 +36,7 @@ class LiveLedger(unittest.TestCase):
         with self.assertRaises(RuntimeError):view.rows(("a",),cutoff,{overlap})
     def test_reject_live_and_closed_action_mix_or_unverified_ledger(self):
         src=make()
-        for mut in (lambda r:r.update(publication_allowed=True),lambda r:r.update(root_live_ledger_sha256="0"*64),lambda r:r.update(generation_batch=True),lambda r:r.update(generation_batch=5),lambda r:r.update(attempts_total=5),lambda r:r.update(prior_cycles_sha256="9"*64),lambda r:r["recorded_cycles"][0].update(new_attempts=5),lambda r:r["recorded_cycles"][0].update(outcome="PARTIAL"),lambda r:r["recorded_cycles"][0].update(candidate_sha256="b"*64),lambda r:r.update(held38_review_sha256="b"*64),lambda r:r.update(present_point_days=28)):
+        for mut in (lambda r:r.update(publication_allowed=True),lambda r:r.update(root_live_ledger_sha256="0"*64),lambda r:r.update(generation_batch=True),lambda r:r.update(generation_batch=166),lambda r:r.update(attempts_total=43),lambda r:r.update(attempts_total=1001),lambda r:r.update(prior_cycles_sha256="9"*64),lambda r:r["recorded_cycles"][0].update(new_attempts=5),lambda r:r["recorded_cycles"][0].update(outcome="PARTIAL"),lambda r:r["recorded_cycles"][0].update(candidate_sha256="b"*64),lambda r:r.update(held38_review_sha256="b"*64),lambda r:r.update(present_point_days=28)):
             with self.assertRaises(RuntimeError):live_fixture(src,mutate=mut)
         with self.assertRaises(RuntimeError):live_fixture(src,transfer_mutate=lambda t:t.update(action="CORE_COMBINED_METRIC_NORMALIZED_SOURCE_STAGED_OFF"))
 if __name__=="__main__":unittest.main()

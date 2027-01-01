@@ -1,0 +1,29 @@
+name: CORE standing scope and host preparation OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/iiko_core_off/core_standing_prepare_off.py'
+      - 'deploy/iiko_core_off/test_core_standing_prepare_off.py'
+      - '.github/workflows/iiko-core-standing-prepare-off.yml'
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Exact source pins and offline wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd deploy/iiko_core_off
+          python -I -B -c 'import sys,hashlib,pathlib;sys.path.insert(0,".");import core_standing_prepare_off as p;assert hashlib.sha256(pathlib.Path("core_standing_host_off.py").read_bytes()).hexdigest()==p.PINS["host"];assert hashlib.sha256(pathlib.Path("core_identity_directory.py").read_bytes()).hexdigest()==p.PINS["directory"];assert hashlib.sha256(pathlib.Path("core_network_revenue_scope_prepare.py").read_bytes()).hexdigest()==p.PINS["scope"]'
+          python -I -B -c 'import sys,unittest;sys.path.insert(0,".");unittest.main(module="test_core_standing_prepare_off",verbosity=2)'
+          python -I -B core_standing_prepare_off.py

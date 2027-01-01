@@ -55,10 +55,21 @@ state="$root/out/staged"
 operator=deploy/sales_stage_off/stage.py
 test "$(python3 -I "$operator")" = SALES_STAGE_OFF_NO_ACTION
 run(){ unshare --net -- python3 -I "$operator" "$@"; }
+# Tracebacks/command stderr in the synthetic positive test only, never on
+# the actual VPS operator. The caller, isolation and actual main are unchanged.
+positive(){
+  unshare --net -- python3 -I -c 'import runpy,sys,subprocess
+original=subprocess.check_output
+def diagnostic(*a,**kw):
+    if kw.get("stderr")==subprocess.DEVNULL:kw.pop("stderr")
+    return original(*a,**kw)
+subprocess.check_output=diagnostic
+sys.argv=sys.argv[1:];runpy.run_path(sys.argv[0])["main"]()' "$operator" "$@"
+}
 # A bad input or incorrect receipt must stop without publishing images or data.
 if run --stage /inputs/base.tar "$root/out/bad" "$rev"; then exit 1; fi
 test ! -e "$root/out/bad"
-run --stage "$wheel" "$state" "$rev"
+positive --stage "$wheel" "$state" "$rev"
 pin=$(sha256sum "$state/receipt.json" | cut -d' ' -f1)
 test -z "$(docker ps -aq)"
 test -z "$(docker volume ls -q)"

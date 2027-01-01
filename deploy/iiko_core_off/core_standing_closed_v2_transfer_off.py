@@ -53,7 +53,7 @@ def apply(pub,idx,helper,root,proof,current,items):
     for raw,nxt,index in items:
         g=target/nxt["generation"];need(not os.path.lexists(g))
         g.mkdir(mode=0o750);os.chown(g,0,helper.GID);os.chmod(g,0o750)
-        for n,b in zip(FILES,raw):helper.write(g/n,b,helper.GID,0o440)
+        for n,b in zip(helper.FILES,raw):helper.write(g/n,b,helper.GID,0o440)
         helper.sync(g);helper.sync(target);f=target/(nxt["day_index_sha256"]+".index.json");need(not os.path.lexists(f))
         helper.write(f,pub.enc(index),helper.GID,0o440);helper.sync(target)
         idx.atomic_pointer_v2(target,current,nxt);current=pub.enc(nxt)

@@ -1,0 +1,13 @@
+[Unit]
+Description=WOKKER fixed outbound release controller
+ConditionPathExists=/etc/wokker-release/enabled
+After=network-online.target
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/wokker-release/pull_controller.py
+TimeoutStartSec=20min
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes

@@ -1,0 +1,9 @@
+[Unit]
+Description=WOKKER fixed outbound release poll
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=2min
+RandomizedDelaySec=15s
+Unit=wokker-release-pull.service
+[Install]
+WantedBy=timers.target

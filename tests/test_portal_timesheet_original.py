@@ -1,6 +1,7 @@
 """The original timesheet can use the portal cookie, without legacy session issuance."""
 import asyncio
 
+from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
 from routes import portal_session as session, timesheet, timesheet_payments
@@ -45,7 +46,7 @@ def test_original_timesheet_uses_one_revocable_cookie_and_keeps_legacy_transport
             headers["Origin"] = origin
         if signed_in:
             headers["Cookie"] = f"{session.PORTAL_COOKIE_NAME}={cookie}"
-        return make_mocked_request(method, path, headers=headers)
+        return make_mocked_request(method, path, headers=headers, app=web.Application())
 
     async def scenario():
         current = req()

@@ -162,21 +162,34 @@ def collect(v):
        "runtime_source_sha256":RUNTIME_SHA,"guard_source_sha256":GUARD_SHA,"unit_sha256":sha(command(["systemctl","cat",SERVICE])),
        "caddy_binary_sha256":v.caddy_binary_sha256,"public_scope":True,"sales_public":False,"module_writes":False}
     return result,(p,plan,old,meta,cand,runtime,guard)
+def exact_location(headers,expected):
+    # curl -D returns raw CRLF header blocks. A single exact relative
+    # Location is required; do not follow redirects or accept absolutes.
+    values=[]
+    for line in headers.splitlines():
+        key,sep,value=line.partition(b":")
+        if sep and key.lower()==b"location":values.append(value.strip(b" \t"))
+    return expected=="/mobile" and values==[expected.encode("ascii")]
 def probe(path,report=False,mobile=False,location=None):
     # Local TLS verification against actual hostname/certificate, no cookie/body input.
     with tempfile.TemporaryDirectory() as d:
         body=Path(d)/"body";headers=Path(d)/"headers"
         code=command(["curl","--noproxy","*","--silent","--show-error","--max-time","8","--resolve","wokkeruser.ru:443:127.0.0.1",
                       "-D",str(headers),"-o",str(body),"-w","%{http_code}","-A","Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)" if mobile else "Mozilla/5.0 Desktop","https://wokkeruser.ru"+path],timeout=12).decode()
-        h=headers.read_bytes().lower();b=body.read_bytes()
+        headers_raw=headers.read_bytes();h=headers_raw.lower();b=body.read_bytes()
         if report:
             print("PUBLIC_ANON_PROBE",path,code if re.fullmatch(r"[1-5][0-9]{2}",code) else "INVALID",
                 "NO_COOKIE="+str(b"set-cookie:" not in h),
                 "LOGIN_FORM="+str(b'<form id="login" method="post" action="/api/portal/login">' in b),
                 "WORKSPACE_HIDDEN="+str(b'<section id="workspace" hidden' in b),
+                "MOBILE_LOGIN_FORM="+str(b'id="login" method="post" action="/api/portal/mobile/login"' in b),
+                "MOBILE_WORKSPACE_HIDDEN="+str(b'id="workspace" hidden' in b),
                 "NO_TURNOVER="+str(b'"turnover"' not in b),flush=True)
         need(re.fullmatch(r"[1-5][0-9]{2}",code) and len(b)<=1000000 and b"set-cookie:" not in h)
-        if location is not None:need(re.search(rb"(?im)^location:\\s*"+re.escape(location.encode())+rb"\\r?$",h) is not None)
+        if location is not None:
+            same=exact_location(headers_raw,location)
+            if report:print("PUBLIC_ANON_LOCATION_EXACT",same,flush=True)
+            need(same)
         return int(code),b
 def static_probe():
     code,b=probe("/")

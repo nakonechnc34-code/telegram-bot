@@ -1,0 +1,430 @@
+{
+  "format": "wokker-official-cp311-linux-x86_64-wheel-catalog-v1",
+  "app_source": "4aa7e94b119d3fe9bdafcd80822838a56b9d48f3",
+  "portal_recipe": "38c948db987a217212dbea432061dd9a2f980855",
+  "previous_963_source": "f4696942071ce9f24d0c84f086fe066fb341f8c9",
+  "previous_963_wheels_sha256": "9e5b6cfc9d8cae6a72b945130f8b1ea64637f4221f8b128ed5911fe3d82f399f",
+  "new_metadata_reviewed_utc": "2027-01-01T00:22:02+00:00",
+  "wheels": [
+    {
+      "name": "aiohappyeyeballs",
+      "version": "2.7.1",
+      "sha256": "9243213661e29250eb41368e5daa826fc017156c3b8a11440826b2e3ed376472",
+      "url": "https://files.pythonhosted.org/packages/71/43/1947f06babed6b3f1d7f38b0c767f52df66bfb2bc10b468c4a7de9eceff2/aiohappyeyeballs-2.7.1-py3-none-any.whl",
+      "size": 15038,
+      "filename": "aiohappyeyeballs-2.7.1-py3-none-any.whl",
+      "provenance": "prior-963-official-wheel-lock",
+      "metadata_url": "https://pypi.org/pypi/aiohappyeyeballs/2.7.1/json"
+    },
+    {
+      "name": "aiohttp",
+      "version": "3.14.5",
+      "sha256": "50a195903119008fe9cc68710535eb37f556ffffd6a7759afe70a2c145587045",
+      "url": "https://files.pythonhosted.org/packages/42/74/2a2b22953de15c6c8a80debf26db3047e4e8a5a5db6dd7c2c6c01eec0605/aiohttp-3.14.5-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "size": 1929915,
+      "filename": "aiohttp-3.14.5-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "provenance": "prior-963-official-wheel-lock",
+      "metadata_url": "https://pypi.org/pypi/aiohttp/3.14.5/json"
+    },
+    {
+      "name": "aiosignal",
+      "version": "1.4.0",
+      "sha256": "053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e",
+      "url": "https://files.pythonhosted.org/packages/fb/76/641ae371508676492379f16e2fa48f4e2c11741bd63c48be4b12a6b09cba/aiosignal-1.4.0-py3-none-any.whl",
+      "size": 7490,
+      "filename": "aiosignal-1.4.0-py3-none-any.whl",
+      "provenance": "prior-963-official-wheel-lock",
+      "metadata_url": "https://pypi.org/pypi/aiosignal/1.4.0/json"
+    },
+    {
+      "name": "asyncpg",
+      "version": "0.32.0",
+      "sha256": "968c570c5913b7ce0995953d7239bd2367142d1af4359f87699f7a6ca75c4382",
+      "url": "https://files.pythonhosted.org/packages/85/b5/3ac7cb86aa287e5bbceaeb783ee6e4f51cd2a001f1747ef4f1236a20bde6/asyncpg-0.32.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "size": 3260618,
+      "filename": "asyncpg-0.32.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "provenance": "prior-963-official-wheel-lock",
+      "metadata_url": "https://pypi.org/pypi/asyncpg/0.32.0/json"
+    },
+    {
+      "name": "attrs",
+      "version": "26.2.0",
+      "filename": "attrs-26.2.0-py3-none-any.whl",
+      "sha256": "8ce5fc34601b12750c76ec11f80e940ae90a292b2f881d7f20a2a5a7a6a5f410",
+      "size": 70706,
+      "url": "https://files.pythonhosted.org/packages/92/bc/6d77147126e7a81d55e070bd81afc89fdfaf515864afa20c1c63c4b9188b/attrs-26.2.0-py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/attrs/26.2.0/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "certifi",
+      "version": "2026.11.20",
+      "filename": "certifi-2026.11.20-py3-none-any.whl",
+      "sha256": "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f",
+      "size": 127913,
+      "url": "https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/certifi/2026.11.20/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "cffi",
+      "version": "2.1.1",
+      "filename": "cffi-2.1.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sha256": "34e261f78cb6ceaaa36f42f2613f4380d94d9c759a9c73c769ee6e0247364632",
+      "size": 217807,
+      "url": "https://files.pythonhosted.org/packages/f7/a4/4399daaf8f7dfee9d7c3327fdb0426ee041cc63edc358b93911ceb2bfc7a/cffi-2.1.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "metadata_url": "https://pypi.org/pypi/cffi/2.1.1/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "charset-normalizer",
+      "version": "3.5.3",
+      "filename": "charset_normalizer-3.5.3-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "sha256": "2a6f937e0b70133d1f826d0a253331b6fe1a4c874808cc12e16f2fb8177042f4",
+      "size": 263382,
+      "url": "https://files.pythonhosted.org/packages/98/ff/6b85c4ee2809f4dbfcee89d128f64d2e5141f2d4c3191cb00048bb93b150/charset_normalizer-3.5.3-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "metadata_url": "https://pypi.org/pypi/charset-normalizer/3.5.3/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "cryptography",
+      "version": "51.0.1",
+      "filename": "cryptography-51.0.1-cp311-abi3-manylinux_2_28_x86_64.whl",
+      "sha256": "da039a0be9bf0d9f45d9993dc73335791f254049fb0acedf83b8af86d6dd99d4",
+      "size": 4923092,
+      "url": "https://files.pythonhosted.org/packages/80/8f/a699c0a3342b6768ea37952b741634fc60bf541ded9da81ab92daba1f41a/cryptography-51.0.1-cp311-abi3-manylinux_2_28_x86_64.whl",
+      "metadata_url": "https://pypi.org/pypi/cryptography/51.0.1/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "et-xmlfile",
+      "version": "2.0.0",
+      "sha256": "7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa",
+      "url": "https://files.pythonhosted.org/packages/c1/8b/5fe2cc11fee489817272089c4203e679c63b570a5aaeb18d852ae3cbba6a/et_xmlfile-2.0.0-py3-none-any.whl",
+      "size": 18059,
+      "filename": "et_xmlfile-2.0.0-py3-none-any.whl",
+      "provenance": "prior-963-official-wheel-lock",
+      "metadata_url": "https://pypi.org/pypi/et-xmlfile/2.0.0/json"
+    },
+    {
+      "name": "frozenlist",
+      "version": "1.8.0",
+      "sha256": "2552f44204b744fba866e573be4c1f9048d6a324dfe14475103fd51613eb1d1f",
+      "url": "https://files.pythonhosted.org/packages/11/b1/71a477adc7c36e5fb628245dfbdea2166feae310757dea848d02bd0689fd/frozenlist-1.8.0-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "size": 231067,
+      "filename": "frozenlist-1.8.0-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "provenance": "prior-963-official-wheel-lock",
+      "metadata_url": "https://pypi.org/pypi/frozenlist/1.8.0/json"
+    },
+    {
+      "name": "google-auth",
+      "version": "2.48.0",
+      "filename": "google_auth-2.48.0-py3-none-any.whl",
+      "sha256": "2e2a537873d449434252a9632c28bfc268b0adb1e53f9fb62afc5333a975903f",
+      "size": 236499,
+      "url": "https://files.pythonhosted.org/packages/83/1d/d6466de3a5249d35e832a52834115ca9d1d0de6abc22065f049707516d47/google_auth-2.48.0-py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/google-auth/2.48.0/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "http-ece",
+      "version": "1.2.3",
+      "filename": "http_ece-1.2.3-py2.py3-none-any.whl",
+      "sha256": "1c4ea1a0cdaf443a7eee581d6cf433731fefb7eb1124b4d06e865fa090522198",
+      "size": 9715,
+      "url": "https://files.pythonhosted.org/packages/f8/49/799c9e3fc4d5fe3c4bd117127ae59573db97a09ad3dd77878cd581448e67/http_ece-1.2.3-py2.py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/http-ece/1.2.3/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "idna",
+      "version": "3.22",
+      "sha256": "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4",
+      "url": "https://files.pythonhosted.org/packages/30/a7/caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/idna-3.22-py3-none-any.whl",
+      "size": 70668,
+      "filename": "idna-3.22-py3-none-any.whl",
+      "provenance": "prior-963-official-wheel-lock",
+      "metadata_url": "https://pypi.org/pypi/idna/3.22/json"
+    },
+    {
+      "name": "iniconfig",
+      "version": "2.3.1",
+      "filename": "iniconfig-2.3.1-py3-none-any.whl",
+      "sha256": "9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7",
+      "size": 7552,
+      "url": "https://files.pythonhosted.org/packages/56/43/4ca9e49d27a1fcf6bece6f6aec0ea46bb9112489b93d4b688fb415457bdb/iniconfig-2.3.1-py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/iniconfig/2.3.1/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "lxml",
+      "version": "6.2.1",
+      "filename": "lxml-6.2.1-cp311-cp311-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "e00bf11565ee75e55d552e80bb59b9691bdaa91f7b9bf8d5bec2c41910c286bc",
+      "size": 5267787,
+      "url": "https://files.pythonhosted.org/packages/94/6b/20d8187a249cbda48d7b63b74496fd7322f004476b03b30874753bad3131/lxml-6.2.1-cp311-cp311-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
+      "metadata_url": "https://pypi.org/pypi/lxml/6.2.1/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "multidict",
+      "version": "7.3.0",
+      "sha256": "c178ce34a70688d2935f9d02598989c7316049dc2626f5dd70014850372637d9",
+      "url": "https://files.pythonhosted.org/packages/5f/83/60fb0526e37d9095205bb8fb8f787ebb5439f60d19c1af3b01e273a8fbb2/multidict-7.3.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "size": 542159,
+      "filename": "multidict-7.3.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "provenance": "prior-963-official-wheel-lock",
+      "metadata_url": "https://pypi.org/pypi/multidict/7.3.0/json"
+    },
+    {
+      "name": "nh3",
+      "version": "0.3.8",
+      "sha256": "3e97326a8c7b537b5583aad483f249d7c8d0398fbf7b61a995fc508ffdc0d2ee",
+      "url": "https://files.pythonhosted.org/packages/c2/7a/ffdbadce8c01cdb2f7a7b45386eb391aa6c6bf29c0c31e17856b0ad3137f/nh3-0.3.8-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "size": 837369,
+      "filename": "nh3-0.3.8-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "provenance": "prior-963-official-wheel-lock",
+      "metadata_url": "https://pypi.org/pypi/nh3/0.3.8/json"
+    },
+    {
+      "name": "openpyxl",
+      "version": "3.1.5",
+      "sha256": "5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2",
+      "url": "https://files.pythonhosted.org/packages/c0/da/977ded879c29cbd04de313843e76868e6e13408a94ed6b987245dc7c8506/openpyxl-3.1.5-py2.py3-none-any.whl",
+      "size": 250910,
+      "filename": "openpyxl-3.1.5-py2.py3-none-any.whl",
+      "provenance": "prior-963-official-wheel-lock",
+      "metadata_url": "https://pypi.org/pypi/openpyxl/3.1.5/json"
+    },
+    {
+      "name": "packaging",
+      "version": "26.4",
+      "filename": "packaging-26.4-py3-none-any.whl",
+      "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+      "size": 140049,
+      "url": "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/packaging/26.4/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "pillow",
+      "version": "13.0.0",
+      "filename": "pillow-13.0.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "a625df9a2a5597fa5e5266e01aefc82604bb85d291e3547981e863560d75da6c",
+      "size": 7140667,
+      "url": "https://files.pythonhosted.org/packages/36/46/f509b74787f40ce0627501089d630b2c741b63b244c1f40b640b3b01e181/pillow-13.0.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "metadata_url": "https://pypi.org/pypi/pillow/13.0.0/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "pluggy",
+      "version": "1.7.0",
+      "filename": "pluggy-1.7.0-py3-none-any.whl",
+      "sha256": "7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec",
+      "size": 27082,
+      "url": "https://files.pythonhosted.org/packages/40/9e/2b38731e0fc536806f16490e1a12d7f0dc2a1235aa8cc07bcc75416a7daa/pluggy-1.7.0-py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/pluggy/1.7.0/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "propcache",
+      "version": "0.5.4",
+      "sha256": "6e9368e87a3efc285e559131092c5db643eb8e56de4ee42064d5baec22ef2bb5",
+      "url": "https://files.pythonhosted.org/packages/c7/06/519a5ebb48b6f94beb48396e55c905f12246a25c3a3608a7ec7bceabf50e/propcache-0.5.4-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "size": 235381,
+      "filename": "propcache-0.5.4-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "provenance": "prior-963-official-wheel-lock",
+      "metadata_url": "https://pypi.org/pypi/propcache/0.5.4/json"
+    },
+    {
+      "name": "psycopg2-binary",
+      "version": "2.9.13",
+      "sha256": "930e7e58b33a4f9c39e7532d7a40147925cf3372baed4229cbebe0cf3ba9ce6b",
+      "url": "https://files.pythonhosted.org/packages/97/63/057c65532bd12cdf9d4f568e59c2a078a38e9ba8f7f251292968dc781905/psycopg2_binary-2.9.13-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "size": 4281172,
+      "filename": "psycopg2_binary-2.9.13-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "provenance": "prior-963-official-wheel-lock",
+      "metadata_url": "https://pypi.org/pypi/psycopg2-binary/2.9.13/json"
+    },
+    {
+      "name": "py-vapid",
+      "version": "1.9.6",
+      "filename": "py_vapid-1.9.6-py2.py3-none-any.whl",
+      "sha256": "06d775951016f63f0d0d6dd8babd333fc2f831f0769fd5db2e1ec8cfbbccc70f",
+      "size": 19428,
+      "url": "https://files.pythonhosted.org/packages/6b/46/8843d8e00eb4fcece8e12c109ecf5b17a3d4cc9355dab23c2585cb51ed3c/py_vapid-1.9.6-py2.py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/py-vapid/1.9.6/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "pyasn1",
+      "version": "0.6.5",
+      "filename": "pyasn1-0.6.5-py3-none-any.whl",
+      "sha256": "4017b0fce125096b8573b39c989fdb1a4b19cf761e683398184550fea0e66587",
+      "size": 84807,
+      "url": "https://files.pythonhosted.org/packages/19/1f/3eefd5c84c35cae44549ce1c7f7e58f7945b34f5a6bce07a135438522073/pyasn1-0.6.5-py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/pyasn1/0.6.5/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "pyasn1-modules",
+      "version": "0.4.2",
+      "filename": "pyasn1_modules-0.4.2-py3-none-any.whl",
+      "sha256": "29253a9207ce32b64c3ac6600edc75368f98473906e8fd1043bd6b5b1de2c14a",
+      "size": 181259,
+      "url": "https://files.pythonhosted.org/packages/47/8d/d529b5d697919ba8c11ad626e835d4039be708a35b0d22de83a269a6682c/pyasn1_modules-0.4.2-py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/pyasn1-modules/0.4.2/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "pycparser",
+      "version": "3.12",
+      "filename": "pycparser-3.12-py3-none-any.whl",
+      "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+      "size": 62600,
+      "url": null,
+      "metadata_url": "https://pypi.org/pypi/pycparser/3.12/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "pygments",
+      "version": "2.21.1",
+      "filename": "pygments-2.21.1-py3-none-any.whl",
+      "sha256": "25abec17e464ad42ce80606a0f2f9d9097c59868e168ec41f28620c1d74f15e6",
+      "size": 1256096,
+      "url": "https://files.pythonhosted.org/packages/1e/69/7571ad1e4f4bc84a53d917d18e4cf0b75c2c71b2ee5baeb44637a91c47f6/pygments-2.21.1-py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/pygments/2.21.1/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "pytest",
+      "version": "9.2.0",
+      "filename": "pytest-9.2.0-py3-none-any.whl",
+      "sha256": "07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588",
+      "size": 411776,
+      "url": "https://files.pythonhosted.org/packages/51/39/1f5d8c8877a0fa327db959c19341d4be61660de1ab6b7391f9eb805bcd67/pytest-9.2.0-py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/pytest/9.2.0/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "python-docx",
+      "version": "1.2.0",
+      "filename": "python_docx-1.2.0-py3-none-any.whl",
+      "sha256": "3fd478f3250fbbbfd3b94fe1e985955737c145627498896a8a6bf81f4baf66c7",
+      "size": 252987,
+      "url": "https://files.pythonhosted.org/packages/d0/00/1e03a4989fa5795da308cd774f05b704ace555a70f9bf9d3be057b680bcf/python_docx-1.2.0-py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/python-docx/1.2.0/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "python-dotenv",
+      "version": "1.2.5",
+      "sha256": "073c49d7fb901a4825ab4a42bb8c4b18e1a13b7b920344888a6f40dc1f9ae300",
+      "url": "https://files.pythonhosted.org/packages/d8/a4/fcf237989bf55cbec89815d0520bc804748ff216537b905b8bc1efa902b6/python_dotenv-1.2.5-py3-none-any.whl",
+      "size": 25450,
+      "filename": "python_dotenv-1.2.5-py3-none-any.whl",
+      "provenance": "prior-963-official-wheel-lock",
+      "metadata_url": "https://pypi.org/pypi/python-dotenv/1.2.5/json"
+    },
+    {
+      "name": "pywebpush",
+      "version": "2.5.0",
+      "filename": "pywebpush-2.5.0-py3-none-any.whl",
+      "sha256": "b5f5d45024223a04e73fe17f7a8e62540f35bbcc62b49e64d0a1080ff2dc26f2",
+      "size": 22520,
+      "url": "https://files.pythonhosted.org/packages/65/fc/32c8902ce796e8b21c229fa50478fd70e2be2fe7c3ac2259771cf1d5aa07/pywebpush-2.5.0-py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/pywebpush/2.5.0/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "reportlab",
+      "version": "5.2.0",
+      "filename": "reportlab-5.2.0-py3-none-any.whl",
+      "sha256": "f4a845887546f3df3fe67b5efc48742daa3bf5540a756921e1e3253f0cd70629",
+      "size": 2018195,
+      "url": "https://files.pythonhosted.org/packages/41/aa/4816e6962bf88ec5c73185a5bd2b5185cfe76c1768c26ab2977e46950064/reportlab-5.2.0-py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/reportlab/5.2.0/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "requests",
+      "version": "2.34.2",
+      "filename": "requests-2.34.2-py3-none-any.whl",
+      "sha256": "2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0",
+      "size": 73075,
+      "url": "https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/requests/2.34.2/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "rsa",
+      "version": "4.9.1",
+      "filename": "rsa-4.9.1-py3-none-any.whl",
+      "sha256": "68635866661c6836b8d39430f97a996acbd61bfa49406748ea243539fe239762",
+      "size": 34696,
+      "url": "https://files.pythonhosted.org/packages/64/8d/0133e4eb4beed9e425d9a98ed6e081a55d195481b7632472be1af08d2f6b/rsa-4.9.1-py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/rsa/4.9.1/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "sentry-sdk",
+      "version": "3.1.0",
+      "filename": "sentry_sdk-3.1.0-py3-none-any.whl",
+      "sha256": "9fb72ef170a4f59c82e7f4ff01232beefc0160c1cd0eca713c4dac4e0d2a0687",
+      "size": 482897,
+      "url": "https://files.pythonhosted.org/packages/73/e0/613112f430dbb739b3e467ce4211092402f7dcd46f2c656ef2bbcdf136cb/sentry_sdk-3.1.0-py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/sentry-sdk/3.1.0/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "tinycss2",
+      "version": "1.5.1",
+      "sha256": "3415ba0f5839c062696996998176c4a3751d18b7edaaeeb658c9ce21ec150661",
+      "url": "https://files.pythonhosted.org/packages/60/45/c7b5c3168458db837e8ceab06dc77824e18202679d0463f0e8f002143a97/tinycss2-1.5.1-py3-none-any.whl",
+      "size": 28404,
+      "filename": "tinycss2-1.5.1-py3-none-any.whl",
+      "provenance": "prior-963-official-wheel-lock",
+      "metadata_url": "https://pypi.org/pypi/tinycss2/1.5.1/json"
+    },
+    {
+      "name": "typing-extensions",
+      "version": "4.16.0",
+      "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+      "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+      "size": 45571,
+      "filename": "typing_extensions-4.16.0-py3-none-any.whl",
+      "provenance": "prior-963-official-wheel-lock",
+      "metadata_url": "https://pypi.org/pypi/typing-extensions/4.16.0/json"
+    },
+    {
+      "name": "urllib3",
+      "version": "2.8.1",
+      "filename": "urllib3-2.8.1-py3-none-any.whl",
+      "sha256": "12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435",
+      "size": 137362,
+      "url": "https://files.pythonhosted.org/packages/2a/6c/4df62db7d535c9b55abf7dfc92f86f15234eb82f7f45ce9ffc2be9f70743/urllib3-2.8.1-py3-none-any.whl",
+      "metadata_url": "https://pypi.org/pypi/urllib3/2.8.1/json",
+      "provenance": "official-pypi-json-reviewed-2027-01-01T00:22Z"
+    },
+    {
+      "name": "webencodings",
+      "version": "0.6.1",
+      "sha256": "7fab6269c8bf237c657876b52058ccb182e861518d1c695c1a9aaa8c1c105d5b",
+      "url": "https://files.pythonhosted.org/packages/77/c6/040cbc72480d789a5f40d63fb484d3106554c4dfa2d2b70ad5022057750f/webencodings-0.6.1-py3-none-any.whl",
+      "size": 8745,
+      "filename": "webencodings-0.6.1-py3-none-any.whl",
+      "provenance": "prior-963-official-wheel-lock",
+      "metadata_url": "https://pypi.org/pypi/webencodings/0.6.1/json"
+    },
+    {
+      "name": "yarl",
+      "version": "1.25.1",
+      "sha256": "d5add7b4ca7afeea91d52e4d4e4db3b1fe9885b71f07054560d8c4296b7441a2",
+      "url": "https://files.pythonhosted.org/packages/95/0c/a71501bbc1a674ff72c4d6c2b75f4d9a5af819f5244c3a7558080a8802c5/yarl-1.25.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "size": 117728,
+      "filename": "yarl-1.25.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "provenance": "prior-963-official-wheel-lock",
+      "metadata_url": "https://pypi.org/pypi/yarl/1.25.1/json"
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+name: Portal exact official offline wheel staging
+on:
+  pull_request:
+    paths:
+      - 'deploy/portal_wheels_off/**'
+      - '.github/workflows/portal-wheel-staging-off.yml'
+permissions: {contents: read}
+concurrency:
+  group: portal-wheel-staging-off-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  exact:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Fetch only independently pinned public wheel bytes, no project or provider
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/portal-wheels-off"
+          sudo install -d -m 700 -o root -g root "$root"
+          sudo install -m 400 -o root -g root deploy/portal_wheels_off/catalog.json "$root/catalog.json"
+          sudo python3 -I -B deploy/portal_wheels_off/fetch.py --materialize "$root/catalog.json" bb8a31b68576335d14e2b70000807a9db24e29e3d00d08f707bc40315f918f83 - "$root/bundle"
+          sudo unshare --net -- python3 -I -B deploy/portal_wheels_off/fetch.py --check "$root/catalog.json" bb8a31b68576335d14e2b70000807a9db24e29e3d00d08f707bc40315f918f83 "$root/bundle"
+          sudo unshare --net -- python3 -I -B deploy/portal_wheels_off/fetch.py --materialize "$root/catalog.json" bb8a31b68576335d14e2b70000807a9db24e29e3d00d08f707bc40315f918f83 "$root/bundle/wheelhouse" "$root/reused"
+          sudo unshare --net -- python3 -I -B -c 'import sys;sys.path.insert(0,"deploy/portal_staging_off");import stage;stage.wheels(*sys.argv[1:]);print("PORTAL_1017_EXACT_REVIEW_FORMAT_OK")' "$root/bundle/wheelhouse" "$root/bundle/review.json" 506349b60b5308991bd68464bae0f05d969ad084239c9400817f287ae5e9bbd5
+          sudo cmp "$root/bundle/review.json" "$root/reused/review.json"
+          sudo python3 -c 'from pathlib import Path; import sys; p=next(Path(sys.argv[1]).glob("*.whl")); p.write_bytes(b"synthetic tamper")' "$root/reused/wheelhouse"
+          if sudo unshare --net -- python3 -I -B deploy/portal_wheels_off/fetch.py --check "$root/catalog.json" bb8a31b68576335d14e2b70000807a9db24e29e3d00d08f707bc40315f918f83 "$root/reused"; then exit 1; fi
+          echo PORTAL_OFFLINE_REUSE_42_AND_TAMPER_HOLD_OK
+      - name: Install exact wheels in disconnected disposable CP311 venv and verify actual portal route contract
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/portal-wheels-off"
+          python -m venv "$RUNNER_TEMP/portal-venv"
+          venv="$RUNNER_TEMP/portal-venv/bin/python"
+          sudo unshare --net -- "$venv" -I -m pip --isolated --disable-pip-version-check install --no-index --no-deps --only-binary=:all: --require-hashes --no-cache-dir --find-links="$root/bundle/wheelhouse" -r "$root/bundle/requirements-locked.txt"
+          sudo unshare --net -- "$venv" -I -m pip --isolated --disable-pip-version-check check
+          sudo unshare --net -- "$venv" -I - "$root/bundle/review.json" <<'PY'
+          import importlib.metadata as m,json,re,sys
+          names=lambda s:re.sub(r"[-_.]+","-",s).lower()
+          want={row["name"]:row["version"] for row in json.load(open(sys.argv[1]))["wheels"]}
+          have={names(d.metadata["Name"]):d.version for d in m.distributions()}
+          assert len(want)==42 and all(have.get(k)==v for k,v in want.items())
+          assert set(have)-set(want)<= {"pip","setuptools"}
+          print("PORTAL_FULL_42_PINNED_CP311_DEPENDENCIES_OFFLINE_INSTALL_OK")
+          PY
+          sudo unshare --net -- env -i PATH=/usr/bin:/bin LC_ALL=C PYTHON_DOTENV_DISABLED=1 ENV=development DATABASE_URL=postgresql://fixture:fixture@127.0.0.1:1/unreachable ADMIN_PASSWORD=fixture-only-not-real-password "$venv" -m pytest -q tests/test_portal_staging_off.py tests/test_control_portal_desktop.py tests/test_portal_timesheet_original.py

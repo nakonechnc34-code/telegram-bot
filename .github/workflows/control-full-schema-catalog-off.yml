@@ -1,0 +1,15 @@
+name: CONTROL full schema catalog OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/control_full_off/full_schema_catalog_off.sql'
+      - 'deploy/control_full_off/test_full_schema_catalog_off.sh'
+      - '.github/workflows/control-full-schema-catalog-off.yml'
+permissions: {contents: read}
+jobs:
+  pg17:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash deploy/control_full_off/test_full_schema_catalog_off.sh

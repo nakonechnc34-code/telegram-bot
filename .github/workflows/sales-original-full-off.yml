@@ -19,7 +19,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - run: pip install aiohttp asyncpg playwright
+      - run: pip install aiohttp==3.13.3 asyncpg==0.31.0 psycopg2-binary==2.9.13 nh3 tinycss2 playwright
       - run: python3 -B tests/sales_original_full_off/test_original.py
       - run: python3 -B tests/sales_original_full_off/test_full_portal.py
       - run: python -m playwright install --with-deps chromium webkit

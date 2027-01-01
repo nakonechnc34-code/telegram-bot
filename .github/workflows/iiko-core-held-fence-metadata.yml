@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'deploy/iiko_core_off/core_held_fence_materializer.py'
+      - 'deploy/iiko_core_off/core_apply_check_diagnostic.py'
+      - 'deploy/iiko_core_off/test_core_apply_check_diagnostic.py'
       - 'deploy/iiko_core_off/test_core_held_fence_materializer.py'
       - '.github/workflows/iiko-core-held-fence-metadata.yml'
 permissions:
@@ -22,4 +24,4 @@ jobs:
       - name: Exact synthetic fence metadata, no provider or DB
         run: |
           cd deploy/iiko_core_off
-          python -B -m unittest test_core_held_fence_materializer -v
+          python -B -m unittest test_core_held_fence_materializer test_core_apply_check_diagnostic -v

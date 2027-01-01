@@ -24,6 +24,10 @@ class Material(unittest.TestCase):
           present_point_days=22,unknown_point_days=6,hourly_matched_point_days=21,payment_matched_point_days=20,payment_partial_point_days=0,all_present_metrics_matched=False,
           field_selection=dict(net="DishDiscountSumInt",checks="Receipt.Count",discount="Discount.Sum",hour="OpenHour",payment="Payment.Type",scope_mode="EXACT_NAME_AND_CODE_ECHO"),
           metrics_qualified=False,publication_allowed=False,organization_mapping_qualified=False,policy_sha256=self.pin,intent_sha256=self.pin,account=str(uuid4()),revision=str(uuid4()),observed_at=self.obs.isoformat())
+    def test_coarse_filesystem_clock_not_payload_rewrite(self):
+        actual=self.t+timedelta(milliseconds=5)
+        self.assertEqual(m.observed_near_file(actual,self.start,self.t),actual)
+        with self.assertRaises(ValueError):m.observed_near_file(self.t+timedelta(seconds=2),self.start,self.t)
     def test_exact_held32_internal_review_action(self):
         self.assertEqual(m.HELD32_ACTION,"CORE_HELD32_EXACT_REVIEW_NO_PROVIDER_NO_DATABASE")
         self.assertNotEqual(m.HELD32_ACTION,"CORE_HELD32_EXACT_REVIEW_READY_NO_DATABASE_NO_PROVIDER")

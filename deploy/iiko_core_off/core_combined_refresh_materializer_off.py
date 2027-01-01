@@ -16,6 +16,10 @@ PROOF="sales-core-combined-metrics-refresh-v1"
 UID=10011
 GID=19002
 MSK=ZoneInfo("Europe/Moscow")
+CLOCK_SLACK=timedelta(seconds=1)
+def observed_near_file(value,started,finished):
+    need(started-CLOCK_SLACK<=value<=finished+CLOCK_SLACK)
+    return value
 def need(v):
     if not v:raise ValueError("HOLD")
 def sha(b):return sha256(b).hexdigest()
@@ -71,7 +75,8 @@ def check_partial(r,d,p,cards,started,completed):
       and p["format"]=="CORE_COMBINED_PAYMENT_REVENUE_PARTIAL_PRIVATE_V1_NOT_PUBLISHABLE"
       and p["metrics_qualified"] is p["publication_allowed"] is False
       and all(p[k]==d[k] for k in ("dates","field_selection","policy_sha256","intent_sha256","account","revision","present_point_days","unknown_point_days"))
-      and started<=r.utc(p["observed_at"])<=completed<=r.utc(d["observed_at"]))
+      and started-CLOCK_SLACK<=r.utc(p["observed_at"])<=r.utc(d["observed_at"])
+      and r.utc(p["observed_at"])<=completed+CLOCK_SLACK<=r.utc(d["observed_at"])+CLOCK_SLACK)
     rev={};coverage={}
     for c in cards:
         key=c["key"];coverage[key]={}
@@ -149,7 +154,7 @@ def qualify(r,root,held32_file,held32_pin,scope_file,scope_pin,intent_pin,closed
     directory(root/EVIDENCE,0,0o700);p=root/EVIDENCE;state=p/"state";directory(state,UID,0o700)
     need(set(x.name for x in p.iterdir())=={"intent.json","release-result.json","reheld-result.json","closed.json","combined-refresh-policy.json","provider-ca.pem","relay.log","worker.log","state"})
     d32,_=root_doc(r,Path(held32_file),held32_pin);scope,_=root_doc(r,Path(scope_file),scope_pin,modes=(0o400,0o600));it,_=root_doc(r,p/"intent.json",intent_pin)
-    cl,_=root_doc(r,p/"closed.json",closed_pin);held,_=root_doc(r,p/"reheld-result.json",reheld_pin)
+    cl,closed_time=root_doc(r,p/"closed.json",closed_pin);held,_=root_doc(r,p/"reheld-result.json",reheld_pin)
     policy,_=root_doc(r,p/"combined-refresh-policy.json",policy_pin,UID);relraw,_=read(p/"release-result.json");release=r.decode(relraw)
     need(d32["action"]==HELD32_ACTION and d32["provider_allowed"] is d32["publication_allowed"] is False
       and scope["action"]=="CORE_HELD32_COMBINED_REFRESH_SCOPE_V5" and scope["max_generations"]==1 and scope["max_calls"]==6
@@ -181,13 +186,14 @@ def qualify(r,root,held32_file,held32_pin,scope_file,scope_pin,intent_pin,closed
         if res["outcome"]=="SUCCESS":
             pin=r.pin(res["candidate_sha256"]);cp=state/(pin+".candidate");cr,observed=read(cp,UID,(0o600,),8000000)
             need(sha(cr)==pin and tm<=observed<=rt)
-            cand=r.decode(cr);need(tm<=r.utc(cand["observed_at"])<=observed);candnames.add(cp.name)
+            cand=r.decode(cr);obs=observed_near_file(r.utc(cand["observed_at"]),tm,observed);need(start<=obs<=expiry and obs<=rt+CLOCK_SLACK);candnames.add(cp.name)
             pp=r.pin(res["payment_partial_sha256"]);pf=state/(pp+".payment-partial");pr,pt=read(pf,UID,(0o600,),8000000)
             need(sha(pr)==pp and tm<=pt<=observed);partial=r.decode(pr);check_partial(r,cand,partial,policy["cards"],tm,pt);candnames.add(pf.name)
         rows,snap,n=cycle(r,policy_pin,policy,prior,before,batch,obj,f.stem,res,cand);count+=n
         proof_rows.append(dict(batch=batch,intent_sha256=f.stem,result_sha256=sha(raw),outcome=res["outcome"],new_attempts=n,candidate_sha256=res["candidate_sha256"],payment_partial_sha256=res["payment_partial_sha256"]))
         prior=rows;before=snap
-        if cand is not None:selected=(cand,tm,rt,res["candidate_sha256"])
+        if cand is not None:
+            need(rt<=closed_time<=t and r.utc(cand["observed_at"])<=closed_time);selected=(cand,tm,closed_time,res["candidate_sha256"])
         else:need(batch==entries[-1][0])
     need(held["attempts"]==stripped(prior) and len(prior)==32+count and count==6 and selected is not None)
     need({x.name for x in state.iterdir()}<={x.name for x in ints+results}|candnames|{"owner.lock","standing-stop.receipt"})

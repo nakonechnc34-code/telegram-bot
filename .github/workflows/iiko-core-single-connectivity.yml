@@ -1,0 +1,15 @@
+name: iiko CORE single connectivity OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/iiko_core_off/*core_single_connectivity_off*'
+      - '.github/workflows/iiko-core-single-connectivity.yml'
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest -v test_core_single_connectivity_off.py
+        working-directory: deploy/iiko_core_off

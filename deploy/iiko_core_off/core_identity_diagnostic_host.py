@@ -21,7 +21,7 @@ REVIEW_SHA="2e162df3e8fef3d4f3a7b45717759c66562a8c0ac4ab0bfe06f490bd08512f7d"
 BRIDGE_SHA="7edae92ff992834bec93bfcbf70e86fe87f131f2a20742d2ad402a16baf166cd"
 UID=10011
 TARGET="iiko-core-diagnostic-fallback-evidence"
-CODE_PINS={"core_identity_diagnostic_release.py":"0c5a391b36e81b3cf2d4e629298b1102186fa808d41f9db1119870100d5fe327","core_identity_diagnostic_worker.py":"bd2de77b767feea458b247250a43bd9b73998b3b7fee4a9ce9856680962e5951","core_identity_map_diagnostics.py":"210ef23086cde7482768842207ee2806ebefdd4d9c9bf9e24df387f0a4e4f45b","core_revenue_release.py":"b167191fbcd95f2596ca0886a0e354174a6cce53c192a837da230b8cb280f128","revenue_warmup_fixture.py":"c9eba48414aadbe60ac7900dbda447a6e09c0acbc4f371733a7b81aeba6eb541"}
+CODE_PINS={"core_identity_diagnostic_release.py":"0c5a391b36e81b3cf2d4e629298b1102186fa808d41f9db1119870100d5fe327","core_identity_diagnostic_worker.py":"c271d9b394d1097e1ba30132911256df7e61b4ef63ad60ce0f3f551ebc5925c4","core_identity_map_diagnostics.py":"8a3ad63156b103fd4bca1fc13cae6b926a3c2f0ec3be447e84157699b3040672","core_revenue_release.py":"b167191fbcd95f2596ca0886a0e354174a6cce53c192a837da230b8cb280f128","revenue_warmup_fixture.py":"c9eba48414aadbe60ac7900dbda447a6e09c0acbc4f371733a7b81aeba6eb541"}
 ENV={"PATH":"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL":"C","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"}
 
 def need(v):
@@ -62,7 +62,7 @@ def approve(r,s,index_pin,scope_pin,dates):
            "Up to four read-only iiko requests (AUTH, TREE, columns, one exact OLAP only if selected card and metadata qualify). Remaining quota unknown. "
            "Current remote dashboard "+("independently verified; " if s["fresh_remote_dashboard_verified"] else "not independently verified; ")+"historical stop, owner attestation and local absence cannot prove no external caller. "
            "Your digit 1 explicitly accepts this residual uncertainty for this batch only. "
-           "TREE diagnostics for all eligible cards, no raw TREE retained. Exact pair and both name/code filters+echo only if Department.Id not qualified; no guessed alias. No retry, token retention, notification, publication, scheduler, full metrics or new account. "
+           "TREE diagnostics for all eligible cards, no raw TREE retained. Exact pair and name/code filters+echo when available; if code field unavailable, exact unique name+echo only after fresh exact pair and globally unique name; no guessed alias. No retry, token retention, notification, publication, scheduler, full metrics or new account. "
            "Gate released only for this batch then held again. Type exactly 1 and Enter to approve ONLY this up-to-four-read action; anything else cancels: ");out.flush()
         exact_native_answer(tty.readline(128))
     return dict(checked_at=now().isoformat(),scope_sha256=scope_pin,identity_index_sha256=index_pin,
@@ -244,7 +244,7 @@ def execute(mode,review_script,operator,refresh,cfg,cfg_pin,src,luks,index_pin,s
              and doc["scope_receipt_sha256"]==scope_pin and doc["release_snapshot_sha256"]==review["snapshot"]
              and r.completion_kind(outcome["attempts"],before["attempts"],doc["report_access_qualified"],doc["days"],dates)==kind
              and (not doc["report_access_qualified"] or (doc["selected"]["state"] in ("EXACT_PAIR_UID","EXACT_PAIR_NO_UID")
-                 and doc["metadata_diagnostics"]["scope_mode"] in ("DEPARTMENT_ID_EXACT","EXACT_NAME_AND_CODE_ECHO")))
+                 and doc["metadata_diagnostics"]["scope_mode"] in ("DEPARTMENT_ID_EXACT","EXACT_NAME_AND_CODE_ECHO","EXACT_UNIQUE_NAME_ECHO")))
              and doc["publication_allowed"] is doc["metrics_qualified"] is False)
         complete_pin=put(target/"complete-result.json",r.enc(outcome));sync_dir(target)
         success=True

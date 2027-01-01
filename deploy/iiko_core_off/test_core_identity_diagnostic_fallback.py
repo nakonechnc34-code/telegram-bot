@@ -23,7 +23,8 @@ def local_provider(cert,key,mode):
     cols=[x for x in q.old.COLUMNS if x["name"]!=q.old.DID]+[
         dict(name=name,displayName="Department",canGroup=True,canFilter=True),
         dict(name=code,displayName="Department code",canGroup=True,canFilter=True)]
-    if mode=="no_code":cols=[x for x in cols if x["name"]!=code]
+    if mode in ("no_code","no_code_duplicate_name"):cols=[x for x in cols if x["name"]!=code]
+    if mode=="bad_uid_echo":cols.append(dict(name=q.old.DID,displayName="Department ID",canGroup=True,canFilter=False))
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*_):pass
         def do_POST(self):
@@ -37,18 +38,20 @@ def local_provider(cert,key,mode):
                     if self.path==r.FOUR[1]:
                         assert body=={};result=[{"children":[{"type":"DEPARTMENT","name":"Fixture Point",
                             "code":"WRONG" if mode=="mismatch" else "A1","organizationId":"not-used"}]}]
+                        if mode=="no_code_duplicate_name":result[0]["children"].append(dict(type="DEPARTMENT",name="fixture point",code="A2"))
+                        if mode=="bad_uid_echo":result[0]["children"][0]["iikoUid"]=q.DEPT
                     elif self.path==r.FOUR[2]:
                         assert body=={"reportType":"SALES"};result=cols
                     elif self.path==r.FOUR[3]:
-                        assert body["groupByRowFields"]==[q.old.DAY,name,code,q.old.HOUR,q.old.PAY]
+                        groups=[q.old.DAY,name]+([] if mode=="no_code" else [code])+([q.old.DID] if mode=="bad_uid_echo" else [])+[q.old.HOUR,q.old.PAY]
+                        assert body["groupByRowFields"]==groups
                         assert body["aggregateFields"]==[q.old.NET] and body["reportType"]=="SALES" and body["buildSummary"] is False
-                        filters=body["filters"];assert filters[1:]==[
-                            dict(name=name,filterType="IncludeValues",values=["Fixture Point"]),
-                            dict(name=code,filterType="IncludeValues",values=["A1"])]
+                        filters=body["filters"];assert filters[1:]==[dict(name=name,filterType="IncludeValues",values=["Fixture Point"])]+([] if mode=="no_code" else [dict(name=code,filterType="IncludeValues",values=["A1"])])
                         first=date.fromisoformat(filters[0]["from"]);end=date.fromisoformat(filters[0]["to"])
                         assert end-first==timedelta(days=2)
-                        result={"data":[{q.old.DAY:d.isoformat(),name:"Fixture Point",code:"BAD" if mode=="bad_echo" else "A1",
-                            q.old.HOUR:12,q.old.PAY:"Synthetic cash",q.old.NET:123.4} for d in (first,first+timedelta(days=1))]}
+                        result={"data":[{q.old.DAY:d.isoformat(),name:"Fixture Point",q.old.HOUR:12,q.old.PAY:"Synthetic cash",q.old.NET:123.4,
+                            **({} if mode=="no_code" else {code:"BAD" if mode=="bad_echo" else "A1"}),
+                            **({q.old.DID:"22222222-2222-4222-8222-222222222222"} if mode=="bad_uid_echo" else {})} for d in (first,first+timedelta(days=1))]}
                     else:raise ValueError
             except Exception:
                 bad.append(True);status=400;result={}
@@ -110,10 +113,19 @@ class Gate(unittest.TestCase):
         self.assertEqual(doc["tree_diagnostics"]["cards_exact_name_present"],1)
         self.assertEqual(doc["tree_diagnostics"]["cards_exact_pair_present"],0)
         self.assertEqual(doc["days"],{})
-    def test_missing_code_metadata_never_name_only_olap(self):
-        doc=self.run_case("no_code","METADATA_DIAGNOSTIC_ONLY",3)
+    def test_old_unique_name_fallback_when_code_unavailable(self):
+        doc=self.run_case("no_code","SCOPED_REVENUE_ONLY",4)
+        self.assertEqual(doc["metadata_diagnostics"]["scope_mode"],"EXACT_UNIQUE_NAME_ECHO")
+        self.assertTrue(doc["selected"]["unique_name"])
+        self.assertTrue(doc["report_access_qualified"])
+    def test_missing_code_and_name_collision_holds_before_olap(self):
+        doc=self.run_case("no_code_duplicate_name","METADATA_DIAGNOSTIC_ONLY",3)
         self.assertEqual(doc["metadata_diagnostics"]["scope_mode"],"HOLD_METADATA")
-        self.assertEqual(doc["days"],{})
+        self.assertFalse(doc["selected"]["unique_name"]);self.assertEqual(doc["days"],{})
+    def test_known_uid_echo_mismatch_holds_even_exact_name_code(self):
+        doc=self.run_case("bad_uid_echo","REPORT_DIAGNOSTIC_ONLY",4)
+        self.assertEqual(doc["selected"]["state"],"EXACT_PAIR_UID")
+        self.assertFalse(doc["report_access_qualified"]);self.assertEqual(doc["days"],{})
     def test_bad_echo_never_publishes(self):
         doc=self.run_case("bad_echo","REPORT_DIAGNOSTIC_ONLY",4)
         self.assertFalse(doc["report_access_qualified"]);self.assertEqual(doc["days"],{})

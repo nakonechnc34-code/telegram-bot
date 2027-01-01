@@ -162,7 +162,7 @@ def collect(a,store,values,connect):
     before permitting exact one OLAP. No external response bodies retained.
     """
     boundary=Boundary(a,store,values);previous=socket.create_connection
-    old_match=iiko_sales._department_match;old_columns=access.sales_report_columns
+    old_match=iiko_sales._department_match;old_columns=access.sales_report_columns;old_request=access.iiko_request
     checked={}
     def match(tree,name,code):
         need((name,code)==a.card.identity)
@@ -188,8 +188,16 @@ def collect(a,store,values,connect):
         md,expected=diag.exact_scope(iiko_sales,cols,selected,selected["department"],selected["unique_name"],a.days)
         checked["metadata_diagnostics"]=md;boundary.expected_payload=expected
         return cols
+    def request(opener,index,payload,*args,**kwargs):
+        response=old_request(opener,index,payload,*args,**kwargs)
+        if index==3 and checked.get("selected",{}).get("department") and iiko_sales.DEPARTMENT_ID in payload.get("groupByRowFields",[]):
+            # A fresh unique UID, if echoed even in the old text fallback,
+            # must remain the exact current matched UID. Never infer one.
+            wanted=checked["selected"]["department"];data=response.get("data") if isinstance(response,dict) else None
+            need(type(data)is list and all(type(x)is dict and diag.nonzero(x.get(iiko_sales.DEPARTMENT_ID))==wanted for x in data))
+        return response
     access._manual_fields_cache=None;socket.create_connection=connect
-    iiko_sales._department_match=match;access.sales_report_columns=columns
+    iiko_sales._department_match=match;access.sales_report_columns=columns;access.iiko_request=request
     result=None
     try:
         with qualifier.local_admission(boundary):
@@ -211,7 +219,7 @@ def collect(a,store,values,connect):
             else:kind="REPORT_DIAGNOSTIC_ONLY"
             return checked,days,kind,final,count
     finally:
-        socket.create_connection=previous;iiko_sales._department_match=old_match;access.sales_report_columns=old_columns
+        socket.create_connection=previous;iiko_sales._department_match=old_match;access.sales_report_columns=old_columns;access.iiko_request=old_request
         access._manual_fields_cache=None;admission._TOKENS.clear();boundary.values.clear()
 
 def stage(a,checked,days,kind,final,count):

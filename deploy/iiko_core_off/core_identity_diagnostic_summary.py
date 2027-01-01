@@ -56,7 +56,7 @@ def outcome(b,r,root,index_pin):
     metadata=doc["metadata_diagnostics"]
     safe_meta=None
     if metadata is not None:
-        mode=metadata["scope_mode"];need(mode in ("HOLD_METADATA","DEPARTMENT_ID_EXACT","EXACT_NAME_AND_CODE_ECHO"))
+        mode=metadata["scope_mode"];need(mode in ("HOLD_METADATA","DEPARTMENT_ID_EXACT","EXACT_NAME_AND_CODE_ECHO","EXACT_UNIQUE_NAME_ECHO"))
         safe_meta=dict(scope_mode=mode,department_id_can_filter=metadata["department_id_can_filter"] is True,
             department_id_can_group=metadata["department_id_can_group"] is True,
             exact_name_field_present=metadata["exact_name_field"] is not None,exact_code_field_present=metadata["exact_code_field"] is not None)

@@ -14,9 +14,12 @@ for old exact identity matching; Department.Id is preferred only if current
 metadata allows filter/group. Old text fallback uses exact Department/
 Organization name and exact code field (historical fetch_card_reference used
 Organization and Organization.Code). This continuation reuses that parser,
-independently derives/checks exact outgoing scope payload, and requires
-**both name and code** report columns for text fallback. Old unique-name-only
-option is intentionally not used in this scope. No fuzzy alias, coercion,
+independently derives/checks exact outgoing scope payload, and prefers
+**both name and code** report columns for text fallback. If and only if zero
+usable code columns exist, old unique-name-only fallback remains available
+when fresh TREE already proved an exact name+code pair and globally unique
+casefold name; exact name filter/group and echoed name, no ambiguous code.
+Any available echoed Department.Id must equal the fresh known UUID. No fuzzy alias, coercion,
 organizationId→iikoUid inference, or cross-namespace UUID assumption.
 
 Official guides: https://api.iiko.help/docs/en/guides/restaurant-chains/
@@ -78,5 +81,5 @@ selected state and metadata capability booleans. No raw identifiers.
 
 Tests on disposable isolated native PostgreSQL17.12/local verified TLS:
 actual old adapter exact no-UID name/code fallback, selected mismatch 2
-reads, metadata missing code 3 reads, bad echoed code 4 reads no result,
+reads, metadata missing code + duplicate name 3 reads, exact unique name-only fallback 4 reads, bad echoed code 4 reads no result,
 schema counters and exact rehold. No live host/provider or merge/deploy.

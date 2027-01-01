@@ -72,9 +72,10 @@ def diagnose_tree(tree,cards):
 def exact_scope(sales,cols,card,dept,unique_name,days):
     """Derive expected exact #920 query. No actual provider call here.
 
-    Both name AND code filters/echoes required for text fallback, even if the
-    old adapter can use a unique-name-only fallback. Metadata must uniquely
-    qualify fields. No Organization.Id cross-namespace linkage.
+    Prefer exact name AND code filters/echoes. If no qualifying code field
+    exists, retain #920 exact unique-name fallback only after a fresh exact
+    TREE name+code pair and globally unique casefold name. No fuzzy alias or
+    Organization.Id cross-namespace linkage.
     """
     r.need(type(cols)is list and 0<len(cols)<=5000 and all(type(c)is dict and type(c.get("name"))is str for c in cols))
     by={c["name"]:c for c in cols};r.need(len(by)==len(cols))
@@ -92,8 +93,18 @@ def exact_scope(sales,cols,card,dept,unique_name,days):
         c=sales._scope_field(cols,sales._SCOPE_CODE_FIELDS,sales._SCOPE_CODE_LABELS)
         diag["exact_name_field"]=n;diag["exact_code_field"]=c
         reserved={day,did,net}
-        if not n or not c or n==c or n in reserved or c in reserved:return diag,None
-        scope={n:card["name"],c:card["code"]};mode="EXACT_NAME_AND_CODE_ECHO"
+        if not n or n in reserved or c in reserved or n==c:return diag,None
+        if c:
+            scope={n:card["name"],c:card["code"]};mode="EXACT_NAME_AND_CODE_ECHO"
+        else:
+            # Distinguish zero usable code fields from multiple ambiguous
+            # usable fields. Old matcher already established exact pair.
+            code_candidates=[x for x in cols if sales.FIELD_NAME.fullmatch(x["name"])
+                and x.get("canGroup") is True and x.get("canFilter") is True
+                and (x["name"] in sales._SCOPE_CODE_FIELDS or (isinstance(x.get("displayName"),str)
+                    and x["displayName"].strip().casefold() in sales._SCOPE_CODE_LABELS))]
+            if code_candidates or unique_name is not True:return diag,None
+            scope={n:card["name"]};mode="EXACT_UNIQUE_NAME_ECHO"
         extra=[did] if diag["department_id_can_group"] else []
     groups=[day,*scope,*extra]
     hour=sales._group_by_labels(cols,{"час открытия","opening hour","hour of opening"})

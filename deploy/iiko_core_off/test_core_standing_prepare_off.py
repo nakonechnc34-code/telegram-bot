@@ -44,6 +44,22 @@ class Prepare(unittest.TestCase):
         self.assertEqual(seen[0][0],"COEXIST_HOST_CHECK");self.assertEqual(seen[0][1][4],"--check")
         self.assertEqual(written[0]["execute_argv"][4],"--execute");self.assertEqual(len(written[0]["execute_argv"]),20)
         self.assertEqual(written[0]["execute_argv"][-2:],["/dev/shm/portal.json",self.pin])
+    def test_attestation_stays_original_but_review_fresh(self):
+        old=(self.t-timedelta(minutes=11)).isoformat()
+        a,e=p.window(old,self.exp,"fixture",12,self.t,attestation=True)
+        self.assertEqual(a.isoformat(),old);self.assertEqual(e.isoformat(),self.exp)
+        self.assertEqual(p.owner(self.t.isoformat(),self.exp,"fixture",self.pin,self.pin,12,self.t)["checked_at"],self.t.isoformat())
+        with self.assertRaises(ValueError):p.window((self.t-timedelta(minutes=61)).isoformat(),self.exp,"fixture",12,self.t,attestation=True)
+        with self.assertRaises(ValueError):p.window(old,(self.t+timedelta(hours=2)).isoformat(),"fixture",12,self.t,attestation=True)
+    def test_pin_diagnostic_is_categorical_only(self):
+        import io,contextlib
+        def source(path,*_):
+            if str(path).endswith("core_network_revenue_release.py"):raise ValueError("SHA256")
+            return b"fixture"
+        out=io.StringIO()
+        with patch.object(p.os,"geteuid",return_value=0),patch.object(Path,"read_text",return_value="header\n"),patch.object(p,"source",side_effect=source),contextlib.redirect_stdout(out):
+            with self.assertRaises(ValueError):p.qualify_pins("/scope","/review","/op","/refresh","/directory","/old","/ac","/cfg",self.pin,"/src","b"*32,self.pin,self.pin,self.pin,self.t.isoformat(),self.exp,"owner-ref",self.pin,"-","-")
+        self.assertEqual(out.getvalue(),"CORE_STANDING_PINS_HOLD_LABEL=NETWORK REASON=SHA256\n")
     def test_owner_expiry_and_stale_rejected(self):
         self.assertTrue(p.owner(self.t.isoformat(),self.exp,"fixture",self.pin,self.pin,12,self.t)["no_publication"])
         for checked,expiry,ref,batches in ((self.t.isoformat(),(self.t+timedelta(hours=3)).isoformat(),"fixture",12),

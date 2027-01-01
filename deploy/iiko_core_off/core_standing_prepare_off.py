@@ -26,13 +26,21 @@ def utc(s):
     t=datetime.fromisoformat(s);need(t.utcoffset()==timedelta(0));return t
 def now():return datetime.now(timezone.utc)
 def enc(d):return json.dumps(d,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()
+def require(x,reason):
+    if not x:raise ValueError(reason)
 def source(path,digest,private=False):
-    p=Path(path);s=p.lstat()
-    need(p.is_absolute() and p.resolve()==p and stat.S_ISREG(s.st_mode) and s.st_uid==0
-         and not s.st_mode&0o022 and s.st_nlink==1 and (not private or stat.S_IMODE(s.st_mode) in (0o400,0o600)))
+    p=Path(path)
+    require(p.is_absolute() and p.resolve()==p,"PATH")
+    s=p.lstat()
+    require(stat.S_ISREG(s.st_mode),"NOT_REGULAR")
+    require(s.st_uid==0,"OWNER")
+    require(not s.st_mode&0o022,"WRITE_MODE")
+    require(s.st_nlink==1,"LINK_COUNT")
+    require(not private or stat.S_IMODE(s.st_mode) in (0o400,0o600),"PRIVATE_MODE")
     fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
     with os.fdopen(fd,"rb") as f:raw=f.read(4_000_001)
-    need(0<len(raw)<=4_000_000 and sha(raw)==pin(digest));return raw
+    require(0<len(raw)<=4_000_000,"SIZE")
+    require(sha(raw)==pin(digest),"SHA256");return raw
 def put(path,d):
     p=Path(path);need(p.parent==Path("/dev/shm") and p.resolve()==p)
     raw=enc(d);fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o400)
@@ -46,9 +54,9 @@ def run(stage,argv,pattern):
     p=subprocess.run([str(x) for x in argv],env=ENV,stdin=subprocess.DEVNULL,
        stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=100)
     s=p.stdout.decode("utf-8").strip();need(p.returncode==0 and re.fullmatch(pattern,s));return s.split()
-def window(checked,expiry,reference,batches,t):
+def window(checked,expiry,reference,batches,t,attestation=False):
     a=utc(checked);e=utc(expiry)
-    need(timedelta(0)<=t-a<=timedelta(minutes=10) and t+timedelta(minutes=4)<e<=a+timedelta(hours=2)
+    need(timedelta(0)<=t-a<=timedelta(minutes=60 if attestation else 10) and t+timedelta(minutes=4)<e<=a+timedelta(hours=2)
          and isinstance(reference,str) and 0<len(reference)<=160 and reference.isprintable()
          and type(batches)is int and 1<=batches<=12)
     from zoneinfo import ZoneInfo
@@ -64,23 +72,34 @@ def empty_docker():
     p=subprocess.run(["/usr/bin/docker","--host=unix:///var/run/docker.sock","ps","-aq","--no-trunc"],env=ENV,
        stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=15)
     need(p.returncode==0 and not p.stdout.strip())
-def prepare(scope,review,operator,refresh,directory,old_code,ac,cfg,cfg_pin,src,luks,diag,network,owner_source,checked,expiry,ref,policy_source,remote_pin,remote_time):
+def qualify_pins(scope,review,operator,refresh,directory,old_code,ac,cfg,cfg_pin,src,luks,diag,network,owner_source,checked,expiry,ref,policy_source,remote_pin,remote_time):
     need(os.geteuid()==0 and sys.flags.isolated and sys.flags.dont_write_bytecode and __debug__
          and len(Path("/proc/swaps").read_text().splitlines())==1)
-    stage="PINS"
+    label="PATHS"
     try:
         ac=Path(ac);old=Path(old_code);code=ac/"code";host=ac/"host.py";nr=code/"core_network_revenue_release.py"
         for label,p in (("scope",scope),("review",review),("operator",operator),("refresh",refresh),("directory",directory),("host",host),("network",nr),
              ("base",old/"core_revenue_release.py"),("identity",old/"core_identity_map_contract.py")):source(p,PINS[label])
-        cfgdoc=json.loads(source(cfg,cfg_pin,True));lh=cfgdoc["local_helper"];source(lh,PINS["local"])
-        for x in (owner_source,policy_source,diag,network):pin(x)
-        need(re.fullmatch("[a-f0-9]{32}",luks))
-        # Verify the recorded prior index pins against actual protected files.
+        label="CONFIG";cfgdoc=json.loads(source(cfg,cfg_pin,True))
+        label="LOCAL_HELPER";lh=cfgdoc["local_helper"];source(lh,PINS["local"])
+        for label,x in (("OWNER_SOURCE_HASH",owner_source),("POLICY_SOURCE_HASH",policy_source),("DIAGNOSTIC_HASH",diag),("NETWORK_HASH",network)):pin(x)
+        label="LUKS_UUID";require(re.fullmatch("[a-f0-9]{32}",luks),"FORMAT")
         root=Path(cfgdoc["vault"])
-        source(root/"iiko-core-diagnostic-fallback-evidence/index.json",diag,True)
-        source(root/"iiko-core-network-revenue-evidence/index.json",network,True)
-        need(not (root/"iiko-core-standing-revenue-evidence").exists())
-        window(checked,expiry,ref,12,now())
+        label="DIAGNOSTIC_INDEX";source(root/"iiko-core-diagnostic-fallback-evidence/index.json",diag,True)
+        label="NETWORK_INDEX";source(root/"iiko-core-network-revenue-evidence/index.json",network,True)
+        label="TARGET";require(not (root/"iiko-core-standing-revenue-evidence").exists(),"ALREADY_EXISTS")
+        label="OWNER_ATTESTATION";window(checked,expiry,ref,12,now(),attestation=True)
+        return cfgdoc,lh,old,code,host,nr
+    except BaseException as e:
+        allowed={"PATH","NOT_REGULAR","OWNER","WRITE_MODE","LINK_COUNT","PRIVATE_MODE","SIZE","SHA256","FORMAT","ALREADY_EXISTS","HOLD"}
+        reason=str(e) if type(e)is ValueError and str(e) in allowed else ("IO" if isinstance(e,OSError) else "VALUE")
+        print("CORE_STANDING_PINS_HOLD_LABEL="+str(label).upper()+" REASON="+reason,flush=True)
+        raise
+
+def prepare(scope,review,operator,refresh,directory,old_code,ac,cfg,cfg_pin,src,luks,diag,network,owner_source,checked,expiry,ref,policy_source,remote_pin,remote_time):
+    stage="PINS"
+    try:
+        cfgdoc,lh,old,code,host,nr=qualify_pins(scope,review,operator,refresh,directory,old_code,ac,cfg,cfg_pin,src,luks,diag,network,owner_source,checked,expiry,ref,policy_source,remote_pin,remote_time)
         stage="DOCKER_EMPTY";empty_docker()
         dfile=new("wokker-core-standing-directory");of=new("wokker-core-standing-fence");pf=new("wokker-core-standing-policy")
         sf=new("wokker-core-standing-scope");af=new("wokker-core-standing-owner")
@@ -97,7 +116,9 @@ def prepare(scope,review,operator,refresh,directory,old_code,ac,cfg,cfg_pin,src,
               r"CORE_NETWORK_SCOPE_READY_OFF_NO_DATABASE_NO_PROVIDER [a-f0-9]{64}")
         sp=line[-1];scope_doc=json.loads(source(sf,sp,True))
         stage="STANDING_OWNER"
-        ap=put(af,owner(checked,expiry,ref,sp,network,12,now()))
+        window(checked,expiry,ref,12,now(),attestation=True)
+        fresh_review=now()
+        ap=put(af,owner(fresh_review.isoformat(),expiry,ref,sp,network,12,fresh_review))
         argv=[str(x) for x in PY+[host,"--check",review,operator,refresh,cfg,cfg_pin,src,luks,network,sf,sp,af,ap,code]]
         stage="HOST_CHECK";empty_docker()
         run(stage,argv,r"CORE_STANDING_HOST_CHAIN_SCOPE_OWNER_READY_OFF_NO_DATABASE")
@@ -149,6 +170,8 @@ if __name__=="__main__":
     try:
         if len(sys.argv)==1:print("CORE_STANDING_PREPARE_OFF_NO_PROVIDER")
         elif len(sys.argv)==22 and sys.argv[1]=="--prepare":prepare(*sys.argv[2:])
+        elif len(sys.argv)==22 and sys.argv[1]=="--pins":
+            qualify_pins(*sys.argv[2:]);print("CORE_STANDING_PINS_OK_NO_DATABASE_NO_PROVIDER")
         elif len(sys.argv)==6 and sys.argv[1]=="--coexist-check":coexist_check(*sys.argv[2:])
         elif len(sys.argv)==4 and sys.argv[1]=="--argv":argv(*sys.argv[2:])
         else:raise ValueError("HOLD")

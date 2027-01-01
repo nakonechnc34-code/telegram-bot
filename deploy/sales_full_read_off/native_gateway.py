@@ -78,6 +78,15 @@ class Client:
                 try:await w.wait_closed()
                 except Exception:pass
             self.limit.release()
+def native_principal(user):
+    """Only trusted server session projections. psycopg2 RealDictCursor
+    yields RealDictRow; normalize that exact type before strict Scope.
+    Never accept arbitrary mappings, headers, or client-supplied principals.
+    """
+    from psycopg2.extras import RealDictRow
+    need(type(user) in (dict,RealDictRow))
+    return dict(user)
+
 class NativeMount:
     def __init__(self,client,directory,history_authority="EXACT_SAVED_PARITY",current_source_enabled=False):
         need(type(client)is Client and callable(directory) and history_authority in ("EXACT_SAVED_PARITY","LOCAL_RESTORED_PRIOR_REPORT_ONLY") and type(current_source_enabled)is bool);self.client=client;self.directory=directory;self.history_authority=history_authority;self.current_source_enabled=current_source_enabled
@@ -86,12 +95,12 @@ class NativeMount:
         u=await central.get_portal_session_user(request)
         if u is None:return 401,None
         if not central._staff_account(u) or not portal_sales.sales_allowed(u):return 403,None
-        try:return 0,native_scope(u,await self.directory())
+        try:return 0,native_scope(native_principal(u),await self.directory())
         except RuntimeError:return 403,None
     async def workspace(self,user,prior,mobile):
         from routes import portal_session as central,portal_sales
         if prior!="/sales" or not central._staff_account(user) or not portal_sales.sales_allowed(user):return None
-        try:native_scope(user,await self.directory());return "/sales"
+        try:native_scope(native_principal(user),await self.directory());return "/sales"
         except Exception:return None
     def mount(self,app):
         import sales_original_frontend as f

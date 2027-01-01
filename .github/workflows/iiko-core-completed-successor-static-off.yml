@@ -1,0 +1,27 @@
+name: CORE completed persistent successor and exact static Sales OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/iiko_core_off/core_persistent_successor_chain_off.py'
+      - 'deploy/iiko_core_off/core_combined_sales_persistent_next_host_off.py'
+      - 'deploy/iiko_core_off/core_standing_coexist_full_sales_static_off.py'
+      - 'deploy/iiko_core_off/test_core_persistent_successor_chain_off.py'
+      - 'deploy/iiko_core_off/test_core_standing_coexist_full_sales_static_off.py'
+      - '.github/workflows/iiko-core-completed-successor-static-off.yml'
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          cd deploy/iiko_core_off
+          python3 -m unittest -v test_core_standing_coexist_full_sales_static_off.py
+          sudo -n python3 -m unittest -v test_core_persistent_successor_chain_off.py
+          python3 -m py_compile core_combined_sales_persistent_next_host_off.py
+          python3 -I -B core_combined_sales_persistent_next_host_off.py

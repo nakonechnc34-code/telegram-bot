@@ -53,4 +53,6 @@ jobs:
             sleep 1
           done
           docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -h "$socket" -p55432 -U postgres < deploy/sales_full_read_off/fixture.sql
+          docker exec -i "$name" psql -X -At -v ON_ERROR_STOP=1 -h "$socket" -p55432 -U postgres < deploy/sales_full_read_off/catalog_preflight.sql | grep '^{' > "$src/catalog.json"
+          python -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["expected_columns"]==p["found_columns"]==82 and p["missing"]==[]' "$src/catalog.json"
           SALES_FULL_FIXTURE_SOURCE="$src" PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_legacy_reader.py -v

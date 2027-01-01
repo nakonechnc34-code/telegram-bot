@@ -1,4 +1,4 @@
-import os,asyncio,json,hashlib,unittest,uuid
+import os,asyncio,json,hashlib,unittest,uuid,tempfile
 from datetime import datetime,timedelta
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -64,6 +64,23 @@ class FullReader(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):native_scope(dict(tu(),permissions={}),ROWS)
         # Today's uncertified saved rows are never returned as live.
         await self.call("products",{"period":"30d"},status=503)
+    async def test_unix_worker_reuses_exact_reader_scope_and_denies_wrong_key(self):
+        from native_gateway import Worker,Client,ROUTES
+        self.assertNotIn(("POST","/api/sales/import"),ROUTES)
+        self.assertNotIn(("POST","/api/sales/login"),ROUTES)
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"sales.sock";key=b"k"*32;uid=os.getuid()
+            server=await asyncio.start_unix_server(Worker(self.reader,key,uid).handle,path=str(path))
+            try:
+                c=Client(path,key,uid)
+                f={"period":"custom","date_from":DAY.isoformat(),"date_to":DAY.isoformat(),"restaurant_key":"a","channel":"all"}
+                status,result=await c.call("dashboard",f,self.tu)
+                self.assertEqual(status,200);self.assertEqual(result["data"]["overview"]["total_sales"],150)
+                status,_=await c.call("dashboard",dict(f,restaurant_key="b"),self.tu);self.assertEqual(status,403)
+                status,_=await c.call("dashboard",{"period":"1d"},self.own);self.assertEqual(status,503)
+                with self.assertRaises((RuntimeError,asyncio.IncompleteReadError)):await Client(path,b"w"*32,uid).call("dashboard",f,self.tu)
+                with self.assertRaises(RuntimeError):await Client(path,key,uid+1).call("dashboard",f,self.tu)
+            finally:server.close();await server.wait_closed()
     async def test_db_role_has_no_raw_source_or_other_scope_and_no_write(self):
         async with connect(ROLE) as c:
             self.assertEqual(await c.fetchval("SELECT count(*) FROM sales_full_read.sales_records"),0)

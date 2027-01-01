@@ -1,0 +1,87 @@
+name: WOKKER temporary entry page OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/wokker-maintenance-off/**'
+      - '.github/workflows/wokker-maintenance-off.yml'
+permissions: {contents: read}
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Static policy and exact brand asset
+        run: |
+          set -euo pipefail
+          cmp frontend/icon-192.svg deploy/wokker-maintenance-off/site/wokker-mark.svg
+          python3 - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          import re
+          root=Path("deploy/wokker-maintenance-off/site")
+          assert {p.name for p in root.iterdir()}=={"index.html","maintenance.css","wokker-mark.svg"}
+          class Check(HTMLParser):
+              buttons=0
+              def handle_starttag(self,tag,attrs):
+                  a=dict(attrs)
+                  assert tag not in ("form","input","textarea","script","iframe","object","embed","video","audio","a")
+                  assert not any(k.startswith("on") or k=="style" for k in a)
+                  for k in ("src","href"):
+                      if k in a:
+                          assert a[k] in ("/wokker-mark.svg","/maintenance.css")
+                  if tag=="button":
+                      assert a.get("type")=="button" and "disabled" in a
+                      self.buttons+=1
+          parser=Check()
+          html=(root/"index.html").read_text()
+          parser.feed(html)
+          assert parser.buttons==1
+          assert "Система" in html and "обновляется" in html and "временно недоступны" in html
+          css=(root/"maintenance.css").read_text()
+          assert not re.search(r"@import|url\s*\(",css,re.I)
+          PY
+      - name: Disposable nginx runner dependency
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends nginx
+      - name: Loopback-only HTTP admission and visual proof
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/wokker-maintenance"
+          mkdir -p "$d/runtime" "$d/screens"
+          cp -a deploy/wokker-maintenance-off/site "$d/site"
+          sed "s@/srv/wokker-maintenance/current@$d/site@" deploy/wokker-maintenance-off/nginx-loopback.conf > "$d/nginx.conf"
+          nginx -t -p "$d/runtime/" -c "$d/nginx.conf"
+          nginx -p "$d/runtime/" -c "$d/nginx.conf"
+          trap 'nginx -s quit -p "$d/runtime/" -c "$d/nginx.conf"' EXIT
+          url=http://127.0.0.1:18088
+          test "$(curl -sS -D "$d/headers" -o "$d/entry.html" -w '%{http_code}' "$url/")" = 503
+          cmp "$d/entry.html" "$d/site/index.html"
+          grep -i '^Content-Security-Policy:.*script-src.*none.*form-action.*none' "$d/headers"
+          grep -i '^Cache-Control: no-store' "$d/headers"
+          ! grep -qi '^Set-Cookie:' "$d/headers"
+          for path in maintenance.css wokker-mark.svg; do
+            test "$(curl -sS -o "$d/asset" -w '%{http_code}' "$url/$path")" = 200
+            cmp "$d/asset" "$d/site/$path"
+          done
+          for path in login api/auth/login index.html .env; do
+            test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/$path")" = 404
+          done
+          test "$(curl -sS -X POST -o /dev/null -w '%{http_code}' "$url/")" = 405
+          ss -ltn | grep '127.0.0.1:18088'
+          ! ss -ltn | grep -E '0\.0\.0\.0:18088|\[::\]:18088'
+          browser="$(command -v google-chrome || command -v chromium)"
+          test -n "$browser"
+          "$browser" --headless --disable-gpu --no-sandbox --disable-dev-shm-usage --no-first-run --disable-background-networking --user-data-dir="$d/chrome-phone" --window-size=390,844 --screenshot="$d/screens/phone.png" "$url/"
+          "$browser" --headless --disable-gpu --no-sandbox --disable-dev-shm-usage --no-first-run --disable-background-networking --user-data-dir="$d/chrome-desktop" --window-size=1440,900 --screenshot="$d/screens/desktop.png" "$url/"
+          test -s "$d/screens/phone.png"
+          test -s "$d/screens/desktop.png"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wokker-maintenance-viewport
+          path: ${{ runner.temp }}/wokker-maintenance/screens/*.png
+          retention-days: 7

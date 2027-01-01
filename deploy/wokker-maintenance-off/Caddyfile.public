@@ -1,0 +1,34 @@
+# Public candidate. DO NOT start until owner approves DNS/TLS and host inventory.
+{
+    admin off
+}
+wokkeruser.ru {
+    root * /srv/wokker-maintenance/current
+    route {
+        header {
+            Cache-Control "no-store, max-age=0"
+            X-Content-Type-Options nosniff
+            Referrer-Policy no-referrer
+            X-Frame-Options DENY
+            Content-Security-Policy "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'none'; connect-src 'none'; font-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; object-src 'none'"
+            -Server
+        }
+        @nonRead not method GET HEAD
+        respond @nonRead 405
+        @entry path /
+        handle @entry {
+            rewrite * /index.html
+            file_server {
+                status 503
+                disable_canonical_uris
+            }
+        }
+        @assets path /maintenance.css /wokker-mark.svg
+        handle @assets {
+            file_server {
+                disable_canonical_uris
+            }
+        }
+        respond 404
+    }
+}

@@ -35,7 +35,7 @@ directory on the ordinary Docker/code disk (NOT the recovered DB
 volume). Requires >=5 GiB free in Docker storage, >=2 GiB free at the
 stage destination, >=2 GiB MemAvailable and at least 2 CPU affinities.
 Both stages build sequentially at <=768 MiB build memory and 1.5 CPU;
-each image is bounded <512 MiB. No changes to Docker or OS packages.
+each image is bounded <512 MiB. No changes to Docker or OS packages. Legacy build uses --force-rm only for its own intermediate build steps even on failure; no project container is removed.
 Existing containers (including stopped ones), volumes and networks
 are inventoried before/after; their status/start identity must remain
 unchanged. No global pruning, restart, image force removal or compose.
@@ -114,7 +114,7 @@ exact identity and absence-of-container proof.
   PG17.12 group/ACL tests remain applicable to their unchanged source
   bytes (operator enforces exact source pack comparison). New CI
   exercises actual Debian26 staging in a disconnected disposable
-  nested engine, metadata checks, negative wheel/pin, exact byte
+  nested engine (with the same CI-only host cgroup namespace as #962; never run it on the target), metadata checks, negative wheel/pin, exact byte
   checks, both real reader CLI default OFF entrypoints and rollback.
   Those one-shot CLI executions are **CI only**, never VPS stage.
   Actual VPS deployment/runtime/user/data/authority not tested here.

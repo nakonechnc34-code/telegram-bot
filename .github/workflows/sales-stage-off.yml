@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   stage26:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
@@ -24,6 +24,6 @@ jobs:
           python tests/sales_stage_off/prepare.py "$inputs"
           docker build --pull=false -q -t sales-stage26:ci -f tests/sales_stage_off/Dockerfile tests/sales_stage_off
           work="$RUNNER_TEMP/sales-stage-engine"; mkdir "$work"
-          docker run --rm --privileged --network none --tmpfs /run:rw,nosuid,nodev,size=64m \
+          docker run --rm --privileged --cgroupns=host --network none --tmpfs /run:rw,nosuid,nodev,size=64m \
             -v "$PWD:/source:ro" -v "$inputs:/inputs:ro" -v "$work:/work" sales-stage26:ci \
             /source/tests/sales_stage_off/rehearse.sh --github-hosted-stage-only "$GITHUB_SHA"

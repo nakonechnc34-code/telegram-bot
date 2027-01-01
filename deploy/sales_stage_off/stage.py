@@ -239,7 +239,7 @@ def stage(e,wheel,state,rev):
             root=Path(d);sealed=root/WHEEL;write(sealed,raw)
             for role in ROLES:
                 e.base();dst=root/role;context(role,dst,sealed,rev)
-                e.cmd("build","--pull=false","--network=none","--platform=linux/amd64",
+                e.cmd("build","--pull=false","--network=none","--platform=linux/amd64","--force-rm",
                       "--memory=768m","--cpu-period=100000","--cpu-quota=150000",
                       "--label","wokker.sales.stage=OFF","--label","wokker.sales.role="+role,
                       "--label","org.opencontainers.image.revision="+rev,"-q","-t",e.tag(role,rev),dst)

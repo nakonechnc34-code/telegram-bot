@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'deploy/closed_portal_owner_off/record_public_owner_smoke.py'
+      - 'deploy/closed_portal_owner_off/close_public_owner_peer.py'
       - '.github/workflows/public-owner-proof-off.yml'
 permissions: {contents: read}
 jobs:
@@ -10,5 +11,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python3 -m py_compile deploy/closed_portal_owner_off/record_public_owner_smoke.py
+      - run: python3 -m py_compile deploy/closed_portal_owner_off/record_public_owner_smoke.py deploy/closed_portal_owner_off/close_public_owner_peer.py
       - run: sudo python3 -B deploy/closed_portal_owner_off/record_public_owner_smoke.py --help
+      - run: sudo python3 -B deploy/closed_portal_owner_off/close_public_owner_peer.py --help

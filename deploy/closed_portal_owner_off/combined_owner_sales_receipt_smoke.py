@@ -131,9 +131,12 @@ def check_preview(raw):
         present+=p;unknown+=u
     need((len(keys),present,unknown)==(14,22,6))
     return len(keys),present,unknown
-def smoke(login,password,ask=request):
+def preauth(ask=request):
     for path in ("/api/portal/session","/sales","/sales/mobile","/api/portal/closed/sales/revenue-preview"):
-        need(ask("GET",path)[0]==401,"HOLD_PRIVATE_PREAUTH_SCOPE")
+        code=ask("GET",path)[0]
+        need(code==401,"HOLD_PRIVATE_PREAUTH_SCOPE "+path+" HTTP "+str(code))
+def smoke(login,password,ask=request,*,preflight=True):
+    if preflight:preauth(ask)
     body=json.dumps({"login":login,"password":password},separators=(",",":")).encode()
     del password
     try:
@@ -199,6 +202,15 @@ def main():
     os.umask(0o077)
     login,rsha=login_identity(v.owner_recovery,v.historical_dir)
     identity=socket_identity()
+    def ask(*a,**kw):
+        need(socket_identity()==identity,"HOLD_PRIVATE_SOCKET_CHANGED")
+        result=request(*a,**kw)
+        need(socket_identity()==identity,"HOLD_PRIVATE_SOCKET_CHANGED")
+        return result
+    # Do not prompt or reserve a pending authentication receipt before the
+    # exact no-cookie HTTP barrier is proven across all routes.
+    preauth(ask)
+    print("PRIVATE_OWNER_PREAUTH_ALL_FOUR_401_NO_CREDENTIAL_SENT",flush=True)
     with reserve(v.receipt) as f:
         r=dict(format="WOKKER_PRIVATE_OWNER_LOGIN_SMOKE_V1",owner_recovery_sha256=rsha,
            socket_device=identity[0],socket_inode=identity[1],checked_at=datetime.now(timezone.utc).isoformat(),
@@ -208,12 +220,7 @@ def main():
         password=getpass.getpass("WOKKER owner password (existing account, hidden; one try): ")
         try:
             need(socket_identity()==identity,"HOLD_PRIVATE_SOCKET_CHANGED")
-            def ask(*a,**kw):
-                need(socket_identity()==identity,"HOLD_PRIVATE_SOCKET_CHANGED")
-                result=request(*a,**kw)
-                need(socket_identity()==identity,"HOLD_PRIVATE_SOCKET_CHANGED")
-                return result
-            points,present,unknown=smoke(login,password,ask=ask)
+            points,present,unknown=smoke(login,password,ask=ask,preflight=False)
             need(socket_identity()==identity,"HOLD_PRIVATE_SOCKET_CHANGED")
             r["outcome"]="PRIVATE_OWNER_NATIVE_LOGIN_WORKSPACE_LOGOUT_REVOKE_OK"
             r["sales_outcome"]="PRIVATE_OWNER_SALES_COMBINED_NATIVE_SMOKE_PASS"

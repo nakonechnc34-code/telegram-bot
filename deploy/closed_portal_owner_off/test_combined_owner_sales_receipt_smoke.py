@@ -41,6 +41,14 @@ class Tests(unittest.TestCase):
         f=Fixture();f.fail=True
         with self.assertRaises(Exception):s.smoke("fixture","fixture",ask=f.send)
         self.assertEqual((f.logins,f.logouts),(1,1));self.assertFalse(f.logged)
+    def test_failed_preflight_never_posts_and_identifies_route(self):
+        calls=[]
+        def send(method,path,**kwargs):
+            calls.append((method,path))
+            return (404 if path=="/sales" else 401),[],b"{}"
+        with self.assertRaisesRegex(s.Hold,"/sales HTTP 404"):
+            s.smoke("fixture","never-transmitted",ask=send)
+        self.assertEqual(calls,[("GET","/api/portal/session"),("GET","/sales")])
     def test_no_retry_bad_login(self):
         f=Fixture()
         with self.assertRaises(Exception):

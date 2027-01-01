@@ -1,0 +1,96 @@
+# OFF CANDIDATE: exact existing Android native paths plus current browser scope.
+# Requires exact native employee stage, peer ROLE/ACL proof and activation approval.
+{
+    admin off
+}
+(wokker_static_headers) {
+    header {
+        Cache-Control "no-store, max-age=0"
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+        X-Frame-Options DENY
+        Content-Security-Policy "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'none'; connect-src 'none'; font-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; object-src 'none'"
+        -Server
+    }
+}
+(wokker_static_entry) {
+    rewrite * /index.html
+    file_server {
+        status 503
+        disable_canonical_uris
+    }
+}
+(wokker_native_proxy) {
+    header {
+        Cache-Control "no-store"
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+        X-Frame-Options DENY
+        -Server
+    }
+    reverse_proxy unix//run/wokker-employee-public/portal.sock {
+        header_up Host wokkeruser.ru
+        header_up -Forwarded
+        header_up -X-Forwarded-For
+        header_up -X-Forwarded-Proto
+        header_up -X-Forwarded-Host
+        header_up -X-Real-IP
+        header_up X-Wokker-Verified-Client-IP {http.request.remote.host}
+        lb_retries 0
+        lb_try_duration 0s
+        transport http {
+            dial_timeout 2s
+            response_header_timeout 10s
+        }
+    }
+}
+wokkeruser.ru {
+    root * /srv/wokker-maintenance/current
+    route {
+        @nativeRead {
+            method GET
+            path / /mobile /portal-mobile.webmanifest /portal-icon-192.png /portal-mobile.css /portal-mobile.js /portal-vitrine-v1.css /portal-vitrine-v1.js /portal-vitrine-v1/tree.webp /portal-vitrine-v1/login-fir.png /portal-vitrine-v1/home-fir.png /portal-vitrine-v1/login-gifts.png /portal-vitrine-v1/home-gifts.png /api/portal/mobile/workspace /api/portal/mobile/vitrine /api/portal/mobile/iphone-vitrine /portal-pilot /portal-pilot.css /portal-pilot.js /portal-module-launch.js /favicon.ico /portal-desktop-holiday-v1.css /portal-desktop-holiday-v1.js /portal-desktop-holiday-v1/tree.webp /portal-desktop-holiday-v1/login-fir.png /portal-desktop-holiday-v1/home-fir.png /portal-desktop-holiday-v1/login-gifts.png /portal-desktop-holiday-v1/home-gifts.png /api/portal/desktop/vitrine /api/portal/session /api/portal/workspace /sales /sales/mobile /api/portal/closed/sales/revenue-preview /api/wokker/native/v1/workspace /api/wokker/native/v1/sales/restaurants
+        }
+        handle @nativeRead {
+            import wokker_native_proxy
+        }
+        @nativePost {
+            method POST
+            path /api/portal/login /api/portal/mobile/login /api/portal/logout /api/portal/launch /api/portal/sales/home-preview /api/wokker/native/v1/login /api/wokker/native/v1/logout /api/wokker/native/v1/sales/overview /api/wokker/native/v1/sales/plans /api/wokker/native/v1/sales/rating
+        }
+        handle @nativePost {
+            request_body {
+                max_size 16KB
+            }
+            import wokker_native_proxy
+        }
+        # No legacy Sales, historical, write or other module routes.
+        # Existing static assets and non-native path behavior remain intact.
+        @nonRead not method GET HEAD
+        respond @nonRead 405
+        @entry path /
+        handle @entry {
+            import wokker_static_headers
+            import wokker_static_entry
+        }
+        @assets path /maintenance.css /wokker-mark.svg
+        handle @assets {
+            import wokker_static_headers
+            file_server {
+                disable_canonical_uris
+            }
+        }
+        import wokker_static_headers
+        respond 404
+    }
+    handle_errors {
+        route {
+            import wokker_static_headers
+            @fallbackRead method GET HEAD
+            handle @fallbackRead {
+                import wokker_static_entry
+            }
+            respond 503
+        }
+    }
+}

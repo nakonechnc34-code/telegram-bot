@@ -75,6 +75,7 @@ class Scope(unittest.TestCase):
         self.scope["action"]="CORE_INDEPENDENT_ONE_CARD_DIAGNOSTIC_FALLBACK_REVIEW"
         self.scope["department"]=None;self.scope["independent_department_verified"]=False
         self.scope["identity_evidence_sha256"]=self.scope.pop("department_evidence_sha256")
+        self.scope["fresh_remote_dashboard_evidence_sha256"]=None;self.scope["fresh_remote_dashboard_checked_at"]=None
     def test_zero_uuid_map_selected_exact_card(self):
         self.assertEqual(r.identity_candidate(self.doc,self.commit,self.ix),self.doc)
         self.assertEqual(r.scope_proof(self.scope,self.commit,self.now),self.scope)
@@ -84,6 +85,12 @@ class Scope(unittest.TestCase):
         changed["digest"]=r.sha(r.enc([changed["key"],changed["name"],changed["code"]]))
         with self.assertRaises(Exception):r.scope_proof(dict(self.scope,card=changed),self.commit,self.now)
         with self.assertRaises(Exception):r.scope_proof(dict(self.scope,identity_evidence_sha256="e"*64),self.commit,self.now)
+    def test_current_remote_evidence_requires_pin_and_freshness(self):
+        good=dict(self.scope,fresh_remote_dashboard_verified=True,fresh_remote_dashboard_evidence_sha256="e"*64,
+                  fresh_remote_dashboard_checked_at=self.now.isoformat())
+        self.assertEqual(r.scope_proof(good,self.commit,self.now),good)
+        with self.assertRaises(Exception):r.scope_proof(dict(good,fresh_remote_dashboard_evidence_sha256=None),self.commit,self.now)
+        with self.assertRaises(Exception):r.scope_proof(dict(good,fresh_remote_dashboard_checked_at=(self.now-timedelta(minutes=16)).isoformat()),self.commit,self.now)
     def test_complete_zero_map_chain_binds_8(self):
         p=six();after=eight()
         original=dict(commit_result_sha256=self.doc["commit_receipt_sha256"])

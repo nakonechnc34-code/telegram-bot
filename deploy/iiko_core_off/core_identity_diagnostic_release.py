@@ -113,7 +113,7 @@ def reconciliation_chain(b,root,index_pin):
     return ix,commit,cr,collector/"credentials.json"
 
 def scope_proof(r,commit,now):
-    need(set(r)==set("version action checked_at expires_at account revision card department identity_index_sha256 directory_evidence_sha256 identity_evidence_sha256 provider_policy_sha256 old_callers_evidence_sha256 legacy_deploy_sha quiet_since fence_until provider_ca_path provider_ca_sha256 provider_ipv4 quota_policy_reviewed remaining_capacity_unknown exact_paths independent_directory_verified independent_department_verified active_not_office company_authorized all_known_callers_fenced known_inflight_zero integration_disconnected owner_attests_current_known_callers_off historical_remote_stop_verified current_local_container_absence_verified fresh_remote_dashboard_verified unknown_external_callers_not_ruled_out residual_risk_requires_native_confirmation".split()))
+    need(set(r)==set("version action checked_at expires_at account revision card department identity_index_sha256 directory_evidence_sha256 identity_evidence_sha256 provider_policy_sha256 old_callers_evidence_sha256 legacy_deploy_sha quiet_since fence_until provider_ca_path provider_ca_sha256 provider_ipv4 quota_policy_reviewed remaining_capacity_unknown exact_paths independent_directory_verified independent_department_verified active_not_office company_authorized all_known_callers_fenced known_inflight_zero integration_disconnected owner_attests_current_known_callers_off historical_remote_stop_verified current_local_container_absence_verified fresh_remote_dashboard_verified fresh_remote_dashboard_evidence_sha256 fresh_remote_dashboard_checked_at unknown_external_callers_not_ruled_out residual_risk_requires_native_confirmation".split()))
     need(r["version"]==1 and r["action"]=="CORE_INDEPENDENT_ONE_CARD_DIAGNOSTIC_FALLBACK_REVIEW"
          and r["account"]==commit["account"] and r["revision"]==commit["new_revision"]
          and timedelta(0)<=now-utc(r["checked_at"])<=timedelta(minutes=5)
@@ -126,7 +126,12 @@ def scope_proof(r,commit,now):
              "independent_directory_verified","active_not_office","company_authorized",
              "all_known_callers_fenced","known_inflight_zero","integration_disconnected","owner_attests_current_known_callers_off",
              "historical_remote_stop_verified","current_local_container_absence_verified","unknown_external_callers_not_ruled_out","residual_risk_requires_native_confirmation"))
-         and r["fresh_remote_dashboard_verified"] is False)
+         and type(r["fresh_remote_dashboard_verified"])is bool)
+    if r["fresh_remote_dashboard_verified"]:
+        pin(r["fresh_remote_dashboard_evidence_sha256"]);remote=utc(r["fresh_remote_dashboard_checked_at"])
+        need(timedelta(0)<=now-remote<=timedelta(minutes=15) and utc(r["expires_at"])<=remote+timedelta(minutes=15))
+    else:
+        need(r["fresh_remote_dashboard_evidence_sha256"] is r["fresh_remote_dashboard_checked_at"] is None)
     card=r["card"];mapping_digest(card)
     pin(card["digest"])
     need(r["identity_index_sha256"]==commit["identity_index_sha256"]
@@ -341,7 +346,7 @@ def completion_kind(rows,prior,report_access_qualified,days,dates):
                          and row["hour_checks"] is row["hour_discount"] is row["payment_checks"] is None
                          and type(row["hour"])is int and 0<=row["hour"]<=23
                          and type(row["payment"])is str and 0<len(row["payment"])<=150 and row["payment"]==row["payment"].strip() and row["payment"].isprintable()
-                         and type(row["amount"])is str and re.fullmatch(r"-?[0-9]{1,15}\\.[0-9]{2}",row["amount"]) for row in value["rows"]))
+                         and type(row["amount"])is str and re.fullmatch(r"-?[0-9]{1,15}\.[0-9]{2}",row["amount"]) for row in value["rows"]))
             keys=[(row["hour"],row["payment"]) for row in value["rows"]]
             need(keys==sorted(keys) and len(keys)==len(set(keys)))
         return "SCOPED_REVENUE_ONLY"

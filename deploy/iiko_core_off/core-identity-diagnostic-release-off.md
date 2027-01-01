@@ -20,7 +20,10 @@ Zero matched strict UUIDs is accepted as a prior identity-only completion,
 not as provider report authority. Verify actual #1040 8 immutable attempt
 hashes, prior exact old six plus two complete AUTH/TREE, actual held
 snapshot and independent #1035 proof. Require fresh scope/fence and native
-disclosure/acceptance of residual external caller risk; old #1041 scope
+disclosure/acceptance of residual external caller risk. Fresh independent
+remote dashboard evidence may be true only with SHA and UTC check time
+within 15 minutes through scope expiry; otherwise false and null evidence.
+The external caller risk remains explicit either way. Old #1041 scope
 does not authorize this distinct diagnostic.
 
 The physical prefix can complete exactly two (TREE diagnostic), three

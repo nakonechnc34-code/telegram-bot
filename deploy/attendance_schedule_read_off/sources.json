@@ -1,0 +1,13 @@
+{
+  "frontend/portal-module-launch-native-sales.js": "bbb7b0555758b5ef33f08005b36395a34434550e84c10bdaf1d846b394d2c03d",
+  "frontend/portal-pilot.js": "45e44df018fba1022719caccdfa423667d47f5910afdac0f69c4c5912e8dfb48",
+  "frontend/schedule.css": "0cc4a02b53dbe166f8c80afd8b97e6427082e23eb1225b4fc2f027dedd42a20b",
+  "frontend/schedule.html": "2b8bfbc278df9081138709e99fac5c8f89ec371bd5217d4320ce2f1e8c6baf34",
+  "frontend/schedule.js": "1a20fc3f95065cbc46f339d2be72377c65417849e566b83226960d4f8aeb4013",
+  "frontend/timesheet.html": "53406e86754c0dc1713f73b3a5e5868e8ee74d5a407c94bbd7260521b214eaa7",
+  "frontend/timesheet.js": "a8937aa7ce13d4faf6920a1d5204ebb56fa5eb51d6541a3e66d8ae9d08b328c5",
+  "utils/attendance_rounding.py": "1ad0e441e206571cc27f9841cbfaee99048b30c5a9eccce335060fcf0dbf2f1d",
+  "utils/schedule_calculations.py": "951794f3ed08b95c4e72e85abddb533cf20cbf8e6c738e3668c76a3cda835e81",
+  "utils/schedule_directory_hours.py": "2d9e043f1587783cd9610f5aca1d31c55001a0272ccf68c9ab71f2bf8ab6e1e4",
+  "utils/schedule_workspace.py": "7cdf786a66aeece4192672a8517ded48220c6290a41e155656851cba89c0afc9"
+}

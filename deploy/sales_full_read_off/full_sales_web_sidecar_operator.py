@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Approved full original Sales web sidecar and private reader supervisor.
 
-Entry/Android primary container remains running; exact Caddy route-only
-switch after sidecar direct proof. Session secret/DB/history/provider untouched.
-On any failure restore exact old Caddy/drop, keep original private worker.
+Controlled short Caddy 2.6.2 route switch after sidecar direct proof.
+Primary/sidecar dependency restart is explicit; session secret, DB history
+and private worker remain unchanged. Exact emergency rollback.
 """
 import argparse,hashlib,importlib.util,json,os,re,stat,subprocess,sys,time,traceback
 from pathlib import Path
@@ -215,8 +215,12 @@ def rollback(base,guard,g,old_caddy,new_caddy):
     b.command(["systemctl","stop",SIDE_UNIT.name,WORK_UNIT.name],timeout=60,ok=False)
     b.command(["systemctl","disable",SIDE_UNIT.name,WORK_UNIT.name],timeout=30,ok=False)
     need(op.docker(["container","inspect",NAME],missing=True) is None)
-    b.command(["systemctl","stop",b.SERVICE],timeout=45,ok=False)
-    need(op.inspect_container() is None)
+    c=op.inspect_container();preserve=False
+    if not changed and b.command(["systemctl","is-active",op.SERVICE],ok=False).returncode==0 and c is not None:
+        preserve=(guard.exact_primary_args(c,guest,android,ui,v,op,r)==g.primary_args(guest,android,ui,v,op,r,True))
+    if not preserve:
+        b.command(["systemctl","stop",b.SERVICE],timeout=45,ok=False)
+        need(op.inspect_container() is None)
     if android.raw(g.DROP,0o644)==guard.DROP_BODY:ui.replace_drop(guard.DROP_BODY,g.DROP_BODY)
     else:need(android.raw(g.DROP,0o644)==g.DROP_BODY)
     for f,body in ((SIDE_UNIT,SIDE_BODY),(WORK_UNIT,WORK_BODY)):
@@ -224,12 +228,15 @@ def rollback(base,guard,g,old_caddy,new_caddy):
     b.command(["systemctl","daemon-reload"])
     if changed or b.command(["systemctl","is-active",op.SERVICE],ok=False).returncode!=0:
         op.caddy_binary(st["plan"]["caddy_binary_sha256"]);op.command(["systemctl","restart",op.SERVICE],timeout=45)
-    b.command(["systemctl","reset-failed",b.SERVICE]);b.command(["systemctl","start",b.SERVICE],timeout=45)
+    if not preserve:
+        b.command(["systemctl","reset-failed",b.SERVICE]);b.command(["systemctl","start",b.SERVICE],timeout=45)
     for _ in range(90):
         try:
             gg,gq,aa,aq,uu,bb,phase=g.native_state();g.base_profile(gg,gq,aa,aq,uu,bb);break
         except Exception:time.sleep(.5)
     else:raise RuntimeError("HOLD_EMERGENCY_PRIMARY_ROLLBACK_READY")
+    sh=module(STATE/"full_sales_web_shadow_off.py","rollback_full_shadow");_,_,worker_id=worker_status(g,sh,STATE/"helper",bb)
+    need(worker_id==json.loads(raw(STATE/"state.json"))["plan"]["worker_container_id"])
     print("FULL_SALES_SIDECAR_ROLLBACK_EMERGENCY_PRIMARY_READY_PRIVATE_WORKER_PRESERVED",flush=True)
 def activate(opt):
     plan,files,shadow_files,helpers,old_caddy,g,guard,base=collect(opt)
@@ -263,7 +270,7 @@ def activate(opt):
                 guest,gq,android,aq,ui,base,phases=guard.native_state()
                 primary_id=guard.base_profile(guest,gq,android,aq,ui,base)
                 cid=direct(guest,android,ui,base,sh,STATE/"shadow-source")
-                worker_status(guard,sh,STATE/"helper",base)
+                _,_,worker_id=worker_status(guard,sh,STATE/"helper",base);need(worker_id==plan["worker_container_id"])
                 break
             except Exception:time.sleep(.5)
         else:raise RuntimeError("HOLD_EXACT_COMPOSED_PRIMARY_SIDECAR_AFTER_CADDY")
@@ -271,11 +278,17 @@ def activate(opt):
         need(op.probe("/")[0]==200 and op.probe("/api/wokker/native/v1/workspace")[0]==401)
         b.command(["systemctl","enable",WORK_UNIT.name,SIDE_UNIT.name])
         write(STATE/"applied.json",canon({"format":"WOKKER_FULL_SALES_WEB_SIDECAR_APPLIED_V2","plan_pin":pin,"prior_primary_container_id":plan["base_container_id"],"primary_container_id":primary_id,"sidecar_container_id":cid,"primary_restart":primary_id!=plan["base_container_id"],"session_revoke":False,"provider_calls":False,"business_writes":False,"caddy_changed":True}),0o400)
-    except Exception as e:
+    except BaseException as e:
         print("FULL_SALES_SIDECAR_ACTIVATION_FAILED",type(e).__name__,">".join(Path(f.filename).name+":"+str(f.lineno) for f in traceback.extract_tb(e.__traceback__)),flush=True)
         if touched:
             try:rollback(base,guard,g,old_caddy,new)
-            except Exception as q:print("HOLD_FULL_SALES_SIDECAR_ROLLBACK",type(q).__name__,">".join(Path(f.filename).name+":"+str(f.lineno) for f in traceback.extract_tb(q.__traceback__)),flush=True)
+            except BaseException as q:print("HOLD_FULL_SALES_SIDECAR_ROLLBACK",type(q).__name__,">".join(Path(f.filename).name+":"+str(f.lineno) for f in traceback.extract_tb(q.__traceback__)),flush=True)
+        else:
+            # Unit creation may have failed before changing the drop. Remove
+            # only our exact files; no service/primary change in this case.
+            for f,body in ((SIDE_UNIT,SIDE_BODY),(WORK_UNIT,WORK_BODY)):
+                if f.exists():need(raw(f)==body);f.unlink()
+            b.command(["systemctl","daemon-reload"])
         raise
     print("FULL_SALES_WEB_SIDECAR_DURABLE_HTTPS_READY_COMPOSED_PRIMARY_SESSIONS_PRESERVED",pin,flush=True)
 def main():

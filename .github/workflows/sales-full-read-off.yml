@@ -84,3 +84,4 @@ jobs:
           python -I -B deploy/sales_full_read_off/stage_local_history_continuity.py --help >/dev/null
           SALES_FULL_VIEW_DIGEST="$viewdigest" SALES_FULL_FIXTURE_SOURCE="$src" PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_current_source.py -v
           PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_stage_full_worker_off.py -v
+          PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_start_full_worker_private_off.py -v

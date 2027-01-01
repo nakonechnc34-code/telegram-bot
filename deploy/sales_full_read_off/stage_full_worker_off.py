@@ -40,7 +40,7 @@ def source_files(root,pins):
     return out
 def runtime_args(image,mode):
     need(type(image)is str and re.fullmatch(r"sha256:[a-f0-9]{64}",image) and mode in ("OFF","IMMUTABLE_POINTER_V1"))
-    args=["docker","run","--rm","--name","wokker-sales-full-reader-private","--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges=true","--user",f"{UID}:{GID}","--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=16m","--memory","384m","--cpus","1","--pids-limit","32",
+    args=["docker","run","--pull","never","--rm","--name","wokker-sales-full-reader-private","--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges=true","--user",f"{UID}:{GID}","--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=16m","--memory","384m","--cpus","1","--pids-limit","32",
       "-v",str(STATE/"code")+":/worker-code:ro","-v",str(STATE/"legacy")+":/sales-legacy-source:ro","-v",str(STATE/"reader-proof")+":/run/sales-full-reader-proof:ro",
       "-v","/mnt/wokker-db-secure/socket:/mnt/wokker-db-secure/socket:ro","-v","/run/wokker-sales-full-reader:/run/wokker-sales-full-reader:rw"]
     if mode=="IMMUTABLE_POINTER_V1":args+=["-v",str(CURRENT)+":/sales-core-normalized-reader:ro"]

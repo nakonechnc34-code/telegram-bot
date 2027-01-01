@@ -1,6 +1,9 @@
-import sys,unittest,py_compile,tempfile
+import sys,unittest,py_compile,tempfile,os
 from pathlib import Path
 from aiohttp import web
+os.environ["DATABASE_URL"]="postgresql://nobody@/fixture?host=/nonexistent-wokker-fixture"
+os.environ["ADMIN_PASSWORD"]="fixture-sentinel-unused"
+os.environ["ENV"]="development"
 ROOT=Path(__file__).resolve().parents[2]
 sys.path[:0]=[str(ROOT/"deploy/closed_portal_owner_off"),str(ROOT/"deploy/sales_full_read_off"),str(ROOT)]
 from full_sales_portal_mount import FullSalesPortalMount,READS,POSTS,QUERIES,PREVIEW_PAGE

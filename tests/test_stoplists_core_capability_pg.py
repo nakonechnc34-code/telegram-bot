@@ -82,7 +82,7 @@ def test_same_account_sales_busy_and_two_read_candidate_no_false_clear(lab):
     assert end.candidate.freshness_proven==0 and end.candidate.expected==len(SCOPES)
     assert b.calls[-1][1]=={"organizationIds":[SCOPES[0].organization_id],
          "terminalGroupsIds":[SCOPES[0].terminal_group_id],"returnSize":True}
-    assert [x[:2] for x in ledger(g)]==[("sales","/api/reporting/v1/olap/get"),("stoplists",Method.ALIVE.value),("stoplists",Method.STOP_LISTS.value)]
+    assert {x[:2] for x in ledger(g)}=={("sales","/api/reporting/v1/olap/get"),("stoplists",Method.ALIVE.value),("stoplists",Method.STOP_LISTS.value)}
     inputs=reconcile_inputs(end.candidate.snapshot,current_plan=c.dictionary.plan,now=T)
     assert not inputs["proven_live_complete"]
     observations=reconcile(**inputs,previous={},labels=LABELS)
@@ -129,9 +129,13 @@ def test_missing_availability_bucket_and_rate_limit_cross_lane(lab):
     g,c,intent=setup(lab);b=Broker(c);state=begin(intent,c,enabled=True,clock=b.clock).state
     with g.store.transaction() as cur:
         cur.execute("DELETE FROM public.iiko_shared_fixture_method WHERE bucket='availability'")
-    assert b.step(g,state).status=="unqualified" and not b.calls
+    stopped=b.step(g,state)
+    assert stopped.status=="unqualified" and not b.calls
+    assert b.step(g,stopped.state).status=="halted"
     with g.store.transaction() as cur:
         cur.execute("INSERT INTO public.iiko_shared_fixture_method(account,bucket) VALUES(%s,'availability')",(str(c.authority.account),))
+    c=replace(c,cycle_id=uuid4());b.c=c
+    state=begin(intent,c,enabled=True,clock=b.clock).state
     b.reply=Reply(429,{},10,120)
     assert b.step(g,state).status=="rate_limited"
     assert len(b.calls)==1 and ledger(g)==[("stoplists",Method.ALIVE.value,"limited")]

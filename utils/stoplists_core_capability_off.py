@@ -134,9 +134,10 @@ def advance(state,gate,resolve,broker,*,enabled=False,clock=lambda:datetime.now(
             and len(set(state.alive))==len(state.alive)
             and (state.method is Method.ALIVE and not state.alive or state.method is Method.STOP_LISTS and state.alive))
     permit=None
-    a=state.capability.authority
+    a=None
     try:
         if not current():return halted("unqualified")
+        a=state.capability.authority
         method=state.method
         if METHODS.get((LANE,method.value)) not in ("availability","stoplists"):
             return halted("unsupported")

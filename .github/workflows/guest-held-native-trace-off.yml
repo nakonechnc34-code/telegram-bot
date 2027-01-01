@@ -1,0 +1,69 @@
+name: Guest-held browser overlay and native sanitized trace OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/employee_guest_held_overlay.py'
+      - 'deploy/closed_portal_owner_off/public_employee_guest_held_runtime.py'
+      - 'deploy/closed_portal_owner_off/android_existing_native_mount.py'
+      - 'deploy/closed_portal_owner_off/test_employee_guest_held_overlay.py'
+      - 'tests/native_employee_auth_off/android_trace_fixture.py'
+      - 'tests/native_employee_auth_off/ExistingNativeLoginFixture.java'
+      - '.github/workflows/guest-held-native-trace-off.yml'
+permissions: {contents: read}
+jobs:
+  employee-auth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -z "${DOCKER_CONTEXT:-}" && test -z "${DOCKER_HOST:-}"
+          image='postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57'
+          docker pull --platform=linux/amd64 "$image" >/dev/null
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = 'sha256:4b444e65387d720c34e85ca9a6ae6b1c232d0d02d23f874dbaf8779a34c35359'
+          d=$(mktemp -d /tmp/wokker-employee-fixture.XXXXXX)
+          chmod 777 "$d"
+          c=$(docker run -d --network none --pull=never --tmpfs=/data:rw,nosuid,nodev,size=512m \
+              -v "$d":/sock --entrypoint sh "$image" -ec 'chown postgres:postgres /data; chmod 700 /data; gosu postgres initdb -D /data -U fixture_admin --auth-local=trust --auth-host=reject --data-checksums >/dev/null; exec gosu postgres postgres -D /data -c port=55432 -c listen_addresses= -c unix_socket_directories=/sock')
+          trap 'docker rm -f -v "$c" >/dev/null; rmdir "$d" || true' EXIT
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$c")" = none
+          for i in $(seq 1 60); do
+            if docker exec "$c" sh -ec 'test $(head -1 /data/postmaster.pid) = 1 && pg_isready -q -h /sock -p 55432 -U fixture_admin -d postgres'; then break; fi
+            sleep 1
+          done
+          test -S "$d/.s.PGSQL.55432"
+          docker exec -i "$c" psql -X -qAt -v ON_ERROR_STOP=1 -h /sock -p 55432 -U fixture_admin -d postgres -f - < tests/native_employee_auth_off/fixture.sql
+          j=$(mktemp -d /tmp/wokker-android-v16.XXXXXX)
+          git fetch --no-tags --depth=1 origin 41a11da47e4b4dc814c9e4cfbc3979e58e002765
+          git show 41a11da47e4b4dc814c9e4cfbc3979e58e002765:android-native/src/ru/wokker/nativepilot/NativeHttp.java > "$j/NativeHttp.java"
+          git show 41a11da47e4b4dc814c9e4cfbc3979e58e002765:android-native/src/ru/wokker/nativepilot/NativeSessionTicket.java > "$j/NativeSessionTicket.java"
+          test "$(sha256sum "$j/NativeHttp.java" | cut -d' ' -f1)" = a9d42b7e9821cdfbc3030ed23bbbb48cb8d3891962b1b87259a7feb90ad788f89b9
+          test "$(sha256sum "$j/NativeSessionTicket.java" | cut -d' ' -f1)" = ebeb209d6c4ae724bdbaedcfcfa1b0e47294ed87432415dc082656d06c928
+          javac -d "$j" "$j/NativeHttp.java" "$j/NativeSessionTicket.java" tests/native_employee_auth_off/ExistingNativeLoginFixture.java
+          WOKKER_FIXTURE_SOCKET="$d" WOKKER_V16_CLASSES="$j" python -B tests/native_employee_auth_off/android_trace_fixture.py
+
+  overlay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          cd deploy/closed_portal_owner_off
+          python3 -m py_compile employee_guest_held_overlay.py public_employee_guest_held_runtime.py android_existing_native_mount.py
+          python3 -I -B employee_guest_held_overlay.py | grep -Fx GUEST_HELD_WEB_ASSETS_OPERATOR_OFF
+          python3 -B test_employee_guest_held_overlay.py
+          echo GUEST_HELD_WEB_ASSETS_OPERATOR_CONTRACT_OK

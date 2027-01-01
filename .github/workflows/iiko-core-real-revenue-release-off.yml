@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'deploy/iiko_core_off/core_revenue_*.py'
+      - 'deploy/iiko_core_off/core_scope_evidence_check.py'
       - 'deploy/iiko_core_off/test_core_revenue_release.py'
       - '.github/workflows/iiko-core-real-revenue-release-off.yml'
 permissions:
@@ -49,9 +50,9 @@ jobs:
           python deploy/iiko_qualification_off/prepare.py --synthetic "$(git rev-parse HEAD)" "$stage"
           git show HEAD:deploy/iiko_core_off/revenue_warmup_fixture.py > "$stage/revenue_warmup_fixture.py"
           git show HEAD:deploy/iiko_core_off/test_revenue_warmup_fixture.py > "$stage/tests/test_revenue_warmup_fixture.py"
-          for f in core_revenue_release.py core_revenue_worker.py core_revenue_host.py private_tls_bridge.py; do git show "HEAD:deploy/iiko_core_off/$f" > "$stage/$f"; done
+          for f in core_revenue_release.py core_revenue_worker.py core_revenue_host.py core_scope_evidence_check.py private_tls_bridge.py; do git show "HEAD:deploy/iiko_core_off/$f" > "$stage/$f"; done
           git show HEAD:deploy/iiko_core_off/test_core_revenue_release.py > "$stage/tests/test_core_revenue_release.py"
-          python -m py_compile "$stage/core_revenue_release.py" "$stage/core_revenue_worker.py" "$stage/core_revenue_host.py"
+          python -m py_compile "$stage/core_revenue_release.py" "$stage/core_revenue_worker.py" "$stage/core_revenue_host.py" "$stage/core_scope_evidence_check.py"
           docker volume create "$data" >/dev/null
           # The official image initializes using its default Unix socket.
           # Restart the disposable initialized data in a new container with
@@ -91,4 +92,4 @@ jobs:
           sudo -n nsenter --net="/proc/$pid/ns/net" -- runuser -u "$(id -un)" -- env -i \
             PATH=/usr/bin:/bin HOME="$HOME" QUAL_FIXTURE_SOCKET="$sock" PYTHONPATH="$stage" \
             "$(which python)" -m unittest discover -s tests -p test_core_revenue_release.py -v
-          for f in core_revenue_release.py core_revenue_worker.py core_revenue_host.py; do env -i PATH=/usr/bin:/bin HOME="$HOME" "$(which python)" "$f"; done
+          for f in core_revenue_release.py core_revenue_worker.py core_revenue_host.py core_scope_evidence_check.py; do env -i PATH=/usr/bin:/bin HOME="$HOME" "$(which python)" "$f"; done

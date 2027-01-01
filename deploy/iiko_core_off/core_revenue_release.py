@@ -18,7 +18,7 @@ LIMITS=(2,600,60,1000)
 DB="wokker_iiko_qualification"
 FORMAT="CORE_REVENUE_WARMUP_PRIVATE_V1_NOT_PUBLISHABLE"
 INDEX="CORE_SAME_ACCOUNT_SIX_ATTEMPTS_RECONCILED_COLLECTOR_READ_ONLY_HELD_OFF"
-PHRASE="RELEASE SAME CORE ACCOUNT FOR ONE FOUR READ REVENUE WARMUP"
+PHRASE="1"  # Exact native answer, only to the scoped one-shot prompt.
 SNAPSHOT="""encode(sha256(convert_to(jsonb_build_object(
  'account',(SELECT jsonb_agg(to_jsonb(a) ORDER BY account) FROM wokker_iiko_admission.account a),
  'methods',(SELECT jsonb_agg(to_jsonb(m) ORDER BY account,bucket) FROM wokker_iiko_admission.method m),

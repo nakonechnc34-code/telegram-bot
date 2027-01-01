@@ -56,7 +56,7 @@ env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/python3 -I -B HOST --check REVIEW OP
 
 Actual **separately approved** one scoped batch: replace --check by --execute.
 Native TTY displays exact restaurant/date scope and hashes and requires exact
-phrase RELEASE SAME CORE ACCOUNT FOR ONE FOUR READ REVENUE WARMUP.
+single digit 1 + Enter (exact input; no default, extra characters or spaces cancel).
 No secret pasted or echoed. Root durable no-replace intent precedes release,
 which is first rehearsed with ROLLBACK and exact held fingerprint. Only held
 boolean changes; no timestamp, attempt, limit, lease or bucket reset. Exact
@@ -93,3 +93,17 @@ reservation preservation. Host orchestration and root receipt chain reviewed
 but not executed against real system. Actual installed config, independent
 directory/organization proof, scope-policy, native consent, real bridge
 mounts and final protection need real preflight before --execute.
+
+## Fast existing #1015 evidence-only mapping check
+
+```
+env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/python3 -I -B CHECKER --check REVIEW /mnt/wokker-db-secure PRIOR_1015_INDEX_SHA
+```
+
+Exact pinned #1032 review helper and #1015 archive index; reads only the
+private historical evidence records (no credentials, application DB or
+provider). Output is a fixed status without any restaurant identifiers or
+private hashes: CORE_PRIOR_ARCHIVE_LOCAL_CARD_OK_DEPARTMENT_ORGANIZATION_UNPROVEN.
+The exact #984 historical local query was key/name/code only; #1015 was AUTH
+only, no TREE. This cannot generate the independent scope manifest for
+warmup. A genuine separate, scoped mapping proof is mandatory.

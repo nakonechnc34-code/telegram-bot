@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 import core_revenue_host as host
+import core_scope_evidence_check as scopecheck
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -138,6 +139,11 @@ class Contract(unittest.TestCase):
         with patch.object(host.os,"isatty",return_value=False),self.assertRaises(Exception):
             host.approve(r,scope,"1"*64,"2"*64,["2026-12-31","2027-01-01"])
 
+    def test_exact_native_digit(self):
+        host.exact_native_answer("1\n")
+        for invalid in ("","\n","1","01\n","1 \n"," 1\n","2\n","1\r\n"):
+            with self.assertRaises(Exception):host.exact_native_answer(invalid)
+
     def test_ca_copy_mode_survives_private_umask(self):
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)/"ca.pem"
@@ -149,3 +155,29 @@ class Contract(unittest.TestCase):
                 self.assertEqual(p.stat().st_mode&0o777,0o444)
                 with self.assertRaises(FileExistsError):host.put(p,b"overwrite",os.getuid(),0o444)
             finally:os.umask(previous)
+
+class PriorScopeEvidence(unittest.TestCase):
+    def records(self):
+        card={"key":"fixture_a","name":"Fixture Point","code":"A1"}
+        raw=r.enc(card);now=datetime.now(timezone.utc).isoformat()
+        mapping=r.sha(json.dumps([card["key"],card["name"],card["code"]],separators=(",",":"),ensure_ascii=False).encode())
+        account,revision=str(uuid4()),str(uuid4())
+        proof=dict(checked_at=now,card_sha256=r.sha(raw),pg_version="17.12",**{k:True for k in scopecheck.FLAGS})
+        common=dict(account=account,revision=revision)
+        manifest=dict(common,mode="owner_attested_corrected_single_auth_only",card=dict(card,digest=mapping))
+        authority=dict(common,mapping=mapping,mapping_frozen=True,active_not_office=True,company_owner=True,app_authorized=True)
+        provider=dict(common,exact_paths=[r.AUTH],max_calls=1)
+        return dict(zip(scopecheck.NAMES,(raw,r.enc(proof),r.enc(manifest),r.enc(authority),r.enc(provider))))
+
+    def test_auth_only_archive_never_qualifies_provider_mapping(self):
+        records=self.records()
+        result=scopecheck.inspect_records(records)
+        self.assertEqual(result,"CORE_PRIOR_ARCHIVE_LOCAL_CARD_OK_DEPARTMENT_ORGANIZATION_UNPROVEN")
+        self.assertNotIn("Fixture Point",result)
+        for file,key,value in (("evidence-card.json","name","changed"),
+             ("proof-authority.json","department",str(uuid4())),
+             ("proof-provider.json","exact_paths",list(r.FOUR)),
+             ("proof-manifest.json","revision",str(uuid4()))):
+            altered=dict(records)
+            altered[file]=r.enc(dict(r.decode(records[file]),**{key:value}))
+            with self.assertRaises(Exception):scopecheck.inspect_records(altered)

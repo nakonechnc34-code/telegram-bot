@@ -21,7 +21,7 @@ REVIEW_SHA="2e162df3e8fef3d4f3a7b45717759c66562a8c0ac4ab0bfe06f490bd08512f7d"
 BRIDGE_SHA="7edae92ff992834bec93bfcbf70e86fe87f131f2a20742d2ad402a16baf166cd"
 UID=10011
 TARGET="iiko-core-revenue-warmup-evidence"
-CODE_PINS={"core_revenue_release.py":"aa8a278a878c6de03399f50ccc8f4cd4ad17fed2602982424bccf4f61110e899","core_revenue_worker.py":"ded2086d734280f77be16a1ffd5ec21f3ae0e17c6d01c65b759813c8eebba37f","revenue_warmup_fixture.py":"c9eba48414aadbe60ac7900dbda447a6e09c0acbc4f371733a7b81aeba6eb541"}
+CODE_PINS={"core_revenue_release.py":"b167191fbcd95f2596ca0886a0e354174a6cce53c192a837da230b8cb280f128","core_revenue_worker.py":"ded2086d734280f77be16a1ffd5ec21f3ae0e17c6d01c65b759813c8eebba37f","revenue_warmup_fixture.py":"c9eba48414aadbe60ac7900dbda447a6e09c0acbc4f371733a7b81aeba6eb541"}
 ENV={"PATH":"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL":"C","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"}
 
 def need(v):
@@ -50,6 +50,9 @@ def sync_dir(p):
     fd=os.open(p,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
     try:os.fsync(fd)
     finally:os.close(fd)
+def exact_native_answer(value):
+    need(type(value)is str and value=="1\n")
+
 def approve(r,s,index_pin,scope_pin,dates):
     need(all(os.isatty(n) for n in (0,1,2)))
     with open("/dev/tty","r",encoding="utf-8") as tty,open("/dev/tty","w",encoding="utf-8",buffering=1) as out:
@@ -58,8 +61,8 @@ def approve(r,s,index_pin,scope_pin,dates):
            "; Moscow dates "+",".join(dates)+"; scope hash "+scope_pin+"; applied index "+index_pin+".\n"
            "Four read-only iiko requests only (AUTH, TREE, columns, one OLAP). Remaining quota unknown. "
            "No retry, token retention, notification, publication, scheduler, full metrics or new account. "
-           "Gate released only for this batch then held again. Type "+r.PHRASE+": ");out.flush()
-        need(tty.readline(128).strip()==r.PHRASE)
+           "Gate released only for this batch then held again. Type exactly 1 and Enter to approve ONLY this four-read action; anything else cancels: ");out.flush()
+        exact_native_answer(tty.readline(128))
     return dict(checked_at=now().isoformat(),scope_sha256=scope_pin,reconciliation_index_sha256=index_pin,
            phrase=r.PHRASE,max_calls=4,paths=list(r.FOUR),no_retry=True,no_publication=True)
 def ca_bytes(p,expected):

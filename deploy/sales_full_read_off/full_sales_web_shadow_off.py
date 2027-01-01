@@ -10,17 +10,17 @@ from pathlib import Path
 UID=19002
 SHADOW_NAME="wokker-employee-full-sales-web-shadow-v1"
 SHADOW_HTTP=Path("/run/wokker-employee-full-sales-shadow-http-v1/portal.sock")
-WORKER=Path("/mnt/wokker-db-secure/sales-full-reader-runtime-v1")
-SOURCE_HEAD="d20f381ceda5e214ae8c1965ca3fac2740b5ec38"
+WORKER=Path("/mnt/wokker-db-secure/sales-full-reader-runtime-v2")
+SOURCE_HEAD="cd9929f5556d2aa192b80ef593076a23945febee"
 SOURCES={
     "full_sales_portal_mount.py":"b03ac886b890cb2a894ce1a7f531bb428be8832e",
     "full_sales_launcher.py":"c1d2c97025ea0004fbccd5dc4e185b78907cf1d1",
-    "public_employee_full_sales_runtime.py":"6eac9607542a23be4df8e6ccc135dc4dfeb362d9",
+    "public_employee_full_sales_runtime.py":"c5f5e302d825a2dbd67c33152b510544051c6bdd",
     "sales_original_frontend.py":"066db1f822e440ed2553d919554c3a1a69a4ca63",
     "sales_original_readonly_guard.js":"b18930539f0472bb7e1c44721021d91f9032fe13",
     "Caddyfile.employee-full-sales-pilot":"81f2b906de027b6857973a9d52cd474120b7e104",
 }
-HELPERS={"stage_full_worker_off.py":"7f779c2f08c713b66f624b402e1af689adb956c4","start_full_worker_private_off.py":"5f308d1bdf04fc13086543e3d4dc6ccc28d1825e","sales_full_peer_review.py":"e65dac269ce6f157df0ab7185777c1deef1fa67d"}
+HELPERS={"stage_full_worker_off.py":"4fd2e962bca9bad1c6ac71e676934c46d0831ced","start_full_worker_private_off.py":"5f308d1bdf04fc13086543e3d4dc6ccc28d1825e","sales_full_peer_review.py":"e65dac269ce6f157df0ab7185777c1deef1fa67d"}
 TARGETS={"full_sales_portal_mount.py":"/run/full_sales_portal_mount.py","full_sales_launcher.py":"/run/full_sales_launcher.py","public_employee_full_sales_runtime.py":"/run/public_employee_full_sales_runtime.py","sales_original_frontend.py":"/app/deploy/closed_portal_owner_off/sales_original_frontend.py","sales_original_readonly_guard.js":"/app/deploy/closed_portal_owner_off/sales_original_readonly_guard.js"}
 def need(v):
     if not v:raise RuntimeError("HOLD")

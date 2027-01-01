@@ -1,0 +1,56 @@
+name: Native employee scoped Sales OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/employee_sales_*.py'
+      - 'deploy/closed_portal_owner_off/private_employee_launcher.py'
+      - 'deploy/closed_portal_owner_off/public_employee_sales_runtime.py'
+      - 'deploy/wokker-maintenance-off/Caddyfile.employee-sales-pilot'
+      - 'scripts/native_employee_sales_directory_role_review.sql'
+      - '.github/workflows/employee-sales-scoped-off.yml'
+permissions: {contents: read}
+jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Native session scope and isolated exact PG17.12 least privilege
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install aiohttp==3.13.3 psycopg2-binary==2.9.13
+          git fetch --no-tags --depth=1 origin 6eb8042ef0c94b618f9ad2919b28684d9c4d0b46
+          tmp=$(mktemp -d)
+          git show "6eb8042ef0c94b618f9ad2919b28684d9c4d0b46:deploy/closed_portal_owner_off/sales_private_mount.py" > "$tmp/sales_private_mount.py"
+          name="wokker-employee-sales-${GITHUB_RUN_ID}"
+          socket=/mnt/wokker-db-secure/socket
+          test ! -e /mnt/wokker-db-secure
+          sudo install -d -m 755 /mnt/wokker-db-secure
+          sudo install -d -m 777 "$socket"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true; sudo rm -rf -- /mnt/wokker-db-secure "$tmp"' EXIT
+          docker run -d --name "$name" --network none -e POSTGRES_PASSWORD=fixture_only --mount "type=bind,src=$socket,dst=$socket" postgres:17.12 -c listen_addresses= -c port=55432 -c "unix_socket_directories=$socket" >/dev/null
+          for i in $(seq 1 50); do
+            if docker exec "$name" sh -ec 'test "$(head -1 /var/lib/postgresql/data/postmaster.pid)" = 1' 2>/dev/null && docker exec "$name" pg_isready -h "$socket" -p55432 -U postgres >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$name" pg_isready -h "$socket" -p55432 -U postgres
+          docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -h "$socket" -p55432 -U postgres <<'SQL'
+          REVOKE TEMP ON DATABASE postgres FROM PUBLIC;
+          REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+          CREATE TABLE public.restaurants(key text PRIMARY KEY,name text,force_status text,territory_manager_id bigint,secret_note text);
+          CREATE TABLE public.users(user_id bigint,password_hash text);
+          INSERT INTO public.restaurants VALUES ('a','A','open',1,'x'),('b','B','open',2,'x'),('closed','C','temporarily_closed',1,'x'),('office','Офис','open',1,'x');
+          CREATE ROLE wokker_native_employee_sales_directory LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 2;
+          GRANT CONNECT ON DATABASE postgres TO wokker_native_employee_sales_directory;
+          GRANT USAGE ON SCHEMA public TO wokker_native_employee_sales_directory;
+          GRANT SELECT(key,name,force_status,territory_manager_id) ON public.restaurants TO wokker_native_employee_sales_directory;
+          SQL
+          SALES_DIRECTORY_FIXTURE=1 PYTHONPATH="$PWD:$PWD/deploy/closed_portal_owner_off:$tmp" python -B -m unittest discover -s deploy/closed_portal_owner_off -p test_employee_sales_rollout.py -v
+          python -m py_compile deploy/closed_portal_owner_off/{employee_sales_scope,employee_sales_mount,employee_sales_directory,private_employee_launcher,public_employee_sales_runtime}.py

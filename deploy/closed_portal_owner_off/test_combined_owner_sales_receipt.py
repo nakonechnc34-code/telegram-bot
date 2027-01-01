@@ -2,6 +2,10 @@ import importlib.util
 import json
 from pathlib import Path
 import unittest
+import os
+import stat
+import tempfile
+from unittest.mock import patch
 from datetime import datetime,timedelta,timezone
 P=Path(__file__).with_name("prepare_combined_owner_sales_receipt.py")
 spec=importlib.util.spec_from_file_location("combined",P);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
@@ -12,6 +16,16 @@ class Receipt(unittest.TestCase):
           base_config_id="sha256:"+"a"*64,tag=m.TAG,local_config_id="sha256:"+"b"*64,dockerfile_sha256="c"*64,
           source_file_sha256={k:"d"*64 for k in m.PINS},source_blob_pins=m.PINS,containers_unchanged=True,
           public_ingress=False,runtime_started=False,historical_peer_enabled=False,publication_allowed=False,activation="HOLD")
+    def test_runtime_directory_modes_under_root_umask(self):
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)/"out";out.mkdir();path=Path(d)/"socket"
+            old=os.umask(0o077)
+            try:
+                with patch.object(m.os,"chown"):
+                    rdir=m.make_runtime_dirs(out,path,19001)
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode),0o700)
+                self.assertEqual(stat.S_IMODE(rdir.stat().st_mode),0o750)
+            finally:os.umask(old)
     def test_exact_overlay(self):
         d=self.sample()
         self.assertEqual(m.combined(json.dumps(d).encode(),d["base_config_id"]),d)

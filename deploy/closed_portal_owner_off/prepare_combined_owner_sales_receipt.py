@@ -83,6 +83,10 @@ def verify_image(p,x):
     code="import hashlib,os,stat\nfiles="+repr(x["source_file_sha256"])+"\nfor k,v in files.items():\n p='/app/'+k\n assert stat.S_IMODE(os.stat(p).st_mode)==0o644 and hashlib.sha256(open(p,'rb').read()).hexdigest()==v\nassert all(os.access('/app/frontend/'+x,os.R_OK) for x in ('portal-pilot.html','portal-pilot.css','portal-pilot.js'))\nprint('COMBINED_RUNTIME_FILES_READABLE_EXACT')"
     need(p.cmd(["docker","run","--rm","--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges=true","--user",str(p.UID)+":"+str(p.UID),"--pids-limit","32","--memory","128m","--entrypoint","python",iid,"-I","-B","-c",code])=="COMBINED_RUNTIME_FILES_READABLE_EXACT")
     p.proof(iid)
+def make_runtime_dirs(out,path,uid):
+    path.mkdir(mode=0o700);os.chown(path,uid,uid);os.chmod(path,0o700)
+    rdir=out/"runtime-receipt";rdir.mkdir(mode=0o750);os.chown(rdir,0,uid);os.chmod(rdir,0o750)
+    return rdir
 def main():
     need(os.geteuid()==0)
     a=argparse.ArgumentParser()
@@ -106,8 +110,7 @@ def main():
     st=(p.SOCKET/".s.PGSQL.55432").lstat();need(stat.S_ISSOCK(st.st_mode))
     out=p.rootdir(v.output_dir);need(not list(out.iterdir()))
     path=Path("/run/wokker-portal-owner-pilot")
-    path.mkdir(mode=0o700);os.chown(path,p.UID,p.UID)
-    rdir=out/"runtime-receipt";rdir.mkdir(mode=0o750);os.chown(rdir,0,p.UID)
+    rdir=make_runtime_dirs(out,path,p.UID)
     now=datetime.now(timezone.utc);end=min(sales_end,now+timedelta(minutes=20));need(now<end)
     approval_pin=sha(p.canonical({"peer":sha(peer_raw),"overlay":sha(overlay_raw),"sales":sha(sales_raw),"ref":v.approval_ref}))
     need(approval_pin!=s["runtime_approval_pin"])

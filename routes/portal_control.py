@@ -168,6 +168,10 @@ def register_control(app, frontend):
                 if body.get("mode", "completed") != "completed":
                     return _response({"error": "Доступны только завершённые проверки."}, 403)
                 body = {**body, "mode": "completed"}
+            from utils.closed_read_gateway_off import dispatch_if_bound
+            proxied = await dispatch_if_bound(request, user, scope=scope.value, body=body)
+            if proxied is not None:
+                return proxied
             async with db.get_pool(request.app).acquire() as conn:
                 return await reader(conn, user, scope, body)
         except (ValueError, TypeError, RecursionError):

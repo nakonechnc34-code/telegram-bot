@@ -1283,6 +1283,11 @@ async def handle(request, *, portal_user=None):
         body = json.loads(raw)
         if not isinstance(body, dict):
             raise ValueError()
+        if portal_user is not None and not is_supplier:
+            from utils.closed_read_gateway_off import dispatch_if_bound
+            proxied = await dispatch_if_bound(request, portal_user, body=body)
+            if proxied is not None:
+                return proxied
         async with db.get_pool(request.app).acquire() as conn:
             async with conn.transaction():
                 if is_supplier:

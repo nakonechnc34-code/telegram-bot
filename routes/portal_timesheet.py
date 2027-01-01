@@ -127,6 +127,10 @@ def register_timesheet(app, frontend):
             return _response({"error": "Доступ запрещён."}, 403)
         op = request.match_info["operation"]
         if op == "restaurants":
+            from utils.closed_read_gateway_off import dispatch_if_bound
+            proxied = await dispatch_if_bound(request, user)
+            if proxied is not None:
+                return proxied
             rows = await _run(_sync_timesheet_restaurants, user)
             return _response({"restaurants": [{"key": row["key"], "name": row["name"]} for row in rows]})
         if request.content_length is None or request.content_length > 8192:

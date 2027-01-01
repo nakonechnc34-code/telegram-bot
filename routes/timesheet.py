@@ -352,6 +352,10 @@ async def handle_workspace_settings(request):
                 raise ValueError
         except (ValueError,TypeError):
             return web.json_response({"error":"Некорректные настройки рабочего пространства"},status=400)
+    from utils.closed_read_gateway_off import dispatch_if_bound
+    proxied = await dispatch_if_bound(request, user)
+    if proxied is not None:
+        return proxied
     result=await _run(_sync_workspace_settings,user,change)
     if result is None:
         return web.json_response({"error":"Настройки уже изменены. Обновите страницу."},status=409)

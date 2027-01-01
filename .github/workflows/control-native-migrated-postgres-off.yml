@@ -57,5 +57,9 @@ jobs:
           print(r)
           assert r['identity_ok'] is True and r['expected_relations']==r['found_relations']==29 and r['business_rows_read']==0 and r['activation_allowed'] is False
           PY
+          pg -c "SELECT c.relname||'|'||count(*)||'|'||string_agg(a.attname||':'||format_type(a.atttypid,a.atttypmod),',' ORDER BY a.attnum) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid WHERE n.nspname='public' AND c.relname IN ('academy_courses','academy_test_results','control_acknowledgements','control_check_drafts','control_check_photos','control_check_receipts','control_checks','control_document_versions','control_documents','control_draft_receipts','control_equipment','control_guest_identity_history','control_notifications','control_readings','control_receipt_deletions','control_receipt_uploads','control_report_version_photos','control_report_versions','control_schedules','control_sessions','control_task_history','control_task_photos','control_tasks','control_template_versions','control_templates','restaurants','users','control_email_outbox','control_email_settings') AND a.attnum>0 AND NOT a.attisdropped GROUP BY c.relname ORDER BY c.relname"
+      - name: Apply only actual verified native auth fixture compatibility
+        run: |
+          docker exec "${{ job.services.postgres.id }}" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'ALTER TABLE public.users ADD COLUMN IF NOT EXISTS is_blocked boolean;'
       - run: python -m deploy.control_full_off.test_native_migrated_postgres
       - run: CONTROL_TEST_DSN="$CONTROL_PRIVATE_CI_DSN" python -m pytest -q tests/test_control_lifecycle_postgres.py tests/test_control_email.py tests/test_control_mobile_archive.py

@@ -1,0 +1,35 @@
+name: Native scoped Sales visual fresh UI overlay OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/employee_sales_ui_*.py'
+      - 'deploy/closed_portal_owner_off/public_employee_sales_ui_runtime.py'
+      - 'deploy/closed_portal_owner_off/sales_visual_preview.py'
+      - 'deploy/closed_portal_owner_off/test_employee_sales_ui_*.py'
+      - '.github/workflows/employee-sales-ui-overlay-off.yml'
+permissions: {contents: read}
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: python3 -m py_compile deploy/closed_portal_owner_off/{employee_sales_ui_overlay,employee_sales_ui_mount,public_employee_sales_ui_runtime,sales_visual_preview,test_employee_sales_ui_overlay,test_employee_sales_ui_browser}.py
+      - run: sudo -n env PYTHONPATH="$PWD/deploy/closed_portal_owner_off" python3 -B -m unittest discover -s deploy/closed_portal_owner_off -p test_employee_sales_ui_overlay.py -v
+  chromium:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt aiohttp==3.13.3 psycopg2-binary==2.9.13 playwright==1.57.0
+      - run: python -m playwright install --with-deps chromium
+      - run: PYTHONPATH="$PWD:$PWD/deploy/closed_portal_owner_off" python -B deploy/closed_portal_owner_off/test_employee_sales_ui_browser.py

@@ -80,3 +80,5 @@ jobs:
           PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_local_history_authority.py -v
           PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_private_peer_runtime.py -v
           PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_local_history_continuity.py -v
+          python -I -B deploy/sales_full_read_off/local_history_authority.py --help >/dev/null
+          python -I -B deploy/sales_full_read_off/stage_local_history_continuity.py --help >/dev/null

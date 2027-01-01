@@ -4,9 +4,11 @@ Use only when original raw source receipts cannot be recovered, with separate
 owner approval and continuity review. No DB/provider/source access by this
 program. Input is a protected local aggregate receipt from the pinned SQL.
 """
-import argparse,hashlib,json,os,re,stat
+import argparse,hashlib,json,os,re,stat,sys
 from datetime import datetime,timezone,timedelta
 from pathlib import Path
+HERE=Path(__file__).resolve().parent
+sys.path.insert(0,str(HERE))
 from historical_boundary import read_protected,parse,COUNTS,FOCUS,SHA,need,QUERY_BLOB
 KIND="RESTORED_LOCAL_HISTORY_PRIOR_PARITY_REPORTED_RAW_RECEIPTS_MISSING"
 PRIOR_REPORT="Sentinel_5d1dde1ab448819187717612b305256a"

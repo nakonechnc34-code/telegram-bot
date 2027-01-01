@@ -5,9 +5,11 @@ No DB/provider access, no business writes or source query. Current session
 catalog evidence cannot prove absence of past writes. Owner approval and
 operator continuity review are deliberate, distinct attestation flags.
 """
-import argparse,hashlib,json,os,re,stat
+import argparse,hashlib,json,os,re,stat,sys
 from datetime import datetime,timezone,timedelta
 from pathlib import Path
+HERE=Path(__file__).resolve().parent
+sys.path.insert(0,str(HERE))
 from historical_boundary import read_protected,need,SHA
 from local_history_authority import local,PRIOR_REPORT,strict
 ANDROID_SHA="e12f952b35b7aeea1a6ef14533961424f666710762eb026fb2f4207ff588b1cf"

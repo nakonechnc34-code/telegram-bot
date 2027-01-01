@@ -1,0 +1,23 @@
+name: Closed gateway receipt review OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_gateway_off/**'
+      - 'utils/closed_read_gateway_off.py'
+      - 'tests/test_closed_gateway_off.py'
+      - '.github/workflows/closed-gateway-review-off.yml'
+permissions: {contents: read}
+concurrency:
+  group: gateway-review-off-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  receipt-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Synthetic receipt, route and OFF image metadata, no Docker or DB
+        run: sudo -n unshare --net -- python3 -I -B deploy/closed_gateway_off/fixture.py

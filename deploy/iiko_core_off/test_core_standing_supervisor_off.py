@@ -21,7 +21,7 @@ class Supervisor(unittest.TestCase):
         self.assertEqual(it2["days"],["2027-01-01","2027-01-02"])
         self.assertFalse(set(x["request"] for x in it["requests"])&set(x["request"] for x in it2["requests"]))
     def result(self,s,it,**kw):
-        q=dict(intent_sha256=m.sha(m.enc(it)),before_snapshot_sha256=s["expected_snapshot"],new_attempts=6,attempt_count=s["attempt_count"]+6,after_snapshot_sha256="f"*64",worker_result_sha256="1"*64,unreserved=True,held=False,outcome="SUCCESS",coverage={"present":22,"unknown":6})
+        q=dict(intent_sha256=m.sha(m.enc(it)),before_snapshot_sha256=s["expected_snapshot"],new_attempts=6,attempt_count=s["attempt_count"]+6,after_snapshot_sha256="f"*64,worker_result_sha256="1"*64,unreserved=True,held=False,outcome="SUCCESS",coverage={"present":22,"unknown":6})
         q.update(kw);return q
     def ack(self,q):return dict(result_sha256=q["worker_result_sha256"],normalized_sha256="2"*64,stage_result_sha256="3"*64,publication_allowed=False)
     def test_finite_429_new_cycle_only(self):

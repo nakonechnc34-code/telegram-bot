@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Actual CI-only Linux peer auth + bounded private Unix socket, no host test outside runner."""
-import hashlib,hmac,json,os,secrets,socket,stat,subprocess,sys,time
+import hashlib,hmac,json,os,secrets,socket,stat,subprocess,sys,time,shutil
 from pathlib import Path
 from datetime import datetime,timedelta,timezone
 ROOT=Path(__file__).resolve().parents[2];HERE=Path(__file__).resolve().parent
@@ -12,7 +12,7 @@ from deploy.closed_portal_owner_off import employee_sales_directory_peer as sale
 assert os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.geteuid()==0
 c,oid,sysid,routine,view,python=sys.argv[1:]
 def run(cmd,input=None,ok=True):
-    p=subprocess.run(cmd,input=input,capture_output=True,timeout=20)
+    p=subprocess.run(cmd,input=input,capture_output=True,timeout=20,cwd='/tmp')
     if ok:assert p.returncode==0,(cmd[0],p.stderr.decode()[-1500:])
     return p
 def dex(*args,input=None,ok=True):return run(["docker","exec","-i",c,*args],input,ok)
@@ -67,8 +67,19 @@ v={"format":"WOKKER_CONTROL_PRIVATE_SHADOW_V1","approval_pin":"a"*64,"plan_pin":
  "shadow_only":True,"public_ingress":False,"business_writes":False,"provider_calls":False}
 write(runtime.RECEIPT/"receipt.json",canon(v),review.GID)
 env={"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","HOME":"/nonexistent"}
-child=subprocess.Popen(as_uid(review.UID,review.GID,python,"-I","-B",str(HERE/"private_control_shadow_runtime.py"),"--approved-private-shadow"),
- stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env)
+# Runner's home is private; materialize only tracked Python library/reader
+# source into a disposable traversable root-owned fixture, never chmod home.
+lab=Path("/tmp/control-peer-ci-src");lab.mkdir(mode=0o755)
+for name in ("config.py","db.py"):shutil.copyfile(ROOT/name,lab/name)
+for name in ("routes","utils","middleware"):
+    shutil.copytree(ROOT/name,lab/name,ignore=shutil.ignore_patterns("__pycache__","*.pyc"))
+lab_here=lab/"deploy/closed_portal_owner_off";lab_here.mkdir(parents=True,mode=0o755)
+for name in runtime.PIN_FILES:shutil.copyfile(HERE/name,lab_here/name)
+for path in lab.rglob("*"):
+    if path.is_dir():path.chmod(0o755)
+    elif path.is_file():path.chmod(0o644)
+child=subprocess.Popen(as_uid(review.UID,review.GID,python,"-I","-B",str(lab_here/"private_control_shadow_runtime.py"),"--approved-private-shadow"),
+ stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env,cwd=lab)
 client=r"""
 import json,socket,hmac,hashlib
 from pathlib import Path

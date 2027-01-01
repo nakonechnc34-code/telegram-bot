@@ -86,3 +86,5 @@ jobs:
           PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_stage_full_worker_off.py -v
           PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_start_full_worker_private_off.py -v
           PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_full_sales_web_shadow_off.py -v
+          PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_sales_full_sidecar_paths.py -v
+          PYTHONPATH="$PWD/deploy/sales_full_read_off:$PWD" python -B deploy/sales_full_read_off/test_full_sales_web_sidecar_operator.py -v

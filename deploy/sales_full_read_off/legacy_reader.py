@@ -439,7 +439,7 @@ class Reader:
                 if not self.current_store.same(snap):return response({"error":"CURRENT_CORE_GENERATION_CHANGED"},503)
                 try:validate(op,body,scope,self.boundary,current)
                 except InputError:return response({"error":"CURRENT_OR_UNCERTIFIED_METRICS_HELD"},503)
-                data["current_source"]=current.meta();data["current_source"]["channel_mapping_qualified_for_selected_scope"]=True
+                data["current_source"]=current.meta(current_keys(body,scope),current_dates);data["current_source"]["channel_mapping_qualified_for_selected_scope"]=True
                 data["current_source"]["channel_mapping_sha256"]=current_sha(enc(mapping))
                 decorate_current(data,rows,current,period is not None and period[1]>self.boundary.certified_through)
             return response(data)

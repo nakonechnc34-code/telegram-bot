@@ -55,7 +55,7 @@ class CurrentSource:
         need(type(z)is dict and z=={"normalized_sha256":expected["normalized_sha256"],"transfer_receipt_sha256":expected["transfer_receipt_sha256"],"source_review_sha256":expected["source_review_sha256"],"publication_allowed":False})
         projection=sha(enc({k:d[k] for k in BASE_KEYS}))
         need(type(r)is dict and r.get("version")==1 and r.get("action")=="CORE_CLOSED_COMBINED_METRIC_SOURCE_PRIVATE_ONLY" and r.get("projection_sha256")==projection and r.get("candidate_sha256")==d["source_candidate_sha256"] and r.get("scope_sha256")==d["source_scope_sha256"] and r.get("publication_allowed") is r.get("metrics_qualified") is False
-            and any(pin(r.get(k)) for k in ("held32_review_sha256","held28_review_sha256")))
+            and any(pin(r.get(k)) for k in ("held38_review_sha256","held32_review_sha256","held28_review_sha256")))
         need(type(t)is dict and set(t)=={"version","action","source_review_sha256","scope_sha256","candidate_sha256","projection_sha256","owner_approval_reference","publication_allowed","metrics_qualified"} and t["version"]==1 and t["action"]=="CORE_COMBINED_METRIC_NORMALIZED_SOURCE_STAGED_OFF"
             and t["source_review_sha256"]==expected["source_review_sha256"] and t["scope_sha256"]==d["source_scope_sha256"] and t["candidate_sha256"]==d["source_candidate_sha256"] and t["projection_sha256"]==projection and t["publication_allowed"] is t["metrics_qualified"] is False
             and type(t["owner_approval_reference"])is str and re.fullmatch(r"[A-Za-z0-9_.:-]{8,160}",t["owner_approval_reference"]))
@@ -121,7 +121,7 @@ class CurrentSource:
                     out.append({"restaurant_key":k,"sale_date":day,"payment_method":r["payment_method"],"total_amount":r["total_amount"],
                         "extra_data":{"opening_hour":r["opening_hour"],"check_count":r["iiko_verified_payment_checks"],"iiko_hour_checks_contribution":r["iiko_hour_checks_contribution"],"iiko_hour_discount_contribution":r["iiko_hour_discount_contribution"]}})
         need(len(enc(out))<=4*1024*1024);return out
-    def meta(self):
+    def meta(self,keys=None,dates=None):
         d=self.document
         return {"kind":"CORE_NORMALIZED_CURRENT_QUALIFIED_SELECTED_SCOPE_ONLY","generation":self.generation,"dates":list(self.dates),
           "revenue_observed_not_before":d["revenue_observed_not_before"],"metric_completion_observed_at":d["metric_completion_observed_at"],"completion_receipt_time":d["completion_receipt_time"],
@@ -134,18 +134,96 @@ def protected(p,maxsize):
         b=f.read(maxsize+1);a=os.fstat(f.fileno());need(len(b)==s.st_size and (s.st_ino,s.st_dev,s.st_mtime_ns,s.st_ctime_ns,s.st_size)==(a.st_ino,a.st_dev,a.st_mtime_ns,a.st_ctime_ns,a.st_size));return b
 def directory(p):
     s=p.lstat();need(p.is_absolute() and p.resolve()==p and stat.S_ISDIR(s.st_mode) and s.st_uid==0 and s.st_gid==GID and stat.S_IMODE(s.st_mode)==0o750)
+class IndexedSource:
+    """V2 projection; every reference used is checked against its exact immutable receipt.
+    No implicit last-known fallback; audit mode is separate and contains no business rows."""
+    def __init__(self,index,latest,loader):
+        need(type(index)is dict and set(index)=={"format","latest_generation","latest_completed_at","previous_index_sha256","days","publication_allowed"}
+             and index["format"]=="WOKKER_SALES_CORE_DAY_INDEX_V2" and index["publication_allowed"] is False
+             and index["latest_generation"]==latest.generation and utc(index["latest_completed_at"])==latest.completed
+             and (index["previous_index_sha256"] is None or pin(index["previous_index_sha256"])))
+        self.index=index;self.latest=latest;self.loader=loader;self.names=latest.names
+        self.generation=latest.generation;self.completed=latest.completed
+        days=index["days"];need(type(days)is dict and 0<len(days)<=400)
+        for day,points in days.items():
+            need(date.fromisoformat(day).isoformat()==day and type(points)is dict and 0<len(points)<=100)
+            for k,metrics in points.items():
+                need(type(k)is str and KEY.fullmatch(k) and type(metrics)is dict and set(metrics)==set(FULL))
+                for metric,ref in metrics.items():
+                    need(type(ref)is dict and set(ref)=={"latest","last_known"})
+                    self.ref(ref["latest"],metric)
+                    if ref["last_known"] is not None:
+                        self.ref(ref["last_known"],metric);need(ref["last_known"]["coverage"]==FULL[metric] and utc(ref["last_known"]["observed_at"])<=utc(ref["latest"]["observed_at"]))
+                    if ref["latest"]["coverage"]==FULL[metric]:need(ref["latest"]==ref["last_known"])
+        self.dates=tuple(sorted(days))
+        for day in latest.dates:
+            for k in latest.names:
+                for metric,cov in latest.points[k,day]["coverage"].items():
+                    r=days[day][k][metric]["latest"]
+                    need(r["generation"]==latest.generation and utc(r["observed_at"])==latest.completed and r["coverage"]==cov)
+    @staticmethod
+    def ref(ref,metric):
+        allowed={"revenue":{"PRESENT","UNKNOWN_NO_ROWS"},"hourly_checks_discount":{"MATCHED_INDEPENDENT_HOURS","UNKNOWN_NO_BASELINE","UNKNOWN_HOUR_REVENUE_MISMATCH_OR_MISSING"},"payment_checks":{"MATCHED_ALL_PAYMENT_ROWS","UNKNOWN_NO_BASELINE","PARTIAL_VERIFIED_HOURS","UNKNOWN_PAYMENT_OR_CHECK_MISMATCH"}}
+        need(type(ref)is dict and set(ref)=={"generation","observed_at","coverage"} and pin(ref["generation"]) and ref["coverage"] in allowed[metric]);utc(ref["observed_at"])
+    def source_for(self,key,day,kind="latest"):
+        refs=self.index["days"][day][key];cells=[refs[m][kind] for m in FULL]
+        need(all(c is not None and c["coverage"]==FULL[m] for m,c in zip(FULL,cells)))
+        need(len({c["generation"] for c in cells})==1)
+        source=self.loader(cells[0]["generation"])
+        need(source.names==self.names and (key,day) in source.points and source.points[key,day]["coverage"]==FULL
+             and all(utc(c["observed_at"])==source.completed for c in cells))
+        return source
+    def require(self,keys,period,cutoff,roster_pin,now):
+        need(type(keys)is tuple and 0<len(keys)<=14 and len(set(keys))==len(keys) and set(keys)<=set(self.names) and roster_pin==roster_digest(self.names))
+        start,end=period;d=max(start,cutoff+timedelta(days=1));need((end-d).days<=366);generations=set()
+        while d<=end:
+            for k in keys:
+                src=self.source_for(k,d.isoformat());generations.add(src.generation);need(len(generations)<=64);src.require((k,),(d,d),cutoff,roster_pin,now)
+            d+=timedelta(days=1)
+    def rows(self,keys,cutoff,dates):
+        out=[]
+        for d in sorted(dates):
+            if date.fromisoformat(d)<=cutoff:continue
+            for k in keys:out.extend(self.source_for(k,d).rows((k,),cutoff,{d}))
+        need(len(enc(out))<=4*1024*1024);return out
+    def meta(self,keys=None,dates=None):
+        need(keys is not None and dates is not None)
+        sources={s.generation:s for d in dates for k in keys for s in (self.source_for(k,d),)}
+        need(0<len(sources)<=64)
+        return {"kind":"CORE_NORMALIZED_V2_LATEST_SELECTED_SCOPE_ONLY","generation":self.generation,"dates":sorted(dates),"index_days":len(self.dates),"selected_generations":[{"generation":s.generation,"revenue_observed_not_before":s.started.isoformat(),"metric_completion_observed_at":s.observed.isoformat(),"completion_receipt_time":s.completed.isoformat()} for s in sorted(sources.values(),key=lambda x:x.completed)],"last_known_implicitly_used":False,"unknown_is_zero":False,"direct_provider":False}
+    def last_known_status(self,key,day):
+        """For an explicit, separately labelled status only; never used by rows()."""
+        try:
+            src=self.source_for(key,day,"last_known")
+            return {"status":"LAST_KNOWN_NOT_LIVE","generation":src.generation,"observed_at":src.completed.isoformat(),"latest_complete":all(self.index["days"][day][key][m]["latest"]==self.index["days"][day][key][m]["last_known"] for m in FULL)}
+        except (RuntimeError,ValueError,TypeError,KeyError):return {"status":"UNKNOWN_NO_COMPLETE_LAST_KNOWN"}
+
 class CurrentStore:
     def __init__(self,root):
         self.root=Path(root);need(self.root.is_absolute());self.cache=None
-    def load(self):
-        directory(self.root);p=self.root/"current.json";raw=protected(p,65536);pointer=decode(raw);digest=sha(raw)
-        need(type(pointer)is dict and set(pointer)=={"format","generation","normalized_sha256","source_review_sha256","transfer_receipt_sha256","stage_result_sha256","previous_generation","activation_approved_ref","publication_allowed"} and pointer["format"]==POINTER and pointer["publication_allowed"] is False
-             and pin(pointer["generation"]) and pointer["generation"]==pointer["normalized_sha256"] and (pointer["previous_generation"] is None or pin(pointer["previous_generation"]) and pointer["previous_generation"]!=pointer["generation"]) and type(pointer["activation_approved_ref"])is str and re.fullmatch(r"[A-Za-z0-9_.:-]{8,160}",pointer["activation_approved_ref"]))
-        if self.cache is not None and self.cache[0]==digest:return self.cache
-        gen=self.root/pointer["generation"];directory(gen)
+    def generation(self,generation,expected=None):
+        need(pin(generation));gen=self.root/generation;directory(gen)
         need({x.name for x in gen.iterdir()}=={"combined-metrics.json","source-review.json","transfer-receipt.json","stage-result.json"})
         files=[protected(gen/n,4*1024*1024 if n=="combined-metrics.json" else 65536) for n in ("combined-metrics.json","source-review.json","transfer-receipt.json","stage-result.json")]
-        source=CurrentSource.parse(*files,{k:pointer[k] for k in ("normalized_sha256","source_review_sha256","transfer_receipt_sha256","stage_result_sha256")})
+        actual={k:sha(b) for k,b in zip(("normalized_sha256","source_review_sha256","transfer_receipt_sha256","stage_result_sha256"),files)}
+        need(actual["normalized_sha256"]==generation and (expected is None or actual==expected))
+        return CurrentSource.parse(*files,actual)
+    def load(self):
+        directory(self.root);p=self.root/"current.json";raw=protected(p,65536);pointer=decode(raw);digest=sha(raw)
+        fields={"format","generation","normalized_sha256","source_review_sha256","transfer_receipt_sha256","stage_result_sha256","previous_generation","activation_approved_ref","publication_allowed"}
+        v2=pointer.get("format")=="WOKKER_SALES_CORE_GENERATION_POINTER_V2"
+        need(type(pointer)is dict and set(pointer)==fields|({"day_index_sha256"} if v2 else set()) and (v2 or pointer["format"]==POINTER) and pointer["publication_allowed"] is False
+             and pin(pointer["generation"]) and pointer["generation"]==pointer["normalized_sha256"] and (pointer["previous_generation"] is None or pin(pointer["previous_generation"]) and pointer["previous_generation"]!=pointer["generation"]) and type(pointer["activation_approved_ref"])is str and re.fullmatch(r"[A-Za-z0-9_.:-]{8,160}",pointer["activation_approved_ref"]))
+        if self.cache is not None and self.cache[0]==digest:return self.cache
+        latest=self.generation(pointer["generation"],{k:pointer[k] for k in ("normalized_sha256","source_review_sha256","transfer_receipt_sha256","stage_result_sha256")})
+        source=latest
+        if v2:
+            indexpin=pointer["day_index_sha256"];need(pin(indexpin));raw=protected(self.root/(indexpin+".index.json"),16*1024*1024);need(sha(raw)==indexpin)
+            from functools import lru_cache
+            @lru_cache(maxsize=16)
+            def load_generation(g):
+                return latest if g==latest.generation else self.generation(g)
+            source=IndexedSource(decode(raw),latest,load_generation)
         need(self.same(digest));self.cache=(digest,source);return self.cache
     def same(self,digest):
         try:return sha(protected(self.root/"current.json",65536))==digest

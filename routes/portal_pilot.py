@@ -6,7 +6,7 @@ import time
 from html import escape
 from pathlib import Path
 from routes.portal_desktop_holiday import desktop_holiday_window, with_desktop_holiday
-from routes.portal_holiday import WEB_START, iphone_vitrine_policy, mobile_vitrine_policy
+from routes.portal_holiday import WEB_START, iphone_vitrine_policy, mobile_vitrine_policy, mobile_vitrine_enabled
 from routes.portal_winter_art import REVISIONS as _PUBLIC_MOBILE_ART_REVISIONS, artwork, decorate, preload, winter_styles
 
 from aiohttp import web
@@ -236,7 +236,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=No
                            if "control_mobile" in workspace else {}),
                     }
             ua = request.headers.get("User-Agent", "")
-            if ("iPhone" in ua or "iPod" in ua) and os.getenv("WOKKER_MOBILE_VITRINE_ENABLED") == "1":
+            if ("iPhone" in ua or "iPod" in ua) and mobile_vitrine_enabled(time.time_ns()//1_000_000):
                 headers["Vary"] = "Cookie, User-Agent"
                 document = winter_styles(decorate(document, True), True)
                 document = document.replace(b"<!--winter:policy-->", b'<script defer src="/portal-vitrine-v1.js?v=7"></script>')

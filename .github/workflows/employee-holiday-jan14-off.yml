@@ -1,0 +1,20 @@
+name: Employee original holiday through January 14 OFF
+on:
+  pull_request:
+    paths:
+      - 'routes/portal_holiday.py'
+      - 'routes/portal_pilot.py'
+      - 'deploy/closed_portal_owner_off/private_employee_launcher.py'
+      - 'tests/test_employee_holiday_jan14_off.py'
+      - '.github/workflows/employee-holiday-jan14-off.yml'
+permissions: {contents: read}
+jobs:
+  holiday:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'aiohttp>=3.9.0'
+      - run: python3 -m unittest discover -s tests -p test_employee_holiday_jan14_off.py

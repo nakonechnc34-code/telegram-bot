@@ -150,6 +150,13 @@ async def server():
         return web.Response(body=(frontend/name).read_bytes(),content_type=mime,headers=gate.HEADERS)
     app.router.add_get("/portal-module.css",asset)
     app.router.add_get("/portal-module.js",asset)
+    # A legacy #1007 mount without this directory/native link cannot satisfy
+    # the explicit gateway verifier, even with its own current-only marker.
+    link=app[gateway.LINK];del app[gateway.LINK]
+    try:gateway.verify_private_routes(app)
+    except ValueError:pass
+    else:raise ValueError("unbound gateway accepted")
+    app[gateway.LINK]=link
     gateway.verify_private_routes(app)
     need({r.resource.canonical for r in app.router.routes()}=={
         "/api/portal/mobile/login","/api/portal/login","/api/portal/session","/api/portal/logout",route.PATH,

@@ -26,7 +26,7 @@ UNCHANGED=("routes/sales.py","utils/sales_directory.py","utils/sales_restaurant_
 UI_FILES=("routes/portal_sales.py","frontend/sales-mobile-current.js","frontend/sales-mobile-current.css",
  "deploy/current_sales_private/contract.py","deploy/current_sales_private/route.py","deploy/current_sales_private/mobile.py",
  "deploy/current_sales_private/MOBILE_UI_OFF.md","deploy/current_sales_private/projection.sql",
- "deploy/central_entry_off/gate.py")
+ "deploy/central_entry_off/gate.py","deploy/sales_history_pilot_off/policy.py")
 ARCHIVE_FILES=("deploy/sales_archive_private/common.py","deploy/sales_archive_private/projection.py",
  "deploy/sales_archive_private/projection.sql","deploy/sales_archive_private/revoke_writer.sql")
 

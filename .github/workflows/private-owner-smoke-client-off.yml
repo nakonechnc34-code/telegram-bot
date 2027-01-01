@@ -1,0 +1,18 @@
+name: Private owner native smoke client OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/private_owner_login_smoke.py'
+      - 'tests/closed_portal_owner_off/private_owner_smoke_client_fixture.py'
+      - '.github/workflows/private-owner-smoke-client-off.yml'
+permissions: {contents: read}
+jobs:
+  smoke-client:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: sudo -n unshare --net -- python3 -I -B tests/closed_portal_owner_off/private_owner_smoke_client_fixture.py

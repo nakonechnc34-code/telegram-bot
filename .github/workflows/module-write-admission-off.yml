@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'deploy/module_write_admission_off/**'
+      - 'tests/test_control_portal_desktop.py'
+      - 'tests/test_portal_timesheet_original.py'
       - '.github/workflows/module-write-admission-off.yml'
 permissions: {contents: read}
 concurrency:

@@ -1,0 +1,29 @@
+name: Sales offline staging Debian26
+on:
+  push:
+    branches: ['pilot/sales-stage-off']
+    paths: ['deploy/sales_stage_off/**','tests/sales_stage_off/**','.github/workflows/sales-stage-off.yml']
+permissions:
+  contents: read
+jobs:
+  stage26:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11.18'
+      - run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin 227291f8b61de73a0f1cd10f67f7c0d0718f45af 91bd5f0c21343215f4e3d12f1957531e08e708b0
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          inputs="$RUNNER_TEMP/sales-stage-public"
+          python tests/sales_stage_off/prepare.py "$inputs"
+          docker build --pull=false -q -t sales-stage26:ci -f tests/sales_stage_off/Dockerfile tests/sales_stage_off
+          work="$RUNNER_TEMP/sales-stage-engine"; mkdir "$work"
+          docker run --rm --privileged --cgroupns=host --network none --tmpfs /run:rw,nosuid,nodev,size=64m \
+            -v "$PWD:/source:ro" -v "$inputs:/inputs:ro" -v "$work:/work" sales-stage26:ci \
+            /source/tests/sales_stage_off/rehearse.sh --github-hosted-stage-only "$GITHUB_SHA"

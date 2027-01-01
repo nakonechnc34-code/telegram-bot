@@ -1,0 +1,36 @@
+name: Private role-visible PG one-file overlay OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/build_role_visible_pg_patch.py'
+      - '.github/workflows/private-role-visible-pg-patch-off.yml'
+permissions: {contents: read}
+jobs:
+  overlay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          base="wokker-private-owner-sales-off/runtime:6eb8042ef0c94b618f9ad2919b28684d9c4d0b46"
+          new="wokker-private-owner-sales-pg-visible-off/runtime:8ffe501fe86efd3ee31e8bd38e7cd64b64c54d86"
+          trap 'docker image rm "$new" "$base" >/dev/null 2>&1 || true; sudo rm -rf -- "$tmp"' EXIT
+          mkdir "$tmp/base"
+          cat >"$tmp/base/Dockerfile" <<'EOF'
+          FROM python:3.11.11-slim-bookworm
+          RUN mkdir -p /app/deploy/closed_portal_owner_off && touch /app/deploy/closed_portal_owner_off/private_owner_runtime.py && chmod 600 /app/deploy/closed_portal_owner_off/private_owner_runtime.py
+          LABEL org.wokker.private-owner-sales-overlay="6eb8042ef0c94b618f9ad2919b28684d9c4d0b46"
+          ENTRYPOINT ["python","-I","-B","/app/deploy/closed_portal_owner_off/launcher.py"]
+          CMD []
+          EOF
+          docker pull python:3.11.11-slim-bookworm
+          docker build --network none --pull=false -t "$base" "$tmp/base"
+          id=$(docker image inspect -f '{{.Id}}' "$base")
+          printf '{"format":"PRIVATE_OWNER_SALES_OVERLAY_BUILD_ONLY_V1","source_revision":"6eb8042ef0c94b618f9ad2919b28684d9c4d0b46","tag":"%s","local_config_id":"%s","runtime_started":false,"public_ingress":false,"publication_allowed":false,"activation":"HOLD"}' "$base" "$id" > "$tmp/base.json"
+          sudo chown root:root "$tmp/base.json";sudo chmod 600 "$tmp/base.json"
+          sudo install -m 600 deploy/closed_portal_owner_off/private_owner_runtime.py "$tmp/patched.py"
+          sudo install -d -m 700 "$tmp/out"
+          sudo python3 -I -B deploy/closed_portal_owner_off/build_role_visible_pg_patch.py build --base-receipt "$tmp/base.json" --source-file "$tmp/patched.py" --output-dir "$tmp/out"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges=true --user 19001:19001 --entrypoint python "$new" -I -B -c 'import hashlib,stat,os;p="/app/deploy/closed_portal_owner_off/private_owner_runtime.py";assert stat.S_IMODE(os.stat(p).st_mode)==0o644 and hashlib.sha256(open(p,"rb").read()).hexdigest()=="e7120e4858112e98db5efb3f80ca4666f233cf68189912193971d53845fb464b";print("EXACT_PATCH_READABLE_NO_APP")'

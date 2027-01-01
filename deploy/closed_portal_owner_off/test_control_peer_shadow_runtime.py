@@ -9,6 +9,7 @@ from deploy.closed_portal_owner_off import control_peer_review_off as review
 from deploy.closed_portal_owner_off import private_control_shadow_runtime as runtime
 from deploy.closed_portal_owner_off import private_employee_peer_stage as native
 from deploy.closed_portal_owner_off import employee_sales_directory_peer as sales
+from deploy.closed_portal_owner_off import control_composed_restart_guard as composed
 assert os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.geteuid()==0
 c,oid,sysid,routine,view,python=sys.argv[1:]
 def run(cmd,input=None,ok=True):
@@ -46,11 +47,35 @@ except RuntimeError:pass
 else:raise AssertionError("ACL drift accepted")
 dex("groupadd","-g",str(review.GID),review.ACCOUNT)
 dex("useradd","-u",str(review.UID),"-g",str(review.GID),"-M","-d","/nonexistent","-s","/usr/sbin/nologin",review.ACCOUNT)
-put("pg_ident.conf",ib);put("pg_hba.conf",hb)
-os.setxattr(runtime.PG,native.ACL_XATTR,acl,follow_symlinks=False)
+before=(baseline,ident,review.PG_ACL_BEFORE);after=(hb,ib,acl)
+target={"target_db_oid":int(oid),"target_system_id":sysid}
+old_plan={"hba_after":review.sha(baseline),"ident_after":review.sha(ident)}
+old_peer={"plan":{"identity":target,"socket_identity":runtime.socket_identity()}}
+control_plan={"target":target,"socket_identity":runtime.socket_identity(),"view_digest":view,"routine_digest":routine}
+class FixturePG:
+    HBA="pg_hba.conf";IDENT="pg_ident.conf";SOCKET=runtime.PG;ACL_XATTR=native.ACL_XATTR;ACL_EXTENDED_RAW=review.PG_ACL_BEFORE;HBA_PREFIX=native.HBA_PREFIX
+    @staticmethod
+    def config(name):return config(name),None
+    @staticmethod
+    def pg(sql):return pg(sql)
+fixture_state=Path("/tmp/control-compose-fixture");fixture_state.mkdir(mode=0o700)
+for n in ("employee_control_public_usage_exact_callable_postverify.sql","employee_control_public_usage_exact_callable_active_catalog.sql","employee_control_public_usage_exact_callable_catalog.sql"):
+    (fixture_state/n).write_bytes((HERE/n).read_bytes());(fixture_state/n).chmod(0o600)
+composed.STATE=fixture_state
+def verify_phase(expected):
+    assert composed.verify_control(FixturePG,control_plan,before,after,old_plan,old_peer,sales)==expected
+verify_phase("BASELINE")
+for cur,active in (((hb,ident,review.PG_ACL_BEFORE),False),((baseline,ib,acl),False),((baseline,ident,review.PG_ACL_BEFORE),True)):
+    try:composed.phase(*cur,active,before,after)
+    except RuntimeError:pass
+    else:raise AssertionError("partial/active before delta accepted")
+put("pg_ident.conf",ib);verify_phase("IDENT_STAGED")
+put("pg_hba.conf",hb);verify_phase("HBA_STAGED")
+os.setxattr(runtime.PG,native.ACL_XATTR,acl,follow_symlinks=False);verify_phase("ACL_STAGED")
 assert pg("SELECT pg_reload_conf();")=="t";review.verify_candidate_map(pg)
 assert os.getxattr(runtime.PG,native.ACL_XATTR)==acl
-pg("ALTER ROLE wokker_control_read LOGIN CONNECTION LIMIT 2;")
+run(["groupadd","-g",str(review.GID),review.ACCOUNT]);run(["useradd","-u",str(review.UID),"-g",str(review.GID),"-M","-d","/nonexistent","-s","/usr/sbin/nologin",review.ACCOUNT])
+pg("ALTER ROLE wokker_control_read LOGIN CONNECTION LIMIT 2;");verify_phase("PRIVATE_LOGIN")
 # Exact peer rule admits only dedicated account on target database.
 for uid,dbname in ((review.UID,"template1"),(review.PORTAL_UID,"postgres")):
     p=run(["docker","exec","--user",str(uid)+":"+str(review.GID),c,"psql","-w","-X","-qAt","-h",str(runtime.PG),"-p","55432","-U",review.ROLE,"-d",dbname,"-c","SELECT 1"],ok=False)
@@ -125,8 +150,11 @@ finally:
     assert b"CONTROL_PRIVATE_SHADOW_PEER_READY_NO_PUBLIC" in out
     pg("ALTER ROLE wokker_control_read NOLOGIN CONNECTION LIMIT 0;")
     assert pg("SELECT count(*) FROM pg_stat_activity WHERE usename='wokker_control_read';")=="0"
-    put("pg_hba.conf",baseline);put("pg_ident.conf",ident)
-    os.setxattr(runtime.PG,native.ACL_XATTR,review.PG_ACL_BEFORE,follow_symlinks=False)
+    verify_phase("ACL_STAGED")
+    os.setxattr(runtime.PG,native.ACL_XATTR,review.PG_ACL_BEFORE,follow_symlinks=False);verify_phase("HBA_STAGED")
+    put("pg_hba.conf",baseline);verify_phase("IDENT_STAGED")
+    put("pg_ident.conf",ident);verify_phase("BASELINE")
     assert pg("SELECT pg_reload_conf();")=="t"
     assert config("pg_hba.conf")==baseline and config("pg_ident.conf")==ident and os.getxattr(runtime.PG,native.ACL_XATTR)==review.PG_ACL_BEFORE
 print("CONTROL_PRIVATE_SHADOW_ACTUAL_PEER_AUTH_AND_ADDITIVE_DELTA_OK")
+print("CONTROL_COMPOSED_EXACT_DELTA_TRANSITION_AND_REVERSE_OK")

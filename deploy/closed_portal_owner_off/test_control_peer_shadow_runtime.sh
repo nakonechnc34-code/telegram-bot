@@ -50,7 +50,9 @@ for file,name in (
  text=(Path("database")/file).read_text()
  print(re.search(r"CREATE OR REPLACE FUNCTION "+name+r"\([\s\S]*?AS \$\$[\s\S]*?\$\$;",text).group(0))
 PY
-q -c "CREATE FUNCTION public.probe_trigger() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'"
+for i in $(seq 1 12); do
+ q -c "CREATE FUNCTION public.probe_trigger_$i() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'"
+done
 receipt() { q -c 'SET search_path=pg_catalog' -f - < "$p/employee_control_public_usage_exact_callable_receipt.sql"; }
 line=$(receipt)
 test "$(cut -d'|' -f1 <<< "$line")" = t

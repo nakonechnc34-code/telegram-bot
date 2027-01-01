@@ -8,7 +8,7 @@ from PIL import Image
 from deploy.control_full_off import native_authority as a,private_control_sidecar as w
 
 DSN="postgresql://postgres:ci@127.0.0.1:5432/postgres"
-OWNER=989101;TU=989102;OTHER=989103;GUEST=989104
+OWNER=7812101;TU=7812102;OTHER=7812103;GUEST=7812104
 A="control-private-ci-a";B="control-private-ci-b";C="control-private-ci-c"
 definition={"title":"GitHub CI audit","category":"audit","sections":[{"title":"Кухня","questions":[{"text":"Чистота","type":"yes_no_na","weight":5,"required":True,"critical":False,"photo_required":True,"comment_required":False,"create_task":False}]}]}
 async def setup(conn):

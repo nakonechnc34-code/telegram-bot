@@ -1,5 +1,6 @@
 """Pure Wokker December 2026 mobile theme policy. Public policy for a non-interactive mobile decoration."""
 import os
+import re
 import time
 from datetime import datetime, timezone
 from aiohttp import web
@@ -26,18 +27,34 @@ def resolve(now_ms: int, *, enabled: bool = False, end_ms: Optional[int] = None,
         "validUntilMs": min(now_ms + LEASE_MS, stop) if stop is not None and authorized else now_ms + LEASE_MS,
     }
 
+def configured_mobile_end():
+    text=os.getenv("WOKKER_MOBILE_VITRINE_END_UTC","")
+    if not text:return True,None
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z",text):return False,None
+    try:
+        until=datetime.strptime(text,"%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        stop=int(until.timestamp()*1000)
+    except (ValueError,OverflowError):return False,None
+    return (True,stop) if stop>max(START,WEB_START) else (False,None)
+
+def mobile_vitrine_enabled(now_ms,*,android=False):
+    valid,stop=configured_mobile_end()
+    return valid and os.getenv("WOKKER_MOBILE_VITRINE_ENABLED")=="1" and (stop is None or now_ms<stop) and (
+        not android or os.getenv("WOKKER_ANDROID_VITRINE_PAUSED")!="1")
+
 async def mobile_vitrine_policy(request):
     from routes.portal_session import is_portal_host
     if not is_portal_host(request):
         return web.json_response({"error": "unavailable"}, status=404, headers=HEADERS)
-    return web.json_response(resolve(time.time_ns() // 1_000_000,
-        enabled=(os.getenv("WOKKER_MOBILE_VITRINE_ENABLED") == "1"
-                 and os.getenv("WOKKER_ANDROID_VITRINE_PAUSED") != "1")), headers=HEADERS)
+    now=time.time_ns()//1_000_000
+    _,stop=configured_mobile_end()
+    return web.json_response(resolve(now,enabled=mobile_vitrine_enabled(now,android=True),end_ms=stop),headers=HEADERS)
 
 async def iphone_vitrine_policy(request):
     """Separate browser contract so already-installed native APKs see the original start."""
     from routes.portal_session import is_portal_host
     if not is_portal_host(request):
         return web.json_response({"error": "unavailable"}, status=404, headers=HEADERS)
-    return web.json_response(resolve(time.time_ns() // 1_000_000,
-        enabled=os.getenv("WOKKER_MOBILE_VITRINE_ENABLED") == "1", start_ms=WEB_START), headers=HEADERS)
+    now=time.time_ns()//1_000_000
+    _,stop=configured_mobile_end()
+    return web.json_response(resolve(now,enabled=mobile_vitrine_enabled(now),end_ms=stop,start_ms=WEB_START),headers=HEADERS)

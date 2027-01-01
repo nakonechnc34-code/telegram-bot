@@ -6,9 +6,9 @@ from pathlib import Path
 from datetime import datetime,date,timedelta,timezone
 from zoneinfo import ZoneInfo
 import hashlib,importlib.util,json,os,re,socket,stat,struct,sys
-API_UID=10009
+API_UID=10010
 READER_GID=11008
-IPC_GID=11009
+IPC_GID=11010
 SOURCE_ROOT=Path("/mnt/wokker-db-secure/sales-core-normalized-reader-v1")
 SOCKET=Path("/run/wokker-core-read-api/snapshot.sock")
 ADAPTER_SHA="b2cb091598b7fad886019d92655650a333ef09a0080f35e6b2f92fa688067795"
@@ -98,7 +98,7 @@ def cell(s,k,d,metric,allow_stale,max_age,now):
         if not fresh and not allow_stale:return dict(base,status="STALE_UNAVAILABLE")
     point=g.points[k,d];need(point["coverage"][metric]==FULL[metric] and type(point["rows"])is list)
     rows=[{f:row[f] for f in FIELDS[metric]} for row in point["rows"]]
-    return dict(base,status=status,generation=g.generation,observed_at=g.completed.isoformat(),rows=rows,last_known_used=fallback,source_coverage=chosen["coverage"])
+    return dict(base,status=status,generation=g.generation,observed_at=g.completed.isoformat(),rows=rows,last_known_used=fallback,source_coverage=chosen["coverage"],source_authority=g.authority,revenue_observed_not_before=g.started.isoformat(),metric_completion_observed_at=g.observed.isoformat(),completion_receipt_time=g.completed.isoformat())
 def answer(store,q,m,now):
     need(now.utcoffset()==timedelta(0))
     for _ in range(2):
@@ -124,7 +124,7 @@ def protected_file(path,owner,gid,mode,limit):
         raw=f.read(limit+1);need(len(raw)==m.st_size);return raw
 def load_policy(path,digest):
     need(type(digest)is str and SHA.fullmatch(digest))
-    raw=protected_file(path,0,READER_GID,0o440,65536);need(sha(raw)==digest);q=decode(raw);need(enc(q)==raw);return scope(q)
+    raw=protected_file(path,0,IPC_GID,0o440,65536);need(sha(raw)==digest);q=decode(raw);need(enc(q)==raw);return scope(q)
 def load_adapter(path):
     raw=protected_file(path,0,0,0o444,1000000);need(sha(raw)==ADAPTER_SHA)
     spec=importlib.util.spec_from_file_location("pinned_core_snapshot_reader",path);m=importlib.util.module_from_spec(spec);sys.modules[spec.name]=m;spec.loader.exec_module(m);return m
@@ -138,7 +138,7 @@ def recv_request(c):
     need(b.endswith(b"\n") and b.count(b"\n")==1 and 1<len(b)<=REQUEST_MAX)
     return bytes(b[:-1])
 def serve(policy_file,policy_pin,adapter_file):
-    need(os.getuid()==os.geteuid()==API_UID and os.getgid()==os.getegid()==READER_GID and set(os.getgroups())<={READER_GID,IPC_GID} and sys.flags.isolated and sys.flags.dont_write_bytecode
+    need(os.getuid()==os.geteuid()==API_UID and os.getgid()==os.getegid()==IPC_GID and set(os.getgroups())<={READER_GID,IPC_GID} and sys.flags.isolated and sys.flags.dont_write_bytecode
       and {n for _,n in socket.if_nameindex()}=={"lo"} and not Path("/var/run/docker.sock").exists() and os.statvfs(SOURCE_ROOT).f_flag&os.ST_RDONLY)
     p=SOCKET.parent;st=p.lstat();need(p.resolve()==p and stat.S_ISDIR(st.st_mode) and st.st_uid==API_UID and st.st_gid==IPC_GID and stat.S_IMODE(st.st_mode)==0o2710 and not os.path.lexists(SOCKET))
     load_policy(policy_file,policy_pin);adapter=load_adapter(adapter_file);store=adapter.CurrentStore(SOURCE_ROOT)

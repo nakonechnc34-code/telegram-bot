@@ -46,10 +46,16 @@ class API(unittest.TestCase):
         return api.handle(Store(s or self.src,stable),api.enc(q or self.q),self.policy,peer or self.peer,self.now)
     def test_exact_live_parser_and_minimized_scope_no_unknown_zero(self):
         x=self.ask();self.assertEqual(x["status"],"OK");a,b=x["cells"]
-        self.assertEqual(a["status"],"FRESH");self.assertEqual(a["rows"],[dict(opening_hour=1,payment_method="cash",total_amount="100.00")])
+        self.assertEqual(a["status"],"FRESH");self.assertEqual(a["completion_receipt_time"],self.src.completed.isoformat());self.assertEqual(a["source_authority"],self.src.authority);self.assertEqual(a["rows"],[dict(opening_hour=1,payment_method="cash",total_amount="100.00")])
         self.assertEqual(b["status"],"UNAVAILABLE");self.assertIsNone(b["rows"]);self.assertFalse(x["provider_calls"]);self.assertFalse(x["unknown_is_zero"])
         y=self.ask(q=dict(self.q,restaurant_keys=["a"],metrics=["hourly_checks_discount"]))
         self.assertNotIn("total_amount",y["cells"][0]["rows"][0]);self.assertEqual(y["cells"][0]["rows"][0]["iiko_hour_checks_contribution"],3)
+    def test_runtime_uid_reserved_without_admin_collision(self):
+        self.assertEqual((api.API_UID,api.IPC_GID,api.READER_GID),(10010,11010,11008))
+        q=dict(format="WOKKER_CORE_READ_SCOPE_V1",source_root=str(api.SOURCE_ROOT),adapter_sha256=api.ADAPTER_SHA,approval_reference="owner-approved",provider_calls=False,business_writes=False,modules=[dict(self.policy[self.peer],module="admin",uid=10009,gid=11009)])
+        self.assertIn((10009,11009),api.scope(q))
+        q["modules"][0]["uid"]=api.API_UID
+        with self.assertRaises(ValueError):api.scope(q)
     def test_denies_other_uid_keys_write_and_scope_expansion(self):
         for q,peer in ((self.q,(19002,19002)),(dict(self.q,restaurant_keys=["p0"]),self.peer),(dict(self.q,operation="REFRESH_IIKO"),self.peer),(dict(self.q,dates=[self.today,"2027-01-01","2026-12-31"]),self.peer),(dict(self.q,sql="SELECT data"),self.peer)):
             self.assertEqual(self.ask(q=q,peer=peer)["status"],"DENIED")

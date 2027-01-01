@@ -22,8 +22,8 @@ persistent runtime is **not modified or activated** by this package.
    actual durable claim are still mandatory. Fresh root check before each
    stream, one-use signed short-lived ticket, no retry/replay.
 3. **Snapshot service**: exact existing qualified immutable V2 reader, separate
-   UID10009/GID11008, read-only source mount, no provider credentials/ledger/
-   SQL/network, root-minted per-module service UID/GID allowlist and restaurant/
+   UID10010/GID11010, supplemental reader group11008 (Admin UID10009/GID11009 remains separate), read-only source mount, no provider credentials/ledger/
+   SQL/network, root:11010 mode0440 policy and per-module service UID/GID allowlist and restaurant/
    date/metric scope. Unix socket is the safer same-host equivalent to a
    private internal IP; if modules move to another server, introduce separately
    reviewed private mTLS without public listener. Read-only requests never
@@ -57,7 +57,7 @@ legacy source, not invented by this API.
 The two source contracts and executable Unix API are tested offline. Before
 any actual activation, root must stage exact adapter/source files and signed
 owner service scopes, bind immutable source RO, create dedicated runtime
-identity/socket ACL and no-network read-only service. Existing Sales worker may
+identity/socket ACL and no-network read-only service, after independently verifying those UID/GID are unused. Existing Sales worker may
 remain on its exact RO pointer during migration; migrate one consumer at a time
 and compare output. No public socket, no HBA/role changes by this package.
 

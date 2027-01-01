@@ -1,10 +1,11 @@
 """Exact five-stream ordinal window; same-UID private TLS relay, OFF."""
-import hashlib,importlib.util,os,resource,socket,stat,sys,time
+import hashlib,importlib.util,json,os,resource,socket,stat,sys,time
 from pathlib import Path
 from datetime import datetime,timezone,timedelta
 
 BRIDGE_SHA="7edae92ff992834bec93bfcbf70e86fe87f131f2a20742d2ad402a16baf166cd"
 UID=10011
+POLICY_MAX_BYTES=384*1024  # exact standing policy only
 HOST="api-ru.iiko.services"
 PATHS=["/api/v2/access_token","/api/inventory/v2/organizations/tree","/api/reporting/v1/olap/columns/get","/api/reporting/v1/olap/get","/api/v2/access_token","/api/reporting/v1/olap/get"]
 def need(ok):
@@ -14,6 +15,16 @@ def module(path):
     need(p.is_absolute() and p.resolve()==p and stat.S_ISREG(s.st_mode) and s.st_uid==0
          and not s.st_mode&0o022 and s.st_nlink==1 and hashlib.sha256(p.read_bytes()).hexdigest()==BRIDGE_SHA)
     spec=importlib.util.spec_from_file_location("pinned_bridge",p);b=importlib.util.module_from_spec(spec);spec.loader.exec_module(b);return b
+def read_policy(path,pin,owner=UID):
+    p=Path(path);need(p.is_absolute() and p.resolve()==p and isinstance(pin,str) and len(pin)==64)
+    fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,"rb") as f:
+        m=os.fstat(f.fileno());need(stat.S_ISREG(m.st_mode) and m.st_uid==owner and m.st_nlink==1 and stat.S_IMODE(m.st_mode) in (0o400,0o600) and 0<m.st_size<=POLICY_MAX_BYTES)
+        raw=f.read(POLICY_MAX_BYTES+1)
+    need(0<len(raw)<=POLICY_MAX_BYTES and hashlib.sha256(raw).hexdigest()==pin)
+    def unique(items):
+        result=dict(items);need(len(result)==len(items));return result
+    return json.loads(raw,object_pairs_hook=unique)
 class Window:
     def __init__(self,max_generations,expiry):
         need(type(max_generations)is int and 1<=max_generations<=166)
@@ -34,7 +45,7 @@ class Window:
 def serve(bridge_script,policy,pin,egress):
     need(os.geteuid()==0 and len(Path("/proc/swaps").read_text().splitlines())==1 and not os.getenv("SSLKEYLOGFILE"))
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
-    b=module(bridge_script);d=b.private(policy,pin,UID)
+    b=module(bridge_script);d=read_policy(policy,pin,UID)
     need(d["version"]==1 and d["mode"]=="CORE_COMBINED_METRICS_PERSISTENT_ACK_READ_ONLY"
          and d["exact_paths"]==PATHS and d["limits"]==[2,600,60,1000] and d["max_calls_per_generation"]==6 and d["exact_stages"]==["AUTH","TREE","METADATA","PAYMENT_NET_CHECKS","AUTH_REFRESH","INDEPENDENT_HOUR_NET_CHECKS_DISCOUNT"]
          and all(d[k] is True for k in ("owner_standing_read_only_approved","all_known_other_callers_fenced","unknown_external_callers_accepted",

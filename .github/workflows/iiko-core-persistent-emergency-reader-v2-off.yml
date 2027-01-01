@@ -1,0 +1,24 @@
+name: CORE persistent emergency primary and V2 reader OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/iiko_core_off/core_standing_coexist_emergency_reader_v2_off.py'
+      - 'deploy/iiko_core_off/test_core_standing_coexist_emergency_reader_v2_off.py'
+      - 'deploy/iiko_core_off/core_combined_sales_persistent_emergency_host_off.py'
+      - '.github/workflows/iiko-core-persistent-emergency-reader-v2-off.yml'
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          cd deploy/iiko_core_off
+          python3 -m unittest -v test_core_standing_coexist_emergency_reader_v2_off.py
+          python3 -m py_compile core_combined_sales_persistent_emergency_host_off.py
+          python3 -I -B core_standing_coexist_emergency_reader_v2_off.py

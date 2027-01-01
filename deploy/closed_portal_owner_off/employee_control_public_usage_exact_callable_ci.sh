@@ -71,7 +71,12 @@ test "$(receipt | cut -d'|' -f6)" = "$digest"
 test "$(q -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'wokker_control_read%'")" = 0
 apply "$digest"
 test "$(q -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'wokker_control_read%' AND NOT rolcanlogin AND NOT rolsuper")" = 2
+postverify=$(q -f "$p/employee_control_public_usage_exact_callable_postverify.sql")
+printf '%s\n' "$postverify"
+test "$(cut -d'|' -f1-7 <<< "$postverify")" = 'CONTROL_NOLOGIN_CATALOG_OK_HOLD_RUNTIME|t|t|t|t|t|t'
+test "$(cut -d'|' -f8 <<< "$postverify" | wc -c)" = 65
 q -c "ALTER ROLE wokker_control_read LOGIN PASSWORD 'ci-reader-only'"
+test "$(q -f "$p/employee_control_public_usage_exact_callable_postverify.sql" | cut -d'|' -f1)" = HOLD_CONTROL_POSTPROVISION_ACL
 r() { PGUSER=wokker_control_read PGPASSWORD=ci-reader-only q "$@"; }
 test "$(r -c "SELECT has_schema_privilege(current_user,'public','USAGE') AND NOT has_schema_privilege(current_user,'public','CREATE')")" = t
 test "$(r -c 'SELECT id FROM control_checks')" = 1

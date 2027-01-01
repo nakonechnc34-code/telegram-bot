@@ -1,0 +1,58 @@
+name: Orders original native private read package OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/orders_*'
+      - 'deploy/closed_portal_owner_off/employee_orders_*'
+      - 'deploy/orders_read_off/**'
+      - 'tests/orders_native_off/**'
+      - '.github/workflows/orders-native-read-off.yml'
+permissions: {contents: read}
+jobs:
+  pg17:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env: {POSTGRES_USER: ci, POSTGRES_PASSWORD: ci, POSTGRES_DB: orders_reader_ci}
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ci -d orders_reader_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/orders_reader_ci
+      ORDERS_READER_PG17_DSN: postgresql://ci:ci@127.0.0.1:5432/orders_reader_ci
+      ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: pip install -r requirements.txt pytest
+      - name: Disposable fixture schema only
+        run: |
+          python - <<'PY'
+          from app import run_migrations
+          from db import close_pool
+          try: run_migrations()
+          finally: close_pool()
+          PY
+      - run: python -m pytest -q -s tests/orders_native_off/test_native_orders.py
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: pip install aiohttp playwright
+      - run: python -m playwright install --with-deps chromium webkit
+      - run: python -B tests/orders_native_off/browser.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: orders-original-native-comparison
+          path: orders-original-artifacts/
+          if-no-files-found: ignore

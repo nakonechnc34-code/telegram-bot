@@ -11,11 +11,11 @@ UID=19002
 SHADOW_NAME="wokker-employee-full-sales-web-shadow-v1"
 SHADOW_HTTP=Path("/run/wokker-employee-full-sales-shadow-http-v1/portal.sock")
 WORKER=Path("/mnt/wokker-db-secure/sales-full-reader-runtime-v2")
-SOURCE_HEAD="cd9929f5556d2aa192b80ef593076a23945febee"
+SOURCE_HEAD="dfaee1f5f7414b71b7cb6cf0b629f2c33100df98"
 SOURCES={
     "full_sales_portal_mount.py":"b03ac886b890cb2a894ce1a7f531bb428be8832e",
     "full_sales_launcher.py":"c1d2c97025ea0004fbccd5dc4e185b78907cf1d1",
-    "public_employee_full_sales_runtime.py":"c5f5e302d825a2dbd67c33152b510544051c6bdd",
+    "public_employee_full_sales_runtime.py":"fc1ff0dd91e4ba9051f31e7aebcfd64e27cc9307",
     "sales_original_frontend.py":"066db1f822e440ed2553d919554c3a1a69a4ca63",
     "sales_original_readonly_guard.js":"b18930539f0472bb7e1c44721021d91f9032fe13",
     "Caddyfile.employee-full-sales-pilot":"81f2b906de027b6857973a9d52cd474120b7e104",

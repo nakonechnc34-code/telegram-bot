@@ -1,0 +1,29 @@
+name: CORE decoupled snapshot API and provider perimeter OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/iiko_core_off/core_snapshot_read_api_off.py'
+      - 'deploy/iiko_core_off/core_provider_perimeter_off.py'
+      - 'deploy/iiko_core_off/test_core_snapshot_read_api_off.py'
+      - 'deploy/iiko_core_off/test_core_provider_perimeter_off.py'
+      - 'deploy/iiko_core_off/DECOUPLED_CORE_OFF.md'
+      - '.github/workflows/iiko-core-decoupled-api-off.yml'
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          curl -fsSL https://raw.githubusercontent.com/nakonechnc34-code/telegram-bot/0bd629cebc0eeadfa0b6f9b5d3e8e60d74144d7e/deploy/sales_full_read_off/current_source.py -o "$tmp/current_source.py"
+          echo "b2cb091598b7fad886019d92655650a333ef09a0080f35e6b2f92fa688067795  $tmp/current_source.py" | sha256sum -c -
+          cd deploy/iiko_core_off
+          PYTHONPATH="$tmp" python3 -m unittest -v test_core_snapshot_read_api_off.py test_core_provider_perimeter_off.py
+          python3 -I -B core_snapshot_read_api_off.py

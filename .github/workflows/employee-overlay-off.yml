@@ -1,0 +1,26 @@
+name: Employee inert overlay OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/build_employee_overlay.py'
+      - '.github/workflows/employee-overlay-off.yml'
+permissions: {contents: read}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          docker pull python:3.12-slim
+          tag=wokker-private-owner-sales-exclusive-off/runtime:fe1731701356f765082d8f5a2d7401c6d74bf0ab
+          docker tag python:3.12-slim "$tag"
+          d=$(mktemp -d)
+          sudo install -d -m 700 "$d/source" "$d/out"
+          for f in routes/portal_pilot.py routes/portal_session.py utils/native_employee_pilot.py routes/portal_holiday.py deploy/closed_portal_owner_off/private_employee_launcher.py; do
+            sudo install -D -m 600 "$f" "$d/source/$f"
+          done
+          iid=$(docker image inspect --format '{{.Id}}' "$tag")
+          printf '{"format":"PRIVATE_OWNER_SALES_EXCLUSIVE_ROUTE_PATCH_V1","source_revision":"fe1731701356f765082d8f5a2d7401c6d74bf0ab","tag":"%s","local_config_id":"%s","runtime_started":false,"public_ingress":false,"activation":"HOLD"}' "$tag" "$iid" | sudo tee "$d/base.json" >/dev/null
+          sudo chmod 600 "$d/base.json"
+          sudo python3 -I -B deploy/closed_portal_owner_off/build_employee_overlay.py --base-receipt "$d/base.json" --source-dir "$d/source" --output-dir "$d/out"

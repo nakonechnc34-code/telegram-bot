@@ -51,6 +51,6 @@ test "$(r -c 'SELECT key FROM restaurants')" = a
 test "$(r -c 'SELECT id FROM control_template_versions')" = 1
 test "$(r -c 'SHOW default_transaction_read_only')" = on
 for sql in 'SELECT * FROM public.control_checks' 'SELECT * FROM public.users' 'SELECT content FROM control_check_photos' 'UPDATE control_checks SET score=0' 'CREATE TEMP TABLE forbidden(i int)' 'SET ROLE wokker_control_read_owner' 'CREATE TABLE wokker_control_read_views.forbidden (i int)'; do
- if r -c "SET default_transaction_read_only=off; $sql"; then echo Unexpected allowed read/write; exit 1; fi
+ if r -c "SET default_transaction_read_only=off" -c "$sql"; then echo Unexpected allowed read/write; exit 1; fi
 done
 echo CONTROL_EXACT_PROJECTION_CATALOG_ROLES_AND_PREDICATES_OK

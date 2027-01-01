@@ -22,16 +22,16 @@ WITH required(rel,col,typ) AS (VALUES
 ), public_acl AS (
  SELECT
  (SELECT count(*) FROM pg_namespace n CROSS JOIN LATERAL aclexplode(COALESCE(n.nspacl,acldefault('n',n.nspowner))) x
-  WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema' AND x.grantee=0 AND x.privilege_type IN ('USAGE','CREATE')) AS schema_count,
+  WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema' AND x.grantee=0 AND x.privilege_type IN ('USAGE','CREATE')) AS schema_count,
  (SELECT count(*) FROM pg_database d CROSS JOIN LATERAL aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) x
   WHERE d.datname=current_database() AND x.grantee=0 AND x.privilege_type IN ('TEMPORARY','CREATE')) AS database_count,
  (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
   CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl,acldefault(CASE WHEN c.relkind='S' THEN 's'::"char" ELSE 'r'::"char" END,c.relowner))) x
-  WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema'
+  WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'
     AND c.relkind IN ('r','p','v','m','f','S') AND x.grantee=0) AS relation_count,
  (SELECT count(*) FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
   CROSS JOIN LATERAL aclexplode(a.attacl) x
-  WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema' AND x.grantee=0 AND a.attnum>0 AND NOT a.attisdropped) AS column_count
+  WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema' AND x.grantee=0 AND a.attnum>0 AND NOT a.attisdropped) AS column_count
 ), verdict AS (
  SELECT matched,schema_count,database_count,relation_count,column_count,
  (SELECT count(*) FROM pg_roles WHERE rolname IN ('wokker_control_read','wokker_control_read_owner')) AS roles,

@@ -21,7 +21,7 @@ SELECT :'control_apply'='CONTROL_ROLE_PROVISION_APPROVED'
  AND (SELECT oid::text FROM pg_database WHERE datname=current_database())=:'expected_db_oid'
  AND (SELECT system_identifier::text FROM pg_control_system())=:'expected_sysid'
  AND current_setting('server_version_num')::integer BETWEEN 170000 AND 179999
- AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolsuper)
+ AND session_user=current_user AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolsuper)
  AS identity_ok \gset
 \if :identity_ok
 \else
@@ -48,16 +48,16 @@ WITH required(rel,col,typ) AS (VALUES
 ), public_acl AS (
  SELECT
  (SELECT count(*) FROM pg_namespace n CROSS JOIN LATERAL aclexplode(COALESCE(n.nspacl,acldefault('n',n.nspowner))) x
-  WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema' AND x.grantee=0 AND x.privilege_type IN ('USAGE','CREATE')) AS schema_count,
+  WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema' AND x.grantee=0 AND x.privilege_type IN ('USAGE','CREATE')) AS schema_count,
  (SELECT count(*) FROM pg_database d CROSS JOIN LATERAL aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) x
   WHERE d.datname=current_database() AND x.grantee=0 AND x.privilege_type IN ('TEMPORARY','CREATE')) AS database_count,
  (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
   CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl,acldefault(CASE WHEN c.relkind='S' THEN 's'::"char" ELSE 'r'::"char" END,c.relowner))) x
-  WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema'
+  WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'
     AND c.relkind IN ('r','p','v','m','f','S') AND x.grantee=0) AS relation_count,
  (SELECT count(*) FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
   CROSS JOIN LATERAL aclexplode(a.attacl) x
-  WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema' AND x.grantee=0 AND a.attnum>0 AND NOT a.attisdropped) AS column_count
+  WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema' AND x.grantee=0 AND a.attnum>0 AND NOT a.attisdropped) AS column_count
 ), verdict AS (
  SELECT matched,schema_count,database_count,relation_count,column_count,
  (SELECT count(*) FROM pg_roles WHERE rolname IN ('wokker_control_read','wokker_control_read_owner')) AS roles,
@@ -109,11 +109,11 @@ SELECT format('ALTER ROLE wokker_control_read IN DATABASE %I SET search_path=wok
 SELECT format('ALTER ROLE wokker_control_read IN DATABASE %I SET default_transaction_read_only=on',current_database()) \gexec
 DO $guard$
 BEGIN
- IF EXISTS(SELECT 1 FROM pg_namespace n WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema'
+ IF EXISTS(SELECT 1 FROM pg_namespace n WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'
    AND n.nspname<>'wokker_control_read_views' AND has_schema_privilege('wokker_control_read',n.oid,'USAGE,CREATE'))
  OR has_database_privilege('wokker_control_read',current_database(),'TEMP,CREATE')
  OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-  WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname NOT IN ('information_schema','wokker_control_read_views') AND c.relkind IN ('r','p','v','m','f')
+  WHERE n.nspname !~ '^pg_' AND n.nspname NOT IN ('information_schema','wokker_control_read_views') AND c.relkind IN ('r','p','v','m','f')
   AND (has_table_privilege('wokker_control_read',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES') OR
     has_any_column_privilege('wokker_control_read',c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
  THEN RAISE EXCEPTION 'HOLD_CONTROL_EFFECTIVE_ACL'; END IF;

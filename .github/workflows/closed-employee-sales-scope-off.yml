@@ -1,0 +1,22 @@
+name: Closed employee Sales scope OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/employee_sales_scope.py'
+      - 'deploy/closed_portal_owner_off/test_employee_sales_scope.py'
+      - '.github/workflows/closed-employee-sales-scope-off.yml'
+permissions:
+  contents: read
+jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: PYTHONPATH="$PWD:$PWD/deploy/closed_portal_owner_off" python -B -m unittest discover -s deploy/closed_portal_owner_off -p test_employee_sales_scope.py -v

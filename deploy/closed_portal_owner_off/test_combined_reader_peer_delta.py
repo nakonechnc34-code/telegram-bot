@@ -32,6 +32,19 @@ with tempfile.TemporaryDirectory() as tmp:
  assert only_control==d.candidate(baseline,native,preview,3,0)
  assert m.candidate(*baseline[:2],native,preview,baseline[2],False)==d.candidate(baseline,native,preview,0,3)
  assert m.candidate(*only_control[:2],native,preview,only_control[2],True)==d.candidate(baseline,native,preview,3,3)
+# Both independent reviewed plans must share exact baseline, target and current overlay.
+common={k:"same" for k in ("base_ui_plan_pin","base_android_plan_pin","base_android_operator_sha256","base_android_state_sha256","base_guest_plan_pin","base_guest_operator_sha256","base_guest_state_sha256","base_image_id","caddy_sha256","target","socket_identity")}
+common.update(role_nologin=True,composed_restart_operator_required=True,public_ingress=False,business_writes=False,provider_calls=False)
+for k,v in zip(("hba_before","ident_before","acl_before"),baseline):common[k]=c.sha(v)
+ca=d.candidate(baseline,native,preview,3,0);sa=d.candidate(baseline,native,preview,0,3)
+cp=dict(common,format="WOKKER_CONTROL_PRIVATE_PEER_REVIEW_GUEST_WEB_OFF_V3",base_sales_plan_pin="preview",uid=c.UID,gid=c.GID,portal_uid=19002)
+sp=dict(common,format="WOKKER_SALES_FULL_PRIVATE_PEER_REVIEW_OFF_V1",base_preview_plan_pin="preview",control_active=False,control_plan_pin=None,uid=d.SALES_UID,gid=d.SALES_GID,portal_uid=19002)
+for plan,after in ((cp,ca),(sp,sa)):
+ for k,v in zip(("hba_after","ident_after","acl_after"),after):plan[k]=c.sha(v)
+d.validate_reviews(cp,sp,baseline,native,preview,ca,sa)
+try:d.validate_reviews(cp,dict(sp,base_guest_plan_pin="changed"),baseline,native,preview,ca,sa)
+except RuntimeError:pass
+else:raise AssertionError("different live profile receipts accepted")
 assert d.SALES_UID==10008 and 10006 not in (c.UID,d.SALES_UID) and 10007 not in (c.UID,d.SALES_UID)
 # Exact Sales catalogue input and approved receipt shape.
 sql=(Path(d.__file__).parent/"sales_full_private_peer_catalog.sql").read_bytes()

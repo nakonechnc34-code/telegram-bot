@@ -17,6 +17,6 @@ for mod in (single,combined):
  assert {"args_guest"}<=attrs(stop,"guest")
  assert {"get_state","DROP_BODY","STATE"}<=attrs(state,"guest") and "active_db" not in attrs(state,"v")
  assert {"imagegate"}<=attrs(state,"b") and {"verify_role","verify_map"}<=attrs(state,"h") and {"verify_function_bodies","config"}<=attrs(state,"op")
-consts={n.targets[0].id:ast.literal_eval(n.value) for n in original.body if isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name) and n.targets[0].id in ("SOURCES","DROP_BODY","CADDY_SHA")}
+consts={n.targets[0].id:ast.literal_eval(n.value) for n in original.body if isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name) and n.targets[0].id in ("DROP_BODY","CADDY_SHA")}
 assert consts["CADDY_SHA"]==review.ANDROID_CADDY_SHA and b"employee-guest-held-web-v2/employee_guest_held_overlay.py run" in consts["DROP_BODY"]
 print("CONTROL_GUEST_WEB_V2_EXACT_SOURCE_REBASE_COMPATIBILITY_OK")
